@@ -937,9 +937,9 @@ pub enum CoreMessage {
         #[serde(default)]
         branch: Option<String>,
     },
-    /// A message that did not go out, since the worktree it asked for could not be made.
+    /// A message that did not go out. With `new_worktree`, sending it again asks for a worktree again.
     #[serde(rename = "session.unsent", rename_all = "camelCase")]
-    SessionUnsent { tab_id: String, text: String, images: Vec<ImageAttachment> },
+    SessionUnsent { tab_id: String, text: String, images: Vec<ImageAttachment>, new_worktree: bool },
     /// The worktree a tab worked in is gone, so the tab closes.
     #[serde(rename = "worktree.removed", rename_all = "camelCase")]
     WorktreeRemoved { tab_id: String },

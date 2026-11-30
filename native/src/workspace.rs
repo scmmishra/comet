@@ -2,7 +2,7 @@
 //! core saves them as the app sends them. It sends them back on connect, and when it could not take one.
 
 use crate::ids;
-use crate::protocol::{ClientMessage, TabInfo};
+use crate::protocol::TabInfo;
 
 pub const NEW_TAB_TITLE: &str = "New session";
 /// A tab named after a message keeps this many characters of its first line.
@@ -15,17 +15,18 @@ pub fn tab_number(index: usize) -> Option<usize> {
     (index < NUMBERED_TABS).then_some(index + 1)
 }
 
-/// Whether a tab still has the name a new tab gets.
 pub fn is_untitled(tab: &TabInfo) -> bool {
     tab.title == NEW_TAB_TITLE
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Place {
     /// At the end of the bar.
     End,
     /// Right after the active tab.
     Next,
+    /// Right after a tab.
+    After(String),
 }
 
 #[derive(Default)]
@@ -36,9 +37,6 @@ pub struct Workspace {
     pub recent: Vec<String>,
     /// The settings page that shows in place of the active tab, if any.
     pub settings_page: Option<String>,
-    /// The tabs and the active one as the core has them. None until the saved tabs are back: a save before
-    /// then would overwrite them.
-    saved: Option<(Vec<TabInfo>, Option<String>)>,
 }
 
 impl Workspace {
@@ -55,32 +53,24 @@ impl Workspace {
         self.active_tab().map(|t| t.project.clone()).or_else(|| self.recent.first().cloned())
     }
 
-    /// Whether the saved tabs have arrived from the core.
-    pub fn restored(&self) -> bool {
-        self.saved.is_some()
-    }
-
     /// Takes the saved tabs, in place of any the core could not take.
     pub fn restore(&mut self, tabs: Vec<TabInfo>, active: Option<String>) {
         self.active = active.filter(|id| tabs.iter().any(|t| &t.id == id)).or_else(|| tabs.first().map(|t| t.id.clone()));
         self.tabs = tabs;
-        self.saved = Some((self.tabs.clone(), self.active.clone()));
-    }
-
-    /// The save the core needs, when the tabs changed since the last one.
-    pub fn unsaved(&mut self) -> Option<ClientMessage> {
-        let saved = self.saved.as_mut().filter(|(tabs, active)| *tabs != self.tabs || *active != self.active)?;
-        *saved = (self.tabs.clone(), self.active.clone());
-        Some(ClientMessage::TabsSave { tabs: self.tabs.clone(), active: self.active.clone() })
     }
 
     /// Adds a tab and brings it to the front.
     pub fn insert(&mut self, place: Place, tab: TabInfo) {
         let index = match place {
-            Place::Next => self.tabs.iter().position(|t| Some(&t.id) == self.active.as_ref()).map_or(self.tabs.len(), |i| i + 1),
+            Place::Next => self.after(self.active.as_deref()),
+            Place::After(id) => self.after(Some(&id)),
             Place::End => self.tabs.len(),
         };
         self.insert_at(index, tab);
+    }
+
+    fn after(&self, id: Option<&str>) -> usize {
+        self.tabs.iter().position(|t| Some(t.id.as_str()) == id).map_or(self.tabs.len(), |i| i + 1)
     }
 
     /// Adds back a closed tab the core returned, where it was. A tab that is there already only comes to the front.
@@ -221,25 +211,12 @@ mod tests {
     }
 
     #[test]
-    fn nothing_saves_before_the_tabs_are_back_and_a_change_saves_once() {
-        let mut w = Workspace::default();
-        w.show_tab("a");
-        assert!(w.unsaved().is_none());
-        w.restore(vec![tab("a"), tab("b")], Some("a".into()));
-        assert!(w.unsaved().is_none(), "the core has what it sent");
-        w.show_tab("b");
-        assert!(matches!(w.unsaved(), Some(ClientMessage::TabsSave { active: Some(id), .. }) if id == "b"));
-        assert!(w.unsaved().is_none());
-        w.change_tab("b", |t| t.title = "Renamed".into());
-        assert!(w.unsaved().is_some());
-    }
-
-    #[test]
     fn a_next_tab_opens_after_the_active_one_and_comes_to_the_front() {
         let mut w = restored(&["a", "b", "c"], "a");
         w.insert(Place::Next, tab("n"));
-        assert_eq!(order(&w), ["a", "n", "b", "c"]);
-        assert_eq!(w.active.as_deref(), Some("n"));
+        w.insert(Place::After("b".into()), tab("m"));
+        assert_eq!(order(&w), ["a", "n", "b", "m", "c"]);
+        assert_eq!(w.active.as_deref(), Some("m"));
     }
 
     #[test]

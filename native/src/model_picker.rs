@@ -59,17 +59,13 @@ impl Comet {
         if moving && self.threads.started(tab) {
             return;
         }
-        if moving {
-            self.set_agent(tab, agent);
-        }
-        self.edit(|w| {
-            w.change_tab(tab, |t| {
-                t.effort = models::effort_for(&option, t.effort.as_deref());
-                t.fast = t.fast.filter(|_| option.fast);
-                t.permission_mode = permission_for(Some(&option), &t.permission_mode);
-                t.model = option.value.clone();
-            });
-        });
+        let Some(info) = self.workspace.tab(tab).cloned() else { return };
+        let mut info = if moving { self.on_agent(info, agent) } else { info };
+        info.effort = models::effort_for(&option, info.effort.as_deref());
+        info.fast = info.fast.filter(|_| option.fast);
+        info.permission_mode = permission_for(Some(&option), &info.permission_mode);
+        info.model = option.value.clone();
+        self.edit(|w| w.change_tab(tab, |t| *t = info));
     }
 
     /// Whether ⌘1 to ⌘9 pick models, not tabs: while the picker is open.
@@ -92,8 +88,8 @@ impl Comet {
     /// Opens a tab beside the active one, in its project, on another agent.
     fn new_tab_on(&mut self, agent: &str) {
         if let Some(project) = self.workspace.active_tab().map(|t| t.project.clone()) {
-            let tab = self.open_tab(Place::Next, project);
-            self.set_agent(&tab, agent);
+            let tab = self.on_agent(self.new_tab(project), agent);
+            self.edit(|w| w.insert(Place::Next, tab));
         }
         self.picker = Picker::default();
     }

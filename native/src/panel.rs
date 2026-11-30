@@ -4,6 +4,7 @@
 use crate::format;
 use crate::protocol::{ClientMessage, FileChange, FileTabInfo, FileView, TabInfo};
 use crate::shell::Comet;
+use crate::workspace::Workspace;
 use rune::{El, ScrollSpec, Tx, col, el, icon, row, text};
 use crate::diff_view::{DiffMode, DiffState, DiffView, FileDiff, FileStatus, parse};
 use rune_kit::{ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Select};
@@ -37,7 +38,6 @@ pub struct Review {
     diff: DiffState,
 }
 
-/// What the panel has read and how it draws.
 /// A file the panel shows: what the core read, its lines' byte ranges, and its highlights in order,
 /// worked out once when it arrives so each line on screen only looks its own up. An image holds its
 /// picture from the first time it draws, and the picture frees when the file leaves the panel.
@@ -95,15 +95,32 @@ struct Revealing {
     read: bool,
 }
 
+/// What a pane shows, and the tab and folder it was read for. Anything else needs another read.
+#[derive(Clone, Debug, PartialEq)]
+struct Shown {
+    tab: String,
+    project: String,
+    view: View,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum View {
+    /// Review, over a scope of the changes of the thread on this session.
+    Review { scope: String, thread: Option<String> },
+    /// A file tab, by its id.
+    File(String),
+    /// A terminal or a plugin's panel, which the panel does not read.
+    Other,
+}
+
+/// What the panel has read and how it draws.
 #[derive(Default)]
 pub struct Panel {
     reviews: HashMap<String, Review>,
-    /// The review last asked for, by tab, scope and folder, so it is asked again only when something changes.
-    asked: Option<(String, String, String)>,
+    /// What the pane in front shows, as last read. None when it needs a read: it is closed, or what it shows is old.
+    shown: Option<Shown>,
     /// Files read for the panel, by project and path.
     files: HashMap<(String, String), ShownFile>,
-    /// The file tab last read, so a file reads again each time it comes to the front.
-    file_shown: Option<String>,
     /// The file link last pressed, while the core finds the file it names.
     finding: Option<Finding>,
     /// The file of Review an agent opened last, until Review scrolls to it.
@@ -145,9 +162,7 @@ impl Comet {
 
     /// Review's changes in `tab` may be old, such as after a turn ended, so Review reads them again.
     pub fn review_stale(&mut self, tab: &str) {
-        if self.panel.asked.as_ref().is_some_and(|(t, ..)| t == tab) {
-            self.panel.asked = None;
-        }
+        self.panel.shown.take_if(|shown| shown.tab == tab && matches!(shown.view, View::Review { .. }));
     }
 
     /// Asks the core for what the active tab's panel shows, when it changed: Review's changes, or the file in front.
@@ -155,32 +170,36 @@ impl Comet {
         self.load_layout();
         let Some(tab) = self.workspace.active_tab().cloned() else { return };
         if tab.panel_open != Some(true) {
-            self.panel.file_shown = None;
+            self.panel.shown = None;
             return;
         }
         self.open_terminals();
-        let plugin_panel = self.plugins.layouts.get(&tab.id).is_some_and(|l| l.panels.iter().any(|p| Some(&p.id) == tab.panel_active.as_ref()));
-        if plugin_panel || tab.terminals.iter().any(|t| Some(&t.id) == tab.panel_active.as_ref()) {
-            self.panel.file_shown = None;
+        let active = tab.panel_active.as_ref();
+        let drawn = self.plugins.layouts.get(&tab.id).is_some_and(|l| l.panels.iter().any(|p| Some(&p.id) == active));
+        let file = tab.files.iter().find(|f| Some(&f.id) == active);
+        let view = match file {
+            _ if drawn || tab.terminals.iter().any(|t| Some(&t.id) == active) => View::Other,
+            Some(file) => View::File(file.id.clone()),
+            None => View::Review { scope: Comet::scope(&tab).to_owned(), thread: self.threads.get(&tab.id).and_then(|t| t.session_id.clone()) },
+        };
+        let shown = Shown { tab: tab.id.clone(), project: tab.project.clone(), view };
+        if self.panel.shown.as_ref() == Some(&shown) {
             return;
         }
-        match tab.files.iter().find(|f| Some(&f.id) == tab.panel_active.as_ref()) {
-            Some(file) => {
-                if self.panel.file_shown.as_ref() != Some(&file.id) {
-                    self.panel.file_shown = Some(file.id.clone());
-                    self.panel.stage = rune_kit::StageZoom::default();
-                    self.tell(ClientMessage::FileRead { project: tab.project.clone(), path: file.path.clone() });
-                }
+        match (&shown.view, file) {
+            (View::Review { scope, .. }, _) => self.tell(ClientMessage::ReviewGet { tab_id: tab.id.clone(), scope: scope.clone() }),
+            (View::File(_), Some(file)) => {
+                self.panel.stage = rune_kit::StageZoom::default();
+                self.tell(ClientMessage::FileRead { project: tab.project.clone(), path: file.path.clone() });
             }
-            None => {
-                self.panel.file_shown = None;
-                let wanted = (tab.id.clone(), Comet::scope(&tab).to_owned(), tab.project.clone());
-                if self.panel.asked.as_ref() != Some(&wanted) {
-                    self.tell(ClientMessage::ReviewGet { tab_id: wanted.0.clone(), scope: wanted.1.clone() });
-                    self.panel.asked = Some(wanted);
-                }
-            }
+            _ => {}
         }
+        self.panel.shown = Some(shown);
+    }
+
+    #[cfg(test)]
+    pub fn has_review(&self, tab: &str) -> bool {
+        self.panel.reviews.contains_key(tab)
     }
 
     /// Opens or closes the active tab's view pane, as ⌘\\ does.
@@ -192,19 +211,9 @@ impl Comet {
 
     /// Opens the tab's pane on Review, comparing with `scope`, as the user asks. Settings close, so the pane shows.
     pub fn open_review(&mut self, tab: &str, scope: &str) {
-        self.edit(|w| w.settings_page = None);
-        self.review_in_pane(tab, scope);
-    }
-
-    /// Brings Review to the front of the tab's pane, comparing with `scope`, and opens the pane.
-    fn review_in_pane(&mut self, tab: &str, scope: &str) {
-        let scope = scope.to_owned();
         self.edit(|w| {
-            w.change_tab(tab, |t| {
-                t.panel_open = Some(true);
-                t.panel_active = None;
-                t.review_scope = Some(scope);
-            });
+            w.settings_page = None;
+            review_in_pane(w, tab, scope);
         });
     }
 
@@ -214,7 +223,7 @@ impl Comet {
     pub fn show_review(&mut self, tab: &str, scope: &str, path: Option<String>) {
         self.panel.revealing = path.map(|path| Revealing { tab: tab.to_owned(), scope: scope.to_owned(), path, read: false });
         self.review_stale(tab);
-        self.review_in_pane(tab, scope);
+        self.edit(|w| review_in_pane(w, tab, scope));
     }
 
     /// Scrolls Review to the file an agent opened, once Review has read it, unfolding it if Review folded
@@ -248,7 +257,7 @@ impl Comet {
         let pressed = self.panel.finding.as_ref().is_some_and(|f| f.project == project && f.path == path);
         let Some(finding) = self.panel.finding.take_if(|_| pressed) else { return };
         // A press reads the file again, so a file made since its tab said it was missing shows.
-        self.panel.file_shown = None;
+        self.panel.shown = None;
         self.open_file(&finding.tab, file, finding.line);
     }
 
@@ -268,7 +277,21 @@ impl Comet {
     }
 }
 
+/// Brings Review to the front of the tab's pane, comparing with `scope`, and opens the pane.
+fn review_in_pane(w: &mut Workspace, tab: &str, scope: &str) {
+    w.change_tab(tab, |t| {
+        t.panel_open = Some(true);
+        t.panel_active = None;
+        t.review_scope = Some(scope.to_owned());
+    });
+}
+
 impl Panel {
+    pub fn forget_tab(&mut self, tab: &str) {
+        self.shown.take_if(|shown| shown.tab == tab);
+        self.reviews.remove(tab);
+    }
+
     /// How diffs draw, in Review and in plugin views alike.
     pub fn diff_mode(&self) -> DiffMode {
         if self.split { DiffMode::Split } else { DiffMode::Unified }

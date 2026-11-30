@@ -40,7 +40,7 @@ pub fn start_screen(s: &Comet, tab: &TabInfo, lane: Option<Lane>, window: Option
     col().key(format!("start-{}", tab.id)).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).pt(TOP * height).pb(24.0).child(crate::thread_view::in_lane(content, lane))
 }
 
-/// Moves this tab to another project. Its thread has not started, so nothing is lost.
+/// The menu that moves this tab to another project. Its thread has not started, so nothing is lost.
 fn project_switcher(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
     let name = shell::project_label(s, &tab.project);
     let home = s.projects.home(&tab.project).to_owned();
@@ -60,7 +60,6 @@ fn project_switcher(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> E
     let mut menu = Menu::new("project-menu").trigger(trigger).open(s.start.project_menu).placement(Placement::BottomStart).gutter(8.0).min_width(280.0).group_label("Projects").on_close(|s: &mut Comet| s.start.project_menu = false);
     for project in &s.workspace.recent {
         let (id, dir) = (tab.id.clone(), project.clone());
-        // Each project with its mark.
         menu = menu.item(MenuItem::new(s.account.project_label(project)).lead(shell::project_mark(s, project, k)).checked(*project == home).on_select(move |s: &mut Comet| {
             let dir = dir.clone();
             s.move_tab(&id, dir);
@@ -96,7 +95,6 @@ fn recent_threads(s: &Comet, tab: &TabInfo, k: &Kit) -> Option<El> {
         let other = thread.branch.as_deref().filter(|b| Some(*b) != current).map(|b| {
             row().gap(4.0).items_center().child(icon(&ic::BRANCH, crate::icons::SIZE).color(k.c.text_faint)).child(text(b.to_owned()).font(crate::theme::text(12.0)).color(k.c.text_faint))
         });
-        // A thread from another checkout of the repo names its folder.
         let elsewhere = (thread.project != s.projects.home(&tab.project)).then(|| {
             row().gap(4.0).items_center().child(icon(&ic::OUTLINE_WORKTREE, crate::icons::SIZE).color(k.c.text_faint)).child(text(format::project_name(&thread.project).to_owned()).font(crate::theme::text(12.0)).color(k.c.text_faint))
         });

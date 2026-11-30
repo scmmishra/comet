@@ -93,7 +93,7 @@ pub fn apply_ops(nodes: &mut HashMap<u64, Node>, ops: &[UiOp]) {
 pub struct Plugins {
     nodes: HashMap<String, HashMap<u64, Node>>,
     pub layouts: HashMap<String, TabLayout>,
-    /// Tabs whose layout was asked for, so each asks once.
+    /// Open tabs whose layout was asked for, so each asks once while it is open.
     asked: HashSet<String>,
     /// Each plugin text field's text, and the value it last heard from the plugin or sent to it.
     inputs: HashMap<(String, u64), (TextEdit, String)>,
@@ -133,6 +133,11 @@ impl Plugins {
             nodes.clear();
         }
         apply_ops(nodes, ops);
+    }
+
+    pub fn forget_tab(&mut self, tab: &str) {
+        self.asked.remove(tab);
+        self.layouts.remove(tab);
     }
 
     /// Diffs draw as Review's do, unified or split.

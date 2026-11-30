@@ -21,7 +21,7 @@ enum NewWorktree {
 
 #[derive(Default)]
 pub struct Worktrees {
-    /// Tabs that start their thread in a new worktree, until they moved there.
+    /// Tabs whose thread starts in a new worktree, until the thread starts or the tab picks another checkout.
     new: HashMap<String, NewWorktree>,
     /// Whether the start screen's checkout menu is open.
     menu: bool,
@@ -61,13 +61,11 @@ impl Worktrees {
 }
 
 impl Comet {
-    /// A message came back, since its worktree could not be made. Sending it again asks for the worktree again,
-    /// unless a thread started in the tab meanwhile.
-    pub fn unsent(&mut self, tab: &str, text: String, images: Vec<ImageAttachment>) {
+    /// A message came back. Sending it again asks for a worktree when the message did and the tab got none.
+    pub fn unsent(&mut self, tab: &str, text: String, images: Vec<ImageAttachment>, new_worktree: bool) {
         self.drafts.put_before(tab, &text, &images);
-        if self.threads.started(tab) {
-            self.worktrees.settled(tab);
-        } else {
+        self.worktrees.settled(tab);
+        if new_worktree && !self.threads.started(tab) {
             self.worktrees.new.insert(tab.to_owned(), NewWorktree::Chosen);
         }
     }
@@ -216,7 +214,6 @@ mod tests {
         s.workspace.tab(tab).unwrap().project.clone()
     }
 
-    /// The message types the app sent.
     fn sent(s: &Comet) -> Vec<String> {
         s.sent().iter().map(|m| m["type"].as_str().unwrap().to_owned()).collect()
     }
@@ -254,7 +251,7 @@ mod tests {
         s.drafts.put_after("t", "And docs", &[]);
         s.receive(Event::Message(CoreMessage::Error { message: "Something else failed".into(), detail: None })).unwrap();
         assert!(s.worktrees.making("t"));
-        s.receive(Event::Message(CoreMessage::SessionUnsent { tab_id: "t".into(), text: "Add tests".into(), images: vec![] })).unwrap();
+        s.receive(Event::Message(CoreMessage::SessionUnsent { tab_id: "t".into(), text: "Add tests".into(), images: vec![], new_worktree: true })).unwrap();
         assert_eq!(s.drafts.text("t"), "Add tests\n\nAnd docs", "what the user typed meanwhile stays after it");
         assert_eq!(project(&s, "t"), "/code/web");
         let _ = s.sent();
@@ -281,7 +278,19 @@ mod tests {
         s.pick_checkout("t", None);
         s.send_message("t", "Add tests".into(), vec![], false);
         s.receive(Event::Message(CoreMessage::ThreadSession { tab_id: "t".into(), session_id: Some("s1".into()), agent: Some("claude".into()) })).unwrap();
-        s.receive(Event::Message(CoreMessage::SessionUnsent { tab_id: "t".into(), text: "Add tests".into(), images: vec![] })).unwrap();
+        s.receive(Event::Message(CoreMessage::SessionUnsent { tab_id: "t".into(), text: "Add tests".into(), images: vec![], new_worktree: true })).unwrap();
+        let _ = s.sent();
+        s.send_message("t", "Add tests".into(), vec![], false);
+        assert_eq!(s.sent(), [serde_json::json!({ "type": "session.send", "tabId": "t", "text": "Add tests" })]);
+    }
+
+    #[test]
+    fn a_message_that_comes_back_after_its_tab_moved_asks_for_no_second_worktree() {
+        let mut s = comet();
+        s.pick_checkout("t", None);
+        s.send_message("t", "Add tests".into(), vec![], false);
+        s.receive(Event::Message(CoreMessage::TabMoved { tab_id: "t".into(), project: "/w/add-tests".into() })).unwrap();
+        s.receive(Event::Message(CoreMessage::SessionUnsent { tab_id: "t".into(), text: "Add tests".into(), images: vec![], new_worktree: false })).unwrap();
         let _ = s.sent();
         s.send_message("t", "Add tests".into(), vec![], false);
         assert_eq!(s.sent(), [serde_json::json!({ "type": "session.send", "tabId": "t", "text": "Add tests" })]);

@@ -92,6 +92,7 @@ impl FollowUp {
 /// Each tab's unsent message, what the user gave the agent's open questions, and when Escape was last pressed.
 #[derive(Default)]
 pub struct Drafts {
+    file: Option<std::path::PathBuf>,
     by_tab: HashMap<String, TextEdit>,
     escaped_at: Option<Instant>,
     /// By request id. They last while the app runs.
@@ -120,16 +121,18 @@ pub struct Drafts {
 }
 
 impl Drafts {
-    /// The drafts saved by an earlier run. A missing or broken file gives none.
+    /// The drafts saved by an earlier run, and their file, which the drafts are saved to from here on. A missing
+    /// or broken file gives none. Drafts made otherwise, as in a headless run or a test, are never saved.
     pub fn load() -> Drafts {
-        let saved: HashMap<String, String> = std::fs::read_to_string(crate::instance::home().join(DRAFTS_FILE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        Drafts { by_tab: saved.into_iter().map(|(tab, text)| (tab, TextEdit::new(text))).collect(), ..Drafts::default() }
+        let file = crate::instance::home().join(DRAFTS_FILE);
+        let saved: HashMap<String, String> = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        Drafts { by_tab: saved.into_iter().map(|(tab, text)| (tab, TextEdit::new(text))).collect(), file: Some(file), ..Drafts::default() }
     }
 
     /// Writes the drafts of open tabs, through a temporary file so a crash never leaves a broken one.
     fn save(&self, open: &[String]) {
+        let Some(path) = &self.file else { return };
         let texts: HashMap<&String, &String> = self.by_tab.iter().filter(|(tab, e)| open.contains(tab) && !e.text.is_empty()).map(|(tab, e)| (tab, &e.text)).collect();
-        let path = crate::instance::home().join(DRAFTS_FILE);
         let temporary = path.with_extension("json.tmp");
         // Drafts are a convenience. If the disk refuses them, they last until the app quits.
         if std::fs::write(&temporary, serde_json::to_string(&texts).unwrap_or_default()).is_ok() {
@@ -340,7 +343,6 @@ impl Comet {
         edit.set_caret(caret);
     }
 
-    /// Arrow keys move through the list, Enter and Tab pick, and Escape closes it. Other keys edit.
     /// The trigger the caret is in now, as `listed` records it.
     fn listing(&self, tab: &str) -> Option<(String, usize, String)> {
         self.trigger(tab).map(|t| (tab.to_owned(), t.start, t.query))
@@ -351,6 +353,7 @@ impl Comet {
         if self.drafts.listed == self.listing(tab) { self.drafts.active } else { 0 }
     }
 
+    /// Arrow keys move through the list, Enter and Tab pick, and Escape closes it. Other keys edit.
     fn list_key(&mut self, tab: &str, key: &Key) -> bool {
         let count = self.suggestions(tab).len();
         if count == 0 {
@@ -556,7 +559,7 @@ fn suggestion_list(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
     )
 }
 
-/// Asks the core for what the list needs as the user types, and saves the drafts after a pause.
+/// Asks the core for what the list needs as the user types, saves the drafts after a pause, and focuses a composer that just appeared.
 pub fn poll(s: &mut Comet, tx: &mut rune::Tx) -> bool {
     if let Some(wait) = sync(s) {
         tx.wake_after(wait);
@@ -1070,7 +1073,6 @@ mod tests {
     fn a_file_mention_asks_the_core_and_picks_a_path() {
         let mut s = comet();
         type_focused(&mut s, "look at @log");
-        s.drafts.edited_at = None;
         sync(&mut s);
         let sent = s.sent();
         assert!(sent.iter().any(|m| m["type"] == "files.search" && m["query"] == "log" && m["project"] == "/code/x"));

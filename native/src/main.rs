@@ -83,7 +83,7 @@ const COMMANDS: &[Command] = &[
 /// does not export, so this follows it: these flags always run headless, and a script, trace or frame
 /// log runs headless unless `--native` asks for a window.
 fn headless() -> bool {
-    const ALWAYS: [&str; 7] = ["--snap", "--tree", "--html", "--video", "--strip", "--list-scenes", "--first-pixels"];
+    const ALWAYS: [&str; 9] = ["--snap", "--tree", "--html", "--video", "--strip", "--list-scenes", "--first-pixels", "--help", "-h"];
     const UNLESS_NATIVE: [&str; 5] = ["--script", "--trace", "--frames", "--duration", "--out"];
     let args: Vec<String> = std::env::args().collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
@@ -118,7 +118,7 @@ fn main() {
         ..AppSpec::new("Comet", (1280.0, 820.0), Comet::default, shell::view)
     })
     .init(move || {
-        let mut comet = Comet::new(state.clone());
+        let mut comet = Comet::new(state.clone(), if headless { composer::Drafts::default() } else { composer::Drafts::load() });
         // A Comet run from the repo opens the folder `COMET_DIR` names, as `COMET_DIR=<folder> mise run dev` does.
         if let Some(dir) = opening::folder_from_env() {
             comet.open_asked(dir, None);

@@ -69,7 +69,6 @@ impl Thread {
         })
     }
 
-    /// The revision of the item with this id, or 0 before it arrives.
     /// The latest turn's changed files, whose box opens Review on the turn.
     pub fn latest_changes(&self) -> Option<&str> {
         self.items.iter().rev().find_map(|item| match item {
@@ -85,6 +84,7 @@ impl Thread {
         new
     }
 
+    /// The revision of the item with this id, or 0 before it arrives.
     pub fn revision(&self, id: &str) -> u64 {
         self.index.get(id).map_or(0, |&i| self.revisions[i])
     }
@@ -270,7 +270,6 @@ impl Threads {
         }
     }
 
-    /// Drops the threads of tabs that are gone.
     pub fn keep(&mut self, open: impl Fn(&str) -> bool) {
         self.by_tab.retain(|id, _| open(id));
     }

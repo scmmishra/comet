@@ -53,16 +53,36 @@ pub enum CoreState {
     Failed(String),
 }
 
-/// The tabs, which every part of the app reads and only `Comet::edit` changes. No other module reaches the
-/// field, so no change goes unsaved.
+/// The tabs, which every part of the app reads. Another module changes them through `Comet::edit`, which
+/// saves them, since neither field is open to it.
 #[derive(Default)]
-pub struct Tabs(Workspace);
+pub struct Tabs {
+    list: Workspace,
+    /// The tabs and the active one as the core has them. None until the saved tabs are back: a save before
+    /// then would overwrite them.
+    saved: Option<(Vec<TabInfo>, Option<String>)>,
+}
+
+impl Tabs {
+    /// Whether the saved tabs have arrived from the core.
+    pub fn restored(&self) -> bool {
+        self.saved.is_some()
+    }
+
+    /// The save the core needs, when the tabs changed since the last one.
+    fn unsaved(&mut self) -> Option<ClientMessage> {
+        let Workspace { tabs, active, .. } = &self.list;
+        let saved = self.saved.as_mut().filter(|(had, front)| had != tabs || front != active)?;
+        *saved = (tabs.clone(), active.clone());
+        Some(ClientMessage::TabsSave { tabs: tabs.clone(), active: active.clone() })
+    }
+}
 
 impl std::ops::Deref for Tabs {
     type Target = Workspace;
 
     fn deref(&self) -> &Workspace {
-        &self.0
+        &self.list
     }
 }
 
@@ -109,8 +129,8 @@ pub struct Comet {
 }
 
 impl Comet {
-    pub fn new(core: Core) -> Comet {
-        Comet { core, drafts: Drafts::load(), ..Comet::default() }
+    pub fn new(core: Core, drafts: Drafts) -> Comet {
+        Comet { core, drafts, ..Comet::default() }
     }
 
     /// Takes what the core said. An empty window with no project needs a folder, which the caller asks for.
@@ -147,15 +167,43 @@ impl Comet {
 
     /// Changes the tabs, then saves them and reads what the tab in front shows now. The core hears of a tab
     /// before any message that names it.
-    pub fn edit<R>(&mut self, change: impl FnOnce(&mut Workspace) -> R) -> R {
-        let changed = change(&mut self.workspace.0);
-        self.settle();
-        changed
+    pub fn edit(&mut self, change: impl FnOnce(&mut Workspace)) {
+        self.change(|tabs| change(&mut tabs.list));
     }
 
-    /// Saves the tabs and reads what the tab in front shows, where either is behind.
+    /// Takes the tabs the core has, in place of any it could not take. Nothing in them waits to be saved.
+    pub fn take_tabs(&mut self, tabs: Vec<TabInfo>, active: Option<String>) {
+        self.change(|all| {
+            all.list.restore(tabs, active);
+            all.saved = Some((all.list.tabs.clone(), all.list.active.clone()));
+        });
+    }
+
+    fn change(&mut self, change: impl FnOnce(&mut Tabs)) {
+        let mut gone: Vec<String> = self.workspace.tabs.iter().map(|t| t.id.clone()).collect();
+        change(&mut self.workspace);
+        gone.retain(|id| self.workspace.tab(id).is_none());
+        for id in gone {
+            self.forget_tab(&id);
+        }
+        self.keep_threads();
+        self.settle();
+    }
+
+    /// Drops what a closed tab showed, which the core dropped too. Its draft and its choice of a new worktree stay,
+    /// for when the tab reopens.
+    fn forget_tab(&mut self, id: &str) {
+        self.plugins.forget_tab(id);
+        self.panel.forget_tab(id);
+    }
+
+    fn keep_threads(&mut self) {
+        let workspace = &self.workspace;
+        self.threads.keep(|id| workspace.tab(id).is_some());
+    }
+
     fn settle(&mut self) {
-        if let Some(save) = self.workspace.0.unsaved() {
+        if let Some(save) = self.workspace.unsaved() {
             self.tell(save);
         }
         self.sync_start();
@@ -173,11 +221,9 @@ impl Comet {
         match message {
             CoreMessage::Settings { settings } => self.account.settings = Some(settings),
             CoreMessage::Agents { agents } => self.account.agents = agents,
-            CoreMessage::Recent { projects } => self.workspace.0.recent = projects,
+            CoreMessage::Recent { projects } => self.workspace.list.recent = projects,
             CoreMessage::Widths { widths } => self.panes.restore(widths),
-            CoreMessage::Tabs { tabs, active } => {
-                result = self.restore_tabs(tabs, active);
-            }
+            CoreMessage::Tabs { tabs, active } => result = self.restore_tabs(tabs, active),
             CoreMessage::TabReopened { tab, index } => self.edit(|w| w.reopened(tab, index)),
             CoreMessage::TabTitle { tab_id, title } => self.edit(|w| w.name_tab(&tab_id, &title)),
             CoreMessage::ThreadSession { tab_id, session_id, agent } => {
@@ -192,7 +238,7 @@ impl Comet {
             }
             CoreMessage::ThreadForked { tab_id, agent, thread_id, title } => self.open_fork(&tab_id, &agent, &thread_id, &title),
             CoreMessage::ThreadBranch { tab_id, branch } => self.threads.get_mut(&tab_id).branch = branch,
-            CoreMessage::SessionUnsent { tab_id, text, images } => self.unsent(&tab_id, text, images),
+            CoreMessage::SessionUnsent { tab_id, text, images, new_worktree } => self.unsent(&tab_id, text, images, new_worktree),
             CoreMessage::WorktreeRemoved { tab_id } => result = self.close_tab(&tab_id),
             CoreMessage::TabMoved { tab_id, project } => self.tab_moved(&tab_id, project),
             CoreMessage::SessionHistory { tab_id, items, context } => {
@@ -244,8 +290,8 @@ impl Comet {
             CoreMessage::Plugins { plugins } => self.take_plugins(plugins),
             CoreMessage::Other => {}
         }
-        let workspace = &self.workspace;
-        self.threads.keep(|id| workspace.tab(id).is_some());
+        // A message about a tab that just closed may still come, and makes it a thread again.
+        self.keep_threads();
         // What the message changed besides the tabs, such as a plugin's panels, may need a read too.
         self.settle();
         result
@@ -301,7 +347,6 @@ pub fn open_folder(tx: &mut Tx) {
     });
 }
 
-/// What the menus run.
 pub mod commands {
     use super::*;
 
@@ -376,7 +421,8 @@ pub mod commands {
 }
 
 /// Follows what was typed, focused and timed since the last frame, and ticks the clock each second while
-/// something with a timer runs. A still window draws no frames, so nothing here may be needed for a press to work.
+/// something with a timer runs. Rune runs a press after this, and may draw no frame after it, so nothing a press
+/// needs may wait for the next call.
 pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     s.sync_palette();
     s.sync_plugin_inputs();
@@ -397,7 +443,6 @@ pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     ticked || composed
 }
 
-/// Takes toasts down when their time is up.
 fn toasts_poll(s: &mut Comet, tx: &mut Tx) -> bool {
     let (changed, next) = s.toasts.expire();
     if let Some(next) = next {
@@ -644,8 +689,6 @@ fn thread_composer(s: &Comet, tab: &TabInfo, lane: Option<crate::cards::Lane>, k
     thread_view::in_lane(col().w_full().pt(6.0).pb(16.0).children(now).child(composer::composer(s, tab, composer::ListAt::Above, k, layer)), lane)
 }
 
-/// A project's mark: the icon Settings chose, on its own, else
-/// the initial on a tile in the project's colour.
 /// A project's name as the user set it. A folder in a worktree takes its repo's.
 pub fn project_label(s: &Comet, project: &str) -> String {
     s.account.project_label(s.projects.home(project))

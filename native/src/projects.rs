@@ -49,7 +49,7 @@ impl Projects {
         self.get(dir).and_then(|p| p.space.as_ref()).and_then(|s| s.worktree.as_ref()).map_or(dir, |w| w.main.as_str())
     }
 
-    /// Takes one part the core read. Parts the app does not show yet are left out.
+    /// Takes one part the core read.
     pub fn read(&mut self, dir: String, part: &str, value: Value) {
         let project = self.by_dir.entry(dir).or_default();
         match part {

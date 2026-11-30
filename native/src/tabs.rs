@@ -1,7 +1,7 @@
 //! What the user does with tabs and the threads in them: opening, closing and moving a tab, and continuing a
 //! thread in one. The tabs themselves live in `workspace.rs`.
 
-use crate::account::{Account, DEFAULT_MODEL};
+use crate::account::DEFAULT_MODEL;
 use crate::ids;
 use crate::models::permission_for;
 use crate::protocol::{ClientMessage, TabInfo, ThreadSummary};
@@ -20,8 +20,8 @@ pub type Asked = (String, Option<String>);
 impl Comet {
     /// A tab in `project`, not open yet. Its thread starts on the default agent, with that agent's default run
     /// settings.
-    pub fn new_tab(&self, project: String) -> TabInfo {
-        let mut tab = TabInfo {
+    fn first_tab(&self, project: String) -> TabInfo {
+        let tab = TabInfo {
             id: ids::uuid(),
             title: NEW_TAB_TITLE.into(),
             project,
@@ -33,18 +33,35 @@ impl Comet {
             permission_mode: String::new(),
             files: vec![], panel_active: None, review_scope: None, panel_open: None, rest: Map::new(),
         };
-        run_on(&mut tab, self.account.default_agent(), &self.account);
-        // A new tab keeps the speed of the tab in front, when both run the same agent on a model that has it.
+        self.on_agent(tab, self.account.default_agent())
+    }
+
+    /// A tab in `project`, not open yet, which keeps the speed of the tab in front when both run the same agent
+    /// on a model that has it.
+    pub fn new_tab(&self, project: String) -> TabInfo {
+        let mut tab = self.first_tab(project);
         tab.fast = self.workspace.active_tab().filter(|t| t.agent == tab.agent).and_then(|t| t.fast).filter(|_| self.account.model(&tab.agent, &tab.model).is_some_and(|m| m.fast));
         tab
     }
 
+    /// A tab on another agent, with the model, effort and permission mode a new tab starts that agent with. Fast
+    /// mode goes, since it belongs to the model the tab ran before.
+    pub fn on_agent(&self, mut tab: TabInfo, agent: &str) -> TabInfo {
+        let defaults = self.account.defaults(agent);
+        let model = defaults.map_or(DEFAULT_MODEL, |d| d.model.as_str());
+        let option = self.account.model(agent, model);
+        tab.agent = agent.to_owned();
+        tab.model = model.to_owned();
+        tab.effort = defaults.and_then(|d| d.effort.clone()).filter(|e| option.is_none_or(|o| o.efforts.contains(e)));
+        tab.fast = None;
+        tab.permission_mode = permission_for(option, defaults.map_or("default", |d| d.permission_mode.as_str()));
+        tab
+    }
+
     /// Opens a tab in `project` and brings it to the front.
-    pub fn open_tab(&mut self, place: Place, project: String) -> String {
+    pub fn open_tab(&mut self, place: Place, project: String) {
         let tab = self.new_tab(project);
-        let id = tab.id.clone();
         self.edit(|w| w.insert(place, tab));
-        id
     }
 
     /// Opens a tab for a new session, in the main checkout of the project the window works in, even when the tab
@@ -61,8 +78,8 @@ impl Comet {
 
     /// Closes a tab. A window keeps at least one, so the last tab gives way to one in the most recent project.
     pub fn close_tab(&mut self, id: &str) -> Result<(), NeedsFolder> {
-        let last = self.workspace.tabs.iter().all(|t| t.id == id);
-        let next = self.workspace.recent.first().filter(|_| last).map(|dir| self.new_tab(dir.clone()));
+        let last = matches!(&self.workspace.tabs[..], [only] if only.id == id);
+        let next = self.workspace.recent.first().filter(|_| last).map(|dir| self.first_tab(dir.clone()));
         let needs_folder = last && next.is_none();
         self.edit(|w| {
             w.close_tab(id);
@@ -84,7 +101,7 @@ impl Comet {
     /// a tab in the most recent project.
     pub fn restore_tabs(&mut self, tabs: Vec<TabInfo>, active: Option<String>) -> Result<(), NeedsFolder> {
         self.forget_layouts();
-        self.edit(|w| w.restore(tabs, active));
+        self.take_tabs(tabs, active);
         for (dir, prompt) in std::mem::take(&mut self.asked) {
             self.open_asked(dir, prompt);
         }
@@ -103,16 +120,18 @@ impl Comet {
             self.asked.push((dir, prompt));
             return;
         }
-        let tab = self.open_tab(Place::End, dir);
+        let tab = self.new_tab(dir);
+        let id = tab.id.clone();
+        self.edit(|w| w.insert(Place::End, tab));
         if let Some(prompt) = prompt {
-            self.send_typed(&tab, prompt, Vec::new(), false);
+            self.send_typed(&id, prompt, Vec::new(), false);
         }
     }
 
     /// Moves a tab to another agent, on that agent's default run settings. The core starts its thread there.
     pub fn set_agent(&mut self, id: &str, agent: &str) {
-        let Some(mut tab) = self.workspace.tab(id).cloned() else { return };
-        run_on(&mut tab, agent, &self.account);
+        let Some(tab) = self.workspace.tab(id).cloned() else { return };
+        let tab = self.on_agent(tab, agent);
         self.edit(|w| w.change_tab(id, |t| *t = tab));
     }
 
@@ -124,7 +143,6 @@ impl Comet {
         }
     }
 
-    /// The core moved a tab to another folder.
     pub fn tab_moved(&mut self, tab: &str, project: String) {
         self.worktrees.moved(tab);
         self.edit(|w| w.change_tab(tab, |t| t.project = project));
@@ -149,14 +167,14 @@ impl Comet {
     pub fn open_fork(&mut self, from: &str, agent: &str, thread: &str, title: &str) {
         let Some(project) = self.workspace.tab(from).map(|t| t.project.clone()) else { return };
         let tab = self.new_tab(project);
-        self.continue_in(tab, Place::Next, agent, thread, title);
+        self.continue_in(tab, Place::After(from.to_owned()), agent, thread, title);
     }
 
     /// Continues a saved thread in a tab that has not started one, on the agent it ran on. A tab that is not
     /// open yet opens at `place`.
-    fn continue_in(&mut self, mut tab: TabInfo, place: Place, agent: &str, thread: &str, title: &str) {
+    fn continue_in(&mut self, tab: TabInfo, place: Place, agent: &str, thread: &str, title: &str) {
         let id = tab.id.clone();
-        run_on(&mut tab, agent, &self.account);
+        let tab = self.on_agent(tab, agent);
         self.edit(|w| {
             if w.tab(&id).is_some() {
                 w.change_tab(&id, |t| *t = tab);
@@ -174,19 +192,6 @@ impl Comet {
         let runs = |t: &&TabInfo| t.agent == thread.agent && self.threads.get(&t.id).is_some_and(|open| open.session_id.as_ref() == Some(&thread.id));
         self.workspace.tabs.iter().find(runs)
     }
-}
-
-/// Puts a tab on an agent, with the model, effort and permission mode a new tab starts that agent with.
-/// Fast mode goes, since it belongs to the model the tab ran before.
-fn run_on(tab: &mut TabInfo, agent: &str, account: &Account) {
-    let defaults = account.defaults(agent);
-    let model = defaults.map_or(DEFAULT_MODEL, |d| d.model.as_str());
-    let option = account.model(agent, model);
-    tab.agent = agent.to_owned();
-    tab.model = model.to_owned();
-    tab.effort = defaults.and_then(|d| d.effort.clone()).filter(|e| option.is_none_or(|o| o.efforts.contains(e)));
-    tab.fast = None;
-    tab.permission_mode = permission_for(option, defaults.map_or("default", |d| d.permission_mode.as_str()));
 }
 
 #[cfg(test)]
@@ -322,6 +327,109 @@ mod tests {
     }
 
     #[test]
+    fn nothing_saves_before_the_tabs_are_back() {
+        let mut s = Comet::default();
+        s.edit(|w| w.settings_page = Some("providers".into()));
+        s.open_tab(Place::End, "/code/web".into());
+        assert!(s.sent().iter().all(|m| m["type"] != "tabs.save"));
+        hear(&mut s, CoreMessage::Tabs { tabs: vec![TabInfo::test("a", "/code/web")], active: None });
+        assert!(s.sent().iter().all(|m| m["type"] != "tabs.save"), "the core has what it sent");
+    }
+
+    #[test]
+    fn a_fork_opens_after_the_tab_it_came_from_whichever_is_in_front() {
+        let mut s = comet(&[("a", "/code/web"), ("b", "/code/api"), ("c", "/code/api")]);
+        s.edit(|w| w.show_tab("c"));
+        s.open_fork("a", "codex", "s2", "Fork");
+        assert_eq!(s.workspace.tabs.iter().position(|t| t.title == "Fork"), Some(1));
+        assert_eq!(s.workspace.active_tab().map(|t| (t.title.as_str(), t.agent.as_str())), Some(("Fork", "codex")));
+    }
+
+    #[test]
+    fn a_new_tab_keeps_the_speed_of_the_tab_in_front_and_the_one_in_place_of_the_last_does_not() {
+        let mut s = comet(&[("a", "/code/web")]);
+        let model = json!({ "value": "default", "label": "Default", "description": "", "efforts": [], "fast": true, "permissionModes": ["default"] });
+        let agents = json!({ "type": "agents", "agents": [{ "id": "claude", "name": "Claude Code", "state": "ready", "models": [model], "features": [] }] });
+        hear(&mut s, serde_json::from_value(agents).unwrap());
+        s.edit(|w| w.change_tab("a", |t| t.fast = Some(true)));
+        assert_eq!(s.new_tab("/code/api".into()).fast, Some(true));
+        s.close_tab("a").unwrap();
+        assert_eq!(s.workspace.active_tab().unwrap().fast, None);
+    }
+
+    #[test]
+    fn closing_a_tab_that_is_gone_does_nothing_and_the_last_one_needs_a_folder_without_a_recent_one() {
+        let mut s = comet(&[("a", "/code/web")]);
+        hear(&mut s, CoreMessage::Recent { projects: vec![] });
+        assert_eq!(s.close_tab("a"), Err(NeedsFolder));
+        hear(&mut s, CoreMessage::Recent { projects: vec!["/code/recent".into()] });
+        assert_eq!(s.close_tab("a"), Ok(()));
+        assert!(s.workspace.tabs.is_empty(), "nobody asked for a tab");
+        let mut s = comet(&[("a", "/code/web")]);
+        s.close_tab("gone").unwrap();
+        assert_eq!(projects(&s), ["/code/web"]);
+    }
+
+    #[test]
+    fn a_reopened_tab_asks_for_its_layout_and_its_review_again() {
+        let mut s = comet(&[("a", "/code/web"), ("b", "/code/api")]);
+        s.edit(|w| w.set_panel_open("b", true));
+        s.edit(|w| w.show_tab("b"));
+        let tab = s.workspace.tab("b").unwrap().clone();
+        s.pick_checkout("b", None);
+        s.take_review("b".into(), "thread".into(), vec![]);
+        s.close_tab("b").unwrap();
+        assert!(!s.has_review("b"));
+        assert!(s.worktrees.take_new("b"), "the draft comes back with the choice made for it");
+        let _ = s.sent();
+        hear(&mut s, CoreMessage::TabReopened { tab, index: 1 });
+        let sent = s.sent();
+        for kind in ["layout.get", "review.get"] {
+            assert!(sent.iter().any(|m| m["type"] == kind && m["tabId"] == "b"), "{kind}");
+        }
+    }
+
+    #[test]
+    fn the_pane_reads_again_when_another_thread_or_folder_is_behind_it() {
+        let mut s = comet(&[("a", "/code/web")]);
+        s.edit(|w| w.set_panel_open("a", true));
+        let _ = s.sent();
+        hear(&mut s, CoreMessage::ThreadSession { tab_id: "a".into(), session_id: Some("s1".into()), agent: Some("claude".into()) });
+        assert!(s.sent().iter().any(|m| m["type"] == "review.get"), "Review shows the thread that resumed");
+        s.open_file("a", "/code/web/x.rs", None);
+        let _ = s.sent();
+        hear(&mut s, CoreMessage::ThreadSession { tab_id: "a".into(), session_id: Some("s2".into()), agent: Some("claude".into()) });
+        assert!(s.sent().iter().all(|m| m["type"] != "file.read"), "a file is the same whichever thread shows it");
+        hear(&mut s, CoreMessage::TabMoved { tab_id: "a".into(), project: "/w/web".into() });
+        assert!(s.sent().iter().any(|m| m["type"] == "file.read" && m["project"] == "/w/web"), "a file reads in the folder the tab moved to");
+    }
+
+    #[test]
+    fn what_opens_a_tab_or_a_pane_closes_settings() {
+        let opens: [fn(&mut Comet); 4] = [|s| s.edit(|w| w.set_panel_open("a", true)), |s| s.close_tab("b").unwrap(), |s| s.open_tab(Place::End, "/code/x".into()), |s| s.open_review("a", "git")];
+        for open in opens {
+            let mut s = comet(&[("a", "/code/web"), ("b", "/code/api")]);
+            s.open_settings("providers");
+            open(&mut s);
+            assert_eq!(s.workspace.settings_page, None);
+        }
+        let mut s = comet(&[("a", "/code/web")]);
+        s.open_settings("providers");
+        s.close_settings();
+        assert_eq!(s.workspace.settings_page, None);
+    }
+
+    #[test]
+    fn a_plugin_s_panel_leaves_a_pane_the_user_closed_shut() {
+        let mut s = comet(&[("a", "/code/web"), ("b", "/code/web")]);
+        s.edit(|w| w.set_panel_open("a", false));
+        for (tab, open) in [("a", Some(false)), ("b", Some(true))] {
+            s.panel_shown(tab, "support.conversation");
+            assert_eq!(s.workspace.tab(tab).unwrap().panel_open, open);
+        }
+    }
+
+    #[test]
     fn a_change_saves_and_reads_at_once_and_only_once() {
         let mut s = comet(&[("a", "/code/web"), ("b", "/code/api")]);
         s.edit(|_| {});
@@ -344,10 +452,14 @@ mod tests {
         assert!(s.sent().iter().any(|m| m["type"] == "review.get"));
         hear(&mut s, CoreMessage::TabMoved { tab_id: "a".into(), project: "/w/web".into() });
         assert!(s.sent().iter().any(|m| m["type"] == "review.get"), "Review shows the folder the tab moved to");
+        s.edit(|w| w.set_panel_open("a", false));
+        s.edit(|w| w.set_panel_open("a", true));
+        assert!(s.sent().iter().any(|m| m["type"] == "review.get"), "and again as the pane opens");
         start(&mut s, "b", "s1");
         s.close_tab("b").unwrap();
-        hear(&mut s, CoreMessage::Recent { projects: vec![] });
-        assert!(s.threads.get("b").is_none());
+        assert!(s.threads.get("b").is_none(), "a reopened tab shows nothing from before");
+        hear(&mut s, CoreMessage::ThreadSession { tab_id: "b".into(), session_id: Some("s1".into()), agent: None });
+        assert!(s.threads.get("b").is_none(), "nor what was still on its way");
     }
 
     #[test]

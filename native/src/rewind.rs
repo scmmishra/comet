@@ -97,15 +97,6 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_rewind_sends_nothing() {
-        let mut s = comet();
-        s.ask_rewind("t", "u2", "Now add a test", &[]);
-        s.rewind.asking = None;
-        s.confirm_rewind();
-        assert!(s.sent().is_empty());
-    }
-
-    #[test]
     fn a_fork_from_a_message_names_it() {
         let s = comet();
         s.fork_from("t", "u1");

@@ -15,8 +15,22 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Recent threads follow the tabs as they open and close a thread, and the list is right after a fork or a delete.
 - A message sent while a thread moves into a worktree runs to its end. Before, it could be lost.
 - A message sent while a tab's worktree is made waits in the queue when it does not stay in the composer, and a second worktree is not made.
-- A tab that closes while its worktree is made leaves no worktree behind.
-- Review reads its changes again when its tab moves to another folder.
+- A message that does not go out comes back to the composer.
+- Comet makes no worktree for a folder that is not committed, since the worktree would not have it.
+- Comet deletes a worktree only when you remove it. One made for a message that could not go out stays, and the error names it.
+- A message goes out only in the thread it was sent in, with the model and permission mode its tab has when it goes out.
+- Messages sent at the same time go out one turn at a time, in order.
+- A thread moves to the folder its agent asked for last.
+- Git no longer makes Comet wait for a program that a hook of the repo left running.
+- A thread being deleted leaves Recent threads at once.
+- A plugin's thread comes back in a reopened tab as another tab left it.
+- A fork opens beside the tab it came from.
+- A tab that reopens shows its plugins' sidebar, panels and cards again.
+- What waits in the queue when you clear a thread stays there for you to send.
+- A rewind changes only the thread it was asked for, and what you send meanwhile goes out after it.
+- A message sent while a plugin's thread is shown again joins the turn that runs there. Before, it could be lost.
+- A run without a window, such as `--script`, no longer overwrites saved drafts.
+- Review and an open file read again when their tab moves to another folder, and Review when another thread takes the tab.
 - An error about something else no longer puts a message that waits for its worktree back in the composer.
 
 ## 0.3.1

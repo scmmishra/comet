@@ -38,7 +38,6 @@ pub struct Mismatch {
     pub current: String,
 }
 
-/// The change of branch, when the project is on another branch than the thread last ran on.
 fn mismatch(thread: Option<&str>, current: Option<&str>) -> Option<Mismatch> {
     match (thread, current) {
         (Some(thread), Some(current)) if thread != current => Some(Mismatch { thread: thread.to_owned(), current: current.to_owned() }),
@@ -53,7 +52,6 @@ fn should_show(dismissed: bool, has_content: bool, shown_before: bool) -> bool {
 }
 
 impl Comet {
-    /// The change of branch the notice shows for `tab`, if it shows.
     fn branch_notice(&self, tab: &TabInfo) -> Option<Mismatch> {
         let thread = self.threads.get(&tab.id).and_then(|t| t.branch.as_deref());
         let current = self.projects.get(&tab.project).and_then(|p| p.space.as_ref()).map(|space| space.branch.as_str());

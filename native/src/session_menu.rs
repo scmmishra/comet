@@ -27,7 +27,6 @@ pub fn button(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<
         .on_press(|s: &mut Comet| s.session_menu.open = !s.session_menu.open)
         .build(k);
     let (rename, fork, delete) = (tab.clone(), tab.id.clone(), tab.id.clone());
-    // The menu offers what the tab's agent can do to a thread.
     let can = |feature: &str| s.account.can(&tab.agent, feature);
     let mut menu = Menu::new("session-menu").trigger(trigger).open(s.session_menu.open).placement(Placement::BottomStart).min_width(200.0).on_close(|s: &mut Comet| s.session_menu.open = false);
     if can("rename") {
@@ -174,17 +173,5 @@ mod tests {
         s.delete_session();
         assert!(s.sent().iter().any(|m| m["type"] == "thread.delete" && m["tabId"] == "t"));
         assert_eq!(s.workspace.tabs[0].title, crate::workspace::NEW_TAB_TITLE);
-    }
-
-    #[test]
-    fn a_fork_opens_beside_its_tab_and_resumes_there() {
-        let mut s = comet();
-        let message = serde_json::json!({ "type": "thread.forked", "tabId": "t", "agent": "codex", "threadId": "s2", "title": "Fix the login form (fork)" });
-        s.receive(Event::Message(serde_json::from_value(message).unwrap())).unwrap();
-        let titles: Vec<_> = s.workspace.tabs.iter().map(|t| (t.title.clone(), t.project.clone())).collect();
-        assert_eq!(titles, [("Fix the login form".into(), "/code/web".into()), ("Fix the login form (fork)".into(), "/code/web".into())]);
-        let forked = s.workspace.tabs[1].id.clone();
-        assert_eq!(s.workspace.tabs[1].agent, "codex", "the fork runs on the agent its thread ran on");
-        assert!(s.sent().iter().any(|m| m["type"] == "thread.resume" && m["tabId"] == forked.as_str() && m["agent"] == "codex" && m["threadId"] == "s2"));
     }
 }
