@@ -158,7 +158,7 @@ export type Rewound =
 export const THREAD_LIMIT = 200
 
 /** A thread as an agent lists it. `dir` is the folder it started in, when the agent records one. */
-export type ListedThread = Omit<ThreadSummary, "agent" | "tabId" | "project"> & { readonly dir?: string }
+export type ListedThread = Omit<ThreadSummary, "agent" | "project"> & { readonly dir?: string }
 
 /** The conversations an agent saved, by the id its sessions report. Each optional method needs the feature of its name. */
 export interface AgentThreads {

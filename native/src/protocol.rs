@@ -484,8 +484,6 @@ pub struct ThreadSummary {
     pub pr: Option<ThreadPullRequest>,
     /// Milliseconds since the epoch.
     pub updated_at: f64,
-    /// The tab that has the thread open, if one does.
-    pub tab_id: Option<String>,
     /// The folder the thread runs in: the project's own, or the matching one in another checkout of its repo.
     pub project: String,
 }

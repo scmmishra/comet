@@ -118,19 +118,15 @@ impl Comet {
         let Some(tab) = self.session_menu.deleting.take() else { return };
         self.core.send(&ClientMessage::ThreadDelete { tab_id: tab.clone() });
         self.workspace.change_tab(&tab, |t| t.title = crate::workspace::NEW_TAB_TITLE.into(), &self.core);
-        if let Some(project) = self.workspace.tabs.iter().find(|t| t.id == tab).map(|t| t.project.clone()) {
-            self.core.send(&ClientMessage::ProjectGet { project, part: "threads".into() });
-        }
     }
 
     /// Opens a forked session in a new tab beside the one it came from, on the same agent.
     pub fn open_fork(&mut self, from: &str, agent: &str, thread: String, title: &str) {
         let Some(project) = self.workspace.tabs.iter().find(|t| t.id == from).map(|t| t.project.clone()) else { return };
-        let Ok(tab) = self.workspace.new_tab(Place::Next, Some(project.clone()), &self.account, &self.core) else { return };
+        let Ok(tab) = self.workspace.new_tab(Place::Next, Some(project), &self.account, &self.core) else { return };
         self.workspace.name_tab(&tab, title, &self.core);
         self.workspace.set_agent(&tab, agent, &self.account, &self.core);
         self.core.send(&ClientMessage::ThreadResume { tab_id: tab, agent: agent.to_owned(), thread_id: thread });
-        self.core.send(&ClientMessage::ProjectGet { project, part: "threads".into() });
     }
 }
 

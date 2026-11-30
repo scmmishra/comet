@@ -57,8 +57,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     },
     turnEnded: (tabId, threadKey, outcome) => plugins.turnEnded(tabId, threadKey, outcome),
     tabsChanged: () => layouts.sendVisible(),
-    // Every client shows the project's branch and changes, so each reads the Space card again.
-    spaceStale: (dir) => void Promise.resolve(read(dir, "space", broadcast)).catch(report),
+    stale: (dir, part) => void Promise.resolve(read(dir, part, broadcast)).catch(report),
     threadShown: (tabId, threadKey) => plugins.threadShown(tabId, threadKey),
   })
   const ui = startPlugins({ broadcast, openThread: (tabId, thread) => void window.openKey(tabId, thread).catch(report), run: (tabId, prompt, options) => runForPlugin(agents, window.tab(tabId), prompt, options), store: window, report })

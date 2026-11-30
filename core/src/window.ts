@@ -1,5 +1,5 @@
 import type { TurnOutcome } from "@comet/plugin"
-import { followUpFor, REVIEW_SCOPES, type AgentId, type ChangedFile, type CoreMessage, type FileChange, type FollowUp, type ImageAttachment, type PermissionAnswer, type PluginLayout, type QueuedMessage, type ReviewScope, type RunSettings, type TabInfo, type ThreadEvent, type ThreadItem, type ThreadSummary } from "@comet/protocol"
+import { followUpFor, REVIEW_SCOPES, type AgentId, type ChangedFile, type CoreMessage, type FileChange, type FollowUp, type ImageAttachment, type PermissionAnswer, type PluginLayout, type ProjectPart, type QueuedMessage, type ReviewScope, type RunSettings, type TabInfo, type ThreadEvent, type ThreadItem, type ThreadSummary } from "@comet/protocol"
 import { requireFeature, type Agent, type AgentSession } from "./agents/agent"
 import type { Agents } from "./agents/registry"
 import { resultMessage } from "./agents/turn-items"
@@ -83,8 +83,8 @@ interface WindowHooks {
   readonly tabClosed: (tabId: string) => void
   /** The tabs, the one in front or a tab's folder changed, so what is on screen may have. */
   readonly tabsChanged: () => void
-  /** A turn ended in a project, so its Space card may name an old branch or old counts. */
-  readonly spaceStale: (project: string) => void
+  /** What was read about a project has changed, such as its branch and counts as a turn ends, so every client needs it again. */
+  readonly stale: (project: string, part: ProjectPart) => void
   /** A turn ended in a plugin's thread, named by its full key, even while the thread was away from its tab. */
   readonly turnEnded: (tabId: string, threadKey: string, outcome: TurnOutcome) => void
   /** A tab moved to another thread. `threadKey` is the full key of a plugin's thread, or undefined for the tab's own. */
@@ -458,7 +458,7 @@ export class Window {
       if (!branch) throw new Error("This thread has no branch to go back to.")
       await git(project, ["switch", branch])
     } finally {
-      this.hooks.spaceStale(project)
+      this.hooks.stale(project, "space")
     }
   }
 
@@ -525,6 +525,7 @@ export class Window {
     requireFeature(agent, "fork", "fork a thread")
     const title = `${this.tab(tabId).title} (fork)`
     const threadId = await agent.threads.fork!(project, sessionId, { title, ...(messageId ? { messageId } : {}) })
+    this.threadsStale(project)
     reply({ type: "thread.forked", tabId, agent: agent.id, threadId, title })
   }
 
@@ -622,6 +623,14 @@ export class Window {
     requireFeature(agent, "delete", "delete a thread")
     this.clearThread(tabId)
     await agent.threads.delete!(project, sessionId)
+    this.threadsStale(project)
+  }
+
+  /** A repo's threads changed. Its main checkout and each folder a tab works in list them. */
+  private threadsStale(project: string) {
+    const main = mainCheckout(project)
+    const folders = this.state.tabs.map((tab) => tab.project).filter((dir) => mainCheckout(dir) === main)
+    for (const dir of new Set([main, ...folders])) this.hooks.stale(dir, "threads")
   }
 
   /** A tab's agent, its project and its session, which must have started. */
@@ -665,13 +674,12 @@ export class Window {
 
   /**
    * The recent threads of a project and of the matching folders in its repo's other checkouts, across every
-   * agent, newest first. Each names the folder it runs in and the tab that has it open.
+   * agent, newest first. Each names the folder it runs in.
    */
   async recentThreads(project: string): Promise<ThreadSummary[]> {
     const folders = (await listWorktrees(project)).map((worktree) => worktree.path)
     if (!folders.length) folders.push(project)
     const ours = (dir: string | undefined) => (dir ? folders.find((folder) => samePath(folder, dir)) : undefined)
-    const open = new Map(this.state.tabs.flatMap((tab) => (ours(tab.project) && this.thread(tab.id).sessionId ? [[threadRef(this.agent(tab).id, this.thread(tab.id).sessionId!), tab.id] as const] : [])))
     const found = new Map<string, ThreadSummary>()
     for (const agent of this.hooks.agents.all()) {
       const lists = await Promise.all(folders.map(async (folder) => ({ folder, threads: await agent.threads.list(folder).catch(() => []) })))
@@ -681,8 +689,7 @@ export class Window {
           if (found.has(ref)) continue
           // A thread runs where it last moved, else where its agent says it started, else where it was listed.
           const moved = this.state.moved[ref]
-          const tabId = open.get(ref)
-          found.set(ref, { ...thread, agent: agent.id, project: (moved && isProjectFolder(moved) ? moved : undefined) ?? ours(dir) ?? folder, ...(tabId ? { tabId } : {}) })
+          found.set(ref, { ...thread, agent: agent.id, project: (moved && isProjectFolder(moved) ? moved : undefined) ?? ours(dir) ?? folder })
         }
       }
     }
@@ -760,7 +767,7 @@ export class Window {
     const emit = (event: ThreadEvent) => {
       const ended = turn.take(event)
       if (ended && key) this.hooks.turnEnded(tab.id, key, ended.outcome)
-      if (ended) this.hooks.spaceStale(tab.project)
+      if (ended) this.hooks.stale(tab.project, "space")
       if (!current()) {
         // A parked session's turn ended while its thread was away. Nothing shows it, so it closes. Its transcript keeps the turn.
         if (ended) this.closeParked(created)

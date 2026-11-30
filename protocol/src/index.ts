@@ -464,8 +464,6 @@ export interface ThreadSummary {
   readonly pr?: ThreadPullRequest
   /** Milliseconds since the epoch. */
   readonly updatedAt: number
-  /** The tab that has the thread open, if one does. */
-  readonly tabId?: string
   /** The folder the thread runs in: the project's own, or the matching one in another checkout of its repo. */
   readonly project: string
 }

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { ClientMessage, CoreMessage, TabInfo } from "@comet/protocol"
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { fakeAgent, gitRepo, tempFolder, until, useTempHome } from "./test-support"
 import { Agents } from "./agents/registry"
@@ -39,7 +39,7 @@ function open(state: object) {
     tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"),
     tabClosed: () => {},
     tabsChanged: () => {},
-    spaceStale: (project) => stale.push(project),
+    stale: (project, part) => stale.push(`${part} ${project}`),
     turnEnded: () => {},
     threadShown: (tabId, threadKey) => shown.push([tabId, threadKey]),
   })
@@ -137,7 +137,7 @@ test("switches a tab's project back to the branch its thread last ran on, and sa
   repo.git("checkout", "-q", "-b", "feature")
   const { window, sent, stale } = open({ tabs: [tab("a", repo.dir)], threads: { a: { branch: "main" } }, recent: [] })
   await ask(window, { type: "branch.restore", tabId: "a" })
-  expect(stale).toEqual([repo.dir])
+  expect(stale).toEqual([`space ${repo.dir}`])
   expect(repo.git("branch", "--show-current")).toBe("main")
 
   // A new thread on the tab has no branch, and the tab hears so.
@@ -145,7 +145,7 @@ test("switches a tab's project back to the branch its thread last ran on, and sa
   expect(sent).toContainEqual({ type: "thread.branch", tabId: "a" })
   await expect(ask(window, { type: "branch.restore", tabId: "a" })).rejects.toThrow("no branch")
   // The app waits for the Space to hear that a restore ended, however it did.
-  expect(stale).toEqual([repo.dir, repo.dir])
+  expect(stale).toEqual([`space ${repo.dir}`, `space ${repo.dir}`])
 })
 
 test("keeps a plugin thread's queue with the thread when the tab switches to another key, and brings it back", async () => {
@@ -221,7 +221,7 @@ function openWithAgents(state: object) {
     tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"),
     tabClosed: () => {},
     tabsChanged: () => {},
-    spaceStale: (project) => stale.push(project),
+    stale: (project, part) => stale.push(`${part} ${project}`),
     turnEnded: (tabId, threadKey, outcome) => ended.push([tabId, threadKey, outcome]),
     threadShown: () => {},
   })
@@ -273,11 +273,11 @@ test("a message sent mid-turn steers an agent that takes one, and queues for an 
   expect(saved().threads.b.queue).toMatchObject([{ text: "two" }])
 })
 
-test("lists a project's threads across agents, newest first, each with its agent and the tab that shows it", async () => {
+test("lists a project's threads across agents, newest first, each with its agent", async () => {
   const project = tempFolder("agents")
   const { window } = openWithAgents({ tabs: [{ ...tab("a", project), agent: "codex" }], threads: { a: { sessionId: "x1", agent: "codex" } }, recent: [] })
   expect(await window.recentThreads(project)).toEqual([
-    { id: "x1", title: "Newer", updatedAt: 2, agent: "codex", tabId: "a", project },
+    { id: "x1", title: "Newer", updatedAt: 2, agent: "codex", project },
     { id: "c1", title: "Older", updatedAt: 1, agent: "claude", project },
   ])
 })
@@ -373,6 +373,20 @@ test("deletes a thread through its agent, and starts the tab afresh", async () =
   expect(saved().threads.a).toEqual({})
   expect(sent).toContainEqual({ type: "thread.session", tabId: "a" })
   expect(sent).toContainEqual({ type: "session.history", tabId: "a", items: [] })
+})
+
+test("a fork and a delete send the repo's threads again, to every folder that lists them, once the agent is done", async () => {
+  const repo = gitRepo({ "a.txt": "one\n" })
+  const side = join(tempFolder("worktree"), "side")
+  repo.git("worktree", "add", "-q", "-b", "side", side)
+  const { window, claude, stale } = openWithAgents({ tabs: [tab("a", side), tab("other", tempFolder("other"))], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
+  await ask(window, { type: "thread.fork", tabId: "a" })
+  expect(claude.calls.at(-1)).toBe("fork c1")
+  const lists = stale.filter((entry) => entry.startsWith("threads "))
+  expect(lists.map((entry) => realpathSync(entry.slice("threads ".length))).sort()).toEqual([realpathSync(repo.dir), realpathSync(side)].sort())
+  stale.length = 0
+  await ask(window, { type: "thread.delete", tabId: "a" })
+  expect(stale.filter((entry) => entry.startsWith("threads "))).toEqual(lists)
 })
 
 test("a rewind the agent resumes before hides the rewound messages, and the next session resumes there until its turn ends", async () => {
@@ -571,7 +585,7 @@ test("a turn's end asks for the project's Space card again, as the turn may have
   await send(window, "a", "one")
   expect(stale).toEqual([])
   codex.sessions[0]!.finish()
-  expect(stale).toEqual([project])
+  expect(stale).toEqual([`space ${project}`])
 })
 
 /** A window with one agent, whose threads can move into worktrees unless `moves` is false, and a repo with a worktree on `side`. */
@@ -586,7 +600,7 @@ function openInRepo(threads: { id: string; title: string; updatedAt: number }[] 
   const sent: CoreMessage[] = []
   const agents = new Agents(() => {}, { compactIdle: () => false }, { [id]: agent.make })
   const tools = new ToolSessions(() => "http://127.0.0.1:0/mcp")
-  const window = new Window({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools, tabClosed: () => {}, tabsChanged: () => {}, spaceStale: () => {}, turnEnded: () => {}, threadShown: () => {} })
+  const window = new Window({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools, tabClosed: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   const moved = () => sent.find((message): message is Extract<CoreMessage, { type: "tab.moved" }> => message.type === "tab.moved")
   return { repo, worktree, agent, window, sent, tools, moved, tabIn }
 }
@@ -660,7 +674,7 @@ test("finds a changed file for a project in a folder of its repo, which Review l
   const agent = fakeAgent("claude")
   const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: agent.make })
   const sessions = new ToolSessions(() => "http://127.0.0.1:0/mcp")
-  const window = new Window({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: sessions, tabClosed: () => {}, tabsChanged: () => {}, spaceStale: () => {}, turnEnded: () => {}, threadShown: () => {} })
+  const window = new Window({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: sessions, tabClosed: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   await send(window, "a", "Show me the diff")
   const tools = sessions.toolsFor(agent.sessions[0]!.options.tools!.authorization)!
   writeFileSync(join(project, "src/a.ts"), "two\n")
@@ -679,7 +693,7 @@ test("lists a repo's threads from every checkout, each in the folder it runs in 
   agent.sessions[0]!.options.onMoved!(worktree)
   agent.sessions[0]!.finish()
   await until(() => !!moved())
-  expect(await window.recentThreads(repo.dir)).toMatchObject([{ id: "claude-session", project: worktree, tabId: "a" }])
+  expect(await window.recentThreads(repo.dir)).toMatchObject([{ id: "claude-session", project: worktree }])
 })
 
 test("refuses a rewind to the message whose turn moved the thread, or to one before it", async () => {

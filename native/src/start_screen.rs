@@ -24,8 +24,8 @@ impl Comet {
     /// Continues a past thread in the folder it runs in: in its tab if one has it open, else in the active tab
     /// when that tab works in the folder and its thread has not started, else in a new tab.
     pub fn open_thread(&mut self, thread: &ThreadSummary, tx: &mut rune::Tx) {
-        if let Some(tab) = &thread.tab_id {
-            return self.workspace.show_tab(tab, &self.core);
+        if let Some(tab) = self.tab_with(thread).map(|t| t.id.clone()) {
+            return self.workspace.show_tab(&tab, &self.core);
         }
         let project = &thread.project;
         // A tab whose first message waits for its worktree is about to start a thread of its own.
@@ -42,7 +42,12 @@ impl Comet {
         self.workspace.name_tab(&tab, &thread.title, &self.core);
         self.workspace.set_agent(&tab, &thread.agent, &self.account, &self.core);
         self.core.send(&ClientMessage::ThreadResume { tab_id: tab, agent: thread.agent.clone(), thread_id: thread.id.clone() });
-        self.core.send(&ClientMessage::ProjectGet { project: project.clone(), part: "threads".into() });
+    }
+
+    /// The tab that has a thread open, if one does.
+    fn tab_with(&self, thread: &ThreadSummary) -> Option<&TabInfo> {
+        let runs = |t: &&TabInfo| t.agent == thread.agent && self.threads.get(&t.id).is_some_and(|open| open.session_id.as_ref() == Some(&thread.id));
+        self.workspace.tabs.iter().find(runs)
     }
 }
 
@@ -112,7 +117,7 @@ fn project_switcher(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> E
 /// Threads in this tab's repo that no tab has open. Picking one continues it in the checkout it runs in.
 fn recent_threads(s: &Comet, tab: &TabInfo, k: &Kit) -> Option<El> {
     let project = s.projects.get(&tab.project)?;
-    let closed: Vec<&ThreadSummary> = project.threads.as_ref()?.iter().filter(|t| t.tab_id.is_none()).take(RECENT_THREADS).collect();
+    let closed: Vec<&ThreadSummary> = project.threads.as_ref()?.iter().filter(|t| s.tab_with(t).is_none()).take(RECENT_THREADS).collect();
     if closed.is_empty() {
         return None;
     }
