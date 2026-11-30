@@ -1,4 +1,4 @@
-import { REVIEW_SCOPES, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
+import { type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
 import { Agents } from "./agents/registry"
 import { discoverCommands } from "./command-sources"
 import { Commands } from "./commands"
@@ -6,7 +6,7 @@ import { Delegations } from "./delegate/delegations"
 import { Clients } from "./clients"
 import { errorMessage } from "./errors"
 import { findNamedFile, openableFile, openInEditor, readForView } from "./files"
-import { checkImages } from "./images"
+import { dispatch, type Handlers, type Send } from "./handlers"
 import { startPlugins } from "./plugins"
 import { runForPlugin } from "./plugins/runs"
 import { watchInstalls, watchSettings } from "./plugins/watch"
@@ -20,9 +20,7 @@ import { readSpace } from "./space"
 import { serveMcp } from "./tools/mcp"
 import { ToolSessions } from "./tools/sessions"
 import { Window } from "./window"
-import { createWorktree, listWorktrees } from "./worktrees"
-
-type Send = (message: CoreMessage) => void
+import { listWorktrees } from "./worktrees"
 
 /** Where agents reach Comet's own tools, over MCP. */
 const MCP_PATH = "/mcp"
@@ -58,6 +56,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
       ui.dropTab(tabId)
     },
     turnEnded: (tabId, threadKey, outcome) => plugins.turnEnded(tabId, threadKey, outcome),
+    tabsChanged: () => layouts.sendVisible(),
     // Every client shows the project's branch and changes, so each reads the Space card again.
     spaceStale: (dir) => void Promise.resolve(read(dir, "space", broadcast)).catch(report),
     threadShown: (tabId, threadKey) => plugins.threadShown(tabId, threadKey),
@@ -99,143 +98,54 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
   }
   const read = <K extends ProjectPart>(dir: string, part: K, reply: Send) => readers[part](dir, (value) => reply(project(dir, part, value)))
 
+  const handlers: Handlers<ClientMessage["type"]> = {
+    ...window.handlers,
+    "settings.update": (message) => {
+      settings = updateSettings(settings, message.change)
+      saveSettings(settings)
+      return broadcast({ type: "settings", settings })
+    },
+    "project.get": (message, reply) => read(message.project, message.part, reply),
+    "mcp.get": (message, reply) => agents.mcp(message.agent).read(message.project, (servers) => reply({ type: "mcp", project: message.project, agent: message.agent, servers })),
+    "mcp.toggle": (message, reply) => agents.mcp(message.agent).toggle(message.project, message.name, message.enabled, (servers) => reply({ type: "mcp", project: message.project, agent: message.agent, servers })),
+    "file.open": (message) => openInEditor(requireFile(message.project, message.path), message.line),
+    "file.find": async (message, reply) => reply({ type: "file.found", project: message.project, path: message.path, file: await findNamedFile(message.project, message.path) }),
+    "file.read": (message, reply) => reply({ type: "file", project: message.project, path: message.path, file: readForView(message.project, message.path) }),
+    "commands.save": (message) => commandsOf(message.project).save(message.name, message.processes, message.replacing),
+    "commands.remove": (message) => commandsOf(message.project).remove(message.ids),
+    "commands.run": (message) => commandsOf(message.project).run(message.ids),
+    "commands.stop": (message) => commandsOf(message.project).stop(message.ids),
+    "agents.get": (_, reply) => agents.send(reply),
+    "usage.get": () => agents.refreshUsage(),
+    "agent.update": (message) => agents.run(message.agent, "update"),
+    "agent.install": (message) => agents.run(message.agent, "install"),
+    "agent.signIn": (message) => agents.run(message.agent, "signIn"),
+    "agent.cancel": (message) => agents.cancel(message.agent),
+    "window.focus": (message) => layouts.windowFocus(message.focused),
+    "files.search": async (message, reply) => reply({ type: "files.found", project: message.project, query: message.query, paths: await searchFiles(message.project, message.query) }),
+    "setups.get": async (message, reply) => reply({ type: "setups", setups: await plugins.setups(message.project) }),
+    "layout.get": (message) => layouts.send(message.tabId),
+    "panel.open": (message) => layouts.openPanel(message.tabId, message.panel, message.params),
+    "panel.close": (message) => layouts.closePanel(message.tabId, message.id),
+    "setup.open": (message) => layouts.openSetup(message.tabId, message.setup),
+    "plugin.command": (message) => plugins.command(message.tabId, window.projectOf(message.tabId), message.command, message.input),
+    "plugin.event": (message) => plugins.event(message.plugin, message.handler, message.args),
+    "plugins.reload": () => ui.reload(),
+    "plugins.get": (_, reply) => manager.list(reply),
+    "plugin.add": (message) => manager.add(message.source),
+    "plugin.remove": (message) => manager.remove(message.name),
+    "plugins.update": (message) => manager.update(message.names),
+    "plugin.toggle": (message) => manager.toggle(message.name, message.on, message.project),
+    "plugin.setting": (message) => manager.setting(message.name, message.key, message.value),
+  }
+
   /** Runs one message. A failure, sync or async, reaches the client as an error. */
   const handle = async (message: ClientMessage, reply: Send) => {
     // Every message about a project's data names its folder. It is checked here, once. Turning a plugin
     // on or off names a project only when it is not everywhere, and the plugin manager checks it, so a
     // failure still sends Settings the plugins.
     if ("project" in message && message.type !== "plugin.toggle") requireProjectFolder(message.project)
-    switch (message.type) {
-      case "settings.update":
-        settings = updateSettings(settings, message.change)
-        saveSettings(settings)
-        return broadcast({ type: "settings", settings })
-      case "project.get":
-        return read(message.project, message.part, reply)
-      case "mcp.get":
-        return agents.mcp(message.agent).read(message.project, (servers) => reply({ type: "mcp", project: message.project, agent: message.agent, servers }))
-      case "mcp.toggle":
-        return agents.mcp(message.agent).toggle(message.project, message.name, message.enabled, (servers) => reply({ type: "mcp", project: message.project, agent: message.agent, servers }))
-      case "file.open":
-        return openInEditor(requireFile(message.project, message.path), message.line)
-      case "file.find":
-        return reply({ type: "file.found", project: message.project, path: message.path, file: await findNamedFile(message.project, message.path) })
-      case "file.read":
-        return reply({ type: "file", project: message.project, path: message.path, file: readForView(message.project, message.path) })
-      case "commands.save":
-        return commandsOf(message.project).save(message.name, message.processes, message.replacing)
-      case "commands.remove":
-        return commandsOf(message.project).remove(message.ids)
-      case "commands.run":
-        return commandsOf(message.project).run(message.ids)
-      case "commands.stop":
-        return commandsOf(message.project).stop(message.ids)
-      case "agents.get":
-        return agents.send(reply)
-      case "usage.get":
-        return agents.refreshUsage()
-      case "agent.update":
-        return agents.run(message.agent, "update")
-      case "agent.install":
-        return agents.run(message.agent, "install")
-      case "agent.signIn":
-        return agents.run(message.agent, "signIn")
-      case "agent.cancel":
-        return agents.cancel(message.agent)
-      case "tabs.save":
-        try {
-          window.save(message.tabs, message.active)
-        } catch (error) {
-          window.sendTabs(reply)
-          throw error
-        }
-        return layouts.sendVisible()
-      case "widths.save":
-        return window.saveWidths(message.widths)
-      case "window.focus":
-        return layouts.windowFocus(message.focused)
-      case "tab.reopen":
-        return window.reopenTab(reply)
-      case "session.send":
-        return window.send(message.tabId, message.text, checkImages(message.images ?? []), message.followUp)
-      case "queue.send":
-        return window.sendQueued(message.tabId, message.id)
-      case "queue.remove":
-        return window.removeQueued(message.tabId, message.id)
-      case "queue.resume":
-        return window.resumeQueue(message.tabId)
-      case "files.search":
-        return reply({ type: "files.found", project: message.project, query: message.query, paths: await searchFiles(message.project, message.query) })
-      case "setups.get":
-        return reply({ type: "setups", setups: await plugins.setups(message.project) })
-      case "thread.clear":
-        return window.clearThread(message.tabId)
-      case "thread.rename":
-        return window.renameThread(message.tabId, message.title)
-      case "thread.fork":
-        return window.forkThread(message.tabId, reply, message.messageId)
-      case "thread.rewind":
-        return window.rewindThread(message.tabId, message.messageId, message.restoreFiles)
-      case "thread.delete":
-        return window.deleteThread(message.tabId)
-      case "session.interrupt":
-        return window.interrupt(message.tabId)
-      case "session.forceStop":
-        return window.forceStop(message.tabId)
-      case "branch.restore":
-        // Every client shows the project's branch, so each reads the Space card again.
-        return read(await window.restoreBranch(message.tabId), "space", broadcast)
-      case "worktree.create":
-        return reply({ type: "worktree.created", tabId: message.tabId, project: await createWorktree(message.project, message.name) })
-      case "worktree.remove":
-        await window.removeWorktree(message.tabId)
-        return reply({ type: "worktree.removed", tabId: message.tabId })
-      case "tasks.stop":
-        return window.stopTasks(message.tabId, message.ids)
-      case "permission.answer":
-        return window.answerPermission(message.tabId, message.requestId, message.answer)
-      case "question.answer":
-        return window.answerQuestion(message.tabId, message.requestId, message.answers)
-      case "thread.resume":
-        return window.resume(message.tabId, message.agent, message.threadId, reply)
-      case "review.get":
-        if (!REVIEW_SCOPES.includes(message.scope)) throw new Error(`Review has no scope called “${message.scope}”.`)
-        return reply({ type: "review", tabId: message.tabId, scope: message.scope, files: await window.review(message.tabId, message.scope) })
-      case "layout.get":
-        return layouts.send(message.tabId)
-      case "panel.open":
-        return layouts.openPanel(message.tabId, message.panel, message.params)
-      case "panel.close":
-        return layouts.closePanel(message.tabId, message.id)
-      case "setup.open":
-        return layouts.openSetup(message.tabId, message.setup)
-      case "plugin.command":
-        return plugins.command(message.tabId, window.projectOf(message.tabId), message.command, message.input)
-      case "plugin.event":
-        return plugins.event(message.plugin, message.handler, message.args)
-      case "plugins.reload":
-        return ui.reload()
-      case "plugins.get":
-        return manager.list(reply)
-      case "plugin.add":
-        return manager.add(message.source)
-      case "plugin.remove":
-        return manager.remove(message.name)
-      case "plugins.update":
-        return manager.update(message.names)
-      case "plugin.toggle":
-        return manager.toggle(message.name, message.on, message.project)
-      case "plugin.setting":
-        return manager.setting(message.name, message.key, message.value)
-      case "terminal.open":
-        return window.openTerminal(message.id, message.cols, message.rows)
-      case "terminal.input":
-        return window.terminalInput(message.id, message.data)
-      case "terminal.resize":
-        return window.resizeTerminal(message.id, message.cols, message.rows)
-      default:
-        throw new Error(`Unknown message type: ${(message as { type: unknown }).type}`)
-    }
+    return dispatch(handlers, message, reply)
   }
 
   const server = Bun.serve({

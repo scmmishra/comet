@@ -66,14 +66,13 @@ test("sends the saved tabs back when it refuses a save, so the app's next save i
   const project = tempFolder("kept")
   await client.next("tabs")
   client.send({ type: "tabs.save", tabs: [tab(project)], active: "t1" })
-  client.send({ type: "tabs.save", tabs: [tab("/no/such/folder"), { ...tab(project), id: "t2" }], active: "t2" })
-  const back = await client.next("tabs")
-  expect(back).toMatchObject({ tabs: [tab(project)], active: "t1" })
+  client.send({ type: "tabs.save", tabs: [tab(project), { ...tab("/no/such/folder"), id: "gone" }], active: "gone" })
+  expect(await client.next("tabs")).toMatchObject({ tabs: [tab(project)], active: "t1" })
   await client.next("error")
-  client.send({ type: "tabs.save", tabs: [...back.tabs, { ...tab(project), id: "t2" }], active: "t2" })
-  client.send({ type: "session.send", tabId: "gone", text: "Hi" })
-  // The save went through, so the only error left is the message's.
-  expect(await client.next("error")).toMatchObject({ message: "Comet could not find the tab." })
+  client.send({ type: "tabs.save", tabs: [tab(project), { ...tab(project), id: "t2" }], active: "t2" })
+  client.send({ type: "thread.rename", tabId: "t2", title: "New" })
+  // The window knows the new tab, so it only misses a thread.
+  expect(await client.next("error")).toMatchObject({ message: "The thread has not started yet." })
   client.close()
 })
 

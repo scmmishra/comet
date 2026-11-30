@@ -18,7 +18,7 @@ pub struct BranchNotices {
     dismissed: HashSet<(String, Mismatch)>,
     /// The change of branch each tab's notice last showed for. The notice stays once the composer empties, as after a send.
     shown: HashMap<String, Mismatch>,
-    /// Projects switching back to a thread's branch, until the core sends their Space or an error.
+    /// Projects switching back to a thread's branch, until the core sends their Space, which it does switched or not.
     restoring: HashSet<String>,
     /// The tab whose restore waits for the user to confirm it.
     confirming: Option<String>,
@@ -28,11 +28,6 @@ impl BranchNotices {
     /// The core read a project's Space again, so a restore in it has ended.
     pub fn space_read(&mut self, project: &str) {
         self.restoring.remove(project);
-    }
-
-    /// Something failed. The core's error does not say what, so no restore waits any more.
-    pub fn failed(&mut self) {
-        self.restoring.clear();
     }
 }
 
@@ -254,7 +249,7 @@ mod tests {
         assert_eq!(s.branch_notices.confirming.as_deref(), Some("t"));
         s.confirm_restore();
         assert!(s.core.sent().iter().any(|m| m["type"] == "branch.restore"));
-        s.receive(Event::Message(CoreMessage::Error { message: "Git could not switch".into(), detail: None })).unwrap();
-        assert!(s.branch_notices.restoring.is_empty(), "a failure ends the wait");
+        s.receive(Event::Message(CoreMessage::Error { message: "Something else failed".into(), detail: None })).unwrap();
+        assert!(!s.branch_notices.restoring.is_empty(), "the restore still runs");
     }
 }

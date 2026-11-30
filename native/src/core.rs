@@ -298,7 +298,7 @@ mod tests {
         core.start(move |event| {
             let _ = send.send(event);
         });
-        core.send(&ClientMessage::SessionSend { tab_id: "a".into(), text: "Reply with the single word: pong".into(), images: vec![], follow_up: None });
+        core.send(&ClientMessage::SessionSend { tab_id: "a".into(), text: "Reply with the single word: pong".into(), images: vec![], follow_up: None, new_worktree: false });
         let deadline = Instant::now() + Duration::from_secs(120);
         let (mut busy_seen, mut text, mut rows) = (false, String::new(), 0);
         loop {
@@ -407,6 +407,45 @@ mod tests {
         assert_eq!(settings.projects[&project].name.as_deref(), Some("Web"));
         assert_eq!(settings.projects[&project].color.as_deref(), Some("blue"));
         assert_eq!(settings.appearance.ui_font, "Inter");
+    }
+
+    /// The app and the core agree on a move end to end: the app's own message moves the tab, the core's own
+    /// answer moves it in the app, and the app's next save does not move it back.
+    #[test]
+    fn a_tab_moves_through_a_real_core_and_an_older_save_does_not_move_it_back() {
+        let home = seeded_home("tab-move");
+        let other = home.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let other = other.to_string_lossy().into_owned();
+        let core = Core { home: Some(home.clone()), ..Core::default() };
+        let (send, receive) = mpsc::channel();
+        core.start(move |event| {
+            let _ = send.send(event);
+        });
+        let deadline = Instant::now() + START_TIMEOUT;
+        let next = |wanted: &dyn Fn(CoreMessage) -> Option<Vec<crate::protocol::TabInfo>>| loop {
+            match receive.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the core answers in time") {
+                Event::Failed(reason) => panic!("{reason}"),
+                Event::Message(message) => if let Some(tabs) = wanted(message) { break tabs },
+                Event::Ready => {}
+            }
+        };
+        let older = next(&|m| match m { CoreMessage::Tabs { tabs, .. } => Some(tabs), _ => None });
+        core.send(&ClientMessage::TabMove { tab_id: "a".into(), project: other.clone() });
+        next(&|m| match m { CoreMessage::TabMoved { tab_id, project } => { assert_eq!((tab_id.as_str(), &project), ("a", &other)); Some(vec![]) }, _ => None });
+        core.send(&ClientMessage::TabsSave { tabs: older, active: Some("a".into()) });
+        let file = home.join(DEV_INSTANCE).join("window.json");
+        let window = loop {
+            let window: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            if window["active"] == "a" || Instant::now() > deadline {
+                break window;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        core.stop();
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(window["active"], "a", "the save arrived");
+        assert_eq!(window["tabs"][0]["project"], other.as_str());
     }
 
     #[test]

@@ -29,7 +29,7 @@ impl Comet {
         }
         let project = &thread.project;
         // A tab whose first message waits for its worktree is about to start a thread of its own.
-        let free = |t: &&TabInfo| t.project == *project && !self.threads.shown(&t.id) && !self.awaits_worktree(&t.id);
+        let free = |t: &&TabInfo| t.project == *project && !self.threads.shown(&t.id) && !self.worktrees.making(&t.id);
         let active = self.workspace.active_tab().filter(free).map(|t| t.id.clone());
         let tab = match active {
             Some(tab) => tab,
@@ -90,9 +90,8 @@ fn project_switcher(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> E
         // Each project with its mark.
         menu = menu.item(MenuItem::new(s.account.project_label(project)).lead(shell::project_mark(s, project, k)).checked(*project == home).on_select(move |s: &mut Comet| {
             let dir = dir.clone();
-            s.workspace.change_tab(&id, |t| t.project = dir, &s.core);
+            s.move_tab(&id, dir);
             s.start.project_menu = false;
-            s.read_start();
         }));
     }
     let id = tab.id.clone();
@@ -103,8 +102,7 @@ fn project_switcher(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> E
             tx.open_folder(rune::FileDialogOptions { title: "Open Folder".into(), ..Default::default() }, move |s: &mut Comet, result, _| {
                 if let Ok(Some(dir)) = result {
                     let dir = dir.to_string_lossy().into_owned();
-                    s.workspace.change_tab(&id, |t| t.project = dir, &s.core);
-                    s.read_start();
+                    s.move_tab(&id, dir);
                 }
             });
         }))

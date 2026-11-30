@@ -1,5 +1,5 @@
 import type { TurnOutcome } from "@comet/plugin"
-import { followUpFor, type AgentId, type ChangedFile, type CoreMessage, type FileChange, type FollowUp, type ImageAttachment, type PermissionAnswer, type PluginLayout, type QueuedMessage, type ReviewScope, type RunSettings, type TabInfo, type ThreadEvent, type ThreadItem, type ThreadSummary } from "@comet/protocol"
+import { followUpFor, REVIEW_SCOPES, type AgentId, type ChangedFile, type CoreMessage, type FileChange, type FollowUp, type ImageAttachment, type PermissionAnswer, type PluginLayout, type QueuedMessage, type ReviewScope, type RunSettings, type TabInfo, type ThreadEvent, type ThreadItem, type ThreadSummary } from "@comet/protocol"
 import { requireFeature, type Agent, type AgentSession } from "./agents/agent"
 import type { Agents } from "./agents/registry"
 import { resultMessage } from "./agents/turn-items"
@@ -8,7 +8,9 @@ import type { KeyedThread } from "./plugins/plugins"
 import { branchBase, capture, captureWithin, changesSince, checkpointChanges, headTree, releaseCheckpoints } from "./checkpoints"
 import { errorMessage } from "./errors"
 import { git } from "./git"
-import { isProjectFolder, requireProjectFolder } from "./project-path"
+import type { Handlers, Send } from "./handlers"
+import { checkImages } from "./images"
+import { isProjectFolder, notAFolder } from "./project-path"
 import { currentBranch } from "./space"
 import { Terminals } from "./terminals"
 import { moveTools } from "./tools/move"
@@ -18,9 +20,34 @@ import { viewPaneTools } from "./tools/view-pane"
 import { TurnWatch } from "./turn"
 import { SHOW_TOOLS } from "./visuals/show"
 import { checkpointsOf, keyedId, keyedProject, loadWindowState, paneWidths, saveWindowState, type ClosedTab, type TabThread, type WindowState } from "./window-state"
-import { checkoutRoot, listWorktrees, mainCheckout, matchingFolder, removeWorktree, samePath } from "./worktrees"
+import { checkoutRoot, createWorktree, listWorktrees, mainCheckout, matchingFolder, removeWorktree, samePath } from "./worktrees"
 
-type Send = (message: CoreMessage) => void
+type WindowMessage =
+  | "tabs.save"
+  | "tab.move"
+  | "widths.save"
+  | "tab.reopen"
+  | "session.send"
+  | "queue.send"
+  | "queue.remove"
+  | "queue.resume"
+  | "thread.clear"
+  | "thread.rename"
+  | "thread.fork"
+  | "thread.rewind"
+  | "thread.delete"
+  | "session.interrupt"
+  | "session.forceStop"
+  | "branch.restore"
+  | "worktree.remove"
+  | "tasks.stop"
+  | "permission.answer"
+  | "question.answer"
+  | "thread.resume"
+  | "review.get"
+  | "terminal.open"
+  | "terminal.input"
+  | "terminal.resize"
 
 /** Enough recent folders to pick from. */
 const MAX_RECENT = 20
@@ -54,6 +81,8 @@ interface WindowHooks {
   readonly tools: Pick<ToolSessions, "open">
   /** A tab closed, so what runs for it can stop. */
   readonly tabClosed: (tabId: string) => void
+  /** The tabs, the one in front or a tab's folder changed, so what is on screen may have. */
+  readonly tabsChanged: () => void
   /** A turn ended in a project, so its Space card may name an old branch or old counts. */
   readonly spaceStale: (project: string) => void
   /** A turn ended in a plugin's thread, named by its full key, even while the thread was away from its tab. */
@@ -81,8 +110,44 @@ export class Window {
   private readonly turnEnds = new Map<string, Promise<void>>()
   /** Where each tab's thread moves when its running turn ends, as its agent asked: another checkout of its repo. */
   private readonly moves = new Map<string, string>()
-  /** Tabs whose thread moved, by the folder the app was told to move them to, until the app saves them there. */
-  private readonly arriving = new Map<string, string>()
+
+  /** The messages about the window's tabs, their threads and their terminals. */
+  readonly handlers: Handlers<WindowMessage> = {
+    "tabs.save": (message, reply) => this.save(message.tabs, message.active, reply),
+    "tab.move": (message) => this.moveTab(message.tabId, message.project),
+    "widths.save": (message) => this.saveWidths(message.widths),
+    "tab.reopen": (_, reply) => this.reopenTab(reply),
+    "session.send": (message, reply) => {
+      if (message.newWorktree) return this.sendInWorktree(message.tabId, message.text, checkImages(message.images ?? []), reply)
+      return this.send(message.tabId, message.text, checkImages(message.images ?? []), message.followUp)
+    },
+    "queue.send": (message) => this.sendQueued(message.tabId, message.id),
+    "queue.remove": (message) => this.removeQueued(message.tabId, message.id),
+    "queue.resume": (message) => this.resumeQueue(message.tabId),
+    "thread.clear": (message) => this.clearThread(message.tabId),
+    "thread.rename": (message) => this.renameThread(message.tabId, message.title),
+    "thread.fork": (message, reply) => this.forkThread(message.tabId, reply, message.messageId),
+    "thread.rewind": (message) => this.rewindThread(message.tabId, message.messageId, message.restoreFiles),
+    "thread.delete": (message) => this.deleteThread(message.tabId),
+    "session.interrupt": (message) => this.interrupt(message.tabId),
+    "session.forceStop": (message) => this.forceStop(message.tabId),
+    "branch.restore": (message) => this.restoreBranch(message.tabId),
+    "worktree.remove": async (message, reply) => {
+      await this.removeWorktree(message.tabId)
+      return reply({ type: "worktree.removed", tabId: message.tabId })
+    },
+    "tasks.stop": (message) => this.stopTasks(message.tabId, message.ids),
+    "permission.answer": (message) => this.answerPermission(message.tabId, message.requestId, message.answer),
+    "question.answer": (message) => this.answerQuestion(message.tabId, message.requestId, message.answers),
+    "thread.resume": (message, reply) => this.resume(message.tabId, message.agent, message.threadId, reply),
+    "review.get": async (message, reply) => {
+      if (!REVIEW_SCOPES.includes(message.scope)) throw new Error(`Review has no scope called “${message.scope}”.`)
+      return reply({ type: "review", tabId: message.tabId, scope: message.scope, files: await this.review(message.tabId, message.scope) })
+    },
+    "terminal.open": (message) => this.openTerminal(message.id, message.cols, message.rows),
+    "terminal.input": (message) => this.terminalInput(message.id, message.data),
+    "terminal.resize": (message) => this.resizeTerminal(message.id, message.cols, message.rows),
+  }
 
   constructor(private readonly hooks: WindowHooks) {
     this.terminals = new Terminals({
@@ -116,9 +181,8 @@ export class Window {
   }
 
   /**
-   * Sends a client the tabs as they are saved, after the recent folders. A client whose save was refused
-   * goes back to these, since each save holds every tab and would be refused for the same one. With no tab
-   * saved it opens one in a recent folder, so it needs the folders that are still there.
+   * Sends a client the tabs as they are saved, after the recent folders. With no tab saved it opens one in a
+   * recent folder, so it needs the folders that are still there.
    */
   sendTabs(reply: Send) {
     reply({ type: "recent", projects: this.recent() })
@@ -126,26 +190,16 @@ export class Window {
   }
 
   /**
-   * Reopens the tab closed last whose folder is still there, with its thread and layout, as ⌘⇧T asks.
-   * Its terminals ended when it closed, so it comes back without them. The app adds it back and saves.
+   * Offers the app the tab closed last whose folder is still there, as ⌘⇧T asks. Its terminals ended when it
+   * closed, so it comes back without them. The app adds it and saves, and the save gives it its thread back.
    */
-  async reopenTab(reply: Send) {
-    const closed = [...this.state.closed]
-    let found: ClosedTab | undefined
-    while ((found = closed.pop()) && !isProjectFolder(found.tab.project));
+  reopenTab(reply: Send) {
+    const closed = this.state.closed.filter(({ tab }) => isProjectFolder(tab.project))
     this.persist({ closed })
+    const found = closed.at(-1)
     if (!found) return
-    const tab: TabInfo = { ...found.tab, terminals: [], ...(found.tab.terminals.some((terminal) => terminal.id === found!.tab.panelActive) ? { panelActive: undefined } : {}) }
-    // The tab shows its plugin thread again, so the thread leaves the keyed threads.
-    const { [found.thread?.key ? keyedId(tab.project, found.thread.key) : ""]: _shown, ...keyed } = this.state.keyed
-    this.persist({
-      keyed,
-      threads: found.thread ? { ...this.state.threads, [tab.id]: found.thread } : this.state.threads,
-      layouts: found.layout ? { ...this.state.layouts, [tab.id]: found.layout } : this.state.layouts,
-    })
-    reply({ type: "tab.reopened", tab, index: found.index })
-    this.sendSession(tab, reply)
-    await this.sendHistory(tab, reply)
+    const { tab, index } = found
+    reply({ type: "tab.reopened", tab: { ...tab, terminals: [], ...(tab.terminals.some((terminal) => terminal.id === tab.panelActive) ? { panelActive: undefined } : {}) }, index })
   }
 
   /** Sends a client a tab's queue, its thread's branch and the session the thread runs in. */
@@ -171,38 +225,35 @@ export class Window {
   }
 
   /**
-   * Takes the app's tabs. A tab that opened a folder makes it the most recent. A tab that moved to
-   * another project, or another agent, starts its session there. A tab that closed ends its session and
-   * its shells. A thread keeps the agent it started on, whatever its tab says later.
+   * Takes the app's tabs. A tab it knows stays in the folder it is in. A new tab whose folder is not there
+   * is left out, and the app hears of it and goes back to the tabs that were saved. A tab that opened a
+   * folder makes it the most recent. A tab that changed its agent starts its session there. A tab that
+   * closed ends its session and its shells. A tab that was closed and is listed again takes its thread and
+   * layout back. A thread keeps the agent it started on, whatever its tab says later.
    */
-  save(tabs: readonly TabInfo[], active: string | undefined) {
+  save(listed: readonly TabInfo[], active: string | undefined, reply: Send) {
     const before = new Map(this.state.tabs.map((tab) => [tab.id, tab]))
-    // Only a folder a tab opens now is checked, so a folder deleted under an older tab does not block every save.
-    const opened = tabs.filter((tab) => before.get(tab.id)?.project !== tab.project).map((tab) => tab.project)
-    for (const dir of opened) requireProjectFolder(dir)
-    // A thread's transcript, baseline and Review belong to its folder, so only a tab with no thread can move, or one the core moved.
-    const moving = (tab: TabInfo) => before.has(tab.id) && before.get(tab.id)!.project !== tab.project
-    const moved = tabs.find((tab) => moving(tab) && this.thread(tab.id).sessionId && this.arriving.get(tab.id) !== tab.project)
-    if (moved) throw new Error("A tab can change its project only before its thread starts.")
-    const arrived = new Set(tabs.filter((tab) => moving(tab) && this.arriving.get(tab.id) === tab.project).map((tab) => tab.id))
-    for (const id of arrived) this.arriving.delete(id)
+    const refused = listed.filter((tab) => !before.has(tab.id) && !isProjectFolder(tab.project))
+    const tabs = listed.filter((tab) => !refused.includes(tab)).map((tab) => ({ ...tab, project: before.get(tab.id)?.project ?? tab.project }))
+    const opened = tabs.filter((tab) => !before.has(tab.id)).map((tab) => tab.project)
+    const back = this.state.closed.filter(({ tab }) => !before.has(tab.id) && tabs.some((found) => found.id === tab.id))
     const kept = <T>(byTab: Readonly<Record<string, T>>) => Object.fromEntries(tabs.flatMap((tab) => (byTab[tab.id] ? [[tab.id, byTab[tab.id]!]] : [])))
     // A closed tab is kept a while, with its thread and layout, so ⌘⇧T can bring it back.
     const closing = this.state.tabs.flatMap((tab, index): ClosedTab[] =>
       tabs.some((found) => found.id === tab.id) ? [] : [{ tab, index, ...(this.state.threads[tab.id] ? { thread: this.state.threads[tab.id] } : {}), ...(this.state.layouts[tab.id] ? { layout: this.state.layouts[tab.id] } : {}) }],
     )
-    const closed = [...this.state.closed, ...closing].slice(-CLOSED_TABS)
-    // A plugin thread outlives its tab under its key, so opening the key again resumes it.
+    const closed = [...this.state.closed.filter((found) => !back.includes(found)), ...closing].slice(-CLOSED_TABS)
+    // A plugin thread outlives its tab under its key, so opening the key again resumes it. A tab that comes back shows it again.
     const keyed = { ...this.state.keyed }
     for (const { tab, thread } of closing) if (thread?.key) keyed[keyedId(tab.project, thread.key)] = thread
-    this.persist({ tabs, active, threads: kept(this.state.threads), layouts: kept(this.state.layouts), closed, keyed })
+    for (const { tab, thread } of back) if (thread?.key) delete keyed[keyedId(tab.project, thread.key)]
+    const of = <K extends "thread" | "layout">(part: K) => Object.fromEntries(back.flatMap((found) => (found[part] ? [[found.tab.id, found[part]]] : []))) as Record<string, NonNullable<ClosedTab[K]>>
+    const shown = refused.some((tab) => tab.id === active) ? this.state.active : active
+    this.persist({ tabs, active: shown, threads: { ...kept(this.state.threads), ...of("thread") }, layouts: { ...kept(this.state.layouts), ...of("layout") }, closed, keyed })
     for (const tab of tabs) {
       const old = before.get(tab.id)
-      if (old && (old.project !== tab.project || old.agent !== tab.agent)) {
-        this.closeSession(tab.id)
-        // A moved thread's next queued message waited for the move, and runs in the new folder.
-        if (arrived.has(tab.id)) this.sendNextQueued(tab.id)
-      } else if (old && !sameRunSettings(old, tab))
+      if (old && old.agent !== tab.agent) this.closeSession(tab.id)
+      else if (old && !sameRunSettings(old, tab))
         this.sessions
           .get(tab.id)
           ?.session.configure(tab)
@@ -212,12 +263,49 @@ export class Window {
       if (tabs.some((tab) => tab.id === id)) continue
       this.closeSession(id)
       this.turnEnds.delete(id)
-      this.arriving.delete(id)
       this.hooks.tabClosed(id)
     }
-    // A repo shows once among the recent folders, by its main checkout, whichever worktree a tab opened.
-    if (opened.length) this.remember(opened.map(mainCheckout))
+    if (opened.length) this.remember(opened)
     this.terminals.retain(new Set(tabs.flatMap((tab) => tab.terminals.map((terminal) => terminal.id))))
+    for (const { tab } of back) {
+      this.sendSession(tab, reply)
+      void this.sendHistory(tab, reply)
+    }
+    this.hooks.tabsChanged()
+    if (!refused.length) return
+    this.sendTabs(reply)
+    throw notAFolder(refused[0]!.project)
+  }
+
+  /** Moves a tab whose thread has not started into another folder. A thread's transcript, baseline and Review belong to its folder. */
+  moveTab(tabId: string, project: string) {
+    this.requireUnstarted(tabId)
+    this.putTab(tabId, project)
+  }
+
+  private requireUnstarted(tabId: string) {
+    if (this.thread(tabId).sessionId) throw new Error("A tab can change its project only before its thread starts.")
+  }
+
+  /** Puts a tab in a folder and tells the app. Its session closes, so its next message runs there. */
+  private putTab(tabId: string, project: string) {
+    this.closeSession(tabId)
+    this.persist({ tabs: this.state.tabs.map((tab) => (tab.id === tabId ? { ...tab, project } : tab)) })
+    this.remember([project])
+    this.hooks.broadcast({ type: "tab.moved", tabId, project })
+    this.hooks.tabsChanged()
+  }
+
+  /** Sends a thread's first message from a new worktree, named from it. A worktree that cannot be made gives the message back. */
+  async sendInWorktree(tabId: string, text: string, images: readonly ImageAttachment[], reply: Send) {
+    try {
+      this.requireUnstarted(tabId)
+      this.moveTab(tabId, await createWorktree(this.tab(tabId).project, text))
+    } catch (error) {
+      reply({ type: "session.unsent", tabId, text, images })
+      throw error
+    }
+    await this.send(tabId, text, images)
   }
 
   /**
@@ -361,14 +449,17 @@ export class Window {
 
   /**
    * Switches the tab's project back to the branch its thread last ran on, after T3 Code. Git refuses
-   * when uncommitted changes would be lost, and the user sees why. Returns the project.
+   * when uncommitted changes would be lost, and the user sees why.
    */
-  async restoreBranch(tabId: string): Promise<string> {
+  async restoreBranch(tabId: string) {
     const { project } = this.tab(tabId)
     const branch = this.thread(tabId).branch
-    if (!branch) throw new Error("This thread has no branch to go back to.")
-    await git(project, ["switch", branch])
-    return project
+    try {
+      if (!branch) throw new Error("This thread has no branch to go back to.")
+      await git(project, ["switch", branch])
+    } finally {
+      this.hooks.spaceStale(project)
+    }
   }
 
   /** Ends a turn that did not stop when asked. Its session closes, and the next message starts a new one on the thread. */
@@ -488,26 +579,25 @@ export class Window {
 
   /**
    * Moves a tab's thread into the folder its agent asked for, after its turn. Review starts again from the
-   * files there, and the thread records the branch there. The app moves the tab and saves, and the
-   * session closes then, so the next turn resumes the thread in the new folder.
+   * files there, and the thread records the branch there. The next turn resumes the thread in the new folder.
    */
-  private async moveThread(tabId: string, message: string | undefined): Promise<boolean> {
+  private async moveThread(tabId: string, message: string | undefined) {
     const to = this.moves.get(tabId)
     this.moves.delete(tabId)
     const { sessionId } = this.thread(tabId)
-    if (!to || !sessionId) return false
+    if (!to || !sessionId) return
     if (!isProjectFolder(to)) {
       this.hooks.broadcast({ type: "error", message: "Comet could not move the thread into the worktree", detail: `${to} is gone.` })
-      return false
+      return
     }
     const agent = this.agent(this.tab(tabId))
     const [threadStart, branch] = await Promise.all([capture(to).catch(() => undefined), currentBranch(to).catch(() => undefined)])
+    // The tab may have closed while Git ran.
+    if (!this.state.tabs.some((tab) => tab.id === tabId)) return
     this.persist({ moved: { ...this.state.moved, [threadRef(agent.id, sessionId)]: to } })
     const { turnFrom: _from, turnTo: _to, threadStart: _start, branch: _branch, ...kept } = this.thread(tabId)
     this.setThread(tabId, { ...kept, ...(threadStart ? { threadStart, turnTo: threadStart } : {}), ...(branch ? { branch } : {}), ...(message ? { movedAt: message } : {}) })
-    this.arriving.set(tabId, to)
-    this.hooks.broadcast({ type: "tab.moved", tabId, project: to })
-    return true
+    this.putTab(tabId, to)
   }
 
   /**
@@ -689,9 +779,8 @@ export class Window {
       // The next queued turn starts from the checkpoint this one ends on, so it waits for it.
       void summary.then(async () => {
         if (!current()) return
-        const moved = this.moves.has(tab.id) && (await this.moveThread(tab.id, message))
-        // A thread that moved sends its next message once the app has moved its tab.
-        if (!ended.held && !moved) this.sendNextQueued(tab.id)
+        await this.moveThread(tab.id, message)
+        if (!ended.held) this.sendNextQueued(tab.id)
       })
     }
     const rewind = this.thread(tab.id).rewind
@@ -818,8 +907,9 @@ export class Window {
     })
   }
 
+  /** Puts folders first among the recent ones. A repo shows there once, by its main checkout, whichever worktree a tab opened. */
   private remember(projects: readonly string[]) {
-    this.persist({ recent: [...new Set([...projects, ...this.recent()])].slice(0, MAX_RECENT) })
+    this.persist({ recent: [...new Set([...projects.map(mainCheckout), ...this.recent()])].slice(0, MAX_RECENT) })
     this.hooks.broadcast({ type: "recent", projects: this.state.recent })
   }
 

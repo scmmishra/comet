@@ -14,6 +14,8 @@ import { git } from "./git"
 const worktreesHome = () => join(cometHome(), "worktrees")
 /** Every branch Comet makes for a new worktree starts with this. */
 const BRANCH_PREFIX = "comet/"
+/** What a worktree is named after when the message it is for has no words, such as one with only an image. */
+const UNNAMED = "worktree"
 /** A branch name from a message keeps this many characters at most. */
 const NAME_LENGTH = 40
 
@@ -98,7 +100,7 @@ export async function createWorktree(dir: string, words: string): Promise<string
   const main = mainCheckout(dir)
   const root = checkoutRoot(main)
   if (!root) throw new Error("Comet can make a worktree only in a Git repo.")
-  const name = await freeName(root, slug(words))
+  const name = await freeName(root, slug(words || UNNAMED))
   const path = join(worktreesHome(), basename(root), name)
   await git(dir, ["worktree", "add", "-b", `${BRANCH_PREFIX}${name}`, path, "HEAD"])
   return join(path, relative(root, main))

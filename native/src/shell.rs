@@ -142,7 +142,7 @@ impl Comet {
             CoreMessage::TabTitle { tab_id, title } => w.name_tab(&tab_id, &title, core),
             CoreMessage::ThreadSession { tab_id, session_id, agent } => {
                 if session_id.is_some() {
-                    self.worktrees.thread_started(&tab_id);
+                    self.worktrees.settled(&tab_id);
                 }
                 self.threads.get_mut(&tab_id).session_id = session_id;
                 // A started thread keeps the agent it started on, so the tab follows it.
@@ -152,9 +152,9 @@ impl Comet {
             }
             CoreMessage::ThreadForked { tab_id, agent, thread_id, title } => self.open_fork(&tab_id, &agent, thread_id, &title),
             CoreMessage::ThreadBranch { tab_id, branch } => self.threads.get_mut(&tab_id).branch = branch,
-            CoreMessage::WorktreeCreated { tab_id, project } => self.worktree_created(&tab_id, project),
+            CoreMessage::SessionUnsent { tab_id, text, images } => self.unsent(&tab_id, text, images),
             CoreMessage::WorktreeRemoved { tab_id } => result = w.close_tab(&tab_id, account, core),
-            CoreMessage::TabMoved { tab_id, project } => self.move_tab(&tab_id, project),
+            CoreMessage::TabMoved { tab_id, project } => self.tab_moved(&tab_id, project),
             CoreMessage::SessionHistory { tab_id, items, context } => {
                 for item in &items {
                     self.remember_images(item);
@@ -199,11 +199,7 @@ impl Comet {
             CoreMessage::FileShow { tab_id, path, line } => self.open_file(&tab_id, &path, line),
             CoreMessage::ReviewShow { tab_id, scope, path } => self.show_review(&tab_id, &scope, path),
             CoreMessage::Setups { setups } => self.plugins.setups = setups,
-            CoreMessage::Error { message, detail } => {
-                self.branch_notices.failed();
-                self.worktree_failed();
-                self.toasts.error(message, detail);
-            }
+            CoreMessage::Error { message, detail } => self.toasts.error(message, detail),
             CoreMessage::Notice { message } => self.toasts.show(message, false),
             CoreMessage::Plugins { plugins } => self.take_plugins(plugins),
             CoreMessage::Other => {}

@@ -768,12 +768,12 @@ export interface FileView {
 
 /**
  * A top tab as the app keeps it. The core saves the window's tabs, in their order, as the app sends
- * them, and sends them back on connect and after a save it refuses. Each tab works in one project.
+ * them, and sends them back on connect. Each tab works in one project.
  */
 export interface TabInfo extends RunSettings {
   readonly id: string
   readonly title: string
-  /** The project folder the tab works in. A tab can change it only before its thread starts. */
+  /** The project folder the tab works in. The app says where a new tab opens. From then on the core owns it, and `tab.move` asks for another. */
   readonly project: string
   /** The terminals in this tab's panel, in order. The core closes any shell that no tab lists. */
   readonly terminals: readonly TerminalInfo[]
@@ -999,8 +999,12 @@ export type ClientMessage =
   | { readonly type: "file.find"; readonly project: string; readonly path: string }
   /** Reads a file to show in the panel. `path` is relative to the project, absolute, or from ~/. The core answers with `file`. */
   | { readonly type: "file.read"; readonly project: string; readonly path: string }
-  /** Sends a message. While the agent works, `followUp` says whether it steers the turn or waits in the queue. */
-  | { readonly type: "session.send"; readonly tabId: string; readonly text: string; readonly images?: readonly ImageAttachment[]; readonly followUp?: FollowUp }
+  /**
+   * Sends a message. While the agent works, `followUp` says whether it steers the turn or waits in the queue.
+   * With `newWorktree`, a thread that has not started first gets a worktree of its own, made from what its
+   * tab's folder has checked out, on a branch named from the message. The tab moves there, then the message goes out.
+   */
+  | { readonly type: "session.send"; readonly tabId: string; readonly text: string; readonly images?: readonly ImageAttachment[]; readonly followUp?: FollowUp; readonly newWorktree?: boolean }
   /** Sends a queued message now: into the running turn, or as a new turn when none runs. */
   | { readonly type: "queue.send"; readonly tabId: string; readonly id: string }
   | { readonly type: "queue.remove"; readonly tabId: string; readonly id: string }
@@ -1011,13 +1015,13 @@ export type ClientMessage =
   | { readonly type: "session.interrupt"; readonly tabId: string }
   /** Ends a turn that did not stop when asked, by closing its agent's session. */
   | { readonly type: "session.forceStop"; readonly tabId: string }
-  /** Switches the tab's project back to the branch its thread last ran on. */
+  /** Switches the tab's project back to the branch its thread last ran on. The core answers with the project's Space, switched or not. */
   | { readonly type: "branch.restore"; readonly tabId: string }
   /**
-   * Makes a worktree from what `project` has checked out, on a new branch named from `name`, for a tab
-   * whose thread has not started. The core answers with `worktree.created`.
+   * Moves a tab whose thread has not started into another folder, such as another project or another
+   * checkout of its repo. The core answers with `tab.moved`.
    */
-  | { readonly type: "worktree.create"; readonly tabId: string; readonly project: string; readonly name: string }
+  | { readonly type: "tab.move"; readonly tabId: string; readonly project: string }
   /** Removes the worktree a tab works in, with what is uncommitted in it. Its branch stays. The core answers with `worktree.removed`. */
   | { readonly type: "worktree.remove"; readonly tabId: string }
   /** Stops commands the agent left running in the background in a tab. */
@@ -1107,8 +1111,8 @@ export type CoreMessage =
   /** Comet's settings, sent on connect and again after every change. */
   | { readonly type: "settings"; readonly settings: CometSettings }
   /**
-   * The window's saved tabs, sent on connect and after a save the core refuses, which the app undoes by
-   * going back to them. On connect, each tab's thread follows as a session.history message.
+   * The window's saved tabs, sent on connect, and after a save that listed a tab the core could not
+   * take, which the app then drops. On connect, each tab's thread follows as a session.history message.
    */
   | { readonly type: "tabs"; readonly tabs: readonly TabInfo[]; readonly active?: string }
   /** The saved pane widths, sent once on connect, before the tabs. */
@@ -1123,7 +1127,7 @@ export type CoreMessage =
   | { readonly type: "review"; readonly tabId: string; readonly scope: ReviewScope; readonly files: readonly FileChange[] }
   /** Setups across projects, each with the project it opens in. A setup on in every project shows once, for the active one. */
   | { readonly type: "setups"; readonly setups: readonly ProjectSetup[] }
-  /** A closed tab to add back at `index`, its place before it closed. Its thread follows. */
+  /** A closed tab to add back at `index`, its place before it closed. Its thread follows the save that lists the tab. */
   | { readonly type: "tab.reopened"; readonly tab: TabInfo; readonly index: number }
   /** A tab's queued messages, sent whole on each change. `held` means a stop or an error paused them. */
   | { readonly type: "queue"; readonly tabId: string; readonly messages: readonly QueuedMessage[]; readonly held: boolean }
@@ -1133,14 +1137,11 @@ export type CoreMessage =
   | { readonly type: "file.found"; readonly project: string; readonly path: string; readonly file: string }
   /** The branch a tab's thread last ran on. Absent outside a Git repo or on a detached HEAD. */
   | { readonly type: "thread.branch"; readonly tabId: string; readonly branch?: string }
-  /** A worktree made for a tab, as `worktree.create` asked. `project` is the folder in it that the tab moves to. */
-  | { readonly type: "worktree.created"; readonly tabId: string; readonly project: string }
+  /** A message that did not go out, since the worktree it asked for could not be made. The app puts it back in the composer. */
+  | { readonly type: "session.unsent"; readonly tabId: string; readonly text: string; readonly images: readonly ImageAttachment[] }
   /** The worktree a tab worked in is gone, so the tab closes. */
   | { readonly type: "worktree.removed"; readonly tabId: string }
-  /**
-   * A tab's thread moved into another checkout of its repo, such as a worktree its agent made. The app moves
-   * the tab to `project` and saves, and the thread runs there from its next turn.
-   */
+  /** A tab moved to the folder `project`: as `tab.move` asked, into its new worktree, or with its thread into another checkout. */
   | { readonly type: "tab.moved"; readonly tabId: string; readonly project: string }
   /** The answer to `files.search`, with the query it answers: paths relative to the project, best match first. */
   | { readonly type: "files.found"; readonly project: string; readonly query: string; readonly paths: readonly string[] }

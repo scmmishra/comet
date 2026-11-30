@@ -890,7 +890,7 @@ pub struct BackgroundTask {
 pub enum CoreMessage {
     #[serde(rename = "settings")]
     Settings { settings: CometSettings },
-    /// The window's saved tabs, sent on connect and after a save the core refuses.
+    /// The window's saved tabs, sent on connect, and after a save that listed a tab the core could not take.
     #[serde(rename = "tabs")]
     Tabs { tabs: Vec<TabInfo>, active: Option<String> },
     /// Folders tabs have opened, most recent first.
@@ -931,13 +931,13 @@ pub enum CoreMessage {
         #[serde(default)]
         branch: Option<String>,
     },
-    /// A worktree made for a tab. `project` is the folder in it that the tab moves to.
-    #[serde(rename = "worktree.created", rename_all = "camelCase")]
-    WorktreeCreated { tab_id: String, project: String },
+    /// A message that did not go out, since the worktree it asked for could not be made.
+    #[serde(rename = "session.unsent", rename_all = "camelCase")]
+    SessionUnsent { tab_id: String, text: String, images: Vec<ImageAttachment> },
     /// The worktree a tab worked in is gone, so the tab closes.
     #[serde(rename = "worktree.removed", rename_all = "camelCase")]
     WorktreeRemoved { tab_id: String },
-    /// A tab's thread moved into another checkout of its repo. The tab moves to `project`.
+    /// A tab moved to the folder `project`: as `tab.move` asked, into its new worktree, or with its thread.
     #[serde(rename = "tab.moved", rename_all = "camelCase")]
     TabMoved { tab_id: String, project: String },
     #[serde(rename = "session.event")]
@@ -1081,6 +1081,7 @@ pub enum ClientMessage {
     #[serde(rename = "tab.reopen")]
     TabReopen,
     /// Sends a message. While the agent works, `followUp` says whether it steers the turn or waits in the queue.
+    /// With `newWorktree`, the tab first moves into a worktree made for its thread.
     #[serde(rename = "session.send", rename_all = "camelCase")]
     SessionSend {
         tab_id: String,
@@ -1089,13 +1090,15 @@ pub enum ClientMessage {
         images: Vec<ImageAttachment>,
         #[serde(skip_serializing_if = "Option::is_none")]
         follow_up: Option<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        new_worktree: bool,
     },
     /// Asks for one part of what the core reads about a project. The core answers with `project`.
     #[serde(rename = "project.get")]
     ProjectGet { project: String, part: String },
-    /// Makes a worktree from what `project` has checked out, on a branch named from `name`. The core answers with `worktree.created`.
-    #[serde(rename = "worktree.create", rename_all = "camelCase")]
-    WorktreeCreate { tab_id: String, project: String, name: String },
+    /// Moves a tab whose thread has not started into another folder. The core answers with `tab.moved`.
+    #[serde(rename = "tab.move", rename_all = "camelCase")]
+    TabMove { tab_id: String, project: String },
     /// Removes the worktree a tab works in, with what is uncommitted in it. The core answers with `worktree.removed`.
     #[serde(rename = "worktree.remove", rename_all = "camelCase")]
     WorktreeRemove { tab_id: String },
@@ -1347,12 +1350,13 @@ mod tests {
             ClientMessage::TabReopen,
             ClientMessage::TabsSave { tabs, active },
             ClientMessage::WidthsSave { widths: PaneWidths { sidebar: Some(280.5), session: Some(640.5) } },
-            ClientMessage::SessionSend { tab_id: "tab-1".into(), text: "Add a test".into(), images: vec![], follow_up: Some("queue".into()) },
-            ClientMessage::SessionSend { tab_id: "tab-1".into(), text: "Hi".into(), images: vec![ImageAttachment { media_type: "image/png".into(), data: "iVBORw==".into() }], follow_up: None },
+            ClientMessage::SessionSend { tab_id: "tab-1".into(), text: "Add a test".into(), images: vec![], follow_up: Some("queue".into()), new_worktree: false },
+            ClientMessage::SessionSend { tab_id: "tab-1".into(), text: "Hi".into(), images: vec![ImageAttachment { media_type: "image/png".into(), data: "iVBORw==".into() }], follow_up: None, new_worktree: false },
+            ClientMessage::SessionSend { tab_id: "tab-2".into(), text: "Add tests for the login form".into(), images: vec![], follow_up: None, new_worktree: true },
             ClientMessage::SessionInterrupt { tab_id: "tab-1".into() },
             ClientMessage::SessionForceStop { tab_id: "tab-1".into() },
             ClientMessage::BranchRestore { tab_id: "tab-1".into() },
-            ClientMessage::WorktreeCreate { tab_id: "tab-2".into(), project: "/Users/me/code/web".into(), name: "Add tests for the login form".into() },
+            ClientMessage::TabMove { tab_id: "tab-2".into(), project: "/Users/me/code/api".into() },
             ClientMessage::WorktreeRemove { tab_id: "tab-2".into() },
             ClientMessage::PermissionAnswer { tab_id: "tab-1".into(), request_id: "r1".into(), answer: "allow-session".into() },
             ClientMessage::QuestionAnswer { tab_id: "tab-1".into(), request_id: "r2".into(), answers: Some([("Which form?".to_owned(), "Login".to_owned())].into()) },

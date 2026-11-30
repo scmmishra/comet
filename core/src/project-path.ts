@@ -6,8 +6,10 @@ export function isProjectFolder(dir: string) {
   return isAbsolute(dir) && existsSync(dir) && statSync(dir).isDirectory()
 }
 
+export const notAFolder = (dir: string) => new Error(`Comet cannot open ${dir}: it is not a folder.`)
+
 export function requireProjectFolder(dir: string) {
-  if (!isProjectFolder(dir)) throw new Error(`Comet cannot open ${dir}: it is not a folder.`)
+  if (!isProjectFolder(dir)) throw notAFolder(dir)
 }
 
 /**

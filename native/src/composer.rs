@@ -223,7 +223,7 @@ impl Comet {
             return self.advance_question(&tab, &request, &questions);
         }
         // A message sent now would start the thread in the folder the tab is about to leave. It stays in the composer.
-        if self.awaits_worktree(&tab) {
+        if self.worktrees.making(&tab) {
             return;
         }
         let text = self.drafts.text(&tab).trim().to_owned();
@@ -235,15 +235,10 @@ impl Comet {
         self.drafts.edit(&tab).clear();
     }
 
-    /// Sends what was typed for a tab, as Enter does: a tab with no name takes it from the message, and a
-    /// tab that starts in a new worktree sends once the core has made it.
+    /// Sends what was typed for a tab, as Enter does. A tab with no name takes it from the message.
     fn send_typed(&mut self, tab: &str, text: String, images: Vec<crate::protocol::ImageAttachment>, alternate: bool) {
         if !text.is_empty() && self.workspace.tabs.iter().any(|t| t.id == tab && crate::workspace::is_untitled(t)) {
             self.workspace.name_tab(tab, &text, &self.core);
-        }
-        if self.makes_worktree(tab) {
-            self.create_worktree(tab, text, images);
-            return;
         }
         self.send_message(tab, text, images, alternate);
     }
@@ -263,7 +258,8 @@ impl Comet {
         if follow_up.is_none() {
             self.threads.new_turn(tab);
         }
-        self.core.send(&ClientMessage::SessionSend { tab_id: tab.to_owned(), text, images, follow_up });
+        let new_worktree = self.worktrees.take_new(tab);
+        self.core.send(&ClientMessage::SessionSend { tab_id: tab.to_owned(), text, images, follow_up, new_worktree });
     }
 
     /// Adds image files to the active tab's message. A file that is not an image the agents read says why.
@@ -957,12 +953,13 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_that_starts_in_a_new_worktree_asks_for_it_and_holds_its_message() {
+    fn a_tab_that_starts_in_a_new_worktree_asks_for_it_with_its_message() {
         let mut s = comet();
         s.pick_checkout("t", None);
         type_text(&mut s, "Add tests");
         s.submit(false);
-        assert_eq!(s.core.sent().iter().map(|m| m["type"].as_str().unwrap().to_owned()).filter(|t| t != "tabs.save").collect::<Vec<_>>(), ["worktree.create"]);
+        let sent: Vec<_> = s.core.sent().into_iter().filter(|m| m["type"] != "tabs.save").collect();
+        assert_eq!(sent, [serde_json::json!({ "type": "session.send", "tabId": "t", "text": "Add tests", "newWorktree": true })]);
         assert!(!s.drafts.has_content("t"));
     }
 

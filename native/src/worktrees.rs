@@ -1,7 +1,6 @@
 //! Worktrees, after T3 Code. A new tab picks the checkout its thread starts in from the start screen: the
 //! repo's main checkout, a worktree that exists, or a new worktree, which the core makes when the first
-//! message goes out. A tab in a worktree shows it on the Space card, which can remove it. The core also
-//! moves a tab whose agent moved its thread into a worktree.
+//! message goes out. A tab in a worktree shows it on the Space card, which can remove it.
 
 use crate::format;
 use crate::protocol::{ClientMessage, ImageAttachment, Space, TabInfo};
@@ -9,17 +8,21 @@ use crate::shell::Comet;
 use rune::{El, icon, row, text};
 use rune_kit::{ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement};
 use rune_theme_opencode::icons as ic;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-/// What a tab's first message makes a worktree from, when no message says.
-const UNNAMED: &str = "worktree";
+/// Where a tab stands that starts its thread in a new worktree.
+#[derive(Clone, Copy, PartialEq)]
+enum NewWorktree {
+    /// The checkout menu chose it, so the first message asks for it.
+    Chosen,
+    /// The first message went out, and the core makes the worktree.
+    Making,
+}
 
 #[derive(Default)]
 pub struct Worktrees {
-    /// Tabs whose first message makes a new worktree, as the checkout menu chose.
-    new_for: HashSet<String>,
-    /// First messages waiting for their tab's new worktree, by tab.
-    waiting: HashMap<String, (String, Vec<ImageAttachment>)>,
+    /// Tabs that start their thread in a new worktree, until they moved there.
+    new: HashMap<String, NewWorktree>,
     /// Whether the start screen's checkout menu is open.
     menu: bool,
     /// The tab whose worktree waits for the user to confirm its removal.
@@ -27,67 +30,64 @@ pub struct Worktrees {
 }
 
 impl Worktrees {
-    /// A tab's thread has started, so its next message makes no worktree: a started thread stays in its folder.
-    pub fn thread_started(&mut self, tab: &str) {
-        self.new_for.remove(tab);
+    /// A message goes out in a tab. Whether it asks for the new worktree the tab chose.
+    pub fn take_new(&mut self, tab: &str) -> bool {
+        match self.new.get_mut(tab) {
+            Some(new) if *new == NewWorktree::Chosen => {
+                *new = NewWorktree::Making;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the core makes a worktree for a tab's first message. The tab leaves its folder once it is made.
+    pub fn making(&self, tab: &str) -> bool {
+        self.new.get(tab) == Some(&NewWorktree::Making)
+    }
+
+    /// A tab moved or its thread started, so its thread needs no new worktree any more.
+    pub fn settled(&mut self, tab: &str) {
+        self.new.remove(tab);
     }
 }
 
 impl Comet {
-    /// Whether a tab's first message waits for the core to make its worktree.
-    pub fn awaits_worktree(&self, tab: &str) -> bool {
-        self.worktrees.waiting.contains_key(tab)
-    }
-
-    /// Whether a tab's first message makes a new worktree before it goes out.
-    pub fn makes_worktree(&self, tab: &str) -> bool {
-        self.worktrees.new_for.contains(tab)
-    }
-
-    /// Asks the core for the tab's new worktree, named from its first message, which waits for it.
-    pub fn create_worktree(&mut self, tab: &str, text: String, images: Vec<ImageAttachment>) {
-        let Some(project) = self.workspace.tabs.iter().find(|t| t.id == tab).map(|t| t.project.clone()) else { return };
-        self.worktrees.new_for.remove(tab);
-        let name = if text.is_empty() { UNNAMED.to_owned() } else { text.clone() };
-        self.core.send(&ClientMessage::WorktreeCreate { tab_id: tab.to_owned(), project, name });
-        self.worktrees.waiting.insert(tab.to_owned(), (text, images));
-    }
-
-    /// The core made a tab's worktree. The tab moves there, and its first message goes out.
-    pub fn worktree_created(&mut self, tab: &str, project: String) {
-        self.move_tab(tab, project);
-        let Some((text, images)) = self.worktrees.waiting.remove(tab) else { return };
-        self.threads.new_turn(tab);
-        self.core.send(&ClientMessage::SessionSend { tab_id: tab.to_owned(), text, images, follow_up: None });
-    }
-
-    /// Moves a tab into another checkout of its repo, as the core or the checkout menu asked, and reads what it shows there.
+    /// Asks the core to move a tab whose thread has not started into another folder. A tab whose worktree is
+    /// being made is on its way there, so it goes nowhere else.
     pub fn move_tab(&mut self, tab: &str, project: String) {
+        if self.worktrees.making(tab) {
+            return;
+        }
+        self.core.send(&ClientMessage::TabMove { tab_id: tab.to_owned(), project });
+    }
+
+    /// The core moved a tab to another folder.
+    pub fn tab_moved(&mut self, tab: &str, project: String) {
+        self.worktrees.settled(tab);
         self.workspace.change_tab(tab, |t| t.project = project, &self.core);
         if self.workspace.active.as_deref() == Some(tab) {
             self.read_start();
         }
     }
 
-    /// Something failed, and the core does not say what. A first message that waits for its worktree goes
-    /// back into its composer, and the tab makes a worktree again on the next send.
-    pub fn worktree_failed(&mut self) {
-        for (tab, (text, images)) in std::mem::take(&mut self.worktrees.waiting) {
-            self.drafts.restore(&tab, text, images);
-            self.worktrees.new_for.insert(tab);
-        }
+    /// A message came back, since its worktree could not be made. Sending it again asks for the worktree again.
+    pub fn unsent(&mut self, tab: &str, text: String, images: Vec<ImageAttachment>) {
+        self.drafts.restore(tab, text, images);
+        self.worktrees.new.insert(tab.to_owned(), NewWorktree::Chosen);
     }
 
     /// Picks the checkout a tab's thread starts in: a folder in a checkout that exists, or None for a new worktree.
     pub fn pick_checkout(&mut self, tab: &str, project: Option<String>) {
         self.worktrees.menu = false;
         match project {
+            _ if self.worktrees.making(tab) => {}
             Some(project) => {
-                self.worktrees.new_for.remove(tab);
+                self.worktrees.settled(tab);
                 self.move_tab(tab, project);
             }
             None => {
-                self.worktrees.new_for.insert(tab.to_owned());
+                self.worktrees.new.insert(tab.to_owned(), NewWorktree::Chosen);
             }
         }
     }
@@ -104,14 +104,13 @@ impl Comet {
 pub fn checkout_menu(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
     let project = s.projects.get(&tab.project)?;
     let space = project.space.as_ref()?;
-    let (mark, words) = if s.awaits_worktree(&tab.id) {
-        (&ic::OUTLINE_WORKTREE, "Creating worktree…".to_owned())
-    } else if s.makes_worktree(&tab.id) {
-        (&ic::OUTLINE_WORKTREE, format!("New worktree from {}", space.branch))
-    } else if space.worktree.is_some() {
-        (&ic::OUTLINE_WORKTREE, space.branch.clone())
-    } else {
-        (&ic::BRANCH, space.branch.clone())
+    let from = format!("New worktree from {}", space.branch);
+    let new = s.worktrees.new.get(&tab.id).copied();
+    let (mark, words) = match new {
+        Some(NewWorktree::Making) => (&ic::OUTLINE_WORKTREE, "Creating worktree…".to_owned()),
+        Some(NewWorktree::Chosen) => (&ic::OUTLINE_WORKTREE, from.clone()),
+        None if space.worktree.is_some() => (&ic::OUTLINE_WORKTREE, space.branch.clone()),
+        None => (&ic::BRANCH, space.branch.clone()),
     };
     let trigger = row()
         .key("checkout-menu")
@@ -134,8 +133,7 @@ pub fn checkout_menu(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> 
         .min_width(280.0)
         .group_label("Checkouts")
         .on_close(|s: &mut Comet| s.worktrees.menu = false);
-    let new = s.makes_worktree(&tab.id);
-    // Before the list is read, the menu offers the tab's own checkout.
+    let chosen = new == Some(NewWorktree::Chosen);
     let listed = project.worktrees.clone().unwrap_or_default();
     for worktree in listed {
         let name = if worktree.main { "Local".to_owned() } else { format::project_name(&worktree.path).to_owned() };
@@ -145,10 +143,10 @@ pub fn checkout_menu(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> 
         };
         let mark = if worktree.main { &ic::BRANCH } else { &ic::OUTLINE_WORKTREE };
         let (id, path) = (tab.id.clone(), worktree.path.clone());
-        menu = menu.item(MenuItem::new(label).lead(icon(mark, 15.0).color(k.c.text_muted)).checked(!new && worktree.path == tab.project).on_select(move |s: &mut Comet| s.pick_checkout(&id, Some(path.clone()))));
+        menu = menu.item(MenuItem::new(label).lead(icon(mark, 15.0).color(k.c.text_muted)).checked(!chosen && worktree.path == tab.project).on_select(move |s: &mut Comet| s.pick_checkout(&id, Some(path.clone()))));
     }
     let id = tab.id.clone();
-    Some(menu.separator().item(MenuItem::new(format!("New worktree from {}", space.branch)).lead(icon(&ic::OUTLINE_WORKTREE, 15.0).color(k.c.text_muted)).checked(new).on_select(move |s: &mut Comet| s.pick_checkout(&id, None))).build(k, layer))
+    Some(menu.separator().item(MenuItem::new(from).lead(icon(&ic::OUTLINE_WORKTREE, 15.0).color(k.c.text_muted)).checked(chosen).on_select(move |s: &mut Comet| s.pick_checkout(&id, None))).build(k, layer))
 }
 
 /// The Space card's line for a worktree: its folder's name, the checkout it came from, and a button that removes it.
@@ -223,24 +221,24 @@ mod tests {
         s.workspace.tabs.iter().find(|t| t.id == tab).unwrap().project.clone()
     }
 
+    /// The message types the app sent.
+    fn sent(s: &Comet) -> Vec<String> {
+        s.core.sent().iter().map(|m| m["type"].as_str().unwrap().to_owned()).collect()
+    }
+
     #[test]
-    fn a_new_worktree_is_made_before_the_first_message_goes_out_there() {
+    fn the_first_message_asks_for_the_new_worktree_its_tab_chose_and_the_next_goes_out_as_usual() {
         let mut s = comet();
         s.pick_checkout("t", None);
-        assert!(s.makes_worktree("t"));
-        s.create_worktree("t", "Add tests".into(), vec![]);
-        let sent = s.core.sent();
-        assert_eq!(sent.iter().map(|m| m["type"].as_str().unwrap()).collect::<Vec<_>>(), ["worktree.create"]);
-        assert_eq!(sent[0], serde_json::json!({ "type": "worktree.create", "tabId": "t", "project": "/code/web", "name": "Add tests" }));
-        assert!(!s.makes_worktree("t"), "the next message goes out as usual");
-        s.receive(Event::Message(CoreMessage::WorktreeCreated { tab_id: "t".into(), project: "/w/add-tests".into() })).unwrap();
+        s.send_message("t", "Add tests".into(), vec![], false);
+        assert_eq!(s.core.sent(), [serde_json::json!({ "type": "session.send", "tabId": "t", "text": "Add tests", "newWorktree": true })]);
+        assert!(s.worktrees.making("t"));
+        s.receive(Event::Message(CoreMessage::TabMoved { tab_id: "t".into(), project: "/w/add-tests".into() })).unwrap();
         assert_eq!(project(&s, "t"), "/w/add-tests");
-        let sent = s.core.sent();
-        // The tab moves before its message goes out, so the core runs the thread in the worktree.
-        let saved = sent.iter().position(|m| m["type"] == "tabs.save").unwrap();
-        let message = sent.iter().position(|m| m["type"] == "session.send").unwrap();
-        assert!(saved < message);
-        assert_eq!(sent[message]["text"], "Add tests");
+        assert!(!s.worktrees.making("t"));
+        let _ = s.core.sent();
+        s.send_message("t", "And docs".into(), vec![], false);
+        assert_eq!(s.core.sent(), [serde_json::json!({ "type": "session.send", "tabId": "t", "text": "And docs" })]);
     }
 
     #[test]
@@ -248,30 +246,39 @@ mod tests {
         let mut s = comet();
         s.pick_checkout("t", None);
         s.receive(Event::Message(CoreMessage::ThreadSession { tab_id: "t".into(), session_id: Some("s1".into()), agent: Some("claude".into()) })).unwrap();
-        assert!(!s.makes_worktree("t"), "the next message goes out as usual");
+        let _ = s.core.sent();
+        s.send_message("t", "Go on".into(), vec![], false);
+        assert_eq!(s.core.sent(), [serde_json::json!({ "type": "session.send", "tabId": "t", "text": "Go on" })]);
     }
 
     #[test]
-    fn a_worktree_that_could_not_be_made_gives_the_message_back() {
+    fn a_worktree_that_could_not_be_made_gives_the_message_back_and_an_error_elsewhere_does_not() {
         let mut s = comet();
         s.pick_checkout("t", None);
-        s.create_worktree("t", "Add tests".into(), vec![]);
+        s.send_message("t", "Add tests".into(), vec![], false);
         s.drafts.restore("t", "And docs".into(), vec![]);
-        s.receive(Event::Message(CoreMessage::Error { message: "Comet could not make the worktree".into(), detail: None })).unwrap();
+        s.receive(Event::Message(CoreMessage::Error { message: "Something else failed".into(), detail: None })).unwrap();
+        assert!(s.worktrees.making("t"));
+        s.receive(Event::Message(CoreMessage::SessionUnsent { tab_id: "t".into(), text: "Add tests".into(), images: vec![] })).unwrap();
         assert_eq!(s.drafts.text("t"), "Add tests\n\nAnd docs", "what the user typed meanwhile stays after it");
-        assert!(s.makes_worktree("t"), "sending again makes the worktree again");
         assert_eq!(project(&s, "t"), "/code/web");
+        let _ = s.core.sent();
+        s.send_message("t", "Add tests".into(), vec![], false);
+        assert_eq!(s.core.sent()[0]["newWorktree"], true, "sending again asks for the worktree again");
     }
 
     #[test]
-    fn a_tab_follows_its_thread_and_picks_a_checkout_that_exists() {
+    fn a_tab_asks_to_move_to_a_checkout_that_exists_and_moves_once_the_core_says_so() {
         let mut s = comet();
         s.pick_checkout("t", None);
         s.pick_checkout("t", Some("/w/side".into()));
-        assert!(!s.makes_worktree("t"));
+        assert_eq!(s.core.sent(), [serde_json::json!({ "type": "tab.move", "tabId": "t", "project": "/w/side" })]);
+        assert_eq!(project(&s, "t"), "/code/web");
+        s.receive(Event::Message(CoreMessage::TabMoved { tab_id: "t".into(), project: "/w/side".into() })).unwrap();
         assert_eq!(project(&s, "t"), "/w/side");
         s.receive(Event::Message(CoreMessage::TabMoved { tab_id: "u".into(), project: "/w/other".into() })).unwrap();
         assert_eq!(project(&s, "u"), "/w/other");
+        assert!(sent(&s).iter().any(|t| t == "project.get"), "the start screen reads the folder the tab moved to");
     }
 
     #[test]
