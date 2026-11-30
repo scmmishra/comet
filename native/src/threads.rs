@@ -144,10 +144,15 @@ impl Threads {
         self.by_tab.get(tab)
     }
 
-    /// Whether a tab shows its thread, not the start screen. A thread has started once it has a session, as the
-    /// core counts it, even when nothing in it shows. Its first message shows before the session has an id.
+    /// Whether a tab shows its thread, not the start screen. A started thread shows even with nothing in it, and
+    /// a first message shows before its session has an id.
     pub fn shown(&self, tab: &str) -> bool {
-        self.get(tab).is_some_and(|t| t.session_id.is_some() || !t.items.is_empty())
+        self.started(tab) || self.get(tab).is_some_and(|t| !t.items.is_empty())
+    }
+
+    /// Whether a tab's thread has a session, which fixes its agent and its folder.
+    pub fn started(&self, tab: &str) -> bool {
+        self.get(tab).is_some_and(|t| t.session_id.is_some())
     }
 
     pub fn get_mut(&mut self, tab: &str) -> &mut Thread {
@@ -266,8 +271,8 @@ impl Threads {
     }
 
     /// Drops the threads of tabs that are gone.
-    pub fn keep(&mut self, tabs: &[String]) {
-        self.by_tab.retain(|id, _| tabs.contains(id));
+    pub fn keep(&mut self, open: impl Fn(&str) -> bool) {
+        self.by_tab.retain(|id, _| open(id));
     }
 }
 

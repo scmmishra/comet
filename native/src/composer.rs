@@ -2,7 +2,7 @@
 //! text area in a card, then a row with the send button. While the agent works, the button stops the turn,
 //! or sends a follow-up once there is one to send.
 
-use crate::protocol::{ClientMessage, Question, QueuedMessage, Skill};
+use crate::protocol::{ClientMessage, ImageAttachment, Question, QueuedMessage, Skill};
 use crate::questions::{self, Advance, QuestionDraft};
 use crate::triggers::{self, Trigger, TriggerKind};
 use crate::shell::Comet;
@@ -87,12 +87,6 @@ impl FollowUp {
             FollowUp::Queue => &ic::OUTLINE_LIST_CHANGELOG,
         }
     }
-
-    /// A slash command is a turn the agent runs on its own, so steering one in would cut the running
-    /// turn short. It always waits in the queue (`followUpFor` in the protocol).
-    fn for_text(self, text: &str) -> FollowUp {
-        if text.trim_start().starts_with('/') { FollowUp::Queue } else { self }
-    }
 }
 
 /// Each tab's unsent message, what the user gave the agent's open questions, and when Escape was last pressed.
@@ -120,7 +114,7 @@ pub struct Drafts {
     /// Projects whose commands were asked for.
     skills_asked: HashSet<String>,
     /// Each tab's attached images. They stay in memory only, since one can run to megabytes.
-    images: HashMap<String, Vec<crate::protocol::ImageAttachment>>,
+    images: HashMap<String, Vec<ImageAttachment>>,
     /// Where the composer last took focus: the tab, and whether its thread had started.
     focused_for: Option<(String, bool)>,
 }
@@ -152,14 +146,23 @@ impl Drafts {
         self.by_tab.get(tab).map_or("", |e| e.text.as_str())
     }
 
-    /// Puts a message that could not go out back into its tab's composer, before what the user typed since.
-    pub fn restore(&mut self, tab: &str, text: String, images: Vec<crate::protocol::ImageAttachment>) {
-        let typed = self.text(tab).trim().to_owned();
-        let words: Vec<String> = [text, typed].into_iter().filter(|words| !words.is_empty()).collect();
-        *self.edit(tab) = TextEdit::new(words.join("\n\n"));
-        if !images.is_empty() {
-            self.images.entry(tab.to_owned()).or_default().splice(0..0, images);
-        }
+    /// Puts a message in a tab's composer, before what the user typed there, such as one that could not go out.
+    pub fn put_before(&mut self, tab: &str, words: &str, images: &[ImageAttachment]) {
+        self.images.entry(tab.to_owned()).or_default().splice(0..0, images.iter().cloned());
+        self.join(tab, |typed| [words, typed].map(str::to_owned));
+    }
+
+    /// Puts a message in a tab's composer to change and send again, after what the user typed there.
+    pub fn put_after(&mut self, tab: &str, words: &str, images: &[ImageAttachment]) {
+        self.images.entry(tab.to_owned()).or_default().extend(images.iter().cloned());
+        self.join(tab, |typed| [typed, words].map(str::to_owned));
+    }
+
+    fn join(&mut self, tab: &str, parts: impl FnOnce(&str) -> [String; 2]) {
+        let edit = self.edit(tab);
+        let parts = parts(&edit.text);
+        let words: Vec<&str> = parts.iter().map(String::as_str).filter(|part| !part.trim().is_empty()).collect();
+        edit.replace_text(words.join("\n\n"));
     }
 
     /// Whether the tab's message has text or images to send.
@@ -197,7 +200,7 @@ impl Comet {
             Some(Advance::Next) => self.drafts.edit(tab).clear(),
             Some(Advance::Answers(answers)) => {
                 self.drafts.edit(tab).clear();
-                self.core.send(&ClientMessage::QuestionAnswer { tab_id: tab.to_owned(), request_id: request.to_owned(), answers: Some(answers) });
+                self.tell(ClientMessage::QuestionAnswer { tab_id: tab.to_owned(), request_id: request.to_owned(), answers: Some(answers) });
             }
             None => {}
         }
@@ -236,30 +239,23 @@ impl Comet {
     }
 
     /// Sends what was typed for a tab, as Enter does. A tab with no name takes it from the message.
-    fn send_typed(&mut self, tab: &str, text: String, images: Vec<crate::protocol::ImageAttachment>, alternate: bool) {
-        if !text.is_empty() && self.workspace.tabs.iter().any(|t| t.id == tab && crate::workspace::is_untitled(t)) {
-            self.workspace.name_tab(tab, &text, &self.core);
+    pub fn send_typed(&mut self, tab: &str, text: String, images: Vec<ImageAttachment>, alternate: bool) {
+        if !text.is_empty() && self.workspace.tab(tab).is_some_and(crate::workspace::is_untitled) {
+            self.edit(|w| w.name_tab(tab, &text));
         }
         self.send_message(tab, text, images, alternate);
     }
 
-    /// Sends the prompts `comet "<prompt>"` asked for, each in the tab opened for it.
-    pub fn send_asked_prompts(&mut self) {
-        for (tab, prompt) in self.workspace.take_asked_prompts() {
-            self.send_typed(&tab, prompt, Vec::new(), false);
-        }
-    }
-
     /// Sends a message in a tab's thread, as the composer does and as a press of a visual's action does.
     /// While the agent works, it steers or queues, and `alternate` picks the other.
-    pub fn send_message(&mut self, tab: &str, text: String, images: Vec<crate::protocol::ImageAttachment>, alternate: bool) {
-        let follow_up = self.busy(tab).then(|| self.follow_up(alternate).for_text(&text).name().to_owned());
+    pub fn send_message(&mut self, tab: &str, text: String, images: Vec<ImageAttachment>, alternate: bool) {
+        let follow_up = self.busy(tab).then(|| self.follow_up(alternate).name().to_owned());
         // A message sent while the agent works joins its turn or waits, so its subagents stay.
         if follow_up.is_none() {
             self.threads.new_turn(tab);
         }
         let new_worktree = self.worktrees.take_new(tab);
-        self.core.send(&ClientMessage::SessionSend { tab_id: tab.to_owned(), text, images, follow_up, new_worktree });
+        self.tell(ClientMessage::SessionSend { tab_id: tab.to_owned(), text, images, follow_up, new_worktree });
     }
 
     /// Adds image files to the active tab's message. A file that is not an image the agents read says why.
@@ -269,7 +265,7 @@ impl Comet {
         }
     }
 
-    fn attach_image(&mut self, image: Result<crate::protocol::ImageAttachment, String>) {
+    fn attach_image(&mut self, image: Result<ImageAttachment, String>) {
         let Some(tab) = self.workspace.active.clone() else { return };
         match image {
             Ok(image) => {
@@ -304,7 +300,7 @@ impl Comet {
 
     fn suggestions(&self, tab: &str) -> Vec<Suggestion> {
         let Some(trigger) = self.trigger(tab) else { return Vec::new() };
-        let Some(info) = self.workspace.tabs.iter().find(|t| t.id == tab) else { return Vec::new() };
+        let Some(info) = self.workspace.tab(tab) else { return Vec::new() };
         match trigger.kind {
             TriggerKind::File => match &self.drafts.found {
                 Some((project, query, paths)) if *project == info.project && *query == trigger.query => paths.iter().cloned().map(Suggestion::File).collect(),
@@ -333,7 +329,7 @@ impl Comet {
                 if name == "model" {
                     self.toggle_picker();
                 } else {
-                    self.core.send(&ClientMessage::ThreadClear { tab_id: tab.to_owned() });
+                    self.tell(ClientMessage::ThreadClear { tab_id: tab.to_owned() });
                 }
                 return;
             }
@@ -375,7 +371,7 @@ impl Comet {
 
     pub fn interrupt(&mut self, tab: &str) {
         if self.busy(tab) {
-            self.core.send(&ClientMessage::SessionInterrupt { tab_id: tab.to_owned() });
+            self.tell(ClientMessage::SessionInterrupt { tab_id: tab.to_owned() });
         }
     }
 
@@ -597,14 +593,14 @@ fn sync(s: &mut Comet) -> Option<std::time::Duration> {
             TriggerKind::File => {
                 let wanted = (tab.project.clone(), trigger.query.clone());
                 if s.drafts.asked.as_ref() != Some(&wanted) {
-                    s.core.send(&ClientMessage::FilesSearch { project: wanted.0.clone(), query: wanted.1.clone() });
+                    s.tell(ClientMessage::FilesSearch { project: wanted.0.clone(), query: wanted.1.clone() });
                     s.drafts.asked = Some(wanted);
                 }
             }
             // The agents' commands are read once per project, when / first opens the list.
             TriggerKind::Command => {
                 if s.drafts.skills_asked.insert(tab.project.clone()) {
-                    s.core.send(&ClientMessage::ProjectGet { project: tab.project.clone(), part: "skills".into() });
+                    s.tell(ClientMessage::ProjectGet { project: tab.project.clone(), part: "skills".into() });
                 }
             }
         }
@@ -630,7 +626,7 @@ impl Comet {
 }
 
 /// An attached image, with a button to take it off the message.
-fn thumbnail(s: &Comet, tab: &str, index: usize, image: &crate::protocol::ImageAttachment, k: &Kit) -> El {
+fn thumbnail(s: &Comet, tab: &str, index: usize, image: &ImageAttachment, k: &Kit) -> El {
     let picture = match s.images.get(image) {
         Some(decoded) => el().size(THUMB, THUMB).radius(10.0).clip_rounded(10.0).border(1.0, k.c.border_base).pixels_fit(decoded.pixels(), rune::SurfaceFit::Fill),
         None => el().size(THUMB, THUMB).radius(10.0).fill(k.c.layer_02),
@@ -691,7 +687,7 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
     };
     let dismiss = {
         let (tab, request) = (tab.to_owned(), request.to_owned());
-        move |s: &mut Comet| s.core.send(&ClientMessage::QuestionAnswer { tab_id: tab.clone(), request_id: request.clone(), answers: None })
+        move |s: &mut Comet| s.tell(ClientMessage::QuestionAnswer { tab_id: tab.clone(), request_id: request.clone(), answers: None })
     };
     let small = |words: String, color| text(words).font(crate::theme::text(12.0)).color(color);
     let head = row()
@@ -778,7 +774,7 @@ fn queue_view(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
             .gap(8.0)
             .items_center()
             .child(small("The queue paused when the turn stopped."))
-            .child(crate::theme::small_button("Resume").on_press(move |s: &mut Comet| s.core.send(&ClientMessage::QueueResume { tab_id: tab.clone() })).build(k))
+            .child(crate::theme::small_button("Resume").on_press(move |s: &mut Comet| s.tell(ClientMessage::QueueResume { tab_id: tab.clone() })).build(k))
     });
     let messages = thread.queue[..shown].iter().map(|message| queued(s, tab, message, k));
     let more = (thread.queue.len() > QUEUE_SHOWN).then(|| {
@@ -827,7 +823,7 @@ fn queued(s: &Comet, tab: &str, message: &QueuedMessage, k: &Kit) -> El {
             crate::theme::small_button("Send now")
                 .variant(ButtonVariant::GhostMuted)
                 .icon(&ic::ARROW_UP)
-                .on_press(move |s: &mut Comet| s.core.send(&ClientMessage::QueueSend { tab_id: send_tab.clone(), id: send_id.clone() }))
+                .on_press(move |s: &mut Comet| s.tell(ClientMessage::QueueSend { tab_id: send_tab.clone(), id: send_id.clone() }))
                 .build(k),
         )
         .child(
@@ -845,14 +841,14 @@ fn queued(s: &Comet, tab: &str, message: &QueuedMessage, k: &Kit) -> El {
                 .control_size(ControlSize::Small)
                 .label("Remove queued message")
                 .help("Remove from queue")
-                .on_press(move |s: &mut Comet| s.core.send(&ClientMessage::QueueRemove { tab_id: remove_tab.clone(), id: remove_id.clone() }))
+                .on_press(move |s: &mut Comet| s.tell(ClientMessage::QueueRemove { tab_id: remove_tab.clone(), id: remove_id.clone() }))
                 .build(k),
         );
     col().key(message.id.clone()).w_full().items_end().gap(4.0).child(bubble).child(actions)
 }
 
 /// A queued message's image, a 26 point tile. It shows grey until it is decoded.
-fn queued_image(s: &Comet, image: &crate::protocol::ImageAttachment, k: &Kit) -> El {
+fn queued_image(s: &Comet, image: &ImageAttachment, k: &Kit) -> El {
     const SIZE: f32 = 26.0;
     const RADIUS: f32 = 4.875;
     let tile = el().size(SIZE, SIZE).radius(RADIUS).clip_rounded(RADIUS).border(1.0, k.c.border_base);
@@ -865,16 +861,8 @@ fn queued_image(s: &Comet, image: &crate::protocol::ImageAttachment, k: &Kit) ->
 impl Comet {
     /// Takes a queued message back into the composer to edit, after anything already typed, with its images.
     fn edit_queued(&mut self, tab: &str, id: &str, message: &QueuedMessage) {
-        self.core.send(&ClientMessage::QueueRemove { tab_id: tab.to_owned(), id: id.to_owned() });
-        self.put_in_draft(tab, &message.text, &message.images);
-    }
-
-    /// Puts a message back in a tab's composer to change and send again. A draft already there stays, above it.
-    pub fn put_in_draft(&mut self, tab: &str, words: &str, images: &[crate::protocol::ImageAttachment]) {
-        let edit = self.drafts.edit(tab);
-        let joined = if edit.text.trim().is_empty() { words.to_owned() } else { format!("{}\n\n{words}", edit.text) };
-        edit.replace_text(joined);
-        self.drafts.images.entry(tab.to_owned()).or_default().extend(images.iter().cloned());
+        self.tell(ClientMessage::QueueRemove { tab_id: tab.to_owned(), id: id.to_owned() });
+        self.drafts.put_after(tab, &message.text, &message.images);
     }
 }
 
@@ -911,14 +899,13 @@ mod tests {
     use super::*;
     use crate::core::Event;
     use crate::protocol::{CoreMessage, TabInfo, ThreadEvent};
-    use serde_json::Map;
 
     /// A window with one untitled tab, as restored from the core.
     fn comet() -> Comet {
         let mut s = Comet::default();
-        let tab = TabInfo { id: "t".into(), title: crate::workspace::NEW_TAB_TITLE.into(), project: "/code/x".into(), terminals: vec![], agent: "claude".into(), model: "default".into(), effort: None, fast: None, permission_mode: "auto".into(), files: vec![], panel_active: None, review_scope: None, panel_open: None, rest: Map::new() };
+        let tab = TabInfo { title: crate::workspace::NEW_TAB_TITLE.into(), ..TabInfo::test("t", "/code/x") };
         s.receive(Event::Message(CoreMessage::Tabs { tabs: vec![tab], active: Some("t".into()) })).unwrap();
-        let _ = s.core.sent();
+        let _ = s.sent();
         s
     }
 
@@ -927,29 +914,28 @@ mod tests {
     }
 
     #[test]
+    fn a_message_put_back_comes_before_what_the_user_typed_since_and_one_to_edit_after_it() {
+        let image = |data: &str| ImageAttachment { media_type: "image/png".into(), data: data.into() };
+        let mut s = comet();
+        type_text(&mut s, "typed");
+        s.drafts.images.insert("t".into(), vec![image("typed")]);
+        s.drafts.put_before("t", "back", &[image("back")]);
+        s.drafts.put_after("t", "edit", &[image("edit")]);
+        assert_eq!(s.drafts.text("t"), "back\n\ntyped\n\nedit");
+        assert_eq!(s.drafts.images["t"].iter().map(|i| i.data.as_str()).collect::<Vec<_>>(), ["back", "typed", "edit"]);
+    }
+
+    #[test]
     fn a_message_sent_while_the_tab_s_worktree_is_made_stays_in_the_composer() {
         let mut s = comet();
         s.pick_checkout("t", None);
         type_text(&mut s, "Add tests");
         s.submit(false);
-        let _ = s.core.sent();
+        let _ = s.sent();
         type_text(&mut s, "And docs");
         s.submit(false);
-        assert!(s.core.sent().is_empty(), "it would start the thread in the folder the tab is leaving");
+        assert!(s.sent().is_empty(), "it would start the thread in the folder the tab is leaving");
         assert_eq!(s.drafts.text("t"), "And docs");
-    }
-
-    #[test]
-    fn a_prompt_asked_for_before_the_tabs_are_back_starts_its_own_thread_once_they_are() {
-        let mut s = Comet::default();
-        s.workspace.open_asked("/code/chatwoot".into(), Some("What's up".into()), &s.account, &s.core);
-        let tab = TabInfo { id: "t".into(), title: "Saved".into(), project: "/code/x".into(), terminals: vec![], agent: "claude".into(), model: "default".into(), effort: None, fast: None, permission_mode: "auto".into(), files: vec![], panel_active: None, review_scope: None, panel_open: None, rest: Map::new() };
-        s.receive(Event::Message(CoreMessage::Tabs { tabs: vec![tab], active: Some("t".into()) })).unwrap();
-        let opened = s.workspace.active_tab().unwrap();
-        assert_eq!((opened.project.as_str(), opened.title.as_str()), ("/code/chatwoot", "What's up"));
-        let sends: Vec<_> = s.core.sent().into_iter().filter(|m| m["type"] == "session.send").collect();
-        assert_eq!(sends.len(), 1);
-        assert_eq!((sends[0]["tabId"].as_str(), sends[0]["text"].as_str()), (Some(opened.id.as_str()), Some("What's up")));
     }
 
     #[test]
@@ -958,7 +944,7 @@ mod tests {
         s.pick_checkout("t", None);
         type_text(&mut s, "Add tests");
         s.submit(false);
-        let sent: Vec<_> = s.core.sent().into_iter().filter(|m| m["type"] != "tabs.save").collect();
+        let sent: Vec<_> = s.sent().into_iter().filter(|m| m["type"] != "tabs.save").collect();
         assert_eq!(sent, [serde_json::json!({ "type": "session.send", "tabId": "t", "text": "Add tests", "newWorktree": true })]);
         assert!(!s.drafts.has_content("t"));
     }
@@ -987,7 +973,7 @@ mod tests {
         s.threads.apply("t", ThreadEvent::Item { item: crate::protocol::ThreadItem::User { id: "u".into(), text: "hi".into(), images: vec![], at: None, steered: false, waiting: false, self_started: false } });
         assert!(s.composer_appeared(), "the first message moves it to the bottom of the thread");
         s.show_palette(Vec::new());
-        s.workspace.active = Some("other".into());
+        s.edit(|w| w.active = Some("other".into()));
         assert!(!s.composer_appeared(), "the palette keeps the keyboard");
         s.palette = crate::palette::Palette::default();
         assert!(s.composer_appeared(), "once it closes, the tab it showed takes focus");
@@ -996,21 +982,21 @@ mod tests {
     #[test]
     fn editing_a_queued_message_takes_back_its_text_and_images() {
         let mut s = comet();
-        let image = crate::protocol::ImageAttachment { media_type: "image/png".into(), data: "iVBORw==".into() };
+        let image = ImageAttachment { media_type: "image/png".into(), data: "iVBORw==".into() };
         let message = QueuedMessage { id: "m1".into(), text: "Then this".into(), images: vec![image.clone()] };
         type_text(&mut s, "First");
         s.edit_queued("t", "m1", &message);
         assert_eq!(s.drafts.text("t"), "First\n\nThen this");
         assert_eq!(s.drafts.images["t"], [image]);
-        assert!(s.core.sent().iter().any(|m| m["type"] == "queue.remove"));
+        assert!(s.sent().iter().any(|m| m["type"] == "queue.remove"));
     }
 
     #[test]
     fn a_message_put_back_in_the_composer_goes_under_the_draft() {
         let mut s = comet();
         type_text(&mut s, "A draft");
-        let image = crate::protocol::ImageAttachment { media_type: "image/png".into(), data: "iVBORw==".into() };
-        s.put_in_draft("t", "Now add a test", std::slice::from_ref(&image));
+        let image = ImageAttachment { media_type: "image/png".into(), data: "iVBORw==".into() };
+        s.drafts.put_after("t", "Now add a test", std::slice::from_ref(&image));
         assert_eq!(s.drafts.text("t"), "A draft\n\nNow add a test");
         assert_eq!(s.drafts.images["t"], [image]);
     }
@@ -1020,7 +1006,7 @@ mod tests {
         let mut s = comet();
         type_text(&mut s, "  Fix the login form  ");
         s.submit(false);
-        let sent = s.core.sent();
+        let sent = s.sent();
         let send = sent.iter().find(|m| m["type"] == "session.send").expect("a send");
         assert_eq!(send["text"], "Fix the login form");
         assert!(send.get("followUp").is_none(), "an idle tab starts a turn");
@@ -1036,7 +1022,7 @@ mod tests {
         s.submit(false);
         type_text(&mut s, "and then this");
         s.submit(true);
-        let follow: Vec<_> = s.core.sent().into_iter().filter(|m| m["type"] == "session.send").map(|m| m["followUp"].clone()).collect();
+        let follow: Vec<_> = s.sent().into_iter().filter(|m| m["type"] == "session.send").map(|m| m["followUp"].clone()).collect();
         assert_eq!(follow, ["steer", "queue"]);
     }
 
@@ -1047,7 +1033,7 @@ mod tests {
         s.send_message("t", "Show last week".into(), Vec::new(), false);
         s.threads.apply("t", ThreadEvent::Status { busy: true });
         s.send_message("t", "Export as CSV".into(), Vec::new(), false);
-        let sent: Vec<_> = s.core.sent().into_iter().filter(|m| m["type"] == "session.send").map(|m| (m["text"].clone(), m["followUp"].clone())).collect();
+        let sent: Vec<_> = s.sent().into_iter().filter(|m| m["type"] == "session.send").map(|m| (m["text"].clone(), m["followUp"].clone())).collect();
         assert_eq!(sent, [("Show last week".into(), serde_json::Value::Null), ("Export as CSV".into(), "steer".into())]);
         assert_eq!(s.drafts.text("t"), "half a thought");
     }
@@ -1066,7 +1052,7 @@ mod tests {
         s.pick("t", "r", "Signup");
         type_text(&mut s, "Only unit tests");
         s.submit(false);
-        let sent = s.core.sent();
+        let sent = s.sent();
         let answer = sent.iter().find(|m| m["type"] == "question.answer").expect("the answers go out");
         assert_eq!(answer["answers"], serde_json::json!({ "Which form?": "Signup", "Add tests?": "Only unit tests" }));
         assert!(sent.iter().all(|m| m["type"] != "session.send"), "an answer is not a message");
@@ -1086,7 +1072,7 @@ mod tests {
         type_focused(&mut s, "look at @log");
         s.drafts.edited_at = None;
         sync(&mut s);
-        let sent = s.core.sent();
+        let sent = s.sent();
         assert!(sent.iter().any(|m| m["type"] == "files.search" && m["query"] == "log" && m["project"] == "/code/x"));
         s.found_files("/code/x".into(), "log".into(), vec!["src/login.ts".into(), "src/logout.ts".into()]);
         assert!(s.list_key("t", &Key::Down));
@@ -1114,7 +1100,7 @@ mod tests {
         assert_eq!(names, ["clear"]);
         assert!(s.list_key("t", &Key::Enter));
         assert_eq!(s.drafts.text("t"), "");
-        assert_eq!(s.core.sent().last().unwrap()["type"], "thread.clear");
+        assert_eq!(s.sent().last().unwrap()["type"], "thread.clear");
     }
 
     #[test]
@@ -1172,7 +1158,7 @@ mod tests {
         s.attach(&[png, text]);
         assert_eq!(s.toasts.messages(), ["a.txt is not a PNG, JPEG, GIF or WebP image."]);
         s.submit(false);
-        let sent = s.core.sent();
+        let sent = s.sent();
         let send = sent.iter().find(|m| m["type"] == "session.send").expect("an image alone sends");
         assert_eq!(send["images"], serde_json::json!([{ "mediaType": "image/png", "data": "iVBORw==" }]));
         assert!(s.drafts.images.get("t").is_none_or(Vec::is_empty));
@@ -1184,15 +1170,8 @@ mod tests {
         let mut s = comet();
         s.threads.apply("t", ThreadEvent::Status { busy: true });
         s.escape("t");
-        assert!(s.core.sent().is_empty());
+        assert!(s.sent().is_empty());
         s.escape("t");
-        assert_eq!(s.core.sent()[0]["type"], "session.interrupt");
-    }
-
-    #[test]
-    fn a_slash_command_always_waits_in_the_queue() {
-        assert_eq!(FollowUp::Steer.for_text("/compact"), FollowUp::Queue);
-        assert_eq!(FollowUp::Steer.for_text("go on"), FollowUp::Steer);
-        assert_eq!(FollowUp::Steer.other(), FollowUp::Queue);
+        assert_eq!(s.sent()[0]["type"], "session.interrupt");
     }
 }

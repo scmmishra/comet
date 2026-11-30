@@ -43,6 +43,7 @@ mod shell;
 mod start_screen;
 mod tab_bar;
 mod tab_numbers;
+mod tabs;
 mod theme;
 mod theme_picker;
 mod thread_now;
@@ -120,7 +121,7 @@ fn main() {
         let mut comet = Comet::new(state.clone());
         // A Comet run from the repo opens the folder `COMET_DIR` names, as `COMET_DIR=<folder> mise run dev` does.
         if let Some(dir) = opening::folder_from_env() {
-            comet.workspace.open_asked(dir, None, &comet.account, &comet.core);
+            comet.open_asked(dir, None);
         }
         comet
     })

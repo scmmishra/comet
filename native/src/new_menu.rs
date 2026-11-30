@@ -18,7 +18,7 @@ impl Comet {
     fn toggle_new_menu(&mut self) {
         self.new_menu.open = !self.new_menu.open;
         if let Some(project) = self.new_menu.open.then(|| self.workspace.active_tab().map(|t| t.project.clone())).flatten() {
-            self.core.send(&ClientMessage::ProjectGet { project, part: "plugins".into() });
+            self.tell(ClientMessage::ProjectGet { project, part: "plugins".into() });
         }
     }
 }
@@ -40,7 +40,7 @@ pub fn button(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
         let (tab_id, id) = (tab.id.clone(), panel.id.clone());
         menu = menu.item(MenuItem::new(panel.title.clone()).icon(&crate::icons::PANEL).on_select(move |s: &mut Comet| {
             s.new_menu.open = false;
-            s.core.send(&ClientMessage::PanelOpen { tab_id: tab_id.clone(), panel: id.clone() });
+            s.tell(ClientMessage::PanelOpen { tab_id: tab_id.clone(), panel: id.clone() });
         }));
     }
     row().key("new-button").items_center().child(new_terminal).child(menu.build(k, layer))
@@ -60,7 +60,7 @@ mod tests {
         for m in serde_json::from_value::<Vec<CoreMessage>>(messages).unwrap() {
             s.receive(Event::Message(m)).unwrap();
         }
-        let _ = s.core.sent();
+        let _ = s.sent();
         s
     }
 
@@ -69,11 +69,11 @@ mod tests {
         let mut s = comet();
         s.toggle_new_menu();
         assert!(s.new_menu.open);
-        let sent = s.core.sent();
+        let sent = s.sent();
         assert!(sent.iter().any(|m| m["type"] == "project.get" && m["project"] == "/code/web" && m["part"] == "plugins"), "{sent:?}");
         s.toggle_new_menu();
         assert!(!s.new_menu.open);
-        assert!(s.core.sent().is_empty());
+        assert!(s.sent().is_empty());
     }
 
     #[test]

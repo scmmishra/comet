@@ -170,9 +170,9 @@ impl Comet {
         }
         // Reading what the plugins offer starts them, so it waits for the palette. A search from the root finds
         // setups too, so they are read now, not only when their list opens.
-        if let Some(project) = self.active_project() {
-            self.core.send(&ClientMessage::ProjectGet { project: project.clone(), part: "plugins".into() });
-            self.core.send(&ClientMessage::SetupsGet { project });
+        if let Some(project) = self.workspace.project() {
+            self.tell(ClientMessage::ProjectGet { project: project.clone(), part: "plugins".into() });
+            self.tell(ClientMessage::SetupsGet { project });
         }
         self.palette = Palette { open: true, start: pages.len(), pages, ..Palette::default() };
     }
@@ -180,25 +180,21 @@ impl Comet {
     /// The projects whose threads a search from the root finds: the active one first, then the recent ones.
     /// The active tab may work in a worktree, which the recent projects name by its main checkout.
     fn searched_projects(&self) -> Vec<String> {
-        let active = self.active_project();
+        let active = self.workspace.project();
         let others = self.workspace.recent.iter().filter(|p| Some(*p) != active.as_ref()).cloned();
         active.clone().into_iter().chain(others).collect()
-    }
-
-    fn active_project(&self) -> Option<String> {
-        self.workspace.active_tab().map(|t| t.project.clone()).or_else(|| self.workspace.recent.first().cloned())
     }
 
     /// Asks the core for what a list shows, when the palette does not have it yet.
     fn load_page(&mut self, page: &Page) {
         if let Page::Threads(project) = page {
-            self.core.send(&ClientMessage::ProjectGet { project: project.clone(), part: "threads".into() });
+            self.tell(ClientMessage::ProjectGet { project: project.clone(), part: "threads".into() });
         }
     }
 
     /// What the active project's plugins offer.
     fn offered(&self) -> Option<&crate::protocol::PluginContributions> {
-        self.projects.get(&self.active_project()?)?.plugins.as_ref()
+        self.projects.get(&self.workspace.project()?)?.plugins.as_ref()
     }
 
     /// Takes the paths the core found, for the query the palette asked about.
@@ -263,7 +259,7 @@ impl Comet {
             }).collect()
         };
         // Every project's setups, each opening in its own project, which the row names when it is not the active one.
-        let active = self.active_project();
+        let active = self.workspace.project();
         let setups = || -> Vec<Entry> {
             self.plugins
                 .setups
@@ -311,7 +307,7 @@ impl Comet {
             }
             Some(Page::Setups) => setups(),
             None => {
-                let project = self.active_project();
+                let project = self.workspace.project();
                 let action = |title: &str, icon: &'static rune::Icon, shortcut: Option<&'static [&'static str]>, action: Action| {
                     let mut entry = Entry::new("Actions", title, action);
                     entry.icon = Some(icon);
@@ -421,32 +417,27 @@ impl Comet {
         match entry.action {
             Action::Run(run) => run(self, tx),
             Action::Tab(id) => {
-                self.workspace.show_tab(&id, &self.core);
-                self.sync_start();
-                self.sync_panel();
+                self.edit(|w| w.show_tab(&id));
             }
-            Action::Thread(thread) => self.open_thread(&thread, tx),
+            Action::Thread(thread) => self.open_thread(&thread),
             Action::File(project, path) => {
                 if let Some(tab) = self.workspace.active.clone() {
                     let absolute = format!("{}/{path}", project.trim_end_matches('/'));
-                    self.workspace.open_file_tab(&tab, &absolute, None, &self.core);
-                    self.sync_panel();
+                    self.edit(|w| w.open_file_tab(&tab, &absolute, None));
                 }
             }
             Action::NewSessionIn(project) => {
-                if self.workspace.new_tab(Place::End, Some(project), &self.account, &self.core).is_ok() {
-                    self.sync_start();
-                }
+                self.open_tab(Place::End, project);
             }
             Action::Setup(project, id, title) => self.open_setup(&project, &id, &title),
             Action::Panel(panel) => {
                 if let Some(tab) = self.workspace.active.clone() {
-                    self.core.send(&ClientMessage::PanelOpen { tab_id: tab, panel });
+                    self.tell(ClientMessage::PanelOpen { tab_id: tab, panel });
                 }
             }
             Action::Command(command, input) => {
                 if let Some(tab) = self.workspace.active.clone() {
-                    self.core.send(&ClientMessage::PluginCommand { tab_id: tab, command, input });
+                    self.tell(ClientMessage::PluginCommand { tab_id: tab, command, input });
                 }
             }
             Action::Theme(theme) => self.set_theme(theme.id()),
@@ -515,13 +506,13 @@ impl Comet {
         if self.palette.pages.is_empty() && !self.palette.read_threads && !self.palette.query.text.trim().is_empty() {
             self.palette.read_threads = true;
             for project in self.searched_projects() {
-                self.core.send(&ClientMessage::ProjectGet { project, part: "threads".into() });
+                self.tell(ClientMessage::ProjectGet { project, part: "threads".into() });
             }
         }
         if let Some(Page::Files(project)) = self.palette.pages.last().cloned() {
             let wanted = (project, self.palette.query.text.clone());
             if self.palette.asked.as_ref() != Some(&wanted) {
-                self.core.send(&ClientMessage::FilesSearch { project: wanted.0.clone(), query: wanted.1.clone() });
+                self.tell(ClientMessage::FilesSearch { project: wanted.0.clone(), query: wanted.1.clone() });
                 self.palette.asked = Some(wanted);
             }
         }
@@ -674,7 +665,7 @@ mod tests {
         for m in serde_json::from_value::<Vec<CoreMessage>>(messages).unwrap() {
             s.receive(Event::Message(m)).unwrap();
         }
-        let _ = s.core.sent();
+        let _ = s.sent();
         s
     }
 
@@ -753,7 +744,7 @@ mod tests {
         s.palette.query = TextEdit::new("in");
         s.sync_palette();
         s.sync_palette();
-        let read: Vec<String> = s.core.sent().iter().filter(|m| m["type"] == "project.get" && m["part"] == "threads").map(|m| m["project"].as_str().unwrap().to_owned()).collect();
+        let read: Vec<String> = s.sent().iter().filter(|m| m["type"] == "project.get" && m["part"] == "threads").map(|m| m["project"].as_str().unwrap().to_owned()).collect();
         assert_eq!(read, ["/code/web", "/code/api"], "the first key reads them, once, the active project first");
         assert!(untitled(&mut s, "#123").is_some(), "another project's thread is found");
     }
@@ -773,7 +764,7 @@ mod tests {
     fn a_search_from_the_root_finds_setups_which_the_palette_reads_as_it_opens() {
         let mut s = comet();
         s.show_palette(Vec::new());
-        assert!(s.core.sent().iter().any(|m| m["type"] == "setups.get"), "setups are read with the palette, not only with their list");
+        assert!(s.sent().iter().any(|m| m["type"] == "setups.get"), "setups are read with the palette, not only with their list");
         let setup = |project: &str, title: &str| crate::protocol::ProjectSetup { project: project.into(), id: title.to_lowercase(), title: title.into() };
         s.plugins.setups = vec![setup("/code/web", "Support inbox"), setup("/code/api", "Support triage")];
         s.palette.query = TextEdit::new("support");
@@ -787,7 +778,7 @@ mod tests {
         s.show_palette(vec![Page::Files("/code/web".into())]);
         s.palette.query = TextEdit::new("log");
         s.sync_palette();
-        assert!(s.core.sent().iter().any(|m| m["type"] == "files.search" && m["query"] == "log"));
+        assert!(s.sent().iter().any(|m| m["type"] == "files.search" && m["query"] == "log"));
         s.found_files("/code/web".into(), "log".into(), vec!["src/login.ts".into()]);
         assert_eq!(titles(&s), ["login.ts"]);
     }

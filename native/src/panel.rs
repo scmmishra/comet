@@ -98,8 +98,8 @@ struct Revealing {
 #[derive(Default)]
 pub struct Panel {
     reviews: HashMap<String, Review>,
-    /// The review last asked for, by tab and scope, so it is asked again only when something changes.
-    asked: Option<(String, String)>,
+    /// The review last asked for, by tab, scope and folder, so it is asked again only when something changes.
+    asked: Option<(String, String, String)>,
     /// Files read for the panel, by project and path.
     files: HashMap<(String, String), ShownFile>,
     /// The file tab last read, so a file reads again each time it comes to the front.
@@ -126,7 +126,7 @@ impl Comet {
     }
 
     pub fn take_review(&mut self, tab: String, scope: String, files: Vec<FileChange>) {
-        let Some(info) = self.workspace.tabs.iter().find(|t| t.id == tab) else { return };
+        let Some(info) = self.workspace.tab(&tab) else { return };
         // An answer for a scope the tab has since left is stale.
         if Comet::scope(info) != scope {
             return;
@@ -145,7 +145,7 @@ impl Comet {
 
     /// Review's changes in `tab` may be old, such as after a turn ended, so Review reads them again.
     pub fn review_stale(&mut self, tab: &str) {
-        if self.panel.asked.as_ref().is_some_and(|(t, _)| t == tab) {
+        if self.panel.asked.as_ref().is_some_and(|(t, ..)| t == tab) {
             self.panel.asked = None;
         }
     }
@@ -169,14 +169,14 @@ impl Comet {
                 if self.panel.file_shown.as_ref() != Some(&file.id) {
                     self.panel.file_shown = Some(file.id.clone());
                     self.panel.stage = rune_kit::StageZoom::default();
-                    self.core.send(&ClientMessage::FileRead { project: tab.project.clone(), path: file.path.clone() });
+                    self.tell(ClientMessage::FileRead { project: tab.project.clone(), path: file.path.clone() });
                 }
             }
             None => {
                 self.panel.file_shown = None;
-                let wanted = (tab.id.clone(), Comet::scope(&tab).to_owned());
+                let wanted = (tab.id.clone(), Comet::scope(&tab).to_owned(), tab.project.clone());
                 if self.panel.asked.as_ref() != Some(&wanted) {
-                    self.core.send(&ClientMessage::ReviewGet { tab_id: wanted.0.clone(), scope: wanted.1.clone() });
+                    self.tell(ClientMessage::ReviewGet { tab_id: wanted.0.clone(), scope: wanted.1.clone() });
                     self.panel.asked = Some(wanted);
                 }
             }
@@ -187,29 +187,25 @@ impl Comet {
     pub fn toggle_panel(&mut self) {
         let Some(tab) = self.workspace.active_tab() else { return };
         let (id, open) = (tab.id.clone(), tab.panel_open != Some(true));
-        self.workspace.set_panel_open(&id, open, &self.core);
-        self.sync_panel();
+        self.edit(|w| w.set_panel_open(&id, open));
     }
 
     /// Opens the tab's pane on Review, comparing with `scope`, as the user asks. Settings close, so the pane shows.
     pub fn open_review(&mut self, tab: &str, scope: &str) {
-        self.workspace.settings_page = None;
+        self.edit(|w| w.settings_page = None);
         self.review_in_pane(tab, scope);
     }
 
     /// Brings Review to the front of the tab's pane, comparing with `scope`, and opens the pane.
     fn review_in_pane(&mut self, tab: &str, scope: &str) {
         let scope = scope.to_owned();
-        self.workspace.change_tab(
-            tab,
-            |t| {
+        self.edit(|w| {
+            w.change_tab(tab, |t| {
                 t.panel_open = Some(true);
                 t.panel_active = None;
                 t.review_scope = Some(scope);
-            },
-            &self.core,
-        );
-        self.sync_panel();
+            });
+        });
     }
 
     /// Opens the tab's pane on Review, as its agent asked, and scrolls to the file `path` names once
@@ -234,17 +230,16 @@ impl Comet {
 
     /// Shows a file Comet knows is there, such as a changed file, in the tab's panel. A relative path is in the project.
     pub fn open_file(&mut self, tab: &str, path: &str, line: Option<u32>) {
-        let Some(project) = self.workspace.tabs.iter().find(|t| t.id == tab).map(|t| t.project.clone()) else { return };
+        let Some(project) = self.workspace.tab(tab).map(|t| t.project.clone()) else { return };
         let absolute = if path.starts_with('/') { path.to_owned() } else { format!("{}/{}", project.trim_end_matches('/'), path.trim_start_matches("./")) };
-        self.workspace.open_file_tab(tab, &absolute, line, &self.core);
-        self.sync_panel();
+        self.edit(|w| w.open_file_tab(tab, &absolute, line));
     }
 
     /// Shows the file a reply names in the tab's panel, once the core finds it. A reply may shorten the
     /// path, so the core looks it up. Only the link pressed last opens.
     pub fn open_named_file(&mut self, tab: &str, path: &str, line: Option<u32>) {
-        let Some(project) = self.workspace.tabs.iter().find(|t| t.id == tab).map(|t| t.project.clone()) else { return };
-        self.core.send(&ClientMessage::FileFind { project: project.clone(), path: path.to_owned() });
+        let Some(project) = self.workspace.tab(tab).map(|t| t.project.clone()) else { return };
+        self.tell(ClientMessage::FileFind { project: project.clone(), path: path.to_owned() });
         self.panel.finding = Some(Finding { tab: tab.to_owned(), project, path: path.to_owned(), line });
     }
 
@@ -259,8 +254,7 @@ impl Comet {
 
     /// Shows a tab of the pane at once, with no fade of its parts, as a tab bar switches.
     fn show_panel_tab(&mut self, tab: &str, panel: Option<String>, tx: &mut Tx) {
-        self.workspace.show_panel_tab(tab, panel, &self.core);
-        self.sync_panel();
+        self.edit(|w| w.show_panel_tab(tab, panel));
         tx.instant();
     }
 
@@ -343,9 +337,8 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
             .control_size(ControlSize::Small)
             .label(format!("Close {name}"))
             .on_press_tx(move |s: &mut Comet, tx| {
-                s.workspace.close_file_tab(&close_tab, &close_id, &s.core);
+                s.edit(|w| w.close_file_tab(&close_tab, &close_id));
                 s.panel.markdown_source.remove(&close_id);
-                s.sync_panel();
                 tx.instant();
             })
             .build(k);
@@ -366,8 +359,7 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
             .control_size(ControlSize::Small)
             .label("Close terminal")
             .on_press_tx(move |s: &mut Comet, tx| {
-                s.workspace.close_terminal(&close_tab, &close_id, &s.core);
-                s.sync_panel();
+                s.edit(|w| w.close_terminal(&close_tab, &close_id));
                 tx.instant();
             })
             .build(k);
@@ -388,7 +380,7 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
             .variant(IconButtonVariant::GhostMuted)
             .control_size(ControlSize::Small)
             .label("Close panel")
-            .on_press(move |s: &mut Comet| s.core.send(&ClientMessage::PanelClose { tab_id: close_tab.clone(), id: close_id.clone() }))
+            .on_press(move |s: &mut Comet| s.tell(ClientMessage::PanelClose { tab_id: close_tab.clone(), id: close_id.clone() }))
             .build(k);
         tab_button(format!("panel-{}", p.id), text(p.title.clone()).font(crate::theme::medium(13.0)).color(if active { k.c.text_base } else { k.c.text_muted }), active, close)
             .role("tab")
@@ -437,8 +429,7 @@ fn review_view(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
         .on_choose(move |s: &mut Comet, label: &str, _| {
             s.panel.scope_open = false;
             if let Some((value, ..)) = SCOPES.iter().find(|x| x.1 == label) {
-                s.workspace.set_review_scope(&id, value, &s.core);
-                s.sync_panel();
+                s.edit(|w| w.set_review_scope(&id, value));
             }
         })
         .build(k, layer);
@@ -615,7 +606,7 @@ fn file_view(s: &Comet, tab: &TabInfo, file: &FileTabInfo, k: &Kit) -> El {
         .children((!missing).then(|| {
             crate::theme::small_button("Open in editor")
                 .variant(ButtonVariant::Ghost)
-                .on_press(move |s: &mut Comet| s.core.send(&ClientMessage::FileOpen { project: project.clone(), path: open_path.clone(), line }))
+                .on_press(move |s: &mut Comet| s.tell(ClientMessage::FileOpen { project: project.clone(), path: open_path.clone(), line }))
                 .build(k)
         }));
     let body = match shown {
@@ -713,7 +704,7 @@ mod tests {
         let mut s = Comet::default();
         let tabs = serde_json::json!({ "type": "tabs", "active": "t", "tabs": [{ "id": "t", "title": "Fix login", "project": "/code/web", "terminals": [], "agent": "claude", "model": "default", "permissionMode": "auto" }] });
         s.receive(Event::Message(serde_json::from_value(tabs).unwrap())).unwrap();
-        let _ = s.core.sent();
+        let _ = s.sent();
         s
     }
 
@@ -730,7 +721,7 @@ mod tests {
         let mut s = comet();
         s.open_named_file("t", "login.ts", Some(4));
         s.open_named_file("t", "models/user.rb", None);
-        let sent = serde_json::to_value(s.core.sent()).unwrap();
+        let sent = serde_json::to_value(s.sent()).unwrap();
         assert_eq!(sent[1], serde_json::json!({ "type": "file.find", "project": "/code/web", "path": "models/user.rb" }));
         s.receive(found("login.ts", "/code/web/src/login.ts")).unwrap();
         assert!(open_files(&s).is_empty(), "a later link was pressed, so login.ts does not open");
@@ -738,10 +729,10 @@ mod tests {
         assert_eq!(open_files(&s), [("/code/web/app/models/user.rb".to_owned(), None)]);
         s.receive(found("models/user.rb", "/code/web/app/models/user.rb")).unwrap();
         assert_eq!(open_files(&s).len(), 1, "an answer opens its file once");
-        let _ = s.core.sent();
+        let _ = s.sent();
         s.open_named_file("t", "models/user.rb", None);
         s.receive(found("models/user.rb", "/code/web/app/models/user.rb")).unwrap();
-        let sent = serde_json::to_value(s.core.sent()).unwrap();
+        let sent = serde_json::to_value(s.sent()).unwrap();
         assert!(sent.as_array().unwrap().iter().any(|m| m["type"] == "file.read"), "pressing the link again reads the file again: {sent}");
     }
 
@@ -753,8 +744,8 @@ mod tests {
         s.receive(message(serde_json::json!({ "type": "file.show", "tabId": "t", "path": "/code/web/src/login.ts", "line": 3 }))).unwrap();
         assert_eq!(open_files(&s), [("/code/web/src/login.ts".to_owned(), Some(3))]);
 
-        let asked = |s: &mut Comet| serde_json::to_value(s.core.sent()).unwrap().as_array().unwrap().iter().any(|m| m == &serde_json::json!({ "type": "review.get", "tabId": "t", "scope": "git" }));
-        let _ = s.core.sent();
+        let asked = |s: &mut Comet| serde_json::to_value(s.sent()).unwrap().as_array().unwrap().iter().any(|m| m == &serde_json::json!({ "type": "review.get", "tabId": "t", "scope": "git" }));
+        let _ = s.sent();
         s.receive(message(serde_json::json!({ "type": "review.show", "tabId": "t", "scope": "git", "path": "src/login.ts" }))).unwrap();
         let tab = s.workspace.active_tab().unwrap();
         assert_eq!((tab.panel_open, tab.panel_active.as_deref(), tab.review_scope.as_deref()), (Some(true), None, Some("git")));

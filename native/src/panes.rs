@@ -4,7 +4,6 @@
 //! rune-kit's resize grip lives inside its `SplitView`, a whole window of another shape, so the handle
 //! here is Comet's own, after `@opencode/ui`'s `ResizeHandle`.
 
-use crate::core::Core;
 use crate::protocol::{ClientMessage, PaneWidths};
 use crate::shell::Comet;
 use rune::{Anim, CubicBezier, Curve, Cursor, Drag, Easing, El, Phase, Tx, col, el};
@@ -109,13 +108,17 @@ impl Panes {
             .cursor(Cursor::ResizeColumn)
             .hover_group()
             .hover_motion(show, hide)
-            .on_drag(move |s: &mut Comet, d: &mut Drag, _: &mut Tx| s.panes.drag(edge, d, width, min, max, &s.core))
+            .on_drag(move |s: &mut Comet, d: &mut Drag, _: &mut Tx| {
+                if let Some(widths) = s.panes.drag(edge, d, width, min, max) {
+                    s.tell(ClientMessage::WidthsSave { widths });
+                }
+            })
             .child(pill)
     }
 
-    /// Follows a drag on `edge`'s handle, from a pane `start` wide, held between `min` and `max`. The core
-    /// saves the widths when a drag that changed them ends.
-    fn drag(&mut self, edge: Edge, d: &mut Drag, start: f32, min: f32, max: f32, core: &Core) {
+    /// Follows a drag on `edge`'s handle, from a pane `start` wide, held between `min` and `max`. It
+    /// gives the widths to save when a drag that changed them ends.
+    fn drag(&mut self, edge: Edge, d: &mut Drag, start: f32, min: f32, max: f32) -> Option<PaneWidths> {
         match d.phase {
             Phase::Down => {
                 self.held = Some((edge, self.widths));
@@ -129,14 +132,14 @@ impl Panes {
                 }
             }
             Phase::Up => {
-                let Some((_, before)) = self.held.take() else { return };
+                let (_, before) = self.held.take()?;
                 if d.cancelled() {
                     self.widths = before;
-                } else if self.widths != before {
-                    core.send(&ClientMessage::WidthsSave { widths: self.widths });
                 }
+                return (self.widths != before).then_some(self.widths);
             }
         }
+        None
     }
 }
 

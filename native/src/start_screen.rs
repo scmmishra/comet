@@ -6,7 +6,6 @@ use crate::format;
 use crate::protocol::{ClientMessage, TabInfo, ThreadSummary};
 use crate::shell::{self, Comet};
 use crate::cards::Lane;
-use crate::workspace::Place;
 use rune::{El, ScrollSpec, col, icon, row, text};
 use rune_kit::{Kit, Menu, MenuItem, Placement};
 use rune_theme_opencode::icons as ic;
@@ -19,37 +18,6 @@ const WORDMARK_SIZES: (f32, f32) = (120.0, 240.0);
 const TOP: f32 = 0.06;
 /// How strongly the wordmark shows over the panel, `color-mix(… 9.6%)`.
 const WORDMARK_ALPHA: f32 = 0.096;
-
-impl Comet {
-    /// Continues a past thread in the folder it runs in: in its tab if one has it open, else in the active tab
-    /// when that tab works in the folder and its thread has not started, else in a new tab.
-    pub fn open_thread(&mut self, thread: &ThreadSummary, tx: &mut rune::Tx) {
-        if let Some(tab) = self.tab_with(thread).map(|t| t.id.clone()) {
-            return self.workspace.show_tab(&tab, &self.core);
-        }
-        let project = &thread.project;
-        // A tab whose first message waits for its worktree is about to start a thread of its own.
-        let free = |t: &&TabInfo| t.project == *project && !self.threads.shown(&t.id) && !self.worktrees.making(&t.id);
-        let active = self.workspace.active_tab().filter(free).map(|t| t.id.clone());
-        let tab = match active {
-            Some(tab) => tab,
-            None => match self.workspace.new_tab(Place::End, Some(project.clone()), &self.account, &self.core) {
-                Ok(tab) => tab,
-                Err(_) => return shell::open_folder(tx),
-            },
-        };
-        self.workspace.show_tab(&tab, &self.core);
-        self.workspace.name_tab(&tab, &thread.title, &self.core);
-        self.workspace.set_agent(&tab, &thread.agent, &self.account, &self.core);
-        self.core.send(&ClientMessage::ThreadResume { tab_id: tab, agent: thread.agent.clone(), thread_id: thread.id.clone() });
-    }
-
-    /// The tab that has a thread open, if one does.
-    fn tab_with(&self, thread: &ThreadSummary) -> Option<&TabInfo> {
-        let runs = |t: &&TabInfo| t.agent == thread.agent && self.threads.get(&t.id).is_some_and(|open| open.session_id.as_ref() == Some(&thread.id));
-        self.workspace.tabs.iter().find(runs)
-    }
-}
 
 /// A new tab, on the thread's lane: the wordmark, the composer, the project and branch it works in, and threads to pick up again.
 pub fn start_screen(s: &Comet, tab: &TabInfo, lane: Option<Lane>, window: Option<[f32; 2]>, k: &Kit, layer: &mut Vec<El>) -> El {
@@ -144,7 +112,7 @@ fn recent_threads(s: &Comet, tab: &TabInfo, k: &Kit) -> Option<El> {
             .hover(k.c.hover)
             .hover_group()
             .role("button")
-            .on_press_tx(move |s: &mut Comet, tx| s.open_thread(&summary, tx))
+            .on_press(move |s: &mut Comet| s.open_thread(&summary))
             // The agent the thread ran on, which the tab that continues it runs.
             .child(crate::agents::mark(&thread.agent, 14.0, k))
             .child(text(thread.title.clone()).font(crate::theme::text(13.0)).color(k.c.text_muted).group_color(k.c.text_base).truncate().grow(1.0))
@@ -160,26 +128,21 @@ fn recent_threads(s: &Comet, tab: &TabInfo, k: &Kit) -> Option<El> {
 #[derive(Default)]
 pub struct Start {
     project_menu: bool,
-    /// The tab whose project the start screen last read, so switching back reads it again.
-    read_for: Option<String>,
+    /// The tab the start screen last read, and the project it read.
+    read_for: Option<(String, String)>,
 }
 
 impl Comet {
-    /// Reads the active tab's project for the start screen whenever another tab comes to the front.
+    /// Reads the active tab's project whenever another tab comes to the front, or the tab moves to another folder.
     pub fn sync_start(&mut self) {
         let Some(tab) = self.workspace.active_tab() else { return };
-        if self.start.read_for.as_deref() == Some(tab.id.as_str()) {
+        let wanted = (tab.id.clone(), tab.project.clone());
+        if self.start.read_for.as_ref() == Some(&wanted) {
             return;
         }
-        self.start.read_for = Some(tab.id.clone());
-        self.read_start();
-    }
-
-    /// Asks the core for what the start screen shows about the active tab's project.
-    pub fn read_start(&mut self) {
-        let Some(tab) = self.workspace.active_tab() else { return };
         for part in crate::projects::START_PARTS {
-            self.core.send(&ClientMessage::ProjectGet { project: tab.project.clone(), part: part.into() });
+            self.tell(ClientMessage::ProjectGet { project: wanted.1.clone(), part: part.into() });
         }
+        self.start.read_for = Some(wanted);
     }
 }

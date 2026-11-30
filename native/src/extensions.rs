@@ -46,9 +46,9 @@ impl Comet {
     /// time. Skills are read once per project, as the composer reads them.
     pub fn open_extensions(&mut self, tab: &TabInfo) {
         self.extensions = Extensions { open: Some(tab.id.clone()), ..Extensions::default() };
-        self.core.send(&ClientMessage::McpGet { project: tab.project.clone(), agent: tab.agent.clone() });
+        self.tell(ClientMessage::McpGet { project: tab.project.clone(), agent: tab.agent.clone() });
         if self.projects.get(&tab.project).is_none_or(|p| p.skills.is_none()) {
-            self.core.send(&ClientMessage::ProjectGet { project: tab.project.clone(), part: "skills".into() });
+            self.tell(ClientMessage::ProjectGet { project: tab.project.clone(), part: "skills".into() });
         }
     }
 
@@ -147,7 +147,7 @@ fn server_item(tab: &TabInfo, server: &McpServer, k: &Kit) -> PopupItem {
         .web()
         .label(format!("Use {}", server.name))
         .hide_label()
-        .on_toggle(move |s: &mut Comet| s.core.send(&ClientMessage::McpToggle { project: project.clone(), agent: agent.clone(), name: name.clone(), enabled: !enabled }))
+        .on_toggle(move |s: &mut Comet| s.tell(ClientMessage::McpToggle { project: project.clone(), agent: agent.clone(), name: name.clone(), enabled: !enabled }))
         .build(k);
     item.trailing(switch)
 }
@@ -214,7 +214,7 @@ mod tests {
         for m in serde_json::from_value::<Vec<CoreMessage>>(messages).unwrap() {
             s.receive(Event::Message(m)).unwrap();
         }
-        let _ = s.core.sent();
+        let _ = s.sent();
         s
     }
 
@@ -223,13 +223,13 @@ mod tests {
         let mut s = comet("claude");
         let tab = s.workspace.active_tab().unwrap().clone();
         s.open_extensions(&tab);
-        let sent = s.core.sent();
+        let sent = s.sent();
         assert!(sent.iter().any(|m| m["type"] == "mcp.get" && m["agent"] == "claude" && m["project"] == "/code/web"));
         assert!(sent.iter().any(|m| m["type"] == "project.get" && m["part"] == "skills"));
         let skills = serde_json::json!({ "type": "project", "project": "/code/web", "part": "skills", "value": { "claude": [] } });
         s.receive(Event::Message(serde_json::from_value(skills).unwrap())).unwrap();
         s.open_extensions(&tab);
-        let sent = s.core.sent();
+        let sent = s.sent();
         assert!(sent.iter().any(|m| m["type"] == "mcp.get"));
         assert!(!sent.iter().any(|m| m["type"] == "project.get"));
     }

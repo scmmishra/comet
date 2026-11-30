@@ -21,7 +21,7 @@ impl Comet {
     /// Ends a turn that did not stop when asked. The button reads "Force stopping…" until the turn ends.
     pub fn force_stop(&mut self, tab: &str) {
         if self.threads.force_stopping(tab) {
-            self.core.send(&ClientMessage::SessionForceStop { tab_id: tab.to_owned() });
+            self.tell(ClientMessage::SessionForceStop { tab_id: tab.to_owned() });
         }
     }
 }
@@ -116,7 +116,7 @@ mod tests {
         s.threads.apply("t", crate::protocol::ThreadEvent::Stopping { since: 1.0, unresponsive: true });
         s.force_stop("t");
         s.force_stop("t");
-        let sent = s.core.sent();
+        let sent = s.sent();
         assert_eq!(sent.iter().filter(|m| m["type"] == "session.forceStop" && m["tabId"] == "t").count(), 1);
     }
 }

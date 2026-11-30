@@ -85,7 +85,7 @@ pub fn tab_bar(s: &Comet, k: &Kit) -> El {
             .variant(IconButtonVariant::GhostMuted)
             .control_size(ControlSize::Small)
             .label("Close tab")
-            .on_press_tx(move |s: &mut Comet, tx: &mut Tx| s.close_tab(&close_id, tx))
+            .on_press_tx(move |s: &mut Comet, tx: &mut Tx| s.close_tab_in(&close_id, tx))
             .build(k);
         let close = row().absolute(TAB_WIDTH - 20.0 - 6.0, (TAB_HEIGHT - 20.0) / 2.0).child(close);
         let close = if active { close } else { close.group_opacity(0.0, 1.0) };
@@ -124,7 +124,7 @@ pub fn tab_bar(s: &Comet, k: &Kit) -> El {
             .offset(dragging.map_or(0.0, |d| d.shift(index)), 0.0)
             .on_drag(move |s: &mut Comet, d: &mut Drag, _: &mut Tx| drag(s, &id, index, d))
             // A middle click closes the tab, as the close button does.
-            .on_middle_press(move |s: &mut Comet, tx: &mut Tx| s.close_tab(&middle_id, tx))
+            .on_middle_press(move |s: &mut Comet, tx: &mut Tx| s.close_tab_in(&middle_id, tx))
             .child(body)
             .child(close);
         if lifted {
@@ -143,7 +143,7 @@ pub fn tab_bar(s: &Comet, k: &Kit) -> El {
         .variant(IconButtonVariant::GhostMuted)
         .label("New tab")
         .help("New tab. ⌘-click opens it next to this one.")
-        .on_press_tx(|s: &mut Comet, tx: &mut Tx| s.new_tab(if s.cmd_held() { Place::Next } else { Place::End }, None, tx))
+        .on_press_tx(|s: &mut Comet, tx: &mut Tx| s.new_session(if s.cmd_held() { Place::Next } else { Place::End }, tx))
         .build(k)
         .key("new-tab")
         .no_window_drag();
@@ -177,11 +177,11 @@ fn drag(s: &mut Comet, id: &str, index: usize, d: &mut Drag) {
                 // A tab opened or closed during the drag leaves `from` stale, so find the tab again.
                 if let Some(from) = s.workspace.tabs.iter().position(|t| t.id == drag.id) {
                     let to = drag.to.min(s.workspace.tabs.len().saturating_sub(1));
-                    s.workspace.move_tab(from, to, &s.core);
+                    s.edit(|w| w.reorder(from, to));
                 }
             }
             Some(_) => {}
-            None if !d.cancelled() => s.show_tab(id),
+            None if !d.cancelled() => s.edit(|w| w.show_tab(id)),
             None => {}
         },
     }

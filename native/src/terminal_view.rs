@@ -71,10 +71,10 @@ impl Comet {
     /// Opens the active tab's terminals in the core, once each. The core replays what a running one showed.
     pub fn open_terminals(&mut self) {
         let Some(tab) = self.workspace.active_tab() else { return };
-        for terminal in &tab.terminals {
+        for terminal in tab.terminals.clone() {
             if self.terminals.opened.insert(terminal.id.clone()) {
                 self.terminals.screens.entry(terminal.id.clone()).or_insert_with(|| Screen::new(START));
-                self.core.send(&ClientMessage::TerminalOpen { id: terminal.id.clone(), cols: START.cols, rows: START.rows });
+                self.tell(ClientMessage::TerminalOpen { id: terminal.id.clone(), cols: START.cols, rows: START.rows });
             }
         }
     }
@@ -83,7 +83,7 @@ impl Comet {
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
         let reply = screen.feed(data.as_bytes());
         if !reply.is_empty() {
-            self.core.send(&ClientMessage::TerminalInput { id: id.to_owned(), data: reply });
+            self.tell(ClientMessage::TerminalInput { id: id.to_owned(), data: reply });
         }
     }
 
@@ -95,8 +95,7 @@ impl Comet {
 
     pub fn new_terminal(&mut self) {
         let Some(tab) = self.workspace.active.clone() else { return };
-        self.workspace.new_terminal(&tab, &self.core);
-        self.open_terminals();
+        self.edit(|w| w.new_terminal(&tab));
     }
 
     fn type_into(&mut self, id: &str, data: String) {
@@ -104,7 +103,7 @@ impl Comet {
             // Typing shows the bottom of the screen again.
             screen.scroll(i32::MIN / 2);
         }
-        self.core.send(&ClientMessage::TerminalInput { id: id.to_owned(), data });
+        self.tell(ClientMessage::TerminalInput { id: id.to_owned(), data });
     }
 
     fn resize_terminal(&mut self, id: &str, width: f32, height: f32) {
@@ -113,7 +112,7 @@ impl Comet {
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
         if screen.size != size {
             screen.resize(size);
-            self.core.send(&ClientMessage::TerminalResize { id: id.to_owned(), cols: size.cols, rows: size.rows });
+            self.tell(ClientMessage::TerminalResize { id: id.to_owned(), cols: size.cols, rows: size.rows });
         }
     }
 
@@ -157,7 +156,7 @@ impl Comet {
         } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
             let key = if lines > 0 { Key::Up } else { Key::Down };
             let bytes = key_bytes(&key, false, false, mode.contains(TermMode::APP_CURSOR)).unwrap_or_default().repeat(lines.unsigned_abs() as usize);
-            self.core.send(&ClientMessage::TerminalInput { id: id.to_owned(), data: bytes });
+            self.tell(ClientMessage::TerminalInput { id: id.to_owned(), data: bytes });
         } else {
             screen.scroll(lines);
         }
@@ -172,7 +171,7 @@ impl Comet {
         }
         if let Some(data) = mouse_bytes(screen.mode(), event, cell.0, cell.1, mods) {
             self.terminals.reported = Some(cell);
-            self.core.send(&ClientMessage::TerminalInput { id: id.to_owned(), data });
+            self.tell(ClientMessage::TerminalInput { id: id.to_owned(), data });
         }
     }
 
@@ -421,7 +420,7 @@ mod tests {
     }
 
     fn sent(s: &Comet) -> Vec<String> {
-        s.core.sent().into_iter().filter(|m| m["type"] == "terminal.input").map(|m| m["data"].as_str().unwrap().to_owned()).collect()
+        s.sent().into_iter().filter(|m| m["type"] == "terminal.input").map(|m| m["data"].as_str().unwrap().to_owned()).collect()
     }
 
     /// The middle of a cell, in the terminal's own points.

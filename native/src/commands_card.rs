@@ -144,12 +144,12 @@ impl Comet {
                 command: command.text.trim().to_owned(),
             })
             .collect();
-        self.core.send(&ClientMessage::CommandsSave { project: draft.project, name, processes, replacing: draft.original });
+        self.tell(ClientMessage::CommandsSave { project: draft.project, name, processes, replacing: draft.original });
     }
 
     fn command_message(&self, project: &str, ids: Vec<String>, run: bool) {
         let project = project.to_owned();
-        self.core.send(&if run { ClientMessage::CommandsRun { project, ids } } else { ClientMessage::CommandsStop { project, ids } });
+        self.tell(if run { ClientMessage::CommandsRun { project, ids } } else { ClientMessage::CommandsStop { project, ids } });
     }
 }
 
@@ -232,7 +232,7 @@ fn with_menu(s: &Comet, key: String, target: Target, content: El, k: &Kit, layer
         .separator()
         .item(MenuItem::new("Delete").danger(true).on_select(move |s: &mut Comet| {
             s.commands_card.menu = None;
-            s.core.send(&ClientMessage::CommandsRemove { project: delete_project.clone(), ids: ids.clone() });
+            s.tell(ClientMessage::CommandsRemove { project: delete_project.clone(), ids: ids.clone() });
         }))
         .on_close(|s: &mut Comet| s.commands_card.menu = None)
         .build(k, layer)
@@ -342,7 +342,7 @@ fn editor(s: &Comet, k: &Kit, layer: &mut Vec<El>) {
         crate::theme::button(if draft.grouped { "Delete group" } else { "Delete" })
             .variant(ButtonVariant::Danger)
             .on_press(move |s: &mut Comet| {
-                s.core.send(&ClientMessage::CommandsRemove { project: project.clone(), ids: ids.clone() });
+                s.tell(ClientMessage::CommandsRemove { project: project.clone(), ids: ids.clone() });
                 s.commands_card.draft = None;
             })
             .build(k)
@@ -388,7 +388,7 @@ fn import_menu(s: &Comet, project: &str, open: bool, k: &Kit, layer: &mut Vec<El
             d.importing = !d.importing;
             // The files may have changed since the last look, so the menu reads them each time it opens.
             if d.importing {
-                s.core.send(&ClientMessage::ProjectGet { project: dir.clone(), part: "commandSources".into() });
+                s.tell(ClientMessage::ProjectGet { project: dir.clone(), part: "commandSources".into() });
             }
         })
         .build(k);
@@ -497,7 +497,7 @@ mod tests {
         draft.name = TextEdit::new("Tests");
         draft.processes[0].2 = TextEdit::new("bun test");
         s.save_commands();
-        let sent = s.core.sent();
+        let sent = s.sent();
         assert_eq!(sent[0]["processes"], serde_json::json!([{ "name": "Tests", "command": "bun test" }]));
         assert_eq!(sent[0]["replacing"], serde_json::json!([]));
     }

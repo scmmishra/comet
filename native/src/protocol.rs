@@ -61,6 +61,14 @@ pub struct TabInfo {
     pub rest: Map<String, Value>,
 }
 
+#[cfg(test)]
+impl TabInfo {
+    /// A tab of a test, on Claude Code in Auto, titled with its id.
+    pub fn test(id: &str, project: &str) -> TabInfo {
+        TabInfo { id: id.into(), title: id.into(), project: project.into(), terminals: vec![], agent: "claude".into(), model: "default".into(), effort: None, fast: None, permission_mode: "auto".into(), files: vec![], panel_active: None, review_scope: None, panel_open: None, rest: Map::new() }
+    }
+}
+
 /// The widths the user dragged the window's panes to, in points. One set serves every tab. Absent means
 /// the pane has not been dragged.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]

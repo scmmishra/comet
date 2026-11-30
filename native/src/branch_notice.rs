@@ -78,7 +78,7 @@ impl Comet {
 
     /// Switches the project back to the thread's branch. With uncommitted changes, the user confirms first.
     pub fn restore_branch(&mut self, tab: &str) {
-        let Some(info) = self.workspace.tabs.iter().find(|t| t.id == tab) else { return };
+        let Some(info) = self.workspace.tab(tab) else { return };
         let changed = self.projects.get(&info.project).and_then(|p| p.space.as_ref()).is_some_and(|space| space.changes.files > 0);
         if changed {
             self.branch_notices.confirming = Some(tab.to_owned());
@@ -94,9 +94,9 @@ impl Comet {
     }
 
     fn send_restore(&mut self, tab: &str) {
-        let Some(info) = self.workspace.tabs.iter().find(|t| t.id == tab) else { return };
+        let Some(info) = self.workspace.tab(tab) else { return };
         self.branch_notices.restoring.insert(info.project.clone());
-        self.core.send(&ClientMessage::BranchRestore { tab_id: tab.to_owned() });
+        self.tell(ClientMessage::BranchRestore { tab_id: tab.to_owned() });
     }
 }
 
@@ -186,7 +186,7 @@ mod tests {
         for message in serde_json::from_value::<Vec<CoreMessage>>(messages).unwrap() {
             s.receive(Event::Message(message)).unwrap();
         }
-        let _ = s.core.sent();
+        let _ = s.sent();
         s
     }
 
@@ -195,7 +195,7 @@ mod tests {
     }
 
     fn type_text(s: &mut Comet, words: &str) {
-        s.put_in_draft("t", words, &[]);
+        s.drafts.put_after("t", words, &[]);
     }
 
     #[test]
@@ -235,7 +235,7 @@ mod tests {
     fn a_clean_checkout_restores_at_once_and_waits_for_the_space() {
         let mut s = comet(0);
         s.restore_branch("t");
-        assert!(s.core.sent().iter().any(|m| m["type"] == "branch.restore" && m["tabId"] == "t"));
+        assert!(s.sent().iter().any(|m| m["type"] == "branch.restore" && m["tabId"] == "t"));
         assert!(s.branch_notices.restoring.contains("/code/web"));
         s.receive(Event::Message(serde_json::from_value(serde_json::json!({ "type": "project", "project": "/code/web", "part": "space", "value": { "root": "/code/web", "branch": "login", "changes": {} } })).unwrap())).unwrap();
         assert!(s.branch_notices.restoring.is_empty());
@@ -245,10 +245,10 @@ mod tests {
     fn uncommitted_changes_ask_first() {
         let mut s = comet(2);
         s.restore_branch("t");
-        assert!(s.core.sent().is_empty(), "nothing goes before the user confirms");
+        assert!(s.sent().is_empty(), "nothing goes before the user confirms");
         assert_eq!(s.branch_notices.confirming.as_deref(), Some("t"));
         s.confirm_restore();
-        assert!(s.core.sent().iter().any(|m| m["type"] == "branch.restore"));
+        assert!(s.sent().iter().any(|m| m["type"] == "branch.restore"));
         s.receive(Event::Message(CoreMessage::Error { message: "Something else failed".into(), detail: None })).unwrap();
         assert!(!s.branch_notices.restoring.is_empty(), "the restore still runs");
     }

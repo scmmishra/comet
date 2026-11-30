@@ -45,11 +45,6 @@ impl Comet {
         self.account.model(&tab.agent, &tab.model)
     }
 
-    /// Whether a tab's thread has started, which fixes its agent.
-    fn started(&self, tab: &str) -> bool {
-        self.threads.get(tab).is_some_and(|t| t.session_id.is_some())
-    }
-
     /// The agent whose models the picker shows for a tab.
     fn viewed_agent<'a>(&'a self, tab: &'a TabInfo) -> &'a str {
         self.picker.viewing.as_deref().unwrap_or(&tab.agent)
@@ -61,22 +56,20 @@ impl Comet {
     fn pick_model(&mut self, tab: &str, agent: &str, value: &str) {
         let Some(option) = self.account.model(agent, value).cloned() else { return };
         let moving = self.tab_agent(tab) != agent;
-        if moving && self.started(tab) {
+        if moving && self.threads.started(tab) {
             return;
         }
         if moving {
-            self.workspace.set_agent(tab, agent, &self.account, &self.core);
+            self.set_agent(tab, agent);
         }
-        self.workspace.change_tab(
-            tab,
-            |t| {
+        self.edit(|w| {
+            w.change_tab(tab, |t| {
                 t.effort = models::effort_for(&option, t.effort.as_deref());
                 t.fast = t.fast.filter(|_| option.fast);
                 t.permission_mode = permission_for(Some(&option), &t.permission_mode);
                 t.model = option.value.clone();
-            },
-            &self.core,
-        );
+            });
+        });
     }
 
     /// Whether ⌘1 to ⌘9 pick models, not tabs: while the picker is open.
@@ -98,9 +91,9 @@ impl Comet {
 
     /// Opens a tab beside the active one, in its project, on another agent.
     fn new_tab_on(&mut self, agent: &str) {
-        let project = self.workspace.active_tab().map(|t| t.project.clone());
-        if let Ok(tab) = self.workspace.new_tab(Place::Next, project, &self.account, &self.core) {
-            self.workspace.set_agent(&tab, agent, &self.account, &self.core);
+        if let Some(project) = self.workspace.active_tab().map(|t| t.project.clone()) {
+            let tab = self.open_tab(Place::Next, project);
+            self.set_agent(&tab, agent);
         }
         self.picker = Picker::default();
     }
@@ -179,7 +172,7 @@ fn popover_body(s: &Comet, tab: &TabInfo, selected: Option<&ModelOption>, k: &Ki
             usize::from(tab.fast == Some(true)),
             move |s: &mut Comet, i| {
                 let id = id.clone();
-                s.workspace.change_tab(&id, |t| t.fast = Some(i == 1), &s.core);
+                s.edit(|w| w.change_tab(&id, |t| t.fast = Some(i == 1)));
             },
         )
     });
@@ -274,7 +267,7 @@ fn model_column(s: &Comet, tab: &TabInfo, viewed: &str, k: &Kit) -> El {
 
 fn model_list(s: &Comet, tab: &TabInfo, agent: &AgentInfo, k: &Kit) -> El {
     // A thread keeps the agent it started on, so another agent's models open a new tab instead.
-    let locked = agent.id != tab.agent && s.started(&tab.id);
+    let locked = agent.id != tab.agent && s.threads.started(&tab.id);
     let recent: Vec<&ModelOption> = agent.models.iter().filter(|o| !o.older).collect();
     let shown: Vec<&ModelOption> = if s.picker.show_older { agent.models.iter().collect() } else { recent.clone() };
     let check = || icon(&ic::CHECK, 15.0).color(k.c.text_base);
@@ -370,7 +363,7 @@ fn effort_column(tab: &TabInfo, selected: Option<&ModelOption>, own: bool, k: &K
                 .role("button")
                 .on_press(move |s: &mut Comet| {
                     let value = value.clone();
-                    s.workspace.change_tab(&id, |t| t.effort = value, &s.core);
+                    s.edit(|w| w.change_tab(&id, |t| t.effort = value));
                 })
                 .child(row().grow(1.0).gap(6.0).child(text(words).font(crate::theme::text(13.0)).color(if picked { k.c.text_base } else { k.c.text_muted })).children(default.map(|d| text(d.to_owned()).font(crate::theme::text(13.0)).color(k.c.text_faint))))
                 .children(picked.then(check))
@@ -407,7 +400,7 @@ fn permission_menu(s: &Comet, tab: &TabInfo, selected: Option<&ModelOption>, k: 
         let (label, description, mark) = permission(mode);
         let id = tab.id.clone();
         menu = menu.item(MenuItem::new(label).icon(mark).description(description).checked(mode == tab.permission_mode).on_select(move |s: &mut Comet| {
-            s.workspace.change_tab(&id, |t| t.permission_mode = mode.to_owned(), &s.core);
+            s.edit(|w| w.change_tab(&id, |t| t.permission_mode = mode.to_owned()));
             s.picker.modes_open = false;
         }));
     }
@@ -439,7 +432,7 @@ mod tests {
         for m in serde_json::from_value::<Vec<CoreMessage>>(messages).unwrap() {
             s.receive(Event::Message(m)).unwrap();
         }
-        let _ = s.core.sent();
+        let _ = s.sent();
         s
     }
 

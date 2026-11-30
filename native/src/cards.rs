@@ -305,7 +305,7 @@ fn background_card(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
             .variant(IconButtonVariant::GhostMuted)
             .label("Stop command")
             .help("Stop")
-            .on_press(move |s: &mut Comet| s.core.send(&ClientMessage::TasksStop { tab_id: tab.clone(), ids: vec![id.clone()] }))
+            .on_press(move |s: &mut Comet| s.tell(ClientMessage::TasksStop { tab_id: tab.clone(), ids: vec![id.clone()] }))
             .build(k);
         row()
             .key(format!("background-{}", task.id))

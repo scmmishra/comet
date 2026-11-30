@@ -392,7 +392,7 @@ fn branch_notice(s: &mut Comet) {
     for message in serde_json::from_value::<Vec<CoreMessage>>(messages).expect("the scene's messages decode") {
         s.receive(Event::Message(message)).expect("events need no folder");
     }
-    s.put_in_draft("tab", "Now update the changelog", &[]);
+    s.drafts.put_after("tab", "Now update the changelog", &[]);
 }
 
 /// Restore branch pressed with uncommitted changes: the confirmation is open.

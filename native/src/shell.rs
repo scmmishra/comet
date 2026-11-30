@@ -8,7 +8,8 @@ use crate::protocol::{ClientMessage, CoreMessage, TabInfo, ThemeChoice, ThreadRo
 use crate::theme;
 use crate::thread_view;
 use crate::threads::Threads;
-use crate::workspace::{NeedsFolder, Place, Workspace};
+use crate::tabs::NeedsFolder;
+use crate::workspace::{Place, Workspace};
 use rune::{Color, Cx, El, FileDialogOptions, Tx, col, row, text};
 use std::time::Duration;
 use rune_kit::shell::WindowTitlebar;
@@ -52,12 +53,27 @@ pub enum CoreState {
     Failed(String),
 }
 
+/// The tabs, which every part of the app reads and only `Comet::edit` changes. No other module reaches the
+/// field, so no change goes unsaved.
+#[derive(Default)]
+pub struct Tabs(Workspace);
+
+impl std::ops::Deref for Tabs {
+    type Target = Workspace;
+
+    fn deref(&self) -> &Workspace {
+        &self.0
+    }
+}
+
 #[derive(Default)]
 pub struct Comet {
-    pub core: Core,
+    core: Core,
     pub status: CoreState,
     pub account: Account,
-    pub workspace: Workspace,
+    pub workspace: Tabs,
+    /// Folders `comet` asked for before the saved tabs were back. Each opens once they are.
+    pub asked: Vec<crate::tabs::Asked>,
     pub threads: Threads,
     pub drafts: Drafts,
     pub picker: crate::model_picker::Picker,
@@ -125,35 +141,59 @@ impl Comet {
         }
     }
 
+    pub fn tell(&self, message: ClientMessage) {
+        self.core.send(&message);
+    }
+
+    /// Changes the tabs, then saves them and reads what the tab in front shows now. The core hears of a tab
+    /// before any message that names it.
+    pub fn edit<R>(&mut self, change: impl FnOnce(&mut Workspace) -> R) -> R {
+        let changed = change(&mut self.workspace.0);
+        self.settle();
+        changed
+    }
+
+    /// Saves the tabs and reads what the tab in front shows, where either is behind.
+    fn settle(&mut self) {
+        if let Some(save) = self.workspace.0.unsaved() {
+            self.tell(save);
+        }
+        self.sync_start();
+        self.sync_panel();
+    }
+
+    /// What the app told the core since the last ask, as JSON.
+    #[cfg(test)]
+    pub fn sent(&self) -> Vec<serde_json::Value> {
+        self.core.sent()
+    }
+
     fn read(&mut self, message: CoreMessage) -> Result<(), NeedsFolder> {
-        let (w, account, core) = (&mut self.workspace, &self.account, &self.core);
         let mut result = Ok(());
         match message {
             CoreMessage::Settings { settings } => self.account.settings = Some(settings),
             CoreMessage::Agents { agents } => self.account.agents = agents,
-            CoreMessage::Recent { projects } => w.recent = projects,
+            CoreMessage::Recent { projects } => self.workspace.0.recent = projects,
             CoreMessage::Widths { widths } => self.panes.restore(widths),
             CoreMessage::Tabs { tabs, active } => {
-                result = w.restore(tabs, active, account, core);
-                self.reload_layouts();
-                self.send_asked_prompts();
+                result = self.restore_tabs(tabs, active);
             }
-            CoreMessage::TabReopened { tab, index } => w.reopened(tab, index, core),
-            CoreMessage::TabTitle { tab_id, title } => w.name_tab(&tab_id, &title, core),
+            CoreMessage::TabReopened { tab, index } => self.edit(|w| w.reopened(tab, index)),
+            CoreMessage::TabTitle { tab_id, title } => self.edit(|w| w.name_tab(&tab_id, &title)),
             CoreMessage::ThreadSession { tab_id, session_id, agent } => {
                 if session_id.is_some() {
                     self.worktrees.settled(&tab_id);
                 }
                 self.threads.get_mut(&tab_id).session_id = session_id;
                 // A started thread keeps the agent it started on, so the tab follows it.
-                if let Some(agent) = agent.filter(|a| w.tabs.iter().any(|t| t.id == tab_id && t.agent != *a)) {
-                    w.set_agent(&tab_id, &agent, account, core);
+                if let Some(agent) = agent.filter(|a| self.workspace.tab(&tab_id).is_some_and(|t| t.agent != *a)) {
+                    self.set_agent(&tab_id, &agent);
                 }
             }
-            CoreMessage::ThreadForked { tab_id, agent, thread_id, title } => self.open_fork(&tab_id, &agent, thread_id, &title),
+            CoreMessage::ThreadForked { tab_id, agent, thread_id, title } => self.open_fork(&tab_id, &agent, &thread_id, &title),
             CoreMessage::ThreadBranch { tab_id, branch } => self.threads.get_mut(&tab_id).branch = branch,
             CoreMessage::SessionUnsent { tab_id, text, images } => self.unsent(&tab_id, text, images),
-            CoreMessage::WorktreeRemoved { tab_id } => result = w.close_tab(&tab_id, account, core),
+            CoreMessage::WorktreeRemoved { tab_id } => result = self.close_tab(&tab_id),
             CoreMessage::TabMoved { tab_id, project } => self.tab_moved(&tab_id, project),
             CoreMessage::SessionHistory { tab_id, items, context } => {
                 for item in &items {
@@ -204,35 +244,11 @@ impl Comet {
             CoreMessage::Plugins { plugins } => self.take_plugins(plugins),
             CoreMessage::Other => {}
         }
-        let tabs: Vec<String> = self.workspace.tabs.iter().map(|t| t.id.clone()).collect();
-        self.threads.keep(&tabs);
-        self.sync_start();
-        self.sync_panel();
+        let workspace = &self.workspace;
+        self.threads.keep(|id| workspace.tab(id).is_some());
+        // What the message changed besides the tabs, such as a plugin's panels, may need a read too.
+        self.settle();
         result
-    }
-
-    /// Opens a tab in `project`, or asks for a folder when the window has no project yet. With none given, it
-    /// opens in the main checkout of the window's project, even when the tab in front works in a worktree.
-    pub fn new_tab(&mut self, place: Place, project: Option<String>, tx: &mut Tx) {
-        let project = project.or_else(|| self.workspace.project().map(|dir| self.projects.home(&dir).to_owned()));
-        if let Err(NeedsFolder) = self.workspace.new_tab(place, project, &self.account, &self.core) {
-            open_folder(tx);
-        }
-        self.sync_start();
-    }
-
-    /// Brings a tab to the front, reading what its start screen and pane show.
-    pub fn show_tab(&mut self, id: &str) {
-        self.workspace.show_tab(id, &self.core);
-        self.sync_start();
-        self.sync_panel();
-    }
-
-    pub fn close_tab(&mut self, id: &str, tx: &mut Tx) {
-        if let Err(NeedsFolder) = self.workspace.close_tab(id, &self.account, &self.core) {
-            open_folder(tx);
-        }
-        self.sync_start();
     }
 
     fn remember_images(&mut self, item: &crate::protocol::ThreadItem) {
@@ -249,7 +265,7 @@ impl Comet {
 
     /// Answers a permission request in a tab.
     pub fn answer_permission(&self, tab: &str, request_id: &str, answer: &str) {
-        self.core.send(&ClientMessage::PermissionAnswer { tab_id: tab.to_owned(), request_id: request_id.to_owned(), answer: answer.to_owned() });
+        self.tell(ClientMessage::PermissionAnswer { tab_id: tab.to_owned(), request_id: request_id.to_owned(), answer: answer.to_owned() });
     }
 
     /// Whether the active tab's turn, its stop, a background command or a subagent runs, so the times they show
@@ -276,8 +292,10 @@ impl Comet {
 /// Asks for a folder and opens a tab in it.
 pub fn open_folder(tx: &mut Tx) {
     let options = FileDialogOptions { title: "Open Folder".into(), ..Default::default() };
-    tx.open_folder(options, |s: &mut Comet, result, tx| match result {
-        Ok(Some(dir)) => s.new_tab(Place::End, Some(dir.to_string_lossy().into_owned()), tx),
+    tx.open_folder(options, |s: &mut Comet, result, _| match result {
+        Ok(Some(dir)) => {
+            s.open_tab(Place::End, dir.to_string_lossy().into_owned());
+        }
         Ok(None) => {}
         Err(e) => s.toasts.show(e.to_string(), true),
     });
@@ -288,7 +306,7 @@ pub mod commands {
     use super::*;
 
     pub fn new_session(s: &mut Comet, tx: &mut Tx) {
-        s.new_tab(Place::End, None, tx);
+        s.new_session(Place::End, tx);
     }
 
     pub fn open_folder(_: &mut Comet, tx: &mut Tx) {
@@ -302,17 +320,17 @@ pub mod commands {
             return;
         }
         if let Some(id) = s.workspace.active.clone() {
-            s.close_tab(&id, tx);
+            s.close_tab_in(&id, tx);
         }
     }
 
     pub fn reopen_tab(s: &mut Comet, _: &mut Tx) {
-        s.core.send(&ClientMessage::TabReopen);
+        s.tell(ClientMessage::TabReopen);
     }
 
     /// Starts every plugin again from its files, so an edit takes effect without restarting Comet.
     pub fn reload_plugins(s: &mut Comet, _: &mut Tx) {
-        s.core.send(&ClientMessage::PluginsReload);
+        s.tell(ClientMessage::PluginsReload);
     }
 
     /// ⌘1 to ⌘9, in order. The menu names each after `workspace::tab_number`.
@@ -324,9 +342,7 @@ pub mod commands {
         if s.pick_model_by_number(INDEX) {
             return;
         }
-        s.workspace.show_tab_at(INDEX, &s.core);
-        s.sync_start();
-        s.sync_panel();
+        s.edit(|w| w.show_tab_at(INDEX));
     }
 
     pub fn toggle_panel(s: &mut Comet, _: &mut Tx) {
@@ -359,7 +375,8 @@ pub mod commands {
     }
 }
 
-/// Ticks the clock each second while something with a timer runs. A still window does no work.
+/// Follows what was typed, focused and timed since the last frame, and ticks the clock each second while
+/// something with a timer runs. A still window draws no frames, so nothing here may be needed for a press to work.
 pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     s.sync_palette();
     s.sync_plugin_inputs();
@@ -427,9 +444,7 @@ pub fn open_url(s: &mut Comet, url: &str, _: &mut Tx) {
     }
     let Some(dir) = crate::opening::folder_from_url(url) else { return };
     let prompt = crate::opening::prompt_from_url(url);
-    s.workspace.open_asked(dir, prompt, &s.account, &s.core);
-    s.send_asked_prompts();
-    s.sync_start();
+    s.open_asked(dir, prompt);
 }
 
 /// The input method, for the editors Comet draws itself. Text fields hear it on their own.
@@ -543,7 +558,7 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
         .child(main)
         .on_window_focus(|s: &mut Comet, focused, _| {
         if s.status == CoreState::Ready {
-            s.core.send(&ClientMessage::WindowFocus { focused });
+            s.tell(ClientMessage::WindowFocus { focused });
             if focused {
                 s.refresh_outside();
             }
@@ -715,10 +730,9 @@ mod tests {
     use super::*;
     use crate::protocol::TabInfo;
     use rune::{Env, Runtime};
-    use serde_json::Map;
 
     fn tab(id: &str, title: &str) -> TabInfo {
-        TabInfo { id: id.into(), title: title.into(), project: format!("/code/{id}"), terminals: vec![], agent: "claude".into(), model: "default".into(), effort: None, fast: None, permission_mode: "auto".into(), files: vec![], panel_active: None, review_scope: None, panel_open: None, rest: Map::new() }
+        TabInfo { title: title.into(), ..TabInfo::test(id, &format!("/code/{id}")) }
     }
 
     fn runtime(tabs: Vec<TabInfo>, active: &str) -> Runtime<Comet> {
@@ -743,57 +757,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_session_starts_in_the_main_checkout_when_the_tab_in_front_works_in_a_worktree() {
-        let mut rt = runtime(vec![tab("a", "First")], "a");
-        let space = serde_json::json!({ "name": "a", "root": "/code/a", "branch": "side", "worktree": { "main": "/code/web" }, "changes": {} });
-        rt.update(move |s, tx| s.receive_in(Event::Message(CoreMessage::Project { project: "/code/a".into(), part: "space".into(), value: space }), tx));
-        rt.update(commands::new_session);
-        assert_eq!(rt.state.workspace.tabs[1].project, "/code/web");
-        // A folder the user names opens as it is, even a worktree's.
-        rt.update(|s, tx| s.new_tab(Place::End, Some("/code/a".into()), tx));
-        assert_eq!(rt.state.workspace.tabs[2].project, "/code/a");
-    }
-
-    /// Two tabs, with a past thread in the active one's repo that runs in a worktree.
-    fn with_worktree_thread() -> (Runtime<Comet>, crate::protocol::ThreadSummary) {
-        let thread = serde_json::json!({ "id": "s1", "agent": "claude", "title": "Side", "updatedAt": 0.0, "project": "/w/side" });
-        let rt = runtime(vec![tab("a", "New session"), TabInfo { project: "/w/side".into(), ..tab("w", "New session") }], "a");
-        (rt, serde_json::from_value(thread).unwrap())
-    }
-
-    /// What `open_thread` resumed: the tab, and the folder the tab works in.
-    fn resumed(rt: &Runtime<Comet>) -> (String, String) {
-        let sent = rt.state.core.sent();
-        let id = sent.iter().find(|m| m["type"] == "thread.resume").expect("the thread resumes")["tabId"].as_str().unwrap().to_owned();
-        let project = rt.state.workspace.tabs.iter().find(|t| t.id == id).unwrap().project.clone();
-        (id, project)
-    }
-
-    #[test]
-    fn a_thread_opens_in_its_own_folder_and_takes_only_a_tab_whose_thread_has_not_started() {
-        let (mut rt, thread) = with_worktree_thread();
-        // The active tab works in another folder, so the thread gets a tab of its own.
-        let opened = thread.clone();
-        rt.update(move |s, tx| s.open_thread(&opened, tx));
-        let (id, project) = resumed(&rt);
-        assert!(id != "a" && id != "w");
-        assert_eq!(project, "/w/side");
-        // An empty tab in the folder takes it.
-        let opened = thread.clone();
-        rt.update(move |s, tx| {
-            s.show_tab("w");
-            s.open_thread(&opened, tx);
-        });
-        assert_eq!(resumed(&rt).0, "w");
-        // A tab whose thread has started does not, even when nothing in the thread shows.
-        rt.update(move |s, tx| {
-            s.receive_in(Event::Message(CoreMessage::ThreadSession { tab_id: "w".into(), session_id: Some("s2".into()), agent: Some("claude".into()) }), tx);
-            s.open_thread(&thread, tx);
-        });
-        assert_ne!(resumed(&rt).0, "w");
-    }
-
-    #[test]
     fn a_started_thread_with_nothing_to_show_does_not_show_the_start_screen() {
         let mut rt = runtime(vec![tab("a", "/mcp")], "a");
         assert!(rt.find("project-switcher").is_some(), "a new tab can change its project");
@@ -801,18 +764,6 @@ mod tests {
         rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::SessionHistory { tab_id: "a".into(), items: vec![], context: None }), tx));
         rt.frame(1.0);
         assert!(rt.find("project-switcher").is_none(), "a started thread keeps its project");
-    }
-
-    #[test]
-    fn the_tabs_the_core_sends_back_replace_a_change_it_refused() {
-        let mut rt = runtime(vec![tab("a", "First")], "a");
-        rt.update(|s, _| s.workspace.change_tab("a", |t| t.project = "/w/side".into(), &s.core));
-        rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::Tabs { tabs: vec![tab("a", "First")], active: Some("a".into()) }), tx));
-        let _ = rt.state.core.sent();
-        rt.update(commands::new_session);
-        let sent = rt.state.core.sent();
-        let saved = sent.iter().find(|m| m["type"] == "tabs.save").expect("the new tab is saved");
-        assert_eq!(saved["tabs"][0]["project"], "/code/a");
     }
 
     #[test]
@@ -824,9 +775,57 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.workspace.tabs.len(), 2);
         assert_eq!(rt.state.workspace.tabs[1].project, "/code/a");
-        let sent = rt.state.core.sent();
+        let sent = rt.state.sent();
         assert!(sent.iter().any(|m| m["type"] == "tabs.save"), "the new tab is saved");
         assert!(sent.iter().any(|m| m["type"] == "project.get" && m["part"] == "threads"), "its start screen reads the project's threads");
+    }
+
+    /// Rune runs a press after `poll`, and draws no second frame for one that starts no motion.
+    #[test]
+    fn a_press_that_moves_nothing_saves_and_reads_in_its_own_frame() {
+        let mut rt = runtime(vec![tab("a", "First")], "a");
+        rt.poll = Some(poll);
+        rt.update(|s, _| s.open_file("a", "/code/a/x.rs", None));
+        rt.update(|s, _| s.open_review("a", "thread"));
+        rt.frame(1.0);
+        let _ = rt.state.sent();
+        let file = rt.state.workspace.tabs[0].files[0].id.clone();
+        let (x, y) = rt.find(&format!("panel-{file}")).expect("the file's tab");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        let sent: Vec<_> = rt.state.sent().iter().map(|m| m["type"].as_str().unwrap().to_owned()).collect();
+        assert!(sent.contains(&"tabs.save".to_owned()) && sent.contains(&"file.read".to_owned()), "{sent:?}");
+    }
+
+    #[test]
+    fn recent_threads_leave_out_the_ones_a_tab_has_open() {
+        let mut rt = runtime(vec![tab("a", "New session"), tab("b", "Fix login")], "a");
+        let threads = serde_json::json!([{ "id": "s1", "agent": "claude", "title": "Fix login", "updatedAt": 0.0, "project": "/code/a" }]);
+        rt.update(move |s, tx| s.receive_in(Event::Message(CoreMessage::Project { project: "/code/a".into(), part: "threads".into(), value: threads }), tx));
+        rt.frame(1.0);
+        assert!(rt.find("thread-s1").is_some());
+        rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::ThreadSession { tab_id: "b".into(), session_id: Some("s1".into()), agent: Some("claude".into()) }), tx));
+        rt.frame(1.0);
+        assert!(rt.find("thread-s1").is_none());
+    }
+
+    #[test]
+    fn a_drag_of_a_pane_s_edge_saves_the_widths_when_it_ends() {
+        let mut open = tab("a", "First");
+        open.panel_open = Some(true);
+        let mut rt = runtime(vec![open], "a");
+        rt.frame(1.0);
+        rt.frame(1.0);
+        let _ = rt.state.sent();
+        let (x, y) = rt.find("session-handle").expect("the session's edge");
+        rt.pointer_down(x, y);
+        rt.pointer_move(x - 30.0, y);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.sent().iter().all(|m| m["type"] != "widths.save"), "nothing saves while it drags");
+        rt.pointer_up(x - 30.0, y);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.sent().iter().any(|m| m["type"] == "widths.save"));
     }
 
     #[test]
@@ -849,7 +848,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.workspace.tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["b"]);
         assert_eq!(rt.state.workspace.active.as_deref(), Some("b"), "closing another tab keeps the active one");
-        assert!(rt.state.core.sent().iter().any(|m| m["type"] == "tabs.save"), "the close is saved");
+        assert!(rt.state.sent().iter().any(|m| m["type"] == "tabs.save"), "the close is saved");
     }
 
     #[test]

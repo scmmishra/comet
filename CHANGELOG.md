@@ -10,6 +10,14 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - A thread opened from the palette runs in its own folder. Before, a worktree's thread could open in the main checkout.
 - A message sent while Comet makes a tab's worktree stays in the composer. Before, it started the thread in the folder the tab was leaving.
 - Opening a past thread in a tab drops the tab's "New worktree" choice.
+- A tab opened in a folder that is gone is left out, and the other changes to the tabs are kept.
+- A reopened tab keeps its thread when the tabs change before it is back.
+- Recent threads follow the tabs as they open and close a thread, and the list is right after a fork or a delete.
+- A message sent while a thread moves into a worktree runs to its end. Before, it could be lost.
+- A message sent while a tab's worktree is made waits in the queue when it does not stay in the composer, and a second worktree is not made.
+- A tab that closes while its worktree is made leaves no worktree behind.
+- Review reads its changes again when its tab moves to another folder.
+- An error about something else no longer puts a message that waits for its worktree back in the composer.
 
 ## 0.3.1
 

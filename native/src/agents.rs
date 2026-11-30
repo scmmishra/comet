@@ -16,7 +16,7 @@ impl Comet {
 
     /// The agent a tab runs, by the tab's id.
     pub fn tab_agent(&self, tab: &str) -> &str {
-        self.workspace.tabs.iter().find(|t| t.id == tab).map_or(crate::account::DEFAULT_AGENT, |t| t.agent.as_str())
+        self.workspace.tab(tab).map_or(crate::account::DEFAULT_AGENT, |t| t.agent.as_str())
     }
 
     /// Whether the agent a tab runs can do something beyond a conversation, such as "rewind".
@@ -122,7 +122,7 @@ pub fn setup_actions(agent: &AgentInfo, install: String, k: &Kit) -> Vec<El> {
     let can = |feature: &str| agent.features.iter().any(|f| f == feature);
     let send = |message: fn(String) -> ClientMessage| {
         let id = agent.id.clone();
-        move |s: &mut Comet| s.core.send(&message(id.clone()))
+        move |s: &mut Comet| s.tell(message(id.clone()))
     };
     let button = |words: String| theme::small_button(words);
     match agent.state {

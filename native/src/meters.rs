@@ -22,10 +22,10 @@ impl Comet {
     /// Asks for plan usage, and the active project's Space, as the window comes back: files and usage most
     /// likely changed outside Comet then.
     pub fn refresh_outside(&mut self) {
-        self.core.send(&ClientMessage::UsageGet);
+        self.tell(ClientMessage::UsageGet);
         self.meters.asked_at = Some(Instant::now());
         if let Some(tab) = self.workspace.active_tab() {
-            self.core.send(&ClientMessage::ProjectGet { project: tab.project.clone(), part: "space".into() });
+            self.tell(ClientMessage::ProjectGet { project: tab.project.clone(), part: "space".into() });
         }
     }
 
@@ -34,7 +34,7 @@ impl Comet {
         match self.meters.asked_at {
             Some(at) if at.elapsed() < USAGE_REFRESH => USAGE_REFRESH - at.elapsed(),
             _ => {
-                self.core.send(&ClientMessage::UsageGet);
+                self.tell(ClientMessage::UsageGet);
                 self.meters.asked_at = Some(Instant::now());
                 USAGE_REFRESH
             }

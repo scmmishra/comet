@@ -51,14 +51,14 @@ impl Comet {
         if self.workspace.settings_page.is_none() {
             self.settings = SettingsUi::default();
         }
-        self.workspace.settings_page = Some(page.to_owned());
+        self.edit(|w| w.settings_page = Some(page.to_owned()));
         self.settings.open_select = None;
         // The agents are read again, so one installed or signed in outside Comet shows.
         if page == "providers" {
-            self.core.send(&ClientMessage::AgentsGet);
+            self.tell(ClientMessage::AgentsGet);
         }
         if page == "plugins" {
-            self.core.send(&ClientMessage::PluginsGet);
+            self.tell(ClientMessage::PluginsGet);
         }
     }
 
@@ -79,7 +79,7 @@ impl Comet {
     /// Asks the core to change the plugins, and says so until it answers.
     fn manage_plugins(&mut self, busy: &str, message: ClientMessage) {
         self.settings.plugin_busy = Some(busy.to_owned());
-        self.core.send(&message);
+        self.tell(message);
     }
 
     /// Installs from the source typed in Plugins.
@@ -101,7 +101,7 @@ impl Comet {
 
     /// Returns to the tab.
     pub fn close_settings(&mut self) {
-        self.workspace.settings_page = None;
+        self.edit(|w| w.settings_page = None);
         self.settings = SettingsUi::default();
     }
 
@@ -119,7 +119,7 @@ impl Comet {
     }
 
     fn update_settings(&self, change: serde_json::Value) {
-        self.core.send(&ClientMessage::SettingsUpdate { change });
+        self.tell(ClientMessage::SettingsUpdate { change });
     }
 
     fn project_settings(&self, dir: &str) -> ProjectSettings {
@@ -425,7 +425,7 @@ fn update_button(agent: &AgentInfo, version: &AgentVersion, k: &Kit) -> Option<E
     let updating = agent.state == AgentState::Updating;
     let id = agent.id.clone();
     (updating || (version.update_available && version.updatable)).then(|| {
-        crate::theme::small_button(if updating { "Updating…" } else { "Update" }).variant(ButtonVariant::Contrast).disabled(updating).on_press(move |s: &mut Comet| s.core.send(&ClientMessage::AgentUpdate { agent: id.clone() })).build(k)
+        crate::theme::small_button(if updating { "Updating…" } else { "Update" }).variant(ButtonVariant::Contrast).disabled(updating).on_press(move |s: &mut Comet| s.tell(ClientMessage::AgentUpdate { agent: id.clone() })).build(k)
     })
 }
 
@@ -787,7 +787,7 @@ fn icon_picker(s: &Comet, dir: &str, current: Option<&str>, k: &Kit, layer: &mut
             let opening = s.settings.icon_picker.as_deref() != Some(toggle_dir.as_str());
             s.settings.icon_picker = opening.then(|| toggle_dir.clone());
             if opening {
-                s.core.send(&ClientMessage::ProjectGet { project: toggle_dir.clone(), part: "icons".into() });
+                s.tell(ClientMessage::ProjectGet { project: toggle_dir.clone(), part: "icons".into() });
             }
         })
         .build(k);
@@ -859,7 +859,7 @@ mod tests {
         for m in serde_json::from_value::<Vec<CoreMessage>>(messages).unwrap() {
             s.receive(Event::Message(m)).unwrap();
         }
-        let _ = s.core.sent();
+        let _ = s.sent();
         s
     }
 
@@ -867,8 +867,8 @@ mod tests {
     fn opening_a_page_reads_what_it_shows_and_showing_a_tab_closes_settings() {
         let mut s = comet();
         s.open_settings("providers");
-        assert!(s.core.sent().iter().any(|m| m["type"] == "agents.get"));
-        s.workspace.show_tab("t", &s.core);
+        assert!(s.sent().iter().any(|m| m["type"] == "agents.get"));
+        s.edit(|w| w.show_tab("t"));
         assert_eq!(s.workspace.settings_page, None);
     }
 
@@ -890,7 +890,7 @@ mod tests {
         let s = comet();
         assert_eq!(s.account.color_theme(), ColorTheme::Comet);
         s.set_look(ColorTheme::Verdigris, ThemeChoice::Light);
-        let sent = s.core.sent();
+        let sent = s.sent();
         let changes: Vec<_> = sent.iter().filter(|m| m["type"] == "settings.update").collect();
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0]["change"], json!({ "appearance": { "colorTheme": "verdigris", "theme": "light" } }));
@@ -900,7 +900,7 @@ mod tests {
     fn a_project_change_keeps_the_settings_it_does_not_touch() {
         let s = comet();
         s.save_project("/code/web", |p| p.name = Some("Web".into()));
-        let sent = s.core.sent();
+        let sent = s.sent();
         let change = sent.iter().find(|m| m["type"] == "settings.update").expect("a settings update");
         assert_eq!(change["change"], json!({ "project": { "dir": "/code/web", "settings": { "name": "Web", "color": "blue", "icon": "web.png" } } }));
     }

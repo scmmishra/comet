@@ -207,49 +207,49 @@ impl Comet {
     pub fn load_layout(&mut self) {
         let Some(tab) = self.workspace.active.clone() else { return };
         if self.plugins.asked.insert(tab.clone()) {
-            self.core.send(&ClientMessage::LayoutGet { tab_id: tab });
+            self.tell(ClientMessage::LayoutGet { tab_id: tab });
         }
     }
 
-    /// The core sent the tabs, as it does on connect and after a save it refuses. A core that just started
-    /// holds no drawn views, and it draws none for a tab it did not know, so each tab asks again.
-    pub fn reload_layouts(&mut self) {
+    /// The core sent the tabs. One that just started holds no drawn views, and it draws none for a tab it did
+    /// not know, so each tab asks again.
+    pub fn forget_layouts(&mut self) {
         self.plugins.asked.clear();
-        self.load_layout();
     }
 
     /// Opens a plugin's setup in a tab of its own, in its project. The core lays the tab out once it is saved.
-    pub fn open_setup(&mut self, project: &str, id: &str, title: &str) {
-        let Ok(tab) = self.workspace.new_tab(crate::workspace::Place::End, Some(project.to_owned()), &self.account, &self.core) else { return };
-        self.workspace.name_tab(&tab, title, &self.core);
-        self.plugins.asked.insert(tab.clone());
-        self.core.send(&ClientMessage::SetupOpen { tab_id: tab, setup: id.to_owned() });
-        self.sync_start();
+    pub fn open_setup(&mut self, project: &str, setup: &str, title: &str) {
+        let tab = self.new_tab(project.to_owned());
+        let id = tab.id.clone();
+        // The setup lays the tab out, so its layout is not asked for.
+        self.plugins.asked.insert(id.clone());
+        self.edit(|w| {
+            w.insert(crate::workspace::Place::End, tab);
+            w.name_tab(&id, title);
+        });
+        self.tell(ClientMessage::SetupOpen { tab_id: id, setup: setup.to_owned() });
     }
 
     /// Runs a handler a plugin's node holds, such as a button's onClick.
     fn fire(&self, plugin: &str, handler: Option<u64>, args: Vec<Value>) {
         if let Some(handler) = handler {
-            self.core.send(&ClientMessage::PluginEvent { plugin: plugin.to_owned(), handler, args });
+            self.tell(ClientMessage::PluginEvent { plugin: plugin.to_owned(), handler, args });
         }
     }
 
     /// A panel instance opened, so it comes to the front. The pane opens only in a tab where the user has
     /// not opened or closed it yet.
     pub fn panel_shown(&mut self, tab: &str, id: &str) {
-        let untouched = self.workspace.tabs.iter().find(|t| t.id == tab).is_some_and(|t| t.panel_open.is_none());
+        let untouched = self.workspace.tab(tab).is_some_and(|t| t.panel_open.is_none());
         let id = id.to_owned();
-        self.workspace.change_tab(
-            tab,
-            |t| {
+        self.edit(|w| {
+            w.change_tab(tab, |t| {
                 t.panel_active = Some(id);
                 if untouched {
                     t.panel_open = Some(true);
                 }
-            },
-            &self.core,
-        );
-        self.sync_panel();
+            });
+        });
     }
 
     /// Tells plugins what was typed into their fields, and takes values they set that differ from what they last heard.

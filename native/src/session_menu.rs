@@ -3,7 +3,6 @@
 
 use crate::protocol::{ClientMessage, TabInfo};
 use crate::shell::Comet;
-use crate::workspace::Place;
 use rune::{El, TextEdit, col, row};
 use rune_kit::{ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement, TextInput};
 use rune_theme_opencode::icons as ic;
@@ -40,7 +39,7 @@ pub fn button(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<
     if can("fork") {
         menu = menu.item(MenuItem::new("Fork").icon(&ic::FORK).on_select(move |s: &mut Comet| {
             s.session_menu.open = false;
-            s.core.send(&ClientMessage::ThreadFork { tab_id: fork.clone(), message_id: None });
+            s.tell(ClientMessage::ThreadFork { tab_id: fork.clone(), message_id: None });
         }));
     }
     menu = menu.item(MenuItem::new("Copy session ID").icon(&ic::COPY).on_select_tx(move |s: &mut Comet, tx| {
@@ -109,24 +108,15 @@ impl Comet {
         if title.is_empty() {
             return;
         }
-        self.core.send(&ClientMessage::ThreadRename { tab_id: tab.clone(), title });
+        self.tell(ClientMessage::ThreadRename { tab_id: tab.clone(), title });
         self.session_menu.renaming = None;
     }
 
     /// Deletes the session the user confirmed. The tab starts afresh, so it takes a new tab's name until its next message.
     fn delete_session(&mut self) {
         let Some(tab) = self.session_menu.deleting.take() else { return };
-        self.core.send(&ClientMessage::ThreadDelete { tab_id: tab.clone() });
-        self.workspace.change_tab(&tab, |t| t.title = crate::workspace::NEW_TAB_TITLE.into(), &self.core);
-    }
-
-    /// Opens a forked session in a new tab beside the one it came from, on the same agent.
-    pub fn open_fork(&mut self, from: &str, agent: &str, thread: String, title: &str) {
-        let Some(project) = self.workspace.tabs.iter().find(|t| t.id == from).map(|t| t.project.clone()) else { return };
-        let Ok(tab) = self.workspace.new_tab(Place::Next, Some(project), &self.account, &self.core) else { return };
-        self.workspace.name_tab(&tab, title, &self.core);
-        self.workspace.set_agent(&tab, agent, &self.account, &self.core);
-        self.core.send(&ClientMessage::ThreadResume { tab_id: tab, agent: agent.to_owned(), thread_id: thread });
+        self.tell(ClientMessage::ThreadDelete { tab_id: tab.clone() });
+        self.edit(|w| w.change_tab(&tab, |t| t.title = crate::workspace::NEW_TAB_TITLE.into()));
     }
 }
 
@@ -144,7 +134,7 @@ mod tests {
         for m in serde_json::from_value::<Vec<CoreMessage>>(messages).unwrap() {
             s.receive(Event::Message(m)).unwrap();
         }
-        let _ = s.core.sent();
+        let _ = s.sent();
         s
     }
 
@@ -174,7 +164,7 @@ mod tests {
         s.session_menu.renaming = Some(("t".into(), rune::TextEdit::new("  Login fix ")));
         s.rename_session();
         assert!(s.session_menu.renaming.is_none());
-        assert!(s.core.sent().iter().any(|m| m["type"] == "thread.rename" && m["title"] == "Login fix"));
+        assert!(s.sent().iter().any(|m| m["type"] == "thread.rename" && m["title"] == "Login fix"));
     }
 
     #[test]
@@ -182,7 +172,7 @@ mod tests {
         let mut s = comet();
         s.session_menu.deleting = Some("t".into());
         s.delete_session();
-        assert!(s.core.sent().iter().any(|m| m["type"] == "thread.delete" && m["tabId"] == "t"));
+        assert!(s.sent().iter().any(|m| m["type"] == "thread.delete" && m["tabId"] == "t"));
         assert_eq!(s.workspace.tabs[0].title, crate::workspace::NEW_TAB_TITLE);
     }
 
@@ -195,6 +185,6 @@ mod tests {
         assert_eq!(titles, [("Fix the login form".into(), "/code/web".into()), ("Fix the login form (fork)".into(), "/code/web".into())]);
         let forked = s.workspace.tabs[1].id.clone();
         assert_eq!(s.workspace.tabs[1].agent, "codex", "the fork runs on the agent its thread ran on");
-        assert!(s.core.sent().iter().any(|m| m["type"] == "thread.resume" && m["tabId"] == forked.as_str() && m["agent"] == "codex" && m["threadId"] == "s2"));
+        assert!(s.sent().iter().any(|m| m["type"] == "thread.resume" && m["tabId"] == forked.as_str() && m["agent"] == "codex" && m["threadId"] == "s2"));
     }
 }

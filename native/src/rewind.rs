@@ -31,13 +31,13 @@ impl Comet {
     /// Rewinds as the user confirmed, and puts the message in the composer to change and send again.
     fn confirm_rewind(&mut self) {
         let Some(ask) = self.rewind.asking.take() else { return };
-        self.core.send(&ClientMessage::ThreadRewind { tab_id: ask.tab.clone(), message_id: ask.message, restore_files: ask.restore_files });
-        self.put_in_draft(&ask.tab, &ask.text, &ask.images);
+        self.tell(ClientMessage::ThreadRewind { tab_id: ask.tab.clone(), message_id: ask.message, restore_files: ask.restore_files });
+        self.drafts.put_after(&ask.tab, &ask.text, &ask.images);
     }
 
     /// Opens a copy of a tab's thread, through the turn one of its messages starts, in a new tab.
     pub fn fork_from(&self, tab: &str, message: &str) {
-        self.core.send(&ClientMessage::ThreadFork { tab_id: tab.to_owned(), message_id: Some(message.to_owned()) });
+        self.tell(ClientMessage::ThreadFork { tab_id: tab.to_owned(), message_id: Some(message.to_owned()) });
     }
 }
 
@@ -80,7 +80,7 @@ mod tests {
         let mut s = Comet::default();
         let tabs = serde_json::json!({ "type": "tabs", "active": "t", "tabs": [{ "id": "t", "title": "Fix the login form", "project": "/code/web", "terminals": [], "agent": "claude", "model": "default", "permissionMode": "auto" }] });
         s.receive(Event::Message(serde_json::from_value::<CoreMessage>(tabs).unwrap())).unwrap();
-        let _ = s.core.sent();
+        let _ = s.sent();
         s
     }
 
@@ -89,11 +89,11 @@ mod tests {
         let mut s = comet();
         let image = ImageAttachment { media_type: "image/png".into(), data: "iVBORw==".into() };
         s.ask_rewind("t", "u2", "Now add a test", &[image]);
-        assert!(s.core.sent().is_empty(), "nothing goes before the user confirms");
+        assert!(s.sent().is_empty(), "nothing goes before the user confirms");
         s.rewind.asking.as_mut().unwrap().restore_files = true;
         s.confirm_rewind();
         assert!(s.rewind.asking.is_none());
-        assert!(s.core.sent().iter().any(|m| m["type"] == "thread.rewind" && m["messageId"] == "u2" && m["restoreFiles"] == true));
+        assert!(s.sent().iter().any(|m| m["type"] == "thread.rewind" && m["messageId"] == "u2" && m["restoreFiles"] == true));
     }
 
     #[test]
@@ -102,13 +102,13 @@ mod tests {
         s.ask_rewind("t", "u2", "Now add a test", &[]);
         s.rewind.asking = None;
         s.confirm_rewind();
-        assert!(s.core.sent().is_empty());
+        assert!(s.sent().is_empty());
     }
 
     #[test]
     fn a_fork_from_a_message_names_it() {
         let s = comet();
         s.fork_from("t", "u1");
-        assert!(s.core.sent().iter().any(|m| m["type"] == "thread.fork" && m["messageId"] == "u1"));
+        assert!(s.sent().iter().any(|m| m["type"] == "thread.fork" && m["messageId"] == "u1"));
     }
 }
