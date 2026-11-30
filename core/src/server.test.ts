@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ClientMessage, CoreMessage } from "@comet/protocol"
+import { Layouts } from "./plugins/layouts"
 import { startCore, type CoreServer } from "./server"
 import { tempFolder } from "./test-support"
 
@@ -73,6 +74,18 @@ test("sends the saved tabs back when it refuses a save, so the app's next save i
   client.send({ type: "thread.rename", tabId: "t2", title: "New" })
   // The window knows the new tab, so it only misses a thread.
   expect(await client.next("error")).toMatchObject({ message: "The thread has not started yet." })
+  client.close()
+})
+
+test("refuses a message about a folder that is not there, and tells plugins what is on screen as the tabs change", async () => {
+  const visible = spyOn(Layouts.prototype, "sendVisible")
+  const client = await connect()
+  client.send({ type: "tabs.save", tabs: [tab(tempFolder("seen"))], active: "t1" })
+  await client.next("recent")
+  expect(visible).toHaveBeenCalled()
+  visible.mockRestore()
+  client.send({ type: "project.get", project: "/no/such/folder", part: "space" })
+  expect(await client.next("error")).toMatchObject({ message: expect.stringContaining("not a folder") })
   client.close()
 })
 

@@ -1,5 +1,5 @@
 import type { TurnOutcome } from "@comet/plugin"
-import { followUpFor, type CoreMessage, type FollowUp, type ImageAttachment, type PermissionAnswer, type ProjectPart, type TabInfo, type ThreadEvent } from "@comet/protocol"
+import { followUpFor, type AgentId, type CoreMessage, type FollowUp, type ImageAttachment, type PermissionAnswer, type ProjectPart, type TabInfo, type ThreadEvent } from "@comet/protocol"
 import type { Agent, AgentSession } from "../agents/agent"
 import type { Agents } from "../agents/registry"
 import type { Delegations, Handoffs } from "../delegate/delegations"
@@ -14,12 +14,12 @@ import type { ToolGroup } from "../tools/tool"
 import { viewPaneTools } from "../tools/view-pane"
 import { TurnWatch } from "../turn"
 import { SHOW_TOOLS } from "../visuals/show"
-import { createWorktree, matchingFolder, removeWorktree, samePath } from "../worktrees"
+import { createWorktree, matchingFolder, samePath } from "../worktrees"
 import type { Queue } from "./queue"
 import { keyedId, threadRef, type TabThread } from "./state"
 import type { Store } from "./store"
 import type { Transcripts } from "./transcripts"
-import { ThreadMoved, type Turns } from "./turns"
+import type { Turns } from "./turns"
 
 type SessionMessage =
   | "tab.move"
@@ -35,14 +35,37 @@ type SessionMessage =
 
 /** A session that runs a thread, with the work its agent hands to others and Comet's tools for it. */
 interface Live {
+  readonly agent: AgentId
   readonly session: AgentSession
   readonly handoffs: Handoffs
   readonly tools: SessionTools
+  /** Where the thread moves once a turn ends, as its agent asked: another checkout of its repo. */
+  move?: string
+}
+
+/** A message for a tab's agent. One with an id waits in the queue, and leaves it as it goes out. */
+interface Message {
+  readonly text: string
+  readonly images?: readonly ImageAttachment[]
+  readonly id?: string
+}
+
+/** Why a message did not reach its agent, so the user gets it back. `cause` is what the user is told. */
+class Unsent extends Error {
+  constructor(override readonly cause: unknown) {
+    super(errorMessage(cause))
+  }
+}
+
+/** Thrown when what a message was for is gone before it went out: its tab or its thread, or the user cleared or closed what it waited in. */
+class ThreadGone extends Error {
+  constructor() {
+    super("The message was not sent, since its thread left the tab first.")
+  }
 }
 
 export interface SessionHooks {
   readonly broadcast: Send
-  /** The agents that run the tabs' threads. */
   readonly agents: Pick<Agents, "get" | "all">
   /** Lets each session hand work to another agent. */
   readonly delegations: Pick<Delegations, "open">
@@ -63,16 +86,16 @@ export class Sessions {
    * One rejoins its tab when the thread comes back, and closes once its turn ends while away.
    */
   private readonly parked = new Map<string, { readonly tabId: string; readonly live: Live }>()
-  /** Where each tab's thread moves when its running turn ends, as its agent asked: another checkout of its repo. */
-  private readonly moves = new Map<string, string>()
-
-  /** Tabs whose first message is on its way: what it waits for before its session starts. Such a tab stays in its folder. */
-  private readonly starting = new Map<string, "checkpoint" | "worktree">()
+  /**
+   * The message each tab is about to send, while it waits for a worktree or a checkpoint, or what else a tab's
+   * messages wait for. What is sent meanwhile is queued. Whatever ends or replaces the thread takes the entry
+   * away, and the message then does not go out.
+   */
+  private readonly starting = new Map<string, Message>()
 
   readonly handlers: Handlers<SessionMessage> = {
     "tab.move": ({ tabId, project }) => this.move(tabId, project),
-    "session.send": ({ tabId, text, images = [], followUp, newWorktree }, reply) =>
-      newWorktree ? this.sendInWorktree(tabId, text, images, reply) : this.send(tabId, text, checkImages(images), followUp),
+    "session.send": ({ tabId, text, images = [], followUp, newWorktree = false }, reply) => this.sendTyped(tabId, { text, images }, { followUp, newWorktree }, reply),
     "session.interrupt": ({ tabId }) => this.interrupt(tabId),
     "session.forceStop": ({ tabId }) => this.forceStop(tabId),
     "queue.send": ({ tabId, id }) => this.sendQueued(tabId, id),
@@ -94,91 +117,123 @@ export class Sessions {
     private readonly hooks: SessionHooks,
   ) {}
 
-  /**
-   * Sends a message in a tab. A thread's first turn takes a checkpoint of the project first, and later
-   * turns start from where the turn before ended. A plugin may move the tab to another thread during the
-   * checkpoint. The message then belongs to no thread the tab shows, so it is not sent.
-   */
-  async send(tabId: string, text: string, images: readonly ImageAttachment[] = [], followUp: FollowUp = "steer") {
-    const running = this.sessions.get(tabId)?.session
-    if (running?.busy) {
-      // An agent that cannot take a message mid-turn queues it, whatever the user chose.
-      if (followUpFor(text, followUp) === "steer" && this.steers(tabId)) return running.steer!(text, images)
-      return this.queue.add(tabId, text, images)
+  /** Sends what the user typed. A message that does not reach the agent comes back. */
+  private async sendTyped(tabId: string, message: Message, { followUp, newWorktree }: { followUp?: FollowUp; newWorktree: boolean }, reply: Send) {
+    const images = message.images ?? []
+    const before = this.store.findTab(tabId)?.project
+    const giveBack = (why: unknown) => {
+      // A tab that has moved is in its worktree. Sending again must not make another.
+      const again = newWorktree && this.store.findTab(tabId)?.project === before
+      reply({ type: "session.unsent", tabId, text: message.text, images, newWorktree: again })
+      throw why
     }
-    // The tab leaves its folder once its worktree is made, so a message waits until the first one has gone out.
-    if (this.starting.get(tabId) === "worktree") return this.queue.add(tabId, text, images)
-    const tab = this.store.tab(tabId)
-    // Only a first message waits, so two sent at once later on never both find the session idle.
-    const baseline = this.turns.begin(tabId)
-    if (baseline) await this.start(tabId, "checkpoint", baseline)
-    this.live(tab).session.send(text, images)
+    try {
+      checkImages(images)
+      if (newWorktree && !this.starting.has(tabId)) this.requireUnstarted(tabId)
+    } catch (error) {
+      giveBack(error)
+    }
+    await this.send(tabId, message, followUp, newWorktree).catch((error) => {
+      if (error instanceof Unsent) giveBack(error.cause)
+      throw error
+    })
+  }
+
+  /** Sends a message in a tab: into the running turn, into the queue while it must wait, or as a turn of its own. */
+  private async send(tabId: string, message: Message, followUp: FollowUp = "steer", newWorktree = false) {
+    const running = this.sessions.get(tabId)?.session
+    // An agent that cannot take a message mid-turn queues it, whatever the user chose.
+    if (running?.busy && followUpFor(message.text, followUp) === "steer" && this.steers(tabId)) return running.steer!(message.text, message.images)
+    if (running?.busy || this.starting.has(tabId)) return this.queue.add(tabId, message.text, message.images ?? [])
+    await this.start(tabId, message, newWorktree ? (current) => this.moveIntoWorktree(tabId, message.text, current) : undefined)
+  }
+
+  /**
+   * Starts a turn with a message, once `prepare` is done and the thread has the checkpoint its turns are
+   * measured from. The message is for the thread the tab shows now, so it does not go out in another.
+   */
+  private async start(tabId: string, message: Message, prepare?: (current: () => boolean) => Promise<void>) {
+    const still = this.store.watch(tabId)
+    const current = () => still() && this.starting.get(tabId) === message
+    this.starting.set(tabId, message)
+    let handed = false
+    try {
+      this.store.tab(tabId)
+      if (prepare) await prepare(current)
+      const checkpoint = current() ? this.turns.begin(tabId) : undefined
+      if (checkpoint) await checkpoint
+      if (!current()) throw new ThreadGone()
+      const { id, text, images = [] } = message
+      // The user took the message off the queue meanwhile.
+      if (id && !this.queue.has(tabId, id)) return
+      // The agent started a turn of its own meanwhile, which the message waits for.
+      if (this.sessions.get(tabId)?.session.busy) return void (id || this.queue.add(tabId, text, images))
+      const { session } = this.live(this.store.tab(tabId))
+      handed = true
+      session.send(text, images)
+      if (id) this.queue.remove(tabId, id)
+    } catch (error) {
+      // What waited behind the message stays for the user to send.
+      if (still()) this.queue.hold(tabId)
+      throw handed ? error : new Unsent(error)
+    } finally {
+      if (this.starting.get(tabId) === message) this.starting.delete(tabId)
+    }
     void this.turns.recordBranch(tabId)
   }
 
-  /** Sends a thread's first message from a new worktree, named from it. A worktree that cannot be made gives the message back. */
-  private async sendInWorktree(tabId: string, text: string, images: readonly ImageAttachment[], reply: Send) {
-    if (this.starting.get(tabId) === "worktree") return this.queue.add(tabId, text, images)
+  /** Does something to a tab's thread that no message may go out during. What is sent meanwhile waits, then goes out. */
+  async pause<T>(tabId: string, work: () => Promise<T>): Promise<T> {
+    const pause: Message = { text: "" }
+    this.starting.set(tabId, pause)
     try {
-      checkImages(images)
-      this.requireUnstarted(tabId)
-      const made = await this.start(tabId, "worktree", createWorktree(this.store.projectOf(tabId), text))
-      // The tab may have closed, or a plugin may have started a thread in it, while Git ran.
-      try {
-        this.move(tabId, made)
-      } catch (error) {
-        await removeWorktree(made)
-        throw error
-      }
-    } catch (error) {
-      this.queue.hold(tabId)
-      reply({ type: "session.unsent", tabId, text, images })
-      throw error
+      return await work()
+    } finally {
+      if (this.starting.get(tabId) === pause) this.starting.delete(tabId)
+      this.sendNextQueued(tabId)
     }
-    await this.send(tabId, text, images)
   }
 
-  /** Waits for what a tab's first message needs, as one that starts. */
-  private async start<T>(tabId: string, wait: "checkpoint" | "worktree", needed: Promise<T>): Promise<T> {
-    this.starting.set(tabId, wait)
-    try {
-      return await needed
-    } finally {
-      this.starting.delete(tabId)
-    }
+  /** Makes a worktree for a thread's first message and puts its tab there. */
+  private async moveIntoWorktree(tabId: string, words: string, current: () => boolean) {
+    const folder = await createWorktree(this.store.projectOf(tabId), words)
+    if (!current()) throw new Error(`The message was not sent, since its thread left the tab first. The worktree made for it stays, at ${folder}.`)
+    this.closeSession(tabId)
+    this.store.moveTab(tabId, folder)
   }
 
   /** Moves a tab whose thread has not started into another folder. A thread's transcript, baseline and Review belong to its folder. */
   private move(tabId: string, project: string) {
     this.requireUnstarted(tabId)
-    this.close(tabId)
+    this.closeSession(tabId)
     this.store.moveTab(tabId, project)
   }
 
   /** A thread has a session only once its agent names it, so one whose first message is on its way counts as started too. */
   private requireUnstarted(tabId: string) {
     this.store.tab(tabId)
-    if (this.store.thread(tabId).sessionId || this.starting.has(tabId) || this.sessions.get(tabId)?.session.busy) throw new Error("A tab can change its project only before its thread starts.")
+    const { sessionId, key } = this.store.thread(tabId)
+    if (key) throw new Error("A plugin's thread stays in the folder its key belongs to.")
+    if (sessionId || this.starting.has(tabId) || this.sessions.get(tabId)?.session.busy) throw new Error("A tab can change its project only before its thread starts.")
   }
 
-  /** Sends a queued message now: into the running turn, or as a turn of its own. */
+  /** Sends a queued message now. It stays queued while another is about to go out. */
   private async sendQueued(tabId: string, id: string) {
     const queued = this.queue.get(tabId).find((message) => message.id === id)
-    if (!queued) return
+    if (!queued || this.starting.has(tabId)) return
     const running = this.sessions.get(tabId)?.session
+    if (!running?.busy) return this.start(tabId, queued).catch((error) => Promise.reject(error instanceof Unsent ? error.cause : error))
     // An agent that cannot take a message mid-turn keeps it queued until the turn ends.
-    if (running?.busy && !this.steers(tabId)) return
-    this.queue.remove(tabId, id)
+    if (!this.steers(tabId)) return
     // Send now is asked for outright, so even a slash command goes into the running turn.
-    if (running?.busy) return running.steer!(queued.text, queued.images)
-    await this.send(tabId, queued.text, queued.images)
+    running.steer!(queued.text, queued.images)
+    this.queue.remove(tabId, id)
   }
 
-  /** Starts the next queued message as its own turn, unless a turn runs or the queue is held. */
   private sendNextQueued(tabId: string) {
-    if (this.sessions.get(tabId)?.session.busy) return
-    const next = this.queue.take(tabId)
-    if (next) this.send(tabId, next.text, next.images).catch((error) => this.hooks.broadcast({ type: "error", message: "Comet could not send a queued message", detail: errorMessage(error) }))
+    if (this.starting.has(tabId) || this.sessions.get(tabId)?.session.busy) return
+    const next = this.queue.next(tabId)
+    if (next) this.start(tabId, next).catch((error) => this.hooks.broadcast({ type: "error", message: "Comet could not send a queued message", detail: errorMessage(error) }))
   }
 
   /** Asks a tab's turn to stop, and with it the work its agent handed to others. */
@@ -204,14 +259,22 @@ export class Sessions {
     if (live && !live.handoffs.answerQuestion(requestId, answers)) live.session.answerQuestion(requestId, answers)
   }
 
-  /** Refuses an action on a tab's thread while its turn runs. */
   requireIdle(tabId: string, action: string) {
-    if (this.sessions.get(tabId)?.session.busy) throw new Error(`Stop ${this.agent(tabId).name} before you ${action}.`)
+    if (this.sessions.get(tabId)?.session.busy || this.starting.has(tabId)) throw new Error(`Stop ${this.agent(tabId).name} before you ${action}.`)
   }
 
   /** Restores the files a tab's agent changed with its tools from a message on. */
   restoreFiles(tabId: string, messageId: string) {
     return this.live(this.store.tab(tabId)).session.restoreFiles!(messageId)
+  }
+
+  /**
+   * Closes a tab's idle session when its tab has left the agent it runs on, as after a first turn that failed. A
+   * turn that runs goes on: once its agent names the session, the tab follows it back.
+   */
+  leaveAgent(tabId: string) {
+    const live = this.sessions.get(tabId)
+    if (live && !live.session.busy && live.agent !== this.store.agentOf(tabId)) this.closeSession(tabId)
   }
 
   /** Changes how a tab's running session runs. One that starts later takes its tab's settings then. */
@@ -222,15 +285,22 @@ export class Sessions {
       .catch((error) => this.hooks.broadcast({ type: "error", message: "Comet could not change how the thread runs", detail: errorMessage(error) }))
   }
 
-  /** Closes a tab's session. A move it asked for goes with it, since the move waits for its turn to end. */
+  /** Ends what runs for a tab's thread, and a message about to go out in it with it. What waited behind either stays for the user to send. */
   close(tabId: string) {
+    if (this.sessions.get(tabId)?.session.busy || this.starting.has(tabId)) this.queue.hold(tabId)
+    this.closeSession(tabId)
+    this.starting.delete(tabId)
+  }
+
+  /** Closes a tab's session. A message about to go out opens another, on the agent and in the folder the tab has then. */
+  closeSession(tabId: string) {
     const live = this.sessions.get(tabId)
     if (live) end(live)
     this.sessions.delete(tabId)
-    this.moves.delete(tabId)
   }
 
   closeAll() {
+    this.starting.clear()
     for (const live of [...this.sessions.values(), ...[...this.parked.values()].map((parked) => parked.live)]) end(live)
   }
 
@@ -245,15 +315,17 @@ export class Sessions {
     this.park(tabId)
     // The thread leaving keeps everything under its key, and the one coming takes back what it kept.
     const id = keyedId(project, key)
-    const { [id]: kept, ...keyed } = this.store.saved.keyed
-    const coming = kept ?? this.shownElsewhere(project, key) ?? { key }
+    const coming = this.store.keyedThread(project, key) ?? { key }
+    const { [id]: _taken, ...keyed } = this.store.saved.keyed
     this.store.update({ keyed: leaving.key ? { ...keyed, [keyedId(project, leaving.key)]: leaving } : keyed })
     this.store.setThread(tabId, coming)
+    const still = this.store.watch(tabId)
+    // Back before the transcript is read, so a message sent meanwhile finds the turn that runs.
+    const live = this.rejoin(tabId, id)
     if (title) this.hooks.broadcast({ type: "tab.title", tabId, title })
     const items = await this.transcripts.read(tabId)
     // Another key may have taken the tab while the transcript was read.
-    if (this.store.threadKeyOf(tabId) !== key) return
-    const live = this.rejoin(tabId, id)
+    if (!still()) return
     // A transcript read mid-turn closes that turn with a result timed to its last reply. The turn is still running, so its result is left for the live one.
     const running = live?.session.busy ?? false
     this.hooks.broadcast(this.transcripts.message(tabId, running && items.at(-1)?.type === "result" ? items.slice(0, -1) : items))
@@ -265,15 +337,7 @@ export class Sessions {
     if (!running) this.sendNextQueued(tabId)
     // A new thread starts with the plugin's prompt. A newer key that took the tab during the send has its
     // own prompt, so this one goes unsaid.
-    if (!coming.sessionId && prompt) await this.send(tabId, prompt).catch((error) => { if (!(error instanceof ThreadMoved)) throw error })
-  }
-
-  /** The thread for a key that another tab shows, so a second tab opening the key resumes the same session. */
-  private shownElsewhere(project: string, key: string): TabThread | undefined {
-    const { tabs } = this.store.saved
-    const tab = tabs.find((found) => found.project === project && this.store.threadKeyOf(found.id) === key)
-    const shown = tab && this.store.thread(tab.id)
-    return shown?.sessionId ? { key, sessionId: shown.sessionId, agent: shown.agent } : undefined
+    if (!coming.sessionId && prompt) await this.send(tabId, { text: prompt }).catch((error) => { if (!(error instanceof Unsent && error.cause instanceof ThreadGone)) throw error })
   }
 
   /**
@@ -283,6 +347,7 @@ export class Sessions {
   private park(tabId: string) {
     const live = this.sessions.get(tabId)
     const key = this.store.threadKeyOf(tabId)
+    this.starting.delete(tabId)
     if (!live) return
     this.sessions.delete(tabId)
     if (live.session.busy && key) this.parked.set(keyedId(this.store.projectOf(tabId), key), { tabId, live })
@@ -294,8 +359,6 @@ export class Sessions {
     const back = this.parked.get(id)
     if (back?.tabId !== tabId) return undefined
     this.parked.delete(id)
-    // A message sent while the transcript was read opened a session of its own. The one that kept running takes its place.
-    this.close(tabId)
     this.sessions.set(tabId, back.live)
     return back.live
   }
@@ -312,45 +375,42 @@ export class Sessions {
    * Notes that a tab's thread moves into another checkout of its repo, `dir`, once its turn ends. A move
    * back to the tab's own folder cancels one. Returns the folder in that checkout that matches the tab's.
    */
-  private askMove(tabId: string, dir: string): string {
+  private askMove(tabId: string, live: Live, dir: string): string {
     const project = this.store.projectOf(tabId)
     const to = isProjectFolder(dir) ? matchingFolder(project, dir) : undefined
     if (!to) throw new Error(`${dir} is not a checkout of this project's repo.`)
-    if (samePath(to, project)) this.moves.delete(tabId)
-    else this.moves.set(tabId, to)
+    live.move = samePath(to, project) ? undefined : to
     return to
   }
 
-  /** Moves a tab's thread into the folder its agent asked for, after its turn, if it did. The next turn resumes the thread there. */
-  private async moveThread(tabId: string, message: string | undefined, current: () => boolean) {
-    const to = this.moves.get(tabId)
-    this.moves.delete(tabId)
+  /**
+   * Moves a tab's thread into the folder its agent asked for, once a turn has ended. The next turn resumes it
+   * there. `lastMessage` is the message of the last turn that ran in the old folder.
+   */
+  private async moveThread(tabId: string, live: Live, lastMessage: () => string | undefined) {
+    const to = live.move
     const { sessionId } = this.store.thread(tabId)
     if (!to || !sessionId) return
-    if (!isProjectFolder(to)) {
-      this.hooks.broadcast({ type: "error", message: "Comet could not move the thread into the worktree", detail: `${to} is gone.` })
-      return
-    }
     const startsOver = await this.turns.startIn(to)
-    // The tab may have closed, or taken another thread, while Git ran. One that took a message moves after its turn.
-    if (!current()) return
-    if (this.sessions.get(tabId)?.session.busy) return void this.moves.set(tabId, to)
-    this.store.update({ moved: { ...this.store.saved.moved, [threadRef(this.store.agentOf(tabId), sessionId)]: to } })
-    this.store.updateThread(tabId, { ...startsOver, ...(message ? { movedAt: message } : {}) })
-    this.close(tabId)
+    // While Git ran, the tab may have closed or taken another thread, or its agent may have asked for another
+    // folder. A message may also have come in, and its turn's end moves the thread.
+    if (this.sessions.get(tabId) !== live || live.move !== to || live.session.busy || this.starting.has(tabId)) return
+    live.move = undefined
     this.store.moveTab(tabId, to)
+    this.store.update({ moved: { ...this.store.saved.moved, [threadRef(this.store.agentOf(tabId), sessionId)]: to } })
+    const movedAt = lastMessage()
+    this.store.updateThread(tabId, { ...startsOver, ...(movedAt ? { movedAt } : {}) })
+    this.closeSession(tabId)
   }
 
   private agent(tabId: string): Agent {
     return this.hooks.agents.get(this.store.agentOf(tabId))
   }
 
-  /** Whether a tab's agent takes a message into a running turn. */
   private steers(tabId: string) {
     return this.agent(tabId).features.includes("steer")
   }
 
-  /** A tab's session, opened on the thread's agent when the tab has none. */
   private live(tab: TabInfo): Live {
     const found = this.sessions.get(tab.id)
     if (found) return found
@@ -358,14 +418,14 @@ export class Sessions {
     const agent = this.agent(tab.id)
     // A closed session may still deliver a message. It no longer speaks for the tab, so it is ignored.
     const current = () => this.sessions.get(tab.id) === created
-    const emit = this.follow(tab, key, current, () => this.closeParked(created))
+    const emit = this.follow(tab, key, () => created)
     const handoffs = this.hooks.delegations.open({
       project: tab.project,
       settings: () => this.store.findTab(tab.id) ?? tab,
       // A task's events show only while its session's thread does.
       emit: (event) => current() && this.hooks.broadcast({ type: "session.event", tabId: tab.id, event }),
     })
-    const tools = this.hooks.tools.open([handoffs.tools, ...this.tools(tab, agent, key, current)])
+    const tools = this.hooks.tools.open([handoffs.tools, ...this.tools(tab, agent, key, () => created)])
     const saveSession = (change: Partial<TabThread>) => {
       if (current()) return this.store.updateThread(tab.id, change)
       // A parked thread keeps its session under its key, so coming back resumes it.
@@ -384,16 +444,17 @@ export class Sessions {
       onSessionLost: () => saveSession({ sessionId: undefined, rewind: undefined }),
       // The app names the tab and saves it, as after a rename from Comet. A parked thread's tab shows another thread.
       onRenamed: (title) => current() && this.hooks.broadcast({ type: "tab.title", tabId: tab.id, title }),
-      ...(movable(agent, key) ? { onMoved: (dir: string) => void (current() && this.askMove(tab.id, dir)) } : {}),
+      ...(movable(agent, key) ? { onMoved: (dir: string) => void (current() && this.askMove(tab.id, created, dir)) } : {}),
       onUnsent: (messages) => void (current() && this.queue.putFirst(tab.id, messages)),
     })
-    const created: Live = { session, handoffs, tools }
+    const created: Live = { agent: agent.id, session, handoffs, tools }
     this.sessions.set(tab.id, created)
     return created
   }
 
-  /** Takes a session's events: shows them while it runs the tab's thread, and ends each turn. `away` runs once a turn of a parked session ends. */
-  private follow(tab: TabInfo, key: string | undefined, current: () => boolean, away: () => void) {
+  /** Takes a session's events: shows them while it runs the tab's thread, and ends each turn. The session is made after its events are taken. */
+  private follow(tab: TabInfo, key: string | undefined, live: () => Live) {
+    const current = () => this.sessions.get(tab.id) === live()
     const turn = new TurnWatch()
     // The summary of the turn that ended last, while it is being made.
     let summary: Promise<void> = Promise.resolve()
@@ -403,7 +464,7 @@ export class Sessions {
       if (ended) this.hooks.stale(tab.project, "space")
       if (!current()) {
         // A parked session's turn ended while its thread was away. Nothing shows it, so it closes. Its transcript keeps the turn.
-        if (ended) away()
+        if (ended) this.closeParked(live())
         return
       }
       if (event.kind === "context") this.store.updateThread(tab.id, { context: event.reading })
@@ -412,25 +473,25 @@ export class Sessions {
       if (!ended) return
       // A stop or a failure holds the queue at once. A Force stop closes the session right after, before the summary below is made.
       if (ended.held) this.queue.hold(tab.id)
-      const message = turn.message
       // The next queued turn starts from the checkpoint this one ends on, so it waits for it.
       void summary.then(async () => {
         if (!current()) return
-        await this.moveThread(tab.id, message, current)
+        await this.moveThread(tab.id, live(), () => turn.message).catch((error) => this.hooks.broadcast({ type: "error", message: "Comet could not move the thread into the worktree", detail: errorMessage(error) }))
         if (!ended.held) this.sendNextQueued(tab.id)
       })
     }
   }
 
   /** Comet's own tools for a session, besides handing work to another agent. */
-  private tools(tab: TabInfo, agent: Agent, key: string | undefined, current: () => boolean): ToolGroup[] {
+  private tools(tab: TabInfo, agent: Agent, key: string | undefined, live: () => Live): ToolGroup[] {
+    const current = () => this.sessions.get(tab.id) === live()
     // A parked thread is off its tab, so what its agent opens would show beside another thread.
     const shown = (message: CoreMessage) => {
       if (!current()) throw new Error("This thread is no longer on show in its tab, so Comet cannot open anything beside it.")
       this.hooks.broadcast(message)
     }
     return [
-      ...(movable(agent, key) ? [moveTools((dir) => this.askMove(tab.id, dir))] : []),
+      ...(movable(agent, key) ? [moveTools((dir) => this.askMove(tab.id, live(), dir))] : []),
       // A thread that would show the call as a step never hears of the tool, so its agent writes the data out.
       ...(agent.drawsVisuals ? [SHOW_TOOLS] : []),
       viewPaneTools({

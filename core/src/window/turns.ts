@@ -49,10 +49,9 @@ export class Turns {
    */
   begin(tabId: string): Promise<void> | undefined {
     if (this.store.thread(tabId).threadStart) return undefined
-    const key = this.store.threadKeyOf(tabId)
+    const still = this.store.watch(tabId)
     return captureWithin(this.store.projectOf(tabId), BASELINE_WAIT_MS).then((threadStart) => {
-      if (this.store.threadKeyOf(tabId) !== key) throw new ThreadMoved()
-      if (threadStart) this.store.updateThread(tabId, { threadStart })
+      if (threadStart && still()) this.store.updateThread(tabId, { threadStart })
     })
   }
 
@@ -99,8 +98,9 @@ export class Turns {
   /** Notes the branch the tab's thread runs on now. A detached HEAD keeps the branch it last ran on. */
   async recordBranch(tabId: string) {
     const tab = this.store.findTab(tabId)
+    const still = this.store.watch(tabId)
     const branch = tab && (await currentBranch(tab.project))
-    if (branch && branch !== this.store.thread(tabId).branch) this.store.updateThread(tabId, { branch })
+    if (branch && still() && branch !== this.store.thread(tabId).branch) this.store.updateThread(tabId, { branch })
   }
 
   /** What a thread that moves into another folder starts over from: Review measures from the files there, and the thread runs on the branch there. */
@@ -132,13 +132,6 @@ export class Turns {
 
   forget(tabId: string) {
     this.ends.delete(tabId)
-  }
-}
-
-/** Thrown when a plugin moved the tab to another thread while a message waited for that thread's first checkpoint. */
-export class ThreadMoved extends Error {
-  constructor() {
-    super("The tab moved to another thread before the message was sent.")
   }
 }
 

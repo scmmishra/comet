@@ -17,7 +17,10 @@ export class Transcripts {
   /** Sends a tab's thread, then its context reading when the core holds none. A thread that has not started shows nothing. */
   async show(tabId: string, send: Send) {
     if (!this.store.thread(tabId).sessionId) return
-    send(this.message(tabId, await this.read(tabId)))
+    const still = this.store.watch(tabId)
+    const items = await this.read(tabId)
+    if (!still()) return
+    send(this.message(tabId, items))
     this.fillContext(tabId)
   }
 
@@ -52,12 +55,12 @@ export class Transcripts {
   fillContext(tabId: string) {
     const tab = this.store.findTab(tabId)
     const { sessionId, context: known } = this.store.thread(tabId)
+    const still = this.store.watch(tabId)
     if (!tab || !sessionId || known) return
     const read = async () => this.agents.get(this.store.agentOf(tabId)).threads.context(tab.project, sessionId)
     void read().catch(() => undefined).then((context) => {
       // The tab may have moved to another thread, or taken a live reading, while the probe ran.
-      const thread = this.store.thread(tabId)
-      if (!context || thread.sessionId !== sessionId || thread.context) return
+      if (!context || !still() || this.store.thread(tabId).context) return
       this.store.updateThread(tabId, { context })
       this.broadcast({ type: "session.event", tabId, event: { kind: "context", reading: context } })
     })

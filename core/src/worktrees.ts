@@ -94,16 +94,24 @@ export async function listWorktrees(dir: string): Promise<Worktree[]> {
 /**
  * Makes a worktree for `dir`'s repo, on a new branch from what `dir` has checked out. The branch is named
  * from `words`, such as the thread's first message, under `comet/`. Returns the folder in the new worktree
- * that matches `dir`.
+ * that matches `dir`. A worktree that cannot be used stays: only the user knows whether something is in it.
  */
 export async function createWorktree(dir: string, words: string): Promise<string> {
   const main = mainCheckout(dir)
   const root = checkoutRoot(main)
   if (!root) throw new Error("Comet can make a worktree only in a Git repo.")
+  const inside = relative(root, main)
+  if (inside) await git(dir, ["rev-parse", "--verify", "--quiet", "HEAD:./"]).catch(() => Promise.reject(new Error(`A new worktree would not have ${inside}, since the folder is not committed.`)))
   const name = await freeName(root, slug(words || UNNAMED))
   const path = join(worktreesHome(), basename(root), name)
   await git(dir, ["worktree", "add", "-b", `${BRANCH_PREFIX}${name}`, path, "HEAD"])
-  return join(path, relative(root, main))
+  return join(path, inside)
+}
+
+/** Whether two folders are in one checkout. */
+export function sameCheckout(a: string, b: string): boolean {
+  const [one, two] = [checkoutRoot(a), checkoutRoot(b)]
+  return !!one && !!two && samePath(one, two)
 }
 
 /**

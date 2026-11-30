@@ -26,7 +26,6 @@ export class WindowTerminals {
     })
   }
 
-  /** Ends the shells no tab lists any more. */
   retain() {
     this.terminals.retain(new Set(this.store.saved.tabs.flatMap((tab) => tab.terminals.map((terminal) => terminal.id))))
   }

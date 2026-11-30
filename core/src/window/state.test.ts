@@ -1,32 +1,32 @@
-import { expect, test } from "bun:test"
+import { beforeEach, expect, test } from "bun:test"
 import { existsSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { useTempHome } from "../test-support"
-import { loadWindowState, paneWidths, saveWindowState } from "./state"
+import { tempFolder } from "../test-support"
+import { loadWindowState, paneWidths, saveWindowState, windowStatePath } from "./state"
 
-useTempHome()
+beforeEach(() => (process.env.COMET_HOME = tempFolder("home")))
 
 test("an empty window when nothing is saved", () => {
-  expect(loadWindowState()).toEqual({ tabs: [], threads: {}, recent: [], keyed: {}, layouts: {}, closed: [], moved: {}, widths: {} })
+  expect(loadWindowState(windowStatePath())).toEqual({ tabs: [], threads: {}, recent: [], keyed: {}, layouts: {}, closed: [], moved: {}, widths: {} })
 })
 
 test("saves and loads the window's tabs across projects, with each tab's thread", () => {
   const comet = { id: "t1", title: "Fix tabs", project: "/work/comet", terminals: [{ id: "x1", title: "Terminal" }], panelActive: "x1", agent: "codex" as const, model: "opus", effort: "high" as const, fast: true, permissionMode: "acceptEdits" as const }
   const chatwoot = { id: "t2", title: "Inbox", project: "/work/chatwoot", terminals: [], agent: "claude" as const, model: "default", permissionMode: "default" as const }
   const state = { tabs: [comet, chatwoot], active: "t2", threads: { t1: { sessionId: "s1", threadStart: "abc", turnFrom: "def", turnTo: "123" } }, recent: ["/work/chatwoot", "/work/comet"], keyed: { "/work/comet\nconv-1": { key: "conv-1", sessionId: "s1" } }, layouts: { t2: { sidebar: "support.inbox", panels: [{ panel: "support.conversation", params: { id: 1 } }], hiddenCards: [] } }, closed: [], moved: {}, widths: { sidebar: 280, session: 640 } }
-  saveWindowState(state)
-  expect(loadWindowState()).toEqual(state)
+  saveWindowState(windowStatePath(), state)
+  expect(loadWindowState(windowStatePath())).toEqual(state)
 })
 
 test("drops the bare snapshots a thread saved before checkpoints were commits, and keeps the rest of it", () => {
   const old = { t1: { sessionId: "s1", baseline: "abc", turnBaseline: "def", turnHead: "123" }, t2: { sessionId: "s2", threadStart: { tree: "abc", at: 1 }, turnStart: { tree: "def", at: 1 } } }
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [], threads: old, recent: [], keyed: {} }))
-  expect(loadWindowState().threads).toEqual({ t1: { sessionId: "s1" }, t2: { sessionId: "s2" } })
+  expect(loadWindowState(windowStatePath()).threads).toEqual({ t1: { sessionId: "s1" }, t2: { sessionId: "s2" } })
 })
 
 test("drops a saved tab that is not whole", () => {
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [{ id: "t1", title: "No project" }], threads: {}, recent: [], keyed: {} }))
-  expect(loadWindowState().tabs).toEqual([])
+  expect(loadWindowState(windowStatePath()).tabs).toEqual([])
 })
 
 test("keeps only the pane widths that are a positive number of points", () => {
@@ -34,24 +34,24 @@ test("keeps only the pane widths that are a positive number of points", () => {
   expect(paneWidths({ sidebar: -10, session: Number.NaN })).toEqual({})
   expect(paneWidths(null)).toEqual({})
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [], threads: {}, recent: [], keyed: {}, widths: { session: 0 } }))
-  expect(loadWindowState().widths).toEqual({})
+  expect(loadWindowState(windowStatePath()).widths).toEqual({})
 })
 
 test("a dev Comet keeps its window apart from the installed Comet's", () => {
   const home = process.env.COMET_HOME!
-  saveWindowState({ tabs: [], threads: {}, recent: ["/work/installed"], keyed: {}, layouts: {}, closed: [], moved: {}, widths: {} })
+  saveWindowState(windowStatePath(), { tabs: [], threads: {}, recent: ["/work/installed"], keyed: {}, layouts: {}, closed: [], moved: {}, widths: {} })
   process.env.COMET_INSTANCE = "dev"
   try {
-    saveWindowState({ tabs: [], threads: {}, recent: ["/work/dev"], keyed: {}, layouts: {}, closed: [], moved: {}, widths: {} })
+    saveWindowState(windowStatePath(), { tabs: [], threads: {}, recent: ["/work/dev"], keyed: {}, layouts: {}, closed: [], moved: {}, widths: {} })
     expect(existsSync(join(home, "dev", "window.json"))).toBe(true)
-    expect(loadWindowState().recent).toEqual(["/work/dev"])
+    expect(loadWindowState(windowStatePath()).recent).toEqual(["/work/dev"])
   } finally {
     delete process.env.COMET_INSTANCE
   }
-  expect(loadWindowState().recent).toEqual(["/work/installed"])
+  expect(loadWindowState(windowStatePath()).recent).toEqual(["/work/installed"])
 })
 
 test("reads a window saved when keys kept only their session, as threads that resume it", () => {
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [], threads: {}, recent: [], keys: { "/work/comet\nconv-1": "s1" } }))
-  expect(loadWindowState().keyed).toEqual({ "/work/comet\nconv-1": { key: "conv-1", sessionId: "s1" } })
+  expect(loadWindowState(windowStatePath()).keyed).toEqual({ "/work/comet\nconv-1": { key: "conv-1", sessionId: "s1" } })
 })

@@ -84,7 +84,6 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     return file
   }
 
-  /** How each part of a project is read. Each answers the client that asked. */
   const readers: { [K in ProjectPart]: (dir: string, reply: (value: ProjectParts[K]) => void) => unknown } = {
     space: (dir, reply) => readSpace(dir).then(reply),
     commands: (dir, reply) => reply(commandsOf(dir).list()),

@@ -1,15 +1,18 @@
 import { afterAll } from "bun:test"
-import type { AgentFeature, AgentId, ContextReading, QueuedMessage, ThreadEvent } from "@comet/protocol"
+import type { AgentFeature, AgentId, ContextReading, QueuedMessage, ThreadEvent, ThreadItem } from "@comet/protocol"
 import type { Agent, AgentHost, AgentSession, Rewound, SessionOptions } from "./agents/agent"
 import type { Transport } from "./agents/json-rpc"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
-/** Waits until `check` passes, or gives up after `ms`. */
-export async function until(check: () => boolean, ms = 5000) {
+/** Waits until `check` passes. It fails after `ms`, which is below the time a test may take, so the failure names the wait. */
+export async function until(check: () => boolean, ms = 4500) {
   const end = Date.now() + ms
-  while (!check() && Date.now() < end) await Bun.sleep(20)
+  while (!check()) {
+    if (Date.now() > end) throw new Error(`Waited ${ms} ms in vain for ${check}`)
+    await Bun.sleep(5)
+  }
 }
 
 /** A temporary folder, removed after the file's tests. */
@@ -83,8 +86,8 @@ type FakeCalls = string[]
  */
 export function fakeAgent(id: AgentId, features: readonly AgentFeature[] = [], threads: readonly { readonly id: string; readonly title: string; readonly updatedAt: number }[] = [], movesThreads = false) {
   const calls: FakeCalls = []
-  /** Each session opened, in order: what it was opened with, a way to add to its thread, and a way to end its turn. */
-  const sessions: { readonly dir: string; readonly options: SessionOptions; emit(event: ThreadEvent): void; finish(): void }[] = []
+  /** Each session opened, in order: what it was opened with, a way to add to its thread, and ways to begin a turn of its own and to end its turn. */
+  const sessions: { readonly dir: string; readonly options: SessionOptions; emit(event: ThreadEvent): void; begin(text: string): void; finish(): void }[] = []
   const has = (feature: AgentFeature) => features.includes(feature)
   const make = (host: AgentHost): Agent => ({
     id,
@@ -106,6 +109,7 @@ export function fakeAgent(id: AgentId, features: readonly AgentFeature[] = [], t
         dir,
         options,
         emit,
+        begin: (text) => turn("begin", text),
         finish() {
           busy = false
           emit({ kind: "item", item: { type: "result", id: `r${calls.length}`, durationMs: 1, isError: false } })
@@ -116,7 +120,10 @@ export function fakeAgent(id: AgentId, features: readonly AgentFeature[] = [], t
         get busy() {
           return busy
         },
-        send: (text) => turn("send", text),
+        send: (text) => {
+          if (fake.failSend) throw new Error("the agent broke")
+          turn("send", text)
+        },
         ...(has("steer") ? { steer: (text: string) => turn("steer", text) } : {}),
         interrupt: async () => {
           calls.push("interrupt")
@@ -138,6 +145,7 @@ export function fakeAgent(id: AgentId, features: readonly AgentFeature[] = [], t
         configure: async (settings) => void calls.push(`configure ${settings.model}`),
         answerPermission: (requestId, answer) => void calls.push(`permission ${requestId} ${answer}`),
         answerQuestion: (requestId) => void calls.push(`question ${requestId}`),
+        stopTasks: async (ids) => void calls.push(`tasks ${ids.join(" ")}`),
         ...(has("restore-files") ? { restoreFiles: async (messageId: string) => void calls.push(`restore ${messageId}`) } : {}),
         close: () => void calls.push("close"),
       }
@@ -146,9 +154,9 @@ export function fakeAgent(id: AgentId, features: readonly AgentFeature[] = [], t
       list: async () => [...threads],
       history: async (_dir, threadId) => {
         await fake.holdHistory
-        return [{ type: "user", id: `${threadId}-u1`, text: `From ${id}` }]
+        return fake.history ?? [{ type: "user", id: `${threadId}-u1`, text: `From ${id}` }]
       },
-      context: async () => fake.reading,
+      context: async () => (fake.contextReads++, fake.reading),
       ...(has("rename") ? { rename: async (_dir: string, threadId: string, title: string) => void calls.push(`rename ${threadId} ${title}`) } : {}),
       ...(has("fork")
         ? {
@@ -158,7 +166,10 @@ export function fakeAgent(id: AgentId, features: readonly AgentFeature[] = [], t
             },
           }
         : {}),
-      ...(has("delete") ? { delete: async (_dir: string, threadId: string) => void calls.push(`delete ${threadId}`) } : {}),
+      ...(has("delete") ? { delete: async (_dir: string, threadId: string) => {
+              calls.push(`delete ${threadId}`)
+              await fake.holdDelete
+            } } : {}),
       ...(has("rewind") ? { rewind: async (_dir: string, threadId: string, messageId: string) => (calls.push(`rewind ${threadId} ${messageId}`), fake.rewound) } : {}),
     },
     ...(has("sign-in") ? { signIn: async () => void calls.push("signIn") } : {}),
@@ -166,14 +177,15 @@ export function fakeAgent(id: AgentId, features: readonly AgentFeature[] = [], t
   })
   /**
    * `rewound` is what a rewind answers, `unsent` what a Force stop hands back, and `reading` the context a
-   * thread reads at. A history read waits for `holdHistory`. A test sets them for the case it checks.
+   * thread reads at, which `contextReads` counts. `history` is what each thread reads back as, in place of one message. A history read waits for `holdHistory`, and a delete for `holdDelete`. With `failSend`, a session breaks as it gets a message. A test sets them for the case it checks.
    */
-  const fake: { make: typeof make; calls: FakeCalls; sessions: typeof sessions; rewound: Rewound; unsent: QueuedMessage[]; reading?: ContextReading; holdHistory?: Promise<void> } = {
+  const fake: { make: typeof make; calls: FakeCalls; sessions: typeof sessions; rewound: Rewound; unsent: QueuedMessage[]; reading?: ContextReading; contextReads: number; history?: ThreadItem[]; holdHistory?: Promise<void>; holdDelete?: Promise<void>; failSend?: boolean } = {
     make,
     calls,
     sessions,
     rewound: { empty: false },
     unsent: [],
+    contextReads: 0,
   }
   return fake
 }

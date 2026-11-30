@@ -5,6 +5,11 @@ import { spawn } from "./environment"
 /** How long a git command may run before Comet stops it, after T3 Code. */
 const TIMEOUT_MS = 30_000
 
+/** How long output may still come once git has exited. A program a hook left running can hold git's pipes open for good. */
+const PIPE_GRACE_MS = 1_000
+/** How much of git's error output Comet reads, which is more than it shows. */
+const MAX_ERROR_BYTES = 1024 * 1024
+
 /** Ways a git command runs. `maxBytes` caps what Comet reads of its output. */
 export interface GitOptions {
   readonly env?: Record<string, string>
@@ -25,14 +30,20 @@ export const TRUNCATED = "\n\n[truncated]"
 export async function git(dir: string, args: readonly string[], options: GitOptions = {}): Promise<string> {
   const stdin = options.input === undefined ? "ignore" : new Blob([options.input])
   const child = spawn([await gitBinary(), ...args], { cwd: dir, stdin, stdout: "pipe", stderr: "pipe", env: gitEnv(options.env), timeout: TIMEOUT_MS })
-  const [read, error, code] = await Promise.all([readCapped(child.stdout, options.maxBytes), new Response(child.stderr).text(), child.exited])
-  if (read.overflowed) {
+  const started = Date.now()
+  const [output, errors] = [new CappedRead(child.stdout, options.maxBytes), new CappedRead(child.stderr, MAX_ERROR_BYTES)]
+  const code = await child.exited
+  await Promise.race([Promise.all([output.done, errors.done]), Bun.sleep(PIPE_GRACE_MS)])
+  output.stop()
+  errors.stop()
+  if (output.overflowed) {
     if (options.overflow !== "truncate") throw new Error(`git ${args[0]} printed more than ${options.maxBytes} bytes.`)
-    return read.text + TRUNCATED
+    return output.text() + TRUNCATED
   }
-  if (child.signalCode) throw new Error(`git ${args[0]} took longer than ${TIMEOUT_MS / 1000} s.`)
-  if (code !== 0) throw new Error(`git ${args[0]} failed: ${error.trim()}`)
-  return read.text
+  if (child.signalCode && Date.now() - started >= TIMEOUT_MS) throw new Error(`git ${args[0]} took longer than ${TIMEOUT_MS / 1000} s.`)
+  if (child.signalCode) throw new Error(`git ${args[0]} was stopped by ${child.signalCode}.`)
+  if (code !== 0) throw new Error(`git ${args[0]} failed: ${errors.text().trim()}`)
+  return output.text()
 }
 
 /** The git binary found for the PATH it was looked up on. */
@@ -81,18 +92,37 @@ function gitEnv(extra: Record<string, string> = {}): Record<string, string> {
   }
 }
 
-/** Reads a stream up to `maxBytes`, cut on a character boundary, and says whether there was more. */
-async function readCapped(stream: ReadableStream<Uint8Array>, maxBytes = Infinity): Promise<{ text: string; overflowed: boolean }> {
-  const chunks: Uint8Array[] = []
-  let size = 0
-  for await (const chunk of stream) {
-    if (size + chunk.length > maxBytes) {
-      chunks.push(chunk.subarray(0, maxBytes - size))
-      // Leaving the loop cancels the stream, so git stops on a closed pipe instead of writing the rest.
-      return { text: new TextDecoder().decode(Buffer.concat(chunks)).replace(/\uFFFD+$/, ""), overflowed: true }
-    }
-    chunks.push(chunk)
-    size += chunk.length
+/** Reads a stream up to `maxBytes`, and gives what it has read so far, cut on a character boundary. */
+class CappedRead {
+  private readonly chunks: Uint8Array[] = []
+  private readonly reader: ReadableStreamDefaultReader<Uint8Array>
+  overflowed = false
+  /** Resolves once the stream ends, the cap is reached, or the read is stopped. */
+  readonly done: Promise<void>
+
+  constructor(stream: ReadableStream<Uint8Array>, maxBytes = Infinity) {
+    this.reader = stream.getReader()
+    this.done = this.read(maxBytes).catch(() => undefined)
   }
-  return { text: new TextDecoder().decode(Buffer.concat(chunks)), overflowed: false }
+
+  private async read(maxBytes: number) {
+    for (let size = 0; ; ) {
+      const { done, value } = await this.reader.read()
+      if (done) return
+      this.overflowed = size + value.length > maxBytes
+      this.chunks.push(this.overflowed ? value.subarray(0, maxBytes - size) : value)
+      // A stopped read cancels the stream, so git stops on a closed pipe instead of writing the rest.
+      if (this.overflowed) return this.stop()
+      size += value.length
+    }
+  }
+
+  stop() {
+    void this.reader.cancel().catch(() => undefined)
+  }
+
+  text(): string {
+    const text = new TextDecoder().decode(Buffer.concat(this.chunks))
+    return this.overflowed ? text.replace(/\uFFFD+$/, "") : text
+  }
 }

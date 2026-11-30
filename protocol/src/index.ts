@@ -1135,8 +1135,8 @@ export type CoreMessage =
   | { readonly type: "file.found"; readonly project: string; readonly path: string; readonly file: string }
   /** The branch a tab's thread last ran on. Absent outside a Git repo or on a detached HEAD. */
   | { readonly type: "thread.branch"; readonly tabId: string; readonly branch?: string }
-  /** A message that did not go out, since the worktree it asked for could not be made. The app puts it back in the composer. */
-  | { readonly type: "session.unsent"; readonly tabId: string; readonly text: string; readonly images: readonly ImageAttachment[] }
+  /** A message that did not go out. The app puts it back in the composer. With `newWorktree`, sending it again asks for a worktree again. */
+  | { readonly type: "session.unsent"; readonly tabId: string; readonly text: string; readonly images: readonly ImageAttachment[]; readonly newWorktree: boolean }
   /** The worktree a tab worked in is gone, so the tab closes. */
   | { readonly type: "worktree.removed"; readonly tabId: string }
   /** A tab moved to the folder `project`: as `tab.move` asked, into its new worktree, or with its thread into another checkout. */

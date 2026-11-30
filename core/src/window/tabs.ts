@@ -1,7 +1,7 @@
 import type { RunSettings, TabInfo } from "@comet/protocol"
 import type { Handlers, Send } from "../handlers"
 import { isProjectFolder, notAFolder } from "../project-path"
-import { checkoutRoot, mainCheckout, removeWorktree } from "../worktrees"
+import { checkoutRoot, mainCheckout, removeWorktree, sameCheckout } from "../worktrees"
 import type { Sessions } from "./sessions"
 import { keyedId, paneWidths, type ClosedTab } from "./state"
 import type { Store } from "./store"
@@ -47,7 +47,7 @@ export class Tabs {
     this.send(reply)
     // Every tab's session goes before the first transcript is read, so no started tab shows the start screen meanwhile.
     for (const tab of tabs) for (const fact of this.store.threadFacts(tab.id)) reply(fact)
-    for (const tab of tabs) if (this.store.findTab(tab.id)) await this.transcripts.show(tab.id, reply)
+    for (const tab of tabs) await this.transcripts.show(tab.id, reply)
   }
 
   /**
@@ -96,7 +96,9 @@ export class Tabs {
     const keyed = { ...saved.keyed }
     for (const { tab, thread } of closing) if (thread?.key) keyed[keyedId(tab.project, thread.key)] = thread
     for (const { tab, thread, layout } of back) {
-      if (thread) threads[tab.id] = thread
+      // Another tab may have run a plugin's thread on since this one closed.
+      const newest = thread?.key ? (this.store.keyedThread(tab.project, thread.key) ?? thread) : thread
+      if (newest) threads[tab.id] = newest
       if (layout) layouts[tab.id] = layout
       if (thread?.key) delete keyed[keyedId(tab.project, thread.key)]
     }
@@ -105,7 +107,7 @@ export class Tabs {
 
     for (const tab of tabs) {
       const old = before.get(tab.id)
-      if (old && old.agent !== tab.agent) this.sessions.close(tab.id)
+      if (old && old.agent !== tab.agent) this.sessions.leaveAgent(tab.id)
       else if (old && !sameRunSettings(old, tab)) this.sessions.configure(tab)
     }
     for (const { tab } of closing) {
@@ -131,9 +133,8 @@ export class Tabs {
    */
   private async removeWorktree(tabId: string) {
     const project = this.store.projectOf(tabId)
-    const root = checkoutRoot(project)
-    if (!root || mainCheckout(project) === project) throw new Error("This tab works in the repo's main checkout, not in a worktree.")
-    if (this.store.saved.tabs.some((tab) => tab.id !== tabId && checkoutRoot(tab.project) === root)) throw new Error("Close the other tabs in this worktree first.")
+    if (!checkoutRoot(project) || mainCheckout(project) === project) throw new Error("This tab works in the repo's main checkout, not in a worktree.")
+    if (this.store.saved.tabs.some((tab) => tab.id !== tabId && sameCheckout(tab.project, project))) throw new Error("Close the other tabs in this worktree first.")
     this.sessions.close(tabId)
     await removeWorktree(project)
   }

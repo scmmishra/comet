@@ -9,6 +9,10 @@ export class Queue {
     return this.store.thread(tabId).queue ?? []
   }
 
+  has(tabId: string, id: string): boolean {
+    return this.get(tabId).some((message) => message.id === id)
+  }
+
   add(tabId: string, text: string, images: readonly ImageAttachment[]) {
     this.set(tabId, [...this.get(tabId), { id: crypto.randomUUID(), text, ...(images.length ? { images } : {}) }])
   }
@@ -30,12 +34,9 @@ export class Queue {
     this.set(tabId, this.get(tabId), false)
   }
 
-  /** Takes the next message off the queue, unless the queue is held. */
-  take(tabId: string): QueuedMessage | undefined {
-    const [next, ...rest] = this.get(tabId)
-    if (!next || this.store.thread(tabId).queueHeld) return undefined
-    this.set(tabId, rest)
-    return next
+  /** The message to send next. There is none while the queue is held. */
+  next(tabId: string): QueuedMessage | undefined {
+    return this.store.thread(tabId).queueHeld ? undefined : this.get(tabId)[0]
   }
 
   private set(tabId: string, queue: readonly QueuedMessage[], held = this.store.thread(tabId).queueHeld ?? false) {

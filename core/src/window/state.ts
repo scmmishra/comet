@@ -84,7 +84,6 @@ export interface ClosedTab {
 /** What names a plugin's thread among every project's in `keyed`: its project and its key. Two projects' plugins can use the same key. */
 export const keyedId = (project: string, key: string) => `${project}\n${key}`
 
-/** The project a keyed id names. */
 export const keyedProject = (id: string) => id.slice(0, id.indexOf("\n"))
 
 /** What names a thread among every agent's. Two agents may give their sessions the same id. */
@@ -96,13 +95,14 @@ export const startedOver = ({ key, queue, queueHeld }: TabThread): TabThread => 
 /** The checkpoint commits a thread still names, which Git must keep. */
 export const checkpointsOf = (thread: TabThread): string[] => [thread.threadStart, thread.turnFrom, thread.turnTo].filter((commit) => commit !== undefined)
 
-const windowStatePath = () => join(instanceHome(), "window.json")
+/** The file this Comet's window is saved in. */
+export const windowStatePath = () => join(instanceHome(), "window.json")
 
 /** The saved window. A missing or broken file gives an empty window, and a tab that is not whole is dropped. */
-export function loadWindowState(): WindowState {
+export function loadWindowState(path: string): WindowState {
   let saved: Partial<WindowState>
   try {
-    saved = JSON.parse(readFileSync(windowStatePath(), "utf8")) as Partial<WindowState>
+    saved = JSON.parse(readFileSync(path, "utf8")) as Partial<WindowState>
   } catch {
     return { tabs: [], threads: {}, recent: [], keyed: {}, layouts: {}, closed: [], moved: {}, widths: {} }
   }
@@ -119,8 +119,8 @@ export function loadWindowState(): WindowState {
   }
 }
 
-export function saveWindowState(state: WindowState) {
-  writeJsonFile(windowStatePath(), state)
+export function saveWindowState(path: string, state: WindowState) {
+  writeJsonFile(path, state)
 }
 
 /**

@@ -116,7 +116,7 @@ export const CORE_MESSAGES = [
   { type: "session.event", tabId: "tab-1", event: { kind: "retry", attempt: 6, delayMs: 0, error: "Waiting for the network" } },
   { type: "thread.branch", tabId: "tab-1", branch: "login" },
   { type: "thread.branch", tabId: "tab-2" },
-  { type: "session.unsent", tabId: "tab-2", text: "Add tests for the login form", images: [] },
+  { type: "session.unsent", tabId: "tab-2", text: "Add tests for the login form", images: [], newWorktree: true },
   { type: "worktree.removed", tabId: "tab-2" },
   { type: "tab.moved", tabId: "tab-1", project: "/Users/me/.comet/worktrees/web/fix-login" },
   {

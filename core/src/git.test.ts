@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdirSync } from "node:fs"
+import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { git, gitBinary, TRUNCATED } from "./git"
 import { gitRepo } from "./test-support"
@@ -40,4 +40,23 @@ test("runs the binary that git on the PATH names, and looks it up again when the
     process.env.PATH = path
   }
   expect(await gitBinary()).toBe(binary)
+})
+
+test("does not wait for a program a hook left running, which holds git's output open", async () => {
+  const { dir, git: run } = gitRepo({ "a.ts": "one\n" })
+  writeFileSync(join(dir, ".git", "hooks", "post-checkout"), "#!/bin/sh\nsleep 20 &\necho \"hook says\" >&2\n", { mode: 0o755 })
+  const started = Date.now()
+  await git(dir, ["switch", "-c", "other"])
+  expect(Date.now() - started).toBeLessThan(4000)
+  expect(run("branch", "--show-current")).toBe("other")
+})
+
+test("stops reading what a program git left running still writes, and names the signal that ended git", async () => {
+  const { dir } = gitRepo({ "a.ts": "one\n" })
+  const before = process.memoryUsage().rss
+  await git(dir, ["-c", "alias.flood=!yes flood & sleep 0.1", "flood"], { maxBytes: 1000, overflow: "truncate" })
+  await git(dir, ["-c", "alias.flood=!yes flood >&2 & sleep 0.1", "flood"])
+  await Bun.sleep(300)
+  expect(process.memoryUsage().rss - before).toBeLessThan(300 * 1024 * 1024)
+  await expect(git(dir, ["-c", "alias.die=!kill -9 $PPID", "die"])).rejects.toThrow("was stopped by SIGKILL")
 })

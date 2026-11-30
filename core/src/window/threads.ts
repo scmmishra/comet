@@ -14,6 +14,9 @@ type ThreadMessage = "thread.resume" | "thread.clear" | "thread.rename" | "threa
 
 /** What the user does to a tab's thread as a whole, and the threads a project has. */
 export class Threads {
+  /** Threads being deleted. No tab has one any more, and no list may offer it. */
+  private readonly deleting = new Set<string>()
+
   readonly handlers: Handlers<ThreadMessage> = {
     "thread.resume": ({ tabId, agent, threadId }, reply) => this.resume(tabId, agent, threadId, reply),
     "thread.clear": ({ tabId }) => this.clear(tabId),
@@ -78,17 +81,29 @@ export class Threads {
    * next turn runs names where the thread resumes, and the thread hides them until then.
    */
   private async rewind(tabId: string, messageId: string, restoreFiles: boolean) {
-    const { agent, project, sessionId } = this.started(tabId)
+    const { agent } = this.started(tabId)
     requireFeature(agent, "rewind", "rewind a thread")
     if (restoreFiles) requireFeature(agent, "restore-files", "restore the files a thread changed")
     this.sessions.requireIdle(tabId, "rewind the thread")
+    await this.sessions.pause(tabId, () => this.rewindPaused(tabId, messageId, restoreFiles))
+  }
+
+  private async rewindPaused(tabId: string, messageId: string, restoreFiles: boolean) {
+    const { agent, project, sessionId } = this.started(tabId)
+    const still = this.store.watch(tabId)
+    const requireStill = () => {
+      if (!still()) throw new Error("The thread left the tab before it was rewound.")
+    }
     await this.requireAfterMove(tabId, messageId)
+    requireStill()
     // The files go back first, while the transcript still holds the messages that changed them.
     if (restoreFiles) await this.sessions.restoreFiles(tabId, messageId)
-    this.sessions.close(tabId)
+    requireStill()
+    this.sessions.closeSession(tabId)
     const rewound = await agent.threads.rewind!(project, sessionId, messageId)
     // The last turn's checkpoints describe work the rewind took back. The next turn starts from the files as they are now.
     const turnTo = await capture(project).catch(() => undefined)
+    requireStill()
     const thread = this.store.thread(tabId)
     const kept = { ...startedOver(thread), ...(thread.threadStart ? { threadStart: thread.threadStart } : {}), ...(turnTo ? { turnTo } : {}) }
     // A rewind to the first message leaves nothing to resume, so the next message starts a new session.
@@ -114,9 +129,16 @@ export class Threads {
   private async delete(tabId: string) {
     const { agent, project, sessionId } = this.started(tabId)
     requireFeature(agent, "delete", "delete a thread")
-    this.clear(tabId)
-    await agent.threads.delete!(project, sessionId)
-    this.listsStale(project)
+    const ref = threadRef(agent.id, sessionId)
+    this.deleting.add(ref)
+    try {
+      this.clear(tabId)
+      this.listsStale(project)
+      await agent.threads.delete!(project, sessionId)
+    } finally {
+      this.deleting.delete(ref)
+      this.listsStale(project)
+    }
   }
 
   /**
@@ -134,7 +156,6 @@ export class Threads {
     }
   }
 
-  /** A tab's agent, its project and its session, which must have started. */
   private started(tabId: string) {
     const { sessionId } = this.store.thread(tabId)
     if (!sessionId) throw new Error("The thread has not started yet.")
@@ -162,7 +183,7 @@ export class Threads {
       for (const { folder, threads } of lists) {
         for (const { dir, ...thread } of threads) {
           const ref = threadRef(agent.id, thread.id)
-          if (found.has(ref)) continue
+          if (found.has(ref) || this.deleting.has(ref)) continue
           // A thread runs where it last moved, else where its agent says it started, else where it was listed.
           const moved = this.store.saved.moved[ref]
           found.set(ref, { ...thread, agent: agent.id, project: (moved && isProjectFolder(moved) ? moved : undefined) ?? ours(dir) ?? folder })

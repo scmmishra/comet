@@ -1,8 +1,8 @@
 import type { AgentId, CoreMessage, PluginLayout, TabInfo } from "@comet/protocol"
 import type { Send } from "../handlers"
-import { isProjectFolder } from "../project-path"
+import { isProjectFolder, requireProjectFolder } from "../project-path"
 import { mainCheckout } from "../worktrees"
-import { loadWindowState, saveWindowState, type TabThread, type WindowState } from "./state"
+import { keyedId, loadWindowState, saveWindowState, windowStatePath, type TabThread, type WindowState } from "./state"
 
 /** Enough recent folders to pick from. */
 const MAX_RECENT = 20
@@ -21,7 +21,10 @@ export interface StoreHooks {
  * owns the tabs, except the folder each is in.
  */
 export class Store {
-  private state: WindowState = loadWindowState()
+  /** What tells each tab's thread from the one before it. It changes when another thread takes the tab. */
+  private readonly shown = new Map<string, symbol>()
+  private readonly path = windowStatePath()
+  private state: WindowState = loadWindowState(this.path)
 
   constructor(private readonly hooks: StoreHooks) {}
 
@@ -31,8 +34,11 @@ export class Store {
 
   update(change: Partial<WindowState>) {
     this.state = { ...this.state, ...change }
-    saveWindowState(this.state)
-    if (change.tabs) this.hooks.tabsChanged()
+    saveWindowState(this.path, this.state)
+    if (!change.tabs) return
+    // A tab that closes and comes back shows its thread anew, so what waited for it before does not act on it.
+    for (const id of this.shown.keys()) if (!this.findTab(id)) this.shown.delete(id)
+    this.hooks.tabsChanged()
   }
 
   findTab(tabId: string): TabInfo | undefined {
@@ -49,14 +55,12 @@ export class Store {
     return this.state.tabs.find((tab) => tab.id === this.state.active)
   }
 
-  /** The folder a saved tab works in. */
   projectOf(tabId: string): string {
     return this.tab(tabId).project
   }
 
-  /** Puts a tab in another folder and tells the app. */
   moveTab(tabId: string, project: string) {
-    this.tab(tabId)
+    requireProjectFolder(project)
     this.update({ tabs: this.state.tabs.map((tab) => (tab.id === tabId ? { ...tab, project } : tab)) })
     this.hooks.broadcast({ type: "tab.moved", tabId, project })
     this.remember([project])
@@ -86,7 +90,6 @@ export class Store {
     return this.state.threads[tabId] ?? {}
   }
 
-  /** The agent that runs a tab's thread: the one the thread started on, else the one the tab names. */
   agentOf(tabId: string): AgentId {
     return this.thread(tabId).agent ?? this.tab(tabId).agent
   }
@@ -96,12 +99,36 @@ export class Store {
     return this.thread(tabId).key
   }
 
-  /** Changes a tab's thread. A tab may close while what changes its thread is read, and its thread then goes with it. */
-  updateThread(tabId: string, change: Partial<TabThread>) {
-    this.setThread(tabId, { ...this.thread(tabId), ...change })
+  /** Gives a check of whether a tab still shows the thread it shows now, for what waits before it acts on that thread. */
+  watch(tabId: string): () => boolean {
+    const shown = this.shown.get(tabId) ?? Symbol()
+    this.shown.set(tabId, shown)
+    return () => !!this.findTab(tabId) && this.shown.get(tabId) === shown
   }
 
+  /** The thread for a plugin's key that is away from every tab, else a new one on the session of the tab that shows the key. */
+  keyedThread(project: string, key: string): TabThread | undefined {
+    const { keyed, tabs } = this.state
+    const away = keyed[keyedId(project, key)]
+    if (away) return away
+    const tab = tabs.find((found) => found.project === project && this.threadKeyOf(found.id) === key)
+    const { sessionId, agent } = tab ? this.thread(tab.id) : {}
+    return sessionId ? { key, sessionId, agent } : undefined
+  }
+
+  /** Changes the thread a tab shows. */
+  updateThread(tabId: string, change: Partial<TabThread>) {
+    this.writeThread(tabId, { ...this.thread(tabId), ...change })
+  }
+
+  /** Shows another thread in a tab. */
   setThread(tabId: string, thread: TabThread) {
+    this.shown.set(tabId, Symbol())
+    this.writeThread(tabId, thread)
+  }
+
+  /** A tab may close while what changes its thread is read. Its thread went with it. */
+  private writeThread(tabId: string, thread: TabThread) {
     if (!this.findTab(tabId)) return
     const before = this.thread(tabId)
     this.update({ threads: { ...this.state.threads, [tabId]: thread } })
