@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
 import { existsSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { useTempHome } from "./test-support"
-import { loadWindowState, paneWidths, saveWindowState } from "./window-state"
+import { useTempHome } from "../test-support"
+import { loadWindowState, paneWidths, saveWindowState } from "./state"
 
 useTempHome()
 

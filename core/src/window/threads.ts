@@ -1,0 +1,174 @@
+import type { AgentId, ThreadSummary } from "@comet/protocol"
+import { requireFeature } from "../agents/agent"
+import type { Handlers, Send } from "../handlers"
+import { capture } from "../checkpoints"
+import { git } from "../git"
+import { isProjectFolder } from "../project-path"
+import { listWorktrees, mainCheckout, samePath } from "../worktrees"
+import type { SessionHooks, Sessions } from "./sessions"
+import { startedOver, threadRef } from "./state"
+import type { Store } from "./store"
+import type { Transcripts } from "./transcripts"
+
+type ThreadMessage = "thread.resume" | "thread.clear" | "thread.rename" | "thread.fork" | "thread.rewind" | "thread.delete" | "branch.restore"
+
+/** What the user does to a tab's thread as a whole, and the threads a project has. */
+export class Threads {
+  readonly handlers: Handlers<ThreadMessage> = {
+    "thread.resume": ({ tabId, agent, threadId }, reply) => this.resume(tabId, agent, threadId, reply),
+    "thread.clear": ({ tabId }) => this.clear(tabId),
+    "thread.rename": ({ tabId, title }) => this.rename(tabId, title),
+    "thread.fork": ({ tabId, messageId }, reply) => this.fork(tabId, reply, messageId),
+    "thread.rewind": ({ tabId, messageId, restoreFiles }) => this.rewind(tabId, messageId, restoreFiles),
+    "thread.delete": ({ tabId }) => this.delete(tabId),
+    "branch.restore": ({ tabId }) => this.restoreBranch(tabId),
+  }
+
+  constructor(
+    private readonly store: Store,
+    private readonly sessions: Sessions,
+    private readonly transcripts: Transcripts,
+    private readonly hooks: Pick<SessionHooks, "broadcast" | "agents" | "stale">,
+  ) {}
+
+  /** Continues a past thread in a tab, on the agent it ran on. The tab may hold a session that never sent a message; the thread replaces it. */
+  private async resume(tabId: string, agent: AgentId, threadId: string, reply: Send) {
+    this.store.tab(tabId)
+    // An agent Comet does not run is refused before the tab's own session closes.
+    this.hooks.agents.get(agent)
+    this.sessions.close(tabId)
+    this.store.setThread(tabId, { sessionId: threadId, agent })
+    await this.transcripts.show(tabId, reply)
+  }
+
+  /** Starts a fresh session in a tab, as /clear asks. The tab keeps its plugin key and its queue, and its thread starts empty. */
+  private clear(tabId: string) {
+    this.sessions.close(tabId)
+    this.store.setThread(tabId, startedOver(this.store.thread(tabId)))
+    this.hooks.broadcast({ type: "session.history", tabId, items: [] })
+  }
+
+  /** Names a tab and its session. The agent keeps the name with the thread, so the thread list shows it. */
+  private async rename(tabId: string, title: string) {
+    const name = title.trim()
+    if (!name) throw new Error("A thread needs a name.")
+    const { agent, project, sessionId } = this.started(tabId)
+    requireFeature(agent, "rename", "rename a thread")
+    await agent.threads.rename!(project, sessionId, name)
+    this.hooks.broadcast({ type: "tab.title", tabId, title: name })
+  }
+
+  /**
+   * Copies a tab's session into a new one, under the tab's name, for the app to open beside it. Given
+   * one of the user's messages, the copy ends with that message's turn.
+   */
+  private async fork(tabId: string, reply: Send, messageId?: string) {
+    const { agent, project, sessionId } = this.started(tabId)
+    requireFeature(agent, "fork", "fork a thread")
+    const title = `${this.store.tab(tabId).title} (fork)`
+    const threadId = await agent.threads.fork!(project, sessionId, { title, ...(messageId ? { messageId } : {}) })
+    this.listsStale(project)
+    reply({ type: "thread.forked", tabId, agent: agent.id, threadId, title })
+  }
+
+  /**
+   * Takes a tab's thread back to before one of the user's messages, so the user can send it again,
+   * changed. The agent forgets that message and what followed. With `restoreFiles`, the files the agent's
+   * tools changed since go back as they were. An agent whose transcript keeps the old messages until the
+   * next turn runs names where the thread resumes, and the thread hides them until then.
+   */
+  private async rewind(tabId: string, messageId: string, restoreFiles: boolean) {
+    const { agent, project, sessionId } = this.started(tabId)
+    requireFeature(agent, "rewind", "rewind a thread")
+    if (restoreFiles) requireFeature(agent, "restore-files", "restore the files a thread changed")
+    this.sessions.requireIdle(tabId, "rewind the thread")
+    await this.requireAfterMove(tabId, messageId)
+    // The files go back first, while the transcript still holds the messages that changed them.
+    if (restoreFiles) await this.sessions.restoreFiles(tabId, messageId)
+    this.sessions.close(tabId)
+    const rewound = await agent.threads.rewind!(project, sessionId, messageId)
+    // The last turn's checkpoints describe work the rewind took back. The next turn starts from the files as they are now.
+    const turnTo = await capture(project).catch(() => undefined)
+    const thread = this.store.thread(tabId)
+    const kept = { ...startedOver(thread), ...(thread.threadStart ? { threadStart: thread.threadStart } : {}), ...(turnTo ? { turnTo } : {}) }
+    // A rewind to the first message leaves nothing to resume, so the next message starts a new session.
+    const rewind = !rewound.empty && rewound.resumeAt ? { at: rewound.resumeAt, from: messageId } : undefined
+    this.store.setThread(tabId, rewound.empty ? kept : { ...thread, ...kept, turnFrom: undefined, rewind })
+    this.hooks.broadcast(this.transcripts.message(tabId, await this.transcripts.read(tabId)))
+  }
+
+  /** Refuses a rewind to the message whose turn moved the thread into its folder, or to one before it. Those turns ran in another folder. */
+  private async requireAfterMove(tabId: string, messageId: string) {
+    const { movedAt } = this.store.thread(tabId)
+    if (!movedAt) return
+    const { agent, project, sessionId } = this.started(tabId)
+    const ids = (await agent.threads.history(project, sessionId)).map((item) => item.id)
+    const [to, moved] = [ids.indexOf(messageId), ids.indexOf(movedAt)]
+    if (moved >= 0 && to <= moved) throw new Error("The thread moved into this worktree after that message, so it can rewind only to a message sent here.")
+  }
+
+  /**
+   * Deletes a tab's session from this Mac and starts the tab afresh. The session closes first, so
+   * the agent stops writing to the transcript before it goes. Review's checkpoints go with the thread.
+   */
+  private async delete(tabId: string) {
+    const { agent, project, sessionId } = this.started(tabId)
+    requireFeature(agent, "delete", "delete a thread")
+    this.clear(tabId)
+    await agent.threads.delete!(project, sessionId)
+    this.listsStale(project)
+  }
+
+  /**
+   * Switches the tab's project back to the branch its thread last ran on, after T3 Code. Git refuses
+   * when uncommitted changes would be lost, and the user sees why.
+   */
+  private async restoreBranch(tabId: string) {
+    const project = this.store.projectOf(tabId)
+    const { branch } = this.store.thread(tabId)
+    try {
+      if (!branch) throw new Error("This thread has no branch to go back to.")
+      await git(project, ["switch", branch])
+    } finally {
+      this.hooks.stale(project, "space")
+    }
+  }
+
+  /** A tab's agent, its project and its session, which must have started. */
+  private started(tabId: string) {
+    const { sessionId } = this.store.thread(tabId)
+    if (!sessionId) throw new Error("The thread has not started yet.")
+    return { agent: this.hooks.agents.get(this.store.agentOf(tabId)), project: this.store.projectOf(tabId), sessionId }
+  }
+
+  /** A repo's threads changed. Its main checkout and each folder a tab works in list them. */
+  private listsStale(project: string) {
+    const main = mainCheckout(project)
+    const folders = this.store.saved.tabs.map((tab) => tab.project).filter((dir) => mainCheckout(dir) === main)
+    for (const dir of new Set([main, ...folders])) this.hooks.stale(dir, "threads")
+  }
+
+  /**
+   * The recent threads of a project and of the matching folders in its repo's other checkouts, across every
+   * agent, newest first. Each names the folder it runs in.
+   */
+  async list(project: string): Promise<ThreadSummary[]> {
+    const folders = (await listWorktrees(project)).map((worktree) => worktree.path)
+    if (!folders.length) folders.push(project)
+    const ours = (dir: string | undefined) => (dir ? folders.find((folder) => samePath(folder, dir)) : undefined)
+    const found = new Map<string, ThreadSummary>()
+    for (const agent of this.hooks.agents.all()) {
+      const lists = await Promise.all(folders.map(async (folder) => ({ folder, threads: await agent.threads.list(folder).catch(() => []) })))
+      for (const { folder, threads } of lists) {
+        for (const { dir, ...thread } of threads) {
+          const ref = threadRef(agent.id, thread.id)
+          if (found.has(ref)) continue
+          // A thread runs where it last moved, else where its agent says it started, else where it was listed.
+          const moved = this.store.saved.moved[ref]
+          found.set(ref, { ...thread, agent: agent.id, project: (moved && isProjectFolder(moved) ? moved : undefined) ?? ours(dir) ?? folder })
+        }
+      }
+    }
+    return [...found.values()].sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+}

@@ -1,7 +1,7 @@
 import { DEFAULT_AGENT, type AgentId, type ChangedFile, type ContextReading, type PaneWidths, type PluginLayout, type QueuedMessage, type TabInfo } from "@comet/protocol"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { instanceHome, writeJsonFile } from "./data-files"
+import { instanceHome, writeJsonFile } from "../data-files"
 
 /** What the core keeps about a tab's thread. The app never sees it. */
 export interface TabThread {
@@ -86,6 +86,12 @@ export const keyedId = (project: string, key: string) => `${project}\n${key}`
 
 /** The project a keyed id names. */
 export const keyedProject = (id: string) => id.slice(0, id.indexOf("\n"))
+
+/** What names a thread among every agent's. Two agents may give their sessions the same id. */
+export const threadRef = (agent: AgentId, sessionId: string) => `${agent}\n${sessionId}`
+
+/** What a thread keeps when it starts over: its plugin key and the messages that wait. */
+export const startedOver = ({ key, queue, queueHeld }: TabThread): TabThread => ({ ...(key ? { key } : {}), ...(queue ? { queue, queueHeld } : {}) })
 
 /** The checkpoint commits a thread still names, which Git must keep. */
 export const checkpointsOf = (thread: TabThread): string[] => [thread.threadStart, thread.turnFrom, thread.turnTo].filter((commit) => commit !== undefined)

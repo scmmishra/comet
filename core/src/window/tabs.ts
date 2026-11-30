@@ -1,0 +1,146 @@
+import type { RunSettings, TabInfo } from "@comet/protocol"
+import type { Handlers, Send } from "../handlers"
+import { isProjectFolder, notAFolder } from "../project-path"
+import { checkoutRoot, mainCheckout, removeWorktree } from "../worktrees"
+import type { Sessions } from "./sessions"
+import { keyedId, paneWidths, type ClosedTab } from "./state"
+import type { Store } from "./store"
+import type { WindowTerminals } from "./terminals"
+import type { Transcripts } from "./transcripts"
+import type { Turns } from "./turns"
+
+/** How many closed tabs ⌘⇧T can bring back. */
+const CLOSED_TABS = 10
+
+type TabMessage = "tabs.save" | "tab.reopen" | "widths.save" | "worktree.remove"
+
+interface TabHooks {
+  /** A tab closed, so what runs for it can stop. */
+  readonly tabClosed: (tabId: string) => void
+}
+
+/** The window's tabs as the app lists them: what each client is sent, and what a save starts, ends and keeps. */
+export class Tabs {
+  readonly handlers: Handlers<TabMessage> = {
+    "tabs.save": ({ tabs, active }, reply) => this.save(tabs, active, reply),
+    "tab.reopen": (_, reply) => this.reopen(reply),
+    "widths.save": ({ widths }) => this.store.update({ widths: paneWidths(widths) }),
+    "worktree.remove": async ({ tabId }, reply) => {
+      await this.removeWorktree(tabId)
+      reply({ type: "worktree.removed", tabId })
+    },
+  }
+
+  constructor(
+    private readonly store: Store,
+    private readonly sessions: Sessions,
+    private readonly turns: Turns,
+    private readonly transcripts: Transcripts,
+    private readonly terminals: WindowTerminals,
+    private readonly hooks: TabHooks,
+  ) {}
+
+  /** Sends a client the window: its pane widths, its recent folders and tabs, then each tab's session, then each tab's thread. */
+  async greet(reply: Send) {
+    const { widths, tabs } = this.store.saved
+    reply({ type: "widths", widths })
+    this.send(reply)
+    // Every tab's session goes before the first transcript is read, so no started tab shows the start screen meanwhile.
+    for (const tab of tabs) for (const fact of this.store.threadFacts(tab.id)) reply(fact)
+    for (const tab of tabs) if (this.store.findTab(tab.id)) await this.transcripts.show(tab.id, reply)
+  }
+
+  /**
+   * Sends a client the tabs as they are saved, after the recent folders. With no tab saved it opens one in a
+   * recent folder, so it needs the folders that are still there.
+   */
+  private send(reply: Send) {
+    const { tabs, active } = this.store.saved
+    reply({ type: "recent", projects: this.store.recent() })
+    reply({ type: "tabs", tabs, active })
+  }
+
+  /**
+   * Offers the app the tab closed last whose folder is still there, as ⌘⇧T asks. Its terminals ended when it
+   * closed, so it comes back without them. The app adds it and saves, and the save gives it its thread back.
+   */
+  private reopen(reply: Send) {
+    const closed = this.store.saved.closed.filter(({ tab }) => isProjectFolder(tab.project))
+    this.store.update({ closed })
+    const found = closed.at(-1)
+    if (!found) return
+    const { tab, index } = found
+    reply({ type: "tab.reopened", tab: { ...tab, terminals: [], ...(tab.terminals.some((terminal) => terminal.id === tab.panelActive) ? { panelActive: undefined } : {}) }, index })
+  }
+
+  /**
+   * Takes the app's tabs. A tab it knows stays in the folder it is in. A new tab whose folder is not there
+   * is left out, and the app hears of it and goes back to the tabs that were saved. A tab that opened a
+   * folder makes it the most recent. A tab that changed its agent starts its session there. A tab that
+   * closed ends its session and its shells. A tab that was closed and is listed again takes its thread and
+   * layout back. A thread keeps the agent it started on, whatever its tab says later.
+   */
+  private save(listed: readonly TabInfo[], front: string | undefined, reply: Send) {
+    const { saved } = this.store
+    const before = new Map(saved.tabs.map((tab) => [tab.id, tab]))
+    const refused = listed.filter((tab) => !before.has(tab.id) && !isProjectFolder(tab.project))
+    const tabs = listed.filter((tab) => !refused.includes(tab)).map((tab) => ({ ...tab, project: before.get(tab.id)?.project ?? tab.project }))
+    const active = refused.some((tab) => tab.id === front) ? saved.active : front
+    const now = new Set(tabs.map((tab) => tab.id))
+    const closing = saved.tabs.flatMap((tab, index): ClosedTab[] => (now.has(tab.id) ? [] : [{ tab, index, thread: saved.threads[tab.id], layout: saved.layouts[tab.id] }]))
+    const back = saved.closed.filter(({ tab }) => now.has(tab.id) && !before.has(tab.id))
+    const threads = { ...saved.threads }
+    const layouts = { ...saved.layouts }
+    // A plugin thread outlives its tab under its key, so opening the key again resumes it. A tab that comes back shows it again.
+    const keyed = { ...saved.keyed }
+    for (const { tab, thread } of closing) {
+      delete threads[tab.id]
+      delete layouts[tab.id]
+      if (thread?.key) keyed[keyedId(tab.project, thread.key)] = thread
+    }
+    for (const { tab, thread, layout } of back) {
+      if (thread) threads[tab.id] = thread
+      if (layout) layouts[tab.id] = layout
+      if (thread?.key) delete keyed[keyedId(tab.project, thread.key)]
+    }
+    const closed = [...saved.closed.filter((found) => !back.includes(found)), ...closing].slice(-CLOSED_TABS)
+    this.store.update({ tabs, active, threads, layouts, closed, keyed })
+
+    for (const tab of tabs) {
+      const old = before.get(tab.id)
+      if (old && old.agent !== tab.agent) this.sessions.close(tab.id)
+      else if (old && !sameRunSettings(old, tab)) this.sessions.configure(tab)
+    }
+    for (const { tab } of closing) {
+      this.sessions.close(tab.id)
+      this.turns.forget(tab.id)
+      this.hooks.tabClosed(tab.id)
+    }
+    const opened = tabs.filter((tab) => !before.has(tab.id)).map((tab) => tab.project)
+    if (opened.length) this.store.remember(opened)
+    this.terminals.retain()
+    for (const { tab } of back) {
+      for (const fact of this.store.threadFacts(tab.id)) reply(fact)
+      void this.transcripts.show(tab.id, reply)
+    }
+    if (!refused.length) return
+    this.send(reply)
+    throw notAFolder(refused[0]!.project)
+  }
+
+  /**
+   * Removes the worktree a tab works in, once no other tab works there. The tab's session closes first, so
+   * its agent stops writing there. The app closes the tab after.
+   */
+  private async removeWorktree(tabId: string) {
+    const project = this.store.projectOf(tabId)
+    const root = checkoutRoot(project)
+    if (!root || mainCheckout(project) === project) throw new Error("This tab works in the repo's main checkout, not in a worktree.")
+    if (this.store.saved.tabs.some((tab) => tab.id !== tabId && checkoutRoot(tab.project) === root)) throw new Error("Close the other tabs in this worktree first.")
+    this.sessions.close(tabId)
+    await removeWorktree(project)
+  }
+}
+
+/** Whether two tabs on one agent run the same way, so a save can skip reconfiguring a session. */
+const sameRunSettings = (a: RunSettings, b: RunSettings) => a.model === b.model && a.effort === b.effort && !!a.fast === !!b.fast && a.permissionMode === b.permissionMode

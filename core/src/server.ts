@@ -19,7 +19,7 @@ import { loadSettings, saveSettings, updateSettings } from "./settings"
 import { readSpace } from "./space"
 import { serveMcp } from "./tools/mcp"
 import { ToolSessions } from "./tools/sessions"
-import { Window } from "./window"
+import { openWindow } from "./window"
 import { listWorktrees } from "./worktrees"
 
 /** Where agents reach Comet's own tools, over MCP. */
@@ -46,7 +46,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
   // An agent reaches Comet's tools at the server's own port, which is known once it listens.
   let toolsUrl = ""
   const tools = new ToolSessions(() => toolsUrl)
-  const window = new Window({
+  const window = openWindow({
     broadcast,
     agents,
     delegations: new Delegations(agents),
@@ -60,7 +60,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     stale: (dir, part) => void Promise.resolve(read(dir, part, broadcast)).catch(report),
     threadShown: (tabId, threadKey) => plugins.threadShown(tabId, threadKey),
   })
-  const ui = startPlugins({ broadcast, openThread: (tabId, thread) => void window.openKey(tabId, thread).catch(report), run: (tabId, prompt, options) => runForPlugin(agents, window.tab(tabId), prompt, options), store: window, report })
+  const ui = startPlugins({ broadcast, openThread: (tabId, thread) => void window.sessions.openKey(tabId, thread).catch(report), run: (tabId, prompt, options) => runForPlugin(agents, window.store.tab(tabId), prompt, options), store: window.store, report })
   const { plugins, layouts } = ui
   const manager = pluginManager(broadcast)
   // A plugin installed or removed while Comet runs, such as with `comet plugin`, takes effect at once.
@@ -89,7 +89,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     space: (dir, reply) => readSpace(dir).then(reply),
     commands: (dir, reply) => reply(commandsOf(dir).list()),
     commandSources: (dir, reply) => discoverCommands(dir, new Set(commandsOf(dir).list().map((command) => command.command))).then(reply),
-    threads: (dir, reply) => sendThreads(dir, () => window.recentThreads(dir), reply),
+    threads: (dir, reply) => sendThreads(dir, () => window.threads.list(dir), reply),
     worktrees: (dir, reply) => listWorktrees(dir).then(reply),
     icons: (dir, reply) => findIconFiles(dir).then(reply),
     skills: (dir, reply) => agents.commands(dir).then(reply),
@@ -127,7 +127,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     "panel.open": (message) => layouts.openPanel(message.tabId, message.panel, message.params),
     "panel.close": (message) => layouts.closePanel(message.tabId, message.id),
     "setup.open": (message) => layouts.openSetup(message.tabId, message.setup),
-    "plugin.command": (message) => plugins.command(message.tabId, window.projectOf(message.tabId), message.command, message.input),
+    "plugin.command": (message) => plugins.command(message.tabId, window.store.projectOf(message.tabId), message.command, message.input),
     "plugin.event": (message) => plugins.event(message.plugin, message.handler, message.args),
     "plugins.reload": () => ui.reload(),
     "plugins.get": (_, reply) => manager.list(reply),
@@ -174,7 +174,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
         const reply = clients.replyTo(ws)
         reply({ type: "settings", settings })
         plugins.resend()
-        void window.greet(reply)
+        void window.tabs.greet(reply)
       },
       close(ws) {
         clients.remove(ws)

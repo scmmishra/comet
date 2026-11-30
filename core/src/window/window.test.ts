@@ -2,14 +2,14 @@ import { expect, test } from "bun:test"
 import type { ClientMessage, CoreMessage, TabInfo } from "@comet/protocol"
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
-import { fakeAgent, gitRepo, tempFolder, until, useTempHome } from "./test-support"
-import { Agents } from "./agents/registry"
-import { Delegations } from "./delegate/delegations"
-import { ToolSessions } from "./tools/sessions"
-import { dispatch } from "./handlers"
-import { Window } from "./window"
-import { capture } from "./checkpoints"
-import { samePath } from "./worktrees"
+import { fakeAgent, gitRepo, tempFolder, until, useTempHome } from "../test-support"
+import { Agents } from "../agents/registry"
+import { Delegations } from "../delegate/delegations"
+import { ToolSessions } from "../tools/sessions"
+import { dispatch } from "../handlers"
+import { openWindow, type Window } from "."
+import { capture } from "../checkpoints"
+import { samePath } from "../worktrees"
 
 useTempHome()
 
@@ -32,7 +32,7 @@ function open(state: object) {
   const stale: string[] = []
   const shown: [string, string | undefined][] = []
   const agents = new Agents(() => {}, { compactIdle: () => false })
-  const window = new Window({
+  const window = openWindow({
     broadcast: (message) => sent.push(message),
     agents,
     delegations: new Delegations(agents),
@@ -71,7 +71,7 @@ test("leaves a deleted folder out of the recent list, and lets an older tab in o
   const gone = join(one, "gone")
   const { window, sent } = open({ tabs: [tab("a", gone)], threads: {}, recent: [gone, one] })
   await saveTabs(window, [tab("a", gone), tab("b", one)], "b")
-  await window.greet((message) => sent.push(message))
+  await window.tabs.greet((message) => sent.push(message))
   expect(sent.filter((message) => message.type === "recent").at(-1)).toEqual({ type: "recent", projects: [one] })
 })
 
@@ -79,7 +79,7 @@ test("saves the pane widths the app sends, and greets a client with them before 
   const { window, sent } = open({ tabs: [], threads: {}, recent: [] })
   await ask(window, { type: "widths.save", widths: { sidebar: 280, session: "wide" } as never })
   expect(saved().widths).toEqual({ sidebar: 280 })
-  await window.greet((message) => sent.push(message))
+  await window.tabs.greet((message) => sent.push(message))
   expect(sent.map((message) => message.type)).toEqual(["widths", "recent", "tabs"])
   expect(sent[0]).toEqual({ type: "widths", widths: { sidebar: 280 } })
 })
@@ -87,7 +87,7 @@ test("saves the pane widths the app sends, and greets a client with them before 
 test("greets a client with every tab's session before it reads a transcript", async () => {
   const [one, two] = [tempFolder("one"), tempFolder("two")]
   const { window, sent } = open({ tabs: [tab("a", one), tab("b", two)], threads: { a: { sessionId: "s1" }, b: { sessionId: "s2" } }, recent: [] })
-  await window.greet((message) => sent.push(message))
+  await window.tabs.greet((message) => sent.push(message))
   const order = sent.flatMap((message) => (message.type === "thread.session" || message.type === "session.history" ? [`${message.type} ${message.tabId}`] : []))
   expect(order).toEqual(["thread.session a", "thread.session b", "session.history a", "session.history b"])
 })
@@ -154,12 +154,12 @@ test("keeps a plugin thread's queue with the thread when the tab switches to ano
   // A paused queue stays put, so coming back shows it without sending.
   const { window, sent } = open({ tabs: [tab("a", project)], threads: { a: { key: "conv-1", queue: [queued], queueHeld: true } }, recent: [] })
 
-  await window.openKey("a", { key: "conv-2" })
+  await window.sessions.openKey("a", { key: "conv-2" })
   expect(sent).toContainEqual({ type: "queue", tabId: "a", messages: [], held: false })
   expect(saved().keyed[`${project}\nconv-1`]).toEqual({ key: "conv-1", queue: [queued], queueHeld: true })
 
   sent.length = 0
-  await window.openKey("a", { key: "conv-1" })
+  await window.sessions.openKey("a", { key: "conv-1" })
   expect(sent).toContainEqual({ type: "queue", tabId: "a", messages: [queued], held: true })
   expect(saved().threads.a).toEqual({ key: "conv-1", queue: [queued], queueHeld: true })
   expect(saved().keyed).toEqual({ [`${project}\nconv-2`]: { key: "conv-2" } })
@@ -168,21 +168,21 @@ test("keeps a plugin thread's queue with the thread when the tab switches to ano
 test("tells plugins when a tab moves to another key, and not when it opens the key it shows", async () => {
   const project = tempFolder("plugin")
   const { window, shown } = open({ tabs: [tab("a", project)], threads: { a: { key: "inbox.conv-1" } }, recent: [] })
-  expect(window.threadKeyOf("a")).toBe("inbox.conv-1")
+  expect(window.store.threadKeyOf("a")).toBe("inbox.conv-1")
 
-  await window.openKey("a", { key: "inbox.conv-1" })
+  await window.sessions.openKey("a", { key: "inbox.conv-1" })
   expect(shown).toEqual([])
-  await window.openKey("a", { key: "inbox.conv-2" })
+  await window.sessions.openKey("a", { key: "inbox.conv-2" })
   expect(shown).toEqual([["a", "inbox.conv-2"]])
-  expect(window.threadKeyOf("a")).toBe("inbox.conv-2")
+  expect(window.store.threadKeyOf("a")).toBe("inbox.conv-2")
 })
 
 test("starts a plugin's new thread with its prompt, and leaves a thread it already started alone", async () => {
   const project = tempFolder("plugin-prompt")
   const { window, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: {} }, keyed: { [`${project}\nconv-2`]: { key: "conv-2", sessionId: "c2", agent: "claude" } }, recent: [] })
-  await window.openKey("a", { key: "conv-1", prompt: "Draft a reply" })
+  await window.sessions.openKey("a", { key: "conv-1", prompt: "Draft a reply" })
   expect(claude.calls).toEqual(["send Draft a reply"])
-  await window.openKey("a", { key: "conv-2", prompt: "Draft a reply" })
+  await window.sessions.openKey("a", { key: "conv-2", prompt: "Draft a reply" })
   expect(claude.calls).toEqual(["send Draft a reply"])
 })
 
@@ -214,7 +214,7 @@ function openWithAgents(state: object) {
   const stale: string[] = []
   const ended: [string, string, string][] = []
   const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make, codex: codex.make })
-  const window = new Window({
+  const window = openWindow({
     broadcast: (message) => sent.push(message),
     agents,
     delegations: new Delegations(agents),
@@ -276,7 +276,7 @@ test("a message sent mid-turn steers an agent that takes one, and queues for an 
 test("lists a project's threads across agents, newest first, each with its agent", async () => {
   const project = tempFolder("agents")
   const { window } = openWithAgents({ tabs: [{ ...tab("a", project), agent: "codex" }], threads: { a: { sessionId: "x1", agent: "codex" } }, recent: [] })
-  expect(await window.recentThreads(project)).toEqual([
+  expect(await window.threads.list(project)).toEqual([
     { id: "x1", title: "Newer", updatedAt: 2, agent: "codex", project },
     { id: "c1", title: "Older", updatedAt: 1, agent: "claude", project },
   ])
@@ -299,7 +299,7 @@ test("sends a thread's history with the reading that arrived while its transcrip
   let release = () => {}
   claude.holdHistory = new Promise<void>((resolve) => (release = resolve))
   const replies: CoreMessage[] = []
-  const greeted = window.greet((message) => replies.push(message))
+  const greeted = window.tabs.greet((message) => replies.push(message))
   // A turn ends while a long transcript is still being read.
   await send(window, "a", "Go on")
   claude.sessions[0]!.emit({ kind: "context", reading })
@@ -312,7 +312,7 @@ test("shows a plugin thread that comes back with the reading it kept, so its rin
   const project = tempFolder("agents")
   const keyed = { [`${project}\nconv-2`]: { key: "conv-2", sessionId: "c1", agent: "claude", context: reading } }
   const { window, sent } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { key: "conv-1" } }, keyed, recent: [] })
-  await window.openKey("a", { key: "conv-2" })
+  await window.sessions.openKey("a", { key: "conv-2" })
   expect(sent.find((message) => message.type === "session.history")).toEqual({ type: "session.history", tabId: "a", items: [{ type: "user", id: "c1-u1", text: "From claude" }], context: reading })
 })
 
@@ -499,7 +499,7 @@ test("sends a queued message into the running turn when asked, and keeps it queu
 test("tells the plugin how each turn of its thread ended", async () => {
   const project = tempFolder("outcome")
   const { window, ended, codex } = openWithAgents({ tabs: [codexTab("a", project)], threads: {}, recent: [] })
-  await window.openKey("a", { key: "inbox.conv-1", prompt: "Draft a reply" })
+  await window.sessions.openKey("a", { key: "inbox.conv-1", prompt: "Draft a reply" })
   codex.sessions[0]!.finish()
   expect(ended).toEqual([["a", "inbox.conv-1", "done"]])
   await send(window, "a", "again")
@@ -513,8 +513,8 @@ test("tells the plugin how each turn of its thread ended", async () => {
 test("a turn goes on while its thread is away, and its session closes once the turn ends there", async () => {
   const project = tempFolder("parked")
   const { window, sent, ended, codex } = openWithAgents({ tabs: [codexTab("a", project)], threads: {}, recent: [] })
-  await window.openKey("a", { key: "inbox.conv-1", prompt: "Draft a reply" })
-  await window.openKey("a", { key: "inbox.conv-2" })
+  await window.sessions.openKey("a", { key: "inbox.conv-1", prompt: "Draft a reply" })
+  await window.sessions.openKey("a", { key: "inbox.conv-2" })
   expect(codex.calls).toEqual(["send Draft a reply"])
   sent.length = 0
   codex.sessions[0]!.finish()
@@ -528,10 +528,10 @@ test("a turn goes on while its thread is away, and its session closes once the t
 test("a thread that comes back mid-turn shows as running, on the session that kept going", async () => {
   const project = tempFolder("parked")
   const { window, sent, codex } = openWithAgents({ tabs: [codexTab("a", project)], threads: {}, recent: [] })
-  await window.openKey("a", { key: "inbox.conv-1", prompt: "Draft a reply" })
-  await window.openKey("a", { key: "inbox.conv-2" })
+  await window.sessions.openKey("a", { key: "inbox.conv-1", prompt: "Draft a reply" })
+  await window.sessions.openKey("a", { key: "inbox.conv-2" })
   sent.length = 0
-  await window.openKey("a", { key: "inbox.conv-1" })
+  await window.sessions.openKey("a", { key: "inbox.conv-1" })
   expect(sent).toContainEqual({ type: "session.event", tabId: "a", event: { kind: "status", busy: true } })
   codex.sessions[0]!.finish()
   expect(codex.calls).toEqual(["send Draft a reply"])
@@ -554,8 +554,8 @@ test("lists the files a turn changed under its answer, and again when the thread
 test("stopping the window closes the sessions that run while their thread is away", async () => {
   const project = tempFolder("parked")
   const { window, codex } = openWithAgents({ tabs: [codexTab("a", project)], threads: {}, recent: [] })
-  await window.openKey("a", { key: "inbox.conv-1", prompt: "Draft a reply" })
-  await window.openKey("a", { key: "inbox.conv-2" })
+  await window.sessions.openKey("a", { key: "inbox.conv-1", prompt: "Draft a reply" })
+  await window.sessions.openKey("a", { key: "inbox.conv-2" })
   window.stop()
   expect(codex.calls).toEqual(["send Draft a reply", "close"])
 })
@@ -600,7 +600,7 @@ function openInRepo(threads: { id: string; title: string; updatedAt: number }[] 
   const sent: CoreMessage[] = []
   const agents = new Agents(() => {}, { compactIdle: () => false }, { [id]: agent.make })
   const tools = new ToolSessions(() => "http://127.0.0.1:0/mcp")
-  const window = new Window({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools, tabClosed: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
+  const window = openWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools, tabClosed: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   const moved = () => sent.find((message): message is Extract<CoreMessage, { type: "tab.moved" }> => message.type === "tab.moved")
   return { repo, worktree, agent, window, sent, tools, moved, tabIn }
 }
@@ -674,7 +674,7 @@ test("finds a changed file for a project in a folder of its repo, which Review l
   const agent = fakeAgent("claude")
   const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: agent.make })
   const sessions = new ToolSessions(() => "http://127.0.0.1:0/mcp")
-  const window = new Window({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: sessions, tabClosed: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
+  const window = openWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: sessions, tabClosed: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   await send(window, "a", "Show me the diff")
   const tools = sessions.toolsFor(agent.sessions[0]!.options.tools!.authorization)!
   writeFileSync(join(project, "src/a.ts"), "two\n")
@@ -687,13 +687,13 @@ test("finds a changed file for a project in a folder of its repo, which Review l
 
 test("lists a repo's threads from every checkout, each in the folder it runs in now", async () => {
   const { repo, worktree, agent, window, moved } = openInRepo([{ id: "claude-session", title: "Here", updatedAt: 1 }])
-  const [before] = await window.recentThreads(worktree)
+  const [before] = await window.threads.list(worktree)
   expect(samePath(before!.project, repo.dir)).toBe(true)
   await send(window, "a", "Work in a worktree")
   agent.sessions[0]!.options.onMoved!(worktree)
   agent.sessions[0]!.finish()
   await until(() => !!moved())
-  expect(await window.recentThreads(repo.dir)).toMatchObject([{ id: "claude-session", project: worktree }])
+  expect(await window.threads.list(repo.dir)).toMatchObject([{ id: "claude-session", project: worktree }])
 })
 
 test("refuses a rewind to the message whose turn moved the thread, or to one before it", async () => {

@@ -1,0 +1,151 @@
+import { REVIEW_SCOPES, type ChangedFile, type FileChange, type ProjectPart, type ReviewScope, type ThreadItem } from "@comet/protocol"
+import { resultMessage } from "../agents/turn-items"
+import { branchBase, capture, captureWithin, changesSince, checkpointChanges, headTree, releaseCheckpoints } from "../checkpoints"
+import { errorMessage } from "../errors"
+import type { Handlers, Send } from "../handlers"
+import { currentBranch } from "../space"
+import { checkpointsOf, keyedProject, type TabThread } from "./state"
+import type { Store } from "./store"
+
+/** How long a thread's first prompt waits for the checkpoint its turns are measured from. */
+const BASELINE_WAIT_MS = 5_000
+
+interface TurnHooks {
+  readonly broadcast: Send
+  readonly stale: (project: string, part: ProjectPart) => void
+}
+
+/** The checkpoints each thread's turns run between, and what Review and a turn's summary read from them. */
+export class Turns {
+  /** Each tab's last turn being ended. Review waits for it, so it reads the checkpoint the turn ends on. */
+  private readonly ends = new Map<string, Promise<void>>()
+
+  readonly handlers: Handlers<"review.get"> = {
+    "review.get": async ({ tabId, scope }, reply) => {
+      if (!REVIEW_SCOPES.includes(scope)) throw new Error(`Review has no scope called “${scope}”.`)
+      return reply({ type: "review", tabId, scope, files: await this.review(tabId, scope) })
+    },
+  }
+
+  constructor(
+    private readonly store: Store,
+    private readonly hooks: TurnHooks,
+  ) {
+    void this.releaseCheckpoints()
+  }
+
+  /**
+   * Lets Git prune the checkpoints no saved thread names any more, such as those of a cleared thread. It
+   * runs once at start, so it never races a checkpoint being taken.
+   */
+  private releaseCheckpoints() {
+    const { tabs, threads, closed, keyed } = this.store.saved
+    const named = [
+      ...tabs.map((tab) => ({ project: tab.project, thread: threads[tab.id] })),
+      ...closed.map(({ tab, thread }) => ({ project: tab.project, thread })),
+      ...Object.entries(keyed).map(([id, thread]) => ({ project: keyedProject(id), thread })),
+    ]
+    return releaseCheckpoints(named.map(({ project, thread }) => ({ project, commits: thread ? checkpointsOf(thread) : [] })))
+  }
+
+  /**
+   * Takes the checkpoint a thread's turns are measured from, before its first. Undefined once it has one. A
+   * thread that gets none lists no changes for its first turn, and measures the next from where that one ended.
+   */
+  begin(tabId: string): Promise<void> | undefined {
+    if (this.store.thread(tabId).threadStart) return undefined
+    const key = this.store.threadKeyOf(tabId)
+    return captureWithin(this.store.projectOf(tabId), BASELINE_WAIT_MS).then((threadStart) => {
+      if (this.store.threadKeyOf(tabId) !== key) throw new ThreadMoved()
+      if (threadStart) this.store.updateThread(tabId, { threadStart })
+    })
+  }
+
+  /** A turn's result came. Ends it, and resolves once the next turn may start. `current` says whether its session still runs the tab's thread. */
+  end(tabId: string, message: string, current: () => boolean): Promise<void> {
+    const end = this.finish(tabId, message, current)
+    this.ends.set(tabId, end)
+    return end
+  }
+
+  /**
+   * Ends a turn, stopped and failed ones too, after T3 Code. It takes the checkpoint the next turn starts
+   * from, lists the files the turn changed under its answer and saves the list for when the thread is
+   * restored. A turn that a finished background task started runs from the turn before it, like any other.
+   * Files a branch switch or a pull brought in are left out. A turn that changed nothing gets no summary.
+   */
+  private async finish(tabId: string, message: string, current: () => boolean) {
+    const tab = this.store.findTab(tabId)
+    if (!tab) return
+    // A Git failure leaves the turn with no list of changes, so the user is told why.
+    const to = await capture(tab.project).catch((error) => {
+      if (current()) this.hooks.broadcast({ type: "error", message: `Comet could not record what the turn in “${tab.title}” changed`, detail: errorMessage(error) })
+      return undefined
+    })
+    if (!to || !current()) return
+    const from = this.store.thread(tabId).turnTo ?? this.store.thread(tabId).threadStart
+    this.store.updateThread(tabId, { turnTo: to, ...(from ? { turnFrom: from } : { threadStart: to }) })
+    await this.recordBranch(tabId)
+    if (!from) return
+    const files = (await checkpointChanges(tab.project, from, to).catch(() => [])).map(({ patch: _patch, ...file }) => file)
+    if (!files.length || !current()) return
+    this.store.updateThread(tabId, { turnChanges: { ...this.store.thread(tabId).turnChanges, [message]: files } })
+    this.hooks.broadcast({ type: "session.event", tabId, event: { kind: "item", item: changesItem(message, files) } })
+  }
+
+  /** A thread read back, with each turn's saved summary after its result. */
+  withSummaries({ turnChanges = {} }: TabThread, items: readonly ThreadItem[]): ThreadItem[] {
+    return items.flatMap((item) => {
+      const files = item.type === "result" ? turnChanges[resultMessage(item.id)] : undefined
+      return files ? [item, changesItem(resultMessage(item.id), files)] : [item]
+    })
+  }
+
+  /** Notes the branch the tab's thread runs on now. A detached HEAD keeps the branch it last ran on. */
+  async recordBranch(tabId: string) {
+    const tab = this.store.findTab(tabId)
+    const branch = tab && (await currentBranch(tab.project))
+    if (branch && branch !== this.store.thread(tabId).branch) this.store.updateThread(tabId, { branch })
+  }
+
+  /** A thread as it starts over in another folder: Review starts again from the files there, and the thread runs on the branch there. */
+  async startIn(project: string, thread: () => TabThread): Promise<TabThread> {
+    const [threadStart, branch] = await Promise.all([capture(project).catch(() => undefined), currentBranch(project).catch(() => undefined)])
+    const { turnFrom: _from, turnTo: _to, threadStart: _start, branch: _branch, ...kept } = thread()
+    return { ...kept, ...(threadStart ? { threadStart, turnTo: threadStart } : {}), ...(branch ? { branch } : {}) }
+  }
+
+  /**
+   * What changed in a tab's project in the span `scope` names. The thread and last-turn scopes compare
+   * checkpoints, after T3 Code, so they show finished turns. A thread with no finished turn has none, and
+   * neither has a folder that is not a Git repo. A Git failure, such as a diff too large to read, reaches
+   * the user, so it never reads as no changes.
+   */
+  async review(tabId: string, scope: ReviewScope): Promise<FileChange[]> {
+    const project = this.store.projectOf(tabId)
+    const read = (changes: Promise<FileChange[]>) =>
+      changes.catch((error) => {
+        throw new Error(`Review could not read the changes. ${errorMessage(error)}`)
+      })
+    if (scope === "thread" || scope === "turn") {
+      await this.ends.get(tabId)
+      const thread = this.store.thread(tabId)
+      const from = scope === "thread" ? thread.threadStart : thread.turnFrom
+      return from && thread.turnTo ? read(checkpointChanges(project, from, thread.turnTo)) : []
+    }
+    return read(changesSince(project, scope === "git" ? headTree : branchBase))
+  }
+
+  forget(tabId: string) {
+    this.ends.delete(tabId)
+  }
+}
+
+/** Thrown when a plugin moved the tab to another thread while a message waited for that thread's first checkpoint. */
+export class ThreadMoved extends Error {
+  constructor() {
+    super("The tab moved to another thread before the message was sent.")
+  }
+}
+
+const changesItem = (message: string, files: readonly ChangedFile[]): ThreadItem => ({ type: "changes", id: `changes:${message}`, files })
