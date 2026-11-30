@@ -212,8 +212,10 @@ impl Comet {
         result
     }
 
-    /// Opens a tab, or asks for a folder when the window has no project yet.
+    /// Opens a tab in `project`, or asks for a folder when the window has no project yet. With none given, it
+    /// opens in the main checkout of the window's project, even when the tab in front works in a worktree.
     pub fn new_tab(&mut self, place: Place, project: Option<String>, tx: &mut Tx) {
+        let project = project.or_else(|| self.workspace.project().map(|dir| self.projects.home(&dir).to_owned()));
         if let Err(NeedsFolder) = self.workspace.new_tab(place, project, &self.account, &self.core) {
             open_folder(tx);
         }
@@ -739,6 +741,18 @@ mod tests {
         for words in ["Fix the login form", "New session", "b"] {
             assert!(texts.iter().any(|t| t == words), "{words:?} shows in {texts:?}");
         }
+    }
+
+    #[test]
+    fn a_new_session_starts_in_the_main_checkout_when_the_tab_in_front_works_in_a_worktree() {
+        let mut rt = runtime(vec![tab("a", "First")], "a");
+        let space = serde_json::json!({ "name": "a", "root": "/code/a", "branch": "side", "worktree": { "main": "/code/web" }, "changes": {} });
+        rt.update(move |s, tx| s.receive_in(Event::Message(CoreMessage::Project { project: "/code/a".into(), part: "space".into(), value: space }), tx));
+        rt.update(commands::new_session);
+        assert_eq!(rt.state.workspace.tabs[1].project, "/code/web");
+        // A folder the user names opens as it is, even a worktree's.
+        rt.update(|s, tx| s.new_tab(Place::End, Some("/code/a".into()), tx));
+        assert_eq!(rt.state.workspace.tabs[2].project, "/code/a");
     }
 
     #[test]

@@ -60,7 +60,7 @@ impl Workspace {
     }
 
     /// The project the window works in: the active tab's, else the most recent one.
-    fn project(&self) -> Option<String> {
+    pub fn project(&self) -> Option<String> {
         self.active_tab().map(|t| t.project.clone()).or_else(|| self.recent.first().cloned())
     }
 
