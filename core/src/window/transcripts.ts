@@ -26,10 +26,13 @@ export class Transcripts {
     const tab = this.store.tab(tabId)
     const { sessionId } = this.store.thread(tabId)
     if (!sessionId) return []
-    const items = await this.agents.get(this.store.agentOf(tabId)).threads.history(tab.project, sessionId).catch((error) => {
+    let items: ThreadItem[] = []
+    try {
+      // A thread may have run on an agent this Comet does not have.
+      items = await this.agents.get(this.store.agentOf(tabId)).threads.history(tab.project, sessionId)
+    } catch (error) {
       this.broadcast({ type: "error", message: `Comet could not read the thread in “${tab.title}”`, detail: errorMessage(error) })
-      return []
-    })
+    }
     const thread = this.store.thread(tabId)
     const cut = thread.rewind ? items.findIndex((item) => item.id === thread.rewind!.from) : -1
     return this.turns.withSummaries(thread, cut < 0 ? items : items.slice(0, cut))
@@ -50,7 +53,8 @@ export class Transcripts {
     const tab = this.store.findTab(tabId)
     const { sessionId, context: known } = this.store.thread(tabId)
     if (!tab || !sessionId || known) return
-    void this.agents.get(this.store.agentOf(tabId)).threads.context(tab.project, sessionId).catch(() => undefined).then((context) => {
+    const read = async () => this.agents.get(this.store.agentOf(tabId)).threads.context(tab.project, sessionId)
+    void read().catch(() => undefined).then((context) => {
       // The tab may have moved to another thread, or taken a live reading, while the probe ran.
       const thread = this.store.thread(tabId)
       if (!context || thread.sessionId !== sessionId || thread.context) return

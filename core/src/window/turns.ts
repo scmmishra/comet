@@ -1,4 +1,4 @@
-import { REVIEW_SCOPES, type ChangedFile, type FileChange, type ProjectPart, type ReviewScope, type ThreadItem } from "@comet/protocol"
+import { REVIEW_SCOPES, type ChangedFile, type FileChange, type ReviewScope, type ThreadItem } from "@comet/protocol"
 import { resultMessage } from "../agents/turn-items"
 import { branchBase, capture, captureWithin, changesSince, checkpointChanges, headTree, releaseCheckpoints } from "../checkpoints"
 import { errorMessage } from "../errors"
@@ -9,11 +9,6 @@ import type { Store } from "./store"
 
 /** How long a thread's first prompt waits for the checkpoint its turns are measured from. */
 const BASELINE_WAIT_MS = 5_000
-
-interface TurnHooks {
-  readonly broadcast: Send
-  readonly stale: (project: string, part: ProjectPart) => void
-}
 
 /** The checkpoints each thread's turns run between, and what Review and a turn's summary read from them. */
 export class Turns {
@@ -29,7 +24,7 @@ export class Turns {
 
   constructor(
     private readonly store: Store,
-    private readonly hooks: TurnHooks,
+    private readonly broadcast: Send,
   ) {
     void this.releaseCheckpoints()
   }
@@ -79,7 +74,7 @@ export class Turns {
     if (!tab) return
     // A Git failure leaves the turn with no list of changes, so the user is told why.
     const to = await capture(tab.project).catch((error) => {
-      if (current()) this.hooks.broadcast({ type: "error", message: `Comet could not record what the turn in “${tab.title}” changed`, detail: errorMessage(error) })
+      if (current()) this.broadcast({ type: "error", message: `Comet could not record what the turn in “${tab.title}” changed`, detail: errorMessage(error) })
       return undefined
     })
     if (!to || !current()) return
@@ -90,7 +85,7 @@ export class Turns {
     const files = (await checkpointChanges(tab.project, from, to).catch(() => [])).map(({ patch: _patch, ...file }) => file)
     if (!files.length || !current()) return
     this.store.updateThread(tabId, { turnChanges: { ...this.store.thread(tabId).turnChanges, [message]: files } })
-    this.hooks.broadcast({ type: "session.event", tabId, event: { kind: "item", item: changesItem(message, files) } })
+    this.broadcast({ type: "session.event", tabId, event: { kind: "item", item: changesItem(message, files) } })
   }
 
   /** A thread read back, with each turn's saved summary after its result. */
@@ -108,11 +103,10 @@ export class Turns {
     if (branch && branch !== this.store.thread(tabId).branch) this.store.updateThread(tabId, { branch })
   }
 
-  /** A thread as it starts over in another folder: Review starts again from the files there, and the thread runs on the branch there. */
-  async startIn(project: string, thread: () => TabThread): Promise<TabThread> {
+  /** What a thread that moves into another folder starts over from: Review measures from the files there, and the thread runs on the branch there. */
+  async startIn(project: string): Promise<Pick<TabThread, "threadStart" | "turnFrom" | "turnTo" | "branch">> {
     const [threadStart, branch] = await Promise.all([capture(project).catch(() => undefined), currentBranch(project).catch(() => undefined)])
-    const { turnFrom: _from, turnTo: _to, threadStart: _start, branch: _branch, ...kept } = thread()
-    return { ...kept, ...(threadStart ? { threadStart, turnTo: threadStart } : {}), ...(branch ? { branch } : {}) }
+    return { threadStart, turnFrom: undefined, turnTo: threadStart, branch }
   }
 
   /**

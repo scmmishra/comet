@@ -766,7 +766,7 @@ export interface FileView {
 
 /**
  * A top tab as the app keeps it. The core saves the window's tabs, in their order, as the app sends
- * them, and sends them back on connect. Each tab works in one project.
+ * them, and sends them back on connect and when it could not take one. Each tab works in one project.
  */
 export interface TabInfo extends RunSettings {
   readonly id: string

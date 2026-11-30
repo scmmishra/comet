@@ -1,6 +1,5 @@
 import type { AgentId, CoreMessage, PluginLayout, TabInfo } from "@comet/protocol"
 import type { Send } from "../handlers"
-import type { LayoutStore } from "../plugins/layouts"
 import { isProjectFolder } from "../project-path"
 import { mainCheckout } from "../worktrees"
 import { loadWindowState, saveWindowState, type TabThread, type WindowState } from "./state"
@@ -8,7 +7,7 @@ import { loadWindowState, saveWindowState, type TabThread, type WindowState } fr
 /** Enough recent folders to pick from. */
 const MAX_RECENT = 20
 
-interface StoreHooks {
+export interface StoreHooks {
   readonly broadcast: Send
   /** The tabs, the one in front or a tab's folder changed, so what is on screen may have. */
   readonly tabsChanged: () => void
@@ -18,9 +17,10 @@ interface StoreHooks {
 
 /**
  * The window as it is saved: its tabs, each tab's thread and layout, and the recent folders. Every change is
- * written at once, and the app hears of those it shows. The app owns the tabs, except the folder each is in.
+ * written at once. A change of a thread, a tab's folder or the recent folders is also told to the app. The app
+ * owns the tabs, except the folder each is in.
  */
-export class Store implements LayoutStore {
+export class Store {
   private state: WindowState = loadWindowState()
 
   constructor(private readonly hooks: StoreHooks) {}
@@ -32,7 +32,7 @@ export class Store implements LayoutStore {
   update(change: Partial<WindowState>) {
     this.state = { ...this.state, ...change }
     saveWindowState(this.state)
-    if (change.tabs || "active" in change) this.hooks.tabsChanged()
+    if (change.tabs) this.hooks.tabsChanged()
   }
 
   findTab(tabId: string): TabInfo | undefined {
@@ -56,6 +56,7 @@ export class Store implements LayoutStore {
 
   /** Puts a tab in another folder and tells the app. */
   moveTab(tabId: string, project: string) {
+    this.tab(tabId)
     this.update({ tabs: this.state.tabs.map((tab) => (tab.id === tabId ? { ...tab, project } : tab)) })
     this.hooks.broadcast({ type: "tab.moved", tabId, project })
     this.remember([project])
@@ -95,11 +96,13 @@ export class Store implements LayoutStore {
     return this.thread(tabId).key
   }
 
+  /** Changes a tab's thread. A tab may close while what changes its thread is read, and its thread then goes with it. */
   updateThread(tabId: string, change: Partial<TabThread>) {
     this.setThread(tabId, { ...this.thread(tabId), ...change })
   }
 
   setThread(tabId: string, thread: TabThread) {
+    if (!this.findTab(tabId)) return
     const before = this.thread(tabId)
     this.update({ threads: { ...this.state.threads, [tabId]: thread } })
     for (const message of threadNews(tabId, before, thread)) this.hooks.broadcast(message)

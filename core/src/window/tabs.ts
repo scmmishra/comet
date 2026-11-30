@@ -14,7 +14,7 @@ const CLOSED_TABS = 10
 
 type TabMessage = "tabs.save" | "tab.reopen" | "widths.save" | "worktree.remove"
 
-interface TabHooks {
+export interface TabHooks {
   /** A tab closed, so what runs for it can stop. */
   readonly tabClosed: (tabId: string) => void
 }
@@ -65,9 +65,7 @@ export class Tabs {
    * closed, so it comes back without them. The app adds it and saves, and the save gives it its thread back.
    */
   private reopen(reply: Send) {
-    const closed = this.store.saved.closed.filter(({ tab }) => isProjectFolder(tab.project))
-    this.store.update({ closed })
-    const found = closed.at(-1)
+    const found = this.store.saved.closed.findLast(({ tab }) => isProjectFolder(tab.project))
     if (!found) return
     const { tab, index } = found
     reply({ type: "tab.reopened", tab: { ...tab, terminals: [], ...(tab.terminals.some((terminal) => terminal.id === tab.panelActive) ? { panelActive: undefined } : {}) }, index })
@@ -83,21 +81,20 @@ export class Tabs {
   private save(listed: readonly TabInfo[], front: string | undefined, reply: Send) {
     const { saved } = this.store
     const before = new Map(saved.tabs.map((tab) => [tab.id, tab]))
-    const refused = listed.filter((tab) => !before.has(tab.id) && !isProjectFolder(tab.project))
-    const tabs = listed.filter((tab) => !refused.includes(tab)).map((tab) => ({ ...tab, project: before.get(tab.id)?.project ?? tab.project }))
+    const known = new Map([...saved.closed.map(({ tab }) => [tab.id, tab] as const), ...before])
+    const placed = listed.map((tab) => ({ ...tab, project: known.get(tab.id)?.project ?? tab.project }))
+    const refused = placed.filter((tab) => !before.has(tab.id) && !isProjectFolder(tab.project))
+    const tabs = placed.filter((tab) => !refused.includes(tab))
     const active = refused.some((tab) => tab.id === front) ? saved.active : front
     const now = new Set(tabs.map((tab) => tab.id))
     const closing = saved.tabs.flatMap((tab, index): ClosedTab[] => (now.has(tab.id) ? [] : [{ tab, index, thread: saved.threads[tab.id], layout: saved.layouts[tab.id] }]))
     const back = saved.closed.filter(({ tab }) => now.has(tab.id) && !before.has(tab.id))
-    const threads = { ...saved.threads }
-    const layouts = { ...saved.layouts }
+    const listedOf = <T>(byTab: Readonly<Record<string, T>>) => Object.fromEntries(Object.entries(byTab).filter(([id]) => now.has(id)))
+    const threads = listedOf(saved.threads)
+    const layouts = listedOf(saved.layouts)
     // A plugin thread outlives its tab under its key, so opening the key again resumes it. A tab that comes back shows it again.
     const keyed = { ...saved.keyed }
-    for (const { tab, thread } of closing) {
-      delete threads[tab.id]
-      delete layouts[tab.id]
-      if (thread?.key) keyed[keyedId(tab.project, thread.key)] = thread
-    }
+    for (const { tab, thread } of closing) if (thread?.key) keyed[keyedId(tab.project, thread.key)] = thread
     for (const { tab, thread, layout } of back) {
       if (thread) threads[tab.id] = thread
       if (layout) layouts[tab.id] = layout

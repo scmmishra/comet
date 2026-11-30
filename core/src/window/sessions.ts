@@ -14,7 +14,7 @@ import type { ToolGroup } from "../tools/tool"
 import { viewPaneTools } from "../tools/view-pane"
 import { TurnWatch } from "../turn"
 import { SHOW_TOOLS } from "../visuals/show"
-import { createWorktree, matchingFolder, samePath } from "../worktrees"
+import { createWorktree, matchingFolder, removeWorktree, samePath } from "../worktrees"
 import type { Queue } from "./queue"
 import { keyedId, threadRef, type TabThread } from "./state"
 import type { Store } from "./store"
@@ -66,12 +66,13 @@ export class Sessions {
   /** Where each tab's thread moves when its running turn ends, as its agent asked: another checkout of its repo. */
   private readonly moves = new Map<string, string>()
 
+  /** Tabs whose first message is on its way: what it waits for before its session starts. Such a tab stays in its folder. */
+  private readonly starting = new Map<string, "checkpoint" | "worktree">()
+
   readonly handlers: Handlers<SessionMessage> = {
     "tab.move": ({ tabId, project }) => this.move(tabId, project),
-    "session.send": ({ tabId, text, images: sent, followUp, newWorktree }, reply) => {
-      const images = checkImages(sent ?? [])
-      return newWorktree ? this.sendInWorktree(tabId, text, images, reply) : this.send(tabId, text, images, followUp)
-    },
+    "session.send": ({ tabId, text, images = [], followUp, newWorktree }, reply) =>
+      newWorktree ? this.sendInWorktree(tabId, text, images, reply) : this.send(tabId, text, checkImages(images), followUp),
     "session.interrupt": ({ tabId }) => this.interrupt(tabId),
     "session.forceStop": ({ tabId }) => this.forceStop(tabId),
     "queue.send": ({ tabId, id }) => this.sendQueued(tabId, id),
@@ -105,24 +106,46 @@ export class Sessions {
       if (followUpFor(text, followUp) === "steer" && this.steers(tabId)) return running.steer!(text, images)
       return this.queue.add(tabId, text, images)
     }
+    // The tab leaves its folder once its worktree is made, so a message waits until the first one has gone out.
+    if (this.starting.get(tabId) === "worktree") return this.queue.add(tabId, text, images)
     const tab = this.store.tab(tabId)
     // Only a first message waits, so two sent at once later on never both find the session idle.
     const baseline = this.turns.begin(tabId)
-    if (baseline) await baseline
+    if (baseline) await this.start(tabId, "checkpoint", baseline)
     this.live(tab).session.send(text, images)
     void this.turns.recordBranch(tabId)
   }
 
   /** Sends a thread's first message from a new worktree, named from it. A worktree that cannot be made gives the message back. */
   private async sendInWorktree(tabId: string, text: string, images: readonly ImageAttachment[], reply: Send) {
+    if (this.starting.get(tabId) === "worktree") return this.queue.add(tabId, text, images)
     try {
+      checkImages(images)
       this.requireUnstarted(tabId)
-      this.move(tabId, await createWorktree(this.store.projectOf(tabId), text))
+      const made = await this.start(tabId, "worktree", createWorktree(this.store.projectOf(tabId), text))
+      // The tab may have closed, or a plugin may have started a thread in it, while Git ran.
+      try {
+        this.move(tabId, made)
+      } catch (error) {
+        await removeWorktree(made)
+        throw error
+      }
     } catch (error) {
+      this.queue.hold(tabId)
       reply({ type: "session.unsent", tabId, text, images })
       throw error
     }
     await this.send(tabId, text, images)
+  }
+
+  /** Waits for what a tab's first message needs, as one that starts. */
+  private async start<T>(tabId: string, wait: "checkpoint" | "worktree", needed: Promise<T>): Promise<T> {
+    this.starting.set(tabId, wait)
+    try {
+      return await needed
+    } finally {
+      this.starting.delete(tabId)
+    }
   }
 
   /** Moves a tab whose thread has not started into another folder. A thread's transcript, baseline and Review belong to its folder. */
@@ -132,8 +155,10 @@ export class Sessions {
     this.store.moveTab(tabId, project)
   }
 
+  /** A thread has a session only once its agent names it, so one whose first message is on its way counts as started too. */
   private requireUnstarted(tabId: string) {
-    if (this.store.thread(tabId).sessionId) throw new Error("A tab can change its project only before its thread starts.")
+    this.store.tab(tabId)
+    if (this.store.thread(tabId).sessionId || this.starting.has(tabId) || this.sessions.get(tabId)?.session.busy) throw new Error("A tab can change its project only before its thread starts.")
   }
 
   /** Sends a queued message now: into the running turn, or as a turn of its own. */
@@ -297,7 +322,7 @@ export class Sessions {
   }
 
   /** Moves a tab's thread into the folder its agent asked for, after its turn, if it did. The next turn resumes the thread there. */
-  private async moveThread(tabId: string, message: string | undefined) {
+  private async moveThread(tabId: string, message: string | undefined, current: () => boolean) {
     const to = this.moves.get(tabId)
     this.moves.delete(tabId)
     const { sessionId } = this.store.thread(tabId)
@@ -306,11 +331,12 @@ export class Sessions {
       this.hooks.broadcast({ type: "error", message: "Comet could not move the thread into the worktree", detail: `${to} is gone.` })
       return
     }
-    const thread = await this.turns.startIn(to, () => this.store.thread(tabId))
-    // The tab may have closed while Git ran.
-    if (!this.store.findTab(tabId)) return
+    const startsOver = await this.turns.startIn(to)
+    // The tab may have closed, or taken another thread, while Git ran. One that took a message moves after its turn.
+    if (!current()) return
+    if (this.sessions.get(tabId)?.session.busy) return void this.moves.set(tabId, to)
     this.store.update({ moved: { ...this.store.saved.moved, [threadRef(this.store.agentOf(tabId), sessionId)]: to } })
-    this.store.setThread(tabId, { ...thread, ...(message ? { movedAt: message } : {}) })
+    this.store.updateThread(tabId, { ...startsOver, ...(message ? { movedAt: message } : {}) })
     this.close(tabId)
     this.store.moveTab(tabId, to)
   }
@@ -390,7 +416,7 @@ export class Sessions {
       // The next queued turn starts from the checkpoint this one ends on, so it waits for it.
       void summary.then(async () => {
         if (!current()) return
-        await this.moveThread(tab.id, message)
+        await this.moveThread(tab.id, message, current)
         if (!ended.held) this.sendNextQueued(tab.id)
       })
     }
