@@ -65,8 +65,16 @@ test("saves the pane widths the app sends, and greets a client with them before 
   window.saveWidths({ sidebar: 280, session: "wide" })
   expect(saved().widths).toEqual({ sidebar: 280 })
   await window.greet((message) => sent.push(message))
-  expect(sent.map((message) => message.type)).toEqual(["recent", "widths", "tabs"])
-  expect(sent[1]).toEqual({ type: "widths", widths: { sidebar: 280 } })
+  expect(sent.map((message) => message.type)).toEqual(["widths", "recent", "tabs"])
+  expect(sent[0]).toEqual({ type: "widths", widths: { sidebar: 280 } })
+})
+
+test("greets a client with every tab's session before it reads a transcript", async () => {
+  const [one, two] = [tempFolder("one"), tempFolder("two")]
+  const { window, sent } = open({ tabs: [tab("a", one), tab("b", two)], threads: { a: { sessionId: "s1" }, b: { sessionId: "s2" } }, recent: [] })
+  await window.greet((message) => sent.push(message))
+  const order = sent.flatMap((message) => (message.type === "thread.session" || message.type === "session.history" ? [`${message.type} ${message.tabId}`] : []))
+  expect(order).toEqual(["thread.session a", "thread.session b", "session.history a", "session.history b"])
 })
 
 test("refuses a tab that opens a folder that is not there", () => {

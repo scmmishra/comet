@@ -768,7 +768,7 @@ export interface FileView {
 
 /**
  * A top tab as the app keeps it. The core saves the window's tabs, in their order, as the app sends
- * them, and sends them back on connect. Each tab works in one project.
+ * them, and sends them back on connect and after a save it refuses. Each tab works in one project.
  */
 export interface TabInfo extends RunSettings {
   readonly id: string
@@ -1107,13 +1107,13 @@ export type CoreMessage =
   /** Comet's settings, sent on connect and again after every change. */
   | { readonly type: "settings"; readonly settings: CometSettings }
   /**
-   * The window's saved tabs, sent once on connect. Each restored tab's thread follows as a
-   * session.history message.
+   * The window's saved tabs, sent on connect and after a save the core refuses, which the app undoes by
+   * going back to them. On connect, each tab's thread follows as a session.history message.
    */
   | { readonly type: "tabs"; readonly tabs: readonly TabInfo[]; readonly active?: string }
   /** The saved pane widths, sent once on connect, before the tabs. */
   | { readonly type: "widths"; readonly widths: PaneWidths }
-  /** Folders tabs have opened, most recent first, a worktree's by its repo's main checkout. Sent on connect, before the tabs, and when a tab opens a folder. */
+  /** Folders tabs have opened, most recent first, a worktree's by its repo's main checkout. Sent before the tabs each time they are sent, and when a tab opens a folder. */
   | { readonly type: "recent"; readonly projects: readonly string[] }
   | { [K in ProjectPart]: { readonly type: "project"; readonly project: string; readonly part: K; readonly value: ProjectParts[K] } }[ProjectPart]
   /** Every agent as Comet knows it now, in Comet's order, sent whole each time one changes. */

@@ -21,16 +21,19 @@ const TOP: f32 = 0.06;
 const WORDMARK_ALPHA: f32 = 0.096;
 
 impl Comet {
-    /// Continues a past thread: in its tab if one has it open, else in the active tab when that tab works
-    /// in the project and has not started a thread, else in a new tab.
-    pub fn open_thread(&mut self, thread: &ThreadSummary, project: &str, tx: &mut rune::Tx) {
+    /// Continues a past thread in the folder it runs in: in its tab if one has it open, else in the active tab
+    /// when that tab works in the folder and its thread has not started, else in a new tab.
+    pub fn open_thread(&mut self, thread: &ThreadSummary, tx: &mut rune::Tx) {
         if let Some(tab) = &thread.tab_id {
             return self.workspace.show_tab(tab, &self.core);
         }
-        let active = self.workspace.active_tab().filter(|t| t.project == project && self.threads.get(&t.id).is_none_or(|th| th.items.is_empty())).map(|t| t.id.clone());
+        let project = &thread.project;
+        // A tab whose first message waits for its worktree is about to start a thread of its own.
+        let free = |t: &&TabInfo| t.project == *project && !self.threads.shown(&t.id) && !self.awaits_worktree(&t.id);
+        let active = self.workspace.active_tab().filter(free).map(|t| t.id.clone());
         let tab = match active {
             Some(tab) => tab,
-            None => match self.workspace.new_tab(Place::End, Some(project.to_owned()), &self.account, &self.core) {
+            None => match self.workspace.new_tab(Place::End, Some(project.clone()), &self.account, &self.core) {
                 Ok(tab) => tab,
                 Err(_) => return shell::open_folder(tx),
             },
@@ -39,7 +42,7 @@ impl Comet {
         self.workspace.name_tab(&tab, &thread.title, &self.core);
         self.workspace.set_agent(&tab, &thread.agent, &self.account, &self.core);
         self.core.send(&ClientMessage::ThreadResume { tab_id: tab, agent: thread.agent.clone(), thread_id: thread.id.clone() });
-        self.core.send(&ClientMessage::ProjectGet { project: project.to_owned(), part: "threads".into() });
+        self.core.send(&ClientMessage::ProjectGet { project: project.clone(), part: "threads".into() });
     }
 }
 
@@ -126,7 +129,7 @@ fn recent_threads(s: &Comet, tab: &TabInfo, k: &Kit) -> Option<El> {
         let elsewhere = (thread.project != s.projects.home(&tab.project)).then(|| {
             row().gap(4.0).items_center().child(icon(&ic::OUTLINE_WORKTREE, crate::icons::SIZE).color(k.c.text_faint)).child(text(format::project_name(&thread.project).to_owned()).font(crate::theme::text(12.0)).color(k.c.text_faint))
         });
-        let (summary, dir) = (thread.clone(), thread.project.clone());
+        let summary = thread.clone();
         row()
             .key(format!("thread-{}", thread.id))
             .h(36.0)
@@ -138,7 +141,7 @@ fn recent_threads(s: &Comet, tab: &TabInfo, k: &Kit) -> Option<El> {
             .hover(k.c.hover)
             .hover_group()
             .role("button")
-            .on_press_tx(move |s: &mut Comet, tx| s.open_thread(&summary, &dir, tx))
+            .on_press_tx(move |s: &mut Comet, tx| s.open_thread(&summary, tx))
             // The agent the thread ran on, which the tab that continues it runs.
             .child(crate::agents::mark(&thread.agent, 14.0, k))
             .child(text(thread.title.clone()).font(crate::theme::text(13.0)).color(k.c.text_muted).group_color(k.c.text_base).truncate().grow(1.0))

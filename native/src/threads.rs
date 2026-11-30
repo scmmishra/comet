@@ -144,6 +144,12 @@ impl Threads {
         self.by_tab.get(tab)
     }
 
+    /// Whether a tab shows its thread, not the start screen. A thread has started once it has a session, as the
+    /// core counts it, even when nothing in it shows. Its first message shows before the session has an id.
+    pub fn shown(&self, tab: &str) -> bool {
+        self.get(tab).is_some_and(|t| t.session_id.is_some() || !t.items.is_empty())
+    }
+
     pub fn get_mut(&mut self, tab: &str) -> &mut Thread {
         self.by_tab.entry(tab.to_owned()).or_default()
     }

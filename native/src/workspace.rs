@@ -1,5 +1,5 @@
 //! The window's tabs and which one is in front. The
-//! core saves the tabs as the app sends them, and sends them back on connect.
+//! core saves the tabs as the app sends them, and sends them back on connect and after a save it refuses.
 
 use crate::account::Account;
 use crate::account::DEFAULT_MODEL;
@@ -69,7 +69,7 @@ impl Workspace {
         self.restored
     }
 
-    /// Takes the saved tabs. An empty window opens a tab, or needs a folder for one.
+    /// Takes the saved tabs, in place of any change the core refused. An empty window opens a tab, or needs a folder for one.
     pub fn restore(&mut self, tabs: Vec<TabInfo>, active: Option<String>, account: &Account, core: &Core) -> Result<(), NeedsFolder> {
         self.active = active.filter(|id| tabs.iter().any(|t| &t.id == id)).or_else(|| tabs.first().map(|t| t.id.clone()));
         self.tabs = tabs;

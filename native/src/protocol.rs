@@ -890,7 +890,7 @@ pub struct BackgroundTask {
 pub enum CoreMessage {
     #[serde(rename = "settings")]
     Settings { settings: CometSettings },
-    /// The window's saved tabs, sent once on connect.
+    /// The window's saved tabs, sent on connect and after a save the core refuses.
     #[serde(rename = "tabs")]
     Tabs { tabs: Vec<TabInfo>, active: Option<String> },
     /// Folders tabs have opened, most recent first.

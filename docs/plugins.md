@@ -268,7 +268,7 @@ A panel's context also has `ctx.params` and `ctx.close()`. A command's context h
 
 | From the app | Does |
 |---|---|
-| `layout.get` | Draws a saved tab's layout and sends it. The app asks once per tab, when the tab first shows, and again after it reconnects to the core. |
+| `layout.get` | Draws a saved tab's layout and sends it. The app asks once per tab, when the tab first shows, and again after the core sends the tabs. |
 | `panel.open`, `panel.close` | Opens or closes a panel instance. |
 | `setup.open` | Lays out a saved tab as a setup says. |
 | `plugin.command` | Runs a command for a tab. |

@@ -67,7 +67,7 @@ enum Action {
     Run(fn(&mut Comet, &mut Tx)),
     Open(Page),
     Tab(String),
-    Thread(String, ThreadSummary),
+    Thread(ThreadSummary),
     File(String, String),
     NewSessionIn(String),
     Setup(String, String, String),
@@ -232,7 +232,7 @@ impl Comet {
         let threads = |project: &str| -> Vec<Entry> {
             let summaries = self.projects.get(project).and_then(|p| p.threads.as_ref());
             summaries.into_iter().flatten().map(|t| {
-                let mut entry = Entry::new(&self.account.project_label(project), t.title.clone(), Action::Thread(project.to_owned(), t.clone()));
+                let mut entry = Entry::new(&self.account.project_label(project), t.title.clone(), Action::Thread(t.clone()));
                 entry.detail = Some(format::ago(t.updated_at, format::now_ms()));
                 entry.terms = thread_terms(t);
                 entry
@@ -365,7 +365,7 @@ impl Comet {
                     // A worktree's tab and its repo's recent entry list the same threads, so each shows once.
                     let mut seen = std::collections::HashSet::new();
                     root.extend(self.searched_projects().iter().flat_map(|p| threads(p)).filter(|e| match &e.action {
-                        Action::Thread(_, t) => seen.insert((t.agent.clone(), t.id.clone())),
+                        Action::Thread(t) => seen.insert((t.agent.clone(), t.id.clone())),
                         _ => true,
                     }));
                 }
@@ -425,7 +425,7 @@ impl Comet {
                 self.sync_start();
                 self.sync_panel();
             }
-            Action::Thread(project, thread) => self.open_thread(&thread, &project, tx),
+            Action::Thread(thread) => self.open_thread(&thread, tx),
             Action::File(project, path) => {
                 if let Some(tab) = self.workspace.active.clone() {
                     let absolute = format!("{}/{path}", project.trim_end_matches('/'));

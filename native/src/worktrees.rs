@@ -26,7 +26,19 @@ pub struct Worktrees {
     removing: Option<String>,
 }
 
+impl Worktrees {
+    /// A tab's thread has started, so its next message makes no worktree: a started thread stays in its folder.
+    pub fn thread_started(&mut self, tab: &str) {
+        self.new_for.remove(tab);
+    }
+}
+
 impl Comet {
+    /// Whether a tab's first message waits for the core to make its worktree.
+    pub fn awaits_worktree(&self, tab: &str) -> bool {
+        self.worktrees.waiting.contains_key(tab)
+    }
+
     /// Whether a tab's first message makes a new worktree before it goes out.
     pub fn makes_worktree(&self, tab: &str) -> bool {
         self.worktrees.new_for.contains(tab)
@@ -92,7 +104,7 @@ impl Comet {
 pub fn checkout_menu(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
     let project = s.projects.get(&tab.project)?;
     let space = project.space.as_ref()?;
-    let (mark, words) = if s.worktrees.waiting.contains_key(&tab.id) {
+    let (mark, words) = if s.awaits_worktree(&tab.id) {
         (&ic::OUTLINE_WORKTREE, "Creating worktree…".to_owned())
     } else if s.makes_worktree(&tab.id) {
         (&ic::OUTLINE_WORKTREE, format!("New worktree from {}", space.branch))
@@ -232,12 +244,21 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_that_starts_in_a_tab_drops_the_new_worktree_it_chose() {
+        let mut s = comet();
+        s.pick_checkout("t", None);
+        s.receive(Event::Message(CoreMessage::ThreadSession { tab_id: "t".into(), session_id: Some("s1".into()), agent: Some("claude".into()) })).unwrap();
+        assert!(!s.makes_worktree("t"), "the next message goes out as usual");
+    }
+
+    #[test]
     fn a_worktree_that_could_not_be_made_gives_the_message_back() {
         let mut s = comet();
         s.pick_checkout("t", None);
         s.create_worktree("t", "Add tests".into(), vec![]);
+        s.drafts.restore("t", "And docs".into(), vec![]);
         s.receive(Event::Message(CoreMessage::Error { message: "Comet could not make the worktree".into(), detail: None })).unwrap();
-        assert!(s.drafts.has_content("t"));
+        assert_eq!(s.drafts.text("t"), "Add tests\n\nAnd docs", "what the user typed meanwhile stays after it");
         assert!(s.makes_worktree("t"), "sending again makes the worktree again");
         assert_eq!(project(&s, "t"), "/code/web");
     }

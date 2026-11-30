@@ -211,8 +211,8 @@ impl Comet {
         }
     }
 
-    /// The core sent the tabs, as it does on each connect. A core that restarted holds no drawn views, so
-    /// each tab asks again.
+    /// The core sent the tabs, as it does on connect and after a save it refuses. A core that just started
+    /// holds no drawn views, and it draws none for a tab it did not know, so each tab asks again.
     pub fn reload_layouts(&mut self) {
         self.plugins.asked.clear();
         self.load_layout();

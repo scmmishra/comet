@@ -5,6 +5,11 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 ## Unreleased
 
 - A new session starts in the repo's main checkout, even when the tab in front works in a worktree.
+- A change to the tabs that Comet cannot save no longer blocks every later one. Before, new tabs could not open a thread or send a message until you restarted Comet.
+- A thread with nothing to show, such as one that only ran `/mcp`, no longer shows the start screen, where picking a project or a checkout failed.
+- A thread opened from the palette runs in its own folder. Before, a worktree's thread could open in the main checkout.
+- A message sent while Comet makes a tab's worktree stays in the composer. Before, it started the thread in the folder the tab was leaving.
+- Opening a past thread in a tab drops the tab's "New worktree" choice.
 
 ## 0.3.1
 

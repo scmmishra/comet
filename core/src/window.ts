@@ -105,12 +105,24 @@ export class Window {
     return releaseCheckpoints(threads.map(({ project, thread }) => ({ project, commits: thread ? checkpointsOf(thread) : [] })))
   }
 
-  /** Sends a client the window: its recent folders and pane widths, then its tabs, then each tab's thread. */
+  /** Sends a client the window: its pane widths, its recent folders and tabs, then each tab's session, then each tab's thread. */
   async greet(reply: Send) {
-    reply({ type: "recent", projects: this.recent() })
     reply({ type: "widths", widths: this.state.widths })
+    this.sendTabs(reply)
+    // Every tab's session goes before the first transcript is read, so no started tab shows the start screen meanwhile.
+    const tabs = this.state.tabs
+    for (const tab of tabs) this.sendSession(tab, reply)
+    for (const tab of tabs) await this.sendHistory(tab, reply)
+  }
+
+  /**
+   * Sends a client the tabs as they are saved, after the recent folders. A client whose save was refused
+   * goes back to these, since each save holds every tab and would be refused for the same one. With no tab
+   * saved it opens one in a recent folder, so it needs the folders that are still there.
+   */
+  sendTabs(reply: Send) {
+    reply({ type: "recent", projects: this.recent() })
     reply({ type: "tabs", tabs: this.state.tabs, active: this.state.active })
-    for (const tab of this.state.tabs) await this.sendThread(tab, reply)
   }
 
   /**
@@ -132,19 +144,25 @@ export class Window {
       layouts: found.layout ? { ...this.state.layouts, [tab.id]: found.layout } : this.state.layouts,
     })
     reply({ type: "tab.reopened", tab, index: found.index })
-    await this.sendThread(tab, reply)
+    this.sendSession(tab, reply)
+    await this.sendHistory(tab, reply)
   }
 
-  /** Sends a client a tab's queue and thread, read back from its agent's transcript. */
-  private async sendThread(tab: TabInfo, reply: Send) {
+  /** Sends a client a tab's queue, its thread's branch and the session the thread runs in. */
+  private sendSession(tab: TabInfo, reply: Send) {
     const thread = this.thread(tab.id)
     if (thread.queue?.length) reply({ type: "queue", tabId: tab.id, messages: thread.queue, held: !!thread.queueHeld })
     if (thread.branch) reply({ type: "thread.branch", tabId: tab.id, branch: thread.branch })
-    if (!thread.sessionId) return
-    reply(sessionMessage(tab.id, thread))
-    const items = await this.history(tab, thread.sessionId)
+    if (thread.sessionId) reply(sessionMessage(tab.id, thread))
+  }
+
+  /** Sends a client a tab's thread, read back from its agent's transcript. A thread that has not started has none. */
+  private async sendHistory(tab: TabInfo, reply: Send) {
+    const { sessionId } = this.thread(tab.id)
+    if (!sessionId) return
+    const items = await this.history(tab, sessionId)
     reply(this.historyMessage(tab.id, items))
-    if (!this.thread(tab.id).context) this.fillContext(tab.id, thread.sessionId)
+    if (!this.thread(tab.id).context) this.fillContext(tab.id, sessionId)
   }
 
   /** Saves the pane widths the app sends, keeping only the ones that are a width. */

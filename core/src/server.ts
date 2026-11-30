@@ -143,7 +143,12 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
       case "agent.cancel":
         return agents.cancel(message.agent)
       case "tabs.save":
-        window.save(message.tabs, message.active)
+        try {
+          window.save(message.tabs, message.active)
+        } catch (error) {
+          window.sendTabs(reply)
+          throw error
+        }
         return layouts.sendVisible()
       case "widths.save":
         return window.saveWidths(message.widths)

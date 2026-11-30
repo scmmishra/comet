@@ -148,15 +148,17 @@ impl Drafts {
         self.by_tab.entry(tab.to_owned()).or_insert_with(|| TextEdit::new(""))
     }
 
-    fn text(&self, tab: &str) -> &str {
+    pub fn text(&self, tab: &str) -> &str {
         self.by_tab.get(tab).map_or("", |e| e.text.as_str())
     }
 
-    /// Puts a message that could not go out back into its tab's composer.
+    /// Puts a message that could not go out back into its tab's composer, before what the user typed since.
     pub fn restore(&mut self, tab: &str, text: String, images: Vec<crate::protocol::ImageAttachment>) {
-        *self.edit(tab) = TextEdit::new(text);
+        let typed = self.text(tab).trim().to_owned();
+        let words: Vec<String> = [text, typed].into_iter().filter(|words| !words.is_empty()).collect();
+        *self.edit(tab) = TextEdit::new(words.join("\n\n"));
         if !images.is_empty() {
-            self.images.insert(tab.to_owned(), images);
+            self.images.entry(tab.to_owned()).or_default().splice(0..0, images);
         }
     }
 
@@ -219,6 +221,10 @@ impl Comet {
         let Some(tab) = self.workspace.active.clone() else { return };
         if let Some((request, questions)) = self.question(&tab) {
             return self.advance_question(&tab, &request, &questions);
+        }
+        // A message sent now would start the thread in the folder the tab is about to leave. It stays in the composer.
+        if self.awaits_worktree(&tab) {
+            return;
         }
         let text = self.drafts.text(&tab).trim().to_owned();
         let images = self.drafts.images.remove(&tab).unwrap_or_default();
@@ -577,7 +583,7 @@ impl Comet {
             return false;
         }
         let Some(tab) = self.workspace.active.clone() else { return false };
-        let started = self.threads.get(&tab).is_some_and(|t| !t.items.is_empty());
+        let started = self.threads.shown(&tab);
         let now = Some((tab, started));
         if self.drafts.focused_for == now {
             return false;
@@ -922,6 +928,19 @@ mod tests {
 
     fn type_text(s: &mut Comet, words: &str) {
         s.drafts.edit("t").text = words.into();
+    }
+
+    #[test]
+    fn a_message_sent_while_the_tab_s_worktree_is_made_stays_in_the_composer() {
+        let mut s = comet();
+        s.pick_checkout("t", None);
+        type_text(&mut s, "Add tests");
+        s.submit(false);
+        let _ = s.core.sent();
+        type_text(&mut s, "And docs");
+        s.submit(false);
+        assert!(s.core.sent().is_empty(), "it would start the thread in the folder the tab is leaving");
+        assert_eq!(s.drafts.text("t"), "And docs");
     }
 
     #[test]

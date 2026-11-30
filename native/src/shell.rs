@@ -141,6 +141,9 @@ impl Comet {
             CoreMessage::TabReopened { tab, index } => w.reopened(tab, index, core),
             CoreMessage::TabTitle { tab_id, title } => w.name_tab(&tab_id, &title, core),
             CoreMessage::ThreadSession { tab_id, session_id, agent } => {
+                if session_id.is_some() {
+                    self.worktrees.thread_started(&tab_id);
+                }
                 self.threads.get_mut(&tab_id).session_id = session_id;
                 // A started thread keeps the agent it started on, so the tab follows it.
                 if let Some(agent) = agent.filter(|a| w.tabs.iter().any(|t| t.id == tab_id && t.agent != *a)) {
@@ -594,7 +597,7 @@ fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window:
         .child(row().grow(1.0))
         .child(end)
         .children((tab.panel_open != Some(true)).then(|| crate::panel::toggle(false, k).pin(None, Some(TOGGLE_INSET.0), Some(TOGGLE_INSET.1), None)));
-    let started = s.threads.get(&tab.id).is_some_and(|t| !t.items.is_empty());
+    let started = s.threads.shown(&tab.id);
     let lane = width.map(|w| crate::cards::Lane::for_session(w, thread_view::COLUMN));
     let sidebar = s.plugins.layouts.get(&tab.id).is_some_and(|l| l.sidebar.is_some());
     let body = if started {
@@ -753,6 +756,67 @@ mod tests {
         // A folder the user names opens as it is, even a worktree's.
         rt.update(|s, tx| s.new_tab(Place::End, Some("/code/a".into()), tx));
         assert_eq!(rt.state.workspace.tabs[2].project, "/code/a");
+    }
+
+    /// Two tabs, with a past thread in the active one's repo that runs in a worktree.
+    fn with_worktree_thread() -> (Runtime<Comet>, crate::protocol::ThreadSummary) {
+        let thread = serde_json::json!({ "id": "s1", "agent": "claude", "title": "Side", "updatedAt": 0.0, "project": "/w/side" });
+        let rt = runtime(vec![tab("a", "New session"), TabInfo { project: "/w/side".into(), ..tab("w", "New session") }], "a");
+        (rt, serde_json::from_value(thread).unwrap())
+    }
+
+    /// What `open_thread` resumed: the tab, and the folder the tab works in.
+    fn resumed(rt: &Runtime<Comet>) -> (String, String) {
+        let sent = rt.state.core.sent();
+        let id = sent.iter().find(|m| m["type"] == "thread.resume").expect("the thread resumes")["tabId"].as_str().unwrap().to_owned();
+        let project = rt.state.workspace.tabs.iter().find(|t| t.id == id).unwrap().project.clone();
+        (id, project)
+    }
+
+    #[test]
+    fn a_thread_opens_in_its_own_folder_and_takes_only_a_tab_whose_thread_has_not_started() {
+        let (mut rt, thread) = with_worktree_thread();
+        // The active tab works in another folder, so the thread gets a tab of its own.
+        let opened = thread.clone();
+        rt.update(move |s, tx| s.open_thread(&opened, tx));
+        let (id, project) = resumed(&rt);
+        assert!(id != "a" && id != "w");
+        assert_eq!(project, "/w/side");
+        // An empty tab in the folder takes it.
+        let opened = thread.clone();
+        rt.update(move |s, tx| {
+            s.show_tab("w");
+            s.open_thread(&opened, tx);
+        });
+        assert_eq!(resumed(&rt).0, "w");
+        // A tab whose thread has started does not, even when nothing in the thread shows.
+        rt.update(move |s, tx| {
+            s.receive_in(Event::Message(CoreMessage::ThreadSession { tab_id: "w".into(), session_id: Some("s2".into()), agent: Some("claude".into()) }), tx);
+            s.open_thread(&thread, tx);
+        });
+        assert_ne!(resumed(&rt).0, "w");
+    }
+
+    #[test]
+    fn a_started_thread_with_nothing_to_show_does_not_show_the_start_screen() {
+        let mut rt = runtime(vec![tab("a", "/mcp")], "a");
+        assert!(rt.find("project-switcher").is_some(), "a new tab can change its project");
+        rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::ThreadSession { tab_id: "a".into(), session_id: Some("s1".into()), agent: Some("claude".into()) }), tx));
+        rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::SessionHistory { tab_id: "a".into(), items: vec![], context: None }), tx));
+        rt.frame(1.0);
+        assert!(rt.find("project-switcher").is_none(), "a started thread keeps its project");
+    }
+
+    #[test]
+    fn the_tabs_the_core_sends_back_replace_a_change_it_refused() {
+        let mut rt = runtime(vec![tab("a", "First")], "a");
+        rt.update(|s, _| s.workspace.change_tab("a", |t| t.project = "/w/side".into(), &s.core));
+        rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::Tabs { tabs: vec![tab("a", "First")], active: Some("a".into()) }), tx));
+        let _ = rt.state.core.sent();
+        rt.update(commands::new_session);
+        let sent = rt.state.core.sent();
+        let saved = sent.iter().find(|m| m["type"] == "tabs.save").expect("the new tab is saved");
+        assert_eq!(saved["tabs"][0]["project"], "/code/a");
     }
 
     #[test]
