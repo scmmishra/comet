@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test"
 import { chmodSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { branchBase, capture, captureWithin, changesSince, checkpointChanges, headTree, releaseCheckpoints, snapshot } from "./checkpoints"
+import { branchBase, capture, captureWithin, changesSince, checkpointChanges, headTree, releaseCheckpoints, snapshot, uncommittedCounts } from "./checkpoints"
 import { gitRepo, tempFolder } from "./test-support"
 
 test("reports what changed since a snapshot, new and deleted files included", async () => {
   const repo = gitRepo({ "a.txt": "one\ntwo\n", "old.txt": "gone\n" })
-  const base = await snapshot(repo.dir)
+  const base = (await snapshot(repo.dir))?.tree
   repo.write("a.txt", "one\nthree\n")
   repo.write("new.txt", "hello\n")
   rmSync(join(repo.dir, "old.txt"))
@@ -22,7 +22,7 @@ test("reports what changed since a snapshot, new and deleted files included", as
 
 test("reports a renamed file under its new path", async () => {
   const repo = gitRepo({ "src/old-name.ts": "export const a = 1\n".repeat(20) })
-  const base = await snapshot(repo.dir)
+  const base = (await snapshot(repo.dir))?.tree
   repo.git("mv", "src/old-name.ts", "src/new-name.ts")
   const [change] = await changesSince(repo.dir, async () => base)
   expect(change).toMatchObject({ path: "src/new-name.ts", status: "renamed" })
@@ -40,7 +40,7 @@ test("leaves the user's index alone", async () => {
 
 test("has no changes when nothing moved", async () => {
   const repo = gitRepo({ "a.txt": "one\n" })
-  const base = await snapshot(repo.dir)
+  const base = (await snapshot(repo.dir))?.tree
   expect(await changesSince(repo.dir, async () => base)).toEqual([])
 })
 
@@ -130,7 +130,7 @@ test("sees a same-size edit made in the second the user's index was written", as
   // Each round commits, which writes the index, then at once makes an edit of the same size.
   for (let round = 0; round < 5; round++) {
     const { dir, write } = gitRepo({ "a.ts": "one\n" })
-    const base = await snapshot(dir)
+    const base = (await snapshot(dir))?.tree
     write("a.ts", "two\n")
     expect(paths(await changesSince(dir, async () => base))).toEqual(["a.ts"])
   }
@@ -173,7 +173,7 @@ test("keeps checkpoints from git gc under this Comet's refs, and lets go of thos
 
 test("reads paths Git would quote or split", async () => {
   const repo = gitRepo({ "x b/café.ts": "one\n" })
-  const base = await snapshot(repo.dir)
+  const base = (await snapshot(repo.dir))?.tree
   repo.write("x b/café.ts", "changed\n")
   const [change] = await changesSince(repo.dir, async () => base)
   expect(change).toMatchObject({ path: "x b/café.ts", additions: 1, deletions: 1 })
@@ -183,7 +183,7 @@ test("reads paths Git would quote or split", async () => {
 test("reads the same patch whatever the user's diff settings", async () => {
   const repo = gitRepo({ "a.ts": "one\n\nthree\n" })
   for (const [key, value] of [["diff.noprefix", "true"], ["diff.mnemonicPrefix", "true"], ["diff.suppressBlankEmpty", "true"], ["diff.relative", "true"], ["color.diff", "always"]]) repo.git("config", key!, value!)
-  const base = await snapshot(repo.dir)
+  const base = (await snapshot(repo.dir))?.tree
   repo.write("a.ts", "one\n\n3\n")
   const [change] = await changesSince(repo.dir, async () => base)
   expect(change).toMatchObject({ path: "a.ts", additions: 1, deletions: 1 })
@@ -197,7 +197,7 @@ test("lists a changed submodule even when the user asks diffs for its log", asyn
   repo.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", inner.dir, "vendor")
   repo.git("commit", "-q", "-m", "add submodule")
   repo.git("config", "diff.submodule", "log")
-  const base = await snapshot(repo.dir)
+  const base = (await snapshot(repo.dir))?.tree
   inner.write("lib.ts", "two\n")
   inner.git("commit", "-qam", "two")
   Bun.spawnSync(["git", "pull", "-q"], { cwd: join(repo.dir, "vendor") })
@@ -218,7 +218,7 @@ test("a project in a subfolder of a repo shows only its own files", async () => 
 
 test("names a path that holds a tab, and gives quoted paths their patch and status", async () => {
   const repo = gitRepo({ 'q"uote.txt': "one\n", "back\\slash.txt": "gone\n" })
-  const base = await snapshot(repo.dir)
+  const base = (await snapshot(repo.dir))?.tree
   repo.write("a\tb.txt", "tab\n")
   repo.write('q"uote.txt', "two\n")
   rmSync(join(repo.dir, "back\\slash.txt"))
@@ -238,7 +238,7 @@ test("gives a file that changed type both halves of its patch, and the next file
   symlinkSync("target", join(repo.dir, "link"))
   repo.git("add", "link")
   repo.git("commit", "-qm", "link")
-  const base = await snapshot(repo.dir)
+  const base = (await snapshot(repo.dir))?.tree
   rmSync(join(repo.dir, "link"))
   repo.write("link", "now a file\n")
   repo.write("z.txt", "two\n")
@@ -251,7 +251,7 @@ test("gives a file that changed type both halves of its patch, and the next file
 
 test("keeps a patch whole when the file holds a lone carriage return before a patch header's words", async () => {
   const repo = gitRepo({ "a.txt": "one\n", "b.txt": "one\n" })
-  const base = await snapshot(repo.dir)
+  const base = (await snapshot(repo.dir))?.tree
   repo.write("a.txt", "two\rdiff --git a/x b/x\u2028diff --git a/y b/y\n")
   repo.write("b.txt", "b two\n")
   const [a, b] = await changesSince(repo.dir, async () => base)
@@ -262,7 +262,7 @@ test("keeps a patch whole when the file holds a lone carriage return before a pa
 
 test("a file past the patch's byte limit keeps its status, with no patch", async () => {
   const repo = gitRepo({ "keep.txt": "one\n" })
-  const base = await snapshot(repo.dir)
+  const base = (await snapshot(repo.dir))?.tree
   repo.write("a-large.txt", ("y".repeat(99) + "\n").repeat(110_000))
   repo.write("z-new.txt", "new\n")
   const changes = await changesSince(repo.dir, async () => base)
@@ -295,7 +295,7 @@ test("sees edits to files the user marked assume-unchanged or skip-worktree, and
   const repo = gitRepo({ "assumed.txt": "one\n", "skipped.txt": "one\n", "sparse.txt": "one\n" })
   repo.git("update-index", "--assume-unchanged", "assumed.txt")
   repo.git("update-index", "--skip-worktree", "skipped.txt", "sparse.txt")
-  const base = await snapshot(repo.dir)
+  const base = (await snapshot(repo.dir))?.tree
   repo.write("assumed.txt", "two\n")
   repo.write("skipped.txt", "two\n")
   rmSync(join(repo.dir, "sparse.txt"))
@@ -347,4 +347,67 @@ test("a capture in a repo with no commits has no parent, and one from a subfolde
   const inApp = (await capture(join(repo.dir, "app")))!
   expect(repo.git("log", "--format=%P", "-1", inApp)).toBe(repo.git("rev-parse", "HEAD"))
   expect(repo.git("ls-tree", "-r", "--name-only", inApp)).toBe("app/a.ts\napp/new.ts\nother.ts")
+})
+
+/** Makes a repo in `dir` with no commit, which Git cannot add to another repo. */
+const emptyRepo = (dir: string) => Bun.spawnSync(["git", "init", "-q", dir])
+
+test("records a CRLF file that core.safecrlf refuses", async () => {
+  const { dir, git, write } = gitRepo({ "a.txt": "one\n" })
+  git("config", "core.safecrlf", "true")
+  git("config", "core.autocrlf", "input")
+  const from = (await capture(dir))!
+  write("windows.txt", "one\r\n")
+  expect(paths(await checkpointChanges(dir, from, (await capture(dir))!))).toEqual(["windows.txt"])
+})
+
+test("leaves out an unreadable file and a repo with no commits, and records every other file", async () => {
+  const { dir, write } = gitRepo({ "app/a.txt": "one\n" })
+  write("app/secret.txt", "secret\n")
+  chmodSync(join(dir, "app", "secret.txt"), 0)
+  emptyRepo(join(dir, "app", "nested"))
+  for (const project of [dir, join(dir, "app")]) {
+    const from = (await capture(project))!
+    write("app/a.txt", `from ${project}\n`)
+    write("app/new.txt", `from ${project}\n`)
+    expect(paths(await checkpointChanges(project, from, (await capture(project))!))).toEqual(["app/a.txt", "app/new.txt"])
+    expect(paths(await changesSince(project, headTree))).toEqual(["app/a.txt", "app/new.txt"])
+  }
+  expect(await uncommittedCounts(dir)).toEqual({ files: 2, additions: 2, deletions: 1 })
+})
+
+test("a file that could not be read in one of two checkpoints is in no list of what changed between them", async () => {
+  const { dir, write, git } = gitRepo({ "tracked.txt": "one\n", "other.txt": "one\n" })
+  git("switch", "-q", "-c", "feature")
+  write("tracked.txt", "edited\n")
+  write("né\nw.txt", "new\n")
+  write("became-repo/a.txt", "new\n")
+  const before = (await capture(dir))!
+  for (const name of ["tracked.txt", "né\nw.txt"]) chmodSync(join(dir, name), 0)
+  emptyRepo(join(dir, "became-repo"))
+  rmSync(join(dir, "became-repo", "a.txt"))
+  write("other.txt", "edited\n")
+  // A new file with the same text would read as the unreadable one, renamed.
+  write("copy.txt", "new\n")
+  const during = (await capture(dir))!
+  expect(paths(await checkpointChanges(dir, before, during))).toEqual(["copy.txt", "other.txt"])
+  expect(paths(await changesSince(dir, async () => `${before}^{tree}`))).toEqual(["copy.txt", "other.txt"])
+  // The list is the same once HEAD has moved.
+  git("add", "other.txt")
+  git("commit", "-qm", "other")
+  expect(paths(await checkpointChanges(dir, before, (await capture(dir))!))).toEqual(["copy.txt", "other.txt"])
+  for (const name of ["tracked.txt", "né\nw.txt"]) chmodSync(join(dir, name), 0o644)
+  write("other.txt", "again\n")
+  expect(paths(await checkpointChanges(dir, during, (await capture(dir))!))).toEqual(["other.txt"])
+  expect(readFileSync(join(dir, "né\nw.txt"), "utf8")).toBe("new\n")
+})
+
+test("a snapshot that Git fails in a repo says why, so it never reads as no changes", async () => {
+  const repo = gitRepo({ "a.txt": "one\n" })
+  writeFileSync(join(repo.dir, ".git", "index"), "not an index")
+  await expect(changesSince(repo.dir, headTree)).rejects.toThrow("index file")
+  await expect(uncommittedCounts(repo.dir)).rejects.toThrow("index file")
+  const plain = tempFolder("plain")
+  expect(await changesSince(plain, headTree)).toEqual([])
+  expect(await uncommittedCounts(plain)).toBeUndefined()
 })

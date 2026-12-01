@@ -291,8 +291,8 @@ export interface Space {
   readonly worktree?: { readonly main: string }
   /** Commits ahead of and behind the upstream branch, when there is one. */
   readonly upstream?: { readonly ahead: number; readonly behind: number }
-  /** Uncommitted changes in the project's folder against HEAD, as Review's uncommitted scope counts them: new files and their lines included. */
-  readonly changes: { readonly files: number; readonly additions: number; readonly deletions: number }
+  /** Uncommitted changes in the project's folder against HEAD, as Review's uncommitted scope counts them: new files and their lines included. Absent when Git could not say. */
+  readonly changes?: { readonly files: number; readonly additions: number; readonly deletions: number }
   /** The branch's pull request, when `gh` finds one. */
   readonly pr?: {
     readonly number: number

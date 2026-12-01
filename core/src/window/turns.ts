@@ -15,6 +15,9 @@ export class Turns {
   /** Each tab's last turn being ended. Review waits for it, so it reads the checkpoint the turn ends on. */
   private readonly ends = new Map<string, Promise<void>>()
 
+  /** Why the last turn of a tab's thread has no checkpoint, so Review never shows an earlier turn in its place. */
+  private readonly failures = new Map<string, { readonly why: string; readonly current: () => boolean }>()
+
   readonly handlers: Handlers<"review.get"> = {
     "review.get": async ({ tabId, scope }, reply) => {
       if (!REVIEW_SCOPES.includes(scope)) throw new Error(`Review has no scope called “${scope}”.`)
@@ -72,11 +75,17 @@ export class Turns {
     const tab = this.store.findTab(tabId)
     if (!tab) return
     // A Git failure leaves the turn with no list of changes, so the user is told why.
+    const still = this.store.watch(tabId)
     const to = await capture(tab.project).catch((error) => {
-      if (current()) this.broadcast({ type: "error", message: `Comet could not record what the turn in “${tab.title}” changed`, detail: errorMessage(error) })
+      if (!current()) return undefined
+      this.broadcast({ type: "error", message: `Comet could not record what the turn in “${tab.title}” changed`, detail: errorMessage(error) })
+      // A rewind starts the thread from a checkpoint of its own.
+      const { turnTo } = this.store.thread(tabId)
+      this.failures.set(tabId, { why: errorMessage(error), current: () => still() && this.store.thread(tabId).turnTo === turnTo })
       return undefined
     })
     if (!to || !current()) return
+    this.failures.delete(tabId)
     const from = this.store.thread(tabId).turnTo ?? this.store.thread(tabId).threadStart
     this.store.updateThread(tabId, { turnTo: to, ...(from ? { turnFrom: from } : { threadStart: to }) })
     await this.recordBranch(tabId)
@@ -123,6 +132,8 @@ export class Turns {
       })
     if (scope === "thread" || scope === "turn") {
       await this.ends.get(tabId)
+      const failure = this.failures.get(tabId)
+      if (failure?.current()) throw new Error(`Review could not read the changes. ${failure.why}`)
       const thread = this.store.thread(tabId)
       const from = scope === "thread" ? thread.threadStart : thread.turnFrom
       return from && thread.turnTo ? read(checkpointChanges(project, from, thread.turnTo)) : []
@@ -132,6 +143,7 @@ export class Turns {
 
   forget(tabId: string) {
     this.ends.delete(tabId)
+    this.failures.delete(tabId)
   }
 }
 

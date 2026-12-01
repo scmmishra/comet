@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync, utimesSync } f
 import { tmpdir } from "node:os"
 import { isAbsolute, join } from "node:path"
 import { instanceName } from "./data-files"
-import { git } from "./git"
+import { git, GitError } from "./git"
 
 /**
  * Checkpoints of the working tree, so Comet can show what a turn or a thread changed, after T3 Code. A
@@ -18,6 +18,9 @@ const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 /** Who checkpoint commits name as their author, so they never need the user's identity. */
 const CHECKPOINT_AUTHOR = { GIT_AUTHOR_NAME: "Comet", GIT_AUTHOR_EMAIL: "comet@localhost", GIT_COMMITTER_NAME: "Comet", GIT_COMMITTER_EMAIL: "comet@localhost" }
+
+/** The first line of a checkpoint commit's message. */
+const CHECKPOINT_TITLE = "Comet checkpoint"
 
 /** The most Comet reads of one diff, after T3 Code. A longer file list fails, and a longer patch is cut. */
 const MAX_DIFF_BYTES = 10_000_000
@@ -35,20 +38,36 @@ const STATUS_OF: Readonly<Record<string, FileChange["status"]>> = { A: "added", 
 /** How Git diffs two trees for Comet: renames found, and no external diff tools or text conversion. */
 const DIFF_FLAGS = ["-M", "--no-ext-diff", "--no-textconv", "--submodule=short"]
 
-/** The tree of the project's folder as it is now, or undefined outside a Git repo or when Git fails. */
-export async function snapshot(dir: string): Promise<string | undefined> {
-  try {
-    return await snapshotTree(dir, (await git(dir, ["rev-parse", "--git-path", "index"])).trim())
-  } catch {
-    return undefined
-  }
+/** The exit code of a `git add --ignore-errors` that left files out. */
+const LEFT_FILES_OUT = 1
+
+/** The project's folder at one moment. */
+interface Snapshot {
+  readonly tree: string
+  /**
+   * The paths Git could not record, such as an unreadable file or a repo with no commits, from the repo's
+   * root. The tree holds none of a new one, and an older version of a tracked one, so no diff may compare them.
+   */
+  readonly skipped: readonly string[]
+}
+
+/** The project's folder as it is now, or undefined outside a Git repo. It throws when Git fails in a repo. */
+export async function snapshot(dir: string): Promise<Snapshot | undefined> {
+  const index = await userIndex(dir)
+  return index === undefined ? undefined : takeSnapshot(dir, index)
+}
+
+/** The user's index as Git names it from `dir`. Undefined outside a working tree. */
+async function userIndex(dir: string): Promise<string | undefined> {
+  const [inWorkTree, index] = await git(dir, ["rev-parse", "--is-inside-work-tree", "--git-path", "index"]).then((out) => out.trim().split("\n"), () => [])
+  return inWorkTree === "true" && index ? index : undefined
 }
 
 /**
- * The tree of the project's folder as it is now, built from a copy of `userIndex`, the user's index as Git
- * names it from `dir`. It throws with Git's message when Git fails.
+ * The project's folder as it is now, built from a copy of `original`, the user's index as Git names it from
+ * `dir`. It throws with Git's message when Git fails.
  */
-async function snapshotTree(dir: string, userIndex: string): Promise<string> {
+async function takeSnapshot(dir: string, original: string): Promise<Snapshot> {
   const scratch = mkdtempSync(join(tmpdir(), "comet-index-"))
   const index = join(scratch, "index")
   const env = { GIT_INDEX_FILE: index }
@@ -57,7 +76,7 @@ async function snapshotTree(dir: string, userIndex: string): Promise<string> {
     // Without one, as in a repo with no commits, the snapshot starts empty.
     let copied = false
     try {
-      const source = isAbsolute(userIndex) ? userIndex : join(dir, userIndex)
+      const source = isAbsolute(original) ? original : join(dir, original)
       copyFileSync(source, index)
       // Git trusts a file's cached stat when the file is older than the index. A copy is newer than its
       // source, so a same-size edit made in the second the user's index was written would look unchanged.
@@ -70,11 +89,33 @@ async function snapshotTree(dir: string, userIndex: string): Promise<string> {
     }
     // A copy that keeps its bits still snapshots every other file, so a failure here is not a reason to start empty.
     if (copied) await unhide(dir, env).catch(() => undefined)
-    await git(dir, ["add", "-A", "--", "."], { env })
-    return (await git(dir, ["write-tree"], { env })).trim()
+    const skipped = await addAll(dir, env)
+    return { tree: (await git(dir, ["write-tree"], { env })).trim(), skipped }
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
+}
+
+/**
+ * Adds every file to a copied index, and returns the paths Git could not add. One such file fails the whole
+ * add, so the add then runs again without them, after T3 Code.
+ */
+async function addAll(dir: string, env: Record<string, string>): Promise<string[]> {
+  // With safecrlf, Git refuses a file whose line endings it would change. A snapshot changes no file.
+  const add = (...flags: string[]) => git(dir, ["-c", "core.safecrlf=false", "add", "-A", ...flags, "--", "."], { env })
+  try {
+    await add()
+    return []
+  } catch (error) {
+    // A git that ran out of time would only do so again.
+    if (!(error instanceof GitError)) throw error
+  }
+  await add("--ignore-errors").catch((error) => {
+    if (!(error instanceof GitError) || error.code !== LEFT_FILES_OUT) throw error
+  })
+  // What still differs from the index, or is not in it, is what the add left out. Git lists a repo with a slash.
+  const left = await git(dir, ["ls-files", "-z", "--full-name", "--modified", "--others", "--exclude-standard"], { env })
+  return [...new Set(left.split("\0").filter(Boolean).map((path) => path.replace(/\/$/, "")))]
 }
 
 /**
@@ -129,19 +170,19 @@ const refPrefix = () => `refs/comet/${instanceName()}/checkpoints/`
 /**
  * Takes a checkpoint of the project and returns its commit, or undefined outside a Git repo. The commit
  * holds a snapshot, its parent is HEAD at the time and its date is when it was taken, so it records
- * where history stood. A ref keeps it from `git gc`. It throws when Git fails in a repo, after T3 Code:
+ * where history stood. Its message lists the paths the snapshot skipped. A ref keeps it from `git gc`. It throws when Git fails in a repo, after T3 Code:
  * a failure is not a sign that the project has no repo.
  */
 export async function capture(dir: string): Promise<string | undefined> {
   // Both run at once. A repo with no commits has no HEAD and fails the second, so HEAD needs a call of its own.
-  const [where, head] = await Promise.all([
-    git(dir, ["rev-parse", "--is-inside-work-tree", "--git-path", "index"]).then((out) => out.trim().split("\n"), () => []),
+  const [index, head] = await Promise.all([
+    userIndex(dir),
     git(dir, ["rev-parse", "--verify", "--quiet", "HEAD"]).then((out) => out.trim(), () => ""),
   ])
-  const [inWorkTree, userIndex] = where
-  if (inWorkTree !== "true" || !userIndex) return undefined
-  const tree = await snapshotTree(dir, userIndex)
-  const commit = (await git(dir, ["commit-tree", tree, ...(head ? ["-p", head] : []), "-m", "Comet checkpoint"], { env: CHECKPOINT_AUTHOR })).trim()
+  if (index === undefined) return undefined
+  const { tree, skipped } = await takeSnapshot(dir, index)
+  const message = skipped.length ? `${CHECKPOINT_TITLE}\n\n${JSON.stringify(skipped)}` : CHECKPOINT_TITLE
+  const commit = (await git(dir, ["commit-tree", tree, ...(head ? ["-p", head] : []), "-F", "-"], { env: CHECKPOINT_AUTHOR, input: message })).trim()
   await git(dir, ["update-ref", `${refPrefix()}${commit}`, commit])
   return commit
 }
@@ -185,10 +226,14 @@ async function keepCheckpoints(dir: string, keep: ReadonlySet<string>): Promise<
  * commits touch. Only the files the work in between could have written stay, after T3 Code.
  */
 export async function checkpointChanges(dir: string, from: string, to: string): Promise<FileChange[]> {
-  const [fromInfo, toInfo] = (await git(dir, ["log", "--no-walk=unsorted", "--format=%P %ct", from, to])).trimEnd().split("\n")
-  const [startHead = "", startedAt = ""] = (fromInfo ?? "").split(" ")
-  const [endHead = ""] = (toInfo ?? "").split(" ")
-  const files = await treeChanges(dir, `${from}^{tree}`, `${to}^{tree}`)
+  const log = await git(dir, ["log", "--no-walk=unsorted", "-z", "--format=%P %ct%n%b", from, to])
+  const [first, last] = log.split("\0").map((entry) => {
+    const [info = "", body = ""] = entry.split("\n")
+    const [head = "", at = ""] = info.split(" ")
+    return { head, at, skipped: body ? (JSON.parse(body) as string[]) : [] }
+  })
+  const [startHead, startedAt, endHead] = [first?.head ?? "", first?.at ?? "", last?.head ?? ""]
+  const files = await treeChanges(dir, `${from}^{tree}`, `${to}^{tree}`, [...(first?.skipped ?? []), ...(last?.skipped ?? [])])
   if (!startHead || !endHead || startHead === endHead) return files.map(withoutPreviousPath)
   // A failed read keeps no file: an empty summary is better than one listing a whole branch.
   const written = await writtenPaths(dir, { from, startHead, startedAt, to, endHead }).catch(() => new Set<string>())
@@ -224,22 +269,22 @@ const withoutPreviousPath = ({ previousPath: _previous, ...file }: TreeChange): 
 
 /**
  * What changed between the tree `readBase` gives and the working tree now. The base and the snapshot are
- * read at once. No base, as outside a Git repo, gives no changes.
+ * read at once. No base, as outside a Git repo, gives no changes. It throws when Git fails in a repo.
  */
 export async function changesSince(dir: string, readBase: (dir: string) => Promise<string | undefined>): Promise<FileChange[]> {
   const [base, current] = await Promise.all([readBase(dir), snapshot(dir)])
-  if (!base || !current || current === base) return []
-  return (await treeChanges(dir, base, current)).map(withoutPreviousPath)
+  if (!base || !current || current.tree === base) return []
+  return (await treeChanges(dir, base, current.tree, current.skipped)).map(withoutPreviousPath)
 }
 
 /**
  * How many files and lines changed since the last commit, as Review's uncommitted scope counts them: the
- * project's folder only, new files and their lines included. Undefined outside a Git repo.
+ * project's folder only, new files and their lines included. Undefined outside a Git repo. It throws when Git fails in a repo.
  */
 export async function uncommittedCounts(dir: string): Promise<{ files: number; additions: number; deletions: number } | undefined> {
   const [base, current] = await Promise.all([headTree(dir), snapshot(dir)])
   if (!base || !current) return undefined
-  const entries = base === current ? [] : await diffEntries(dir, base, current)
+  const entries = base === current.tree ? [] : await diffEntries(dir, base, current.tree, current.skipped)
   return { files: entries.length, additions: entries.reduce((sum, entry) => sum + entry.additions, 0), deletions: entries.reduce((sum, entry) => sum + entry.deletions, 0) }
 }
 
@@ -256,10 +301,10 @@ type DiffEntry = Omit<TreeChange, "patch"> & {
  * Each file in the project's folder that differs between two trees, with its counts and its patch. A
  * submodule shows as one line of commits, so its entry keeps its `diff --git` header.
  */
-async function treeChanges(dir: string, from: string, to: string): Promise<TreeChange[]> {
+async function treeChanges(dir: string, from: string, to: string, skipped: readonly string[]): Promise<TreeChange[]> {
   const [entries, patch] = await Promise.all([
-    diffEntries(dir, from, to),
-    git(dir, [...GIT_DEFAULTS, "diff", "--no-color", ...DIFF_FLAGS, "--src-prefix=a/", "--dst-prefix=b/", from, to, "--", "."], { maxBytes: MAX_DIFF_BYTES, overflow: "truncate" }),
+    diffEntries(dir, from, to, skipped),
+    git(dir, [...GIT_DEFAULTS, "diff", "--no-color", ...DIFF_FLAGS, "--src-prefix=a/", "--dst-prefix=b/", from, to, "--", ...comparable(skipped)], { maxBytes: MAX_DIFF_BYTES, overflow: "truncate" }),
   ])
   // Git prints each file's patch in the order it lists the files. A patch header quotes a path that holds a
   // tab, a newline, a quote or a backslash, so the patches are matched to the files by position, not by path.
@@ -275,9 +320,12 @@ async function treeChanges(dir: string, from: string, to: string): Promise<TreeC
 }
 
 /** Each file in the project's folder that differs between two trees, with its status, paths and counts. */
-async function diffEntries(dir: string, from: string, to: string): Promise<DiffEntry[]> {
-  return parseDiff(await git(dir, [...GIT_DEFAULTS, "diff", "--raw", "--numstat", "-z", ...DIFF_FLAGS, from, to, "--", "."], { maxBytes: MAX_DIFF_BYTES }))
+async function diffEntries(dir: string, from: string, to: string, skipped: readonly string[]): Promise<DiffEntry[]> {
+  return parseDiff(await git(dir, [...GIT_DEFAULTS, "diff", "--raw", "--numstat", "-z", ...DIFF_FLAGS, from, to, "--", ...comparable(skipped)], { maxBytes: MAX_DIFF_BYTES }))
 }
+
+/** The paths a diff compares: the project's folder, without what a snapshot skipped. */
+const comparable = (skipped: readonly string[]) => [".", ...skipped.map((path) => `:(top,exclude,literal)${path}`)]
 
 /**
  * `git diff --raw --numstat -z`: each file's raw entry, then each file's counts, in the same order. A raw

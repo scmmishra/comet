@@ -30,7 +30,7 @@ export async function readSpace(dir: string): Promise<Space | null> {
     branch: branch || (sha ? `detached at ${sha}` : "no commits yet"),
     ...(main !== dir ? { worktree: { main } } : {}),
     ...(counts ? { upstream: parseCounts(counts) } : {}),
-    changes: changes ?? { files: 0, additions: 0, deletions: 0 },
+    ...(changes ? { changes } : {}),
     ...(pr ? { pr } : {}),
   }
 }

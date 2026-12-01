@@ -27,6 +27,16 @@ export interface GitOptions {
   readonly timeoutMs?: number
 }
 
+/** Git ran and failed. `code` is its exit code. */
+export class GitError extends Error {
+  constructor(
+    message: string,
+    readonly code: number,
+  ) {
+    super(message)
+  }
+}
+
 /** Ends output cut at its cap. */
 export const TRUNCATED = "\n\n[truncated]"
 
@@ -39,18 +49,20 @@ export async function git(dir: string, args: readonly string[], options: GitOpti
   const timeout = options.timeoutMs ?? TIMEOUT_MS
   const child = spawn([await gitBinary(), ...args], { cwd: dir, stdin, stdout: "pipe", stderr: "pipe", env: gitEnv(options.env), timeout })
   const started = Date.now()
+  // Settings come before the command's name.
+  const command = args.find((arg, index) => arg !== "-c" && args[index - 1] !== "-c")
   const [output, errors] = [new CappedRead(child.stdout, options.maxBytes), new CappedRead(child.stderr, MAX_ERROR_BYTES)]
   const code = await child.exited
   await Promise.race([Promise.all([output.done, errors.done]), Bun.sleep(PIPE_GRACE_MS)])
   output.stop()
   errors.stop()
   if (output.overflowed) {
-    if (options.overflow !== "truncate") throw new Error(`git ${args[0]} printed more than ${options.maxBytes} bytes.`)
+    if (options.overflow !== "truncate") throw new Error(`git ${command} printed more than ${options.maxBytes} bytes.`)
     return output.text() + TRUNCATED
   }
-  if (child.signalCode && Date.now() - started >= timeout) throw new Error(`git ${args[0]} took longer than ${timeout / 1000} s.`)
-  if (child.signalCode) throw new Error(`git ${args[0]} was stopped by ${child.signalCode}.`)
-  if (code !== 0) throw new Error(`git ${args[0]} failed: ${errors.text().trim()}`)
+  if (child.signalCode && Date.now() - started >= timeout) throw new Error(`git ${command} took longer than ${timeout / 1000} s.`)
+  if (child.signalCode) throw new Error(`git ${command} was stopped by ${child.signalCode}.`)
+  if (code !== 0) throw new GitError(`git ${command} failed: ${errors.text().trim()}`, code)
   return output.text()
 }
 

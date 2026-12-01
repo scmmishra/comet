@@ -37,6 +37,14 @@ test("counts a binary file without lines", async () => {
   expect((await readSpace(repo.dir))?.changes).toEqual({ files: 1, additions: 0, deletions: 0 })
 })
 
+test("has no count of changes when Git cannot say", async () => {
+  const repo = gitRepo({ "a.txt": "one\n" })
+  await Bun.write(join(repo.dir, ".git", "index"), "not an index")
+  const space = await readSpace(repo.dir)
+  expect(space?.branch).toBe("main")
+  expect(space?.changes).toBeUndefined()
+})
+
 test("is null outside a repo", async () => {
   expect(await readSpace(tempFolder("plain"))).toBeNull()
 })

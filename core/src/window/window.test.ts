@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test"
 import type { ClientMessage, CoreMessage, TabInfo } from "@comet/protocol"
-import { existsSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { fakeAgent, gitRepo, tempFolder, until } from "../test-support"
 import { Agents } from "../agents/registry"
@@ -1535,4 +1535,42 @@ test("a first message goes out in its new worktree when only the repo's hook fai
   expect(agent.calls).toEqual(["send Go"])
   expect(agent.sessions[0]!.dir).toBe(moved()!.project)
   expect(sent.filter((message) => message.type === "error").map((message) => message.detail)).toEqual([expect.stringContaining("no luck")])
+})
+
+test("a rewind that restores files leaves alone what the checkpoints left out", async () => {
+  const repo = gitRepo({ "a.txt": "one\n" })
+  const { window, claude } = openWithAgents({ tabs: [tab("a", repo.dir)], threads: {}, recent: [] })
+  const [secret, inNested] = [join(repo.dir, "secret.txt"), join(repo.dir, "nested", "draft.txt")]
+  writeFileSync(secret, "secret\n")
+  chmodSync(secret, 0)
+  Bun.spawnSync(["git", "init", "-q", join(repo.dir, "nested")])
+  writeFileSync(inNested, "draft\n")
+  const index = () => readFileSync(join(repo.dir, ".git", "index"), "hex")
+  await send(window, "a", "Go")
+  const before = index()
+  writeFileSync(join(repo.dir, "a.txt"), "two\n")
+  claude.sessions[0]!.finish()
+  expect((await review(window, "a", "turn")).map((file) => file.path)).toEqual(["a.txt"])
+  await ask(window, { type: "thread.rewind", tabId: "a", messageId: "u1", restoreFiles: true })
+  expect(claude.calls).toContain("restore u1")
+  expect(statSync(secret).mode & 0o777).toBe(0)
+  chmodSync(secret, 0o644)
+  // The files go back through the agent alone. Comet's checkpoints are only read.
+  expect([secret, inNested, join(repo.dir, "a.txt")].map((file) => readFileSync(file, "utf8"))).toEqual(["secret\n", "draft\n", "two\n"])
+  expect(index()).toBe(before)
+})
+
+test("Review says why the last turn has no changes to show when Git could not record it", async () => {
+  const repo = gitRepo({ "a.txt": "one\n" })
+  const { window, claude } = openWithAgents({ tabs: [tab("a", repo.dir)], threads: {}, recent: [] })
+  await send(window, "a", "Go")
+  const index = readFileSync(join(repo.dir, ".git", "index"))
+  writeFileSync(join(repo.dir, ".git", "index"), "not an index")
+  writeFileSync(join(repo.dir, "a.txt"), "two\n")
+  claude.sessions[0]!.finish()
+  for (const scope of ["turn", "thread", "git"] as const) await expect(review(window, "a", scope)).rejects.toThrow("Review could not read the changes. git add failed")
+  writeFileSync(join(repo.dir, ".git", "index"), index)
+  await send(window, "a", "Again")
+  claude.sessions[0]!.finish()
+  expect((await review(window, "a", "turn")).map((file) => file.path)).toEqual(["a.txt"])
 })
