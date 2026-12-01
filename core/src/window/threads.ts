@@ -6,7 +6,7 @@ import { CHECKOUT_TIMEOUT_MS, git } from "../git"
 import { isProjectFolder } from "../project-path"
 import { listWorktrees, mainCheckout, samePath } from "../worktrees"
 import type { SessionHooks, Sessions } from "./sessions"
-import { held, startedOver, threadRef } from "./state"
+import { startedOver, threadRef } from "./state"
 import type { Store } from "./store"
 import type { Transcripts } from "./transcripts"
 
@@ -40,7 +40,7 @@ export class Threads {
     // An agent Comet does not run is refused before the tab's own session closes.
     this.hooks.agents.get(agent)
     this.sessions.close(tabId)
-    const { key: _, ...waits } = held(startedOver(this.store.thread(tabId)))
+    const { key: _, ...waits } = startedOver(this.store.thread(tabId))
     this.store.setThread(tabId, { ...waits, sessionId: threadId, agent })
     await this.transcripts.show(tabId, reply)
   }

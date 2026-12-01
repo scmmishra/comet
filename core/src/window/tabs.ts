@@ -3,7 +3,7 @@ import type { Handlers, Send } from "../handlers"
 import { isProjectFolder, notAFolder } from "../project-path"
 import { isInside, removeWorktree, requireRemovable, worktreeLosses } from "../worktrees"
 import type { Sessions } from "./sessions"
-import { held, keyedId, paneWidths, type ClosedTab } from "./state"
+import { keyedId, paneWidths, type ClosedTab } from "./state"
 import type { Store } from "./store"
 import type { WindowTerminals } from "./terminals"
 import type { Transcripts } from "./transcripts"
@@ -78,10 +78,13 @@ export class Tabs {
    * Takes the app's tabs. A tab it knows stays in the folder it is in. A new tab whose folder is not there
    * is left out, and the app hears of it and goes back to the tabs that were saved. A tab that opened a
    * folder makes it the most recent. A tab that changed its agent starts its session there. A tab that
-   * closed ends its session and its shells. A tab that was closed and is listed again takes its thread and
-   * layout back. A thread keeps the agent it started on, whatever its tab says later.
+   * closed ends its shells and its session, which first hands its thread the messages it never read. A tab
+   * that was closed and is listed again takes its thread and layout back. A thread keeps the agent it started
+   * on, whatever its tab says later.
    */
   private save(listed: readonly TabInfo[], front: string | undefined, reply: Send) {
+    const kept = new Set(listed.map((tab) => tab.id))
+    for (const tab of this.store.saved.tabs) if (!kept.has(tab.id)) this.sessions.close(tab.id)
     const { saved } = this.store
     const before = new Map(saved.tabs.map((tab) => [tab.id, tab]))
     const known = new Map([...saved.closed.map(({ tab }) => [tab.id, tab] as const), ...before])
@@ -90,7 +93,7 @@ export class Tabs {
     const tabs = placed.filter((tab) => !refused.includes(tab))
     const active = refused.some((tab) => tab.id === front) ? saved.active : front
     const now = new Set(tabs.map((tab) => tab.id))
-    const closing = saved.tabs.flatMap((tab, index): ClosedTab[] => (now.has(tab.id) ? [] : [{ tab, index, thread: saved.threads[tab.id] && held(saved.threads[tab.id]!), layout: saved.layouts[tab.id] }]))
+    const closing = saved.tabs.flatMap((tab, index): ClosedTab[] => (now.has(tab.id) ? [] : [{ tab, index, thread: saved.threads[tab.id], layout: saved.layouts[tab.id] }]))
     const back = saved.closed.filter(({ tab }) => now.has(tab.id) && !before.has(tab.id))
     const listedOf = <T>(byTab: Readonly<Record<string, T>>) => Object.fromEntries(Object.entries(byTab).filter(([id]) => now.has(id)))
     const threads = listedOf(saved.threads)
@@ -114,7 +117,6 @@ export class Tabs {
       else if (old && !sameRunSettings(old, tab)) this.sessions.configure(tab)
     }
     for (const { tab } of closing) {
-      this.sessions.close(tab.id)
       this.turns.forget(tab.id)
       this.hooks.tabClosed(tab.id)
     }

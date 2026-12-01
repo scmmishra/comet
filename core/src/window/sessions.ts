@@ -41,6 +41,8 @@ interface Live {
   readonly tools: SessionTools
   /** Where the thread moves once a turn ends, as its agent asked: another checkout of its repo. */
   move?: string
+  /** Set as the session closes. What it hands back then is held, since no turn's end sends it. */
+  closing?: boolean
 }
 
 /** A message for a tab's agent. One with an id waits in the queue, and leaves it as it goes out. */
@@ -56,18 +58,18 @@ interface Message {
 interface Starting extends Message {
   /** Whether the thread's worktree is still to be made. */
   newWorktree?: boolean
-  /** Set once the user took the message off the queue. */
-  removed?: boolean
+  /** Set once the user removed the message from the queue, or got it back as its thread left the tab. */
+  settled?: "removed" | "returned"
 }
 
 /**
  * Why a message did not reach its agent, so the user gets it back. `cause` is what the user is told. With
- * `settled`, there is nothing to give back: the message still waits in its queue, or the user removed it.
+ * `settled`, there is nothing to give back: the message still waits in its queue, or the app has heard of it.
  */
 class Unsent extends Error {
   constructor(
     override readonly cause: unknown,
-    readonly settled?: "waits" | "removed",
+    readonly settled?: "waits" | Starting["settled"],
   ) {
     super(errorMessage(cause))
   }
@@ -138,8 +140,7 @@ export class Sessions {
     const images = message.images ?? []
     const before = this.store.findTab(tabId)?.project
     const giveBack = (why: unknown, settled?: Unsent["settled"]) => {
-      // Its removal has told the app.
-      if (settled === "removed") throw why
+      if (settled === "removed" || settled === "returned") throw why
       // A tab that has moved is in its worktree. Sending again must not make another.
       const again = newWorktree && !settled && this.store.findTab(tabId)?.project === before
       // The app waits for the worktree until it hears, so it is told even when the message stays in the queue.
@@ -207,9 +208,9 @@ export class Sessions {
       session.send(text, images)
     } catch (error) {
       // What waited behind the message stays for the user to send.
-      if (still() && !starting.removed) this.queue.hold(tabId)
+      if (still() && !starting.settled) this.queue.hold(tabId)
       const waits = !current() && !!starting.id && this.queue.keeps(tabId, starting.id)
-      throw handed ? error : new Unsent(error, starting.removed ? "removed" : waits ? "waits" : undefined)
+      throw handed ? error : new Unsent(error, starting.settled ?? (waits ? "waits" : undefined))
     } finally {
       if (this.starting.get(tabId) === starting) this.starting.delete(tabId)
     }
@@ -232,7 +233,7 @@ export class Sessions {
   private async moveIntoWorktree(tabId: string, message: Starting, current: () => boolean) {
     const hookFailed = (detail: string) => this.hooks.broadcast({ type: "error", message: "The worktree was made, but the repo’s post-checkout hook failed in it", detail })
     const folder = await createWorktree(this.store.projectOf(tabId), message.text, hookFailed)
-    const why = message.removed ? "you removed it" : "its thread left the tab first"
+    const why = message.settled === "removed" ? "you removed it" : "its thread left the tab first"
     if (!current()) throw new Error(`The message was not sent, since ${why}. The worktree made for it stays, at ${folder}.`)
     this.closeSession(tabId)
     this.store.moveTab(tabId, folder)
@@ -290,7 +291,7 @@ export class Sessions {
     if (!removed?.newWorktree || (starting?.newWorktree && !going)) return
     reply({ type: "session.unsent", tabId, text: "", images: [], newWorktree: true })
     if (!going) return
-    starting.removed = true
+    starting.settled = "removed"
     this.starting.delete(tabId)
     this.sendNextQueued(tabId)
   }
@@ -350,14 +351,17 @@ export class Sessions {
       .catch((error) => this.hooks.broadcast({ type: "error", message: "Comet could not change how the thread runs", detail: errorMessage(error) }))
   }
 
-  /** Ends what runs for a tab's thread, and a message about to go out in it with it. What waited behind either stays for the user to send. */
+  /** Ends what runs for a tab's thread, and a message about to go out in it with it. What waits, and what the agent has not read, stays for the user to send. */
   close(tabId: string) {
-    if (this.sessions.get(tabId)?.session.busy || this.starting.has(tabId)) this.queue.hold(tabId)
     this.closeSession(tabId)
     this.starting.delete(tabId)
+    this.queue.hold(tabId)
   }
 
-  /** Closes a tab's session. A message about to go out opens another, on the agent and in the folder the tab has then. */
+  /**
+   * Closes a tab's session while the tab still has it, so the tab's queue takes what its agent has not read. A
+   * message about to go out opens another, on the agent and in the folder the tab has then.
+   */
   closeSession(tabId: string) {
     const live = this.sessions.get(tabId)
     if (live) end(live)
@@ -374,10 +378,12 @@ export class Sessions {
    * it. A new one starts empty and, given a prompt, sends it.
    */
   async openKey(tabId: string, { key, title, prompt }: KeyedThread) {
-    const leaving = this.store.thread(tabId)
-    if (leaving.key === key) return
+    if (this.store.threadKeyOf(tabId) === key) return
     const { project } = this.store.tab(tabId)
+    const starting = this.starting.get(tabId)
     this.park(tabId)
+    const leaving = this.store.thread(tabId)
+    if (!leaving.key) this.returnQueue(tabId, starting)
     // The thread leaving keeps everything under its key, and the one coming takes back what it kept.
     const id = keyedId(project, key)
     const coming = this.store.keyedThread(project, key) ?? { key }
@@ -406,6 +412,17 @@ export class Sessions {
   }
 
   /**
+   * Gives what waits in a tab's own thread back to the composer, as a plugin's thread takes the tab. Nothing
+   * keeps that queue. The app puts each message before what the composer holds, so the last goes first.
+   */
+  private returnQueue(tabId: string, starting: Starting | undefined) {
+    for (const { id, text, images = [] } of this.queue.get(tabId).toReversed()) {
+      if (starting?.id === id) starting.settled = "returned"
+      this.hooks.broadcast({ type: "session.unsent", tabId, text, images, newWorktree: false })
+    }
+  }
+
+  /**
    * Moves a tab's session aside when a plugin switches the tab to another thread. A turn still running goes
    * on, out of sight, so switching conversations never stops the agent. An idle session closes.
    */
@@ -413,10 +430,9 @@ export class Sessions {
     const live = this.sessions.get(tabId)
     const key = this.store.threadKeyOf(tabId)
     this.starting.delete(tabId)
-    if (!live) return
+    if (!live?.session.busy || !key) return this.closeSession(tabId)
     this.sessions.delete(tabId)
-    if (live.session.busy && key) this.parked.set(keyedId(this.store.projectOf(tabId), key), { tabId, live })
-    else end(live)
+    this.parked.set(keyedId(this.store.projectOf(tabId), key), { tabId, live })
   }
 
   /** Gives a tab back the session that kept running while its thread was away, if one did. */
@@ -510,8 +526,14 @@ export class Sessions {
       // The app names the tab and saves it, as after a rename from Comet. A parked thread's tab shows another thread.
       onRenamed: (title) => current() && this.hooks.broadcast({ type: "tab.title", tabId: tab.id, title }),
       ...(movable(agent, key) ? { onMoved: (dir: string) => void (current() && this.askMove(tab.id, created, dir)) } : {}),
-      // A parked thread keeps its queue under its key too.
-      onUnsent: (messages) => (current() ? this.queue.putFirst(tab.id, messages) : saveSession({ queue: [...messages, ...((key && this.store.keyedThread(tab.project, key)?.queue) || [])] })),
+      onUnsent: (messages) => {
+        // Another tab may show a thread that was parked here.
+        const shows = current() ? tab.id : this.store.saved.tabs.find((found) => found.project === tab.project && key && this.store.threadKeyOf(found.id) === key)?.id
+        // A parked thread keeps its queue under its key too.
+        if (!shows) return saveSession({ queue: [...messages, ...((key && this.store.keyedThread(tab.project, key)?.queue) || [])], ...(created.closing ? { queueHeld: true } : {}) })
+        this.queue.putFirst(shows, messages)
+        if (created.closing) this.queue.hold(shows)
+      },
     })
     const created: Live = { agent: agent.id, session, handoffs, tools }
     this.sessions.set(tab.id, created)
@@ -573,8 +595,9 @@ export class Sessions {
 /** Whether a thread can move into another checkout. A plugin's thread stays in the folder its key belongs to. */
 const movable = (agent: Agent, key: string | undefined) => !!agent.movesThreads && !key
 
-const end = ({ session, handoffs, tools }: Live) => {
-  session.close()
-  handoffs.close()
-  tools.close()
+const end = (live: Live) => {
+  live.closing = true
+  live.session.close()
+  live.handoffs.close()
+  live.tools.close()
 }

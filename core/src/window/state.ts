@@ -99,7 +99,7 @@ export const threadRef = (agent: AgentId, sessionId: string) => `${agent}\n${ses
 export const startedOver = ({ key, queue, queueHeld }: TabThread): TabThread => ({ ...(key ? { key } : {}), ...(queue ? { queue, queueHeld } : {}) })
 
 /** A thread with the messages that wait in it held, since the turn they waited for is over. */
-export const held = (thread: TabThread): TabThread => (thread.queue?.length ? { ...thread, queueHeld: true } : thread)
+const held = (thread: TabThread): TabThread => (thread.queue?.length ? { ...thread, queueHeld: true } : thread)
 
 /** The checkpoint commits a thread still names, which Git must keep. */
 export const checkpointsOf = (thread: TabThread): string[] => [thread.threadStart, thread.turnFrom, thread.turnTo].filter((commit) => commit !== undefined)

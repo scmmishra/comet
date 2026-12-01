@@ -219,13 +219,15 @@ export class CodexSession implements AgentSession, ThreadOwner {
   }
 
   /**
-   * Declines every open request and stops a running turn, since the app-server runs on after the session
+   * Hands back the messages Codex has not taken, since it drops them as their turn is stopped. It
+   * declines every open request and stops a running turn, since the app-server runs on after the session
    * closes. A turn that is still starting is left once it has started, or once its start gave up. Closing
    * also unsubscribes from the thread, after T3 Code, so Codex unloads it once idle. A resume of
    * a thread that is still loaded rejoins it with the config it loaded with, which holds this session's
    * token for Comet's tools. The next session's resume then loads it with its own.
    */
   close() {
+    this.queueSteers([...this.untaken.values()])
     this.dismissRequests()
     this.stop.clear()
     this.closed = true

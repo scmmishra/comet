@@ -584,6 +584,46 @@ for (const echoed of [true, false]) {
   })
 }
 
+test("closing hands back, once, each steer Claude Code has not read, and none that it has", async () => {
+  const unsent: unknown[] = []
+  const s = setup(undefined, (messages) => void unsent.push(...messages))
+  const running = await started(s)
+  s.session.steer("Read")
+  const read = s.items().at(-1)!
+  s.session.steer("Unread", [{ mediaType: "image/png", data: "abc" }])
+  const unread = s.items().at(-1)!
+  running.push({ type: "system", subtype: "init", uuid: "i2", session_id: "s1", model: "claude-haiku-5-5", user_message_uuids: [read.id] })
+  await until(() => s.items().at(-1)!.id === read.id || s.items().some((item) => item.id === read.id && item.type === "user" && !item.waiting))
+  s.session.close()
+  s.session.close()
+  expect(unsent).toEqual([{ id: unread.id, text: "Unread", images: [{ mediaType: "image/png", data: "abc" }] }])
+  expect(s.events).toContainEqual({ kind: "items.remove", ids: [unread.id] })
+})
+
+test("closing hands back a steer that missed its turn, until the next turn names it", async () => {
+  const unsent: unknown[] = []
+  const s = setup(undefined, (messages) => void unsent.push(...messages))
+  const running = await started(s)
+  s.session.steer("Second")
+  const steer = s.items().at(-1)!
+  running.push(result("r1", { user_message_uuids: [s.items()[0]!.id] }))
+  await until(() => s.results().length === 1)
+  s.session.close()
+  expect(unsent).toEqual([{ id: steer.id, text: "Second" }])
+})
+
+test("closing hands back no steer of a turn that ended, from a Claude Code that does not say what it read", async () => {
+  const unsent: unknown[] = []
+  const s = setup(undefined, (messages) => void unsent.push(...messages))
+  const running = await started(s)
+  s.session.steer("Instead")
+  running.push(result("r1", { terminal_reason: "aborted_streaming" }))
+  running.push(result("r2"))
+  await until(() => !s.session.busy)
+  s.session.close()
+  expect(unsent).toEqual([])
+})
+
 /** How long a test session waits idle before it closes Claude Code's process. */
 const IDLE_MS = 20
 

@@ -206,7 +206,9 @@ export class ClaudeSession implements AgentSession {
     this.waitIdle()
   }
 
+  /** Closing ends Claude Code, so it reads nothing more. */
   close() {
+    this.queueUnreadSteers()
     this.closed = true
     clearTimeout(this.idleTimer)
     this.stop.clear()
@@ -340,6 +342,8 @@ export class ClaudeSession implements AgentSession {
             this.moveMissedSteers()
             continue
           }
+          // A Claude Code that names no messages cannot say which it read, so none goes to the queue once its turn is over.
+          if (!echoedUuids(message).length) this.waitingSteers.clear()
           this.endTurn()
           void this.reportContext(running)
           if (this.resumeAt) {
@@ -454,9 +458,9 @@ export class ClaudeSession implements AgentSession {
 
   /**
    * Hands each steered message Claude Code has not read to the window's queue, where the user can send,
-   * edit or drop it. The turn ended without it: Claude Code exited, or a Force stop cut it off. A steer
-   * that waited behind a stop goes too. The window holds the queue once the turn ends, as after any stop
-   * or error, so nothing sends it by itself. It goes before the turn ends, since an empty queue is not held.
+   * edit or drop it. The turn ended without it: Claude Code exited, a Force stop cut it off, or the session
+   * closed. A steer that waited behind a stop goes too. The window holds the queue once the turn ends, as after
+   * any stop or error, so nothing sends it by itself. It goes before the turn ends, since an empty queue is not held.
    */
   private queueUnreadSteers() {
     const unread = this.moveWaitingSteers()
