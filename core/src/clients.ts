@@ -3,9 +3,14 @@ import { ThreadRows } from "./thread-rows"
 
 type Send = (message: CoreMessage) => void
 
+/** The WebSocket close code for a server that cannot go on. */
+const SERVER_ERROR = 1011
+
 /** A connected client, as the core writes to it. */
 export interface Socket {
-  send(data: string): void
+  /** 0 when the message is dropped. */
+  send(data: string): number
+  close(code: number, reason: string): void
 }
 
 /**
@@ -45,9 +50,19 @@ export class Clients {
 }
 
 function deliver(socket: Socket, rows: ThreadRows, message: CoreMessage, data: string) {
-  socket.send(data)
+  if (!write(socket, data)) return
   const after = rows.after(message)
-  if (after) socket.send(wireJson(after))
+  if (after) write(socket, wireJson(after))
+}
+
+/**
+ * Sends to one client. A client that misses a message shows something the core does not hold, so a dropped
+ * message ends its link, and the client shows why.
+ */
+function write(socket: Socket, data: string): boolean {
+  if (socket.send(data) !== 0) return true
+  socket.close(SERVER_ERROR, "A message from the core could not be sent.")
+  return false
 }
 
 /**

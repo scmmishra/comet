@@ -7,6 +7,8 @@ use std::path::Path;
 
 /// The largest image Claude takes, in bytes before base64 (`MAX_IMAGE_BYTES` in the protocol).
 pub const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
+/// The most a message's images come to, in bytes before base64 (`MAX_MESSAGE_IMAGE_BYTES` in the protocol).
+const MAX_MESSAGE_IMAGE_BYTES: usize = 12 * 1024 * 1024;
 /// The image types Claude reads, by extension (`IMAGE_TYPES` in the protocol).
 const TYPES: [(&str, &str); 5] = [("png", "image/png"), ("jpg", "image/jpeg"), ("jpeg", "image/jpeg"), ("gif", "image/gif"), ("webp", "image/webp")];
 /// The extensions the attach dialog offers.
@@ -33,6 +35,16 @@ pub fn from_png(png: &[u8]) -> Result<ImageAttachment, String> {
         return Err(format!("The pasted image is larger than {} MB.", MAX_IMAGE_BYTES / 1024 / 1024));
     }
     Ok(ImageAttachment { media_type: "image/png".into(), data: base64::encode(png) })
+}
+
+/// Checks that a message's images fit in one message. The error says why they do not.
+pub fn check_total<'a>(images: impl IntoIterator<Item = &'a ImageAttachment>) -> Result<(), String> {
+    // Four base64 characters hold three bytes.
+    let total = images.into_iter().map(|image| image.data.len()).sum::<usize>() / 4 * 3;
+    if total > MAX_MESSAGE_IMAGE_BYTES {
+        return Err(format!("The message's images are larger than {} MB together.", MAX_MESSAGE_IMAGE_BYTES / 1024 / 1024));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

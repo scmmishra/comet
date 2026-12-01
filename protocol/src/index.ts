@@ -34,6 +34,11 @@ export interface TextEdit {
 export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const
 /** The largest image Comet sends, in bytes before base64. It is Claude's limit, the lowest of the agents'. */
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+/**
+ * The most the images of one message may come to, in bytes before base64. Gemini takes the least of the agents'
+ * models: 20 MB for a whole request, as base64. 12 MB is 16 MB as base64, which leaves room for the text.
+ */
+export const MAX_MESSAGE_IMAGE_BYTES = 12 * 1024 * 1024
 
 /**
  * What a message sent while the agent works does: steer joins the running turn, and queue waits for the

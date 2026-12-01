@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { createConnection } from "node:net"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import type { ClientMessage, CoreMessage } from "@comet/protocol"
@@ -48,6 +49,39 @@ test("greets a client with the settings, the saved tabs and the recent folders",
 test("rejects a client without the token", async () => {
   core = startCore({ token: "secret" })
   expect((await fetch(`http://127.0.0.1:${core.port}/?token=wrong`)).status).toBe(403)
+})
+
+test("takes a message over 16 MiB, and gives it back when it cannot go out", async () => {
+  const client = await connect()
+  const image = { mediaType: "image/png" as const, data: "A".repeat(6 * 1024 * 1024) }
+  client.send({ type: "session.send", tabId: "t1", text: "look", images: [image, image, image], newWorktree: false })
+  expect((await client.next("session.unsent")).images).toHaveLength(3)
+  expect((await client.next("error")).message).toContain("12 MB together")
+  client.close()
+})
+
+test("keeps every message for a client that does not read", async () => {
+  core = startCore({ token: "secret" })
+  // A raw socket, as a WebSocket client always reads.
+  const socket = createConnection(core.port, "127.0.0.1")
+  const received: Buffer[] = []
+  const bytes = () => received.reduce((sum, chunk) => sum + chunk.length, 0)
+  socket.write("GET /?token=secret HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+  await new Promise((resolve) => socket.once("data", resolve))
+  socket.on("data", (chunk: Buffer) => void received.push(chunk))
+  socket.pause()
+  // Every client is sent the settings after a change, here with a value of 6 MiB.
+  const font = "f".repeat(6 * 1024 * 1024)
+  const other = new WebSocket(`ws://127.0.0.1:${core.port}/?token=secret`)
+  await new Promise((resolve) => (other.onopen = resolve))
+  let answered = 0
+  other.onmessage = ({ data }) => void (answered += String(data).includes(font) ? 1 : 0)
+  for (let sent = 0; sent < 8; sent++) other.send(JSON.stringify({ type: "settings.update", change: { appearance: { uiFont: font } } }))
+  await until(() => answered >= 8)
+  socket.resume()
+  await until(() => bytes() > 8 * font.length)
+  other.close()
+  socket.destroy()
 })
 
 test("refuses a tab whose project is not a folder, and remembers a folder a tab opens", async () => {

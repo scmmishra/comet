@@ -186,9 +186,13 @@ impl Drafts {
         edit.replace_text(words.join("\n\n"));
     }
 
+    fn attached(&self, tab: &str) -> &[ImageAttachment] {
+        self.images.get(tab).map_or(&[], Vec::as_slice)
+    }
+
     /// Whether the tab's message has text or images to send.
     pub fn has_content(&self, tab: &str) -> bool {
-        !self.text(tab).trim().is_empty() || self.images.get(tab).is_some_and(|images| !images.is_empty())
+        !self.text(tab).trim().is_empty() || !self.attached(tab).is_empty()
     }
 }
 
@@ -254,6 +258,11 @@ impl Comet {
             return;
         }
         let text = self.drafts.text(&tab).trim().to_owned();
+        // A draft can grow past the limit without an image added to it, as when a queued message joins it. It stays
+        // until the user takes an image off.
+        if let Err(reason) = crate::attachments::check_total(self.drafts.attached(&tab)) {
+            return self.toasts.show(reason, true);
+        }
         let images = self.drafts.images.remove(&tab).unwrap_or_default();
         if text.is_empty() && images.is_empty() {
             return;
@@ -291,7 +300,8 @@ impl Comet {
 
     fn attach_image(&mut self, image: Result<ImageAttachment, String>) {
         let Some(tab) = self.workspace.active.clone() else { return };
-        match image {
+        let fits = image.and_then(|image| crate::attachments::check_total(self.drafts.attached(&tab).iter().chain([&image])).map(|()| image));
+        match fits {
             Ok(image) => {
                 self.images.remember(&image);
                 self.drafts.images.entry(tab).or_default().push(image);
@@ -472,7 +482,7 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: 
     let question = s.question(tab);
     let answering = s.answering(tab).is_some();
     // The images go with the message, so they show with it.
-    let attached = s.drafts.images.get(tab).filter(|_| !answering).map_or(&[][..], Vec::as_slice);
+    let attached = if answering { &[] } else { s.drafts.attached(tab) };
     let empty = edit.text.trim().is_empty() && attached.is_empty();
     let field = text_input(&edit, theme::composer_text(k, s.account.text_size()))
         .key("composer-input")
@@ -1381,6 +1391,30 @@ mod tests {
         assert!(!s.suggestions("t").is_empty());
         assert!(s.list_key("t", &Key::Escape));
         assert!(s.suggestions("t").is_empty());
+    }
+
+    #[test]
+    fn images_past_a_message_s_limit_are_refused_and_never_cost_the_draft() {
+        let mut s = comet();
+        let image = |data: String| ImageAttachment { media_type: "image/png".into(), data };
+        let large = image("A".repeat(6 << 20));
+        for _ in 0..3 {
+            s.attach_image(Ok(large.clone()));
+        }
+        assert_eq!(s.drafts.attached("t").len(), 2);
+        assert_eq!(s.toasts.messages(), ["The message's images are larger than 12 MB together."]);
+
+        // A queued message taken back adds its images to the draft's.
+        type_text(&mut s, "look");
+        s.drafts.put_after("t", "and this", std::slice::from_ref(&large));
+        let _ = s.sent();
+        s.submit(false);
+        assert!(s.sent().iter().all(|m| m["type"] != "session.send"));
+        assert_eq!((s.drafts.text("t"), s.drafts.attached("t").len()), ("look\n\nand this", 3));
+
+        s.drafts.images.get_mut("t").unwrap().pop();
+        s.submit(false);
+        assert!(s.sent().iter().any(|m| m["type"] == "session.send"));
     }
 
     #[test]

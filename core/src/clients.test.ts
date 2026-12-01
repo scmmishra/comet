@@ -5,7 +5,7 @@ import { Clients } from "./clients"
 /** A client that keeps what it was sent. */
 const socket = () => {
   const got: CoreMessage[] = []
-  return { got, send: (data: string) => void got.push(JSON.parse(data)), rows: () => got.filter((message) => message.type === "session.rows") }
+  return { got, send: (data: string) => got.push(JSON.parse(data)), close: () => {}, rows: () => got.filter((message) => message.type === "session.rows") }
 }
 
 const user = (id: string): ThreadItem => ({ type: "user", id, text: id })
@@ -40,9 +40,20 @@ test("a client that left is sent nothing", () => {
   expect(a.got).toEqual([])
 })
 
+test("ends the link of a client whose message was dropped, and sends it nothing that follows from it", () => {
+  const clients = new Clients()
+  const sent: string[] = []
+  const closed: unknown[] = []
+  const a = { send: (data: string) => (sent.push(data), 0), close: (...why: unknown[]) => void closed.push(why) }
+  clients.add(a)
+  clients.broadcast({ type: "session.history", tabId: "t", items: [user("u1")] })
+  expect(sent).toHaveLength(1)
+  expect(closed).toEqual([[1011, "A message from the core could not be sent."]])
+})
+
 test("sends text an agent cut inside an emoji with a replacement character, so the client can read the message", () => {
   const clients = new Clients()
-  const a = { sent: [] as string[], send: (data: string) => void a.sent.push(data) }
+  const a = { sent: [] as string[], send: (data: string) => a.sent.push(data), close: () => {} }
   clients.add(a)
   clients.broadcast({ type: "session.history", tabId: "t", items: [user("😀".slice(0, 1))] })
   expect(a.sent.every((data) => !/\\ud[89a-f][0-9a-f]{2}/i.test(data))).toBe(true)

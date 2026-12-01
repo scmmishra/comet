@@ -25,6 +25,12 @@ import { isInside, listWorktrees } from "./worktrees"
 /** Where agents reach Comet's own tools, over MCP. */
 const MCP_PATH = "/mcp"
 
+/**
+ * The largest message the core takes from the app. Bun's own limit, 16 MiB, is less than a message with images
+ * comes to, and past it the link ends. The images have a limit of their own, so no message comes near this one.
+ */
+const MAX_MESSAGE_BYTES = 256 * 1024 * 1024
+
 export interface CoreServer {
   readonly port: number
   stop(): void
@@ -171,6 +177,9 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
       return new Response("Expected a WebSocket", { status: 426 })
     },
     websocket: {
+      maxPayloadLength: MAX_MESSAGE_BYTES,
+      // No limit. Bun's own, 16 MiB, drops a small message that follows a large one the app is still reading.
+      backpressureLimit: 0,
       open(ws) {
         clients.add(ws)
         const reply = clients.replyTo(ws)

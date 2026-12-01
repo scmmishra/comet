@@ -8,7 +8,9 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
-use tungstenite::{Message, WebSocket};
+use tungstenite::error::ProtocolError;
+use tungstenite::protocol::WebSocketConfig;
+use tungstenite::{Error, Message, WebSocket};
 
 /// What the app sends. It never waits for the core.
 #[derive(Clone)]
@@ -56,14 +58,16 @@ pub fn connect(ready: &CoreReady) -> Result<WebSocket<TcpStream>, String> {
     let stream = TcpStream::connect(("127.0.0.1", *port)).map_err(|e| e.to_string())?;
     // A key pressed in a terminal goes out now, not once the last one's packet is acknowledged.
     stream.set_nodelay(true).map_err(|e| e.to_string())?;
-    let (socket, _) = tungstenite::client(format!("ws://127.0.0.1:{port}/?token={token}"), stream).map_err(|e| e.to_string())?;
+    // A thread's history can run to any size with its images, and the core is Comet's own, so nothing it sends is
+    // refused for its size.
+    let config = WebSocketConfig::default().max_message_size(None).max_frame_size(None);
+    let (socket, _) = tungstenite::client::client_with_config(format!("ws://127.0.0.1:{port}/?token={token}"), stream, Some(config)).map_err(|e| e.to_string())?;
     socket.get_ref().set_nonblocking(true).map_err(|e| e.to_string())?;
     Ok(socket)
 }
 
 /// Carries messages both ways until the link ends, and says why it did.
 pub fn run(mut socket: WebSocket<TcpStream>, inbox: &Inbox, on_message: &dyn Fn(CoreMessage)) -> String {
-    let stopped = || "The core stopped.".to_owned();
     // Whether some of what was sent waits in tungstenite's buffer, as the core has not read enough to take it.
     let mut unsent = false;
     loop {
@@ -74,14 +78,14 @@ pub fn run(mut socket: WebSocket<TcpStream>, inbox: &Inbox, on_message: &dyn Fn(
                 Ok(()) => {}
                 // tungstenite keeps the message for the next flush.
                 Err(e) if blocked(&e) => {}
-                Err(_) => return stopped(),
+                Err(e) => return stopped(last_words(&mut socket, e)),
             }
         }
         if unsent {
             match socket.flush() {
                 Ok(()) => unsent = false,
                 Err(e) if blocked(&e) => {}
-                Err(_) => return stopped(),
+                Err(e) => return stopped(last_words(&mut socket, e)),
             }
         }
         match socket.read() {
@@ -91,16 +95,45 @@ pub fn run(mut socket: WebSocket<TcpStream>, inbox: &Inbox, on_message: &dyn Fn(
             },
             // tungstenite queued the answer to a ping.
             Ok(Message::Ping(_)) => unsent = true,
+            Ok(Message::Close(frame)) => return stopped(frame.map(|f| f.reason.to_string())),
             Ok(_) => {}
             // Only now is nothing left in tungstenite's own buffer, so only now may the thread sleep.
             Err(e) if blocked(&e) => wait(socket.get_ref(), &inbox.woken, unsent),
-            Err(_) => return stopped(),
+            Err(e) => return stopped(cause(e)),
         }
     }
 }
 
-fn blocked(error: &tungstenite::Error) -> bool {
-    matches!(error, tungstenite::Error::Io(e) if e.kind() == ErrorKind::WouldBlock)
+/// Says that the link ended, and why when something said so.
+fn stopped(cause: Option<String>) -> String {
+    match cause.filter(|cause| !cause.is_empty()) {
+        Some(cause) => format!("The core stopped. {cause}"),
+        None => "The core stopped.".into(),
+    }
+}
+
+/// What an error says beyond that the connection is gone, which is all a core that exited leaves.
+fn cause(error: Error) -> Option<String> {
+    match error {
+        Error::ConnectionClosed | Error::AlreadyClosed | Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => None,
+        Error::Io(e) if matches!(e.kind(), ErrorKind::ConnectionReset | ErrorKind::BrokenPipe) => None,
+        error => Some(error.to_string()),
+    }
+}
+
+/// Why the link ended, once a write failed with `error`. A core that ends it sends its reason first, which may wait unread.
+fn last_words(socket: &mut WebSocket<TcpStream>, error: Error) -> Option<String> {
+    loop {
+        match socket.read() {
+            Ok(Message::Close(frame)) => return frame.map(|f| f.reason.to_string()),
+            Ok(_) => {}
+            Err(_) => return cause(error),
+        }
+    }
+}
+
+fn blocked(error: &Error) -> bool {
+    matches!(error, Error::Io(e) if e.kind() == ErrorKind::WouldBlock)
 }
 
 /// Sleeps until the core sent something, the app woke the thread, or, with `write`, the core can take more. It
@@ -259,5 +292,41 @@ mod tests {
             drop(l.core);
             assert_eq!(l.ended.recv_timeout(LATE).unwrap(), "The core stopped.");
         }
+    }
+
+    #[test]
+    fn a_message_over_16_mib_is_read() {
+        let l = linked();
+        let words = "y".repeat(70 << 20);
+        l.core.get_ref().write_all(&frame(&format!(r#"{{"type":"error","message":"{words}"}}"#))).unwrap();
+        assert!(matches!(l.messages.recv_timeout(LATE).unwrap(), CoreMessage::Error { message, .. } if message == words));
+    }
+
+    #[test]
+    fn the_link_s_end_tells_the_reason_the_core_gave() {
+        use tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+        let end = |reason: &'static str| {
+            let mut l = linked();
+            l.core.close(Some(CloseFrame { code: CloseCode::Size, reason: reason.into() })).unwrap();
+            l.ended.recv_timeout(LATE).unwrap()
+        };
+        assert_eq!(end("Received too big message"), "The core stopped. Received too big message");
+        assert_eq!(end(""), "The core stopped.");
+    }
+
+    #[test]
+    fn the_core_s_reason_is_told_when_a_write_finds_the_link_gone() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ready = CoreReady { port: listener.local_addr().unwrap().port(), token: "test".into() };
+        let accepted = thread::spawn(move || tungstenite::accept(listener.accept().unwrap().0).unwrap());
+        let mut socket = connect(&ready).unwrap();
+        let core = accepted.join().unwrap();
+        // A close frame with code 1011, waiting unread while the app's writes fail.
+        core.get_ref().write_all(&[0x88, 6, 0x03, 0xf3, b'g', b'o', b'n', b'e']).unwrap();
+        drop(core);
+        thread::sleep(Duration::from_millis(50));
+        socket.get_ref().shutdown(std::net::Shutdown::Write).unwrap();
+        let error = socket.send(Message::text("x")).unwrap_err();
+        assert_eq!(stopped(last_words(&mut socket, error)), "The core stopped. gone");
     }
 }
