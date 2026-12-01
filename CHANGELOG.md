@@ -86,7 +86,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - A message or a thread with large images no longer stops Comet with "The core stopped." The images of one message may come to 12 MB.
 - Closing Settings or the view pane returns the keyboard to the composer, or to the terminal it was in. Before, it landed on Send, and Space sent the draft.
 - After a click in the thread, what you type goes to the composer, and Escape twice stops the agent.
-- Tab reaches the controls on every Mac. Before, macOS's default setting kept it to the text fields.
+- Tab reaches buttons on every Mac. Before, macOS's default setting kept it to the text fields.
 - A tab shows as the mouse button goes down.
 - A first message for a new worktree waits as a bubble while the worktree is made. It survives a quit, and Remove cancels it.
 - Messages that waited when you quit or closed the tab wait for Resume. Before, they went out by themselves later. A steered message the agent had not read goes back there too.
