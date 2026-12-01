@@ -24,6 +24,15 @@ test("drops the bare snapshots a thread saved before checkpoints were commits, a
   expect(loadWindowState(windowStatePath()).threads).toEqual({ t1: { sessionId: "s1" }, t2: { sessionId: "s2" } })
 })
 
+test("holds the messages that waited when Comet quit, in a tab, under a plugin's key and in a closed tab", () => {
+  const tab = { id: "t1", title: "Fix tabs", project: "/work/comet", terminals: [], agent: "codex", model: "opus", permissionMode: "default" }
+  const waits = { sessionId: "s1", queue: [{ id: "m1", text: "Then this" }], queueHeld: false }
+  const none = { sessionId: "s2", queue: [], queueHeld: false }
+  writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab], threads: { t1: waits, t2: none }, recent: [], keyed: { one: waits, two: none }, closed: [{ tab, index: 0, thread: waits }, { tab, index: 0 }] }))
+  const held = { ...waits, queueHeld: true }
+  expect(loadWindowState(windowStatePath())).toMatchObject({ threads: { t1: held, t2: none }, keyed: { one: held, two: none }, closed: [{ tab, index: 0, thread: held }, { tab, index: 0 }] })
+})
+
 test("drops a saved tab that is not whole", () => {
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [{ id: "t1", title: "No project" }], threads: {}, recent: [], keyed: {} }))
   expect(loadWindowState(windowStatePath()).tabs).toEqual([])

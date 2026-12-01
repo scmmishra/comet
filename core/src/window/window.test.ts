@@ -527,6 +527,36 @@ test("holds the queue after a stop or an error, until it is resumed", async () =
   expect(saved().threads.b.queue).toMatchObject([{ text: "two" }])
 })
 
+test("a message sent after a restart leaves what waited before it for the user to resume", async () => {
+  const project = tempFolder("restart")
+  const queue = [{ id: "1", text: "one" }, { id: "2", text: "two" }]
+  const { window, codex } = openWithAgents({ tabs: [codexTab("a", project)], threads: { a: { sessionId: "x1", agent: "codex", queue, queueHeld: false } }, recent: [] })
+  expect(window.store.threadFacts("a")).toContainEqual({ type: "queue", tabId: "a", messages: queue, held: true })
+  await send(window, "a", "typed")
+  codex.sessions[0]!.finish()
+  await settled(window, "a")
+  await Bun.sleep(0)
+  expect(codex.calls).toEqual(["send typed"])
+  expect(window.store.thread("a")).toMatchObject({ queue, queueHeld: true })
+  await ask(window, { type: "queue.resume", tabId: "a" })
+  await until(() => codex.calls.includes("send one"))
+  expect(window.store.thread("a")).toMatchObject({ queue: [{ id: "2", text: "two" }], queueHeld: false })
+})
+
+test("a tab that closes while its turn runs comes back with its queue held", async () => {
+  const project = tempFolder("closes")
+  const { window, codex } = openWithAgents({ tabs: [codexTab("a", project), { ...codexTab("b", project), id: "b" }], threads: { b: { key: "x.one" } }, recent: [] })
+  for (const id of ["a", "b"]) {
+    await send(window, id, "one")
+    await send(window, id, "two")
+  }
+  await saveTabs(window, [], "")
+  expect(window.store.saved.keyed[`${project}\nx.one`]).toMatchObject({ queue: [{ text: "two" }], queueHeld: true })
+  await saveTabs(window, [codexTab("a", project), codexTab("b", project)], "a")
+  for (const id of ["a", "b"]) expect(window.store.thread(id)).toMatchObject({ queue: [{ text: "two" }], queueHeld: true })
+  expect(codex.calls.filter((call) => call === "send two")).toEqual([])
+})
+
 test("sends a queued message into the running turn when asked, and keeps it queued for an agent that takes none", async () => {
   const project = tempFolder("queue")
   const { window, claude, codex } = openWithAgents({ tabs: [tab("a", project), codexTab("b", project)], threads: {}, recent: [] })

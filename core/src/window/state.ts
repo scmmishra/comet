@@ -32,7 +32,7 @@ export interface TabThread {
   readonly key?: string
   /** Messages waiting for the running turn to end. They are saved, so a restart keeps them. */
   readonly queue?: readonly QueuedMessage[]
-  /** Set when a stop or an error paused the queue, until the user resumes it. */
+  /** Set when a stop, an error, a closed tab or a quit paused the queue, until the user resumes it. */
   readonly queueHeld?: boolean
   /**
    * A rewind waiting for the thread's next turn. The session resumes at `at`, the last message it keeps.
@@ -92,13 +92,19 @@ export const threadRef = (agent: AgentId, sessionId: string) => `${agent}\n${ses
 /** What a thread keeps when it starts over: its plugin key and the messages that wait. */
 export const startedOver = ({ key, queue, queueHeld }: TabThread): TabThread => ({ ...(key ? { key } : {}), ...(queue ? { queue, queueHeld } : {}) })
 
+/** A thread with the messages that wait in it held, since the turn they waited for is over. */
+export const held = (thread: TabThread): TabThread => (thread.queue?.length ? { ...thread, queueHeld: true } : thread)
+
 /** The checkpoint commits a thread still names, which Git must keep. */
 export const checkpointsOf = (thread: TabThread): string[] => [thread.threadStart, thread.turnFrom, thread.turnTo].filter((commit) => commit !== undefined)
 
 /** The file this Comet's window is saved in. */
 export const windowStatePath = () => join(instanceHome(), "window.json")
 
-/** The saved window. A missing or broken file gives an empty window, and a tab that is not whole is dropped. */
+/**
+ * The saved window. A missing or broken file gives an empty window, and a tab that is not whole is dropped.
+ * No turn outlives a quit, so what waited for one is held.
+ */
 export function loadWindowState(path: string): WindowState {
   let saved: Partial<WindowState>
   try {
@@ -109,11 +115,11 @@ export function loadWindowState(path: string): WindowState {
   return {
     tabs: Array.isArray(saved.tabs) ? saved.tabs.filter(isTab).map(withAgent) : [],
     ...(typeof saved.active === "string" ? { active: saved.active } : {}),
-    threads: typeof saved.threads === "object" && saved.threads ? Object.fromEntries(Object.entries(saved.threads).map(([id, thread]) => [id, upgradeThread(thread)])) : {},
+    threads: typeof saved.threads === "object" && saved.threads ? Object.fromEntries(Object.entries(saved.threads).map(([id, thread]) => [id, held(upgradeThread(thread))])) : {},
     recent: Array.isArray(saved.recent) ? saved.recent.filter((dir) => typeof dir === "string") : [],
-    keyed: typeof saved.keyed === "object" && saved.keyed ? saved.keyed : keyedFromSessions(saved as { keys?: unknown }),
+    keyed: typeof saved.keyed === "object" && saved.keyed ? Object.fromEntries(Object.entries(saved.keyed).map(([id, thread]) => [id, held(thread)])) : keyedFromSessions(saved as { keys?: unknown }),
     layouts: typeof saved.layouts === "object" && saved.layouts ? saved.layouts : {},
-    closed: Array.isArray(saved.closed) ? saved.closed.filter((closed) => isTab(closed?.tab) && Number.isInteger(closed.index)).map((closed) => ({ ...closed, tab: withAgent(closed.tab) })) : [],
+    closed: Array.isArray(saved.closed) ? saved.closed.filter((closed) => isTab(closed?.tab) && Number.isInteger(closed.index)).map((closed) => ({ ...closed, tab: withAgent(closed.tab), ...(closed.thread ? { thread: held(closed.thread) } : {}) })) : [],
     moved: typeof saved.moved === "object" && saved.moved ? saved.moved : {},
     widths: paneWidths(saved.widths),
   }

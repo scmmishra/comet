@@ -3,7 +3,7 @@ import type { Handlers, Send } from "../handlers"
 import { isProjectFolder, notAFolder } from "../project-path"
 import { isInside, removeWorktree, requireRemovable, worktreeLosses } from "../worktrees"
 import type { Sessions } from "./sessions"
-import { keyedId, paneWidths, type ClosedTab } from "./state"
+import { held, keyedId, paneWidths, type ClosedTab } from "./state"
 import type { Store } from "./store"
 import type { WindowTerminals } from "./terminals"
 import type { Transcripts } from "./transcripts"
@@ -90,7 +90,7 @@ export class Tabs {
     const tabs = placed.filter((tab) => !refused.includes(tab))
     const active = refused.some((tab) => tab.id === front) ? saved.active : front
     const now = new Set(tabs.map((tab) => tab.id))
-    const closing = saved.tabs.flatMap((tab, index): ClosedTab[] => (now.has(tab.id) ? [] : [{ tab, index, thread: saved.threads[tab.id], layout: saved.layouts[tab.id] }]))
+    const closing = saved.tabs.flatMap((tab, index): ClosedTab[] => (now.has(tab.id) ? [] : [{ tab, index, thread: saved.threads[tab.id] && held(saved.threads[tab.id]!), layout: saved.layouts[tab.id] }]))
     const back = saved.closed.filter(({ tab }) => now.has(tab.id) && !before.has(tab.id))
     const listedOf = <T>(byTab: Readonly<Record<string, T>>) => Object.fromEntries(Object.entries(byTab).filter(([id]) => now.has(id)))
     const threads = listedOf(saved.threads)
