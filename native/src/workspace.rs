@@ -178,6 +178,12 @@ impl Workspace {
         self.tab(id).map(|_| terminal)
     }
 
+    /// Shows a terminal of a tab's panel, opening the panel. Settings close, so it shows.
+    pub fn show_terminal(&mut self, id: &str, terminal: &str) {
+        self.show_panel_tab(id, Some(terminal.to_owned()));
+        self.set_panel_open(id, true);
+    }
+
     /// The tab that lists a terminal.
     pub fn tab_of_terminal(&self, id: &str) -> Option<&TabInfo> {
         self.tabs.iter().find(|t| t.terminals.iter().any(|x| x.id == id))

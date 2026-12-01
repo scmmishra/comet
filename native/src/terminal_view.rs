@@ -79,6 +79,8 @@ pub struct Terminals {
     pressed: Option<Button>,
     /// The terminal with the keyboard, which the input method types into.
     focused: Option<String>,
+    /// The terminals that had the keyboard, the last one last.
+    used: Vec<String>,
     /// The terminal that has the keyboard while the window has it too.
     in_use: Option<String>,
     /// The window is behind another.
@@ -140,6 +142,7 @@ impl Terminals {
         self.screens.retain(|id, _| listed(id));
         self.shells.retain(|id, _| listed(id));
         self.areas.retain(|id, _| listed(id));
+        self.used.retain(listed);
         self.taken.retain(|id, _| listed(id));
         self.wheel.retain(|id, _| listed(id));
         self.updates.retain(|id, _| listed(id));
@@ -293,6 +296,21 @@ impl Comet {
         }
     }
 
+    /// Gives the keyboard to the terminal of the active tab that had it last, or to a new one if the tab has none. A
+    /// terminal that has it gives it back to the composer, and stays.
+    pub fn go_to_terminal(&mut self, tx: &mut Tx) {
+        if self.terminals.focused.is_some() {
+            return tx.focus(crate::keyboard::COMPOSER, false);
+        }
+        let Some(tab) = self.workspace.active_tab() else { return };
+        let of_tab = |id: &&String| tab.terminals.iter().any(|t| t.id == **id);
+        let last = self.terminals.used.iter().rev().find(of_tab).or_else(|| tab.panel_active.as_ref().filter(of_tab)).or_else(|| tab.terminals.last().map(|t| &t.id));
+        let Some(id) = last.cloned() else { return self.new_terminal(tx) };
+        let tab = tab.id.clone();
+        self.edit(|w| w.show_terminal(&tab, &id));
+        self.type_in_terminal(&id, tx);
+    }
+
     fn resize_terminal(&mut self, id: &str, width: f32, height: f32) {
         self.terminals.areas.insert(id.to_owned(), (width, height));
         self.terminals.room = Some((width, height));
@@ -333,6 +351,10 @@ impl Comet {
             return false;
         }
         self.terminals.focused = id.map(str::to_owned);
+        if let Some(id) = id {
+            self.terminals.used.retain(|used| used != id);
+            self.terminals.used.push(id.to_owned());
+        }
         self.terminals.preedit.clear();
         true
     }
@@ -632,6 +654,40 @@ mod tests {
         output(&mut rt, 0, "\x1b]2;\x07");
         assert_eq!(names(&rt), ["Terminal", "~/code"]);
         assert!(rt.state.sent().iter().all(|m| m["type"] != "tabs.save"), "a title is not the tab's to save");
+    }
+
+    #[test]
+    fn the_shortcut_goes_to_the_terminal_used_last_and_back_to_the_composer() {
+        use crate::keyboard::tests::{click, run, window};
+        use crate::shell::commands;
+        let mut rt = window();
+        run(&mut rt, commands::terminal);
+        let ids = |rt: &rune::Runtime<Comet>| rt.state.workspace.tabs[0].terminals.iter().map(|t| key(&t.id)).collect::<Vec<_>>();
+        assert_eq!(ids(&rt).len(), 1, "a tab with none gets one");
+        assert_eq!(rt.presented_focus_key(), Some(ids(&rt)[0].as_str()));
+        run(&mut rt, commands::new_terminal);
+        let ids = ids(&rt);
+        for at in [1, 0] {
+            click(&mut rt, &ids[at].replace("terminal-", "panel-"));
+            run(&mut rt, commands::terminal);
+            assert_eq!(rt.presented_focus_key(), Some("composer-input"));
+            let tab = &rt.state.workspace.tabs[0];
+            assert_eq!((tab.panel_open, tab.terminals.len()), (Some(true), 2), "nothing closes");
+            click(&mut rt, "panel-review");
+            if at == 0 {
+                run(&mut rt, commands::toggle_panel);
+                run(&mut rt, commands::settings);
+            }
+            run(&mut rt, commands::terminal);
+            assert_eq!(rt.presented_focus_key(), Some(ids[at].as_str()));
+        }
+        assert_eq!(rt.state.workspace.tabs[0].terminals.len(), 2);
+        rt.update(|s, _| s.edit(|w| w.show_tab("u")));
+        crate::keyboard::tests::settle(&mut rt);
+        run(&mut rt, commands::terminal);
+        let tab = &rt.state.workspace.tabs[1];
+        assert_eq!(tab.terminals.len(), 1, "each tab has its own");
+        assert_eq!(rt.presented_focus_key(), Some(key(&tab.terminals[0].id).as_str()));
     }
 
     #[test]

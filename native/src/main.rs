@@ -64,19 +64,22 @@ mod worktrees;
 use rune::{AppSpec, MenuItem, Titlebar, Tx};
 use shell::{Comet, commands};
 
-/// A menu item: its title and shortcut, its menu and what it runs.
+/// A menu item: its title and shortcut, if it has one, its menu and what it runs.
 type Command = (&'static str, &'static str, &'static str, fn(&mut Comet, &mut Tx));
 
 /// The app menu, Comet's first, which Rune fills when an item names no menu.
 const APP_MENU: &str = "";
 
+const NO_KEYS: &str = "";
+
 const COMMANDS: &[Command] = &[
     ("New Session", "cmd+t", "File", commands::new_session),
-    ("New Terminal", "ctrl+`", "File", commands::new_terminal),
+    ("New Terminal", NO_KEYS, "File", commands::new_terminal),
     ("Open Folder…", "cmd+o", "File", commands::open_folder),
     ("Close Tab", "cmd+w", "File", commands::close_tab),
     ("Reopen Closed Tab", "cmd+shift+t", "File", commands::reopen_tab),
     ("Settings…", "cmd+,", APP_MENU, commands::settings),
+    ("Terminal", "ctrl+`", "View", commands::terminal),
     ("Toggle Panel", "cmd+\\", "View", commands::toggle_panel),
     ("Command Palette…", "cmd+k", "View", commands::palette),
     ("Search Threads…", "cmd+shift+o", "View", commands::search_threads),
@@ -137,7 +140,10 @@ fn main() {
         app = app.window_placement(placement);
     }
     for &(title, keys, menu, action) in COMMANDS {
-        let item = MenuItem::new(title, action).key_equivalent(keys.parse().expect("a shortcut"));
+        let mut item = MenuItem::new(title, action);
+        if keys != NO_KEYS {
+            item = item.key_equivalent(keys.parse().expect("a shortcut"));
+        }
         app = app.menu_item(if menu == APP_MENU { item } else { item.menu(menu) });
     }
     for (index, action) in commands::SHOW_TAB.into_iter().enumerate() {

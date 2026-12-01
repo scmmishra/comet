@@ -406,6 +406,11 @@ pub mod commands {
         s.new_terminal(tx);
     }
 
+    /// ⌃`: to the terminal and back.
+    pub fn terminal(s: &mut Comet, tx: &mut Tx) {
+        s.go_to_terminal(tx);
+    }
+
     pub fn settings(s: &mut Comet, _: &mut Tx) {
         s.open_settings("providers");
     }

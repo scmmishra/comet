@@ -323,7 +323,7 @@ impl Comet {
                 if let Some(project) = &project {
                     root.push(action("Search files", &ic::MAGNIFYING_GLASS, Some(&["⌘", "P"]), Action::Open(Page::Files(project.clone()))));
                 }
-                root.push(action("New terminal", &ic::TERMINAL, Some(&["⌃", "`"]), Action::Run(shell::commands::new_terminal)));
+                root.push(action("New terminal", &ic::TERMINAL, None, Action::Run(shell::commands::new_terminal)));
                 root.push(action(if panel_open { "Hide panel" } else { "Show panel" }, &crate::icons::PANEL, Some(&["⌘", "\\"]), Action::Run(shell::commands::toggle_panel)));
                 root.push(action("Open folder…", &ic::FOLDER, Some(&["⌘", "O"]), Action::Run(shell::commands::open_folder)));
                 root.push(action("Open setup…", &ic::WORKSPACE, None, Action::Open(Page::Setups)));
