@@ -48,6 +48,10 @@ struct ShownFile {
     lines: Vec<std::ops::Range<usize>>,
     highlights: std::rc::Rc<[rune_kit::syntax::Highlight]>,
     picture: std::cell::OnceCell<rune::Image>,
+    /// The picture from before the file was read again, which draws until the new one has decoded.
+    before: Option<rune::Image>,
+    /// When an image was last changed, which its content does not say.
+    modified: Option<std::time::SystemTime>,
 }
 
 impl ShownFile {
@@ -63,7 +67,17 @@ impl ShownFile {
         // The extension names the language, as a fence's info word would.
         let lang = path.rsplit_once('.').map(|(_, ext)| ext);
         let highlights = rune_kit::syntax::highlight(lang, text);
-        ShownFile { file, lines, highlights, picture: std::cell::OnceCell::new() }
+        let modified = if file.image { std::fs::metadata(&file.path).and_then(|m| m.modified()).ok() } else { None };
+        ShownFile { file, lines, highlights, picture: std::cell::OnceCell::new(), before: None, modified }
+    }
+
+    /// The picture to draw, from the first time the file draws. None before the images are set up.
+    fn picture(&self, images: &crate::images::Images) -> Option<&rune::Image> {
+        if self.picture.get().is_none() {
+            let _ = self.picture.set(images.picture(std::path::Path::new(&self.file.path))?);
+        }
+        let picture = self.picture.get()?;
+        Some(if picture.is_ready() { picture } else { self.before.as_ref().unwrap_or(picture) })
     }
 
     /// The spans that colour line `i`, measured from its start.
@@ -119,8 +133,10 @@ enum View {
 #[derive(Default)]
 pub struct Panel {
     reviews: HashMap<String, Review>,
-    /// What the pane in front shows, as last read. None when it needs a read: it is closed, or what it shows is old.
+    /// What the pane in front shows, as last read. None while it is closed.
     shown: Option<Shown>,
+    /// Whether that may have changed since, so it is read again and draws as it was until then.
+    stale: bool,
     /// Files read for the panel, by project and path.
     files: HashMap<(String, String), ShownFile>,
     /// The file link last pressed, while the core finds the file it names.
@@ -184,13 +200,21 @@ impl Comet {
     }
 
     pub fn take_file(&mut self, project: String, path: String, file: FileView) {
-        let shown = ShownFile::new(&path, file);
-        self.panel.files.insert((project, path), shown);
+        let mut shown = ShownFile::new(&path, file);
+        let key = (project, path);
+        if let Some(old) = self.panel.files.remove(&key) {
+            if old.file == shown.file && old.modified == shown.modified {
+                shown = old;
+            } else {
+                shown.before = old.picture.into_inner().filter(rune::Image::is_ready).or(old.before);
+            }
+        }
+        self.panel.files.insert(key, shown);
     }
 
-    /// Review's changes in `tab` may be old, such as after a turn ended, so Review reads them again.
-    pub fn review_stale(&mut self, tab: &str) {
-        self.panel.shown.take_if(|shown| shown.tab == tab && matches!(shown.view, View::Review { .. }));
+    /// What the pane of `tab` shows may have changed on disk, such as after a turn ended, so the pane reads it again.
+    pub fn pane_stale(&mut self, tab: &str) {
+        self.panel.stale |= self.panel.shown.as_ref().is_some_and(|shown| shown.tab == tab);
     }
 
     /// Asks the core for what the active tab's panel shows, when it changed: Review's changes, or the file in front.
@@ -211,18 +235,22 @@ impl Comet {
             None => View::Review { scope: Comet::scope(&tab).to_owned(), thread: self.threads.get(&tab.id).and_then(|t| t.session_id.clone()) },
         };
         let shown = Shown { tab: tab.id.clone(), project: tab.project.clone(), view };
-        if self.panel.shown.as_ref() == Some(&shown) {
+        let same = self.panel.shown.as_ref() == Some(&shown);
+        if same && !self.panel.stale {
             return;
         }
         match (&shown.view, file) {
             (View::Review { scope, .. }, _) => self.tell(ClientMessage::ReviewGet { tab_id: tab.id.clone(), scope: scope.clone() }),
             (View::File(_), Some(file)) => {
-                self.panel.stage = rune_kit::StageZoom::default();
+                if !same {
+                    self.panel.stage = rune_kit::StageZoom::default();
+                }
                 self.tell(ClientMessage::FileRead { project: tab.project.clone(), path: file.path.clone() });
             }
             _ => {}
         }
         self.panel.shown = Some(shown);
+        self.panel.stale = false;
     }
 
     #[cfg(test)]
@@ -250,7 +278,7 @@ impl Comet {
     /// Settings stay open: the agent's tab may not be the one in front.
     pub fn show_review(&mut self, tab: &str, scope: &str, path: Option<String>) {
         self.panel.revealing = path.map(|path| Revealing { tab: tab.to_owned(), scope: scope.to_owned(), path, read: false });
-        self.review_stale(tab);
+        self.pane_stale(tab);
         self.edit_unasked(tab, |w| review_in_pane(w, tab, scope));
     }
 
@@ -296,7 +324,7 @@ impl Comet {
         let pressed = self.panel.finding.as_ref().is_some_and(|f| f.project == project && f.path == path);
         let Some(finding) = self.panel.finding.take_if(|_| pressed) else { return };
         // A press reads the file again, so a file made since its tab said it was missing shows.
-        self.panel.shown = None;
+        self.panel.stale = true;
         self.open_file(&finding.tab, file, finding.line);
     }
 
@@ -720,13 +748,7 @@ fn file_view(s: &Comet, tab: &TabInfo, file: &FileTabInfo, k: &Kit) -> El {
 /// An image fitted to the panel, never grown past its pixels. A pinch or ⌘ and the wheel zoom it, and
 /// the wheel or a drag pans it.
 fn image_view(s: &Comet, path: &str, shown: &ShownFile, k: &Kit) -> El {
-    let picture = match shown.picture.get() {
-        Some(picture) => picture,
-        None => match s.images.picture(std::path::Path::new(&shown.file.path)) {
-            Some(picture) => shown.picture.get_or_init(|| picture),
-            None => return centred(k, "Reading the file…"),
-        },
-    };
+    let Some(picture) = shown.picture(&s.images) else { return centred(k, "Reading the file…") };
     if picture.error().is_some() {
         return centred(k, "This image could not be shown. Open it in the editor to see it.");
     }
@@ -941,6 +963,102 @@ mod tests {
         rt.update(|s, _| s.edit(|w| w.show_tab("t")));
         settle(&mut rt);
         assert_eq!(top(&rt).0, row, "and the place is kept over a read while another tab shows");
+    }
+
+    /// What the core read of a file in the first tab's project.
+    fn file_read(path: &str, file: serde_json::Value) -> Event {
+        let mut view = serde_json::json!({ "path": path, "binary": false, "truncated": false });
+        view.as_object_mut().unwrap().extend(file.as_object().unwrap().clone());
+        Event::Message(serde_json::from_value(serde_json::json!({ "type": "file", "project": "/code/x", "path": path, "file": view })).unwrap())
+    }
+
+    #[test]
+    fn the_pane_reads_what_it_shows_again_after_a_turn_and_as_the_window_comes_back() {
+        use crate::keyboard::tests::{get, sent, window};
+        let result = || Event::Message(serde_json::from_value(serde_json::json!({ "type": "session.event", "tabId": "t", "event": { "kind": "item", "item": { "type": "result", "id": "r", "isError": false, "durationMs": 1, "stopped": false } } })).unwrap());
+        let mut rt = window();
+        rt.update(|s, _| s.open_file("t", "/code/x/a.rs", Some(3)));
+        assert_eq!(sent(&rt, "file.read").len(), 1);
+        get(&mut rt, result());
+        assert_eq!(sent(&rt, "file.read").len(), 1, "the agent may have edited it");
+        rt.update(|s, _| s.refresh_outside());
+        assert_eq!(sent(&rt, "file.read").len(), 1, "the user may have, in an editor");
+        rt.update(|s, _| s.sync_panel());
+        assert_eq!(sent(&rt, "file.read").len(), 0);
+        rt.update(|s, _| s.open_review("t", "thread"));
+        let _ = rt.state.sent();
+        rt.update(|s, _| s.refresh_outside());
+        assert_eq!(sent(&rt, "review.get").len(), 1);
+    }
+
+    #[test]
+    fn a_file_read_again_keeps_its_place_and_selection_and_one_that_is_gone_says_so() {
+        use crate::keyboard::tests::{get, settle, window};
+        let words = |n: usize| serde_json::json!({ "text": (0..n).map(|i| format!("line {i}\n")).collect::<String>() });
+        let mut rt = window();
+        rt.update(|s, _| s.open_file("t", "/code/x/a.rs", Some(3)));
+        get(&mut rt, file_read("/code/x/a.rs", words(200)));
+        let (x, y) = rt.find("file-t-/code/x/a.rs").unwrap();
+        rt.wheel(x, y, -1000.0);
+        settle(&mut rt);
+        let text_at = |rt: &rune::Runtime<Comet>, words: &str| rt.elements().into_iter().find(|e| e.text.as_deref() == Some(words)).map(|e| (e.rect[0] + 10.0, e.rect[1] + 10.0));
+        let row = text_at(&rt, "line 60").expect("it scrolled there");
+        rt.pointer_down(row.0, row.1);
+        rt.pointer_up(row.0, row.1);
+        rt.pointer_down(row.0, row.1);
+        rt.pointer_up(row.0, row.1);
+        settle(&mut rt);
+        let chosen = rt.selected_text();
+        assert!(chosen.as_deref().is_some_and(|t| !t.is_empty()));
+        rt.update(|s, _| s.pane_stale("t"));
+        rt.frame(0.1);
+        assert!(text_at(&rt, "line 60").is_some(), "it draws while it is read");
+        get(&mut rt, file_read("/code/x/a.rs", words(201)));
+        assert_eq!(text_at(&rt, "line 60"), Some(row));
+        assert_eq!(rt.selected_text(), chosen);
+        get(&mut rt, file_read("/code/x/a.rs", serde_json::json!({ "missing": true })));
+        assert!(text_at(&rt, "No file is at this path.").is_some());
+    }
+
+    #[test]
+    fn an_image_read_again_keeps_its_zoom_and_draws_until_the_new_one_has_decoded() {
+        use crate::keyboard::tests::{get, settle, window};
+        let dir = std::env::temp_dir().join(format!("comet-panel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.bmp");
+        let write = |w, h| std::fs::write(&path, crate::base64::decode(&crate::images::tests::bitmap(w, h).data).unwrap()).unwrap();
+        write(40, 30);
+        let at = path.to_string_lossy().into_owned();
+        let read = || file_read(&at, serde_json::json!({ "image": true }));
+        let mut rt = window();
+        rt.state.images.setup(std::sync::Arc::new(|| {}));
+        let opened = at.clone();
+        rt.update(move |s, _| s.open_file("t", &opened, None));
+        get(&mut rt, read());
+        let picture = |rt: &rune::Runtime<Comet>| {
+            let s = &rt.state;
+            let shown = &s.panel.files[&("/code/x".to_owned(), at.clone())];
+            (shown.picture(&s.images).unwrap().clone(), shown.picture.get().unwrap().clone())
+        };
+        picture(&rt).1.wait().unwrap();
+        settle(&mut rt);
+        rt.update(|s, tx| s.panel.stage.zoom_by(3.0, tx));
+        settle(&mut rt);
+        assert!(rt.state.panel.stage.zoomed());
+        get(&mut rt, read());
+        assert_eq!(picture(&rt).1.size(), Some([40, 30]));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write(60, 50);
+        rt.update(|s, _| s.pane_stale("t"));
+        let _ = rt.state.sent();
+        rt.update(|s, _| s.sync_panel());
+        rt.update(|s, tx| s.receive_in(read(), tx));
+        let (drawn, new) = picture(&rt);
+        assert!(drawn.is_ready(), "the old picture draws until the new one is ready");
+        assert_eq!(new.wait(), Ok([60, 50]));
+        assert_eq!(picture(&rt).0.size(), Some([60, 50]));
+        assert!(rt.state.panel.stage.zoomed());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -19,13 +19,15 @@ pub struct Meters {
 }
 
 impl Comet {
-    /// Asks for plan usage, and the active project's Space, as the window comes back: files and usage most
-    /// likely changed outside Comet then.
+    /// Asks for plan usage, the active project's Space and what the pane shows, as the window comes back: files
+    /// and usage most likely changed outside Comet then.
     pub fn refresh_outside(&mut self) {
         self.tell(ClientMessage::UsageGet);
         self.meters.asked_at = Some(Instant::now());
-        if let Some(tab) = self.workspace.active_tab() {
-            self.tell(ClientMessage::ProjectGet { project: tab.project.clone(), part: "space".into() });
+        if let Some(tab) = self.workspace.active_tab().cloned() {
+            self.tell(ClientMessage::ProjectGet { project: tab.project, part: "space".into() });
+            self.pane_stale(&tab.id);
+            self.sync_panel();
         }
     }
 

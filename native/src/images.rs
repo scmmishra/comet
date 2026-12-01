@@ -17,6 +17,7 @@ pub type Kept = Rc<RefCell<HashMap<String, Image>>>;
 pub struct Images {
     /// None until the app's setup gives it a waker, and in tests. Shared, so a view can load images as it draws.
     cache: Option<Rc<ImageCache>>,
+    waker: Option<Waker>,
     /// Image files, such as projects' icons, by path. A handle must live to keep its decoded pixels, and views
     /// read the app's state without changing it, so these are kept behind a cell.
     files: RefCell<HashMap<PathBuf, Image>>,
@@ -36,7 +37,8 @@ pub const ATTACHED_POINTS: f32 = 240.0;
 
 impl Images {
     pub fn setup(&mut self, waker: Waker) {
-        self.cache = Some(Rc::new(ImageCache::new(waker)));
+        self.cache = Some(Rc::new(ImageCache::new(waker.clone())));
+        self.waker = Some(waker);
     }
 
     /// An attached image, decoding off the main thread. The caller keeps the handle, since reading the image's
@@ -64,11 +66,12 @@ impl Images {
     }
 
     /// An image file at its own size, such as one open in the panel, decoding off the main thread. It is
-    /// not kept here: the caller's handle keeps it, so it frees when the caller lets it go. None before the
-    /// cache is set up.
+    /// not kept here: the caller's handle keeps it, so it frees when the caller lets it go. Each call reads the
+    /// file. None before the cache is set up.
     pub fn picture(&self, path: &std::path::Path) -> Option<Image> {
-        // A raster image ignores the size, which only an SVG uses.
-        Some(self.cache.as_ref()?.file(path, FILE_POINTS, FILE_SCALE))
+        // A cache gives the handle it has for a path while anything holds it, so a changed file takes a cache of its
+        // own. A raster image ignores the size, which only an SVG uses.
+        Some(ImageCache::new(self.waker.clone()?).file(path, FILE_POINTS, FILE_SCALE))
     }
 
     /// Loads the image files a view shows, such as those a plugin's Markdown names, and keeps each in

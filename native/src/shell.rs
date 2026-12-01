@@ -252,9 +252,9 @@ impl Comet {
             CoreMessage::SessionRows { tab_id, rows } => self.threads.rows(&tab_id, rows),
             CoreMessage::SessionEvent { tab_id, event } => {
                 if let crate::protocol::ThreadEvent::Item { item } = &event {
-                    // A finished turn may have changed files, so Review reads them again.
+                    // A finished turn may have changed files, so the pane reads what it shows again.
                     if matches!(item, crate::protocol::ThreadItem::Result { .. }) {
-                        self.review_stale(&tab_id);
+                        self.pane_stale(&tab_id);
                     }
                 }
                 self.changing_field(&tab_id, |s| s.threads.apply(&tab_id, event));
