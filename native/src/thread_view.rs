@@ -122,14 +122,35 @@ pub fn thread(s: &Comet, tab: &str, dark: bool, lane: Option<Lane>) -> El {
         // The minimap darkens the marks of the turns on screen.
         .on_visible_rows(|s: &mut Comet, rows| {
             let changed = s.minimap.visible != rows;
+            if let Some(tab) = s.workspace.active.clone().filter(|tab| s.threads.get(tab).is_some()) {
+                let thread = s.threads.get_mut(&tab);
+                thread.place.visible = thread.rows.get(rows.clone()).into_iter().flatten().map(|row| row.id().to_owned()).collect();
+            }
             s.minimap.visible = rows;
             changed
         });
     let key = format!("thread-{tab}");
     let at_tab = tab.to_owned();
-    let scroll = col().key(key.clone()).w_full().h_full().scroll(ScrollSpec { stick_bottom: true }).on_at_bottom(move |s: &mut Comet, at| s.threads.get_mut(&at_tab).away_from_end = !at).child(list);
+    let mount_tab = tab.to_owned();
+    let scroll = col().key(key.clone()).w_full().h_full().scroll(ScrollSpec { stick_bottom: true }).on_at_bottom(move |s: &mut Comet, at| s.threads.get_mut(&at_tab).away_from_end = !at)
+        .drawn_rect_into(&thread.place.view)
+        .on_mount(move |s: &mut Comet, tx: &mut Tx| land(s, &mount_tab, tx))
+        .child(list);
     let k = theme::kit(dark);
     col().w_full().grow(1.0).min_h(0.0).child(scroll).children(thread.away_from_end.then(|| scroll_to_end(&key, k)))
+}
+
+/// Shows a thread where the user left it, as its tab comes to the front. It is drawn for the first time there.
+fn land(s: &Comet, tab: &str, tx: &mut Tx) {
+    match s.threads.get(tab).and_then(Thread::left_at) {
+        Some((row, at)) => tx.scroll_key_to(row_key(tab, row), at),
+        None => tx.live_only(),
+    }
+}
+
+/// The key path of a row of `tab`'s thread, for a scroll to it.
+fn row_key(tab: &str, row: &str) -> String {
+    format!("thread-{tab}/rows/{row}")
 }
 
 /// A message the user sends brings the active thread to its end, even from far
@@ -193,7 +214,7 @@ fn lane_row(s: &Comet, i: usize, dark: bool, lane: Option<Lane>) -> El {
     let mut h = DefaultHasher::new();
     (version(&c, r), lane.map(|l| (l.left.to_bits(), l.width.to_bits()))).hash(&mut h);
     memo(r.id().to_owned(), h.finish(), || {
-        let content = col().w_full().px(LANE_PADDING).pb(ROW_GAP).child(row_view(&c, r));
+        let content = col().w_full().px(LANE_PADDING).pb(ROW_GAP).drawn_rect_into(&thread.place.row(r.id())).child(row_view(&c, r));
         in_lane(content, lane)
     })
 }
@@ -813,6 +834,185 @@ mod tests {
         let thread = s.threads.get("a").unwrap();
         let c = super::Ctx { s, tab: "a", thread, k: crate::theme::kit(true), size: s.account.text_size(), bubble_max: 500.0, now };
         super::version(&c, &thread.rows[i])
+    }
+
+    /// Two tabs, `a` with a long thread and `b` with a short one, and `a` in front.
+    fn two_tabs() -> Runtime<Comet> {
+        let mut rt = runtime(60);
+        rt.poll = Some(crate::shell::poll);
+        let tab = |id: &str| json!({ "id": id, "title": id, "project": "/code/a", "terminals": [], "agent": "claude", "model": "default", "permissionMode": "auto" });
+        send(&mut rt, json!({ "type": "tabs", "active": "a", "tabs": [tab("a"), tab("b")] }));
+        send(&mut rt, json!({ "type": "session.history", "tabId": "b", "items": [text("y0")] }));
+        send(&mut rt, json!({ "type": "session.rows", "tabId": "b", "rows": [{ "type": "item", "id": "y0" }] }));
+        settle(&mut rt);
+        rt
+    }
+
+    fn show(rt: &mut Runtime<Comet>, tab: &'static str) {
+        rt.update(move |s, _| s.edit(|w| w.show_tab(tab)));
+    }
+
+    /// Scrolls `a` up and gives the row at its top, with where it is.
+    fn scroll_up(rt: &mut Runtime<Comet>) -> (String, [f32; 4]) {
+        let (x, y) = rt.find(THREAD).unwrap();
+        rt.wheel(x, y, 1503.0);
+        settle(rt);
+        let row = rt.state.threads.get("a").unwrap().place.visible[1].clone();
+        let (rect, _) = rt.presented(&row).unwrap();
+        (row, rect)
+    }
+
+    /// Shows `a` and checks every frame from the first: `row` is at `y`, with the pill and the minimap's rows as they were.
+    fn comes_back_to(rt: &mut Runtime<Comet>, row: &str, y: f32) {
+        show(rt, "a");
+        for frame in 0..20 {
+            rt.frame(1.0 / 60.0);
+            let (rect, _) = rt.presented(row).unwrap_or_else(|| panic!("{row} shows in frame {frame}"));
+            assert!((rect[1] - y).abs() < 1.0, "{row} is at {} and not {y} in frame {frame}", rect[1]);
+            let thread = rt.state.threads.get("a").unwrap();
+            assert!(thread.away_from_end && rt.presented("scroll-to-end").is_some(), "the pill shows in frame {frame}");
+            let shown: Vec<_> = thread.rows[rt.state.minimap.visible.clone()].iter().map(|r| r.id().to_owned()).collect();
+            assert!(shown.iter().any(|id| id == row), "the minimap has {shown:?} in frame {frame}");
+        }
+    }
+
+    #[test]
+    fn a_thread_comes_back_where_the_user_left_it() {
+        let mut rt = two_tabs();
+        let (row, at) = scroll_up(&mut rt);
+        show(&mut rt, "b");
+        settle(&mut rt);
+        comes_back_to(&mut rt, &row, at[1]);
+        // With no frame between the two, and output meanwhile.
+        show(&mut rt, "b");
+        add(&mut rt, 61);
+        comes_back_to(&mut rt, &row, at[1]);
+        show(&mut rt, "b");
+        show(&mut rt, "a");
+        comes_back_to(&mut rt, &row, at[1]);
+    }
+
+    #[test]
+    fn a_thread_at_its_end_comes_back_at_its_end() {
+        let mut rt = two_tabs();
+        show(&mut rt, "b");
+        settle(&mut rt);
+        add(&mut rt, 64);
+        show(&mut rt, "a");
+        rt.frame(0.0);
+        assert!(rt.presented("x63").is_some() && rt.presented("scroll-to-end").is_none());
+        settle(&mut rt);
+        assert_eq!(rt.scroll_at_bottom(THREAD), Some(true));
+    }
+
+    #[test]
+    fn a_thread_comes_back_after_its_rows_changed() {
+        let mut rt = two_tabs();
+        let (row, at) = scroll_up(&mut rt);
+        show(&mut rt, "b");
+        settle(&mut rt);
+        // Rows above go and come, and those below go.
+        let index: usize = row[1..].parse().unwrap();
+        let rows: Vec<Value> = std::iter::once("x59".to_owned()).chain((3..index + 12).map(|i| format!("x{i}"))).map(|id| json!({ "type": "item", "id": id })).collect();
+        send(&mut rt, json!({ "type": "session.rows", "tabId": "a", "rows": rows }));
+        comes_back_to(&mut rt, &row, at[1]);
+    }
+
+    #[test]
+    fn a_thread_comes_back_inside_an_open_fold_in_a_resized_window() {
+        let mut rt = two_tabs();
+        let rows: Vec<Value> = (0..20).map(|i| json!({ "type": "item", "id": format!("x{i}") })).collect();
+        let fold = json!({ "type": "fold", "id": "fold:x", "rows": (20..50).map(|i| json!({ "type": "item", "id": format!("x{i}") })).collect::<Vec<_>>(), "stopped": false });
+        let rows: Vec<Value> = rows.into_iter().chain([fold]).chain((50..60).map(|i| json!({ "type": "item", "id": format!("x{i}") }))).collect();
+        send(&mut rt, json!({ "type": "session.rows", "tabId": "a", "rows": rows }));
+        rt.update(|s, _| s.threads.toggle("a", "fold:x"));
+        settle(&mut rt);
+        let (x, y) = rt.find(THREAD).unwrap();
+        // The fold measures as it comes into view, so the way there is up to its head and back down.
+        for by in [700.0, -700.0] {
+            rt.wheel(x, y, by);
+            settle(&mut rt);
+        }
+        let left = |rt: &Runtime<Comet>| {
+            let thread = rt.state.threads.get("a").unwrap();
+            thread.place.view.get()[1] + thread.left_at().unwrap().1
+        };
+        assert_eq!(rt.state.threads.get("a").unwrap().place.visible, ["fold:x"], "the fold fills the thread");
+        let row = (20..50).map(|i| format!("x{i}")).find(|id| rt.presented(id).is_some_and(|(rect, _)| rect[1] > 100.0)).unwrap();
+        let at = rt.presented(&row).unwrap().0[1];
+        show(&mut rt, "b");
+        settle(&mut rt);
+        let y = left(&rt);
+        comes_back_to(&mut rt, "fold:x", y);
+        assert!((rt.presented(&row).unwrap().0[1] - at).abs() < 1.0);
+        show(&mut rt, "b");
+        settle(&mut rt);
+        rt.set_viewport((1100.0, 700.0), 2.0);
+        settle(&mut rt);
+        let y = left(&rt);
+        comes_back_to(&mut rt, "fold:x", y);
+    }
+
+    #[test]
+    fn settings_and_the_pane_keep_the_place_for_a_switch() {
+        let mut rt = two_tabs();
+        let (row, at) = scroll_up(&mut rt);
+        rt.update(|s, _| s.open_settings("appearance"));
+        settle(&mut rt);
+        rt.update(|s, _| s.close_settings());
+        settle(&mut rt);
+        rt.update(|s, _| s.toggle_panel());
+        settle(&mut rt);
+        rt.update(|s, _| s.toggle_panel());
+        settle(&mut rt);
+        assert_eq!(rt.presented(&row).unwrap().0[1], at[1]);
+        show(&mut rt, "b");
+        settle(&mut rt);
+        comes_back_to(&mut rt, &row, at[1]);
+    }
+
+    #[test]
+    fn a_thread_comes_back_to_the_fold_that_took_its_row() {
+        let mut rt = two_tabs();
+        let (row, _) = scroll_up(&mut rt);
+        let top = rt.presented(THREAD).unwrap().0[1];
+        show(&mut rt, "b");
+        settle(&mut rt);
+        let index: usize = row[1..].parse().unwrap();
+        let item = |i: usize| json!({ "type": "item", "id": format!("x{i}") });
+        let fold = json!({ "type": "fold", "id": "fold:x", "rows": (index - 4..index + 4).map(item).collect::<Vec<_>>(), "stopped": false });
+        let rows: Vec<Value> = (0..index - 4).map(item).chain([fold]).chain((index + 4..60).map(item)).collect();
+        send(&mut rt, json!({ "type": "session.rows", "tabId": "a", "rows": rows }));
+        comes_back_to(&mut rt, "fold:x", top);
+    }
+
+    #[test]
+    fn a_thread_whose_place_is_gone_shows_its_end() {
+        let mut rt = two_tabs();
+        scroll_up(&mut rt);
+        show(&mut rt, "b");
+        settle(&mut rt);
+        send(&mut rt, json!({ "type": "session.rows", "tabId": "a", "rows": (0..20).map(|i| json!({ "type": "item", "id": format!("x{i}") })).collect::<Vec<_>>() }));
+        show(&mut rt, "a");
+        settle(&mut rt);
+        assert_eq!(rt.scroll_at_bottom(THREAD), Some(true));
+        assert!(!rt.state.threads.get("a").unwrap().away_from_end);
+    }
+
+    #[test]
+    fn a_message_sent_meanwhile_shows_the_end() {
+        let mut rt = two_tabs();
+        scroll_up(&mut rt);
+        show(&mut rt, "b");
+        settle(&mut rt);
+        send(&mut rt, json!({ "type": "session.event", "tabId": "a", "event": { "kind": "item", "item": { "type": "user", "id": "u1", "text": "From elsewhere" } } }));
+        send(&mut rt, json!({ "type": "session.rows", "tabId": "a", "rows": (0..60).map(|i| format!("x{i}")).chain(["u1".into()]).map(|id| json!({ "type": "item", "id": id })).collect::<Vec<_>>() }));
+        show(&mut rt, "a");
+        rt.frame(0.0);
+        assert!(rt.presented("u1").is_some());
+        settle(&mut rt);
+        assert_eq!(rt.scroll_at_bottom(THREAD), Some(true));
+        assert!(!rt.state.threads.get("a").unwrap().away_from_end);
     }
 
     #[test]

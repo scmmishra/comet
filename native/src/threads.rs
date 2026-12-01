@@ -2,6 +2,8 @@
 
 use crate::images::Pictures;
 use crate::protocol::{ContextReading, Question, QueuedMessage, Retry, Subagent, ThreadEvent, ThreadItem, ThreadRow};
+use rune::Live;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 /// A stop that waits for its turn to end.
@@ -13,6 +15,39 @@ pub struct Stopping {
     pub unresponsive: bool,
     /// Whether the user pressed Force stop.
     pub forcing: bool,
+}
+
+/// Where a thread was last drawn, which its view writes as it scrolls. It stays while another tab shows, so the
+/// thread comes back where the user left it. After opencode-rune's `recall.rs`, it names a row and not a distance
+/// from the thread's top, since the rows above are only estimated once the thread shows again.
+pub struct Place {
+    /// The thread's box, which its rows scroll in.
+    pub view: Live<[f32; 4]>,
+    /// Each row drawn so far, by id.
+    rows: RefCell<HashMap<String, Live<[f32; 4]>>>,
+    /// The rows on screen, from the top.
+    pub visible: Vec<String>,
+}
+
+impl Default for Place {
+    fn default() -> Place {
+        Place { view: Live::new([0.0; 4]), rows: RefCell::default(), visible: Vec::new() }
+    }
+}
+
+impl Place {
+    /// Where the view draws a row.
+    pub fn row(&self, id: &str) -> Live<[f32; 4]> {
+        self.rows.borrow_mut().entry(id.to_owned()).or_insert_with(|| Live::new([0.0; 4])).clone()
+    }
+
+    /// The rows that were on screen, each with how far its top was below the thread's top.
+    fn shown(&self) -> Vec<(&str, f32)> {
+        let [_, top, ..] = self.view.get();
+        let rows = self.rows.borrow();
+        let rect = |id: &String| rows.get(id).map(Live::get).filter(|[_, y, _, height]| y + height > top);
+        self.visible.iter().filter_map(|id| Some((id.as_str(), rect(id)?[1] - top))).collect()
+    }
 }
 
 #[derive(Default)]
@@ -47,6 +82,7 @@ pub struct Thread {
     pub stopping: Option<Stopping>,
     /// The agent's latest retry of a failed request, until the turn's next output or its end.
     pub retry: Option<Retry>,
+    pub place: Place,
     /// Whether the end of the thread is out of view, which shows the Scroll to end pill.
     pub away_from_end: bool,
     /// How tall the composer under the thread was last laid out, with what stands above it.
@@ -88,6 +124,22 @@ impl Thread {
         let new = self.sent != self.followed;
         self.followed = self.sent;
         new
+    }
+
+    /// The row to show again and how far below the thread's top, for a thread the user left away from its end.
+    /// That is the first row that was on screen and is still there. A row a finished turn folded away is in its
+    /// fold. With none left, such as after a rewind, the thread shows its end.
+    pub fn left_at(&self) -> Option<(&str, f32)> {
+        if !self.away_from_end {
+            return None;
+        }
+        self.place.shown().into_iter().find_map(|(id, at)| {
+            self.rows.iter().find_map(|row| match row {
+                _ if row.id() == id => Some((row.id(), at)),
+                ThreadRow::Fold { rows, .. } if rows.iter().any(|inner| inner.id() == id) => Some((row.id(), 0.0)),
+                _ => None,
+            })
+        })
     }
 
     /// The revision of the item with this id, or 0 before it arrives.
@@ -206,6 +258,8 @@ impl Threads {
             ThreadEvent::Item { item } => {
                 if matches!(item, ThreadItem::User { self_started: false, .. }) && thread.item(item.id()).is_none() {
                     thread.sent += 1;
+                    // The thread goes to its end, also when the message went while another tab showed.
+                    thread.place.visible.clear();
                 }
                 if matches!(item, ThreadItem::Result { .. }) {
                     thread.stopping = None;
