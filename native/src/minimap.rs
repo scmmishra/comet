@@ -119,7 +119,7 @@ pub fn minimap(s: &Comet, tab: &str, thread: &Thread, gutter: f32, height: f32, 
         })
         .on_press_tx(move |s: &mut Comet, tx| {
             if let Some(i) = s.minimap.active {
-                tx.scroll_into_view_in(format!("thread-{press_tab}"), ids[i].clone());
+                tx.scroll_key_to(crate::thread_view::row_key(&press_tab, &ids[i]), 0.0);
             }
         })
         .child(el().absolute(12.0, 0.0).size(1.0, rail_height).fill(k.c.border_base.alpha(0.15)))

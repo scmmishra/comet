@@ -149,7 +149,7 @@ fn land(s: &Comet, tab: &str, tx: &mut Tx) {
 }
 
 /// The key path of a row of `tab`'s thread, for a scroll to it.
-fn row_key(tab: &str, row: &str) -> String {
+pub fn row_key(tab: &str, row: &str) -> String {
     format!("thread-{tab}/rows/{row}")
 }
 
@@ -969,6 +969,29 @@ mod tests {
         show(&mut rt, "b");
         settle(&mut rt);
         comes_back_to(&mut rt, &row, at[1]);
+    }
+
+    #[test]
+    fn a_jump_on_the_minimap_puts_the_message_at_the_top() {
+        let mut rt = runtime(0);
+        let items: Vec<Value> = (0..60).map(|i| if i % 10 == 0 { json!({ "type": "user", "id": format!("x{i}"), "text": "A message" }) } else { text(&format!("x{i}")) }).collect();
+        let rows: Vec<Value> = (0..60).map(|i| json!({ "type": "item", "id": format!("x{i}") })).collect();
+        send(&mut rt, json!({ "type": "session.history", "tabId": "a", "items": items }));
+        send(&mut rt, json!({ "type": "session.rows", "tabId": "a", "rows": rows }));
+        settle(&mut rt);
+        let top = rt.presented(THREAD).unwrap().0[1];
+        let ([x, y, _, height], _) = rt.presented("minimap-rail").unwrap();
+        // Up, then down, each to a message with a screen of the thread under it.
+        for mark in [0usize, 3, 1] {
+            let at = y + height * mark as f32 / 5.0;
+            rt.pointer_move(x + 4.0, at);
+            rt.pointer_down(x + 4.0, at);
+            rt.pointer_up(x + 4.0, at);
+            settle(&mut rt);
+            let (rect, _) = rt.presented(&format!("x{}", mark * 10)).unwrap();
+            let head = if mark == 0 { super::LANE_TOP } else { 0.0 };
+            assert!((rect[1] - top).abs() <= head + 1.0, "mark {mark} is {} under the top", rect[1] - top);
+        }
     }
 
     #[test]
