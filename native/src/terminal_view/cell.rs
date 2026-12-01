@@ -16,12 +16,14 @@ pub struct Cell {
     pub scale: f32,
     /// The terminal's font, spaced to the cell.
     pub font: TextStyle,
+    /// Which fonts it was measured in. The style names the code font, and Settings says which font that is.
+    pub fonts: u64,
 }
 
 /// What stands until the font is measured.
 impl Default for Cell {
     fn default() -> Cell {
-        Cell { width: 7.0, height: 15.0, scale: 1.0, font: font() }
+        Cell { width: 7.0, height: 15.0, scale: 1.0, font: font(), fonts: 0 }
     }
 }
 
@@ -32,7 +34,7 @@ impl Cell {
         let whole = |points: f32| (points * scale).round().max(1.0) / scale;
         let advance = rune::text::advance(&"M".repeat(MEASURED), font) / MEASURED as f32;
         let width = whole(advance);
-        Cell { width, height: whole(font.line_height), scale, font: TextStyle { tracking: width - advance, ..font } }
+        Cell { width, height: whole(font.line_height), scale, font: TextStyle { tracking: width - advance, ..font }, fonts: rune::text::font_epoch() }
     }
 
     /// The same cell in device pixels.

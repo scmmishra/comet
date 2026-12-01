@@ -1,5 +1,6 @@
-//! A terminal in the view pane. `rows.rs` puts its screen on Rune's grid of cells, `keys.rs` sends what is
-//! typed and `pointer.rs` is the mouse. The screen comes from `terminal.rs`, and the shell runs in the core.
+//! A terminal in the view pane. `rows.rs` puts its screen on Rune's grid of cells, with the vectors of `lines.rs`
+//! and `cell_art.rs` over it. `cell.rs` is a cell's size, `cursor.rs` the cursor, `keys.rs` sends what is typed and
+//! `pointer.rs` is the mouse. The screen comes from `terminal.rs`, and the shell runs in the core.
 
 mod cell;
 mod cell_art;
@@ -36,8 +37,10 @@ pub struct Terminals {
     /// Wheel travel not yet a whole line.
     wheel: f32,
     cell: CellSize,
-    /// The scale the cell was measured at.
-    measured: Option<f32>,
+    /// The scale and the fonts the cell was measured at.
+    measured: Option<(f32, u64)>,
+    /// The room each terminal was last laid out in. A layout that stays as it was is not told again.
+    areas: HashMap<String, (f32, f32)>,
     blink: cursor::Blink,
     /// The appearance the last terminal drew in. Only the view knows what Auto comes to.
     drawn_dark: Cell<Option<bool>>,
@@ -88,6 +91,7 @@ impl Terminals {
         let listed = |id: &String| tabs.iter().any(|t| t.terminals.iter().any(|x| x.id == *id));
         self.screens.retain(|id, _| listed(id));
         self.opened.retain(listed);
+        self.areas.retain(|id, _| listed(id));
         self.built.get_mut().retain(|id, _| listed(id));
     }
 
@@ -141,6 +145,7 @@ impl Comet {
     }
 
     fn resize_terminal(&mut self, id: &str, width: f32, height: f32) {
+        self.terminals.areas.insert(id.to_owned(), (width, height));
         let (cw, ch) = (self.terminals.cell.width, self.terminals.cell.height);
         let size = Size { cols: (((width - 2.0 * PAD) / cw).floor() as usize).max(2), rows: (((height - PAD) / ch).floor() as usize).max(1) };
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
@@ -150,14 +155,22 @@ impl Comet {
         }
     }
 
-    /// Measures the cell again at another scale. Returns true when that changed it.
+    /// Measures the cell again at another scale or in another font, and fits the terminals to it. Returns true when
+    /// that changed it.
     fn measure_cell(&mut self, scale: f32) -> bool {
-        if self.terminals.measured == Some(scale) {
+        let of = (scale, rune::text::font_epoch());
+        if self.terminals.measured == Some(of) {
             return false;
         }
-        self.terminals.measured = Some(scale);
+        self.terminals.measured = Some(of);
         let cell = CellSize::measure(scale);
-        std::mem::replace(&mut self.terminals.cell, cell) != cell
+        if std::mem::replace(&mut self.terminals.cell, cell) == cell {
+            return false;
+        }
+        for (id, (width, height)) in self.terminals.areas.clone() {
+            self.resize_terminal(&id, width, height);
+        }
+        true
     }
 
     /// Notes which terminal has the keyboard. A composition ends when the terminal loses it.
@@ -308,5 +321,27 @@ mod tests {
         assert_eq!((shown_after(&mut rt, 0.0), shown_after(&mut rt, 0.6)), (1.0, 0.0), "until something moves it");
         rt.update(|s, _| s.terminal_output("t", "\x1b[6 q"));
         assert_eq!(shown_after(&mut rt, 0.6), 1.0, "a steady cursor stays");
+    }
+
+    #[test]
+    fn another_code_font_gives_the_terminal_new_cells_rows_and_size() {
+        let mut rt = running(b"hello");
+        for font in crate::theme::FONTS {
+            rt.add_font(*font);
+        }
+        rt.update(|_, tx| tx.set_font_families("Geist", "Geist Mono"));
+        rt.frame(0.1);
+        rt.frame(0.1);
+        let (cell, size) = (rt.state.terminals.cell, rt.state.terminals.screens["t"].size);
+        let row = rt.state.terminals.built.borrow()["t"][0].row();
+        let _ = rt.state.sent();
+        // Geist is no code font, so its M is wider than a cell of Geist Mono.
+        rt.update(|_, tx| tx.set_font_families("Geist Mono", "Geist"));
+        rt.frame(0.1);
+        rt.frame(0.1);
+        assert!(rt.state.terminals.cell.width > cell.width);
+        assert!(rt.state.terminals.screens["t"].size.cols < size.cols, "fewer of them fit");
+        assert!(rt.state.sent().iter().any(|m| m["type"] == "terminal.resize"), "and the shell hears");
+        assert!(!std::rc::Rc::ptr_eq(&row, &rt.state.terminals.built.borrow()["t"][0].row()), "a kept row would draw in the old font");
     }
 }
