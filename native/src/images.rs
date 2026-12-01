@@ -7,7 +7,7 @@ use crate::protocol::ImageAttachment;
 use rune::{Image, ImageCache, Waker};
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 /// The pictures a view shows, by source, which it keeps while it holds them.
@@ -19,9 +19,10 @@ pub struct Images {
     cache: Option<Rc<ImageCache>>,
     /// Image files, such as projects' icons, by path. A handle must live to keep its decoded pixels, and views
     /// read the app's state without changing it, so these are kept behind a cell.
-    files: RefCell<HashMap<std::path::PathBuf, Image>>,
-    /// Attached images that still decode. A decode that ends wakes the app, but the view runs only if `poll` says so.
-    decoding: RefCell<Vec<Image>>,
+    files: RefCell<HashMap<PathBuf, Image>>,
+    /// Images in messages and in Markdown that still decode. A decode that ends wakes the app, but the view runs
+    /// only if `poll` says so.
+    decoding: Rc<RefCell<Vec<Image>>>,
 }
 
 /// Icons are small, so files decode for 32 points at the Retina scale. SVG rasterizes at that size.
@@ -48,7 +49,7 @@ impl Images {
         Some(picture)
     }
 
-    /// Whether an attached image ended decoding since the last call, so the views that show one run again.
+    /// Whether one of those images ended decoding since the last call, so the views that show one run again.
     pub fn landed(&self) -> bool {
         let mut decoding = self.decoding.borrow_mut();
         let before = decoding.len();
@@ -73,14 +74,25 @@ impl Images {
     /// Loads the image files a view shows, such as those a plugin's Markdown names, and keeps each in
     /// `kept` while the view holds it. Only an absolute path loads: the app fetches nothing from the network.
     pub fn file_loader(&self, kept: Kept) -> impl Fn(&str) -> Option<Image> + 'static {
-        let cache = self.cache.clone();
+        self.loader(kept, |src| Some(PathBuf::from(src)).filter(|path| path.is_absolute()))
+    }
+
+    /// `file_loader` for the images a reply names.
+    pub fn reply_loader(&self, kept: Kept) -> impl Fn(&str) -> Option<Image> + 'static {
+        self.loader(kept, crate::reply::image_file)
+    }
+
+    /// Loads the images whose sources `file` finds a path for.
+    fn loader(&self, kept: Kept, file: fn(&str) -> Option<PathBuf>) -> impl Fn(&str) -> Option<Image> + 'static {
+        let (cache, decoding) = (self.cache.clone(), self.decoding.clone());
         move |src: &str| {
-            let cache = cache.as_ref()?;
-            let path = Path::new(src);
-            if !path.is_absolute() {
-                return None;
+            if let Some(picture) = kept.borrow().get(src) {
+                return Some(picture.clone());
             }
-            Some(kept.borrow_mut().entry(src.to_owned()).or_insert_with(|| cache.file(path, PICTURE_POINTS, FILE_SCALE)).clone())
+            let picture = cache.as_ref()?.file(file(src)?, PICTURE_POINTS, FILE_SCALE);
+            decoding.borrow_mut().push(picture.clone());
+            kept.borrow_mut().insert(src.to_owned(), picture.clone());
+            Some(picture)
         }
     }
 }
@@ -113,6 +125,8 @@ pub struct Pictures {
     by_message: RefCell<HashMap<String, HashMap<usize, Image>>>,
     /// Pictures of the messages sent from the composer, which keep them decoded until the messages come back.
     sent: Vec<Image>,
+    /// The image files each reply shows.
+    files: RefCell<HashMap<String, Kept>>,
 }
 
 impl Pictures {
@@ -135,9 +149,20 @@ impl Pictures {
         self.by_message.borrow().get(message)?.get(&index).cloned()
     }
 
+    /// The image files a reply shows, for its loader to keep them in.
+    pub fn files(&self, reply: &str) -> Kept {
+        self.files.borrow_mut().entry(reply.to_owned()).or_default().clone()
+    }
+
+    /// How many of the image files a reply shows have decoded.
+    pub fn files_landed(&self, reply: &str) -> usize {
+        self.files.borrow().get(reply).map_or(0, |kept| kept.borrow().values().filter(|picture| picture.is_ready()).count())
+    }
+
     /// Frees the pictures of messages that are gone.
     pub fn keep(&mut self, message: impl Fn(&str) -> bool) {
         self.by_message.get_mut().retain(|id, _| message(id));
+        self.files.get_mut().retain(|id, _| message(id));
     }
 
     /// Takes the pictures of a message the composer sends, so it shows them at once.

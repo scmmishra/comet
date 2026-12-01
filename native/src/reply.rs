@@ -11,6 +11,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use rune::{LinkPaint, Span, Tx, col, row, text};
 use rune_kit::{Kit, Markdown};
 use std::cell::RefCell;
+use std::path::PathBuf;
 
 /// The scheme of a link `link_file_names` makes for a file, which the thread opens in the view pane.
 const FILE_SCHEME: &str = "comet-file:";
@@ -20,6 +21,8 @@ const MARKDOWN: Options = Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_TA
 const LABEL_MARKS: &str = "\\`*_[]<>&~!|";
 /// What a number after a `:` follows besides a file's name.
 const NUMBERED: [&str; 3] = ["tel", "sms", "localhost"];
+/// The image extensions a file link opens as an image (`IMAGE_EXTENSIONS` in the core).
+const IMAGE_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"];
 
 /// A file a reply names, with the line it points at.
 #[derive(Debug, PartialEq)]
@@ -101,6 +104,14 @@ fn is_hostname(segment: &str) -> bool {
     const TOP: [&str; 13] = ["com", "org", "net", "io", "dev", "app", "ai", "co", "sh", "me", "gg", "so", "edu"];
     let lower = segment.to_ascii_lowercase();
     lower.rsplit_once('.').is_some_and(|(name, top)| TOP.contains(&top) && !name.is_empty() && name.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')))
+}
+
+/// The image file a reply's `![alt](source)` shows. It is a file that a link with the same target opens, and its
+/// path is absolute. The source comes from the model, so anything but a regular file is refused, as the core does.
+pub fn image_file(source: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(linked_file(source)?.path);
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    (path.is_absolute() && IMAGE_EXTENSIONS.contains(&extension.as_str()) && path.is_file()).then_some(path)
 }
 
 /// The file a link's target names, or None when it is a web, mail or anchor link. A file is a path with no
@@ -356,6 +367,22 @@ pub fn interactive(markdown: Markdown, tab: &str, id: &str, folder: Option<&str>
 mod tests {
     use super::*;
     use rune_kit::markdown::Block;
+
+    #[test]
+    fn a_replys_image_is_a_local_image_file_by_its_absolute_path() {
+        let dir = std::env::temp_dir().join(format!("comet reply {}", std::process::id()));
+        std::fs::create_dir_all(dir.join("folder.png")).unwrap();
+        for name in ["shot one.PNG", "notes.txt"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        let path = |name: &str| dir.join(name).to_str().unwrap().replace(' ', "%20");
+        assert_eq!(image_file(&path("shot one.PNG")), Some(dir.join("shot one.PNG")));
+        assert_eq!(image_file(&format!("file://{}", path("shot one.PNG"))), Some(dir.join("shot one.PNG")));
+        for other in [path("notes.txt"), path("folder.png"), path("missing.png"), "shot.png".into(), "./shot.png".into(), "/dev/zero".into(), "https://example.com/a.png".into(), "//example.com/a.png".into(), "file://example.com/a.png".into()] {
+            assert_eq!(image_file(&other), None, "{other}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn at(path: &str, line: Option<u32>) -> Option<FileReference> {
         Some(FileReference { path: path.into(), line })

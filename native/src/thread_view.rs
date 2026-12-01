@@ -235,10 +235,11 @@ fn hash_row(c: &Ctx, r: &ThreadRow, h: &mut DefaultHasher) {
             c.thread.revision(id).hash(h);
             open(id, h);
             message_time(c, id).hash(h);
-            // A message's image takes its shape once it decodes.
+            // An image takes its shape once it decodes.
             if let Some(ThreadItem::User { images, .. }) = c.thread.item(id) {
                 (0..images.len()).for_each(|index| c.thread.pictures.size(id, index).hash(h));
             }
+            c.thread.pictures.files_landed(id).hash(h);
             // A copied message or one of its code blocks.
             c.s.copied.as_ref().filter(|(copied, _)| copied == id || copied.starts_with(&format!("{id}#"))).map(|(copied, _)| copied).hash(h);
             (c.thread.latest_changes() == Some(id.as_str())).hash(h);
@@ -333,6 +334,7 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
         ThreadItem::Text { text: words, done, interrupted, .. } => {
             let copied = c.s.copied.as_ref().map(|(key, _)| key.as_str());
             let document = if *done { crate::reply::document(words) } else { crate::reply::arriving(words) };
+            let document = document.images(reply_images(c, item.id()));
             let reply = crate::reply::interactive(document, c.tab, item.id(), None, copied, k).style(theme::markdown(k, c.size)).selectable(true).build(k).selection_group(false);
             // A reply a steered message cut short says so, so it does not read as the whole answer.
             let cut = interrupted.then(|| text("Cut short by your message").font(crate::theme::text(12.0)).color(k.c.text_faint));
@@ -352,6 +354,11 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
         // Results end turns and questions show in the composer. Neither draws in the thread.
         ThreadItem::Result { .. } | ThreadItem::Question { .. } => el(),
     }
+}
+
+/// Loads the image files a reply shows, which the thread keeps.
+fn reply_images(c: &Ctx, id: &str) -> impl Fn(&str) -> Option<rune::Image> + 'static {
+    c.s.images.reply_loader(c.thread.pictures.files(id))
 }
 
 /// An error, in the danger colours. It is plain text, since an error can hold a stack trace or a JSON
@@ -643,7 +650,7 @@ fn visual_view(c: &Ctx, id: &str, title: Option<&str>, parts: &[VisualPart]) -> 
     let title = title.map(|words| text(words.to_owned()).font(crate::theme::medium(c.size)).color(k.c.text_base).wrap());
     let copied = c.s.copied.as_ref().map(|(key, _)| key.as_str());
     col().w_full().gap(VISUAL_GAP).children(title).children(parts.iter().enumerate().map(|(index, part)| match part {
-        VisualPart::Markdown { text: words } => crate::reply::interactive(crate::reply::document(words), c.tab, &format!("{id}#{index}"), None, copied, k).style(theme::markdown(k, c.size)).selectable(true).build(k).selection_group(false),
+        VisualPart::Markdown { text: words } => crate::reply::interactive(crate::reply::document(words).images(reply_images(c, id)), c.tab, &format!("{id}#{index}"), None, copied, k).style(theme::markdown(k, c.size)).selectable(true).build(k).selection_group(false),
         VisualPart::Actions { options } => row().w_full().gap(6.0).flex_wrap().children(options.iter().map(|option| {
             let (tab, words) = (c.tab.to_owned(), option.clone());
             crate::theme::small_button(option.clone()).on_press(move |s: &mut Comet| s.send_message(&tab, words.clone(), Vec::new(), false)).build(k)
@@ -1003,7 +1010,7 @@ mod tests {
     #[test]
     fn a_long_line_of_an_edit_wraps_in_its_row() {
         let line = "let value = some_function(argument);".repeat(12);
-        let mut rt = open_step(json!({ "type": "tool", "id": "s1", "name": "Edit", "summary": "a.rs", "label": "Edited a.rs", "kind": "edit", "file": "a.rs", "edits": [{ "before": "", "after": line }], "result": { "output": "", "isError": false } }));
+        let rt = open_step(json!({ "type": "tool", "id": "s1", "name": "Edit", "summary": "a.rs", "label": "Edited a.rs", "kind": "edit", "file": "a.rs", "edits": [{ "before": "", "after": line }], "result": { "output": "", "isError": false } }));
         let (detail, _) = rt.presented("detail").unwrap();
         let elements = rt.elements();
         let text = elements.iter().find(|e| e.text.as_deref() == Some(line.as_str())).expect("the line");
@@ -1201,6 +1208,22 @@ mod tests {
         assert_eq!(picture_size(&rt), [96.0, 192.0], "its first frame has its shape");
         rt.update(|s, _| s.edit(|w| { w.tabs.clear(); w.active = None; }));
         assert!(rt.state.threads.get("a").is_none(), "its pictures went with its thread");
+    }
+
+    #[test]
+    fn a_reply_shows_a_local_image_once_it_decodes() {
+        let mut rt = runtime(1);
+        rt.poll = Some(crate::shell::poll);
+        rt.state.images.setup(std::sync::Arc::new(|| {}));
+        let png = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/Comet.icon/Assets/logo.png");
+        let reply = json!({ "type": "text", "id": "x0", "text": format!("![Logo]({png})"), "done": true });
+        send(&mut rt, json!({ "type": "session.event", "tabId": "a", "event": { "kind": "item", "item": reply } }));
+        settle(&mut rt);
+        let pictures = &rt.state.threads.get("a").unwrap().pictures;
+        pictures.files("x0").borrow().values().next().expect("the reply loads it").wait().unwrap();
+        settle(&mut rt);
+        let image = rt.elements().into_iter().find(|e| e.label.as_deref() == Some("Logo")).expect("the image");
+        assert!(image.rect[3] > 100.0, "it draws the picture, not the broken mark: {:?}", image.rect);
     }
 
     #[test]
