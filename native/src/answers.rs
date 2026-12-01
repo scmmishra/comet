@@ -309,16 +309,21 @@ mod tests {
     }
 
     #[test]
-    fn a_second_question_leaves_the_answer_being_typed() {
+    fn a_second_question_waits_for_the_answer_being_typed() {
         let mut rt = window();
         get(&mut rt, asked("r", false));
         type_words(&mut rt, "half an ans");
         get(&mut rt, asked("later", false));
         type_words(&mut rt, "wer");
+        assert_eq!(shown(&rt), "half an answer");
         key(&mut rt, Key::Enter);
-        assert!(sent(&rt, "question.answer").is_empty());
-        get(&mut rt, asked("later", true));
-        assert_eq!(shown(&rt), "half an ans");
+        type_words(&mut rt, "here");
+        key(&mut rt, Key::Enter);
+        let answers = sent(&rt, "question.answer");
+        assert_eq!((answers.len(), &answers[0]["requestId"]), (1, &json!("r")));
+        get(&mut rt, asked("r", true));
+        assert_eq!(rt.state.answering("t"), Some("later"));
+        assert_eq!(shown(&rt), "");
     }
 
     #[test]

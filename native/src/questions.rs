@@ -1,6 +1,6 @@
 //! Answering the agent's questions, after T3 Code. The questions
-//! come one at a time. Picking an option of a single-choice question answers it, and the composer's
-//! text, when there is any, answers it instead.
+//! come one at a time. Picking an option of a single-choice question answers it, and an
+//! answer typed in the composer answers it instead.
 
 use crate::protocol::Question;
 use std::collections::{BTreeMap, HashMap};

@@ -63,9 +63,10 @@ impl Thread {
         self.index.get(id).map(|&i| &self.items[i])
     }
 
-    /// The questions the agent is waiting on, if any: their request id and the questions.
+    /// The questions the agent has waited on longest, if any: their request id and the questions. Later ones
+    /// wait, so none shows over the one the user is answering.
     pub fn pending_question(&self) -> Option<(&str, &[Question])> {
-        self.items.iter().rev().find_map(|item| match item {
+        self.items.iter().find_map(|item| match item {
             ThreadItem::Question { request_id, questions, answered: false, .. } => Some((request_id.as_str(), questions.as_slice())),
             _ => None,
         })
