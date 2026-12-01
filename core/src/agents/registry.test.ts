@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, test, spyOn } from "bun:test"
 import type { AgentInfo, CoreMessage } from "@comet/protocol"
 import { fakeAgent, until } from "../test-support"
 import { requireFeature } from "./agent"
@@ -107,6 +107,43 @@ test("reads each agent's slash commands, and none from an agent that has none", 
   const skill = { name: "pdf", description: "Reads a PDF", ownProject: false, group: "User" }
   const agents = new Agents(() => {}, settings, { claude: (host) => ({ ...claude.make(host), commands: async () => [skill] }), codex: fakeAgent("codex").make })
   expect(await agents.commands("/work/app")).toEqual({ claude: [skill], codex: [] })
+})
+
+test("reads a folder's commands once at a time, and not again for 30 seconds unless the read failed", async () => {
+  const reads: { dir: string; answer: PromiseWithResolvers<[] | null> }[] = []
+  const claude = fakeAgent("claude")
+  const commands = (dir: string) => {
+    const answer = Promise.withResolvers<[] | null>()
+    reads.push({ dir, answer })
+    return answer.promise
+  }
+  const agents = new Agents(() => {}, settings, { claude: (host) => ({ ...claude.make(host), commands }), codex: fakeAgent("codex").make })
+  const ask = (dir = "/work/app") => agents.commands(dir)
+  const both = [ask(), ask()]
+  expect(reads).toHaveLength(1)
+  reads[0]!.answer.resolve(null)
+  expect(await Promise.all(both)).toEqual([{ claude: null, codex: [] }, { claude: null, codex: [] }])
+  const broken = ask()
+  reads[1]!.answer.reject(new Error("Broken"))
+  await expect(broken).rejects.toThrow("Broken")
+  const read = ask()
+  const other = ask("/work/api")
+  expect(reads.map(({ dir }) => dir)).toEqual(["/work/app", "/work/app", "/work/app", "/work/api"])
+  reads[2]!.answer.resolve([])
+  reads[3]!.answer.resolve([])
+  expect(await read).toEqual({ claude: [], codex: [] })
+  await other
+  const now = Date.now()
+  const clock = spyOn(Date, "now").mockImplementation(() => now + 29_000)
+  try {
+    await ask()
+    expect(reads).toHaveLength(4)
+    clock.mockImplementation(() => now + 31_000)
+    void ask()
+    expect(reads).toHaveLength(5)
+  } finally {
+    clock.mockRestore()
+  }
 })
 
 test("runs what an agent can do to itself, reads it again, and refuses what it cannot do", async () => {

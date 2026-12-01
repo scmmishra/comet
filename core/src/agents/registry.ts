@@ -1,6 +1,7 @@
 import { AGENTS, type AgentId, type AgentInfo, type CoreMessage, type Skill } from "@comet/protocol"
 import { errorMessage } from "../errors"
 import { requireFeature, type Agent, type AgentHost, type AgentMcp, type AgentReading } from "./agent"
+import { CommandLists } from "./command-lists"
 import { antigravityAgent } from "./antigravity"
 import { claudeAgent } from "./claude"
 import { codexAgent } from "./codex"
@@ -41,6 +42,7 @@ export class Agents {
   /** What each agent does to itself now, with the way to stop it. */
   private readonly running = new Map<AgentId, { readonly action: AgentAction; readonly abort: AbortController }>()
   private inspected = false
+  private readonly commandLists = new CommandLists()
 
   constructor(
     private readonly broadcast: Send,
@@ -78,7 +80,7 @@ export class Agents {
 
   /** Each agent's skills and commands in a folder, by agent. An agent without any lists none. */
   async commands(dir: string): Promise<Partial<Record<AgentId, Skill[] | null>>> {
-    const read = await Promise.all(this.all().map(async (agent) => [agent.id, agent.commands ? await agent.commands(dir) : []] as const))
+    const read = await Promise.all(this.all().map(async (agent) => [agent.id, await this.commandLists.of(agent, dir)] as const))
     return Object.fromEntries(read)
   }
 

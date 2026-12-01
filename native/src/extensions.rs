@@ -43,7 +43,7 @@ pub struct Extensions {
 
 impl Comet {
     /// Opens the menu for a tab, reading its agent's servers again, since they connect and fail over
-    /// time. Skills are read once per project, as the composer reads them.
+    /// time. Skills are read here only when none have been. The composer's list reads them again.
     pub fn open_extensions(&mut self, tab: &TabInfo) {
         self.extensions = Extensions { open: Some(tab.id.clone()), ..Extensions::default() };
         self.tell(ClientMessage::McpGet { project: tab.project.clone(), agent: tab.agent.clone() });
