@@ -1,7 +1,7 @@
 //! The cursor: its shape, its colour and its blink.
 
 use super::cell::Cell;
-use super::rows::{Look, cursor_row, rgb};
+use super::rows::{Look, cursor_paint, cursor_row};
 use crate::terminal::{Cursor, Screen};
 use alacritty_terminal::vte::ansi::CursorShape;
 use rune::{El, Live, Tx, el};
@@ -57,13 +57,14 @@ impl Blink {
 pub fn cursor(screen: &Screen, look: Look, has_keyboard: bool, blink: &Blink) -> Option<El> {
     let at = screen.cursor?;
     let Cell { width, height, .. } = look.cell;
-    let color = at.color.map_or(look.colors.fg, rgb);
+    let row = &screen.rows[at.row];
+    let color = look.color(cursor_paint(row, at, look));
     let whole = width * at.cols as f32;
     let shape = match at.shape {
         _ if !has_keyboard => el().size(whole, height).border(OUTLINE, color),
         CursorShape::Beam => el().size(BAR, height).fill(color),
         CursorShape::Underline => el().absolute(0.0, height - UNDERLINE).size(whole, UNDERLINE).fill(color),
-        _ => block(&screen.rows[at.row], at, look),
+        _ => block(row, at, look),
     };
     Some(el().absolute(super::PAD + at.col as f32 * width, at.row as f32 * height).size(whole, height).live_opacity(&blink.opacity).child(shape).a11y_hidden())
 }

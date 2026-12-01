@@ -29,7 +29,7 @@ pub struct Look {
 }
 
 impl Look {
-    fn color(&self, paint: Paint) -> Color {
+    pub fn color(&self, paint: Paint) -> Color {
         match paint {
             Paint::Foreground => self.colors.fg,
             Paint::Background => self.colors.bg,
@@ -43,10 +43,9 @@ impl Look {
     }
 
     fn text(&self, style: &Style) -> Color {
-        let color = match style.fg {
-            Paint::Rgb(c) => rgb(c),
-            named => self.colors.readable(self.color(named), self.ground(style)),
-        };
+        let (color, ground) = (self.color(style.fg), self.ground(style));
+        // A colour of the program's own stays as it is, and so does text in its ground's colour, which hides it.
+        let color = if matches!(style.fg, Paint::Rgb(_)) || color == ground { color } else { self.colors.readable(color, ground) };
         self.dimmed(color, style)
     }
 
@@ -56,9 +55,14 @@ impl Look {
         self.dimmed(self.color(style.fg), style)
     }
 
-    /// Dim is a mix with the ground, not a transparent colour, which would show where two strokes cross.
+    /// Dim is a mix with the ground, not a transparent colour, which would show where two strokes cross. The mix is
+    /// as the eye sees it, so dim text is as faint in light as in dark.
     fn dimmed(&self, color: Color, style: &Style) -> Color {
-        if style.dim { color.mix(self.ground(style), 1.0 - DIM) } else { color }
+        if !style.dim {
+            return color;
+        }
+        let (text, ground) = (color.to_oklab(), self.ground(style).to_oklab());
+        Color::from_oklab(std::array::from_fn(|i| ground[i] + (text[i] - ground[i]) * DIM))
     }
 }
 
@@ -69,6 +73,13 @@ pub struct BuiltRow {
     selected: Option<(usize, usize)>,
     look: Look,
     row: Rc<GridRow>,
+}
+
+#[cfg(test)]
+impl BuiltRow {
+    pub fn row(&self) -> Rc<GridRow> {
+        self.row.clone()
+    }
 }
 
 impl Terminals {
@@ -111,17 +122,32 @@ fn grid_row(row: &Row, selected: Option<(usize, usize)>, look: Look) -> GridRow 
     g
 }
 
-/// The block cursor's cell as a row of its own: the cursor's colour, and the character under it over that.
-pub fn cursor_row(row: &Row, at: Cursor, look: Look) -> GridRow {
-    grid_row(&under_cursor(row, at), None, look)
+/// What the cursor draws in: its own colour, unless that does not show on the cell it is in, as on reverse video.
+pub fn cursor_paint(row: &Row, at: Cursor, look: Look) -> Paint {
+    let paint = at.color.map_or(Paint::Foreground, Paint::Rgb);
+    let on = row.run_at(at.col).map_or(look.colors.bg, |run| look.ground(&run.style));
+    let shows = look.colors.readable(look.color(paint), on);
+    if shows == look.color(paint) {
+        paint
+    } else if shows == look.colors.bg {
+        Paint::Background
+    } else {
+        Paint::Foreground
+    }
 }
 
-fn under_cursor(row: &Row, at: Cursor) -> Row {
-    let Some(run) = row.runs.iter().find(|run| (run.col..run.col + run.cols).contains(&at.col)) else { return Row::default() };
-    let glyph = row.cells(run).find(|cell| cell.col + cell.cols > at.col).map_or("", |cell| cell.glyph).to_owned();
-    let style = Style { fg: Paint::Background, bg: Some(at.color.map_or(Paint::Foreground, Paint::Rgb)), underline_color: None, ..run.style };
-    let len = glyph.len();
-    Row { text: glyph, runs: vec![Run { start: 0, end: len, col: 0, cols: at.cols, style }], pins: vec![Pin { start: 0, end: len, cols: at.cols }], wraps: false }
+/// The block cursor's cell as a row of its own: the cursor's colour, and the character under it over that.
+pub fn cursor_row(row: &Row, at: Cursor, look: Look) -> GridRow {
+    grid_row(&under_cursor(row, at, look), None, look)
+}
+
+fn under_cursor(row: &Row, at: Cursor, look: Look) -> Row {
+    let Some(run) = row.run_at(at.col) else { return Row::default() };
+    let text = row.cells(run).find(|cell| cell.col + cell.cols > at.col).map_or("", |cell| cell.glyph).to_owned();
+    let bg = cursor_paint(row, at, look);
+    let fg = if bg == Paint::Background { Paint::Foreground } else { Paint::Background };
+    let (cols, end) = (at.cols, text.len());
+    Row { text, runs: vec![Run { start: 0, end, col: 0, cols, style: Style { fg, bg: Some(bg), dim: false, underline_color: None, ..run.style } }], pins: vec![Pin { start: 0, end, cols }], wraps: false }
 }
 
 /// What a row draws: the text of the cells that are sure to fit, the cells pinned to their columns, and the lines
@@ -252,9 +278,11 @@ mod tests {
     fn the_block_cursor_draws_the_character_under_it_in_the_ground_s_colour() {
         let mut s = comet("a\u{65e5}b\x1b[2 q\x1b[3D".as_bytes());
         let screen = s.terminals.screens.get_mut("t").unwrap();
-        let under = under_cursor(&screen.rows[0], screen.cursor.unwrap());
+        let under = under_cursor(&screen.rows[0], screen.cursor.unwrap(), look(true));
         assert_eq!((under.text.as_str(), under.runs[0].cols), ("\u{65e5}", 2));
         assert_eq!((under.runs[0].style.fg, under.runs[0].style.bg), (Paint::Background, Some(Paint::Foreground)));
+        screen.feed(b"\r\x1b[7mx\x1b[0m\r");
+        assert_eq!(cursor_paint(&screen.rows[0], screen.cursor.unwrap(), look(true)), Paint::Background, "it shows on reverse video");
     }
 
     #[test]

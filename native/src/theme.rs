@@ -382,12 +382,12 @@ pub struct TerminalColors {
 
 impl TerminalColors {
     /// A contrast that reads. One of the 16 colours below it on a background takes the theme's text or ground.
-    const READABLE: f32 = 2.5;
+    const READABLE: f32 = 3.0;
 
     /// The text to draw for `text` on `on`, where one of the two is the theme's choice of a colour the program only
     /// named: white on red must read in a theme whose white is a grey.
     pub fn readable(&self, text: Color, on: Color) -> Color {
-        if text == on || contrast(text, on) >= TerminalColors::READABLE {
+        if contrast(text, on) >= TerminalColors::READABLE {
             return text;
         }
         if contrast(self.fg, on) >= contrast(self.bg, on) { self.fg } else { self.bg }

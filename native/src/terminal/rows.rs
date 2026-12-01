@@ -88,6 +88,11 @@ pub struct RowCell<'a> {
 }
 
 impl Row {
+    /// The run that covers a column.
+    pub fn run_at(&self, col: usize) -> Option<&Run> {
+        self.runs.iter().find(|run| (run.col..run.col + run.cols).contains(&col))
+    }
+
     /// The cells of one of the row's runs.
     pub fn cells(&self, run: &Run) -> impl Iterator<Item = RowCell<'_>> {
         let mut pins = self.pins[self.pins.partition_point(|pin| pin.start < run.start)..].iter().peekable();
