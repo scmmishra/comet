@@ -111,8 +111,8 @@ pub struct Drafts {
     /// and query. Under another trigger the top row is highlighted, so typing more starts from the top.
     active: usize,
     listed: Option<(String, usize, String)>,
-    /// The trigger the user closed with Escape, by tab and where it starts, so the list stays shut for it.
-    dismissed: Option<(String, usize)>,
+    /// The trigger the user closed with Escape, by tab, kind and where it starts. The list stays shut until the caret leaves it.
+    dismissed: Option<(String, TriggerKind, usize)>,
     files: FileSearch,
     /// The trigger Enter or Tab was pressed in before the core answered it, as `listed` records one. The pick waits for the answer.
     pick_waiting: Option<(String, usize, String)>,
@@ -364,9 +364,18 @@ impl Comet {
     /// The trigger the active tab's caret is in, unless the user closed its list. An answer has no commands, which
     /// act on the thread or start a message.
     fn trigger(&self, tab: &str) -> Option<Trigger> {
-        let edit = self.field(tab).filter(|e| e.focused)?;
-        let found = triggers::trigger_at(&edit.text, edit.range().1).filter(|t| t.kind == TriggerKind::File || self.answering(tab).is_none())?;
-        (self.drafts.dismissed.as_ref() != Some(&(tab.to_owned(), found.start))).then_some(found)
+        let found = self.trigger_at_caret(tab).filter(|_| self.field(tab).is_some_and(|e| e.focused))?;
+        (self.drafts.dismissed.as_ref() != Some(&(tab.to_owned(), found.kind, found.start))).then_some(found)
+    }
+
+    fn trigger_at_caret(&self, tab: &str) -> Option<Trigger> {
+        let edit = self.field(tab)?;
+        triggers::trigger_at(&edit.text, edit.range().1).filter(|t| t.kind == TriggerKind::File || self.answering(tab).is_none())
+    }
+
+    /// Escape keeps the list shut for the trigger the caret is in.
+    fn dismiss_list(&mut self, tab: &str) {
+        self.drafts.dismissed = self.trigger(tab).map(|t| (tab.to_owned(), t.kind, t.start));
     }
 
     fn suggestions(&self, tab: &str) -> Vec<Suggestion> {
@@ -444,7 +453,7 @@ impl Comet {
         match key {
             // The files listed may be the last query's, so the pick waits for this one's. It must not send what is typed.
             Key::Enter | Key::Tab if !chosen && self.files_in(tab).is_some() => self.drafts.pick_waiting = self.listing(tab),
-            Key::Escape if self.drafts.pick_waiting.take().is_some() => self.drafts.dismissed = self.trigger(tab).map(|t| (tab.to_owned(), t.start)),
+            Key::Escape if self.drafts.pick_waiting.take().is_some() => self.dismiss_list(tab),
             _ if count == 0 => return false,
             Key::Down | Key::Up => {
                 let active = self.active_row(tab);
@@ -452,7 +461,7 @@ impl Comet {
                 self.drafts.listed = self.listing(tab);
             }
             Key::Enter | Key::Tab => self.pick_suggestion(tab, self.active_row(tab).min(count - 1)),
-            Key::Escape => self.drafts.dismissed = self.trigger(tab).map(|t| (tab.to_owned(), t.start)),
+            Key::Escape => self.dismiss_list(tab),
             _ => return false,
         }
         true
@@ -669,6 +678,11 @@ pub fn poll(s: &mut Comet, tx: &mut rune::Tx) -> bool {
 /// be saved, or the list gives up on the core's answer.
 fn sync(s: &mut Comet) -> Option<std::time::Duration> {
     let tab = s.workspace.active_tab().cloned()?;
+    if let Some((_, kind, start)) = s.drafts.dismissed.clone().filter(|(of, ..)| *of == tab.id)
+        && s.trigger_at_caret(&tab.id).is_none_or(|t| (t.kind, t.start) != (kind, start))
+    {
+        s.drafts.dismissed = None;
+    }
     if let Some(trigger) = s.trigger(&tab.id) {
         match trigger.kind {
             TriggerKind::File => {
@@ -1464,6 +1478,31 @@ mod tests {
         assert!(!s.suggestions("t").is_empty());
         assert!(s.list_key("t", &Key::Escape));
         assert!(s.suggestions("t").is_empty());
+    }
+
+    #[test]
+    fn a_list_closed_with_escape_opens_again_once_the_caret_has_left_its_trigger() {
+        let mut s = comet();
+        type_focused(&mut s, "/cl");
+        assert!(s.list_key("t", &Key::Escape));
+        sync(&mut s);
+        s.drafts.edit("t").focused = false;
+        sync(&mut s);
+        s.drafts.edit("t").focused = true;
+        assert!(s.suggestions("t").is_empty(), "it stays shut while the keyboard is elsewhere");
+        type_focused(&mut s, "@main");
+        sync(&mut s);
+        find(&mut s, "main", &["main.rs"]);
+        assert!(!s.suggestions("t").is_empty(), "another list is not shut");
+        for gone in ["", "/clear now"] {
+            type_focused(&mut s, "/cl");
+            sync(&mut s);
+            assert!(s.list_key("t", &Key::Escape));
+            type_focused(&mut s, gone);
+            sync(&mut s);
+            type_focused(&mut s, "/");
+            assert!(!s.suggestions("t").is_empty(), "after {gone:?}");
+        }
     }
 
     #[test]

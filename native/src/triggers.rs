@@ -2,7 +2,7 @@
 
 use rune::TextEdit;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TriggerKind {
     File,
     Command,
