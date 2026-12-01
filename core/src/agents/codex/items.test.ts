@@ -29,6 +29,8 @@ test("shows another MCP server's call by server and tool, with its text result o
     { type: "tool", id: "m1", name: "github.search", summary: '{"q":"bug"}', result: { output: "Done\n[image]", isError: false }, kind: "other", label: 'github.search {"q":"bug"}' },
   ])
   expect(threadItems(DIR, { ...call, status: "failed", result: null, error: { message: "Timed out" } }, true)[0]).toMatchObject({ result: { output: "Timed out", isError: true } })
+  expect(threadItems(DIR, { ...call, status: "failed", result: null, error: { message: "\x1b[31mTimed out\x1b[0m" } }, true)[0]).toMatchObject({ result: { output: "Timed out" } })
+  expect(threadItems(DIR, { ...call, status: "failed", result: null, error: { message: "x".repeat(5000) } }, true)[0]).toMatchObject({ result: { output: `${"x".repeat(4000)}\n…` } })
   expect(threadItems(DIR, call, false)[0]).not.toHaveProperty("result")
 })
 

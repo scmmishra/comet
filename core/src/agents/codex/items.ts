@@ -38,7 +38,7 @@ export function threadItems(dir: string, item: CodexItem, done: boolean, at?: nu
       // A visual draws in place of its call, and its result adds nothing to it.
       const visual = item.server === SERVER_NAME ? visualItem(item.id, item.tool, item.arguments) : undefined
       if (visual) return [visual]
-      const result = done ? (item.error ? { output: item.error.message, isError: true } : { output: cutOutput(contentText(item.result?.content ?? [])), isError: item.status === "failed" }) : undefined
+      const result = done ? (item.error ? { output: cutOutput(item.error.message), isError: true } : { output: cutOutput(contentText(item.result?.content ?? [])), isError: item.status === "failed" }) : undefined
       const name = `${item.server}.${item.tool}`
       // A tool of Comet's own reads the same in every agent's thread.
       const comet = item.server === SERVER_NAME ? cometToolSummary(item.tool, item.arguments) : undefined
