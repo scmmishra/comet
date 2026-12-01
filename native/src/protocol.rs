@@ -556,6 +556,19 @@ pub struct Space {
     pub pr: Option<PullRequest>,
 }
 
+/// What removing a worktree would lose.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct WorktreeLosses {
+    /// How many files in all of the worktree have uncommitted work. None when Git could not say.
+    pub uncommitted: Option<usize>,
+    /// Whether files that Git ignores go too.
+    pub ignored: bool,
+    /// The branch checked out, which stays with its commits. None on a detached HEAD.
+    pub branch: Option<String>,
+    /// On a detached HEAD, how many commits no branch, tag or remote branch has. None when Git could not say.
+    pub commits: Option<usize>,
+}
+
 /// Where a worktree's repo keeps its main checkout.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct SpaceWorktree {
@@ -940,15 +953,12 @@ pub enum CoreMessage {
     /// A message that did not go out. With `new_worktree`, sending it again asks for a worktree again.
     #[serde(rename = "session.unsent", rename_all = "camelCase")]
     SessionUnsent { tab_id: String, text: String, images: Vec<ImageAttachment>, new_worktree: bool },
-    /// What removing the worktree a tab works in would lose. With no count, Git could not say.
+    /// What removing the worktree a tab works in would lose.
     #[serde(rename = "worktree.losses", rename_all = "camelCase")]
     WorktreeLosses {
         tab_id: String,
-        /// How many files in all of the worktree have uncommitted work.
-        #[serde(default)]
-        uncommitted: Option<usize>,
-        /// Whether files that Git ignores go too.
-        ignored: bool,
+        #[serde(flatten)]
+        losses: WorktreeLosses,
     },
     /// The worktree a tab worked in is gone, so the tab closes.
     #[serde(rename = "worktree.removed", rename_all = "camelCase")]

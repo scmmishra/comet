@@ -239,7 +239,7 @@ impl Comet {
             CoreMessage::ThreadForked { tab_id, agent, thread_id, title } => self.open_fork(&tab_id, &agent, &thread_id, &title),
             CoreMessage::ThreadBranch { tab_id, branch } => self.threads.get_mut(&tab_id).branch = branch,
             CoreMessage::SessionUnsent { tab_id, text, images, new_worktree } => self.unsent(&tab_id, text, images, new_worktree),
-            CoreMessage::WorktreeLosses { tab_id, uncommitted, ignored } => self.worktree_checked(tab_id, uncommitted, ignored),
+            CoreMessage::WorktreeLosses { tab_id, losses } => self.worktree_checked(tab_id, losses),
             CoreMessage::WorktreeRemoved { tab_id } => result = self.close_tab(&tab_id),
             CoreMessage::TabMoved { tab_id, project } => self.tab_moved(&tab_id, project),
             CoreMessage::SessionHistory { tab_id, items, context } => {

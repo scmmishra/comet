@@ -3,7 +3,7 @@
 //! message goes out. A tab in a worktree shows it on the Space card, which can remove it.
 
 use crate::format;
-use crate::protocol::{ClientMessage, ImageAttachment, Space, TabInfo};
+use crate::protocol::{ClientMessage, ImageAttachment, Space, TabInfo, WorktreeLosses};
 use crate::shell::Comet;
 use rune::{El, icon, row, text};
 use rune_kit::{ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement};
@@ -34,21 +34,31 @@ pub struct Worktrees {
 /// A removal of the worktree a tab works in, and what would be lost with it, as the core just counted it.
 struct Removal {
     tab: String,
-    /// How many files have uncommitted work. None when Git could not say.
-    uncommitted: Option<usize>,
-    /// Whether files that Git ignores go too.
-    ignored: bool,
+    losses: WorktreeLosses,
 }
 
 impl Removal {
-    /// What the confirmation says will be lost, after a space. Empty when nothing is.
-    fn losses(&self) -> String {
-        let mut words = match self.uncommitted {
+    /// What the confirmation says about the worktree whose folder is `root`.
+    fn words(&self, root: &str) -> String {
+        let mut words = format!("Comet deletes {} and closes this tab.", format::short_path(root));
+        match (&self.losses.branch, self.losses.commits) {
+            (Some(branch), _) => words.push_str(&format!(" The branch {branch} stays.")),
+            (None, None) => words.push_str(" Comet could not check for commits that no branch or tag has. Any it has will be lost."),
+            (None, Some(0)) => {}
+            (None, Some(commits)) => words.push_str(&format!(" {} that no branch or tag has will be lost.", format::plural(commits, "commit"))),
+        }
+        words.push_str(&self.lost_files());
+        words
+    }
+
+    /// The files the confirmation says will be lost, after a space. Empty when none are.
+    fn lost_files(&self) -> String {
+        let mut words = match self.losses.uncommitted {
             None => " Comet could not check what is uncommitted in it. All of it will be lost, files that Git ignores included.".to_owned(),
             Some(0) => String::new(),
             Some(files) => format!(" Uncommitted work in {} will be lost.", format::plural(files, "file")),
         };
-        if self.ignored {
+        if self.losses.ignored {
             words.push_str(" Files that Git ignores, such as .env files, go too.");
         }
         words
@@ -124,9 +134,9 @@ impl Comet {
     }
 
     /// The core said what a removal would lose. A tab the user has left asks nothing: its count would be old once they are back.
-    pub fn worktree_checked(&mut self, tab: String, uncommitted: Option<usize>, ignored: bool) {
+    pub fn worktree_checked(&mut self, tab: String, losses: WorktreeLosses) {
         if self.worktrees.checking.take_if(|checking| *checking == tab).is_some() && self.workspace.active_tab().is_some_and(|t| t.id == tab) {
-            self.worktrees.removing = Some(Removal { tab, uncommitted, ignored });
+            self.worktrees.removing = Some(Removal { tab, losses });
         }
     }
 }
@@ -206,12 +216,11 @@ pub fn space_line(space: &Space, tab: &str, k: &Kit) -> Option<El> {
     )
 }
 
-/// The confirmation before a tab's worktree goes, with what is uncommitted in it.
+/// The confirmation before a tab's worktree goes, with what would be lost.
 pub fn remove_dialog(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) {
     let Some(removal) = s.worktrees.removing.as_ref().filter(|r| r.tab == tab.id) else { return };
     let Some(space) = s.projects.get(&tab.project).and_then(|p| p.space.as_ref()) else { return };
-    let mut words = format!("Comet deletes {} and closes this tab. The branch {} stays.", format::short_path(&space.root), space.branch);
-    words.push_str(&removal.losses());
+    let words = removal.words(&space.root);
     let footer = row()
         .w_full()
         .gap(8.0)
@@ -353,7 +362,7 @@ mod tests {
         s.check_worktree("t".into());
         assert_eq!(s.sent(), [serde_json::json!({ "type": "worktree.check", "tabId": "t" })]);
         assert!(s.worktrees.removing.is_none(), "the core has not said what would be lost");
-        s.receive(Event::Message(CoreMessage::WorktreeLosses { tab_id: "t".into(), uncommitted: Some(2), ignored: false })).unwrap();
+        s.receive(Event::Message(CoreMessage::WorktreeLosses { tab_id: "t".into(), losses: WorktreeLosses { uncommitted: Some(2), ignored: false, branch: Some("side".into()), commits: None } })).unwrap();
         s.remove_worktree();
         assert_eq!(s.sent(), [serde_json::json!({ "type": "worktree.remove", "tabId": "t" })]);
         s.receive(Event::Message(CoreMessage::WorktreeRemoved { tab_id: "t".into() })).unwrap();
@@ -363,7 +372,7 @@ mod tests {
     #[test]
     fn an_answer_opens_the_confirmation_only_for_the_tab_that_asked_while_it_is_in_front() {
         let mut s = comet();
-        let answer = |tab: &str| Event::Message(CoreMessage::WorktreeLosses { tab_id: tab.into(), uncommitted: None, ignored: false });
+        let answer = |tab: &str| Event::Message(CoreMessage::WorktreeLosses { tab_id: tab.into(), losses: WorktreeLosses { uncommitted: None, ignored: false, branch: None, commits: None } });
         s.receive(answer("t")).unwrap();
         assert!(s.worktrees.removing.is_none(), "nothing asked");
         s.check_worktree("t".into());
@@ -376,12 +385,32 @@ mod tests {
         assert!(s.worktrees.removing.is_none(), "the tab is not in front");
     }
 
+    /// What the confirmation says once the core answered with `losses`.
+    fn confirmation(losses: serde_json::Value) -> String {
+        let mut s = comet();
+        s.check_worktree("t".into());
+        let mut message = serde_json::json!({ "type": "worktree.losses", "tabId": "t", "ignored": false });
+        message.as_object_mut().unwrap().extend(losses.as_object().unwrap().clone());
+        s.receive(Event::Message(serde_json::from_value(message).unwrap())).unwrap();
+        s.worktrees.removing.unwrap().words("/w/side")
+    }
+
     #[test]
     fn the_confirmation_says_what_is_lost_and_never_takes_unknown_for_nothing() {
-        let words = |uncommitted, ignored| Removal { tab: "t".into(), uncommitted, ignored }.losses();
-        assert_eq!(words(Some(0), false), "");
-        assert_eq!(words(Some(1), false), " Uncommitted work in 1 file will be lost.");
-        assert_eq!(words(Some(2), true), " Uncommitted work in 2 files will be lost. Files that Git ignores, such as .env files, go too.");
-        assert!(words(None, false).contains("could not check"));
+        let words = |losses| confirmation(losses).strip_prefix("Comet deletes /w/side and closes this tab. The branch side stays.").map(str::to_owned);
+        let says = |words: &str| Some(words.to_owned());
+        assert_eq!(words(serde_json::json!({ "branch": "side", "uncommitted": 0 })), says(""));
+        assert_eq!(words(serde_json::json!({ "branch": "side", "uncommitted": 1 })), says(" Uncommitted work in 1 file will be lost."));
+        assert_eq!(words(serde_json::json!({ "branch": "side", "uncommitted": 2, "ignored": true })), says(" Uncommitted work in 2 files will be lost. Files that Git ignores, such as .env files, go too."));
+        assert!(words(serde_json::json!({ "branch": "side" })).unwrap().contains("could not check"));
+    }
+
+    #[test]
+    fn on_a_detached_head_the_confirmation_says_which_commits_are_lost_and_names_no_branch() {
+        let words = |losses| confirmation(losses).strip_prefix("Comet deletes /w/side and closes this tab.").map(str::to_owned).unwrap();
+        assert_eq!(words(serde_json::json!({ "uncommitted": 0, "commits": 0 })), "");
+        assert_eq!(words(serde_json::json!({ "uncommitted": 0, "commits": 1 })), " 1 commit that no branch or tag has will be lost.");
+        assert_eq!(words(serde_json::json!({ "uncommitted": 1, "commits": 2 })), " 2 commits that no branch or tag has will be lost. Uncommitted work in 1 file will be lost.");
+        assert_eq!(words(serde_json::json!({ "uncommitted": 0 })), " Comet could not check for commits that no branch or tag has. Any it has will be lost.");
     }
 }

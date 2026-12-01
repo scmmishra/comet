@@ -139,19 +139,19 @@ test("a removal deletes links, never what they lead to", async () => {
 
 test("counts what a removal loses in the whole checkout, and says when ignored files go too", async () => {
   const { repo, worktree } = repoWithWorktree()
-  expect(await worktreeLosses(worktree)).toEqual({ uncommitted: 0, ignored: false })
+  expect(await worktreeLosses(worktree)).toEqual({ uncommitted: 0, ignored: false, branch: "side" })
   // The tab may work in a subfolder, and a user may have set status to hide new files.
   repo.git("config", "status.showUntrackedFiles", "no")
   writeFileSync(join(worktree, "new.txt"), "new\n")
   mkdirSync(join(worktree, "folder"))
   for (const name of ["one.txt", "tw\no.txt"]) writeFileSync(join(worktree, "folder", name), "new\n")
   Bun.spawnSync(["git", "init", "-q", join(worktree, "nested")])
-  expect(await worktreeLosses(join(worktree, "app"))).toEqual({ uncommitted: 4, ignored: false })
+  expect(await worktreeLosses(join(worktree, "app"))).toEqual({ uncommitted: 4, ignored: false, branch: "side" })
   Bun.spawnSync(["git", "update-index", "--skip-worktree", "app/a.ts"], { cwd: worktree })
   writeFileSync(join(worktree, "app", "a.ts"), "edited\n")
   writeFileSync(join(repo.dir, ".git", "info", "exclude"), ".env.local\n")
   writeFileSync(join(worktree, ".env.local"), "key\n")
-  expect(await worktreeLosses(worktree)).toEqual({ uncommitted: 5, ignored: true })
+  expect(await worktreeLosses(worktree)).toEqual({ uncommitted: 5, ignored: true, branch: "side" })
 })
 
 test("does not walk an ignored folder to count what a removal loses", async () => {
@@ -162,7 +162,7 @@ test("does not walk an ignored folder to count what a removal loses", async () =
   const log = join(tempFolder("trace"), "perf")
   process.env.GIT_TRACE2_PERF = log
   try {
-    expect(await worktreeLosses(worktree)).toEqual({ uncommitted: 1, ignored: true })
+    expect(await worktreeLosses(worktree)).toEqual({ uncommitted: 1, ignored: true, branch: "side" })
   } finally {
     delete process.env.GIT_TRACE2_PERF
   }
@@ -173,7 +173,83 @@ test("does not walk an ignored folder to count what a removal loses", async () =
 test("has no count of what a removal loses when Git cannot say", async () => {
   const { repo, worktree } = repoWithWorktree()
   writeFileSync(join(repo.dir, ".git", "worktrees", "side", "index"), "not an index")
+  expect(await worktreeLosses(worktree)).toEqual({ ignored: false, branch: "side" })
+})
+
+/** Commits a change to the worktree's one file, and returns a way to run Git there. */
+function committer(dir: string) {
+  const run = (...args: string[]) => Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: dir, env: { ...process.env, GIT_EDITOR: "true" } })
+  const commit = (text: string) => {
+    writeFileSync(join(dir, "app", "a.ts"), text)
+    run("commit", "-qam", text.trim())
+  }
+  return { run, commit }
+}
+
+test("on a detached HEAD, counts the commits that no branch, tag or remote branch has", async () => {
+  const { worktree } = repoWithWorktree()
+  const { run, commit } = committer(worktree)
+  run("switch", "-q", "--detach")
+  const losses = () => worktreeLosses(join(worktree, "app"))
+  expect(await losses()).toEqual({ uncommitted: 0, ignored: false, commits: 0 })
+  commit("two\n")
+  commit("three\n")
+  expect(await losses()).toEqual({ uncommitted: 0, ignored: false, commits: 2 })
+  // Another kind of ref, such as Comet's own checkpoints, keeps nothing the user can find.
+  run("update-ref", "refs/other/kept", "HEAD")
+  expect(await losses()).toMatchObject({ commits: 2 })
+  run("tag", "kept", "HEAD~1")
+  expect(await losses()).toMatchObject({ commits: 1 })
+  run("update-ref", "refs/remotes/origin/kept", "HEAD")
+  expect(await losses()).toMatchObject({ commits: 0 })
+})
+
+test("counts the commits of a detached HEAD when Git cannot count files, and has no count when it cannot count commits", async () => {
+  const { repo, worktree } = repoWithWorktree()
+  const { run, commit } = committer(worktree)
+  run("switch", "-q", "--detach")
+  commit("two\n")
+  const gitDir = join(repo.dir, ".git", "worktrees", "side")
+  writeFileSync(join(gitDir, "index"), "not an index")
+  expect(await worktreeLosses(worktree)).toEqual({ ignored: false, commits: 1 })
+  writeFileSync(join(gitDir, "HEAD"), `${"1".repeat(40)}\n`)
   expect(await worktreeLosses(worktree)).toEqual({ ignored: false })
+})
+
+/** Gives `main` a commit that conflicts with the worktree's, and returns the worktree's Git. */
+function diverged() {
+  const { repo, worktree } = repoWithWorktree()
+  repo.write("other.ts", "main\n")
+  repo.git("add", ".")
+  repo.git("commit", "-qm", "main moved")
+  return { worktree, ...committer(worktree) }
+}
+
+test("counts the commits a rebase has made, and those a rebase of a detached HEAD has left", async () => {
+  const onBranch = diverged()
+  onBranch.commit("two\n")
+  onBranch.commit("three\n")
+  onBranch.run("rebase", "--exec", "false", "main")
+  // The branch still has both commits. Only the rebased one is nowhere else.
+  expect(await worktreeLosses(onBranch.worktree)).toEqual({ uncommitted: 0, ignored: false, commits: 1 })
+  const detached = diverged()
+  detached.run("switch", "-q", "--detach")
+  detached.commit("two\n")
+  detached.commit("three\n")
+  detached.run("rebase", "--exec", "false", "main")
+  expect(await worktreeLosses(detached.worktree)).toEqual({ uncommitted: 0, ignored: false, commits: 3 })
+})
+
+test("counts the commits a bisect has stepped back from", async () => {
+  const onBranch = diverged()
+  for (const text of ["two\n", "three\n", "four\n", "five\n"]) onBranch.commit(text)
+  onBranch.run("bisect", "start", "HEAD", "HEAD~4")
+  expect(await worktreeLosses(onBranch.worktree)).toEqual({ uncommitted: 0, ignored: false, commits: 0 })
+  const detached = diverged()
+  detached.run("switch", "-q", "--detach")
+  for (const text of ["two\n", "three\n", "four\n", "five\n"]) detached.commit(text)
+  detached.run("bisect", "start", "HEAD~1", "HEAD~4")
+  expect(await worktreeLosses(detached.worktree)).toEqual({ uncommitted: 0, ignored: false, commits: 4 })
 })
 
 test("removes no worktree that holds another checkout", async () => {

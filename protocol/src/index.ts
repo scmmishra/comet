@@ -1142,8 +1142,10 @@ export type CoreMessage =
   /**
    * What removing the worktree a tab works in would lose: how many files in all of the worktree have
    * uncommitted work, and whether files that Git ignores go too. No count means Git could not say.
+   * `branch` is the branch checked out, which stays with its commits. Without one, HEAD is detached, and
+   * `commits` is how many commits no branch, tag or remote branch has. No `commits` then means Git could not say.
    */
-  | { readonly type: "worktree.losses"; readonly tabId: string; readonly uncommitted?: number; readonly ignored: boolean }
+  | { readonly type: "worktree.losses"; readonly tabId: string; readonly uncommitted?: number; readonly ignored: boolean; readonly branch?: string; readonly commits?: number }
   /** The worktree a tab worked in is gone, so the tab closes. */
   | { readonly type: "worktree.removed"; readonly tabId: string }
   /** A tab moved to the folder `project`: as `tab.move` asked, into its new worktree, or with its thread into another checkout. */

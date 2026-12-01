@@ -1,4 +1,4 @@
-import type { Worktree } from "@comet/protocol"
+import type { CoreMessage, Worktree } from "@comet/protocol"
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, statSync } from "node:fs"
 import { readdir, rm, rmdir, writeFile } from "node:fs/promises"
 import { basename, dirname, join, relative, resolve } from "node:path"
@@ -21,6 +21,8 @@ const BRANCH_PREFIX = "comet/"
 const UNNAMED = "worktree"
 /** A branch name from a message keeps this many characters at most. */
 const NAME_LENGTH = 40
+/** Files in a worktree's Git folder that name the commit a bisect or a rebase started from. HEAD may no longer reach it. */
+const STARTED_FROM = ["BISECT_START", "rebase-merge/orig-head", "rebase-apply/orig-head"]
 
 /**
  * The folder in the main checkout that matches `dir`. A folder in a worktree, or a subfolder of one, has
@@ -154,17 +156,40 @@ export function isInside(folder: string, dir: string): boolean {
   }
 }
 
+/** What `worktree.losses` tells the app. */
+type WorktreeLosses = Omit<Extract<CoreMessage, { type: "worktree.losses" }>, "type" | "tabId">
+
 /**
  * What removing the worktree `dir` is in would delete for good: how many files in all of the worktree have
- * uncommitted work, or no count when Git cannot say, and whether files that Git ignores go too.
+ * uncommitted work, or no count when Git cannot say, and whether files that Git ignores go too. Commits go
+ * only on a detached HEAD, so on a branch it names the branch, and otherwise it counts them when Git can.
  */
-export async function worktreeLosses(dir: string): Promise<{ readonly uncommitted?: number; readonly ignored: boolean }> {
-  try {
-    const { files, ignored } = await uncommittedWork(checkoutRoot(dir) ?? dir)
-    return { uncommitted: files, ignored }
-  } catch {
-    return { ignored: false }
+export async function worktreeLosses(dir: string): Promise<WorktreeLosses> {
+  const root = checkoutRoot(dir) ?? dir
+  const [work, branch] = await Promise.all([uncommittedWork(root).catch(() => undefined), checkedOutBranch(root)])
+  const commits = branch === undefined ? await strandedCommits(root).catch(() => undefined) : undefined
+  return {
+    ...(work ? { uncommitted: work.files, ignored: work.ignored } : { ignored: false }),
+    ...(branch !== undefined ? { branch } : {}),
+    ...(commits !== undefined ? { commits } : {}),
   }
+}
+
+/** The branch HEAD names. Undefined on a detached HEAD, and when Git fails, so that no branch is said to stay. */
+async function checkedOutBranch(root: string): Promise<string | undefined> {
+  const head = (await git(root, ["symbolic-ref", "--quiet", "HEAD"]).catch(() => "")).trim()
+  return /^refs\/heads\/(.+)$/.exec(head)?.[1]
+}
+
+/** How many commits of the worktree no branch, tag or remote branch has. It throws when Git cannot say. */
+async function strandedCommits(root: string): Promise<number> {
+  const gitDir = (await git(root, ["rev-parse", "--absolute-git-dir"])).trim()
+  const files = STARTED_FROM.map((name) => join(gitDir, name)).filter((path) => existsSync(path))
+  // A bisect that started on a branch names the branch, which keeps its commits.
+  const starts = files.map((path) => readFileSync(path, "utf8").trim()).filter((start) => /^[0-9a-f]{40,}$/.test(start))
+  const count = (await git(root, ["rev-list", "--count", "HEAD", ...starts, "--glob=refs/bisect/*", "--not", "--branches", "--tags", "--remotes"])).trim()
+  if (!/^\d+$/.test(count)) throw new Error("Git gave no count of commits.")
+  return Number(count)
 }
 
 /** A worktree Comet may delete, by the path of its folder with no links in it. `main` is its repo's main checkout. */
@@ -189,7 +214,7 @@ export async function requireRemovable(dir: string): Promise<Removable> {
 
 /**
  * Removes the worktree `dir` is in, and whatever is uncommitted in it, since the user confirmed. Its branch
- * stays, so committed work is kept. The main checkout is never removed.
+ * stays, so work committed on one is kept. The main checkout is never removed.
  *
  * Git forgets a worktree even when it cannot delete all of its folder, and nothing can then remove the rest.
  * So Comet deletes the folder itself, after T3 Code. The `.git` file goes last, and Git forgets the worktree
