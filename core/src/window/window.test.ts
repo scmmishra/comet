@@ -1574,3 +1574,27 @@ test("Review says why the last turn has no changes to show when Git could not re
   claude.sessions[0]!.finish()
   expect((await review(window, "a", "turn")).map((file) => file.path)).toEqual(["a.txt"])
 })
+
+test("a worktree that cannot be removed keeps its tab's agent, and one that can ends the tab's shells first", async () => {
+  // The shell starts in a home of its own, so no file of the user's runs.
+  const home = process.env.HOME
+  process.env.HOME = tempFolder("user")
+  try {
+    const { repo, worktree, agent, window, tabIn } = openInRepo()
+    await saveTabs(window, [{ ...tabIn(worktree), id: "b", terminals: [{ id: "x1", title: "Terminal" }] }], "b")
+    await send(window, "b", "Go")
+    repo.git("worktree", "lock", worktree)
+    await expect(ask(window, { type: "worktree.remove", tabId: "b" })).rejects.toThrow("locked")
+    expect(agent.calls).toEqual(["send Go"])
+    repo.git("worktree", "unlock", worktree)
+    const pid = join(tempFolder("pid"), "pid")
+    await ask(window, { type: "terminal.open", id: "x1", cols: 80, rows: 24 })
+    await ask(window, { type: "terminal.input", id: "x1", data: `echo $$ > ${pid}\r` })
+    await until(() => existsSync(pid) && readFileSync(pid, "utf8").trim() !== "")
+    await ask(window, { type: "worktree.remove", tabId: "b" })
+    expect(existsSync(worktree)).toBe(false)
+    await until(() => Bun.spawnSync(["kill", "-0", readFileSync(pid, "utf8").trim()]).exitCode !== 0)
+  } finally {
+    process.env.HOME = home
+  }
+})

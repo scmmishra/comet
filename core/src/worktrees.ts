@@ -1,5 +1,6 @@
 import type { Worktree } from "@comet/protocol"
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync, statSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, statSync } from "node:fs"
+import { readdir, rm, rmdir, writeFile } from "node:fs/promises"
 import { basename, dirname, join, relative, resolve } from "node:path"
 import { cometHome } from "./data-files"
 import { errorMessage } from "./errors"
@@ -94,6 +95,7 @@ interface Checkout {
   readonly branch?: string
   readonly bare: boolean
   readonly prunable: boolean
+  readonly locked: boolean
 }
 
 /** The checkouts of the repo `root` is in, the main checkout first. It throws with Git's message when Git fails. */
@@ -105,7 +107,7 @@ async function checkouts(root: string): Promise<Checkout[]> {
       // Each field is its name, and after a space its value when it has one.
       const fields = new Map(entry.split("\0").map((field) => [field.split(" ", 1)[0]!, field.slice(field.indexOf(" ") + 1)]))
       const branch = fields.get("branch")?.replace(/^refs\/heads\//, "")
-      return { path: fields.get("worktree")!, ...(branch ? { branch } : {}), bare: fields.has("bare"), prunable: fields.has("prunable") }
+      return { path: fields.get("worktree")!, ...(branch ? { branch } : {}), bare: fields.has("bare"), prunable: fields.has("prunable"), locked: fields.has("locked") }
     })
 }
 
@@ -149,15 +151,49 @@ export function sameCheckout(a: string, b: string): boolean {
   return !!one && !!two && samePath(one, two)
 }
 
+/** A worktree Comet may delete, by the path of its folder with no links in it. `main` is its repo's main checkout. */
+interface Removable {
+  readonly root: string
+  readonly main: string
+}
+
+/** The worktree `dir` is in. It throws, with why, when Comet must not delete it: it is a main checkout, Git does not list it or it is locked. */
+export async function requireRemovable(dir: string): Promise<Removable> {
+  const root = checkoutRoot(dir)
+  if (!root || mainCheckout(root) === root) throw new Error("This is the repo's main checkout, not a worktree.")
+  const [main, ...linked] = await checkouts(root)
+  const worktree = linked.find((checkout) => samePath(checkout.path, root))
+  // A copy of a worktree's folder still names the worktree it was copied from.
+  if (!main || !worktree || !lstatSync(join(root, ".git")).isFile()) throw new Error(`Git does not list ${root} as a worktree, so Comet does not delete it.`)
+  if (worktree.locked) throw new Error(`The worktree at ${root} is locked. Run git worktree unlock first.`)
+  return { root: realpathSync(root), main: main.path }
+}
+
 /**
  * Removes the worktree `dir` is in, and whatever is uncommitted in it, since the user confirmed. Its branch
  * stays, so committed work is kept. The main checkout is never removed.
+ *
+ * Git forgets a worktree even when it cannot delete all of its folder, and nothing can then remove the rest.
+ * So Comet deletes the folder itself, after T3 Code. The `.git` file goes last, and Git forgets the worktree
+ * after that. A removal that stops partway can be tried again. `rm` deletes a link and not what it leads to.
  */
 export async function removeWorktree(dir: string) {
-  const main = mainCheckout(dir)
-  if (main === dir) throw new Error("This is the repo's main checkout, not a worktree.")
-  const root = checkoutRoot(dir)!
-  await git(checkoutRoot(main)!, ["worktree", "remove", "--force", root])
+  const { root, main } = await requireRemovable(dir)
+  const dotGit = join(root, ".git")
+  const gitFile = readFileSync(dotGit)
+  try {
+    for (const name of await readdir(root)) if (name !== ".git") await rm(join(root, name), { recursive: true, force: true })
+    await rm(dotGit)
+    // Fails when something wrote a file meanwhile. The worktree then stays.
+    await rmdir(root).catch(async (error) => {
+      await writeFile(dotGit, gitFile)
+      throw error
+    })
+  } catch (error) {
+    throw new Error(`Comet could not delete all of ${root}. Git still knows the worktree, so you can remove it again. ${errorMessage(error)}`)
+  }
+  // The folder is gone, which is what the user asked for. A record that stays is one Git prunes by itself.
+  await git(main, ["worktree", "remove", "--force", root]).catch(() => undefined)
 }
 
 /** A name from the first words of `text`, for a branch and a folder. A text with no letters gives a short random one. */

@@ -26,8 +26,10 @@ export class WindowTerminals {
     })
   }
 
-  retain() {
-    this.terminals.retain(new Set(this.store.saved.tabs.flatMap((tab) => tab.terminals.map((terminal) => terminal.id))))
+  /** Ends the shells no tab lists any more, and those of the tab `leaving`. */
+  retain(leaving?: string) {
+    const staying = this.store.saved.tabs.filter((tab) => tab.id !== leaving)
+    this.terminals.retain(new Set(staying.flatMap((tab) => tab.terminals.map((terminal) => terminal.id))))
   }
 
   closeAll() {

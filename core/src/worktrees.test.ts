@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test"
-import { existsSync, readdirSync, writeFileSync } from "node:fs"
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { gitRepo, tempFolder, useTempHome } from "./test-support"
 import { createWorktree, listWorktrees, mainCheckout, matchingFolder, removeWorktree, samePath, slug } from "./worktrees"
 
 useTempHome()
+process.env.HOME = tempFolder("user")
 
 /** For a repo with no hook to fail. */
 const noHook = (detail: string) => {
@@ -98,7 +99,49 @@ test("removes a worktree and keeps its branch, but never the main checkout", asy
   await removeWorktree(made)
   expect(existsSync(made)).toBe(false)
   expect(repo.git("branch", "--list", "comet/try-it")).toContain("comet/try-it")
-  expect(removeWorktree(repo.dir)).rejects.toThrow("main checkout")
+  await expect(removeWorktree(repo.dir)).rejects.toThrow("main checkout")
+})
+
+test("a removal that stops partway leaves a worktree Git knows, and a retry removes it", async () => {
+  const { repo, worktree } = repoWithWorktree()
+  const stuck = join(worktree, "app", "stuck")
+  mkdirSync(stuck)
+  writeFileSync(join(stuck, "a.txt"), "one\n")
+  chmodSync(stuck, 0o555)
+  try {
+    await expect(removeWorktree(join(worktree, "app"))).rejects.toThrow("Git still knows the worktree")
+    expect((await listWorktrees(repo.dir)).map((found) => found.branch)).toEqual(["main", "side"])
+    expect(existsSync(join(worktree, ".git"))).toBe(true)
+  } finally {
+    chmodSync(stuck, 0o755)
+  }
+  await removeWorktree(join(worktree, "app"))
+  expect(existsSync(worktree)).toBe(false)
+  expect(repo.git("worktree", "list", "--porcelain")).not.toContain("side")
+})
+
+test("a removal deletes links, never what they lead to", async () => {
+  const { worktree } = repoWithWorktree()
+  const outside = tempFolder("outside")
+  writeFileSync(join(outside, "keep.txt"), "keep\n")
+  symlinkSync(outside, join(worktree, "link"))
+  symlinkSync(outside, join(worktree, "app", "link"))
+  const alias = join(tempFolder("alias"), "alias")
+  symlinkSync(worktree, alias)
+  await removeWorktree(alias)
+  expect(existsSync(worktree)).toBe(false)
+  expect(readFileSync(join(outside, "keep.txt"), "utf8")).toBe("keep\n")
+})
+
+test("removes no locked worktree, no copy of one and no folder Git does not list", async () => {
+  const { repo, worktree } = repoWithWorktree()
+  const copy = join(tempFolder("copy"), "copy")
+  cpSync(worktree, copy, { recursive: true })
+  await expect(removeWorktree(copy)).rejects.toThrow("does not list")
+  expect(existsSync(join(copy, "app", "a.ts"))).toBe(true)
+  repo.git("worktree", "lock", worktree)
+  await expect(removeWorktree(worktree)).rejects.toThrow("locked")
+  expect(existsSync(join(worktree, "app", "a.ts"))).toBe(true)
 })
 
 test("names a branch from a message's first words, cut at a word", () => {

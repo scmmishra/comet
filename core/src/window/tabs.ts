@@ -1,7 +1,7 @@
 import type { RunSettings, TabInfo } from "@comet/protocol"
 import type { Handlers, Send } from "../handlers"
 import { isProjectFolder, notAFolder } from "../project-path"
-import { checkoutRoot, mainCheckout, removeWorktree, sameCheckout } from "../worktrees"
+import { checkoutRoot, mainCheckout, removeWorktree, requireRemovable, sameCheckout } from "../worktrees"
 import type { Sessions } from "./sessions"
 import { keyedId, paneWidths, type ClosedTab } from "./state"
 import type { Store } from "./store"
@@ -128,14 +128,16 @@ export class Tabs {
   }
 
   /**
-   * Removes the worktree a tab works in, once no other tab works there. The tab's session closes first, so
-   * its agent stops writing there. The app closes the tab after.
+   * Removes the worktree a tab works in, once no other tab works there. The tab's session and its shells end
+   * first, so nothing of the tab's writes there. The app closes the tab after.
    */
   private async removeWorktree(tabId: string) {
     const project = this.store.projectOf(tabId)
     if (!checkoutRoot(project) || mainCheckout(project) === project) throw new Error("This tab works in the repo's main checkout, not in a worktree.")
     if (this.store.saved.tabs.some((tab) => tab.id !== tabId && sameCheckout(tab.project, project))) throw new Error("Close the other tabs in this worktree first.")
+    await requireRemovable(project)
     this.sessions.close(tabId)
+    this.terminals.retain(tabId)
     await removeWorktree(project)
   }
 }
