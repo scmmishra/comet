@@ -160,6 +160,7 @@ export const CORE_MESSAGES = [
     },
   },
   { type: "project", project: "/Users/me/code/api", part: "space", value: null },
+  { type: "project", project: "/Users/me/code/api", part: "space", value: { name: "api", root: "/Users/me/code/api", branch: "main" } },
   {
     type: "project",
     project: "/Users/me/code/web",

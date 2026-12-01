@@ -514,7 +514,7 @@ pub struct Upstream {
 }
 
 /// Uncommitted changes against HEAD, untracked files included.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Changes {
     #[serde(default)]
     pub files: u32,
@@ -551,8 +551,8 @@ pub struct Space {
     /// Set when the project is in a worktree.
     pub worktree: Option<SpaceWorktree>,
     pub upstream: Option<Upstream>,
-    #[serde(default)]
-    pub changes: Changes,
+    /// None when Git could not say.
+    pub changes: Option<Changes>,
     pub pr: Option<PullRequest>,
 }
 

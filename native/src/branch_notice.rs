@@ -1,7 +1,7 @@
 //! The notice that the project left the branch a tab's thread last ran on, after T3 Code. It shows above
 //! the composer once the user types, and stays for that change of branch until the user dismisses it or
 //! the branches match again. Restore branch switches the project back, and asks first when uncommitted
-//! changes would come along.
+//! changes would come along, or may.
 //!
 //! rune-kit has no notice row for a composer, so this one is Comet's own, drawn as the queue's line is.
 
@@ -74,10 +74,11 @@ impl Comet {
         self.branch_notices.dismissed.insert((tab.to_owned(), found));
     }
 
-    /// Switches the project back to the thread's branch. With uncommitted changes, the user confirms first.
+    /// Switches the project back to the thread's branch. With uncommitted changes, or when Git could not count
+    /// them, the user confirms first.
     pub fn restore_branch(&mut self, tab: &str) {
         let Some(info) = self.workspace.tab(tab) else { return };
-        let changed = self.projects.get(&info.project).and_then(|p| p.space.as_ref()).is_some_and(|space| space.changes.files > 0);
+        let changed = self.projects.get(&info.project).and_then(|p| p.space.as_ref()).is_some_and(|space| space.changes.as_ref().is_none_or(|c| c.files > 0));
         if changed {
             self.branch_notices.confirming = Some(tab.to_owned());
         } else {
@@ -146,12 +147,13 @@ pub fn notice(s: &Comet, tab: &TabInfo, k: &Kit) -> Option<El> {
     )
 }
 
-/// The confirmation before a restore carries uncommitted changes to the other branch, for the tab it was asked in.
+/// The confirmation before a restore that carries, or may carry, uncommitted changes to the other branch, for the tab it was asked in.
 pub fn dialog(s: &Comet, tab: &str, k: &Kit, layer: &mut Vec<El>) {
     if s.branch_notices.confirming.as_deref() != Some(tab) {
         return;
     }
     let Some(branch) = s.threads.get(tab).and_then(|t| t.branch.clone()) else { return };
+    let counted = s.workspace.tab(tab).and_then(|t| s.projects.get(&t.project)).and_then(|p| p.space.as_ref()).is_some_and(|space| space.changes.is_some());
     let footer = row()
         .w_full()
         .gap(8.0)
@@ -159,7 +161,11 @@ pub fn dialog(s: &Comet, tab: &str, k: &Kit, layer: &mut Vec<El>) {
         .child(crate::theme::button("Cancel").variant(ButtonVariant::Ghost).on_press(|s: &mut Comet| s.branch_notices.confirming = None).build(k))
         .child(crate::theme::button("Switch branch").variant(ButtonVariant::Submit).on_press(|s: &mut Comet| s.confirm_restore()).build(k));
     Dialog::new("restore-branch", format!("Switch to {branch}?"))
-        .description("You have uncommitted changes. They'll carry over to the other branch, or block the switch if they conflict.")
+        .description(if counted {
+            "You have uncommitted changes. They'll carry over to the other branch, or block the switch if they conflict."
+        } else {
+            "Comet could not check for uncommitted changes. Any you have will carry over to the other branch, or block the switch if they conflict."
+        })
         .open(true)
         .fit()
         .on_close(|s: &mut Comet| s.branch_notices.confirming = None)
@@ -249,5 +255,14 @@ mod tests {
         assert!(s.sent().iter().any(|m| m["type"] == "branch.restore"));
         s.receive(Event::Message(CoreMessage::Error { message: "Something else failed".into(), detail: None })).unwrap();
         assert!(!s.branch_notices.restoring.is_empty(), "the restore still runs");
+    }
+
+    #[test]
+    fn changes_git_could_not_count_ask_first() {
+        let mut s = comet(0);
+        s.receive(Event::Message(serde_json::from_value(serde_json::json!({ "type": "project", "project": "/code/web", "part": "space", "value": { "root": "/code/web", "branch": "main" } })).unwrap())).unwrap();
+        s.restore_branch("t");
+        assert!(s.sent().is_empty(), "nothing goes before the user confirms");
+        assert_eq!(s.branch_notices.confirming.as_deref(), Some("t"));
     }
 }

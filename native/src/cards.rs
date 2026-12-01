@@ -4,7 +4,7 @@
 
 use crate::format;
 use crate::icons;
-use crate::protocol::{ClientMessage, Space, Subagent, TabInfo, ThreadItem};
+use crate::protocol::{Changes, ClientMessage, Space, Subagent, TabInfo, ThreadItem};
 use crate::shell::Comet;
 use crate::theme;
 use rune::{El, ScrollSpec, col, el, icon, row, text};
@@ -114,16 +114,21 @@ pub fn space_chip(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El 
     chip
 }
 
-/// The work not yet committed: its line counts, its file count when lines do not count, or None.
+/// The work not yet committed: its line counts, its file count when lines do not count, or None. Work Git could not count is never None.
 fn changes(space: &Space, k: &Kit) -> El {
-    let c = &space.changes;
     let faint = |words: String| text(words).font(crate::theme::text(12.0)).color(k.c.text_muted);
-    if c.files == 0 {
-        faint("None".into())
-    } else if c.additions == 0 && c.deletions == 0 {
-        faint(format::plural(c.files as usize, "file"))
-    } else {
-        crate::ui::diff_changes(k, c.additions, c.deletions)
+    match &space.changes {
+        Some(c) if c.additions > 0 || c.deletions > 0 => crate::ui::diff_changes(k, c.additions, c.deletions),
+        other => faint(changes_words(other.as_ref())),
+    }
+}
+
+/// The words for work with no line counts to show.
+fn changes_words(changes: Option<&Changes>) -> String {
+    match changes {
+        None => "Could not count".into(),
+        Some(Changes { files: 0, .. }) => "None".into(),
+        Some(Changes { files, .. }) => format::plural(*files as usize, "file"),
     }
 }
 
@@ -390,5 +395,20 @@ mod tests {
         assert_eq!(Lane::for_session(1000.0, 720.0), Lane { left: 16.0, width: 696.0 });
         // At 1600 it stays centred, clear of the cards.
         assert_eq!(Lane::for_session(1600.0, 720.0), Lane { left: 440.0, width: 720.0 });
+    }
+
+    #[test]
+    fn the_space_card_never_takes_changes_git_could_not_count_for_none() {
+        let words = |changes: serde_json::Value| {
+            let mut space = serde_json::json!({ "root": "/code/web", "branch": "main" });
+            if !changes.is_null() {
+                space["changes"] = changes;
+            }
+            let space: Space = serde_json::from_value(space).unwrap();
+            changes_words(space.changes.as_ref())
+        };
+        assert_eq!(words(serde_json::json!({ "files": 0 })), "None");
+        assert_eq!(words(serde_json::json!({ "files": 2 })), "2 files");
+        assert_eq!(words(serde_json::Value::Null), "Could not count");
     }
 }
