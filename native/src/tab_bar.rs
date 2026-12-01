@@ -1,9 +1,11 @@
 //! The window's tabs: 210 point tabs with the
-//! project's mark, the title in 12 point text and a spinner while the agent works, and a close button
+//! project's mark, the title in 12 point text, and a spinner while the agent works or a dot for what the user has
+//! not seen, and a close button
 //! on the active tab and the one under the pointer. Rune's TabStrip sets its titles in the kit's
 //! medium weight and shrinks its tabs to fit, so Comet draws its own.
 
 use crate::shell::{Comet, tab_mark};
+use crate::threads::{Thread, ThreadState};
 use crate::workspace::Place;
 use rune::{Anim, Color, Drag, El, Phase, Tx, el, row, text};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Spinner};
@@ -20,6 +22,10 @@ const DRAG_THRESHOLD: f32 = 4.0;
 const PITCH: f32 = TAB_WIDTH + GAP;
 /// The title fades out over its last fifth when it runs long, as `.comet-fade-end` masks it.
 const TITLE_FADE: f32 = 30.0;
+
+/// The room a thread's state takes in its tab, and the dot in it.
+const MARK: f32 = 14.0;
+const DOT: f32 = 7.0;
 
 /// The tab being dragged, and the tab the strip last scrolled to.
 #[derive(Default)]
@@ -71,6 +77,25 @@ pub fn follow_active(s: &mut Comet, tx: &mut Tx) {
     }
 }
 
+/// A thread's state at the end of its tab: the spinner, or a dot in its place.
+fn mark(state: ThreadState, k: &Kit) -> El {
+    let dot = |color| el().size(MARK, MARK).center().child(el().size(DOT, DOT).radius(DOT / 2.0).fill(color));
+    match state {
+        ThreadState::Waiting => dot(k.c.warning.fg),
+        ThreadState::Working => Spinner::new().size(MARK).color(k.c.text_accent).build(k),
+        ThreadState::Finished => dot(k.c.icon_muted),
+    }
+}
+
+/// What a screen reader says of a thread's state, after the tab's title.
+fn words(state: ThreadState) -> &'static str {
+    match state {
+        ThreadState::Waiting => "waiting for you",
+        ThreadState::Working => "working",
+        ThreadState::Finished => "finished",
+    }
+}
+
 /// The strip of tabs and the new tab button, for the window's title bar.
 pub fn tab_bar(s: &Comet, k: &Kit) -> El {
     let w = &s.workspace;
@@ -81,7 +106,7 @@ pub fn tab_bar(s: &Comet, k: &Kit) -> El {
     let numbered = s.tab_numbers.shown() && !s.digits_pick_models();
     let tabs = w.tabs.iter().enumerate().map(|(index, tab)| {
         let active = shown == Some(tab.id.as_str());
-        let busy = s.threads.get(&tab.id).is_some_and(|t| t.busy);
+        let state = s.threads.get(&tab.id).and_then(Thread::state);
         let close_id = tab.id.clone();
         let middle_id = tab.id.clone();
         let close = IconButton::new(&ic::XMARK_SMALL)
@@ -111,7 +136,7 @@ pub fn tab_bar(s: &Comet, k: &Kit) -> El {
             .pr(28.0)
             .child(tab_mark(s, &tab.project, crate::workspace::tab_number(index), numbered, k))
             .child(title)
-            .children(busy.then(|| Spinner::new().size(14.0).color(k.c.text_accent).build(k)));
+            .children(state.map(|state| mark(state, k)));
         let id = tab.id.clone();
         let lifted = dragging.is_some_and(|d| d.id == tab.id);
         let mut slot = row()
@@ -122,7 +147,10 @@ pub fn tab_bar(s: &Comet, k: &Kit) -> El {
             .hover_group()
             .role("tab")
             .checked(active)
-            .label(tab.title.clone())
+            .label(match state {
+                Some(state) => format!("{}, {}", tab.title, words(state)),
+                None => tab.title.clone(),
+            })
             .no_window_drag()
             // A press of the tab in front leaves the keyboard where it is.
             .preserve_focus_on_press(true)
@@ -316,6 +344,45 @@ mod tests {
         rt.pointer_up(at, 20.0);
         settle(&mut rt);
         assert!(place(&rt) >= bar[0] - 1.0, "then it scrolls into sight");
+    }
+
+    #[test]
+    fn a_tab_says_that_it_waits_works_or_finished_until_it_shows() {
+        use crate::core::Event;
+        use serde_json::json;
+        let mut rt = window();
+        let tell = |rt: &mut Runtime<Comet>, event: serde_json::Value| {
+            let message = json!({ "type": "session.event", "tabId": "u", "event": event });
+            crate::keyboard::tests::get(rt, Event::Message(serde_json::from_value(message).unwrap()));
+        };
+        let says = |rt: &Runtime<Comet>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tab-u")).unwrap().label.unwrap();
+        let request = |answered: bool| json!({ "kind": "item", "item": { "type": "permission", "id": "p", "requestId": "p", "tool": "Bash", "kind": "command", "detail": "ls", "allowSession": false, "answered": answered } });
+        let title = says(&rt);
+        tell(&mut rt, json!({ "kind": "status", "busy": true }));
+        assert_eq!(says(&rt), format!("{title}, working"));
+        tell(&mut rt, request(false));
+        assert_eq!(says(&rt), format!("{title}, waiting for you"));
+        tell(&mut rt, request(true));
+        assert_eq!(says(&rt), format!("{title}, working"));
+        tell(&mut rt, json!({ "kind": "status", "busy": false }));
+        assert_eq!(says(&rt), format!("{title}, finished"));
+        run(&mut rt, |s, _| s.edit(|w| w.show_tab("u")));
+        run(&mut rt, |s, _| s.edit(|w| w.show_tab("t")));
+        assert_eq!(says(&rt), title);
+        // A task the thread handed on asks after its turn ended, and a turn that ends in front is seen.
+        run(&mut rt, |s, _| s.edit(|w| w.show_tab("u")));
+        tell(&mut rt, json!({ "kind": "status", "busy": true }));
+        tell(&mut rt, json!({ "kind": "status", "busy": false }));
+        assert_eq!(says(&rt), title);
+        tell(&mut rt, request(false));
+        assert_eq!(says(&rt), format!("{title}, waiting for you"));
+        tell(&mut rt, json!({ "kind": "items.remove", "ids": ["p"] }));
+        assert_eq!(says(&rt), title);
+        // Settings cover the tab.
+        run(&mut rt, crate::shell::commands::settings);
+        tell(&mut rt, json!({ "kind": "status", "busy": true }));
+        tell(&mut rt, json!({ "kind": "status", "busy": false }));
+        assert_eq!(says(&rt), format!("{title}, finished"));
     }
 
     #[test]

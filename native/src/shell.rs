@@ -209,6 +209,12 @@ impl Comet {
         if let Some(save) = self.workspace.unsaved() {
             self.tell(save);
         }
+        // Settings cover the tab.
+        if self.workspace.settings_page.is_none()
+            && let Some(tab) = &self.workspace.list.active
+        {
+            self.threads.seen(tab);
+        }
         self.sync_start();
         self.sync_panel();
     }

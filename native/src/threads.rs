@@ -50,6 +50,16 @@ impl Place {
     }
 }
 
+/// What a thread's tab says of it while another shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ThreadState {
+    /// A permission request or a question waits for the user.
+    Waiting,
+    Working,
+    /// A turn ended since the tab last showed.
+    Finished,
+}
+
 #[derive(Default)]
 pub struct Thread {
     pub items: Vec<ThreadItem>,
@@ -65,6 +75,10 @@ pub struct Thread {
     /// add to the end, so the list reads only the new keys.
     pub rows_version: u64,
     pub busy: bool,
+    /// The permission requests and questions that wait for the user, by item id, a delegated task's too.
+    requests: HashSet<String>,
+    /// Whether a turn ended since the tab last showed.
+    unseen: bool,
     /// The model that ran, as the session reported it.
     pub model: Option<String>,
     pub context: Option<ContextReading>,
@@ -159,7 +173,23 @@ impl Thread {
         self.index.get(id).map_or(0, |&i| self.revisions[i])
     }
 
+    /// What the tab bar says of the thread. A request comes first, since nothing goes on until it is answered.
+    pub fn state(&self) -> Option<ThreadState> {
+        if !self.requests.is_empty() {
+            return Some(ThreadState::Waiting);
+        }
+        if self.busy {
+            return Some(ThreadState::Working);
+        }
+        self.unseen.then_some(ThreadState::Finished)
+    }
+
     fn put(&mut self, item: ThreadItem, revision: u64) {
+        if matches!(item, ThreadItem::Permission { answered: false, .. } | ThreadItem::Question { answered: false, .. }) {
+            self.requests.insert(item.id().to_owned());
+        } else {
+            self.requests.remove(item.id());
+        }
         match self.index.get(item.id()) {
             Some(&i) => {
                 self.items[i] = item;
@@ -181,6 +211,7 @@ impl Thread {
         if !ids.iter().any(|id| self.index.contains_key(id)) {
             return;
         }
+        self.requests.retain(|id| !ids.contains(id));
         let mut kept = 0;
         for i in 0..self.items.len() {
             if ids.iter().any(|id| id == self.items[i].id()) {
@@ -252,6 +283,7 @@ impl Threads {
         thread.index.clear();
         thread.messages.clear();
         thread.revisions.clear();
+        thread.requests.clear();
         for item in items {
             thread.put(item, revision);
         }
@@ -300,6 +332,7 @@ impl Threads {
             }
             // A status also says the agent got past a retry, such as when its next response starts.
             ThreadEvent::Status { busy } => {
+                thread.unseen |= thread.busy && !busy;
                 thread.busy = busy;
                 thread.retry = None;
                 if !busy {
@@ -328,6 +361,13 @@ impl Threads {
         let thread = self.get_mut(tab);
         thread.queue = messages;
         thread.queue_held = held;
+    }
+
+    /// Notes that the tab shows, so the user has seen that its turn ended.
+    pub fn seen(&mut self, tab: &str) {
+        if let Some(thread) = self.by_tab.get_mut(tab) {
+            thread.unseen = false;
+        }
     }
 
     /// Notes that the user pressed Force stop. True when a stop waits for it.
