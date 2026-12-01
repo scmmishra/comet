@@ -1,10 +1,15 @@
 import { expect, test } from "bun:test"
-import { existsSync } from "node:fs"
+import { existsSync, readdirSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { gitRepo, tempFolder, useTempHome } from "./test-support"
 import { createWorktree, listWorktrees, mainCheckout, matchingFolder, removeWorktree, samePath, slug } from "./worktrees"
 
 useTempHome()
+
+/** For a repo with no hook to fail. */
+const noHook = (detail: string) => {
+  throw new Error(detail)
+}
 
 /** A repo with a subfolder, and a worktree of it on the branch `side`. */
 function repoWithWorktree() {
@@ -44,17 +49,51 @@ test("lists the repo's checkouts, the main one first, each at the project's fold
 
 test("makes a worktree under Comet's folder on a branch named from the words, and a second one beside it", async () => {
   const repo = gitRepo({ "app/a.ts": "one\n" })
-  const made = await createWorktree(join(repo.dir, "app"), "Fix the login form!")
+  const made = await createWorktree(join(repo.dir, "app"), "Fix the login form!", noHook)
   expect(made).toBe(join(process.env.COMET_HOME!, "worktrees", basename(repo.dir), "fix-the-login-form", "app"))
   expect(existsSync(join(made, "a.ts"))).toBe(true)
   expect(repo.git("branch", "--list", "comet/*")).toContain("comet/fix-the-login-form")
-  const again = await createWorktree(repo.dir, "Fix the login form")
+  const again = await createWorktree(repo.dir, "Fix the login form", noHook)
   expect(basename(again)).toBe("fix-the-login-form-2")
+})
+
+/** Gives a repo a post-checkout hook that runs `script`. */
+const postCheckout = (dir: string, script: string) => writeFileSync(join(dir, ".git", "hooks", "post-checkout"), `#!/bin/sh\n${script}\n`, { mode: 0o755 })
+
+test("uses a worktree whose post-checkout hook failed, and says what the hook said", async () => {
+  const repo = gitRepo({ "a.txt": "one\n" })
+  postCheckout(repo.dir, "echo made > untracked.txt; echo no luck >&2; exit 1")
+  const told: string[] = []
+  const made = await createWorktree(repo.dir, "Try it", (detail) => told.push(detail))
+  expect(existsSync(join(made, "a.txt"))).toBe(true)
+  expect(told).toHaveLength(1)
+  expect(told[0]).toContain("no luck")
+})
+
+test("worktrees made at once from the same words each get their own, and a failed one leaves no empty folder", async () => {
+  const repo = gitRepo({ "a.txt": "one\n" })
+  const made = await Promise.allSettled(Array.from({ length: 4 }, () => createWorktree(repo.dir, "Try it", noHook)))
+  const folders = made.flatMap((one) => (one.status === "fulfilled" ? [one.value] : []))
+  expect(new Set(folders).size).toBe(folders.length)
+  expect(readdirSync(join(process.env.COMET_HOME!, "worktrees", basename(repo.dir))).length).toBe(folders.length)
+  expect(folders.length).toBeGreaterThan(0)
+})
+
+test("names the folder that stays when a failed hook left its checkout incomplete or on another branch", async () => {
+  for (const script of ["rm a.txt; exit 1", "git switch -q -c elsewhere; exit 1"]) {
+    const repo = gitRepo({ "a.txt": "one\n" })
+    postCheckout(repo.dir, script)
+    const folder = join(process.env.COMET_HOME!, "worktrees", basename(repo.dir), "try-it")
+    const told: string[] = []
+    await expect(createWorktree(repo.dir, "Try it", (detail) => told.push(detail))).rejects.toThrow(`The worktree stays at ${folder}`)
+    expect(existsSync(folder)).toBe(true)
+    expect(told).toEqual([])
+  }
 })
 
 test("removes a worktree and keeps its branch, but never the main checkout", async () => {
   const repo = gitRepo({ "a.txt": "one\n" })
-  const made = await createWorktree(repo.dir, "Try it")
+  const made = await createWorktree(repo.dir, "Try it", noHook)
   await Bun.write(join(made, "draft.txt"), "uncommitted\n")
   await removeWorktree(made)
   expect(existsSync(made)).toBe(false)

@@ -2,7 +2,7 @@ import type { AgentId, ThreadSummary } from "@comet/protocol"
 import { requireFeature } from "../agents/agent"
 import type { Handlers, Send } from "../handlers"
 import { capture } from "../checkpoints"
-import { git } from "../git"
+import { CHECKOUT_TIMEOUT_MS, git } from "../git"
 import { isProjectFolder } from "../project-path"
 import { listWorktrees, mainCheckout, samePath } from "../worktrees"
 import type { SessionHooks, Sessions } from "./sessions"
@@ -150,7 +150,7 @@ export class Threads {
     const { branch } = this.store.thread(tabId)
     try {
       if (!branch) throw new Error("This thread has no branch to go back to.")
-      await git(project, ["switch", branch])
+      await git(project, ["switch", branch], { timeoutMs: CHECKOUT_TIMEOUT_MS })
     } finally {
       this.hooks.stale(project, "space")
     }

@@ -4,6 +4,11 @@ import { spawn } from "./environment"
 
 /** How long a git command may run before Comet stops it, after T3 Code. */
 const TIMEOUT_MS = 30_000
+/**
+ * How long a git command that checks out files may run. The user's post-checkout hook runs in it, and may
+ * install packages. A hook that hangs still ends.
+ */
+export const CHECKOUT_TIMEOUT_MS = 10 * 60_000
 
 /** How long output may still come once git has exited. A program a hook left running can hold git's pipes open for good. */
 const PIPE_GRACE_MS = 1_000
@@ -18,6 +23,8 @@ export interface GitOptions {
   readonly overflow?: "truncate" | "error"
   /** Written to git's standard input. */
   readonly input?: string
+  /** How long git may run. */
+  readonly timeoutMs?: number
 }
 
 /** Ends output cut at its cap. */
@@ -29,7 +36,8 @@ export const TRUNCATED = "\n\n[truncated]"
  */
 export async function git(dir: string, args: readonly string[], options: GitOptions = {}): Promise<string> {
   const stdin = options.input === undefined ? "ignore" : new Blob([options.input])
-  const child = spawn([await gitBinary(), ...args], { cwd: dir, stdin, stdout: "pipe", stderr: "pipe", env: gitEnv(options.env), timeout: TIMEOUT_MS })
+  const timeout = options.timeoutMs ?? TIMEOUT_MS
+  const child = spawn([await gitBinary(), ...args], { cwd: dir, stdin, stdout: "pipe", stderr: "pipe", env: gitEnv(options.env), timeout })
   const started = Date.now()
   const [output, errors] = [new CappedRead(child.stdout, options.maxBytes), new CappedRead(child.stderr, MAX_ERROR_BYTES)]
   const code = await child.exited
@@ -40,7 +48,7 @@ export async function git(dir: string, args: readonly string[], options: GitOpti
     if (options.overflow !== "truncate") throw new Error(`git ${args[0]} printed more than ${options.maxBytes} bytes.`)
     return output.text() + TRUNCATED
   }
-  if (child.signalCode && Date.now() - started >= TIMEOUT_MS) throw new Error(`git ${args[0]} took longer than ${TIMEOUT_MS / 1000} s.`)
+  if (child.signalCode && Date.now() - started >= timeout) throw new Error(`git ${args[0]} took longer than ${timeout / 1000} s.`)
   if (child.signalCode) throw new Error(`git ${args[0]} was stopped by ${child.signalCode}.`)
   if (code !== 0) throw new Error(`git ${args[0]} failed: ${errors.text().trim()}`)
   return output.text()

@@ -51,6 +51,13 @@ test("does not wait for a program a hook left running, which holds git's output 
   expect(run("branch", "--show-current")).toBe("other")
 })
 
+test("stops git at the limit its caller gives, and names the limit", async () => {
+  const { dir, git: run } = gitRepo({ "a.ts": "one\n" })
+  writeFileSync(join(dir, ".git", "hooks", "post-checkout"), "#!/bin/sh\nexec sleep 20\n", { mode: 0o755 })
+  await expect(git(dir, ["switch", "-c", "other"], { timeoutMs: 1000 })).rejects.toThrow("git switch took longer than 1 s.")
+  expect(run("branch", "--show-current")).toBe("other")
+})
+
 test("stops reading what a program git left running still writes, and names the signal that ended git", async () => {
   const { dir } = gitRepo({ "a.ts": "one\n" })
   const before = process.memoryUsage().rss

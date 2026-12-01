@@ -196,7 +196,8 @@ export class Sessions {
 
   /** Makes a worktree for a thread's first message and puts its tab there. */
   private async moveIntoWorktree(tabId: string, words: string, current: () => boolean) {
-    const folder = await createWorktree(this.store.projectOf(tabId), words)
+    const hookFailed = (detail: string) => this.hooks.broadcast({ type: "error", message: "The worktree was made, but the repo’s post-checkout hook failed in it", detail })
+    const folder = await createWorktree(this.store.projectOf(tabId), words, hookFailed)
     if (!current()) throw new Error(`The message was not sent, since its thread left the tab first. The worktree made for it stays, at ${folder}.`)
     this.closeSession(tabId)
     this.store.moveTab(tabId, folder)

@@ -1148,12 +1148,12 @@ test("Comet deletes no worktree on its own, and no two messages with the same wo
   expect(asked.some((why) => why === undefined)).toBe(true)
 })
 
-test("a worktree whose hook failed stays, with what the hook left in it", async () => {
+test("a worktree whose hook broke its checkout stays, with what the hook left in it", async () => {
   const { repo, window } = openInRepo()
-  postCheckout(repo, "echo secret > left; exit 1")
+  postCheckout(repo, "echo secret > left; rm a.txt; exit 1")
   const asked = failure(ask(window, { type: "session.send", tabId: "a", text: "Add tests", newWorktree: true }))
   await send(window, "a", "And docs")
-  expect(await asked).toContain("git worktree failed")
+  expect(await asked).toContain("The worktree stays at")
   expect(existsSync(join(process.env.COMET_HOME!, "worktrees", basename(repo.dir), "add-tests", "left"))).toBe(true)
   // What waited behind the message waits for the user now.
   expect(window.store.thread("a")).toMatchObject({ queue: [{ text: "And docs" }], queueHeld: true })
@@ -1526,4 +1526,13 @@ test("a worktree stays while a tab works in it, however the tab spells its folde
   symlinkSync(made, link)
   await saveTabs(window, [{ ...tabIn(made), id: "b" }, { ...tabIn(link), id: "c" }], "b")
   await expect(ask(window, { type: "worktree.remove", tabId: "b" })).rejects.toThrow("other tabs")
+})
+
+test("a first message goes out in its new worktree when only the repo's hook failed, and the user hears of the hook", async () => {
+  const { repo, agent, window, sent, moved } = openInRepo()
+  postCheckout(repo, "echo no luck >&2; exit 1")
+  await ask(window, { type: "session.send", tabId: "a", text: "Go", newWorktree: true })
+  expect(agent.calls).toEqual(["send Go"])
+  expect(agent.sessions[0]!.dir).toBe(moved()!.project)
+  expect(sent.filter((message) => message.type === "error").map((message) => message.detail)).toEqual([expect.stringContaining("no luck")])
 })

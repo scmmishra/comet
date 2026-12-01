@@ -1,8 +1,9 @@
 import type { Worktree } from "@comet/protocol"
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync, statSync } from "node:fs"
 import { basename, dirname, join, relative, resolve } from "node:path"
 import { cometHome } from "./data-files"
-import { git } from "./git"
+import { errorMessage } from "./errors"
+import { CHECKOUT_TIMEOUT_MS, git } from "./git"
 
 /**
  * Git worktrees: more checkouts of one repo, each in its own folder and on its own branch. A tab works in
@@ -77,35 +78,69 @@ export async function listWorktrees(dir: string): Promise<Worktree[]> {
   const root = checkoutRoot(main)
   if (!root) return []
   const inside = relative(root, main)
-  const listed = await git(root, ["worktree", "list", "--porcelain"]).catch(() => "")
-  return listed
-    .split("\n\n")
-    .flatMap((entry, index): Worktree[] => {
-      const path = /^worktree (.+)$/m.exec(entry)?.[1]
-      if (!path || /^bare$/m.test(entry) || /^prunable/m.test(entry)) return []
-      const branch = /^branch refs\/heads\/(.+)$/m.exec(entry)?.[1]
-      const folder = index === 0 ? main : join(path, inside)
+  return (await checkouts(root).catch(() => []))
+    .flatMap((checkout, index): Worktree[] => {
+      if (checkout.bare || checkout.prunable) return []
+      const folder = index === 0 ? main : join(checkout.path, inside)
       // The folder asked about keeps the caller's spelling, so it matches the tab that works there.
-      return [{ path: samePath(folder, dir) ? dir : folder, main: index === 0, ...(branch ? { branch } : {}) }]
+      return [{ path: samePath(folder, dir) ? dir : folder, main: index === 0, ...(checkout.branch ? { branch: checkout.branch } : {}) }]
     })
     .filter((worktree) => existsSync(worktree.path))
+}
+
+/** One checkout as Git lists it. `path` is its root. */
+interface Checkout {
+  readonly path: string
+  readonly branch?: string
+  readonly bare: boolean
+  readonly prunable: boolean
+}
+
+/** The checkouts of the repo `root` is in, the main checkout first. It throws with Git's message when Git fails. */
+async function checkouts(root: string): Promise<Checkout[]> {
+  return (await git(root, ["worktree", "list", "--porcelain", "-z"]))
+    .split("\0\0")
+    .filter(Boolean)
+    .map((entry) => {
+      // Each field is its name, and after a space its value when it has one.
+      const fields = new Map(entry.split("\0").map((field) => [field.split(" ", 1)[0]!, field.slice(field.indexOf(" ") + 1)]))
+      const branch = fields.get("branch")?.replace(/^refs\/heads\//, "")
+      return { path: fields.get("worktree")!, ...(branch ? { branch } : {}), bare: fields.has("bare"), prunable: fields.has("prunable") }
+    })
 }
 
 /**
  * Makes a worktree for `dir`'s repo, on a new branch from what `dir` has checked out. The branch is named
  * from `words`, such as the thread's first message, under `comet/`. Returns the folder in the new worktree
- * that matches `dir`. A worktree that cannot be used stays: only the user knows whether something is in it.
+ * that matches `dir`. Git also fails when the repo's post-checkout hook does, after the worktree is made.
+ * One that is complete is used, and `hookFailed` gets Git's message. One that cannot be used stays: only the
+ * user knows whether something is in it.
  */
-export async function createWorktree(dir: string, words: string): Promise<string> {
+export async function createWorktree(dir: string, words: string, hookFailed: (detail: string) => void): Promise<string> {
   const main = mainCheckout(dir)
   const root = checkoutRoot(main)
   if (!root) throw new Error("Comet can make a worktree only in a Git repo.")
   const inside = relative(root, main)
   if (inside) await git(dir, ["rev-parse", "--verify", "--quiet", "HEAD:./"]).catch(() => Promise.reject(new Error(`A new worktree would not have ${inside}, since the folder is not committed.`)))
-  const name = await freeName(root, slug(words || UNNAMED))
-  const path = join(worktreesHome(), basename(root), name)
-  await git(dir, ["worktree", "add", "-b", `${BRANCH_PREFIX}${name}`, path, "HEAD"])
+  const { branch, path } = await claimName(root, slug(words || UNNAMED))
+  try {
+    await git(dir, ["worktree", "add", "-b", branch, path, "HEAD"], { timeoutMs: CHECKOUT_TIMEOUT_MS })
+  } catch (error) {
+    if (takeBack(path)) throw error
+    if (!(await isComplete(root, path, branch))) throw new Error(`The worktree stays at ${path}, but it cannot be used. ${errorMessage(error)}`)
+    hookFailed(errorMessage(error))
+  }
   return join(path, inside)
+}
+
+/** Whether Git lists `path` as a worktree on `branch`, with every tracked file checked out as it was committed. */
+async function isComplete(root: string, path: string, branch: string): Promise<boolean> {
+  try {
+    const made = (await checkouts(root)).find((checkout) => samePath(checkout.path, path))
+    return made?.branch === branch && (await git(path, ["status", "--porcelain", "--untracked-files=no"])) === ""
+  } catch {
+    return false
+  }
 }
 
 /** Whether two folders are in one checkout. */
@@ -137,11 +172,39 @@ export function slug(text: string): string {
   return name || crypto.randomUUID().slice(0, 8)
 }
 
-/** `name`, or `name-2`, `name-3` and on, until neither a branch nor a worktree folder has it. */
-async function freeName(root: string, name: string): Promise<string> {
+/**
+ * A branch and a folder for a new worktree, called `name`, or `name-2`, `name-3` and on, until neither is
+ * taken. It makes the empty folder, so two worktrees made at once never take one name, and what is in the
+ * folder after is this worktree's own.
+ */
+async function claimName(root: string, name: string): Promise<{ branch: string; path: string }> {
   const branches = new Set((await git(root, ["branch", "--format=%(refname:short)"]).catch(() => "")).split("\n"))
-  const taken = (candidate: string) => branches.has(`${BRANCH_PREFIX}${candidate}`) || existsSync(join(worktreesHome(), basename(root), candidate))
-  let candidate = name
-  for (let n = 2; taken(candidate); n++) candidate = `${name}-${n}`
-  return candidate
+  const home = join(worktreesHome(), basename(root))
+  mkdirSync(home, { recursive: true })
+  for (let n = 1; ; n++) {
+    const candidate = n === 1 ? name : `${name}-${n}`
+    const [branch, path] = [`${BRANCH_PREFIX}${candidate}`, join(home, candidate)]
+    if (!branches.has(branch) && makeFolder(path)) return { branch, path }
+  }
+}
+
+/** Makes a folder. False when something is there already. */
+function makeFolder(path: string): boolean {
+  try {
+    mkdirSync(path)
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false
+    throw error
+  }
+}
+
+/** Takes back a folder made for a worktree when Git put nothing in it. False when the folder holds something, which stays. */
+function takeBack(path: string): boolean {
+  try {
+    rmdirSync(path)
+    return true
+  } catch {
+    return !existsSync(path)
+  }
 }
