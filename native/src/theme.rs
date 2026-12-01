@@ -440,7 +440,7 @@ pub fn button(label: impl Into<String>) -> Button {
     Button::new(label).size(ButtonSize::Normal)
 }
 
-/// Comet's own text: Geist at weight 400, line height 1.5, no tracking.
+/// Comet's own text: weight 400, line height 1.5, no tracking.
 /// `@opencode/ui`'s components, such as buttons and tags, keep the kit's styles.
 pub const fn text(size: f32) -> TextStyle {
     TextStyle::new(size, 400.0).lh(size * 1.5)
@@ -451,7 +451,7 @@ pub const fn medium(size: f32) -> TextStyle {
     TextStyle::new(size, 530.0).lh(size * 1.5)
 }
 
-/// Comet's code text, Geist Mono at weight 400.
+/// Comet's code text, at weight 400.
 pub const fn mono(size: f32) -> TextStyle {
     TextStyle::new(size, 400.0).mono().lh(size * 1.5)
 }
@@ -513,10 +513,10 @@ pub fn code_colors(dark: bool) -> SyntaxTheme {
     colors(dark).syntax.into_iter().fold(SyntaxTheme::from_kit(kit(dark)), |theme, (kind, hex)| theme.with(kind, color(hex)))
 }
 
-/// Comet's typefaces, Geist and Geist Mono. Variable fonts, so every
-/// weight the kit asks for draws. From github.com/vercel/geist-font at ef2597c, under the OFL in `assets/fonts`.
-pub const FONTS: &[&[u8]] = &[include_bytes!("../assets/fonts/Geist-Variable.ttf"), include_bytes!("../assets/fonts/GeistMono-Variable.ttf")];
-pub const FAMILIES: (&str, &str) = ("Geist", "Geist Mono");
+/// The fonts Comet draws in where Settings name none: macOS's interface font and its monospaced one, as Rune names
+/// them. `.SF NS` is the interface font's name before macOS called it System Font. Rune takes SF Mono for
+/// `ui-monospace`, else Menlo. The interface font and SF Mono are variable, so every weight the kit asks for draws.
+pub const FAMILIES: (&str, &str) = (r#""System Font", ".SF NS""#, "ui-monospace");
 
 #[cfg(test)]
 mod tests {

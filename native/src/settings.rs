@@ -503,14 +503,14 @@ fn appearance(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
         setting(
             k,
             title(k, "Interface font"),
-            Some("The font for everything but code. Leave it empty for Geist. Enter saves it.".into()),
-            Some(field(s, k, "uiFont".into(), settings.appearance.ui_font.clone(), "Geist", "Interface font", |s, typed| s.update_settings(json!({ "appearance": { "uiFont": typed } })))),
+            Some("The font for everything but code. Leave it empty for macOS's own. Enter saves it.".into()),
+            Some(field(s, k, "uiFont".into(), settings.appearance.ui_font.clone(), "System", "Interface font", |s, typed| s.update_settings(json!({ "appearance": { "uiFont": typed } })))),
         ),
         setting(
             k,
             title(k, "Code font"),
-            Some("The font for code, diffs and terminals. Leave it empty for Geist Mono. Enter saves it.".into()),
-            Some(field(s, k, "codeFont".into(), settings.appearance.code_font.clone(), "Geist Mono", "Code font", |s, typed| s.update_settings(json!({ "appearance": { "codeFont": typed } })))),
+            Some("The font for code, diffs and terminals. Leave it empty for macOS's own. Enter saves it.".into()),
+            Some(field(s, k, "codeFont".into(), settings.appearance.code_font.clone(), "System Mono", "Code font", |s, typed| s.update_settings(json!({ "appearance": { "codeFont": typed } })))),
         ),
     ];
     let mode = section_with(heading(k, "Mode", "System follows macOS's light or dark setting."), crate::theme_picker::modes(s, k));
@@ -876,16 +876,17 @@ mod tests {
     }
 
     #[test]
-    fn a_project_shows_its_saved_name_and_fonts_fall_back_to_geist() {
+    fn a_project_shows_its_saved_name_and_fonts_fall_back_to_macos_s_own() {
         let mut s = comet();
         assert_eq!(s.account.project_label("/code/web"), "web");
         assert_eq!(s.account.project_color("/code/web"), Some("blue"));
-        assert_eq!(s.account.font_families(), ("Geist".to_owned(), "Geist Mono".to_owned()));
+        let (sans, mono) = crate::theme::FAMILIES;
+        assert_eq!(s.account.font_families(), (sans.to_owned(), mono.to_owned()));
         let settings = s.account.settings.as_mut().unwrap();
         settings.projects.get_mut("/code/web").unwrap().name = Some("Web".into());
-        settings.appearance.ui_font = "Inter".into();
+        settings.appearance.ui_font = "Avenir".into();
         assert_eq!(s.account.project_label("/code/web"), "Web");
-        assert_eq!(s.account.font_families().0, "Inter, Geist");
+        assert_eq!(s.account.font_families().0, format!("Avenir, {sans}"));
     }
 
     #[test]

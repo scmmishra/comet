@@ -18,12 +18,12 @@ pub struct Account {
 }
 
 impl Account {
-    /// The families for Rune's sans and mono slots: the fonts Settings named, falling back to Geist.
+    /// The families for Rune's sans and mono slots: the fonts Settings named, falling back to macOS's own.
     pub fn font_families(&self) -> (String, String) {
         let (sans, mono) = crate::theme::FAMILIES;
-        let pick = |named: Option<&str>, bundled: &str| match named.map(str::trim).filter(|n| !n.is_empty()) {
-            Some(named) => format!("{named}, {bundled}"),
-            None => bundled.to_owned(),
+        let pick = |named: Option<&str>, system: &str| match named.map(str::trim).filter(|n| !n.is_empty()) {
+            Some(named) => format!("{named}, {system}"),
+            None => system.to_owned(),
         };
         let appearance = self.settings.as_ref().map(|s| &s.appearance);
         (pick(appearance.map(|a| a.ui_font.as_str()), sans), pick(appearance.map(|a| a.code_font.as_str()), mono))

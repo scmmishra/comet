@@ -153,7 +153,7 @@ pub struct AppearanceSettings {
     pub color_theme: ColorTheme,
     /// The thread's text, in points.
     pub font_size: f32,
-    /// The font for everything but code, and the font for code, by family name. Empty for Geist.
+    /// The font for everything but code, and the font for code, by family name. Empty for macOS's own.
     #[serde(default)]
     pub ui_font: String,
     #[serde(default)]

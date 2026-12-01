@@ -109,7 +109,6 @@ fn main() {
     let placement = frame.placement();
     let mut app = rune::App::new(AppSpec {
         min_size: Some((720.0, 480.0)),
-        fonts: theme::FONTS,
         families: theme::FAMILIES,
         poll: Some(shell::poll),
         on_key: Some(keyboard::on_key),

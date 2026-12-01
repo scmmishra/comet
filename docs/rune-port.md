@@ -26,7 +26,7 @@ Spikes on this Mac compared a Rune build with the Electron app:
 What changed from the plan:
 
 - The protocol types are written by hand, not generated. TypeScript 7 ships no JS compiler API, and a generator would need a second TypeScript or a schema toolchain. `protocol/src/fixtures.ts` holds one message of each type the app reads. The typecheck holds it to the protocol, and the native tests decode it.
-- The fonts were first the OpenCode theme's, Inter and IBM Plex Mono, because Geist's npm package ships only woff2, which Rune does not read. The app now carries Geist's variable TTFs from Vercel's repo, in `native/assets/fonts`.
+- The fonts were first the OpenCode theme's, Inter and IBM Plex Mono, because Geist's npm package ships only woff2, which Rune does not read. The app then carried Geist's variable TTFs from Vercel's repo. It now bundles no font and draws in macOS's own.
 - The client does not reconnect. The Electron app's client does not either.
 - The theme is a module in the crate, not a crate of its own.
 - The single instance is a file lock in the instance's folder. Rune's `single_instance` covered only Windows then, so a second launch exits. `bin/comet` hands a folder to the running Comet through a `comet://open?dir=` link instead, which the bundle declares.

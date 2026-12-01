@@ -791,17 +791,15 @@ mod tests {
     #[test]
     fn another_code_font_gives_the_terminal_new_cells_rows_and_size() {
         let mut rt = running(b"hello");
-        for font in crate::theme::FONTS {
-            rt.add_font(*font);
-        }
-        rt.update(|_, tx| tx.set_font_families("Geist", "Geist Mono"));
+        let (sans, mono) = crate::theme::FAMILIES;
+        rt.update(move |_, tx| tx.set_font_families(sans, mono));
         rt.frame(0.1);
         rt.frame(0.1);
         let (cell, size) = (rt.state.terminals.cell, rt.state.terminals.screens["t"].size);
         let row = rt.state.terminals.built.borrow()["t"][0].row();
         let _ = rt.state.sent();
-        // Geist is no code font, so its M is wider than a cell of Geist Mono.
-        rt.update(|_, tx| tx.set_font_families("Geist Mono", "Geist"));
+        // The interface font is no code font, so its M is wider than a cell of the monospaced one.
+        rt.update(move |_, tx| tx.set_font_families(mono, sans));
         rt.frame(0.1);
         rt.frame(0.1);
         assert!(rt.state.terminals.cell.width > cell.width);
