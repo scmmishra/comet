@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
-import { mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import type { ClientMessage, CoreMessage } from "@comet/protocol"
 import { Layouts } from "./plugins/layouts"
 import { startCore, type CoreServer } from "./server"
-import { tempFolder } from "./test-support"
+import { tempFolder, until } from "./test-support"
 
 // Each test starts on an empty ~/.comet of its own, so no test sees tabs another saved.
 beforeEach(() => (process.env.COMET_HOME = mkdtempSync(join(tmpdir(), "comet-home-"))))
@@ -138,4 +138,36 @@ test("refuses a caller of Comet's tools that has no session's token", async () =
   const ask = (authorization: string) => fetch(`http://127.0.0.1:${core!.port}/mcp`, { method: "POST", headers: { authorization, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })
   expect((await ask("Bearer secret")).status).toBe(401)
   expect((await ask("")).status).toBe(401)
+})
+
+test("removing a worktree stops the commands that run in it, and no others", async () => {
+  const home = process.env.HOME
+  process.env.HOME = tempFolder("user")
+  try {
+    const [repo, pids] = [tempFolder("repo"), tempFolder("pids")]
+    const git = (...args: string[]) => expect(Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo }).exitCode).toBe(0)
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "one")
+    const worktree = join(tempFolder("worktrees"), "side")
+    git("worktree", "add", "-q", worktree)
+    const client = await connect()
+    client.send({ type: "tabs.save", tabs: [tab(worktree)] })
+    for (const project of [repo, worktree]) {
+      client.send({ type: "commands.save", project, name: "wait", processes: [{ name: "wait", command: `echo $$ > ${join(pids, basename(project))}; exec sleep 20` }], replacing: [] })
+      let listed = await client.next("project")
+      while (listed.part !== "commands" || listed.project !== project) listed = await client.next("project")
+      client.send({ type: "commands.run", project, ids: (listed.value as readonly { id: string }[]).map((command) => command.id) })
+    }
+    const pid = (project: string) => (existsSync(join(pids, basename(project))) ? readFileSync(join(pids, basename(project)), "utf8").trim() : "")
+    const runs = (project: string) => Bun.spawnSync(["kill", "-0", pid(project)]).exitCode === 0
+    await until(() => pid(repo) !== "" && pid(worktree) !== "")
+    client.send({ type: "worktree.remove", tabId: "t1" })
+    await client.next("worktree.removed")
+    await until(() => !runs(worktree))
+    expect(existsSync(worktree)).toBe(false)
+    expect(runs(repo)).toBe(true)
+    client.close()
+  } finally {
+    process.env.HOME = home
+  }
 })

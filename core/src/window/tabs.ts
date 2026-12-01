@@ -17,6 +17,8 @@ type TabMessage = "tabs.save" | "tab.reopen" | "widths.save" | "worktree.check" 
 export interface TabHooks {
   /** A tab closed, so what runs for it can stop. */
   readonly tabClosed: (tabId: string) => void
+  /** A worktree is about to be deleted, so what runs in its folders stops. */
+  readonly worktreeGoing: (root: string) => void
 }
 
 /** The window's tabs as the app lists them: what each client is sent, and what a save starts, ends and keeps. */
@@ -25,7 +27,7 @@ export class Tabs {
     "tabs.save": ({ tabs, active }, reply) => this.save(tabs, active, reply),
     "tab.reopen": (_, reply) => this.reopen(reply),
     "widths.save": ({ widths }) => this.store.update({ widths: paneWidths(widths) }),
-    "worktree.check": async ({ tabId }, reply) => reply({ type: "worktree.losses", tabId, ...(await worktreeLosses(await this.requireRemovable(tabId))) }),
+    "worktree.check": async ({ tabId }, reply) => reply({ type: "worktree.losses", tabId, ...(await worktreeLosses((await this.requireRemovable(tabId)).project)) }),
     "worktree.remove": async ({ tabId }, reply) => {
       await this.removeWorktree(tabId)
       reply({ type: "worktree.removed", tabId })
@@ -129,23 +131,24 @@ export class Tabs {
   }
 
   /**
-   * Removes the worktree a tab works in, once no other tab works there. The tab's session and its shells end
-   * first, so nothing of the tab's writes there. The app closes the tab after.
+   * Removes the worktree a tab works in, once no other tab works there. The tab's session, its shells and the
+   * folder's commands end first, so nothing of Comet's writes there. The app closes the tab after.
    */
   private async removeWorktree(tabId: string) {
-    const project = await this.requireRemovable(tabId)
+    const { project, root } = await this.requireRemovable(tabId)
     this.sessions.close(tabId)
     this.terminals.retain(tabId)
+    this.hooks.worktreeGoing(root)
     await removeWorktree(project)
   }
 
   /** The folder of a tab whose worktree may go. It throws while another tab works in that worktree, or in a repo inside it. */
-  private async requireRemovable(tabId: string): Promise<string> {
+  private async requireRemovable(tabId: string): Promise<{ readonly project: string; readonly root: string }> {
     const project = this.store.projectOf(tabId)
     const { root } = await requireRemovable(project)
     const other = this.store.saved.tabs.find((tab) => tab.id !== tabId && isInside(root, tab.project))
     if (other) throw new Error(`Close the other tabs in this worktree first. One works in ${other.project}.`)
-    return project
+    return { project, root }
   }
 }
 

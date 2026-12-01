@@ -59,6 +59,7 @@ function open(state: object) {
     delegations: new Delegations(agents),
     tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"),
     tabClosed: () => {},
+    worktreeGoing: () => {},
     tabsChanged: () => {},
     stale: (project, part) => stale.push(`${part} ${project}`),
     turnEnded: () => {},
@@ -243,6 +244,7 @@ function openWithAgents(state: object) {
     delegations: new Delegations(agents),
     tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"),
     tabClosed: (tabId) => closed.push(tabId),
+    worktreeGoing: () => {},
     tabsChanged: () => void shownChanges++,
     stale: (project, part) => stale.push(`${part} ${project}`),
     turnEnded: (tabId, threadKey, outcome) => ended.push([tabId, threadKey, outcome]),
@@ -649,7 +651,7 @@ function openInRepo(threads: { id: string; title: string; updatedAt: number }[] 
   const sent: CoreMessage[] = []
   const agents = new Agents(() => {}, { compactIdle: () => false }, { [id]: agent.make })
   const tools = new ToolSessions(() => "http://127.0.0.1:0/mcp")
-  const window = openWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools, tabClosed: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
+  const window = openWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools, tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   const moved = () => sent.find((message): message is Extract<CoreMessage, { type: "tab.moved" }> => message.type === "tab.moved")
   return { repo, worktree, agent, window, sent, tools, moved, tabIn }
 }
@@ -723,7 +725,7 @@ test("finds a changed file for a project in a folder of its repo, which Review l
   const agent = fakeAgent("claude")
   const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: agent.make })
   const sessions = new ToolSessions(() => "http://127.0.0.1:0/mcp")
-  const window = openWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: sessions, tabClosed: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
+  const window = openWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: sessions, tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   await send(window, "a", "Show me the diff")
   const tools = sessions.toolsFor(agent.sessions[0]!.options.tools!.authorization)!
   writeFileSync(join(project, "src/a.ts"), "two\n")
@@ -968,7 +970,7 @@ async function openDelegating() {
   agents.send(() => {})
   await until(() => agents.info("codex")?.state === "ready")
   const tools = new ToolSessions(() => "http://127.0.0.1:0/mcp")
-  const window = openWindow({ broadcast: () => {}, agents, delegations: new Delegations(agents), tools, tabClosed: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
+  const window = openWindow({ broadcast: () => {}, agents, delegations: new Delegations(agents), tools, tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   return { window, claude, codex, tools }
 }
 
@@ -1647,7 +1649,7 @@ function openWithCodex(state: object) {
   const app = new AppServer(server.launch)
   const codex = (host: AgentHost): Agent => ({ ...fake.make(host), threads: codexThreads(app), open: (dir, emit, options) => new CodexSession(dir, emit, options, app, new ModelCatalog(app)) })
   const agents = new Agents(() => {}, { compactIdle: () => false }, { codex })
-  const hooks = { tabClosed: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} }
+  const hooks = { tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} }
   const window = openWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), ...hooks })
   const end = (status: string) => server.notify("turn/completed", { threadId: "thread-1", turn: { ...turn, status } })
   return { window, sent, server, end, queue: () => (saved().threads.a.queue ?? []).map((message: { text: string }) => message.text) }

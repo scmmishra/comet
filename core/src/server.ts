@@ -20,7 +20,7 @@ import { readSpace } from "./space"
 import { serveMcp } from "./tools/mcp"
 import { ToolSessions } from "./tools/sessions"
 import { openWindow } from "./window"
-import { listWorktrees } from "./worktrees"
+import { isInside, listWorktrees } from "./worktrees"
 
 /** Where agents reach Comet's own tools, over MCP. */
 const MCP_PATH = "/mcp"
@@ -54,6 +54,9 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     tabClosed: (tabId) => {
       clients.forget(tabId)
       ui.dropTab(tabId)
+    },
+    worktreeGoing: (root) => {
+      for (const [dir, found] of commands) if (isInside(root, dir)) found.stopAll()
     },
     turnEnded: (tabId, threadKey, outcome) => plugins.turnEnded(tabId, threadKey, outcome),
     tabsChanged: () => layouts.sendVisible(),

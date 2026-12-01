@@ -43,7 +43,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Dialogs have rounder corners, as OpenCode's do.
 - Remove worktree counts uncommitted work in the whole worktree when you press it. It also says when ignored files go, when commits no branch has go, and when Git could not say. Before, it could delete work without a word.
 - Comet does not remove a worktree while another checkout, or another tab's folder, is inside it.
-- A worktree removal that stops partway can be tried again. Before, Comet said it was the main checkout. Removing one ends its tab's terminals first.
+- A worktree removal that stops partway can be tried again. Before, Comet said it was the main checkout. Removing one first ends its tab's terminals and the commands that run in it.
 - A question no longer takes the message you are typing. The answer has its own text, and your message and its images come back when the question ends. To answer in your own words over a message, pick "Type your own answer".
 - When two questions wait, the first stays until it is settled.
 - Codex stops when you close its tab while the thread or the turn is starting. Before, it went on unseen.
