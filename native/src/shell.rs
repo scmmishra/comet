@@ -415,6 +415,7 @@ pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     s.sync_plugin_inputs();
     s.sync_branch_notice();
     crate::tab_bar::follow_active(s, tx);
+    crate::panel::follow_active(s, tx);
     crate::keyboard::poll(s, tx);
     let composed = composer::poll(s, tx) | copied_poll(s, tx) | toasts_poll(s, tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | s.images.landed() | tab_numbers_poll(s, clock, tx);
     if s.status == CoreState::Ready {

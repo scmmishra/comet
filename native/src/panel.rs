@@ -22,6 +22,8 @@ const SCOPES: [(&str, &str, &str); 4] = [
 const OPEN_FILE_LIMIT: usize = 8;
 /// The panel's header, `h-[46px]`.
 const HEADER_HEIGHT: f32 = 46.0;
+/// What names Review among the pane's tabs, which are named by their ids.
+const REVIEW_TAB: &str = "review";
 /// A line of code in the file view, `--diffs-line-height`.
 const LINE_HEIGHT: f32 = 20.0;
 /// Extensions of the files the panel draws as Markdown, lowercase.
@@ -134,6 +136,20 @@ pub struct Panel {
     /// How diffs draw, in every tab.
     split: bool,
     scope_open: bool,
+    /// The tab the pane's strip last scrolled to: the session's tab, then the pane's own. None while the pane is closed.
+    followed: Option<(String, String)>,
+}
+
+/// Keeps the pane's tab in front in sight: one opened or chosen past the strip's edge scrolls in.
+pub fn follow_active(s: &mut Comet, tx: &mut Tx) {
+    let open = s.workspace.active_tab().filter(|tab| tab.panel_open == Some(true));
+    let front = open.map(|tab| (tab.id.clone(), tab.panel_active.clone().unwrap_or_else(|| REVIEW_TAB.to_owned())));
+    if front != s.panel.followed {
+        if let Some((_, id)) = &front {
+            tx.scroll_into_view_in("panel-tabs", format!("panel-{id}"));
+        }
+        s.panel.followed = front;
+    }
 }
 
 impl Comet {
@@ -365,7 +381,7 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
     let review_id = tab.id.clone();
     let on_review = shown.is_none() && terminal.is_none() && plugin_panel.is_none();
     let review = tab_button(
-        "panel-review".into(),
+        format!("panel-{REVIEW_TAB}"),
         row().gap(7.0).items_center().child(icon(&ic::REVIEW, 15.0).color(k.c.text_muted)).child(text("Review").font(crate::theme::medium(13.0)).color(if on_review { k.c.text_base } else { k.c.text_muted })),
         on_review,
         el(),
@@ -436,6 +452,19 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
             .role("tab")
             .on_press_tx(move |s: &mut Comet, tx| s.show_panel_tab(&show_tab, Some(show_id.clone()), tx))
     });
+    // The tabs scroll, so however many are open, the new button and the toggle stay in the pane.
+    let tabs = row()
+        .key("panel-tabs")
+        .min_w(0.0)
+        .shrink()
+        .h_full()
+        .gap(4.0)
+        .items_center()
+        .scroll_x()
+        .children(plugin_tabs.collect::<Vec<_>>())
+        .child(review)
+        .children(terminals)
+        .children(files);
     let header = row()
         .key("panel-header")
         .w_full()
@@ -444,10 +473,7 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
         .gap(4.0)
         .pl(8.0)
         .pr(10.0)
-        .children(plugin_tabs.collect::<Vec<_>>())
-        .child(review)
-        .children(terminals)
-        .children(files)
+        .child(tabs)
         // The tabs take the free width, so the new button sits at the end, beside the toggle.
         .child(row().grow(1.0))
         .child(crate::new_menu::button(s, tab, k, layer))
@@ -455,7 +481,7 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(toggle(true, k).ml(7.0));
     // Each tab of the pane is its own element, which swaps in at once: unkeyed, Rune would morph one tab's
     // parts into the next one's, and keyed with its default fade, it would crossfade them.
-    let body_key = format!("panel-body-{}", tab.panel_active.as_deref().unwrap_or("review"));
+    let body_key = format!("panel-body-{}", tab.panel_active.as_deref().unwrap_or(REVIEW_TAB));
     let body = match (terminal, shown) {
         _ if plugin_panel.is_some() => col().w_full().grow(1.0).min_h(0.0).px(12.0).pb(12.0).child(crate::plugins::view(s, plugin_panel.expect("checked"), &tab.project, crate::plugins::Frame::Pane, k)),
         (Some(t), _) => crate::terminal_view::terminal(s, &t.id, k),
@@ -836,6 +862,36 @@ mod tests {
         let widths = crate::shell::select_label_widths(s, "review-scope");
         assert_eq!(widths.len(), SCOPES.len());
         assert!(widths.iter().all(|w| *w > 0.0), "each scope's label draws: {widths:?}");
+    }
+
+    #[test]
+    fn the_new_button_and_the_toggle_stay_in_the_pane_and_the_tab_in_front_scrolls_into_sight() {
+        use crate::keyboard::tests::{settle, window};
+        let mut rt = window();
+        let rect = |rt: &rune::Runtime<Comet>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} shows")).rect;
+        let seen = |rt: &rune::Runtime<Comet>, key: &str| {
+            let (tabs, tab) = (rect(rt, "panel-tabs"), rect(rt, key));
+            tab[0] >= tabs[0] - 1.0 && tab[0] + tab[2] <= tabs[0] + tabs[2] + 1.0
+        };
+        for i in 0..12 {
+            rt.update(|s, _| s.open_file("t", &format!("/code/x/a_long_file_{i:02}.rs"), None));
+        }
+        settle(&mut rt);
+        let pane = rect(&rt, "panel-card");
+        for key in ["panel-toggle", "new-terminal"] {
+            let button = rect(&rt, key);
+            assert!(button[0] >= pane[0] && button[0] + button[2] <= pane[0] + pane[2], "{key} is in the pane: {button:?} in {pane:?}");
+        }
+        let ids: Vec<String> = rt.state.workspace.tabs[0].files.iter().map(|f| format!("panel-{}", f.id)).collect();
+        assert!(seen(&rt, &ids[11]) && !seen(&rt, &ids[0]));
+        rt.update(|s, _| s.open_review("t", "git"));
+        settle(&mut rt);
+        assert!(seen(&rt, "panel-review"));
+        rt.update(|s, _| s.toggle_panel());
+        settle(&mut rt);
+        rt.update(|s, _| s.open_file("t", "/code/x/a_long_file_11.rs", None));
+        settle(&mut rt);
+        assert!(seen(&rt, &ids[11]), "a pane that opens shows its tab in front");
     }
 
     #[test]
