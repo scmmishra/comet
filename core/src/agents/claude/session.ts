@@ -6,7 +6,7 @@ import type { AgentHost, AgentSession, Emit, SessionOptions, ToolServer } from "
 import { Requests, type OpenRequest } from "../requests"
 import { Stop } from "../stopping"
 import { errorMessage } from "../../errors"
-import { errorItem, forcedStop, userItem } from "../turn-items"
+import { conversationLost, errorItem, forcedStop, userItem } from "../turn-items"
 import { readContext } from "./context"
 import { sdkEffort, sdkModel } from "./models"
 import { BackgroundTasks } from "./background-tasks"
@@ -60,7 +60,6 @@ type UserItem = Extract<ThreadItem, { type: "user" }>
  * after T3 Code. The session cannot come back, so the next message starts a new one.
  */
 const CONVERSATION_NOT_FOUND = "No conversation found with session ID:"
-const CONVERSATION_LOST = "Claude Code could not find the earlier conversation. Your next message starts a new conversation in this tab."
 const SUBAGENTS_LOST = "Claude Code exited before its subagents finished."
 /** Claude Code's tools that move a session into a worktree and back out. */
 const WORKTREE_TOOLS = new Set(["EnterWorktree", "ExitWorktree"])
@@ -390,7 +389,7 @@ export class ClaudeSession implements AgentSession {
     this.sessionId = undefined
     this.resumeAt = undefined
     this.options.onSessionLost?.()
-    this.emit({ kind: "item", item: errorItem(new Error(CONVERSATION_LOST)) })
+    this.emit({ kind: "item", item: errorItem(conversationLost("Claude Code")) })
   }
 
   /** Lets the query go, so the next message starts Claude Code again. */

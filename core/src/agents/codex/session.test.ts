@@ -2,6 +2,7 @@ import { expect, jest, test } from "bun:test"
 import type { PermissionAnswer, RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
 import { until } from "../../test-support"
 import type { SessionOptions } from "../agent"
+import { RpcError } from "../json-rpc"
 import { REQUEST_TOO_LARGE } from "./history"
 import { fakeAppServer, MODELS } from "./test-app-server"
 import { ModelCatalog } from "./models"
@@ -202,6 +203,45 @@ test("resumes a saved thread", async () => {
   expect(s.codex.sent("thread/start")).toEqual([])
   expect(s.codex.sent("thread/resume")[0]).toMatchObject({ threadId: THREAD, cwd: DIR, excludeTurns: true })
   expect(s.sessionIds).toEqual([])
+})
+
+const refuse = (message: string, code?: number) => () => {
+  throw new RpcError(message, code)
+}
+
+test("a thread Codex no longer has is dropped, and the next message starts a new one", async () => {
+  let lost = 0
+  const s = setup({ resume: THREAD, onSessionLost: () => void lost++ })
+  // What Codex 0.169 answers for a thread that does not exist.
+  s.codex.answer("thread/resume", refuse(`no rollout found for thread id ${THREAD}`, -32600))
+  s.session.send("Hello")
+  await until(() => !s.session.busy)
+  expect(s.items().filter((found) => found.type === "error")).toEqual([expect.objectContaining({ message: "Codex could not find the earlier conversation. Your next message starts a new conversation in this tab." })])
+  expect(lost).toBe(1)
+
+  s.codex.answer("thread/start", { thread: { id: "new-thread" }, model: "gpt-6.1-sol" })
+  s.session.send("Again")
+  await until(() => s.codex.sent("turn/start").length > 0)
+  expect(s.codex.sent("thread/resume")).toHaveLength(1)
+  expect(s.codex.sent("turn/start")[0]).toMatchObject({ threadId: "new-thread" })
+  expect(s.sessionIds).toEqual(["new-thread"])
+})
+
+test.each([
+  ["no rollout found for thread id 11a0d604-1f8d-7522-8fe1-371c6626896e", -32600],
+  [`no rollout found for thread id ${THREAD}`, -32603],
+  [`failed to read thread: no rollout found for thread id ${THREAD}`, -32600],
+  [`thread ${THREAD} is closing; retry thread/resume after the thread is closed`, -32600],
+])("a thread Codex could not resume for another reason stays: %s (%d)", async (message, code) => {
+  let lost = 0
+  const s = setup({ resume: THREAD, onSessionLost: () => void lost++ })
+  s.codex.answer("thread/resume", refuse(message, code))
+  s.session.send("Hello")
+  await until(() => !s.session.busy)
+  expect(s.last("error")).toMatchObject({ message })
+  expect(lost).toBe(0)
+  s.session.send("Again")
+  await until(() => s.codex.sent("thread/resume").length === 2)
 })
 
 test("steers a message into the running turn, once the turn has started", async () => {

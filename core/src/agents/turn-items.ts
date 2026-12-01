@@ -32,5 +32,11 @@ export const resultMessage = (id: string) => id.slice(RESULT_PREFIX.length)
 /** The result of a turn that did not stop when asked, and was ended as stopped. */
 export const forcedStop = (): Item<"result"> => ({ type: "result", id: resultId(`forced-${Date.now()}`), durationMs: 0, isError: false, stopped: true })
 
+/**
+ * What a thread says when its agent no longer has the session it resumes, after T3 Code. Resuming it again
+ * would fail every message, so the next message starts a new session in the tab.
+ */
+export const conversationLost = (agent: string) => new Error(`${agent} could not find the earlier conversation. Your next message starts a new conversation in this tab.`)
+
 /** An error a session shows in its thread. */
 export const errorItem = (error: unknown): Item<"error"> => ({ type: "error", id: `error-${Date.now()}`, message: errorMessage(error) })

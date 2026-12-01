@@ -1,4 +1,5 @@
 import type { PermissionMode } from "@comet/protocol"
+import type { RpcError } from "../json-rpc"
 import type { Process } from "../process"
 import type { ConnectOptions } from "./connection"
 import type { ConfigOption, PermissionRequest, SessionUpdate, ToolCall } from "./protocol"
@@ -23,6 +24,11 @@ export interface AcpFlavor {
   isQuestion?(request: PermissionRequest): boolean
   /** Whether a permission request asks to run one of Comet's own tools, which Comet approves itself. */
   isCometTool?(request: PermissionRequest): boolean
+  /**
+   * Whether the agent's answer to a resume or a load says that the session does not exist. The thread then
+   * starts a new session, so it must not match a failure that may pass, such as a file it could not read.
+   */
+  sessionGone?(error: RpcError, sessionId: string): boolean
   /** Whether a line the agent printed outside the protocol says it waits for a sign-in. */
   needsSignIn?(line: string): boolean
   /**

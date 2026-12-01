@@ -1,10 +1,10 @@
 import type { ImageAttachment, PermissionAnswer, RunSettings, ThreadItem } from "@comet/protocol"
 import { SERVER_NAME } from "../../tools/mcp"
 import type { AgentSession, Emit, SessionOptions, ToolServer } from "../agent"
-import type { RequestId } from "../json-rpc"
+import { RpcError, type RequestId } from "../json-rpc"
 import { Requests } from "../requests"
 import { Stop } from "../stopping"
-import { errorItem, forcedStop, userItem } from "../turn-items"
+import { conversationLost, errorItem, forcedStop, userItem } from "../turn-items"
 import { turnError, turnResult } from "./history"
 import { userInput } from "./input"
 import { changedPaths, mayStayOpen, threadItems, unfinishedItems } from "./items"
@@ -26,6 +26,9 @@ const DEFAULT_SUMMARY: ReasoningSummary = "auto"
  * A retry that works resumes within about 75 seconds, after T3 Code.
  */
 const RETRY_STALL_MS = 10 * 60_000
+
+/** The code of Codex's answer to a request it refuses, such as a resume of a thread it does not have. */
+const INVALID_REQUEST = -32600
 
 /**
  * A turn, from the message that opens it until it ends. Codex names it in its answer to `turn/start`.
@@ -79,6 +82,12 @@ class Turn {
     clearTimeout(this.stall)
     this.stall = undefined
   }
+}
+
+/** What Codex answers once it has started or resumed a thread. */
+interface LoadedThread {
+  readonly thread: { readonly id: string }
+  readonly model: string
 }
 
 /** A command Codex reports. */
@@ -343,10 +352,12 @@ export class CodexSession implements AgentSession, ThreadOwner {
     const params = { cwd: this.dir, ...threadPolicy(this.settings.permissionMode), ...(model ? { model } : {}), ...(this.options.tools ? toolServer(this.options.tools) : {}) }
     const resume = this.threadId
     // An ephemeral thread is not written to disk, so Codex neither lists nor resumes it.
-    const response = await this.server.request<{ thread: { id: string }; model: string }>(
-      resume ? "thread/resume" : "thread/start",
-      resume ? { threadId: resume, ...params, excludeTurns: true } : { ...params, ...(this.options.ephemeral ? { ephemeral: true } : {}) },
-    )
+    const request = resume
+      ? this.server.request<LoadedThread>("thread/resume", { threadId: resume, ...params, excludeTurns: true })
+      : this.server.request<LoadedThread>("thread/start", { ...params, ...(this.options.ephemeral ? { ephemeral: true } : {}) })
+    const response = await request.catch((error) => {
+      throw resume && threadGone(error, resume) ? this.forget() : error
+    })
     this.threadModel = response.model
     this.loaded = true
     this.threadId = response.thread.id
@@ -355,6 +366,13 @@ export class CodexSession implements AgentSession, ThreadOwner {
     this.releases.push(this.server.own(response.thread.id, this))
     if (response.thread.id !== resume) this.options.onSessionId(response.thread.id)
     return response.thread.id
+  }
+
+  /** Drops a thread Codex no longer has, and the tab forgets it. Gives the error its turn fails with. */
+  private forget(): Error {
+    this.threadId = undefined
+    if (!this.closed) this.options.onSessionLost?.()
+    return conversationLost("Codex")
   }
 
   /** The turn started. The tab hears which model runs it, when that changed. */
@@ -562,6 +580,9 @@ export class CodexSession implements AgentSession, ThreadOwner {
     this.requests.settleAll((request) => request.dismissed)
   }
 }
+
+/** Whether a resume failed because Codex has no such thread. Only its exact answer counts, since a match drops the thread. */
+const threadGone = (error: unknown, threadId: string) => error instanceof RpcError && error.code === INVALID_REQUEST && error.message === `no rollout found for thread id ${threadId}`
 
 /** Whether an item answers the user. Codex marks the messages it writes before a tool call as commentary. */
 const answers = (item: CodexItem) => item.type === "agentMessage" && item.phase !== "commentary" && item.text.trim() !== ""

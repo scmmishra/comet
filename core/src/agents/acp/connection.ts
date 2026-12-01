@@ -40,7 +40,7 @@ export interface ConnectOptions {
 }
 
 /** What a session is opened with. */
-interface SessionParams {
+export interface SessionParams {
   readonly cwd: string
   readonly mcpServers: readonly McpServer[]
 }
@@ -88,6 +88,11 @@ export class AcpConnection {
   /** Continues a saved session without replaying its history, as `session/load` would. */
   resumeSession(sessionId: string, params: SessionParams): Promise<SessionSetup> {
     return answerInTime(this.rpc, "session/resume", { sessionId, ...params })
+  }
+
+  /** Opens a saved session and replays its history as updates. */
+  loadSession(sessionId: string, params: SessionParams): Promise<SessionSetup> {
+    return answerInTime(this.rpc, "session/load", { sessionId, ...params })
   }
 
   /** Runs a turn. It answers once the turn has ended, also after a cancel. */

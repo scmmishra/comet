@@ -45,7 +45,7 @@ export function fakeAppServer() {
         .then(() => answer(message.params))
         .then(
           (result) => say({ id: message.id, result }),
-          (error: Error) => say({ id: message.id, error: { message: error.message } }),
+          (error: Error & { code?: number }) => say({ id: message.id, error: { ...(error.code === undefined ? {} : { code: error.code }), message: error.message } }),
         )
     })
     current = { say, hangUp }

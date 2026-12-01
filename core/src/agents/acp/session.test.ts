@@ -40,6 +40,7 @@ function start(options: Partial<SessionOptions> = {}, handlers: Parameters<typeo
       return SIGN_IN_TO_SEND
     },
     learn: (found, opened) => void learned.push({ options: found, opened }),
+    sessionGone: (error, sessionId) => error.code === -32002 && error.message === `Session not found: ${sessionId}`,
     ...(check ? { watchPrompt: () => check } : {}),
     ...(background ? { background } : {}),
   }
@@ -284,6 +285,51 @@ test("fails a turn whose process dies with its exit code and the end of its stde
   await until(() => run.agent().sent("session/prompt").length === 1)
   expect(run.agent().sent("session/new")).toEqual([])
   expect(run.agent().sent("session/resume")[0]).toMatchObject({ sessionId: "s1", cwd: "/repo" })
+})
+
+const unreadable = () => Promise.reject({ code: -32603, message: "Failed to read session s1; retry, or load it with session/load" })
+
+test("a session the agent no longer has is dropped, and the next message starts a new one", async () => {
+  let lost = 0
+  // What agy 1.5.20 answers: a resume only says the read failed, and a load says why.
+  const run = start({ resume: "s1", tools: TOOLS, onSessionLost: () => void lost++ }, { "session/resume": unreadable, "session/load": () => Promise.reject({ code: -32002, message: "Session not found: s1" }) })
+  run.session.send("Hello")
+  await until(() => !run.session.busy)
+  expect(run.items().filter((item) => item.type === "error")).toEqual([expect.objectContaining({ message: "The agent could not find the earlier conversation. Your next message starts a new conversation in this tab." })])
+  expect(lost).toBe(1)
+
+  run.agents.push(fakeAcpAgent({ "session/new": () => ({ sessionId: "s2" }) }))
+  run.session.send("Again")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  expect(run.agent().sent("session/resume")).toEqual([])
+  expect(run.ids).toEqual(["s2"])
+  // The new session has not heard of Comet's tools.
+  expect(run.agent().sent("session/prompt")[0].prompt[0].text).toContain(TOOLS.instructions)
+})
+
+test.each([
+  ["could not read it either", () => Promise.reject({ code: -32603, message: "Failed to load session s1: file is not a database" })],
+  ["does not know another session", () => Promise.reject({ code: -32002, message: "Session not found: s2" })],
+  ["loads it", () => ({})],
+])("a session whose resume fails stays when the agent %s, and what a load replays does not show", async (_, load) => {
+  let lost = 0
+  const run = start({ resume: "s1", onSessionLost: () => void lost++ }, {
+    "session/resume": unreadable,
+    "session/load": () => {
+      run.agent().update(text("An old reply."))
+      return load()
+    },
+  })
+  run.session.send("Hello")
+  await until(() => !run.session.busy)
+  expect(run.last("error")?.message).toContain("Failed to read session s1")
+  expect(run.last("text")).toBeUndefined()
+  expect(lost).toBe(0)
+
+  run.agents.push(fakeAcpAgent())
+  run.session.send("Again")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  expect(run.agent().sent("session/resume")[0]).toMatchObject({ sessionId: "s1" })
 })
 
 test("ends every open tool call as unfinished when the process dies mid-turn", async () => {

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import type { PermissionMode } from "@comet/protocol"
 import { useTempHome } from "../../test-support"
+import { RpcError } from "../json-rpc"
 import type { PermissionRequest, ToolCall } from "../acp/protocol"
 import { antigravityFlavor } from "./flavor"
 import { modelsPath } from "./home"
@@ -14,6 +15,14 @@ test("names itself Comet, and runs each of Comet's modes the CLI has, asking in 
   expect(flavor.connect).toEqual({ clientInfo: { name: "comet", version: expect.any(String) }, authMethod: "oauth-personal" })
   const modes: PermissionMode[] = ["default", "acceptEdits", "auto", "bypassPermissions"]
   expect(modes.map((mode) => flavor.modeId(mode))).toEqual(["default", "accept-edits", "auto", "default"])
+})
+
+test("knows a session is gone by the agent's exact answer, for that session", () => {
+  const gone = (message: string, code: number) => flavor.sessionGone?.(new RpcError(message, code), "s1")
+  expect(gone("Session not found: s1", -32002)).toBe(true)
+  expect(gone("Session not found: s10", -32002)).toBe(false)
+  expect(gone("Session not found: s1", -32603)).toBe(false)
+  expect(gone("Failed to read session s1; retry, or load it with session/load", -32603)).toBe(false)
 })
 
 test("reads a permission request whose call id marks an interaction as a question", () => {

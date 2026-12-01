@@ -5,10 +5,10 @@ import { RpcError } from "../json-rpc"
 import type { Process } from "../process"
 import { Requests, type OpenRequest } from "../requests"
 import { Stop } from "../stopping"
-import { errorItem, resultId, selfStartedItem, userItem } from "../turn-items"
+import { conversationLost, errorItem, resultId, selfStartedItem, userItem } from "../turn-items"
 import { AfterPrompt, opensTurn } from "./after-prompt"
 import { choices, currentName, modelOption, thoughtOption } from "./config-options"
-import { AcpConnection, StartTimeout } from "./connection"
+import { AcpConnection, StartTimeout, type SessionParams } from "./connection"
 import type { AcpFlavor, PromptCheck, PromptFailure } from "./flavor"
 import { CANCELLED, permissionItem, permissionResponse, questionItem, questionResponse } from "./permissions"
 import { promptContent, takesInstructions } from "./prompt"
@@ -217,10 +217,12 @@ export class AcpSession implements AgentSession {
   private async start(): Promise<Live> {
     const process = this.flavor.launch(this.dir)
     this.process = process
+    let replaying = false
     const connection = await AcpConnection.open(
       process,
       {
-        update: this.update,
+        // What a load replays is in the thread already.
+        update: (notification) => void (replaying || this.update(notification)),
         permission: this.ask,
         closed: (error) => this.ended(process, error),
         stray: (line) => {
@@ -235,7 +237,11 @@ export class AcpSession implements AgentSession {
     try {
       const params = { cwd: this.dir, mcpServers: toolServers(this.options.tools) }
       const opened = !this.sessionId
-      const setup = this.sessionId ? await connection.resumeSession(this.sessionId, params) : await connection.newSession(params)
+      const resume = this.sessionId
+      const setup = await (resume ? connection.resumeSession(resume, params) : connection.newSession(params)).catch(async (error) => {
+        replaying = true
+        throw resume && (await this.sessionGone(connection, resume, params, error)) ? this.forget() : error
+      })
       if (!this.sessionId) {
         if (!setup.sessionId) throw new Error("The agent opened a session without an id.")
         this.sessionId = setup.sessionId
@@ -251,6 +257,24 @@ export class AcpSession implements AgentSession {
       connection.close()
       throw error
     }
+  }
+
+  /**
+   * Whether a resume failed because the agent no longer has the session. An agent may not say why a resume
+   * failed. A load does, and the connection closes either way, so what the load opened goes with it.
+   */
+  private async sessionGone(connection: AcpConnection, sessionId: string, params: SessionParams, refused: unknown): Promise<boolean> {
+    const gone = (error: unknown) => error instanceof RpcError && !!this.flavor.sessionGone?.(error, sessionId)
+    if (!this.flavor.sessionGone || !(refused instanceof RpcError) || refused.code === AUTH_REQUIRED) return false
+    return gone(refused) || connection.loadSession(sessionId, params).then(() => false, gone)
+  }
+
+  /** Drops a session the agent no longer has, and the tab forgets it. Gives the error its turn fails with. */
+  private forget(): Error {
+    this.sessionId = undefined
+    this.instruct = !!this.options.tools
+    this.options.onSessionLost?.()
+    return conversationLost("The agent")
   }
 
   /**

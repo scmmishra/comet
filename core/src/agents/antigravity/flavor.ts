@@ -45,6 +45,9 @@ export const antigravityBackground: BackgroundWork = {
   endsReply: (update) => update.sessionUpdate === "usage_update",
 }
 
+/** The code of the agent's answer about a session it does not have. */
+const SESSION_NOT_FOUND = -32002
+
 /** Starts Antigravity in a folder. It throws a sentence the user reads when Antigravity is not installed. */
 export function launchAntigravity(dir: string): Process {
   const runtime = resolveRuntime()
@@ -61,6 +64,8 @@ export function antigravityFlavor(host: AgentHost, models: ModelCache): AcpFlavo
     tools: antigravityTools,
     isQuestion: (request) => request.toolCall.toolCallId.startsWith(QUESTION_PREFIX),
     isCometTool: (request) => isCometTool(request.toolCall),
+    // agy 1.5.20 answers a load this way. Its answer to a resume reads the same for a log it cannot read.
+    sessionGone: (error, sessionId) => error.code === SESSION_NOT_FOUND && error.message === `Session not found: ${sessionId}`,
     needsSignIn: (line) => signInLink(line) !== undefined,
     watchPrompt,
     background: antigravityBackground,
