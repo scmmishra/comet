@@ -15,8 +15,9 @@ const lists = new Map<string, { at: number; files: Promise<string[]> }>()
 export function projectFiles(dir: string): Promise<string[]> {
   const cached = lists.get(dir)
   if (cached && Date.now() - cached.at < LIST_TTL_MS) return cached.files
-  const files = git(dir, ["ls-files", "--cached", "--others", "--exclude-standard"])
-    .then((listed) => listed.split("\n").filter(Boolean))
+  // A name that ends in a slash is a repo inside the project, which is a folder. A file with a merge conflict is in the index once per side.
+  const files = git(dir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"])
+    .then((listed) => listed.split("\0").filter((path) => path && !path.endsWith("/")))
     .catch(() => [])
   lists.set(dir, { at: Date.now(), files })
   return files
