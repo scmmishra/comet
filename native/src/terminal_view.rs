@@ -127,7 +127,7 @@ impl Terminals {
 }
 
 impl Comet {
-    /// Opens the active tab's terminals in the core, once each. The core replays what a running one showed.
+    /// Opens the active tab's terminals in the core, once each.
     pub fn open_terminals(&mut self) {
         let Some(tab) = self.workspace.active_tab() else { return };
         for terminal in tab.terminals.clone() {

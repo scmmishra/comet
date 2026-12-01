@@ -1208,7 +1208,7 @@ pub enum ClientMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         project: Option<String>,
     },
-    /// Starts a terminal, or reattaches to one already running under this id, which replays its output.
+    /// Starts a terminal's shell, unless one runs under this id.
     #[serde(rename = "terminal.open")]
     TerminalOpen { id: String, cols: usize, rows: usize },
     #[serde(rename = "terminal.input")]

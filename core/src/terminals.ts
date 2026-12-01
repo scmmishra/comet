@@ -4,16 +4,11 @@ import { spawn } from "./environment"
 import { loginShell } from "./shell"
 import { shellTty, TerminalFlow } from "./terminal-flow"
 import { TerminalOutput } from "./terminal-output"
-import { textEnd } from "./text"
-
-/** Output kept per terminal, so a terminal the page draws again shows what it showed before. */
-const MAX_BUFFER_CHARS = 256 * 1024
 
 interface Running {
   readonly process: Subprocess
   readonly output: TerminalOutput
   readonly flow: TerminalFlow
-  buffer: string
 }
 
 /** How a process ended, as shells say it: its exit code, or 128 and the number of the signal that ended it. */
@@ -22,7 +17,7 @@ function exitCode({ exitCode, signalCode }: Subprocess): number {
   return 128 + (typeof signalCode === "string" ? constants.signals[signalCode] : (signalCode ?? 0))
 }
 
-/** Shell sessions, each on its own PTY under an id the app chose. They live as long as the core, not the page. */
+/** Shell sessions, each on its own PTY under an id the app chose. They live as long as the core. */
 export class Terminals {
   private running = new Map<string, Running>()
 
@@ -33,14 +28,9 @@ export class Terminals {
     },
   ) {}
 
-  /** Starts a terminal in `dir`, or replays the output of one already running under this id. */
+  /** Starts a terminal in `dir`, unless one runs under this id. The app opens each once, and keeps what it showed. */
   open(id: string, dir: string, cols: number, rows: number) {
-    const existing = this.running.get(id)
-    if (existing) {
-      this.resize(id, cols, rows)
-      if (existing.buffer) this.events.output(id, existing.buffer)
-      return
-    }
+    if (this.running.has(id)) return
     const decoder = new TextDecoder()
     const output = new TerminalOutput((data) => this.events.output(id, data))
     const shell = spawn(loginShell(), {
@@ -56,7 +46,7 @@ export class Terminals {
       },
     })
     const tty = shellTty(shell.pid, () => shell.terminal?.closed === false)
-    const entry: Running = { process: shell, output, flow: new TerminalFlow(tty), buffer: "" }
+    const entry: Running = { process: shell, output, flow: new TerminalFlow(tty) }
     this.running.set(id, entry)
   }
 
@@ -91,7 +81,6 @@ export class Terminals {
   private receive(id: string, data: string) {
     const entry = this.running.get(id)
     if (!entry || !data) return
-    entry.buffer = textEnd(entry.buffer + data, MAX_BUFFER_CHARS)
     entry.flow.came(data)
     entry.output.push(data)
   }

@@ -973,7 +973,7 @@ export type ClientMessage =
   | { readonly type: "agent.cancel"; readonly agent: AgentId }
   /** Continues a past thread in a tab that has not started one. The tab runs the thread's agent. */
   | { readonly type: "thread.resume"; readonly tabId: string; readonly agent: AgentId; readonly threadId: string }
-  /** Starts a terminal, or reattaches to one already running under this id. */
+  /** Starts a terminal's shell, unless one runs under this id. */
   | { readonly type: "terminal.open"; readonly id: string; readonly cols: number; readonly rows: number }
   | { readonly type: "terminal.input"; readonly id: string; readonly data: string }
   /** The app took in this many more bytes of a terminal's output, as UTF-8. A terminal it falls behind on waits. */
