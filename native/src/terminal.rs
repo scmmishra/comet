@@ -10,18 +10,22 @@ use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term, TermMode, viewport_to_point};
-use alacritty_terminal::vte::ansi::{NamedColor, Processor, Rgb};
+use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, NamedColor, Processor, Rgb};
 use crate::theme::TerminalColors;
 use std::sync::{Arc, Mutex};
 
 pub use colors::Paint;
 pub use keys::{key_bytes, paste_bytes};
 pub use mouse::{Mouse, mouse_bytes};
-pub use rows::{Pin, Row, Run, Style, Underline};
+pub use rows::{Pin, Row, RowCell, Run, Style, Underline};
 
 /// Lines kept above the screen.
 const SCROLLBACK: usize = 10_000;
+
+/// The cursor until a program asks for another.
+const CURSOR: CursorStyle = CursorStyle { shape: CursorShape::Beam, blinking: false };
 
 /// The size of the screen, in cells.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -70,8 +74,8 @@ pub struct Screen {
     pub rows: Vec<Row>,
     /// Bumps when a row changes, by row, so the view redraws only those.
     pub versions: Vec<u64>,
-    /// The cursor's cell, when it shows on screen.
-    pub cursor: Option<(usize, usize)>,
+    /// The cursor, when it shows on screen.
+    pub cursor: Option<Cursor>,
     /// Where typed text goes, on screen, even while the program hides the cursor: the input method's
     /// candidate window and the text it composes sit there.
     pub caret: (usize, usize),
@@ -80,6 +84,19 @@ pub struct Screen {
     /// The ground, when the program set one of its own.
     pub background: Option<Rgb>,
     pub size: Size,
+}
+
+/// The cursor as the program asks for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cursor {
+    pub col: usize,
+    pub row: usize,
+    /// How many columns it covers: two on a wide character.
+    pub cols: usize,
+    pub shape: CursorShape,
+    pub blinks: bool,
+    /// Its colour, when the program set one. Else it draws in the text's.
+    pub color: Option<Rgb>,
 }
 
 /// A point on the screen: its cell, and which half of the cell it is in, which decides whether a
@@ -94,7 +111,7 @@ pub struct Spot {
 impl Screen {
     pub fn new(size: Size) -> Screen {
         let asked = Asked::default();
-        let config = Config { scrolling_history: SCROLLBACK, ..Config::default() };
+        let config = Config { scrolling_history: SCROLLBACK, default_cursor_style: CURSOR, ..Config::default() };
         let mut screen = Screen { term: Term::new(config, &size, asked.clone()), parser: Processor::new(), asked, host: Host { colors: crate::theme::terminal_colors(true), cell: (0, 0) }, rows: Vec::new(), versions: Vec::new(), cursor: None, caret: (0, 0), selection: Vec::new(), background: None, size };
         screen.refresh();
         screen
@@ -213,11 +230,14 @@ impl Screen {
         let content = self.term.renderable_content();
         let offset = content.display_offset as i32;
         self.background = content.colors[NamedColor::Background];
-        let cursor = content.cursor.point;
-        let y = cursor.line.0 + offset;
+        let (point, shape, color) = (content.cursor.point, content.cursor.shape, content.colors[NamedColor::Cursor]);
+        let y = point.line.0 + offset;
         let on_screen = y >= 0 && (y as usize) < self.size.rows;
-        self.caret = (cursor.column.0, y.clamp(0, self.size.rows as i32 - 1) as usize);
-        self.cursor = (self.term.mode().contains(TermMode::SHOW_CURSOR) && on_screen).then_some(self.caret);
+        let (col, row) = (point.column.0, y.clamp(0, self.size.rows as i32 - 1) as usize);
+        self.caret = (col, row);
+        let cols = if self.term.grid()[point].flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+        let blinks = self.term.cursor_style().blinking;
+        self.cursor = (shape != CursorShape::Hidden && on_screen).then_some(Cursor { col, row, cols, shape, blinks, color });
         self.versions.resize(rows.len(), 0);
         for (y, row) in rows.iter().enumerate() {
             if self.rows.get(y) != Some(row) {
@@ -242,7 +262,7 @@ mod tests {
         assert_eq!(red.style.fg, Paint::Named(1));
         assert_eq!(screen.rows[1].text.trim_end(), "next");
         assert_eq!(reply, "\x1b[2;5R", "the cursor report answers the program");
-        assert_eq!(screen.cursor, Some((4, 1)));
+        assert_eq!(screen.cursor.map(|c| (c.col, c.row)), Some((4, 1)));
     }
 
     fn host(dark: bool) -> Host {
@@ -269,6 +289,26 @@ mod tests {
         screen.feed(b"\x1b]104\x07\x1b]110\x07");
         let fg: Vec<Paint> = screen.rows[0].runs.iter().map(|r| r.style.fg).collect();
         assert_eq!(fg, [Paint::Named(1), Paint::Foreground]);
+    }
+
+    #[test]
+    fn the_cursor_is_a_steady_bar_until_the_program_asks_for_another() {
+        let mut screen = Screen::new(Size { cols: 20, rows: 3 });
+        let mut after = |bytes: &str| {
+            screen.feed(bytes.as_bytes());
+            screen.cursor.map(|c| (c.shape, c.blinks))
+        };
+        assert_eq!(after("x"), Some((CursorShape::Beam, false)));
+        assert_eq!(after("\x1b[1 q"), Some((CursorShape::Block, true)));
+        assert_eq!(after("\x1b[4 q"), Some((CursorShape::Underline, false)));
+        assert_eq!(after("\x1b[?12h"), Some((CursorShape::Underline, true)));
+        assert_eq!(after("\x1b[?25l"), None);
+        assert_eq!(after("\x1b[?25h\x1b[0 q"), Some((CursorShape::Beam, false)));
+        screen.feed("\x1b]12;#ff0000\x07\r\u{65e5}\x1b[2D".as_bytes());
+        let cursor = screen.cursor.unwrap();
+        assert_eq!((cursor.cols, cursor.color), (2, Some(Rgb { r: 255, g: 0, b: 0 })));
+        screen.feed(b"\x1b]112\x07");
+        assert_eq!(screen.cursor.unwrap().color, None);
     }
 
     #[test]

@@ -4,13 +4,11 @@ use super::Terminals;
 use super::cell::Cell;
 use super::lines::Cells;
 use super::cell_art;
-use crate::terminal::{Paint, Pin, Row, Run, Screen, Style};
+use crate::terminal::{Cursor, Paint, Pin, Row, RowCell, Run, Screen, Style};
 use crate::theme::TerminalColors;
 use alacritty_terminal::vte::ansi::Rgb;
 use rune::{Color, GridRow, Shape, Span, TextStyle};
-use std::iter::Peekable;
 use std::rc::Rc;
-use std::slice::Iter;
 
 const BOLD: f32 = 700.0;
 /// How much of its colour dim text keeps.
@@ -113,6 +111,19 @@ fn grid_row(row: &Row, selected: Option<(usize, usize)>, look: Look) -> GridRow 
     g
 }
 
+/// The block cursor's cell as a row of its own: the cursor's colour, and the character under it over that.
+pub fn cursor_row(row: &Row, at: Cursor, look: Look) -> GridRow {
+    grid_row(&under_cursor(row, at), None, look)
+}
+
+fn under_cursor(row: &Row, at: Cursor) -> Row {
+    let Some(run) = row.runs.iter().find(|run| (run.col..run.col + run.cols).contains(&at.col)) else { return Row::default() };
+    let glyph = row.cells(run).find(|cell| cell.col + cell.cols > at.col).map_or("", |cell| cell.glyph).to_owned();
+    let style = Style { fg: Paint::Background, bg: Some(at.color.map_or(Paint::Foreground, Paint::Rgb)), underline_color: None, ..run.style };
+    let len = glyph.len();
+    Row { text: glyph, runs: vec![Run { start: 0, end: len, col: 0, cols: at.cols, style }], pins: vec![Pin { start: 0, end: len, cols: at.cols }], wraps: false }
+}
+
 /// What a row draws: the text of the cells that are sure to fit, the cells pinned to their columns, and the lines
 /// under and through both.
 #[derive(Default)]
@@ -127,24 +138,20 @@ impl<'a> Drawn<'a> {
     fn of(row: &'a Row, look: Look) -> Drawn<'a> {
         let mut drawn = Drawn { text: String::with_capacity(row.text.len()), ..Drawn::default() };
         let cols = row.runs.last().map_or(0, |run| run.col + run.cols);
-        let mut pins = row.pins.iter().peekable();
         for run in &row.runs {
-            drawn.run(row, run, cols, &mut pins, look);
+            drawn.run(row, run, cols, look);
         }
         drawn
     }
 
-    fn run(&mut self, row: &'a Row, run: &Run, row_cols: usize, pins: &mut Peekable<Iter<'a, Pin>>, look: Look) {
+    fn run(&mut self, row: &'a Row, run: &Run, row_cols: usize, look: Look) {
         let (color, art, style) = (look.text(&run.style), look.art(&run.style), &run.style);
-        let (from, mut col, mut at) = (self.text.len(), run.col, run.start);
-        while at < run.end {
-            let pin = pins.next_if(|pin| pin.start == at);
-            let (end, cols) = pin.map_or_else(|| (at + row.text[at..].chars().next().map_or(1, char::len_utf8), 1), |pin| (pin.end, pin.cols));
-            let glyph = &row.text[at..end];
+        let from = self.text.len();
+        for RowCell { col, cols, glyph, pinned } in row.cells(run) {
             // Rune clips a row's text to the row, and gives that clip the pane's round corners. They would cut the
             // first and the last column of every row. A pinned cell has no clip of its own.
             let at_the_edge = col == 0 || col + cols == row_cols;
-            if pin.is_some() || (at_the_edge && glyph != " ") {
+            if pinned || (at_the_edge && glyph != " ") {
                 self.text.extend(std::iter::repeat_n(' ', cols));
                 let mut chars = glyph.chars();
                 let alone = chars.next().filter(|_| chars.next().is_none());
@@ -154,7 +161,6 @@ impl<'a> Drawn<'a> {
             } else {
                 self.text.push_str(glyph);
             }
-            (at, col) = (end, col + cols);
         }
         self.spans.push(Span { weight: style.bold.then_some(BOLD), italic: style.italic, ..Span::new(from, self.text.len()).color(color) });
         let place = Cells { col: run.col, cols: run.cols, cell: look.cell };
@@ -240,6 +246,15 @@ mod tests {
         };
         assert_eq!(shown("abcdefghijklmnopqrst"), (" bcdefghijklmnopqrs ".to_owned(), vec![(0, "a".to_owned()), (19, "t".to_owned())]));
         assert!(shown(" b").1.is_empty(), "an empty cell has nothing to cut");
+    }
+
+    #[test]
+    fn the_block_cursor_draws_the_character_under_it_in_the_ground_s_colour() {
+        let mut s = comet("a\u{65e5}b\x1b[2 q\x1b[3D".as_bytes());
+        let screen = s.terminals.screens.get_mut("t").unwrap();
+        let under = under_cursor(&screen.rows[0], screen.cursor.unwrap());
+        assert_eq!((under.text.as_str(), under.runs[0].cols), ("\u{65e5}", 2));
+        assert_eq!((under.runs[0].style.fg, under.runs[0].style.bg), (Paint::Background, Some(Paint::Foreground)));
     }
 
     #[test]

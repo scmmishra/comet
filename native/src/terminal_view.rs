@@ -3,6 +3,7 @@
 
 mod cell;
 mod cell_art;
+mod cursor;
 mod keys;
 mod lines;
 mod pointer;
@@ -37,6 +38,7 @@ pub struct Terminals {
     cell: CellSize,
     /// The scale the cell was measured at.
     measured: Option<f32>,
+    blink: cursor::Blink,
     /// The appearance the last terminal drew in. Only the view knows what Auto comes to.
     drawn_dark: Cell<Option<bool>>,
     /// The cell last reported to a program that tracks the mouse, so a move reports only a new cell.
@@ -66,6 +68,13 @@ impl Terminals {
     /// What a program that asks is told. `dark` is for a Comet that has drawn no terminal yet.
     fn host(&self, dark: bool) -> Host {
         Host { colors: crate::theme::terminal_colors(self.drawn_dark.get().unwrap_or(dark)), cell: self.cell.pixels() }
+    }
+
+    /// The terminal with the keyboard and its cursor's cell, when that blinks.
+    fn blinking(&self) -> Option<(String, (usize, usize))> {
+        let id = self.focused.as_ref()?;
+        let cursor = self.screens.get(id)?.cursor.filter(|cursor| cursor.blinks)?;
+        Some((id.clone(), (cursor.col, cursor.row)))
     }
 
     /// How many screens, opened terminals and built grids are held.
@@ -174,15 +183,15 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
     let look = Look { colors: crate::theme::terminal_colors(k.dark), tint: crate::theme::accent_soft(k.dark), cell };
     let rows = s.terminals.grid_rows(id, screen, look);
     let mut grid = rune::grid(screen.size.cols as u16, cw, ch, rows).absolute(PAD, 0.0).size(screen.size.cols as f32 * cw, screen.size.rows as f32 * ch);
-    if let Some((x, y)) = screen.cursor {
-        grid = grid.grid_caret(x as u16, y as u16);
+    if let Some(at) = screen.cursor {
+        grid = grid.grid_caret(at.col as u16, at.row as u16);
     }
-    let cursor = screen.cursor.map(|(x, y)| el().absolute(PAD + x as f32 * cw, y as f32 * ch).size(1.5, ch).fill(ink));
     // While the terminal has the keyboard, the input method works at the caret, and what it composes
     // shows there, underlined, until it is typed. On macOS the caret also makes Option the Alt key, so
     // Option+B reaches `key_bytes` as Alt+B (Esc b). Otherwise the input method composes it into "∫" and
     // commits that, with no key for `terminal_key`.
     let has_keyboard = s.terminals.focused.as_deref() == Some(id);
+    let cursor = cursor::cursor(screen, look, has_keyboard, &s.terminals.blink);
     let (cx, cy) = screen.caret;
     let caret = has_keyboard.then(|| {
         let at = el().key("caret").absolute(PAD + cx as f32 * cw, cy as f32 * ch).h(ch).ime_cursor().ime_option_as_alt(true);
@@ -227,9 +236,13 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
         .children(caret)
 }
 
-/// Notes which terminal has the keyboard and how big a cell is, from `shell::poll`. True when that changed.
-pub fn poll(s: &mut Comet, tx: &Tx) -> bool {
-    s.follow_focus(tx.focused()) | s.measure_cell(tx.scale())
+/// Notes which terminal has the keyboard and how big a cell is, and blinks the cursor, from `shell::poll`. True when that changed.
+pub fn poll(s: &mut Comet, tx: &mut Tx) -> bool {
+    let changed = s.follow_focus(tx.focused()) | s.measure_cell(tx.scale());
+    // Nothing blinks where nobody sees it.
+    let blinking = if tx.window_visible() { s.terminals.blinking() } else { None };
+    s.terminals.blink.poll(blinking, tx);
+    changed
 }
 
 #[cfg(test)]
@@ -262,5 +275,38 @@ mod tests {
         assert_eq!(lines[..2], ["$ ls\n", "\u{65e5}x\n"], "a line per row, the wide character once");
         let caret = tree.nodes.iter().find_map(|(_, n)| n.text_selection()).expect("the cursor is the caret");
         assert_eq!(caret.focus.character_index, 2, "after the wide character and the x");
+    }
+
+    fn running(output: &[u8]) -> rune::Runtime<Comet> {
+        fn view(s: &Comet, _: &mut rune::Cx<Comet>) -> El {
+            terminal(s, "t", crate::theme::kit(true))
+        }
+        let mut rt = rune::Runtime::new(comet(output), view, (400.0, 200.0), rune::Env { system_dark: true, scale: 2.0 });
+        rt.poll = Some(|s, _, tx| poll(s, tx));
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn a_cursor_blinks_only_while_its_terminal_has_the_keyboard_and_rests_when_left_alone() {
+        let mut rt = running(b"\x1b[5 q");
+        let shown_after = |rt: &mut rune::Runtime<Comet>, seconds: f64| {
+            rt.frame(seconds);
+            rt.state.terminals.blink.opacity.get()
+        };
+        assert_eq!(shown_after(&mut rt, 0.6), 1.0, "no keyboard, no blink");
+        rt.update(|_, tx| tx.focus("terminal-t", false));
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert_eq!(shown_after(&mut rt, 0.6), 0.0);
+        assert_eq!(shown_after(&mut rt, 0.5), 1.0);
+        assert_eq!(shown_after(&mut rt, 0.5), 0.0);
+        rt.update(|s, _| s.terminal_output("t", "x"));
+        assert_eq!(shown_after(&mut rt, 0.0), 1.0, "a cursor that moved shows");
+        assert_eq!((shown_after(&mut rt, 60.6), shown_after(&mut rt, 0.5)), (1.0, 1.0), "left alone, it rests");
+        rt.update(|s, _| s.terminal_output("t", "x"));
+        assert_eq!((shown_after(&mut rt, 0.0), shown_after(&mut rt, 0.6)), (1.0, 0.0), "until something moves it");
+        rt.update(|s, _| s.terminal_output("t", "\x1b[6 q"));
+        assert_eq!(shown_after(&mut rt, 0.6), 1.0, "a steady cursor stays");
     }
 }

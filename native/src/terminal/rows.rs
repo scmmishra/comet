@@ -79,7 +79,29 @@ pub fn read<T: EventListener>(term: &Term<T>, size: Size) -> Vec<Row> {
     rows
 }
 
+/// A cell of a row, as it draws.
+pub struct RowCell<'a> {
+    pub col: usize,
+    pub cols: usize,
+    pub glyph: &'a str,
+    pub pinned: bool,
+}
+
 impl Row {
+    /// The cells of one of the row's runs.
+    pub fn cells(&self, run: &Run) -> impl Iterator<Item = RowCell<'_>> {
+        let mut pins = self.pins[self.pins.partition_point(|pin| pin.start < run.start)..].iter().peekable();
+        let (mut at, mut next, end) = (run.start, run.col, run.end);
+        std::iter::from_fn(move || {
+            let c = self.text[at..end].chars().next()?;
+            let pin = pins.next_if(|pin| pin.start == at);
+            let (to, cols) = pin.map_or((at + c.len_utf8(), 1), |pin| (pin.end, pin.cols));
+            let cell = RowCell { col: next, cols, glyph: &self.text[at..to], pinned: pin.is_some() };
+            (at, next) = (to, next + cols);
+            Some(cell)
+        })
+    }
+
     fn push(&mut self, cell: &Cell, col: usize, style: Style) {
         let wide = cell.flags.contains(Flags::WIDE_CHAR);
         let cols = if wide { 2 } else { 1 };
