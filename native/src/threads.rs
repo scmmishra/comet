@@ -30,9 +30,9 @@ pub struct Thread {
     /// The model that ran, as the session reported it.
     pub model: Option<String>,
     pub context: Option<ContextReading>,
-    /// Messages waiting for the running turn to end, as the core keeps them.
+    /// Messages waiting for their turn, as the core keeps them.
     pub queue: Vec<QueuedMessage>,
-    /// Whether a stop or an error paused the queue.
+    /// Whether the queue is paused until the user resumes it.
     pub queue_held: bool,
     /// The subagents of the latest turn, and any still running from an earlier one, by id.
     pub subagents: Vec<Subagent>,

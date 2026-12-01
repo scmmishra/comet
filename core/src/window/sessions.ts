@@ -142,9 +142,9 @@ export class Sessions {
     const giveBack = (why: unknown, settled?: Unsent["settled"]) => {
       if (settled === "removed" || settled === "returned") throw why
       // A tab that has moved is in its worktree. Sending again must not make another.
-      const again = newWorktree && !settled && this.store.findTab(tabId)?.project === before
-      // The app waits for the worktree until it hears, so it is told even when the message stays in the queue.
-      if (!settled || newWorktree) reply({ type: "session.unsent", tabId, text: settled ? "" : message.text, images: settled ? [] : images, newWorktree: again })
+      if (!settled) reply({ type: "session.unsent", tabId, text: message.text, images, newWorktree: newWorktree && this.store.findTab(tabId)?.project === before })
+      // The message waits in its queue, and asks for the worktree itself when it goes out.
+      else if (newWorktree) reply({ type: "worktree.unmade", tabId, again: false })
       throw why
     }
     try {
@@ -289,7 +289,7 @@ export class Sessions {
     const starting = this.starting.get(tabId)
     const going = starting?.id === id
     if (!removed?.newWorktree || (starting?.newWorktree && !going)) return
-    reply({ type: "session.unsent", tabId, text: "", images: [], newWorktree: true })
+    reply({ type: "worktree.unmade", tabId, again: true })
     if (!going) return
     starting.settled = "removed"
     this.starting.delete(tabId)

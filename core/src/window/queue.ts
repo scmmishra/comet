@@ -2,7 +2,7 @@ import type { ImageAttachment, QueuedMessage } from "@comet/protocol"
 import type { WaitingMessage } from "./state"
 import type { Store } from "./store"
 
-/** The messages that wait in each tab for its turn to end. A stop, an error, a closed tab or a quit holds them until the user resumes. */
+/** The messages that wait in each tab for its turn to end, or for its worktree to be made. A stop, an error, a closed tab or a quit holds them until the user resumes. */
 export class Queue {
   constructor(private readonly store: Store) {}
 

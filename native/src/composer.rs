@@ -935,8 +935,8 @@ fn option_mark(checked: bool, multiple: bool, k: &Kit) -> El {
     mark.fill(k.c.text_base).child(inside)
 }
 
-/// A tab's queued messages, above the composer, after T3 Code: dashed bubbles waiting for the turn to end.
-/// Each can be sent now, edited in the composer, or removed. A stop or an error pauses the queue.
+/// A tab's queued messages, above the composer, after T3 Code: dashed bubbles waiting for their turn.
+/// Each can be sent now, edited in the composer, or removed. A paused queue waits for Resume.
 fn queue_view(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
     let thread = s.threads.get(tab)?;
     if thread.queue.is_empty() {
@@ -950,7 +950,7 @@ fn queue_view(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
         crate::keyboard::returning(row())
             .gap(8.0)
             .items_center()
-            .child(small("The queue paused when the turn stopped."))
+            .child(small("The queue is paused."))
             .child(crate::theme::small_button("Resume").on_press(move |s: &mut Comet| s.tell(ClientMessage::QueueResume { tab_id: tab.clone() })).build(k))
     });
     let messages = thread.queue[..shown].iter().map(|message| queued(s, tab, message, k));

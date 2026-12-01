@@ -53,7 +53,7 @@ export type FollowUp = (typeof FOLLOW_UPS)[number]
  */
 export const followUpFor = (text: string, chosen: FollowUp): FollowUp => (text.trimStart().startsWith("/") ? "queue" : chosen)
 
-/** A message waiting for the running turn to end. The core sends queued messages in order, one turn each. */
+/** A message waiting for the running turn, or for what goes out before it, such as a first message whose worktree is made. The core sends queued messages in order, one turn each. */
 export interface QueuedMessage {
   readonly id: string
   readonly text: string
@@ -1136,7 +1136,7 @@ export type CoreMessage =
   | { readonly type: "setups"; readonly setups: readonly ProjectSetup[] }
   /** A closed tab to add back at `index`, its place before it closed. Its thread follows the save that lists the tab. */
   | { readonly type: "tab.reopened"; readonly tab: TabInfo; readonly index: number }
-  /** A tab's queued messages, sent whole on each change. `held` means a stop or an error paused them. */
+  /** A tab's queued messages, sent whole on each change. `held` means they wait until the user resumes them, as after a stop, an error, a closed tab or a quit. */
   | { readonly type: "queue"; readonly tabId: string; readonly messages: readonly QueuedMessage[]; readonly held: boolean }
   /** A file read for the panel, for the `path` that was asked for. */
   | { readonly type: "file"; readonly project: string; readonly path: string; readonly file: FileView }
@@ -1146,6 +1146,11 @@ export type CoreMessage =
   | { readonly type: "thread.branch"; readonly tabId: string; readonly branch?: string }
   /** A message that did not go out. The app puts it back in the composer. With `newWorktree`, sending it again asks for a worktree again. */
   | { readonly type: "session.unsent"; readonly tabId: string; readonly text: string; readonly images: readonly ImageAttachment[]; readonly newWorktree: boolean }
+  /**
+   * A tab's first message does not go out in a new worktree, as it was sent to: the user took it off the queue, or it
+   * waits there held. The app waits for the worktree until it hears. With `again`, the tab's next message asks for one.
+   */
+  | { readonly type: "worktree.unmade"; readonly tabId: string; readonly again: boolean }
   /**
    * What removing the worktree a tab works in would lose: how many files in all of the worktree have
    * uncommitted work, whether files that Git ignores go too, and the paths of the repos inside it, which go

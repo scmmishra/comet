@@ -829,7 +829,7 @@ test("keeps a message with its tab when the tab closed while its worktree was ma
   await saveTabs(window, [], "a")
   expect(await asked).toContain("left the tab first")
   // The app hears that the tab waits no more. The message comes back with its tab, so it comes back once.
-  expect(replies).toEqual([{ type: "session.unsent", tabId: "a", text: "", images: [], newWorktree: false }])
+  expect(replies).toEqual([{ type: "worktree.unmade", tabId: "a", again: false }])
   expect(window.store.saved.closed[0]!.thread).toMatchObject({ queue: [{ text: "Add tests", newWorktree: true }], queueHeld: true })
   expect(sent.some((message) => message.type === "tab.moved")).toBe(false)
   expect(repo.git("worktree", "list")).toContain("add-tests")
@@ -884,7 +884,7 @@ test("removing a message while its worktree is made cancels it, frees the tab at
   const replies: CoreMessage[] = []
   const asked = askWorktree(window, "Add tests", (reply) => replies.push(reply))
   const removed = await ask(window, { type: "queue.remove", tabId: "a", id: saved().threads.a.queue[0].id })
-  expect(removed).toEqual([{ type: "session.unsent", tabId: "a", text: "", images: [], newWorktree: true }])
+  expect(removed).toEqual([{ type: "worktree.unmade", tabId: "a", again: true }])
   // The tab waits for nothing, so the message the user sends instead gets a worktree of its own.
   expect(await askWorktree(window, "Add docs")).toBeUndefined()
   expect(await asked).toMatch(/you removed it. The worktree made for it stays, at .*add-tests/)
@@ -986,7 +986,7 @@ test("a message that waits for its worktree stays, held, in a tab that comes bac
     const asked = askWorktree(window, "Add tests", (reply) => replies.push(reply))
     await take(window, repo.dir)
     expect(await asked).toContain("left the tab first")
-    expect(replies).toEqual([{ type: "session.unsent", tabId: "a", text: "", images: [], newWorktree: false }])
+    expect(replies).toEqual([{ type: "worktree.unmade", tabId: "a", again: false }])
     expect(window.store.thread("a")).toMatchObject({ queue: [{ text: "Add tests", images: [image], newWorktree: true }], queueHeld: true })
     expect(agent.calls).toEqual([])
   }
@@ -999,7 +999,7 @@ test("taking a message that waits for a worktree back to edit keeps the worktree
   await asked
   const next = restarted()
   const removed = await ask(next.window, { type: "queue.remove", tabId: "a", id: next.window.store.thread("a").queue![0]!.id })
-  expect(removed).toEqual([{ type: "session.unsent", tabId: "a", text: "", images: [], newWorktree: true }])
+  expect(removed).toEqual([{ type: "worktree.unmade", tabId: "a", again: true }])
   expect(next.window.store.thread("a")).toMatchObject({ queue: [], queueHeld: false })
 })
 

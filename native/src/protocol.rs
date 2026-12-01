@@ -699,7 +699,7 @@ pub struct ImageAttachment {
     pub data: String,
 }
 
-/// A message waiting for the running turn to end.
+/// A message waiting for its turn: for the running one to end, or for what goes out before it.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct QueuedMessage {
     pub id: String,
@@ -960,6 +960,9 @@ pub enum CoreMessage {
     /// A message that did not go out. With `new_worktree`, sending it again asks for a worktree again.
     #[serde(rename = "session.unsent", rename_all = "camelCase")]
     SessionUnsent { tab_id: String, text: String, images: Vec<ImageAttachment>, new_worktree: bool },
+    /// A tab's first message does not go out in a new worktree, as it was sent to. With `again`, the next one asks for one.
+    #[serde(rename = "worktree.unmade", rename_all = "camelCase")]
+    WorktreeUnmade { tab_id: String, again: bool },
     /// What removing the worktree a tab works in would lose.
     #[serde(rename = "worktree.losses", rename_all = "camelCase")]
     WorktreeLosses {
@@ -1054,7 +1057,7 @@ pub enum CoreMessage {
     /// Setups across projects, each with the project it opens in.
     #[serde(rename = "setups")]
     Setups { setups: Vec<ProjectSetup> },
-    /// A tab's queued messages, sent whole on each change. `held` means a stop or an error paused them.
+    /// A tab's queued messages, sent whole on each change. `held` means they wait until the user resumes them.
     #[serde(rename = "queue")]
     Queue {
         #[serde(rename = "tabId")]
