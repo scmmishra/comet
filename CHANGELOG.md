@@ -63,6 +63,11 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - A command's label names its program past comments, tests, subshells, quoted variables and wrappers such as `timeout`.
 - A large file with one line shows its start. Before, it opened blank.
 - A carriage return in a file no longer moves part of its patch to the next file in Review.
+- A message Codex accepts and then drops as you stop the turn goes back to the queue, or out with the one you send after the stop. Before, it stayed in the thread and Codex never read it.
+- Remove worktree also counts the edits a rebase set aside, and names the repos inside the worktree, which go with their commits. It says no branch stays when the branch has no commit.
+- A folder Git cannot read is left out of Review. Before, its new files looked deleted and its edits undone.
+- When a question ends while you type an answer, what you typed moves to your message, and the keyboard leaves the field, so nothing goes out by accident.
+- Tab reaches a folded question's header, so the keyboard can unfold it.
 
 ## 0.3.1
 
