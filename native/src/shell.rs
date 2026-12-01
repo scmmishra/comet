@@ -526,6 +526,19 @@ pub fn select_label_widths(mut s: Comet, select: &str) -> Vec<f32> {
     elements.iter().filter(|e| e.path.starts_with(&inside) && e.key.as_deref() == Some("label")).map(|e| e.rect[2]).collect()
 }
 
+impl Comet {
+    /// Coming back to the window is when files and usage most likely changed outside Comet. Plugins hear of
+    /// both gaining and losing focus, so they can pause work while Comet is in the background.
+    fn window_focus(&mut self, focused: bool) {
+        if self.status == CoreState::Ready {
+            self.tell(ClientMessage::WindowFocus { focused });
+            if focused {
+                self.refresh_outside();
+            }
+        }
+    }
+}
+
 pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
     cx.time_scale(ANIMATION_SPEED);
     theme::use_color_theme(s.account.color_theme());
@@ -600,25 +613,19 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
     crate::terminal_view::paste_dialog(s, k, &mut layer);
     crate::palette::palette(s, cx.layout_size("window").map_or(820.0, |size| size[1]), k, &mut layer);
     layer.extend(crate::toasts::region(s, k));
-    // Coming back to the window is when files and usage most likely changed outside Comet. Plugins hear of
-    // both gaining and losing focus, so they can pause work while Comet is in the background.
     let window = col()
         .key("window")
         .w_full()
         .h_full()
         .fill(k.c.bg_deep)
         .child(titlebar)
-        .child(main)
-        .on_window_focus(|s: &mut Comet, focused, _| {
-        if s.status == CoreState::Ready {
-            s.tell(ClientMessage::WindowFocus { focused });
-            if focused {
-                s.refresh_outside();
-            }
-        }
-    });
+        .child(main);
     // Popovers, menus, the palette and toasts leave with one quick fade.
-    rune_kit::root(window, layer).child_exit(theme::quick_exit()).on_paste_content(crate::keyboard::on_paste)
+    rune_kit::root(window, layer)
+        .child_exit(theme::quick_exit())
+        .on_paste_content(crate::keyboard::on_paste)
+        // Rune tells the root alone.
+        .on_window_focus(|s: &mut Comet, focused, _| s.window_focus(focused))
 }
 
 /// A tab's session: its header and its thread.
@@ -932,5 +939,16 @@ mod tests {
         rt.resolve_file_dialog(Some("/code/picked".into())).expect("the dialog was open");
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.workspace.tabs.iter().map(|t| t.project.as_str()).collect::<Vec<_>>(), ["/code/picked"]);
+    }
+
+    #[test]
+    fn the_core_hears_the_window_gain_and_lose_focus() {
+        let mut rt = crate::keyboard::tests::window();
+        for focused in [true, false] {
+            rt.window_focus(focused);
+            crate::keyboard::tests::settle(&mut rt);
+            let sent = crate::keyboard::tests::sent(&rt, "window.focus");
+            assert_eq!(sent.iter().map(|m| m["focused"].as_bool().unwrap()).collect::<Vec<_>>(), [focused]);
+        }
     }
 }
