@@ -39,6 +39,8 @@ const LIST_MAX: f32 = 280.0;
 /// Typing writes the drafts to disk after this pause, not on every key.
 const SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
 const DRAFTS_FILE: &str = "drafts.json";
+/// How many closed tabs keep their draft across a restart, as many as ⌘⇧T can bring back (`CLOSED_TABS` in the core).
+const CLOSED_DRAFTS: usize = 10;
 
 /// Comet's own commands, after T3 Code's. They act at once, rather than going to the agent.
 const COMET_COMMANDS: [(&str, &str); 2] = [("model", "Switch the model for this tab"), ("clear", "Start a fresh session; the thread starts empty")];
@@ -97,6 +99,8 @@ impl FollowUp {
 pub struct Drafts {
     file: Option<std::path::PathBuf>,
     by_tab: HashMap<String, TextEdit>,
+    /// Tabs whose draft was saved or that closed, the one that closed last at the end.
+    kept: Vec<String>,
     escaped_at: Option<Instant>,
     /// By request id. They last while the app runs.
     questions: HashMap<String, QuestionDraft>,
@@ -125,23 +129,40 @@ pub struct Drafts {
 }
 
 impl Drafts {
-    /// The drafts saved by an earlier run, and their file, which the drafts are saved to from here on. A missing
-    /// or broken file gives none. Drafts made otherwise, as in a headless run or a test, are never saved.
+    /// The drafts saved by an earlier run, and their file, which the drafts are saved to from here on. Drafts made
+    /// otherwise, as in a headless run or a test, are never saved.
     pub fn load() -> Drafts {
-        let file = crate::instance::home().join(DRAFTS_FILE);
-        let saved: HashMap<String, String> = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        Drafts { by_tab: saved.into_iter().map(|(tab, text)| (tab, TextEdit::new(text))).collect(), file: Some(file), ..Drafts::default() }
+        Drafts::load_from(crate::instance::home().join(DRAFTS_FILE))
     }
 
-    /// Writes the drafts of open tabs, through a temporary file so a crash never leaves a broken one.
+    /// A missing or broken file gives no drafts. Comet 0.3 and earlier wrote an object, with no order.
+    fn load_from(file: std::path::PathBuf) -> Drafts {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let saved: Vec<(String, String)> =
+            serde_json::from_str(&text).or_else(|_| serde_json::from_str::<HashMap<_, _>>(&text).map(Vec::from_iter)).unwrap_or_default();
+        let kept = saved.iter().map(|(tab, _)| tab.clone()).collect();
+        Drafts { by_tab: saved.into_iter().map(|(tab, text)| (tab, TextEdit::new(text))).collect(), kept, file: Some(file), ..Drafts::default() }
+    }
+
+    /// Writes the drafts of open tabs and of those that closed last, through a temporary file so a crash never leaves a broken one.
     fn save(&self, open: &[String]) {
         let Some(path) = &self.file else { return };
-        let texts: HashMap<&String, &String> = self.by_tab.iter().filter(|(tab, e)| open.contains(tab) && !e.text.is_empty()).map(|(tab, e)| (tab, &e.text)).collect();
+        let written = |tab: &&String| !self.text(tab).is_empty();
+        let closed: Vec<&String> = self.kept.iter().filter(|tab| !open.contains(tab)).filter(written).collect();
+        let tabs = closed[closed.len().saturating_sub(CLOSED_DRAFTS)..].iter().copied().chain(open.iter().filter(written));
+        let drafts: Vec<(&str, &str)> = tabs.map(|tab| (tab.as_str(), self.text(tab))).collect();
         let temporary = path.with_extension("json.tmp");
         // Drafts are a convenience. If the disk refuses them, they last until the app quits.
-        if std::fs::write(&temporary, serde_json::to_string(&texts).unwrap_or_default()).is_ok() {
+        if std::fs::write(&temporary, serde_json::to_string(&drafts).unwrap_or_default()).is_ok() {
             let _ = std::fs::rename(temporary, path);
         }
+    }
+
+    /// A tab closed. Its draft stays, for when the tab reopens.
+    pub fn tab_closed(&mut self, tab: &str) {
+        self.kept.retain(|kept| kept != tab);
+        self.kept.push(tab.to_owned());
+        self.edited_at = Some(Instant::now());
     }
 
     /// The tab's message, to change it. Its change is saved after a pause.
@@ -712,13 +733,28 @@ fn save_due(s: &mut Comet) -> Option<std::time::Duration> {
     if at.elapsed() < SAVE_DELAY {
         return Some(SAVE_DELAY - at.elapsed());
     }
-    let open: Vec<String> = s.workspace.tabs.iter().map(|t| t.id.clone()).collect();
-    s.drafts.save(&open);
-    s.drafts.edited_at = None;
+    s.save_drafts();
     None
 }
 
+/// Saves what the pause in typing has not saved yet, as Comet quits.
+pub fn quitting(s: &mut Comet, _: &mut rune::Tx) {
+    if s.drafts.edited_at.is_some() {
+        s.save_drafts();
+    }
+}
+
 impl Comet {
+    fn save_drafts(&mut self) {
+        // Until the saved tabs are back no tab is open, and each draft would count as a closed tab's.
+        if !self.workspace.restored() {
+            return;
+        }
+        let open: Vec<String> = self.workspace.tabs.iter().map(|t| t.id.clone()).collect();
+        self.drafts.save(&open);
+        self.drafts.edited_at = None;
+    }
+
     /// Takes the paths the core found, for the query the list asked about, and picks the top one if Enter waited for them.
     pub fn found_files(&mut self, project: String, query: String, paths: Vec<String>) {
         self.palette_files(&project, &query, &paths);
@@ -1144,6 +1180,77 @@ mod tests {
             assert_eq!(s.drafts.text("t"), text);
             undo(&mut s);
         }
+    }
+
+    /// A window with these tabs, whose drafts are in `file`.
+    fn relaunched(file: &std::path::Path, tabs: &[&str]) -> Comet {
+        let mut s = Comet::new(crate::core::Core::default(), Drafts::load_from(file.to_owned()));
+        let tabs = tabs.iter().map(|id| crate::protocol::TabInfo::test(id, "/code/x")).collect();
+        s.receive(crate::core::Event::Message(crate::protocol::CoreMessage::Tabs { tabs, active: None })).unwrap();
+        s
+    }
+
+    fn quit(s: Comet) {
+        let mut rt = rune::Runtime::new(s, crate::shell::view, (1280.0, 820.0), rune::Env { system_dark: true, scale: 2.0 });
+        rt.update(quitting);
+    }
+
+    #[test]
+    fn a_quit_saves_the_last_words_and_that_a_message_went_out() {
+        let dir = std::env::temp_dir().join(format!("comet-drafts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("drafts.json");
+        std::fs::write(&file, r#"{ "t": "an earlier Comet's" }"#).unwrap();
+        let mut early = Comet::new(crate::core::Core::default(), Drafts::load_from(file.clone()));
+        early.drafts.edit("t").insert("not shown yet");
+        quit(early);
+        let mut s = relaunched(&file, &["t"]);
+        assert_eq!(s.drafts.text("t"), "an earlier Comet's", "a quit before the tabs are back saves nothing");
+        s.drafts.edit("t").insert(", typed on");
+        quit(s);
+        let mut s = relaunched(&file, &["t"]);
+        assert_eq!(s.drafts.text("t"), "an earlier Comet's, typed on");
+        s.edit(|w| w.show_tab_at(0));
+        s.submit(false);
+        quit(s);
+        assert!(!relaunched(&file, &["t"]).drafts.has_content("t"), "what went out is no draft");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_drafts_of_the_tabs_that_closed_last_outlive_restarts() {
+        let dir = std::env::temp_dir().join(format!("comet-closed-drafts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("drafts.json");
+        let ids: Vec<String> = (0..=CLOSED_DRAFTS).rev().map(|i| format!("tab-{i}")).collect();
+        let mut all: Vec<&str> = ids.iter().map(String::as_str).collect();
+        all.push("open");
+        let mut s = relaunched(&file, &all);
+        for tab in &all {
+            s.drafts.edit(tab).insert("a draft");
+        }
+        let (first, rest) = ids.split_first().unwrap();
+        for tab in rest.iter().take(CLOSED_DRAFTS - 1) {
+            s.close_tab(tab).unwrap();
+        }
+        quit(s);
+        let last = rest.last().unwrap();
+        // Closed later, so the one closed first gives way.
+        let mut s = relaunched(&file, &[first, last, "open"]);
+        s.close_tab(last).unwrap();
+        s.close_tab(first).unwrap();
+        quit(s);
+        // A run that changes another draft keeps them.
+        let mut s = relaunched(&file, &["open"]);
+        s.drafts.edit("open").insert("!");
+        quit(s);
+        let s = relaunched(&file, &["open"]);
+        assert_eq!(s.drafts.text("open"), "a draft!");
+        assert!(!s.drafts.has_content(&rest[0]), "the first to close is past what can reopen");
+        for tab in rest[1..].iter().chain([first]) {
+            assert_eq!(s.drafts.text(tab), "a draft", "{tab}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

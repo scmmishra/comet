@@ -196,6 +196,7 @@ impl Comet {
     fn forget_tab(&mut self, id: &str) {
         self.plugins.forget_tab(id);
         self.panel.forget_tab(id);
+        self.drafts.tab_closed(id);
     }
 
     fn keep_threads(&mut self) {

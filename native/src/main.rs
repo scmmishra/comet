@@ -131,6 +131,7 @@ fn main() {
     })
     .on_open_url(shell::open_url)
     .on_ime(shell::ime)
+    .on_quit(composer::quitting)
     // Comet's text draws with grayscale smoothing, which is Rune's Off.
     .font_smoothing(rune::FontSmoothing::Off)
     .on_modifiers(shell::modifiers)

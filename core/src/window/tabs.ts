@@ -9,7 +9,7 @@ import type { WindowTerminals } from "./terminals"
 import type { Transcripts } from "./transcripts"
 import type { Turns } from "./turns"
 
-/** How many closed tabs ⌘⇧T can bring back. */
+/** How many closed tabs ⌘⇧T can bring back. The app keeps the drafts of as many (`CLOSED_DRAFTS`). */
 const CLOSED_TABS = 10
 
 type TabMessage = "tabs.save" | "tab.reopen" | "widths.save" | "worktree.check" | "worktree.remove"
