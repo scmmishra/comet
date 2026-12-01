@@ -50,8 +50,7 @@ impl Comet {
                 }
                 // ⌘V, which Edit > Paste presses.
                 Key::Command('v') => {
-                    let id = id.to_owned();
-                    tx.read_clipboard(move |s: &mut Comet, content, _| s.paste_into_terminal(&id, content.text()));
+                    self.paste_clipboard(id, tx);
                     return true;
                 }
                 Key::Command('a') if !mods.shift && !mods.alt => {

@@ -1,6 +1,7 @@
 //! A terminal in the view pane. `rows.rs` puts its screen on Rune's grid of cells, with the vectors of `lines.rs`
 //! and `cell_art.rs` over it. `cell.rs` is a cell's size, `cursor.rs` the cursor, `keys.rs` sends what is typed,
-//! `paste.rs` what is pasted, `pointer.rs` is the mouse, `links.rs` what ⌘ and a click open, and `scroll_bar.rs` the bar. The screen comes from `terminal.rs`, and the shell runs in the core.
+//! `paste.rs` what is pasted, `pointer.rs` is the mouse, `links.rs` what ⌘ and a click open, `menu.rs` the
+//! right click, and `scroll_bar.rs` the bar. The screen comes from `terminal.rs`, and the shell runs in the core.
 
 mod cell;
 mod cell_art;
@@ -8,6 +9,7 @@ mod cursor;
 mod keys;
 mod lines;
 mod links;
+mod menu;
 mod paste;
 mod pointer;
 mod rows;
@@ -81,6 +83,7 @@ pub struct Terminals {
     pressed: Option<Button>,
     /// The drag that is held past a terminal's edge, and scrolls it.
     edge: Option<pointer::Edge>,
+    menu: Option<menu::Menu>,
     pointed: links::Pointed,
     scroll_bar: scroll_bar::ScrollBar,
     /// The terminal with the keyboard, which the input method types into.
@@ -152,6 +155,7 @@ impl Terminals {
         self.taken.retain(|id, _| listed(id));
         self.wheel.retain(|id, _| listed(id));
         self.updates.retain(|id, _| listed(id));
+        self.menu.take_if(|menu| !listed(&menu.id));
         self.pointed.keep(listed);
         self.scroll_bar.keep(listed);
         self.edge.take_if(|edge| !listed(&edge.id));
@@ -393,7 +397,7 @@ impl Comet {
 }
 
 /// A terminal's screen, filling the pane, sized to whole cells.
-pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
+pub fn terminal(s: &Comet, id: &str, k: &Kit, layer: &mut Vec<El>) -> El {
     let Some(screen) = s.terminals.screens.get(id) else { return el().grow(1.0) };
     let shown = screen.shown();
     let cell = s.terminals.cell;
@@ -422,6 +426,7 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
     });
     // A program that tracks the mouse hears every button. Else they stay with whatever is around the terminal.
     let buttons: &[PointerButton] = if screen.mode().intersects(TermMode::MOUSE_MODE) { &OTHER_BUTTONS } else { &[] };
+    let menu_id = id.to_owned();
     let (resize_id, key_id, drop_id, wheel_id, drag_id, hover_id) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
     let link = links::pointed(s, id);
     let terminal = crate::keyboard::returning(el());
@@ -445,6 +450,7 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
                 s.terminal_drag(&drag_id, d.phase, (d.x, d.y), d.clicks, tx.button(), tx.mods());
             }
         })
+        .on_secondary_press_local(move |s: &mut Comet, p, tx| s.open_terminal_menu(&menu_id, p, tx.mods()))
         .pointer_buttons(buttons.iter().copied())
         .on_pointer_move_local(move |s: &mut Comet, p, tx| {
             s.terminal_hover(&hover_id, p.x, p.y);
@@ -466,6 +472,7 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
         .children(cursor)
         .children(caret)
         .children(link.into_iter().flat_map(|link| links::underline(s, link, k)))
+        .children(menu::menu(s, id, screen, k, layer))
         .children(scroll_bar::scroll_bar(s, id, screen, k))
 }
 
@@ -500,7 +507,7 @@ mod tests {
     #[test]
     fn the_grid_reads_each_row_and_puts_the_caret_on_the_cursor() {
         fn view(s: &Comet, _: &mut rune::Cx<Comet>) -> El {
-            terminal(s, "t", crate::theme::kit(true))
+            terminal(s, "t", crate::theme::kit(true), &mut Vec::new())
         }
         let mut rt = rune::Runtime::new(comet(b"$ ls\r\n\xe6\x97\xa5x"), view, (400.0, 200.0), rune::Env { system_dark: true, scale: 2.0 });
         rt.frame(0.0);
@@ -513,7 +520,7 @@ mod tests {
 
     pub fn running(output: &[u8]) -> rune::Runtime<Comet> {
         fn view(s: &Comet, _: &mut rune::Cx<Comet>) -> El {
-            terminal(s, "t", crate::theme::kit(true))
+            terminal(s, "t", crate::theme::kit(true), &mut Vec::new())
         }
         let mut rt = rune::Runtime::new(comet(output), view, (400.0, 200.0), rune::Env { system_dark: true, scale: 2.0 });
         rt.poll = Some(|s, _, tx| poll(s, tx));

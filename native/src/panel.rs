@@ -545,7 +545,7 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
     let body_key = format!("panel-body-{}", tab.panel_active.as_deref().unwrap_or(REVIEW_TAB));
     let body = match (terminal, shown) {
         _ if plugin_panel.is_some() => col().w_full().grow(1.0).min_h(0.0).px(12.0).pb(12.0).child(crate::plugins::view(s, plugin_panel.expect("checked"), &tab.project, crate::plugins::Frame::Pane, k)),
-        (Some(t), _) => crate::terminal_view::terminal(s, &t.id, k),
+        (Some(t), _) => crate::terminal_view::terminal(s, &t.id, k, layer),
         (None, Some(file)) => file_view(s, tab, file, k),
         (None, None) => review_view(s, tab, k, layer),
     };

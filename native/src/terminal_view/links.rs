@@ -9,7 +9,7 @@ use rune_kit::Kit;
 /// The line under a link, in points.
 const UNDERLINE: f32 = 1.0;
 /// How much of a link's target its help shows, in characters.
-const SHOWN: usize = 200;
+const SHOWN: usize = 100;
 
 /// The pointer and the link under it.
 #[derive(Default)]
@@ -119,7 +119,8 @@ pub fn underline(s: &Comet, link: &Link, k: &Kit) -> Vec<El> {
     runs.collect()
 }
 
-fn shown(target: &str) -> String {
+/// A target as it shows before it opens, cut where it runs too long to read.
+pub fn shown(target: &str) -> String {
     match target.char_indices().nth(SHOWN) {
         Some((end, _)) => format!("{}…", &target[..end]),
         None => target.to_owned(),

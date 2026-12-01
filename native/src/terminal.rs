@@ -15,7 +15,7 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Point, Side};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term, TermMode, viewport_to_point};
-use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, NamedColor, Processor, Rgb};
+use alacritty_terminal::vte::ansi::{ClearMode, CursorShape, CursorStyle, Handler, NamedColor, Processor, Rgb};
 use crate::theme::TerminalColors;
 use std::cell::{Cell, Ref, RefCell};
 use std::sync::{Arc, Mutex};
@@ -236,6 +236,21 @@ impl Screen {
         History { lines: grid.history_size(), offset: grid.display_offset() }
     }
 
+    /// Drops the history and the screen above the line being typed, which moves to the top. The engine does it, not its
+    /// parser, which may be in the middle of a sequence.
+    pub fn clear(&mut self) {
+        let cursor = self.term.grid().cursor.point;
+        let above = self.term.line_search_left(cursor).line.0.max(0) as usize;
+        if above > 0 {
+            self.term.scroll_up(above);
+            self.term.move_up(above);
+        }
+        self.term.clear_screen(ClearMode::Saved);
+        self.term.selection = None;
+        self.clicked = None;
+        self.stale.set(true);
+    }
+
     pub fn mode(&self) -> TermMode {
         *self.term.mode()
     }
@@ -377,5 +392,22 @@ mod tests {
         screen.feed(b"c");
         assert_eq!(screen.shown().versions[0], before[0]);
         assert!(screen.shown().versions[1] > before[1]);
+    }
+
+    #[test]
+    fn clearing_keeps_the_line_being_typed_at_the_top() {
+        let mut screen = Screen::new(Size { cols: 10, rows: 4 });
+        screen.feed(b"one\r\ntwo\r\nthree\r\nfour\r\n$ a long line\x1b[D");
+        screen.scroll(1);
+        screen.clear();
+        let rows = |screen: &Screen| screen.shown().rows.iter().map(|row| row.text.trim_end().to_owned()).collect::<Vec<_>>();
+        assert_eq!(rows(&screen), ["$ a long l", "ine", "", ""]);
+        assert_eq!((screen.history(), screen.shown().cursor.map(|c| (c.col, c.row))), (History { lines: 0, offset: 0 }, Some((2, 1))));
+        screen.feed(b"E\r\nnext");
+        assert_eq!(rows(&screen), ["$ a long l", "inE", "next", ""]);
+        screen.feed(b"\x1b[31");
+        screen.clear();
+        screen.feed(b"mred");
+        assert_eq!(rows(&screen), ["nextred", "", "", ""], "in the middle of a sequence too");
     }
 }
