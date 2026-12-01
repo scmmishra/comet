@@ -53,7 +53,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 - An agent can open a file at a line, or Review on a diff, in the view pane beside its thread. Review reads the changes again first, so it shows the agent's latest edits.
 - A `/` that starts any word in the message lists the agent's skills and commands. Comet's own commands, such as /model, still list only at the start.
-- A message sent while an agent worked goes back to the queue if the agent exits or you Force stop the turn before it reads the message. Before, it was lost.
+- A message sent while Claude Code worked goes back to the queue when Claude Code exits or you Force stop the turn before Claude Code reads it. The queue pauses, as after a Stop or an error, so you can send, edit or drop it. Before, it stayed marked as waiting and was lost.
 - A link in an error opens in the browser.
 - A thread whose cut text ended inside an emoji shows again. Before, half an emoji made the app drop the message, and a restored Claude thread could open empty.
 - A code fence closes only on a bare run at least as long as its opener, so a ```` ```ruby ```` line inside a four-backtick block stays code.
