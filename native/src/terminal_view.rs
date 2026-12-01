@@ -1,6 +1,8 @@
 //! A terminal in the view pane. `rows.rs` puts its screen on Rune's grid of cells, `keys.rs` sends what is
 //! typed and `pointer.rs` is the mouse. The screen comes from `terminal.rs`, and the shell runs in the core.
 
+mod cell;
+mod cell_art;
 mod keys;
 mod lines;
 mod pointer;
@@ -9,14 +11,13 @@ mod rows;
 use crate::protocol::{ClientMessage, TabInfo, ThemeChoice};
 use crate::shell::Comet;
 use crate::terminal::{Host, Screen, Size, Spot};
+use cell::Cell as CellSize;
 use rows::{BuiltRow, Look};
-use rune::{Drag, El, KeyEvent, Span, TextStyle, Tx, el, text};
+use rune::{Drag, El, KeyEvent, Span, Tx, el, text};
 use rune_kit::Kit;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
-/// Comet's terminal font size.
-const FONT_SIZE: f32 = 12.0;
 /// The room around the grid, Comet's `px-3 pb-3`.
 const PAD: f32 = 12.0;
 /// What a shell shows when it ends.
@@ -33,9 +34,9 @@ pub struct Terminals {
     opened: HashSet<String>,
     /// Wheel travel not yet a whole line.
     wheel: f32,
-    cell: Option<(f32, f32)>,
-    /// The window's device pixels a point, as the last poll read them.
-    scale: Option<f32>,
+    cell: CellSize,
+    /// The scale the cell was measured at.
+    measured: Option<f32>,
     /// The appearance the last terminal drew in. Only the view knows what Auto comes to.
     drawn_dark: Cell<Option<bool>>,
     /// The cell last reported to a program that tracks the mouse, so a move reports only a new cell.
@@ -61,30 +62,10 @@ pub fn id(key: &str) -> Option<&str> {
     key.strip_prefix(KEY_PREFIX)
 }
 
-fn font() -> TextStyle {
-    TextStyle { size: FONT_SIZE, line_height: (FONT_SIZE * 1.25).ceil(), ..crate::theme::mono(12.0) }
-}
-
 impl Terminals {
-    /// One cell's width and height. A long run gives the true advance, since one glyph rounds to whole points.
-    fn cell(&mut self) -> (f32, f32) {
-        *self.cell.get_or_insert_with(|| {
-            let f = font();
-            let (w, _) = rune::text::measure(&"M".repeat(1000), &[], f, None);
-            (w / 1000.0, f.line_height)
-        })
-    }
-
     /// What a program that asks is told. `dark` is for a Comet that has drawn no terminal yet.
-    fn host(&mut self, dark: bool) -> Host {
-        let ((width, height), dark) = (self.cell(), self.drawn_dark.get().unwrap_or(dark));
-        let pixels = |points: f32| (points * self.scale()).round() as u16;
-        Host { colors: crate::theme::terminal_colors(dark), cell: (pixels(width), pixels(height)) }
-    }
-
-    /// The window's device pixels a point.
-    fn scale(&self) -> f32 {
-        self.scale.unwrap_or(1.0)
+    fn host(&self, dark: bool) -> Host {
+        Host { colors: crate::theme::terminal_colors(self.drawn_dark.get().unwrap_or(dark)), cell: self.cell.pixels() }
     }
 
     /// How many screens, opened terminals and built grids are held.
@@ -102,8 +83,8 @@ impl Terminals {
     }
 
     /// The spot on screen under a point of the terminal's own layout.
-    fn spot(&mut self, x: f32, y: f32) -> Spot {
-        let (cw, ch) = self.cell();
+    fn spot(&self, x: f32, y: f32) -> Spot {
+        let (cw, ch) = (self.cell.width, self.cell.height);
         let across = ((x - PAD) / cw).max(0.0);
         Spot { col: across as usize, row: (y / ch).max(0.0) as usize, right: across.fract() >= 0.5 }
     }
@@ -151,13 +132,23 @@ impl Comet {
     }
 
     fn resize_terminal(&mut self, id: &str, width: f32, height: f32) {
-        let (cw, ch) = self.terminals.cell();
+        let (cw, ch) = (self.terminals.cell.width, self.terminals.cell.height);
         let size = Size { cols: (((width - 2.0 * PAD) / cw).floor() as usize).max(2), rows: (((height - PAD) / ch).floor() as usize).max(1) };
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
         if screen.size != size {
             screen.resize(size);
             self.tell(ClientMessage::TerminalResize { id: id.to_owned(), cols: size.cols, rows: size.rows });
         }
+    }
+
+    /// Measures the cell again at another scale. Returns true when that changed it.
+    fn measure_cell(&mut self, scale: f32) -> bool {
+        if self.terminals.measured == Some(scale) {
+            return false;
+        }
+        self.terminals.measured = Some(scale);
+        let cell = CellSize::measure(scale);
+        std::mem::replace(&mut self.terminals.cell, cell) != cell
     }
 
     /// Notes which terminal has the keyboard. A composition ends when the terminal loses it.
@@ -176,11 +167,11 @@ impl Comet {
 /// A terminal's screen, filling the pane, sized to whole cells.
 pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
     let Some(screen) = s.terminals.screens.get(id) else { return el().grow(1.0) };
-    let f = font();
-    let (cw, ch) = s.terminals.cell.unwrap_or((7.2, f.line_height));
+    let cell = s.terminals.cell;
+    let (cw, ch) = (cell.width, cell.height);
     s.terminals.drawn_dark.set(Some(k.dark));
     let ink = k.c.text_base;
-    let look = Look { colors: crate::theme::terminal_colors(k.dark), tint: crate::theme::accent_soft(k.dark), cell: (cw, ch), scale: s.terminals.scale() };
+    let look = Look { colors: crate::theme::terminal_colors(k.dark), tint: crate::theme::accent_soft(k.dark), cell };
     let rows = s.terminals.grid_rows(id, screen, look);
     let mut grid = rune::grid(screen.size.cols as u16, cw, ch, rows).absolute(PAD, 0.0).size(screen.size.cols as f32 * cw, screen.size.rows as f32 * ch);
     if let Some((x, y)) = screen.cursor {
@@ -199,7 +190,7 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
         if preedit.is_empty() {
             return at.w(1.0);
         }
-        at.fill(k.c.bg_base).child(text(preedit.clone()).font(f).color(ink).spans(vec![Span::new(0, preedit.len()).underline(ink)]))
+        at.fill(k.c.bg_base).child(text(preedit.clone()).font(cell.font).color(ink).spans(vec![Span::new(0, preedit.len()).underline(ink)]))
     });
     let (resize_id, key_id, wheel_id, drag_id, hover_id) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
     crate::keyboard::returning(el())
@@ -222,7 +213,7 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
             tx.live_only();
         })
         .on_wheel(move |s: &mut Comet, e, _| {
-            let (_, ch) = s.terminals.cell.unwrap_or((7.2, 15.0));
+            let ch = s.terminals.cell.height;
             s.terminals.wheel += e.dy;
             let lines = (s.terminals.wheel / ch).trunc();
             if lines != 0.0 {
@@ -236,11 +227,9 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
         .children(caret)
 }
 
-/// Notes which terminal has the keyboard, from `shell::poll`. True when that changed.
+/// Notes which terminal has the keyboard and how big a cell is, from `shell::poll`. True when that changed.
 pub fn poll(s: &mut Comet, tx: &Tx) -> bool {
-    let scale = Some(tx.scale());
-    let scaled = std::mem::replace(&mut s.terminals.scale, scale) != scale;
-    s.follow_focus(tx.focused()) | scaled
+    s.follow_focus(tx.focused()) | s.measure_cell(tx.scale())
 }
 
 #[cfg(test)]
@@ -250,7 +239,7 @@ mod tests {
     /// A Comet with one 20×5 terminal, "t", on 10×20 cells.
     pub fn comet(output: &[u8]) -> Comet {
         let mut s = Comet::default();
-        s.terminals.cell = Some((10.0, 20.0));
+        s.terminals.cell = CellSize { width: 10.0, height: 20.0, ..CellSize::default() };
         let mut screen = Screen::new(Size { cols: 20, rows: 5 });
         screen.feed(output);
         s.terminals.screens.insert("t".into(), screen);

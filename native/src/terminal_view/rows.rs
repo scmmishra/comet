@@ -1,7 +1,9 @@
 //! A screen's rows on Rune's grid.
 
+use super::Terminals;
+use super::cell::Cell;
 use super::lines::Cells;
-use super::{Terminals, font};
+use super::cell_art;
 use crate::terminal::{Paint, Pin, Row, Run, Screen, Style};
 use crate::theme::TerminalColors;
 use alacritty_terminal::vte::ansi::Rgb;
@@ -25,9 +27,7 @@ pub struct Look {
     pub colors: TerminalColors,
     /// The selection, over the cells' own backgrounds, faint enough to read the text through.
     pub tint: Color,
-    /// A cell's size, and the window's device pixels a point.
-    pub cell: (f32, f32),
-    pub scale: f32,
+    pub cell: Cell,
 }
 
 impl Look {
@@ -40,12 +40,27 @@ impl Look {
         }
     }
 
+    fn ground(&self, style: &Style) -> Color {
+        style.bg.map_or(self.colors.bg, |bg| self.color(bg))
+    }
+
     fn text(&self, style: &Style) -> Color {
         let color = match style.fg {
             Paint::Rgb(c) => rgb(c),
-            named => self.colors.readable(self.color(named), style.bg.map_or(self.colors.bg, |bg| self.color(bg))),
+            named => self.colors.readable(self.color(named), self.ground(style)),
         };
-        if style.dim { color.alpha(color.a * DIM) } else { color }
+        self.dimmed(color, style)
+    }
+
+    /// What a drawn character takes: the colour itself. It is no text to read, and a bar in two colours must keep
+    /// them apart.
+    fn art(&self, style: &Style) -> Color {
+        self.dimmed(self.color(style.fg), style)
+    }
+
+    /// Dim is a mix with the ground, not a transparent colour, which would show where two strokes cross.
+    fn dimmed(&self, color: Color, style: &Style) -> Color {
+        if style.dim { color.mix(self.ground(style), 1.0 - DIM) } else { color }
     }
 }
 
@@ -64,7 +79,6 @@ impl Terminals {
         let mut built = self.built.borrow_mut();
         let built = built.entry(id.to_owned()).or_default();
         built.truncate(screen.rows.len());
-        let f = font();
         screen
             .rows
             .iter()
@@ -74,7 +88,7 @@ impl Terminals {
                 match built.get(y) {
                     Some(b) if (b.version, b.selected, b.look) == (version, selected, look) => b.row.clone(),
                     _ => {
-                        let fresh = BuiltRow { version, selected, look, row: Rc::new(grid_row(row, selected, f, look)) };
+                        let fresh = BuiltRow { version, selected, look, row: Rc::new(grid_row(row, selected, look)) };
                         let out = fresh.row.clone();
                         if y < built.len() { built[y] = fresh } else { built.push(fresh) }
                         out
@@ -87,9 +101,9 @@ impl Terminals {
 
 /// One row for the grid: its text, the cells and the vectors over it, and its background runs with the selection
 /// over them.
-fn grid_row(row: &Row, selected: Option<(usize, usize)>, font: TextStyle, look: Look) -> GridRow {
-    let drawn = Drawn::of(row, font, look);
-    let mut g = GridRow::new(drawn.text, drawn.spans, font).wraps(row.wraps).shape(drawn.shape);
+fn grid_row(row: &Row, selected: Option<(usize, usize)>, look: Look) -> GridRow {
+    let drawn = Drawn::of(row, look);
+    let mut g = GridRow::new(drawn.text, drawn.spans, look.cell.font).wraps(row.wraps).shape(drawn.shape);
     for (start, end, color) in fills(row, selected, look) {
         g = g.fill(start, end, color);
     }
@@ -110,18 +124,18 @@ struct Drawn<'a> {
 }
 
 impl<'a> Drawn<'a> {
-    fn of(row: &'a Row, font: TextStyle, look: Look) -> Drawn<'a> {
+    fn of(row: &'a Row, look: Look) -> Drawn<'a> {
         let mut drawn = Drawn { text: String::with_capacity(row.text.len()), ..Drawn::default() };
         let cols = row.runs.last().map_or(0, |run| run.col + run.cols);
         let mut pins = row.pins.iter().peekable();
         for run in &row.runs {
-            drawn.run(row, run, cols, &mut pins, font, look);
+            drawn.run(row, run, cols, &mut pins, look);
         }
         drawn
     }
 
-    fn run(&mut self, row: &'a Row, run: &Run, row_cols: usize, pins: &mut Peekable<Iter<'a, Pin>>, font: TextStyle, look: Look) {
-        let (color, style) = (look.text(&run.style), &run.style);
+    fn run(&mut self, row: &'a Row, run: &Run, row_cols: usize, pins: &mut Peekable<Iter<'a, Pin>>, look: Look) {
+        let (color, art, style) = (look.text(&run.style), look.art(&run.style), &run.style);
         let (from, mut col, mut at) = (self.text.len(), run.col, run.start);
         while at < run.end {
             let pin = pins.next_if(|pin| pin.start == at);
@@ -132,14 +146,18 @@ impl<'a> Drawn<'a> {
             let at_the_edge = col == 0 || col + cols == row_cols;
             if pin.is_some() || (at_the_edge && glyph != " ") {
                 self.text.extend(std::iter::repeat_n(' ', cols));
-                self.cells.push((col, cols, glyph, cell_font(style, font), color));
+                let mut chars = glyph.chars();
+                let alone = chars.next().filter(|_| chars.next().is_none());
+                if !alone.is_some_and(|c| cell_art::draw(&mut self.shape, c, col, look.cell, art)) {
+                    self.cells.push((col, cols, glyph, cell_font(style, look.cell.font), color));
+                }
             } else {
                 self.text.push_str(glyph);
             }
             (at, col) = (end, col + cols);
         }
         self.spans.push(Span { weight: style.bold.then_some(BOLD), italic: style.italic, ..Span::new(from, self.text.len()).color(color) });
-        let place = Cells { col: run.col, cols: run.cols, cell: look.cell, scale: look.scale };
+        let place = Cells { col: run.col, cols: run.cols, cell: look.cell };
         if let Some(kind) = style.underline {
             self.shape = place.underline(std::mem::take(&mut self.shape), kind, style.underline_color.map_or(color, |c| look.color(c)));
         }
@@ -168,7 +186,7 @@ mod tests {
     use crate::terminal::{Spot, Underline};
 
     fn look(dark: bool) -> Look {
-        Look { colors: crate::theme::terminal_colors(dark), tint: Color { r: 0.0, g: 0.0, b: 1.0, a: 0.1 }, cell: (10.0, 20.0), scale: 2.0 }
+        Look { colors: crate::theme::terminal_colors(dark), tint: Color { r: 0.0, g: 0.0, b: 1.0, a: 0.1 }, cell: Cell { width: 10.0, height: 20.0, scale: 2.0, ..Cell::default() } }
     }
 
     fn row(output: &str) -> Row {
@@ -201,7 +219,7 @@ mod tests {
         assert!(!hidden.text.contains("secret"), "hidden text does not draw");
         assert_eq!((hidden.runs[0].style.underline, hidden.runs[0].style.strike, hidden.runs[0].style.bg), (None, false, Some(Paint::Named(1))));
         let dim = Style { dim: true, ..style_of("x") };
-        assert!(look(true).text(&dim).a < look(true).colors.fg.a);
+        assert!(look(true).text(&dim).luminance() < look(true).colors.fg.luminance());
     }
 
     #[test]
@@ -217,7 +235,7 @@ mod tests {
     fn the_first_and_last_columns_are_pinned_out_of_the_row_s_clip() {
         let shown = |output: &str| {
             let row = row(output);
-            let drawn = Drawn::of(&row, font(), look(true));
+            let drawn = Drawn::of(&row, look(true));
             (drawn.text, drawn.cells.iter().map(|c| (c.0, c.2.to_owned())).collect::<Vec<_>>())
         };
         assert_eq!(shown("abcdefghijklmnopqrst"), (" bcdefghijklmnopqrs ".to_owned(), vec![(0, "a".to_owned()), (19, "t".to_owned())]));
@@ -228,7 +246,7 @@ mod tests {
     fn a_wide_character_keeps_its_weight_and_slant() {
         let wide = row("\x1b[1;3m\u{65e5}x");
         assert_eq!(wide.pins.len(), 1);
-        let font = cell_font(&wide.runs[0].style, font());
+        let font = cell_font(&wide.runs[0].style, look(true).cell.font);
         assert!(font.weight == BOLD && font.italic);
     }
 

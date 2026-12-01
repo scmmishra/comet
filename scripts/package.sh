@@ -27,6 +27,8 @@ cp dist/stage/bun "$app/Contents/Resources/bun"
 mkdir -p "$app/Contents/Resources/bin"
 cp bin/comet "$app/Contents/Resources/bin/comet"
 
+cp THIRD_PARTY_NOTICES.md "$app/Contents/Resources/THIRD_PARTY_NOTICES.md"
+
 # Comet.icon gives macOS 26 a light and a dark icon, and actool renders an .icns from it for older macOS.
 icons="$(mktemp -d)"
 trap 'rm -rf "$icons"' EXIT
