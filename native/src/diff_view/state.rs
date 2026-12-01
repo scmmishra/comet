@@ -175,6 +175,9 @@ const CHUNK: u32 = 128;
 /// [`DiffView`](super::DiffView) draws it.
 pub struct DiffState {
     files: Vec<FileDiff>,
+    /// Per file, what its rows' keys start with. Comet's change: it goes by the file's path, not its place, so a
+    /// row keeps its key when the files are read again and one came or went before it.
+    ids: Vec<u64>,
     /// The first file of each section, in order. A diff without sections has none.
     sections: Vec<u32>,
     ui: Vec<FileUi>,
@@ -228,6 +231,7 @@ impl DiffState {
     pub fn new(files: Vec<FileDiff>) -> DiffState {
         let mut s = DiffState {
             files: Vec::new(),
+            ids: Vec::new(),
             sections: Vec::new(),
             ui: Vec::new(),
             mode: DiffMode::Unified,
@@ -278,6 +282,7 @@ impl DiffState {
         self.gaps = files.iter().map(gaps).collect();
         self.digits = files.iter().map(|f| f.last_line().max(1).ilog10() + 1).map(|d| d.max(3)).collect();
         self.columns = files.iter().map(FileDiff::columns).max().unwrap_or(0);
+        self.ids = ids(&files);
         self.files = files;
         // Sections name files by their place, so they describe only the files they came with.
         self.sections.clear();
@@ -288,6 +293,40 @@ impl DiffState {
         self.visible_rows = 0..0;
         self.index_annotations();
         self.rebuild();
+    }
+
+    /// Comet's change: shows `files`, the same changes read again. A file that was there keeps its fold, and the
+    /// view keeps its place. A new one starts `collapsed` or not.
+    pub fn update_files(&mut self, files: Vec<FileDiff>, collapsed: bool) {
+        let folds: HashMap<u64, bool> = self.ids.iter().zip(&self.ui).map(|(&id, ui)| (id, ui.collapsed)).collect();
+        let place = self.place();
+        self.set_files(files);
+        for (id, ui) in self.ids.iter().zip(&mut self.ui) {
+            ui.collapsed = folds.get(id).copied().unwrap_or(collapsed);
+        }
+        self.rebuild();
+        self.set_place(place);
+    }
+
+    /// The keys of the rows on screen, from the top.
+    fn place(&self) -> Vec<String> {
+        self.keys.get(self.visible_rows.clone()).unwrap_or_default().to_vec()
+    }
+
+    /// Takes the first row of `place` that is still there as the one at the top.
+    fn set_place(&mut self, place: Vec<String>) {
+        let Some(start) = place.iter().find_map(|key| self.keys.iter().position(|k| k == key)) else { return };
+        self.visible_rows = start..(start + place.len()).min(self.rows.len());
+        self.visible = self.rows[start].file();
+    }
+
+    /// Comet's change: scrolls the view, keyed `view`, to the row that was at the top when it last drew, as it
+    /// draws again.
+    pub(crate) fn return_to_place(&self, view: &str, tx: &mut Tx) {
+        match self.keys.get(self.visible_rows.start) {
+            Some(key) if self.visible_rows.start > 0 => tx.scroll_key_to(format!("{view}/scroll/rows/{key}"), 0.0),
+            _ => tx.live_only(),
+        }
     }
 
     pub fn files(&self) -> &[FileDiff] {
@@ -842,21 +881,22 @@ impl DiffState {
     /// A row's key: the same for an unchanged or removed line in both modes, so switching
     /// moves it rather than replacing it.
     fn key_of(&self, r: Row) -> String {
+        let f = self.ids[r.file()];
         match r {
             Row::Section { s, .. } => format!("ds{s}"),
-            Row::File(f) => format!("df{f}"),
-            Row::Note(f) => format!("df{f}.note"),
-            Row::Gap { f, gap } => format!("df{f}.g{gap}"),
-            Row::Ctx { f, old, .. } => format!("df{f}.c{old}"),
-            Row::Line { f, h, i } => {
-                let l = &self.files[f as usize].hunks[h as usize].lines[i as usize];
+            Row::File(_) => format!("df{f:x}"),
+            Row::Note(_) => format!("df{f:x}.note"),
+            Row::Gap { gap, .. } => format!("df{f:x}.g{gap}"),
+            Row::Ctx { old, .. } => format!("df{f:x}.c{old}"),
+            Row::Line { f: file, h, i } => {
+                let l = &self.files[file as usize].hunks[h as usize].lines[i as usize];
                 match l.kind {
-                    LineKind::Context => format!("df{f}.c{}", l.old.unwrap_or(0)),
-                    LineKind::Removed => format!("df{f}.o{}", l.old.unwrap_or(0)),
-                    LineKind::Added => format!("df{f}.n{}", l.new.unwrap_or(0)),
+                    LineKind::Context => format!("df{f:x}.c{}", l.old.unwrap_or(0)),
+                    LineKind::Removed => format!("df{f:x}.o{}", l.old.unwrap_or(0)),
+                    LineKind::Added => format!("df{f:x}.n{}", l.new.unwrap_or(0)),
                 }
             }
-            Row::Pair { f, h, del, .. } => format!("df{f}.o{}", self.files[f as usize].hunks[h as usize].lines[del as usize].old.unwrap_or(0)),
+            Row::Pair { f: file, h, del, .. } => format!("df{f:x}.o{}", self.files[file as usize].hunks[h as usize].lines[del as usize].old.unwrap_or(0)),
         }
     }
 
@@ -869,6 +909,21 @@ impl DiffState {
     pub(crate) fn columns(&self) -> u32 {
         self.columns
     }
+}
+
+/// A number for each file that its path gives it. A path listed twice, as for a file that became a link, gives two.
+fn ids(files: &[FileDiff]) -> Vec<u64> {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    let hasher = BuildHasherDefault::<DefaultHasher>::default();
+    let mut seen: HashMap<&str, u32> = HashMap::new();
+    files
+        .iter()
+        .map(|f| {
+            let times = seen.entry(f.path()).or_default();
+            *times += 1;
+            hasher.hash_one((f.path(), *times))
+        })
+        .collect()
 }
 
 /// The unchanged ranges before each hunk of `f` and after its last.

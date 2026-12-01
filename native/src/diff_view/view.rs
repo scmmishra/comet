@@ -205,7 +205,8 @@ impl<S: 'static> DiffView<S> {
         let scroll = if wrap { scroll } else { scroll.scroll_xy() };
         let scroll = scroll.child(list);
         // Code reads left to right in any window: gutters at the left, old before new.
-        let mut root = col().key(key).dir(rune::Direction::Ltr).w_full().grow(1.0).min_h(0.0).fill(v.look.bg).child(scroll);
+        let (mounted, view_key) = (v.d.get.clone(), key.clone());
+        let mut root = col().key(key).on_mount(move |s: &mut S, tx: &mut Tx| mounted(s).return_to_place(&view_key, tx)).dir(rune::Direction::Ltr).w_full().grow(1.0).min_h(0.0).fill(v.look.bg).child(scroll);
         if let Some(f) = st.sticky() {
             root = root.child(v.file_header(s, st, f, true).key("sticky").absolute(0.0, 0.0).w_full());
         }

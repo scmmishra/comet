@@ -164,11 +164,23 @@ impl Comet {
         if Comet::scope(info) != scope {
             return;
         }
-        let diff = self.panel.diff_state(files.iter().flat_map(|f| parse(&f.patch)).collect());
         if let Some(revealing) = self.panel.revealing.as_mut().filter(|r| r.tab == tab && r.scope == scope) {
             revealing.read = true;
         }
-        self.panel.reviews.insert(tab, Review { scope, files, diff });
+        let diffs = |files: &[FileChange]| files.iter().flat_map(|f| parse(&f.patch)).collect::<Vec<_>>();
+        match self.panel.reviews.get_mut(&tab).filter(|r| r.scope == scope) {
+            Some(review) if review.files == files => {}
+            Some(review) => {
+                let diffs = diffs(&files);
+                let collapsed = starts_folded(&diffs);
+                review.diff.update_files(diffs, collapsed);
+                review.files = files;
+            }
+            None => {
+                let diff = self.panel.diff_state(diffs(&files));
+                self.panel.reviews.insert(tab, Review { scope, files, diff });
+            }
+        }
     }
 
     pub fn take_file(&mut self, project: String, path: String, file: FileView) {
@@ -331,15 +343,21 @@ impl Panel {
 
     /// The state a diff view draws `diffs` from. Past OPEN_FILE_LIMIT files, every file starts folded.
     pub fn diff_state(&self, diffs: Vec<FileDiff>) -> DiffState {
+        let folded = starts_folded(&diffs);
         let mut diff = DiffState::new(diffs);
         diff.set_mode(self.diff_mode());
-        if diff.files().len() > OPEN_FILE_LIMIT {
+        if folded {
             for i in 0..diff.files().len() {
                 diff.set_collapsed(i, true);
             }
         }
         diff
     }
+}
+
+/// Whether the files of a diff start folded.
+fn starts_folded(diffs: &[FileDiff]) -> bool {
+    diffs.len() > OPEN_FILE_LIMIT
 }
 
 /// The toggle in the top corner, which opens and closes the pane. Its glyph's right side is tinted while closed and filled while open.
@@ -862,6 +880,67 @@ mod tests {
         let widths = crate::shell::select_label_widths(s, "review-scope");
         assert_eq!(widths.len(), SCOPES.len());
         assert!(widths.iter().all(|w| *w > 0.0), "each scope's label draws: {widths:?}");
+    }
+
+    /// The thread's changes to `paths`, each of `lines` new lines.
+    fn changes(paths: &[&str], lines: usize) -> Event {
+        let patch = |p: &str| format!("--- a/{p}\n+++ b/{p}\n@@ -1 +1,{} @@\n one\n{}", lines + 1, "+two\n".repeat(lines));
+        let files: Vec<_> = paths.iter().map(|p| serde_json::json!({ "path": p, "status": "modified", "additions": lines, "deletions": 0, "patch": patch(p) })).collect();
+        Event::Message(serde_json::from_value(serde_json::json!({ "type": "review", "tabId": "t", "scope": "thread", "files": files })).unwrap())
+    }
+
+    #[test]
+    fn review_keeps_its_folds_when_it_reads_the_changes_again() {
+        let mut s = comet();
+        s.toggle_panel();
+        let folded = |s: &Comet| -> Vec<(String, bool)> {
+            let diff = &s.panel.reviews["t"].diff;
+            diff.files().iter().enumerate().map(|(i, f)| (f.path().to_owned(), diff.collapsed(i))).collect()
+        };
+        s.receive(changes(&["a", "b"], 1)).unwrap();
+        s.panel.reviews.get_mut("t").unwrap().diff.set_collapsed(1, true);
+        s.receive(changes(&["a", "b"], 1)).unwrap();
+        s.receive(changes(&["0", "a", "b"], 2)).unwrap();
+        assert_eq!(folded(&s), [("0".into(), false), ("a".into(), false), ("b".into(), true)], "a file whose patch changed keeps its fold by path");
+        let many = ["0", "1", "2", "3", "4", "5", "6", "a", "b"];
+        s.receive(changes(&many, 2)).unwrap();
+        let open: Vec<String> = folded(&s).into_iter().filter(|f| !f.1).map(|f| f.0).collect();
+        assert_eq!(open, ["0", "a"], "files new to a large change start folded, and the others stay");
+    }
+
+    #[test]
+    fn review_keeps_its_place_over_a_read_and_a_tab_switch() {
+        use crate::keyboard::tests::{get, settle, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_review("t", "thread"));
+        get(&mut rt, changes(&["b", "c"], 100));
+        let (x, y) = rt.find("review-t").unwrap();
+        rt.wheel(x, y, -1230.0);
+        settle(&mut rt);
+        let top = |rt: &rune::Runtime<Comet>| {
+            let shown = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("df")));
+            let view = rt.presented("review-t").unwrap().0[1];
+            shown.filter(|e| e.rect[1] + e.rect[3] > view + 1.0).min_by(|a, b| a.rect[1].total_cmp(&b.rect[1])).map(|e| (e.key.unwrap(), e.rect[1] - view)).unwrap()
+        };
+        let (row, at) = top(&rt);
+        get(&mut rt, changes(&["a", "b", "c"], 100));
+        assert_eq!(top(&rt).0, row, "a file that came before it moves nothing");
+        for _ in 0..4 {
+            rt.update(|s, _| s.edit(|w| w.show_tab("u")));
+            settle(&mut rt);
+            rt.update(|s, _| s.edit(|w| w.show_tab("t")));
+            for frame in 0..5 {
+                rt.frame(1.0 / 60.0);
+                let (now, y) = top(&rt);
+                assert!(now == row && (y - at).abs() <= 20.0, "frame {frame}: {now} at {y}, not {row} at {at}");
+            }
+        }
+        rt.update(|s, _| s.edit(|w| w.show_tab("u")));
+        settle(&mut rt);
+        get(&mut rt, changes(&["b", "c"], 100));
+        rt.update(|s, _| s.edit(|w| w.show_tab("t")));
+        settle(&mut rt);
+        assert_eq!(top(&rt).0, row, "and the place is kept over a read while another tab shows");
     }
 
     #[test]
