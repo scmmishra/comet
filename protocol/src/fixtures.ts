@@ -117,6 +117,8 @@ export const CORE_MESSAGES = [
   { type: "thread.branch", tabId: "tab-1", branch: "login" },
   { type: "thread.branch", tabId: "tab-2" },
   { type: "session.unsent", tabId: "tab-2", text: "Add tests for the login form", images: [], newWorktree: true },
+  { type: "worktree.losses", tabId: "tab-2", uncommitted: 3, ignored: true },
+  { type: "worktree.losses", tabId: "tab-2", ignored: false },
   { type: "worktree.removed", tabId: "tab-2" },
   { type: "tab.moved", tabId: "tab-1", project: "/Users/me/.comet/worktrees/web/fix-login" },
   {
@@ -285,6 +287,7 @@ export const CLIENT_MESSAGES = [
   { type: "session.forceStop", tabId: "tab-1" },
   { type: "branch.restore", tabId: "tab-1" },
   { type: "tab.move", tabId: "tab-2", project: "/Users/me/code/api" },
+  { type: "worktree.check", tabId: "tab-2" },
   { type: "worktree.remove", tabId: "tab-2" },
   { type: "permission.answer", tabId: "tab-1", requestId: "r1", answer: "allow-session" },
   { type: "question.answer", tabId: "tab-1", requestId: "r2", answers: { "Which form?": "Login" } },

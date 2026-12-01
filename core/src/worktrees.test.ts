@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { gitRepo, tempFolder, useTempHome } from "./test-support"
-import { createWorktree, listWorktrees, mainCheckout, matchingFolder, removeWorktree, samePath, slug } from "./worktrees"
+import { createWorktree, listWorktrees, mainCheckout, matchingFolder, removeWorktree, samePath, slug, worktreeLosses } from "./worktrees"
 
 useTempHome()
 process.env.HOME = tempFolder("user")
@@ -131,6 +131,57 @@ test("a removal deletes links, never what they lead to", async () => {
   await removeWorktree(alias)
   expect(existsSync(worktree)).toBe(false)
   expect(readFileSync(join(outside, "keep.txt"), "utf8")).toBe("keep\n")
+})
+
+test("counts what a removal loses in the whole checkout, and says when ignored files go too", async () => {
+  const { repo, worktree } = repoWithWorktree()
+  expect(await worktreeLosses(worktree)).toEqual({ uncommitted: 0, ignored: false })
+  // The tab may work in a subfolder, and a user may have set status to hide new files.
+  repo.git("config", "status.showUntrackedFiles", "no")
+  writeFileSync(join(worktree, "new.txt"), "new\n")
+  mkdirSync(join(worktree, "folder"))
+  for (const name of ["one.txt", "tw\no.txt"]) writeFileSync(join(worktree, "folder", name), "new\n")
+  Bun.spawnSync(["git", "init", "-q", join(worktree, "nested")])
+  expect(await worktreeLosses(join(worktree, "app"))).toEqual({ uncommitted: 4, ignored: false })
+  Bun.spawnSync(["git", "update-index", "--skip-worktree", "app/a.ts"], { cwd: worktree })
+  writeFileSync(join(worktree, "app", "a.ts"), "edited\n")
+  writeFileSync(join(repo.dir, ".git", "info", "exclude"), ".env.local\n")
+  writeFileSync(join(worktree, ".env.local"), "key\n")
+  expect(await worktreeLosses(worktree)).toEqual({ uncommitted: 5, ignored: true })
+})
+
+test("does not walk an ignored folder to count what a removal loses", async () => {
+  const { worktree } = repoWithWorktree()
+  writeFileSync(join(worktree, ".gitignore"), "node_modules\n")
+  const inside = join(worktree, "node_modules", "pkg")
+  mkdirSync(inside, { recursive: true })
+  const log = join(tempFolder("trace"), "perf")
+  process.env.GIT_TRACE2_PERF = log
+  try {
+    expect(await worktreeLosses(worktree)).toEqual({ uncommitted: 1, ignored: true })
+  } finally {
+    delete process.env.GIT_TRACE2_PERF
+  }
+  // Git visited the root and app, and neither node_modules nor pkg.
+  expect(readFileSync(log, "utf8")).toMatch(/directories-visited:2\b/)
+})
+
+test("has no count of what a removal loses when Git cannot say", async () => {
+  const { repo, worktree } = repoWithWorktree()
+  writeFileSync(join(repo.dir, ".git", "worktrees", "side", "index"), "not an index")
+  expect(await worktreeLosses(worktree)).toEqual({ ignored: false })
+})
+
+test("removes no worktree that holds another checkout", async () => {
+  const { repo, worktree } = repoWithWorktree()
+  writeFileSync(join(repo.dir, ".git", "info", "exclude"), ".claude\n")
+  const inner = join(worktree, ".claude", "worktrees", "in")
+  repo.git("worktree", "add", "-q", "-b", "in", inner)
+  await expect(removeWorktree(worktree)).rejects.toThrow(inner)
+  expect(existsSync(join(inner, "app", "a.ts"))).toBe(true)
+  repo.git("worktree", "remove", inner)
+  await removeWorktree(worktree)
+  expect(existsSync(worktree)).toBe(false)
 })
 
 test("removes no locked worktree, no copy of one and no folder Git does not list", async () => {

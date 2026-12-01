@@ -63,11 +63,19 @@ async function userIndex(dir: string): Promise<string | undefined> {
   return inWorkTree === "true" && index ? index : undefined
 }
 
+/** The project's folder as it is now. `index` is the user's. It throws with Git's message when Git fails. */
+function takeSnapshot(dir: string, index: string): Promise<Snapshot> {
+  return withIndexCopy(dir, index, async (env) => {
+    const skipped = await addAll(dir, env)
+    return { tree: (await git(dir, ["write-tree"], { env })).trim(), skipped }
+  })
+}
+
 /**
- * The project's folder as it is now, built from a copy of `original`, the user's index as Git names it from
- * `dir`. It throws with Git's message when Git fails.
+ * Runs `work` with the environment that gives Git a copy of `original`, the user's index as Git names it
+ * from `dir`. In the copy, no bit hides a file's edits.
  */
-async function takeSnapshot(dir: string, original: string): Promise<Snapshot> {
+async function withIndexCopy<T>(dir: string, original: string, work: (env: Record<string, string>) => Promise<T>): Promise<T> {
   const scratch = mkdtempSync(join(tmpdir(), "comet-index-"))
   const index = join(scratch, "index")
   const env = { GIT_INDEX_FILE: index }
@@ -89,8 +97,7 @@ async function takeSnapshot(dir: string, original: string): Promise<Snapshot> {
     }
     // A copy that keeps its bits still snapshots every other file, so a failure here is not a reason to start empty.
     if (copied) await unhide(dir, env).catch(() => undefined)
-    const skipped = await addAll(dir, env)
-    return { tree: (await git(dir, ["write-tree"], { env })).trim(), skipped }
+    return await work(env)
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
@@ -286,6 +293,22 @@ export async function uncommittedCounts(dir: string): Promise<{ files: number; a
   if (!base || !current) return undefined
   const entries = base === current.tree ? [] : await diffEntries(dir, base, current.tree, current.skipped)
   return { files: entries.length, additions: entries.reduce((sum, entry) => sum + entry.additions, 0), deletions: entries.reduce((sum, entry) => sum + entry.deletions, 0) }
+}
+
+/**
+ * How many files in `root`, the root of a checkout, have uncommitted work, new files included, and whether
+ * files are there that Git ignores. A folder Git ignores is not read. It throws when Git fails.
+ */
+export async function uncommittedWork(root: string): Promise<{ files: number; ignored: boolean }> {
+  const index = await userIndex(root)
+  if (index === undefined) throw new Error(`Git has no working tree at ${root}.`)
+  const listed = await withIndexCopy(root, index, (env) =>
+    // With renames off, each file is one entry.
+    git(root, ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none"], { env }),
+  )
+  const entries = listed.split("\0").filter(Boolean)
+  const files = entries.filter((entry) => !entry.startsWith("!!")).length
+  return { files, ignored: files < entries.length }
 }
 
 /** A file's change between two trees, with the path it had before when Git saw it renamed. */

@@ -940,6 +940,16 @@ pub enum CoreMessage {
     /// A message that did not go out. With `new_worktree`, sending it again asks for a worktree again.
     #[serde(rename = "session.unsent", rename_all = "camelCase")]
     SessionUnsent { tab_id: String, text: String, images: Vec<ImageAttachment>, new_worktree: bool },
+    /// What removing the worktree a tab works in would lose. With no count, Git could not say.
+    #[serde(rename = "worktree.losses", rename_all = "camelCase")]
+    WorktreeLosses {
+        tab_id: String,
+        /// How many files in all of the worktree have uncommitted work.
+        #[serde(default)]
+        uncommitted: Option<usize>,
+        /// Whether files that Git ignores go too.
+        ignored: bool,
+    },
     /// The worktree a tab worked in is gone, so the tab closes.
     #[serde(rename = "worktree.removed", rename_all = "camelCase")]
     WorktreeRemoved { tab_id: String },
@@ -1105,6 +1115,9 @@ pub enum ClientMessage {
     /// Moves a tab whose thread has not started into another folder. The core answers with `tab.moved`.
     #[serde(rename = "tab.move", rename_all = "camelCase")]
     TabMove { tab_id: String, project: String },
+    /// Asks what removing the worktree a tab works in would lose. The core answers with `worktree.losses`.
+    #[serde(rename = "worktree.check", rename_all = "camelCase")]
+    WorktreeCheck { tab_id: String },
     /// Removes the worktree a tab works in, with what is uncommitted in it. The core answers with `worktree.removed`.
     #[serde(rename = "worktree.remove", rename_all = "camelCase")]
     WorktreeRemove { tab_id: String },
@@ -1363,6 +1376,7 @@ mod tests {
             ClientMessage::SessionForceStop { tab_id: "tab-1".into() },
             ClientMessage::BranchRestore { tab_id: "tab-1".into() },
             ClientMessage::TabMove { tab_id: "tab-2".into(), project: "/Users/me/code/api".into() },
+            ClientMessage::WorktreeCheck { tab_id: "tab-2".into() },
             ClientMessage::WorktreeRemove { tab_id: "tab-2".into() },
             ClientMessage::PermissionAnswer { tab_id: "tab-1".into(), request_id: "r1".into(), answer: "allow-session".into() },
             ClientMessage::QuestionAnswer { tab_id: "tab-1".into(), request_id: "r2".into(), answers: Some([("Which form?".to_owned(), "Login".to_owned())].into()) },

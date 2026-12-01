@@ -1598,3 +1598,19 @@ test("a worktree that cannot be removed keeps its tab's agent, and one that can 
     process.env.HOME = home
   }
 })
+
+test("says what removing a tab's worktree would lose, and refuses while another tab works inside it", async () => {
+  const { worktree, window, tabIn } = openInRepo()
+  writeFileSync(join(worktree, "new.txt"), "new\n")
+  // A repo of its own inside the worktree, which another tab works in.
+  const nested = join(worktree, "nested")
+  Bun.spawnSync(["git", "init", "-q", nested])
+  await saveTabs(window, [{ ...tabIn(worktree), id: "b" }, { ...tabIn(nested), id: "c" }], "b")
+  for (const type of ["worktree.check", "worktree.remove"] as const) await expect(ask(window, { type, tabId: "b" })).rejects.toThrow(`Close the other tabs in this worktree first. One works in ${nested}.`)
+  await saveTabs(window, [{ ...tabIn(worktree), id: "b" }], "b")
+  expect(await ask(window, { type: "worktree.check", tabId: "b" })).toEqual([{ type: "worktree.losses", tabId: "b", uncommitted: 2, ignored: false }])
+  expect(existsSync(worktree)).toBe(true)
+  await saveTabs(window, [{ ...tabIn(worktree), id: "b" }, { ...tabIn(tempFolder("other")), id: "d" }], "b")
+  await ask(window, { type: "worktree.remove", tabId: "b" })
+  expect(existsSync(worktree)).toBe(false)
+})

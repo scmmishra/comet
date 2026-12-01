@@ -1020,6 +1020,8 @@ export type ClientMessage =
    * checkout of its repo. The core answers with `tab.moved`.
    */
   | { readonly type: "tab.move"; readonly tabId: string; readonly project: string }
+  /** Asks what removing the worktree a tab works in would lose. The core answers with `worktree.losses`, or an error when the worktree cannot be removed. */
+  | { readonly type: "worktree.check"; readonly tabId: string }
   /** Removes the worktree a tab works in, with what is uncommitted in it. Its branch stays. The core answers with `worktree.removed`. */
   | { readonly type: "worktree.remove"; readonly tabId: string }
   /** Stops commands the agent left running in the background in a tab. */
@@ -1137,6 +1139,11 @@ export type CoreMessage =
   | { readonly type: "thread.branch"; readonly tabId: string; readonly branch?: string }
   /** A message that did not go out. The app puts it back in the composer. With `newWorktree`, sending it again asks for a worktree again. */
   | { readonly type: "session.unsent"; readonly tabId: string; readonly text: string; readonly images: readonly ImageAttachment[]; readonly newWorktree: boolean }
+  /**
+   * What removing the worktree a tab works in would lose: how many files in all of the worktree have
+   * uncommitted work, and whether files that Git ignores go too. No count means Git could not say.
+   */
+  | { readonly type: "worktree.losses"; readonly tabId: string; readonly uncommitted?: number; readonly ignored: boolean }
   /** The worktree a tab worked in is gone, so the tab closes. */
   | { readonly type: "worktree.removed"; readonly tabId: string }
   /** A tab moved to the folder `project`: as `tab.move` asked, into its new worktree, or with its thread into another checkout. */

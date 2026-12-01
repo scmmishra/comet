@@ -25,8 +25,34 @@ pub struct Worktrees {
     new: HashMap<String, NewWorktree>,
     /// Whether the start screen's checkout menu is open.
     menu: bool,
-    /// The tab whose worktree waits for the user to confirm its removal.
-    removing: Option<String>,
+    /// The tab whose Remove worktree was pressed, until the core says what a removal would lose.
+    checking: Option<String>,
+    /// The removal that waits for the user to confirm it.
+    removing: Option<Removal>,
+}
+
+/// A removal of the worktree a tab works in, and what would be lost with it, as the core just counted it.
+struct Removal {
+    tab: String,
+    /// How many files have uncommitted work. None when Git could not say.
+    uncommitted: Option<usize>,
+    /// Whether files that Git ignores go too.
+    ignored: bool,
+}
+
+impl Removal {
+    /// What the confirmation says will be lost, after a space. Empty when nothing is.
+    fn losses(&self) -> String {
+        let mut words = match self.uncommitted {
+            None => " Comet could not check what is uncommitted in it. All of it will be lost, files that Git ignores included.".to_owned(),
+            Some(0) => String::new(),
+            Some(files) => format!(" Uncommitted work in {} will be lost.", format::plural(files, "file")),
+        };
+        if self.ignored {
+            words.push_str(" Files that Git ignores, such as .env files, go too.");
+        }
+        words
+    }
 }
 
 impl Worktrees {
@@ -86,8 +112,21 @@ impl Comet {
     }
 
     fn remove_worktree(&mut self) {
-        if let Some(tab) = self.worktrees.removing.take() {
-            self.tell(ClientMessage::WorktreeRemove { tab_id: tab });
+        if let Some(removal) = self.worktrees.removing.take() {
+            self.tell(ClientMessage::WorktreeRemove { tab_id: removal.tab });
+        }
+    }
+
+    /// Remove worktree was pressed. The core counts what would be lost now, and its answer opens the confirmation.
+    fn check_worktree(&mut self, tab: String) {
+        self.worktrees.checking = Some(tab.clone());
+        self.tell(ClientMessage::WorktreeCheck { tab_id: tab });
+    }
+
+    /// The core said what a removal would lose. A tab the user has left asks nothing: its count would be old once they are back.
+    pub fn worktree_checked(&mut self, tab: String, uncommitted: Option<usize>, ignored: bool) {
+        if self.worktrees.checking.take_if(|checking| *checking == tab).is_some() && self.workspace.active_tab().is_some_and(|t| t.id == tab) {
+            self.worktrees.removing = Some(Removal { tab, uncommitted, ignored });
         }
     }
 }
@@ -150,7 +189,7 @@ pub fn space_line(space: &Space, tab: &str, k: &Kit) -> Option<El> {
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
         .label("Remove worktree")
-        .on_press(move |s: &mut Comet| s.worktrees.removing = Some(id.clone()))
+        .on_press(move |s: &mut Comet| s.check_worktree(id.clone()))
         .build(k)
         .key("remove-worktree");
     Some(
@@ -169,15 +208,10 @@ pub fn space_line(space: &Space, tab: &str, k: &Kit) -> Option<El> {
 
 /// The confirmation before a tab's worktree goes, with what is uncommitted in it.
 pub fn remove_dialog(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) {
-    if s.worktrees.removing.as_deref() != Some(tab.id.as_str()) {
-        return;
-    }
+    let Some(removal) = s.worktrees.removing.as_ref().filter(|r| r.tab == tab.id) else { return };
     let Some(space) = s.projects.get(&tab.project).and_then(|p| p.space.as_ref()) else { return };
     let mut words = format!("Comet deletes {} and closes this tab. The branch {} stays.", format::short_path(&space.root), space.branch);
-    if space.changes.files > 0 {
-        let files = if space.changes.files == 1 { "file".to_owned() } else { "files".to_owned() };
-        words.push_str(&format!(" The {} uncommitted {files} in it will be lost.", space.changes.files));
-    }
+    words.push_str(&removal.losses());
     let footer = row()
         .w_full()
         .gap(8.0)
@@ -316,10 +350,38 @@ mod tests {
     #[test]
     fn a_removed_worktree_closes_its_tab_once_confirmed() {
         let mut s = comet();
-        s.worktrees.removing = Some("t".into());
+        s.check_worktree("t".into());
+        assert_eq!(s.sent(), [serde_json::json!({ "type": "worktree.check", "tabId": "t" })]);
+        assert!(s.worktrees.removing.is_none(), "the core has not said what would be lost");
+        s.receive(Event::Message(CoreMessage::WorktreeLosses { tab_id: "t".into(), uncommitted: Some(2), ignored: false })).unwrap();
         s.remove_worktree();
         assert_eq!(s.sent(), [serde_json::json!({ "type": "worktree.remove", "tabId": "t" })]);
         s.receive(Event::Message(CoreMessage::WorktreeRemoved { tab_id: "t".into() })).unwrap();
         assert_eq!(s.workspace.tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["u"]);
+    }
+
+    #[test]
+    fn an_answer_opens_the_confirmation_only_for_the_tab_that_asked_while_it_is_in_front() {
+        let mut s = comet();
+        let answer = |tab: &str| Event::Message(CoreMessage::WorktreeLosses { tab_id: tab.into(), uncommitted: None, ignored: false });
+        s.receive(answer("t")).unwrap();
+        assert!(s.worktrees.removing.is_none(), "nothing asked");
+        s.check_worktree("t".into());
+        s.receive(answer("u")).unwrap();
+        assert!(s.worktrees.removing.is_none(), "another tab's answer");
+        s.receive(answer("t")).unwrap();
+        assert_eq!(s.worktrees.removing.take().map(|r| r.tab).as_deref(), Some("t"));
+        s.check_worktree("u".into());
+        s.receive(answer("u")).unwrap();
+        assert!(s.worktrees.removing.is_none(), "the tab is not in front");
+    }
+
+    #[test]
+    fn the_confirmation_says_what_is_lost_and_never_takes_unknown_for_nothing() {
+        let words = |uncommitted, ignored| Removal { tab: "t".into(), uncommitted, ignored }.losses();
+        assert_eq!(words(Some(0), false), "");
+        assert_eq!(words(Some(1), false), " Uncommitted work in 1 file will be lost.");
+        assert_eq!(words(Some(2), true), " Uncommitted work in 2 files will be lost. Files that Git ignores, such as .env files, go too.");
+        assert!(words(None, false).contains("could not check"));
     }
 }

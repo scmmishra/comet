@@ -2,6 +2,7 @@ import type { Worktree } from "@comet/protocol"
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, statSync } from "node:fs"
 import { readdir, rm, rmdir, writeFile } from "node:fs/promises"
 import { basename, dirname, join, relative, resolve } from "node:path"
+import { uncommittedWork } from "./checkpoints"
 import { cometHome } from "./data-files"
 import { errorMessage } from "./errors"
 import { CHECKOUT_TIMEOUT_MS, git } from "./git"
@@ -145,10 +146,25 @@ async function isComplete(root: string, path: string, branch: string): Promise<b
   }
 }
 
-/** Whether two folders are in one checkout. */
-export function sameCheckout(a: string, b: string): boolean {
-  const [one, two] = [checkoutRoot(a), checkoutRoot(b)]
-  return !!one && !!two && samePath(one, two)
+/** Whether `dir` is `folder` or in it. A `dir` that is gone counts by its path. */
+export function isInside(folder: string, dir: string): boolean {
+  for (let at = real(resolve(dir)); ; at = dirname(at)) {
+    if (samePath(at, folder)) return true
+    if (dirname(at) === at) return false
+  }
+}
+
+/**
+ * What removing the worktree `dir` is in would delete for good: how many files in all of the worktree have
+ * uncommitted work, or no count when Git cannot say, and whether files that Git ignores go too.
+ */
+export async function worktreeLosses(dir: string): Promise<{ readonly uncommitted?: number; readonly ignored: boolean }> {
+  try {
+    const { files, ignored } = await uncommittedWork(checkoutRoot(dir) ?? dir)
+    return { uncommitted: files, ignored }
+  } catch {
+    return { ignored: false }
+  }
 }
 
 /** A worktree Comet may delete, by the path of its folder with no links in it. `main` is its repo's main checkout. */
@@ -157,7 +173,7 @@ interface Removable {
   readonly main: string
 }
 
-/** The worktree `dir` is in. It throws, with why, when Comet must not delete it: it is a main checkout, Git does not list it or it is locked. */
+/** The worktree `dir` is in. It throws, with why, when Comet must not delete it: it is a main checkout, Git does not list it, it is locked or another checkout is inside it. */
 export async function requireRemovable(dir: string): Promise<Removable> {
   const root = checkoutRoot(dir)
   if (!root || mainCheckout(root) === root) throw new Error("This is the repo's main checkout, not a worktree.")
@@ -166,6 +182,8 @@ export async function requireRemovable(dir: string): Promise<Removable> {
   // A copy of a worktree's folder still names the worktree it was copied from.
   if (!main || !worktree || !lstatSync(join(root, ".git")).isFile()) throw new Error(`Git does not list ${root} as a worktree, so Comet does not delete it.`)
   if (worktree.locked) throw new Error(`The worktree at ${root} is locked. Run git worktree unlock first.`)
+  const inside = [main, ...linked].find((checkout) => checkout !== worktree && existsSync(checkout.path) && isInside(root, checkout.path))
+  if (inside) throw new Error(`Another checkout is inside this worktree, at ${inside.path}. Remove that one first.`)
   return { root: realpathSync(root), main: main.path }
 }
 
