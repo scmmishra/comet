@@ -6,6 +6,7 @@ mod keys;
 mod mouse;
 mod paste;
 mod rows;
+mod sync;
 
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -16,6 +17,7 @@ use alacritty_terminal::term::{Config, Term, TermMode, viewport_to_point};
 use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, NamedColor, Processor, Rgb};
 use crate::theme::TerminalColors;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 pub use colors::Paint;
 pub use keys::key_bytes;
@@ -70,7 +72,7 @@ impl EventListener for Asked {
 
 pub struct Screen {
     term: Term<Asked>,
-    parser: Processor,
+    parser: Processor<sync::Sync>,
     asked: Asked,
     host: Host,
     pub rows: Vec<Row>,
@@ -130,11 +132,29 @@ impl Screen {
         // it is answered before what follows is read.
         for part in bytes.split_inclusive(|byte| matches!(byte, b'\x07' | b'\\')) {
             self.parser.advance(&mut self.term, part);
-            let asked = std::mem::take(&mut *self.asked.0.lock().unwrap());
-            replies.extend(asked.into_iter().filter_map(|event| self.reply(event)));
+            replies += &self.replies();
         }
         self.refresh();
         replies
+    }
+
+    /// The synchronized update a program has open: which one it is, and how long it may stay open.
+    pub fn open_update(&self) -> Option<(u64, Duration)> {
+        let sync = self.parser.sync_timeout();
+        sync.allowed.map(|allowed| (sync.opened, allowed))
+    }
+
+    /// Ends a synchronized update the program left open, and shows what it held back. Returns the replies, as `feed`
+    /// does.
+    pub fn end_update(&mut self) -> String {
+        self.parser.stop_sync(&mut self.term);
+        self.refresh();
+        self.replies()
+    }
+
+    fn replies(&mut self) -> String {
+        let asked = std::mem::take(&mut *self.asked.0.lock().unwrap());
+        asked.into_iter().filter_map(|event| self.reply(event)).collect()
     }
 
     fn reply(&self, event: TermEvent) -> Option<String> {

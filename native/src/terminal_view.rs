@@ -44,6 +44,8 @@ pub struct Terminals {
     measured: Option<(f32, u64)>,
     /// The room each terminal was last laid out in. A layout that stays as it was is not told again.
     areas: HashMap<String, (f32, f32)>,
+    /// The synchronized update each terminal has open, and when it ends by itself.
+    updates: HashMap<String, (u64, f64)>,
     blink: cursor::Blink,
     /// The appearance the last terminal drew in. Only the view knows what Auto comes to.
     drawn_dark: Cell<Option<bool>>,
@@ -97,6 +99,7 @@ impl Terminals {
         self.screens.retain(|id, _| listed(id));
         self.opened.retain(listed);
         self.areas.retain(|id, _| listed(id));
+        self.updates.retain(|id, _| listed(id));
         self.asked.take_if(|asked| !listed(&asked.id));
         self.built.get_mut().retain(|id, _| listed(id));
     }
@@ -126,13 +129,45 @@ impl Comet {
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
         screen.set_host(host);
         let reply = screen.feed(data.as_bytes());
-        if !reply.is_empty() {
-            self.tell(ClientMessage::TerminalInput { id: id.to_owned(), data: reply });
+        self.reply_to_program(id, reply);
+    }
+
+    fn reply_to_program(&mut self, id: &str, data: String) {
+        if !data.is_empty() {
+            self.tell(ClientMessage::TerminalInput { id: id.to_owned(), data });
         }
+    }
+
+    /// Ends the synchronized updates that stayed open for too long, and asks to be woken for the next one's end.
+    /// True when one ended.
+    fn end_updates(&mut self, tx: &mut Tx) -> bool {
+        let now = tx.clock();
+        let mut late = Vec::new();
+        let terminals = &mut self.terminals;
+        for (id, screen) in &terminals.screens {
+            let Some((update, allowed)) = screen.open_update() else {
+                terminals.updates.remove(id);
+                continue;
+            };
+            let end = match terminals.updates.get(id) {
+                Some((of, end)) if *of == update => *end,
+                _ => now + allowed.as_secs_f64(),
+            };
+            terminals.updates.insert(id.clone(), (update, end));
+            if now >= end { late.push(id.clone()) } else { tx.wake_at(end) }
+        }
+        for id in &late {
+            self.terminals.updates.remove(id);
+            let reply = self.terminals.screens.get_mut(id).map(Screen::end_update).unwrap_or_default();
+            self.reply_to_program(id, reply);
+        }
+        !late.is_empty()
     }
 
     pub fn terminal_exit(&mut self, id: &str) {
         if let Some(screen) = self.terminals.screens.get_mut(id) {
+            // Nothing will end an update it left open, nor hear the replies.
+            screen.end_update();
             screen.feed(EXITED);
         }
     }
@@ -256,9 +291,10 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
         .children(caret)
 }
 
-/// Notes which terminal has the keyboard and how big a cell is, and blinks the cursor, from `shell::poll`. True when that changed.
+/// Notes which terminal has the keyboard and how big a cell is, ends the updates left open, and blinks the cursor, from
+/// `shell::poll`. True when that changed what shows.
 pub fn poll(s: &mut Comet, tx: &mut Tx) -> bool {
-    let changed = s.follow_focus(tx.focused()) | s.measure_cell(tx.scale());
+    let changed = s.follow_focus(tx.focused()) | s.measure_cell(tx.scale()) | s.end_updates(tx);
     // Nothing blinks where nobody sees it.
     let blinking = if tx.window_visible() { s.terminals.blinking() } else { None };
     s.terminals.blink.poll(blinking, tx);
@@ -328,6 +364,28 @@ mod tests {
         assert_eq!((shown_after(&mut rt, 0.0), shown_after(&mut rt, 0.6)), (1.0, 0.0), "until something moves it");
         rt.update(|s, _| s.terminal_output("t", "\x1b[6 q"));
         assert_eq!(shown_after(&mut rt, 0.6), 1.0, "a steady cursor stays");
+    }
+
+    #[test]
+    fn a_synchronized_update_left_open_shows_what_it_held_back_and_answers() {
+        let mut rt = running(b"");
+        let text = |rt: &rune::Runtime<Comet>| rt.state.terminals.screens["t"].rows[0].text.trim_end().to_owned();
+        rt.update(|s, _| s.terminal_output("t", "\x1b[?2026hheld\x1b[6n"));
+        rt.frame(0.0);
+        rt.frame(0.1);
+        assert_eq!(text(&rt), "");
+        rt.update(|s, _| s.terminal_output("t", "\x1b[?2026h back"));
+        rt.frame(0.0);
+        rt.frame(0.1);
+        assert_eq!(text(&rt), "", "another update starts the time again");
+        rt.frame(0.1);
+        assert_eq!(text(&rt), "held back");
+        assert_eq!(sent(&rt.state), ["\x1b[1;5R"]);
+        rt.update(|s, _| s.terminal_output("t", "\x1b[?2026h!"));
+        rt.frame(0.0);
+        rt.update(|s, _| s.terminal_exit("t"));
+        assert_eq!(text(&rt), "held back!", "nothing ends it once the program has ended");
+        assert!(rt.state.terminals.screens["t"].rows[1].text.contains("Process exited"));
     }
 
     #[test]
