@@ -790,11 +790,14 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
         .items_center()
         .child(
             row()
+                .key("question-fold")
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(8.0)
                 .items_center()
                 .role("button")
+                // Tab reaches it, since a fold hides the rest of the question.
+                .focusable(true)
                 .expanded(!folded)
                 .on_press_tx(fold)
                 .child(small(current.header.clone(), k.c.text_faint))
