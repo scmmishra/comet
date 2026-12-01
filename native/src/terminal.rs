@@ -142,6 +142,11 @@ impl Screen {
         self.shown.borrow()
     }
 
+    /// The cursor alone. The blink asks for it between frames, which must not read the rows.
+    pub fn cursor(&self) -> Option<Cursor> {
+        cursor(&self.term, self.size).0
+    }
+
     pub fn set_host(&mut self, host: Host) {
         self.host = host;
     }
@@ -269,21 +274,26 @@ impl Screen {
     }
 }
 
+/// The cursor, when it shows on screen, and the cell it is nearest.
+fn cursor(term: &Term<Asked>, size: Size) -> (Option<Cursor>, (usize, usize)) {
+    let content = term.renderable_content();
+    let (point, shape, color) = (content.cursor.point, content.cursor.shape, content.colors[NamedColor::Cursor]);
+    let y = point.line.0 + content.display_offset as i32;
+    let on_screen = y >= 0 && (y as usize) < size.rows;
+    let (col, row) = (point.column.0, y.clamp(0, size.rows as i32 - 1) as usize);
+    let cols = if term.grid()[point].flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+    let blinks = term.cursor_style().blinking;
+    let cursor = (shape != CursorShape::Hidden && on_screen).then_some(Cursor { col, row, cols, shape, blinks, color });
+    (cursor, (col, row))
+}
+
 impl Shown {
     /// Reads the screen, and bumps the version of each row that changed.
     fn read(&mut self, term: &Term<Asked>, size: Size) {
         let rows = rows::read(term, size);
         let content = term.renderable_content();
-        let offset = content.display_offset as i32;
         self.background = content.colors[NamedColor::Background];
-        let (point, shape, color) = (content.cursor.point, content.cursor.shape, content.colors[NamedColor::Cursor]);
-        let y = point.line.0 + offset;
-        let on_screen = y >= 0 && (y as usize) < size.rows;
-        let (col, row) = (point.column.0, y.clamp(0, size.rows as i32 - 1) as usize);
-        self.caret = (col, row);
-        let cols = if term.grid()[point].flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
-        let blinks = term.cursor_style().blinking;
-        self.cursor = (shape != CursorShape::Hidden && on_screen).then_some(Cursor { col, row, cols, shape, blinks, color });
+        (self.cursor, self.caret) = cursor(term, size);
         self.versions.resize(rows.len(), 0);
         for (y, row) in rows.iter().enumerate() {
             if self.rows.get(y) != Some(row) {

@@ -113,7 +113,7 @@ impl Terminals {
     /// The terminal in use and its cursor's cell, when that blinks.
     fn blinking(&self) -> Option<(String, (usize, usize))> {
         let id = self.in_use.as_ref()?;
-        let cursor = self.screens.get(id)?.shown().cursor.filter(|cursor| cursor.blinks)?;
+        let cursor = self.screens.get(id)?.cursor().filter(|cursor| cursor.blinks)?;
         Some((id.clone(), (cursor.col, cursor.row)))
     }
 
@@ -193,6 +193,8 @@ impl Comet {
         match self.terminals.shells.get_mut(id) {
             Some(Shell::Ended) => {
                 if data == "\r" && let Some(ended) = self.terminals.screens.remove(id) {
+                    // Built for rows that went with that screen.
+                    self.terminals.built.get_mut().remove(id);
                     self.start_shell(id, ended.size);
                 }
                 return;
@@ -614,6 +616,30 @@ mod tests {
             type_words(&mut rt, "l");
             assert_eq!(sent(&rt, "terminal.input").len(), 1);
         }
+    }
+
+    #[test]
+    fn a_shell_started_again_draws_nothing_of_the_one_before() {
+        use crate::keyboard::tests::{run, settle, window};
+        let mut rt = window();
+        run(&mut rt, crate::shell::commands::new_terminal);
+        run(&mut rt, |s, _| s.edit(|w| w.show_panel_tab("t", None)));
+        // It ended behind Review, so its rows are first read when it shows.
+        rt.update(|s, _| {
+            let id = s.workspace.tabs[0].terminals[0].id.clone();
+            s.terminals.screens.insert(id.clone(), Screen::new(START));
+            s.terminal_output(&id, "what it printed");
+            s.terminal_exit(&id, 1, false);
+        });
+        run(&mut rt, crate::shell::commands::terminal);
+        let draws = |rt: &rune::Runtime<Comet>| rt.accessibility_tree().nodes.iter().any(|(_, n)| n.value().is_some_and(|text| text.contains("what it printed")));
+        assert!(draws(&rt));
+        rt.update(|s, _| {
+            let id = s.workspace.tabs[0].terminals[0].id.clone();
+            s.type_to_shell(&id, "\r".into());
+        });
+        settle(&mut rt);
+        assert!(!draws(&rt));
     }
 
     #[test]
