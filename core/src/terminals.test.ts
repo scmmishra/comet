@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { tmpdir } from "node:os"
-import { type Exit, Terminals } from "./terminals"
+import { type Exit, locale, Terminals } from "./terminals"
 import { until } from "./test-support"
 
 test("runs a shell on a PTY, and takes input", async () => {
@@ -43,4 +43,13 @@ test("a shell's exit comes after all it printed, with its code", async () => {
     expect(output).not.toContain("\ufffd")
     expect(output).toContain("=42=")
   }
+})
+
+test("a shell gets the region's locale only when nothing sets one", () => {
+  const inRegion = (region: string) => locale({}, () => region)
+  expect(inRegion("en_US\n")).toEqual({ LANG: "en_US.UTF-8" })
+  expect(inRegion("zh-Hans_CN@rg=uszzzz\n")).toEqual({ LANG: "zh_CN.UTF-8" })
+  expect(inRegion("en_FI\n")).toEqual({ LC_CTYPE: "UTF-8" })
+  expect(inRegion("")).toEqual({ LC_CTYPE: "UTF-8" })
+  for (const name of ["LANG", "LC_ALL", "LC_CTYPE"]) expect(locale({ [name]: "de_DE.UTF-8" }, () => "en_US")).toEqual({})
 })

@@ -40,6 +40,8 @@ const KEY_PREFIX: &str = "terminal-";
 /// How far a terminal's shell is.
 #[derive(Clone, Copy, PartialEq)]
 enum Shell {
+    /// It starts once its terminal is laid out, at the size it has there.
+    Waiting,
     /// It was asked for, and nobody gave it a line yet.
     Started,
     /// The user gave it a line, or ended its input.
@@ -52,7 +54,7 @@ enum Shell {
 #[derive(Default)]
 pub struct Terminals {
     screens: HashMap<String, Screen>,
-    /// The terminals the core was asked to open, so each opens once.
+    /// Each terminal's shell, which the core is asked for once.
     shells: HashMap<String, Shell>,
     /// Output taken in that the core has not heard of, in bytes, by terminal.
     taken: HashMap<String, usize>,
@@ -61,6 +63,8 @@ pub struct Terminals {
     cell: CellSize,
     /// The scale and the fonts the cell was measured at.
     measured: Option<(f32, u64)>,
+    /// The room the last terminal laid out had, which the others have too.
+    room: Option<(f32, f32)>,
     /// The room each terminal was last laid out in. A layout that stays as it was is not told again.
     areas: HashMap<String, (f32, f32)>,
     /// The synchronized update each terminal has open, and when it ends by itself.
@@ -129,6 +133,12 @@ impl Terminals {
         self.built.get_mut().retain(|id, _| listed(id));
     }
 
+    /// The size of a terminal in a room.
+    fn fit(&self, (width, height): (f32, f32)) -> Size {
+        let CellSize { width: cw, height: ch, .. } = self.cell;
+        Size { cols: (((width - 2.0 * PAD) / cw).floor() as usize).max(2), rows: (((height - PAD) / ch).floor() as usize).max(1) }
+    }
+
     /// The spot on screen under a point of the terminal's own layout.
     fn spot(&self, x: f32, y: f32) -> Spot {
         let (cw, ch) = (self.cell.width, self.cell.height);
@@ -143,7 +153,13 @@ impl Comet {
         let Some(tab) = self.workspace.active_tab() else { return };
         for terminal in tab.terminals.clone() {
             if !self.terminals.shells.contains_key(&terminal.id) {
-                self.start_shell(&terminal.id, START);
+                match self.terminals.room {
+                    None if self.terminal_shows(&terminal.id) => {
+                        self.terminals.screens.insert(terminal.id.clone(), Screen::new(START));
+                        self.terminals.shells.insert(terminal.id, Shell::Waiting);
+                    }
+                    room => self.start_shell(&terminal.id, room.map_or(START, |room| self.terminals.fit(room))),
+                }
             }
         }
     }
@@ -151,7 +167,7 @@ impl Comet {
     fn start_shell(&mut self, id: &str, size: Size) {
         self.terminals.shells.insert(id.to_owned(), Shell::Started);
         self.terminals.taken.remove(id);
-        self.terminals.screens.insert(id.to_owned(), Screen::new(size));
+        self.terminals.screens.entry(id.to_owned()).or_insert_with(|| Screen::new(size)).resize(size);
         self.tell(ClientMessage::TerminalOpen { id: id.to_owned(), cols: size.cols, rows: size.rows });
     }
 
@@ -159,11 +175,16 @@ impl Comet {
     fn type_to_shell(&mut self, id: &str, data: String) {
         match self.terminals.shells.get_mut(id) {
             Some(Shell::Ended) => {
-                if data == "\r" && let Some(size) = self.terminals.screens.get(id).map(|s| s.size) {
-                    self.start_shell(id, size);
+                if data == "\r" && let Some(ended) = self.terminals.screens.remove(id) {
+                    self.start_shell(id, ended.size);
                 }
                 return;
             }
+            // A key came before the first layout.
+            Some(Shell::Waiting) => self.start_shell(id, START),
+            _ => {}
+        }
+        match self.terminals.shells.get_mut(id) {
             Some(shell) if data.contains(['\r', '\n', '\x04']) => *shell = Shell::Used,
             _ => {}
         }
@@ -258,8 +279,11 @@ impl Comet {
 
     fn resize_terminal(&mut self, id: &str, width: f32, height: f32) {
         self.terminals.areas.insert(id.to_owned(), (width, height));
-        let (cw, ch) = (self.terminals.cell.width, self.terminals.cell.height);
-        let size = Size { cols: (((width - 2.0 * PAD) / cw).floor() as usize).max(2), rows: (((height - PAD) / ch).floor() as usize).max(1) };
+        self.terminals.room = Some((width, height));
+        let size = self.terminals.fit((width, height));
+        if self.terminals.shells.get(id) == Some(&Shell::Waiting) {
+            return self.start_shell(id, size);
+        }
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
         if screen.size != size {
             screen.resize(size);
@@ -551,6 +575,20 @@ mod tests {
             assert_eq!(rt.state.terminals.screens[&id].shown().rows[0].text.trim_end(), "");
             type_words(&mut rt, "l");
             assert_eq!(sent(&rt, "terminal.input").len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_shell_starts_at_the_size_of_its_terminal() {
+        use crate::keyboard::tests::{run, sent, window};
+        let mut rt = window();
+        for at in 0..2 {
+            run(&mut rt, crate::shell::commands::new_terminal);
+            let id = rt.state.workspace.tabs[0].terminals[at].id.clone();
+            let size = rt.state.terminals.screens[&id].size;
+            assert!(size != START);
+            let sent = sent(&rt, "terminal.open");
+            assert_eq!(sent.iter().map(|m| (m["cols"].as_u64(), m["rows"].as_u64())).collect::<Vec<_>>(), [(Some(size.cols as u64), Some(size.rows as u64))]);
         }
     }
 

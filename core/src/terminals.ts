@@ -1,4 +1,5 @@
 import type { Subprocess } from "bun"
+import { existsSync } from "node:fs"
 import { constants } from "node:os"
 import { spawn } from "./environment"
 import { loginShell } from "./shell"
@@ -22,6 +23,22 @@ function exitOf({ exitCode, signalCode }: Subprocess): Exit {
   return { code: 128 + (typeof signalCode === "string" ? constants.signals[signalCode] : (signalCode ?? 0)), killed: true }
 }
 
+/**
+ * The locale of the user's region, as Terminal.app gives its shells, when nothing sets one. Without one, programs take
+ * text for ASCII. A region macOS has no locale for, such as English in Finland, gets UTF-8 alone.
+ */
+export function locale(env: NodeJS.ProcessEnv, region: () => string = userRegion): Record<string, string> {
+  if (env.LANG || env.LC_ALL || env.LC_CTYPE) return {}
+  // Such as zh-Hans_CN, or en_US@rg=gbzzzz.
+  const [, language, country] = /^([a-z]+)(?:-\w+)?_([A-Z]+)/.exec(region()) ?? []
+  const name = `${language}_${country}.UTF-8`
+  return existsSync(`/usr/share/locale/${name}`) ? { LANG: name } : { LC_CTYPE: "UTF-8" }
+}
+
+let region: string | undefined
+/** The region in System Settings. Bun's Intl reads it from the locale that is missing here. */
+const userRegion = () => (region ??= Bun.spawnSync(["/usr/bin/defaults", "read", "-g", "AppleLocale"]).stdout.toString())
+
 /** Shell sessions, each on its own PTY under an id the app chose. They live as long as the core. */
 export class Terminals {
   private running = new Map<string, Running>()
@@ -40,7 +57,7 @@ export class Terminals {
     const output = new TerminalOutput((data) => this.events.output(id, data))
     const shell = spawn(loginShell(), {
       cwd: dir,
-      env: { TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "Comet" },
+      env: { TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "Comet", ...locale(process.env) },
       terminal: {
         cols,
         rows,
