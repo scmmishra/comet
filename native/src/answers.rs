@@ -242,6 +242,26 @@ mod tests {
     }
 
     #[test]
+    fn a_held_enter_that_answers_does_not_send_the_message_that_comes_back() {
+        for cmd in [false, true] {
+            let mut rt = window();
+            get(&mut rt, asked("r", false));
+            rt.state.drafts.put_before("t", "a long draft", &[]);
+            let enter = || KeyEvent { key: Key::Enter, mods: rune::Mods { cmd, ..Default::default() } };
+            for answer in ["Unit", "here"] {
+                type_words(&mut rt, answer);
+                rt.key(enter());
+                settle(&mut rt);
+            }
+            assert_eq!(sent(&rt, "question.answer").len(), 1);
+            rt.repeat_key(enter());
+            settle(&mut rt);
+            assert!(sent(&rt, "session.send").is_empty());
+            assert_eq!(shown(&rt), "a long draft");
+        }
+    }
+
+    #[test]
     fn enter_on_a_message_sends_it_while_a_question_waits() {
         let mut rt = window();
         type_words(&mut rt, "and the docs");

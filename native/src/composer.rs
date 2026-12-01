@@ -494,7 +494,11 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: 
             // ⌘Enter sends with the other follow-up: it queues while Enter steers.
             // Rune's field submits on Enter alone.
             if key.key == Key::Enter && key.mods.cmd && !key.mods.shift && !key.mods.alt {
-                s.submit(true);
+                // One press sends once, as Rune's own Enter does. The answer it sent may have given the field
+                // back to a message, which a held key must not send.
+                if !tx.key_repeat() {
+                    s.submit(true);
+                }
                 return true;
             }
             if key.mods.shift || key.mods.cmd || key.mods.alt {
