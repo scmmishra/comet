@@ -200,6 +200,10 @@ impl Comet {
     }
 
     pub fn take_file(&mut self, project: String, path: String, file: FileView) {
+        // It may have closed since it was asked for.
+        if !self.workspace.tabs.iter().any(|t| t.project == project && t.files.iter().any(|f| f.path == path)) {
+            return;
+        }
         let mut shown = ShownFile::new(&path, file);
         let key = (project, path);
         if let Some(old) = self.panel.files.remove(&key) {
@@ -364,6 +368,18 @@ impl Panel {
         self.reviews.remove(tab);
     }
 
+    /// How many files the panel holds.
+    #[cfg(test)]
+    pub fn files_held(&self) -> usize {
+        self.files.len()
+    }
+
+    /// Frees the files no tab has open.
+    pub fn keep(&mut self, tabs: &[TabInfo]) {
+        self.files.retain(|(project, path), _| tabs.iter().any(|t| t.project == *project && t.files.iter().any(|f| f.path == *path)));
+        self.markdown_source.retain(|id, _| tabs.iter().any(|t| t.files.iter().any(|f| f.id == *id)));
+    }
+
     /// How diffs draw, in Review and in plugin views alike.
     pub fn diff_mode(&self) -> DiffMode {
         if self.split { DiffMode::Split } else { DiffMode::Unified }
@@ -444,7 +460,6 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
             .label(format!("Close {name}"))
             .on_press_tx(move |s: &mut Comet, tx| {
                 s.edit(|w| w.close_file_tab(&close_tab, &close_id));
-                s.panel.markdown_source.remove(&close_id);
                 tx.instant();
             })
             .build(k)

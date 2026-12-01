@@ -189,6 +189,8 @@ impl Comet {
             self.forget_tab(&id);
         }
         self.keep_threads();
+        self.panel.keep(&self.workspace.list.tabs);
+        self.terminals.keep(&self.workspace.list.tabs);
         self.settle();
     }
 

@@ -371,6 +371,44 @@ mod tests {
     }
 
     #[test]
+    fn what_closes_frees_its_files_and_terminals_and_a_reopened_tab_reads_them_again() {
+        let mut rt = crate::keyboard::tests::window();
+        let file = |path: &str| serde_json::from_value(json!({ "type": "file", "project": "/code/x", "path": path, "file": { "path": path, "text": "a", "binary": false, "truncated": false } })).unwrap();
+        let held = |rt: &rune::Runtime<Comet>| (rt.state.panel.files_held(), rt.state.terminals.held());
+        rt.update(|s, tx| {
+            s.new_terminal(tx);
+            s.new_terminal(tx);
+            s.open_file("t", "/code/x/a.md", None);
+            s.open_file("t", "/code/x/b.md", None);
+        });
+        rt.update(move |s, _| ["/code/x/a.md", "/code/x/b.md"].iter().for_each(|path| hear(s, file(path))));
+        rt.update(|s, _| {
+            let id = s.workspace.tabs[0].terminals[1].id.clone();
+            s.edit(|w| w.show_panel_tab("t", Some(id)));
+        });
+        crate::keyboard::tests::settle(&mut rt);
+        assert_eq!(held(&rt), (2, [2, 2, 1]));
+        rt.update(|s, _| {
+            let (file, terminal) = (s.workspace.tabs[0].files[0].id.clone(), s.workspace.tabs[0].terminals[1].id.clone());
+            s.edit(|w| w.close_file_tab("t", &file));
+            s.edit(|w| w.close_terminal("t", &terminal));
+        });
+        assert_eq!(held(&rt), (1, [1, 1, 0]));
+        rt.update(move |s, _| hear(s, file("/code/x/a.md")));
+        assert_eq!(held(&rt).0, 1, "an answer about a file that closed is not kept");
+        let tab = rt.state.workspace.tabs[0].clone();
+        rt.update(|s, _| s.close_tab("t").unwrap());
+        assert_eq!(held(&rt), (0, [0, 0, 0]));
+        let _ = rt.state.sent();
+        let front = tab.files[0].id.clone();
+        rt.update(move |s, _| hear(s, CoreMessage::TabReopened { tab: TabInfo { panel_active: Some(front), ..tab }, index: 0 }));
+        let sent = rt.state.sent();
+        for kind in ["file.read", "terminal.open"] {
+            assert!(sent.iter().any(|m| m["type"] == kind), "{kind}: {sent:?}");
+        }
+    }
+
+    #[test]
     fn a_reopened_tab_asks_for_its_layout_and_its_review_again() {
         let mut s = comet(&[("a", "/code/web"), ("b", "/code/api")]);
         s.edit(|w| w.set_panel_open("b", true));

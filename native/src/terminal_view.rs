@@ -2,7 +2,7 @@
 //! scrolling, selecting text to copy, and the mouse for programs that track it. The screen comes from
 //! `terminal.rs`, and the shell runs in the core.
 
-use crate::protocol::ClientMessage;
+use crate::protocol::{ClientMessage, TabInfo};
 use crate::shell::Comet;
 use crate::terminal::{FOREGROUND, Mouse, Row, Screen, Size, Spot, key_bytes, mouse_bytes, paste_bytes};
 use alacritty_terminal::term::TermMode;
@@ -67,6 +67,20 @@ impl Terminals {
             let (w, _) = rune::text::measure(&"M".repeat(1000), &[], f, None);
             (w / 1000.0, f.line_height)
         })
+    }
+
+    /// How many screens, opened terminals and built grids are held.
+    #[cfg(test)]
+    pub fn held(&self) -> [usize; 3] {
+        [self.screens.len(), self.opened.len(), self.built.borrow().len()]
+    }
+
+    /// Frees the terminals no tab lists, whose shells the core ends.
+    pub fn keep(&mut self, tabs: &[TabInfo]) {
+        let listed = |id: &String| tabs.iter().any(|t| t.terminals.iter().any(|x| x.id == *id));
+        self.screens.retain(|id, _| listed(id));
+        self.opened.retain(listed);
+        self.built.get_mut().retain(|id, _| listed(id));
     }
 
     /// The spot on screen under a point of the terminal's own layout.
