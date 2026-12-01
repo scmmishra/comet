@@ -12,7 +12,7 @@ use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::cell::{Flags, LineLength};
 use alacritty_terminal::term::{Config, Term, TermMode, viewport_to_point};
 use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, NamedColor, Processor, Rgb};
 use crate::theme::TerminalColors;
@@ -199,6 +199,19 @@ impl Screen {
         self.read_selection();
     }
 
+    /// Selects all the text: the history and the screen, down to the last line that holds any.
+    pub fn select_all(&mut self) {
+        let grid = self.term.grid();
+        let (top, mut last) = (grid.topmost_line(), grid.bottommost_line());
+        while last > top && grid[last].line_length() == 0 {
+            last -= 1;
+        }
+        let mut selection = Selection::new(SelectionType::Simple, Point::new(top, Column(0)), Side::Left);
+        selection.update(Point::new(last, grid.last_column()), Side::Right);
+        self.term.selection = Some(selection);
+        self.read_selection();
+    }
+
     /// Moves the selection's end to `spot`.
     pub fn select_to(&mut self, spot: Spot) {
         let (point, side) = self.point(spot);
@@ -371,5 +384,16 @@ mod tests {
         screen.drop_empty_selection();
         assert_eq!(screen.selected_text(), None);
         assert!(screen.selection.is_empty());
+    }
+
+    #[test]
+    fn all_the_text_is_selected_with_the_history_and_without_the_blank_lines_below() {
+        let mut screen = Screen::new(Size { cols: 10, rows: 3 });
+        screen.feed(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\n\x1b[A\x1b[K");
+        screen.select_all();
+        assert_eq!(screen.selected_text().as_deref(), Some("one\ntwo\nthree\nfour"));
+        screen.feed(b"\x1bc");
+        screen.select_all();
+        assert_eq!(screen.selected_text(), None);
     }
 }
