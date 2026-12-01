@@ -424,4 +424,14 @@ mod tests {
         screen.feed(b"mred");
         assert_eq!(rows(&screen), ["nextred", "", "", ""], "in the middle of a sequence too");
     }
+
+    /// alacritty_terminal panics at its limit of keyboard modes when the Kitty keyboard protocol is on, so it stays off.
+    #[test]
+    fn a_program_that_asks_for_many_keyboard_modes_goes_on_working() {
+        let mut screen = Screen::new(Size { cols: 10, rows: 3 });
+        screen.feed(&b"\x1b[>1u".repeat(5000));
+        screen.feed(&b"\x1b[<1u".repeat(5000));
+        screen.feed(b"still here");
+        assert_eq!(screen.shown().rows[0].text.trim_end(), "still here");
+    }
 }
