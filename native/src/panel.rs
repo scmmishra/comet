@@ -676,7 +676,9 @@ fn preview(s: &Comet, tab: &TabInfo, path: &str, shown: &ShownFile, k: &Kit) -> 
     let id = format!("preview-{}-{path}", tab.id);
     let copied = s.copied.as_ref().map(|(key, _)| key.as_str());
     let document = rune_kit::Markdown::new(shown.file.text.as_deref().unwrap_or("")).scroll_wide(true);
-    let document = crate::reply::interactive(document, &tab.id, &id, copied, k).style(crate::theme::markdown(k, s.account.text_size())).selectable(true).build(k);
+    // A link's path starts from the file's own folder.
+    let folder = path.rsplit_once('/').map(|(folder, _)| folder);
+    let document = crate::reply::interactive(document, &tab.id, &id, folder, copied, k).style(crate::theme::markdown(k, s.account.text_size())).selectable(true).build(k);
     col().key(id).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(col().w_full().px(12.0).pb(16.0).child(document))
 }
 

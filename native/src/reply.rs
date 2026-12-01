@@ -7,11 +7,19 @@
 
 use crate::shell::Comet;
 use crate::theme;
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use rune::{LinkPaint, Span, Tx, col, row, text};
 use rune_kit::{Kit, Markdown};
+use std::cell::RefCell;
 
 /// The scheme of a link `link_file_names` makes for a file, which the thread opens in the view pane.
 const FILE_SCHEME: &str = "comet-file:";
+/// What rune-kit reads Markdown with, so a code span here is one it draws.
+const MARKDOWN: Options = Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_TABLES).union(Options::ENABLE_TASKLISTS);
+/// The characters of a file's name that Markdown would read as marks.
+const LABEL_MARKS: &str = "\\`*_[]<>&~!|";
+/// What a number after a `:` follows besides a file's name.
+const NUMBERED: [&str; 3] = ["tel", "sms", "localhost"];
 
 /// A file a reply names, with the line it points at.
 #[derive(Debug, PartialEq)]
@@ -95,71 +103,176 @@ fn is_hostname(segment: &str) -> bool {
     lower.rsplit_once('.').is_some_and(|(name, top)| TOP.contains(&top) && !name.is_empty() && name.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')))
 }
 
-/// The reply's text with inline code outside code fences that names a file turned into a link to it,
-/// labelled with its name and line.
-fn link_file_names(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 16);
-    let mut fence: Option<(char, usize)> = None;
-    for (i, line) in text.split('\n').enumerate() {
-        let marker = fence_marker(line);
-        let in_code = fence.is_some();
-        match (fence, marker) {
-            // A fence closes on a bare run of its own character, at least as long as the one that opened it.
-            (Some((open, len)), Some((c, n, rest))) if c == open && n >= len && rest.trim().is_empty() => fence = None,
-            (None, Some((c, n, _))) => fence = Some((c, n)),
+/// The file a link's target names, or None when it is a web, mail or anchor link. A file is a path with no
+/// scheme or a `file://` link. It may end in a line, as `:12`, `:12-20` or `#L12`.
+fn linked_file(target: &str) -> Option<FileReference> {
+    if let Some(named) = target.strip_prefix(FILE_SCHEME) {
+        let (path, line) = split_position(named);
+        return Some(FileReference { path: decoded(path), line });
+    }
+    let (local, path) = match target.strip_prefix("file://") {
+        Some(rest) => (true, rest.strip_prefix("localhost").unwrap_or(rest)),
+        None => (false, target),
+    };
+    // A `#` before a folder is part of the path, such as `c#/main.cs`.
+    let (path, fragment) = path.rsplit_once('#').filter(|(_, fragment)| !fragment.contains('/')).unwrap_or((path, ""));
+    let (path, line) = split_position(without_range_end(path));
+    let line = line.or_else(|| line_fragment(fragment));
+    if path.is_empty() || path.starts_with("//") || (local && !path.starts_with('/')) || (!local && !is_path(path, line)) {
+        return None;
+    }
+    Some(FileReference { path: decoded(path), line })
+}
+
+/// Whether a link's target, less its line, is a path, not an address: it has no scheme, and it is not a host or a mail address.
+fn is_path(target: &str, line: Option<u32>) -> bool {
+    let first = target.split('/').next().unwrap_or(target);
+    if first.contains(':') || target.starts_with('?') {
+        return false;
+    }
+    if target.contains('/') {
+        // Comet opens files, so a link to a folder names none.
+        return !is_hostname(first) && !target.ends_with('/');
+    }
+    // A name alone, such as `README.md`. `tel:123` and `localhost:3000` read as a name and a line too.
+    !target.contains('@') && !(line.is_some() && NUMBERED.contains(&target))
+}
+
+/// `src/a.ts:12-20` with only the first line of its range.
+fn without_range_end(target: &str) -> &str {
+    match target.rsplit_once('-') {
+        Some((start, end)) if !end.is_empty() && end.bytes().all(|b| b.is_ascii_digit()) && split_position(start).1.is_some() => start,
+        _ => target,
+    }
+}
+
+/// The line `L12`, `L12-L20` or `L12C3` starts at.
+fn line_fragment(fragment: &str) -> Option<u32> {
+    let digits = fragment.strip_prefix('L')?;
+    digits[..digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len())].parse().ok()
+}
+
+/// A target with its `%20`-style escapes read. One with a broken escape is taken as written.
+fn decoded(target: &str) -> String {
+    crate::opening::percent_decoded(target).unwrap_or_else(|| target.to_owned())
+}
+
+/// A link to a file, labelled with its name and line, as Markdown. The label's marks are escaped, and the
+/// target's, so `__init__.py` is not bold and a `<` does not end the target.
+fn file_link(reference: &FileReference) -> String {
+    let mut out = String::from("[");
+    for c in file_label(reference).chars() {
+        if c.is_ascii_punctuation() && LABEL_MARKS.contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push_str("](<");
+    out.push_str(FILE_SCHEME);
+    for c in reference.path.chars() {
+        // The `|` would end a table's cell, and a `_` in `<>` is no mark.
+        if c.is_ascii() && !c.is_ascii_alphanumeric() && !"/._-~+@:".contains(c) {
+            out.push_str(&format!("%{:02X}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    if let Some(line) = reference.line {
+        out.push_str(&format!(":{line}"));
+    }
+    out.push_str(">)");
+    out
+}
+
+/// A text and what `link_file_names` made of it, up to where its last top-level block starts.
+struct Linked {
+    text: String,
+    out: String,
+    arriving: bool,
+    /// Where the last top-level block starts, in `text` and in `out`.
+    last_block: (usize, usize),
+}
+
+thread_local! {
+    /// The text linked last. A reply grows by a few words at a time, and only its last block can change, so
+    /// the blocks before it are not parsed again. Every other text is parsed in full.
+    static LINKED: RefCell<Option<Linked>> = const { RefCell::new(None) };
+}
+
+/// The text with each inline code span that names a file turned into a link to it, labelled with its name
+/// and line. Code in a code block or in a link stays as written. `arriving` says the text still grows.
+fn link_file_names(text: &str, arriving: bool) -> String {
+    LINKED.with_borrow_mut(|last| {
+        let known = last.take().filter(|l| l.arriving == arriving);
+        let linked = match known {
+            Some(l) if l.text == text => l,
+            Some(l) if arriving && text.starts_with(&l.text) => link_from(text, l),
+            _ => link_from(text, Linked { text: String::new(), out: String::new(), arriving, last_block: (0, 0) }),
+        };
+        last.insert(linked).out.clone()
+    })
+}
+
+/// Links `text` from the last block of `known`, which `text` starts with.
+fn link_from(text: &str, known: Linked) -> Linked {
+    let Linked { text: mut known_text, mut out, arriving, last_block: (start, start_out) } = known;
+    out.truncate(start_out);
+    let mut last_block = (start, start_out);
+    let mut copied = start;
+    let mut depth = 0usize;
+    // How many links and images the event is in.
+    let mut links = 0usize;
+    for (event, range) in Parser::new_ext(&text[start..], MARKDOWN).into_offset_iter() {
+        let range = start + range.start..start + range.end;
+        match event {
+            Event::Start(tag) => {
+                if depth == 0 {
+                    let line = text[..range.start].rfind('\n').map_or(0, |at| at + 1).max(copied);
+                    last_block = (line, out.len() + line - copied);
+                }
+                depth += 1;
+                links += usize::from(matches!(tag, Tag::Link { .. } | Tag::Image { .. }));
+            }
+            Event::End(tag) => {
+                depth -= 1;
+                links -= usize::from(matches!(tag, TagEnd::Link | TagEnd::Image));
+            }
+            Event::Code(code) if links == 0 && !(arriving && may_become_link(text, &range)) => {
+                if let Some(reference) = file_reference(&code) {
+                    out.push_str(&text[copied..range.start]);
+                    out.push_str(&file_link(&reference));
+                    copied = range.end;
+                }
+            }
             _ => {}
         }
-        if i > 0 {
-            out.push('\n');
-        }
-        if in_code || marker.is_some() {
-            out.push_str(line);
-        } else {
-            out.push_str(&link_files(line));
-        }
     }
-    out
+    out.push_str(&text[copied..]);
+    known_text.push_str(&text[known_text.len()..]);
+    // A definition can make a link of text in an earlier block, so a text with one is parsed in full.
+    if text.contains("]:") {
+        last_block = (0, 0);
+    }
+    Linked { text: known_text, out, arriving, last_block }
 }
 
-/// The fence character, the length of its run and the text after it, when the line starts with three or
-/// more backticks or tildes.
-fn fence_marker(line: &str) -> Option<(char, usize, &str)> {
-    let trimmed = line.trim_start();
-    let c = trimmed.chars().next().filter(|c| *c == '`' || *c == '~')?;
-    let n = trimmed.len() - trimmed.trim_start_matches(c).len();
-    (n >= 3).then(|| (c, n, &trimmed[n..]))
-}
-
-/// The line with each inline code span that names a file turned into a link to it.
-fn link_files(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut rest = line;
-    while let Some(start) = rest.find('`') {
-        let ticks = rest[start..].bytes().take_while(|b| *b == b'`').count();
-        let delimiter = &rest[start..start + ticks];
-        let after = &rest[start + ticks..];
-        let Some(end) = after.find(delimiter) else { break };
-        let code = &after[..end];
-        out.push_str(&rest[..start]);
-        match file_reference(code) {
-            Some(reference) => {
-                let target = match reference.line {
-                    Some(line) => format!("{FILE_SCHEME}{}:{line}", reference.path),
-                    None => format!("{FILE_SCHEME}{}", reference.path),
-                };
-                out.push_str(&format!("[{}](<{target}>)", file_label(&reference).replace(['[', ']'], "")));
-            }
-            None => out.push_str(&rest[start..start + ticks + end + ticks]),
-        }
-        rest = &after[end + ticks..];
-    }
-    out.push_str(rest);
-    out
+/// Whether the code is in the text of a link that still arrives, as in "[`a/b.ts`](src". A link written there would show the outer link's brackets until it is whole.
+fn may_become_link(text: &str, code: &std::ops::Range<usize>) -> bool {
+    let after = &text[code.end..];
+    let after = &after[after.find(['[', ']', '\n']).unwrap_or(after.len())..];
+    let open = after.is_empty() || after == "]" || after.strip_prefix("](").is_some_and(|target| !target.contains([')', '\n']));
+    let line = &text[text[..code.start].rfind('\n').map_or(0, |at| at + 1)..code.start];
+    open && line.rfind('[').is_some_and(|at| !line[at..].contains(']'))
 }
 
 /// A reply, thought or question as plain Markdown, with the files it names linked.
 pub fn document(text: &str) -> Markdown {
-    prose(link_file_names(text))
+    prose(link_file_names(text, false))
+}
+
+/// `document` of a text that still arrives.
+pub fn arriving(text: &str) -> Markdown {
+    prose(link_file_names(text, true)).streaming(true)
 }
 
 /// Markdown whose single newlines break the line, as Claude Code shows them, and whose long code lines
@@ -181,11 +294,13 @@ pub fn open_link(s: &mut Comet, url: &str, tx: &mut Tx) {
     }
 }
 
-/// `document` with its links and code blocks working: a file link opens the file it names in the tab's view pane,
+/// `document` with its links and code blocks working: a link to a file opens it in the tab's view pane,
 /// another link opens in the browser, and each code block has a header with its language and a Copy
-/// button. `id` names the reply, so a code block's copy is told apart from others'.
-pub fn interactive(markdown: Markdown, tab: &str, id: &str, copied: Option<&str>, k: &Kit) -> Markdown {
+/// button. `id` names the reply, so a code block's copy is told apart from others'. `folder` is where a
+/// relative path starts, when that is not the tab's project.
+pub fn interactive(markdown: Markdown, tab: &str, id: &str, folder: Option<&str>, copied: Option<&str>, k: &Kit) -> Markdown {
     let tab = tab.to_owned();
+    let folder = folder.map(str::to_owned);
     let (id, copied) = (id.to_owned(), copied.map(str::to_owned));
     let ink = k.c.text_faint;
     let hover = k.c.hover;
@@ -195,14 +310,14 @@ pub fn interactive(markdown: Markdown, tab: &str, id: &str, copied: Option<&str>
     let soft = theme::accent_soft(k.dark);
     markdown
         // `.comet-file`: the accent at weight 500, on `accent-soft` under the pointer.
-        .link_style(move |url| url.starts_with(FILE_SCHEME).then(|| (Span::new(0, 0).color(accent).weight(500.0), LinkPaint::new().color(accent).bg(soft))))
+        .link_style(move |url| linked_file(url).map(|_| (Span::new(0, 0).color(accent).weight(500.0), LinkPaint::new().color(accent).bg(soft))))
         // The chip's title: the file's path and line, as the reply named it.
-        .link_help(|url| url.strip_prefix(FILE_SCHEME).map(str::to_owned))
-        .on_link_tx(move |s: &mut Comet, url: &str, tx: &mut Tx| match url.strip_prefix(FILE_SCHEME) {
-            Some(target) => {
-                let (path, line) = split_position(target);
-                s.open_named_file(&tab, path, line);
-            }
+        .link_help(|url| linked_file(url).map(|file| file.line.map_or_else(|| file.path.clone(), |line| format!("{}:{line}", file.path))))
+        .on_link_tx(move |s: &mut Comet, url: &str, tx: &mut Tx| match linked_file(url) {
+            Some(FileReference { path, line }) => match &folder {
+                Some(folder) if !path.starts_with(['/', '~']) => s.open_named_file(&tab, &format!("{folder}/{path}"), line),
+                _ => s.open_named_file(&tab, &path, line),
+            },
             None => open_link(s, url, tx),
         })
         .code_frame(move |card, frame| {
@@ -235,6 +350,7 @@ pub fn interactive(markdown: Markdown, tab: &str, id: &str, copied: Option<&str>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rune_kit::markdown::Block;
 
     fn at(path: &str, line: Option<u32>) -> Option<FileReference> {
         Some(FileReference { path: path.into(), line })
@@ -279,9 +395,138 @@ mod tests {
         assert_eq!(height(|| outside("one\ntwo")), 2.0 * one);
     }
 
+    /// The text each block draws, with where its links go, as rune-kit reads the linked Markdown.
+    fn drawn(blocks: &[Block]) -> Vec<(String, Vec<String>)> {
+        blocks
+            .iter()
+            .flat_map(|block| match block {
+                Block::Para(line) | Block::Heading(_, line) => vec![(line.text.clone(), line.links.iter().map(|l| l.2.clone()).collect())],
+                Block::Code(code) => vec![(code.clone(), vec![])],
+                Block::List { items, .. } => items.iter().flat_map(|item| drawn(item)).collect(),
+                Block::Quote(inner) => drawn(inner),
+                Block::Table(table) => table.rows.iter().flatten().map(|cell| (cell.text.clone(), cell.links.iter().map(|l| l.2.clone()).collect())).collect(),
+                _ => vec![],
+            })
+            .collect()
+    }
+
+    fn reads(text: &str) -> Vec<(String, Vec<String>)> {
+        drawn(&rune_kit::markdown::parse(&link_file_names(text, false)))
+    }
+
+    fn line(text: &str, links: &[&str]) -> (String, Vec<String>) {
+        (text.into(), links.iter().map(|l| l.to_string()).collect())
+    }
+
+    #[test]
+    fn code_in_a_link_keeps_the_link() {
+        let read = reads("See [`src/foo.ts`](/abs/src/foo.ts:12) and [the `a/b.ts` file](https://x.dev).");
+        assert_eq!(read[0].1, ["/abs/src/foo.ts:12", "https://x.dev"]);
+        assert!(!read[0].0.contains(['[', ']']), "{:?}", read[0].0);
+        let read = reads("![the `a/b.ts` file](x.png)");
+        assert!(read.iter().all(|(_, links)| links.is_empty()), "nor in an image");
+    }
+
+    #[test]
+    fn a_file_s_name_shows_as_it_is_and_its_target_holds_whole() {
+        assert_eq!(reads("`pkg/__init__.py`"), [line("__init__.py", &["comet-file:pkg/__init__.py"])]);
+        assert_eq!(reads("`app/[id].tsx:3`"), [line("[id].tsx · L3", &["comet-file:app/%5Bid%5D.tsx:3"])]);
+        assert_eq!(linked_file("comet-file:app/%5Bid%5D.tsx:3"), at("app/[id].tsx", Some(3)));
+        for path in ["a/*b*.ts", "a/~~b~~.ts", "a/b&amp;c.ts", "a/b\\_c.ts", "a/100%25.ts", "a/b#1.ts"] {
+            let (text, links) = reads(&format!("`{path}`")).remove(0);
+            assert_eq!(text, basename(path));
+            assert_eq!(linked_file(&links[0]), at(path, None));
+        }
+        assert_eq!(reads("| a |\n|---|\n| `x/a.ts` |"), [line("a.ts", &["comet-file:x/a.ts"])]);
+    }
+
+    #[test]
+    fn code_blocks_stay_as_written_wherever_they_open() {
+        for text in ["- ```js\n  `src/a.ts`\n  ```\n\n`src/b.ts`", "> ```js\n> `src/a.ts`\n> ```\n\n`src/b.ts`", "1. ```js\n   `src/a.ts`\n   ```\n\n`src/b.ts`", "    `src/a.ts`\n\n`src/b.ts`"] {
+            assert_eq!(reads(text), [line("`src/a.ts`", &[]), line("b.ts", &["comet-file:src/b.ts"])], "{text}");
+        }
+        let crossing = "`one\n`` src/a.ts `` two` `src/b.ts`";
+        assert_eq!(reads(crossing)[0].1, ["comet-file:src/b.ts"], "code that crosses a line stays whole");
+    }
+
+    #[test]
+    fn a_link_to_a_file_opens_it_and_another_link_does_not() {
+        for (target, path, line) in [
+            ("src/foo.ts:12", "src/foo.ts", Some(12)),
+            ("/abs/src/foo.ts", "/abs/src/foo.ts", None),
+            ("src/foo.ts:12:5", "src/foo.ts", Some(12)),
+            ("src/foo.ts:12-20", "src/foo.ts", Some(12)),
+            ("src/foo.ts#L12", "src/foo.ts", Some(12)),
+            ("src/foo.ts#L12-L20", "src/foo.ts", Some(12)),
+            ("docs/a.md#the-end", "docs/a.md", None),
+            ("my%20notes/%C3%BC.md", "my notes/ü.md", None),
+            ("file:///abs/a%20b.ts#L3", "/abs/a b.ts", Some(3)),
+            ("file://localhost/abs/a.ts", "/abs/a.ts", None),
+            ("README.md", "README.md", None),
+            ("foo.ts:12", "foo.ts", Some(12)),
+            ("run.sh", "run.sh", None),
+            ("c#/main.cs", "c#/main.cs", None),
+            ("~/notes.md", "~/notes.md", None),
+            ("a/100%.ts", "a/100%.ts", None),
+        ] {
+            assert_eq!(linked_file(target), at(path, line), "{target}");
+        }
+        for target in ["https://x.dev/a.ts:12", "http://localhost:3000", "mailto:a@b.dev", "a@b.dev", "tel:123", "localhost:3000", "#intro", "", "//x.dev/a", "github.com/a/b", "vscode://file/a:1", "comet://open?dir=a", "data:text/plain,a", "src/", "file://"] {
+            assert_eq!(linked_file(target), None, "{target}");
+        }
+    }
+
+    #[test]
+    fn a_pressed_file_link_asks_for_the_file_and_not_the_browser() {
+        fn view(_: &Comet, _: &mut rune::Cx<Comet>) -> rune::El {
+            let k = theme::kit(true);
+            let words = interactive(document("[here](src/my%20foo.ts#L4)"), "t", "r", None, None, k).build(k);
+            let preview = interactive(Markdown::new("[beside](b.md)"), "t", "p", Some("/code/x/docs"), None, k).build(k);
+            col().size(400.0, 800.0).child(words).child(preview)
+        }
+        let mut s = Comet::default();
+        s.take_tabs(vec![crate::protocol::TabInfo::test("t", "/code/x")], Some("t".into()));
+        let mut rt = rune::Runtime::new(s, view, (400.0, 800.0), rune::Env { system_dark: true, scale: 2.0 });
+        rt.frame(0.0);
+        for (link, path) in [("src/my%20foo.ts#L4", "src/my foo.ts"), ("b.md", "/code/x/docs/b.md")] {
+            let _ = rt.state.sent();
+            let (x, y) = rt.find(link).expect("the link shows");
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0);
+            let asked: Vec<_> = rt.state.sent().into_iter().filter(|m| m["type"] == "file.find").map(|m| m["path"].clone()).collect();
+            assert_eq!(asked, [path]);
+        }
+        assert!(rt.state.toasts.messages().is_empty());
+    }
+
+    #[test]
+    fn a_growing_reply_links_as_a_whole_one_does() {
+        let text = "# See `a/b.ts`\n\nOne `c/d.ts:2` and\n`e/f.ts`.\n\n- ```js\n  `g/h.ts`\n  ```\n- `i/j.ts`\n\n  more `k/l.ts`\n\n> `m/n.ts`\n\n    `o/p.ts`\n\n| a |\n|---|\n| `q/r.ts` |\n\nEnd [`s/t.ts`][x].\n\n[x]: https://x.dev\n\nAfter `u/v.ts` **`w/x.ts`** ü.";
+        for step in [1, 7, 40] {
+            let parts: Vec<&str> = (1..=text.len()).step_by(step).filter_map(|end| text.get(..end)).collect();
+            let grown: Vec<String> = parts.iter().map(|part| link_file_names(part, true)).collect();
+            for (part, grown) in parts.iter().zip(grown) {
+                LINKED.take();
+                assert_eq!(grown, link_file_names(part, true), "{part:?}");
+            }
+            LINKED.take();
+        }
+        assert!(link_file_names(text, false).contains("[`s/t.ts`][x]"), "a link defined after it stays whole");
+    }
+
+    #[test]
+    fn a_link_that_arrives_shows_no_brackets_around_its_code() {
+        for text in ["[`a/b.ts`", "[`a/b.ts` and", "[`a/b.ts`]", "[`a/b.ts`](src/a"] {
+            assert_eq!(link_file_names(text, true), text);
+        }
+        assert!(link_file_names("[x] `a/b.ts`", true).contains(FILE_SCHEME), "the brackets before it are closed");
+        assert!(link_file_names("[`a/b.ts`] is", true).contains(FILE_SCHEME), "it is no link");
+    }
+
     #[test]
     fn a_fence_closes_only_on_a_bare_run_as_long_as_its_opener() {
-        let linked = |text: &str| link_file_names(text).matches("comet-file:").count();
+        let linked = |text: &str| link_file_names(text, false).matches("comet-file:").count();
         assert_eq!(linked("````md\n```ruby\n`src/a.ts`\n```\n`src/b.ts`\n````\n`src/c.ts`"), 1);
         assert_eq!(linked("```\n```ruby\n`src/a.ts`\n```\n`src/b.ts`"), 1);
         assert_eq!(linked("~~~\n```\n`src/a.ts`\n~~~\n`src/b.ts`"), 1);
@@ -289,7 +534,7 @@ mod tests {
 
     #[test]
     fn inline_code_naming_a_file_becomes_a_link() {
-        assert_eq!(link_file_names("See `src/login.ts:12` and `parse`."), "See [login.ts · L12](<comet-file:src/login.ts:12>) and `parse`.");
-        assert_eq!(link_file_names("```\n`src/a.ts`\n```"), "```\n`src/a.ts`\n```");
+        assert_eq!(link_file_names("See `src/login.ts:12` and `parse`.", false), "See [login.ts · L12](<comet-file:src/login.ts:12>) and `parse`.");
+        assert_eq!(link_file_names("```\n`src/a.ts`\n```", false), "```\n`src/a.ts`\n```");
     }
 }

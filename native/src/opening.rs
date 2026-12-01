@@ -64,7 +64,7 @@ fn folder(path: &str) -> Option<String> {
 }
 
 /// `%2F`-style escapes decoded to UTF-8. None for a broken escape or bytes that are not UTF-8.
-fn percent_decoded(text: &str) -> Option<String> {
+pub fn percent_decoded(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

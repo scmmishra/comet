@@ -299,7 +299,8 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
         // Markdown makes its own selection group. Leaving it joins its texts to the thread's, so a drag crosses messages.
         ThreadItem::Text { text: words, done, at, interrupted, .. } => {
             let copied = c.s.copied.as_ref().map(|(key, _)| key.as_str());
-            let reply = crate::reply::interactive(crate::reply::document(words), c.tab, item.id(), copied, k).style(theme::markdown(k, c.size)).streaming(!*done).selectable(true).build(k).selection_group(false);
+            let document = if *done { crate::reply::document(words) } else { crate::reply::arriving(words) };
+            let reply = crate::reply::interactive(document, c.tab, item.id(), None, copied, k).style(theme::markdown(k, c.size)).selectable(true).build(k).selection_group(false);
             // A reply a steered message cut short says so, so it does not read as the whole answer.
             let cut = interrupted.then(|| text("Cut short by your message").font(crate::theme::text(12.0)).color(k.c.text_faint));
             // A reply still streaming has nothing final to copy.
@@ -608,7 +609,7 @@ fn visual_view(c: &Ctx, id: &str, title: Option<&str>, parts: &[VisualPart]) -> 
     let title = title.map(|words| text(words.to_owned()).font(crate::theme::medium(c.size)).color(k.c.text_base).wrap());
     let copied = c.s.copied.as_ref().map(|(key, _)| key.as_str());
     col().w_full().gap(VISUAL_GAP).children(title).children(parts.iter().enumerate().map(|(index, part)| match part {
-        VisualPart::Markdown { text: words } => crate::reply::interactive(crate::reply::document(words), c.tab, &format!("{id}#{index}"), copied, k).style(theme::markdown(k, c.size)).selectable(true).build(k).selection_group(false),
+        VisualPart::Markdown { text: words } => crate::reply::interactive(crate::reply::document(words), c.tab, &format!("{id}#{index}"), None, copied, k).style(theme::markdown(k, c.size)).selectable(true).build(k).selection_group(false),
         VisualPart::Actions { options } => row().w_full().gap(6.0).flex_wrap().children(options.iter().map(|option| {
             let (tab, words) = (c.tab.to_owned(), option.clone());
             crate::theme::small_button(option.clone()).on_press(move |s: &mut Comet| s.send_message(&tab, words.clone(), Vec::new(), false)).build(k)

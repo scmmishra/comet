@@ -660,6 +660,7 @@ version = "0.3.1"
 dependencies = [
  "alacritty_terminal",
  "libc",
+ "pulldown-cmark",
  "rune",
  "rune-kit",
  "rune-theme-opencode",
