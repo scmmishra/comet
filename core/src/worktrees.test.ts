@@ -1,11 +1,15 @@
-import { expect, test } from "bun:test"
+import { afterAll, beforeAll, expect, test } from "bun:test"
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { gitRepo, tempFolder, useTempHome } from "./test-support"
 import { createWorktree, listWorktrees, mainCheckout, matchingFolder, removeWorktree, samePath, slug, worktreeLosses } from "./worktrees"
 
 useTempHome()
-process.env.HOME = tempFolder("user")
+
+// A removal never reaches the user's own folder. Later files' tests read the real one.
+const home = process.env.HOME
+beforeAll(() => void (process.env.HOME = tempFolder("user")))
+afterAll(() => void (process.env.HOME = home))
 
 /** For a repo with no hook to fail. */
 const noHook = (detail: string) => {
