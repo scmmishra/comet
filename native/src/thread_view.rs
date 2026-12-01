@@ -448,8 +448,8 @@ fn compaction_view(c: &Ctx, status: &str, pre: Option<f64>, post: Option<f64>, e
     let ink = if failed { k.c.danger.fg } else { k.c.text_faint };
     let line = || el().h(1.0).grow(1.0).fill(if failed { k.c.danger.fg.alpha(0.3) } else { k.c.border_base });
     let mark = icon(if failed { &ic::CIRCLE_EXCLAMATION } else { &ic::COLLAPSE }, crate::icons::SIZE).color(ink);
-    let words = row().gap(6.0).items_center().child(mark).child(text(label.clone()).font(crate::theme::text(12.0)).color(ink)).children(
-        error.map(|e| text(format!("· {e}")).font(crate::theme::text(12.0)).color(ink.alpha(0.8)).truncate()),
+    let words = row().gap(6.0).items_center().shrink().min_w(0.0).child(mark).child(text(label.clone()).font(crate::theme::text(12.0)).color(ink)).children(
+        error.map(|e| text(format!("· {}", format::one_line(e))).font(crate::theme::text(12.0)).color(ink.alpha(0.8)).truncate().shrink().min_w(0.0).help_when_truncated(e.to_owned())),
     );
     row().w_full().gap(12.0).items_center().py(4.0).role("separator").label(label).child(line()).child(words).child(line())
 }
@@ -1020,6 +1020,39 @@ mod tests {
         rt.pointer_move(x + w - 1.0, y + h / 2.0);
         rt.pointer_up(x + w - 1.0, y + h / 2.0);
         assert!(rt.selected_text().is_some_and(|words| words.contains("ls -l")), "{:?}", rt.selected_text());
+    }
+
+    /// The heights of the texts that start with these words.
+    fn heights(rt: &Runtime<Comet>, words: &str) -> Vec<f32> {
+        rt.elements().iter().filter(|e| e.text.as_deref().is_some_and(|text| text.trim_start_matches("· ").starts_with(words))).map(|e| e.rect[3]).collect()
+    }
+
+    #[test]
+    fn a_text_with_line_breaks_stays_on_one_line_where_one_shows() {
+        let mut rt = runtime(1);
+        let event = |event: Value| json!({ "type": "session.event", "tabId": "a", "event": event });
+        let item = |item: Value| event(json!({ "kind": "item", "item": item }));
+        send(&mut rt, item(json!({ "type": "compaction", "id": "c1", "status": "failed", "error": "Compaction broke\n\nat two\nplaces, and the error goes on for longer than the thread's column is wide, so that its end is cut short at the edge" })));
+        send(&mut rt, item(json!({ "type": "question", "id": "q1", "requestId": "rq", "answered": false, "questions": [{ "question": "Question one\nline two", "header": "Pick", "multiSelect": false, "options": [] }] })));
+        send(&mut rt, json!({ "type": "session.rows", "tabId": "a", "rows": [{ "type": "item", "id": "c1" }] }));
+        send(&mut rt, event(json!({ "kind": "retry", "attempt": 1, "maxRetries": 2, "delayMs": 0, "error": "Request failed\nwith a\nbody" })));
+        send(&mut rt, event(json!({ "kind": "subagent", "subagent": { "id": "s1", "description": "Look into\nboth\nparts", "status": "running", "startedAt": 0.0, "toolUses": 0, "items": [] } })));
+        settle(&mut rt);
+        for key in ["question-fold", "subagent-s1"] {
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            settle(&mut rt);
+        }
+        // The subagent shows in its card's row and at the head of its detail.
+        for (words, count) in [("Compaction broke", 1), ("Question one", 1), ("Request failed", 1), ("Look into", 2)] {
+            let heights = heights(&rt, words);
+            assert_eq!(heights.len(), count, "{words}");
+            assert!(heights.iter().all(|h| *h < 24.0), "{words} is {heights:?} tall");
+        }
+        let lane = rt.presented("composer").unwrap().0;
+        let error = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.contains("Compaction broke"))).unwrap();
+        assert!(error.rect[0] + error.rect[2] <= lane[0] + lane[2] && error.rect[0] >= lane[0], "the error keeps to the lane: {:?}", error.rect);
     }
 
     #[test]

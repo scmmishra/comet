@@ -921,7 +921,7 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
                 .expanded(!folded)
                 .on_press_tx(fold)
                 .child(small(current.header.clone(), k.c.text_faint))
-                .children(folded.then(|| small(current.question.clone(), k.c.text_muted).truncate())),
+                .children(folded.then(|| small(crate::format::one_line(&current.question), k.c.text_muted).truncate())),
         )
         .children(back)
         .children((questions.len() > 1).then(|| small(format!("{}/{}", draft.index + 1, questions.len()), k.c.text_faint)))

@@ -74,7 +74,7 @@ fn retry_detail(retry: &Retry) -> String {
         let seconds = format!("{:.1}", delay / 1000.0);
         format!(" Retrying in {}s.", seconds.strip_suffix(".0").unwrap_or(&seconds))
     };
-    format!("{}{when}", retry.error.trim())
+    format!("{}{when}", format::one_line(&retry.error))
 }
 
 /// One line: an icon, a title, a fainter description cut short at the lane's edge, then what the caller adds.

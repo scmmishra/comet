@@ -288,7 +288,7 @@ fn subagents_card(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Opt
             .expanded(open)
             .on_press(move |s: &mut Comet| s.cards.open_subagent = if s.cards.open_subagent.as_deref() == Some(id.as_str()) { None } else { Some(id.clone()) })
             .child(status_mark(subagent, &tab.agent, k))
-            .child(text(subagent.description.clone()).font(crate::theme::text(13.0)).color(k.c.text_base).truncate().grow(1.0))
+            .child(text(format::one_line(&subagent.description)).font(crate::theme::text(13.0)).color(k.c.text_base).truncate().grow(1.0).help_when_truncated(subagent.description.clone()))
             .child(text(elapsed(subagent, now)).font(crate::theme::text(12.0)).color(k.c.text_faint))
             .child(icon(&ic::CHEVRON_RIGHT, icons::SIZE).color(k.c.text_faint))
     });
@@ -348,7 +348,7 @@ fn subagent_detail(s: &Comet, subagent: &Subagent, thread_agent: &str, now: f64,
         .px(16.0)
         .py(12.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)
-        .child(row().gap(8.0).items_center().child(status_mark(subagent, thread_agent, k)).child(text(subagent.description.clone()).font(crate::theme::medium(13.0)).color(k.c.text_base).truncate()))
+        .child(row().gap(8.0).items_center().child(status_mark(subagent, thread_agent, k)).child(text(format::one_line(&subagent.description)).font(crate::theme::medium(13.0)).color(k.c.text_base).truncate().help_when_truncated(subagent.description.clone())))
         .child(text(facts.join(" · ")).font(crate::theme::text(12.0)).color(k.c.text_faint).mt(4.0))
         .children(subagent.summary.clone().map(|summary| text(summary).font(crate::theme::text(13.0)).color(k.c.text_muted).wrap().mt(6.0)));
     let steps = subagent.items.iter().map(|item| match item {
