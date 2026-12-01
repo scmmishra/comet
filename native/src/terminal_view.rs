@@ -1,11 +1,12 @@
 //! A terminal in the view pane. `rows.rs` puts its screen on Rune's grid of cells, with the vectors of `lines.rs`
 //! and `cell_art.rs` over it. `cell.rs` is a cell's size, `cursor.rs` the cursor, `keys.rs` sends what is typed,
 //! `paste.rs` what is pasted, `pointer.rs` is the mouse, `links.rs` what ⌘ and a click open, `menu.rs` the
-//! right click, and `scroll_bar.rs` the bar. The screen comes from `terminal.rs`, and the shell runs in the core.
+//! right click, `find.rs` the search, and `scroll_bar.rs` the bar. The screen comes from `terminal.rs`, and the shell runs in the core.
 
 mod cell;
 mod cell_art;
 mod cursor;
+mod find;
 mod keys;
 mod lines;
 mod links;
@@ -84,6 +85,7 @@ pub struct Terminals {
     /// The drag that is held past a terminal's edge, and scrolls it.
     edge: Option<pointer::Edge>,
     menu: Option<menu::Menu>,
+    find: Option<find::FindBar>,
     pointed: links::Pointed,
     scroll_bar: scroll_bar::ScrollBar,
     /// The terminal with the keyboard, which the input method types into.
@@ -156,6 +158,7 @@ impl Terminals {
         self.wheel.retain(|id, _| listed(id));
         self.updates.retain(|id, _| listed(id));
         self.menu.take_if(|menu| !listed(&menu.id));
+        self.find.take_if(|find| !listed(&find.id));
         self.pointed.keep(listed);
         self.scroll_bar.keep(listed);
         self.edge.take_if(|edge| !listed(&edge.id));
@@ -208,6 +211,7 @@ impl Comet {
                 if data == "\r" && let Some(ended) = self.terminals.screens.remove(id) {
                     // Built for rows that went with that screen.
                     self.terminals.built.get_mut().remove(id);
+                    self.terminals.find.take_if(|find| find.id == id);
                     self.start_shell(id, ended.size);
                 }
                 return;
@@ -396,15 +400,21 @@ impl Comet {
     }
 }
 
-/// A terminal's screen, filling the pane, sized to whole cells.
+/// A terminal, filling the pane, with the find bar over it. The bar is beside the screen, not in it, so its keys and
+/// presses are not the screen's.
 pub fn terminal(s: &Comet, id: &str, k: &Kit, layer: &mut Vec<El>) -> El {
     let Some(screen) = s.terminals.screens.get(id) else { return el().grow(1.0) };
+    rune::col().w_full().grow(1.0).min_h(0.0).child(screen_view(s, id, screen, k, layer)).children(find::bar(s, id, screen, k))
+}
+
+/// A terminal's screen, sized to whole cells.
+fn screen_view(s: &Comet, id: &str, screen: &Screen, k: &Kit, layer: &mut Vec<El>) -> El {
     let shown = screen.shown();
     let cell = s.terminals.cell;
     let (cw, ch) = (cell.width, cell.height);
     s.terminals.drawn_dark.set(Some(k.dark));
     let ink = k.c.text_base;
-    let look = Look { colors: crate::theme::terminal_colors(k.dark), tint: crate::theme::accent_soft(k.dark), cell };
+    let look = Look { colors: crate::theme::terminal_colors(k.dark), tint: crate::theme::accent_soft(k.dark), found: k.c.warning.fg, cell };
     let rows = s.terminals.grid_rows(id, &shown, look);
     let mut grid = rune::grid(screen.size.cols as u16, cw, ch, rows).absolute(PAD, 0.0).size(screen.size.cols as f32 * cw, screen.size.rows as f32 * ch);
     if let Some(at) = shown.cursor {
@@ -479,7 +489,7 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit, layer: &mut Vec<El>) -> El {
 /// Notes which terminal has the keyboard and how big a cell is, ends the updates left open, and blinks the cursor, from
 /// `shell::poll`. True when that changed what shows.
 pub fn poll(s: &mut Comet, tx: &mut Tx) -> bool {
-    let changed = s.follow_focus(tx.focused()) | s.follow_use() | s.measure_cell(tx.scale()) | s.end_updates(tx) | s.scroll_at_edge(tx) | s.terminals.scroll_bar.poll(tx) | s.follow_link();
+    let changed = s.follow_focus(tx.focused()) | s.follow_use() | s.measure_cell(tx.scale()) | s.end_updates(tx) | s.scroll_at_edge(tx) | s.terminals.scroll_bar.poll(tx) | s.follow_link() | s.find_on(tx);
     // Nothing blinks where nobody sees it.
     let blinking = if tx.window_visible() { s.terminals.blinking() } else { None };
     s.terminals.blink.poll(blinking, tx);

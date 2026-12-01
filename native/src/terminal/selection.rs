@@ -40,7 +40,7 @@ impl Screen {
         self.stale.set(true);
     }
 
-    fn select_between(&mut self, from: (Point, Side), to: (Point, Side)) {
+    pub(super) fn select_between(&mut self, from: (Point, Side), to: (Point, Side)) {
         let mut selection = Selection::new(SelectionType::Simple, from.0, from.1);
         selection.update(to.0, to.1);
         self.term.selection = Some(selection);
@@ -84,6 +84,11 @@ impl Screen {
 
     pub fn has_selection(&self) -> bool {
         self.term.selection.is_some()
+    }
+
+    /// The first and the last selected cell.
+    pub(super) fn selected_range(&self) -> Option<(Point, Point)> {
+        self.term.selection.as_ref()?.to_range(&self.term).map(|range| (range.start, range.end))
     }
 
     pub fn selected_text(&self) -> Option<String> {

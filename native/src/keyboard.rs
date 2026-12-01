@@ -174,7 +174,7 @@ pub fn poll(s: &mut Comet, tx: &mut Tx) {
     let started = s.threads.shown(&tab);
     let before = s.keyboard.at.replace((tab.clone(), started));
     let stayed = before.as_ref().is_some_and(|(was, _)| *was == tab);
-    let in_field = tx.focus_within("panel") && s.types_in_plugin();
+    let in_field = tx.focus_within("panel") && (s.types_in_plugin() || s.finds_in_terminal());
     s.keyboard.types_in = (in_field || s.keyboard.terminal.is_some()).then_some(tab);
     if let Some(id) = wanted {
         tx.focus(terminal_view::key(&id), false);

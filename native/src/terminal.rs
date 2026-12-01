@@ -2,6 +2,7 @@
 //! in the core: its output arrives here, and keys go back as `terminal.input`.
 
 mod colors;
+mod find;
 mod keys;
 mod links;
 mod mouse;
@@ -22,8 +23,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub use colors::Paint;
+pub use find::Found;
 pub use keys::key_bytes;
-pub use links::{Link, Target};
+pub use links::{Cells, Link, Target};
 pub use mouse::{Button, Mouse, mouse_bytes};
 pub use paste::{Paste, paste, paste_bytes, path_words, shown_lines};
 pub use rows::{Pin, Row, RowCell, Run, Style, Underline};
@@ -84,6 +86,10 @@ pub struct Screen {
     /// What was last read of the terminal, which is out of date while `stale`.
     shown: RefCell<Shown>,
     stale: Cell<bool>,
+    /// What is searched for, while the user finds something.
+    find: RefCell<Option<find::Find>>,
+    /// Goes up as what a search read changes.
+    pub changes: u64,
     /// The link a double click selected, while its button is down.
     clicked: Option<selection::Clicked>,
     /// The title the program gave its terminal, while it has one.
@@ -104,6 +110,8 @@ pub struct Shown {
     pub caret: (usize, usize),
     /// The selected cells on screen, by row: the row, then its first and last selected column.
     pub selection: Vec<(usize, usize, usize)>,
+    /// The cells of the matches on screen, while the user finds something.
+    pub matches: Vec<Cells>,
     /// The ground, when the program set one of its own.
     pub background: Option<Rgb>,
 }
@@ -141,14 +149,16 @@ impl Screen {
     pub fn new(size: Size) -> Screen {
         let asked = Asked::default();
         let config = Config { scrolling_history: SCROLLBACK, default_cursor_style: CURSOR, ..Config::default() };
-        Screen { term: Term::new(config, &size, asked.clone()), parser: Processor::new(), asked, host: Host { colors: crate::theme::terminal_colors(true), cell: (0, 0) }, shown: RefCell::default(), stale: Cell::new(true), clicked: None, title: None, size }
+        Screen { term: Term::new(config, &size, asked.clone()), parser: Processor::new(), asked, host: Host { colors: crate::theme::terminal_colors(true), cell: (0, 0) }, shown: RefCell::default(), stale: Cell::new(true), find: RefCell::default(), changes: 0, clicked: None, title: None, size }
     }
 
     /// What to draw. It is read from the terminal here, once however much came since the last time, so output costs
     /// no more than its parse until a frame draws it.
     pub fn shown(&self) -> Ref<'_, Shown> {
         if self.stale.replace(false) {
-            self.shown.borrow_mut().read(&self.term, self.size);
+            let mut shown = self.shown.borrow_mut();
+            shown.read(&self.term, self.size);
+            shown.matches = self.find.borrow_mut().as_mut().map(|find| find.on_screen(&self.term, self.size)).unwrap_or_default();
         }
         self.shown.borrow()
     }
@@ -165,6 +175,7 @@ impl Screen {
     /// Takes output from the shell. Returns the replies the program asked for, to send back as input.
     pub fn feed(&mut self, bytes: &[u8]) -> String {
         let mut replies = String::new();
+        self.changes += 1;
         // Output may move the link's cells.
         self.clicked = None;
         // A program may ask for a colour and then set it at once. Each request ends in one of these two bytes, so
@@ -186,6 +197,7 @@ impl Screen {
     /// Ends a synchronized update the program left open, and shows what it held back. Returns the replies, as `feed`
     /// does.
     pub fn end_update(&mut self) -> String {
+        self.changes += 1;
         self.parser.stop_sync(&mut self.term);
         self.stale.set(true);
         self.replies()
@@ -219,6 +231,7 @@ impl Screen {
     pub fn resize(&mut self, size: Size) {
         if size != self.size {
             self.size = size;
+            self.changes += 1;
             self.term.resize(size);
             self.stale.set(true);
         }
@@ -239,6 +252,7 @@ impl Screen {
     /// Drops the history and the screen above the line being typed, which moves to the top. The engine does it, not its
     /// parser, which may be in the middle of a sequence.
     pub fn clear(&mut self) {
+        self.changes += 1;
         let cursor = self.term.grid().cursor.point;
         let above = self.term.line_search_left(cursor).line.0.max(0) as usize;
         if above > 0 {

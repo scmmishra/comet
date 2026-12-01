@@ -40,6 +40,9 @@ impl Comet {
 
     pub(super) fn terminal_key(&mut self, id: &str, event: &KeyEvent, tx: &mut Tx) -> bool {
         let mods = event.mods;
+        if self.find_key(id, event, tx) {
+            return true;
+        }
         if mods.cmd && !mods.ctrl {
             match &event.key {
                 // ⌘C copies the selection. Without one, the key goes on, as in Terminal.app.

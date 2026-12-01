@@ -11,6 +11,9 @@ use rune::{Color, GridRow, Shape, Span, TextStyle};
 use std::rc::Rc;
 
 const BOLD: f32 = 700.0;
+/// How much of its colour a match keeps, and the match that is selected.
+const FOUND: f32 = 0.25;
+const FOUND_HERE: f32 = 0.6;
 /// How much of its colour dim text keeps.
 const DIM: f32 = 0.55;
 
@@ -25,6 +28,8 @@ pub struct Look {
     pub colors: TerminalColors,
     /// The selection, over the cells' own backgrounds, faint enough to read the text through.
     pub tint: Color,
+    /// The matches of a search, before `FOUND`.
+    pub found: Color,
     pub cell: Cell,
 }
 
@@ -66,11 +71,18 @@ impl Look {
     }
 }
 
+/// What is marked in a row, by first and last column: the selection, and the matches of a search.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Marks {
+    selected: Option<(usize, usize)>,
+    found: Vec<(usize, usize)>,
+}
+
 /// A row as last given to the grid, with what it was built from. The grid shapes a row again only when
 /// it gets a new `GridRow`, so an unchanged row hands back the same one.
 pub struct BuiltRow {
     version: u64,
-    selected: Option<(usize, usize)>,
+    marks: Marks,
     look: Look,
     row: Rc<GridRow>,
 }
@@ -93,11 +105,13 @@ impl Terminals {
             .iter()
             .enumerate()
             .map(|(y, row)| {
-                let (version, selected) = (shown.versions[y], shown.selection.iter().find(|s| s.0 == y).map(|&(_, from, to)| (from, to)));
+                let version = shown.versions[y];
+                let selected = shown.selection.iter().find(|s| s.0 == y).map(|&(_, from, to)| (from, to));
+                let marks = Marks { selected, found: shown.matches.iter().filter(|m| m.row == y).map(|m| (m.from, m.to)).collect() };
                 match built.get(y) {
-                    Some(b) if (b.version, b.selected, b.look) == (version, selected, look) => b.row.clone(),
+                    Some(b) if (b.version, &b.marks, b.look) == (version, &marks, look) => b.row.clone(),
                     _ => {
-                        let fresh = BuiltRow { version, selected, look, row: Rc::new(grid_row(row, selected, look)) };
+                        let fresh = BuiltRow { version, look, row: Rc::new(grid_row(row, &marks, look)), marks };
                         let out = fresh.row.clone();
                         if y < built.len() { built[y] = fresh } else { built.push(fresh) }
                         out
@@ -110,10 +124,10 @@ impl Terminals {
 
 /// One row for the grid: its text, the cells and the vectors over it, and its background runs with the selection
 /// over them.
-fn grid_row(row: &Row, selected: Option<(usize, usize)>, look: Look) -> GridRow {
+fn grid_row(row: &Row, marks: &Marks, look: Look) -> GridRow {
     let drawn = Drawn::of(row, look);
     let mut g = GridRow::new(drawn.text, drawn.spans, look.cell.font).wraps(row.wraps).shape(drawn.shape);
-    for (start, end, color) in fills(row, selected, look) {
+    for (start, end, color) in fills(row, marks, look) {
         g = g.fill(start, end, color);
     }
     for (col, cols, glyph, font, color) in drawn.cells {
@@ -138,7 +152,7 @@ pub fn cursor_paint(row: &Row, at: Cursor, look: Look) -> Paint {
 
 /// The block cursor's cell as a row of its own: the cursor's colour, and the character under it over that.
 pub fn cursor_row(row: &Row, at: Cursor, look: Look) -> GridRow {
-    grid_row(&under_cursor(row, at, look), None, look)
+    grid_row(&under_cursor(row, at, look), &Marks::default(), look)
 }
 
 fn under_cursor(row: &Row, at: Cursor, look: Look) -> Row {
@@ -204,10 +218,12 @@ fn cell_font(style: &Style, font: TextStyle) -> TextStyle {
     TextStyle { weight: if style.bold { BOLD } else { font.weight }, italic: style.italic, ..font }
 }
 
-/// The columns to fill under the text: each run's background, then the selection over them.
-fn fills(row: &Row, selected: Option<(usize, usize)>, look: Look) -> Vec<(u16, u16, Color)> {
+/// The columns to fill under the text: each run's background, then the matches and the selection over them.
+fn fills(row: &Row, marks: &Marks, look: Look) -> Vec<(u16, u16, Color)> {
+    let columns = |(from, to): (usize, usize), color| (from as u16, to as u16 + 1, color);
     let backgrounds = row.runs.iter().filter_map(|r| r.style.bg.map(|bg| (r.col as u16, (r.col + r.cols) as u16, look.color(bg))));
-    backgrounds.chain(selected.map(|(from, to)| (from as u16, to as u16 + 1, look.tint))).collect()
+    let found = marks.found.iter().map(|&at| columns(at, look.found.alpha(if marks.selected == Some(at) { FOUND_HERE } else { FOUND })));
+    backgrounds.chain(found).chain(marks.selected.map(|at| columns(at, look.tint))).collect()
 }
 
 #[cfg(test)]
@@ -218,7 +234,7 @@ mod tests {
     use crate::terminal::{Spot, Underline};
 
     fn look(dark: bool) -> Look {
-        Look { colors: crate::theme::terminal_colors(dark), tint: Color { r: 0.0, g: 0.0, b: 1.0, a: 0.1 }, cell: Cell { width: 10.0, height: 20.0, scale: 2.0, ..Cell::default() } }
+        Look { colors: crate::theme::terminal_colors(dark), tint: Color { r: 0.0, g: 0.0, b: 1.0, a: 0.1 }, found: rune::Color::BLACK, cell: Cell { width: 10.0, height: 20.0, scale: 2.0, ..Cell::default() } }
     }
 
     fn row(output: &str) -> Row {
@@ -233,7 +249,7 @@ mod tests {
     fn reverse_video_swaps_the_cell_s_colours() {
         let plain = row("\x1b[7mmenu\x1b[0m x");
         assert_eq!((plain.runs[0].style.fg, plain.runs[0].style.bg), (Paint::Background, Some(Paint::Foreground)));
-        assert_eq!(fills(&plain, None, look(true))[0], (0, 4, look(true).colors.fg), "the theme's text colour fills behind the text");
+        assert_eq!(fills(&plain, &Marks::default(), look(true))[0], (0, 4, look(true).colors.fg), "the theme's text colour fills behind the text");
         let on_blue = style_of("\x1b[44;7mx");
         assert_eq!((on_blue.fg, on_blue.bg), (Paint::Named(4), Some(Paint::Foreground)));
         let of_red = style_of("\x1b[31;7mx");
