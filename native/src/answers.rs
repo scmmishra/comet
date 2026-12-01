@@ -7,6 +7,9 @@ use crate::shell::Comet;
 use rune::TextEdit;
 use std::collections::HashMap;
 
+/// What a toast says as an answer moves into the message.
+const MOVED: &str = "The question is over. What you typed is in your message.";
+
 struct Answer {
     /// What is typed for the question that shows. A set's next question starts with none.
     text: TextEdit,
@@ -83,7 +86,9 @@ impl Comet {
     pub fn changing_field<T>(&mut self, tab: &str, change: impl FnOnce(&mut Comet) -> T) -> T {
         let before = self.answering(tab).map(str::to_owned);
         let changed = change(self);
-        self.meet_question(tab, before.as_deref());
+        // An answer that moved is part of the message now, so the next question meets that.
+        let moved = self.move_answer(tab, before.as_deref());
+        self.meet_question(tab, before.as_deref().filter(|_| !moved));
         let after = self.answering(tab).map(str::to_owned);
         if before != after && self.workspace.active.as_deref() == Some(tab) {
             self.drafts.forget_list();
@@ -96,6 +101,25 @@ impl Comet {
             self.text_of_mut(tab, after.as_deref()).focused = true;
         }
         changed
+    }
+
+    /// Moves what was typed as an answer into the message, when its question is over without it, such as when the
+    /// turn ended. The field loses the keyboard, so what the user types on does not go out as a message. Says
+    /// whether it moved one.
+    fn move_answer(&mut self, tab: &str, request: Option<&str>) -> bool {
+        let Some(request) = request.filter(|request| self.open_request(tab) != Some(request)) else { return false };
+        let Some(answer) = self.drafts.answers.0.get_mut(request).filter(|a| a.in_field && !a.sent) else { return false };
+        answer.in_field = false;
+        answer.text.finish_composition();
+        let words = answer.text.text.trim().to_owned();
+        if words.is_empty() {
+            return false;
+        }
+        answer.text.clear();
+        answer.text.focused = false;
+        self.drafts.put_after(tab, &words, &[]);
+        self.toasts.show(MOVED, false);
+        true
     }
 
     /// Decides, once, whether a question that just arrived takes the field, which edited `before`.
@@ -219,11 +243,65 @@ mod tests {
             type_words(&mut rt, "an answer");
             assert_eq!(shown(&rt), "an answer");
             assert_eq!(rt.state.drafts.text("t"), "came back", "what the core returns goes to the message");
+            rt.state.field_mut("t").replace_text("");
             get(&mut rt, end);
             assert_eq!(shown(&rt), "came back");
             type_words(&mut rt, "!");
             assert_eq!(rt.state.drafts.text("t"), "came back!", "the keyboard stays in the field");
         }
+    }
+
+    #[test]
+    fn an_answer_whose_question_is_over_moves_to_the_message_and_nothing_typed_after_it_goes_out() {
+        for end in [asked("r", true), message(json!({ "type": "session.history", "tabId": "t", "items": [{ "type": "user", "id": "u", "text": "Fix it" }] }))] {
+            let mut rt = window();
+            get(&mut rt, asked("r", false));
+            rt.state.drafts.put_before("t", "a long draft", &[]);
+            type_words(&mut rt, "half an ans");
+            get(&mut rt, end);
+            type_words(&mut rt, "wer");
+            key(&mut rt, Key::Enter);
+            assert_eq!(shown(&rt), "a long draft\n\nhalf an ans");
+            assert!(sent(&rt, "session.send").is_empty() && sent(&rt, "question.answer").is_empty());
+            assert_eq!(rt.state.toasts.messages(), [MOVED]);
+            click(&mut rt, "composer-input");
+            type_words(&mut rt, "!");
+            assert!(shown(&rt).contains('!'), "a click takes the field up again");
+        }
+    }
+
+    #[test]
+    fn an_answer_moves_before_the_next_question_shows() {
+        let mut rt = window();
+        get(&mut rt, asked("r", false));
+        get(&mut rt, asked("later", false));
+        type_words(&mut rt, "half");
+        get(&mut rt, asked("r", true));
+        type_words(&mut rt, "x");
+        key(&mut rt, Key::Enter);
+        assert_eq!(shown(&rt), "half", "the next question leaves the field to the message");
+        assert!(sent(&rt, "question.answer").is_empty());
+    }
+
+    #[test]
+    fn the_keyboard_unfolds_a_question() {
+        let mut rt = window();
+        type_words(&mut rt, "a long draft");
+        get(&mut rt, asked("r", false));
+        click(&mut rt, "question-fold");
+        assert!(rt.find("own-answer").is_none());
+        click(&mut rt, "composer-input");
+        for _ in 0..4 {
+            if rt.find("own-answer").is_none() {
+                rt.key(KeyEvent { key: Key::Tab, mods: rune::Mods { shift: true, ..Default::default() } });
+                settle(&mut rt);
+                if rt.presented_focus_key() == Some("question-fold") {
+                    key(&mut rt, Key::Text(" ".into()));
+                }
+            }
+        }
+        assert!(rt.find("own-answer").is_some(), "the fold is a Tab stop");
+        assert_eq!(rt.state.drafts.text("t"), "a long draft");
     }
 
     #[test]
