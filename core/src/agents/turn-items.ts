@@ -26,11 +26,14 @@ export function selfStartedItem(key: string, text: string, at?: number): Item<"u
 /** The id of the result of the turn a message opened. A thread read back from a transcript names its results this way, so what Comet saved about a turn finds it again. */
 export const resultId = (messageId: string) => `${RESULT_PREFIX}${messageId}`
 
-/** The message whose turn a restored result closes. */
+/** Whether a result is named after the message whose turn it closes, as every restored result is. */
+export const namesMessage = (id: string) => id.startsWith(RESULT_PREFIX)
+
+/** The message whose turn such a result closes. */
 export const resultMessage = (id: string) => id.slice(RESULT_PREFIX.length)
 
-/** The result of a turn that did not stop when asked, and was ended as stopped. */
-export const forcedStop = (): Item<"result"> => ({ type: "result", id: resultId(`forced-${Date.now()}`), durationMs: 0, isError: false, stopped: true })
+/** The result of a turn that did not stop when asked, and was ended as stopped. It is named after the message that opened the turn, when the agent's results are. */
+export const forcedStop = (message?: string): Item<"result"> => ({ type: "result", id: message ? resultId(message) : `forced-stop:${Date.now()}`, durationMs: 0, isError: false, stopped: true })
 
 /**
  * What a thread says when its agent no longer has the session it resumes, after T3 Code. Resuming it again

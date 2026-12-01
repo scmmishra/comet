@@ -7,6 +7,8 @@ import type { Agent, AgentHost } from "../agents/agent"
 import { ModelCatalog } from "../agents/codex/models"
 import { AppServer } from "../agents/codex/server"
 import { CodexSession } from "../agents/codex/session"
+import { codexThreads } from "../agents/codex/threads"
+import { ThreadMapper } from "../agents/claude/thread"
 import { fakeAppServer, MODELS } from "../agents/codex/test-app-server"
 import { Agents } from "../agents/registry"
 import { Delegations } from "../delegate/delegations"
@@ -1633,7 +1635,7 @@ function openWithCodex(state: object) {
   const sent: CoreMessage[] = []
   const fake = fakeAgent("codex", ["steer"])
   const app = new AppServer(server.launch)
-  const codex = (host: AgentHost): Agent => ({ ...fake.make(host), open: (dir, emit, options) => new CodexSession(dir, emit, options, app, new ModelCatalog(app)) })
+  const codex = (host: AgentHost): Agent => ({ ...fake.make(host), threads: codexThreads(app), open: (dir, emit, options) => new CodexSession(dir, emit, options, app, new ModelCatalog(app)) })
   const agents = new Agents(() => {}, { compactIdle: () => false }, { codex })
   const hooks = { tabClosed: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} }
   const window = openWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), ...hooks })
@@ -1702,4 +1704,72 @@ test("a message sent into a Codex turn after Stop goes out once the turn has sto
   expect(server.sent("turn/start")[1].input).toMatchObject([{ text: "queued" }])
   expect(queue()).toEqual([])
   expect(sent.some((message) => message.type === "error")).toBe(false)
+})
+
+test("a steered Codex turn keeps its changed files in the thread read back, and so does a turn a missed or held message opens", async () => {
+  const { dir: project } = gitRepo({ "a.txt": "one\n" })
+  const { window, server, end, sent } = openWithCodex({ tabs: [codexTab("a", project)], threads: {}, recent: [] })
+  server.answer("turn/steer", { turnId: "turn-1" })
+  const users = () => sent.flatMap((message) => (message.type === "session.event" && message.event.kind === "item" && message.event.item.type === "user" ? [message.event.item.id] : []))
+  const changes = () => sent.flatMap((message) => (message.type === "session.event" && message.event.kind === "item" && message.event.item.type === "changes" ? [message.event.item] : []))
+  const turn = async (n: number, status: string) => {
+    writeFileSync(join(project, `${n}.txt`), "x")
+    end(status)
+    await until(() => changes().length === n)
+  }
+  await send(window, "a", "Write it")
+  await until(() => server.sent("turn/start").length === 1)
+  await send(window, "a", "Use tabs", "steer")
+  await until(() => server.sent("turn/steer").length === 1)
+  await turn(1, "completed")
+
+  // A message sent after Stop opens the next turn.
+  await send(window, "a", "Go on")
+  await until(() => server.sent("turn/start").length === 2)
+  await ask(window, { type: "session.interrupt", tabId: "a" })
+  await send(window, "a", "Do this instead", "steer")
+  await turn(2, "interrupted")
+  await until(() => server.sent("turn/start").length === 3)
+  await turn(3, "completed")
+
+  // The thread as Codex stores it: each message keeps Comet's id, and a steer stays in its turn.
+  const [first, steer, second, , held] = users()
+  const message = (clientId: string | undefined) => ({ type: "userMessage", id: `codex-${clientId}`, clientId, content: [] })
+  const stored = [[first, steer], [second], [held]].map((ids, i) => ({ id: `t${i}`, items: ids.map(message), status: "completed", error: null, startedAt: 1, completedAt: 2, durationMs: 1 }))
+  server.answer("thread/read", { thread: { id: "thread-1", turns: stored } })
+  const items = (await shown(window, "a")).flatMap((found) => (found.type === "session.history" ? found.items : []))
+  const listed = items.map((item) => (item.type === "changes" ? item.files.map((file) => file.path).join() : `${item.type} ${item.id}`))
+  expect(listed).toEqual([`user ${first}`, `user ${steer}`, `result result:${first}`, "1.txt", `user ${second}`, `result result:${second}`, "2.txt", `user ${held}`, `result result:${held}`, "3.txt"])
+})
+
+test("a steered Claude turn still keeps its changed files in the thread read back, and a missed steer names only its own turn", async () => {
+  const { dir: project } = gitRepo({ "a.txt": "one\n" })
+  const { window, claude, sent } = openWithAgents({ tabs: [tab("a", project)], threads: {}, recent: [] })
+  const changes = () => sent.flatMap((message) => (message.type === "session.event" && message.event.kind === "item" && message.event.item.type === "changes" ? [message.event.item] : []))
+  await send(window, "a", "one")
+  const { emit } = claude.sessions[0]!
+  const user = (id: string, extra: object = {}) => emit({ kind: "item", item: { type: "user", id, text: id, ...extra } })
+  const result = async (n: number) => {
+    writeFileSync(join(project, `${n}.txt`), "x")
+    emit({ kind: "item", item: { type: "result", id: `sdk-${n}`, durationMs: 1, isError: false } })
+    await until(() => changes().length === n)
+  }
+  // Claude Code took the first steer into the turn. The second missed it, and moves after its result as the next turn's first message.
+  user("u1")
+  user("taken", { steered: true, waiting: true })
+  user("taken", { steered: true })
+  user("missed", { steered: true, waiting: true })
+  await result(1)
+  emit({ kind: "items.remove", ids: ["missed"] })
+  user("missed")
+  await result(2)
+  emit({ kind: "status", busy: false })
+
+  const prompt = (uuid: string, n: number) => ({ type: "user", uuid, session_id: "s", parent_tool_use_id: null, timestamp: `2026-11-30T10:00:0${n}.000Z`, message: { role: "user", content: uuid } })
+  const reply = (n: number) => ({ type: "assistant", uuid: `a${n}`, session_id: "s", parent_tool_use_id: null, timestamp: `2026-11-30T10:00:0${n}.000Z`, message: { role: "assistant", content: [{ type: "text", text: `${n}` }] } })
+  claude.history = new ThreadMapper(project).history([prompt("u1", 1), reply(2), prompt("taken", 3), reply(4), prompt("missed", 5), reply(6)] as never)
+  const items = (await shown(window, "a")).flatMap((found) => (found.type === "session.history" ? found.items : []))
+  const after = (path: string) => items[items.findIndex((item) => item.type === "changes" && item.files.some((file) => file.path === path)) - 1]
+  expect(after("1.txt")).toMatchObject({ type: "result", id: "result:taken" })
+  expect(after("2.txt")).toMatchObject({ type: "result", id: "result:missed" })
 })

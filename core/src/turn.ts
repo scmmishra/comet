@@ -1,5 +1,6 @@
 import type { TurnOutcome } from "@comet/plugin"
 import type { ThreadEvent } from "@comet/protocol"
+import { namesMessage, resultMessage } from "./agents/turn-items"
 
 /** How a turn ended: for the plugin that owns its thread, and whether the messages that wait should hold. */
 interface TurnEnding {
@@ -18,15 +19,23 @@ const NO_RESULT: TurnOutcome = "error"
 export class TurnWatch {
   private outcome: TurnOutcome = NO_RESULT
   private held = false
-  /** The message the running turn answers, which names what Comet keeps about the turn. */
+  /**
+   * The message that names what Comet keeps about the turn, as the turn's result does in the thread read back.
+   * A result named after the turn's opener says which it is. Claude Code's live results do not: its transcript
+   * starts a new turn at each message that joined, so the last of them names the result.
+   */
   message?: string
+  /** The last message that opened or joined a turn. */
+  lastMessage?: string
 
   /** Takes the session's next event. Returns how the turn ended when the event ends it. */
   take(event: ThreadEvent): TurnEnding | undefined {
     if (event.kind === "item") {
       const item = event.item
-      if (item.type === "user") this.message = item.id
+      // A message that waits has not joined the turn, and may open the next.
+      if (item.type === "user" && !item.waiting) this.message = this.lastMessage = item.id
       if (item.type === "result") {
+        if (namesMessage(item.id)) this.message = resultMessage(item.id)
         this.outcome = item.stopped ? "interrupted" : item.isError ? "error" : "done"
         this.held = !!item.stopped || item.isError
       }

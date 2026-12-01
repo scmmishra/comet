@@ -478,7 +478,7 @@ export class Sessions {
       // The next queued turn starts from the checkpoint this one ends on, so it waits for it.
       void summary.then(async () => {
         if (!current()) return
-        await this.moveThread(tab.id, live(), () => turn.message).catch((error) => this.hooks.broadcast({ type: "error", message: "Comet could not move the thread into the worktree", detail: errorMessage(error) }))
+        await this.moveThread(tab.id, live(), () => turn.lastMessage).catch((error) => this.hooks.broadcast({ type: "error", message: "Comet could not move the thread into the worktree", detail: errorMessage(error) }))
         if (!ended.held) this.sendNextQueued(tab.id)
       })
     }

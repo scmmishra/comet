@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import type { ThreadEvent } from "@comet/protocol"
+import { forcedStop } from "./agents/turn-items"
 import { TurnWatch } from "./turn"
 
 const result = (fields: { isError?: boolean; stopped?: boolean } = {}): ThreadEvent => ({ kind: "item", item: { type: "result", id: "r", durationMs: 1, isError: false, ...fields } })
@@ -34,4 +35,23 @@ test("names the message the running turn answers", () => {
   expect(watch.message).toBeUndefined()
   watch.take({ kind: "item", item: { type: "user", id: "u1", text: "Hello" } })
   expect(watch.message).toBe("u1")
+})
+
+const user = (id: string, extra: object = {}): ThreadEvent => ({ kind: "item", item: { type: "user", id, text: id, ...extra } })
+const named = (id: string): ThreadEvent => ({ kind: "item", item: { type: "result", id, durationMs: 1, isError: false } })
+/** What the turn that `events` ends is named after. */
+const name = (...events: ThreadEvent[]) => {
+  const watch = new TurnWatch()
+  for (const event of events) watch.take(event)
+  return [watch.message, watch.lastMessage]
+}
+
+test("a result that names its turn's message names the turn, and any other leaves it to the last message that joined", () => {
+  expect(name(user("u1"), user("u2", { steered: true }), named("result:u1"))).toEqual(["u1", "u2"])
+  expect(name(user("u1"), user("u2", { steered: true }), named("sdk-uuid"))).toEqual(["u2", "u2"])
+  expect(name(user("self-started:k", { selfStarted: true }), named("result:self-started:k"))).toEqual(["self-started:k", "self-started:k"])
+  // A message that waits has not joined the turn.
+  expect(name(user("u1"), user("u2", { steered: true, waiting: true }), named("sdk-uuid"))).toEqual(["u1", "u1"])
+  expect(name(user("u1"), user("u2", { steered: true }), { kind: "item", item: forcedStop() })).toEqual(["u2", "u2"])
+  expect(name(user("u1"), user("u2", { steered: true }), { kind: "item", item: forcedStop("u1") })).toEqual(["u1", "u2"])
 })

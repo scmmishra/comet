@@ -199,7 +199,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
   forceStop(): boolean {
     if (!this.stop.pending) return false
     this.settleOpen("interrupted")
-    this.emit({ kind: "item", item: forcedStop() })
+    this.emit({ kind: "item", item: forcedStop(this.turn?.message) })
     this.queueSteers([...this.untaken.values()])
     this.endTurn()
     return true
