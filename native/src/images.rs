@@ -37,6 +37,10 @@ pub const ATTACHED_POINTS: f32 = 240.0;
 
 /// What every GIF file starts with.
 const GIF_START: &[u8] = b"GIF8";
+/// What every PNG file starts with.
+const PNG_START: &[u8] = b"\x89PNG\r\n\x1a\n";
+/// The flag of an extended WebP's header that says it animates.
+const WEBP_ANIMATES: u8 = 0x02;
 
 impl Images {
     pub fn setup(&mut self, waker: Waker) {
@@ -45,11 +49,11 @@ impl Images {
     }
 
     /// An attached image, decoding off the main thread. The caller keeps the handle, since reading the image's
-    /// base64 takes milliseconds. A large one decodes to the size it draws at, and a small one to its own. A GIF
-    /// decodes at its own size, since Rune reads only the first frame of one it scales.
+    /// base64 takes milliseconds. A large one decodes to the size it draws at, and a small one to its own. An
+    /// animated one decodes at its own size, since Rune reads only the first frame of one it scales.
     fn attached(&self, image: &ImageAttachment) -> Option<Image> {
         let (cache, bytes) = (self.cache.as_ref()?, base64::decode(&image.data)?);
-        let picture = if bytes.starts_with(GIF_START) { cache.load(bytes) } else { cache.load_scaled(bytes, ATTACHED_POINTS, FILE_SCALE) };
+        let picture = if animates(&bytes) { cache.load(bytes) } else { cache.load_scaled(bytes, ATTACHED_POINTS, FILE_SCALE) };
         if !picture.is_ready() {
             self.decoding.borrow_mut().push(picture.clone());
         }
@@ -105,6 +109,27 @@ impl Images {
             Some(picture)
         }
     }
+}
+
+/// Whether an image is a GIF, or a WebP or a PNG that animates.
+fn animates(bytes: &[u8]) -> bool {
+    match bytes {
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', b'V', b'P', b'8', b'X', _, _, _, _, flags, ..] => flags & WEBP_ANIMATES != 0,
+        _ => bytes.starts_with(GIF_START) || bytes.strip_prefix(PNG_START).is_some_and(png_animates),
+    }
+}
+
+/// Whether a PNG's chunks have an `acTL` before the first `IDAT`, as an animated PNG's do.
+fn png_animates(mut chunks: &[u8]) -> bool {
+    // A chunk is its length, its kind, its data and a checksum of four bytes.
+    while let [a, b, c, d, kind @ ..] = chunks {
+        if kind.starts_with(b"acTL") || kind.starts_with(b"IDAT") {
+            return kind.starts_with(b"acTL");
+        }
+        let length = u32::from_be_bytes([*a, *b, *c, *d]) as usize;
+        chunks = kind.get(4 + length + 4..).unwrap_or_default();
+    }
+    false
 }
 
 /// An image attached to a draft, and its picture once the composer has drawn it.
@@ -236,6 +261,26 @@ pub mod tests {
         let image = images.attached(&ImageAttachment { media_type: "image/gif".into(), data: base64::encode(&gif) }).unwrap();
         assert_eq!(image.wait(), Ok([1, 1]));
         assert!(image.is_animated());
+    }
+
+    #[test]
+    fn an_attached_webp_or_png_animates_if_it_has_frames_and_is_scaled_if_not() {
+        let mut images = Images::default();
+        images.setup(std::sync::Arc::new(|| {}));
+        let attach = |data: &str| images.attached(&ImageAttachment { media_type: "image/png".into(), data: data.into() }).unwrap();
+        // One pixel, black and then white, a tenth of a second each, over and over.
+        let webp = "UklGRoAAAABXRUJQVlA4WAoAAAACAAAAAAAAAAAAQU5JTQYAAAAAAAAAAABBTk1GJgAAAAAAAAAAAAAAAAAAAGQAAABWUDhMDQAAAC8AAAAAKEABCtD/AgAAQU5NRiYAAAAAAAAAAAAAAAAAAABkAAAAVlA4TA0AAAAvAAAAAOh///vf/wIAAA==";
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAABAAAAAQAAAAAAAAAAAAEACgAAWn8w0AAAAApJREFUeJxjYAAAAAIAAUivpHEAAAAaZmNUTAAAAAEAAAABAAAAAQAAAAAAAAAAAAEACgAAwQzaBAAAAA5mZEFUAAAAAnicY/gPAAEBAQDDJ73EAAAAAElFTkSuQmCC";
+        for animated in [webp, png] {
+            let image = attach(animated);
+            assert_eq!(image.wait(), Ok([1, 1]));
+            assert!(image.is_animated(), "{animated}");
+        }
+        // A black line of 1000 pixels, in the same extended format as the animated one.
+        let webp = "UklGRiwAAABXRUJQVlA4WAoAAAAAAAAA5wMAAAAAVlA4TA0AAAAv5wMAAChAAQrQ/wIAAA==";
+        assert_eq!(attach(webp).wait(), Ok([480, 1]));
+        let png = include_bytes!("../assets/Comet.icon/Assets/logo.png");
+        assert_eq!(attach(&base64::encode(png)).wait(), Ok([480, 480]));
     }
 
     #[test]
