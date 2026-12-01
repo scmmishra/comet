@@ -82,6 +82,8 @@ struct Ctx<'a> {
     /// The widest a message's bubble grows: 80% of the row inside the lane, so a narrow session's bubble
     /// stays in its lane.
     bubble_max: f32,
+    /// The wall clock, in milliseconds since the epoch, which says whether a message's time is today's.
+    now: f64,
 }
 
 impl Ctx<'_> {
@@ -186,7 +188,7 @@ fn lane_row(s: &Comet, i: usize, dark: bool, lane: Option<Lane>) -> El {
     let (Some(tab), Some(thread)) = (s.workspace.active.as_deref(), active_thread(s)) else { return el() };
     let k = theme::kit(dark);
     let row_width = lane.map_or(COLUMN, |l| l.width.min(COLUMN)) - 2.0 * LANE_PADDING;
-    let c = Ctx { s, tab, thread, k, size: s.account.text_size(), bubble_max: row_width.max(0.0) * BUBBLE_SHARE };
+    let c = Ctx { s, tab, thread, k, size: s.account.text_size(), bubble_max: row_width.max(0.0) * BUBBLE_SHARE, now: format::now_ms() };
     let r = &thread.rows[i];
     let mut h = DefaultHasher::new();
     (version(&c, r), lane.map(|l| (l.left.to_bits(), l.width.to_bits()))).hash(&mut h);
@@ -199,7 +201,7 @@ fn lane_row(s: &Comet, i: usize, dark: bool, lane: Option<Lane>) -> El {
 /// What a row shows, hashed: its items' revisions, what is open, the working head's seconds and the look.
 fn version(c: &Ctx, r: &ThreadRow) -> u64 {
     let mut h = DefaultHasher::new();
-    (c.k.dark, c.size.to_bits()).hash(&mut h);
+    (c.k.dark, c.s.account.color_theme() as u8, c.size.to_bits()).hash(&mut h);
     hash_row(c, r, &mut h);
     h.finish()
 }
@@ -214,6 +216,7 @@ fn hash_row(c: &Ctx, r: &ThreadRow, h: &mut DefaultHasher) {
         ThreadRow::Item { id } => {
             c.thread.revision(id).hash(h);
             open(id, h);
+            message_time(c, id).hash(h);
             // A copied message or one of its code blocks.
             c.s.copied.as_ref().filter(|(copied, _)| copied == id || copied.starts_with(&format!("{id}#"))).map(|(copied, _)| copied).hash(h);
             (c.thread.latest_changes() == Some(id.as_str())).hash(h);
@@ -241,6 +244,14 @@ fn hash_row(c: &Ctx, r: &ThreadRow, h: &mut DefaultHasher) {
     }
 }
 
+/// When a message was sent, in words, which move on as the day does.
+fn message_time(c: &Ctx, id: &str) -> Option<String> {
+    match c.thread.item(id) {
+        Some(ThreadItem::User { at, .. } | ThreadItem::Text { at, .. }) => at.map(|at| format::message_time(at, c.now)),
+        _ => None,
+    }
+}
+
 fn working_seconds(now: f64, since: f64) -> u64 {
     ((now - since) / 1000.0).max(0.0) as u64
 }
@@ -264,7 +275,7 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
             .items_center()
             .child(icon(&ic::OUTLINE_CONSOLE, STEP_ICON).color(k.c.text_faint))
             .child(c.small(crate::format::one_line(words)).color(k.c.text_faint).truncate()),
-        ThreadItem::User { text: words, steered, waiting, images, at, .. } => {
+        ThreadItem::User { text: words, steered, waiting, images, .. } => {
             // A steered message the agent has not taken in yet says so, so it does not read as delivered.
             let mark = if *waiting { STEER_WAITING } else { STEERED };
             let steered = steered.then(|| {
@@ -294,17 +305,17 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
                 .children(steered)
                 .children(pictures)
                 .children((!words.is_empty()).then_some(bubble))
-                .child(message_meta(c, item.id(), words, *at, message_actions(c, item.id(), words, images).into_iter().flatten()))
+                .child(message_meta(c, item.id(), words, message_actions(c, item.id(), words, images).into_iter().flatten()))
         }
         // Markdown makes its own selection group. Leaving it joins its texts to the thread's, so a drag crosses messages.
-        ThreadItem::Text { text: words, done, at, interrupted, .. } => {
+        ThreadItem::Text { text: words, done, interrupted, .. } => {
             let copied = c.s.copied.as_ref().map(|(key, _)| key.as_str());
             let document = if *done { crate::reply::document(words) } else { crate::reply::arriving(words) };
             let reply = crate::reply::interactive(document, c.tab, item.id(), None, copied, k).style(theme::markdown(k, c.size)).selectable(true).build(k).selection_group(false);
             // A reply a steered message cut short says so, so it does not read as the whole answer.
             let cut = interrupted.then(|| text("Cut short by your message").font(crate::theme::text(12.0)).color(k.c.text_faint));
             // A reply still streaming has nothing final to copy.
-            col().w_full().gap(4.0).hover_group().child(reply).children(cut).children(done.then(|| message_meta(c, item.id(), words, *at, [])))
+            col().w_full().gap(4.0).hover_group().child(reply).children(cut).children(done.then(|| message_meta(c, item.id(), words, [])))
         }
         ThreadItem::Compaction { status, pre_tokens, post_tokens, error, .. } => compaction_view(c, status, *pre_tokens, *post_tokens, error.as_deref()),
         ThreadItem::Error { message, .. } => error_view(c, message),
@@ -340,9 +351,10 @@ fn with_links(words: El, message: &str, ink: Color) -> El {
 
 /// A message's copy button, its other `actions` and its time, after T3 Code. They stay hidden until the
 /// message is hovered, so the thread reads as text.
-fn message_meta(c: &Ctx, id: &str, words: &str, at: Option<f64>, actions: impl IntoIterator<Item = El>) -> El {
+fn message_meta(c: &Ctx, id: &str, words: &str, actions: impl IntoIterator<Item = El>) -> El {
     let k = c.k;
     let copied = c.s.copied.as_ref().is_some_and(|(copied, _)| copied == id);
+    let time = message_time(c, id).map(|time| text(time).font(crate::theme::text(12.0)).color(k.c.text_faint));
     let (id, words) = (id.to_owned(), words.to_owned());
     let copy = IconButton::new(if copied { &ic::CHECK } else { &ic::COPY })
         .variant(IconButtonVariant::GhostMuted)
@@ -353,7 +365,6 @@ fn message_meta(c: &Ctx, id: &str, words: &str, at: Option<f64>, actions: impl I
             s.copied = Some((id.clone(), std::time::Instant::now()));
         })
         .build(k);
-    let time = at.map(|at| text(format::message_time(at, format::now_ms())).font(crate::theme::text(12.0)).color(k.c.text_faint));
     row().h(24.0).gap(6.0).items_center().group_opacity(0.0, 1.0).child(copy).children(actions).children(time)
 }
 
@@ -791,6 +802,36 @@ mod tests {
         send(&mut rt, json!({ "type": "session.rows", "tabId": "a", "rows": [{ "type": "item", "id": "x0" }, { "type": "item", "id": "e1" }] }));
         settle(&mut rt);
         assert!(rt.find(url).is_some(), "the link shows as a link of its own");
+    }
+
+    /// The version of row `i` at a moment, which says whether the row is built again.
+    fn version_at(s: &Comet, i: usize, now: f64) -> u64 {
+        let thread = s.threads.get("a").unwrap();
+        let c = super::Ctx { s, tab: "a", thread, k: crate::theme::kit(true), size: s.account.text_size(), bubble_max: 500.0, now };
+        super::version(&c, &thread.rows[i])
+    }
+
+    #[test]
+    fn a_row_redraws_when_the_colour_theme_changes() {
+        let mut rt = runtime(1);
+        let settings = |theme: &str| json!({ "type": "settings", "settings": { "appearance": { "theme": "dark", "colorTheme": theme, "fontSize": 14 }, "threads": { "agent": "claude", "followUp": "steer" }, "agents": {}, "projects": {} } });
+        send(&mut rt, settings("comet"));
+        let before = version_at(&rt.state, 0, 0.0);
+        send(&mut rt, settings("dracula"));
+        assert_ne!(version_at(&rt.state, 0, 0.0), before);
+    }
+
+    #[test]
+    fn a_row_redraws_when_its_time_reads_otherwise() {
+        const DAY: f64 = crate::format::DAY_MS;
+        let mut rt = runtime(1);
+        let at = 1_780_000_000_000.0;
+        for (id, item) in [("u1", json!({ "type": "user", "id": "u1", "text": "Hi", "at": at })), ("x1", json!({ "type": "text", "id": "x1", "text": "Hi", "done": true, "at": at }))] {
+            send(&mut rt, json!({ "type": "session.event", "tabId": "a", "event": { "kind": "item", "item": item } }));
+            send(&mut rt, json!({ "type": "session.rows", "tabId": "a", "rows": [{ "type": "item", "id": id }] }));
+            assert_eq!(version_at(&rt.state, 0, at), version_at(&rt.state, 0, at + 1.0), "{id} later the same day");
+            assert_ne!(version_at(&rt.state, 0, at), version_at(&rt.state, 0, at + DAY), "{id} the next day");
+        }
     }
 
     #[test]
