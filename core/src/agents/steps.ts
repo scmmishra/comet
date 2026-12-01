@@ -21,6 +21,8 @@ const WRAPPERS: Readonly<Record<string, readonly string[]>> = {
   nohup: [],
   command: [],
 }
+/** How much of a command a label reads. Its patterns are slow on a very long one, and the program comes early. */
+const LABEL_READS = 4000
 /** What names no program wherever it stands: a comment on its own line, a `[[ ]]` test, and a variable set before a program. */
 const ASIDE = /^\s*#.*$|\[\[\s.*?\s\]\]|(?<![^\s;&|(])[A-Za-z_]\w*=(?:'[^']*'|"[^"]*"|\$\([^()]*\)|[^\s'"$;&|()]|\$)*/gm
 
@@ -69,7 +71,8 @@ export const commandLabel = (command: string, result: Tool["result"]) => `${!res
  * variables set before the program, the shell's own words, and wrappers such as `sudo` with their options.
  * It makes a label and is no shell parser. A command that leaves no program names its first word.
  */
-function commandProgram(command: string): string {
+function commandProgram(whole: string): string {
+  const command = textStart(whole.trimStart(), LABEL_READS)
   for (const segment of segmentsOf(command.replace(ASIDE, ""))) {
     const program = segmentProgram(segment.replace(/^\(\s*/, "").split(/\s+/))
     if (program && !SETUP.test(program)) return program
