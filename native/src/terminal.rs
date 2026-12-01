@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 pub use colors::Paint;
 pub use keys::{key_bytes, paste_bytes};
 pub use mouse::{Mouse, mouse_bytes};
-pub use rows::{Row, Style, Underline};
+pub use rows::{Pin, Row, Run, Style, Underline};
 
 /// Lines kept above the screen.
 const SCROLLBACK: usize = 10_000;

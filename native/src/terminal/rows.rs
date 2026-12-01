@@ -85,9 +85,13 @@ impl Row {
         let cols = if wide { 2 } else { 1 };
         let start = self.text.len();
         let hidden = cell.flags.contains(Flags::HIDDEN);
-        self.text.push(if hidden || cell.c == '\0' { ' ' } else { cell.c });
+        // A tab stays in the cell it was written to, for copying. It shows as an empty cell.
+        let empty = hidden || cell.c.is_control();
+        self.text.push(if empty { ' ' } else { cell.c });
+        let marks = cell.zerowidth().filter(|_| !empty).unwrap_or_default();
+        self.text.extend(marks);
         let end = self.text.len();
-        if wide {
+        if wide || !marks.is_empty() || !(empty || has_the_cell_s_advance(cell.c)) {
             self.pins.push(Pin { start, end, cols });
         }
         match self.runs.last_mut() {
@@ -98,6 +102,12 @@ impl Row {
             _ => self.runs.push(Run { start, end, col, cols, style }),
         }
     }
+}
+
+/// Whether a character's glyph is sure to be one cell wide: ASCII and Latin, which a code font draws itself. The
+/// soft hyphen has no width of its own.
+fn has_the_cell_s_advance(c: char) -> bool {
+    matches!(c, ' '..='~' | '\u{a0}'..='\u{24f}') && c != '\u{ad}'
 }
 
 fn style(cell: &Cell, colors: &Colors) -> Style {

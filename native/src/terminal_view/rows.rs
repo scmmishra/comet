@@ -2,11 +2,13 @@
 
 use super::lines::Cells;
 use super::{Terminals, font};
-use crate::terminal::{Paint, Row, Screen, Style};
+use crate::terminal::{Paint, Pin, Row, Run, Screen, Style};
 use crate::theme::TerminalColors;
 use alacritty_terminal::vte::ansi::Rgb;
 use rune::{Color, GridRow, Shape, Span, TextStyle};
+use std::iter::Peekable;
 use std::rc::Rc;
+use std::slice::Iter;
 
 const BOLD: f32 = 700.0;
 /// How much of its colour dim text keeps.
@@ -83,44 +85,68 @@ impl Terminals {
     }
 }
 
-/// One row for the grid: its text styled by its runs, the pinned cells on their columns, the lines under and
-/// through the text, and its background runs with the selection over them.
+/// One row for the grid: its text, the cells and the vectors over it, and its background runs with the selection
+/// over them.
 fn grid_row(row: &Row, selected: Option<(usize, usize)>, font: TextStyle, look: Look) -> GridRow {
-    let (mut text, mut spans, mut shape, mut cells) = (String::with_capacity(row.text.len()), Vec::new(), Shape::new(), Vec::new());
-    let mut pins = row.pins.iter().peekable();
-    for run in &row.runs {
-        let (color, style) = (look.text(&run.style), &run.style);
-        let (from, mut col, mut at) = (text.len(), run.col, run.start);
-        while at < run.end {
-            let (end, cols, pinned) = match pins.next_if(|pin| pin.start == at) {
-                Some(pin) => (pin.end, pin.cols, true),
-                None => (at + row.text[at..].chars().next().map_or(1, char::len_utf8), 1, false),
-            };
-            if pinned {
-                cells.push((col, cols, &row.text[at..end], cell_font(style, font), color));
-                text.extend(std::iter::repeat_n(' ', cols));
-            } else {
-                text.push_str(&row.text[at..end]);
-            }
-            (at, col) = (end, col + cols);
-        }
-        spans.push(Span { weight: style.bold.then_some(BOLD), italic: style.italic, ..Span::new(from, text.len()).color(color) });
-        let place = Cells { col: run.col, cols: run.cols, cell: look.cell, scale: look.scale };
-        if let Some(kind) = style.underline {
-            shape = place.underline(shape, kind, style.underline_color.map_or(color, |c| look.color(c)));
-        }
-        if style.strike {
-            shape = place.strike(shape, color);
-        }
-    }
-    let mut g = GridRow::new(text, spans, font).wraps(row.wraps).shape(shape);
+    let drawn = Drawn::of(row, font, look);
+    let mut g = GridRow::new(drawn.text, drawn.spans, font).wraps(row.wraps).shape(drawn.shape);
     for (start, end, color) in fills(row, selected, look) {
         g = g.fill(start, end, color);
     }
-    for (col, cols, glyph, font, color) in cells {
+    for (col, cols, glyph, font, color) in drawn.cells {
         g = g.cell(col as u16, cols as u16, glyph, font, color);
     }
     g
+}
+
+/// What a row draws: the text of the cells that are sure to fit, the cells pinned to their columns, and the lines
+/// under and through both.
+#[derive(Default)]
+struct Drawn<'a> {
+    text: String,
+    spans: Vec<Span>,
+    shape: Shape,
+    cells: Vec<(usize, usize, &'a str, TextStyle, Color)>,
+}
+
+impl<'a> Drawn<'a> {
+    fn of(row: &'a Row, font: TextStyle, look: Look) -> Drawn<'a> {
+        let mut drawn = Drawn { text: String::with_capacity(row.text.len()), ..Drawn::default() };
+        let cols = row.runs.last().map_or(0, |run| run.col + run.cols);
+        let mut pins = row.pins.iter().peekable();
+        for run in &row.runs {
+            drawn.run(row, run, cols, &mut pins, font, look);
+        }
+        drawn
+    }
+
+    fn run(&mut self, row: &'a Row, run: &Run, row_cols: usize, pins: &mut Peekable<Iter<'a, Pin>>, font: TextStyle, look: Look) {
+        let (color, style) = (look.text(&run.style), &run.style);
+        let (from, mut col, mut at) = (self.text.len(), run.col, run.start);
+        while at < run.end {
+            let pin = pins.next_if(|pin| pin.start == at);
+            let (end, cols) = pin.map_or_else(|| (at + row.text[at..].chars().next().map_or(1, char::len_utf8), 1), |pin| (pin.end, pin.cols));
+            let glyph = &row.text[at..end];
+            // Rune clips a row's text to the row, and gives that clip the pane's round corners. They would cut the
+            // first and the last column of every row. A pinned cell has no clip of its own.
+            let at_the_edge = col == 0 || col + cols == row_cols;
+            if pin.is_some() || (at_the_edge && glyph != " ") {
+                self.text.extend(std::iter::repeat_n(' ', cols));
+                self.cells.push((col, cols, glyph, cell_font(style, font), color));
+            } else {
+                self.text.push_str(glyph);
+            }
+            (at, col) = (end, col + cols);
+        }
+        self.spans.push(Span { weight: style.bold.then_some(BOLD), italic: style.italic, ..Span::new(from, self.text.len()).color(color) });
+        let place = Cells { col: run.col, cols: run.cols, cell: look.cell, scale: look.scale };
+        if let Some(kind) = style.underline {
+            self.shape = place.underline(std::mem::take(&mut self.shape), kind, style.underline_color.map_or(color, |c| look.color(c)));
+        }
+        if style.strike {
+            self.shape = place.strike(std::mem::take(&mut self.shape), color);
+        }
+    }
 }
 
 /// A pinned cell's font.
@@ -176,6 +202,26 @@ mod tests {
         assert_eq!((hidden.runs[0].style.underline, hidden.runs[0].style.strike, hidden.runs[0].style.bg), (None, false, Some(Paint::Named(1))));
         let dim = Style { dim: true, ..style_of("x") };
         assert!(look(true).text(&dim).a < look(true).colors.fg.a);
+    }
+
+    #[test]
+    fn a_glyph_that_may_not_fit_its_cell_is_pinned_to_its_column() {
+        let pins = |output: &str| row(output).pins.iter().map(|pin| row(output).text[pin.start..pin.end].to_owned()).collect::<Vec<_>>();
+        assert_eq!(pins("a \u{23bf} \u{28f7} b"), ["\u{23bf}", "\u{28f7}"]);
+        assert!(pins("plain caf\u{e9} -> \u{fc}").is_empty(), "ASCII and Latin fit");
+        assert_eq!(pins("cafe\u{301}"), ["e\u{301}"], "a mark stays on its letter");
+        assert_eq!(row("a\tb").text.trim_end(), "a       b", "a tab takes no room of its own");
+    }
+
+    #[test]
+    fn the_first_and_last_columns_are_pinned_out_of_the_row_s_clip() {
+        let shown = |output: &str| {
+            let row = row(output);
+            let drawn = Drawn::of(&row, font(), look(true));
+            (drawn.text, drawn.cells.iter().map(|c| (c.0, c.2.to_owned())).collect::<Vec<_>>())
+        };
+        assert_eq!(shown("abcdefghijklmnopqrst"), (" bcdefghijklmnopqrs ".to_owned(), vec![(0, "a".to_owned()), (19, "t".to_owned())]));
+        assert!(shown(" b").1.is_empty(), "an empty cell has nothing to cut");
     }
 
     #[test]
