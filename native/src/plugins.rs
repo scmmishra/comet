@@ -12,7 +12,7 @@ use rune::{El, ScrollSpec, TextEdit, col, el, icon, row, text, text_input};
 use rune_theme_opencode::icons as ic;
 use rune_kit::{ButtonVariant, Kit};
 use serde_json::{Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// The node a view is drawn into, and the node type of a text. Neither is a primitive.
 const ROOT_NODE: &str = "root";
@@ -95,8 +95,7 @@ pub struct Plugins {
     pub layouts: HashMap<String, TabLayout>,
     /// Open tabs whose layout was asked for, so each asks once while it is open.
     asked: HashSet<String>,
-    /// Each plugin text field's text, and the value it last heard from the plugin or sent to it.
-    inputs: HashMap<(String, u64), (TextEdit, String)>,
+    inputs: HashMap<(String, u64), Field>,
     /// Setups across projects, as last read for the palette.
     pub setups: Vec<crate::protocol::ProjectSetup>,
     /// Each diff node as drawn, by plugin and node.
@@ -104,6 +103,52 @@ pub struct Plugins {
     /// The pictures each Markdown node shows, by source. Views read the app's state without changing it, so
     /// they are kept behind a cell.
     pictures: std::cell::RefCell<HashMap<(String, u64), crate::images::Kept>>,
+}
+
+/// How many sent values a field waits to hear back. A plugin that sets none back would otherwise keep every
+/// text ever typed.
+const ECHOES_KEPT: usize = 64;
+
+/// A plugin's text field. What is typed stays in `edit`, so typing never waits on the plugin.
+struct Field {
+    edit: TextEdit,
+    /// The text the plugin has, as it last set it or was sent it.
+    heard: String,
+    /// What was typed and sent, and has not come back. A plugin that keeps the text in a signal sets each
+    /// one back on the field, after the user may have typed more. That is no change to the text.
+    sent: VecDeque<String>,
+}
+
+impl Field {
+    fn new(value: &str) -> Field {
+        Field { edit: TextEdit::new(value), heard: value.to_owned(), sent: VecDeque::new() }
+    }
+
+    /// The text to send to the plugin, if it changed since it was last sent.
+    fn typed(&mut self) -> Option<String> {
+        if self.edit.text == self.heard {
+            return None;
+        }
+        self.heard = self.edit.text.clone();
+        if self.sent.len() == ECHOES_KEPT {
+            self.sent.pop_front();
+        }
+        self.sent.push_back(self.heard.clone());
+        Some(self.heard.clone())
+    }
+
+    /// Takes the value the plugin set, unless it is what was typed, coming back.
+    fn set(&mut self, value: &str) {
+        if let Some(at) = self.sent.iter().position(|text| text == value) {
+            self.sent.drain(..=at);
+            return;
+        }
+        self.sent.clear();
+        self.heard = value.to_owned();
+        if self.edit.text != value {
+            self.edit.replace_text(value);
+        }
+    }
 }
 
 /// A diff node as drawn: the props it was made from, so a change parses it again, its sections'
@@ -133,6 +178,16 @@ impl Plugins {
             nodes.clear();
         }
         apply_ops(nodes, ops);
+        // Each value is taken in the order the plugin set it, so one that comes back late is told from a new one.
+        for op in ops {
+            if let UiOp::Set { id, key, value } = op
+                && key == "value"
+                && let Some(field) = self.inputs.get_mut(&(plugin.to_owned(), *id))
+            {
+                field.set(value.as_str().unwrap_or(""));
+            }
+        }
+        self.inputs.retain(|(owner, id), _| owner != plugin || nodes.contains_key(id));
     }
 
     pub fn forget_tab(&mut self, tab: &str) {
@@ -257,18 +312,13 @@ impl Comet {
         });
     }
 
-    /// Tells plugins what was typed into their fields, and takes values they set that differ from what they last heard.
+    /// Tells plugins what was typed into their fields.
     pub fn sync_plugin_inputs(&mut self) {
         let mut events = Vec::new();
-        for ((plugin, id), (edit, heard)) in &mut self.plugins.inputs {
+        for ((plugin, id), field) in &mut self.plugins.inputs {
             let Some(node) = self.plugins.nodes.get(plugin).and_then(|n| n.get(id)) else { continue };
-            let value = prop(&node.props, "value").unwrap_or("");
-            if edit.text != *heard {
-                *heard = edit.text.clone();
-                events.push((plugin.clone(), handler(&node.props, "onInput"), vec![Value::String(edit.text.clone())]));
-            } else if value != heard {
-                *heard = value.to_owned();
-                edit.replace_text(value);
+            if let Some(text) = field.typed() {
+                events.push((plugin.clone(), handler(&node.props, "onInput"), vec![Value::String(text)]));
             }
         }
         for (plugin, handler, args) in events {
@@ -415,10 +465,10 @@ fn catalog_icon(name: &str) -> Option<&'static rune::Icon> {
     ic::ALL.iter().copied().find(|found| found.name == name)
 }
 
-/// A plugin's text field. What is typed stays here, so typing never waits on the plugin.
+/// A plugin's text field.
 fn input_view(s: &Comet, plugin: &str, id: u64, props: &Map<String, Value>, k: &Kit) -> El {
     let key = (plugin.to_owned(), id);
-    let edit = s.plugins.inputs.get(&key).map(|(e, _)| e.clone()).unwrap_or_else(|| TextEdit::new(prop(props, "value").unwrap_or("")));
+    let edit = s.plugins.inputs.get(&key).map(|f| f.edit.clone()).unwrap_or_else(|| TextEdit::new(prop(props, "value").unwrap_or("")));
     let multiline = props.get("multiline").and_then(Value::as_bool) == Some(true);
     let on_submit = handler(props, "onSubmit");
     let initial = prop(props, "value").unwrap_or("").to_owned();
@@ -428,7 +478,7 @@ fn input_view(s: &Comet, plugin: &str, id: u64, props: &Map<String, Value>, k: &
         .color(k.c.text_base)
         .placeholder(prop(props, "placeholder").unwrap_or("").to_owned(), k.c.text_faint)
         .caret(k.c.text_base, k.selection())
-        .on_edit(move |s: &mut Comet| &mut s.plugins.inputs.entry(edit_key.clone()).or_insert_with(|| (TextEdit::new(initial.clone()), initial.clone())).0)
+        .on_edit(move |s: &mut Comet| &mut s.plugins.inputs.entry(edit_key.clone()).or_insert_with(|| Field::new(&initial)).edit)
         .on_submit(move |s: &mut Comet, _| {
             // Enter submits, or ⌘Enter in a multiline field.
             if !multiline || s.cmd_held() {
@@ -621,5 +671,105 @@ mod tests {
         assert_eq!(s.plugins.pictures.borrow().len(), 1, "a node that stays keeps its pictures");
         s.take_plugin_ops("p", &ops(serde_json::json!([{ "op": "remove", "parent": 1, "id": 2 }])), false);
         assert!(s.plugins.pictures.borrow().is_empty());
+    }
+
+    /// A text field of plugin `p`, focused, as Comet draws and polls it.
+    fn field() -> rune::Runtime<Comet> {
+        fn view(s: &Comet, _: &mut rune::Cx<Comet>) -> El {
+            col().size(400.0, 200.0).child(col().key("field").w_full().child(input_view(s, "p", 1, &s.plugins.node("p", 1).unwrap().props, crate::theme::kit(true))))
+        }
+        let mut s = Comet::default();
+        s.take_plugin_ops("p", &ops(serde_json::json!([{ "op": "create", "id": 1, "type": "input" }, { "op": "set", "id": 1, "key": "value", "value": "" }, { "op": "set", "id": 1, "key": "onInput", "value": { "handler": 7 } }])), false);
+        let mut rt = rune::Runtime::new(s, view, (400.0, 200.0), rune::Env { system_dark: true, scale: 2.0 });
+        rt.poll = Some(crate::shell::poll);
+        rt.frame(0.0);
+        let (x, y) = rt.find("field").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        rt
+    }
+
+    fn press(rt: &mut rune::Runtime<Comet>, letter: char) {
+        rt.key(rune::KeyEvent { key: rune::Key::Text(letter.to_string()), mods: Default::default() });
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn set(rt: &mut rune::Runtime<Comet>, value: &str) {
+        let ops = ops(serde_json::json!([{ "op": "set", "id": 1, "key": "value", "value": value }]));
+        rt.update(move |s, _| s.take_plugin_ops("p", &ops, false));
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn typed(rt: &rune::Runtime<Comet>) -> &str {
+        &rt.state.plugins.inputs[&("p".to_owned(), 1)].edit.text
+    }
+
+    /// The texts the plugin was sent since the last call.
+    fn heard(rt: &rune::Runtime<Comet>) -> Vec<String> {
+        rt.state.sent().iter().filter(|m| m["type"] == "plugin.event" && m["handler"] == 7).map(|m| m["args"][0].as_str().unwrap().to_owned()).collect()
+    }
+
+    #[test]
+    fn a_field_keeps_every_letter_however_late_the_plugin_sets_them_back() {
+        for late in 0..5 {
+            for idle in 0..3 {
+                let mut rt = field();
+                let mut waiting = VecDeque::new();
+                for letter in "abcdefghij".chars() {
+                    press(&mut rt, letter);
+                    for _ in 0..idle {
+                        rt.frame(1.0 / 60.0);
+                    }
+                    waiting.extend(heard(&rt));
+                    if waiting.len() > late {
+                        set(&mut rt, &waiting.pop_front().unwrap());
+                    }
+                }
+                rt.frame(1.0 / 60.0);
+                waiting.extend(heard(&rt));
+                for value in waiting {
+                    set(&mut rt, &value);
+                }
+                assert_eq!(typed(&rt), "abcdefghij", "{late} values late, {idle} idle frames");
+                assert!(rt.state.plugins.inputs.values().all(|f| f.sent.is_empty()), "each value came back");
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_the_plugin_sets_replaces_the_text() {
+        let mut rt = field();
+        for letter in "ab".chars() {
+            press(&mut rt, letter);
+            rt.frame(1.0 / 60.0);
+        }
+        for value in ["a", "ab", ""] {
+            set(&mut rt, value);
+        }
+        assert_eq!(typed(&rt), "", "cleared, as after a submit");
+        press(&mut rt, 'c');
+        rt.frame(1.0 / 60.0);
+        set(&mut rt, "C");
+        assert_eq!(typed(&rt), "C", "changed, as by a plugin that upper-cases it");
+    }
+
+    #[test]
+    fn a_plugin_that_sets_nothing_back_leaves_the_text_and_keeps_few_of_its_values() {
+        let mut rt = field();
+        for _ in 0..ECHOES_KEPT * 2 {
+            press(&mut rt, 'x');
+        }
+        rt.frame(1.0 / 60.0);
+        assert_eq!(typed(&rt).len(), ECHOES_KEPT * 2);
+        assert_eq!(rt.state.plugins.inputs.values().next().unwrap().sent.len(), ECHOES_KEPT);
+    }
+
+    #[test]
+    fn a_plugin_that_starts_again_starts_its_fields_again() {
+        let mut rt = field();
+        press(&mut rt, 'a');
+        rt.state.take_plugin_ops("p", &[], true);
+        assert!(rt.state.plugins.inputs.is_empty());
     }
 }

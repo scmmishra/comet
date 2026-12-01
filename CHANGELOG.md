@@ -32,6 +32,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - A run without a window, such as `--script`, no longer overwrites saved drafts.
 - Review and an open file read again when their tab moves to another folder, and Review when another thread takes the tab.
 - An error about something else no longer puts a message that waits for its worktree back in the composer.
+- A plugin's text field keeps every letter you type, however late the plugin answers. A field the plugin does not set keeps its text.
 
 ## 0.3.1
 
