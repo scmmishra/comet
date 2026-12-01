@@ -58,10 +58,13 @@ export function shellTty(pid: number, runs: () => boolean): Tty {
     try {
       // Not held open, as the PTY ends only once nothing holds it.
       const fd = openSync(device, constants.O_RDWR | constants.O_NOCTTY | constants.O_NONBLOCK)
-      tcflow(fd, stop ? TCOOFF : TCOON)
-      closeSync(fd)
+      try {
+        tcflow(fd, stop ? TCOOFF : TCOON)
+      } finally {
+        closeSync(fd)
+      }
     } catch {
-      // The shell ended, and its device with it.
+      // The shell ended, and its device with it. Or the system cannot stop it, and it has no bound.
     }
   }
   let finding: Promise<void> | undefined
@@ -73,7 +76,8 @@ export function shellTty(pid: number, runs: () => boolean): Tty {
   return {
     stop() {
       stop = true
-      finding ??= find()
+      // A terminal whose device is not found has no bound.
+      finding ??= find().catch(() => {})
       flow()
     },
     start() {

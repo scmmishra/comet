@@ -24,8 +24,8 @@ export function textStart(text: string, limit: number): string {
 }
 
 /**
- * The end of a text, at most `limit` UTF-16 units long, starting on a whole code point. It runs on every chunk a
- * terminal prints, so it checks one unit and does not look for whole characters.
+ * The end of a text, at most `limit` UTF-16 units long, starting on a whole code point. It runs on every line an
+ * agent's process prints as an error, so it checks one unit and does not look for whole characters.
  */
 export function textEnd(text: string, limit: number): string {
   if (text.length <= limit) return text
