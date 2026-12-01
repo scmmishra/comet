@@ -1076,3 +1076,74 @@ test("a hook that stops a turn after only commentary shows as an error", async (
   await until(() => !s.session.busy)
   expect(s.last("error")).toEqual({ type: "error", id: `hook-stop:${TURN}`, message: "The preToolUse hook stopped the turn.\nNo tests on Fridays." })
 })
+
+/** Codex reports a message it took as an item, with the id Comet gave it, recorded from 0.169. */
+const recorded = (id: string) => item("item/started", { type: "userMessage", id: `codex-${id}`, clientId: id, content: [] })
+
+/** A running turn that Codex recorded the opening message of, and what its queue was handed. */
+async function recording() {
+  const unsent: string[][] = []
+  const s = setup({ onUnsent: (messages) => void unsent.push(messages.map((message) => message.text)) })
+  await started(s)
+  s.codex.notify(...recorded(s.items()[0]!.id))
+  const steer = async (text: string) => {
+    const count = s.codex.sent("turn/steer").length
+    s.session.steer(text)
+    await until(() => s.codex.sent("turn/steer").length > count)
+    await Bun.sleep(5)
+    return s.items().findLast((found) => found.type === "user")!.id
+  }
+  const stop = async () => {
+    void s.session.interrupt()
+    await until(() => s.codex.sent("turn/interrupt").length === 1)
+  }
+  const ended = () => s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("interrupted") })
+  return { ...s, unsent, steer, stop, ended }
+}
+
+test("a message Codex took and dropped as the turn stopped goes back to the queue, and one it recorded does not", async () => {
+  const s = await recording()
+  s.codex.notify(...recorded(await s.steer("Kept")))
+  const dropped = await s.steer("Dropped")
+  await s.stop()
+  s.ended()
+  await until(() => !s.session.busy)
+  expect(s.unsent).toEqual([["Dropped"]])
+  expect(s.events).toContainEqual({ kind: "items.remove", ids: [dropped] })
+  expect(s.codex.sent("turn/start")).toHaveLength(1)
+})
+
+test("a dropped message goes out before one sent after the stop, in the turn that follows", async () => {
+  const s = await recording()
+  await s.steer("First")
+  await s.stop()
+  s.session.steer("Second")
+  s.ended()
+  await until(() => s.codex.sent("turn/start").length === 2)
+  expect(s.codex.sent("turn/start")[1].input).toMatchObject([{ text: "First" }])
+  s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress", { id: "turn-2" }) })
+  await until(() => s.codex.sent("turn/steer").length === 2)
+  expect(s.codex.sent("turn/steer")[1].input).toMatchObject([{ text: "Second" }])
+  expect(s.unsent).toEqual([])
+})
+
+test("a Codex that reports no message ids drops none of the messages it took", async () => {
+  const unsent: unknown[] = []
+  const s = setup({ onUnsent: (messages) => void unsent.push(...messages) })
+  await started(s)
+  s.codex.notify(...item("item/started", { type: "userMessage", id: "u1", clientId: null, content: [] }))
+  s.session.steer("Use bun")
+  await until(() => s.codex.sent("turn/steer").length === 1)
+  await Bun.sleep(5)
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("interrupted") })
+  await until(() => !s.session.busy)
+  expect(unsent).toEqual([])
+})
+
+test("a message Codex took is handed back when its turn fails before it was recorded", async () => {
+  const s = await recording()
+  await s.steer("Dropped")
+  s.codex.hangUp()
+  await until(() => !s.session.busy)
+  expect(s.unsent).toEqual([["Dropped"]])
+})
