@@ -1012,7 +1012,7 @@ export type ClientMessage =
   /** Sends a queued message now: into the running turn, or as a new turn when none runs. */
   | { readonly type: "queue.send"; readonly tabId: string; readonly id: string }
   | { readonly type: "queue.remove"; readonly tabId: string; readonly id: string }
-  /** Sends the queue again after a stop or an error paused it. */
+  /** Sends a paused queue again. */
   | { readonly type: "queue.resume"; readonly tabId: string }
   /** Finds files in the project whose path matches `query`, for an @ mention or the file search. The core answers with `files.found`. */
   | { readonly type: "files.search"; readonly project: string; readonly query: string }
@@ -1150,7 +1150,7 @@ export type CoreMessage =
    * A tab's first message does not go out in a new worktree, as it was sent to: the user took it off the queue, or it
    * waits there held. The app waits for the worktree until it hears. With `again`, the tab's next message asks for one.
    */
-  | { readonly type: "worktree.unmade"; readonly tabId: string; readonly again: boolean }
+  | { readonly type: "worktree.waitEnded"; readonly tabId: string; readonly again: boolean }
   /**
    * What removing the worktree a tab works in would lose: how many files in all of the worktree have
    * uncommitted work, whether files that Git ignores go too, and the paths of the repos inside it, which go

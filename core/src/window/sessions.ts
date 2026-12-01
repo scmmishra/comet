@@ -144,7 +144,7 @@ export class Sessions {
       // A tab that has moved is in its worktree. Sending again must not make another.
       if (!settled) reply({ type: "session.unsent", tabId, text: message.text, images, newWorktree: newWorktree && this.store.findTab(tabId)?.project === before })
       // The message waits in its queue, and asks for the worktree itself when it goes out.
-      else if (newWorktree) reply({ type: "worktree.unmade", tabId, again: false })
+      else if (newWorktree) reply({ type: "worktree.waitEnded", tabId, again: false })
       throw why
     }
     try {
@@ -289,7 +289,7 @@ export class Sessions {
     const starting = this.starting.get(tabId)
     const going = starting?.id === id
     if (!removed?.newWorktree || (starting?.newWorktree && !going)) return
-    reply({ type: "worktree.unmade", tabId, again: true })
+    reply({ type: "worktree.waitEnded", tabId, again: true })
     if (!going) return
     starting.settled = "removed"
     this.starting.delete(tabId)

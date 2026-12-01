@@ -961,8 +961,8 @@ pub enum CoreMessage {
     #[serde(rename = "session.unsent", rename_all = "camelCase")]
     SessionUnsent { tab_id: String, text: String, images: Vec<ImageAttachment>, new_worktree: bool },
     /// A tab's first message does not go out in a new worktree, as it was sent to. With `again`, the next one asks for one.
-    #[serde(rename = "worktree.unmade", rename_all = "camelCase")]
-    WorktreeUnmade { tab_id: String, again: bool },
+    #[serde(rename = "worktree.waitEnded", rename_all = "camelCase")]
+    WorktreeWaitEnded { tab_id: String, again: bool },
     /// What removing the worktree a tab works in would lose.
     #[serde(rename = "worktree.losses", rename_all = "camelCase")]
     WorktreeLosses {
@@ -1277,7 +1277,7 @@ pub enum ClientMessage {
     QueueSend { tab_id: String, id: String },
     #[serde(rename = "queue.remove", rename_all = "camelCase")]
     QueueRemove { tab_id: String, id: String },
-    /// Sends the queue again after a stop or an error paused it.
+    /// Sends a paused queue again.
     #[serde(rename = "queue.resume", rename_all = "camelCase")]
     QueueResume { tab_id: String },
     /// Stops commands Claude left running in the background in a tab.

@@ -116,11 +116,11 @@ impl Comet {
     /// A message came back. Sending it again asks for a worktree when the message did and the tab got none.
     pub fn unsent(&mut self, tab: &str, text: String, images: Vec<ImageAttachment>, new_worktree: bool) {
         self.drafts.put_before(tab, &text, &images);
-        self.worktree_unmade(tab, new_worktree);
+        self.worktree_wait_ended(tab, new_worktree);
     }
 
     /// A tab waits for no new worktree. With `again`, its next message asks for one.
-    pub fn worktree_unmade(&mut self, tab: &str, again: bool) {
+    pub fn worktree_wait_ended(&mut self, tab: &str, again: bool) {
         self.worktrees.settled(tab);
         if again && !self.threads.started(tab) {
             self.worktrees.new.insert(tab.to_owned(), NewWorktree::Chosen);
@@ -329,7 +329,7 @@ mod tests {
             let mut s = comet();
             s.pick_checkout("t", None);
             s.send_message("t", "Add tests".into(), vec![], false);
-            s.receive(Event::Message(CoreMessage::WorktreeUnmade { tab_id: "t".into(), again })).unwrap();
+            s.receive(Event::Message(CoreMessage::WorktreeWaitEnded { tab_id: "t".into(), again })).unwrap();
             assert!(!s.worktrees.making("t"));
             assert!(s.drafts.message("t").is_none(), "no message comes back with it");
             let _ = s.sent();
