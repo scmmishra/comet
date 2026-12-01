@@ -3,6 +3,11 @@ import type { ClientMessage, CoreMessage, TabInfo } from "@comet/protocol"
 import { chmodSync, existsSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { fakeAgent, gitRepo, tempFolder, until } from "../test-support"
+import type { Agent, AgentHost } from "../agents/agent"
+import { ModelCatalog } from "../agents/codex/models"
+import { AppServer } from "../agents/codex/server"
+import { CodexSession } from "../agents/codex/session"
+import { fakeAppServer, MODELS } from "../agents/codex/test-app-server"
 import { Agents } from "../agents/registry"
 import { Delegations } from "../delegate/delegations"
 import { ToolSessions } from "../tools/sessions"
@@ -1613,4 +1618,88 @@ test("says what removing a tab's worktree would lose, and refuses while another 
   await saveTabs(window, [{ ...tabIn(worktree), id: "b" }, { ...tabIn(tempFolder("other")), id: "d" }], "b")
   await ask(window, { type: "worktree.remove", tabId: "b" })
   expect(existsSync(worktree)).toBe(false)
+})
+
+/** A window with one tab on a real Codex session, over an app-server the test plays. */
+function openWithCodex(state: object) {
+  const server = fakeAppServer()
+  const turn = { id: "turn-1", items: [], status: "inProgress", error: null, startedAt: 1, completedAt: null, durationMs: null }
+  server.answer("model/list", { data: MODELS, nextCursor: null })
+  server.answer("thread/start", { thread: { id: "thread-1" }, model: "gpt-6.1-sol" })
+  server.answer("turn/start", { turn })
+  server.answer("turn/interrupt", {})
+  server.answer("config/read", { config: {}, layers: null })
+  writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify(state))
+  const sent: CoreMessage[] = []
+  const fake = fakeAgent("codex", ["steer"])
+  const app = new AppServer(server.launch)
+  const codex = (host: AgentHost): Agent => ({ ...fake.make(host), open: (dir, emit, options) => new CodexSession(dir, emit, options, app, new ModelCatalog(app)) })
+  const agents = new Agents(() => {}, { compactIdle: () => false }, { codex })
+  const hooks = { tabClosed: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} }
+  const window = openWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), ...hooks })
+  const end = (status: string) => server.notify("turn/completed", { threadId: "thread-1", turn: { ...turn, status } })
+  return { window, sent, server, end, queue: () => (saved().threads.a.queue ?? []).map((message: { text: string }) => message.text) }
+}
+
+test("messages a Codex turn refuses wait in the queue in the order they came, and Send now loses none", async () => {
+  const { window, server, queue } = openWithCodex({ tabs: [codexTab("a", tempFolder("refused"))], threads: {}, recent: [] })
+  server.answer("turn/steer", () => {
+    throw new Error("cannot steer a review turn")
+  })
+  await send(window, "a", "Review this")
+  await until(() => server.sent("turn/start").length === 1)
+  await send(window, "a", "first", "steer")
+  await until(() => queue().length === 1)
+  await send(window, "a", "second", "steer")
+  expect(queue()).toEqual(["first", "second"])
+  expect(server.sent("turn/steer")).toHaveLength(1)
+  await ask(window, { type: "queue.send", tabId: "a", id: saved().threads.a.queue[1].id })
+  await Bun.sleep(20)
+  expect(queue()).toEqual(["first", "second"])
+})
+
+test("a queued message sent now into a Codex turn that refuses it goes back first in the queue", async () => {
+  const { window, server, queue } = openWithCodex({ tabs: [codexTab("a", tempFolder("refused"))], threads: {}, recent: [] })
+  server.answer("turn/steer", () => {
+    throw new Error("cannot steer a review turn")
+  })
+  await send(window, "a", "Review this")
+  await until(() => server.sent("turn/start").length === 1)
+  await send(window, "a", "first", "queue")
+  await send(window, "a", "second", "queue")
+  await ask(window, { type: "queue.send", tabId: "a", id: saved().threads.a.queue[1].id })
+  await until(() => server.sent("turn/steer").length === 1)
+  await until(() => queue().length === 2)
+  expect(queue()).toEqual(["second", "first"])
+})
+
+test("a message a Codex turn refuses while its plugin thread is away waits in that thread's queue", async () => {
+  const project = tempFolder("refused")
+  const { window, server } = openWithCodex({ tabs: [codexTab("a", project)], threads: { a: { key: "conv-1" } }, recent: [] })
+  const { promise, resolve } = Promise.withResolvers<void>()
+  server.answer("turn/steer", () => promise.then(() => Promise.reject(new Error("cannot steer a review turn"))))
+  await send(window, "a", "Review this")
+  await until(() => server.sent("turn/start").length === 1)
+  await send(window, "a", "later", "queue")
+  await send(window, "a", "also this", "steer")
+  await until(() => server.sent("turn/steer").length === 1)
+  await window.sessions.openKey("a", { key: "conv-2" })
+  resolve()
+  await until(() => saved().keyed[`${project}\nconv-1`].queue.length === 2)
+  expect(saved().keyed[`${project}\nconv-1`].queue).toMatchObject([{ text: "also this" }, { text: "later" }])
+})
+
+test("a message sent into a Codex turn after Stop goes out once the turn has stopped, before what is queued", async () => {
+  const { window, server, end, queue, sent } = openWithCodex({ tabs: [codexTab("a", tempFolder("stopped"))], threads: {}, recent: [] })
+  await send(window, "a", "Long work")
+  await until(() => server.sent("turn/start").length === 1)
+  await send(window, "a", "queued", "queue")
+  await ask(window, { type: "session.interrupt", tabId: "a" })
+  await ask(window, { type: "queue.send", tabId: "a", id: saved().threads.a.queue[0].id })
+  await send(window, "a", "typed", "steer")
+  end("interrupted")
+  await until(() => server.sent("turn/start").length === 2)
+  expect(server.sent("turn/start")[1].input).toMatchObject([{ text: "queued" }])
+  expect(queue()).toEqual([])
+  expect(sent.some((message) => message.type === "error")).toBe(false)
 })

@@ -47,6 +47,8 @@ class Turn {
   answered = false
   /** The turn's last answer. Codex gives the output a turn's schema asked for as its final answer. */
   answer?: string
+  /** Set once Codex refused a message steered into the turn, such as one into a review. */
+  refusesSteers = false
   /** Why a hook stopped the turn, once one has. */
   hookStop?: string
   /** The items the turn started and has not completed, which may stay open for good, by id. Commands are tracked apart, since they may outlive the turn. */
@@ -90,6 +92,8 @@ interface LoadedThread {
   readonly model: string
 }
 
+type UserItem = Extract<ThreadItem, { type: "user" }>
+
 /** A command Codex reports. */
 type Command = Extract<CodexItem, { type: "commandExecution" }>
 
@@ -118,6 +122,11 @@ export class CodexSession implements AgentSession, ThreadOwner {
   private readonly emit: Emit
   /** The running turn, from its message until its result. */
   private turn?: Turn
+  /**
+   * The steered messages Codex has not taken, by id, in order. One marked as waiting was sent after a Stop,
+   * and starts the next turn once the stopped one ends. Codex has been asked to take each of the others.
+   */
+  private untaken = new Map<string, UserItem>()
   private stop: Stop
   private settings: RunSettings
   /** The model Comet last told the tab runs, by name. */
@@ -160,12 +169,22 @@ export class CodexSession implements AgentSession, ThreadOwner {
     this.run(id, text, images)
   }
 
-  /** The message joins the turn once the turn has started. A turn that ends before the message lands takes it as its next turn instead. */
+  /**
+   * The message joins the turn once the turn has started. A turn that ends before the message lands takes it
+   * as its next turn instead, and so does a turn the user is stopping.
+   */
   steer(text: string, images: readonly ImageAttachment[] = []) {
     if (!this.turn) return this.send(text, images)
-    const id = crypto.randomUUID()
-    this.emit({ kind: "item", item: userItem(id, text, images, true) })
-    void this.steerInto(this.turn, id, text, images)
+    const item = userItem(crypto.randomUUID(), text, images, true)
+    if (this.stop.pending) return this.keepWaiting(item)
+    this.untaken.set(item.id, item)
+    this.emit({ kind: "item", item })
+    void this.steerInto(this.turn, item.id)
+  }
+
+  /** Whether the running turn refused a steered message. It would refuse the next one too. */
+  get refusesSteers() {
+    return this.turn?.refusesSteers ?? false
   }
 
   /** A turn still waiting to start is stopped once it starts, since Codex stops only a running turn. */
@@ -181,6 +200,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
     if (!this.stop.pending) return false
     this.settleOpen("interrupted")
     this.emit({ kind: "item", item: forcedStop() })
+    this.queueSteers([...this.untaken.values()])
     this.endTurn()
     return true
   }
@@ -282,6 +302,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
       if (this.closed) this.leave(turn)
       else if (this.turn === turn) this.fail(error)
     })
+    return turn
   }
 
   /** The session may close at any step, so each one checks before it takes the turn further. */
@@ -323,19 +344,59 @@ export class CodexSession implements AgentSession, ThreadOwner {
     return read?.config.model_reasoning_summary ?? DEFAULT_SUMMARY
   }
 
-  /** A message steered into a turn that ended first starts the next turn, or joins the one running by then. */
-  private async steerInto(turn: Turn, message: string, text: string, images: readonly ImageAttachment[]) {
+  /**
+   * Asks Codex to take a message into a turn. If the turn ended first, the message starts the next turn, or
+   * joins the one running by then. If the turn refuses it, it goes back to the window's queue.
+   */
+  private async steerInto(turn: Turn, id: string) {
     const turnId = await turn.started
-    if (this.closed) return
+    const item = this.untaken.get(id)
+    // A turn that failed or was forced to stop has put the message in the queue by now.
+    if (this.closed || !item) return
+    if (this.turn === turn && this.stop.pending) return this.keepWaiting(item)
     try {
       if (turnId === undefined || !this.threadId) throw new Error("The turn ended before the message joined it.")
-      await this.server.request("turn/steer", { threadId: this.threadId, expectedTurnId: turnId, clientUserMessageId: message, input: userInput(text, images) })
-    } catch (error) {
-      if (this.closed) return
-      if (!this.turn) return this.run(message, text, images)
-      if (this.turn !== turn) return void this.steerInto(this.turn, message, text, images)
-      this.emit({ kind: "item", item: errorItem(error) })
+      await this.server.request("turn/steer", { threadId: this.threadId, expectedTurnId: turnId, clientUserMessageId: id, input: userInput(item.text, item.images ?? []) })
+      this.untaken.delete(id)
+    } catch {
+      if (this.closed || !this.untaken.has(id)) return
+      if (!this.turn) return this.startWith([item])
+      if (this.turn !== turn) return void this.steerInto(this.turn, id)
+      if (this.stop.pending) return this.keepWaiting(item)
+      turn.refusesSteers = true
+      this.queueSteers([item])
     }
+  }
+
+  /** Keeps a message for after the turn the user is stopping. Codex may take a message into such a turn and drop it as the turn ends. */
+  private keepWaiting(item: UserItem) {
+    const waiting = { ...item, waiting: true }
+    this.untaken.set(item.id, waiting)
+    this.emit({ kind: "item", item: waiting })
+  }
+
+  /** Starts a turn with a message the last turn ended without, after that turn's result. Further ones are steered into it. */
+  private startWith(items: readonly UserItem[]) {
+    this.emit({ kind: "items.remove", ids: items.map((item) => item.id) })
+    const [first, ...rest] = items.map(({ waiting: _, steered: _steered, ...item }): UserItem => item)
+    if (!first) return
+    this.untaken.delete(first.id)
+    this.emit({ kind: "item", item: first })
+    const turn = this.run(first.id, first.text, first.images ?? [])
+    for (const item of rest) {
+      const steered = { ...item, steered: true }
+      this.untaken.set(item.id, steered)
+      this.emit({ kind: "item", item: steered })
+      void this.steerInto(turn, item.id)
+    }
+  }
+
+  /** Hands messages Codex did not take to the window's queue. A turn that ends without them hands them before it ends, as with Claude Code. */
+  private queueSteers(items: readonly UserItem[]) {
+    if (!items.length) return
+    for (const item of items) this.untaken.delete(item.id)
+    this.emit({ kind: "items.remove", ids: items.map((item) => item.id) })
+    this.options.onUnsent?.(items.map(({ id, text, images }) => ({ id, text, ...(images?.length ? { images } : {}) })))
   }
 
   /** Loads the thread into the app-server: a new one, or the one the tab resumes. Comet's tools join it as an MCP server. */
@@ -472,6 +533,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
 
   /**
    * The turn ended. Requests it left open are over, a failed turn shows its error, and its result closes it.
+   * The messages that waited behind a Stop start the next turn, with the tab busy throughout, as with Claude Code.
    * Then the commands still open are checked against the thread's terminals.
    */
   private complete(ended: CodexTurn) {
@@ -486,7 +548,10 @@ export class CodexSession implements AgentSession, ThreadOwner {
     const result = turnResult(ended, turn.message, this.stop.pending)
     const output = this.options.outputSchema && ended.status === "completed" ? parsedOutput(turn.answer) : undefined
     this.emit({ kind: "item", item: output === undefined ? result : { ...result, output } })
-    this.endTurn()
+    const waiting = [...this.untaken.values()].filter((item) => item.waiting)
+    this.clearTurn()
+    if (waiting.length) this.startWith(waiting)
+    else this.emit({ kind: "status", busy: false })
     if (this.commands.size && this.threadId) void this.settleExited(this.threadId, [...this.commands.keys()], ended.status)
   }
 
@@ -556,10 +621,14 @@ export class CodexSession implements AgentSession, ThreadOwner {
     turn.hookStop = turn.hookStop ? `${turn.hookStop}\n${text}` : text
   }
 
-  private endTurn() {
+  private clearTurn() {
     this.stop.clear()
     this.turn?.end()
     this.turn = undefined
+  }
+
+  private endTurn() {
+    this.clearTurn()
     this.emit({ kind: "status", busy: false })
   }
 
@@ -567,6 +636,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
     this.dismissRequests()
     this.settleOpen("failed")
     this.emit({ kind: "item", item: errorItem(error) })
+    this.queueSteers([...this.untaken.values()])
     this.endTurn()
   }
 

@@ -275,6 +275,115 @@ test("starts the next turn with a steered message that missed the running one", 
   expect(s.session.busy).toBe(true)
 })
 
+/** What a session hands back for the queue. */
+function unsentOf(options: Partial<SessionOptions> = {}) {
+  const unsent: unknown[] = []
+  return { unsent, s: setup({ onUnsent: (messages) => void unsent.push(...messages), ...options }) }
+}
+/** The thread as it reads now, each item in the place it was last added to. */
+const thread = (s: ReturnType<typeof setup>) => {
+  const shown = new Map<string, ThreadItem>()
+  for (const event of s.events) {
+    if (event.kind === "item") shown.set(event.item.id, event.item)
+    if (event.kind === "items.remove") for (const id of event.ids) shown.delete(id)
+  }
+  return [...shown.values()]
+}
+
+test("a steered message that missed its turn moves after that turn's result, as the next turn's first message", async () => {
+  const s = setup()
+  s.codex.answer("turn/steer", refuse("no active turn to steer"))
+  await started(s)
+  s.session.steer("Also this")
+  const steered = s.last("user")!
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await until(() => s.codex.sent("turn/start").length === 2)
+  expect(thread(s).map((found) => found.type)).toEqual(["user", "result", "user"])
+  expect(thread(s).at(-1)).toEqual({ type: "user", id: steered.id, text: "Also this", at: steered.at! })
+})
+
+test("messages sent after Stop start the next turn once the stopped one ends, and Codex is not asked to take them before", async () => {
+  const { s, unsent } = unsentOf()
+  await started(s)
+  void s.session.interrupt()
+  s.session.steer("Do this instead")
+  s.session.steer("And this")
+  const [first, second] = s.items().filter((found) => found.type === "user").slice(-2)
+  expect(first).toMatchObject({ steered: true, waiting: true })
+  await Bun.sleep(20)
+  expect(s.codex.sent("turn/steer")).toEqual([])
+
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("interrupted") })
+  await until(() => s.codex.sent("turn/start").length === 2)
+  expect(s.codex.sent("turn/start")[1]).toMatchObject({ clientUserMessageId: first!.id })
+  expect(s.session.busy).toBe(true)
+  // The tab stays busy, as with Claude Code, so the window neither holds nor sends what is queued.
+  expect(s.events.filter((event) => event.kind === "status" && !event.busy)).toEqual([])
+  expect(thread(s).map((found) => [found.type, found.id])).toEqual([["user", s.items()[0]!.id], ["result", `result:${s.items()[0]!.id}`], ["user", first!.id], ["user", second!.id]])
+  expect(thread(s)[2]).not.toHaveProperty("steered")
+  expect(thread(s)[2]).not.toHaveProperty("waiting")
+
+  s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress", { id: "turn-2" }) })
+  await until(() => s.codex.sent("turn/steer").length === 1)
+  expect(s.codex.sent("turn/steer")[0]).toMatchObject({ expectedTurnId: "turn-2", clientUserMessageId: second!.id })
+  expect(unsent).toEqual([])
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed", { id: "turn-2" }) })
+  await until(() => !s.session.busy)
+  expect(s.last("result")).toEqual({ type: "result", id: `result:${first!.id}`, durationMs: 0, isError: false })
+})
+
+test("a message Codex refuses because a Stop came first starts the next turn", async () => {
+  const { s, unsent } = unsentOf()
+  const steer = held()
+  s.codex.answer("turn/steer", () => steer.answer().then(refuse("the turn is being interrupted")))
+  await started(s)
+  s.session.steer("Also this")
+  const steered = s.last("user")!
+  await until(() => s.codex.sent("turn/steer").length === 1)
+  void s.session.interrupt()
+  steer.give(undefined)
+  await until(() => s.last("user")?.waiting === true)
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("interrupted") })
+  await until(() => s.codex.sent("turn/start").length === 2)
+  expect(s.codex.sent("turn/start")[1]).toMatchObject({ clientUserMessageId: steered.id })
+  expect(s.last("error")).toBeUndefined()
+  expect(unsent).toEqual([])
+})
+
+test("a message the running turn refuses goes back to the queue, and later ones wait there too", async () => {
+  const { s, unsent } = unsentOf()
+  s.codex.answer("turn/steer", refuse("cannot steer a review turn"))
+  await started(s)
+  expect(s.session.refusesSteers).toBe(false)
+  s.session.steer("Also this", [{ mediaType: "image/png", data: "abc" }])
+  const steered = s.last("user")!
+  await until(() => unsent.length > 0)
+  expect(unsent).toEqual([{ id: steered.id, text: "Also this", images: [{ mediaType: "image/png", data: "abc" }] }])
+  expect(thread(s).map((found) => found.id)).toEqual([s.items()[0]!.id])
+  expect(s.last("error")).toBeUndefined()
+  expect(s.session.refusesSteers).toBe(true)
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await until(() => !s.session.busy)
+  expect(s.session.refusesSteers).toBe(false)
+})
+
+test.each(["Force stop", "a failure"])("%s hands the messages Codex has not taken to the queue, before the turn ends", async (end) => {
+  const { s, unsent } = unsentOf()
+  s.codex.answer("turn/steer", () => new Promise(() => {}))
+  await started(s)
+  s.session.steer("Asked")
+  await until(() => s.codex.sent("turn/steer").length === 1)
+  s.session.interrupt().catch(() => undefined)
+  s.session.steer("Held")
+  if (end === "Force stop") expect(s.session.forceStop()).toBe(true)
+  else s.codex.hangUp()
+  await until(() => !s.session.busy)
+  await Bun.sleep(20)
+  expect(unsent).toMatchObject([{ text: "Asked" }, { text: "Held" }])
+  expect(thread(s).filter((found) => found.type === "user").map((found) => found.type === "user" && found.text)).toEqual(["Hello"])
+  expect(s.codex.sent("turn/start")).toHaveLength(1)
+})
+
 test("stops a queued turn once it starts, and its result says it was stopped", async () => {
   const s = setup()
   s.session.send("Long work")

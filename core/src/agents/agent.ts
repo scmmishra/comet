@@ -106,8 +106,8 @@ export interface SessionOptions {
   /** Called when the agent moved its session into another folder with a tool of its own, such as a worktree it entered. */
   readonly onMoved?: (dir: string) => void
   /**
-   * Called when a turn ends without messages sent into it, which the agent never read, such as a steer that
-   * a Force stop cut off or that the agent exited before reading. The window puts them first in the queue.
+   * Called when messages sent into a turn were not read, such as a steer that a Force stop cut off, that the
+   * agent exited before reading, or that the running turn refused. The window puts them first in the queue.
    */
   readonly onUnsent?: (messages: readonly QueuedMessage[]) => void
   readonly tools?: ToolServer
@@ -129,6 +129,8 @@ export interface AgentSession {
   send(text: string, images?: readonly ImageAttachment[]): void
   /** Sends a message into the running turn. Only an agent with `steer` has it. */
   steer?(text: string, images?: readonly ImageAttachment[]): void
+  /** Whether the running turn refused a message sent into it. The window queues the next ones, in the order they came. */
+  readonly refusesSteers?: boolean
   /** Asks the turn to stop. A turn that has not stopped in time is reported as unresponsive. */
   interrupt(): Promise<void>
   /** Ends a turn that did not stop when asked, as stopped. Says whether there was a stop to force. */

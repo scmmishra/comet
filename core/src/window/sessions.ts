@@ -142,8 +142,8 @@ export class Sessions {
   /** Sends a message in a tab: into the running turn, into the queue while it must wait, or as a turn of its own. */
   private async send(tabId: string, message: Message, followUp: FollowUp = "steer", newWorktree = false) {
     const running = this.sessions.get(tabId)?.session
-    // An agent that cannot take a message mid-turn queues it, whatever the user chose.
-    if (running?.busy && followUpFor(message.text, followUp) === "steer" && this.steers(tabId)) return running.steer!(message.text, message.images)
+    // An agent or a turn that takes no message mid-turn queues it, whatever the user chose.
+    if (running?.busy && followUpFor(message.text, followUp) === "steer" && this.steers(tabId, running)) return running.steer!(message.text, message.images)
     if (running?.busy || this.starting.has(tabId)) return this.queue.add(tabId, message.text, message.images ?? [])
     await this.start(tabId, message, newWorktree ? (current) => this.moveIntoWorktree(tabId, message.text, current) : undefined)
   }
@@ -224,8 +224,8 @@ export class Sessions {
     if (!queued || this.starting.has(tabId)) return
     const running = this.sessions.get(tabId)?.session
     if (!running?.busy) return this.start(tabId, queued).catch((error) => Promise.reject(error instanceof Unsent ? error.cause : error))
-    // An agent that cannot take a message mid-turn keeps it queued until the turn ends.
-    if (!this.steers(tabId)) return
+    // An agent or a turn that takes no message mid-turn keeps it queued until the turn ends.
+    if (!this.steers(tabId, running)) return
     // Send now is asked for outright, so even a slash command goes into the running turn.
     running.steer!(queued.text, queued.images)
     this.queue.remove(tabId, id)
@@ -408,8 +408,8 @@ export class Sessions {
     return this.hooks.agents.get(this.store.agentOf(tabId))
   }
 
-  private steers(tabId: string) {
-    return this.agent(tabId).features.includes("steer")
+  private steers(tabId: string, running: AgentSession) {
+    return this.agent(tabId).features.includes("steer") && !running.refusesSteers
   }
 
   private live(tab: TabInfo): Live {
@@ -446,7 +446,8 @@ export class Sessions {
       // The app names the tab and saves it, as after a rename from Comet. A parked thread's tab shows another thread.
       onRenamed: (title) => current() && this.hooks.broadcast({ type: "tab.title", tabId: tab.id, title }),
       ...(movable(agent, key) ? { onMoved: (dir: string) => void (current() && this.askMove(tab.id, created, dir)) } : {}),
-      onUnsent: (messages) => void (current() && this.queue.putFirst(tab.id, messages)),
+      // A parked thread keeps its queue under its key too.
+      onUnsent: (messages) => (current() ? this.queue.putFirst(tab.id, messages) : saveSession({ queue: [...messages, ...((key && this.store.keyedThread(tab.project, key)?.queue) || [])] })),
     })
     const created: Live = { agent: agent.id, session, handoffs, tools }
     this.sessions.set(tab.id, created)
