@@ -249,6 +249,17 @@ test("gives a file that changed type both halves of its patch, and the next file
   expect(z!.patch).toContain("+two")
 })
 
+test("keeps a patch whole when the file holds a lone carriage return before a patch header's words", async () => {
+  const repo = gitRepo({ "a.txt": "one\n", "b.txt": "one\n" })
+  const base = await snapshot(repo.dir)
+  repo.write("a.txt", "two\rdiff --git a/x b/x\u2028diff --git a/y b/y\n")
+  repo.write("b.txt", "b two\n")
+  const [a, b] = await changesSince(repo.dir, async () => base)
+  expect(a!.patch).toContain("+two\rdiff --git a/x b/x\u2028diff --git a/y b/y\n")
+  expect(b!.patch).toContain("+b two")
+  expect(b!.patch).not.toContain("a/x")
+})
+
 test("a file past the patch's byte limit keeps its status, with no patch", async () => {
   const repo = gitRepo({ "keep.txt": "one\n" })
   const base = await snapshot(repo.dir)

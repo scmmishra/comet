@@ -264,7 +264,8 @@ async function treeChanges(dir: string, from: string, to: string): Promise<TreeC
   // Git prints each file's patch in the order it lists the files. A patch header quotes a path that holds a
   // tab, a newline, a quote or a backslash, so the patches are matched to the files by position, not by path.
   // A patch cut at the byte limit leaves the files after the cut with none.
-  const chunks = patch.split(/^(?=diff --git )/m).filter((chunk) => chunk.startsWith("diff --git "))
+  // A JavaScript `^` also matches after a carriage return, which a file's own line may hold.
+  const chunks = patch.split(/(?<=\n)(?=diff --git )/).filter((chunk) => chunk.startsWith("diff --git "))
   let next = 0
   return entries.map(({ patches, ...entry }) => {
     const filePatch = chunks.slice(next, next + patches).join("")
