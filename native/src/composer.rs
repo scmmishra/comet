@@ -494,11 +494,15 @@ impl Comet {
         }
     }
 
-    /// Escape stops the agent only when pressed twice, so a reflexive Escape does not cut a turn short.
+    /// Escape stops the agent only when pressed twice, so a reflexive Escape does not cut a turn short. `held` is
+    /// a repeat of a key held down, which is no press of its own.
     /// Says whether the agent works, which the key acts on.
-    pub fn escape(&mut self, tab: &str) -> bool {
+    pub fn escape(&mut self, tab: &str, held: bool) -> bool {
         if !self.busy(tab) {
             return false;
+        }
+        if held {
+            return true;
         }
         match self.drafts.escaped_at.take() {
             Some(at) if at.elapsed() < STOP_AGAIN => self.interrupt(tab),
@@ -572,7 +576,7 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: 
             if key.key != Key::Escape {
                 return false;
             }
-            s.escape(&tab);
+            s.escape(&tab, tx.key_repeat());
             true
         });
     let input = col().w_full().px(16.0).pt(14.0).child(auto_grow(field, 2, MAX_LINES));
@@ -1656,9 +1660,9 @@ mod tests {
     fn escape_stops_claude_only_when_pressed_twice() {
         let mut s = comet();
         s.threads.apply("t", ThreadEvent::Status { busy: true });
-        s.escape("t");
+        s.escape("t", false);
         assert!(s.sent().is_empty());
-        s.escape("t");
+        s.escape("t", false);
         assert_eq!(s.sent()[0]["type"], "session.interrupt");
     }
 }

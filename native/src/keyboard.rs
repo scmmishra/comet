@@ -118,7 +118,7 @@ pub fn on_key(s: &mut Comet, event: &KeyEvent, tx: &mut Tx) -> bool {
         // Also from the tab bar, where nothing else takes it.
         Key::Escape if s.workspace.settings_page.is_some() => s.close_settings(),
         _ if tx.focused().is_some() => return false,
-        Key::Escape => return s.workspace.active.clone().is_some_and(|tab| s.escape(&tab)),
+        Key::Escape => return s.workspace.active.clone().is_some_and(|tab| s.escape(&tab, tx.key_repeat())),
         Key::Text(words) if !words.chars().any(char::is_control) => {
             let Some(tab) = s.hears_stray_keys(tx) else { return false };
             // The key is not sent on to the field: the next one in this frame would get there first.
@@ -267,6 +267,39 @@ pub mod tests {
 
     pub fn sent(rt: &Runtime<Comet>, kind: &str) -> Vec<serde_json::Value> {
         rt.state.sent().into_iter().filter(|m| m["type"] == kind).collect()
+    }
+
+    /// A repeat of Escape, as macOS sends while it is held down.
+    fn hold_escape(rt: &mut Runtime<Comet>) {
+        let mods = Mods::default();
+        let repeat = rune::PhysicalInput::Key { key: rune::PhysicalKeyCode::Escape, mods, pressed: true, repeat: true, text: None, consumed_mods: mods };
+        rt.physical_key_input(repeat, KeyEvent { key: Key::Escape, mods }, None);
+        settle(rt);
+    }
+
+    #[test]
+    fn escape_held_down_does_not_stop_the_agent_and_a_second_press_does() {
+        for focused in [true, false] {
+            let mut rt = window();
+            get(&mut rt, message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "status", "busy": true } })));
+            if focused {
+                type_words(&mut rt, "/cl");
+                // It closes the list, and the rest of the hold is no first press either.
+                press(&mut rt, Key::Escape);
+                hold_escape(&mut rt);
+                assert!(rt.state.toasts.messages().is_empty());
+            } else {
+                rt.update(|_, tx| tx.blur());
+                settle(&mut rt);
+            }
+            press(&mut rt, Key::Escape);
+            for _ in 0..3 {
+                hold_escape(&mut rt);
+            }
+            assert!(sent(&rt, "session.interrupt").is_empty(), "focused: {focused}");
+            press(&mut rt, Key::Escape);
+            assert_eq!(sent(&rt, "session.interrupt").len(), 1, "focused: {focused}");
+        }
     }
 
     /// The message in `tab`'s composer, as `words` typed now leave it. Nothing may go out, Space included.
