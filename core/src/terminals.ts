@@ -1,4 +1,5 @@
 import type { Subprocess } from "bun"
+import { spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
 import { constants } from "node:os"
 import { spawn } from "./environment"
@@ -37,7 +38,7 @@ export function locale(env: NodeJS.ProcessEnv, region: () => string = userRegion
 
 let region: string | undefined
 /** The region in System Settings. Bun's Intl reads it from the locale that is missing here. */
-const userRegion = () => (region ??= Bun.spawnSync(["/usr/bin/defaults", "read", "-g", "AppleLocale"]).stdout.toString())
+const userRegion = () => (region ??= spawnSync("/usr/bin/defaults", ["read", "-g", "AppleLocale"], { encoding: "utf8" }).stdout ?? "")
 
 /** Shell sessions, each on its own PTY under an id the app chose. They live as long as the core. */
 export class Terminals {
