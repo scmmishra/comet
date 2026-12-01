@@ -202,8 +202,9 @@ export class Sessions {
       if (this.sessions.get(tabId)?.session.busy) return void (id || this.queue.add(tabId, text, images, false))
       const { session } = this.live(this.store.tab(tabId))
       handed = true
-      session.send(text, images)
+      // An agent that fails from here on shows the message in the thread, so it leaves the queue either way.
       if (id) this.queue.remove(tabId, id)
+      session.send(text, images)
     } catch (error) {
       // What waited behind the message stays for the user to send.
       if (still() && !starting.removed) this.queue.hold(tabId)

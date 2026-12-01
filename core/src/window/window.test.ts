@@ -870,6 +870,15 @@ test("a message whose worktree cannot be made comes back once, and what waits be
   expect(basename(agent.sessions[0]!.dir)).toBe("and-docs")
 })
 
+test("a message its agent failed on is in the thread, so it waits in the queue no more", async () => {
+  const { agent, window } = openInRepo()
+  agent.failSend = true
+  const replies: CoreMessage[] = []
+  expect(await askWorktree(window, "Add tests", (reply) => replies.push(reply))).toBe("the agent broke")
+  expect(replies).toEqual([])
+  expect(window.store.thread("a").queue).toEqual([])
+})
+
 test("removing a message while its worktree is made cancels it, frees the tab at once, and keeps the worktree", async () => {
   const { repo, agent, window, sent } = openInRepo()
   const replies: CoreMessage[] = []
