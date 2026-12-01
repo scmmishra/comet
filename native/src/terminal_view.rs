@@ -300,7 +300,7 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
         .on_layout(move |s: &mut Comet, r| s.resize_terminal(&resize_id, r[2], r[3]))
         .on_key(move |s: &mut Comet, event: &KeyEvent, tx| s.terminal_key(&key_id, event, tx))
         .on_drop_files(move |s: &mut Comet, files: &[std::path::PathBuf], tx| s.drop_into_terminal(&drop_id, files, tx))
-        .on_drag(move |s: &mut Comet, d: &mut Drag, tx| s.terminal_drag(&drag_id, d.phase, d.x, d.y, d.clicks, tx.button(), tx.mods()))
+        .on_drag(move |s: &mut Comet, d: &mut Drag, tx| s.terminal_drag(&drag_id, d.phase, (d.x, d.y), d.clicks, tx.button(), tx.mods()))
         .pointer_buttons(buttons.iter().copied())
         .on_pointer_move_local(move |s: &mut Comet, p, tx| {
             s.terminal_hover(&hover_id, p.x, p.y);

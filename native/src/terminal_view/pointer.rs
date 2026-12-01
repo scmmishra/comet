@@ -9,7 +9,7 @@ use rune::{Key, Mods, Phase, PointerButton, WheelEvent};
 impl Comet {
     /// A press and drag selects text: by characters, or by words and lines after a double or triple click.
     /// A program that tracks the mouse hears the press instead, with any button, unless Shift is held, as in xterm.
-    pub(super) fn terminal_drag(&mut self, id: &str, phase: Phase, x: f32, y: f32, clicks: u32, button: PointerButton, mods: Mods) {
+    pub(super) fn terminal_drag(&mut self, id: &str, phase: Phase, (x, y): (f32, f32), clicks: u32, button: PointerButton, mods: Mods) {
         let spot = self.terminals.spot(x, y);
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
         let tracking = screen.mode().intersects(TermMode::MOUSE_MODE) && !mods.shift;
@@ -102,15 +102,15 @@ mod tests {
     fn a_program_that_tracks_the_mouse_hears_the_press_and_shift_still_selects() {
         let mut s = comet(b"one two\x1b[?1000h\x1b[?1006h");
         let (x, y) = at(2, 1);
-        s.terminal_drag("t", Phase::Down, x, y, 1, PointerButton::Primary, Mods::default());
-        s.terminal_drag("t", Phase::Up, x, y, 1, PointerButton::Primary, Mods::default());
+        s.terminal_drag("t", Phase::Down, (x, y), 1, PointerButton::Primary, Mods::default());
+        s.terminal_drag("t", Phase::Up, (x, y), 1, PointerButton::Primary, Mods::default());
         assert_eq!(sent(&s), ["\x1b[<0;3;2M", "\x1b[<0;3;2m"]);
         let shift = Mods { shift: true, ..Mods::default() };
         let (x0, y0) = at(0, 0);
         let (x1, y1) = at(3, 0);
-        s.terminal_drag("t", Phase::Down, x0, y0, 1, PointerButton::Primary, shift);
-        s.terminal_drag("t", Phase::Move, x1, y1, 1, PointerButton::Primary, shift);
-        s.terminal_drag("t", Phase::Up, x1, y1, 1, PointerButton::Primary, shift);
+        s.terminal_drag("t", Phase::Down, (x0, y0), 1, PointerButton::Primary, shift);
+        s.terminal_drag("t", Phase::Move, (x1, y1), 1, PointerButton::Primary, shift);
+        s.terminal_drag("t", Phase::Up, (x1, y1), 1, PointerButton::Primary, shift);
         assert!(sent(&s).is_empty(), "Shift selects instead of reporting");
         assert_eq!(s.terminals.screens["t"].selected_text().as_deref(), Some("one"));
     }
@@ -119,9 +119,9 @@ mod tests {
     fn a_drag_reports_each_new_cell_once() {
         let mut s = comet(b"\x1b[?1002h\x1b[?1006h");
         let points = [at(1, 0), at(1, 0), at(2, 0)];
-        s.terminal_drag("t", Phase::Down, points[0].0, points[0].1, 1, PointerButton::Primary, Mods::default());
+        s.terminal_drag("t", Phase::Down, (points[0].0, points[0].1), 1, PointerButton::Primary, Mods::default());
         for (x, y) in &points[1..] {
-            s.terminal_drag("t", Phase::Move, *x, *y, 1, PointerButton::Primary, Mods::default());
+            s.terminal_drag("t", Phase::Move, (*x, *y), 1, PointerButton::Primary, Mods::default());
         }
         assert_eq!(sent(&s), ["\x1b[<0;2;1M", "\x1b[<32;3;1M"]);
     }
@@ -142,7 +142,7 @@ mod tests {
     fn another_button_reaches_a_program_that_tracks_the_mouse_and_nothing_else() {
         let drag = |s: &mut Comet, button, mods| {
             for (phase, (x, y)) in [(Phase::Down, at(0, 0)), (Phase::Move, at(2, 0)), (Phase::Up, at(2, 0))] {
-                s.terminal_drag("t", phase, x, y, 1, button, mods);
+                s.terminal_drag("t", phase, (x, y), 1, button, mods);
             }
         };
         let shift = Mods { shift: true, ..Mods::default() };
