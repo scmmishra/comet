@@ -45,7 +45,7 @@ const OUTPUT_MAX: f32 = 256.0;
 /// An edit's lines scroll past this height, `max-h-80`.
 const EDIT_MAX: f32 = 320.0;
 /// An image in a message fits this box, `max-w-[240px] max-h-48`.
-const MESSAGE_IMAGE: [f32; 2] = [240.0, 192.0];
+const MESSAGE_IMAGE: [f32; 2] = [crate::images::ATTACHED_POINTS, 192.0];
 /// The space between a visual's title and its parts.
 const VISUAL_GAP: f32 = 10.0;
 /// Boxes in the thread, `rounded-2xl`.
@@ -217,6 +217,10 @@ fn hash_row(c: &Ctx, r: &ThreadRow, h: &mut DefaultHasher) {
             c.thread.revision(id).hash(h);
             open(id, h);
             message_time(c, id).hash(h);
+            // A message's image takes its shape once it decodes.
+            if let Some(ThreadItem::User { images, .. }) = c.thread.item(id) {
+                (0..images.len()).for_each(|index| c.thread.pictures.size(id, index).hash(h));
+            }
             // A copied message or one of its code blocks.
             c.s.copied.as_ref().filter(|(copied, _)| copied == id || copied.starts_with(&format!("{id}#"))).map(|(copied, _)| copied).hash(h);
             (c.thread.latest_changes() == Some(id.as_str())).hash(h);
@@ -296,7 +300,7 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
                     k.c.text_base,
                 ),
             );
-            let pictures = (!images.is_empty()).then(|| row().gap(8.0).wrap().justify_end().max_w(c.bubble_max).children(images.iter().map(|image| message_image(c, image))));
+            let pictures = (!images.is_empty()).then(|| row().gap(8.0).wrap().justify_end().max_w(c.bubble_max).children(images.iter().enumerate().map(|(index, image)| message_image(c, item.id(), index, image))));
             col()
                 .w_full()
                 .items_end()
@@ -393,14 +397,14 @@ fn message_actions(c: &Ctx, id: &str, words: &str, images: &[crate::protocol::Im
 }
 
 /// An image sent with a message, at most `MESSAGE_IMAGE` wide and tall, in its own proportions.
-fn message_image(c: &Ctx, image: &crate::protocol::ImageAttachment) -> El {
+fn message_image(c: &Ctx, message: &str, index: usize, image: &crate::protocol::ImageAttachment) -> El {
     let k = c.k;
-    let Some(decoded) = c.s.images.get(image) else { return el().size(MESSAGE_IMAGE[0], MESSAGE_IMAGE[1]).radius(BOX_RADIUS).fill(k.c.layer_02) };
-    let [w, h] = decoded.size().map_or(MESSAGE_IMAGE, |[w, h]| {
-        let scale = (MESSAGE_IMAGE[0] / w as f32).min(MESSAGE_IMAGE[1] / h as f32).min(1.0);
-        [w as f32 * scale, h as f32 * scale]
-    });
-    el().size(w, h).radius(BOX_RADIUS).clip_rounded(BOX_RADIUS).border(1.0, k.c.border_base).pixels(decoded.pixels())
+    let Some((decoded, [w, h])) = c.thread.pictures.load(&c.s.images, message, index, image).and_then(|picture| Some((picture.clone(), picture.size()?))) else {
+        return el().key(format!("picture-{index}")).size(MESSAGE_IMAGE[0], MESSAGE_IMAGE[1]).radius(BOX_RADIUS).fill(k.c.layer_02);
+    };
+    let scale = (MESSAGE_IMAGE[0] / w as f32).min(MESSAGE_IMAGE[1] / h as f32).min(1.0);
+    let [w, h] = [w as f32 * scale, h as f32 * scale];
+    el().key(format!("picture-{index}")).size(w, h).radius(BOX_RADIUS).clip_rounded(BOX_RADIUS).border(1.0, k.c.border_base).pixels(decoded.pixels())
 }
 
 /// The head of a running turn: how long the agent has worked on it, counted each second.
@@ -832,6 +836,70 @@ mod tests {
             assert_eq!(version_at(&rt.state, 0, at), version_at(&rt.state, 0, at + 1.0), "{id} later the same day");
             assert_ne!(version_at(&rt.state, 0, at), version_at(&rt.state, 0, at + DAY), "{id} the next day");
         }
+    }
+
+    /// A message with an image, as the core sends it, alone in the thread.
+    fn message_with(image: &crate::protocol::ImageAttachment) -> [Value; 2] {
+        let item = json!({ "type": "user", "id": "u1", "text": "Look", "images": [image] });
+        [json!({ "type": "session.event", "tabId": "a", "event": { "kind": "item", "item": item } }), json!({ "type": "session.rows", "tabId": "a", "rows": [{ "type": "item", "id": "u1" }] })]
+    }
+
+    fn picture_size(rt: &Runtime<Comet>) -> [f32; 2] {
+        let (rect, _) = rt.presented("picture-0").expect("the image's box");
+        [rect[2], rect[3]]
+    }
+
+    #[test]
+    fn a_restored_image_takes_its_shape_as_it_decodes() {
+        let mut rt = runtime(1);
+        rt.poll = Some(crate::shell::poll);
+        rt.state.images.setup(std::sync::Arc::new(|| {}));
+        let image = crate::images::tests::bitmap(900, 900);
+        let [item, rows] = message_with(&image);
+        send(&mut rt, item);
+        send(&mut rt, rows);
+        settle(&mut rt);
+        let pictures = &rt.state.threads.get("a").unwrap().pictures;
+        pictures.load(&rt.state.images, "u1", 0, &image).unwrap().wait().unwrap();
+        settle(&mut rt);
+        assert_eq!(picture_size(&rt), [192.0, 192.0]);
+    }
+
+    /// Sends an image from the composer, `queued` first or not, and checks the message's first frame.
+    fn sent_image_shows_at_once(width: u32, queued: bool) {
+        let mut rt = runtime(1);
+        rt.poll = Some(crate::shell::poll);
+        rt.state.images.setup(std::sync::Arc::new(|| {}));
+        let image = crate::images::tests::bitmap(width, 2 * width);
+        rt.update(|s, _| s.drafts.put_after("a", "Look", std::slice::from_ref(&image)));
+        settle(&mut rt);
+        rt.state.drafts.attached("a")[0].picture(&rt.state.images).unwrap().wait().unwrap();
+        let (x, y) = rt.find("composer-input").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: Default::default() });
+        // Long enough for anything that fades to be gone.
+        (0..4).for_each(|_| settle(&mut rt));
+        assert!(rt.state.drafts.attached("a").is_empty(), "the message went");
+        // It may wait in the queue before it runs.
+        let waiting = [json!([{ "id": "q1", "text": "Look", "images": [&image] }]), json!([])];
+        for messages in waiting.into_iter().filter(|_| queued) {
+            send(&mut rt, json!({ "type": "queue", "tabId": "a", "held": false, "messages": messages }));
+            settle(&mut rt);
+        }
+        let [item, rows] = message_with(&image);
+        send(&mut rt, item);
+        send(&mut rt, rows);
+        rt.frame(0.0);
+        assert_eq!(picture_size(&rt), [96.0, 192.0], "its first frame has its shape");
+        rt.update(|s, _| s.edit(|w| { w.tabs.clear(); w.active = None; }));
+        assert!(rt.state.threads.get("a").is_none(), "its pictures went with its thread");
+    }
+
+    #[test]
+    fn a_sent_image_shows_at_once() {
+        sent_image_shows_at_once(400, false);
+        sent_image_shows_at_once(402, true);
     }
 
     #[test]

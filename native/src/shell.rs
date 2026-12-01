@@ -247,15 +247,11 @@ impl Comet {
             CoreMessage::WorktreeRemoved { tab_id } => result = self.close_tab(&tab_id),
             CoreMessage::TabMoved { tab_id, project } => self.tab_moved(&tab_id, project),
             CoreMessage::SessionHistory { tab_id, items, context } => {
-                for item in &items {
-                    self.remember_images(item);
-                }
                 self.changing_field(&tab_id, |s| s.threads.history(&tab_id, items, context));
             }
             CoreMessage::SessionRows { tab_id, rows } => self.threads.rows(&tab_id, rows),
             CoreMessage::SessionEvent { tab_id, event } => {
                 if let crate::protocol::ThreadEvent::Item { item } = &event {
-                    self.remember_images(item);
                     // A finished turn may have changed files, so Review reads them again.
                     if matches!(item, crate::protocol::ThreadItem::Result { .. }) {
                         self.review_stale(&tab_id);
@@ -263,12 +259,7 @@ impl Comet {
                 }
                 self.changing_field(&tab_id, |s| s.threads.apply(&tab_id, event));
             }
-            CoreMessage::Queue { tab_id, messages, held } => {
-                for image in messages.iter().flat_map(|m| &m.images) {
-                    self.images.remember(image);
-                }
-                self.threads.queue(&tab_id, messages, held);
-            }
+            CoreMessage::Queue { tab_id, messages, held } => self.threads.queue(&tab_id, messages, held),
             CoreMessage::Project { project, part, value } => {
                 if part == "space" {
                     self.branch_notices.space_read(&project);
@@ -300,14 +291,6 @@ impl Comet {
         // What the message changed besides the tabs, such as a plugin's panels, may need a read too.
         self.settle();
         result
-    }
-
-    fn remember_images(&mut self, item: &crate::protocol::ThreadItem) {
-        if let crate::protocol::ThreadItem::User { images, .. } = item {
-            for image in images {
-                self.images.remember(image);
-            }
-        }
     }
 
     pub fn cmd_held(&self) -> bool {
@@ -433,7 +416,7 @@ pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     s.sync_branch_notice();
     crate::tab_bar::follow_active(s, tx);
     crate::keyboard::poll(s, tx);
-    let composed = composer::poll(s, tx) | copied_poll(s, tx) | toasts_poll(s, tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | tab_numbers_poll(s, clock, tx);
+    let composed = composer::poll(s, tx) | copied_poll(s, tx) | toasts_poll(s, tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | s.images.landed() | tab_numbers_poll(s, clock, tx);
     if s.status == CoreState::Ready {
         let next = s.refresh_usage();
         tx.wake_after(next);

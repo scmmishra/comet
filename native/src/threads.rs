@@ -1,5 +1,6 @@
 //! Each tab's thread as the core sends it.
 
+use crate::images::Pictures;
 use crate::protocol::{ContextReading, Question, QueuedMessage, Retry, Subagent, ThreadEvent, ThreadItem, ThreadRow};
 use std::collections::{HashMap, HashSet};
 
@@ -52,6 +53,8 @@ pub struct Thread {
     pub composer_height: f32,
     /// The folds, groups and steps the user opened, by row or item id.
     pub open: HashSet<String>,
+    /// The pictures of the thread's messages and of its queue.
+    pub pictures: Pictures,
     /// Counts the messages the user sent as they arrive, not those the agent started itself.
     sent: u64,
     /// `sent` as the view last followed it to the end.
@@ -178,6 +181,8 @@ impl Threads {
         for item in items {
             thread.put(item, revision);
         }
+        let Thread { pictures, index, queue, .. } = thread;
+        pictures.keep(|id| index.contains_key(id) || queue.iter().any(|m| m.id == id));
         thread.busy = false;
         thread.stopping = None;
         thread.retry = None;

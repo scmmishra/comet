@@ -4,6 +4,7 @@
 
 use crate::answers::Answers;
 use crate::file_search::FileSearch;
+use crate::images::Attached;
 use crate::keyboard::COMPOSER;
 use crate::protocol::{ClientMessage, ImageAttachment, Question, QueuedMessage, Skill};
 use crate::questions::{self, Advance, QuestionDraft};
@@ -125,7 +126,7 @@ pub struct Drafts {
     /// The project whose commands the list shows now. They were asked for as it opened.
     commands_of: Option<String>,
     /// Each tab's attached images. They stay in memory only, since one can run to megabytes.
-    images: HashMap<String, Vec<ImageAttachment>>,
+    images: HashMap<String, Vec<Attached>>,
 }
 
 impl Drafts {
@@ -182,7 +183,7 @@ impl Drafts {
 
     /// Puts a message in a tab's composer, before what the user typed there, such as one that could not go out.
     pub fn put_before(&mut self, tab: &str, words: &str, images: &[ImageAttachment]) {
-        self.images.entry(tab.to_owned()).or_default().splice(0..0, images.iter().cloned());
+        self.images.entry(tab.to_owned()).or_default().splice(0..0, images.iter().cloned().map(Attached::from));
         self.join(tab, words, |edit| {
             let (anchor, focus, typed) = (edit.anchor, edit.focus, edit.text.len());
             edit.set_caret(0);
@@ -195,7 +196,7 @@ impl Drafts {
 
     /// Puts a message in a tab's composer to change and send again, after what the user typed there.
     pub fn put_after(&mut self, tab: &str, words: &str, images: &[ImageAttachment]) {
-        self.images.entry(tab.to_owned()).or_default().extend(images.iter().cloned());
+        self.images.entry(tab.to_owned()).or_default().extend(images.iter().cloned().map(Attached::from));
         self.join(tab, words, |edit| {
             edit.set_caret(edit.text.len());
             edit.insert(&format!("\n\n{words}"));
@@ -243,7 +244,7 @@ impl Drafts {
         edit.insert(words);
     }
 
-    fn attached(&self, tab: &str) -> &[ImageAttachment] {
+    pub fn attached(&self, tab: &str) -> &[Attached] {
         self.images.get(tab).map_or(&[], Vec::as_slice)
     }
 
@@ -315,14 +316,15 @@ impl Comet {
         let text = self.drafts.text(&tab).trim().to_owned();
         // A draft can grow past the limit without an image added to it, as when a queued message joins it. It stays
         // until the user takes an image off.
-        if let Err(reason) = crate::attachments::check_total(self.drafts.attached(&tab)) {
+        if let Err(reason) = crate::attachments::check_total(self.drafts.attached(&tab).iter().map(|a| &a.image)) {
             return self.toasts.show(reason, true);
         }
-        let images = self.drafts.images.remove(&tab).unwrap_or_default();
-        if text.is_empty() && images.is_empty() {
+        let attached = self.drafts.images.remove(&tab).unwrap_or_default();
+        if text.is_empty() && attached.is_empty() {
             return;
         }
-        self.send_typed(&tab, text, images, alternate);
+        self.threads.get_mut(&tab).pictures.sent(&attached);
+        self.send_typed(&tab, text, attached.into_iter().map(|a| a.image).collect(), alternate);
         self.drafts.edit(&tab).clear();
     }
 
@@ -387,11 +389,10 @@ impl Comet {
 
     fn attach_image(&mut self, image: Result<ImageAttachment, String>) {
         let Some(tab) = self.workspace.active.clone() else { return };
-        let fits = image.and_then(|image| crate::attachments::check_total(self.drafts.attached(&tab).iter().chain([&image])).map(|()| image));
+        let fits = image.and_then(|image| crate::attachments::check_total(self.drafts.attached(&tab).iter().map(|a| &a.image).chain([&image])).map(|()| image));
         match fits {
             Ok(image) => {
-                self.images.remember(&image);
-                self.drafts.images.entry(tab).or_default().push(image);
+                self.drafts.images.entry(tab).or_default().push(image.into());
             }
             Err(reason) => self.toasts.show(reason, true),
         }
@@ -827,8 +828,8 @@ impl Comet {
 }
 
 /// An attached image, with a button to take it off the message.
-fn thumbnail(s: &Comet, tab: &str, index: usize, image: &ImageAttachment, k: &Kit) -> El {
-    let picture = match s.images.get(image) {
+fn thumbnail(s: &Comet, tab: &str, index: usize, image: &Attached, k: &Kit) -> El {
+    let picture = match image.picture(&s.images) {
         Some(decoded) => el().size(THUMB, THUMB).radius(10.0).clip_rounded(10.0).border(1.0, k.c.border_base).pixels_fit(decoded.pixels(), rune::SurfaceFit::Fill),
         None => el().size(THUMB, THUMB).radius(10.0).fill(k.c.layer_02),
     };
@@ -1047,7 +1048,7 @@ fn queued(s: &Comet, tab: &str, message: &QueuedMessage, k: &Kit) -> El {
                 .min_w(0.0)
                 .gap(6.5)
                 // `size-8 rounded-md`: the message's images as small tiles above its text.
-                .children((!message.images.is_empty()).then(|| row().gap(3.25).wrap().children(message.images.iter().map(|image| queued_image(s, image, k)))))
+                .children((!message.images.is_empty()).then(|| row().gap(3.25).wrap().children(message.images.iter().enumerate().map(|(index, image)| queued_image(s, tab, &message.id, index, image, k)))))
                 // The text shrinks and wraps inside the bubble's cap, as `max-w-[80%]` lays it out.
                 .children((!message.text.is_empty()).then(|| text(message.text.clone()).wrap_anywhere().shrink().min_w(0.0).font(theme::composer_text(k, s.account.text_size())).color(k.c.text_muted))),
         );
@@ -1089,11 +1090,11 @@ fn queued(s: &Comet, tab: &str, message: &QueuedMessage, k: &Kit) -> El {
 }
 
 /// A queued message's image, a 26 point tile. It shows grey until it is decoded.
-fn queued_image(s: &Comet, image: &ImageAttachment, k: &Kit) -> El {
+fn queued_image(s: &Comet, tab: &str, message: &str, index: usize, image: &ImageAttachment, k: &Kit) -> El {
     const SIZE: f32 = 26.0;
     const RADIUS: f32 = 4.875;
     let tile = el().size(SIZE, SIZE).radius(RADIUS).clip_rounded(RADIUS).border(1.0, k.c.border_base);
-    match s.images.get(image) {
+    match s.threads.get(tab).and_then(|t| t.pictures.load(&s.images, message, index, image)) {
         Some(decoded) => tile.pixels_fit(decoded.pixels(), rune::SurfaceFit::Fill),
         None => tile.fill(k.c.layer_02),
     }
@@ -1174,11 +1175,11 @@ mod tests {
         let image = |data: &str| ImageAttachment { media_type: "image/png".into(), data: data.into() };
         let mut s = comet();
         type_text(&mut s, "typed");
-        s.drafts.images.insert("t".into(), vec![image("typed")]);
+        s.drafts.images.insert("t".into(), vec![image("typed").into()]);
         s.drafts.put_before("t", "back", &[image("back")]);
         s.drafts.put_after("t", "edit", &[image("edit")]);
         assert_eq!(s.drafts.text("t"), "back\n\ntyped\n\nedit");
-        assert_eq!(s.drafts.images["t"].iter().map(|i| i.data.as_str()).collect::<Vec<_>>(), ["back", "typed", "edit"]);
+        assert_eq!(s.drafts.images["t"].iter().map(|a| a.image.data.as_str()).collect::<Vec<_>>(), ["back", "typed", "edit"]);
     }
 
     #[test]
@@ -1358,7 +1359,7 @@ mod tests {
         png.extend([0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]);
         let shot = rune::ClipboardContent::new("").with_image(rune::ClipboardImage::from_png(png).expect("a PNG"));
         assert!(s.paste(&shot));
-        assert_eq!(s.drafts.images["t"].iter().map(|i| i.media_type.as_str()).collect::<Vec<_>>(), ["image/png"]);
+        assert_eq!(s.drafts.images["t"].iter().map(|a| a.image.media_type.as_str()).collect::<Vec<_>>(), ["image/png"]);
         assert!(s.paste(&rune::ClipboardContent::new("").with_files(["/code/x/notes.txt".into()])), "any other file pastes as its path");
         assert_eq!(s.drafts.text("t"), "@notes.txt ");
         assert!(!s.paste(&rune::ClipboardContent::new("hello")), "text goes into the message");
@@ -1391,7 +1392,7 @@ mod tests {
         type_text(&mut s, "First");
         s.edit_queued("t", "m1", &message);
         assert_eq!(s.drafts.text("t"), "First\n\nThen this");
-        assert_eq!(s.drafts.images["t"], [image]);
+        assert_eq!(s.drafts.images["t"].iter().map(|a| &a.image).collect::<Vec<_>>(), [&image]);
         assert!(s.sent().iter().any(|m| m["type"] == "queue.remove"));
     }
 
@@ -1402,7 +1403,7 @@ mod tests {
         let image = ImageAttachment { media_type: "image/png".into(), data: "iVBORw==".into() };
         s.drafts.put_after("t", "Now add a test", std::slice::from_ref(&image));
         assert_eq!(s.drafts.text("t"), "A draft\n\nNow add a test");
-        assert_eq!(s.drafts.images["t"], [image]);
+        assert_eq!(s.drafts.images["t"].iter().map(|a| &a.image).collect::<Vec<_>>(), [&image]);
     }
 
     #[test]

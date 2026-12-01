@@ -1,26 +1,27 @@
 //! Images the app shows: those attached in the composer, those in the thread's messages, and image files
-//! such as projects' icons and the images the panel opens. Each is decoded once, off the main thread, by
-//! Rune's image cache.
+//! such as projects' icons and the images the panel opens. Each loads when a view first draws it, decoding off
+//! the main thread in Rune's image cache, and frees once nothing holds its handle.
 
 use crate::base64;
 use crate::protocol::ImageAttachment;
 use rune::{Image, ImageCache, Waker};
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::rc::Rc;
 
 /// The pictures a view shows, by source, which it keeps while it holds them.
-pub type Kept = Rc<std::cell::RefCell<HashMap<String, Image>>>;
+pub type Kept = Rc<RefCell<HashMap<String, Image>>>;
 
 #[derive(Default)]
 pub struct Images {
     /// None until the app's setup gives it a waker, and in tests. Shared, so a view can load images as it draws.
     cache: Option<Rc<ImageCache>>,
-    by_data: HashMap<u64, Image>,
     /// Image files, such as projects' icons, by path. A handle must live to keep its decoded pixels, and views
     /// read the app's state without changing it, so these are kept behind a cell.
-    files: std::cell::RefCell<HashMap<std::path::PathBuf, Image>>,
+    files: RefCell<HashMap<std::path::PathBuf, Image>>,
+    /// Attached images that still decode. A decode that ends wakes the app, but the view runs only if `poll` says so.
+    decoding: RefCell<Vec<Image>>,
 }
 
 /// Icons are small, so files decode for 32 points at the Retina scale. SVG rasterizes at that size.
@@ -28,28 +29,31 @@ const FILE_POINTS: f32 = 32.0;
 const FILE_SCALE: f32 = 2.0;
 /// An SVG in text, such as a diagram in a plugin's Markdown, rasterizes for the width of the thread's column.
 const PICTURE_POINTS: f32 = 720.0;
-
-fn key(image: &ImageAttachment) -> u64 {
-    let mut h = DefaultHasher::new();
-    image.data.hash(&mut h);
-    h.finish()
-}
+/// The longest side an attached image draws at, in a message. The composer and the queue draw it smaller, from
+/// the same size, so an image keeps its decoded pixels as it moves from one to the next.
+pub const ATTACHED_POINTS: f32 = 240.0;
 
 impl Images {
     pub fn setup(&mut self, waker: Waker) {
         self.cache = Some(Rc::new(ImageCache::new(waker)));
     }
 
-    /// Starts decoding `image`, once.
-    pub fn remember(&mut self, image: &ImageAttachment) {
-        let Some(cache) = &self.cache else { return };
-        let key = key(image);
-        if self.by_data.contains_key(&key) {
-            return;
+    /// An attached image, decoding off the main thread. The caller keeps the handle, since reading the image's
+    /// base64 takes milliseconds. A large one decodes to the size it draws at, and a small one to its own.
+    fn attached(&self, image: &ImageAttachment) -> Option<Image> {
+        let picture = self.cache.as_ref()?.load_scaled(base64::decode(&image.data)?, ATTACHED_POINTS, FILE_SCALE);
+        if !picture.is_ready() {
+            self.decoding.borrow_mut().push(picture.clone());
         }
-        if let Some(bytes) = base64::decode(&image.data) {
-            self.by_data.insert(key, cache.load(bytes));
-        }
+        Some(picture)
+    }
+
+    /// Whether an attached image ended decoding since the last call, so the views that show one run again.
+    pub fn landed(&self) -> bool {
+        let mut decoding = self.decoding.borrow_mut();
+        let before = decoding.len();
+        decoding.retain(|picture| !picture.is_ready());
+        decoding.len() < before
     }
 
     /// An image file, decoding off the main thread on first use. None before the cache is set up.
@@ -79,14 +83,71 @@ impl Images {
             Some(kept.borrow_mut().entry(src.to_owned()).or_insert_with(|| cache.file(path, PICTURE_POINTS, FILE_SCALE)).clone())
         }
     }
+}
 
-    pub fn get(&self, image: &ImageAttachment) -> Option<&Image> {
-        self.by_data.get(&key(image))
+/// An image attached to a draft, and its picture once the composer has drawn it.
+pub struct Attached {
+    pub image: ImageAttachment,
+    picture: OnceCell<Image>,
+}
+
+impl Attached {
+    pub fn picture(&self, images: &Images) -> Option<&Image> {
+        if self.picture.get().is_none() {
+            let _ = self.picture.set(images.attached(&self.image)?);
+        }
+        self.picture.get()
+    }
+}
+
+impl From<ImageAttachment> for Attached {
+    fn from(image: ImageAttachment) -> Attached {
+        Attached { image, picture: OnceCell::new() }
+    }
+}
+
+/// The pictures of a thread's messages and of its queue, each loaded as it first draws. They free with the thread.
+#[derive(Default)]
+pub struct Pictures {
+    /// By message, then by place in it.
+    by_message: RefCell<HashMap<String, HashMap<usize, Image>>>,
+    /// Pictures of the messages sent from the composer, which keep them decoded until the messages come back.
+    sent: Vec<Image>,
+}
+
+impl Pictures {
+    /// The picture of a message's image. None before the cache is set up, and for an image that is not base64.
+    pub fn load(&self, images: &Images, message: &str, index: usize, image: &ImageAttachment) -> Option<Image> {
+        if let Some(picture) = self.loaded(message, index) {
+            return Some(picture);
+        }
+        let picture = images.attached(image)?;
+        self.by_message.borrow_mut().entry(message.to_owned()).or_default().insert(index, picture.clone());
+        Some(picture)
+    }
+
+    /// The size a message's image decoded to. None before it has.
+    pub fn size(&self, message: &str, index: usize) -> Option<[u32; 2]> {
+        self.loaded(message, index)?.size()
+    }
+
+    fn loaded(&self, message: &str, index: usize) -> Option<Image> {
+        self.by_message.borrow().get(message)?.get(&index).cloned()
+    }
+
+    /// Frees the pictures of messages that are gone.
+    pub fn keep(&mut self, message: impl Fn(&str) -> bool) {
+        self.by_message.get_mut().retain(|id, _| message(id));
+    }
+
+    /// Takes the pictures of a message the composer sends, so it shows them at once.
+    pub fn sent(&mut self, attached: &[Attached]) {
+        self.sent.extend(attached.iter().filter_map(|a| a.picture.get().cloned()));
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     #[test]
@@ -101,5 +162,55 @@ mod tests {
         assert_eq!(kept.borrow().len(), 1, "the view keeps what it loaded");
         assert!(load("relative/picture.png").is_none(), "a relative path does not load");
         assert!(load("https://example.com/picture.png").is_none(), "the app fetches nothing");
+    }
+
+    /// A bitmap of one colour, which takes the least to write.
+    pub fn bitmap(width: u32, height: u32) -> ImageAttachment {
+        let row = (width as usize * 3).next_multiple_of(4);
+        let size = 54 + row * height as usize;
+        let mut bytes = b"BM".to_vec();
+        bytes.extend([size as u32, 0, 54, 40, width, height, 1 | 24 << 16, 0, 0, 0, 0, 0, 0].iter().flat_map(|n| n.to_le_bytes()));
+        bytes.resize(size, 0x7f);
+        ImageAttachment { media_type: "image/png".into(), data: base64::encode(&bytes) }
+    }
+
+    #[test]
+    fn an_attached_image_decodes_to_the_size_it_draws_at_and_a_small_one_to_its_own() {
+        let mut images = Images::default();
+        images.setup(std::sync::Arc::new(|| {}));
+        for (size, decoded) in [([1024, 1024], [480, 480]), ([2000, 500], [480, 120]), ([500, 2000], [120, 480]), ([300, 200], [300, 200]), ([40, 30], [40, 30])] {
+            let image = images.attached(&bitmap(size[0], size[1])).expect("it loads");
+            assert_eq!(image.wait(), Ok(decoded), "{size:?}");
+        }
+    }
+
+    #[test]
+    fn a_threads_pictures_load_once_and_free_with_it() {
+        let mut images = Images::default();
+        images.setup(std::sync::Arc::new(|| {}));
+        let image = bitmap(300, 200);
+        let pictures = Pictures::default();
+        assert_eq!(pictures.size("u1", 0), None);
+        let picture = pictures.load(&images, "u1", 0, &image).unwrap();
+        picture.wait().unwrap();
+        assert_eq!(pictures.size("u1", 0), Some([300, 200]));
+        assert!(images.landed(), "the view runs once it decoded");
+        assert!(!images.landed(), "and only once");
+        assert!(pictures.load(&images, "u1", 0, &image).unwrap().is_ready(), "it is not read again");
+        drop((picture, pictures));
+        assert!(!images.attached(&image).unwrap().is_ready(), "nothing kept the decoded image");
+    }
+
+    #[test]
+    fn a_sent_image_stays_decoded_until_its_message_comes_back() {
+        let mut images = Images::default();
+        images.setup(std::sync::Arc::new(|| {}));
+        let attached = Attached::from(bitmap(301, 200));
+        attached.picture(&images).unwrap().wait().unwrap();
+        let mut pictures = Pictures::default();
+        pictures.sent(std::slice::from_ref(&attached));
+        let image = attached.image.clone();
+        drop(attached);
+        assert!(pictures.load(&images, "u1", 0, &image).unwrap().is_ready());
     }
 }
