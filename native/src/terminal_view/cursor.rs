@@ -10,7 +10,7 @@ use std::rc::Rc;
 /// The bar's width and the underline's height, in points.
 const BAR: f32 = 1.5;
 const UNDERLINE: f32 = 2.0;
-/// The outline the cursor is while the terminal has no keyboard.
+/// The outline the cursor is while the terminal is not in use.
 const OUTLINE: f32 = 1.0;
 /// How long a blinking cursor shows, and how long it then hides, in seconds.
 const HALF: f64 = 0.5;
@@ -18,7 +18,7 @@ const HALF: f64 = 0.5;
 /// caret does.
 const RESTS_AFTER: f64 = 60.0;
 
-/// The blink of the terminal with the keyboard. It sets the cursor's opacity alone, so no flip builds the view.
+/// The blink of the terminal in use. It sets the cursor's opacity alone, so no flip builds the view.
 pub struct Blink {
     pub opacity: Live<f32>,
     /// The cursor that blinks: its terminal and its cell.
@@ -53,15 +53,15 @@ impl Blink {
     }
 }
 
-/// The cursor, over the grid. Without the keyboard it is an outline, whatever its shape.
-pub fn cursor(screen: &Screen, look: Look, has_keyboard: bool, blink: &Blink) -> Option<El> {
+/// The cursor, over the grid. In a terminal not in use it is an outline, whatever its shape.
+pub fn cursor(screen: &Screen, look: Look, in_use: bool, blink: &Blink) -> Option<El> {
     let at = screen.cursor?;
     let Cell { width, height, .. } = look.cell;
     let row = &screen.rows[at.row];
     let color = look.color(cursor_paint(row, at, look));
     let whole = width * at.cols as f32;
     let shape = match at.shape {
-        _ if !has_keyboard => el().size(whole, height).border(OUTLINE, color),
+        _ if !in_use => el().size(whole, height).border(OUTLINE, color),
         CursorShape::Beam => el().size(BAR, height).fill(color),
         CursorShape::Underline => el().absolute(0.0, height - UNDERLINE).size(whole, UNDERLINE).fill(color),
         _ => block(row, at, look),

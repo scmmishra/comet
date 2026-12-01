@@ -530,6 +530,7 @@ impl Comet {
     /// Coming back to the window is when files and usage most likely changed outside Comet. Plugins hear of
     /// both gaining and losing focus, so they can pause work while Comet is in the background.
     fn window_focus(&mut self, focused: bool) {
+        self.terminals_window_focus(focused);
         if self.status == CoreState::Ready {
             self.tell(ClientMessage::WindowFocus { focused });
             if focused {

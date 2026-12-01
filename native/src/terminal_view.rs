@@ -58,6 +58,10 @@ pub struct Terminals {
     pressed: Option<Button>,
     /// The terminal with the keyboard, which the input method types into.
     focused: Option<String>,
+    /// The terminal that has the keyboard while the window has it too.
+    in_use: Option<String>,
+    /// The window is behind another.
+    behind: bool,
     /// What the input method has composed and not yet typed, drawn at the caret.
     preedit: String,
     /// The paste the user is asked about.
@@ -83,9 +87,9 @@ impl Terminals {
         Host { colors: crate::theme::terminal_colors(self.drawn_dark.get().unwrap_or(dark)), cell: self.cell.pixels() }
     }
 
-    /// The terminal with the keyboard and its cursor's cell, when that blinks.
+    /// The terminal in use and its cursor's cell, when that blinks.
     fn blinking(&self) -> Option<(String, (usize, usize))> {
-        let id = self.focused.as_ref()?;
+        let id = self.in_use.as_ref()?;
         let cursor = self.screens.get(id)?.cursor.filter(|cursor| cursor.blinks)?;
         Some((id.clone(), (cursor.col, cursor.row)))
     }
@@ -229,6 +233,27 @@ impl Comet {
         self.terminals.preedit.clear();
         true
     }
+
+    /// The window came to the front, or went behind another.
+    pub fn terminals_window_focus(&mut self, focused: bool) {
+        self.terminals.behind = !focused;
+    }
+
+    /// Notes which terminal is in use, and tells the programs that ask which one lost it and which one took it.
+    /// Returns true when that changed.
+    fn follow_use(&mut self) -> bool {
+        let now = self.terminals.focused.clone().filter(|_| !self.terminals.behind);
+        if self.terminals.in_use == now {
+            return false;
+        }
+        let before = std::mem::replace(&mut self.terminals.in_use, now.clone());
+        for (id, report) in [(before, "\x1b[O"), (now, "\x1b[I")] {
+            if let Some(id) = id.filter(|id| self.terminals.screens.get(id).is_some_and(|s| s.mode().contains(TermMode::FOCUS_IN_OUT))) {
+                self.reply_to_program(&id, report.to_owned());
+            }
+        }
+        true
+    }
 }
 
 /// A terminal's screen, filling the pane, sized to whole cells.
@@ -248,10 +273,9 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
     // shows there, underlined, until it is typed. On macOS the caret also makes Option the Alt key, so
     // Option+B reaches `key_bytes` as Alt+B (Esc b). Otherwise the input method composes it into "∫" and
     // commits that, with no key for `terminal_key`.
-    let has_keyboard = s.terminals.focused.as_deref() == Some(id);
-    let cursor = cursor::cursor(screen, look, has_keyboard, &s.terminals.blink);
+    let cursor = cursor::cursor(screen, look, s.terminals.in_use.as_deref() == Some(id), &s.terminals.blink);
     let (cx, cy) = screen.caret;
-    let caret = has_keyboard.then(|| {
+    let caret = (s.terminals.focused.as_deref() == Some(id)).then(|| {
         let at = el().key("caret").absolute(PAD + cx as f32 * cw, cy as f32 * ch).h(ch).ime_cursor().ime_option_as_alt(true);
         let preedit = &s.terminals.preedit;
         if preedit.is_empty() {
@@ -295,7 +319,7 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
 /// Notes which terminal has the keyboard and how big a cell is, ends the updates left open, and blinks the cursor, from
 /// `shell::poll`. True when that changed what shows.
 pub fn poll(s: &mut Comet, tx: &mut Tx) -> bool {
-    let changed = s.follow_focus(tx.focused()) | s.measure_cell(tx.scale()) | s.end_updates(tx);
+    let changed = s.follow_focus(tx.focused()) | s.follow_use() | s.measure_cell(tx.scale()) | s.end_updates(tx);
     // Nothing blinks where nobody sees it.
     let blinking = if tx.window_visible() { s.terminals.blinking() } else { None };
     s.terminals.blink.poll(blinking, tx);
@@ -387,6 +411,34 @@ mod tests {
         rt.update(|s, _| s.terminal_exit("t"));
         assert_eq!(text(&rt), "held back!", "nothing ends it once the program has ended");
         assert!(rt.state.terminals.screens["t"].rows[1].text.contains("Process exited"));
+    }
+
+    #[test]
+    fn a_program_that_asks_hears_its_terminal_come_into_use_and_leave_it() {
+        use crate::keyboard::tests::{click, run, sent, settle, window};
+        let mut rt = window();
+        run(&mut rt, crate::shell::commands::new_terminal);
+        let id = rt.state.workspace.tabs[0].terminals[0].id.clone();
+        let reports = |rt: &rune::Runtime<Comet>| -> Vec<String> { sent(rt, "terminal.input").iter().map(|m| m["data"].as_str().unwrap().to_owned()).collect() };
+        rt.window_focus(false);
+        settle(&mut rt);
+        rt.window_focus(true);
+        settle(&mut rt);
+        assert!(reports(&rt).is_empty(), "nothing until it asks");
+        let of = id.clone();
+        rt.update(move |s: &mut Comet, _| s.terminal_output(&of, "\x1b[?1004h\x1b[5 q"));
+        settle(&mut rt);
+        rt.window_focus(false);
+        settle(&mut rt);
+        assert_eq!(reports(&rt), ["\x1b[O"]);
+        assert_eq!((rt.state.terminals.in_use.clone(), rt.state.terminals.blinking()), (None, None));
+        assert_eq!(rt.state.terminals.focused, Some(id), "the input method stays with it");
+        rt.window_focus(true);
+        settle(&mut rt);
+        assert_eq!(reports(&rt), ["\x1b[I"]);
+        assert!(rt.state.terminals.blinking().is_some());
+        click(&mut rt, "composer-input");
+        assert_eq!(reports(&rt), ["\x1b[O"]);
     }
 
     #[test]
