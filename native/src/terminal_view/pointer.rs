@@ -2,43 +2,63 @@
 
 use crate::protocol::ClientMessage;
 use crate::shell::Comet;
-use crate::terminal::{Mouse, Spot, key_bytes, mouse_bytes};
+use crate::terminal::{Button, Mouse, Spot, key_bytes, mouse_bytes};
 use alacritty_terminal::term::TermMode;
-use rune::{Key, Mods, Phase};
+use rune::{Key, Mods, Phase, PointerButton, WheelEvent};
 
 impl Comet {
     /// A press and drag selects text: by characters, or by words and lines after a double or triple click.
-    /// A program that tracks the mouse hears the press instead, unless Shift is held, as in xterm.
-    pub(super) fn terminal_drag(&mut self, id: &str, phase: Phase, x: f32, y: f32, clicks: u32, mods: Mods) {
+    /// A program that tracks the mouse hears the press instead, with any button, unless Shift is held, as in xterm.
+    pub(super) fn terminal_drag(&mut self, id: &str, phase: Phase, x: f32, y: f32, clicks: u32, button: PointerButton, mods: Mods) {
         let spot = self.terminals.spot(x, y);
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
         let tracking = screen.mode().intersects(TermMode::MOUSE_MODE) && !mods.shift;
-        let event = match phase {
-            Phase::Down if tracking => Mouse::Press,
-            Phase::Move | Phase::Up if self.terminals.pressed => if phase == Phase::Up { Mouse::Release } else { Mouse::Drag },
-            Phase::Down => return screen.select_from(spot, clicks),
-            Phase::Move => return screen.select_to(spot),
-            Phase::Up => return screen.drop_empty_selection(),
+        let event = match (phase, self.terminals.pressed) {
+            (Phase::Down, _) if tracking => Button::of(button).map(Mouse::Press),
+            (Phase::Move, Some(pressed)) => Some(Mouse::Drag(pressed)),
+            (Phase::Up, Some(pressed)) => Some(Mouse::Release(pressed)),
+            _ if button != PointerButton::Primary => return,
+            (Phase::Down, _) => return screen.select_from(spot, clicks),
+            (Phase::Move, _) => return screen.select_to(spot),
+            (Phase::Up, _) => return screen.drop_empty_selection(),
         };
-        self.terminals.pressed = event != Mouse::Release;
+        let Some(event) = event else { return };
+        self.terminals.pressed = match event {
+            Mouse::Press(button) | Mouse::Drag(button) => Some(button),
+            _ => None,
+        };
         self.report_mouse(id, event, spot, mods);
     }
 
     /// The pointer over the terminal, for a program that tracks every move.
     pub(super) fn terminal_hover(&mut self, id: &str, x: f32, y: f32) {
         let spot = self.terminals.spot(x, y);
-        if !self.terminals.pressed {
+        if self.terminals.pressed.is_none() {
             self.report_mouse(id, Mouse::Move, spot, Mods::default());
         }
     }
 
-    /// The wheel scrolls back through the output. A program that tracks the mouse hears it instead, and a
-    /// full-screen program such as `less` gets arrow keys, as xterm's alternate scroll sends.
-    pub(super) fn terminal_wheel(&mut self, id: &str, lines: i32, x: f32, y: f32, mods: Mods) {
+    /// The wheel, a line at a time. What is left of one waits for more travel over the same terminal.
+    pub(super) fn terminal_wheel(&mut self, id: &str, e: &WheelEvent) {
+        let line = self.terminals.cell.height;
+        // macOS turns a mouse's wheel sideways while Shift is held.
+        let moved = if e.mods.shift && e.dy == 0.0 { e.dx } else { e.dy };
+        let travel = self.terminals.wheel.entry(id.to_owned()).or_default();
+        *travel += moved;
+        let lines = (*travel / line).trunc();
+        *travel -= lines * line;
+        if lines != 0.0 {
+            self.wheel_lines(id, lines as i32, e.x, e.y, e.mods);
+        }
+    }
+
+    /// The wheel scrolls back through the output. A program that tracks the mouse hears it instead, unless Shift is
+    /// held, and a full-screen program such as `less` gets arrow keys, as xterm's alternate scroll sends.
+    fn wheel_lines(&mut self, id: &str, lines: i32, x: f32, y: f32, mods: Mods) {
         let spot = self.terminals.spot(x, y);
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
         let mode = screen.mode();
-        if mode.intersects(TermMode::MOUSE_MODE) {
+        if mode.intersects(TermMode::MOUSE_MODE) && !mods.shift {
             let event = if lines > 0 { Mouse::WheelUp } else { Mouse::WheelDown };
             for _ in 0..lines.unsigned_abs() {
                 self.terminals.reported = None;
@@ -57,7 +77,7 @@ impl Comet {
     fn report_mouse(&mut self, id: &str, event: Mouse, spot: Spot, mods: Mods) {
         let Some(screen) = self.terminals.screens.get(id) else { return };
         let cell = (spot.col.min(screen.size.cols - 1), spot.row.min(screen.size.rows - 1));
-        if matches!(event, Mouse::Drag | Mouse::Move) && self.terminals.reported == Some(cell) {
+        if matches!(event, Mouse::Drag(_) | Mouse::Move) && self.terminals.reported == Some(cell) {
             return;
         }
         if let Some(data) = mouse_bytes(screen.mode(), event, cell.0, cell.1, mods) {
@@ -82,15 +102,15 @@ mod tests {
     fn a_program_that_tracks_the_mouse_hears_the_press_and_shift_still_selects() {
         let mut s = comet(b"one two\x1b[?1000h\x1b[?1006h");
         let (x, y) = at(2, 1);
-        s.terminal_drag("t", Phase::Down, x, y, 1, Mods::default());
-        s.terminal_drag("t", Phase::Up, x, y, 1, Mods::default());
+        s.terminal_drag("t", Phase::Down, x, y, 1, PointerButton::Primary, Mods::default());
+        s.terminal_drag("t", Phase::Up, x, y, 1, PointerButton::Primary, Mods::default());
         assert_eq!(sent(&s), ["\x1b[<0;3;2M", "\x1b[<0;3;2m"]);
         let shift = Mods { shift: true, ..Mods::default() };
         let (x0, y0) = at(0, 0);
         let (x1, y1) = at(3, 0);
-        s.terminal_drag("t", Phase::Down, x0, y0, 1, shift);
-        s.terminal_drag("t", Phase::Move, x1, y1, 1, shift);
-        s.terminal_drag("t", Phase::Up, x1, y1, 1, shift);
+        s.terminal_drag("t", Phase::Down, x0, y0, 1, PointerButton::Primary, shift);
+        s.terminal_drag("t", Phase::Move, x1, y1, 1, PointerButton::Primary, shift);
+        s.terminal_drag("t", Phase::Up, x1, y1, 1, PointerButton::Primary, shift);
         assert!(sent(&s).is_empty(), "Shift selects instead of reporting");
         assert_eq!(s.terminals.screens["t"].selected_text().as_deref(), Some("one"));
     }
@@ -99,9 +119,9 @@ mod tests {
     fn a_drag_reports_each_new_cell_once() {
         let mut s = comet(b"\x1b[?1002h\x1b[?1006h");
         let points = [at(1, 0), at(1, 0), at(2, 0)];
-        s.terminal_drag("t", Phase::Down, points[0].0, points[0].1, 1, Mods::default());
+        s.terminal_drag("t", Phase::Down, points[0].0, points[0].1, 1, PointerButton::Primary, Mods::default());
         for (x, y) in &points[1..] {
-            s.terminal_drag("t", Phase::Move, *x, *y, 1, Mods::default());
+            s.terminal_drag("t", Phase::Move, *x, *y, 1, PointerButton::Primary, Mods::default());
         }
         assert_eq!(sent(&s), ["\x1b[<0;2;1M", "\x1b[<32;3;1M"]);
     }
@@ -110,11 +130,76 @@ mod tests {
     fn the_wheel_scrolls_back_or_sends_arrows_to_a_full_screen_program() {
         let mut s = comet(b"");
         let (x, y) = at(0, 0);
-        s.terminal_wheel("t", 2, x, y, Mods::default());
+        s.wheel_lines("t", 2, x, y, Mods::default());
         assert!(sent(&s).is_empty(), "the shell's own screen scrolls back");
         s.terminals.screens.get_mut("t").unwrap().feed(b"\x1b[?1049h");
-        s.terminal_wheel("t", 2, x, y, Mods::default());
-        s.terminal_wheel("t", -1, x, y, Mods::default());
+        s.wheel_lines("t", 2, x, y, Mods::default());
+        s.wheel_lines("t", -1, x, y, Mods::default());
         assert_eq!(sent(&s), ["\x1b[A\x1b[A", "\x1b[B"]);
+    }
+
+    #[test]
+    fn another_button_reaches_a_program_that_tracks_the_mouse_and_nothing_else() {
+        let drag = |s: &mut Comet, button, mods| {
+            for (phase, (x, y)) in [(Phase::Down, at(0, 0)), (Phase::Move, at(2, 0)), (Phase::Up, at(2, 0))] {
+                s.terminal_drag("t", phase, x, y, 1, button, mods);
+            }
+        };
+        let shift = Mods { shift: true, ..Mods::default() };
+        let mut s = comet(b"one two");
+        drag(&mut s, PointerButton::Primary, Mods::default());
+        for button in [PointerButton::Middle, PointerButton::Secondary, PointerButton::Back] {
+            drag(&mut s, button, Mods::default());
+        }
+        s.terminals.screens.get_mut("t").unwrap().feed(b"\x1b[?1002h\x1b[?1006h");
+        drag(&mut s, PointerButton::Secondary, shift);
+        assert!(sent(&s).is_empty());
+        assert!(s.terminals.screens["t"].selected_text().is_some(), "the selection stays");
+        drag(&mut s, PointerButton::Secondary, Mods::default());
+        assert_eq!(sent(&s), ["\x1b[<2;1;1M", "\x1b[<34;3;1M", "\x1b[<2;3;1m"]);
+        drag(&mut s, PointerButton::Other(9), Mods::default());
+        assert!(sent(&s).is_empty() && s.terminals.pressed.is_none());
+    }
+
+    #[test]
+    fn rune_gives_the_terminal_a_right_press_only_while_the_program_tracks_the_mouse() {
+        let mut rt = super::super::tests::running(b"");
+        let right_click = |rt: &mut rune::Runtime<Comet>| {
+            rt.secondary_down(50.0, 30.0);
+            rt.secondary_up(50.0, 30.0);
+            rt.frame(0.1);
+            sent(&rt.state)
+        };
+        assert!(right_click(&mut rt).is_empty());
+        rt.update(|s, _| s.terminal_output("t", "\x1b[?1000h\x1b[?1006h"));
+        rt.frame(0.1);
+        assert_eq!(right_click(&mut rt).len(), 2, "the press and its release");
+    }
+
+    #[test]
+    fn shift_and_the_wheel_scroll_back_over_a_program_that_tracks_the_mouse() {
+        for (dx, dy) in [(0.0, 20.0), (20.0, 0.0)] {
+            let mut s = comet("line\r\n".repeat(20).as_bytes());
+            s.terminals.screens.get_mut("t").unwrap().feed(b"\x1b[?1000h\x1b[?1006hlast");
+            let shift = Mods { shift: true, ..Mods::default() };
+            s.terminal_wheel("t", &WheelEvent::new(dx, dy).mods(shift));
+            assert!(sent(&s).is_empty());
+            assert_eq!(s.terminals.screens["t"].cursor, None, "the last line is below the screen");
+        }
+    }
+
+    #[test]
+    fn wheel_travel_of_one_terminal_moves_no_other() {
+        let mut s = comet(b"\x1b[?1000h\x1b[?1006h");
+        let mut other = crate::terminal::Screen::new(crate::terminal::Size { cols: 20, rows: 5 });
+        other.feed(b"\x1b[?1000h\x1b[?1006h");
+        s.terminals.screens.insert("u".into(), other);
+        s.terminal_wheel("t", &WheelEvent::new(0.0, 15.0));
+        s.terminal_wheel("u", &WheelEvent::new(0.0, 15.0));
+        assert!(sent(&s).is_empty());
+        s.terminal_wheel("t", &WheelEvent::new(0.0, 5.0));
+        assert_eq!(sent(&s), ["\x1b[<64;1;1M"]);
+        s.terminals.keep(&[]);
+        assert!(s.terminals.wheel.is_empty());
     }
 }

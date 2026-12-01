@@ -13,10 +13,11 @@ mod rows;
 
 use crate::protocol::{ClientMessage, TabInfo, ThemeChoice};
 use crate::shell::Comet;
-use crate::terminal::{Host, Screen, Size, Spot};
+use crate::terminal::{Button, Host, Screen, Size, Spot};
 use cell::Cell as CellSize;
 use rows::{BuiltRow, Look};
-use rune::{Drag, El, KeyEvent, Span, Tx, el, text};
+use alacritty_terminal::term::TermMode;
+use rune::{Drag, El, KeyEvent, PointerButton, Span, Tx, el, text};
 use rune_kit::Kit;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -28,6 +29,8 @@ const PAD: f32 = 12.0;
 /// What a shell shows when it ends.
 const EXITED: &[u8] = b"\r\n\x1b[2m[Process exited]\x1b[0m\r\n";
 const START: Size = Size { cols: 80, rows: 24 };
+/// The buttons besides the primary one that a program can hear of.
+const OTHER_BUTTONS: [PointerButton; 4] = [PointerButton::Secondary, PointerButton::Middle, PointerButton::Back, PointerButton::Forward];
 /// The prefix of a terminal's element key, which tells it apart when it has focus.
 const KEY_PREFIX: &str = "terminal-";
 
@@ -37,8 +40,8 @@ pub struct Terminals {
     screens: HashMap<String, Screen>,
     /// Terminals the core was asked to open, so each opens once.
     opened: HashSet<String>,
-    /// Wheel travel not yet a whole line.
-    wheel: f32,
+    /// Wheel travel not yet a whole line, by terminal.
+    wheel: HashMap<String, f32>,
     cell: CellSize,
     /// The scale and the fonts the cell was measured at.
     measured: Option<(f32, u64)>,
@@ -51,8 +54,8 @@ pub struct Terminals {
     drawn_dark: Cell<Option<bool>>,
     /// The cell last reported to a program that tracks the mouse, so a move reports only a new cell.
     reported: Option<(usize, usize)>,
-    /// A press went to the program rather than starting a selection.
-    pressed: bool,
+    /// The button whose press went to the program rather than starting a selection.
+    pressed: Option<Button>,
     /// The terminal with the keyboard, which the input method types into.
     focused: Option<String>,
     /// What the input method has composed and not yet typed, drawn at the caret.
@@ -99,6 +102,7 @@ impl Terminals {
         self.screens.retain(|id, _| listed(id));
         self.opened.retain(listed);
         self.areas.retain(|id, _| listed(id));
+        self.wheel.retain(|id, _| listed(id));
         self.updates.retain(|id, _| listed(id));
         self.asked.take_if(|asked| !listed(&asked.id));
         self.built.get_mut().retain(|id, _| listed(id));
@@ -255,6 +259,8 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
         }
         at.fill(k.c.bg_base).child(text(preedit.clone()).font(cell.font).color(ink).spans(vec![Span::new(0, preedit.len()).underline(ink)]))
     });
+    // A program that tracks the mouse hears every button. Else they stay with whatever is around the terminal.
+    let buttons: &[PointerButton] = if screen.mode().intersects(TermMode::MOUSE_MODE) { &OTHER_BUTTONS } else { &[] };
     let (resize_id, key_id, drop_id, wheel_id, drag_id, hover_id) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
     crate::keyboard::returning(el())
         .key(key(id))
@@ -270,20 +276,15 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
         .on_layout(move |s: &mut Comet, r| s.resize_terminal(&resize_id, r[2], r[3]))
         .on_key(move |s: &mut Comet, event: &KeyEvent, tx| s.terminal_key(&key_id, event, tx))
         .on_drop_files(move |s: &mut Comet, files: &[std::path::PathBuf], tx| s.drop_into_terminal(&drop_id, files, tx))
-        .on_drag(move |s: &mut Comet, d: &mut Drag, tx| s.terminal_drag(&drag_id, d.phase, d.x, d.y, d.clicks, tx.mods()))
+        .on_drag(move |s: &mut Comet, d: &mut Drag, tx| s.terminal_drag(&drag_id, d.phase, d.x, d.y, d.clicks, tx.button(), tx.mods()))
+        .pointer_buttons(buttons.iter().copied())
         .on_pointer_move_local(move |s: &mut Comet, p, tx| {
             s.terminal_hover(&hover_id, p.x, p.y);
             // A move only reaches the program. Nothing on screen changes, so the view is not built again.
             tx.live_only();
         })
         .on_wheel(move |s: &mut Comet, e, _| {
-            let ch = s.terminals.cell.height;
-            s.terminals.wheel += e.dy;
-            let lines = (s.terminals.wheel / ch).trunc();
-            if lines != 0.0 {
-                s.terminals.wheel -= lines * ch;
-                s.terminal_wheel(&wheel_id, lines as i32, e.x, e.y, e.mods);
-            }
+            s.terminal_wheel(&wheel_id, &e);
             true
         })
         .child(grid)
@@ -333,7 +334,7 @@ mod tests {
         assert_eq!(caret.focus.character_index, 2, "after the wide character and the x");
     }
 
-    fn running(output: &[u8]) -> rune::Runtime<Comet> {
+    pub fn running(output: &[u8]) -> rune::Runtime<Comet> {
         fn view(s: &Comet, _: &mut rune::Cx<Comet>) -> El {
             terminal(s, "t", crate::theme::kit(true))
         }
