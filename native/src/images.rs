@@ -199,6 +199,12 @@ pub mod tests {
         assert!(load("https://example.com/picture.png").is_none(), "the app fetches nothing");
     }
 
+    /// Names a load's pixels, so a picture that was kept tells from the same one loaded again. Whether it has
+    /// decoded does not: a load may decode before the test looks.
+    pub fn load_id(picture: &Image) -> u64 {
+        picture.pixels().signature().0
+    }
+
     /// A bitmap of one colour, which takes the least to write.
     pub fn bitmap(width: u32, height: u32) -> ImageAttachment {
         let row = (width as usize * 3).next_multiple_of(4);
@@ -245,18 +251,25 @@ pub mod tests {
     #[test]
     fn a_threads_pictures_load_once_and_free_with_it() {
         let mut images = Images::default();
-        images.setup(std::sync::Arc::new(|| {}));
+        let (woke, wakes) = std::sync::mpsc::channel();
+        images.setup(std::sync::Arc::new(move || woke.send(()).unwrap_or_default()));
         let image = bitmap(300, 200);
         let pictures = Pictures::default();
         assert_eq!(pictures.size("u1", 0), None);
         let picture = pictures.load(&images, "u1", 0, &image).unwrap();
-        picture.wait().unwrap();
+        let waited_for = !images.decoding.borrow().is_empty();
+        assert!(waited_for || picture.is_ready(), "a row that draws before it decoded draws again");
+        // The decoder wakes the app once it has let the picture go.
+        wakes.recv().unwrap();
         assert_eq!(pictures.size("u1", 0), Some([300, 200]));
-        assert!(images.landed(), "the view runs once it decoded");
+        assert_eq!(images.landed(), waited_for, "the view runs once it decoded");
+        images.decoding.borrow_mut().push(picture.clone());
+        assert!(images.landed(), "also when the decode ended before the row drew");
         assert!(!images.landed(), "and only once");
-        assert!(pictures.load(&images, "u1", 0, &image).unwrap().is_ready(), "it is not read again");
+        let first = load_id(&picture);
+        assert_eq!(load_id(&pictures.load(&images, "u1", 0, &image).unwrap()), first, "it is not read again");
         drop((picture, pictures));
-        assert!(!images.attached(&image).unwrap().is_ready(), "nothing kept the decoded image");
+        assert_ne!(load_id(&images.attached(&image).unwrap()), first, "nothing kept the decoded image");
     }
 
     #[test]
@@ -264,11 +277,13 @@ pub mod tests {
         let mut images = Images::default();
         images.setup(std::sync::Arc::new(|| {}));
         let attached = Attached::from(bitmap(301, 200));
-        attached.picture(&images).unwrap().wait().unwrap();
+        let picture = attached.picture(&images).unwrap();
+        picture.wait().unwrap();
+        let first = load_id(picture);
         let mut pictures = Pictures::default();
         pictures.sent(std::slice::from_ref(&attached));
         let image = attached.image.clone();
         drop(attached);
-        assert!(pictures.load(&images, "u1", 0, &image).unwrap().is_ready());
+        assert_eq!(load_id(&pictures.load(&images, "u1", 0, &image).unwrap()), first);
     }
 }

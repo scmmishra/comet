@@ -1187,7 +1187,9 @@ mod tests {
         let image = crate::images::tests::bitmap(width, 2 * width);
         rt.update(|s, _| s.drafts.put_after("a", "Look", std::slice::from_ref(&image)));
         settle(&mut rt);
-        rt.state.drafts.attached("a")[0].picture(&rt.state.images).unwrap().wait().unwrap();
+        let picture = rt.state.drafts.attached("a")[0].picture(&rt.state.images).unwrap();
+        picture.wait().unwrap();
+        let sent = crate::images::tests::load_id(picture);
         let (x, y) = rt.find("composer-input").unwrap();
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
@@ -1206,6 +1208,9 @@ mod tests {
         send(&mut rt, rows);
         rt.frame(0.0);
         assert_eq!(picture_size(&rt), [96.0, 192.0], "its first frame has its shape");
+        let shown = rt.state.threads.get("a").unwrap().pictures.load(&rt.state.images, "u1", 0, &image).unwrap();
+        assert_eq!(crate::images::tests::load_id(&shown), sent, "it was not decoded again");
+        drop(shown);
         rt.update(|s, _| s.edit(|w| { w.tabs.clear(); w.active = None; }));
         assert!(rt.state.threads.get("a").is_none(), "its pictures went with its thread");
     }
