@@ -40,6 +40,12 @@ test("reads a file for the panel: text whole, an image as an image, binary as bi
   expect(long.text!.endsWith("x\n")).toBe(true)
 })
 
+test("shows the start of a long file that is all one line, cut at a whole character", () => {
+  // Each é is two bytes, and the brace before them leaves the last one cut in half at the megabyte.
+  writeFileSync(join(dir, "one-line.json"), `{${"é".repeat(600_000)}`)
+  expect(readForView(dir, "one-line.json")).toEqual({ path: join(dir, "one-line.json"), text: `{${"é".repeat(499_999)}`, truncated: true })
+})
+
 test("reads a missing path or a folder for the panel as missing", () => {
   expect(readForView(dir, "src/gone.ts")).toEqual({ path: join(dir, "src", "gone.ts"), missing: true })
   expect(readForView(dir, "src")).toEqual({ path: join(dir, "src"), missing: true })

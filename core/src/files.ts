@@ -75,7 +75,8 @@ function withoutProjectFolders(dir: string, path: string): string | undefined {
 /**
  * Reads a file for the panel. A path with no file, or with a folder, is missing. An image is not read,
  * because the app draws it from its path. A file with a NUL byte near its start is binary and shows no
- * text, as Git decides. A large file shows its first megabyte, cut on a line.
+ * text, as Git decides. A large file shows its first megabyte, cut on a line. One that has no line to cut on
+ * is cut on a character.
  */
 export function readForView(dir: string, path: string): FileView {
   const file = openableFile(dir, path)
@@ -92,7 +93,9 @@ export function readForView(dir: string, path: string): FileView {
   if (bytes.subarray(0, SNIFF_BYTES).includes(0)) return { path: file, binary: true }
   const text = bytes.toString("utf8")
   if (size <= MAX_VIEW_BYTES) return { path: file, text }
-  return { path: file, text: text.slice(0, text.lastIndexOf("\n") + 1), truncated: true }
+  const lines = text.slice(0, text.lastIndexOf("\n") + 1)
+  // `stream` holds back a character the cut left in half.
+  return { path: file, text: lines || new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes, { stream: true }), truncated: true }
 }
 
 /** Opens a file in the editor at a line. Without the editor, macOS opens it in the default text editor. */
