@@ -1,12 +1,13 @@
 //! A terminal in the view pane. `rows.rs` puts its screen on Rune's grid of cells, with the vectors of `lines.rs`
-//! and `cell_art.rs` over it. `cell.rs` is a cell's size, `cursor.rs` the cursor, `keys.rs` sends what is typed and
-//! `pointer.rs` is the mouse. The screen comes from `terminal.rs`, and the shell runs in the core.
+//! and `cell_art.rs` over it. `cell.rs` is a cell's size, `cursor.rs` the cursor, `keys.rs` sends what is typed,
+//! `paste.rs` what is pasted, and `pointer.rs` is the mouse. The screen comes from `terminal.rs`, and the shell runs in the core.
 
 mod cell;
 mod cell_art;
 mod cursor;
 mod keys;
 mod lines;
+mod paste;
 mod pointer;
 mod rows;
 
@@ -19,6 +20,8 @@ use rune::{Drag, El, KeyEvent, Span, Tx, el, text};
 use rune_kit::Kit;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+
+pub use paste::paste_dialog;
 
 /// The room around the grid, Comet's `px-3 pb-3`.
 const PAD: f32 = 12.0;
@@ -52,6 +55,8 @@ pub struct Terminals {
     focused: Option<String>,
     /// What the input method has composed and not yet typed, drawn at the caret.
     preedit: String,
+    /// The paste the user is asked about.
+    asked: Option<paste::Asked>,
     /// Each terminal's rows as last given to the grid, by id. The view reads `&Comet`, so it keeps them
     /// behind a `RefCell`.
     built: RefCell<HashMap<String, Vec<BuiltRow>>>,
@@ -92,6 +97,7 @@ impl Terminals {
         self.screens.retain(|id, _| listed(id));
         self.opened.retain(listed);
         self.areas.retain(|id, _| listed(id));
+        self.asked.take_if(|asked| !listed(&asked.id));
         self.built.get_mut().retain(|id, _| listed(id));
     }
 
@@ -214,7 +220,7 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
         }
         at.fill(k.c.bg_base).child(text(preedit.clone()).font(cell.font).color(ink).spans(vec![Span::new(0, preedit.len()).underline(ink)]))
     });
-    let (resize_id, key_id, wheel_id, drag_id, hover_id) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
+    let (resize_id, key_id, drop_id, wheel_id, drag_id, hover_id) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
     crate::keyboard::returning(el())
         .key(key(id))
         .w_full()
@@ -228,6 +234,7 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
         .fill(screen.background.map_or(rune::Color::TRANSPARENT, rows::rgb))
         .on_layout(move |s: &mut Comet, r| s.resize_terminal(&resize_id, r[2], r[3]))
         .on_key(move |s: &mut Comet, event: &KeyEvent, tx| s.terminal_key(&key_id, event, tx))
+        .on_drop_files(move |s: &mut Comet, files: &[std::path::PathBuf], tx| s.drop_into_terminal(&drop_id, files, tx))
         .on_drag(move |s: &mut Comet, d: &mut Drag, tx| s.terminal_drag(&drag_id, d.phase, d.x, d.y, d.clicks, tx.mods()))
         .on_pointer_move_local(move |s: &mut Comet, p, tx| {
             s.terminal_hover(&hover_id, p.x, p.y);

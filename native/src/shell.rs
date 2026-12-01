@@ -597,6 +597,7 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
             .child(crate::settings::screen(s, k, &mut layer))
     });
     let main = col().key("main").w_full().grow(1.0).min_h(0.0).px(PANEL_INSET).pb(PANEL_INSET).child(cards).children(settings);
+    crate::terminal_view::paste_dialog(s, k, &mut layer);
     crate::palette::palette(s, cx.layout_size("window").map_or(820.0, |size| size[1]), k, &mut layer);
     layer.extend(crate::toasts::region(s, k));
     // Coming back to the window is when files and usage most likely changed outside Comet. Plugins hear of

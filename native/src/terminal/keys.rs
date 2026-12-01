@@ -1,4 +1,4 @@
-//! What keys and pasted text send to the shell.
+//! What keys send to the shell.
 
 use alacritty_terminal::term::TermMode;
 use rune::{Key, Mods};
@@ -94,12 +94,6 @@ fn with_ctrl(text: &str) -> String {
         _ => return text.to_owned(),
     };
     char::from(control).to_string()
-}
-
-/// Pasted text, bracketed when the program asks for it, so a shell does not run it line by line.
-pub fn paste_bytes(text: &str, bracketed: bool) -> String {
-    let text = text.replace("\r\n", "\r").replace('\n', "\r");
-    if bracketed { format!("\x1b[200~{}\x1b[201~", text.replace("\x1b[201~", "")) } else { text }
 }
 
 #[cfg(test)]
@@ -200,10 +194,5 @@ mod tests {
             assert_eq!(key_bytes(&key, CMD, TermMode::empty()), None, "{key:?} is Comet's");
             assert_eq!(key_bytes(&key, Mods { ctrl: true, ..CMD }, TermMode::empty()), None);
         }
-    }
-
-    #[test]
-    fn a_paste_is_bracketed() {
-        assert_eq!(paste_bytes("a\nb", true), "\x1b[200~a\rb\x1b[201~");
     }
 }

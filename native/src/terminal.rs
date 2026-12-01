@@ -4,6 +4,7 @@
 mod colors;
 mod keys;
 mod mouse;
+mod paste;
 mod rows;
 
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
@@ -17,8 +18,9 @@ use crate::theme::TerminalColors;
 use std::sync::{Arc, Mutex};
 
 pub use colors::Paint;
-pub use keys::{key_bytes, paste_bytes};
+pub use keys::key_bytes;
 pub use mouse::{Mouse, mouse_bytes};
+pub use paste::{Paste, paste, paste_bytes, path_words, shown_lines};
 pub use rows::{Pin, Row, RowCell, Run, Style, Underline};
 
 /// Lines kept above the screen.

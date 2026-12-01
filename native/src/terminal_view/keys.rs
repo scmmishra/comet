@@ -1,8 +1,8 @@
-//! What the user types into a terminal: keys, pasted text and the input method.
+//! What the user types into a terminal: keys and the input method.
 
 use crate::protocol::ClientMessage;
 use crate::shell::Comet;
-use crate::terminal::{Screen, key_bytes, paste_bytes};
+use crate::terminal::{Screen, key_bytes};
 use alacritty_terminal::term::TermMode;
 use rune::{Ime, Key, KeyEvent, Tx};
 
@@ -25,7 +25,8 @@ impl Comet {
             Ime::Preedit(text, ..) => self.terminals.preedit = text.clone(),
             Ime::Commit(text) => {
                 self.terminals.preedit.clear();
-                self.type_into(&id, text.clone());
+                // Dictation may give several lines, which must not run one by one.
+                if text.contains(['\n', '\r']) { self.paste_into_terminal(&id, text) } else { self.type_into(&id, text.clone()) }
             }
             // Text typed into the shell is gone from the terminal's hands, so there is nothing to
             // convert again. The terminal publishes no text, and ignores a reconversion.
@@ -45,13 +46,10 @@ impl Comet {
                     tx.copy(text);
                     return true;
                 }
-                // ⌘V pastes, bracketed when the program asks for it.
+                // ⌘V, which Edit > Paste presses.
                 Key::Command('v') => {
                     let id = id.to_owned();
-                    tx.read_clipboard(move |s: &mut Comet, content, _| {
-                        let bracketed = s.terminals.screens.get(&id).is_some_and(|t| t.mode().contains(TermMode::BRACKETED_PASTE));
-                        s.type_into(&id, paste_bytes(content.text(), bracketed));
-                    });
+                    tx.read_clipboard(move |s: &mut Comet, content, _| s.paste_into_terminal(&id, content.text()));
                     return true;
                 }
                 _ => {}
