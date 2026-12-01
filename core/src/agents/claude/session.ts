@@ -1,7 +1,7 @@
 import { query, type CanUseTool, type PermissionResult, type PermissionUpdate, type Query, type SDKMessage, type SDKRateLimitInfo, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 import type { UUID } from "node:crypto"
 import type { ImageAttachment, PermissionAnswer, RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
-import { SERVER_NAME } from "../../tools/mcp"
+import { SERVER_NAME, TOOL_TIMEOUT_MS } from "../../tools/mcp"
 import type { AgentHost, AgentSession, Emit, SessionOptions, ToolServer } from "../agent"
 import { Requests, type OpenRequest } from "../requests"
 import { Stop } from "../stopping"
@@ -586,8 +586,8 @@ function echoedUuids(message: SDKMessage): readonly string[] {
   return typeof uuid === "string" ? [uuid] : []
 }
 
-/** Comet's tools as an MCP server Claude Code connects to over HTTP. */
-const toolServers = (tools: ToolServer) => ({ [SERVER_NAME]: { type: "http" as const, url: tools.url, headers: { Authorization: tools.authorization } } })
+/** Comet's tools as an MCP server Claude Code connects to over HTTP. With no timeout set, Claude Code ends a call after 60 seconds. */
+const toolServers = (tools: ToolServer) => ({ [SERVER_NAME]: { type: "http" as const, url: tools.url, headers: { Authorization: tools.authorization }, timeout: TOOL_TIMEOUT_MS } })
 
 /** A message for Claude Code. Claude Code keeps its uuid in the transcript. */
 const userMessage = (uuid: UUID, text: string, images: readonly ImageAttachment[]): SDKUserMessage => ({ type: "user", message: { role: "user", content: userContent(text, images) }, parent_tool_use_id: null, uuid })

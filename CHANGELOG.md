@@ -68,6 +68,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - A folder Git cannot read is left out of Review. Before, its new files looked deleted and its edits undone.
 - When a question ends while you type an answer, what you typed moves to your message, and the keyboard leaves the field, so nothing goes out by accident.
 - Tab reaches a folded question's header, so the keyboard can unfold it.
+- A task Claude Code hands to another agent can run for an hour. Before, it was stopped after 60 seconds.
 
 ## 0.3.1
 

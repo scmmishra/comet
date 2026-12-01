@@ -29,6 +29,9 @@ export interface ToolSet {
 /** The name agents know Comet's tools under, such as `mcp__comet__delegate` in Claude Code. */
 export const SERVER_NAME = "comet"
 
+/** How long an agent may wait for a call of Comet's tools. A handed-off task can run for an hour. */
+export const TOOL_TIMEOUT_MS = 65 * 60_000
+
 /** The protocol version Comet speaks when a client names none. Comet answers with the client's own when it names one. */
 const PROTOCOL_VERSION = "2025-03-26"
 const SERVER_INFO = { name: SERVER_NAME, version: "1" }

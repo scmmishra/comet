@@ -1,5 +1,5 @@
 import type { ImageAttachment, PermissionAnswer, RunSettings, ThreadItem } from "@comet/protocol"
-import { SERVER_NAME } from "../../tools/mcp"
+import { SERVER_NAME, TOOL_TIMEOUT_MS } from "../../tools/mcp"
 import type { AgentSession, Emit, SessionOptions, ToolServer } from "../agent"
 import { RpcError, type RequestId } from "../json-rpc"
 import { Requests } from "../requests"
@@ -14,8 +14,6 @@ import type { BackgroundTerminals, CodexConfigRead, CodexItem, CodexModel, Codex
 import { asksApproval, readRequest, type CodexRequest } from "./requests"
 import type { AppServer, ThreadOwner, ThreadParams } from "./server"
 
-/** How long Codex may take on a call to Comet's tools, in seconds. A handed-off task can run for an hour. */
-const TOOL_TIMEOUT_SEC = 3900
 /** How a retry notice gives its attempt, such as "Reconnecting... 2/5". */
 const RETRY_PROGRESS = /\b(\d+)\s*\/\s*(\d+)\b/
 /** The reasoning summary a turn asks for when Codex's config sets none. */
@@ -690,7 +688,7 @@ function hookStopItem(turnId: string, reason: string, answered: boolean): Thread
 
 /** Comet's tools as an MCP server Codex connects to over HTTP, with what to tell the model about them. */
 const toolServer = (tools: ToolServer) => ({
-  config: { [`mcp_servers.${SERVER_NAME}`]: { url: tools.url, http_headers: { Authorization: tools.authorization }, tool_timeout_sec: TOOL_TIMEOUT_SEC } },
+  config: { [`mcp_servers.${SERVER_NAME}`]: { url: tools.url, http_headers: { Authorization: tools.authorization }, tool_timeout_sec: TOOL_TIMEOUT_MS / 1000 } },
   developerInstructions: tools.instructions,
 })
 

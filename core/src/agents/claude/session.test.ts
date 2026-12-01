@@ -78,7 +78,7 @@ class FakeQuery implements AsyncIterable<SDKMessage> {
   }
 }
 
-function setup(resume?: string, onUnsent?: SessionOptions["onUnsent"], { idleMs, ephemeral, outputSchema }: { idleMs?: number; ephemeral?: boolean; outputSchema?: Record<string, unknown> } = {}) {
+function setup(resume?: string, onUnsent?: SessionOptions["onUnsent"], { idleMs, ephemeral, outputSchema, tools }: { idleMs?: number; ephemeral?: boolean; outputSchema?: Record<string, unknown>; tools?: SessionOptions["tools"] } = {}) {
   const events: ThreadEvent[] = []
   const queries: FakeQuery[] = []
   const run = ({ prompt, options }: { prompt?: AsyncIterable<SDKUserMessage>; options?: Options }) => {
@@ -102,6 +102,7 @@ function setup(resume?: string, onUnsent?: SessionOptions["onUnsent"], { idleMs,
       ...(onUnsent ? { onUnsent } : {}),
       ...(ephemeral ? { ephemeral } : {}),
       ...(outputSchema ? { outputSchema } : {}),
+      ...(tools ? { tools } : {}),
       onRateLimit: () => {},
       compactIdle: () => false,
     },
@@ -148,6 +149,12 @@ test("asks Claude Code for output that follows a schema, and puts it on the turn
 
   const plain = await started(setup())
   expect(plain.options.outputFormat).toBeUndefined()
+})
+
+test("connects Claude Code to Comet's tools, with time for a handed-off task", async () => {
+  const tools = { url: "http://127.0.0.1:4000/mcp", authorization: "Bearer t", instructions: "Hand work to other agents." }
+  const running = await started(setup(undefined, undefined, { tools }))
+  expect(running.options.mcpServers).toEqual({ comet: { type: "http", url: tools.url, headers: { Authorization: "Bearer t" }, timeout: 3_900_000 } })
 })
 
 test("a turn Claude Code starts after a background task makes the tab busy until it ends", async () => {
