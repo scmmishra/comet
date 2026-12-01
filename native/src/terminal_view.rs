@@ -103,12 +103,21 @@ impl Comet {
         }
     }
 
-    pub fn new_terminal(&mut self) {
+    /// Opens a terminal in the active tab's pane, as the user asks. Settings close, so it shows.
+    pub fn new_terminal(&mut self, tx: &mut Tx) {
         let Some(tab) = self.workspace.active.clone() else { return };
-        self.edit(|w| w.new_terminal(&tab));
+        let mut id = None;
+        self.edit(|w| {
+            w.settings_page = None;
+            id = w.new_terminal(&tab);
+        });
+        if let Some(id) = id {
+            self.type_in_terminal(&id, tx);
+        }
     }
 
     fn type_into(&mut self, id: &str, data: String) {
+        self.typed_in_terminal();
         if let Some(screen) = self.terminals.screens.get_mut(id) {
             // Typing shows the bottom of the screen again.
             screen.scroll(i32::MIN / 2);
@@ -293,13 +302,14 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
         at.fill(k.c.bg_base).child(text(preedit.clone()).font(f).color(ink).spans(vec![Span::new(0, preedit.len()).underline(ink)]))
     });
     let (resize_id, key_id, wheel_id, drag_id, hover_id) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
-    el()
+    crate::keyboard::returning(el())
         .key(key(id))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .clip_rounded(0.0)
         .focusable(true)
+        .no_focus_ring()
         .role("textbox")
         .label("Terminal")
         .on_layout(move |s: &mut Comet, r| s.resize_terminal(&resize_id, r[2], r[3]))

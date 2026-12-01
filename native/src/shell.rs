@@ -284,7 +284,7 @@ impl Comet {
                 self.plugins.layouts.insert(tab_id, layout);
             }
             CoreMessage::PanelShow { tab_id, id } => self.panel_shown(&tab_id, &id),
-            CoreMessage::FileShow { tab_id, path, line } => self.open_file(&tab_id, &path, line),
+            CoreMessage::FileShow { tab_id, path, line } => self.show_file(&tab_id, &path, line),
             CoreMessage::ReviewShow { tab_id, scope, path } => self.show_review(&tab_id, &scope, path),
             CoreMessage::Setups { setups } => self.plugins.setups = setups,
             CoreMessage::Error { message, detail } => self.toasts.error(message, detail),
@@ -396,8 +396,8 @@ pub mod commands {
         s.toggle_panel();
     }
 
-    pub fn new_terminal(s: &mut Comet, _: &mut Tx) {
-        s.new_terminal();
+    pub fn new_terminal(s: &mut Comet, tx: &mut Tx) {
+        s.new_terminal(tx);
     }
 
     pub fn settings(s: &mut Comet, _: &mut Tx) {

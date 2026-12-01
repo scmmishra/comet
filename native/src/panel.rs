@@ -223,7 +223,7 @@ impl Comet {
     pub fn show_review(&mut self, tab: &str, scope: &str, path: Option<String>) {
         self.panel.revealing = path.map(|path| Revealing { tab: tab.to_owned(), scope: scope.to_owned(), path, read: false });
         self.review_stale(tab);
-        self.edit(|w| review_in_pane(w, tab, scope));
+        self.edit_unasked(tab, |w| review_in_pane(w, tab, scope));
     }
 
     /// Scrolls Review to the file an agent opened, once Review has read it, unfolding it if Review folded
@@ -237,11 +237,22 @@ impl Comet {
         }
     }
 
-    /// Shows a file Comet knows is there, such as a changed file, in the tab's panel. A relative path is in the project.
+    /// Shows a file Comet knows is there, such as a changed file, in the tab's panel, as the user asks.
     pub fn open_file(&mut self, tab: &str, path: &str, line: Option<u32>) {
-        let Some(project) = self.workspace.tab(tab).map(|t| t.project.clone()) else { return };
-        let absolute = if path.starts_with('/') { path.to_owned() } else { format!("{}/{}", project.trim_end_matches('/'), path.trim_start_matches("./")) };
-        self.edit(|w| w.open_file_tab(tab, &absolute, line));
+        let Some(path) = self.absolute(tab, path) else { return };
+        self.edit(|w| w.open_file_tab(tab, &path, line));
+    }
+
+    /// Shows a file in the tab's panel, as its agent asked.
+    pub fn show_file(&mut self, tab: &str, path: &str, line: Option<u32>) {
+        let Some(path) = self.absolute(tab, path) else { return };
+        self.edit_unasked(tab, |w| w.open_file_tab(tab, &path, line));
+    }
+
+    /// A path in a tab, in full. A relative path is in the tab's project.
+    fn absolute(&self, tab: &str, path: &str) -> Option<String> {
+        let project = &self.workspace.tab(tab)?.project;
+        Some(if path.starts_with('/') { path.to_owned() } else { format!("{}/{}", project.trim_end_matches('/'), path.trim_start_matches("./")) })
     }
 
     /// Shows the file a reply names in the tab's panel, once the core finds it. A reply may shorten the
@@ -261,9 +272,14 @@ impl Comet {
         self.open_file(&finding.tab, file, finding.line);
     }
 
-    /// Shows a tab of the pane at once, with no fade of its parts, as a tab bar switches.
+    /// Shows a tab of the pane, as the user asks, at once, with no fade of its parts, as a tab bar switches. A
+    /// terminal takes the keyboard.
     fn show_panel_tab(&mut self, tab: &str, panel: Option<String>, tx: &mut Tx) {
+        let terminal = panel.clone().filter(|id| self.workspace.tab(tab).is_some_and(|t| t.terminals.iter().any(|x| x.id == *id)));
         self.edit(|w| w.show_panel_tab(tab, panel));
+        if let Some(id) = terminal {
+            self.type_in_terminal(&id, tx);
+        }
         tx.instant();
     }
 
@@ -312,7 +328,7 @@ impl Panel {
 
 /// The toggle in the top corner, which opens and closes the pane. Its glyph's right side is tinted while closed and filled while open.
 pub fn toggle(open: bool, k: &Kit) -> El {
-    IconButton::new(if open { &crate::icons::PANEL_OPEN } else { &crate::icons::PANEL })
+    let button = IconButton::new(if open { &crate::icons::PANEL_OPEN } else { &crate::icons::PANEL })
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Large)
         .label("Toggle panel")
@@ -320,7 +336,10 @@ pub fn toggle(open: bool, k: &Kit) -> El {
         .on_press(|s: &mut Comet| s.toggle_panel())
         .build(k)
         .expanded(open)
-        .key("panel-toggle")
+        .preserve_focus_on_press(true)
+        .key("panel-toggle");
+    // The pane's header and the session's each draw one, so a press takes it from under the keyboard.
+    crate::keyboard::returning(button)
 }
 
 pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
@@ -336,6 +355,7 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
             .items_center()
             .px(10.0)
             .radius(8.0)
+            .preserve_focus_on_press(true)
             .fill(if active { k.c.layer_02 } else { rune::Color::TRANSPARENT })
             .hover(k.c.hover)
             .child(label)
@@ -364,7 +384,9 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
                 s.panel.markdown_source.remove(&close_id);
                 tx.instant();
             })
-            .build(k);
+            .build(k)
+            .preserve_focus_on_press(true)
+            .key(format!("close-{}", file.id));
         tab_button(
             format!("panel-{}", file.id),
             row().gap(7.0).items_center().child(icon(crate::icons::file_icon(&file.path), 14.0)).child(text(name).font(crate::theme::medium(13.0)).color(if active { k.c.text_base } else { k.c.text_muted })),
@@ -385,7 +407,9 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
                 s.edit(|w| w.close_terminal(&close_tab, &close_id));
                 tx.instant();
             })
-            .build(k);
+            .build(k)
+            .preserve_focus_on_press(true)
+            .key(format!("close-{}", t.id));
         tab_button(
             format!("panel-{}", t.id),
             row().gap(7.0).items_center().child(icon(&ic::TERMINAL, 15.0).color(k.c.text_muted)).child(text(t.title.clone()).font(crate::theme::medium(13.0)).color(if active { k.c.text_base } else { k.c.text_muted })),
@@ -404,7 +428,9 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
             .control_size(ControlSize::Small)
             .label("Close panel")
             .on_press(move |s: &mut Comet| s.tell(ClientMessage::PanelClose { tab_id: close_tab.clone(), id: close_id.clone() }))
-            .build(k);
+            .build(k)
+            .preserve_focus_on_press(true)
+            .key(format!("close-{}", p.id));
         tab_button(format!("panel-{}", p.id), text(p.title.clone()).font(crate::theme::medium(13.0)).color(if active { k.c.text_base } else { k.c.text_muted }), active, close)
             .role("tab")
             .on_press_tx(move |s: &mut Comet, tx| s.show_panel_tab(&show_tab, Some(show_id.clone()), tx))

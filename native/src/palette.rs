@@ -429,12 +429,12 @@ impl Comet {
             Action::Setup(project, id, title) => self.open_setup(&project, &id, &title),
             Action::Panel(panel) => {
                 if let Some(tab) = self.workspace.active.clone() {
-                    self.tell(ClientMessage::PanelOpen { tab_id: tab, panel });
+                    self.ask_plugin(ClientMessage::PanelOpen { tab_id: tab, panel });
                 }
             }
             Action::Command(command, input) => {
                 if let Some(tab) = self.workspace.active.clone() {
-                    self.tell(ClientMessage::PluginCommand { tab_id: tab, command, input });
+                    self.ask_plugin(ClientMessage::PluginCommand { tab_id: tab, command, input });
                 }
             }
             Action::Theme(theme) => self.set_theme(theme.id()),

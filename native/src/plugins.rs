@@ -302,7 +302,7 @@ impl Comet {
     pub fn panel_shown(&mut self, tab: &str, id: &str) {
         let untouched = self.workspace.tab(tab).is_some_and(|t| t.panel_open.is_none());
         let id = id.to_owned();
-        self.edit(|w| {
+        self.edit_for_plugin(tab, |w| {
             w.change_tab(tab, |t| {
                 t.panel_active = Some(id);
                 if untouched {
@@ -310,6 +310,11 @@ impl Comet {
                 }
             });
         });
+    }
+
+    /// Whether the user types in a plugin's text field.
+    pub fn types_in_plugin(&self) -> bool {
+        self.plugins.inputs.values().any(|field| field.edit.focused)
     }
 
     /// Tells plugins what was typed into their fields.
@@ -487,7 +492,8 @@ fn input_view(s: &Comet, plugin: &str, id: u64, props: &Map<String, Value>, k: &
             }
         });
     let field = if multiline { field } else { field.single_line() };
-    col().w_full().min_h(if multiline { 72.0 } else { 0.0 }).px(11.0).py(8.0).radius(8.0).fill(k.c.layer_01).border(1.0, k.c.border_base).child(field)
+    let field = col().w_full().min_h(if multiline { 72.0 } else { 0.0 }).px(11.0).py(8.0).radius(8.0).fill(k.c.layer_01).border(1.0, k.c.border_base).child(field);
+    crate::keyboard::returning(field)
 }
 
 /// A patch, drawn by the diff view Review uses, with Review's file headers less the button that opens a

@@ -165,15 +165,16 @@ impl Workspace {
         });
     }
 
-    /// Opens a terminal in a tab's panel, opening the panel.
-    pub fn new_terminal(&mut self, id: &str) {
+    /// Opens a terminal in a tab's panel, opening the panel. Gives the terminal's id.
+    pub fn new_terminal(&mut self, id: &str) -> Option<String> {
+        let terminal = ids::uuid();
         self.change_tab(id, |t| {
-            let terminal = ids::uuid();
             let title = if t.terminals.is_empty() { "Terminal".to_owned() } else { format!("Terminal {}", t.terminals.len() + 1) };
             t.terminals.push(crate::protocol::TerminalInfo { id: terminal.clone(), title });
-            t.panel_active = Some(terminal);
+            t.panel_active = Some(terminal.clone());
             t.panel_open = Some(true);
         });
+        self.tab(id).map(|_| terminal)
     }
 
     /// Closes a panel terminal. The core ends the shell of a terminal no tab lists.

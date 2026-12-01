@@ -25,12 +25,12 @@ impl Comet {
 
 /// The new terminal button and its menu's arrow, with the menu in `layer`.
 pub fn button(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
-    let new_terminal = IconButton::new(&ic::PLUS).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Large).label("New terminal").help("New terminal").on_press(|s: &mut Comet| s.new_terminal()).build(k);
+    let new_terminal = IconButton::new(&ic::PLUS).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Large).label("New terminal").help("New terminal").on_press_tx(|s: &mut Comet, tx| s.new_terminal(tx)).build(k).preserve_focus_on_press(true).key("new-terminal");
     let arrow = IconButton::new(&ic::CHEVRON_DOWN).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label("Open in the pane").help("Open in the pane").on_press(|s: &mut Comet| s.toggle_new_menu()).build(k);
     let mut menu = Menu::new("new-menu").trigger(arrow).open(s.new_menu.open).placement(Placement::BottomEnd).min_width(200.0).on_close(|s: &mut Comet| s.new_menu.open = false);
-    menu = menu.item(MenuItem::new("New terminal").icon(&ic::TERMINAL).on_select(|s: &mut Comet| {
+    menu = menu.item(MenuItem::new("New terminal").icon(&ic::TERMINAL).on_select_tx(|s: &mut Comet, tx| {
         s.new_menu.open = false;
-        s.new_terminal();
+        s.new_terminal(tx);
     }));
     let panels = s.projects.get(&tab.project).and_then(|p| p.plugins.as_ref()).map_or(&[][..], |o| o.panels.as_slice());
     if !panels.is_empty() {
@@ -40,7 +40,7 @@ pub fn button(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
         let (tab_id, id) = (tab.id.clone(), panel.id.clone());
         menu = menu.item(MenuItem::new(panel.title.clone()).icon(&crate::icons::PANEL).on_select(move |s: &mut Comet| {
             s.new_menu.open = false;
-            s.tell(ClientMessage::PanelOpen { tab_id: tab_id.clone(), panel: id.clone() });
+            s.ask_plugin(ClientMessage::PanelOpen { tab_id: tab_id.clone(), panel: id.clone() });
         }));
     }
     row().key("new-button").items_center().child(new_terminal).child(menu.build(k, layer))
