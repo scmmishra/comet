@@ -81,6 +81,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
   - A drag past the edge scrolls, Shift+click extends the selection, Option+drag selects a block, and ⌘A selects all.
   - A paste cannot escape its brackets and run a command. One of several lines asks first, in a program that does not bracket pastes. Dropped files go in as their paths.
   - A program that tracks the mouse hears every button, and one that asks hears the terminal gain and lose focus.
+  - ⌘W with the keyboard in a terminal closes only that terminal.
   - A terminal closes as you end its shell. One whose shell failed at once keeps its screen, and Return starts another. Its tab shows the title its program sets.
   - A program that dies while it draws no longer leaves the terminal frozen.
 - A message or a thread with large images no longer stops Comet with "The core stopped." The images of one message may come to 12 MB.
@@ -100,6 +101,8 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - A set of questions has a Back button.
 - A tab says when it waits for you and when its turn finished out of sight.
 - The window opens where it was, at its size, and in full screen if it was.
+- The window opens in your theme and fonts. Before, its first frames drew in Comet's defaults.
+- Comet bundles no fonts, and draws in macOS's own where Settings name none. Before, it drew in Geist and Geist Mono.
 - Switching tabs keeps your place in a thread, and Review keeps its folds and its place.
 - An open file and Review read again after a turn, and as you come back to Comet. Coming back also refreshes usage and the Space, and tells plugins.
 - The pane's tabs scroll, so the + and the toggle stay in sight.
