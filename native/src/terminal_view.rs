@@ -1,6 +1,6 @@
 //! A terminal in the view pane. `rows.rs` puts its screen on Rune's grid of cells, with the vectors of `lines.rs`
 //! and `cell_art.rs` over it. `cell.rs` is a cell's size, `cursor.rs` the cursor, `keys.rs` sends what is typed,
-//! `paste.rs` what is pasted, and `pointer.rs` is the mouse. The screen comes from `terminal.rs`, and the shell runs in the core.
+//! `paste.rs` what is pasted, `pointer.rs` is the mouse, and `scroll_bar.rs` the bar. The screen comes from `terminal.rs`, and the shell runs in the core.
 
 mod cell;
 mod cell_art;
@@ -10,6 +10,7 @@ mod lines;
 mod paste;
 mod pointer;
 mod rows;
+mod scroll_bar;
 
 use crate::protocol::{ClientMessage, TabInfo, ThemeChoice};
 use crate::shell::Comet;
@@ -79,6 +80,7 @@ pub struct Terminals {
     pressed: Option<Button>,
     /// The drag that is held past a terminal's edge, and scrolls it.
     edge: Option<pointer::Edge>,
+    scroll_bar: scroll_bar::ScrollBar,
     /// The terminal with the keyboard, which the input method types into.
     focused: Option<String>,
     /// The terminals that had the keyboard, the last one last.
@@ -148,6 +150,7 @@ impl Terminals {
         self.taken.retain(|id, _| listed(id));
         self.wheel.retain(|id, _| listed(id));
         self.updates.retain(|id, _| listed(id));
+        self.scroll_bar.keep(listed);
         self.edge.take_if(|edge| !listed(&edge.id));
         self.asked.take_if(|asked| !listed(&asked.id));
         self.built.get_mut().retain(|id, _| listed(id));
@@ -445,12 +448,13 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
         .child(grid)
         .children(cursor)
         .children(caret)
+        .children(scroll_bar::scroll_bar(s, id, screen, k))
 }
 
 /// Notes which terminal has the keyboard and how big a cell is, ends the updates left open, and blinks the cursor, from
 /// `shell::poll`. True when that changed what shows.
 pub fn poll(s: &mut Comet, tx: &mut Tx) -> bool {
-    let changed = s.follow_focus(tx.focused()) | s.follow_use() | s.measure_cell(tx.scale()) | s.end_updates(tx) | s.scroll_at_edge(tx);
+    let changed = s.follow_focus(tx.focused()) | s.follow_use() | s.measure_cell(tx.scale()) | s.end_updates(tx) | s.scroll_at_edge(tx) | s.terminals.scroll_bar.poll(tx);
     // Nothing blinks where nobody sees it.
     let blinking = if tx.window_visible() { s.terminals.blinking() } else { None };
     s.terminals.blink.poll(blinking, tx);

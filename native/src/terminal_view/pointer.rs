@@ -2,7 +2,7 @@
 
 use crate::protocol::ClientMessage;
 use crate::shell::Comet;
-use crate::terminal::{Button, Mouse, Spot, key_bytes, mouse_bytes};
+use crate::terminal::{Button, Mouse, Screen, Spot, key_bytes, mouse_bytes};
 use alacritty_terminal::term::TermMode;
 use rune::{Key, Mods, Phase, PointerButton, Tx, WheelEvent};
 
@@ -80,9 +80,10 @@ impl Comet {
         let (id, (x, y), past) = (edge.id.clone(), edge.at, edge.past);
         let lines = (past.abs() / self.terminals.cell.height).ceil().min(EDGE_LINES) as i32;
         let spot = self.terminals.spot(x, y);
-        let Some(screen) = self.terminals.screens.get_mut(&id) else { return false };
-        screen.scroll(if past < 0.0 { lines } else { -lines });
-        screen.select_to(spot);
+        self.scroll_terminal(&id, if past < 0.0 { lines } else { -lines });
+        if let Some(screen) = self.terminals.screens.get_mut(&id) {
+            screen.select_to(spot);
+        }
         true
     }
 
@@ -112,8 +113,7 @@ impl Comet {
     /// held, and a full-screen program such as `less` gets arrow keys, as xterm's alternate scroll sends.
     fn wheel_lines(&mut self, id: &str, lines: i32, x: f32, y: f32, mods: Mods) {
         let spot = self.terminals.spot(x, y);
-        let Some(screen) = self.terminals.screens.get_mut(id) else { return };
-        let mode = screen.mode();
+        let Some(mode) = self.terminals.screens.get(id).map(Screen::mode) else { return };
         if mode.intersects(TermMode::MOUSE_MODE) && !mods.shift {
             let event = if lines > 0 { Mouse::WheelUp } else { Mouse::WheelDown };
             for _ in 0..lines.unsigned_abs() {
@@ -125,7 +125,7 @@ impl Comet {
             let bytes = key_bytes(&key, Mods::default(), mode).unwrap_or_default().repeat(lines.unsigned_abs() as usize);
             self.tell(ClientMessage::TerminalInput { id: id.to_owned(), data: bytes });
         } else {
-            screen.scroll(lines);
+            self.scroll_terminal(id, lines);
         }
     }
 

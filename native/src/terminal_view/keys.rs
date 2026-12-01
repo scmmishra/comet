@@ -62,10 +62,10 @@ impl Comet {
                 _ => {}
             }
         }
-        if let Some(screen) = self.terminals.screens.get_mut(id)
+        if let Some(screen) = self.terminals.screens.get(id)
             && let Some(lines) = history_key(&event.key, mods, screen)
         {
-            screen.scroll(lines);
+            self.scroll_terminal(id, lines);
             return true;
         }
         let mode = self.terminals.screens.get(id).map_or(TermMode::empty(), Screen::mode);
