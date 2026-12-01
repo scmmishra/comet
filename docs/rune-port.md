@@ -18,7 +18,7 @@ Spikes on this Mac compared a Rune build with the Electron app:
 
 - A `native/` crate, pinned to a Rune rev of `dev`.
 - Rust protocol types for the messages the app reads.
-- A core client: it starts Bun with a token, reads the port from the core's first line and connects over the WebSocket.
+- A core client: it starts Bun, reads the port and the token from the core's first line and connects over the WebSocket.
 - A theme module that lays Comet's palette over the OpenCode kit, as `index.css` does for `@opencode/ui`.
 - A window with Rune's tab strip, ⌘1 to ⌘9 in the View menu, and a single instance.
 - Done: it opens, starts the core and lists the saved tabs.

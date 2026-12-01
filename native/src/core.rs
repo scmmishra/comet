@@ -1,7 +1,6 @@
 //! The Bun core: starting it, reading its messages and stopping it. The core serves every project,
 //! for every tab of the window.
 
-use crate::ids;
 use crate::protocol::{ClientMessage, CoreMessage, CoreReady};
 use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::net::TcpStream;
@@ -104,17 +103,14 @@ impl Core {
     pub fn start(&self, on_event: impl Fn(Event) + Send + 'static) {
         let process = self.process.clone();
         let Some(queued) = self.queued.lock().unwrap().take() else { return };
-        let setup = setup();
-        let mut command = Command::new(&setup.bun);
-        command.arg("core/src/main.ts").current_dir(&setup.dir);
-        if let Some(instance) = setup.instance {
-            command.env("COMET_INSTANCE", instance);
-        }
+        let command = command(&setup());
         // Only tests point the core at a Comet folder of their own.
         #[cfg(test)]
-        if let Some(home) = &self.home {
-            command.env("COMET_HOME", home);
-        }
+        let command = {
+            let mut command = command;
+            command.envs(self.home.as_ref().map(|home| ("COMET_HOME", home)));
+            command
+        };
         std::thread::Builder::new()
             .name("comet-core".into())
             .spawn(move || {
@@ -175,10 +171,8 @@ fn repo() -> PathBuf {
 }
 
 fn run(mut command: Command, process: &Mutex<Option<(Child, ChildStdin)>>, queued: &Receiver<String>, on_event: &dyn Fn(Event)) -> Result<(), String> {
-    let token = ids::hex::<24>();
     let bun = command.get_program().to_string_lossy().into_owned();
     let mut child = command
-        .env("COMET_TOKEN", &token)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -188,8 +182,8 @@ fn run(mut command: Command, process: &Mutex<Option<(Child, ChildStdin)>>, queue
     let stdout = child.stdout.take().expect("stdout is piped");
     *process.lock().unwrap() = Some((child, stdin));
 
-    let port = ready_port(stdout)?;
-    let mut socket = connect(port, &token).map_err(|e| format!("Could not connect to the core: {e}"))?;
+    let ready = ready(stdout)?;
+    let mut socket = connect(&ready).map_err(|e| format!("Could not connect to the core: {e}"))?;
     on_event(Event::Ready);
     loop {
         match socket.read() {
@@ -209,16 +203,28 @@ fn run(mut command: Command, process: &Mutex<Option<(Child, ChildStdin)>>, queue
     }
 }
 
+/// The command that starts the core. A Comet opened from another Comet's terminal inherits that core's environment.
+/// It drops the other's instance, whose window it would write, and the token an older Comet put there.
+fn command(setup: &Setup) -> Command {
+    let mut command = Command::new(&setup.bun);
+    command.arg("core/src/main.ts").current_dir(&setup.dir).env_remove("COMET_TOKEN").env_remove("COMET_INSTANCE");
+    if let Some(instance) = setup.instance {
+        command.env("COMET_INSTANCE", instance);
+    }
+    command
+}
+
 /// Opens the WebSocket. Reads time out after the handshake, so one thread both reads and sends.
-fn connect(port: u16, token: &str) -> Result<WebSocket<TcpStream>, String> {
-    let stream = TcpStream::connect(("127.0.0.1", port)).map_err(|e| e.to_string())?;
+fn connect(ready: &CoreReady) -> Result<WebSocket<TcpStream>, String> {
+    let CoreReady { port, token } = ready;
+    let stream = TcpStream::connect(("127.0.0.1", *port)).map_err(|e| e.to_string())?;
     let (socket, _) = tungstenite::client(format!("ws://127.0.0.1:{port}/?token={token}"), stream).map_err(|e| e.to_string())?;
     socket.get_ref().set_read_timeout(Some(SEND_WAIT)).map_err(|e| e.to_string())?;
     Ok(socket)
 }
 
 /// Waits for the line the core prints once it listens. Nothing else may print before it.
-fn ready_port(stdout: impl Read + Send + 'static) -> Result<u16, String> {
+fn ready(stdout: impl Read + Send + 'static) -> Result<CoreReady, String> {
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || {
         let mut line = String::new();
@@ -230,8 +236,8 @@ fn ready_port(stdout: impl Read + Send + 'static) -> Result<u16, String> {
         Ok(_) => return Err("The core exited before it started.".into()),
         Err(_) => return Err("The core did not start in time.".into()),
     };
-    let ready: CoreReady = serde_json::from_str(&line).map_err(|e| format!("The core's first line is not where it listens: {e}"))?;
-    Ok(ready.port)
+    // The decoder's own error can quote the line, which holds the token.
+    serde_json::from_str(&line).map_err(|_| "The core's first line is not where it listens.".into())
 }
 
 #[cfg(test)]
@@ -272,6 +278,16 @@ mod tests {
         let dev = setup_for(Path::new("/code/comet/native/target/debug/comet"), None);
         assert_eq!(dev, Setup { bun: "bun".into(), dir: repo(), instance: Some(DEV_INSTANCE) });
         assert_eq!(setup_for(Path::new("/code/comet/native/target/debug/comet"), Some("/opt/bun".into())).bun, Path::new("/opt/bun"));
+    }
+
+    #[test]
+    fn a_core_takes_no_token_or_instance_from_the_comet_whose_terminal_started_it() {
+        let removed = |instance| {
+            let command = command(&Setup { bun: "bun".into(), dir: repo(), instance });
+            ["COMET_TOKEN", "COMET_INSTANCE"].map(|name| command.get_envs().find(|(key, _)| *key == name).map(|(_, value)| value.map(|v| v.to_string_lossy().into_owned())))
+        };
+        assert_eq!(removed(None), [Some(None), Some(None)], "the installed Comet keeps ~/.comet");
+        assert_eq!(removed(Some(DEV_INSTANCE)), [Some(None), Some(Some(DEV_INSTANCE.into()))]);
     }
 
     /// A Comet folder of the test's own, with a saved window of two tabs in the native instance.

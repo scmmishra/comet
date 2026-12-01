@@ -5,10 +5,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// The line the core prints on stdout once it listens.
-#[derive(Debug, Deserialize)]
+/// The line the core prints on stdout once it listens. It has no `Debug`, so the token is never printed.
+#[derive(Deserialize)]
 pub struct CoreReady {
     pub port: u16,
+    pub token: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

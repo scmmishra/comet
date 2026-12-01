@@ -4,9 +4,10 @@ import type { IconName } from "./icon-names"
 
 export { ICON_NAMES, type IconName } from "./icon-names"
 
-/** The line the core prints on stdout once it listens, so the app knows where to connect. */
+/** The line the core prints on stdout once it listens, so the app knows where to connect and with which token. */
 export interface CoreReady {
   readonly port: number
+  readonly token: string
 }
 
 /** The coding agents Comet runs, in the order Comet lists them. */

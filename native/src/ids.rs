@@ -2,20 +2,15 @@
 
 use std::io::Read;
 
-fn random<const N: usize>() -> [u8; N] {
-    let mut bytes = [0u8; N];
+fn random() -> [u8; 16] {
+    let mut bytes = [0u8; 16];
     std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).expect("the system's random source reads");
     bytes
 }
 
-/// `N` random bytes as hex, such as the token only the app and its core know.
-pub fn hex<const N: usize>() -> String {
-    random::<N>().iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// A version 4 UUID, as `crypto.randomUUID()` makes them.
 pub fn uuid() -> String {
-    let mut b = random::<16>();
+    let mut b = random();
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: Vec<String> = b.iter().map(|x| format!("{x:02x}")).collect();
