@@ -10,6 +10,9 @@ cd "$repo"
 # Comet's version is the native crate's.
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' native/Cargo.toml | head -1)"
 
+# The oldest macOS Comet runs on. The linker and the C code in Comet's packages take it from this variable.
+export MACOSX_DEPLOYMENT_TARGET=13.0
+
 cargo build --release --manifest-path native/Cargo.toml
 scripts/stage-core.sh
 
@@ -29,7 +32,7 @@ icons="$(mktemp -d)"
 trap 'rm -rf "$icons"' EXIT
 xcrun actool native/assets/Comet.icon --compile "$app/Contents/Resources" --app-icon Comet \
   --enable-on-demand-resources NO --development-region en --target-device mac --platform macosx \
-  --minimum-deployment-target 13.0 --output-partial-info-plist "$icons/icon.plist" > /dev/null
+  --minimum-deployment-target "$MACOSX_DEPLOYMENT_TARGET" --output-partial-info-plist "$icons/icon.plist" > /dev/null
 
 # The comet: scheme lets `bin/comet` hand a folder to the running Comet (`native/src/opening.rs`).
 cat > "$app/Contents/Info.plist" <<PLIST
@@ -46,7 +49,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>$version</string>
   <key>CFBundleIconFile</key><string>Comet</string>
   <key>CFBundleIconName</key><string>Comet</string>
-  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>CFBundleURLTypes</key>
