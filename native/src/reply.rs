@@ -10,7 +10,7 @@ use crate::theme;
 use rune::{LinkPaint, Span, Tx, col, row, text};
 use rune_kit::{Kit, Markdown};
 
-/// The scheme of a link `prepare` makes for a file, which the thread opens in the view pane.
+/// The scheme of a link `link_file_names` makes for a file, which the thread opens in the view pane.
 const FILE_SCHEME: &str = "comet-file:";
 
 /// A file a reply names, with the line it points at.
@@ -95,19 +95,12 @@ fn is_hostname(segment: &str) -> bool {
     lower.rsplit_once('.').is_some_and(|(name, top)| TOP.contains(&top) && !name.is_empty() && name.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')))
 }
 
-/// The reply's text as Comet renders it: outside code fences, a single newline becomes a hard break, and
-/// inline code that names a file becomes a link to it labelled with its name and line.
-pub fn prepare(text: &str) -> String {
-    break_lines(text, true)
-}
-
-/// The text with a hard break at each single newline outside code fences. With `files`, inline code that
-/// names a file becomes a link to it.
-fn break_lines(text: &str, files: bool) -> String {
-    let lines: Vec<&str> = text.split('\n').collect();
+/// The reply's text with inline code outside code fences that names a file turned into a link to it,
+/// labelled with its name and line.
+fn link_file_names(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 16);
     let mut fence: Option<(char, usize)> = None;
-    for (i, line) in lines.iter().enumerate() {
+    for (i, line) in text.split('\n').enumerate() {
         let marker = fence_marker(line);
         let in_code = fence.is_some();
         match (fence, marker) {
@@ -116,15 +109,13 @@ fn break_lines(text: &str, files: bool) -> String {
             (None, Some((c, n, _))) => fence = Some((c, n)),
             _ => {}
         }
-        let fenced = in_code || marker.is_some();
-        out.push_str(&if fenced || !files { (*line).to_owned() } else { link_files(line) });
-        if i + 1 < lines.len() {
-            let next = lines[i + 1];
-            // A line followed by another line, outside code, breaks there, as Claude Code shows it.
-            if !fenced && !line.trim().is_empty() && !next.trim().is_empty() && !line.ends_with("  ") {
-                out.push_str("  ");
-            }
+        if i > 0 {
             out.push('\n');
+        }
+        if in_code || marker.is_some() {
+            out.push_str(line);
+        } else {
+            out.push_str(&link_files(line));
         }
     }
     out
@@ -166,16 +157,21 @@ fn link_files(line: &str) -> String {
     out
 }
 
-/// A reply, thought or question as plain Markdown: prepared, with long code lines scrolling sideways
-/// rather than wrapping.
+/// A reply, thought or question as plain Markdown, with the files it names linked.
 pub fn document(text: &str) -> Markdown {
-    Markdown::new(prepare(text)).scroll_wide(true)
+    prose(link_file_names(text))
+}
+
+/// Markdown whose single newlines break the line, as Claude Code shows them, and whose long code lines
+/// scroll sideways rather than wrapping.
+fn prose(text: String) -> Markdown {
+    Markdown::new(text).hard_breaks(true).scroll_wide(true)
 }
 
 /// Markdown that comes from outside an agent, such as a plugin's: a single newline breaks the line, as in
 /// a reply, and a link opens in the browser. Inline code stays code, since it names no file of the tab's.
 pub fn outside(text: &str) -> Markdown {
-    Markdown::new(break_lines(text, false)).scroll_wide(true).on_link_tx(open_link)
+    prose(text.to_owned()).on_link_tx(open_link)
 }
 
 /// Opens a link in the browser, and says so in a toast if it cannot.
@@ -266,24 +262,34 @@ mod tests {
         assert_eq!(file_label(&FileReference { path: "core/src/space.ts".into(), line: None }), "space.ts");
     }
 
+    /// How tall Markdown lays out, 400 points wide.
+    fn height(markdown: fn() -> Markdown) -> f32 {
+        fn view(markdown: &fn() -> Markdown, _: &mut rune::Cx<fn() -> Markdown>) -> rune::El {
+            col().size(400.0, 800.0).child(col().key("words").w_full().child(markdown().build(theme::kit(true))))
+        }
+        let mut rt = rune::Runtime::new(markdown, view, (400.0, 800.0), rune::Env { system_dark: true, scale: 2.0 });
+        rt.frame(0.0);
+        rt.presented("words").unwrap().0[3]
+    }
+
     #[test]
-    fn single_newlines_break_outside_code() {
-        assert_eq!(prepare("one\ntwo\n\nthree"), "one  \ntwo\n\nthree");
-        assert_eq!(prepare("```\na\nb\n```\nc\nd"), "```\na\nb\n```\nc  \nd");
+    fn single_newlines_break_the_line() {
+        let one = height(|| document("one two"));
+        assert_eq!(height(|| document("one\ntwo")), 2.0 * one);
+        assert_eq!(height(|| outside("one\ntwo")), 2.0 * one);
     }
 
     #[test]
     fn a_fence_closes_only_on_a_bare_run_as_long_as_its_opener() {
-        let nested = "````md\n```ruby\n`src/a.ts`\nb\n```\n````\nc\nd";
-        assert_eq!(prepare(nested), "````md\n```ruby\n`src/a.ts`\nb\n```\n````\nc  \nd");
-        assert_eq!(prepare("```\n```ruby\na\nb\n```\nc\nd"), "```\n```ruby\na\nb\n```\nc  \nd");
-        assert_eq!(prepare("~~~\n```\na\nb\n~~~\nc\nd"), "~~~\n```\na\nb\n~~~\nc  \nd");
+        let linked = |text: &str| link_file_names(text).matches("comet-file:").count();
+        assert_eq!(linked("````md\n```ruby\n`src/a.ts`\n```\n`src/b.ts`\n````\n`src/c.ts`"), 1);
+        assert_eq!(linked("```\n```ruby\n`src/a.ts`\n```\n`src/b.ts`"), 1);
+        assert_eq!(linked("~~~\n```\n`src/a.ts`\n~~~\n`src/b.ts`"), 1);
     }
 
     #[test]
     fn inline_code_naming_a_file_becomes_a_link() {
-        assert_eq!(prepare("See `src/login.ts:12` and `parse`."), "See [login.ts · L12](<comet-file:src/login.ts:12>) and `parse`.");
-        assert_eq!(prepare("```\n`src/a.ts`\n```"), "```\n`src/a.ts`\n```");
-        assert_eq!(break_lines("See `src/a.ts`\nthen", false), "See `src/a.ts`  \nthen");
+        assert_eq!(link_file_names("See `src/login.ts:12` and `parse`."), "See [login.ts · L12](<comet-file:src/login.ts:12>) and `parse`.");
+        assert_eq!(link_file_names("```\n`src/a.ts`\n```"), "```\n`src/a.ts`\n```");
     }
 }

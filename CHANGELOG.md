@@ -39,6 +39,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
   - Mermaid diagrams are more compact, with code in their labels.
   - A thread you scrolled up stays where it was when its window shows again.
   - Comet redraws only what changed, and scrolls more evenly.
+- Inline code that runs over a line in a reply no longer gains spaces, and a `\` at a line's end no longer shows.
 
 ## 0.3.1
 
