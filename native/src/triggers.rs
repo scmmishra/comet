@@ -44,6 +44,14 @@ pub fn complete(text: &str, start: usize, caret: usize, inserted: &str) -> (Stri
     (format!("{}{inserted} {after}", &text[..start]), start + inserted.len() + 1)
 }
 
+/// Whether `path` is among the files the core finds for `query`: it holds the query's letters in order, which every
+/// better match does too.
+pub fn matches_path(path: &str, query: &str) -> bool {
+    let path = path.to_lowercase();
+    let mut letters = path.chars();
+    query.trim().to_lowercase().chars().all(|wanted| letters.any(|letter| letter == wanted))
+}
+
 /// The commands that match what was typed after `/`, after T3 Code: names that start with it, then names
 /// that hold it, then descriptions that hold it, each in the list's own order. A command whose name an
 /// earlier one already took is left out, so Comet's own /model and /clear win over Claude Code's.

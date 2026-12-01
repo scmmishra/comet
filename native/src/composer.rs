@@ -2,6 +2,7 @@
 //! text area in a card, then a row with the send button. While the agent works, the button stops the turn,
 //! or sends a follow-up once there is one to send.
 
+use crate::file_search::FileSearch;
 use crate::protocol::{ClientMessage, ImageAttachment, Question, QueuedMessage, Skill};
 use crate::questions::{self, Advance, QuestionDraft};
 use crate::triggers::{self, Trigger, TriggerKind};
@@ -109,9 +110,11 @@ pub struct Drafts {
     listed: Option<(String, usize, String)>,
     /// The trigger the user closed with Escape, by tab and where it starts, so the list stays shut for it.
     dismissed: Option<(String, usize)>,
-    /// The last file search sent, and the paths found for it: project, query and paths.
-    asked: Option<(String, String)>,
-    found: Option<(String, String, Vec<String>)>,
+    files: FileSearch,
+    /// The trigger Enter or Tab was pressed in before the core answered it, as `listed` records one. The pick waits for the answer.
+    pick_waiting: Option<(String, usize, String)>,
+    /// Whether the list waited for an answer when it was last drawn.
+    waited: bool,
     /// Projects whose commands were asked for.
     skills_asked: HashSet<String>,
     /// Each tab's attached images. They stay in memory only, since one can run to megabytes.
@@ -305,10 +308,15 @@ impl Comet {
         let Some(trigger) = self.trigger(tab) else { return Vec::new() };
         let Some(info) = self.workspace.tab(tab) else { return Vec::new() };
         match trigger.kind {
-            TriggerKind::File => match &self.drafts.found {
-                Some((project, query, paths)) if *project == info.project && *query == trigger.query => paths.iter().cloned().map(Suggestion::File).collect(),
-                _ => Vec::new(),
-            },
+            TriggerKind::File => {
+                // The last answer's files show until the next one arrives, so the list does not empty between keys.
+                let waiting = self.drafts.files.answers_in(&info.project, &trigger.query).is_some();
+                if !waiting && !self.drafts.files.answered(&info.project, &trigger.query) {
+                    return Vec::new();
+                }
+                let last = self.drafts.files.last(&info.project).iter();
+                last.filter(|path| !waiting || triggers::matches_path(path, &trigger.query)).cloned().map(Suggestion::File).collect()
+            }
             TriggerKind::Command => {
                 // An agent that does not run skills from a `/` offers none here, such as Codex, which takes `$` and a skill input.
                 let slash = self.account.can(&info.agent, "slash-commands");
@@ -343,23 +351,36 @@ impl Comet {
         edit.set_caret(caret);
     }
 
+    /// How much longer the files for what is typed may come. None when the caret is in no file mention, or their time is over.
+    fn files_in(&self, tab: &str) -> Option<std::time::Duration> {
+        let trigger = self.trigger(tab).filter(|t| t.kind == TriggerKind::File)?;
+        self.drafts.files.answers_in(&self.workspace.tab(tab)?.project, &trigger.query)
+    }
+
     /// The trigger the caret is in now, as `listed` records it.
     fn listing(&self, tab: &str) -> Option<(String, usize, String)> {
         self.trigger(tab).map(|t| (tab.to_owned(), t.start, t.query))
     }
 
+    /// The row the arrows chose under this trigger.
+    fn chosen_row(&self, tab: &str) -> Option<usize> {
+        (self.drafts.listed.is_some() && self.drafts.listed == self.listing(tab)).then_some(self.drafts.active)
+    }
+
     /// The highlighted row: the one chosen under this trigger, else the top.
     fn active_row(&self, tab: &str) -> usize {
-        if self.drafts.listed == self.listing(tab) { self.drafts.active } else { 0 }
+        self.chosen_row(tab).unwrap_or(0)
     }
 
     /// Arrow keys move through the list, Enter and Tab pick, and Escape closes it. Other keys edit.
     fn list_key(&mut self, tab: &str, key: &Key) -> bool {
         let count = self.suggestions(tab).len();
-        if count == 0 {
-            return false;
-        }
+        let chosen = self.chosen_row(tab).is_some() && count > 0;
         match key {
+            // The files listed may be the last query's, so the pick waits for this one's. It must not send what is typed.
+            Key::Enter | Key::Tab if !chosen && self.files_in(tab).is_some() => self.drafts.pick_waiting = self.listing(tab),
+            Key::Escape if self.drafts.pick_waiting.take().is_some() => self.drafts.dismissed = self.trigger(tab).map(|t| (tab.to_owned(), t.start)),
+            _ if count == 0 => return false,
             Key::Down | Key::Up => {
                 let active = self.active_row(tab);
                 self.drafts.active = if *key == Key::Down { (active + 1) % count } else { (active + count - 1) % count };
@@ -567,7 +588,9 @@ pub fn poll(s: &mut Comet, tx: &mut rune::Tx) -> bool {
     if s.composer_appeared() {
         tx.focus("composer-input", false);
     }
-    false
+    // The last answer's files leave the list once the next one did not come in time.
+    let waits = s.workspace.active.clone().is_some_and(|tab| s.files_in(&tab).is_some());
+    std::mem::replace(&mut s.drafts.waited, waits) && !waits
 }
 
 impl Comet {
@@ -588,16 +611,15 @@ impl Comet {
     }
 }
 
-/// What `poll` does, without the event loop. Returns how long until the drafts are due to be saved.
+/// What `poll` does, without the event loop. Returns how long until it has something to do: the drafts are due to
+/// be saved, or the list gives up on the core's answer.
 fn sync(s: &mut Comet) -> Option<std::time::Duration> {
     let tab = s.workspace.active_tab().cloned()?;
     if let Some(trigger) = s.trigger(&tab.id) {
         match trigger.kind {
             TriggerKind::File => {
-                let wanted = (tab.project.clone(), trigger.query.clone());
-                if s.drafts.asked.as_ref() != Some(&wanted) {
-                    s.tell(ClientMessage::FilesSearch { project: wanted.0.clone(), query: wanted.1.clone() });
-                    s.drafts.asked = Some(wanted);
+                if let Some(search) = s.drafts.files.ask(&tab.project, &trigger.query) {
+                    s.tell(search);
                 }
             }
             // The agents' commands are read once per project, when / first opens the list.
@@ -608,6 +630,16 @@ fn sync(s: &mut Comet) -> Option<std::time::Duration> {
             }
         }
     }
+    // A pick does not wait on for a trigger the caret has left.
+    if s.drafts.pick_waiting.is_some() && s.drafts.pick_waiting != s.listing(&tab.id) {
+        s.drafts.pick_waiting = None;
+    }
+    let files = s.files_in(&tab.id);
+    files.into_iter().chain(save_due(s)).min()
+}
+
+/// Saves the drafts once typing paused. Returns how long until then.
+fn save_due(s: &mut Comet) -> Option<std::time::Duration> {
     let at = s.drafts.edited_at?;
     if at.elapsed() < SAVE_DELAY {
         return Some(SAVE_DELAY - at.elapsed());
@@ -619,11 +651,23 @@ fn sync(s: &mut Comet) -> Option<std::time::Duration> {
 }
 
 impl Comet {
-    /// Takes the paths the core found, for the query the list asked about.
+    /// Takes the paths the core found, for the query the list asked about, and picks the top one if Enter waited for them.
     pub fn found_files(&mut self, project: String, query: String, paths: Vec<String>) {
         self.palette_files(&project, &query, &paths);
-        if self.drafts.asked.as_ref() == Some(&(project.clone(), query.clone())) {
-            self.drafts.found = Some((project, query, paths));
+        let tab = self.workspace.active.clone().unwrap_or_default();
+        let chosen = self.chosen_row(&tab).and_then(|row| self.suggestions(&tab).into_iter().nth(row));
+        self.drafts.files.take(&project, &query, &paths);
+        // A row the arrows chose stays highlighted where the answer puts it.
+        if let Some(chosen) = chosen {
+            match self.suggestions(&tab).iter().position(|row| *row == chosen) {
+                Some(row) => self.drafts.active = row,
+                None => self.drafts.listed = None,
+            }
+        }
+        let listing = self.listing(&tab);
+        if listing.is_some() && self.drafts.pick_waiting == listing && self.files_in(&tab).is_none() {
+            self.drafts.pick_waiting = None;
+            self.pick_suggestion(&tab, 0);
         }
     }
 }
@@ -1080,6 +1124,114 @@ mod tests {
         assert!(s.list_key("t", &Key::Down));
         assert!(s.list_key("t", &Key::Enter));
         assert_eq!(s.drafts.text("t"), "look at @src/logout.ts ");
+    }
+
+    /// A project's files for `query`, as the core answers.
+    fn find(s: &mut Comet, query: &str, paths: &[&str]) {
+        s.found_files("/code/x".into(), query.into(), paths.iter().map(|p| p.to_string()).collect());
+    }
+
+    /// Presses Enter as the field does: the list takes it, or it sends.
+    fn press_enter(s: &mut Comet) {
+        if !s.list_key("t", &Key::Enter) {
+            s.submit(false);
+        }
+    }
+
+    fn messages(s: &Comet) -> Vec<String> {
+        s.sent().iter().filter(|m| m["type"] == "session.send").map(|m| m["text"].as_str().unwrap().to_owned()).collect()
+    }
+
+    #[test]
+    fn enter_before_the_files_arrive_picks_the_top_one_when_they_do() {
+        let mut s = comet();
+        type_focused(&mut s, "see @lo");
+        sync(&mut s);
+        find(&mut s, "lo", &["src/login.ts", "src/lost.ts"]);
+        // Enter lands in the frame of the last key, before the search for it goes out.
+        type_focused(&mut s, "see @log");
+        press_enter(&mut s);
+        sync(&mut s);
+        assert!(messages(&s).is_empty(), "it never sends in the gap");
+        assert_eq!(s.drafts.text("t"), "see @log");
+        find(&mut s, "log", &["log.ts", "src/login.ts"]);
+        assert_eq!(s.drafts.text("t"), "see @log.ts ");
+    }
+
+    #[test]
+    fn enter_before_the_first_files_arrive_waits_and_does_nothing_when_there_are_none() {
+        let mut s = comet();
+        for key in [Key::Enter, Key::Tab] {
+            type_focused(&mut s, "ask @par");
+            sync(&mut s);
+            assert!(s.list_key("t", &key), "no file shows yet, and the key waits all the same");
+            type_focused(&mut s, "ask @parx");
+            sync(&mut s);
+            find(&mut s, "parx", &["parx.ts"]);
+            assert_eq!(s.drafts.text("t"), "ask @parx", "a key typed after it drops the pick");
+        }
+        type_focused(&mut s, "ask @par");
+        sync(&mut s);
+        press_enter(&mut s);
+        find(&mut s, "par", &[]);
+        assert!(messages(&s).is_empty());
+        assert_eq!(s.drafts.text("t"), "ask @par");
+        press_enter(&mut s);
+        assert_eq!(messages(&s), ["ask @par"], "a query with no files sends");
+    }
+
+    #[test]
+    fn until_the_next_answer_the_list_keeps_the_files_that_still_match() {
+        let mut s = comet();
+        type_focused(&mut s, "@lo");
+        sync(&mut s);
+        find(&mut s, "lo", &["src/login.ts", "src/lost.ts", "docs/Logs.md"]);
+        type_focused(&mut s, "@log");
+        sync(&mut s);
+        let names = |s: &Comet| s.suggestions("t").iter().map(|x| suggestion_name(x).to_owned()).collect::<Vec<_>>();
+        assert_eq!(names(&s), ["src/login.ts", "docs/Logs.md"]);
+        assert!(s.list_key("t", &Key::Down));
+        find(&mut s, "log", &["docs/Logs.md", "src/login.ts"]);
+        assert_eq!(s.active_row("t"), 0, "the answer keeps the file the arrows chose highlighted");
+        type_focused(&mut s, "@logsm");
+        sync(&mut s);
+        assert!(s.list_key("t", &Key::Down));
+        press_enter(&mut s);
+        assert_eq!(s.drafts.text("t"), "@docs/Logs.md ", "a file the arrows chose is picked at once");
+    }
+
+    #[test]
+    fn a_waiting_pick_is_for_its_tab_and_escape_drops_it() {
+        let mut s = comet();
+        type_focused(&mut s, "@log");
+        sync(&mut s);
+        press_enter(&mut s);
+        assert!(s.list_key("t", &Key::Escape));
+        find(&mut s, "log", &["src/login.ts"]);
+        assert_eq!(s.drafts.text("t"), "@log");
+        let mut s = comet();
+        type_focused(&mut s, "@log");
+        sync(&mut s);
+        press_enter(&mut s);
+        s.edit(|w| w.active = None);
+        find(&mut s, "log", &["src/login.ts"]);
+        assert_eq!(s.drafts.text("t"), "@log", "another tab is in front");
+    }
+
+    #[test]
+    fn a_core_that_does_not_answer_holds_enter_only_so_long() {
+        let mut s = comet();
+        type_focused(&mut s, "@lo");
+        sync(&mut s);
+        find(&mut s, "lo", &["src/login.ts"]);
+        type_focused(&mut s, "@log");
+        assert!(sync(&mut s).is_some(), "the app wakes when the time is up");
+        press_enter(&mut s);
+        assert!(messages(&s).is_empty());
+        s.drafts.files.run_out();
+        assert!(s.suggestions("t").is_empty(), "the last answer's files leave with it");
+        press_enter(&mut s);
+        assert_eq!(messages(&s), ["@log"]);
     }
 
     #[test]

@@ -15,6 +15,7 @@ mod diff;
 #[allow(dead_code)]
 mod diff_view;
 mod extensions;
+mod file_search;
 mod format;
 mod icons;
 mod ids;

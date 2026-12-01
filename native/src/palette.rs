@@ -2,6 +2,7 @@
 //! actions, tabs and the threads of every recent project, with nested lists for threads, files and projects. ⌘K opens it,
 //! ⌘⇧O opens it on the threads and ⌘P on the files.
 
+use crate::file_search::FileSearch;
 use crate::format;
 use crate::protocol::{ClientMessage, ThemeChoice, ThreadSummary};
 use crate::shell::{self, Comet};
@@ -139,9 +140,7 @@ pub struct Palette {
     /// The query Enter was pressed on while the files listed were an older query's. The pick waits for the
     /// core's answer to it.
     pick_waiting: Option<String>,
-    /// The file search last sent, by project and query, and what the core found for it.
-    asked: Option<(String, String)>,
-    found: Option<(String, String, Vec<String>)>,
+    files: FileSearch,
     /// Whether this opening asked for every recent project's threads, which a search from the root finds.
     read_threads: bool,
 }
@@ -199,16 +198,14 @@ impl Comet {
 
     /// Takes the paths the core found, for the query the palette asked about.
     pub fn palette_files(&mut self, project: &str, query: &str, paths: &[String]) {
-        if self.palette.asked.as_ref().is_some_and(|(p, q)| p == project && q == query) {
-            self.palette.found = Some((project.to_owned(), query.to_owned(), paths.to_vec()));
-        }
+        self.palette.files.take(project, query, paths);
     }
 
     /// Whether the files listed were found for the query as it stands. Until the core answers, the list
     /// shows the last query's files.
     fn files_current(&self) -> bool {
         match self.palette.pages.last() {
-            Some(Page::Files(project)) => self.palette.found.as_ref().is_some_and(|(p, q, _)| p == project && *q == self.palette.query.text),
+            Some(Page::Files(project)) => self.palette.files.answered(project, &self.palette.query.text),
             _ => true,
         }
     }
@@ -285,8 +282,9 @@ impl Comet {
             Some(Page::Settings) => settings(),
             // The last answer shows until the next one arrives, so the list doesn't empty between keys
             // and the palette doesn't shrink and grow back as the query changes.
-            Some(Page::Files(project)) => match &self.palette.found {
-                Some((p, _, paths)) if p == project => paths
+            Some(Page::Files(project)) => {
+                let files = self.palette.files.last(project);
+                files
                     .iter()
                     .map(|path| {
                         let (dir, name) = path.rsplit_once('/').map_or(("", path.as_str()), |(d, n)| (d, n));
@@ -295,9 +293,8 @@ impl Comet {
                         entry.file_icon = Some(crate::icons::file_icon(path));
                         entry
                     })
-                    .collect(),
-                _ => Vec::new(),
-            },
+                    .collect()
+            }
             Some(Page::NewSessionIn) => projects(Action::NewSessionIn),
             Some(Page::SearchThreadsIn) => projects(|p| Action::Open(Page::Threads(p))),
             Some(Page::Panels) => panels(),
@@ -509,12 +506,10 @@ impl Comet {
                 self.tell(ClientMessage::ProjectGet { project, part: "threads".into() });
             }
         }
-        if let Some(Page::Files(project)) = self.palette.pages.last().cloned() {
-            let wanted = (project, self.palette.query.text.clone());
-            if self.palette.asked.as_ref() != Some(&wanted) {
-                self.tell(ClientMessage::FilesSearch { project: wanted.0.clone(), query: wanted.1.clone() });
-                self.palette.asked = Some(wanted);
-            }
+        if let Some(Page::Files(project)) = self.palette.pages.last()
+            && let Some(search) = self.palette.files.ask(project, &self.palette.query.text)
+        {
+            self.tell(search);
         }
     }
 }
