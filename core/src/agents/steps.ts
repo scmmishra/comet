@@ -32,8 +32,30 @@ export const PLAN_UPDATED = "Updated the plan"
 /** Tool output beyond this many characters is cut. The thread shows a summary, not a log. */
 const MAX_TOOL_OUTPUT = 4000
 
-/** A tool's output as the thread keeps it, cut where it runs long. */
-export const cutOutput = (text: string) => (text.length > MAX_TOOL_OUTPUT ? `${textStart(text, MAX_TOOL_OUTPUT)}\n…` : text)
+/** How much of a tool's output is read for the text to keep. Escape codes and redrawn lines take room there too. */
+const OUTPUT_READS = 8 * MAX_TOOL_OUTPUT
+/**
+ * What a terminal acts on and does not draw: a string such as a link's address or the window's title, a code
+ * such as a colour, a shorter escape, and any control character left but a tab or the end of a line. A code
+ * that never ends loses only its start.
+ */
+const CONTROLS = /\x1b[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-Z\\^-~]|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g
+/** The start of an escape that the end of the read cut. */
+const CUT_ESCAPE = /(?:\x1b[\]PX^_][^\x07\x1b]*\x1b?|(?:\x1b\[|\x9b)[0-?]*[ -/]*|\x1b[ -/]*)$/
+
+/** A tool's output as the thread keeps it, as plain text and cut where it runs long. */
+export function cutOutput(output: string): string {
+  const read = textStart(output, OUTPUT_READS)
+  const more = read.length < output.length
+  const text = plainText(more ? read.replace(CUT_ESCAPE, "") : read)
+  return more || text.length > MAX_TOOL_OUTPUT ? `${textStart(text, MAX_TOOL_OUTPUT)}\n…` : text
+}
+
+/** What a terminal would show of a text. */
+const plainText = (text: string) => text.replace(CONTROLS, "").split("\n").map(drawnLast).join("\n")
+
+/** A line that carriage returns redraw, as it last had words. One that ends in them, as before a line feed, is whole. */
+const drawnLast = (line: string) => (line.includes("\r") ? (line.split("\r").findLast((drawn) => drawn.trim()) ?? "") : line)
 
 /** A path as the thread shows it: relative to the project when it is inside it. */
 export const relativeTo = (dir: string, path: string) => (path.startsWith(`${dir}/`) ? path.slice(dir.length + 1) : path)

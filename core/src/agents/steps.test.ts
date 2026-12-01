@@ -34,6 +34,38 @@ test("cuts long tool output between whole characters, so the message that carrie
 })
 
 test.each([
+  ["\x1b[1;32m✓\x1b[0m passed \x1b[38:2::1:2:3mhue\x1b[m", "✓ passed hue"],
+  ["\x1b]8;;https://example.com\x1b\\a link\x1b]8;;\x1b\\ and \x1b]0;a title\x07text", "a link and text"],
+  ["\x1bP1$r0m\x1b\\after \x1b(Bplain\x1b7\x1b8 \x9b31mred", "after plain red"],
+  ["a bell\x07, a backspace\b and an \x1b", "a bell, a backspace and an "],
+  ["one\r\ntwo\r\r\n\tthree\r\n", "one\ntwo\n\tthree\n"],
+  ["10%\r50%\r100%\ndone\r", "100%\ndone"],
+  ["\x1b[2K10%\r\x1b[2K100%\r\x1b[K\nnext", "100%\nnext"],
+  ["working\r       \r\n  \n", "working\n  \n"],
+  ["no codes, 😀 [31m", "no codes, 😀 [31m"],
+  ["", ""],
+])("shows the tool output %j as plain text", (output, plain) => {
+  expect(cutOutput(output)).toBe(plain)
+})
+
+test("counts only the text it keeps of a tool's output, and reads little more of it", () => {
+  expect(cutOutput("\x1b[31mred\x1b[0m".repeat(500))).toBe("red".repeat(500))
+  // A bar redrawn for long enough ends the read before the line's last state.
+  expect(cutOutput(`${"downloading 1%\r".repeat(100_000)}done`)).toEndWith("\n…")
+  const whole = cutOutput("\x1b[31m".repeat(100_000))
+  expect(whole).toBe("\n…")
+})
+
+test.each(["\x1b[38;5;196m", "\x1b]8;;https://example.com/a\x1b\\", "\x1bPq#0\x1b\\", "\x1b(B"])("cuts %j in half nowhere near a limit", (code) => {
+  // Every place the read could end in the code, and the kept text with it.
+  for (let pad = 0; pad <= code.length; pad++) {
+    const output = cutOutput(`${"a".repeat(pad)}\r${"\x1b[m".repeat(10_000)}${code.repeat(20_000)}`)
+    expect(output).toBe(pad ? `${"a".repeat(pad)}\n…` : "\n…")
+    expect(cutOutput(`${"a".repeat(4000 - pad)}${code}bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`)).not.toMatch(/[\x1b\x07]|example|38;5/)
+  }
+})
+
+test.each([
   ["# Check status\ngit status", "git"],
   ["  # One\n\n  # Two\nnpm t", "npm"],
   ["timeout 30 npm test", "npm"],
