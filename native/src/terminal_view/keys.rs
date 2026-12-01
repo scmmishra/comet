@@ -1,6 +1,5 @@
 //! What the user types into a terminal: keys and the input method.
 
-use crate::protocol::ClientMessage;
 use crate::shell::Comet;
 use crate::terminal::{Screen, key_bytes};
 use alacritty_terminal::term::TermMode;
@@ -16,7 +15,7 @@ impl Comet {
             // Typing shows the bottom of the screen again.
             screen.scroll(-ALL);
         }
-        self.tell(ClientMessage::TerminalInput { id: id.to_owned(), data });
+        self.type_to_shell(id, data);
     }
 
     /// The input method's text for the focused terminal: a composition to show at the caret, then the

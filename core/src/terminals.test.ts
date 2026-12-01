@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { tmpdir } from "node:os"
-import { Terminals } from "./terminals"
+import { type Exit, Terminals } from "./terminals"
 import { until } from "./test-support"
 
 test("runs a shell on a PTY, and takes input", async () => {
@@ -30,15 +30,15 @@ test("retain closes the terminals it is not given", async () => {
 })
 
 test("a shell's exit comes after all it printed, with its code", async () => {
-  for (const [command, code] of [["exit 3", 3], ["exit", 0], ["kill -9 $$", 137]] as const) {
+  for (const [command, code, killed] of [["exit 3", 3, false], ["exit", 0, false], ["kill -9 $$", 137, true]] as const) {
     let output = ""
-    let ended: { code: number; after: string } | undefined
-    const terminals = new Terminals({ output: (_, data) => (output += data), exit: (_, code) => (ended = { code, after: output }) })
+    let ended: (Exit & { after: string }) | undefined
+    const terminals = new Terminals({ output: (_, data) => (output += data), exit: (_, exit) => (ended = { ...exit, after: output }) })
     terminals.open("t1", tmpdir(), 80, 24)
     // Enough to come in many reads, each of whose ends falls in some character.
     terminals.input("t1", `for i in {1..2000}; do printf '日本語'; done; echo "=$((40+2))="; ${command}\r`)
     await until(() => ended !== undefined)
-    expect(ended).toEqual({ code, after: output })
+    expect(ended).toEqual({ code, killed, after: output })
     expect(output).toContain("日本語".repeat(20))
     expect(output).not.toContain("\ufffd")
     expect(output).toContain("=42=")

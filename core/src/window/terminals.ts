@@ -23,7 +23,7 @@ export class WindowTerminals {
   ) {
     this.terminals = new Terminals({
       output: (id, data) => broadcast({ type: "terminal.output", id, data }),
-      exit: (id, code) => broadcast({ type: "terminal.exit", id, code }),
+      exit: (id, exit) => broadcast({ type: "terminal.exit", id, ...exit }),
     })
   }
 

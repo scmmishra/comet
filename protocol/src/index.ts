@@ -1171,7 +1171,8 @@ export type CoreMessage =
   /** The answer to `files.search`, with the query it answers: paths relative to the project, best match first. */
   | { readonly type: "files.found"; readonly project: string; readonly query: string; readonly paths: readonly string[] }
   | { readonly type: "terminal.output"; readonly id: string; readonly data: string }
-  | { readonly type: "terminal.exit"; readonly id: string; readonly code: number }
+  /** A terminal's shell ended. One that a signal killed has 128 and the signal's number as its code, as shells say it. */
+  | { readonly type: "terminal.exit"; readonly id: string; readonly code: number; readonly killed: boolean }
   | { readonly type: "session.event"; readonly tabId: string; readonly event: ThreadEvent }
   /** A tab's thread as rows, sent after its history and whenever an event changes them. */
   | { readonly type: "session.rows"; readonly tabId: string; readonly rows: readonly ThreadRow[] }

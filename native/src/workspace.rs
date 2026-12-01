@@ -177,6 +177,11 @@ impl Workspace {
         self.tab(id).map(|_| terminal)
     }
 
+    /// The tab that lists a terminal.
+    pub fn tab_of_terminal(&self, id: &str) -> Option<&TabInfo> {
+        self.tabs.iter().find(|t| t.terminals.iter().any(|x| x.id == id))
+    }
+
     /// Closes a panel terminal. The core ends the shell of a terminal no tab lists.
     pub fn close_terminal(&mut self, id: &str, terminal: &str) {
         self.change_tab(id, |t| t.terminals.retain(|x| x.id != terminal));

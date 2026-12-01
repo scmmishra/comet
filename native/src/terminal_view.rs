@@ -20,14 +20,14 @@ use alacritty_terminal::term::TermMode;
 use rune::{Drag, El, KeyEvent, PointerButton, Span, Tx, el, text};
 use rune_kit::Kit;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 pub use paste::paste_dialog;
 
 /// The room around the grid, Comet's `px-3 pb-3`.
 const PAD: f32 = 12.0;
-/// What a shell shows when it ends.
-const EXITED: &[u8] = b"\r\n\x1b[2m[Process exited]\x1b[0m\r\n";
+/// What a program that ended may have left on: the second screen, mouse reports and a style.
+const LEFT_ON: &str = "\x1b[?1049l\x1b[?1000;1002;1003l\x1b[0m";
 /// How much output of a terminal is taken in before the core hears of it, in bytes. The core stops a terminal that has
 /// several times this much waiting.
 const TAKEN_STEP: usize = 32 * 1024;
@@ -37,12 +37,23 @@ const OTHER_BUTTONS: [PointerButton; 4] = [PointerButton::Secondary, PointerButt
 /// The prefix of a terminal's element key, which tells it apart when it has focus.
 const KEY_PREFIX: &str = "terminal-";
 
+/// How far a terminal's shell is.
+#[derive(Clone, Copy, PartialEq)]
+enum Shell {
+    /// It was asked for, and nobody gave it a line yet.
+    Started,
+    /// The user gave it a line, or ended its input.
+    Used,
+    /// It ended, and its screen stays until Return starts another.
+    Ended,
+}
+
 /// Every terminal's screen, by id, and the cell size the font gives.
 #[derive(Default)]
 pub struct Terminals {
     screens: HashMap<String, Screen>,
-    /// Terminals the core was asked to open, so each opens once.
-    opened: HashSet<String>,
+    /// The terminals the core was asked to open, so each opens once.
+    shells: HashMap<String, Shell>,
     /// Output taken in that the core has not heard of, in bytes, by terminal.
     taken: HashMap<String, usize>,
     /// Wheel travel not yet a whole line, by terminal.
@@ -102,14 +113,14 @@ impl Terminals {
     /// How many screens, opened terminals and built grids are held.
     #[cfg(test)]
     pub fn held(&self) -> [usize; 3] {
-        [self.screens.len(), self.opened.len(), self.built.borrow().len()]
+        [self.screens.len(), self.shells.len(), self.built.borrow().len()]
     }
 
     /// Frees the terminals no tab lists, whose shells the core ends.
     pub fn keep(&mut self, tabs: &[TabInfo]) {
         let listed = |id: &String| tabs.iter().any(|t| t.terminals.iter().any(|x| x.id == *id));
         self.screens.retain(|id, _| listed(id));
-        self.opened.retain(listed);
+        self.shells.retain(|id, _| listed(id));
         self.areas.retain(|id, _| listed(id));
         self.taken.retain(|id, _| listed(id));
         self.wheel.retain(|id, _| listed(id));
@@ -131,11 +142,32 @@ impl Comet {
     pub fn open_terminals(&mut self) {
         let Some(tab) = self.workspace.active_tab() else { return };
         for terminal in tab.terminals.clone() {
-            if self.terminals.opened.insert(terminal.id.clone()) {
-                self.terminals.screens.entry(terminal.id.clone()).or_insert_with(|| Screen::new(START));
-                self.tell(ClientMessage::TerminalOpen { id: terminal.id.clone(), cols: START.cols, rows: START.rows });
+            if !self.terminals.shells.contains_key(&terminal.id) {
+                self.start_shell(&terminal.id, START);
             }
         }
+    }
+
+    fn start_shell(&mut self, id: &str, size: Size) {
+        self.terminals.shells.insert(id.to_owned(), Shell::Started);
+        self.terminals.taken.remove(id);
+        self.terminals.screens.insert(id.to_owned(), Screen::new(size));
+        self.tell(ClientMessage::TerminalOpen { id: id.to_owned(), cols: size.cols, rows: size.rows });
+    }
+
+    /// Types into a terminal's shell. In one whose shell ended, Return starts another, and the rest goes nowhere.
+    fn type_to_shell(&mut self, id: &str, data: String) {
+        match self.terminals.shells.get_mut(id) {
+            Some(Shell::Ended) => {
+                if data == "\r" && let Some(size) = self.terminals.screens.get(id).map(|s| s.size) {
+                    self.start_shell(id, size);
+                }
+                return;
+            }
+            Some(shell) if data.contains(['\r', '\n', '\x04']) => *shell = Shell::Used,
+            _ => {}
+        }
+        self.tell(ClientMessage::TerminalInput { id: id.to_owned(), data });
     }
 
     /// Takes a shell's output. True when it changed what shows: a terminal out of sight reads it, answers its program
@@ -197,12 +229,18 @@ impl Comet {
         !late.is_empty()
     }
 
-    pub fn terminal_exit(&mut self, id: &str) {
-        if let Some(screen) = self.terminals.screens.get_mut(id) {
-            // Nothing will end an update it left open, nor hear the replies.
-            screen.end_update();
-            screen.feed(EXITED);
+    /// Closes a terminal as the user ends its shell. After a failed command that is no exit code 0, so any code closes
+    /// it. One that a signal killed, or that ended before it was given a line, keeps its screen, which may say why.
+    pub fn terminal_exit(&mut self, id: &str, code: i32, killed: bool) {
+        let used = self.terminals.shells.get(id) == Some(&Shell::Used);
+        if used && !killed && let Some(tab) = self.workspace.tab_of_terminal(id).map(|t| t.id.clone()) {
+            return self.edit(|w| w.close_terminal(&tab, id));
         }
+        let Some(screen) = self.terminals.screens.get_mut(id) else { return };
+        // Nothing will end an update it left open, nor hear the replies.
+        screen.end_update();
+        screen.feed(format!("{LEFT_ON}\r\n\x1b[2m[Process exited with code {code}]\x1b[0m\r\nPress Return to start a new shell.\x1b[?25l").as_bytes());
+        self.terminals.shells.insert(id.to_owned(), Shell::Ended);
     }
 
     /// Opens a terminal in the active tab's pane, as the user asks. Settings close, so it shows.
@@ -434,9 +472,9 @@ mod tests {
         assert_eq!(sent(&rt.state), ["\x1b[1;5R"]);
         rt.update(|s, _| s.terminal_output("t", "\x1b[?2026h!"));
         rt.frame(0.0);
-        rt.update(|s, _| s.terminal_exit("t"));
+        rt.update(|s, _| s.terminal_exit("t", 1, false));
         assert_eq!(text(&rt), "held back!", "nothing ends it once the program has ended");
-        assert!(rt.state.terminals.screens["t"].shown().rows[1].text.contains("Process exited"));
+        assert!(rt.state.terminals.screens["t"].shown().rows[1].text.contains("[Process exited wit"));
     }
 
     #[test]
@@ -477,6 +515,43 @@ mod tests {
         let sent = s.sent();
         assert_eq!(sent.len(), 1);
         assert_eq!((sent[0]["type"].as_str(), sent[0]["bytes"].as_u64()), (Some("terminal.taken"), Some(TAKEN_STEP as u64)));
+    }
+
+    #[test]
+    fn a_terminal_closes_as_the_user_ends_its_shell_and_else_stays_and_starts_another_on_return() {
+        use crate::keyboard::tests::{message, press, run, sent, settle, type_words, window};
+        use rune::Key;
+        let exit = |rt: &mut rune::Runtime<Comet>, id: &str, code: i32, killed: bool| {
+            let event = message(serde_json::json!({ "type": "terminal.exit", "id": id, "code": code, "killed": killed }));
+            rt.update(|s, tx| s.receive_in(event, tx));
+            settle(rt);
+        };
+        for (typed, code, killed, closes) in [("exit\n", 0, false, true), ("exit\n", 130, false, true), ("exit\n", 129, true, false), ("exi", 1, false, false), ("", 0, false, false)] {
+            let mut rt = window();
+            run(&mut rt, crate::shell::commands::new_terminal);
+            let id = rt.state.workspace.tabs[0].terminals[0].id.clone();
+            type_words(&mut rt, typed.trim_end());
+            if typed.ends_with('\n') {
+                press(&mut rt, Key::Enter);
+            }
+            exit(&mut rt, &id, code, killed);
+            assert_eq!(rt.state.workspace.tabs[0].terminals.is_empty(), closes, "{typed:?} {code} {killed}");
+            let focused = if closes { "composer-input".to_owned() } else { key(&id) };
+            assert_eq!(rt.presented_focus_key(), Some(focused.as_str()));
+            if closes {
+                continue;
+            }
+            let text: String = rt.state.terminals.screens[&id].shown().rows.iter().map(|row| row.text.trim_end()).collect();
+            assert!(text.contains(&format!("[Process exited with code {code}]")), "{text}");
+            let _ = rt.state.sent();
+            type_words(&mut rt, "l");
+            assert!(sent(&rt, "terminal.input").is_empty());
+            press(&mut rt, Key::Enter);
+            assert_eq!(sent(&rt, "terminal.open").iter().map(|m| m["id"].as_str().unwrap()).collect::<Vec<_>>(), [&id]);
+            assert_eq!(rt.state.terminals.screens[&id].shown().rows[0].text.trim_end(), "");
+            type_words(&mut rt, "l");
+            assert_eq!(sent(&rt, "terminal.input").len(), 1);
+        }
     }
 
     #[test]

@@ -290,7 +290,7 @@ impl Comet {
             CoreMessage::FilesFound { project, query, paths } => self.found_files(project, query, paths),
             CoreMessage::Review { tab_id, scope, files } => self.take_review(tab_id, scope, files),
             CoreMessage::TerminalOutput { id, data } => self.terminal_output(&id, &data),
-            CoreMessage::TerminalExit { id } => self.terminal_exit(&id),
+            CoreMessage::TerminalExit { id, code, killed } => self.terminal_exit(&id, code, killed),
             CoreMessage::File { project, path, file } => self.take_file(project, path, file),
             CoreMessage::FileFound { project, path, file } => self.file_found(&project, &path, &file),
             CoreMessage::PluginOps { plugin, ops, reset } => self.take_plugin_ops(&plugin, &ops, reset),

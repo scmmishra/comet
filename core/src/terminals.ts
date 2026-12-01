@@ -11,10 +11,15 @@ interface Running {
   readonly flow: TerminalFlow
 }
 
-/** How a process ended, as shells say it: its exit code, or 128 and the number of the signal that ended it. */
-function exitCode({ exitCode, signalCode }: Subprocess): number {
-  if (exitCode !== null) return exitCode
-  return 128 + (typeof signalCode === "string" ? constants.signals[signalCode] : (signalCode ?? 0))
+/** How a shell ended, as `terminal.exit` says it. */
+export interface Exit {
+  readonly code: number
+  readonly killed: boolean
+}
+
+function exitOf({ exitCode, signalCode }: Subprocess): Exit {
+  if (exitCode !== null) return { code: exitCode, killed: false }
+  return { code: 128 + (typeof signalCode === "string" ? constants.signals[signalCode] : (signalCode ?? 0)), killed: true }
 }
 
 /** Shell sessions, each on its own PTY under an id the app chose. They live as long as the core. */
@@ -24,7 +29,7 @@ export class Terminals {
   constructor(
     private readonly events: {
       output(id: string, data: string): void
-      exit(id: string, code: number): void
+      exit(id: string, exit: Exit): void
     },
   ) {}
 
@@ -51,7 +56,7 @@ export class Terminals {
   }
 
   input(id: string, data: string) {
-    this.running.get(id)?.process.terminal?.write(data)
+    this.pty(id)?.write(data)
   }
 
   /** The app took in this many bytes of a terminal's output. */
@@ -61,7 +66,7 @@ export class Terminals {
 
   /** A hidden terminal measures 0 by 0, which a PTY cannot take. */
   resize(id: string, cols: number, rows: number) {
-    if (cols > 0 && rows > 0) this.running.get(id)?.process.terminal?.resize(cols, rows)
+    if (cols > 0 && rows > 0) this.pty(id)?.resize(cols, rows)
   }
 
   retain(ids: ReadonlySet<string>) {
@@ -78,6 +83,12 @@ export class Terminals {
     this.retain(new Set())
   }
 
+  /** A terminal's PTY, unless it closed. Bun hears that its shell ended a little later. */
+  private pty(id: string) {
+    const pty = this.running.get(id)?.process.terminal
+    return pty?.closed ? undefined : pty
+  }
+
   private receive(id: string, data: string) {
     const entry = this.running.get(id)
     if (!entry || !data) return
@@ -90,6 +101,6 @@ export class Terminals {
       this.running.delete(id)
       entry.output.end()
     }
-    this.events.exit(id, exitCode(entry.process))
+    this.events.exit(id, exitOf(entry.process))
   }
 }

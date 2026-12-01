@@ -1005,9 +1005,9 @@ pub enum CoreMessage {
     Mcp { project: String, agent: String, servers: Option<Vec<McpServer>> },
     #[serde(rename = "terminal.output")]
     TerminalOutput { id: String, data: String },
-    /// The shell ended. Its exit code is not shown.
+    /// The shell ended, by itself or killed by a signal.
     #[serde(rename = "terminal.exit")]
-    TerminalExit { id: String },
+    TerminalExit { id: String, code: i32, killed: bool },
     /// The files a tab's thread changed, in a Review scope.
     #[serde(rename = "review")]
     Review {
