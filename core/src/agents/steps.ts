@@ -6,10 +6,23 @@ export type BareStep = Step extends infer T ? (T extends Step ? Omit<T, "kind" |
 type Tool = Extract<Step, { type: "tool" }>
 type Thought = Extract<Step, { type: "thinking" }>
 
-/** Words that set up a command rather than run it, so a label names the program after them. */
-const SETUP = /^(cd|pushd|popd|export|source|\.|set|unset|alias)$/
-/** Words that run the command after them, such as `sudo npm test`. */
-const WRAPPERS = new Set(["sudo", "env", "time", "nice", "nohup", "exec", "command"])
+/** Words that set up a command or test for one rather than run it, so a label names the program after them. */
+const SETUP = /^(cd|pushd|popd|export|source|\.|set|unset|alias|\[|test|for|case|select|fi|done|esac|\})$/
+/** Shell words that come right before a command. */
+const KEYWORDS = new Set(["if", "then", "else", "elif", "while", "until", "do", "!", "{"])
+/** Words that run the command after them, such as `sudo npm test`, with their options that take a value. */
+const WRAPPERS: Readonly<Record<string, readonly string[]>> = {
+  sudo: ["-u", "--user", "-g", "--group", "-h", "-p", "-C", "-D", "-R", "-T"],
+  env: ["-u", "--unset", "-C", "--chdir"],
+  timeout: ["-k", "--kill-after", "-s", "--signal"],
+  nice: ["-n", "--adjustment"],
+  exec: ["-a"],
+  time: [],
+  nohup: [],
+  command: [],
+}
+/** What names no program wherever it stands: a comment on its own line, a `[[ ]]` test, and a variable set before a program. */
+const ASIDE = /^\s*#.*$|\[\[\s.*?\s\]\]|(?<![^\s;&|(])[A-Za-z_]\w*=(?:'[^']*'|"[^"]*"|\$\([^()]*\)|[^\s'"$;&|()]|\$)*/gm
 
 /** How a call that updates the agent's plan reads, in every agent's thread. */
 export const PLAN_UPDATED = "Updated the plan"
@@ -52,18 +65,35 @@ export const commandLabel = (command: string, result: Tool["result"]) => `${!res
 
 /**
  * The program a shell command runs, after T3 Code: `cd app && npm test` runs npm, and
- * `. ./env.sh; python3 - <<EOF` runs python3. It skips setup such as `cd` and `export`, variables set
- * before the program, and wrappers such as `sudo`. A command of setup alone names its first word.
+ * `. ./env.sh; python3 - <<EOF` runs python3. It skips setup such as `cd` and `export`, comments, tests,
+ * variables set before the program, the shell's own words, and wrappers such as `sudo` with their options.
+ * It makes a label and is no shell parser. A command that leaves no program names its first word.
  */
 function commandProgram(command: string): string {
-  const segments = command.split(/\n|&&|\|\||;|\|/).map((segment) => segment.trim()).filter(Boolean)
-  for (const segment of segments) {
-    const words = segment.split(/\s+/).filter((word) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word))
-    while (words.length > 1 && WRAPPERS.has(words[0]!)) words.shift()
-    const first = words[0]
-    if (first && !SETUP.test(first)) return first.split("/").at(-1)!
+  for (const segment of segmentsOf(command.replace(ASIDE, ""))) {
+    const program = segmentProgram(segment.replace(/^\(\s*/, "").split(/\s+/))
+    if (program && !SETUP.test(program)) return program
   }
-  return segments[0]?.split(/\s+/)[0] ?? "a command"
+  return segmentsOf(command)[0]?.split(/\s+/)[0] ?? "a command"
+}
+
+const segmentsOf = (command: string) => command.split(/\n|&&|\|\||;|\|/).map((segment) => segment.trim()).filter(Boolean)
+
+/** The program that part of a command runs, past the words before it. A wrapper with nothing after it is the program. */
+function segmentProgram(words: string[]): string | undefined {
+  let wrapper: string | undefined
+  for (let word = words.shift(); word; word = words.shift()) {
+    if (KEYWORDS.has(word)) continue
+    // A subshell's closing parenthesis may end its last word.
+    const name = word.split("/").at(-1)!.replace(/^([^(]*?)\)+$/, "$1")
+    const valued = Object.hasOwn(WRAPPERS, name) ? WRAPPERS[name]! : undefined
+    if (!valued) return name
+    wrapper = name
+    while (words[0]?.startsWith("-")) if (valued.includes(words.shift()!)) words.shift()
+    // The time limit comes before the command.
+    if (name === "timeout") words.shift()
+  }
+  return wrapper
 }
 
 /** A thought in one line: its leading **heading** if it has one, else its first sentence. */
