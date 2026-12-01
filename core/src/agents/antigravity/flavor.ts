@@ -6,7 +6,7 @@ import type { Process } from "../process"
 import type { ModelCache } from "./models"
 import { modeId } from "./modes"
 import { antigravityTools, isCometTool } from "./normalize"
-import { watchPrompt } from "./prompt-outcome"
+import { watchPrompt, watchReply } from "./prompt-outcome"
 import { launch, resolveRuntime } from "./runtime"
 import { signInLink } from "./sign-in-link"
 
@@ -45,6 +45,9 @@ export const antigravityBackground: BackgroundWork = {
   endsReply: (update) => update.sessionUpdate === "usage_update",
 }
 
+/** How long a prompt may be silent before Comet ends it, as T3 Code. */
+const SILENCE_LIMIT_MS = 15 * 60_000
+
 /** The code of the agent's answer about a session it does not have. */
 const SESSION_NOT_FOUND = -32002
 
@@ -68,6 +71,7 @@ export function antigravityFlavor(host: AgentHost, models: ModelCache): AcpFlavo
     sessionGone: (error, sessionId) => error.code === SESSION_NOT_FOUND && error.message === `Session not found: ${sessionId}`,
     needsSignIn: (line) => signInLink(line) !== undefined,
     watchPrompt,
+    silence: { limitMs: SILENCE_LIMIT_MS, watchReply },
     background: antigravityBackground,
     signedOut() {
       host.publish({ state: "signed-out", problem: SIGN_IN_PROBLEM })

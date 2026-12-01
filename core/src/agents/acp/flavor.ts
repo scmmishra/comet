@@ -39,6 +39,8 @@ export interface AcpFlavor {
    * read nor the check may throw.
    */
   watchPrompt?(sessionId: string): PromptCheck | undefined
+  /** Set for an agent that may finish a reply and never answer its prompt. A prompt silent for too long then ends. */
+  readonly silence?: PromptSilence
   /**
    * Set for an agent that goes on working after its prompt answers. It runs some calls past the prompt,
    * and replies by itself once they end. The turn then stays open until that work and its reply end.
@@ -51,6 +53,14 @@ export interface AcpFlavor {
    * session's first report, before Comet changed anything, so its model is the account's default.
    */
   learn(options: readonly ConfigOption[], opened: boolean): void
+}
+
+/** What ends a prompt the agent went silent on. */
+export interface PromptSilence {
+  /** How long a prompt may be silent while the agent has nothing to wait for. */
+  readonly limitMs: number
+  /** Notes where a session stands before a prompt. The answer says whether the agent has finished its reply to it. Neither may throw. */
+  watchReply(sessionId: string): () => boolean
 }
 
 /** What an agent that works past its prompt says about that work. */

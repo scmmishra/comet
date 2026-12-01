@@ -1,4 +1,4 @@
-import { expect, jest, test } from "bun:test"
+import { expect, jest, setSystemTime, test } from "bun:test"
 import type { RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
 import { tempFolder, until } from "../../test-support"
 import type { SessionOptions } from "../agent"
@@ -6,7 +6,7 @@ import { unfinishedResult } from "../steps"
 import { FAKE_OPTIONS, fakeAcpAgent } from "./test-agent"
 import { START_TIMEOUT_MS } from "./connection"
 import { HOLD_LIMIT_MS, REPLY_LIMIT_MS, SETTLE_MS } from "./after-prompt"
-import type { AcpFlavor, BackgroundWork, PromptCheck } from "./flavor"
+import type { AcpFlavor, BackgroundWork, PromptCheck, PromptSilence } from "./flavor"
 import type { ConfigOption, SessionUpdate } from "./protocol"
 import { AcpSession } from "./session"
 import { AcpThreadStore } from "./thread-record"
@@ -18,7 +18,7 @@ const SIGN_IN_LINE = "SIGN IN https://example.com/sign-in"
 const SIGN_IN_TO_SEND = "Sign in, then send again."
 
 /** A session on a fake agent, with what it emitted, the session ids it reported and what its flavor heard. */
-function start(options: Partial<SessionOptions> = {}, handlers: Parameters<typeof fakeAcpAgent>[0] = {}, check?: PromptCheck, background?: BackgroundWork) {
+function start(options: Partial<SessionOptions> = {}, handlers: Parameters<typeof fakeAcpAgent>[0] = {}, check?: PromptCheck, background?: BackgroundWork, silence?: PromptSilence) {
   const agents = [fakeAcpAgent(handlers)]
   const events: ThreadEvent[] = []
   const ids: string[] = []
@@ -43,6 +43,7 @@ function start(options: Partial<SessionOptions> = {}, handlers: Parameters<typeo
     sessionGone: (error, sessionId) => error.code === -32002 && error.message === `Session not found: ${sessionId}`,
     ...(check ? { watchPrompt: () => check } : {}),
     ...(background ? { background } : {}),
+    ...(silence ? { silence } : {}),
   }
   const session = new AcpSession("/repo", (event) => void events.push(event), { settings: SETTINGS, onSessionId: (id) => void ids.push(id), ...options }, flavor, threads)
   const items = () => events.flatMap((event) => (event.kind === "item" ? [event.item] : []))
@@ -680,4 +681,145 @@ test("stops a turn the agent started itself, and the agent's note on the stop op
     { kind: "status", busy: false },
   ])
   expect(run.last("result")).toMatchObject({ isError: false, stopped: true })
+})
+
+const MINUTE_MS = 60_000
+const SILENCE_MS = 15 * MINUTE_MS
+/** A whole start of the agent takes many messages to land. */
+const land = async () => {
+  for (let i = 0; i < 20; i++) await flush()
+}
+/** Checks that a prompt's log is read from where the prompt started, and says what it finds. */
+const silence = (replied: boolean): PromptSilence => ({ limitMs: SILENCE_MS, watchReply: () => () => replied })
+
+/** Runs `body` on fake timers, on a session whose prompt has written some text and then nothing more. */
+async function silentPrompt(replied: boolean, body: (run: ReturnType<typeof start>, wait: (ms: number) => Promise<void>) => Promise<void>, check?: PromptCheck) {
+  await fakeTime(async () => {
+    const run = start({}, {}, check, BACKGROUND, silence(replied))
+    run.session.send("Hello")
+    await land()
+    expect(run.agent().sent("session/prompt")).toHaveLength(1)
+    run.agent().update(text("The README describes Comet."))
+    await land()
+    await body(run, async (ms) => {
+      jest.advanceTimersByTime(ms)
+      await land()
+    })
+  })
+}
+
+test("ends a silent prompt whose reply is finished as completed, and the next message starts the agent again", async () => {
+  await silentPrompt(true, async (run, wait) => {
+    await wait(SILENCE_MS - 1)
+    expect(run.session.busy).toBe(true)
+    await wait(1)
+    expect(run.session.busy).toBe(false)
+    expect(run.last("text")).toMatchObject({ text: "The README describes Comet.", done: true })
+    expect(run.last("error")).toBeUndefined()
+    expect(run.items().filter((item) => item.type === "result")).toEqual([expect.objectContaining({ isError: false })])
+    run.agents.push(fakeAcpAgent())
+    run.session.send("Again")
+    await land()
+    expect(run.agent().sent("session/resume")).toHaveLength(1)
+    expect(run.agent().sent("session/prompt")).toHaveLength(1)
+  })
+})
+
+test("fails a silent prompt with no finished reply, with the error the agent logged when there is one", async () => {
+  await silentPrompt(false, async (run, wait) => {
+    await wait(SILENCE_MS)
+    expect(run.items().filter((item) => item.type === "error")).toEqual([expect.objectContaining({ message: "The agent sent nothing for 15 minutes, so Comet stopped it. The next message starts it again." })])
+    expect(run.last("result")).toMatchObject({ isError: true })
+  })
+  await silentPrompt(true, async (run, wait) => {
+    await wait(SILENCE_MS)
+    expect(run.last("error")).toMatchObject({ message: "Quota reached." })
+  }, () => ({ message: "Quota reached." }))
+})
+
+test("any update starts a silent prompt's wait again", async () => {
+  await silentPrompt(false, async (run, wait) => {
+    for (const update of [text(" More."), USAGE]) {
+      await wait(SILENCE_MS - 1)
+      run.agent().update(update)
+      await land()
+    }
+    await wait(SILENCE_MS - 1)
+    expect(run.session.busy).toBe(true)
+    await wait(1)
+    expect(run.session.busy).toBe(false)
+  })
+})
+
+test.each(["pending", "in_progress"] as const)("a prompt with a %s call is not silent, however long the call takes", async (status) => {
+  await silentPrompt(false, async (run, wait) => {
+    run.agent().update(command("t1", status))
+    await land()
+    await wait(4 * SILENCE_MS)
+    expect(run.session.busy).toBe(true)
+    run.agent().update(command("t1-update", "completed"))
+    await land()
+    await wait(SILENCE_MS - 1)
+    expect(run.session.busy).toBe(true)
+    await wait(1)
+    expect(run.session.busy).toBe(false)
+  })
+})
+
+test("a prompt whose request waits for the user is not silent, and the wait starts once it is answered", async () => {
+  await silentPrompt(false, async (run, wait) => {
+    void run.agent().request("session/request_permission", { sessionId: "s1", toolCall: { toolCallId: "p1", title: "Edit", kind: "edit" }, options: [{ optionId: "ok", name: "Allow", kind: "allow_once" }] })
+    await land()
+    await wait(4 * SILENCE_MS)
+    expect(run.session.busy).toBe(true)
+    run.session.answerPermission(run.last("permission")!.requestId, "allow")
+    await land()
+    await wait(SILENCE_MS - 1)
+    expect(run.session.busy).toBe(true)
+    await wait(1)
+    expect(run.session.busy).toBe(false)
+  })
+})
+
+test("a call an earlier turn left open does not keep a silent prompt open", async () => {
+  await silentPrompt(false, async (run, wait) => {
+    run.agent().update(command("server", "in_progress", true))
+    run.agent().endTurn()
+    await land()
+    expect(run.session.busy).toBe(false)
+    run.session.send("Again")
+    await land()
+    await wait(SILENCE_MS)
+    expect(run.session.busy).toBe(false)
+  })
+})
+
+test("time the Mac slept is not silence", async () => {
+  await silentPrompt(false, async (run, wait) => {
+    await wait(14.5 * MINUTE_MS)
+    // The clock went on while the timers stood still.
+    setSystemTime(Date.now() + 60 * MINUTE_MS)
+    await wait(MINUTE_MS / 2)
+    expect(run.session.busy).toBe(true)
+    await wait(SILENCE_MS)
+    expect(run.session.busy).toBe(false)
+  })
+  setSystemTime()
+})
+
+test("leaves a silent prompt the user is stopping to the stop, and an agent with no such limit alone", async () => {
+  await silentPrompt(false, async (run, wait) => {
+    void run.session.interrupt()
+    await wait(2 * SILENCE_MS)
+    expect(run.session.busy).toBe(true)
+    expect(run.session.forceStop()).toBe(true)
+  })
+  await fakeTime(async () => {
+    const run = start()
+    run.session.send("Hello")
+    await land()
+    jest.advanceTimersByTime(4 * SILENCE_MS)
+    await land()
+    expect(run.session.busy).toBe(true)
+  })
 })

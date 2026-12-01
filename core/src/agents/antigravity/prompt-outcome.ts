@@ -14,6 +14,9 @@ export const STOPPED_BY_ERROR = "Antigravity stopped this turn because of an err
 
 /** The step the CLI adds when an error ends a turn. */
 const ERROR_STEP = 17
+/** The step the CLI adds for a reply of the model, and the status of one that is done, as T3 Code reads them. */
+const REPLY_STEP = 15
+const DONE_STATUS = 3
 /** The error's text leads its step. A Go stack trace may follow it. */
 const MAX_PAYLOAD_BYTES = 16_384
 /** A session id that names one file in the conversations folder. */
@@ -82,15 +85,31 @@ interface Step {
  * cannot read leaves the turn as the agent ended it.
  */
 export function watchPrompt(sessionId: string): PromptCheck | undefined {
+  const lastStep = watchLog(sessionId, stepAfter)
+  if (!lastStep) return undefined
+  return () => {
+    const step = lastStep()
+    return step?.type === ERROR_STEP ? failure(new TextDecoder().decode(step.payload)) : undefined
+  }
+}
+
+/**
+ * Antigravity may finish its reply and never answer the prompt, after T3 Code. The log then ends with a reply
+ * that is done. A log with no statuses, or one Comet cannot read, says nothing.
+ */
+export function watchReply(sessionId: string): () => boolean {
+  const replied = watchLog(sessionId, repliedAfter)
+  return () => replied?.() ?? false
+}
+
+/** Notes a session log's last step now. The answer reads the log from that step on. Undefined when the log cannot be read. */
+function watchLog<T>(sessionId: string, read: (log: Database, start: number) => T): (() => T | undefined) | undefined {
   if (!SESSION_ID.test(sessionId)) return undefined
   const path = sessionLog(sessionId)
   // A session's first prompt may create its log, and then every step is the prompt's.
   const start = existsSync(path) ? readLog(path, lastIndex) : -1
   if (start === undefined) return undefined
-  return () => {
-    const step = existsSync(path) ? readLog(path, (log) => lastStepAfter(log, start)) : undefined
-    return step?.type === ERROR_STEP ? failure(new TextDecoder().decode(step.payload)) : undefined
-  }
+  return () => (existsSync(path) ? readLog(path, (log) => read(log, start)) : undefined)
 }
 
 /** The failure an error step's text names. */
@@ -200,7 +219,13 @@ function lastIndex(log: Database): number {
   return row?.idx ?? -1
 }
 
-function lastStepAfter(log: Database, index: number): Step | undefined {
+function repliedAfter(log: Database, index: number): boolean {
+  if (!hasSteps(log)) return false
+  const row = log.query<{ type: number; status: number | null }, [number]>("SELECT step_type AS type, status FROM steps WHERE idx > ? ORDER BY idx DESC LIMIT 1").get(index)
+  return row?.type === REPLY_STEP && row.status === DONE_STATUS
+}
+
+function stepAfter(log: Database, index: number): Step | undefined {
   if (!hasSteps(log)) return undefined
   const row = log
     .query<{ type: number; payload: Uint8Array | null }, [number, number]>("SELECT step_type AS type, substr(step_payload, 1, ?) AS payload FROM steps WHERE idx > ? ORDER BY idx DESC LIMIT 1")

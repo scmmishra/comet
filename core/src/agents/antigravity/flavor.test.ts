@@ -17,6 +17,10 @@ test("names itself Comet, and runs each of Comet's modes the CLI has, asking in 
   expect(modes.map((mode) => flavor.modeId(mode))).toEqual(["default", "accept-edits", "auto", "default"])
 })
 
+test("a prompt may be silent for 15 minutes", () => {
+  expect(flavor.silence).toMatchObject({ limitMs: 15 * 60_000 })
+})
+
 test("knows a session is gone by the agent's exact answer, for that session", () => {
   const gone = (message: string, code: number) => flavor.sessionGone?.(new RpcError(message, code), "s1")
   expect(gone("Session not found: s1", -32002)).toBe(true)

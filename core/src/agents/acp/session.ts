@@ -14,6 +14,7 @@ import { CANCELLED, permissionItem, permissionResponse, questionItem, questionRe
 import { promptContent, takesInstructions } from "./prompt"
 import { AUTH_REQUIRED, type ConfigOption, type McpServer, type PermissionRequest, type PermissionResponse, type SessionNotification, type StopReason } from "./protocol"
 import type { AcpThreadStore, ThreadRecord } from "./thread-record"
+import { Silence } from "./silence"
 import { UpdateMapper } from "./updates"
 
 /** Stop reasons that mean the turn did not finish its work, with the sentence that tells the user why. */
@@ -41,6 +42,8 @@ interface Turn {
   prompting: boolean
   /** What keeps the turn open after its prompt, for an agent that works past it. */
   readonly after?: AfterPrompt
+  /** Ends the turn once its prompt has been silent for too long, for an agent that may never answer it. */
+  silence?: Silence
   /** Checks the turn once it ends after its prompt. */
   check?: PromptCheck
 }
@@ -158,6 +161,7 @@ export class AcpSession implements AgentSession {
   close() {
     this.stop.clear()
     this.turn?.after?.clear()
+    this.turn?.silence?.clear()
     this.turn = undefined
     this.cancelRequests()
     this.process?.close()
@@ -192,10 +196,32 @@ export class AcpSession implements AgentSession {
       // A stop asked as the start finished cancels the turn before its prompt.
       if (this.stop.pending) return this.finish(turn, "cancelled")
       const check = this.flavor.watchPrompt?.(live.sessionId)
+      this.watchSilence(turn, live, check)
       this.finish(turn, await live.connection.prompt(live.sessionId, this.prompt(text, images)), check)
     } catch (error) {
       this.fail(turn, error)
     }
+  }
+
+  /** A prompt that goes silent for too long ends its turn, for an agent that may never answer one. */
+  private watchSilence(turn: Turn, live: Live, check: PromptCheck | undefined) {
+    const { silence } = this.flavor
+    if (!silence) return
+    const replied = silence.watchReply(live.sessionId)
+    turn.silence = new Silence(silence.limitMs, (id) => this.mapper.call(id), () => this.requests.waiting, () => this.silent(turn, live, silence.limitMs, replied, check))
+    turn.silence.restart()
+  }
+
+  /**
+   * The agent never answered a prompt and went silent, after T3 Code. Its process ends, since it may still hold
+   * the prompt. A reply it had finished completes the turn. A stop the user asked for is left to Force stop.
+   */
+  private silent(turn: Turn, live: Live, limitMs: number, replied: () => boolean, check: PromptCheck | undefined) {
+    if (this.turn !== turn || this.stop.pending) return
+    live.connection.close()
+    const failure = check?.()
+    for (const event of this.mapper.endTools(false)) this.emit(event)
+    this.conclude(turn, false, failure, replied() ? undefined : `The agent sent nothing for ${limitMs / 60_000} minutes, so Comet stopped it. The next message starts it again.`)
   }
 
   /** The tools' instructions go with the first message of a new session that can carry them. */
@@ -327,6 +353,7 @@ export class AcpSession implements AgentSession {
     // A call that ends with no turn open, such as one a stop ended, is saved with the thread.
     if (!turn) return void (events.some((event) => event.kind === "item") && this.record?.save())
     turn.after?.take(update)
+    if (turn.prompting) turn.silence?.take(update)
     this.wait(turn)
   }
 
@@ -352,6 +379,7 @@ export class AcpSession implements AgentSession {
     const turn = this.turn
     if (!turn) return
     turn.after?.answered()
+    if (turn.prompting) turn.silence?.restart()
     this.wait(turn)
   }
 
@@ -378,6 +406,7 @@ export class AcpSession implements AgentSession {
   private finish(turn: Turn, stopReason: StopReason, check?: PromptCheck) {
     if (this.turn !== turn) return
     turn.prompting = false
+    turn.silence?.clear()
     const stopped = stopReason === "cancelled" || this.stop.pending
     const failure = stopped ? undefined : check?.()
     const unfinished = UNFINISHED_STOPS[stopReason]
@@ -428,6 +457,7 @@ export class AcpSession implements AgentSession {
     if (result) this.emit({ kind: "item", item: { type: "result", id: resultId(turn.id), durationMs: now - turn.start, isError: result.isError, ...(result.stopped ? { stopped: true } : {}) } })
     this.stop.clear()
     turn.after?.clear()
+    turn.silence?.clear()
     this.turn = undefined
     if (turn.after) this.nextCheck = this.watch()
     this.emit({ kind: "status", busy: false })

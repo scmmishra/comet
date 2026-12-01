@@ -4,12 +4,15 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { dirname } from "node:path"
 import { useTempHome } from "../../test-support"
 import { sessionLog } from "./home"
-import { QUOTA_REACHED, SIGNATURE_REJECTED, STOPPED_BY_ERROR, VERIFY_ACCOUNT, watchPrompt } from "./prompt-outcome"
+import { QUOTA_REACHED, SIGNATURE_REJECTED, STOPPED_BY_ERROR, VERIFY_ACCOUNT, watchPrompt, watchReply } from "./prompt-outcome"
 
 useTempHome()
 
 const USER_STEP = 14
+const REPLY_STEP = 15
 const ERROR_STEP = 17
+/** The status of a step that is done. */
+const DONE = 3
 const SIGNATURE_LINE = "INVALID_ARGUMENT (code 400): invalid_request_error: messages.1.content.0: Invalid `signature` in `thinking` block"
 /** The reply the CLI sends for the error. */
 const REPLY = `\n⚠ ${SIGNATURE_LINE}\n`
@@ -184,4 +187,35 @@ test("checks nothing when the log is missing or cannot be read", () => {
   writeFileSync(sessionLog(id), "not a database")
   expect(watchPrompt(id)).toBeUndefined()
   expect(watchPrompt("../escape")).toBeUndefined()
+})
+
+test("finds a finished reply only when it is the last step since the prompt", () => {
+  const id = "replies"
+  const log = new Database(sessionLog((sessionWith(), id)))
+  log.exec("CREATE TABLE `steps` (`idx` integer, `step_type` integer NOT NULL DEFAULT 0, `status` integer, `step_payload` blob, PRIMARY KEY (`idx`))")
+  const step = (type: number, status: number | null) => log.query("INSERT INTO steps (step_type, status) VALUES (?, ?)").run(type, status)
+  step(REPLY_STEP, DONE)
+  const replied = watchReply(id)
+  // The reply before the prompt is another turn's.
+  expect(replied()).toBe(false)
+  step(USER_STEP, DONE)
+  expect(replied()).toBe(false)
+  step(REPLY_STEP, 2)
+  expect(replied()).toBe(false)
+  step(REPLY_STEP, DONE)
+  expect(replied()).toBe(true)
+  step(ERROR_STEP, DONE)
+  expect(replied()).toBe(false)
+  log.close()
+})
+
+test("finds no finished reply in a log that is missing, unreadable or has no statuses", () => {
+  expect(watchReply("missing")()).toBe(false)
+  expect(watchReply("../escape")()).toBe(false)
+  const id = sessionWith()
+  const replied = watchReply(id)
+  add(id, [[REPLY_STEP, plain("done")]])
+  expect(replied()).toBe(false)
+  writeFileSync(sessionLog("corrupt"), "garbage")
+  expect(watchReply("corrupt")()).toBe(false)
 })
