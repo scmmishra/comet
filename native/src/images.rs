@@ -123,7 +123,7 @@ impl From<ImageAttachment> for Attached {
 pub struct Pictures {
     /// By message, then by place in it.
     by_message: RefCell<HashMap<String, HashMap<usize, Image>>>,
-    /// Pictures of the messages sent from the composer, which keep them decoded until the messages come back.
+    /// Pictures of the messages sent from the composer, which stay decoded while the messages are on their way back.
     sent: Vec<Image>,
     /// The image files each reply shows.
     files: RefCell<HashMap<String, Kept>>,
