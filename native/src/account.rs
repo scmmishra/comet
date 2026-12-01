@@ -53,6 +53,16 @@ impl Account {
         self.settings.as_ref().map_or(ThemeChoice::Auto, |s| s.appearance.theme)
     }
 
+    /// The appearance macOS draws the window's own parts in, such as its buttons, menus and open panel. Auto leaves
+    /// it to macOS, which `Cx::system_dark` then follows.
+    pub fn color_scheme(&self) -> rune::ColorScheme {
+        match self.theme() {
+            ThemeChoice::Auto => rune::ColorScheme::System,
+            ThemeChoice::Light => rune::ColorScheme::Light,
+            ThemeChoice::Dark => rune::ColorScheme::Dark,
+        }
+    }
+
     /// The chosen colour theme, Comet's own until the core sends the settings.
     pub fn color_theme(&self) -> ColorTheme {
         self.settings.as_ref().map_or(ColorTheme::Comet, |s| s.appearance.color_theme)

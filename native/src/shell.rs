@@ -155,10 +155,11 @@ impl Comet {
             self.pick_waiting_file(tx);
         }
         self.reveal_review_file(tx);
-        // Rune does nothing when the families have not changed.
+        // Rune does nothing when the families or the scheme have not changed.
         if settings {
             let (sans, mono) = self.account.font_families();
             tx.set_font_families(sans, mono);
+            tx.set_color_scheme(self.account.color_scheme());
         }
     }
 
