@@ -105,6 +105,7 @@ const COMET: Flavours = Flavours {
 };
 
 /// Verdigris by Karan Sharma, MIT, from github.com/mr-karan/verdigris at 0.1.0: Limestone is light and Slate is dark.
+/// Its notice is in `THIRD_PARTY_NOTICES.md`.
 /// Surfaces take its stone colours as its T3 Code port places them, and code takes its syntax roles.
 const VERDIGRIS: Flavours = Flavours {
     dark: Colors {
@@ -159,10 +160,10 @@ const VERDIGRIS: Flavours = Flavours {
     },
 };
 
-/// Dracula, MIT, from draculatheme.com/spec. The dark flavour takes Dracula Classic's colours, and the light
-/// flavour takes Alucard Classic's. Both sit on Comet's own surfaces, darker and bluer than the spec's, since
-/// the spec's backgrounds looked faded and warm in Comet. Dark text is cooled to match. Selected fills take
-/// the spec's functional purple, darker than its accent, so white text reads on them.
+/// Inspired by Dracula. The dark flavour takes after Dracula Classic, and the light flavour after Alucard Classic.
+/// Both sit on Comet's own surfaces, darker and bluer than Dracula's, since Dracula's backgrounds looked faded and
+/// warm in Comet. Dark text is cooled to match. Selected fills take Dracula's functional purple, darker than its
+/// accent, so white text reads on them.
 const DRACULA: Flavours = Flavours {
     dark: Colors {
         ground: "#0f1018",
