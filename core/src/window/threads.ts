@@ -22,7 +22,7 @@ export class Threads {
     "thread.clear": ({ tabId }) => this.clear(tabId),
     "thread.rename": ({ tabId, title }) => this.rename(tabId, title),
     "thread.fork": ({ tabId, messageId }, reply) => this.fork(tabId, reply, messageId),
-    "thread.rewind": ({ tabId, messageId, restoreFiles }) => this.rewind(tabId, messageId, restoreFiles),
+    "thread.rewind": ({ tabId, messageId, restoreFiles }, reply) => this.rewind(tabId, messageId, restoreFiles, reply),
     "thread.delete": ({ tabId }) => this.delete(tabId),
     "branch.restore": ({ tabId }) => this.restoreBranch(tabId),
   }
@@ -81,15 +81,15 @@ export class Threads {
    * tools changed since go back as they were. An agent whose transcript keeps the old messages until the
    * next turn runs names where the thread resumes, and the thread hides them until then.
    */
-  private async rewind(tabId: string, messageId: string, restoreFiles: boolean) {
+  private async rewind(tabId: string, messageId: string, restoreFiles: boolean, reply: Send) {
     const { agent } = this.started(tabId)
     requireFeature(agent, "rewind", "rewind a thread")
     if (restoreFiles) requireFeature(agent, "restore-files", "restore the files a thread changed")
     this.sessions.requireIdle(tabId, "rewind the thread")
-    await this.sessions.pause(tabId, () => this.rewindPaused(tabId, messageId, restoreFiles))
+    await this.sessions.pause(tabId, () => this.rewindPaused(tabId, messageId, restoreFiles, reply))
   }
 
-  private async rewindPaused(tabId: string, messageId: string, restoreFiles: boolean) {
+  private async rewindPaused(tabId: string, messageId: string, restoreFiles: boolean, reply: Send) {
     const { agent, project, sessionId } = this.started(tabId)
     const still = this.store.watch(tabId)
     const requireStill = () => {
@@ -110,6 +110,7 @@ export class Threads {
     // A rewind to the first message leaves nothing to resume, so the next message starts a new session.
     const rewind = !rewound.empty && rewound.resumeAt ? { at: rewound.resumeAt, from: messageId } : undefined
     this.store.setThread(tabId, rewound.empty ? kept : { ...thread, ...kept, turnFrom: undefined, rewind })
+    reply({ type: "thread.rewound", tabId, messageId })
     this.hooks.broadcast(this.transcripts.message(tabId, await this.transcripts.read(tabId)))
   }
 

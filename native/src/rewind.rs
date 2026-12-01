@@ -11,6 +11,8 @@ use rune_kit::{ButtonVariant, Checkbox, Dialog, Kit};
 pub struct Rewind {
     /// The rewind waiting for the user to confirm it.
     asking: Option<Ask>,
+    /// Rewinds the core was asked for, until it says one happened. It may refuse, and its error names no tab.
+    asked: Vec<Ask>,
 }
 
 struct Ask {
@@ -28,11 +30,22 @@ impl Comet {
         self.rewind.asking = Some(Ask { tab: tab.to_owned(), message: message.to_owned(), text: text.to_owned(), images: images.to_vec(), restore_files: false });
     }
 
-    /// Rewinds as the user confirmed, and puts the message in the composer to change and send again.
+    /// Rewinds as the user confirmed.
     fn confirm_rewind(&mut self) {
         let Some(ask) = self.rewind.asking.take() else { return };
-        self.tell(ClientMessage::ThreadRewind { tab_id: ask.tab.clone(), message_id: ask.message, restore_files: ask.restore_files });
-        self.drafts.put_after(&ask.tab, &ask.text, &ask.images);
+        self.tell(ClientMessage::ThreadRewind { tab_id: ask.tab.clone(), message_id: ask.message.clone(), restore_files: ask.restore_files });
+        self.rewind.asked.retain(|asked| asked.message != ask.message || asked.tab != ask.tab);
+        self.rewind.asked.push(ask);
+    }
+
+    /// The thread went back to before a message, which the composer takes to change and send again. The asks the
+    /// core refused before it go too.
+    pub fn rewound(&mut self, tab: &str, message: &str) {
+        for ask in self.rewind.asked.extract_if(.., |ask| ask.tab == tab) {
+            if ask.message == message {
+                self.drafts.put_after(tab, &ask.text, &ask.images);
+            }
+        }
     }
 
     /// Opens a copy of a tab's thread, through the turn one of its messages starts, in a new tab.
@@ -94,6 +107,25 @@ mod tests {
         s.confirm_rewind();
         assert!(s.rewind.asking.is_none());
         assert!(s.sent().iter().any(|m| m["type"] == "thread.rewind" && m["messageId"] == "u2" && m["restoreFiles"] == true));
+        assert!(!s.drafts.has_content("t"), "the core may refuse");
+    }
+
+    #[test]
+    fn the_message_comes_back_once_the_thread_rewound_to_it_after_what_was_typed_meanwhile() {
+        let mut s = comet();
+        let image = ImageAttachment { media_type: "image/png".into(), data: "iVBORw==".into() };
+        for message in ["u1", "u2"] {
+            s.ask_rewind("t", message, &format!("Message {message}"), std::slice::from_ref(&image));
+            s.confirm_rewind();
+        }
+        s.drafts.edit("t").insert("typed meanwhile");
+        let rewound = |tab: &str, message: &str| Event::Message(serde_json::from_value::<CoreMessage>(serde_json::json!({ "type": "thread.rewound", "tabId": tab, "messageId": message })).unwrap());
+        s.receive(rewound("other", "u2")).unwrap();
+        assert_eq!(s.drafts.text("t"), "typed meanwhile");
+        s.receive(rewound("t", "u2")).unwrap();
+        assert_eq!(s.drafts.text("t"), "typed meanwhile\n\nMessage u2");
+        s.receive(rewound("t", "u1")).unwrap();
+        assert_eq!(s.drafts.text("t"), "typed meanwhile\n\nMessage u2", "a refused one never comes back");
     }
 
     #[test]

@@ -239,6 +239,7 @@ impl Comet {
                 }
             }
             CoreMessage::ThreadForked { tab_id, agent, thread_id, title } => self.open_fork(&tab_id, &agent, &thread_id, &title),
+            CoreMessage::ThreadRewound { tab_id, message_id } => self.rewound(&tab_id, &message_id),
             CoreMessage::ThreadBranch { tab_id, branch } => self.threads.get_mut(&tab_id).branch = branch,
             CoreMessage::SessionUnsent { tab_id, text, images, new_worktree } => self.unsent(&tab_id, text, images, new_worktree),
             CoreMessage::WorktreeLosses { tab_id, losses } => self.worktree_checked(tab_id, losses),

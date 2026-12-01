@@ -947,6 +947,9 @@ pub enum CoreMessage {
     /// A copy of a tab's session, on the same agent, which the app opens in a new tab beside it.
     #[serde(rename = "thread.forked", rename_all = "camelCase")]
     ThreadForked { tab_id: String, agent: String, thread_id: String, title: String },
+    /// A tab's thread went back to before one of the user's messages, which goes back in the composer.
+    #[serde(rename = "thread.rewound", rename_all = "camelCase")]
+    ThreadRewound { tab_id: String, message_id: String },
     /// The branch a tab's thread last ran on. Absent when it has not run on one.
     #[serde(rename = "thread.branch", rename_all = "camelCase")]
     ThreadBranch {

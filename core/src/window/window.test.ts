@@ -356,7 +356,7 @@ test("refuses what a thread's agent cannot do, and says which agent", async () =
 test("rewinds through the thread's agent, restoring files first when asked, and keeps a transcript the agent already cut", async () => {
   const project = tempFolder("agents")
   const { window, claude, sent } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude", context: reading } }, recent: [] })
-  await ask(window, { type: "thread.rewind", tabId: "a", messageId: "u1", restoreFiles: true })
+  expect(await ask(window, { type: "thread.rewind", tabId: "a", messageId: "u1", restoreFiles: true })).toEqual([{ type: "thread.rewound", tabId: "a", messageId: "u1" }])
   // The thread keeps its reading until the next reply, so the ring stays.
   expect(sent.find((message) => message.type === "session.history")).toMatchObject({ context: reading })
   expect(claude.calls).toEqual(["restore u1", "close", "rewind c1 u1"])
@@ -1689,13 +1689,15 @@ test("a rewind touches no thread but its own, and what is sent meanwhile goes ou
   claude.rewound = { empty: true }
   const held = Promise.withResolvers<undefined>()
   spyOn(checkpoints, "capture").mockImplementation(() => held.promise)
-  const rewinds = ["a", "b"].map((tabId) => failure(ask(window, { type: "thread.rewind", tabId, messageId: "c1-u1", restoreFiles: false })))
+  const replies: CoreMessage[] = []
+  const rewinds = ["a", "b"].map((tabId) => failure(dispatch(window.handlers, { type: "thread.rewind", tabId, messageId: "c1-u1", restoreFiles: false }, (reply) => replies.push(reply))))
   await until(() => claude.calls.length === 2)
   await send(window, "a", "Again")
   await window.sessions.openKey("b", { key: "x.two" })
   window.store.updateThread("b", { sessionId: "two", agent: "claude" })
   held.resolve(undefined)
   expect(await Promise.all(rewinds)).toEqual([undefined, "The thread left the tab before it was rewound."])
+  expect(replies).toEqual([{ type: "thread.rewound", tabId: "a", messageId: "c1-u1" }])
   expect(window.store.thread("b")).toMatchObject({ key: "x.two", sessionId: "two" })
   await until(() => claude.calls.includes("send Again"))
   expect(claude.sessions[0]!.options.resume).toBeUndefined()

@@ -1042,7 +1042,8 @@ export type ClientMessage =
   | { readonly type: "thread.fork"; readonly tabId: string; readonly messageId?: string }
   /**
    * Takes a tab's thread back to before one of the user's messages. The agent forgets it and what followed.
-   * With `restoreFiles`, the files the agent's tools changed since go back too.
+   * With `restoreFiles`, the files the agent's tools changed since go back too. The core answers with `thread.rewound`
+   * once it has, and with an error when it cannot.
    */
   | { readonly type: "thread.rewind"; readonly tabId: string; readonly messageId: string; readonly restoreFiles: boolean }
   /** Deletes a tab's session from this Mac, after stopping a running turn. The tab starts afresh, as after /clear. */
@@ -1186,6 +1187,8 @@ export type CoreMessage =
    * message starts one. A started thread keeps its agent, so the app sets the tab's agent to it.
    */
   | { readonly type: "thread.session"; readonly tabId: string; readonly sessionId?: string; readonly agent?: AgentId }
+  /** A tab's thread went back to before `messageId`, one of the user's messages, which the app puts back in the composer. */
+  | { readonly type: "thread.rewound"; readonly tabId: string; readonly messageId: string }
   /** A copy of a tab's session, on the same agent, which the app opens in a new tab beside it. */
   | { readonly type: "thread.forked"; readonly tabId: string; readonly agent: AgentId; readonly threadId: string; readonly title: string }
   /**
