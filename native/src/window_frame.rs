@@ -4,7 +4,7 @@
 use crate::shell::Comet;
 use rune::{Tx, WindowPlacement};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const FRAME_FILE: &str = "frame.json";
@@ -112,17 +112,8 @@ impl WindowFrame {
         }
         self.saved = Some(frame);
         if let Some(file) = &self.file {
-            write(file, &frame);
+            crate::instance::write(file, &frame);
         }
-    }
-}
-
-/// Writes through a temporary file, so a crash never leaves a broken one.
-fn write(file: &Path, frame: &Frame) {
-    let temporary = file.with_extension("json.tmp");
-    // If the disk refuses it, the window opens where it last was saved.
-    if std::fs::write(&temporary, serde_json::to_string(frame).unwrap_or_default()).is_ok() {
-        let _ = std::fs::rename(temporary, file);
     }
 }
 

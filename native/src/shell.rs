@@ -241,7 +241,7 @@ impl Comet {
     fn read(&mut self, message: CoreMessage) -> Result<(), NeedsFolder> {
         let mut result = Ok(());
         match message {
-            CoreMessage::Settings { settings } => self.account.settings = Some(settings),
+            CoreMessage::Settings { settings } => self.account.take_settings(settings),
             CoreMessage::Agents { agents } => self.account.agents = agents,
             CoreMessage::Recent { projects } => self.workspace.list.recent = projects,
             CoreMessage::Widths { widths } => self.panes.restore(widths),
@@ -445,6 +445,7 @@ pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     crate::panel::follow_active(s, tx);
     crate::keyboard::poll(s, tx);
     crate::window_frame::poll(s, tx);
+    crate::appearance::poll(s, tx);
     let composed = composer::poll(s, tx) | copied_poll(s, tx) | toasts_poll(s, tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | s.images.landed() | tab_numbers_poll(s, clock, tx);
     if s.status == CoreState::Ready {
         let next = s.refresh_usage();
@@ -464,6 +465,7 @@ pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
 pub fn quitting(s: &mut Comet, _: &mut Tx) {
     composer::quitting(s);
     crate::window_frame::quitting(s);
+    crate::appearance::quitting(s);
 }
 
 fn toasts_poll(s: &mut Comet, tx: &mut Tx) -> bool {

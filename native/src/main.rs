@@ -3,6 +3,7 @@
 mod account;
 mod agents;
 mod answers;
+mod appearance;
 mod attachments;
 mod base64;
 mod branch_notice;
@@ -107,9 +108,14 @@ fn main() {
     let state = core.clone();
     let frame = if headless { window_frame::WindowFrame::default() } else { window_frame::WindowFrame::load() };
     let placement = frame.placement();
+    let last_appearance = if headless { appearance::LastAppearance::default() } else { appearance::LastAppearance::load() };
+    let account = account::Account { last_appearance, ..Default::default() };
+    let (sans, mono) = account.font_families();
+    let color_scheme = account.color_scheme();
     let mut app = rune::App::new(AppSpec {
         min_size: Some((720.0, 480.0)),
-        families: theme::FAMILIES,
+        // Rune keeps the names for as long as it runs.
+        families: (sans.leak(), mono.leak()),
         poll: Some(shell::poll),
         on_key: Some(keyboard::on_key),
         setup: Some(|s: &mut Comet, waker| s.images.setup(waker)),
@@ -119,6 +125,7 @@ fn main() {
     .init(move || {
         let mut comet = Comet::new(state.clone(), if headless { composer::Drafts::default() } else { composer::Drafts::load() });
         comet.window_frame = frame;
+        comet.account = account;
         // A Comet run from the repo opens the folder `COMET_DIR` names, as `COMET_DIR=<folder> mise run dev` does.
         if let Some(dir) = opening::folder_from_env() {
             comet.open_asked(dir, None);
@@ -134,6 +141,7 @@ fn main() {
     .on_modifiers(shell::modifiers)
     // macOS lets Tab reach text fields only, until the user turns Keyboard navigation on.
     .tab_visits_controls(true)
+    .color_scheme(color_scheme)
     .titlebar(Titlebar::new(shell::TITLEBAR_HEIGHT));
     if let Some(placement) = placement {
         app = app.window_placement(placement);

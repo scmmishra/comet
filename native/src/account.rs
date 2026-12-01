@@ -1,8 +1,9 @@
 //! What the core says about Comet's settings and the agents it runs.
 
-use crate::protocol::{AgentDefaults, AgentInfo, ColorTheme, CometSettings, ModelOption, PlanUsage, ProjectSettings, ThemeChoice};
+use crate::appearance::LastAppearance;
+use crate::protocol::{AppearanceSettings, AgentDefaults, AgentInfo, ColorTheme, CometSettings, ModelOption, PlanUsage, ProjectSettings, ThemeChoice};
 
-/// The thread's text size before the settings arrive, as `DEFAULT_SETTINGS` has it.
+/// The thread's text size when none is known, as `DEFAULT_SETTINGS` has it.
 const DEFAULT_TEXT_SIZE: f32 = 14.0;
 /// The agent a tab runs before the settings arrive, the protocol's `DEFAULT_AGENT`.
 pub const DEFAULT_AGENT: &str = "claude";
@@ -13,11 +14,22 @@ pub const DEFAULT_MODEL: &str = "default";
 pub struct Account {
     /// None until the core sends them, which it does first on connect.
     pub settings: Option<CometSettings>,
+    pub last_appearance: LastAppearance,
     /// The agents Comet runs, in Comet's order. Empty until the core sends them.
     pub agents: Vec<AgentInfo>,
 }
 
 impl Account {
+    pub fn take_settings(&mut self, settings: CometSettings) {
+        self.last_appearance.heard(&settings.appearance);
+        self.settings = Some(settings);
+    }
+
+    /// How Comet looks: as the settings say, or as they last said until the core sends them.
+    fn appearance(&self) -> Option<&AppearanceSettings> {
+        self.settings.as_ref().map(|s| &s.appearance).or(self.last_appearance.get())
+    }
+
     /// The families for Rune's sans and mono slots: the fonts Settings named, falling back to macOS's own.
     pub fn font_families(&self) -> (String, String) {
         let (sans, mono) = crate::theme::FAMILIES;
@@ -25,7 +37,7 @@ impl Account {
             Some(named) => format!("{named}, {system}"),
             None => system.to_owned(),
         };
-        let appearance = self.settings.as_ref().map(|s| &s.appearance);
+        let appearance = self.appearance();
         (pick(appearance.map(|a| a.ui_font.as_str()), sans), pick(appearance.map(|a| a.code_font.as_str()), mono))
     }
 
@@ -48,9 +60,9 @@ impl Account {
         self.settings.as_ref()?.projects.get(dir)
     }
 
-    /// The chosen theme. Until the core sends the settings, Comet follows macOS, so a light Mac does not open dark.
+    /// The chosen theme. A Comet that knows of none follows macOS, so a light Mac does not open dark.
     pub fn theme(&self) -> ThemeChoice {
-        self.settings.as_ref().map_or(ThemeChoice::Auto, |s| s.appearance.theme)
+        self.appearance().map_or(ThemeChoice::Auto, |a| a.theme)
     }
 
     /// The appearance macOS draws the window's own parts in, such as its buttons, menus and open panel. Auto leaves
@@ -63,14 +75,14 @@ impl Account {
         }
     }
 
-    /// The chosen colour theme, Comet's own until the core sends the settings.
+    /// The chosen colour theme, Comet's own when none is known.
     pub fn color_theme(&self) -> ColorTheme {
-        self.settings.as_ref().map_or(ColorTheme::Comet, |s| s.appearance.color_theme)
+        self.appearance().map_or(ColorTheme::Comet, |a| a.color_theme)
     }
 
     /// The thread's text size, Comet's `--comet-text-size`.
     pub fn text_size(&self) -> f32 {
-        self.settings.as_ref().map_or(DEFAULT_TEXT_SIZE, |s| s.appearance.font_size)
+        self.appearance().map_or(DEFAULT_TEXT_SIZE, |a| a.font_size)
     }
 
     pub fn agent(&self, id: &str) -> Option<&AgentInfo> {

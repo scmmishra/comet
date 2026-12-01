@@ -38,6 +38,15 @@ pub fn lock() -> Option<File> {
     Some(file)
 }
 
+/// Writes a file of this Comet's, through a temporary one, so a crash never leaves it broken. Nothing depends on
+/// these files, so one the disk refuses stays as it was.
+pub fn write(file: &Path, value: &impl serde::Serialize) {
+    let temporary = file.with_extension("json.tmp");
+    if std::fs::write(&temporary, serde_json::to_string(value).unwrap_or_default()).is_ok() {
+        let _ = std::fs::rename(temporary, file);
+    }
+}
+
 /// Moves Desk's folder, `~/.desk`, to `~/.comet` on Comet's first start. It runs before `lock`,
 /// which creates `~/.comet`. A `COMET_HOME` names a folder of its own, so nothing moves then.
 pub fn move_desk_home() -> Result<(), String> {

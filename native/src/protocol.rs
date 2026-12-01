@@ -82,7 +82,7 @@ pub struct PaneWidths {
     pub session: Option<f32>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeChoice {
     #[default]
@@ -114,7 +114,7 @@ impl ThemeChoice {
 }
 
 /// The colours Comet draws in, Comet's `ColorTheme`. Each has a light and a dark flavour.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ColorTheme {
     #[default]
@@ -145,7 +145,7 @@ impl ColorTheme {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppearanceSettings {
     pub theme: ThemeChoice,

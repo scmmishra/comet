@@ -145,18 +145,14 @@ impl Drafts {
         Drafts { by_tab: saved.into_iter().map(|(tab, text)| (tab, TextEdit::new(text))).collect(), kept, file: Some(file), ..Drafts::default() }
     }
 
-    /// Writes the drafts of open tabs and of those that closed last, through a temporary file so a crash never leaves a broken one.
+    /// Writes the drafts of open tabs and of those that closed last. Drafts are a convenience: if the disk refuses them, they last until the app quits.
     fn save(&self, open: &[String]) {
         let Some(path) = &self.file else { return };
         let written = |tab: &&String| !self.text(tab).is_empty();
         let closed: Vec<&String> = self.kept.iter().filter(|tab| !open.contains(tab)).filter(written).collect();
         let tabs = closed[closed.len().saturating_sub(CLOSED_DRAFTS)..].iter().copied().chain(open.iter().filter(written));
         let drafts: Vec<(&str, &str)> = tabs.map(|tab| (tab.as_str(), self.text(tab))).collect();
-        let temporary = path.with_extension("json.tmp");
-        // Drafts are a convenience. If the disk refuses them, they last until the app quits.
-        if std::fs::write(&temporary, serde_json::to_string(&drafts).unwrap_or_default()).is_ok() {
-            let _ = std::fs::rename(temporary, path);
-        }
+        crate::instance::write(path, &drafts);
     }
 
     /// A tab closed. Its draft stays, for when the tab reopens.
