@@ -9,6 +9,7 @@ use rune_theme_opencode::icons as ic;
 
 /// The key of the bar's field.
 const FIELD: &str = "find-in-terminal";
+const BAR: &str = "find-bar";
 /// The field's width, and the room for the count, so the buttons stay in place.
 const FIELD_WIDTH: f32 = 160.0;
 const COUNT_WIDTH: f32 = 72.0;
@@ -32,6 +33,11 @@ impl Comet {
     /// Whether the user finds something in a terminal.
     pub fn finds_in_terminal(&self) -> bool {
         self.terminals.find.is_some()
+    }
+
+    /// The terminal whose find bar has the keyboard.
+    pub(super) fn find_bar_with_keyboard(&self, tx: &Tx) -> Option<&str> {
+        self.terminals.find.as_ref().filter(|_| tx.focus_within(BAR)).map(|find| find.id.as_str())
     }
 
     /// The keys of finding, in the terminal and in the bar. True when it took the key.
@@ -151,8 +157,8 @@ pub fn bar(s: &Comet, id: &str, screen: &Screen, k: &Kit) -> Option<El> {
         .autofocus();
     let button = |icon, label: &str, key: &str, act: fn(&mut Comet, &mut Tx)| IconButton::new(icon).variant(IconButtonVariant::GhostMuted).label(label).help(label).on_press_tx(act).build(k).key(key).preserve_focus_on_press(true);
     Some(
-        row()
-            .key("find-bar")
+        crate::keyboard::returning(row())
+            .key(BAR)
             .pin(None, Some(INSET), Some(INSET + super::PAD), None)
             .items_center()
             .gap(2.0)

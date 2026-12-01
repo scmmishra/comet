@@ -544,6 +544,57 @@ pub mod tests {
     }
 
     #[test]
+    fn close_tab_closes_the_terminal_with_the_keyboard_and_the_next_one_closes_the_tab() {
+        let close = crate::shell::commands::close_tab;
+        for finding in [false, true] {
+            let mut rt = window();
+            run(&mut rt, crate::shell::commands::new_terminal);
+            run(&mut rt, crate::shell::commands::new_terminal);
+            let keys = terminals(&rt);
+            if finding {
+                rt.key(KeyEvent { key: Key::Command('f'), mods: Mods { cmd: true, ..Mods::default() } });
+                settle(&mut rt);
+                assert_eq!(rt.presented_focus_key(), Some("input"), "the find bar's field has it");
+            }
+            run(&mut rt, close);
+            assert_eq!(terminals(&rt), keys[..1], "finding: {finding}");
+            typed_into_the_composer(&mut rt, "the terminal closed");
+            run(&mut rt, close);
+            assert!(rt.state.workspace.tab("t").is_none(), "finding: {finding}");
+        }
+    }
+
+    #[test]
+    fn close_tab_twice_in_a_frame_closes_the_terminal_then_the_tab_and_a_key_after_it_lands_in_the_composer() {
+        for (closes, open) in [(1, true), (2, false)] {
+            let mut rt = window();
+            run(&mut rt, crate::shell::commands::new_terminal);
+            for _ in 0..closes {
+                rt.update(crate::shell::commands::close_tab);
+            }
+            rt.key(KeyEvent { key: Key::Text("l".into()), mods: Mods::default() });
+            settle(&mut rt);
+            let tab = if open { "t" } else { "u" };
+            assert_eq!(rt.state.drafts.text(tab), "l");
+            assert_eq!(rt.state.workspace.tab("t").is_some(), open);
+        }
+    }
+
+    #[test]
+    fn close_tab_leaves_a_terminal_without_the_keyboard() {
+        let mut rt = window();
+        run(&mut rt, crate::shell::commands::new_terminal);
+        run(&mut rt, crate::shell::commands::settings);
+        run(&mut rt, crate::shell::commands::close_tab);
+        assert_eq!(rt.state.workspace.settings_page, None);
+        let key = terminals(&rt).remove(0);
+        typed_into_the_terminal(&mut rt, &key, "Settings closed, and nothing else");
+        click(&mut rt, "composer-input");
+        run(&mut rt, crate::shell::commands::close_tab);
+        assert!(rt.state.workspace.tab("t").is_none(), "the composer has it, so the tab closes");
+    }
+
+    #[test]
     fn the_pane_leaves_the_keyboard_in_the_composer() {
         let acts: [Act; 7] = [
             ("⌘\\ opens it", |rt| run(rt, crate::shell::commands::toggle_panel)),

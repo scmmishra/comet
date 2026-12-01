@@ -330,6 +330,13 @@ impl Comet {
         self.type_in_terminal(&id, tx);
     }
 
+    /// The terminal of the active tab that has the keyboard, in its screen or in its find bar.
+    pub fn terminal_with_keyboard(&self, tx: &Tx) -> Option<String> {
+        let id = tx.focused().and_then(id).or_else(|| self.find_bar_with_keyboard(tx))?;
+        // The focus stays on one that just closed until the frame ends.
+        self.workspace.active_tab()?.terminals.iter().any(|t| t.id == id).then(|| id.to_owned())
+    }
+
     fn resize_terminal(&mut self, id: &str, width: f32, height: f32) {
         self.terminals.areas.insert(id.to_owned(), (width, height));
         self.terminals.room = Some((width, height));

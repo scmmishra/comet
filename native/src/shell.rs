@@ -366,14 +366,16 @@ pub mod commands {
         super::open_folder(tx);
     }
 
-    /// Closes the tab, or Settings while they cover it.
+    /// Closes the tab, or Settings while they cover it, or the terminal that has the keyboard.
     pub fn close_tab(s: &mut Comet, tx: &mut Tx) {
         if s.workspace.settings_page.is_some() {
             s.close_settings();
             return;
         }
-        if let Some(id) = s.workspace.active.clone() {
-            s.close_tab_in(&id, tx);
+        let Some(tab) = s.workspace.active.clone() else { return };
+        match s.terminal_with_keyboard(tx) {
+            Some(terminal) => s.edit(|w| w.close_terminal(&tab, &terminal)),
+            None => s.close_tab_in(&tab, tx),
         }
     }
 
