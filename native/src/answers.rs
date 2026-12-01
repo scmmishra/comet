@@ -116,8 +116,11 @@ impl Comet {
             return false;
         }
         answer.text.clear();
-        answer.text.focused = false;
+        let typing = std::mem::take(&mut answer.text.focused);
         self.drafts.put_after(tab, &words, &[]);
+        if typing {
+            self.let_go_of_field(tab);
+        }
         self.toasts.show(MOVED, false);
         true
     }
@@ -191,6 +194,7 @@ mod tests {
         s.receive(message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "status", "busy": true } }))).unwrap();
         let mut rt = Runtime::new(s, crate::shell::view, (1280.0, 820.0), rune::Env { system_dark: true, scale: 2.0 });
         rt.poll = Some(crate::shell::poll);
+        rt.on_key = Some(crate::keyboard::on_key);
         settle(&mut rt);
         let _ = rt.state.sent();
         rt

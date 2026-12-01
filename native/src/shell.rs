@@ -613,7 +613,7 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
         }
     });
     // Popovers, menus, the palette and toasts leave with one quick fade.
-    rune_kit::root(window, layer).child_exit(theme::quick_exit())
+    rune_kit::root(window, layer).child_exit(theme::quick_exit()).on_paste_content(crate::keyboard::on_paste)
 }
 
 /// A tab's session: its header and its thread.

@@ -1,12 +1,13 @@
 //! Where the keyboard goes. The composer is its home. Settings take it while they show, and a
 //! terminal takes it when the user opens it or shows it. When what holds it goes, it returns to the terminal it was
 //! in if that still shows, else to the composer. What an agent or a plugin opens never takes it.
+//! With nothing focused, what is typed goes to the composer.
 
 use crate::protocol::ClientMessage;
-use crate::shell::Comet;
+use crate::shell::{Comet, CoreState};
 use crate::terminal_view;
 use crate::workspace::Workspace;
-use rune::{El, Tx};
+use rune::{ClipboardContent, El, Key, KeyEvent, Mods, TextEdit, Tx};
 
 /// The composer's field.
 pub const COMPOSER: &str = "composer-input";
@@ -26,6 +27,9 @@ pub struct Keyboard {
     wanted: Option<String>,
     /// The tab whose pane the user types in: its terminal, or a plugin's text field.
     types_in: Option<String>,
+    /// The answer the user typed moved to the message as its question ended. The rest of what they type must not go
+    /// out as a message, so the composer takes it only once the user has taken the field up again.
+    let_go: bool,
     /// The user asked a plugin for something, such as a panel, and has typed nothing in a terminal since.
     asked: bool,
 }
@@ -77,6 +81,61 @@ impl Comet {
     }
 }
 
+impl Comet {
+    /// Leaves the keyboard with nothing as `tab`'s field loses it, until the user takes the field up again.
+    pub fn let_go_of_field(&mut self, tab: &str) {
+        self.keyboard.let_go = self.workspace.active.as_deref() == Some(tab);
+    }
+
+    /// The tab whose composer hears what is typed with nothing focused. Whatever shows over the session has the
+    /// keyboard itself, and Settings keep what they do not use.
+    fn hears_stray_keys(&self, tx: &Tx) -> Option<String> {
+        let free = tx.focused().is_none() && self.workspace.settings_page.is_none() && !self.keyboard.let_go;
+        self.workspace.active.clone().filter(|_| free && self.status == CoreState::Ready)
+    }
+
+    /// The text `tab`'s field edits, to add to, taking the keyboard. What was selected there is out of sight, so it
+    /// stays.
+    fn take_up_field(&mut self, tab: &str, tx: &mut Tx) -> &mut TextEdit {
+        tx.focus(COMPOSER, false);
+        let field = self.field_mut(tab);
+        if !field.focused {
+            field.set_caret(field.range().1);
+        }
+        field
+    }
+}
+
+/// The window's keys. With nothing focused, such as after a click in the thread, Rune asks here before anything
+/// else: text goes to the composer, and Escape does what it does there. ⌘C and the rest go on to the selection. With
+/// something focused, Rune asks last, and it keeps its keys.
+pub fn on_key(s: &mut Comet, event: &KeyEvent, tx: &mut Tx) -> bool {
+    let Mods { cmd, ctrl, logo, .. } = event.mods;
+    if cmd || ctrl || logo || tx.focused().is_some() {
+        return false;
+    }
+    match &event.key {
+        Key::Escape if s.workspace.settings_page.is_some() => s.close_settings(),
+        Key::Escape => return s.workspace.active.clone().is_some_and(|tab| s.escape(&tab)),
+        Key::Text(words) if !words.chars().any(char::is_control) => {
+            let Some(tab) = s.hears_stray_keys(tx) else { return false };
+            // The key is not sent on to the field: the next one in this frame would get there first.
+            s.take_up_field(&tab, tx).insert(words);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// A paste no field takes goes to the composer, as text does.
+pub fn on_paste(s: &mut Comet, content: &ClipboardContent, tx: &mut Tx) {
+    let Some(tab) = s.hears_stray_keys(tx) else { return };
+    tx.focus(COMPOSER, false);
+    if !s.paste(content) {
+        s.take_up_field(&tab, tx).paste(content.text());
+    }
+}
+
 /// Gives the composer the keyboard when `el` leaves with it. Rune would give it to a neighbour, such as Send,
 /// which the next Space presses. `poll` runs after the frame's keys, so it would be late for one of them.
 pub fn returning(el: El) -> El {
@@ -97,6 +156,9 @@ pub fn poll(s: &mut Comet, tx: &mut Tx) {
             tx.focus(SETTINGS, false);
         }
         return;
+    }
+    if s.workspace.active.as_deref().is_some_and(|tab| s.field(tab).is_some_and(|field| field.focused)) {
+        s.keyboard.let_go = false;
     }
     let home = s.keyboard_home();
     let wanted = s.keyboard.wanted.take();
@@ -140,10 +202,19 @@ pub mod tests {
     pub fn window() -> Runtime<Comet> {
         let mut s = Comet::default();
         s.receive(Event::Ready).unwrap();
+        s.receive(message(json!({ "type": "settings", "settings": { "appearance": { "theme": "dark", "fontSize": 14 }, "threads": { "agent": "claude", "followUp": "steer" }, "agents": {}, "projects": {} } }))).unwrap();
         s.receive(Event::Message(CoreMessage::Tabs { tabs: vec![TabInfo::test("t", "/code/x"), TabInfo::test("u", "/code/y")], active: Some("t".into()) })).unwrap();
-        s.receive(message(json!({ "type": "session.history", "tabId": "t", "items": [{ "type": "user", "id": "u", "text": "Fix it" }, { "type": "text", "id": "a", "text": "A reply to select.", "done": true }] }))).unwrap();
+        for core in [
+            json!({ "type": "agents", "agents": [{ "id": "claude", "name": "Claude Code", "state": "ready", "features": ["mcp", "rename", "fork", "delete", "rewind"], "models": [{ "value": "default", "label": "Default", "description": "", "efforts": [], "fast": false, "permissionModes": ["default", "auto"] }] }] }),
+            json!({ "type": "thread.session", "tabId": "t", "sessionId": "s", "agent": "claude" }),
+            json!({ "type": "session.history", "tabId": "t", "items": [{ "type": "user", "id": "u", "text": "Fix it" }, { "type": "text", "id": "a", "text": "A reply to select.", "done": true }] }),
+            json!({ "type": "session.rows", "tabId": "t", "rows": [{ "type": "item", "id": "u" }, { "type": "item", "id": "a" }] }),
+        ] {
+            s.receive(message(core)).unwrap();
+        }
         let mut rt = Runtime::new(s, crate::shell::view, (1280.0, 820.0), rune::Env { system_dark: true, scale: 2.0 });
         rt.poll = Some(crate::shell::poll);
+        rt.on_key = Some(super::on_key);
         settle(&mut rt);
         let _ = rt.state.sent();
         rt
@@ -490,6 +561,165 @@ pub mod tests {
             }
             get(&mut rt, panel());
             assert_eq!(rt.find(&key).is_some(), typed);
+        }
+    }
+
+    fn busy(rt: &mut Runtime<Comet>) {
+        get(rt, message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "status", "busy": true } })));
+        let _ = rt.state.sent();
+    }
+
+    /// Selects words of the reply with a drag, which leaves nothing with the keyboard.
+    fn select(rt: &mut Runtime<Comet>) {
+        let reply = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("A reply"))).expect("the reply shows");
+        let (x, y) = (reply.rect[0] + 2.0, reply.rect[1] + reply.rect[3] / 2.0);
+        rt.pointer_down(x, y);
+        rt.pointer_move(x + 40.0, y);
+        rt.pointer_up(x + 40.0, y);
+        settle(rt);
+        assert_eq!(rt.presented_focus_key(), None);
+        assert!(rt.text_selection().is_some());
+    }
+
+    #[test]
+    fn typing_and_pasting_after_a_selection_in_the_thread_go_to_the_composer() {
+        let mut rt = window();
+        type_words(&mut rt, "one two");
+        select(&mut rt);
+        for mods in [Mods { cmd: true, ..Mods::default() }, Mods { shift: true, ..Mods::default() }, Mods::default()] {
+            rt.update(move |s, tx| crate::shell::modifiers(s, mods, tx));
+            settle(&mut rt);
+        }
+        assert!(rt.text_selection().is_some(), "a modifier alone leaves the selection");
+        rt.key(KeyEvent { key: Key::Command('c'), mods: Mods { cmd: true, ..Mods::default() } });
+        settle(&mut rt);
+        assert!(rt.text_selection().is_some() && rt.presented_focus_key().is_none(), "so does a copy");
+        rt.key(KeyEvent { key: Key::Text(" ".into()), mods: Mods::default() });
+        rt.key(KeyEvent { key: Key::Text("a".into()), mods: Mods::default() });
+        settle(&mut rt);
+        assert_eq!(rt.presented_focus_key(), Some("composer-input"));
+        type_words(&mut rt, "nd");
+        assert_eq!(rt.state.drafts.text("t"), "one two and");
+        select(&mut rt);
+        rt.paste_content(rune::ClipboardContent::new(" more"));
+        settle(&mut rt);
+        typed_into_the_composer(&mut rt, "a paste");
+        assert!(rt.state.drafts.text("t").starts_with("one two and more"));
+    }
+
+    #[test]
+    fn typing_after_a_click_does_not_replace_what_the_composer_had_selected() {
+        let mut rt = window();
+        type_words(&mut rt, "one");
+        rt.key(KeyEvent { key: Key::Command('a'), mods: Mods { cmd: true, ..Mods::default() } });
+        settle(&mut rt);
+        click(&mut rt, "session-header");
+        type_words(&mut rt, "!");
+        assert_eq!(rt.state.drafts.text("t"), "one!");
+    }
+
+    #[test]
+    fn escape_twice_after_a_click_in_the_thread_stops_the_agent() {
+        let mut rt = window();
+        busy(&mut rt);
+        click(&mut rt, "session-header");
+        press(&mut rt, Key::Escape);
+        assert!(sent(&rt, "session.interrupt").is_empty());
+        press(&mut rt, Key::Escape);
+        assert_eq!(sent(&rt, "session.interrupt").len(), 1);
+    }
+
+    #[test]
+    fn typing_with_nothing_focused_goes_to_the_answer_when_the_field_holds_it() {
+        let mut rt = window();
+        let ask = |answered: bool| message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "item", "item": { "type": "question", "id": "q", "requestId": "r", "answered": answered, "questions": [{ "header": "Tests", "question": "Which?", "options": [{ "label": "Unit" }], "multiSelect": false }] } } }));
+        busy(&mut rt);
+        get(&mut rt, ask(false));
+        click(&mut rt, "session-header");
+        type_words(&mut rt, "half");
+        assert_eq!(rt.state.field("t").unwrap().text, "half");
+        assert_eq!(rt.state.drafts.text("t"), "");
+        // The question is over. What the user goes on typing must not go out as a message.
+        get(&mut rt, ask(true));
+        type_words(&mut rt, "way");
+        press(&mut rt, Key::Enter);
+        assert_eq!(rt.state.drafts.text("t"), "half");
+        assert!(sent(&rt, "session.send").is_empty());
+        click(&mut rt, "composer-input");
+        click(&mut rt, "session-header");
+        type_words(&mut rt, "way");
+        assert_eq!(rt.state.drafts.text("t"), "halfway", "once the user took the field up, it hears them again");
+    }
+
+    #[test]
+    fn what_shows_over_the_session_keeps_its_keys() {
+        let opens: [Act; 11] = [
+            ("the project's cards", |rt| {
+                run(rt, crate::shell::commands::toggle_panel);
+                click(rt, "space-chip");
+            }),
+            ("the delete dialog", |rt| {
+                click(rt, "session-menu-trigger");
+                for _ in 0..4 {
+                    press(rt, Key::Down);
+                }
+                press(rt, Key::Enter);
+            }),
+            ("the palette", |rt| run(rt, crate::shell::commands::palette)),
+            ("the model picker", |rt| {
+                rt.update(|s, _| s.toggle_picker());
+                settle(rt);
+            }),
+            ("Settings", |rt| run(rt, crate::shell::commands::settings)),
+            ("a select in Settings", |rt| {
+                run(rt, crate::shell::commands::settings);
+                click(rt, "follow-ups-trigger");
+            }),
+            ("the pane's menu", |rt| {
+                run(rt, crate::shell::commands::toggle_panel);
+                click(rt, "new-menu-trigger");
+            }),
+            ("Review's scopes", |rt| {
+                run(rt, crate::shell::commands::toggle_panel);
+                click(rt, "review-scope-trigger");
+            }),
+            ("the session's menu", |rt| click(rt, "session-menu-trigger")),
+            ("the rename dialog", |rt| {
+                click(rt, "session-menu-trigger");
+                press(rt, Key::Down);
+                press(rt, Key::Enter);
+            }),
+            ("the extensions", |rt| {
+                rt.update(|s, _| {
+                    let tab = s.workspace.tabs[0].clone();
+                    s.open_extensions(&tab);
+                });
+                settle(rt);
+            }),
+        ];
+        for (open, opening) in opens {
+            for lost in [false, true] {
+                let mut rt = window();
+                busy(&mut rt);
+                let before = rt.elements().len();
+                click(&mut rt, "session-header");
+                opening(&mut rt);
+                assert_ne!(rt.elements().len(), before, "{open} opens");
+                assert!(rt.has_focus(), "{open} holds the keyboard");
+                if lost {
+                    // A click on plain content inside it.
+                    let box_of = ["palette", "model-picker-content", "settings-card", "new-menu-menu", "session-menu-menu"].into_iter().find_map(|key| rt.find(key));
+                    let Some((x, y)) = box_of else { continue };
+                    rt.pointer_down(x, y + 4.0);
+                    rt.pointer_up(x, y + 4.0);
+                    settle(&mut rt);
+                }
+                type_words(&mut rt, "ab ");
+                assert_eq!(rt.state.drafts.text("t"), "", "{open}");
+                press(&mut rt, Key::Escape);
+                press(&mut rt, Key::Escape);
+                assert!(sent(&rt, "session.interrupt").is_empty(), "{open}");
+            }
         }
     }
 }

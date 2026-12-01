@@ -116,6 +116,7 @@ fn main() {
         fonts: theme::FONTS,
         families: theme::FAMILIES,
         poll: Some(shell::poll),
+        on_key: Some(keyboard::on_key),
         setup: Some(|s: &mut Comet, waker| s.images.setup(waker)),
         scenes: scenes::SCENES,
         ..AppSpec::new("Comet", (1280.0, 820.0), Comet::default, shell::view)

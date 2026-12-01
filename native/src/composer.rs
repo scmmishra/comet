@@ -327,7 +327,7 @@ impl Comet {
 
     /// A paste with files, or an image such as a screenshot, attaches them. Text pastes as text. True when the paste
     /// held something to attach.
-    fn paste(&mut self, content: &rune::ClipboardContent) -> bool {
+    pub fn paste(&mut self, content: &rune::ClipboardContent) -> bool {
         if (!content.files().is_empty() || content.image().is_some()) && self.refuses_images() {
             return true;
         }
@@ -448,9 +448,10 @@ impl Comet {
     }
 
     /// Escape stops the agent only when pressed twice, so a reflexive Escape does not cut a turn short.
-    fn escape(&mut self, tab: &str) {
+    /// Says whether the agent works, which the key acts on.
+    pub fn escape(&mut self, tab: &str) -> bool {
         if !self.busy(tab) {
-            return;
+            return false;
         }
         match self.drafts.escaped_at.take() {
             Some(at) if at.elapsed() < STOP_AGAIN => self.interrupt(tab),
@@ -459,6 +460,7 @@ impl Comet {
                 self.toasts.show(format!("Press Esc again to stop {}.", self.agent_name(self.tab_agent(tab))), false);
             }
         }
+        true
     }
 }
 
