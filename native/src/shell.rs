@@ -246,7 +246,7 @@ impl Comet {
                 for item in &items {
                     self.remember_images(item);
                 }
-                self.threads.history(&tab_id, items, context);
+                self.changing_field(&tab_id, |s| s.threads.history(&tab_id, items, context));
             }
             CoreMessage::SessionRows { tab_id, rows } => self.threads.rows(&tab_id, rows),
             CoreMessage::SessionEvent { tab_id, event } => {
@@ -257,7 +257,7 @@ impl Comet {
                         self.review_stale(&tab_id);
                     }
                 }
-                self.threads.apply(&tab_id, event);
+                self.changing_field(&tab_id, |s| s.threads.apply(&tab_id, event));
             }
             CoreMessage::Queue { tab_id, messages, held } => {
                 for image in messages.iter().flat_map(|m| &m.images) {

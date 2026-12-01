@@ -2,6 +2,7 @@
 //! text area in a card, then a row with the send button. While the agent works, the button stops the turn,
 //! or sends a follow-up once there is one to send.
 
+use crate::answers::Answers;
 use crate::file_search::FileSearch;
 use crate::protocol::{ClientMessage, ImageAttachment, Question, QueuedMessage, Skill};
 use crate::questions::{self, Advance, QuestionDraft};
@@ -98,6 +99,7 @@ pub struct Drafts {
     escaped_at: Option<Instant>,
     /// By request id. They last while the app runs.
     questions: HashMap<String, QuestionDraft>,
+    pub answers: Answers,
     /// Question sets the user folded away, by request id.
     folded: HashSet<String>,
     /// Tabs whose queue shows every message.
@@ -143,13 +145,19 @@ impl Drafts {
         }
     }
 
-    fn edit(&mut self, tab: &str) -> &mut TextEdit {
+    /// The tab's message, to change it. Its change is saved after a pause.
+    pub fn edit(&mut self, tab: &str) -> &mut TextEdit {
         self.edited_at = Some(Instant::now());
         self.by_tab.entry(tab.to_owned()).or_insert_with(|| TextEdit::new(""))
     }
 
+    /// The tab's message, once it has one.
+    pub fn message(&self, tab: &str) -> Option<&TextEdit> {
+        self.by_tab.get(tab)
+    }
+
     pub fn text(&self, tab: &str) -> &str {
-        self.by_tab.get(tab).map_or("", |e| e.text.as_str())
+        self.message(tab).map_or("", |e| e.text.as_str())
     }
 
     /// Puts a message in a tab's composer, before what the user typed there, such as one that could not go out.
@@ -162,6 +170,13 @@ impl Drafts {
     pub fn put_after(&mut self, tab: &str, words: &str, images: &[ImageAttachment]) {
         self.images.entry(tab.to_owned()).or_default().extend(images.iter().cloned());
         self.join(tab, |typed| [typed, words].map(str::to_owned));
+    }
+
+    /// Forgets what the user did in the file and command list, as the field shows another text.
+    pub fn forget_list(&mut self) {
+        self.listed = None;
+        self.dismissed = None;
+        self.pick_waiting = None;
     }
 
     fn join(&mut self, tab: &str, parts: impl FnOnce(&str) -> [String; 2]) {
@@ -192,10 +207,10 @@ impl Comet {
         self.threads.get(tab)?.pending_question().map(|(id, qs)| (id.to_owned(), qs.to_vec()))
     }
 
-    /// Moves past the current question, with the composer's text as its answer when there is any. After
-    /// the last question, the answers go to the agent.
+    /// Moves past the current question, with the answer typed in the field when there is any. After the
+    /// last question, the answers go to the agent.
     fn advance_question(&mut self, tab: &str, request: &str, questions: &[Question]) {
-        let typed = self.drafts.text(tab).trim().to_owned();
+        let typed = self.drafts.answers.typed(request).to_owned();
         let draft = self.drafts.questions.entry(request.to_owned()).or_default();
         if let Some(q) = questions.get(draft.index)
             && !typed.is_empty()
@@ -203,32 +218,35 @@ impl Comet {
             draft.custom.insert(q.question.clone(), typed);
         }
         match questions::advance(questions, draft) {
-            Some(Advance::Next) => self.drafts.edit(tab).clear(),
+            Some(Advance::Next) => {
+                self.drafts.answers.clear(request);
+                self.drafts.forget_list();
+            }
             Some(Advance::Answers(answers)) => {
-                self.drafts.edit(tab).clear();
+                self.answers_sent(tab, request);
                 self.tell(ClientMessage::QuestionAnswer { tab_id: tab.to_owned(), request_id: request.to_owned(), answers: Some(answers) });
             }
             None => {}
         }
     }
 
-    /// Picks an option. A single-choice question moves on at once.
+    /// Picks an option, in place of what is typed as the answer. A single-choice question moves on at once.
     fn pick(&mut self, tab: &str, request: &str, label: &str) {
         let Some((_, questions)) = self.question(tab) else { return };
         let draft = self.drafts.questions.entry(request.to_owned()).or_default();
         let Some(q) = questions.get(draft.index) else { return };
         questions::pick(q, draft, label);
-        self.drafts.edit(tab).clear();
+        self.drafts.answers.clear(request);
         if !q.multi_select {
             self.advance_question(tab, request, &questions);
         }
     }
 
     /// Sends the active tab's message. While the agent works, it steers or queues, and ⌘ picks the other.
-    /// A tab with no name takes it from the message. While the agent asks questions, it answers them.
+    /// A tab with no name takes it from the message. While the field holds an answer, it answers the question.
     fn submit(&mut self, alternate: bool) {
         let Some(tab) = self.workspace.active.clone() else { return };
-        if let Some((request, questions)) = self.question(&tab) {
+        if let Some((request, questions)) = self.question(&tab).filter(|(request, _)| self.drafts.answers.in_field(request)) {
             return self.advance_question(&tab, &request, &questions);
         }
         // A message sent now would start the thread in the folder the tab is about to leave. It stays in the composer.
@@ -282,8 +300,28 @@ impl Comet {
         }
     }
 
-    /// A paste with files, or an image such as a screenshot, attaches them. Text pastes as text. True when the paste attached something.
+    /// Attaches files dropped on the composer.
+    pub fn drop_files(&mut self, paths: &[std::path::PathBuf]) {
+        if !self.refuses_images() {
+            self.attach(paths);
+        }
+    }
+
+    /// Whether the field holds an answer, which takes no images. A toast says so.
+    fn refuses_images(&mut self) -> bool {
+        let refuses = self.workspace.active.as_deref().is_some_and(|tab| self.answering(tab).is_some());
+        if refuses {
+            self.toasts.show("An answer takes text only. Add images to a message.", true);
+        }
+        refuses
+    }
+
+    /// A paste with files, or an image such as a screenshot, attaches them. Text pastes as text. True when the paste
+    /// held something to attach.
     fn paste(&mut self, content: &rune::ClipboardContent) -> bool {
+        if (!content.files().is_empty() || content.image().is_some()) && self.refuses_images() {
+            return true;
+        }
         if !content.files().is_empty() {
             self.attach(content.files());
             return true;
@@ -297,10 +335,11 @@ impl Comet {
         }
     }
 
-    /// The trigger the active tab's caret is in, unless the user closed its list.
+    /// The trigger the active tab's caret is in, unless the user closed its list. An answer has no commands, which
+    /// act on the thread or start a message.
     fn trigger(&self, tab: &str) -> Option<Trigger> {
-        let edit = self.drafts.by_tab.get(tab).filter(|e| e.focused)?;
-        let found = triggers::trigger_at(&edit.text, edit.range().1)?;
+        let edit = self.field(tab).filter(|e| e.focused)?;
+        let found = triggers::trigger_at(&edit.text, edit.range().1).filter(|t| t.kind == TriggerKind::File || self.answering(tab).is_none())?;
         (self.drafts.dismissed.as_ref() != Some(&(tab.to_owned(), found.start))).then_some(found)
     }
 
@@ -345,7 +384,7 @@ impl Comet {
                 return;
             }
         };
-        let edit = self.drafts.edit(tab);
+        let edit = self.field_mut(tab);
         let (text, caret) = triggers::complete(&edit.text, trigger.start, edit.range().1, &inserted);
         edit.replace_text(text);
         edit.set_caret(caret);
@@ -429,19 +468,21 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: 
         let placement = if list_at == ListAt::Above { Placement::TopStart } else { Placement::BottomStart };
         layer.push(popover::anchored(k, list, "composer", placement, 8.0));
     }
-    let edit = s.drafts.by_tab.get(tab).cloned().unwrap_or_else(|| TextEdit::new(""));
-    let attached = s.drafts.images.get(tab).map_or(&[][..], Vec::as_slice);
-    let empty = edit.text.trim().is_empty() && attached.is_empty();
+    let edit = s.field(tab).cloned().unwrap_or_else(|| TextEdit::new(""));
     let question = s.question(tab);
+    let answering = s.answering(tab).is_some();
+    // The images go with the message, so they show with it.
+    let attached = s.drafts.images.get(tab).filter(|_| !answering).map_or(&[][..], Vec::as_slice);
+    let empty = edit.text.trim().is_empty() && attached.is_empty();
     let field = text_input(&edit, theme::composer_text(k, s.account.text_size()))
         .key("composer-input")
         .w_full()
         .color(k.c.text_base)
-        .placeholder(if question.is_some() { ANSWER_PLACEHOLDER } else { PLACEHOLDER }, k.c.text_faint)
+        .placeholder(if answering { ANSWER_PLACEHOLDER } else { PLACEHOLDER }, k.c.text_faint)
         .caret(k.c.text_base, k.selection())
         .on_edit(|s: &mut Comet| {
             let tab = s.workspace.active.clone().unwrap_or_default();
-            s.drafts.edit(&tab)
+            s.field_mut(&tab)
         })
         .on_submit(|s: &mut Comet, _| {
             let alternate = s.cmd_held();
@@ -473,15 +514,17 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: 
             true
         });
     let input = col().w_full().px(16.0).pt(14.0).child(auto_grow(field, 2, MAX_LINES));
-    let button = match &question {
-        Some((request, questions)) => answer_button(s, tab, request, questions, empty, k),
-        None => send_button(s, tab, empty, k),
-    };
+    // While the field holds the message, options picked in the question answer it beside the send button.
+    let answer = question.as_ref().filter(|(request, questions)| answering || s.answers_picked(request, questions)).map(|(request, questions)| answer_button(s, tab, request, questions, k));
+    let send = (!answering).then(|| send_button(s, tab, empty, k));
     let attach = IconButton::new(&ic::PLUS)
         .variant(IconButtonVariant::Ghost)
         .control_size(ControlSize::Large)
         .label("Add images")
-        .on_press_tx(|_: &mut Comet, tx| {
+        .on_press_tx(|s: &mut Comet, tx| {
+            if s.refuses_images() {
+                return;
+            }
             let options = rune::FileDialogOptions { title: "Add images".into(), ..Default::default() }.filter("Images", &crate::attachments::EXTENSIONS);
             tx.open_file(options, |s: &mut Comet, result, _| match result {
                 Ok(Some(path)) => s.attach(&[path]),
@@ -491,7 +534,7 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: 
         })
         .build(k)
         .size(32.0, 32.0).radius(16.0);
-    let actions = row().w_full().items_center().gap(4.0).px(10.0).pb(10.0).pt(4.0).child(attach).child(row().grow(1.0)).child(crate::model_picker::model_picker(s, info, k, layer)).child(button);
+    let actions = row().w_full().items_center().gap(4.0).px(10.0).pb(10.0).pt(4.0).child(attach).child(row().grow(1.0)).child(crate::model_picker::model_picker(s, info, k, layer)).children(answer).children(send);
     let thumbs = (!attached.is_empty()).then(|| row().w_full().gap(8.0).wrap().px(14.0).pt(12.0).children(attached.iter().enumerate().map(|(i, image)| thumbnail(s, tab, i, image, k))));
     let border = if edit.focused { k.c.layer_03 } else { k.c.border_base };
     let card = col()
@@ -506,7 +549,7 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: 
         .children(thumbs)
         .child(input)
         .child(actions)
-        .on_drop_files(|s: &mut Comet, paths: &[std::path::PathBuf], _| s.attach(paths));
+        .on_drop_files(|s: &mut Comet, paths: &[std::path::PathBuf], _| s.drop_files(paths));
     col().w_full().children(queue_view(s, tab, k)).children(crate::branch_notice::notice(s, info, k)).child(card)
 }
 
@@ -698,9 +741,9 @@ fn thumbnail(s: &Comet, tab: &str, index: usize, image: &ImageAttachment, k: &Ki
 }
 
 /// "Next question", or "Submit answer(s)" on the last one. It waits for the question to have an answer.
-fn answer_button(s: &Comet, tab: &str, request: &str, questions: &[Question], empty: bool, k: &Kit) -> El {
+fn answer_button(s: &Comet, tab: &str, request: &str, questions: &[Question], k: &Kit) -> El {
     let draft = s.drafts.questions.get(request).cloned().unwrap_or_default();
-    let answered = !empty || questions.get(draft.index).is_some_and(|q| questions::answer_of(q, &draft).is_some());
+    let answered = !s.drafts.answers.typed(request).is_empty() || questions.get(draft.index).is_some_and(|q| questions::answer_of(q, &draft).is_some());
     let label = if draft.index + 1 < questions.len() {
         "Next question"
     } else if questions.len() > 1 {
@@ -781,6 +824,29 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
                 )
                 .children((i < NUMBERED_OPTIONS).then(|| Keybind::new(&[(i + 1).to_string()]).build(k)))
         });
+        // While the field holds the message, a row gives it to the answer.
+        let own = (!s.drafts.answers.in_field(request) && !s.drafts.answers.sent(request)).then(|| {
+            let (tab, request) = (tab.to_owned(), request.to_owned());
+            row()
+                .key("own-answer")
+                .w_full()
+                .gap(10.0)
+                .px(6.0)
+                .py(6.0)
+                .radius(7.0)
+                .items_center()
+                .hover(k.c.hover)
+                .role("button")
+                // Tab reaches it, so the keyboard alone can answer.
+                .focusable(true)
+                .focus_fill(k.c.hover)
+                .on_press_tx(move |s: &mut Comet, tx: &mut rune::Tx| {
+                    s.type_answer(&tab, &request);
+                    tx.focus("composer-input", false);
+                })
+                .child(icon(&ic::EDIT, crate::icons::SIZE).color(k.c.text_faint))
+                .child(text("Type your own answer").font(crate::theme::medium(13.0)).color(k.c.text_muted))
+        });
         // The options' hover fill reaches 6 points past the header's edge, so the scroll area widens by as much
         // and the question takes it back as padding.
         col()
@@ -789,7 +855,7 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
             .max_h(QUESTION_MAX)
             .scroll(rune::ScrollSpec { stick_bottom: false })
             .child(col().w_full().px(6.0).pt(6.0).child(crate::reply::document(&current.question).style(theme::markdown(k, s.account.text_size())).build(k)))
-            .child(col().w_full().mt(6.0).children(options))
+            .child(col().w_full().mt(6.0).children(options).children(own))
     });
     // The bottom border takes a point of room in CSS, which Rune's does not.
     col().key("question").w_full().px(16.0).pt(10.0).pb(9.0).border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_base).child(head).children(body)
@@ -880,7 +946,8 @@ fn queued(s: &Comet, tab: &str, message: &QueuedMessage, k: &Kit) -> El {
                 .label("Edit queued message")
                 .help("Edit in the composer")
                 .on_press(move |s: &mut Comet| s.edit_queued(&edit_tab, &edit_id, &message_for_edit))
-                .build(k),
+                .build(k)
+                .key("edit-queued"),
         )
         .child(
             IconButton::new(&ic::XMARK_SMALL)
@@ -906,10 +973,18 @@ fn queued_image(s: &Comet, image: &ImageAttachment, k: &Kit) -> El {
 }
 
 impl Comet {
-    /// Takes a queued message back into the composer to edit, after anything already typed, with its images.
+    /// Takes a queued message back into the composer to edit, after anything already typed, with its images. The
+    /// field shows it, in place of an answer being typed.
     fn edit_queued(&mut self, tab: &str, id: &str, message: &QueuedMessage) {
         self.tell(ClientMessage::QueueRemove { tab_id: tab.to_owned(), id: id.to_owned() });
         self.drafts.put_after(tab, &message.text, &message.images);
+        self.type_message(tab);
+    }
+
+    /// Whether the question that shows has options picked, and its answers have not gone out.
+    fn answers_picked(&self, request: &str, questions: &[Question]) -> bool {
+        let Some(draft) = self.drafts.questions.get(request).filter(|_| !self.drafts.answers.sent(request)) else { return false };
+        questions.get(draft.index).is_some_and(|q| questions::answer_of(q, draft).is_some())
     }
 }
 
@@ -1095,9 +1170,9 @@ mod tests {
                 { "header": "Tests", "question": "Add tests?", "options": [{ "label": "Yes" }], "multiSelect": false }
             ]
         })).unwrap();
-        s.threads.apply("t", ThreadEvent::Item { item });
+        s.receive(Event::Message(CoreMessage::SessionEvent { tab_id: "t".into(), event: ThreadEvent::Item { item } })).unwrap();
         s.pick("t", "r", "Signup");
-        type_text(&mut s, "Only unit tests");
+        s.field_mut("t").insert("Only unit tests");
         s.submit(false);
         let sent = s.sent();
         let answer = sent.iter().find(|m| m["type"] == "question.answer").expect("the answers go out");
