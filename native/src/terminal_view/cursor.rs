@@ -2,7 +2,7 @@
 
 use super::cell::Cell;
 use super::rows::{Look, cursor_paint, cursor_row};
-use crate::terminal::{Cursor, Screen};
+use crate::terminal::{Cursor, Shown};
 use alacritty_terminal::vte::ansi::CursorShape;
 use rune::{El, Live, Tx, el};
 use std::rc::Rc;
@@ -54,10 +54,10 @@ impl Blink {
 }
 
 /// The cursor, over the grid. In a terminal not in use it is an outline, whatever its shape.
-pub fn cursor(screen: &Screen, look: Look, in_use: bool, blink: &Blink) -> Option<El> {
-    let at = screen.cursor?;
+pub fn cursor(shown: &Shown, look: Look, in_use: bool, blink: &Blink) -> Option<El> {
+    let at = shown.cursor?;
     let Cell { width, height, .. } = look.cell;
-    let row = &screen.rows[at.row];
+    let row = &shown.rows[at.row];
     let color = look.color(cursor_paint(row, at, look));
     let whole = width * at.cols as f32;
     let shape = match at.shape {

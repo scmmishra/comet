@@ -184,7 +184,7 @@ mod tests {
             let shift = Mods { shift: true, ..Mods::default() };
             s.terminal_wheel("t", &WheelEvent::new(dx, dy).mods(shift));
             assert!(sent(&s).is_empty());
-            assert_eq!(s.terminals.screens["t"].cursor, None, "the last line is below the screen");
+            assert_eq!(s.terminals.screens["t"].shown().cursor, None, "the last line is below the screen");
         }
     }
 

@@ -132,7 +132,7 @@ mod tests {
     /// Presses a key in the terminal. Says whether it took the key, and the first line it then shows.
     fn press(s: &mut Comet, key: Key, mods: Mods) -> (bool, String) {
         let took = s.terminal_key("t", &KeyEvent { key, mods }, &mut Tx::default());
-        (took, s.terminals.screens["t"].rows[0].text.trim_end().to_owned())
+        (took, s.terminals.screens["t"].shown().rows[0].text.trim_end().to_owned())
     }
 
     #[test]

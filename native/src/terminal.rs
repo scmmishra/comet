@@ -16,6 +16,7 @@ use alacritty_terminal::term::cell::{Flags, LineLength};
 use alacritty_terminal::term::{Config, Term, TermMode, viewport_to_point};
 use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, NamedColor, Processor, Rgb};
 use crate::theme::TerminalColors;
+use std::cell::{Cell, Ref, RefCell};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -75,6 +76,15 @@ pub struct Screen {
     parser: Processor<sync::Sync>,
     asked: Asked,
     host: Host,
+    /// What was last read of the terminal, which is out of date while `stale`.
+    shown: RefCell<Shown>,
+    stale: Cell<bool>,
+    pub size: Size,
+}
+
+/// What the view draws of a terminal.
+#[derive(Default)]
+pub struct Shown {
     pub rows: Vec<Row>,
     /// Bumps when a row changes, by row, so the view redraws only those.
     pub versions: Vec<u64>,
@@ -87,7 +97,6 @@ pub struct Screen {
     pub selection: Vec<(usize, usize, usize)>,
     /// The ground, when the program set one of its own.
     pub background: Option<Rgb>,
-    pub size: Size,
 }
 
 /// The cursor as the program asks for it.
@@ -116,9 +125,16 @@ impl Screen {
     pub fn new(size: Size) -> Screen {
         let asked = Asked::default();
         let config = Config { scrolling_history: SCROLLBACK, default_cursor_style: CURSOR, ..Config::default() };
-        let mut screen = Screen { term: Term::new(config, &size, asked.clone()), parser: Processor::new(), asked, host: Host { colors: crate::theme::terminal_colors(true), cell: (0, 0) }, rows: Vec::new(), versions: Vec::new(), cursor: None, caret: (0, 0), selection: Vec::new(), background: None, size };
-        screen.refresh();
-        screen
+        Screen { term: Term::new(config, &size, asked.clone()), parser: Processor::new(), asked, host: Host { colors: crate::theme::terminal_colors(true), cell: (0, 0) }, shown: RefCell::default(), stale: Cell::new(true), size }
+    }
+
+    /// What to draw. It is read from the terminal here, once however much came since the last time, so output costs
+    /// no more than its parse until a frame draws it.
+    pub fn shown(&self) -> Ref<'_, Shown> {
+        if self.stale.replace(false) {
+            self.shown.borrow_mut().read(&self.term, self.size);
+        }
+        self.shown.borrow()
     }
 
     pub fn set_host(&mut self, host: Host) {
@@ -134,7 +150,7 @@ impl Screen {
             self.parser.advance(&mut self.term, part);
             replies += &self.replies();
         }
-        self.refresh();
+        self.stale.set(true);
         replies
     }
 
@@ -148,7 +164,7 @@ impl Screen {
     /// does.
     pub fn end_update(&mut self) -> String {
         self.parser.stop_sync(&mut self.term);
-        self.refresh();
+        self.stale.set(true);
         self.replies()
     }
 
@@ -173,14 +189,14 @@ impl Screen {
         if size != self.size {
             self.size = size;
             self.term.resize(size);
-            self.refresh();
+            self.stale.set(true);
         }
     }
 
     /// Scrolls the view by `lines`, up when positive.
     pub fn scroll(&mut self, lines: i32) {
         self.term.scroll_display(Scroll::Delta(lines));
-        self.refresh();
+        self.stale.set(true);
     }
 
     pub fn mode(&self) -> TermMode {
@@ -196,7 +212,7 @@ impl Screen {
         };
         let (point, side) = self.point(spot);
         self.term.selection = Some(Selection::new(kind, point, side));
-        self.read_selection();
+        self.stale.set(true);
     }
 
     /// Selects all the text: the history and the screen, down to the last line that holds any.
@@ -209,7 +225,7 @@ impl Screen {
         let mut selection = Selection::new(SelectionType::Simple, Point::new(top, Column(0)), Side::Left);
         selection.update(Point::new(last, grid.last_column()), Side::Right);
         self.term.selection = Some(selection);
-        self.read_selection();
+        self.stale.set(true);
     }
 
     /// Moves the selection's end to `spot`.
@@ -218,14 +234,14 @@ impl Screen {
         if let Some(selection) = &mut self.term.selection {
             selection.update(point, side);
         }
-        self.read_selection();
+        self.stale.set(true);
     }
 
     /// Drops a selection that holds no text, as a click without a drag leaves.
     pub fn drop_empty_selection(&mut self) {
         if self.term.selection.as_ref().is_some_and(Selection::is_empty) {
             self.term.selection = None;
-            self.read_selection();
+            self.stale.set(true);
         }
     }
 
@@ -238,14 +254,40 @@ impl Screen {
         let at = Point::new(spot.row.min(self.size.rows - 1), Column(spot.col.min(self.size.cols - 1)));
         (viewport_to_point(self.term.grid().display_offset(), at), if spot.right { Side::Right } else { Side::Left })
     }
+}
+
+impl Shown {
+    /// Reads the screen, and bumps the version of each row that changed.
+    fn read(&mut self, term: &Term<Asked>, size: Size) {
+        let rows = rows::read(term, size);
+        let content = term.renderable_content();
+        let offset = content.display_offset as i32;
+        self.background = content.colors[NamedColor::Background];
+        let (point, shape, color) = (content.cursor.point, content.cursor.shape, content.colors[NamedColor::Cursor]);
+        let y = point.line.0 + offset;
+        let on_screen = y >= 0 && (y as usize) < size.rows;
+        let (col, row) = (point.column.0, y.clamp(0, size.rows as i32 - 1) as usize);
+        self.caret = (col, row);
+        let cols = if term.grid()[point].flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+        let blinks = term.cursor_style().blinking;
+        self.cursor = (shape != CursorShape::Hidden && on_screen).then_some(Cursor { col, row, cols, shape, blinks, color });
+        self.versions.resize(rows.len(), 0);
+        for (y, row) in rows.iter().enumerate() {
+            if self.rows.get(y) != Some(row) {
+                self.versions[y] += 1;
+            }
+        }
+        self.rows = rows;
+        self.read_selection(term, size);
+    }
 
     /// Reads which cells on screen are selected. Output and resizes move or drop the selection in the terminal.
-    fn read_selection(&mut self) {
+    fn read_selection(&mut self, term: &Term<Asked>, size: Size) {
         self.selection.clear();
-        let Some(range) = self.term.selection.as_ref().and_then(|s| s.to_range(&self.term)) else { return };
-        let offset = self.term.grid().display_offset() as i32;
-        let last = self.size.cols - 1;
-        for row in 0..self.size.rows {
+        let Some(range) = term.selection.as_ref().and_then(|s| s.to_range(term)) else { return };
+        let offset = term.grid().display_offset() as i32;
+        let last = size.cols - 1;
+        for row in 0..size.rows {
             let line = row as i32 - offset;
             if line < range.start.line.0 || line > range.end.line.0 {
                 continue;
@@ -258,30 +300,6 @@ impl Screen {
             self.selection.push((row, from.min(last), to.min(last)));
         }
     }
-
-    /// Reads the screen into rows, and bumps the version of each row that changed.
-    fn refresh(&mut self) {
-        let rows = rows::read(&self.term, self.size);
-        let content = self.term.renderable_content();
-        let offset = content.display_offset as i32;
-        self.background = content.colors[NamedColor::Background];
-        let (point, shape, color) = (content.cursor.point, content.cursor.shape, content.colors[NamedColor::Cursor]);
-        let y = point.line.0 + offset;
-        let on_screen = y >= 0 && (y as usize) < self.size.rows;
-        let (col, row) = (point.column.0, y.clamp(0, self.size.rows as i32 - 1) as usize);
-        self.caret = (col, row);
-        let cols = if self.term.grid()[point].flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
-        let blinks = self.term.cursor_style().blinking;
-        self.cursor = (shape != CursorShape::Hidden && on_screen).then_some(Cursor { col, row, cols, shape, blinks, color });
-        self.versions.resize(rows.len(), 0);
-        for (y, row) in rows.iter().enumerate() {
-            if self.rows.get(y) != Some(row) {
-                self.versions[y] += 1;
-            }
-        }
-        self.rows = rows;
-        self.read_selection();
-    }
 }
 
 #[cfg(test)]
@@ -292,12 +310,13 @@ mod tests {
     fn colours_and_text_fill_rows_and_replies_go_back() {
         let mut screen = Screen::new(Size { cols: 20, rows: 3 });
         let reply = screen.feed(b"hi \x1b[31mred\x1b[0m\r\nnext\x1b[6n");
-        assert_eq!(screen.rows[0].text.trim_end(), "hi red");
-        let red = screen.rows[0].runs.iter().find(|r| &screen.rows[0].text[r.start..r.end] == "red").expect("a run for the red word");
+        assert_eq!(screen.shown().rows[0].text.trim_end(), "hi red");
+        let row = screen.shown().rows[0].clone();
+        let red = row.runs.iter().find(|r| &row.text[r.start..r.end] == "red").expect("a run for the red word");
         assert_eq!(red.style.fg, Paint::Named(1));
-        assert_eq!(screen.rows[1].text.trim_end(), "next");
+        assert_eq!(screen.shown().rows[1].text.trim_end(), "next");
         assert_eq!(reply, "\x1b[2;5R", "the cursor report answers the program");
-        assert_eq!(screen.cursor.map(|c| (c.col, c.row)), Some((4, 1)));
+        assert_eq!(screen.shown().cursor.map(|c| (c.col, c.row)), Some((4, 1)));
     }
 
     fn host(dark: bool) -> Host {
@@ -314,15 +333,15 @@ mod tests {
         assert_eq!(screen.feed(b"\x1b]4;4;?;196;?\x07"), "\x1b]4;4;rgb:2b2b/6b6b/e0e0\x07\x1b]4;196;rgb:ffff/0000/0000\x07");
         screen.set_host(host(true));
         assert_eq!(screen.feed(b"\x1b]11;?\x07\x1b]11;#102030\x07"), "\x1b]11;rgb:0f0f/1010/1111\x07", "asked before it was set");
-        assert_eq!(screen.background, Some(Rgb { r: 0x10, g: 0x20, b: 0x30 }));
+        assert_eq!(screen.shown().background, Some(Rgb { r: 0x10, g: 0x20, b: 0x30 }));
         assert_eq!(screen.feed(b"\x1b]11;?\x07"), "\x1b]11;rgb:1010/2020/3030\x07");
         screen.feed(b"\x1b]11\x07\x1b]111\x07");
-        assert_eq!(screen.background, None);
+        assert_eq!(screen.shown().background, None);
         screen.feed(b"\x1b]4;1;#ff0000\x07\x1b]10;#00ff00\x07\x1b[31mred\x1b[0m x");
-        let fg: Vec<Paint> = screen.rows[0].runs.iter().map(|r| r.style.fg).collect();
+        let fg: Vec<Paint> = screen.shown().rows[0].runs.iter().map(|r| r.style.fg).collect();
         assert_eq!(fg, [Paint::Rgb(Rgb { r: 255, g: 0, b: 0 }), Paint::Rgb(Rgb { r: 0, g: 255, b: 0 })]);
         screen.feed(b"\x1b]104\x07\x1b]110\x07");
-        let fg: Vec<Paint> = screen.rows[0].runs.iter().map(|r| r.style.fg).collect();
+        let fg: Vec<Paint> = screen.shown().rows[0].runs.iter().map(|r| r.style.fg).collect();
         assert_eq!(fg, [Paint::Named(1), Paint::Foreground]);
     }
 
@@ -331,7 +350,7 @@ mod tests {
         let mut screen = Screen::new(Size { cols: 20, rows: 3 });
         let mut after = |bytes: &str| {
             screen.feed(bytes.as_bytes());
-            screen.cursor.map(|c| (c.shape, c.blinks))
+            screen.shown().cursor.map(|c| (c.shape, c.blinks))
         };
         assert_eq!(after("x"), Some((CursorShape::Beam, false)));
         assert_eq!(after("\x1b[1 q"), Some((CursorShape::Block, true)));
@@ -340,10 +359,10 @@ mod tests {
         assert_eq!(after("\x1b[?25l"), None);
         assert_eq!(after("\x1b[?25h\x1b[0 q"), Some((CursorShape::Beam, false)));
         screen.feed("\x1b]12;#ff0000\x07\r\u{65e5}\x1b[2D".as_bytes());
-        let cursor = screen.cursor.unwrap();
+        let cursor = screen.shown().cursor.unwrap();
         assert_eq!((cursor.cols, cursor.color), (2, Some(Rgb { r: 255, g: 0, b: 0 })));
         screen.feed(b"\x1b]112\x07");
-        assert_eq!(screen.cursor.unwrap().color, None);
+        assert_eq!(screen.shown().cursor.unwrap().color, None);
     }
 
     #[test]
@@ -357,10 +376,10 @@ mod tests {
     fn only_changed_rows_move_their_version() {
         let mut screen = Screen::new(Size { cols: 10, rows: 3 });
         screen.feed(b"a\r\nb");
-        let before = screen.versions.clone();
+        let before = screen.shown().versions.clone();
         screen.feed(b"c");
-        assert_eq!(screen.versions[0], before[0]);
-        assert!(screen.versions[1] > before[1]);
+        assert_eq!(screen.shown().versions[0], before[0]);
+        assert!(screen.shown().versions[1] > before[1]);
     }
 
     #[test]
@@ -371,7 +390,7 @@ mod tests {
         screen.select_from(at(4, 0), 1);
         screen.select_to(at(5, 1));
         assert_eq!(screen.selected_text().as_deref(), Some("two\nthree"));
-        assert_eq!(screen.selection, [(0, 4, 19), (1, 0, 4)]);
+        assert_eq!(screen.shown().selection, [(0, 4, 19), (1, 0, 4)]);
         screen.select_from(at(7, 1), 2);
         assert_eq!(screen.selected_text().as_deref(), Some("four"));
     }
@@ -383,7 +402,7 @@ mod tests {
         screen.select_from(Spot { col: 2, row: 0, right: false }, 1);
         screen.drop_empty_selection();
         assert_eq!(screen.selected_text(), None);
-        assert!(screen.selection.is_empty());
+        assert!(screen.shown().selection.is_empty());
     }
 
     #[test]

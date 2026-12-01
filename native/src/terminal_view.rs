@@ -90,7 +90,7 @@ impl Terminals {
     /// The terminal in use and its cursor's cell, when that blinks.
     fn blinking(&self) -> Option<(String, (usize, usize))> {
         let id = self.in_use.as_ref()?;
-        let cursor = self.screens.get(id)?.cursor.filter(|cursor| cursor.blinks)?;
+        let cursor = self.screens.get(id)?.shown().cursor.filter(|cursor| cursor.blinks)?;
         Some((id.clone(), (cursor.col, cursor.row)))
     }
 
@@ -130,6 +130,18 @@ impl Comet {
                 self.tell(ClientMessage::TerminalOpen { id: terminal.id.clone(), cols: START.cols, rows: START.rows });
             }
         }
+    }
+
+    /// Takes a shell's output. True when it changed what shows: a terminal out of sight reads it, answers its program
+    /// and draws nothing.
+    pub fn take_output(&mut self, id: &str, data: &str, tx: &mut Tx) -> bool {
+        self.terminal_output(id, data);
+        // No frame may come to end an update the output left open.
+        self.terminal_shows(id) | self.end_updates(tx)
+    }
+
+    pub fn terminal_shows(&self, id: &str) -> bool {
+        self.workspace.settings_page.is_none() && self.workspace.pane_shows(id)
     }
 
     pub fn terminal_output(&mut self, id: &str, data: &str) {
@@ -259,22 +271,23 @@ impl Comet {
 /// A terminal's screen, filling the pane, sized to whole cells.
 pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
     let Some(screen) = s.terminals.screens.get(id) else { return el().grow(1.0) };
+    let shown = screen.shown();
     let cell = s.terminals.cell;
     let (cw, ch) = (cell.width, cell.height);
     s.terminals.drawn_dark.set(Some(k.dark));
     let ink = k.c.text_base;
     let look = Look { colors: crate::theme::terminal_colors(k.dark), tint: crate::theme::accent_soft(k.dark), cell };
-    let rows = s.terminals.grid_rows(id, screen, look);
+    let rows = s.terminals.grid_rows(id, &shown, look);
     let mut grid = rune::grid(screen.size.cols as u16, cw, ch, rows).absolute(PAD, 0.0).size(screen.size.cols as f32 * cw, screen.size.rows as f32 * ch);
-    if let Some(at) = screen.cursor {
+    if let Some(at) = shown.cursor {
         grid = grid.grid_caret(at.col as u16, at.row as u16);
     }
     // While the terminal has the keyboard, the input method works at the caret, and what it composes
     // shows there, underlined, until it is typed. On macOS the caret also makes Option the Alt key, so
     // Option+B reaches `key_bytes` as Alt+B (Esc b). Otherwise the input method composes it into "∫" and
     // commits that, with no key for `terminal_key`.
-    let cursor = cursor::cursor(screen, look, s.terminals.in_use.as_deref() == Some(id), &s.terminals.blink);
-    let (cx, cy) = screen.caret;
+    let cursor = cursor::cursor(&shown, look, s.terminals.in_use.as_deref() == Some(id), &s.terminals.blink);
+    let (cx, cy) = shown.caret;
     let caret = (s.terminals.focused.as_deref() == Some(id)).then(|| {
         let at = el().key("caret").absolute(PAD + cx as f32 * cw, cy as f32 * ch).h(ch).ime_cursor().ime_option_as_alt(true);
         let preedit = &s.terminals.preedit;
@@ -296,7 +309,7 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
         .no_focus_ring()
         .role("textbox")
         .label("Terminal")
-        .fill(screen.background.map_or(rune::Color::TRANSPARENT, rows::rgb))
+        .fill(shown.background.map_or(rune::Color::TRANSPARENT, rows::rgb))
         .on_layout(move |s: &mut Comet, r| s.resize_terminal(&resize_id, r[2], r[3]))
         .on_key(move |s: &mut Comet, event: &KeyEvent, tx| s.terminal_key(&key_id, event, tx))
         .on_drop_files(move |s: &mut Comet, files: &[std::path::PathBuf], tx| s.drop_into_terminal(&drop_id, files, tx))
@@ -394,7 +407,7 @@ mod tests {
     #[test]
     fn a_synchronized_update_left_open_shows_what_it_held_back_and_answers() {
         let mut rt = running(b"");
-        let text = |rt: &rune::Runtime<Comet>| rt.state.terminals.screens["t"].rows[0].text.trim_end().to_owned();
+        let text = |rt: &rune::Runtime<Comet>| rt.state.terminals.screens["t"].shown().rows[0].text.trim_end().to_owned();
         rt.update(|s, _| s.terminal_output("t", "\x1b[?2026hheld\x1b[6n"));
         rt.frame(0.0);
         rt.frame(0.1);
@@ -410,7 +423,7 @@ mod tests {
         rt.frame(0.0);
         rt.update(|s, _| s.terminal_exit("t"));
         assert_eq!(text(&rt), "held back!", "nothing ends it once the program has ended");
-        assert!(rt.state.terminals.screens["t"].rows[1].text.contains("Process exited"));
+        assert!(rt.state.terminals.screens["t"].shown().rows[1].text.contains("Process exited"));
     }
 
     #[test]
@@ -439,6 +452,28 @@ mod tests {
         assert!(rt.state.terminals.blinking().is_some());
         click(&mut rt, "composer-input");
         assert_eq!(reports(&rt), ["\x1b[O"]);
+    }
+
+    #[test]
+    fn output_to_a_terminal_out_of_sight_draws_nothing_and_its_program_still_hears_back() {
+        use crate::keyboard::tests::{message, run, window};
+        let mut rt = window();
+        run(&mut rt, crate::shell::commands::new_terminal);
+        let id = rt.state.workspace.tabs[0].terminals[0].id.clone();
+        let output = |rt: &mut rune::Runtime<Comet>, data: &str| {
+            let event = message(serde_json::json!({ "type": "terminal.output", "id": id, "data": data }));
+            rt.update_if(|s, tx| s.receive_if(event, tx))
+        };
+        assert!(output(&mut rt, "seen\r\n"));
+        run(&mut rt, crate::shell::commands::settings);
+        assert!(!output(&mut rt, "behind Settings\r\n"));
+        rt.update(|s, _| s.edit(|w| w.show_tab("u")));
+        let _ = rt.state.sent();
+        assert!(!output(&mut rt, "another tab\r\n\x1b[6n"));
+        assert_eq!(sent(&rt.state), ["\x1b[4;1R"], "at once");
+        let shown = rt.state.terminals.screens[&id].shown();
+        let rows: Vec<&str> = shown.rows[..3].iter().map(|row| row.text.trim_end()).collect();
+        assert_eq!(rows, ["seen", "behind Settings", "another tab"], "all of it, once something looks");
     }
 
     #[test]

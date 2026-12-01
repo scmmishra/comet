@@ -328,7 +328,7 @@ mod tests {
         let mut screen = crate::terminal::Screen::new(crate::terminal::Size { cols: 60, rows: 10 });
         let deadline = Instant::now() + Duration::from_secs(20);
         let shown = loop {
-            let shown = screen.rows.iter().any(|r| r.text.contains("comet-42"));
+            let shown = screen.shown().rows.iter().any(|r| r.text.contains("comet-42"));
             if shown || Instant::now() > deadline {
                 break shown;
             }
@@ -340,7 +340,7 @@ mod tests {
         };
         core.stop();
         let _ = std::fs::remove_dir_all(&home);
-        assert!(shown, "the shell's answer shows: {:?}", screen.rows.iter().map(|r| r.text.trim_end()).collect::<Vec<_>>());
+        assert!(shown, "the shell's answer shows: {:?}", screen.shown().rows.iter().map(|r| r.text.trim_end()).collect::<Vec<_>>());
     }
 
     /// Runs the example support plugin, which shows made-up conversations and calls no service.

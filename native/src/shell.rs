@@ -145,6 +145,16 @@ impl Comet {
         Ok(())
     }
 
+    /// Takes what the core said. False when nothing that shows changed, so no frame is drawn for it.
+    pub fn receive_if(&mut self, event: Event, tx: &mut Tx) -> bool {
+        // Output comes far more often than anything else, and changes nothing but its terminal.
+        if let Event::Message(CoreMessage::TerminalOutput { id, data }) = &event {
+            return self.take_output(id, data, tx);
+        }
+        self.receive_in(event, tx);
+        true
+    }
+
     /// Takes what the core said, as the event loop runs it, asking for a folder when one is needed.
     pub fn receive_in(&mut self, event: Event, tx: &mut Tx) {
         let settings = matches!(event, Event::Message(CoreMessage::Settings { .. }));

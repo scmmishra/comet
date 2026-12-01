@@ -151,7 +151,7 @@ fn main() {
     if !headless {
         let handle = app.handle();
         core.send(&protocol::ClientMessage::AgentsGet);
-        core.start(move |event| handle.update(move |s: &mut Comet, tx| s.receive_in(event, tx)));
+        core.start(move |event| handle.update_if(move |s: &mut Comet, tx| s.receive_if(event, tx)));
         core.stop_at_quit();
     }
     // Rune ends the process when the app quits, so code after this line does not run.

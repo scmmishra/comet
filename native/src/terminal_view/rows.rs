@@ -4,7 +4,7 @@ use super::Terminals;
 use super::cell::Cell;
 use super::lines::Cells;
 use super::cell_art;
-use crate::terminal::{Cursor, Paint, Pin, Row, RowCell, Run, Screen, Style};
+use crate::terminal::{Cursor, Paint, Pin, Row, RowCell, Run, Shown, Style};
 use crate::theme::TerminalColors;
 use alacritty_terminal::vte::ansi::Rgb;
 use rune::{Color, GridRow, Shape, Span, TextStyle};
@@ -84,16 +84,16 @@ impl BuiltRow {
 
 impl Terminals {
     /// Terminal `id`'s rows for the grid, built again only where a row, its selection or the theme changed.
-    pub(super) fn grid_rows(&self, id: &str, screen: &Screen, look: Look) -> Vec<Rc<GridRow>> {
+    pub(super) fn grid_rows(&self, id: &str, shown: &Shown, look: Look) -> Vec<Rc<GridRow>> {
         let mut built = self.built.borrow_mut();
         let built = built.entry(id.to_owned()).or_default();
-        built.truncate(screen.rows.len());
-        screen
+        built.truncate(shown.rows.len());
+        shown
             .rows
             .iter()
             .enumerate()
             .map(|(y, row)| {
-                let (version, selected) = (screen.versions[y], screen.selection.iter().find(|s| s.0 == y).map(|&(_, from, to)| (from, to)));
+                let (version, selected) = (shown.versions[y], shown.selection.iter().find(|s| s.0 == y).map(|&(_, from, to)| (from, to)));
                 match built.get(y) {
                     Some(b) if (b.version, b.selected, b.look) == (version, selected, look) => b.row.clone(),
                     _ => {
@@ -222,7 +222,7 @@ mod tests {
     }
 
     fn row(output: &str) -> Row {
-        comet(output.as_bytes()).terminals.screens["t"].rows[0].clone()
+        comet(output.as_bytes()).terminals.screens["t"].shown().rows[0].clone()
     }
 
     fn style_of(output: &str) -> Style {
@@ -278,11 +278,15 @@ mod tests {
     fn the_block_cursor_draws_the_character_under_it_in_the_ground_s_colour() {
         let mut s = comet("a\u{65e5}b\x1b[2 q\x1b[3D".as_bytes());
         let screen = s.terminals.screens.get_mut("t").unwrap();
-        let under = under_cursor(&screen.rows[0], screen.cursor.unwrap(), look(true));
+        let under = {
+            let shown = screen.shown();
+            under_cursor(&shown.rows[0], shown.cursor.unwrap(), look(true))
+        };
         assert_eq!((under.text.as_str(), under.runs[0].cols), ("\u{65e5}", 2));
         assert_eq!((under.runs[0].style.fg, under.runs[0].style.bg), (Paint::Background, Some(Paint::Foreground)));
         screen.feed(b"\r\x1b[7mx\x1b[0m\r");
-        assert_eq!(cursor_paint(&screen.rows[0], screen.cursor.unwrap(), look(true)), Paint::Background, "it shows on reverse video");
+        let shown = screen.shown();
+        assert_eq!(cursor_paint(&shown.rows[0], shown.cursor.unwrap(), look(true)), Paint::Background, "it shows on reverse video");
     }
 
     #[test]
@@ -296,7 +300,7 @@ mod tests {
     #[test]
     fn a_row_is_built_again_only_when_it_its_selection_or_the_theme_changes() {
         let mut s = comet(b"one\r\ntwo");
-        let rows = |s: &Comet, look: Look| s.terminals.grid_rows("t", &s.terminals.screens["t"], look);
+        let rows = |s: &Comet, look: Look| s.terminals.grid_rows("t", &s.terminals.screens["t"].shown(), look);
         let first = rows(&s, look(true));
         assert!(first.iter().zip(rows(&s, look(true))).all(|(a, b)| Rc::ptr_eq(a, &b)), "an unchanged screen hands back the same rows");
         s.terminals.screens.get_mut("t").unwrap().feed(b"!");
