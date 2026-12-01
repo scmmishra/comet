@@ -1624,7 +1624,7 @@ test("says what removing a tab's worktree would lose, and refuses while another 
     await saveTabs(window, [{ ...tabIn(worktree), id: "b" }, { ...tabIn(nested), id: "c" }], "b")
     for (const type of ["worktree.check", "worktree.remove"] as const) await expect(ask(window, { type, tabId: "b" })).rejects.toThrow(`Close the other tabs in this worktree first. One works in ${nested}.`)
     await saveTabs(window, [{ ...tabIn(worktree), id: "b" }], "b")
-    expect(await ask(window, { type: "worktree.check", tabId: "b" })).toEqual([{ type: "worktree.losses", tabId: "b", uncommitted: 2, ignored: false, branch: "side" }])
+    expect(await ask(window, { type: "worktree.check", tabId: "b" })).toEqual([{ type: "worktree.losses", tabId: "b", uncommitted: 1, ignored: false, branch: "side", repos: ["nested"] }])
     expect(existsSync(worktree)).toBe(true)
     await saveTabs(window, [{ ...tabIn(worktree), id: "b" }, { ...tabIn(tempFolder("other")), id: "d" }], "b")
     await ask(window, { type: "worktree.remove", tabId: "b" })

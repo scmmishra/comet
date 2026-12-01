@@ -23,6 +23,10 @@ const UNNAMED = "worktree"
 const NAME_LENGTH = 40
 /** Files in a worktree's Git folder that name the commit a bisect or a rebase started from. HEAD may no longer reach it. */
 const STARTED_FROM = ["BISECT_START", "rebase-merge/orig-head", "rebase-apply/orig-head"]
+/** Files in a worktree's Git folder that name the edits a rebase, a pull or a merge set aside. No ref keeps them. */
+const SET_ASIDE = ["rebase-merge/autostash", "rebase-apply/autostash", "MERGE_AUTOSTASH"]
+/** The mode Git gives a submodule in its index. */
+const SUBMODULE_MODE = "160000"
 
 /**
  * The folder in the main checkout that matches `dir`. A folder in a worktree, or a subfolder of one, has
@@ -161,35 +165,78 @@ type WorktreeLosses = Omit<Extract<CoreMessage, { type: "worktree.losses" }>, "t
 
 /**
  * What removing the worktree `dir` is in would delete for good: how many files in all of the worktree have
- * uncommitted work, or no count when Git cannot say, and whether files that Git ignores go too. Commits go
- * only on a detached HEAD, so on a branch it names the branch, and otherwise it counts them when Git can.
+ * uncommitted work, or no count when Git cannot say, whether files that Git ignores go too, and the repos
+ * inside it, which go with all they hold. Commits go only on a detached HEAD, so on a branch it names the
+ * branch, and otherwise it counts them when Git can.
  */
 export async function worktreeLosses(dir: string): Promise<WorktreeLosses> {
   const root = checkoutRoot(dir) ?? dir
-  const [work, branch] = await Promise.all([uncommittedWork(root).catch(() => undefined), checkedOutBranch(root)])
+  const [work, branch] = await Promise.all([allWork(root).catch(() => undefined), checkedOutBranch(root)])
   const commits = branch === undefined ? await strandedCommits(root).catch(() => undefined) : undefined
   return {
-    ...(work ? { uncommitted: work.files, ignored: work.ignored } : { ignored: false }),
+    ...(work ?? { ignored: false }),
     ...(branch !== undefined ? { branch } : {}),
     ...(commits !== undefined ? { commits } : {}),
   }
 }
 
-/** The branch HEAD names. Undefined on a detached HEAD, and when Git fails, so that no branch is said to stay. */
+/** The worktree's uncommitted files, with those set aside, and the repos inside it. It throws when Git cannot say. */
+async function allWork(root: string): Promise<Pick<WorktreeLosses, "uncommitted" | "ignored" | "repos">> {
+  const [work, aside, submodules] = await Promise.all([uncommittedWork(root), filesSetAside(root), unsharedSubmodules(root)])
+  return { uncommitted: new Set([...work.files, ...aside]).size, ignored: work.ignored, repos: [...work.repos, ...submodules].sort() }
+}
+
+/** The files whose edits Git set aside, which are in no working tree until it puts them back. */
+async function filesSetAside(root: string): Promise<string[]> {
+  const listed = await Promise.all((await namedCommits(root, SET_ASIDE)).map((stash) => git(root, ["diff", "--name-only", "-z", "--no-renames", `${stash}^1`, stash])))
+  return listed.flatMap((names) => names.split("\0").filter(Boolean))
+}
+
+/** The submodules that hold commits their remote does not have. A worktree has its own copy of each, which goes with it. */
+async function unsharedSubmodules(root: string): Promise<string[]> {
+  const staged = (await git(root, ["ls-files", "--stage", "-z"])).split("\0").filter((entry) => entry.startsWith(SUBMODULE_MODE))
+  const paths = staged.map((entry) => entry.slice(entry.indexOf("\t") + 1)).filter((path) => existsSync(join(root, path, ".git")))
+  const shared = await Promise.all(paths.map((path) => git(join(root, path), ["rev-list", "--count", "HEAD", "--all", "--not", "--remotes"]).then((count) => count.trim() === "0", () => false)))
+  return paths.filter((_, index) => !shared[index])
+}
+
+/** The commits that files in the worktree's Git folder name, of those that exist. */
+async function namedCommits(root: string, names: readonly string[]): Promise<string[]> {
+  const gitDir = (await git(root, ["rev-parse", "--absolute-git-dir"])).trim()
+  const files = names.map((name) => join(gitDir, name)).filter((path) => existsSync(path))
+  return files.map((path) => readFileSync(path, "utf8").trim()).filter((commit) => /^[0-9a-f]{40,}$/.test(commit))
+}
+
+/** The branch HEAD names. Undefined on a detached HEAD, on a branch with no commit, which is no branch yet, and when Git fails. So no branch is said to stay that does not. */
 async function checkedOutBranch(root: string): Promise<string | undefined> {
   const head = (await git(root, ["symbolic-ref", "--quiet", "HEAD"]).catch(() => "")).trim()
-  return /^refs\/heads\/(.+)$/.exec(head)?.[1]
+  const branch = /^refs\/heads\/(.+)$/.exec(head)?.[1]
+  return branch && (await git(root, ["rev-parse", "--verify", "--quiet", head]).then(() => branch, () => undefined))
 }
 
 /** How many commits of the worktree no branch, tag or remote branch has. It throws when Git cannot say. */
 async function strandedCommits(root: string): Promise<number> {
-  const gitDir = (await git(root, ["rev-parse", "--absolute-git-dir"])).trim()
-  const files = STARTED_FROM.map((name) => join(gitDir, name)).filter((path) => existsSync(path))
   // A bisect that started on a branch names the branch, which keeps its commits.
-  const starts = files.map((path) => readFileSync(path, "utf8").trim()).filter((start) => /^[0-9a-f]{40,}$/.test(start))
+  const starts = await namedCommits(root, STARTED_FROM)
+  // A branch with no commit yet has no HEAD to count from.
+  if (await isUnborn(root)) return 0
   const count = (await git(root, ["rev-list", "--count", "HEAD", ...starts, "--glob=refs/bisect/*", "--not", "--branches", "--tags", "--remotes"])).trim()
   if (!/^\d+$/.test(count)) throw new Error("Git gave no count of commits.")
   return Number(count)
+}
+
+/** Whether HEAD names a branch that has no commit yet. It throws when Git cannot say. */
+async function isUnborn(root: string): Promise<boolean> {
+  const head = (await git(root, ["symbolic-ref", "--quiet", "HEAD"]).catch(() => "")).trim()
+  return head !== "" && (await git(root, ["for-each-ref", "--count=1", head])) === ""
+}
+
+/** Whether a folder's `.git` file points to a Git folder that is gone, such as after a removal that Git did not finish. */
+function lostLink(root: string): boolean {
+  const dotGit = join(root, ".git")
+  if (!statSync(dotGit).isFile()) return false
+  const gitDir = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"))?.[1]?.trim()
+  return !gitDir || !existsSync(resolve(root, gitDir))
 }
 
 /** A worktree Comet may delete, by the path of its folder with no links in it. `main` is its repo's main checkout. */
@@ -201,7 +248,8 @@ interface Removable {
 /** The worktree `dir` is in. It throws, with why, when Comet must not delete it: it is a main checkout, Git does not list it, it is locked or another checkout is inside it. */
 export async function requireRemovable(dir: string): Promise<Removable> {
   const root = checkoutRoot(dir)
-  if (!root || mainCheckout(root) === root) throw new Error("This is the repo's main checkout, not a worktree.")
+  if (!root || lostLink(root)) throw new Error(`Git no longer knows ${root ?? dir} as a worktree, so Comet cannot say what is in it. Look through the folder, then delete it yourself.`)
+  if (mainCheckout(root) === root) throw new Error("This is the repo's main checkout, not a worktree.")
   const [main, ...linked] = await checkouts(root)
   const worktree = linked.find((checkout) => samePath(checkout.path, root))
   // A copy of a worktree's folder still names the worktree it was copied from.

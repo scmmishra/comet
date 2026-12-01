@@ -563,10 +563,13 @@ pub struct WorktreeLosses {
     pub uncommitted: Option<usize>,
     /// Whether files that Git ignores go too.
     pub ignored: bool,
-    /// The branch checked out, which stays with its commits. None on a detached HEAD.
+    /// The branch checked out, which stays with its commits. None on a detached HEAD or a branch with no commit.
     pub branch: Option<String>,
-    /// On a detached HEAD, how many commits no branch, tag or remote branch has. None when Git could not say.
+    /// Without a branch, how many commits no branch, tag or remote branch has. None when Git could not say.
     pub commits: Option<usize>,
+    /// The repos inside the worktree, which go with their commits, by path.
+    #[serde(default)]
+    pub repos: Vec<String>,
 }
 
 /// Where a worktree's repo keeps its main checkout.

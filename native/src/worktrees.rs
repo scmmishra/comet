@@ -19,6 +19,9 @@ enum NewWorktree {
     Making,
 }
 
+/// How many repos inside a worktree its confirmation names.
+const REPOS_NAMED: usize = 3;
+
 #[derive(Default)]
 pub struct Worktrees {
     /// Tabs whose thread starts in a new worktree, until the thread starts or the tab picks another checkout.
@@ -48,7 +51,20 @@ impl Removal {
             (None, Some(commits)) => words.push_str(&format!(" {} that no branch or tag has will be lost.", format::plural(commits, "commit"))),
         }
         words.push_str(&self.lost_files());
+        words.push_str(&self.lost_repos());
         words
+    }
+
+    /// The repos inside the worktree that the confirmation says go too, after a space. Empty when there are none.
+    fn lost_repos(&self) -> String {
+        let repos = &self.losses.repos;
+        let named = repos[..repos.len().min(REPOS_NAMED)].join(", ");
+        match repos.len() {
+            0 => String::new(),
+            1 => format!(" The repo in {named} goes too, with its commits."),
+            count if count > REPOS_NAMED => format!(" {count} repos inside it go too, with their commits: {named} and {} more.", count - REPOS_NAMED),
+            count => format!(" {count} repos inside it go too, with their commits: {named}."),
+        }
     }
 
     /// The files the confirmation says will be lost, after a space. Empty when none are.
@@ -362,7 +378,7 @@ mod tests {
         s.check_worktree("t".into());
         assert_eq!(s.sent(), [serde_json::json!({ "type": "worktree.check", "tabId": "t" })]);
         assert!(s.worktrees.removing.is_none(), "the core has not said what would be lost");
-        s.receive(Event::Message(CoreMessage::WorktreeLosses { tab_id: "t".into(), losses: WorktreeLosses { uncommitted: Some(2), ignored: false, branch: Some("side".into()), commits: None } })).unwrap();
+        s.receive(Event::Message(CoreMessage::WorktreeLosses { tab_id: "t".into(), losses: WorktreeLosses { uncommitted: Some(2), ignored: false, branch: Some("side".into()), commits: None, repos: Vec::new() } })).unwrap();
         s.remove_worktree();
         assert_eq!(s.sent(), [serde_json::json!({ "type": "worktree.remove", "tabId": "t" })]);
         s.receive(Event::Message(CoreMessage::WorktreeRemoved { tab_id: "t".into() })).unwrap();
@@ -372,7 +388,7 @@ mod tests {
     #[test]
     fn an_answer_opens_the_confirmation_only_for_the_tab_that_asked_while_it_is_in_front() {
         let mut s = comet();
-        let answer = |tab: &str| Event::Message(CoreMessage::WorktreeLosses { tab_id: tab.into(), losses: WorktreeLosses { uncommitted: None, ignored: false, branch: None, commits: None } });
+        let answer = |tab: &str| Event::Message(CoreMessage::WorktreeLosses { tab_id: tab.into(), losses: WorktreeLosses { uncommitted: None, ignored: false, branch: None, commits: None, repos: Vec::new() } });
         s.receive(answer("t")).unwrap();
         assert!(s.worktrees.removing.is_none(), "nothing asked");
         s.check_worktree("t".into());
@@ -403,6 +419,14 @@ mod tests {
         assert_eq!(words(serde_json::json!({ "branch": "side", "uncommitted": 1 })), says(" Uncommitted work in 1 file will be lost."));
         assert_eq!(words(serde_json::json!({ "branch": "side", "uncommitted": 2, "ignored": true })), says(" Uncommitted work in 2 files will be lost. Files that Git ignores, such as .env files, go too."));
         assert!(words(serde_json::json!({ "branch": "side" })).unwrap().contains("could not check"));
+    }
+
+    #[test]
+    fn the_confirmation_names_the_repos_that_go_too() {
+        let words = |repos: &[&str]| confirmation(serde_json::json!({ "branch": "side", "uncommitted": 0, "repos": repos })).strip_prefix("Comet deletes /w/side and closes this tab. The branch side stays.").map(str::to_owned).unwrap();
+        assert_eq!(words(&["vendor/lib"]), " The repo in vendor/lib goes too, with its commits.");
+        assert_eq!(words(&["a", "b"]), " 2 repos inside it go too, with their commits: a, b.");
+        assert_eq!(words(&["a", "b", "c", "d", "e"]), " 5 repos inside it go too, with their commits: a, b, c and 2 more.");
     }
 
     #[test]

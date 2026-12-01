@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { gitRepo, tempFolder, useTempHome } from "./test-support"
 import { createWorktree, listWorktrees, mainCheckout, matchingFolder, removeWorktree, samePath, slug, worktreeLosses } from "./worktrees"
@@ -139,19 +139,19 @@ test("a removal deletes links, never what they lead to", async () => {
 
 test("counts what a removal loses in the whole checkout, and says when ignored files go too", async () => {
   const { repo, worktree } = repoWithWorktree()
-  expect(await worktreeLosses(worktree)).toEqual({ uncommitted: 0, ignored: false, branch: "side" })
+  expect(await worktreeLosses(worktree)).toEqual({ uncommitted: 0, ignored: false, branch: "side", repos: [] })
   // The tab may work in a subfolder, and a user may have set status to hide new files.
   repo.git("config", "status.showUntrackedFiles", "no")
   writeFileSync(join(worktree, "new.txt"), "new\n")
   mkdirSync(join(worktree, "folder"))
   for (const name of ["one.txt", "tw\no.txt"]) writeFileSync(join(worktree, "folder", name), "new\n")
   Bun.spawnSync(["git", "init", "-q", join(worktree, "nested")])
-  expect(await worktreeLosses(join(worktree, "app"))).toEqual({ uncommitted: 4, ignored: false, branch: "side" })
+  expect(await worktreeLosses(join(worktree, "app"))).toEqual({ uncommitted: 3, ignored: false, branch: "side", repos: ["nested"] })
   Bun.spawnSync(["git", "update-index", "--skip-worktree", "app/a.ts"], { cwd: worktree })
   writeFileSync(join(worktree, "app", "a.ts"), "edited\n")
   writeFileSync(join(repo.dir, ".git", "info", "exclude"), ".env.local\n")
   writeFileSync(join(worktree, ".env.local"), "key\n")
-  expect(await worktreeLosses(worktree)).toEqual({ uncommitted: 5, ignored: true, branch: "side" })
+  expect(await worktreeLosses(worktree)).toEqual({ uncommitted: 4, ignored: true, branch: "side", repos: ["nested"] })
 })
 
 test("does not walk an ignored folder to count what a removal loses", async () => {
@@ -162,7 +162,7 @@ test("does not walk an ignored folder to count what a removal loses", async () =
   const log = join(tempFolder("trace"), "perf")
   process.env.GIT_TRACE2_PERF = log
   try {
-    expect(await worktreeLosses(worktree)).toEqual({ uncommitted: 1, ignored: true, branch: "side" })
+    expect(await worktreeLosses(worktree)).toEqual({ uncommitted: 1, ignored: true, branch: "side", repos: [] })
   } finally {
     delete process.env.GIT_TRACE2_PERF
   }
@@ -191,10 +191,10 @@ test("on a detached HEAD, counts the commits that no branch, tag or remote branc
   const { run, commit } = committer(worktree)
   run("switch", "-q", "--detach")
   const losses = () => worktreeLosses(join(worktree, "app"))
-  expect(await losses()).toEqual({ uncommitted: 0, ignored: false, commits: 0 })
+  expect(await losses()).toEqual({ uncommitted: 0, ignored: false, commits: 0, repos: [] })
   commit("two\n")
   commit("three\n")
-  expect(await losses()).toEqual({ uncommitted: 0, ignored: false, commits: 2 })
+  expect(await losses()).toEqual({ uncommitted: 0, ignored: false, commits: 2, repos: [] })
   // Another kind of ref, such as Comet's own checkpoints, keeps nothing the user can find.
   run("update-ref", "refs/other/kept", "HEAD")
   expect(await losses()).toMatchObject({ commits: 2 })
@@ -231,25 +231,25 @@ test("counts the commits a rebase has made, and those a rebase of a detached HEA
   onBranch.commit("three\n")
   onBranch.run("rebase", "--exec", "false", "main")
   // The branch still has both commits. Only the rebased one is nowhere else.
-  expect(await worktreeLosses(onBranch.worktree)).toEqual({ uncommitted: 0, ignored: false, commits: 1 })
+  expect(await worktreeLosses(onBranch.worktree)).toEqual({ uncommitted: 0, ignored: false, commits: 1, repos: [] })
   const detached = diverged()
   detached.run("switch", "-q", "--detach")
   detached.commit("two\n")
   detached.commit("three\n")
   detached.run("rebase", "--exec", "false", "main")
-  expect(await worktreeLosses(detached.worktree)).toEqual({ uncommitted: 0, ignored: false, commits: 3 })
+  expect(await worktreeLosses(detached.worktree)).toEqual({ uncommitted: 0, ignored: false, commits: 3, repos: [] })
 })
 
 test("counts the commits a bisect has stepped back from", async () => {
   const onBranch = diverged()
   for (const text of ["two\n", "three\n", "four\n", "five\n"]) onBranch.commit(text)
   onBranch.run("bisect", "start", "HEAD", "HEAD~4")
-  expect(await worktreeLosses(onBranch.worktree)).toEqual({ uncommitted: 0, ignored: false, commits: 0 })
+  expect(await worktreeLosses(onBranch.worktree)).toEqual({ uncommitted: 0, ignored: false, commits: 0, repos: [] })
   const detached = diverged()
   detached.run("switch", "-q", "--detach")
   for (const text of ["two\n", "three\n", "four\n", "five\n"]) detached.commit(text)
   detached.run("bisect", "start", "HEAD~1", "HEAD~4")
-  expect(await worktreeLosses(detached.worktree)).toEqual({ uncommitted: 0, ignored: false, commits: 4 })
+  expect(await worktreeLosses(detached.worktree)).toEqual({ uncommitted: 0, ignored: false, commits: 4, repos: [] })
 })
 
 test("removes no worktree that holds another checkout", async () => {
@@ -278,4 +278,51 @@ test("removes no locked worktree, no copy of one and no folder Git does not list
 test("names a branch from a message's first words, cut at a word", () => {
   expect(slug("Add tests for the login form, then the signup form")).toBe("add-tests-for-the-login-form-then-the")
   expect(slug("?!")).toMatch(/^[0-9a-f]{8}$/)
+})
+
+test("counts the edits a rebase set aside", async () => {
+  const { worktree, commit, run } = diverged()
+  commit("two\n")
+  writeFileSync(join(worktree, "app", "b.ts"), "tracked\n")
+  run("add", ".")
+  run("commit", "-qm", "b")
+  writeFileSync(join(worktree, "app", "b.ts"), "edited\n")
+  run("rebase", "--autostash", "--exec", "false", "main")
+  expect(await worktreeLosses(worktree)).toMatchObject({ uncommitted: 1 })
+  // A file set aside and edited again is one file.
+  writeFileSync(join(worktree, "app", "b.ts"), "edited again\n")
+  expect(await worktreeLosses(worktree)).toMatchObject({ uncommitted: 1 })
+})
+
+test("names no branch that stays when the branch has no commit", async () => {
+  const { repo } = repoWithWorktree()
+  const worktree = join(tempFolder("worktree"), "fresh")
+  repo.git("worktree", "add", "-q", "--orphan", "-b", "fresh", worktree)
+  expect(await worktreeLosses(worktree)).toEqual({ uncommitted: 0, ignored: false, commits: 0, repos: [] })
+})
+
+test("names the repos inside the worktree that go with it, and a submodule only when its commits are nowhere else", async () => {
+  const { worktree } = repoWithWorktree()
+  const { run } = committer(worktree)
+  const library = gitRepo({ "lib.ts": "one\n" })
+  run("-c", "protocol.file.allow=always", "submodule", "add", "-q", library.dir, "sub")
+  run("commit", "-qm", "submodule")
+  expect(await worktreeLosses(worktree)).toEqual({ uncommitted: 0, ignored: false, branch: "side", repos: [] })
+  writeFileSync(join(worktree, "app", ".gitignore"), "cache/\n")
+  for (const path of ["nested/deep", "app/cache"]) {
+    mkdirSync(join(worktree, path), { recursive: true })
+    Bun.spawnSync(["git", "init", "-q"], { cwd: join(worktree, path) })
+    writeFileSync(join(worktree, path, "f.ts"), "f\n")
+  }
+  expect(await worktreeLosses(worktree)).toEqual({ uncommitted: 1, ignored: true, branch: "side", repos: ["app/cache", "nested/deep"] })
+  committer(join(worktree, "sub")).run("commit", "-q", "--allow-empty", "-m", "unpushed")
+  expect(await worktreeLosses(worktree)).toMatchObject({ uncommitted: 2, repos: ["app/cache", "nested/deep", "sub"] })
+})
+
+test("says a worktree Git no longer knows is not one it can remove", async () => {
+  const { repo, worktree } = repoWithWorktree()
+  rmSync(join(repo.dir, ".git", "worktrees", "side"), { recursive: true })
+  await expect(removeWorktree(worktree)).rejects.toThrow("Git no longer knows")
+  expect(existsSync(join(worktree, "app", "a.ts"))).toBe(true)
+  await expect(removeWorktree(repo.dir)).rejects.toThrow("main checkout")
 })

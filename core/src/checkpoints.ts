@@ -327,10 +327,11 @@ export async function uncommittedCounts(dir: string): Promise<{ files: number; a
 }
 
 /**
- * How many files in `root`, the root of a checkout, have uncommitted work, new files included, and whether
- * files are there that Git ignores. A folder Git ignores is not read. It throws when Git fails.
+ * The files in `root`, the root of a checkout, that have uncommitted work, new files included, the repos in
+ * it that Git does not track, and whether files are there that Git ignores. A folder Git ignores is not read,
+ * so a repo in one is named only when it is the folder itself. It throws when Git fails.
  */
-export async function uncommittedWork(root: string): Promise<{ files: number; ignored: boolean }> {
+export async function uncommittedWork(root: string): Promise<{ files: string[]; repos: string[]; ignored: boolean }> {
   const index = await userIndex(root)
   if (index === undefined) throw new Error(`Git has no working tree at ${root}.`)
   let warnings = ""
@@ -340,9 +341,11 @@ export async function uncommittedWork(root: string): Promise<{ files: number; ig
   )
   const [hidden] = await unreadableFolders(root, warnings)
   if (hidden) throw new Error(`Git cannot read ${hidden}.`)
-  const entries = listed.split("\0").filter(Boolean)
-  const files = entries.filter((entry) => !entry.startsWith("!!")).length
-  return { files, ignored: files < entries.length }
+  const entries = listed.split("\0").filter(Boolean).map((entry) => ({ ignored: entry.startsWith("!!"), path: entry.slice(3) }))
+  // Git lists each file, so a folder is a repo of its own, or one it ignores.
+  const repos = entries.filter(({ path }) => path.endsWith("/") && existsSync(join(root, path, ".git"))).map(({ path }) => path.slice(0, -1))
+  const files = entries.filter(({ ignored, path }) => !ignored && !repos.includes(path.slice(0, -1))).map(({ path }) => path)
+  return { files, repos, ignored: entries.some(({ ignored }) => ignored) }
 }
 
 /** A file's change between two trees, with the path it had before when Git saw it renamed. */
