@@ -6,13 +6,14 @@ import type { Store } from "./store"
 export class WindowTerminals {
   private readonly terminals: Terminals
 
-  readonly handlers: Handlers<"terminal.open" | "terminal.input" | "terminal.resize"> = {
+  readonly handlers: Handlers<"terminal.open" | "terminal.input" | "terminal.taken" | "terminal.resize"> = {
     "terminal.open": ({ id, cols, rows }) => {
       const tab = this.store.saved.tabs.find((found) => found.terminals.some((terminal) => terminal.id === id))
       if (!tab) throw new Error("Comet could not find the tab this terminal belongs to.")
       this.terminals.open(id, tab.project, cols, rows)
     },
     "terminal.input": ({ id, data }) => this.terminals.input(id, data),
+    "terminal.taken": ({ id, bytes }) => this.terminals.taken(id, bytes),
     "terminal.resize": ({ id, cols, rows }) => this.terminals.resize(id, cols, rows),
   }
 

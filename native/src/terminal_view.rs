@@ -28,6 +28,9 @@ pub use paste::paste_dialog;
 const PAD: f32 = 12.0;
 /// What a shell shows when it ends.
 const EXITED: &[u8] = b"\r\n\x1b[2m[Process exited]\x1b[0m\r\n";
+/// How much output of a terminal is taken in before the core hears of it, in bytes. The core stops a terminal that has
+/// several times this much waiting.
+const TAKEN_STEP: usize = 32 * 1024;
 const START: Size = Size { cols: 80, rows: 24 };
 /// The buttons besides the primary one that a program can hear of.
 const OTHER_BUTTONS: [PointerButton; 4] = [PointerButton::Secondary, PointerButton::Middle, PointerButton::Back, PointerButton::Forward];
@@ -40,6 +43,8 @@ pub struct Terminals {
     screens: HashMap<String, Screen>,
     /// Terminals the core was asked to open, so each opens once.
     opened: HashSet<String>,
+    /// Output taken in that the core has not heard of, in bytes, by terminal.
+    taken: HashMap<String, usize>,
     /// Wheel travel not yet a whole line, by terminal.
     wheel: HashMap<String, f32>,
     cell: CellSize,
@@ -106,6 +111,7 @@ impl Terminals {
         self.screens.retain(|id, _| listed(id));
         self.opened.retain(listed);
         self.areas.retain(|id, _| listed(id));
+        self.taken.retain(|id, _| listed(id));
         self.wheel.retain(|id, _| listed(id));
         self.updates.retain(|id, _| listed(id));
         self.asked.take_if(|asked| !listed(&asked.id));
@@ -149,6 +155,13 @@ impl Comet {
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
         screen.set_host(host);
         let reply = screen.feed(data.as_bytes());
+        // Told here, where it is taken in, and not where it is drawn, or a hidden terminal would wait forever.
+        let taken = self.terminals.taken.entry(id.to_owned()).or_default();
+        *taken += data.len();
+        if *taken >= TAKEN_STEP {
+            let bytes = std::mem::take(taken);
+            self.tell(ClientMessage::TerminalTaken { id: id.to_owned(), bytes });
+        }
         self.reply_to_program(id, reply);
     }
 
@@ -452,6 +465,18 @@ mod tests {
         assert!(rt.state.terminals.blinking().is_some());
         click(&mut rt, "composer-input");
         assert_eq!(reports(&rt), ["\x1b[O"]);
+    }
+
+    #[test]
+    fn the_core_hears_how_much_output_was_taken_in_as_utf_8() {
+        let mut s = comet(b"");
+        s.terminal_output("t", &"é".repeat(TAKEN_STEP / 4));
+        assert!(s.sent().is_empty());
+        s.terminal_output("t", &"é".repeat(TAKEN_STEP / 4));
+        s.terminal_output("t", "x");
+        let sent = s.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!((sent[0]["type"].as_str(), sent[0]["bytes"].as_u64()), (Some("terminal.taken"), Some(TAKEN_STEP as u64)));
     }
 
     #[test]

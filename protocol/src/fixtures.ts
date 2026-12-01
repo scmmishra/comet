@@ -332,6 +332,7 @@ export const CLIENT_MESSAGES = [
   { type: "plugins.reload" },
   { type: "terminal.open", id: "term-1", cols: 80, rows: 24 },
   { type: "terminal.input", id: "term-1", data: "ls\r" },
+  { type: "terminal.taken", id: "term-1", bytes: 32768 },
   { type: "terminal.resize", id: "term-1", cols: 100, rows: 30 },
   { type: "review.get", tabId: "tab-1", scope: "git" },
   { type: "file.find", project: "/Users/me/code/web", path: "login.ts" },

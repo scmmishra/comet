@@ -2,6 +2,7 @@ import type { Subprocess } from "bun"
 import { constants } from "node:os"
 import { spawn } from "./environment"
 import { loginShell } from "./shell"
+import { shellTty, TerminalFlow } from "./terminal-flow"
 import { TerminalOutput } from "./terminal-output"
 import { textEnd } from "./text"
 
@@ -11,6 +12,7 @@ const MAX_BUFFER_CHARS = 256 * 1024
 interface Running {
   readonly process: Subprocess
   readonly output: TerminalOutput
+  readonly flow: TerminalFlow
   buffer: string
 }
 
@@ -41,27 +43,30 @@ export class Terminals {
     }
     const decoder = new TextDecoder()
     const output = new TerminalOutput((data) => this.events.output(id, data))
-    const entry: Running = {
-      output,
-      buffer: "",
-      process: spawn(loginShell(), {
-        cwd: dir,
-        env: { TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "Comet" },
-        terminal: {
-          cols,
-          rows,
-          // `stream` keeps a character split across two reads whole.
-          data: (_, bytes) => this.receive(id, decoder.decode(bytes, { stream: true })),
-          // The PTY closes before Bun has the exit code.
-          exit: () => void entry.process.exited.then(() => this.ended(id, entry)),
-        },
-      }),
-    }
+    const shell = spawn(loginShell(), {
+      cwd: dir,
+      env: { TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "Comet" },
+      terminal: {
+        cols,
+        rows,
+        // `stream` keeps a character split across two reads whole.
+        data: (_, bytes) => this.receive(id, decoder.decode(bytes, { stream: true })),
+        // The PTY closes before Bun has the exit code.
+        exit: () => void shell.exited.then(() => this.ended(id, entry)),
+      },
+    })
+    const tty = shellTty(shell.pid, () => shell.terminal?.closed === false)
+    const entry: Running = { process: shell, output, flow: new TerminalFlow(tty), buffer: "" }
     this.running.set(id, entry)
   }
 
   input(id: string, data: string) {
     this.running.get(id)?.process.terminal?.write(data)
+  }
+
+  /** The app took in this many bytes of a terminal's output. */
+  taken(id: string, bytes: number) {
+    this.running.get(id)?.flow.taken(bytes)
   }
 
   /** A hidden terminal measures 0 by 0, which a PTY cannot take. */
@@ -87,6 +92,7 @@ export class Terminals {
     const entry = this.running.get(id)
     if (!entry || !data) return
     entry.buffer = textEnd(entry.buffer + data, MAX_BUFFER_CHARS)
+    entry.flow.came(data)
     entry.output.push(data)
   }
 

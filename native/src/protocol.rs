@@ -1213,6 +1213,9 @@ pub enum ClientMessage {
     TerminalOpen { id: String, cols: usize, rows: usize },
     #[serde(rename = "terminal.input")]
     TerminalInput { id: String, data: String },
+    /// The app took in this many more bytes of a terminal's output.
+    #[serde(rename = "terminal.taken")]
+    TerminalTaken { id: String, bytes: usize },
     #[serde(rename = "terminal.resize")]
     TerminalResize { id: String, cols: usize, rows: usize },
     /// The files a tab's thread changed, in a Review scope. The core answers with `review`.
@@ -1433,6 +1436,7 @@ mod tests {
             ClientMessage::PluginsReload,
             ClientMessage::TerminalOpen { id: "term-1".into(), cols: 80, rows: 24 },
             ClientMessage::TerminalInput { id: "term-1".into(), data: "ls\r".into() },
+            ClientMessage::TerminalTaken { id: "term-1".into(), bytes: 32768 },
             ClientMessage::TerminalResize { id: "term-1".into(), cols: 100, rows: 30 },
             ClientMessage::ReviewGet { tab_id: "tab-1".into(), scope: "git".into() },
             ClientMessage::FileFind { project: "/Users/me/code/web".into(), path: "login.ts".into() },

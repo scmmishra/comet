@@ -976,6 +976,8 @@ export type ClientMessage =
   /** Starts a terminal, or reattaches to one already running under this id. */
   | { readonly type: "terminal.open"; readonly id: string; readonly cols: number; readonly rows: number }
   | { readonly type: "terminal.input"; readonly id: string; readonly data: string }
+  /** The app took in this many more bytes of a terminal's output, as UTF-8. A terminal it falls behind on waits. */
+  | { readonly type: "terminal.taken"; readonly id: string; readonly bytes: number }
   | { readonly type: "terminal.resize"; readonly id: string; readonly cols: number; readonly rows: number }
   /**
    * Replaces the commands in `replacing` with `processes`, in their place. One process saves as a plain
