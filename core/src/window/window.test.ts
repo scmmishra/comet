@@ -1582,10 +1582,15 @@ test("Review says why the last turn has no changes to show when Git could not re
   expect((await review(window, "a", "turn")).map((file) => file.path)).toEqual(["a.txt"])
 })
 
-test("a worktree that cannot be removed keeps its tab's agent, and one that can ends the tab's shells first", async () => {
-  // The shell starts in a home of its own, so no file of the user's runs.
+/** Gives the test a home folder of its own, so a removal or a shell never reaches the user's. Returns what puts the user's back. */
+function leaveHome() {
   const home = process.env.HOME
   process.env.HOME = tempFolder("user")
+  return () => void (process.env.HOME = home)
+}
+
+test("a worktree that cannot be removed keeps its tab's agent, and one that can ends the tab's shells first", async () => {
+  const atHome = leaveHome()
   try {
     const { repo, worktree, agent, window, tabIn } = openInRepo()
     await saveTabs(window, [{ ...tabIn(worktree), id: "b", terminals: [{ id: "x1", title: "Terminal" }] }], "b")
@@ -1602,24 +1607,29 @@ test("a worktree that cannot be removed keeps its tab's agent, and one that can 
     expect(existsSync(worktree)).toBe(false)
     await until(() => Bun.spawnSync(["kill", "-0", readFileSync(pid, "utf8").trim()]).exitCode !== 0)
   } finally {
-    process.env.HOME = home
+    atHome()
   }
 })
 
 test("says what removing a tab's worktree would lose, and refuses while another tab works inside it", async () => {
-  const { worktree, window, tabIn } = openInRepo()
-  writeFileSync(join(worktree, "new.txt"), "new\n")
-  // A repo of its own inside the worktree, which another tab works in.
-  const nested = join(worktree, "nested")
-  Bun.spawnSync(["git", "init", "-q", nested])
-  await saveTabs(window, [{ ...tabIn(worktree), id: "b" }, { ...tabIn(nested), id: "c" }], "b")
-  for (const type of ["worktree.check", "worktree.remove"] as const) await expect(ask(window, { type, tabId: "b" })).rejects.toThrow(`Close the other tabs in this worktree first. One works in ${nested}.`)
-  await saveTabs(window, [{ ...tabIn(worktree), id: "b" }], "b")
-  expect(await ask(window, { type: "worktree.check", tabId: "b" })).toEqual([{ type: "worktree.losses", tabId: "b", uncommitted: 2, ignored: false }])
-  expect(existsSync(worktree)).toBe(true)
-  await saveTabs(window, [{ ...tabIn(worktree), id: "b" }, { ...tabIn(tempFolder("other")), id: "d" }], "b")
-  await ask(window, { type: "worktree.remove", tabId: "b" })
-  expect(existsSync(worktree)).toBe(false)
+  const atHome = leaveHome()
+  try {
+    const { worktree, window, tabIn } = openInRepo()
+    writeFileSync(join(worktree, "new.txt"), "new\n")
+    // A repo of its own inside the worktree, which another tab works in.
+    const nested = join(worktree, "nested")
+    Bun.spawnSync(["git", "init", "-q", nested])
+    await saveTabs(window, [{ ...tabIn(worktree), id: "b" }, { ...tabIn(nested), id: "c" }], "b")
+    for (const type of ["worktree.check", "worktree.remove"] as const) await expect(ask(window, { type, tabId: "b" })).rejects.toThrow(`Close the other tabs in this worktree first. One works in ${nested}.`)
+    await saveTabs(window, [{ ...tabIn(worktree), id: "b" }], "b")
+    expect(await ask(window, { type: "worktree.check", tabId: "b" })).toEqual([{ type: "worktree.losses", tabId: "b", uncommitted: 2, ignored: false }])
+    expect(existsSync(worktree)).toBe(true)
+    await saveTabs(window, [{ ...tabIn(worktree), id: "b" }, { ...tabIn(tempFolder("other")), id: "d" }], "b")
+    await ask(window, { type: "worktree.remove", tabId: "b" })
+    expect(existsSync(worktree)).toBe(false)
+  } finally {
+    atHome()
+  }
 })
 
 /** A window with one tab on a real Codex session, over an app-server the test plays. */
