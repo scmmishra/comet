@@ -50,7 +50,9 @@ export class Tabs {
     this.send(reply)
     // Every tab's session goes before the first transcript is read, so no started tab shows the start screen meanwhile.
     for (const tab of tabs) for (const fact of this.store.threadFacts(tab.id)) reply(fact)
-    for (const tab of tabs) await this.transcripts.show(tab.id, reply)
+    // The tab in front is read first, since it is the one the user waits for.
+    const front = this.store.activeTab()
+    for (const tab of front ? [front, ...tabs.filter((other) => other.id !== front.id)] : tabs) await this.transcripts.show(tab.id, reply)
   }
 
   /**

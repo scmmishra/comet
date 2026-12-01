@@ -114,6 +114,13 @@ test("greets a client with every tab's session before it reads a transcript", as
   expect(order).toEqual(["thread.session a", "thread.session b", "session.history a", "session.history b"])
 })
 
+test("reads the transcript of the tab in front first, and the others in their order", async () => {
+  const [one, two] = [tempFolder("one"), tempFolder("two")]
+  const { window, sent } = open({ tabs: [tab("a", one), tab("b", two), tab("c", one)], active: "b", threads: { a: { sessionId: "s1" }, b: { sessionId: "s2" }, c: { sessionId: "s3" } }, recent: [] })
+  await window.tabs.greet((message) => sent.push(message))
+  expect(sent.flatMap((message) => (message.type === "session.history" ? [message.tabId] : []))).toEqual(["b", "a", "c"])
+})
+
 test("leaves out a tab that opens a folder that is not there, sends the tabs back, and keeps the rest of the save", async () => {
   const project = tempFolder("kept")
   const { window } = open({ tabs: [tab("a", project)], active: "a", threads: {}, recent: [] })
