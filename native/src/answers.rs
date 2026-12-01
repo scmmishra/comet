@@ -432,7 +432,7 @@ mod tests {
     fn an_answer_takes_no_images_and_no_commands() {
         let mut rt = window();
         get(&mut rt, asked("r", false));
-        rt.update(|s, _| s.drop_files(&["/tmp/shot.png".into()]));
+        rt.update(|s, _| s.add_files(&["/tmp/shot.png".into()]));
         assert!(!rt.state.drafts.has_content("t"));
         assert_eq!(rt.state.toasts.messages(), ["An answer takes text only. Add images to a message."]);
         type_words(&mut rt, "/cl");
@@ -442,6 +442,9 @@ mod tests {
         settle(&mut rt);
         key(&mut rt, Key::Enter);
         assert_eq!(shown(&rt), "/cl @src/login.ts ", "a file completes in it");
+        rt.update(|s, _| s.add_files(&["/tmp/shot.png".into(), "/code/x/notes.txt".into()]));
+        settle(&mut rt);
+        assert_eq!(shown(&rt), "/cl @src/login.ts @notes.txt ", "a path is text");
         assert_eq!(rt.state.drafts.text("t"), "");
     }
 

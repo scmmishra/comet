@@ -48,6 +48,17 @@ pub fn complete(edit: &mut TextEdit, start: usize, words: &str) {
     edit.insert(&format!("{words} "));
 }
 
+/// A mention of a file in the project. Claude Code reads a path with spaces only in quotes. Codex and Antigravity are
+/// given the words as they are, where quotes say where the path ends.
+pub fn mention(path: &str) -> String {
+    format!("@{}", quoted(path))
+}
+
+/// A path as a message holds it: in quotes when it has spaces.
+pub fn quoted(path: &str) -> String {
+    if path.contains(char::is_whitespace) { format!("\"{path}\"") } else { path.to_owned() }
+}
+
 /// Whether `path` is among the files the core finds for `query`: it holds the query's letters in order, which every
 /// better match does too.
 pub fn matches_path(path: &str, query: &str) -> bool {

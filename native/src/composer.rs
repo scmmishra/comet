@@ -328,11 +328,43 @@ impl Comet {
         self.tell(ClientMessage::SessionSend { tab_id: tab.to_owned(), text, images, follow_up, new_worktree });
     }
 
-    /// Adds image files to the active tab's message. A file that is not an image the agents read says why.
-    fn attach(&mut self, paths: &[std::path::PathBuf]) {
+    /// Adds files to what the active tab's field holds, as a drop or a paste gives them. An image goes with the
+    /// message, and one that cannot says why. Any other file or folder goes in by its path.
+    pub fn add_files(&mut self, paths: &[std::path::PathBuf]) {
+        let (mut images, mut others) = (Vec::new(), Vec::new());
         for path in paths {
-            self.attach_image(crate::attachments::read(path));
+            match crate::attachments::media_type(path) {
+                Some(media_type) => images.push((path, media_type)),
+                None => others.push(path),
+            }
         }
+        if !images.is_empty() && !self.refuses_images() {
+            for (path, media_type) in images {
+                self.attach_image(crate::attachments::read(path, media_type));
+            }
+        }
+        if !others.is_empty() {
+            self.insert_paths(&others);
+        }
+    }
+
+    /// Puts paths at the caret, as a pick from the `@` list would. One outside the project goes in whole.
+    fn insert_paths(&mut self, paths: &[&std::path::PathBuf]) {
+        let Some((tab, project)) = self.workspace.active_tab().map(|t| (t.id.clone(), t.project.clone())) else { return };
+        let written = paths.iter().map(|path| match path.strip_prefix(&project) {
+            Ok(inside) if !inside.as_os_str().is_empty() => triggers::mention(&inside.to_string_lossy()),
+            _ => triggers::quoted(&path.to_string_lossy()),
+        });
+        let words = written.collect::<Vec<_>>().join(" ");
+        let edit = self.field_mut(&tab);
+        // What is selected in a field without the keyboard is out of sight, so it stays.
+        if !edit.focused {
+            edit.set_caret(edit.range().1);
+        }
+        let start = edit.range().0;
+        // An `@` inside a word is not a mention.
+        let space = if edit.text[..start].ends_with(|c: char| !c.is_whitespace()) { " " } else { "" };
+        triggers::complete(edit, start, &format!("{space}{words}"));
     }
 
     fn attach_image(&mut self, image: Result<ImageAttachment, String>) {
@@ -347,13 +379,6 @@ impl Comet {
         }
     }
 
-    /// Attaches files dropped on the composer.
-    pub fn drop_files(&mut self, paths: &[std::path::PathBuf]) {
-        if !self.refuses_images() {
-            self.attach(paths);
-        }
-    }
-
     /// Whether the field holds an answer, which takes no images. A toast says so.
     fn refuses_images(&mut self) -> bool {
         let refuses = self.workspace.active.as_deref().is_some_and(|tab| self.answering(tab).is_some());
@@ -363,17 +388,15 @@ impl Comet {
         refuses
     }
 
-    /// A paste with files, or an image such as a screenshot, attaches them. Text pastes as text. True when the paste
-    /// held something to attach.
+    /// A paste with files, or an image such as a screenshot, adds them. Text pastes as text. True when the paste
+    /// held something to add.
     pub fn paste(&mut self, content: &rune::ClipboardContent) -> bool {
-        if (!content.files().is_empty() || content.image().is_some()) && self.refuses_images() {
-            return true;
-        }
         if !content.files().is_empty() {
-            self.attach(content.files());
+            self.add_files(content.files());
             return true;
         }
         match content.image() {
+            Some(_) if self.refuses_images() => true,
             Some(image) => {
                 self.attach_image(crate::attachments::from_png(image.png()));
                 true
@@ -428,7 +451,7 @@ impl Comet {
     fn pick_suggestion(&mut self, tab: &str, index: usize) {
         let (Some(trigger), Some(picked)) = (self.trigger(tab), self.suggestions(tab).into_iter().nth(index)) else { return };
         let inserted = match picked {
-            Suggestion::File(path) => format!("@{path}"),
+            Suggestion::File(path) => triggers::mention(&path),
             Suggestion::Skill(skill) => format!("/{}", skill.name),
             Suggestion::Comet(name, _) => {
                 let edit = self.drafts.edit(tab);
@@ -593,7 +616,7 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: 
             }
             let options = rune::FileDialogOptions { title: "Add images".into(), ..Default::default() }.filter("Images", &crate::attachments::EXTENSIONS);
             tx.open_file(options, |s: &mut Comet, result, _| match result {
-                Ok(Some(path)) => s.attach(&[path]),
+                Ok(Some(path)) => s.add_files(&[path]),
                 Ok(None) => {}
                 Err(e) => s.toasts.show(e.to_string(), true),
             });
@@ -615,7 +638,7 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: 
         .children(thumbs)
         .child(input)
         .child(actions)
-        .on_drop_files(|s: &mut Comet, paths: &[std::path::PathBuf], _| s.drop_files(paths));
+        .on_drop_files(|s: &mut Comet, paths: &[std::path::PathBuf], _| s.add_files(paths));
     col().w_full().children(queue_view(s, tab, k)).children(crate::branch_notice::notice(s, info, k)).child(card)
 }
 
@@ -1280,7 +1303,7 @@ mod tests {
     }
 
     #[test]
-    fn a_paste_attaches_a_screenshot_or_files_and_leaves_text_alone() {
+    fn a_paste_adds_a_screenshot_or_files_and_leaves_text_alone() {
         let mut s = comet();
         // A 1×1 PNG's signature and header, which is all the clipboard checks.
         let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
@@ -1288,11 +1311,28 @@ mod tests {
         let shot = rune::ClipboardContent::new("").with_image(rune::ClipboardImage::from_png(png).expect("a PNG"));
         assert!(s.paste(&shot));
         assert_eq!(s.drafts.images["t"].iter().map(|i| i.media_type.as_str()).collect::<Vec<_>>(), ["image/png"]);
-        let text = std::env::temp_dir().join("comet-paste-note.txt");
-        std::fs::write(&text, "x").unwrap();
-        assert!(s.paste(&rune::ClipboardContent::new("").with_files([text])), "files paste as attachments");
-        assert_eq!(s.toasts.messages(), ["comet-paste-note.txt is not a PNG, JPEG, GIF or WebP image."]);
+        assert!(s.paste(&rune::ClipboardContent::new("").with_files(["/code/x/notes.txt".into()])), "any other file pastes as its path");
+        assert_eq!(s.drafts.text("t"), "@notes.txt ");
         assert!(!s.paste(&rune::ClipboardContent::new("hello")), "text goes into the message");
+    }
+
+    #[test]
+    fn a_file_that_is_no_image_goes_in_by_its_path_at_the_caret_in_one_step_to_undo() {
+        let mut s = comet();
+        s.drafts.edit("t").insert("read please");
+        s.drafts.edit("t").set_selection(0, 4);
+        let before = s.drafts.text("t").to_owned();
+        let files = ["/code/x/src/main.rs", "/code/x/a folder", "/code/x", "/code/xy/b.rs", "/tmp/my notes.txt"];
+        s.add_files(&files.map(Into::into));
+        let words = r#"@src/main.rs @"a folder" /code/x /code/xy/b.rs "/tmp/my notes.txt""#;
+        assert_eq!(s.drafts.text("t"), format!("read {words} please"), "what is selected out of sight stays");
+        undo(&mut s);
+        assert_eq!(s.drafts.text("t"), before);
+        type_focused(&mut s, "read this");
+        s.drafts.edit("t").set_selection(5, 9);
+        s.add_files(&["/code/x/a.rs".into()]);
+        assert_eq!(s.drafts.text("t"), "read @a.rs ", "a focused selection gives way, as to a paste");
+        assert!(s.drafts.attached("t").is_empty() && s.toasts.messages().is_empty());
     }
 
     #[test]
@@ -1643,11 +1683,9 @@ mod tests {
         let mut s = comet();
         let dir = std::env::temp_dir().join(format!("comet-composer-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (png, text) = (dir.join("a.png"), dir.join("a.txt"));
+        let png = dir.join("a.png");
         std::fs::write(&png, [137, 80, 78, 71]).unwrap();
-        std::fs::write(&text, "x").unwrap();
-        s.attach(&[png, text]);
-        assert_eq!(s.toasts.messages(), ["a.txt is not a PNG, JPEG, GIF or WebP image."]);
+        s.add_files(&[png]);
         s.submit(false);
         let sent = s.sent();
         let send = sent.iter().find(|m| m["type"] == "session.send").expect("an image alone sends");
