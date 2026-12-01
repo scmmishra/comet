@@ -16,7 +16,7 @@ pub struct Trigger {
 }
 
 impl Trigger {
-    /// Whether the trigger opens the message. Only there does a command of Comet's own run, since it replaces the draft.
+    /// Whether the trigger opens the message. Only there does a command of Comet's own run.
     pub fn starts_message(&self) -> bool {
         self.start == 0
     }

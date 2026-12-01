@@ -369,7 +369,7 @@ impl Comet {
                 // An agent that does not run skills from a `/` offers none here, such as Codex, which takes `$` and a skill input.
                 let slash = self.account.can(&info.agent, "slash-commands");
                 let skills = self.projects.get(&info.project).and_then(|p| p.skills_of(&info.agent)).filter(|_| slash).unwrap_or(&[]);
-                // Comet's own commands replace the draft, so a `/` later in the message offers only the agent's.
+                // A `/` later in the message offers only the agent's, so Enter there never runs a command in place of sending.
                 let comet = COMET_COMMANDS.iter().filter(|_| trigger.starts_message()).map(|(n, d)| Suggestion::Comet(n, d));
                 let all: Vec<Suggestion> = comet.chain(skills.iter().cloned().map(Suggestion::Skill)).collect();
                 triggers::match_commands(&all, &trigger.query, suggestion_name, suggestion_description).into_iter().cloned().collect()
@@ -384,7 +384,10 @@ impl Comet {
             Suggestion::File(path) => format!("@{path}"),
             Suggestion::Skill(skill) => format!("/{}", skill.name),
             Suggestion::Comet(name, _) => {
-                self.drafts.edit(tab).clear();
+                let edit = self.drafts.edit(tab);
+                // Only what calls the command goes. The message around it stays.
+                edit.set_selection(trigger.start, edit.range().1);
+                edit.insert("");
                 if name == "model" {
                     self.toggle_picker();
                 } else {
@@ -1170,6 +1173,10 @@ mod tests {
         assert!(sent.iter().all(|m| m["type"] != "session.send"), "an answer is not a message");
     }
 
+    fn undo(s: &mut Comet) {
+        s.drafts.edit("t").undo();
+    }
+
     /// Types `words` with the caret at their end, in a focused composer.
     fn type_focused(s: &mut Comet, words: &str) {
         let edit = s.drafts.edit("t");
@@ -1323,6 +1330,21 @@ mod tests {
     }
 
     #[test]
+    fn a_command_of_comet_s_own_takes_only_its_own_text_out_of_the_message_and_undo_puts_it_back() {
+        for (typed, sends) in [("/mod", false), ("/cle", true)] {
+            let mut s = comet();
+            type_focused(&mut s, "fix the login");
+            s.drafts.edit("t").set_caret(0);
+            s.drafts.edit("t").insert(typed);
+            s.pick_suggestion("t", 0);
+            assert_eq!(s.drafts.text("t"), "fix the login", "{typed}");
+            assert_eq!(s.sent().iter().any(|m| m["type"] == "thread.clear"), sends);
+            undo(&mut s);
+            assert_eq!(s.drafts.text("t"), format!("{typed}fix the login"));
+        }
+    }
+
+    #[test]
     fn skills_list_only_for_an_agent_that_runs_them_from_a_slash() {
         let mut s = comet();
         let messages = serde_json::json!([
@@ -1352,7 +1374,7 @@ mod tests {
         }
         type_focused(&mut s, "check this with /");
         let names: Vec<String> = s.suggestions("t").iter().map(|x| suggestion_name(x).to_owned()).collect();
-        assert_eq!(names, ["review"], "only the agent's commands, since Comet's own replace the draft");
+        assert_eq!(names, ["review"], "only the agent's commands, since Enter here is for sending");
         s.pick_suggestion("t", 0);
         assert_eq!(s.drafts.text("t"), "check this with /review ");
     }
