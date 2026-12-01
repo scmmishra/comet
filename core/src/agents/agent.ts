@@ -131,6 +131,11 @@ export interface AgentSession {
   steer?(text: string, images?: readonly ImageAttachment[]): void
   /** Whether the running turn refused a message sent into it. The window queues the next ones, in the order they came. */
   readonly refusesSteers?: boolean
+  /**
+   * As a turn ends, whether the agent may start another by itself at once, such as for a subagent that reported
+   * too late for the turn to use. Resolves once that turn has started, or once none comes, which it bounds.
+   */
+  owedTurn?(): Promise<void> | undefined
   /** Asks the turn to stop. A turn that has not stopped in time is reported as unresponsive. */
   interrupt(): Promise<void>
   /** Ends a turn that did not stop when asked, as stopped. Says whether there was a stop to force. */

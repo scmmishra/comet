@@ -1,8 +1,10 @@
-import { expect, test } from "bun:test"
+import { expect, jest, test } from "bun:test"
 import type { CanUseTool, Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 import type { RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
 import type { SessionOptions } from "../agent"
 import { until } from "../../test-support"
+import { startTask } from "../tasks"
+import { WAKE_LIMIT_MS } from "./owed-turn"
 import { ClaudeSession } from "./session"
 
 // The session looks for Claude Code before it starts a query. The fake query never runs it.
@@ -662,4 +664,99 @@ test("a session that leaves no transcript keeps its process, since nothing could
   await until(() => !s.session.busy)
   await pastIdle()
   expect(running.closed).toBe(false)
+})
+
+/** A task handed to Claude, whose subagent runs in the background. What the task ends with, once it has. */
+async function taskWithSubagent(schema?: Record<string, unknown>) {
+  let running!: FakeQuery
+  const run = ({ options }: { options?: Options }) => (running = new FakeQuery(options ?? {})) as unknown as Query
+  const open = (dir: string, emit: (event: ThreadEvent) => void, options: SessionOptions) => new ClaudeSession(dir, emit, { ...options, onRateLimit: () => {}, compactIdle: () => false }, run as never)
+  const task = startTask({ open }, DIR, { settings: SETTINGS, ...(schema ? { outputSchema: schema } : {}) }, "Explore it.", { request: () => {} })
+  let ended: string | undefined
+  void task.done.then((outcome) => (ended = outcome.status === "completed" ? outcome.answer : outcome.status))
+  await until(() => running !== undefined)
+  const push = (...messages: object[]) => messages.forEach((message) => running.push({ session_id: "s1", ...message }))
+  push({ type: "system", subtype: "task_started", task_id: "t1", task_type: "local_agent", description: "Explore", uuid: "ts" })
+  return { task, running, push, ended: () => ended }
+}
+
+/** What Claude Code sent, recorded from 2.1.333. */
+const said = (uuid: string, text: string) => ({ type: "assistant", uuid, parent_tool_use_id: null, message: { content: [{ type: "text", text }] } })
+const toolResult = { type: "user", uuid: "tr", parent_tool_use_id: null, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "call", content: "ok" }] } }
+const reported = { type: "system", subtype: "task_notification", task_id: "t1", status: "completed", summary: "Found it", uuid: "tn" }
+const idle = { type: "system", subtype: "session_state_changed", state: "idle", uuid: "st" }
+const woken = { type: "system", subtype: "init", uuid: "i2", model: "claude-haiku-5-5" }
+
+test("a task whose subagent reports while the last text is written waits for the turn that uses the report", async () => {
+  const s = await taskWithSubagent()
+  expect(s.running.options.env).toMatchObject({ CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1", PATH: process.env.PATH })
+  s.push(toolResult, reported, said("a1", "The subagent still runs."), result("r1"))
+  await Bun.sleep(30)
+  expect(s.ended()).toBeUndefined()
+  s.push(woken, said("a2", "It found three callers."), result("r2", { origin: { kind: "task-notification" } }))
+  await Bun.sleep(30)
+  // Another report may have come as that turn ended, so it waits for Claude Code to say that it rests.
+  expect(s.ended()).toBeUndefined()
+  s.push(idle)
+  await until(() => s.ended() !== undefined)
+  expect(s.ended()).toBe("It found three callers.")
+  expect(s.running.closed).toBe(true)
+})
+
+test("a task whose subagent reported before a tool's result ends with its turn, since that turn read the report", async () => {
+  const s = await taskWithSubagent()
+  s.push(reported, toolResult, said("a1", "Three callers."), result("r1"))
+  await until(() => s.ended() !== undefined)
+  expect(s.ended()).toBe("Three callers.")
+})
+
+test("a task with a schema does not take its last tool result, which is its output's, as a sign that the report was read", async () => {
+  const s = await taskWithSubagent({ type: "object" })
+  s.push(reported, toolResult, said("a1", "Draft."), result("r1"))
+  await Bun.sleep(30)
+  expect(s.ended()).toBeUndefined()
+  s.push(idle)
+  await until(() => s.ended() === "Draft.")
+})
+
+test("a task whose subagent's report starts no turn ends once Claude Code rests, or once the wait is over", async () => {
+  const rested = await taskWithSubagent()
+  rested.push(reported, said("a1", "Done."), result("r1"), idle)
+  await until(() => rested.ended() === "Done.")
+
+  const silent = await taskWithSubagent()
+  jest.useFakeTimers()
+  try {
+    silent.push(reported, said("a1", "Done."), result("r1"))
+    for (let i = 0; i < 50; i++) await Promise.resolve()
+    jest.advanceTimersByTime(WAKE_LIMIT_MS - 1)
+    for (let i = 0; i < 50; i++) await Promise.resolve()
+    expect(silent.ended()).toBeUndefined()
+    jest.advanceTimersByTime(1)
+    for (let i = 0; i < 50; i++) await Promise.resolve()
+    expect(silent.ended()).toBe("Done.")
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test("a task that waits for a turn ends at once when it is stopped, and when Claude Code exits", async () => {
+  const stopped = await taskWithSubagent()
+  stopped.push(reported, said("a1", "Done."), result("r1"))
+  await Bun.sleep(30)
+  stopped.task.stop()
+  await until(() => stopped.ended() === "stopped")
+
+  const exited = await taskWithSubagent()
+  exited.push(reported, said("a1", "Done."), result("r1"))
+  await Bun.sleep(30)
+  expect(exited.ended()).toBeUndefined()
+  exited.running.end()
+  await until(() => exited.ended() === "Done.")
+})
+
+test("a task ends with its turn whatever a background command reports", async () => {
+  const s = await taskWithSubagent()
+  s.push({ type: "system", subtype: "task_started", task_id: "b1", task_type: "local_bash", description: "sleep", uuid: "ts2" }, reported, toolResult, { ...reported, task_id: "b1" }, said("a1", "Done."), result("r1"))
+  await until(() => s.ended() === "Done.")
 })

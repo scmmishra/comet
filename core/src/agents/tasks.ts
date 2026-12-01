@@ -55,13 +55,20 @@ export function startTask(agent: Pick<Agent, "open">, dir: string, run: Pick<Ses
     session.close()
     resolve(outcomeOf([...items.values()], stopped))
   }
+  /** A subagent may end just before the turn it starts, so the task ends only when a turn does, and no other follows at once. */
+  const turnEnded = () => {
+    if (stopping || failed) return finish(stopping)
+    if (runningSubagents.size) return
+    const owed = session.owedTurn?.()
+    if (!owed) return finish()
+    void owed.then(() => session.busy || finish())
+  }
   const showItems = () => watch.items?.([...items.values()])
   const emit = (event: ThreadEvent) => {
     if (ended) return
     if (event.kind === "status") {
       if (event.busy) failed = false
-      // A subagent may end just before the turn it starts, so the task ends only when a turn does.
-      if (!event.busy && (stopping || failed || !runningSubagents.size)) finish(stopping)
+      if (!event.busy) turnEnded()
       return
     }
     if (event.kind === "subagent") {

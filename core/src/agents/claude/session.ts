@@ -10,6 +10,7 @@ import { conversationLost, errorItem, forcedStop, userItem } from "../turn-items
 import { readContext } from "./context"
 import { sdkEffort, sdkModel } from "./models"
 import { BackgroundTasks } from "./background-tasks"
+import { OwedTurn, REPORT_STATE } from "./owed-turn"
 import { claudeCodePath } from "./executable"
 import { Subagents } from "./subagents"
 import { ASK_USER_QUESTION, keptApprovals, permissionItem, permissionResult, questionItem, questionResult } from "./requests"
@@ -85,6 +86,8 @@ export class ClaudeSession implements AgentSession {
   private mapper: ThreadMapper
   private subagents: Subagents
   private backgroundTasks: BackgroundTasks
+  /** The turn Claude Code starts right after one that ended without a subagent's report. */
+  private readonly owed: OwedTurn
   private requests: Requests<PermissionResult, ClaudeRequest>
   private sessionId?: string
   /** The stop the user asked for, while its turn winds down, until its result arrives. */
@@ -130,6 +133,7 @@ export class ClaudeSession implements AgentSession {
     this.requests = new Requests(emit)
     this.subagents = new Subagents(dir, emit)
     this.backgroundTasks = new BackgroundTasks(emit)
+    this.owed = new OwedTurn(!!options.outputSchema)
   }
 
   async configure(settings: RunSettings) {
@@ -139,6 +143,11 @@ export class ClaudeSession implements AgentSession {
     // null drops a flag, so the model's default effort, or standard speed, applies again.
     await this.query.applyFlagSettings({ effortLevel: settings.effort ? sdkEffort(settings.effort) : null, fastMode: settings.fast || null })
     await this.query.setPermissionMode(settings.permissionMode)
+  }
+
+  /** See `AgentSession`. Only a task asks, and its session is ephemeral, so only such a session has Claude Code report its state. */
+  owedTurn() {
+    return this.owed.wait()
   }
 
   get busy() {
@@ -277,7 +286,7 @@ export class ClaudeSession implements AgentSession {
         // Full access needs this at start. Passing it always lets a thread switch to Full access later.
         // It allows the mode and does not set it.
         allowDangerouslySkipPermissions: true,
-        ...(this.options.ephemeral ? { persistSession: false } : {}),
+        ...(this.options.ephemeral ? { persistSession: false, env: { ...process.env, ...REPORT_STATE } } : {}),
         ...(this.options.outputSchema ? { outputFormat: { type: "json_schema", schema: { ...this.options.outputSchema } } } : {}),
         ...(this.sessionId ? { resume: this.sessionId } : {}),
         ...(this.sessionId && this.resumeAt ? { resumeSessionAt: this.resumeAt } : {}),
@@ -311,6 +320,7 @@ export class ClaudeSession implements AgentSession {
         this.followWorktree(message)
         this.subagents.handle(message)
         this.backgroundTasks.handle(message)
+        this.owed.handle(message)
         const steer = message.type === "result" ? this.takeSteer(message) : undefined
         if (steer === "cut") {
           const reply = message.type === "result" && message.terminal_reason === "aborted_streaming" ? this.mapper.interruptedReply(Date.now()) : undefined
@@ -523,6 +533,7 @@ export class ClaudeSession implements AgentSession {
   private endWork() {
     this.subagents.stopRunning()
     this.backgroundTasks.clear()
+    this.owed.settle()
   }
 
   private async reportContext(running: Query) {
