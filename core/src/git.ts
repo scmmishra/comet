@@ -25,6 +25,8 @@ export interface GitOptions {
   readonly input?: string
   /** How long git may run. */
   readonly timeoutMs?: number
+  /** Gets what git printed as errors and warnings, also when git succeeds. */
+  readonly onErrors?: (text: string) => void
 }
 
 /** Git ran and failed. `code` is its exit code. */
@@ -56,6 +58,7 @@ export async function git(dir: string, args: readonly string[], options: GitOpti
   await Promise.race([Promise.all([output.done, errors.done]), Bun.sleep(PIPE_GRACE_MS)])
   output.stop()
   errors.stop()
+  options.onErrors?.(errors.text())
   if (output.overflowed) {
     if (options.overflow !== "truncate") throw new Error(`git ${command} printed more than ${options.maxBytes} bytes.`)
     return output.text() + TRUNCATED

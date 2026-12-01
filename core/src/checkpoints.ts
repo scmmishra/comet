@@ -1,7 +1,7 @@
 import type { FileChange } from "@comet/protocol"
-import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync, utimesSync } from "node:fs"
+import { accessSync, constants, copyFileSync, existsSync, mkdtempSync, rmSync, statSync, utimesSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { isAbsolute, join } from "node:path"
+import { dirname, isAbsolute, join } from "node:path"
 import { instanceName } from "./data-files"
 import { git, GitError } from "./git"
 
@@ -37,6 +37,11 @@ const STATUS_OF: Readonly<Record<string, FileChange["status"]>> = { A: "added", 
 
 /** How Git diffs two trees for Comet: renames found, and no external diff tools or text conversion. */
 const DIFF_FLAGS = ["-M", "--no-ext-diff", "--no-textconv", "--submodule=short"]
+
+/** Keeps Git's warnings in the words `NOT_READ` looks for. */
+const PLAIN_WORDS = { LC_ALL: "C" }
+/** How Git warns of a folder it could not list or look into, or of a file it could not look at. */
+const NOT_READ = /^(?:warning: could not open directory '(.*)\/'|warning: unable to access '(.*)\/\.gitignore'|(?!warning: |error: |fatal: )(.+)): Permission denied$/gm
 
 /** The exit code of a `git add --ignore-errors` that left files out. */
 const LEFT_FILES_OUT = 1
@@ -109,20 +114,46 @@ async function withIndexCopy<T>(dir: string, original: string, work: (env: Recor
  */
 async function addAll(dir: string, env: Record<string, string>): Promise<string[]> {
   // With safecrlf, Git refuses a file whose line endings it would change. A snapshot changes no file.
-  const add = (...flags: string[]) => git(dir, ["-c", "core.safecrlf=false", "add", "-A", ...flags, "--", "."], { env })
+  let warnings = ""
+  const add = (flags: string[], without: readonly string[]) => git(dir, ["-c", "core.safecrlf=false", "add", "-A", ...flags, "--", ...comparable(without)], { env: { ...env, ...PLAIN_WORDS }, onErrors: (text) => (warnings = text) })
   try {
-    await add()
-    return []
+    await add([], [])
+    return await unreadableFolders(dir, warnings)
   } catch (error) {
     // A git that ran out of time would only do so again.
     if (!(error instanceof GitError)) throw error
   }
-  await add("--ignore-errors").catch((error) => {
+  // Git gives up at a folder it can list and not look into, whatever the flags.
+  const folders = await unreadableFolders(dir, warnings)
+  await add(["--ignore-errors"], folders).catch((error) => {
     if (!(error instanceof GitError) || error.code !== LEFT_FILES_OUT) throw error
   })
   // What still differs from the index, or is not in it, is what the add left out. Git lists a repo with a slash.
   const left = await git(dir, ["ls-files", "-z", "--full-name", "--modified", "--others", "--exclude-standard"], { env })
-  return [...new Set(left.split("\0").filter(Boolean).map((path) => path.replace(/\/$/, "")))]
+  return [...new Set([...left.split("\0").filter(Boolean).map((path) => path.replace(/\/$/, "")), ...folders])]
+}
+
+/**
+ * The folders Git warned that it could not read, from the repo's root. Git passes over such a folder and
+ * succeeds. What is in it then reads as it is in the user's index, so a new file would look deleted and an
+ * edit undone.
+ */
+async function unreadableFolders(dir: string, warnings: string): Promise<string[]> {
+  const named = [...warnings.matchAll(NOT_READ)].map(([, listed, entered, path]) => listed ?? entered ?? dirname(path!))
+  if (!named.length) return []
+  const root = (await git(dir, ["rev-parse", "--show-toplevel"])).replace(/\n$/, "")
+  // Git names a file it cannot read the same way, and a name with a newline reads as another. So each folder is checked.
+  return [...new Set(named)].filter((folder) => folder !== "." && existsSync(join(root, folder)) && !readable(join(root, folder)))
+}
+
+/** Whether a folder can be listed and what is in it can be read. */
+function readable(folder: string): boolean {
+  try {
+    accessSync(folder, constants.R_OK | constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -302,10 +333,13 @@ export async function uncommittedCounts(dir: string): Promise<{ files: number; a
 export async function uncommittedWork(root: string): Promise<{ files: number; ignored: boolean }> {
   const index = await userIndex(root)
   if (index === undefined) throw new Error(`Git has no working tree at ${root}.`)
+  let warnings = ""
   const listed = await withIndexCopy(root, index, (env) =>
     // With renames off, each file is one entry.
-    git(root, ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none"], { env }),
+    git(root, ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none"], { env: { ...env, ...PLAIN_WORDS }, onErrors: (text) => (warnings = text) }),
   )
+  const [hidden] = await unreadableFolders(root, warnings)
+  if (hidden) throw new Error(`Git cannot read ${hidden}.`)
   const entries = listed.split("\0").filter(Boolean)
   const files = entries.filter((entry) => !entry.startsWith("!!")).length
   return { files, ignored: files < entries.length }

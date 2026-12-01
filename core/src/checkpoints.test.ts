@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { chmodSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { branchBase, capture, captureWithin, changesSince, checkpointChanges, headTree, releaseCheckpoints, snapshot, uncommittedCounts } from "./checkpoints"
+import { branchBase, capture, captureWithin, changesSince, checkpointChanges, headTree, releaseCheckpoints, snapshot, uncommittedCounts, uncommittedWork } from "./checkpoints"
 import { gitRepo, tempFolder } from "./test-support"
 
 test("reports what changed since a snapshot, new and deleted files included", async () => {
@@ -410,4 +410,26 @@ test("a snapshot that Git fails in a repo says why, so it never reads as no chan
   const plain = tempFolder("plain")
   expect(await changesSince(plain, headTree)).toEqual([])
   expect(await uncommittedCounts(plain)).toBeUndefined()
+})
+
+test("leaves out a folder that became unreadable, whose new files are not deleted and whose edits are not undone", async () => {
+  for (const mode of [0o000, 0o444, 0o111]) {
+    const repo = gitRepo({ "app/a.txt": "one\n", "app/in/kept.txt": "one\n", "app/in/edited.txt": "one\n" })
+    const [project, folder] = [join(repo.dir, "app"), join(repo.dir, "app", "in")]
+    repo.write("app/in/new.txt", "new\n")
+    repo.write("app/in/edited.txt", "two\n")
+    const from = (await capture(project))!
+    repo.write("app/a.txt", "two\n")
+    chmodSync(folder, mode)
+    try {
+      const to = (await capture(project))!
+      expect([mode, (await checkpointChanges(project, from, to)).map((change) => change.path)]).toEqual([mode, ["app/a.txt"]])
+      expect((await changesSince(project, headTree)).map((change) => change.path)).toEqual(["app/a.txt"])
+      await expect(uncommittedWork(repo.dir)).rejects.toThrow("app/in")
+    } finally {
+      chmodSync(folder, 0o755)
+    }
+    const after = (await capture(project))!
+    expect((await checkpointChanges(project, from, after)).map((change) => change.path)).toEqual(["app/a.txt"])
+  }
 })
