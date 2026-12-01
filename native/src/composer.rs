@@ -1120,15 +1120,13 @@ mod tests {
 
     #[test]
     fn words_that_join_a_message_are_one_step_to_undo_and_leave_the_caret_in_what_was_typed() {
-        let joins: [(fn(&mut Drafts), &str, usize); 2] =
-            [(|d| d.put_before("t", "back", &[]), "back\n\ntyped", 8), (|d| d.put_after("t", "edit", &[]), "typed\n\nedit", 11)];
-        for (join, joined, caret) in joins {
+        for (before, joined, caret) in [(true, "words\n\ntyped", 9), (false, "typed\n\nwords", 12)] {
             let mut s = comet();
             for letter in ["t", "y", "ped"] {
                 s.drafts.edit("t").insert(letter);
             }
             s.drafts.edit("t").set_caret(2);
-            join(&mut s.drafts);
+            if before { s.drafts.put_before("t", "words", &[]) } else { s.drafts.put_after("t", "words", &[]) }
             let edit = s.drafts.edit("t");
             assert_eq!((edit.text.as_str(), edit.range()), (joined, (caret, caret)));
             undo(&mut s);
