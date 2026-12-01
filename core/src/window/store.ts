@@ -146,7 +146,7 @@ export class Store {
 function threadNews(tabId: string, before: TabThread, thread: TabThread): CoreMessage[] {
   const news: CoreMessage[] = []
   if (thread.branch !== before.branch) news.push({ type: "thread.branch", tabId, ...(thread.branch ? { branch: thread.branch } : {}) })
-  if (thread.queue !== before.queue || !!thread.queueHeld !== !!before.queueHeld) news.push({ type: "queue", tabId, messages: thread.queue ?? [], held: !!thread.queueHeld })
+  if (thread.queue !== before.queue || !!thread.queueHeld !== !!before.queueHeld) news.push({ type: "queue", tabId, messages: (thread.queue ?? []).map(({ newWorktree: _, ...message }) => message), held: !!thread.queueHeld })
   if (thread.sessionId !== before.sessionId || thread.agent !== before.agent) news.push({ type: "thread.session", tabId, ...(thread.sessionId ? { sessionId: thread.sessionId, ...(thread.agent ? { agent: thread.agent } : {}) } : {}) })
   return news
 }

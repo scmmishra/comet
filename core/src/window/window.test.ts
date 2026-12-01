@@ -822,17 +822,176 @@ test("holds what else a tab is asked for while its worktree is made, and makes o
   expect(repo.git("branch", "--list", "comet/*").split("\n")).toHaveLength(1)
 })
 
-test("gives a message back when the tab closed while its worktree was made, and keeps the worktree", async () => {
+test("keeps a message with its tab when the tab closed while its worktree was made, and keeps the worktree", async () => {
   const { repo, agent, window, sent } = openInRepo()
   const replies: CoreMessage[] = []
   const asked = failure(dispatch(window.handlers, { type: "session.send", tabId: "a", text: "Add tests", newWorktree: true }, (reply) => replies.push(reply)))
   await saveTabs(window, [], "a")
   expect(await asked).toContain("left the tab first")
-  expect(replies).toEqual([{ type: "session.unsent", tabId: "a", text: "Add tests", images: [], newWorktree: false }])
+  // The app hears that the tab waits no more. The message comes back with its tab, so it comes back once.
+  expect(replies).toEqual([{ type: "session.unsent", tabId: "a", text: "", images: [], newWorktree: false }])
+  expect(window.store.saved.closed[0]!.thread).toMatchObject({ queue: [{ text: "Add tests", newWorktree: true }], queueHeld: true })
   expect(sent.some((message) => message.type === "tab.moved")).toBe(false)
   expect(repo.git("worktree", "list")).toContain("add-tests")
   expect(agent.calls).toEqual([])
   expect(window.store.saved.threads).toEqual({})
+})
+
+/** The window as Comet finds it when it starts again: what is saved, with the turns and waits of the last run gone. */
+const restarted = () => openWithAgents(saved())
+const image = { mediaType: "image/png", data: "iVBORw==" } as const
+const askWorktree = (window: Window, text: string, reply: (message: CoreMessage) => void = () => {}) => failure(dispatch(window.handlers, { type: "session.send", tabId: "a", text, images: [image], newWorktree: true }, reply))
+const worktrees = (repo: { git: (...args: string[]) => string }) => repo.git("branch", "--list", "comet/*").split("\n").filter(Boolean).length
+
+test("a first message shows in the queue and is saved while its worktree is made, and leaves as it goes out", async () => {
+  const { agent, window, sent } = openInRepo()
+  const asked = askWorktree(window, "Add tests")
+  expect(sent).toContainEqual({ type: "queue", tabId: "a", messages: [{ id: expect.any(String), text: "Add tests", images: [image] }], held: false })
+  expect(saved().threads.a.queue).toMatchObject([{ text: "Add tests", images: [image], newWorktree: true }])
+  // Send now does nothing while the message is on its way.
+  await ask(window, { type: "queue.send", tabId: "a", id: saved().threads.a.queue[0].id })
+  expect(await asked).toBeUndefined()
+  expect(agent.calls).toEqual(["send Add tests"])
+  expect(sent.filter((message) => message.type === "queue").at(-1)).toMatchObject({ messages: [], held: false })
+})
+
+test("a message whose worktree cannot be made comes back once, and what waits behind it still wants the worktree", async () => {
+  const { repo, agent, window } = openInRepo()
+  postCheckout(repo, "rm a.txt; exit 1")
+  const replies: CoreMessage[] = []
+  const asked = askWorktree(window, "Add tests", (reply) => replies.push(reply))
+  await send(window, "a", "And docs")
+  expect(await asked).toContain("The worktree stays at")
+  expect(replies).toEqual([{ type: "session.unsent", tabId: "a", text: "Add tests", images: [image], newWorktree: true }])
+  expect(window.store.thread("a")).toMatchObject({ queue: [{ text: "And docs" }], queueHeld: true })
+  rmSync(join(repo.dir, ".git", "hooks", "post-checkout"))
+  await ask(window, { type: "queue.resume", tabId: "a" })
+  await until(() => agent.calls.includes("send And docs"))
+  expect(basename(agent.sessions[0]!.dir)).toBe("and-docs")
+})
+
+test("removing a message while its worktree is made cancels it, frees the tab at once, and keeps the worktree", async () => {
+  const { repo, agent, window, sent } = openInRepo()
+  const replies: CoreMessage[] = []
+  const asked = askWorktree(window, "Add tests", (reply) => replies.push(reply))
+  const removed = await ask(window, { type: "queue.remove", tabId: "a", id: saved().threads.a.queue[0].id })
+  expect(removed).toEqual([{ type: "session.unsent", tabId: "a", text: "", images: [], newWorktree: true }])
+  // The tab waits for nothing, so the message the user sends instead gets a worktree of its own.
+  expect(await askWorktree(window, "Add docs")).toBeUndefined()
+  expect(await asked).toMatch(/you removed it. The worktree made for it stays, at .*add-tests/)
+  expect(replies).toEqual([])
+  expect(agent.calls).toEqual(["send Add docs"])
+  expect(basename(agent.sessions[0]!.dir)).toBe("add-docs")
+  expect(worktrees(repo)).toBe(2)
+  expect(sent.filter((message) => message.type === "tab.moved")).toHaveLength(1)
+  expect(window.store.thread("a")).toMatchObject({ queue: [], queueHeld: false })
+})
+
+test("a message removed while its worktree is made lets the one behind it go, in a worktree of its own", async () => {
+  const { agent, window } = openInRepo()
+  const asked = askWorktree(window, "Add tests")
+  await send(window, "a", "And docs")
+  await send(window, "a", "And types")
+  await ask(window, { type: "queue.remove", tabId: "a", id: saved().threads.a.queue[0].id })
+  await asked
+  await until(() => agent.calls.length > 0)
+  expect(agent.calls).toEqual(["send And docs"])
+  expect(basename(agent.sessions[0]!.dir)).toBe("and-docs")
+  expect(window.store.thread("a")).toMatchObject({ queue: [{ text: "And types" }], queueHeld: false })
+  expect(window.store.thread("a").queue![0]).not.toHaveProperty("newWorktree")
+})
+
+test("removing a message behind the one whose worktree is made leaves the tab waiting for that one", async () => {
+  const { agent, window } = openInRepo()
+  const asked = askWorktree(window, "Add tests")
+  await send(window, "a", "And docs")
+  expect(await ask(window, { type: "queue.remove", tabId: "a", id: saved().threads.a.queue[1].id })).toEqual([])
+  expect(await asked).toBeUndefined()
+  expect(agent.calls).toEqual(["send Add tests"])
+})
+
+test("a message removed once its tab is in the worktree does not go out, and the one behind it does", async () => {
+  const { repo, agent, window } = openInRepo()
+  const letGo = holdBaseline()
+  const asked = askWorktree(window, "Add tests")
+  await until(() => window.store.tab("a").project !== repo.dir)
+  await send(window, "a", "And docs")
+  expect(await ask(window, { type: "queue.remove", tabId: "a", id: saved().threads.a.queue[0].id })).toEqual([])
+  await letGo()
+  expect(await asked).toBeUndefined()
+  await until(() => agent.calls.length > 0)
+  expect(agent.calls).toEqual(["send And docs"])
+  expect(basename(agent.sessions[0]!.dir)).toBe("add-tests")
+})
+
+test("a first message whose worktree was being made when Comet quit waits, and Resume makes the worktree", async () => {
+  const { repo, agent, window } = openInRepo()
+  const asked = askWorktree(window, "Add tests")
+  await send(window, "a", "And docs")
+  window.stop()
+  // Git may finish before the process ends, and what it answers then must not take the message off the queue.
+  await asked
+  expect(agent.calls).toEqual([])
+  const next = restarted()
+  expect(next.window.store.threadFacts("a")).toContainEqual({ type: "queue", tabId: "a", messages: [expect.objectContaining({ text: "Add tests", images: [image] }), expect.objectContaining({ text: "And docs" })], held: true })
+  await ask(next.window, { type: "queue.resume", tabId: "a" })
+  await until(() => next.claude.calls.length > 0)
+  expect(next.claude.calls).toEqual(["send Add tests"])
+  expect(next.claude.sessions[0]!.dir).toContain(join("worktrees", basename(repo.dir)))
+  next.claude.sessions[0]!.finish()
+  await until(() => next.claude.calls.includes("send And docs"))
+  expect(next.claude.sessions).toHaveLength(1)
+})
+
+test("a message that was to start in a new worktree goes out in no other folder, and stays queued", async () => {
+  const { repo, window } = openInRepo()
+  const asked = askWorktree(window, "Add tests")
+  window.stop()
+  await asked
+  const next = restarted()
+  await send(next.window, "a", "Plain")
+  const { id } = next.window.store.thread("a").queue![0]!
+  expect(await failure(ask(next.window, { type: "queue.send", tabId: "a", id }))).toContain("has already started")
+  next.claude.sessions[0]!.finish()
+  await settled(next.window, "a")
+  expect(await failure(ask(next.window, { type: "queue.send", tabId: "a", id }))).toContain("has already started")
+  await ask(next.window, { type: "queue.resume", tabId: "a" })
+  await until(() => next.sent.some((message) => message.type === "error" && !!message.detail?.includes("has already started")))
+  expect(next.claude.calls).toEqual(["send Plain"])
+  expect(next.window.store.thread("a")).toMatchObject({ queue: [{ id, text: "Add tests" }], queueHeld: true })
+  // A thread that starts over may start in the worktree.
+  await ask(next.window, { type: "thread.clear", tabId: "a" })
+  await ask(next.window, { type: "queue.send", tabId: "a", id })
+  expect(next.claude.sessions[1]!.dir).not.toBe(repo.dir)
+})
+
+test("a message that waits for its worktree stays, held, in a tab that comes back, is cleared or takes a past thread", async () => {
+  const takes: ((window: Window, project: string) => Promise<unknown>)[] = [
+    (window) => ask(window, { type: "thread.clear", tabId: "a" }),
+    (window) => ask(window, { type: "thread.resume", tabId: "a", agent: "claude", threadId: "c1" }),
+    (window, project) => saveTabs(window, [], "").then(() => saveTabs(window, [tab("a", project)], "a")),
+  ]
+  for (const take of takes) {
+    const { repo, agent, window } = openInRepo()
+    const replies: CoreMessage[] = []
+    const asked = askWorktree(window, "Add tests", (reply) => replies.push(reply))
+    await take(window, repo.dir)
+    expect(await asked).toContain("left the tab first")
+    expect(replies).toEqual([{ type: "session.unsent", tabId: "a", text: "", images: [], newWorktree: false }])
+    expect(window.store.thread("a")).toMatchObject({ queue: [{ text: "Add tests", images: [image], newWorktree: true }], queueHeld: true })
+    expect(agent.calls).toEqual([])
+  }
+})
+
+test("taking a message that waits for a worktree back to edit keeps the worktree choice", async () => {
+  const { window } = openInRepo()
+  const asked = askWorktree(window, "Add tests")
+  window.stop()
+  await asked
+  const next = restarted()
+  const removed = await ask(next.window, { type: "queue.remove", tabId: "a", id: next.window.store.thread("a").queue![0]!.id })
+  expect(removed).toEqual([{ type: "session.unsent", tabId: "a", text: "", images: [], newWorktree: true }])
+  expect(next.window.store.thread("a")).toMatchObject({ queue: [], queueHeld: false })
 })
 
 test("a tab stays in its folder from the moment its first message is on its way", async () => {

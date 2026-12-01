@@ -48,11 +48,27 @@ interface Message {
   readonly text: string
   readonly images?: readonly ImageAttachment[]
   readonly id?: string
+  /** Whether its thread first gets a worktree of its own. */
+  readonly newWorktree?: boolean
 }
 
-/** Why a message did not reach its agent, so the user gets it back. `cause` is what the user is told. */
+/** A message about to go out. */
+interface Starting extends Message {
+  /** Whether the thread's worktree is still to be made. */
+  newWorktree?: boolean
+  /** Set once the user took the message off the queue. */
+  removed?: boolean
+}
+
+/**
+ * Why a message did not reach its agent, so the user gets it back. `cause` is what the user is told. With
+ * `settled`, there is nothing to give back: the message still waits in its queue, or the user removed it.
+ */
 class Unsent extends Error {
-  constructor(override readonly cause: unknown) {
+  constructor(
+    override readonly cause: unknown,
+    readonly settled?: "waits" | "removed",
+  ) {
     super(errorMessage(cause))
   }
 }
@@ -91,7 +107,7 @@ export class Sessions {
    * messages wait for. What is sent meanwhile is queued. Whatever ends or replaces the thread takes the entry
    * away, and the message then does not go out.
    */
-  private readonly starting = new Map<string, Message>()
+  private readonly starting = new Map<string, Starting>()
 
   readonly handlers: Handlers<SessionMessage> = {
     "tab.move": ({ tabId, project }) => this.move(tabId, project),
@@ -99,7 +115,7 @@ export class Sessions {
     "session.interrupt": ({ tabId }) => this.interrupt(tabId),
     "session.forceStop": ({ tabId }) => this.forceStop(tabId),
     "queue.send": ({ tabId, id }) => this.sendQueued(tabId, id),
-    "queue.remove": ({ tabId, id }) => this.queue.remove(tabId, id),
+    "queue.remove": ({ tabId, id }, reply) => this.removeQueued(tabId, id, reply),
     "queue.resume": ({ tabId }) => {
       this.queue.release(tabId)
       this.sendNextQueued(tabId)
@@ -121,10 +137,13 @@ export class Sessions {
   private async sendTyped(tabId: string, message: Message, { followUp, newWorktree }: { followUp?: FollowUp; newWorktree: boolean }, reply: Send) {
     const images = message.images ?? []
     const before = this.store.findTab(tabId)?.project
-    const giveBack = (why: unknown) => {
+    const giveBack = (why: unknown, settled?: Unsent["settled"]) => {
+      // Its removal has told the app.
+      if (settled === "removed") throw why
       // A tab that has moved is in its worktree. Sending again must not make another.
-      const again = newWorktree && this.store.findTab(tabId)?.project === before
-      reply({ type: "session.unsent", tabId, text: message.text, images, newWorktree: again })
+      const again = newWorktree && !settled && this.store.findTab(tabId)?.project === before
+      // The app waits for the worktree until it hears, so it is told even when the message stays in the queue.
+      if (!settled || newWorktree) reply({ type: "session.unsent", tabId, text: settled ? "" : message.text, images: settled ? [] : images, newWorktree: again })
       throw why
     }
     try {
@@ -134,57 +153,71 @@ export class Sessions {
       giveBack(error)
     }
     await this.send(tabId, message, followUp, newWorktree).catch((error) => {
-      if (error instanceof Unsent) giveBack(error.cause)
+      if (error instanceof Unsent) giveBack(error.cause, error.settled)
       throw error
     })
   }
 
-  /** Sends a message in a tab: into the running turn, into the queue while it must wait, or as a turn of its own. */
+  /**
+   * Sends a message in a tab: into the running turn, into the queue while it must wait, or as a turn of its own.
+   * A message whose worktree is to be made waits in the queue too, since that takes minutes in a repo with a slow hook.
+   */
   private async send(tabId: string, message: Message, followUp: FollowUp = "steer", newWorktree = false) {
     const running = this.sessions.get(tabId)?.session
     // An agent or a turn that takes no message mid-turn queues it, whatever the user chose.
     if (running?.busy && followUpFor(message.text, followUp) === "steer" && this.steers(tabId, running)) return running.steer!(message.text, message.images)
-    if (running?.busy || this.starting.has(tabId)) return this.queue.add(tabId, message.text, message.images ?? [])
-    await this.start(tabId, message, newWorktree ? (current) => this.moveIntoWorktree(tabId, message.text, current) : undefined)
+    if (running?.busy || this.starting.has(tabId)) return this.queue.add(tabId, message.text, message.images ?? [], !!this.starting.get(tabId)?.newWorktree)
+    if (!newWorktree) return this.start(tabId, message)
+    const queued = this.queue.addFirst(tabId, message.text, message.images ?? [])
+    await this.start(tabId, queued).catch((error) => {
+      if (error instanceof Unsent && !error.settled) this.queue.remove(tabId, queued.id)
+      throw error
+    })
   }
 
   /**
-   * Starts a turn with a message, once `prepare` is done and the thread has the checkpoint its turns are
+   * Starts a turn with a message, once its worktree is made and the thread has the checkpoint its turns are
    * measured from. The message is for the thread the tab shows now, so it does not go out in another.
    */
-  private async start(tabId: string, message: Message, prepare?: (current: () => boolean) => Promise<void>) {
+  private async start(tabId: string, message: Message) {
     const still = this.store.watch(tabId)
-    const current = () => still() && this.starting.get(tabId) === message
-    this.starting.set(tabId, message)
+    const starting: Starting = { ...message }
+    const current = () => still() && this.starting.get(tabId) === starting
     let handed = false
     try {
       this.store.tab(tabId)
-      if (prepare) await prepare(current)
+      if (starting.newWorktree) this.requireWorktreeAhead(tabId)
+      this.starting.set(tabId, starting)
+      if (starting.newWorktree) await this.moveIntoWorktree(tabId, starting, current)
       const checkpoint = current() ? this.turns.begin(tabId) : undefined
       if (checkpoint) await checkpoint
       if (!current()) throw new ThreadGone()
-      const { id, text, images = [] } = message
-      // The user took the message off the queue meanwhile.
-      if (id && !this.queue.has(tabId, id)) return
+      const { id, text, images = [] } = starting
+      // The user took the message off the queue meanwhile, so what waits behind it goes out.
+      if (id && !this.queue.has(tabId, id)) {
+        this.starting.delete(tabId)
+        return this.sendNextQueued(tabId)
+      }
       // The agent started a turn of its own meanwhile, which the message waits for.
-      if (this.sessions.get(tabId)?.session.busy) return void (id || this.queue.add(tabId, text, images))
+      if (this.sessions.get(tabId)?.session.busy) return void (id || this.queue.add(tabId, text, images, false))
       const { session } = this.live(this.store.tab(tabId))
       handed = true
       session.send(text, images)
       if (id) this.queue.remove(tabId, id)
     } catch (error) {
       // What waited behind the message stays for the user to send.
-      if (still()) this.queue.hold(tabId)
-      throw handed ? error : new Unsent(error)
+      if (still() && !starting.removed) this.queue.hold(tabId)
+      const waits = !current() && !!starting.id && this.queue.keeps(tabId, starting.id)
+      throw handed ? error : new Unsent(error, starting.removed ? "removed" : waits ? "waits" : undefined)
     } finally {
-      if (this.starting.get(tabId) === message) this.starting.delete(tabId)
+      if (this.starting.get(tabId) === starting) this.starting.delete(tabId)
     }
     void this.turns.recordBranch(tabId)
   }
 
   /** Does something to a tab's thread that no message may go out during. What is sent meanwhile waits, then goes out. */
   async pause<T>(tabId: string, work: () => Promise<T>): Promise<T> {
-    const pause: Message = { text: "" }
+    const pause: Starting = { text: "" }
     this.starting.set(tabId, pause)
     try {
       return await work()
@@ -194,13 +227,16 @@ export class Sessions {
     }
   }
 
-  /** Makes a worktree for a thread's first message and puts its tab there. */
-  private async moveIntoWorktree(tabId: string, words: string, current: () => boolean) {
+  /** Makes a worktree for a thread's first message and puts its tab there, with what else waits in it. */
+  private async moveIntoWorktree(tabId: string, message: Starting, current: () => boolean) {
     const hookFailed = (detail: string) => this.hooks.broadcast({ type: "error", message: "The worktree was made, but the repo’s post-checkout hook failed in it", detail })
-    const folder = await createWorktree(this.store.projectOf(tabId), words, hookFailed)
-    if (!current()) throw new Error(`The message was not sent, since its thread left the tab first. The worktree made for it stays, at ${folder}.`)
+    const folder = await createWorktree(this.store.projectOf(tabId), message.text, hookFailed)
+    const why = message.removed ? "you removed it" : "its thread left the tab first"
+    if (!current()) throw new Error(`The message was not sent, since ${why}. The worktree made for it stays, at ${folder}.`)
     this.closeSession(tabId)
     this.store.moveTab(tabId, folder)
+    this.queue.worktreeMade(tabId)
+    message.newWorktree = false
   }
 
   /** Moves a tab whose thread has not started into another folder. A thread's transcript, baseline and Review belong to its folder. */
@@ -213,15 +249,24 @@ export class Sessions {
   /** A thread has a session only once its agent names it, so one whose first message is on its way counts as started too. */
   private requireUnstarted(tabId: string) {
     this.store.tab(tabId)
-    const { sessionId, key } = this.store.thread(tabId)
-    if (key) throw new Error("A plugin's thread stays in the folder its key belongs to.")
-    if (sessionId || this.starting.has(tabId) || this.sessions.get(tabId)?.session.busy) throw new Error("A tab can change its project only before its thread starts.")
+    if (this.store.threadKeyOf(tabId)) throw new Error("A plugin's thread stays in the folder its key belongs to.")
+    if (this.started(tabId) || this.starting.has(tabId)) throw new Error("A tab can change its project only before its thread starts.")
+  }
+
+  /** Refuses a queued message that was to start its thread in a new worktree, when the thread has started where the tab is. */
+  private requireWorktreeAhead(tabId: string) {
+    if (this.started(tabId)) throw new Error("The message was to start a thread in a new worktree, but the tab’s thread has already started. Edit the message to send it here.")
+  }
+
+  private started(tabId: string) {
+    return !!this.store.thread(tabId).sessionId || !!this.sessions.get(tabId)?.session.busy
   }
 
   /** Sends a queued message now. It stays queued while another is about to go out. */
   private async sendQueued(tabId: string, id: string) {
     const queued = this.queue.get(tabId).find((message) => message.id === id)
     if (!queued || this.starting.has(tabId)) return
+    if (queued.newWorktree) this.requireWorktreeAhead(tabId)
     const running = this.sessions.get(tabId)?.session
     if (!running?.busy) return this.start(tabId, queued).catch((error) => Promise.reject(error instanceof Unsent ? error.cause : error))
     // An agent or a turn that takes no message mid-turn keeps it queued until the turn ends.
@@ -229,6 +274,24 @@ export class Sessions {
     // Send now is asked for outright, so even a slash command goes into the running turn.
     running.steer!(queued.text, queued.images)
     this.queue.remove(tabId, id)
+  }
+
+  /**
+   * Takes a message off the queue. One whose worktree is being made does not go out, and the tab stays where it
+   * is. Git finishes the worktree, and it stays, as the user is then told. The app hears at once that the tab
+   * waits for no worktree, and asks for one again with the next message, as when the user edits this one.
+   */
+  private removeQueued(tabId: string, id: string, reply: Send) {
+    const removed = this.queue.get(tabId).find((message) => message.id === id)
+    this.queue.remove(tabId, id)
+    const starting = this.starting.get(tabId)
+    const going = starting?.id === id
+    if (!removed?.newWorktree || (starting?.newWorktree && !going)) return
+    reply({ type: "session.unsent", tabId, text: "", images: [], newWorktree: true })
+    if (!going) return
+    starting.removed = true
+    this.starting.delete(tabId)
+    this.sendNextQueued(tabId)
   }
 
   private sendNextQueued(tabId: string) {

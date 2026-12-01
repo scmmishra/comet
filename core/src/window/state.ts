@@ -3,6 +3,12 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { instanceHome, writeJsonFile } from "../data-files"
 
+/** A message in a thread's queue, as the core keeps it. */
+export interface WaitingMessage extends QueuedMessage {
+  /** Set on a message for a thread that starts in a new worktree, until the worktree is made. Until then it goes out nowhere else. */
+  readonly newWorktree?: boolean
+}
+
 /** What the core keeps about a tab's thread. The app never sees it. */
 export interface TabThread {
   /** The agent's session to resume. Absent until the tab's first message. */
@@ -30,8 +36,8 @@ export interface TabThread {
   readonly branch?: string
   /** The key a plugin opened the thread under, such as a conversation's id. */
   readonly key?: string
-  /** Messages waiting for the running turn to end. They are saved, so a restart keeps them. */
-  readonly queue?: readonly QueuedMessage[]
+  /** Messages waiting for the running turn to end, or for the thread's worktree to be made. They are saved, so a restart keeps them. */
+  readonly queue?: readonly WaitingMessage[]
   /** Set when a stop, an error, a closed tab or a quit paused the queue, until the user resumes it. */
   readonly queueHeld?: boolean
   /**
