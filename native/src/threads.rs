@@ -41,6 +41,13 @@ impl Place {
         self.rows.borrow_mut().entry(id.to_owned()).or_insert_with(|| Live::new([0.0; 4])).clone()
     }
 
+    /// Lets go of the rows that left the thread. Those last on screen stay, since a finished turn may have folded
+    /// them away and the thread comes back to their fold.
+    fn keep(&mut self, rows: &[ThreadRow]) {
+        let listed: HashSet<&str> = rows.iter().map(ThreadRow::id).chain(self.visible.iter().map(String::as_str)).collect();
+        self.rows.get_mut().retain(|id, _| listed.contains(id.as_str()));
+    }
+
     /// The rows that were on screen, each with how far its top was below the thread's top.
     fn shown(&self) -> Vec<(&str, f32)> {
         let [_, top, ..] = self.view.get();
@@ -302,6 +309,7 @@ impl Threads {
         thread.rows = rows;
         if let Some(revision) = revision {
             thread.rows_version = revision;
+            thread.place.keep(&thread.rows);
         }
     }
 
@@ -435,6 +443,20 @@ mod tests {
         assert_eq!(thread.item("b"), Some(&text("b", "Hello", false)));
         assert_eq!(thread.revision("a"), a);
         assert!(thread.revision("b") > b);
+    }
+
+    #[test]
+    fn a_row_that_left_the_thread_is_let_go_unless_it_was_on_screen() {
+        let mut threads = Threads::default();
+        let row = |id: &str| ThreadRow::Item { id: id.into() };
+        threads.rows("t", ["a", "b", "c"].map(row).into());
+        let place = &mut threads.get_mut("t").place;
+        ["a", "b", "c"].iter().for_each(|id| drop(place.row(id)));
+        place.visible = vec!["b".into()];
+        threads.rows("t", vec![row("c"), row("d")]);
+        let mut held: Vec<String> = threads.get("t").unwrap().place.rows.borrow().keys().cloned().collect();
+        held.sort();
+        assert_eq!(held, ["b", "c"]);
     }
 
     #[test]
