@@ -816,8 +816,10 @@ pub mod tests {
             "queue.remove" | "queue.send" => get(rt, message(queue(&[left(message_sent["id"].as_str().unwrap())], true))),
             "queue.resume" => get(rt, message(queue(&["q0", "q1"], false))),
             "permission.answer" => {
+                let id = message_sent["requestId"].as_str().unwrap();
+                get(rt, message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "item", "item": { "type": "permission", "id": id, "requestId": id, "tool": "Bash", "kind": "command", "detail": "rm", "allowSession": true, "answered": true } } })));
                 let row = |id: &str| json!({ "type": "item", "id": id });
-                let other = if message_sent["requestId"] == "p" { "r" } else { "p" };
+                let other = if id == "p" { "r" } else { "p" };
                 get(rt, message(json!({ "type": "session.rows", "tabId": "t", "rows": [row("u"), row("a"), row(other)] })));
             }
             "session.interrupt" => get(rt, message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "status", "busy": false } }))),
@@ -865,5 +867,30 @@ pub mod tests {
         click(&mut rt, "stop");
         assert_eq!(sent(&rt, "session.interrupt").len(), 1);
         typed_into_the_composer(&mut rt, "Stop");
+    }
+
+    #[test]
+    fn space_after_an_approval_answers_no_other_request() {
+        let pressed: [Act; 2] = [
+            ("the pointer", |rt| click(rt, "allow")),
+            ("the keyboard", |rt| {
+                while rt.presented_focus_key() != Some("allow") {
+                    tab(rt);
+                }
+                press(rt, Key::Text(" ".into()));
+            }),
+        ];
+        for (how, pressing) in pressed {
+            let mut rt = full_window();
+            pressing(&mut rt);
+            let told = rt.state.sent();
+            assert_eq!(told.iter().filter(|m| m["type"] == "permission.answer").count(), 1, "{how}");
+            for message in told {
+                answer(&mut rt, &message);
+            }
+            assert!(rt.find("allow").is_some(), "the other request still waits");
+            press(&mut rt, Key::Text(" ".into()));
+            assert!(sent(&rt, "permission.answer").is_empty(), "{how}");
+        }
     }
 }
