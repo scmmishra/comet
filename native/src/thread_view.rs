@@ -576,7 +576,7 @@ fn step_detail(c: &Ctx, item: &ThreadItem) -> El {
         ThreadItem::Tool { file, edits: Some(edits), .. } if !edits.is_empty() => edit_view(c, file.as_deref().unwrap_or(""), edits),
         ThreadItem::Tool { summary, kind, result, .. } => {
             // The label names only the program, so a command's detail starts with the command in full.
-            let command = (*kind == StepKind::Command).then(|| text(format!("$ {summary}")).font(crate::theme::mono(12.0)).color(k.c.text_base).wrap_anywhere());
+            let command = (*kind == StepKind::Command).then(|| text(format!("$ {summary}")).font(crate::theme::mono(12.0)).color(k.c.text_base).wrap_anywhere().selectable(true));
             let output = match result {
                 Some(r) if r.output.is_empty() => "(no output)".to_owned(),
                 Some(r) => r.output.clone(),
@@ -622,7 +622,8 @@ fn edit_view(c: &Ctx, file: &str, edits: &[crate::protocol::TextEdit]) -> El {
             LineKind::Del => ("−", Some(k.c.danger.bg), k.c.danger.fg),
             LineKind::Same => (" ", None, k.c.text_muted),
         };
-        let line_row = row().w_full().px(10.0).child(text(mark).font(line_font).color(ink).mr(8.0)).child(text((*line).to_owned()).font(line_font).color(k.c.text_base).selectable(true));
+        // A long line wraps, and its row's fill covers all of it.
+        let line_row = row().w_full().items_start().px(10.0).child(text(mark).font(line_font).color(ink).mr(8.0)).child(text((*line).to_owned()).font(line_font).color(k.c.text_base).wrap_anywhere().grow(1.0).shrink().min_w(0.0).selectable(true));
         match fill {
             Some(fill) => line_row.fill(fill),
             None => line_row,
@@ -987,6 +988,38 @@ mod tests {
         show(&mut rt, "b");
         settle(&mut rt);
         comes_back_to(&mut rt, &row, at[1]);
+    }
+
+    /// The thread with one step in it, open.
+    fn open_step(step: Value) -> Runtime<Comet> {
+        let mut rt = runtime(1);
+        rt.state.threads.toggle("a", "s1");
+        send(&mut rt, json!({ "type": "session.event", "tabId": "a", "event": { "kind": "item", "item": step } }));
+        send(&mut rt, json!({ "type": "session.rows", "tabId": "a", "rows": [{ "type": "item", "id": "s1" }] }));
+        settle(&mut rt);
+        rt
+    }
+
+    #[test]
+    fn a_long_line_of_an_edit_wraps_in_its_row() {
+        let line = "let value = some_function(argument);".repeat(12);
+        let mut rt = open_step(json!({ "type": "tool", "id": "s1", "name": "Edit", "summary": "a.rs", "label": "Edited a.rs", "kind": "edit", "file": "a.rs", "edits": [{ "before": "", "after": line }], "result": { "output": "", "isError": false } }));
+        let (detail, _) = rt.presented("detail").unwrap();
+        let elements = rt.elements();
+        let text = elements.iter().find(|e| e.text.as_deref() == Some(line.as_str())).expect("the line");
+        assert!(text.rect[0] + text.rect[2] <= detail[0] + detail[2], "the line ends at {} in a box that ends at {}", text.rect[0] + text.rect[2], detail[0] + detail[2]);
+        assert!(text.rect[3] > 40.0, "it wraps");
+    }
+
+    #[test]
+    fn a_command_can_be_selected() {
+        let mut rt = open_step(json!({ "type": "tool", "id": "s1", "name": "Bash", "summary": "ls -la", "label": "Ran ls", "kind": "command", "result": { "output": "total 0", "isError": false } }));
+        let elements = rt.elements();
+        let [x, y, w, h] = elements.iter().find(|e| e.text.as_deref() == Some("$ ls -la")).expect("the command").rect;
+        rt.pointer_down(x + 1.0, y + h / 2.0);
+        rt.pointer_move(x + w - 1.0, y + h / 2.0);
+        rt.pointer_up(x + w - 1.0, y + h / 2.0);
+        assert!(rt.selected_text().is_some_and(|words| words.contains("ls -l")), "{:?}", rt.selected_text());
     }
 
     #[test]
