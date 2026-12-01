@@ -310,7 +310,7 @@ impl Comet {
     }
 
     /// A path in a tab, in full. A relative path is in the tab's project.
-    fn absolute(&self, tab: &str, path: &str) -> Option<String> {
+    pub fn absolute(&self, tab: &str, path: &str) -> Option<String> {
         let project = &self.workspace.tab(tab)?.project;
         Some(if path.starts_with('/') { path.to_owned() } else { format!("{}/{}", project.trim_end_matches('/'), path.trim_start_matches("./")) })
     }

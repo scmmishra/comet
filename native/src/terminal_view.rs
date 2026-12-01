@@ -1,12 +1,13 @@
 //! A terminal in the view pane. `rows.rs` puts its screen on Rune's grid of cells, with the vectors of `lines.rs`
 //! and `cell_art.rs` over it. `cell.rs` is a cell's size, `cursor.rs` the cursor, `keys.rs` sends what is typed,
-//! `paste.rs` what is pasted, `pointer.rs` is the mouse, and `scroll_bar.rs` the bar. The screen comes from `terminal.rs`, and the shell runs in the core.
+//! `paste.rs` what is pasted, `pointer.rs` is the mouse, `links.rs` what ⌘ and a click open, and `scroll_bar.rs` the bar. The screen comes from `terminal.rs`, and the shell runs in the core.
 
 mod cell;
 mod cell_art;
 mod cursor;
 mod keys;
 mod lines;
+mod links;
 mod paste;
 mod pointer;
 mod rows;
@@ -80,6 +81,7 @@ pub struct Terminals {
     pressed: Option<Button>,
     /// The drag that is held past a terminal's edge, and scrolls it.
     edge: Option<pointer::Edge>,
+    pointed: links::Pointed,
     scroll_bar: scroll_bar::ScrollBar,
     /// The terminal with the keyboard, which the input method types into.
     focused: Option<String>,
@@ -150,6 +152,7 @@ impl Terminals {
         self.taken.retain(|id, _| listed(id));
         self.wheel.retain(|id, _| listed(id));
         self.updates.retain(|id, _| listed(id));
+        self.pointed.keep(listed);
         self.scroll_bar.keep(listed);
         self.edge.take_if(|edge| !listed(&edge.id));
         self.asked.take_if(|asked| !listed(&asked.id));
@@ -420,7 +423,10 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
     // A program that tracks the mouse hears every button. Else they stay with whatever is around the terminal.
     let buttons: &[PointerButton] = if screen.mode().intersects(TermMode::MOUSE_MODE) { &OTHER_BUTTONS } else { &[] };
     let (resize_id, key_id, drop_id, wheel_id, drag_id, hover_id) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
-    crate::keyboard::returning(el())
+    let link = links::pointed(s, id);
+    let terminal = crate::keyboard::returning(el());
+    let terminal = if link.is_some() { terminal.cursor(rune::Cursor::Pointer) } else { terminal };
+    terminal
         .key(key(id))
         .w_full()
         .grow(1.0)
@@ -434,12 +440,23 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
         .on_layout(move |s: &mut Comet, r| s.resize_terminal(&resize_id, r[2], r[3]))
         .on_key(move |s: &mut Comet, event: &KeyEvent, tx| s.terminal_key(&key_id, event, tx))
         .on_drop_files(move |s: &mut Comet, files: &[std::path::PathBuf], tx| s.drop_into_terminal(&drop_id, files, tx))
-        .on_drag(move |s: &mut Comet, d: &mut Drag, tx| s.terminal_drag(&drag_id, d.phase, (d.x, d.y), d.clicks, tx.button(), tx.mods()))
+        .on_drag(move |s: &mut Comet, d: &mut Drag, tx| {
+            if !s.press_link(&drag_id, d, tx) {
+                s.terminal_drag(&drag_id, d.phase, (d.x, d.y), d.clicks, tx.button(), tx.mods());
+            }
+        })
         .pointer_buttons(buttons.iter().copied())
         .on_pointer_move_local(move |s: &mut Comet, p, tx| {
             s.terminal_hover(&hover_id, p.x, p.y);
-            // A move only reaches the program. Nothing on screen changes, so the view is not built again.
-            tx.live_only();
+            // Without ⌘ a move only reaches the program. Nothing on screen changes, so the view is not built again.
+            if !s.point_at(&hover_id, p.x, p.y) {
+                tx.live_only();
+            }
+        })
+        .on_hover_change(|s: &mut Comet, over, tx| {
+            if over || !s.point_away() {
+                tx.live_only();
+            }
         })
         .on_wheel(move |s: &mut Comet, e, _| {
             s.terminal_wheel(&wheel_id, &e);
@@ -448,13 +465,14 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
         .child(grid)
         .children(cursor)
         .children(caret)
+        .children(link.into_iter().flat_map(|link| links::underline(s, link, k)))
         .children(scroll_bar::scroll_bar(s, id, screen, k))
 }
 
 /// Notes which terminal has the keyboard and how big a cell is, ends the updates left open, and blinks the cursor, from
 /// `shell::poll`. True when that changed what shows.
 pub fn poll(s: &mut Comet, tx: &mut Tx) -> bool {
-    let changed = s.follow_focus(tx.focused()) | s.follow_use() | s.measure_cell(tx.scale()) | s.end_updates(tx) | s.scroll_at_edge(tx) | s.terminals.scroll_bar.poll(tx);
+    let changed = s.follow_focus(tx.focused()) | s.follow_use() | s.measure_cell(tx.scale()) | s.end_updates(tx) | s.scroll_at_edge(tx) | s.terminals.scroll_bar.poll(tx) | s.follow_link();
     // Nothing blinks where nobody sees it.
     let blinking = if tx.window_visible() { s.terminals.blinking() } else { None };
     s.terminals.blink.poll(blinking, tx);

@@ -23,6 +23,7 @@ use std::time::Duration;
 
 pub use colors::Paint;
 pub use keys::key_bytes;
+pub use links::{Link, Target};
 pub use mouse::{Button, Mouse, mouse_bytes};
 pub use paste::{Paste, paste, paste_bytes, path_words, shown_lines};
 pub use rows::{Pin, Row, RowCell, Run, Style, Underline};

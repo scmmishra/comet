@@ -116,7 +116,7 @@ pub fn image_file(source: &str) -> Option<PathBuf> {
 
 /// The file a link's target names, or None when it is a web, mail or anchor link. A file is a path with no
 /// scheme or a `file://` link. It may end in a line, as `:12`, `:12-20` or `#L12`.
-fn linked_file(target: &str) -> Option<FileReference> {
+pub fn linked_file(target: &str) -> Option<FileReference> {
     if let Some(named) = target.strip_prefix(FILE_SCHEME) {
         let (path, line) = split_position(named);
         return Some(FileReference { path: decoded(path), line });
