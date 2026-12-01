@@ -6,7 +6,7 @@ use rune::{Color, TextStyle};
 use rune_kit::syntax::Syntax as S;
 use rune_kit::syntax::SyntaxTheme;
 #[allow(deprecated)]
-use rune_kit::{Button, ButtonSize, Kit, MarkdownStyle};
+use rune_kit::{Button, ButtonSize, DialogMetrics, Kit, MarkdownStyle};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -283,6 +283,9 @@ pub fn review_kit(dark: bool) -> &'static Kit {
     })
 }
 
+/// The corners of `@opencode/ui`'s dialog.
+const DIALOG_RADIUS: f32 = 12.0;
+
 fn build(dark: bool, d: &Colors) -> Kit {
     let mut k = rune_theme_opencode::kit(dark).clone();
     let c = &mut k.c;
@@ -326,6 +329,7 @@ fn build(dark: bool, d: &Colors) -> Kit {
     c.surface_raised = raised;
     c.text_strong = fg;
     c.text_weak = fg_3;
+    k.metrics.dialog = Some(DialogMetrics { radius: DIALOG_RADIUS, ..DialogMetrics::kit(&k) });
     k
 }
 
