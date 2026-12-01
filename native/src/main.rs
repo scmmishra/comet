@@ -83,20 +83,10 @@ const COMMANDS: &[Command] = &[
     ("Search Files…", "cmd+p", "View", commands::search_files),
 ];
 
-/// Whether Rune will run headless, by its flags. Rune keeps the rule in `Args::headless`, which it
-/// does not export, so this follows it: these flags always run headless, and a script, trace or frame
-/// log runs headless unless `--native` asks for a window.
-fn headless() -> bool {
-    const ALWAYS: [&str; 9] = ["--snap", "--tree", "--html", "--video", "--strip", "--list-scenes", "--first-pixels", "--help", "-h"];
-    const UNLESS_NATIVE: [&str; 5] = ["--script", "--trace", "--frames", "--duration", "--out"];
-    let args: Vec<String> = std::env::args().collect();
-    let has = |flag: &str| args.iter().any(|a| a == flag);
-    ALWAYS.iter().any(|f| has(f)) || (!has("--native") && UNLESS_NATIVE.iter().any(|f| has(f)))
-}
-
 fn main() {
-    // Headless runs, such as `--snap`, start no core and save nothing, so they run beside a Comet.
-    let headless = headless();
+    // Headless runs, such as `--snap`, start no core and save nothing, so they run beside a Comet. A release build
+    // takes no flags: Rune ignores them there, so it opens as any Comet does, or ends if one runs.
+    let headless = rune::is_headless();
     if !headless && let Err(message) = instance::move_desk_home() {
         eprintln!("comet: {message}");
         return;
