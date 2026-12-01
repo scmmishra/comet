@@ -12,7 +12,7 @@ pub struct Project {
     pub worktrees: Option<Vec<Worktree>>,
     /// None until read or outside a Git repo.
     pub space: Option<Space>,
-    /// Each agent's skills and commands in the project, by agent. None until read, and None for an agent that could not be asked.
+    /// Each agent's skills and commands in the project, by agent. None until read, and None for an agent that could never be asked.
     pub skills: Option<HashMap<String, Option<Vec<Skill>>>>,
     /// The project's own commands, which the Commands card runs. None until read.
     pub commands: Option<Vec<CommandInfo>>,
@@ -30,6 +30,18 @@ impl Project {
     /// An agent's skills and commands in the project. None until read, and when the agent could not be asked.
     pub fn skills_of(&self, agent: &str) -> Option<&[Skill]> {
         self.skills.as_ref()?.get(agent)?.as_deref()
+    }
+}
+
+impl Project {
+    /// Takes each agent's skills and commands, read again on each ask. An agent that could not be asked keeps its last.
+    fn read_skills(&mut self, value: Value) {
+        let Ok(read) = serde_json::from_value::<HashMap<String, Option<Vec<Skill>>>>(value) else { return };
+        let skills = self.skills.get_or_insert_default();
+        for (agent, list) in read {
+            let last = skills.entry(agent).or_default();
+            *last = list.or_else(|| last.take());
+        }
     }
 }
 
@@ -56,7 +68,7 @@ impl Projects {
             "threads" => project.threads = serde_json::from_value(value).ok(),
             "worktrees" => project.worktrees = serde_json::from_value(value).ok(),
             "space" => project.space = serde_json::from_value(value).ok(),
-            "skills" => project.skills = serde_json::from_value(value).ok(),
+            "skills" => project.read_skills(value),
             "icons" => project.icons = serde_json::from_value(value).ok(),
             "commands" => project.commands = serde_json::from_value(value).ok(),
             "commandSources" => project.command_sources = serde_json::from_value(value).ok(),
@@ -106,5 +118,9 @@ mod tests {
         assert_eq!(project.skills_of("claude").unwrap().iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["pdf"]);
         assert!(project.skills_of("codex").unwrap().is_empty());
         assert!(project.skills_of("antigravity").is_none());
+        projects.read("/a".into(), "skills", serde_json::json!({ "claude": null, "codex": null }));
+        let project = projects.get("/a").unwrap();
+        assert_eq!(project.skills_of("claude").unwrap().len(), 1, "a read that failed keeps the last list");
+        assert!(project.skills_of("codex").unwrap().is_empty());
     }
 }
