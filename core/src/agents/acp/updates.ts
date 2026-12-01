@@ -5,12 +5,14 @@ import { toolItem, type ToolReader } from "./tools"
 
 /**
  * Turns an ACP session's updates into thread events. Text and thoughts arrive in chunks, so it keeps the
- * message and the thought being written, and finishes them when a thought or a tool call comes between,
- * or when the turn ends. It keeps each tool call, since an update carries only the fields that changed.
+ * message and the thought being written, and finishes them when a thought or a new tool call comes between,
+ * or when the turn ends. An update of a call it knows, such as a command in the background, leaves them. It keeps each tool call, since an update carries only the fields that changed.
  */
 export class UpdateMapper {
   private text?: { readonly id: string; text: string }
   private thinking?: { readonly id: string; text: string }
+  /** Set once the reply being written has ended, though its turn goes on. */
+  private replyEnded = false
   private tools = new Map<string, ToolCall>()
 
   constructor(
@@ -20,6 +22,11 @@ export class UpdateMapper {
 
   /** `at` stamps text that finishes. */
   map(update: SessionUpdate, at: number): ThreadEvent[] {
+    const writes = update.sessionUpdate === "agent_message_chunk" || update.sessionUpdate === "agent_thought_chunk"
+    return [...(writes && this.replyEnded ? this.finish(at) : []), ...this.mapUpdate(update, at)]
+  }
+
+  private mapUpdate(update: SessionUpdate, at: number): ThreadEvent[] {
     switch (update.sessionUpdate) {
       case "agent_message_chunk":
         return update.content.type === "text" ? this.addText(update.content.text) : []
@@ -27,7 +34,7 @@ export class UpdateMapper {
         return update.content.type === "text" ? [...this.endText(at), this.addThought(update.content.text)] : []
       case "tool_call":
       case "tool_call_update":
-        return [...this.finish(at), item(this.updateTool(update))]
+        return [...(this.tools.has(update.toolCallId) ? [] : this.finish(at)), item(this.updateTool(update))]
       case "usage_update":
         return update.size > 0 ? [{ kind: "context", reading: { percent: Math.round((update.used / update.size) * 100), tokens: update.used, maxTokens: update.size } }] : []
       default:
@@ -38,7 +45,13 @@ export class UpdateMapper {
   /** Finishes the message and the thought being written, as the turn ends or something else comes between them. */
   finish(at: number): ThreadEvent[] {
     this.thinking = undefined
+    this.replyEnded = false
     return this.endText(at)
+  }
+
+  /** The reply being written has ended. What is written next is a reply of its own, and until then this one can be taken back. */
+  endReply() {
+    this.replyEnded = true
   }
 
   /** A tool call as everything reported about it so far merges it. */

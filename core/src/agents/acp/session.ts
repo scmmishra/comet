@@ -353,6 +353,7 @@ export class AcpSession implements AgentSession {
     // A call that ends with no turn open, such as one a stop ended, is saved with the thread.
     if (!turn) return void (events.some((event) => event.kind === "item") && this.record?.save())
     turn.after?.take(update)
+    if (!turn.prompting && this.flavor.background?.endsReply(update)) this.mapper.endReply()
     if (turn.prompting) turn.silence?.take(update)
     this.wait(turn)
   }

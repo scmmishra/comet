@@ -481,6 +481,18 @@ test("holds a turn while a command it runs past its prompt still runs, and ends 
   expect((await run.threads.history("/repo", "s1")).map((item) => item.type)).toEqual(["user", "tool", "text", "tool", "text", "result"])
 })
 
+test("the replies a held turn makes after its prompt stay apart, though only the end of a command comes between", async () => {
+  const run = await heldTurn(undefined, false)
+  run.agent().update(command("t2", "in_progress"))
+  run.agent().endTurn()
+  await until(() => run.items().some((item) => item.type === "text" && item.done))
+  run.agent().update(command("t1-update", "completed"))
+  for (const update of [text("First"), text(" done."), USAGE, command("t2-update", "completed"), text("Second done."), USAGE]) run.agent().update(update)
+  await until(() => run.items().some((item) => item.type === "text" && item.text === "Second done."))
+  expect(run.items().flatMap((item) => (item.type === "text" && item.done ? [item.text] : []))).toEqual(["STARTED", "First done."])
+  run.session.close()
+})
+
 test("ends a turn whose prompt answers while only a daemon runs", async () => {
   const run = start({}, {}, undefined, BACKGROUND)
   run.session.send("Start the server")

@@ -60,3 +60,41 @@ test("names reads, searches, fetches and other tools by ACP's kind", () => {
     ["other", "Open the browser"],
   ])
 })
+
+const chunk = (text: string) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } }) as const
+const thoughtChunk = (text: string) => ({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text } }) as const
+const call = (toolCallId: string, status: "in_progress" | "completed" = "in_progress") => ({ sessionUpdate: "tool_call", toolCallId, title: "sleep 20", kind: "execute", status, rawInput: { command: "sleep 20" } }) as const
+const callUpdate = (toolCallId: string, status: "in_progress" | "completed") => ({ sessionUpdate: "tool_call_update", toolCallId, status }) as const
+
+/** The thread that `updates` make, each item in the place it first took. */
+function thread(...updates: Parameters<UpdateMapper["map"]>[0][]) {
+  const mapper = new UpdateMapper("/repo", acpToolReader)
+  const shown = new Map<string, string>()
+  for (const event of [...updates.flatMap((update) => mapper.map(update, 1)), ...mapper.finish(2)]) {
+    if (event.kind === "text.delta") shown.set(event.id, shown.get(event.id) + event.delta)
+    if (event.kind === "item") shown.set(event.item.id, event.item.type === "tool" ? event.item.label : event.item.type === "text" || event.item.type === "thinking" ? (event.item.text ?? "") : event.item.type)
+  }
+  return [...shown.values()]
+}
+
+test("an update of a known call does not split the reply or the thought being written", () => {
+  for (const status of ["in_progress", "completed"] as const) {
+    const label = status === "completed" ? "Ran sleep" : "Running sleep"
+    expect(thread(call("t1"), chunk("Use `np"), callUpdate("t1", status), chunk("m test`"))).toEqual([label, "Use `npm test`"])
+    expect(thread(call("t1"), thoughtChunk("Read"), callUpdate("t1", status), thoughtChunk(" it."))).toEqual([label, "Read it."])
+  }
+})
+
+test("a new call still ends the reply, whichever update names it first", () => {
+  expect(thread(chunk("First."), call("t1", "completed"), chunk("Second."))).toEqual(["First.", "Ran sleep", "Second."])
+  expect(thread(chunk("First."), callUpdate("t1", "completed"), chunk("Second.")).filter((shown) => shown.endsWith("."))).toEqual(["First.", "Second."])
+})
+
+test("text after a reply's end is a reply of its own, and the ended one can still be taken back until then", () => {
+  const mapper = new UpdateMapper("/repo", acpToolReader)
+  const first = items(mapper.map(chunk("First."), 1))[0]!
+  mapper.endReply()
+  expect(items(mapper.map(chunk("Second."), 2))).toMatchObject([{ id: first.id, text: "First.", done: true, at: 2 }, { type: "text", text: "Second.", done: false }])
+  mapper.endReply()
+  expect(mapper.dropText((text) => text === "Second.")).toHaveLength(1)
+})
