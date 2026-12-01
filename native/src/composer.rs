@@ -1200,6 +1200,18 @@ mod tests {
     }
 
     #[test]
+    fn a_join_is_a_step_of_its_own_between_keys() {
+        let mut rt = crate::keyboard::tests::window();
+        crate::keyboard::tests::type_words(&mut rt, "ab");
+        rt.state.drafts.put_after("t", "edit", &[]);
+        crate::keyboard::tests::type_words(&mut rt, "cd");
+        for text in ["ab\n\neditcd", "ab\n\nedit", "ab", ""] {
+            assert_eq!(rt.state.drafts.text("t"), text);
+            undo(&mut rt.state);
+        }
+    }
+
+    #[test]
     fn a_join_of_nothing_changes_nothing() {
         let mut s = comet();
         s.drafts.put_before("t", "", &[]);
