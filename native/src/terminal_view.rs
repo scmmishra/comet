@@ -45,6 +45,16 @@ pub struct Terminals {
     built: RefCell<HashMap<String, Vec<BuiltRow>>>,
 }
 
+/// The key of a terminal's element.
+pub fn key(id: &str) -> String {
+    format!("{KEY_PREFIX}{id}")
+}
+
+/// The terminal whose element has `key`, if it is one.
+pub fn id(key: &str) -> Option<&str> {
+    key.strip_prefix(KEY_PREFIX)
+}
+
 fn font() -> TextStyle {
     TextStyle { size: FONT_SIZE, line_height: (FONT_SIZE * 1.25).ceil(), ..crate::theme::mono(12.0) }
 }
@@ -178,7 +188,7 @@ impl Comet {
     /// Notes which terminal has the keyboard. A composition ends when the terminal loses it.
     /// Returns true when that changed.
     fn follow_focus(&mut self, focused: Option<&str>) -> bool {
-        let id = focused.and_then(|key| key.strip_prefix(KEY_PREFIX)).filter(|id| self.terminals.screens.contains_key(*id));
+        let id = focused.and_then(id).filter(|id| self.terminals.screens.contains_key(*id));
         if self.terminals.focused.as_deref() == id {
             return false;
         }
@@ -284,7 +294,7 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
     });
     let (resize_id, key_id, wheel_id, drag_id, hover_id) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
     el()
-        .key(format!("{KEY_PREFIX}{id}"))
+        .key(key(id))
         .w_full()
         .grow(1.0)
         .min_h(0.0)

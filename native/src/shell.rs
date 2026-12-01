@@ -126,6 +126,7 @@ pub struct Comet {
     pub branch_notices: crate::branch_notice::BranchNotices,
     pub worktrees: crate::worktrees::Worktrees,
     pub panes: crate::panes::Panes,
+    pub keyboard: crate::keyboard::Keyboard,
 }
 
 impl Comet {
@@ -399,9 +400,8 @@ pub mod commands {
         s.new_terminal();
     }
 
-    pub fn settings(s: &mut Comet, tx: &mut Tx) {
+    pub fn settings(s: &mut Comet, _: &mut Tx) {
         s.open_settings("providers");
-        tx.focus("settings", false);
     }
 
     pub fn palette(s: &mut Comet, tx: &mut Tx) {
@@ -429,6 +429,7 @@ pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     s.sync_plugin_inputs();
     s.sync_branch_notice();
     crate::tab_bar::follow_active(s, tx);
+    crate::keyboard::poll(s, tx);
     let composed = composer::poll(s, tx) | copied_poll(s, tx) | toasts_poll(s, tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | tab_numbers_poll(s, clock, tx);
     if s.status == CoreState::Ready {
         let next = s.refresh_usage();
@@ -557,7 +558,7 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
                 Some(width) => card("session-card", session).w(width).min_w(width).grow(0.0),
                 None => card("session-card", session),
             };
-            let pane = pane_open.then(|| card("panel-card", crate::panel::panel(s, tab, k, layer)));
+            let pane = pane_open.then(|| crate::keyboard::returning(card("panel-card", crate::panel::panel(s, tab, k, layer))));
             // A plugin's sidebar sits before the session, as a card of its own.
             let sidebar = sidebar_view.zip(placed.sidebar).map(|(view, width)| {
                 col().key("sidebar").w(width).h_full().min_h(0.0).padding(9.0).radius(PANEL_RADIUS).clip_rounded(PANEL_RADIUS).fill(k.c.layer_01).border(1.0, k.c.border_muted).child(crate::plugins::view(s, view, &tab.project, crate::plugins::Frame::Pane, k))
@@ -588,6 +589,7 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
             .border(1.0, k.c.border_muted)
             .padding(1.0)
             .transition(rune::Transition::offset(0.0, SETTINGS_TRAVEL).combined(rune::Transition::opacity()))
+            .focus_return(s.keyboard_home())
             .child(crate::settings::screen(s, k, &mut layer))
     });
     let main = col().key("main").w_full().grow(1.0).min_h(0.0).px(PANEL_INSET).pb(PANEL_INSET).child(cards).children(settings);

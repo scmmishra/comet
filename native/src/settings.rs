@@ -192,7 +192,7 @@ pub fn screen(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
     // unkeyed, Rune would morph one page's parts into the next page's.
     let content = col().key(format!("settings-page-{page}")).grow(1.0).min_w(0.0).max_w(crate::thread_view::COLUMN).h_full().scroll(ScrollSpec { stick_bottom: false }).px(4.0).child(content);
     row()
-        .key("settings")
+        .key(crate::keyboard::SETTINGS)
         .w_full()
         .h_full()
         .justify_center()

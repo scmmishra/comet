@@ -4,6 +4,7 @@
 
 use crate::answers::Answers;
 use crate::file_search::FileSearch;
+use crate::keyboard::COMPOSER;
 use crate::protocol::{ClientMessage, ImageAttachment, Question, QueuedMessage, Skill};
 use crate::questions::{self, Advance, QuestionDraft};
 use crate::triggers::{self, Trigger, TriggerKind};
@@ -121,8 +122,6 @@ pub struct Drafts {
     skills_asked: HashSet<String>,
     /// Each tab's attached images. They stay in memory only, since one can run to megabytes.
     images: HashMap<String, Vec<ImageAttachment>>,
-    /// Where the composer last took focus: the tab, and whether its thread had started.
-    focused_for: Option<(String, bool)>,
 }
 
 impl Drafts {
@@ -485,7 +484,7 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: 
     let attached = if answering { &[] } else { s.drafts.attached(tab) };
     let empty = edit.text.trim().is_empty() && attached.is_empty();
     let field = text_input(&edit, theme::composer_text(k, s.account.text_size()))
-        .key("composer-input")
+        .key(COMPOSER)
         .w_full()
         .color(k.c.text_base)
         .placeholder(if answering { ANSWER_PLACEHOLDER } else { PLACEHOLDER }, k.c.text_faint)
@@ -637,35 +636,14 @@ fn suggestion_list(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
     )
 }
 
-/// Asks the core for what the list needs as the user types, saves the drafts after a pause, and focuses a composer that just appeared.
+/// Asks the core for what the list needs as the user types, and saves the drafts after a pause.
 pub fn poll(s: &mut Comet, tx: &mut rune::Tx) -> bool {
     if let Some(wait) = sync(s) {
         tx.wake_after(wait);
     }
-    if s.composer_appeared() {
-        tx.focus("composer-input", false);
-    }
     // The last answer's files leave the list once the next one did not come in time.
     let waits = s.workspace.active.clone().is_some_and(|tab| s.files_in(&tab).is_some());
     std::mem::replace(&mut s.drafts.waited, waits) && !waits
-}
-
-impl Comet {
-    /// Whether a composer just appeared, so typing starts there: in a new tab, in a tab brought to the front, and at the bottom of a thread the first
-    /// message started. The palette and Settings keep the keyboard while they show.
-    fn composer_appeared(&mut self) -> bool {
-        if self.palette.is_open() || self.workspace.settings_page.is_some() {
-            return false;
-        }
-        let Some(tab) = self.workspace.active.clone() else { return false };
-        let started = self.threads.shown(&tab);
-        let now = Some((tab, started));
-        if self.drafts.focused_for == now {
-            return false;
-        }
-        self.drafts.focused_for = now;
-        true
-    }
 }
 
 /// What `poll` does, without the event loop. Returns how long until it has something to do: the drafts are due to
@@ -859,7 +837,7 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
                 .focus_fill(k.c.hover)
                 .on_press_tx(move |s: &mut Comet, tx: &mut rune::Tx| {
                     s.type_answer(&tab, &request);
-                    tx.focus("composer-input", false);
+                    tx.focus(COMPOSER, false);
                 })
                 .child(icon(&ic::EDIT, crate::icons::SIZE).color(k.c.text_faint))
                 .child(text("Type your own answer").font(crate::theme::medium(13.0)).color(k.c.text_muted))
@@ -1102,20 +1080,6 @@ mod tests {
         assert!(s.paste(&rune::ClipboardContent::new("").with_files([text])), "files paste as attachments");
         assert_eq!(s.toasts.messages(), ["comet-paste-note.txt is not a PNG, JPEG, GIF or WebP image."]);
         assert!(!s.paste(&rune::ClipboardContent::new("hello")), "text goes into the message");
-    }
-
-    #[test]
-    fn the_composer_takes_the_keyboard_when_it_appears_and_not_again() {
-        let mut s = comet();
-        assert!(s.composer_appeared(), "a tab's composer takes focus as it shows");
-        assert!(!s.composer_appeared(), "and leaves focus alone after");
-        s.threads.apply("t", ThreadEvent::Item { item: crate::protocol::ThreadItem::User { id: "u".into(), text: "hi".into(), images: vec![], at: None, steered: false, waiting: false, self_started: false } });
-        assert!(s.composer_appeared(), "the first message moves it to the bottom of the thread");
-        s.show_palette(Vec::new());
-        s.edit(|w| w.active = Some("other".into()));
-        assert!(!s.composer_appeared(), "the palette keeps the keyboard");
-        s.palette = crate::palette::Palette::default();
-        assert!(s.composer_appeared(), "once it closes, the tab it showed takes focus");
     }
 
     #[test]

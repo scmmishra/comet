@@ -445,7 +445,6 @@ impl Comet {
                     tx.instant();
                 }
                 self.open_settings(page);
-                tx.focus("settings", false);
             }
             Action::Open(_) => {}
         }

@@ -48,6 +48,11 @@ impl Workspace {
         self.active.as_deref().and_then(|id| self.tab(id))
     }
 
+    /// Whether the active tab's pane is open on its panel tab `id`.
+    pub fn pane_shows(&self, id: &str) -> bool {
+        self.active_tab().is_some_and(|t| t.panel_open == Some(true) && t.panel_active.as_deref() == Some(id))
+    }
+
     /// The project the window works in: the active tab's, else the most recent one.
     pub fn project(&self) -> Option<String> {
         self.active_tab().map(|t| t.project.clone()).or_else(|| self.recent.first().cloned())
