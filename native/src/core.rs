@@ -1,21 +1,19 @@
 //! The Bun core: starting it, reading its messages and stopping it. The core serves every project,
 //! for every tab of the window.
 
+mod link;
+
 use crate::protocol::{ClientMessage, CoreMessage, CoreReady};
-use std::io::{BufRead, BufReader, ErrorKind, Read};
-use std::net::TcpStream;
+use link::{Inbox, Outbox};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tungstenite::{Message, WebSocket};
 
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const STOP_GRACE: Duration = Duration::from_secs(1);
-/// How long the socket thread waits for a core message before it sends what the app queued. A
-/// message the app sends waits at most this long.
-const SEND_WAIT: Duration = Duration::from_millis(4);
 /// A Comet run from the repo keeps its window and plugin builds in `~/.comet/native`, apart from the
 /// installed Comet's `~/.comet`.
 const DEV_INSTANCE: &str = "native";
@@ -64,9 +62,9 @@ pub enum Event {
 #[derive(Clone)]
 pub struct Core {
     process: Arc<Mutex<Option<(Child, ChildStdin)>>>,
-    outgoing: Sender<String>,
+    outgoing: Outbox,
     /// The other end of `outgoing`, until the socket thread takes it.
-    queued: Arc<Mutex<Option<Receiver<String>>>>,
+    queued: Arc<Mutex<Option<Inbox>>>,
     /// Comet's folder for the core, in place of `~/.comet`, so a test never touches the user's.
     #[cfg(test)]
     home: Option<PathBuf>,
@@ -74,7 +72,7 @@ pub struct Core {
 
 impl Default for Core {
     fn default() -> Self {
-        let (outgoing, queued) = mpsc::channel();
+        let (outgoing, queued) = link::queue();
         Core {
             process: Arc::default(),
             outgoing,
@@ -88,20 +86,20 @@ impl Default for Core {
 impl Core {
     pub fn send(&self, message: &ClientMessage) {
         let data = serde_json::to_string(message).expect("a client message encodes");
-        // The socket thread is gone only once the core stopped, and then nothing can be sent.
-        let _ = self.outgoing.send(data);
+        self.outgoing.send(data);
     }
 
     /// What the app sent and the core has not taken, as JSON. Only for a core that never started.
     #[cfg(test)]
     pub fn sent(&self) -> Vec<serde_json::Value> {
         let queued = self.queued.lock().unwrap();
-        queued.as_ref().expect("the core never started").try_iter().map(|data| serde_json::from_str(&data).unwrap()).collect()
+        queued.as_ref().expect("the core never started").take().map(|data| serde_json::from_str(&data).unwrap()).collect()
     }
 
     /// Starts the core on a thread and reports each event through `on_event`, from that thread.
     pub fn start(&self, on_event: impl Fn(Event) + Send + 'static) {
-        let process = self.process.clone();
+        // Held by the thread, so the queue stays open while it waits on it.
+        let core = self.clone();
         let Some(queued) = self.queued.lock().unwrap().take() else { return };
         let command = command(&setup());
         // Only tests point the core at a Comet folder of their own.
@@ -114,7 +112,7 @@ impl Core {
         std::thread::Builder::new()
             .name("comet-core".into())
             .spawn(move || {
-                if let Err(reason) = run(command, &process, &queued, &on_event) {
+                if let Err(reason) = run(command, &core.process, &queued, &on_event) {
                     on_event(Event::Failed(reason));
                 }
             })
@@ -170,7 +168,7 @@ fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
-fn run(mut command: Command, process: &Mutex<Option<(Child, ChildStdin)>>, queued: &Receiver<String>, on_event: &dyn Fn(Event)) -> Result<(), String> {
+fn run(mut command: Command, process: &Mutex<Option<(Child, ChildStdin)>>, queued: &Inbox, on_event: &dyn Fn(Event)) -> Result<(), String> {
     let bun = command.get_program().to_string_lossy().into_owned();
     let mut child = command
         .stdin(Stdio::piped())
@@ -183,24 +181,9 @@ fn run(mut command: Command, process: &Mutex<Option<(Child, ChildStdin)>>, queue
     *process.lock().unwrap() = Some((child, stdin));
 
     let ready = ready(stdout)?;
-    let mut socket = connect(&ready).map_err(|e| format!("Could not connect to the core: {e}"))?;
+    let socket = link::connect(&ready).map_err(|e| format!("Could not connect to the core: {e}"))?;
     on_event(Event::Ready);
-    loop {
-        match socket.read() {
-            Ok(Message::Text(text)) => match serde_json::from_str(&text) {
-                Ok(message) => on_event(Event::Message(message)),
-                Err(e) => eprintln!("comet: a core message did not decode: {e}"),
-            },
-            Ok(_) => {}
-            // No message came in time, so send what the app queued.
-            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                for data in queued.try_iter() {
-                    socket.send(Message::text(data)).map_err(|_| "The core stopped.".to_string())?;
-                }
-            }
-            Err(_) => return Err("The core stopped.".into()),
-        }
-    }
+    Err(link::run(socket, queued, &|message| on_event(Event::Message(message))))
 }
 
 /// The command that starts the core. A Comet opened from another Comet's terminal inherits that core's environment.
@@ -212,15 +195,6 @@ fn command(setup: &Setup) -> Command {
         command.env("COMET_INSTANCE", instance);
     }
     command
-}
-
-/// Opens the WebSocket. Reads time out after the handshake, so one thread both reads and sends.
-fn connect(ready: &CoreReady) -> Result<WebSocket<TcpStream>, String> {
-    let CoreReady { port, token } = ready;
-    let stream = TcpStream::connect(("127.0.0.1", *port)).map_err(|e| e.to_string())?;
-    let (socket, _) = tungstenite::client(format!("ws://127.0.0.1:{port}/?token={token}"), stream).map_err(|e| e.to_string())?;
-    socket.get_ref().set_read_timeout(Some(SEND_WAIT)).map_err(|e| e.to_string())?;
-    Ok(socket)
 }
 
 /// Waits for the line the core prints once it listens. Nothing else may print before it.
