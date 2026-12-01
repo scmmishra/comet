@@ -9,12 +9,11 @@ use crate::threads::Thread;
 use rune::{El, col, el, text};
 use rune_kit::Kit;
 
-/// One mark: a message the user sent, and the start of the agent's final answer to it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Mark {
-    pub id: String,
-    pub text: String,
-    pub answer: Option<String>,
+/// What a mark previews: a message the user sent, and the start of the agent's final answer to it.
+#[derive(Debug, PartialEq)]
+struct Preview {
+    text: String,
+    answer: Option<String>,
 }
 
 /// The fewest messages a thread needs before its minimap shows.
@@ -30,25 +29,22 @@ const RAIL_LEFT: f32 = 12.0;
 /// The preview's width, `w-80`.
 const PREVIEW_WIDTH: f32 = 320.0;
 
-/// The minimap's marks: one per message the user sent, with the last text the agent wrote before the next one.
-/// A turn the agent started itself gets no mark.
-pub fn marks(items: &[ThreadItem]) -> Vec<Mark> {
-    let mut out: Vec<Mark> = Vec::new();
-    for item in items {
-        match item {
-            ThreadItem::User { id, text, self_started: false, .. } => {
-                let line = crate::format::one_line(text);
-                out.push(Mark { id: id.clone(), text: if line.is_empty() { "User message".into() } else { line }, answer: None });
-            }
-            ThreadItem::Text { text, .. } => {
-                if let Some(last) = out.last_mut() {
-                    last.answer = Some(crate::format::one_line(text));
-                }
-            }
-            _ => {}
-        }
-    }
-    out
+/// How much of a text the preview reads, which fills its three lines.
+const PREVIEW_CHARS: usize = 400;
+
+/// The preview of the mark at `index`: its message, with the last text the agent wrote before the next one. The
+/// marks are the thread's messages. A turn the agent started itself gets no mark.
+fn preview(thread: &Thread, index: usize) -> Option<Preview> {
+    let start = *thread.messages().get(index)?;
+    let end = thread.messages().get(index + 1).copied().unwrap_or(thread.items.len());
+    let line = |text: &str| crate::format::one_line(&text.chars().take(PREVIEW_CHARS).collect::<String>());
+    let ThreadItem::User { text, .. } = &thread.items[start] else { return None };
+    let message = line(text);
+    let answer = thread.items[start..end].iter().rev().find_map(|item| match item {
+        ThreadItem::Text { text, .. } => Some(line(text)),
+        _ => None,
+    });
+    Some(Preview { text: if message.is_empty() { "User message".into() } else { message }, answer })
 }
 
 /// The mark nearest a point down the rail, given as a fraction of its height.
@@ -56,27 +52,36 @@ fn mark_at(fraction: f32, count: usize) -> usize {
     ((fraction.clamp(0.0, 1.0) * (count - 1) as f32).round() as usize).min(count - 1)
 }
 
-/// The rows of `thread` on screen, and the minimap's pointer, which the view reads.
+/// The marks of the turns on screen, and the minimap's pointer, which the view reads.
 #[derive(Default)]
 pub struct Minimap {
-    pub visible: std::ops::Range<usize>,
+    on_screen: Vec<usize>,
     active: Option<usize>,
+}
+
+impl Minimap {
+    /// Takes the rows of `thread` on screen, and says whether other marks are on screen than before. A turn is on
+    /// screen when its message's row is.
+    pub fn shows(&mut self, thread: &Thread, rows: std::ops::Range<usize>) -> bool {
+        let mark = |id: &str| thread.place_of(id).and_then(|place| thread.messages().binary_search(&place).ok());
+        let on_screen: Vec<usize> = thread.rows.get(rows).into_iter().flatten().filter_map(|row| mark(row.id())).collect();
+        let changed = self.on_screen != on_screen;
+        self.on_screen = on_screen;
+        changed
+    }
 }
 
 /// The minimap of `tab`, in a gutter `gutter` wide, over a thread `height` tall.
 pub fn minimap(s: &Comet, tab: &str, thread: &Thread, gutter: f32, height: f32, k: &Kit) -> Option<El> {
-    let marks = marks(&thread.items);
-    if marks.len() < MIN_MARKS || gutter < RAIL_LEFT {
+    let count = thread.messages().len();
+    if count < MIN_MARKS || gutter < RAIL_LEFT {
         return None;
     }
-    let count = marks.len();
     let rail_height = ((count - 1) as f32 * SPACING).min(height - RAIL_SPARE).max(SPACING);
     let top_of = |i: usize| i as f32 / (count - 1) as f32 * rail_height;
-    // A turn is on screen when its message's row is.
-    let visible: Vec<&str> = thread.rows.get(s.minimap.visible.clone()).into_iter().flatten().map(|r| r.id()).collect();
     let active = s.minimap.active;
     let strip = (gutter - RAIL_LEFT).clamp(0.0, 40.0);
-    let rail_marks = marks.iter().enumerate().map(|(i, mark)| {
+    let rail_marks = (0..count).map(|i| {
         let distance = active.map(|a| a.abs_diff(i));
         let scale = match distance {
             Some(0) => 1.0,
@@ -84,11 +89,11 @@ pub fn minimap(s: &Comet, tab: &str, thread: &Thread, gutter: f32, height: f32, 
             Some(2) => 0.417,
             _ => 0.333,
         };
-        let on_screen = visible.contains(&mark.id.as_str());
+        let on_screen = s.minimap.on_screen.contains(&i);
         let alpha = if distance == Some(0) || on_screen { 0.6 } else { 0.25 };
         el().absolute(0.0, top_of(i) - 1.0).size(24.0 * scale, 2.0).radius(1.0).fill(k.c.text_faint.alpha(alpha))
     });
-    let preview = active.and_then(|i| marks.get(i)).map(|mark| {
+    let preview = active.and_then(|i| preview(thread, i)).map(|preview| {
         let y = match active {
             Some(0) => 0.0,
             Some(i) if i == count - 1 => -1.0,
@@ -100,11 +105,10 @@ pub fn minimap(s: &Comet, tab: &str, thread: &Thread, gutter: f32, height: f32, 
             .padding(12.0)
             .radius(12.0)
             .fill(k.c.layer_01.alpha(0.95))
-            .child(text(mark.text.clone()).font(k.ty.body_medium).color(k.c.text_base).truncate())
-            .children(mark.answer.clone().map(|a| text(a).font(k.ty.body).color(k.c.text_faint).wrap().max_lines(3).mt(4.0)))
+            .child(text(preview.text).font(k.ty.body_medium).color(k.c.text_base).truncate())
+            .children(preview.answer.map(|a| text(a).font(k.ty.body).color(k.c.text_faint).wrap().max_lines(3).mt(4.0)))
     });
     let press_tab = tab.to_owned();
-    let ids: Vec<String> = marks.iter().map(|m| m.id.clone()).collect();
     let hit = el()
         .key("minimap-rail")
         .w(if active.is_some() { 352.0 } else { strip })
@@ -118,8 +122,9 @@ pub fn minimap(s: &Comet, tab: &str, thread: &Thread, gutter: f32, height: f32, 
             }
         })
         .on_press_tx(move |s: &mut Comet, tx| {
-            if let Some(i) = s.minimap.active {
-                tx.scroll_key_to(crate::thread_view::row_key(&press_tab, &ids[i]), 0.0);
+            let mark = s.minimap.active.zip(s.threads.get(&press_tab)).and_then(|(i, thread)| Some(thread.items[*thread.messages().get(i)?].id()));
+            if let Some(id) = mark {
+                tx.scroll_key_to(crate::thread_view::row_key(&press_tab, id), 0.0);
             }
         })
         .child(el().absolute(12.0, 0.0).size(1.0, rail_height).fill(k.c.border_base.alpha(0.15)))
@@ -141,12 +146,21 @@ mod tests {
     #[test]
     fn a_mark_per_message_with_the_last_answer_before_the_next() {
         let reply = |id: &str, text: &str| ThreadItem::Text { id: id.into(), text: text.into(), done: true, at: None, interrupted: false };
-        let items = [user("u1", "Fix  the\nform", false), reply("x1", "first"), reply("x2", "Done,  fixed."), user("u2", "A task ended", true), user("u3", "  ", false)];
-        let found = marks(&items);
-        assert_eq!(found.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["u1", "u3"]);
-        assert_eq!(found[0].answer.as_deref(), Some("Done, fixed."));
-        assert_eq!(found[1].text, "User message");
+        let long = format!("Done,  fixed. {}", "word ".repeat(1000));
+        let mut threads = crate::threads::Threads::default();
+        threads.history("t", vec![user("u1", "Fix  the\nform", false), reply("x1", "first"), reply("x2", "Done,  fixed."), user("u2", "A task ended", true), user("u3", "  ", false), reply("x3", &long)], None);
+        let thread = threads.get("t").unwrap();
+        assert_eq!(thread.messages(), [0, 4]);
+        assert_eq!(preview(thread, 0), Some(Preview { text: "Fix the form".into(), answer: Some("Done, fixed.".into()) }));
+        let last = preview(thread, 1).unwrap();
+        assert_eq!(last.text, "User message");
+        assert!(last.answer.is_some_and(|a| a.starts_with("Done, fixed. word") && a.len() < PREVIEW_CHARS), "it reads only the start of a long answer");
+        assert_eq!(preview(thread, 2), None);
         assert_eq!(mark_at(0.49, 3), 1);
         assert_eq!(mark_at(2.0, 3), 2);
+        threads.apply("t", crate::protocol::ThreadEvent::ItemsRemove { ids: vec!["x1".into()] });
+        threads.apply("t", crate::protocol::ThreadEvent::Item { item: user("u4", "More", false) });
+        threads.apply("t", crate::protocol::ThreadEvent::Item { item: user("u4", "More", false) });
+        assert_eq!(threads.get("t").unwrap().messages(), [0, 3, 5]);
     }
 }

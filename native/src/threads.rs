@@ -55,6 +55,8 @@ pub struct Thread {
     pub items: Vec<ThreadItem>,
     /// Each item's place in `items`, by id.
     index: HashMap<String, usize>,
+    /// The places in `items` of the messages the user sent, not those the agent started itself.
+    messages: Vec<usize>,
     /// Each item's revision, in `items` order. A row redraws only when a revision it shows moves.
     revisions: Vec<u64>,
     /// The items laid out as rows, as the core sends them.
@@ -100,6 +102,16 @@ pub struct Thread {
 impl Thread {
     pub fn item(&self, id: &str) -> Option<&ThreadItem> {
         self.index.get(id).map(|&i| &self.items[i])
+    }
+
+    /// The place in `items` of the item with this id.
+    pub fn place_of(&self, id: &str) -> Option<usize> {
+        self.index.get(id).copied()
+    }
+
+    /// The places in `items` of the messages the user sent, in order.
+    pub fn messages(&self) -> &[usize] {
+        &self.messages
     }
 
     /// The questions the agent has waited on longest, if any: their request id and the questions. Later ones
@@ -155,6 +167,9 @@ impl Thread {
             }
             None => {
                 self.index.insert(item.id().to_owned(), self.items.len());
+                if is_message(&item) {
+                    self.messages.push(self.items.len());
+                }
                 self.items.push(item);
                 self.revisions.push(revision);
             }
@@ -178,7 +193,13 @@ impl Thread {
         self.items.truncate(kept);
         self.revisions.truncate(kept);
         self.index = self.items.iter().enumerate().map(|(i, item)| (item.id().to_owned(), i)).collect();
+        self.messages = self.items.iter().enumerate().filter(|(_, item)| is_message(item)).map(|(i, _)| i).collect();
     }
+}
+
+/// Whether the user sent it, not the agent itself.
+fn is_message(item: &ThreadItem) -> bool {
+    matches!(item, ThreadItem::User { self_started: false, .. })
 }
 
 /// Whether `new` keeps every row of `old` by id, in place, and only adds rows after them. A row's
@@ -229,6 +250,7 @@ impl Threads {
         let thread = self.get_mut(tab);
         thread.items.clear();
         thread.index.clear();
+        thread.messages.clear();
         thread.revisions.clear();
         for item in items {
             thread.put(item, revision);
@@ -256,7 +278,7 @@ impl Threads {
         let thread = self.get_mut(tab);
         match event {
             ThreadEvent::Item { item } => {
-                if matches!(item, ThreadItem::User { self_started: false, .. }) && thread.item(item.id()).is_none() {
+                if is_message(&item) && thread.item(item.id()).is_none() {
                     thread.sent += 1;
                     // The thread goes to its end, also when the message went while another tab showed.
                     thread.place.visible.clear();

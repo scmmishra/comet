@@ -119,15 +119,12 @@ pub fn thread(s: &Comet, tab: &str, dark: bool, lane: Option<Lane>) -> El {
         .virtual_rows_version(thread.rows_version)
         // `rows_version` moves unless the rows only grow at the end, so a new row reads only its own key.
         .virtual_rows_append_only()
-        // The minimap darkens the marks of the turns on screen.
+        // The minimap darkens the marks of the turns on screen. The view runs again only when those change.
         .on_visible_rows(|s: &mut Comet, rows| {
-            let changed = s.minimap.visible != rows;
-            if let Some(tab) = s.workspace.active.clone().filter(|tab| s.threads.get(tab).is_some()) {
-                let thread = s.threads.get_mut(&tab);
-                thread.place.visible = thread.rows.get(rows.clone()).into_iter().flatten().map(|row| row.id().to_owned()).collect();
-            }
-            s.minimap.visible = rows;
-            changed
+            let Some(tab) = s.workspace.active.clone().filter(|tab| s.threads.get(tab).is_some()) else { return false };
+            let thread = s.threads.get_mut(&tab);
+            thread.place.visible = thread.rows.get(rows.clone()).into_iter().flatten().map(|row| row.id().to_owned()).collect();
+            s.minimap.shows(thread, rows)
         });
     let key = format!("thread-{tab}");
     let at_tab = tab.to_owned();
@@ -852,6 +849,28 @@ mod tests {
         rt.update(move |s, _| s.edit(|w| w.show_tab(tab)));
     }
 
+    #[test]
+    fn scrolling_runs_the_view_only_when_the_marks_on_screen_change() {
+        let mut rt = runtime(0);
+        let items: Vec<Value> = (0..60).map(|i| if [5, 59].contains(&i) { json!({ "type": "user", "id": format!("x{i}"), "text": "A message" }) } else { text(&format!("x{i}")) }).collect();
+        let rows: Vec<Value> = (0..60).map(|i| json!({ "type": "item", "id": format!("x{i}") })).collect();
+        send(&mut rt, json!({ "type": "session.history", "tabId": "a", "items": items }));
+        send(&mut rt, json!({ "type": "session.rows", "tabId": "a", "rows": rows }));
+        settle(&mut rt);
+        let shows = |rt: &mut Runtime<Comet>, rows: std::ops::Range<usize>| {
+            let mut changed = false;
+            rt.update_if(|s, _| {
+                changed = s.minimap.shows(s.threads.get("a").unwrap(), rows);
+                changed
+            });
+            changed
+        };
+        assert!(shows(&mut rt, 10..20), "the message at the end left");
+        assert!(!shows(&mut rt, 11..21) && !shows(&mut rt, 8..18));
+        assert!(shows(&mut rt, 5..15), "the first message shows");
+        assert!(!shows(&mut rt, 4..14));
+    }
+
     /// Scrolls `a` up and gives the row at its top, with where it is.
     fn scroll_up(rt: &mut Runtime<Comet>) -> (String, [f32; 4]) {
         let (x, y) = rt.find(THREAD).unwrap();
@@ -862,7 +881,7 @@ mod tests {
         (row, rect)
     }
 
-    /// Shows `a` and checks every frame from the first: `row` is at `y`, with the pill and the minimap's rows as they were.
+    /// Shows `a` and checks every frame from the first: `row` is at `y`, with the pill showing.
     fn comes_back_to(rt: &mut Runtime<Comet>, row: &str, y: f32) {
         show(rt, "a");
         for frame in 0..20 {
@@ -871,8 +890,7 @@ mod tests {
             assert!((rect[1] - y).abs() < 1.0, "{row} is at {} and not {y} in frame {frame}", rect[1]);
             let thread = rt.state.threads.get("a").unwrap();
             assert!(thread.away_from_end && rt.presented("scroll-to-end").is_some(), "the pill shows in frame {frame}");
-            let shown: Vec<_> = thread.rows[rt.state.minimap.visible.clone()].iter().map(|r| r.id().to_owned()).collect();
-            assert!(shown.iter().any(|id| id == row), "the minimap has {shown:?} in frame {frame}");
+            assert!(thread.place.visible.iter().any(|id| id == row), "the rows on screen are {:?} in frame {frame}", thread.place.visible);
         }
     }
 
@@ -1147,8 +1165,7 @@ mod tests {
         rt.wheel(x, y, 1500.0);
         settle(&mut rt);
         assert_eq!(rt.scroll_at_bottom(THREAD), Some(false), "the wheel scrolled up");
-        let shown = rt.state.minimap.visible.clone();
-        let row = format!("x{}", shown.start + 1);
+        let row = rt.state.threads.get("a").unwrap().place.visible[1].clone();
         let before = rt.find(&row).expect("a row in view");
         add(&mut rt, 41);
         assert_eq!(rt.scroll_at_bottom(THREAD), Some(false));
