@@ -21,7 +21,7 @@ pub struct Images {
     /// Image files, such as projects' icons, by path. A handle must live to keep its decoded pixels, and views
     /// read the app's state without changing it, so these are kept behind a cell.
     files: RefCell<HashMap<PathBuf, Image>>,
-    /// Images in messages and in Markdown that still decode. A decode that ends wakes the app, but the view runs
+    /// Images in messages, in Markdown and in the panel that still decode. A decode that ends wakes the app, but the view runs
     /// only if `poll` says so.
     decoding: Rc<RefCell<Vec<Image>>>,
 }
@@ -76,7 +76,9 @@ impl Images {
     pub fn picture(&self, path: &std::path::Path) -> Option<Image> {
         // A cache gives the handle it has for a path while anything holds it, so a changed file takes a cache of its
         // own. A raster image ignores the size, which only an SVG uses.
-        Some(ImageCache::new(self.waker.clone()?).file(path, FILE_POINTS, FILE_SCALE))
+        let picture = ImageCache::new(self.waker.clone()?).file(path, FILE_POINTS, FILE_SCALE);
+        self.decoding.borrow_mut().push(picture.clone());
+        Some(picture)
     }
 
     /// Loads the image files a view shows, such as those a plugin's Markdown names, and keeps each in
@@ -228,6 +230,16 @@ pub mod tests {
         let image = images.attached(&ImageAttachment { media_type: "image/gif".into(), data: base64::encode(&gif) }).unwrap();
         assert_eq!(image.wait(), Ok([1, 1]));
         assert!(image.is_animated());
+    }
+
+    #[test]
+    fn the_view_runs_once_an_open_image_decoded() {
+        let mut images = Images::default();
+        images.setup(std::sync::Arc::new(|| {}));
+        let picture = images.picture(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/Comet.icon/Assets/logo.png"))).unwrap();
+        picture.wait().unwrap();
+        assert!(images.landed());
+        assert!(!images.landed());
     }
 
     #[test]
