@@ -1,4 +1,4 @@
-import { DEFAULT_MODEL, type ImageAttachment, type PermissionAnswer, type RunSettings } from "@comet/protocol"
+import { isSlashCommand, DEFAULT_MODEL, type ImageAttachment, type PermissionAnswer, type RunSettings } from "@comet/protocol"
 import { SERVER_NAME } from "../../tools/mcp"
 import type { AgentSession, Emit, SessionOptions, ToolServer } from "../agent"
 import { RpcError } from "../json-rpc"
@@ -11,7 +11,7 @@ import { choices, currentName, modelOption, thoughtOption } from "./config-optio
 import { AcpConnection, StartTimeout, type SessionParams } from "./connection"
 import type { AcpFlavor, PromptCheck, PromptFailure } from "./flavor"
 import { CANCELLED, permissionItem, permissionResponse, questionItem, questionResponse } from "./permissions"
-import { promptContent, takesInstructions } from "./prompt"
+import { promptContent } from "./prompt"
 import { AUTH_REQUIRED, type ConfigOption, type McpServer, type PermissionRequest, type PermissionResponse, type SessionNotification, type StopReason } from "./protocol"
 import type { AcpThreadStore, ThreadRecord } from "./thread-record"
 import { Silence } from "./silence"
@@ -226,7 +226,8 @@ export class AcpSession implements AgentSession {
 
   /** The tools' instructions go with the first message of a new session that can carry them. */
   private prompt(text: string, images: readonly ImageAttachment[]) {
-    const instructions = this.instruct && takesInstructions(text) ? this.options.tools?.instructions : undefined
+    // A slash command must stay at the start of the prompt for the agent to run it, as T3 Code found.
+    const instructions = this.instruct && !isSlashCommand(text) ? this.options.tools?.instructions : undefined
     if (instructions) this.instruct = false
     return promptContent(text, images, instructions)
   }

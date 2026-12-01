@@ -51,7 +51,10 @@ export type FollowUp = (typeof FOLLOW_UPS)[number]
  * What a message sent while the agent works does. A slash command, such as /rename, is a turn the agent
  * runs on its own, so steering one in would cut the running turn short. It always waits in the queue.
  */
-export const followUpFor = (text: string, chosen: FollowUp): FollowUp => (text.trimStart().startsWith("/") ? "queue" : chosen)
+export const followUpFor = (text: string, chosen: FollowUp): FollowUp => (isSlashCommand(text) ? "queue" : chosen)
+
+/** Whether a message is a slash command. A first word that holds another `/`, such as `/usr/bin`, is a path. */
+export const isSlashCommand = (text: string): boolean => /^\s*\/[^\s/]*(\s|$)/.test(text)
 
 /** A message waiting for the running turn, or for what goes out before it, such as a first message whose worktree is made. The core sends queued messages in order, one turn each. */
 export interface QueuedMessage {
