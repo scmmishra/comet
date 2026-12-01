@@ -122,8 +122,8 @@ pub struct Drafts {
     pick_waiting: Option<(String, usize, String)>,
     /// Whether the list waited for an answer when it was last drawn.
     waited: bool,
-    /// Projects whose commands were asked for.
-    skills_asked: HashSet<String>,
+    /// The project whose commands the list shows now. They were asked for as it opened.
+    commands_of: Option<String>,
     /// Each tab's attached images. They stay in memory only, since one can run to megabytes.
     images: HashMap<String, Vec<ImageAttachment>>,
 }
@@ -209,6 +209,26 @@ impl Drafts {
         self.pick_waiting = None;
     }
 
+    /// Keeps what is typed for the question that shows, as another comes.
+    fn keep_typed(&mut self, request: &str, questions: &[Question]) {
+        let draft = self.questions.entry(request.to_owned()).or_default();
+        if let Some(q) = questions.get(draft.index).filter(|_| self.answers.in_field(request)) {
+            draft.custom.insert(q.question.clone(), self.answers.typed(request).to_owned());
+        }
+    }
+
+    /// Shows what was typed before for the question that came. While the field holds it, the field alone says what
+    /// is typed for it.
+    fn show_typed(&mut self, request: &str, questions: &[Question]) {
+        let draft = self.questions.entry(request.to_owned()).or_default();
+        let Some(q) = questions.get(draft.index) else { return };
+        self.answers.show(request, draft.custom.get(&q.question).map_or("", String::as_str));
+        if self.answers.in_field(request) {
+            draft.custom.remove(&q.question);
+        }
+        self.forget_list();
+    }
+
     /// Adds words to a tab's message, in a step the user can undo: as `beside` adds them to what is typed there, or
     /// alone when nothing is.
     fn join(&mut self, tab: &str, words: &str, beside: impl FnOnce(&mut TextEdit)) {
@@ -251,24 +271,22 @@ impl Comet {
     /// Moves past the current question, with the answer typed in the field when there is any. After the
     /// last question, the answers go to the agent.
     fn advance_question(&mut self, tab: &str, request: &str, questions: &[Question]) {
-        let typed = self.drafts.answers.typed(request).to_owned();
-        let draft = self.drafts.questions.entry(request.to_owned()).or_default();
-        if let Some(q) = questions.get(draft.index)
-            && !typed.is_empty()
-        {
-            draft.custom.insert(q.question.clone(), typed);
-        }
-        match questions::advance(questions, draft) {
-            Some(Advance::Next) => {
-                self.drafts.answers.clear(request);
-                self.drafts.forget_list();
-            }
+        self.drafts.keep_typed(request, questions);
+        match questions::advance(questions, self.drafts.questions.entry(request.to_owned()).or_default()) {
+            Some(Advance::Next) => self.drafts.show_typed(request, questions),
             Some(Advance::Answers(answers)) => {
                 self.answers_sent(tab, request);
                 self.tell(ClientMessage::QuestionAnswer { tab_id: tab.to_owned(), request_id: request.to_owned(), answers: Some(answers) });
             }
             None => {}
         }
+    }
+
+    /// Goes back to the question before, as it was left.
+    fn back_question(&mut self, request: &str, questions: &[Question]) {
+        self.drafts.keep_typed(request, questions);
+        questions::back(self.drafts.questions.entry(request.to_owned()).or_default());
+        self.drafts.show_typed(request, questions);
     }
 
     /// Picks an option, in place of what is typed as the answer. A single-choice question moves on at once.
@@ -731,19 +749,18 @@ fn sync(s: &mut Comet) -> Option<std::time::Duration> {
     {
         s.drafts.dismissed = None;
     }
-    if let Some(trigger) = s.trigger(&tab.id) {
-        match trigger.kind {
-            TriggerKind::File => {
-                if let Some(search) = s.drafts.files.ask(&tab.project, &trigger.query) {
-                    s.tell(search);
-                }
-            }
-            // The agents' commands are read once per project, when / first opens the list.
-            TriggerKind::Command => {
-                if s.drafts.skills_asked.insert(tab.project.clone()) {
-                    s.tell(ClientMessage::ProjectGet { project: tab.project.clone(), part: "skills".into() });
-                }
-            }
+    let trigger = s.trigger(&tab.id);
+    if let Some(trigger) = trigger.as_ref().filter(|t| t.kind == TriggerKind::File)
+        && let Some(search) = s.drafts.files.ask(&tab.project, &trigger.query)
+    {
+        s.tell(search);
+    }
+    // The agents' commands are read each time the list opens on them, since a skill may be new. The last ones show meanwhile.
+    let commands_of = trigger.filter(|t| t.kind == TriggerKind::Command).map(|_| tab.project.clone());
+    if s.drafts.commands_of != commands_of {
+        s.drafts.commands_of = commands_of;
+        if let Some(project) = s.drafts.commands_of.clone() {
+            s.tell(ClientMessage::ProjectGet { project, part: "skills".into() });
         }
     }
     // A pick does not wait on for a trigger the caret has left.
@@ -782,19 +799,25 @@ impl Comet {
         self.drafts.edited_at = None;
     }
 
-    /// Takes the paths the core found, for the query the list asked about, and picks the top one if Enter waited for them.
-    pub fn found_files(&mut self, project: String, query: String, paths: Vec<String>) {
-        self.palette_files(&project, &query, &paths);
+    /// Takes an answer that changes the file and command list. A row the arrows chose stays highlighted where the
+    /// answer puts it.
+    pub fn keeping_row(&mut self, change: impl FnOnce(&mut Comet)) {
         let tab = self.workspace.active.clone().unwrap_or_default();
         let chosen = self.chosen_row(&tab).and_then(|row| self.suggestions(&tab).into_iter().nth(row));
-        self.drafts.files.take(&project, &query, &paths);
-        // A row the arrows chose stays highlighted where the answer puts it.
+        change(self);
         if let Some(chosen) = chosen {
             match self.suggestions(&tab).iter().position(|row| *row == chosen) {
                 Some(row) => self.drafts.active = row,
                 None => self.drafts.listed = None,
             }
         }
+    }
+
+    /// Takes the paths the core found, for the query the list asked about, and picks the top one if Enter waited for them.
+    pub fn found_files(&mut self, project: String, query: String, paths: Vec<String>) {
+        self.palette_files(&project, &query, &paths);
+        let tab = self.workspace.active.clone().unwrap_or_default();
+        self.keeping_row(|s| s.drafts.files.take(&project, &query, &paths));
         let listing = self.listing(&tab);
         if listing.is_some() && self.drafts.pick_waiting == listing && self.files_in(&tab).is_none() {
             self.drafts.pick_waiting = None;
@@ -868,6 +891,18 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
         move |s: &mut Comet| s.tell(ClientMessage::QuestionAnswer { tab_id: tab.clone(), request_id: request.clone(), answers: None })
     };
     let small = |words: String, color| text(words).font(crate::theme::text(12.0)).color(color);
+    let back = (draft.index > 0 && !s.drafts.answers.sent(request)).then(|| {
+        let (request, questions) = (request.to_owned(), questions.to_vec());
+        let button = IconButton::new(&ic::CHEVRON_LEFT)
+            .variant(IconButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .label("Previous question")
+            .on_press(move |s: &mut Comet| s.back_question(&request, &questions))
+            .build(k)
+            .key("question-back");
+        // It leaves as the first question shows.
+        crate::keyboard::returning(button)
+    });
     let head = row()
         .w_full()
         .gap(8.0)
@@ -887,6 +922,7 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
                 .child(small(current.header.clone(), k.c.text_faint))
                 .children(folded.then(|| small(current.question.clone(), k.c.text_muted).truncate())),
         )
+        .children(back)
         .children((questions.len() > 1).then(|| small(format!("{}/{}", draft.index + 1, questions.len()), k.c.text_faint)))
         .child(crate::icons::chevron(k, !folded))
         .child(IconButton::new(&ic::XMARK_SMALL).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label("Dismiss question without answering").on_press(dismiss).build(k));
@@ -1618,6 +1654,39 @@ mod tests {
         assert_eq!(names, ["review"], "only the agent's commands, since Enter here is for sending");
         s.pick_suggestion("t", 0);
         assert_eq!(s.drafts.text("t"), "check this with /review ");
+    }
+
+    #[test]
+    fn commands_are_read_each_time_the_list_opens_and_the_last_ones_show_meanwhile() {
+        let mut s = comet();
+        let agents = serde_json::json!({ "type": "agents", "agents": [{ "id": "claude", "name": "Claude Code", "state": "ready", "features": ["slash-commands"], "models": [] }] });
+        s.receive(crate::core::Event::Message(serde_json::from_value(agents).unwrap())).unwrap();
+        let skills = |s: &mut Comet, names: &[&str]| {
+            let skills: Vec<_> = names.iter().map(|name| serde_json::json!({ "name": name, "description": "", "ownProject": false, "group": "User" })).collect();
+            let message = serde_json::json!({ "type": "project", "project": "/code/x", "part": "skills", "value": { "claude": skills } });
+            s.receive(crate::core::Event::Message(serde_json::from_value(message).unwrap())).unwrap();
+        };
+        let names = |s: &Comet| s.suggestions("t").iter().map(|x| suggestion_name(x).to_owned()).collect::<Vec<_>>();
+        let asks = |s: &mut Comet| {
+            sync(s);
+            s.sent().iter().filter(|m| m["part"] == "skills").count()
+        };
+        type_focused(&mut s, "/");
+        assert_eq!(asks(&mut s), 1);
+        skills(&mut s, &["pdf"]);
+        type_focused(&mut s, "/p");
+        assert_eq!(asks(&mut s), 0, "once while it is open");
+        type_focused(&mut s, "");
+        asks(&mut s);
+        type_focused(&mut s, "/p");
+        assert_eq!(asks(&mut s), 1, "a skill may be new");
+        assert_eq!(names(&s)[0], "pdf");
+        type_focused(&mut s, "/pd");
+        s.drafts.active = 0;
+        s.drafts.listed = s.listing("t");
+        skills(&mut s, &["pd-new", "pdf"]);
+        assert_eq!(names(&s), ["pd-new", "pdf"]);
+        assert_eq!(s.active_row("t"), 1, "the row the arrows chose stays chosen");
     }
 
     #[test]

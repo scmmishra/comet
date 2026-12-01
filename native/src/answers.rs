@@ -11,7 +11,7 @@ use std::collections::HashMap;
 const MOVED: &str = "The question is over. What you typed is in your message.";
 
 struct Answer {
-    /// What is typed for the question that shows. A set's next question starts with none.
+    /// What is typed for the question that shows. What is typed for the set's others is in its `QuestionDraft`.
     text: TextEdit,
     /// Whether the field edits it, not the message.
     in_field: bool,
@@ -35,6 +35,13 @@ impl Answers {
 
     pub fn sent(&self, request: &str) -> bool {
         self.0.get(request).is_some_and(|a| a.sent)
+    }
+
+    /// Puts in the answer what was typed before for the question that shows now, with no undo history, and keeps its focus.
+    pub fn show(&mut self, request: &str, words: &str) {
+        if let Some(answer) = self.0.get_mut(request) {
+            answer.text.replace_text(words);
+        }
     }
 
     /// Empties the answer, with its undo history, and keeps its focus.
@@ -426,6 +433,55 @@ mod tests {
         get(&mut rt, asked("r", true));
         assert_eq!(rt.state.answering("t"), Some("later"));
         assert_eq!(shown(&rt), "");
+    }
+
+    #[test]
+    fn back_shows_the_answers_already_given_and_keeps_them() {
+        let mut rt = window();
+        get(&mut rt, asked("r", false));
+        assert!(rt.find("question-back").is_none(), "the first question has none before it");
+        type_words(&mut rt, "my own");
+        key(&mut rt, Key::Enter);
+        click(&mut rt, "option-1");
+        type_words(&mut rt, "and more");
+        rt.set_tab_visits_controls(true);
+        for _ in 0..20 {
+            if rt.presented_focus_key() == Some("question-back") {
+                break;
+            }
+            key(&mut rt, Key::Tab);
+        }
+        key(&mut rt, Key::Text(" ".into()));
+        assert_eq!(shown(&rt), "my own", "what was typed shows again");
+        assert!(rt.find("question-back").is_none());
+        type_words(&mut rt, "!");
+        assert_eq!(shown(&rt), "my own!", "the keyboard is in the field");
+        key(&mut rt, Key::Enter);
+        assert_eq!(shown(&rt), "and more", "what was given for the next one stays too");
+        key(&mut rt, Key::Enter);
+        assert_eq!(sent(&rt, "question.answer")[0]["answers"], json!({ "Which tests?": "my own!", "Where?": "and more" }));
+        assert!(rt.find("question-back").is_none(), "the answers went out");
+    }
+
+    #[test]
+    fn back_to_a_typed_answer_lets_the_user_take_it_out_or_pick_instead() {
+        for (then, answer) in [("blank", None), ("pick", Some("Unit"))] {
+            let mut rt = window();
+            get(&mut rt, asked("r", false));
+            type_words(&mut rt, "my own");
+            key(&mut rt, Key::Enter);
+            click(&mut rt, "question-back");
+            if then == "blank" {
+                rt.state.field_mut("t").replace_text("");
+                key(&mut rt, Key::Enter);
+                assert!(rt.find("question-back").is_none(), "no answer is left to go on with");
+                continue;
+            }
+            click(&mut rt, "option-0");
+            click(&mut rt, "option-1");
+            click(&mut rt, "answer");
+            assert_eq!(sent(&rt, "question.answer")[0]["answers"]["Which tests?"], json!(answer));
+        }
     }
 
     #[test]

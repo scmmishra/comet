@@ -273,7 +273,7 @@ impl Comet {
                 if part == "space" {
                     self.branch_notices.space_read(&project);
                 }
-                self.projects.read(project, &part, value);
+                self.keeping_row(|s| s.projects.read(project, &part, value));
             }
             CoreMessage::Mcp { project, agent, servers } => self.projects.read_mcp(project, agent, servers),
             CoreMessage::FilesFound { project, query, paths } => self.found_files(project, query, paths),

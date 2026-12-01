@@ -60,6 +60,11 @@ pub fn advance(questions: &[Question], draft: &mut QuestionDraft) -> Option<Adva
     questions.iter().map(|q| answer_of(q, draft).map(|a| (q.question.clone(), a))).collect::<Option<_>>().map(Advance::Answers)
 }
 
+/// Goes back to the question before, with every answer kept.
+pub fn back(draft: &mut QuestionDraft) {
+    draft.index = draft.index.saturating_sub(1);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
