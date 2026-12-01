@@ -6,13 +6,13 @@ mod lines;
 mod pointer;
 mod rows;
 
-use crate::protocol::{ClientMessage, TabInfo};
+use crate::protocol::{ClientMessage, TabInfo, ThemeChoice};
 use crate::shell::Comet;
-use crate::terminal::{Screen, Size, Spot};
+use crate::terminal::{Host, Screen, Size, Spot};
 use rows::{BuiltRow, Look};
 use rune::{Drag, El, KeyEvent, Span, TextStyle, Tx, el, text};
 use rune_kit::Kit;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 /// Comet's terminal font size.
@@ -34,6 +34,10 @@ pub struct Terminals {
     /// Wheel travel not yet a whole line.
     wheel: f32,
     cell: Option<(f32, f32)>,
+    /// The window's device pixels a point, as the last poll read them.
+    scale: Option<f32>,
+    /// The appearance the last terminal drew in. Only the view knows what Auto comes to.
+    drawn_dark: Cell<Option<bool>>,
     /// The cell last reported to a program that tracks the mouse, so a move reports only a new cell.
     reported: Option<(usize, usize)>,
     /// A press went to the program rather than starting a selection.
@@ -71,6 +75,18 @@ impl Terminals {
         })
     }
 
+    /// What a program that asks is told. `dark` is for a Comet that has drawn no terminal yet.
+    fn host(&mut self, dark: bool) -> Host {
+        let ((width, height), dark) = (self.cell(), self.drawn_dark.get().unwrap_or(dark));
+        let pixels = |points: f32| (points * self.scale()).round() as u16;
+        Host { colors: crate::theme::terminal_colors(dark), cell: (pixels(width), pixels(height)) }
+    }
+
+    /// The window's device pixels a point.
+    fn scale(&self) -> f32 {
+        self.scale.unwrap_or(1.0)
+    }
+
     /// How many screens, opened terminals and built grids are held.
     #[cfg(test)]
     pub fn held(&self) -> [usize; 3] {
@@ -106,7 +122,9 @@ impl Comet {
     }
 
     pub fn terminal_output(&mut self, id: &str, data: &str) {
+        let host = self.terminals.host(self.account.theme() != ThemeChoice::Light);
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
+        screen.set_host(host);
         let reply = screen.feed(data.as_bytes());
         if !reply.is_empty() {
             self.tell(ClientMessage::TerminalInput { id: id.to_owned(), data: reply });
@@ -160,8 +178,9 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
     let Some(screen) = s.terminals.screens.get(id) else { return el().grow(1.0) };
     let f = font();
     let (cw, ch) = s.terminals.cell.unwrap_or((7.2, f.line_height));
+    s.terminals.drawn_dark.set(Some(k.dark));
     let ink = k.c.text_base;
-    let look = Look { colors: crate::theme::terminal_colors(k.dark), tint: crate::theme::accent_soft(k.dark), cell: (cw, ch), scale: 2.0 };
+    let look = Look { colors: crate::theme::terminal_colors(k.dark), tint: crate::theme::accent_soft(k.dark), cell: (cw, ch), scale: s.terminals.scale() };
     let rows = s.terminals.grid_rows(id, screen, look);
     let mut grid = rune::grid(screen.size.cols as u16, cw, ch, rows).absolute(PAD, 0.0).size(screen.size.cols as f32 * cw, screen.size.rows as f32 * ch);
     if let Some((x, y)) = screen.cursor {
@@ -193,6 +212,7 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
         .no_focus_ring()
         .role("textbox")
         .label("Terminal")
+        .fill(screen.background.map_or(rune::Color::TRANSPARENT, rows::rgb))
         .on_layout(move |s: &mut Comet, r| s.resize_terminal(&resize_id, r[2], r[3]))
         .on_key(move |s: &mut Comet, event: &KeyEvent, tx| s.terminal_key(&key_id, event, tx))
         .on_drag(move |s: &mut Comet, d: &mut Drag, tx| s.terminal_drag(&drag_id, d.phase, d.x, d.y, d.clicks, tx.mods()))
@@ -218,7 +238,9 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
 
 /// Notes which terminal has the keyboard, from `shell::poll`. True when that changed.
 pub fn poll(s: &mut Comet, tx: &Tx) -> bool {
-    s.follow_focus(tx.focused())
+    let scale = Some(tx.scale());
+    let scaled = std::mem::replace(&mut s.terminals.scale, scale) != scale;
+    s.follow_focus(tx.focused()) | scaled
 }
 
 #[cfg(test)]

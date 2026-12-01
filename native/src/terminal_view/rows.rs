@@ -39,7 +39,10 @@ impl Look {
     }
 
     fn text(&self, style: &Style) -> Color {
-        let color = self.color(style.fg);
+        let color = match style.fg {
+            Paint::Rgb(c) => rgb(c),
+            named => self.colors.readable(self.color(named), style.bg.map_or(self.colors.bg, |bg| self.color(bg))),
+        };
         if style.dim { color.alpha(color.a * DIM) } else { color }
     }
 }

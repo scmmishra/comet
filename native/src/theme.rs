@@ -40,6 +40,8 @@ struct Colors {
     code_fg: &'static str,
     /// Code's colours, by the kinds rune-kit's highlighter tells apart.
     syntax: [(S, &'static str); 15],
+    /// The terminal's black, red, green, yellow, blue, magenta, cyan and white, then the bright ones.
+    terminal: [&'static str; 16],
 }
 
 /// A colour theme: its light and its dark flavour.
@@ -73,6 +75,7 @@ const COMET: Flavours = Flavours {
         removed: "#ff2e3f",
         code_fg: "#fafafa",
         syntax: [(S::Keyword, "#ff678d"), (S::String, "#5ecc71"), (S::Number, "#68cdf2"), (S::Comment, "#737373"), (S::Type, "#d568ea"), (S::Function, "#9d6afb"), (S::Property, "#ffa359"), (S::Punctuation, "#636363"), (S::Operator, "#08c0ef"), (S::Variable, "#ffa359"), (S::Parameter, "#a3a3a3"), (S::Heading, "#ff855e"), (S::Link, "#009fff"), (S::Regex, "#64d1db"), (S::Attribute, "#60d199")],
+        terminal: ["#1d1f21", "#e8777e", "#62c28a", "#f5c542", "#6ea8fe", "#c68af0", "#5fc8d8", "#c5c8c6", "#6b6f77", "#ff8f96", "#7edca4", "#ffd86b", "#8cbeff", "#d8a4ff", "#7cdcea", "#ffffff"],
     },
     light: Colors {
         ground: "#f2f3f5",
@@ -97,6 +100,7 @@ const COMET: Flavours = Flavours {
         removed: "#d52c36",
         code_fg: "#0a0a0a",
         syntax: [(S::Keyword, "#d32a61"), (S::String, "#199f43"), (S::Number, "#1ca1c7"), (S::Comment, "#737373"), (S::Type, "#a631be"), (S::Function, "#693acf"), (S::Property, "#d47628"), (S::Punctuation, "#636363"), (S::Operator, "#08c0ef"), (S::Variable, "#d47628"), (S::Parameter, "#636363"), (S::Heading, "#d5512f"), (S::Link, "#009fff"), (S::Regex, "#17a5af"), (S::Attribute, "#18a46c")],
+        terminal: ["#1c1d20", "#c42f3a", "#1a7a43", "#8f5f00", "#2b6be0", "#8b3fc0", "#0b7585", "#5f646d", "#7a7f88", "#d5434d", "#1f8a4c", "#a8700a", "#3d78e8", "#9c55cf", "#0e8798", "#3a3d44"],
     },
 };
 
@@ -126,6 +130,7 @@ const VERDIGRIS: Flavours = Flavours {
         removed: "#e38d86",
         code_fg: "#d0d7d3",
         syntax: [(S::Keyword, "#82c3b4"), (S::String, "#a3c18d"), (S::Number, "#d9a377"), (S::Comment, "#75827d"), (S::Type, "#cabf7f"), (S::Function, "#8fb2d8"), (S::Property, "#d0d7d3"), (S::Punctuation, "#8e9a96"), (S::Operator, "#8e9a96"), (S::Variable, "#d0d7d3"), (S::Parameter, "#d0d7d3"), (S::Heading, "#82c3b4"), (S::Link, "#8fb2d8"), (S::Regex, "#cabf7f"), (S::Attribute, "#cabf7f")],
+        terminal: ["#1e2524", "#e38d86", "#a3c18d", "#cabf7f", "#8fb2d8", "#c3a0cf", "#82c3b4", "#c3cbc6", "#75827d", "#efa59f", "#b7d3a2", "#ddd39a", "#a9c6e6", "#d6b8e0", "#9dd6c9", "#eef3f0"],
     },
     light: Colors {
         ground: "#ebece6",
@@ -150,6 +155,7 @@ const VERDIGRIS: Flavours = Flavours {
         removed: "#a8423f",
         code_fg: "#252d2a",
         syntax: [(S::Keyword, "#2c6e64"), (S::String, "#496c35"), (S::Number, "#8f5226"), (S::Comment, "#6f7975"), (S::Type, "#76611b"), (S::Function, "#3d628a"), (S::Property, "#252d2a"), (S::Punctuation, "#5c6763"), (S::Operator, "#5c6763"), (S::Variable, "#252d2a"), (S::Parameter, "#252d2a"), (S::Heading, "#2c6e64"), (S::Link, "#3d628a"), (S::Regex, "#76611b"), (S::Attribute, "#76611b")],
+        terminal: ["#252d2a", "#a8423f", "#496c35", "#76611b", "#3d628a", "#7a4a86", "#2c6e64", "#5c6763", "#6f7975", "#b85450", "#577d42", "#87701f", "#4a729c", "#8a5a97", "#357f74", "#3a4440"],
     },
 };
 
@@ -181,6 +187,7 @@ const DRACULA: Flavours = Flavours {
         removed: "#ff5555",
         code_fg: "#f1f2f8",
         syntax: [(S::Keyword, "#ff79c6"), (S::String, "#f1fa8c"), (S::Number, "#bd93f9"), (S::Comment, "#6272a4"), (S::Type, "#8be9fd"), (S::Function, "#50fa7b"), (S::Property, "#f1f2f8"), (S::Punctuation, "#f1f2f8"), (S::Operator, "#ff79c6"), (S::Variable, "#f1f2f8"), (S::Parameter, "#ffb86c"), (S::Heading, "#bd93f9"), (S::Link, "#8be9fd"), (S::Regex, "#ff5555"), (S::Attribute, "#50fa7b")],
+        terminal: ["#21222c", "#ff5555", "#50fa7b", "#f1fa8c", "#bd93f9", "#ff79c6", "#8be9fd", "#f8f8f2", "#6272a4", "#ff6e6e", "#69ff94", "#ffffa5", "#d6acff", "#ff92df", "#a4ffff", "#ffffff"],
     },
     light: Colors {
         ground: "#eeeff6",
@@ -205,6 +212,7 @@ const DRACULA: Flavours = Flavours {
         removed: "#cb3a2a",
         code_fg: "#1e1f29",
         syntax: [(S::Keyword, "#a3144d"), (S::String, "#846e15"), (S::Number, "#644ac9"), (S::Comment, "#6a7194"), (S::Type, "#036a96"), (S::Function, "#14710a"), (S::Property, "#1e1f29"), (S::Punctuation, "#1e1f29"), (S::Operator, "#a3144d"), (S::Variable, "#1e1f29"), (S::Parameter, "#a34d14"), (S::Heading, "#644ac9"), (S::Link, "#036a96"), (S::Regex, "#cb3a2a"), (S::Attribute, "#14710a")],
+        terminal: ["#1e1f29", "#cb3a2a", "#14710a", "#846e15", "#644ac9", "#a3144d", "#036a96", "#575f80", "#6a7194", "#d74c3d", "#198d0c", "#9e841a", "#7862d0", "#bf185a", "#047fb4", "#3a3d52"],
     },
 };
 
@@ -372,14 +380,34 @@ pub struct TerminalColors {
     pub named: [Color; 16],
 }
 
-/// The terminal's colours. The ground is the panel, which a terminal draws on.
-pub fn terminal_colors(dark: bool) -> TerminalColors {
-    let d = colors(dark);
-    TerminalColors { fg: color(d.fg), bg: color(d.panel), named: TERMINAL_NAMED.map(color) }
+impl TerminalColors {
+    /// A contrast that reads. One of the 16 colours below it on a background takes the theme's text or ground.
+    const READABLE: f32 = 2.5;
+
+    /// The text to draw for `text` on `on`, where one of the two is the theme's choice of a colour the program only
+    /// named: white on red must read in a theme whose white is a grey.
+    pub fn readable(&self, text: Color, on: Color) -> Color {
+        if text == on || contrast(text, on) >= TerminalColors::READABLE {
+            return text;
+        }
+        if contrast(self.fg, on) >= contrast(self.bg, on) { self.fg } else { self.bg }
+    }
 }
 
-/// Black, red, green, yellow, blue, magenta, cyan and white, then the bright ones.
-const TERMINAL_NAMED: [&str; 16] = ["#1d1f21", "#e8777e", "#62c28a", "#f5c542", "#6ea8fe", "#c68af0", "#5fc8d8", "#c5c8c6", "#62666d", "#ff8f96", "#7edca4", "#ffd86b", "#8cbeff", "#d8a4ff", "#7cdcea", "#ffffff"];
+/// WCAG's contrast between two colours.
+fn contrast(a: Color, b: Color) -> f32 {
+    let (a, b) = (a.luminance() + 0.05, b.luminance() + 0.05);
+    if a > b { a / b } else { b / a }
+}
+
+/// The terminal's colours. The ground is the panel, which a terminal draws on.
+pub fn terminal_colors(dark: bool) -> TerminalColors {
+    terminal_colors_of(colors(dark))
+}
+
+fn terminal_colors_of(d: &Colors) -> TerminalColors {
+    TerminalColors { fg: color(d.fg), bg: color(d.panel), named: d.terminal.map(color) }
+}
 
 /// Comet's `--color-outline`.
 pub fn outline(dark: bool) -> Color {
@@ -488,3 +516,27 @@ pub fn code_colors(dark: bool) -> SyntaxTheme {
 /// weight the kit asks for draws. From github.com/vercel/geist-font at ef2597c, under the OFL in `assets/fonts`.
 pub const FONTS: &[&[u8]] = &[include_bytes!("../assets/fonts/Geist-Variable.ttf"), include_bytes!("../assets/fonts/GeistMono-Variable.ttf")];
 pub const FAMILIES: (&str, &str) = ("Geist", "Geist Mono");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_terminal_s_colours_read_in_every_theme() {
+        for theme in ColorTheme::ALL {
+            for dark in [true, false] {
+                let c = terminal_colors_of(flavour(theme, dark));
+                for (i, named) in c.named.into_iter().enumerate().skip(1) {
+                    let floor = if i < 8 { 4.5 } else { 3.0 };
+                    let found = contrast(named, c.bg);
+                    assert!(found >= floor, "{theme:?}, dark {dark}: colour {i} has a contrast of {found:.2}");
+                }
+                for on in c.named {
+                    for text in c.named.into_iter().filter(|text| *text != on) {
+                        assert!(contrast(c.readable(text, on), on) >= TerminalColors::READABLE, "{theme:?}, dark {dark}: {} on {}", text.hex(), on.hex());
+                    }
+                }
+            }
+        }
+    }
+}

@@ -6,12 +6,13 @@ mod keys;
 mod mouse;
 mod rows;
 
-use alacritty_terminal::event::{Event as TermEvent, EventListener};
+use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::{Config, Term, TermMode, viewport_to_point};
-use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::vte::ansi::{NamedColor, Processor, Rgb};
+use crate::theme::TerminalColors;
 use std::sync::{Arc, Mutex};
 
 pub use colors::Paint;
@@ -41,22 +42,31 @@ impl Dimensions for Size {
     }
 }
 
-/// Replies the terminal owes the program, such as to a request for the cursor's place.
-#[derive(Clone, Default)]
-struct Replies(Arc<Mutex<String>>);
+/// What a program can ask of the terminal that the engine does not know: the theme's colours, and a cell's size
+/// in device pixels.
+#[derive(Clone, Copy)]
+pub struct Host {
+    pub colors: TerminalColors,
+    pub cell: (u16, u16),
+}
 
-impl EventListener for Replies {
+/// What the terminal owes the program, in the order it asked.
+#[derive(Clone, Default)]
+struct Asked(Arc<Mutex<Vec<TermEvent>>>);
+
+impl EventListener for Asked {
     fn send_event(&self, event: TermEvent) {
-        if let TermEvent::PtyWrite(text) = event {
-            self.0.lock().unwrap().push_str(&text);
+        if let TermEvent::PtyWrite(_) | TermEvent::ColorRequest(..) | TermEvent::TextAreaSizeRequest(_) = event {
+            self.0.lock().unwrap().push(event);
         }
     }
 }
 
 pub struct Screen {
-    term: Term<Replies>,
+    term: Term<Asked>,
     parser: Processor,
-    replies: Replies,
+    asked: Asked,
+    host: Host,
     pub rows: Vec<Row>,
     /// Bumps when a row changes, by row, so the view redraws only those.
     pub versions: Vec<u64>,
@@ -67,6 +77,8 @@ pub struct Screen {
     pub caret: (usize, usize),
     /// The selected cells on screen, by row: the row, then its first and last selected column.
     pub selection: Vec<(usize, usize, usize)>,
+    /// The ground, when the program set one of its own.
+    pub background: Option<Rgb>,
     pub size: Size,
 }
 
@@ -81,18 +93,41 @@ pub struct Spot {
 
 impl Screen {
     pub fn new(size: Size) -> Screen {
-        let replies = Replies::default();
+        let asked = Asked::default();
         let config = Config { scrolling_history: SCROLLBACK, ..Config::default() };
-        let mut screen = Screen { term: Term::new(config, &size, replies.clone()), parser: Processor::new(), replies, rows: Vec::new(), versions: Vec::new(), cursor: None, caret: (0, 0), selection: Vec::new(), size };
+        let mut screen = Screen { term: Term::new(config, &size, asked.clone()), parser: Processor::new(), asked, host: Host { colors: crate::theme::terminal_colors(true), cell: (0, 0) }, rows: Vec::new(), versions: Vec::new(), cursor: None, caret: (0, 0), selection: Vec::new(), background: None, size };
         screen.refresh();
         screen
     }
 
+    pub fn set_host(&mut self, host: Host) {
+        self.host = host;
+    }
+
     /// Takes output from the shell. Returns the replies the program asked for, to send back as input.
     pub fn feed(&mut self, bytes: &[u8]) -> String {
-        self.parser.advance(&mut self.term, bytes);
+        let mut replies = String::new();
+        // A program may ask for a colour and then set it at once. Each request ends in one of these two bytes, so
+        // it is answered before what follows is read.
+        for part in bytes.split_inclusive(|byte| matches!(byte, b'\x07' | b'\\')) {
+            self.parser.advance(&mut self.term, part);
+            let asked = std::mem::take(&mut *self.asked.0.lock().unwrap());
+            replies.extend(asked.into_iter().filter_map(|event| self.reply(event)));
+        }
         self.refresh();
-        std::mem::take(&mut *self.replies.0.lock().unwrap())
+        replies
+    }
+
+    fn reply(&self, event: TermEvent) -> Option<String> {
+        match event {
+            TermEvent::PtyWrite(text) => Some(text),
+            TermEvent::ColorRequest(index, format) => Some(format(self.term.colors()[index].unwrap_or_else(|| colors::of_theme(&self.host.colors, index)))),
+            TermEvent::TextAreaSizeRequest(format) => {
+                let (cell_width, cell_height) = self.host.cell;
+                Some(format(WindowSize { num_lines: self.size.rows as u16, num_cols: self.size.cols as u16, cell_width, cell_height }))
+            }
+            _ => None,
+        }
     }
 
     pub fn resize(&mut self, size: Size) {
@@ -177,6 +212,7 @@ impl Screen {
         let rows = rows::read(&self.term, self.size);
         let content = self.term.renderable_content();
         let offset = content.display_offset as i32;
+        self.background = content.colors[NamedColor::Background];
         let cursor = content.cursor.point;
         let y = cursor.line.0 + offset;
         let on_screen = y >= 0 && (y as usize) < self.size.rows;
@@ -207,6 +243,39 @@ mod tests {
         assert_eq!(screen.rows[1].text.trim_end(), "next");
         assert_eq!(reply, "\x1b[2;5R", "the cursor report answers the program");
         assert_eq!(screen.cursor, Some((4, 1)));
+    }
+
+    fn host(dark: bool) -> Host {
+        Host { colors: crate::theme::terminal_colors(dark), cell: (14, 30) }
+    }
+
+    #[test]
+    fn a_program_that_asks_for_colours_hears_the_theme_s_until_it_sets_its_own() {
+        let mut screen = Screen::new(Size { cols: 20, rows: 3 });
+        screen.set_host(host(false));
+        assert_eq!(screen.feed(b"\x1b]11;?\x07"), "\x1b]11;rgb:ffff/ffff/ffff\x07", "a light ground");
+        assert_eq!(screen.feed(b"\x1b]10;?\x1b\\"), "\x1b]10;rgb:1c1c/1d1d/2020\x1b\\");
+        assert_eq!(screen.feed(b"\x1b]12;?\x07"), "\x1b]12;rgb:1c1c/1d1d/2020\x07");
+        assert_eq!(screen.feed(b"\x1b]4;4;?;196;?\x07"), "\x1b]4;4;rgb:2b2b/6b6b/e0e0\x07\x1b]4;196;rgb:ffff/0000/0000\x07");
+        screen.set_host(host(true));
+        assert_eq!(screen.feed(b"\x1b]11;?\x07\x1b]11;#102030\x07"), "\x1b]11;rgb:0f0f/1010/1111\x07", "asked before it was set");
+        assert_eq!(screen.background, Some(Rgb { r: 0x10, g: 0x20, b: 0x30 }));
+        assert_eq!(screen.feed(b"\x1b]11;?\x07"), "\x1b]11;rgb:1010/2020/3030\x07");
+        screen.feed(b"\x1b]11\x07\x1b]111\x07");
+        assert_eq!(screen.background, None);
+        screen.feed(b"\x1b]4;1;#ff0000\x07\x1b]10;#00ff00\x07\x1b[31mred\x1b[0m x");
+        let fg: Vec<Paint> = screen.rows[0].runs.iter().map(|r| r.style.fg).collect();
+        assert_eq!(fg, [Paint::Rgb(Rgb { r: 255, g: 0, b: 0 }), Paint::Rgb(Rgb { r: 0, g: 255, b: 0 })]);
+        screen.feed(b"\x1b]104\x07\x1b]110\x07");
+        let fg: Vec<Paint> = screen.rows[0].runs.iter().map(|r| r.style.fg).collect();
+        assert_eq!(fg, [Paint::Named(1), Paint::Foreground]);
+    }
+
+    #[test]
+    fn a_program_hears_the_size_of_the_text_area() {
+        let mut screen = Screen::new(Size { cols: 20, rows: 3 });
+        screen.set_host(host(true));
+        assert_eq!(screen.feed(b"\x1b[14t\x1b[18t"), "\x1b[4;90;280t\x1b[8;3;20t");
     }
 
     #[test]
