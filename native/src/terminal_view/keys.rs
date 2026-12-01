@@ -38,15 +38,13 @@ impl Comet {
     pub(super) fn terminal_key(&mut self, id: &str, event: &KeyEvent, tx: &mut Tx) -> bool {
         let mods = event.mods;
         if mods.cmd && !mods.ctrl {
-            return match &event.key {
+            match &event.key {
                 // ⌘C copies the selection. Without one, the key goes on, as in Terminal.app.
-                Key::Command('c') => match self.terminals.screens.get(id).and_then(Screen::selected_text) {
-                    Some(text) => {
-                        tx.copy(text);
-                        true
-                    }
-                    None => false,
-                },
+                Key::Command('c') => {
+                    let Some(text) = self.terminals.screens.get(id).and_then(Screen::selected_text) else { return false };
+                    tx.copy(text);
+                    return true;
+                }
                 // ⌘V pastes, bracketed when the program asks for it.
                 Key::Command('v') => {
                     let id = id.to_owned();
@@ -54,18 +52,13 @@ impl Comet {
                         let bracketed = s.terminals.screens.get(&id).is_some_and(|t| t.mode().contains(TermMode::BRACKETED_PASTE));
                         s.type_into(&id, paste_bytes(content.text(), bracketed));
                     });
-                    true
+                    return true;
                 }
-                // ⌘⌫ deletes the line, as in Terminal.app: Ctrl+U to the shell.
-                Key::Backspace => {
-                    self.type_into(id, "\x15".into());
-                    true
-                }
-                _ => false,
-            };
+                _ => {}
+            }
         }
-        let app_cursor = self.terminals.screens.get(id).is_some_and(|t| t.mode().contains(TermMode::APP_CURSOR));
-        match key_bytes(&event.key, mods.ctrl, mods.alt, app_cursor) {
+        let mode = self.terminals.screens.get(id).map_or(TermMode::empty(), Screen::mode);
+        match key_bytes(&event.key, mods, mode) {
             Some(bytes) => {
                 self.type_into(id, bytes);
                 true

@@ -46,7 +46,7 @@ impl Comet {
             }
         } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
             let key = if lines > 0 { Key::Up } else { Key::Down };
-            let bytes = key_bytes(&key, false, false, mode.contains(TermMode::APP_CURSOR)).unwrap_or_default().repeat(lines.unsigned_abs() as usize);
+            let bytes = key_bytes(&key, Mods::default(), mode).unwrap_or_default().repeat(lines.unsigned_abs() as usize);
             self.tell(ClientMessage::TerminalInput { id: id.to_owned(), data: bytes });
         } else {
             screen.scroll(lines);
