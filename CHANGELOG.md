@@ -69,6 +69,47 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - When a question ends while you type an answer, what you typed moves to your message, and the keyboard leaves the field, so nothing goes out by accident.
 - Tab reaches a folded question's header, so the keyboard can unfold it.
 - A task Claude Code hands to another agent can run for an hour. Before, it was stopped after 60 seconds.
+- Agents, commands and terminals no longer see the token that guards Comet's core. With it, any of them could have done what the app can, such as answer a permission request.
+- The terminal is much better:
+  - Opening or showing a terminal gives it the keyboard. ⌃` goes to the last one and back. File > New Terminal makes another.
+  - Ctrl+C works while output streams. Output draws once a frame, and a program that prints faster than Comet reads waits, so memory no longer grows.
+  - Reverse video, dim, hidden, strikethrough, every underline style and combined accents show. Colours follow Comet's theme, in light too, and a program can ask for them and set them.
+  - Columns stay in line after symbols such as `⏺` and `⎿`. Box, block, Braille and Powerline characters join.
+  - The cursor takes the program's shape, colour and blink, and is hollow while the terminal is not in use.
+  - Option and ⌘ with the arrows, Shift+Tab, Shift+Enter, Ctrl with punctuation, and modified arrows and function keys send what other Mac terminals send. Shift+Page Up and ⌘ with the arrows look through the history.
+  - ⌘F finds in the history. A ⌘ click opens a link or a file, which underlines under the pointer. A right click opens a menu with Clear in it. A scroll bar shows as you scroll.
+  - A drag past the edge scrolls, Shift+click extends the selection, Option+drag selects a block, and ⌘A selects all.
+  - A paste cannot escape its brackets and run a command. One of several lines asks first, in a program that does not bracket pastes. Dropped files go in as their paths.
+  - A program that tracks the mouse hears every button, and one that asks hears the terminal gain and lose focus.
+  - A terminal closes as you end its shell. One whose shell failed at once keeps its screen, and Return starts another. Its tab shows the title its program sets.
+  - A program that dies while it draws no longer leaves the terminal frozen.
+- A message or a thread with large images no longer stops Comet with "The core stopped." The images of one message may come to 12 MB.
+- Closing Settings or the view pane returns the keyboard to the composer, or to the terminal it was in. Before, it landed on Send, and Space sent the draft.
+- After a click in the thread, what you type goes to the composer, and Escape twice stops the agent.
+- Tab reaches the controls on every Mac. Before, macOS's default setting kept it to the text fields.
+- A tab shows as the mouse button goes down.
+- A first message for a new worktree waits as a bubble while the worktree is made. It survives a quit, and Remove cancels it.
+- Messages that waited when you quit or closed the tab wait for Resume. Before, they went out by themselves later. A steered message the agent had not read goes back there too.
+- Picking `/model` or `/clear` keeps the rest of the message, and picking a file or a skill keeps undo.
+- A rewind puts the message back in the composer only once the thread went back.
+- A quit saves the last words of a draft, and a closed tab's draft survives a restart.
+- Escape on the `/` or `@` list closes it for that mention only. A held Escape counts as one press.
+- Any file or folder can be dropped or pasted into a message. It goes in by its path.
+- The `/` list shows skills added since Comet started.
+- A message that starts with a path, such as `/tmp/x`, is no longer taken for a command.
+- A set of questions has a Back button.
+- A tab says when it waits for you and when its turn finished out of sight.
+- The window opens where it was, at its size, and in full screen if it was.
+- Switching tabs keeps your place in a thread, and Review keeps its folds and its place.
+- An open file and Review read again after a turn, and as you come back to Comet. Coming back also refreshes usage and the Space, and tells plugins.
+- The pane's tabs scroll, so the + and the toggle stay in sight.
+- A thread takes a new colour theme at once. The window's own parts, such as its menus, follow Comet's light or dark.
+- An image in a thread you reopen keeps its shape. A reply shows an image it names by its path on this Mac.
+- Tool output shows without its escape codes. Long lines of an edit wrap, and a command can be selected.
+- A click on the minimap puts the message at the top.
+- An error of several lines no longer draws over its neighbours.
+- A long thread scrolls and streams with less work, and the tab in front reads its thread first at launch.
+- Images, files and terminals free their memory once nothing shows them.
 
 ## 0.3.1
 
