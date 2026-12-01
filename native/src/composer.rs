@@ -783,7 +783,7 @@ fn save_due(s: &mut Comet) -> Option<std::time::Duration> {
 }
 
 /// Saves what the pause in typing has not saved yet, as Comet quits.
-pub fn quitting(s: &mut Comet, _: &mut rune::Tx) {
+pub fn quitting(s: &mut Comet) {
     if s.drafts.edited_at.is_some() {
         s.save_drafts();
     }
@@ -1266,7 +1266,7 @@ mod tests {
 
     fn quit(s: Comet) {
         let mut rt = rune::Runtime::new(s, crate::shell::view, (1280.0, 820.0), rune::Env { system_dark: true, scale: 2.0 });
-        rt.update(quitting);
+        rt.update(|s, _| quitting(s));
     }
 
     #[test]

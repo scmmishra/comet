@@ -57,6 +57,7 @@ mod threads;
 mod toasts;
 mod triggers;
 mod ui;
+mod window_frame;
 mod workspace;
 mod worktrees;
 
@@ -111,6 +112,8 @@ fn main() {
     rune::text::set_pretty_wrap(true);
     let core = core::Core::default();
     let state = core.clone();
+    let frame = if headless { window_frame::WindowFrame::default() } else { window_frame::WindowFrame::load() };
+    let placement = frame.placement();
     let mut app = rune::App::new(AppSpec {
         min_size: Some((720.0, 480.0)),
         fonts: theme::FONTS,
@@ -123,6 +126,7 @@ fn main() {
     })
     .init(move || {
         let mut comet = Comet::new(state.clone(), if headless { composer::Drafts::default() } else { composer::Drafts::load() });
+        comet.window_frame = frame;
         // A Comet run from the repo opens the folder `COMET_DIR` names, as `COMET_DIR=<folder> mise run dev` does.
         if let Some(dir) = opening::folder_from_env() {
             comet.open_asked(dir, None);
@@ -131,13 +135,17 @@ fn main() {
     })
     .on_open_url(shell::open_url)
     .on_ime(shell::ime)
-    .on_quit(composer::quitting)
+    .on_placement(window_frame::moved)
+    .on_quit(shell::quitting)
     // Comet's text draws with grayscale smoothing, which is Rune's Off.
     .font_smoothing(rune::FontSmoothing::Off)
     .on_modifiers(shell::modifiers)
     // macOS lets Tab reach text fields only, until the user turns Keyboard navigation on.
     .tab_visits_controls(true)
     .titlebar(Titlebar::new(shell::TITLEBAR_HEIGHT));
+    if let Some(placement) = placement {
+        app = app.window_placement(placement);
+    }
     for &(title, keys, menu, action) in COMMANDS {
         let item = MenuItem::new(title, action).key_equivalent(keys.parse().expect("a shortcut"));
         app = app.menu_item(if menu == APP_MENU { item } else { item.menu(menu) });

@@ -127,6 +127,7 @@ pub struct Comet {
     pub worktrees: crate::worktrees::Worktrees,
     pub panes: crate::panes::Panes,
     pub keyboard: crate::keyboard::Keyboard,
+    pub window_frame: crate::window_frame::WindowFrame,
 }
 
 impl Comet {
@@ -426,6 +427,7 @@ pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     crate::tab_bar::follow_active(s, tx);
     crate::panel::follow_active(s, tx);
     crate::keyboard::poll(s, tx);
+    crate::window_frame::poll(s, tx);
     let composed = composer::poll(s, tx) | copied_poll(s, tx) | toasts_poll(s, tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | s.images.landed() | tab_numbers_poll(s, clock, tx);
     if s.status == CoreState::Ready {
         let next = s.refresh_usage();
@@ -439,6 +441,12 @@ pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     s.now_ms = now;
     tx.wake_after(Duration::from_millis(1000 - (now as u64 % 1000)));
     ticked || composed
+}
+
+/// Saves what waits for a pause, as Comet quits.
+pub fn quitting(s: &mut Comet, _: &mut Tx) {
+    composer::quitting(s);
+    crate::window_frame::quitting(s);
 }
 
 fn toasts_poll(s: &mut Comet, tx: &mut Tx) -> bool {
