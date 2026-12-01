@@ -34,6 +34,8 @@ const RETRY_STALL_MS = 10 * 60_000
  */
 class Turn {
   id?: string
+  /** Whether Codex has started the turn. */
+  begun = false
   /** The model the turn runs on, by id. */
   model?: string
   /** The turn's last retry of a failed request. */
@@ -57,6 +59,7 @@ class Turn {
 
   start(id: string) {
     this.id = id
+    this.begun = true
     this.resolve(id)
   }
 
@@ -99,6 +102,11 @@ export class CodexSession implements AgentSession, ThreadOwner {
   /** Releases the thread, and the threads of Codex's own agents, from this session. */
   private releases: (() => void)[] = []
   private children = new Set<string>()
+  /** Whether the app-server has the thread loaded for this session. */
+  private loaded = false
+  /** Set once the window closes the session. Nothing it hears after that shows. */
+  private closed = false
+  private readonly emit: Emit
   /** The running turn, from its message until its result. */
   private turn?: Turn
   private stop: Stop
@@ -115,15 +123,16 @@ export class CodexSession implements AgentSession, ThreadOwner {
 
   constructor(
     private readonly dir: string,
-    private readonly emit: Emit,
+    emit: Emit,
     private readonly options: SessionOptions,
     private readonly server: AppServer,
     private readonly catalog: ModelCatalog,
   ) {
+    this.emit = (event) => void (this.closed || emit(event))
     this.threadId = options.resume
     this.settings = options.settings
-    this.stop = new Stop(emit)
-    this.requests = new Requests(emit)
+    this.stop = new Stop(this.emit)
+    this.requests = new Requests(this.emit)
   }
 
   get busy() {
@@ -179,19 +188,31 @@ export class CodexSession implements AgentSession, ThreadOwner {
 
   /**
    * Declines every open request and stops a running turn, since the app-server runs on after the session
-   * closes. It also unsubscribes from the thread, after T3 Code, so Codex unloads it once idle. A resume of
+   * closes. A turn that is still starting is left once it has started, or once its start gave up. Closing
+   * also unsubscribes from the thread, after T3 Code, so Codex unloads it once idle. A resume of
    * a thread that is still loaded rejoins it with the config it loaded with, which holds this session's
    * token for Comet's tools. The next session's resume then loads it with its own.
    */
   close() {
     this.dismissRequests()
-    const turnId = this.turn?.id
-    if (turnId && this.threadId) void this.server.request("turn/interrupt", { threadId: this.threadId, turnId }).catch(() => undefined)
-    if (this.loading && this.threadId) void this.server.request("thread/unsubscribe", { threadId: this.threadId }).catch(() => undefined)
     this.stop.clear()
-    this.turn?.end()
+    this.closed = true
+    if (!this.turn || this.turn.begun) this.leave(this.turn)
+  }
+
+  /** Stops what a closed session still runs in the app-server, and lets its thread go. */
+  private leave(turn: Turn | undefined) {
+    turn?.end()
+    if (turn) this.stopTurn(turn)
+    if (this.loaded && this.threadId) void this.server.request("thread/unsubscribe", { threadId: this.threadId }).catch(() => undefined)
+    this.loaded = false
     for (const release of this.releases) release()
     this.releases = []
+  }
+
+  /** Asks Codex to stop a turn no one waits for any more. */
+  private stopTurn(turn: Turn) {
+    if (turn.id && this.threadId) void this.server.request("turn/interrupt", { threadId: this.threadId, turnId: turn.id }).catch(() => undefined)
   }
 
   /** A notification about the thread, or about the thread of one of Codex's own agents. */
@@ -228,12 +249,15 @@ export class CodexSession implements AgentSession, ThreadOwner {
     const asked = readRequest(method, params, rpcId, (itemId) => this.files.get(itemId), acceptsPrompts(this.settings.permissionMode))
     if (!asked) return undefined
     if ("answer" in asked) return Promise.resolve(asked.answer)
+    // A turn that started as its session closed may still ask.
+    if (this.closed) return Promise.resolve(asked.dismissed)
     return new Promise((resolve) => this.requests.add({ ...asked, resolve, rpcId }))
   }
 
   /** A running turn fails, and the next message loads the thread again. */
   lost(error: Error) {
     this.loading = undefined
+    this.loaded = false
     this.releases = []
     this.children.clear()
     // The commands ran in the app-server that ended, so none of them completes.
@@ -245,25 +269,38 @@ export class CodexSession implements AgentSession, ThreadOwner {
   private run(message: string, text: string, images: readonly ImageAttachment[]) {
     const turn = (this.turn = new Turn(message))
     this.emit({ kind: "status", busy: true })
-    void this.startTurn(turn, text, images).catch((error) => this.turn === turn && this.fail(error))
+    void this.startTurn(turn, text, images).catch((error) => {
+      if (this.closed) this.leave(turn)
+      else if (this.turn === turn) this.fail(error)
+    })
   }
 
+  /** The session may close at any step, so each one checks before it takes the turn further. */
   private async startTurn(turn: Turn, text: string, images: readonly ImageAttachment[]) {
-    const summary = this.reasoningSummary()
+    const reading = this.reasoningSummary()
     this.models = await this.catalog.get()
+    if (this.closed) return this.leave(turn)
     const threadId = await this.load(this.models)
+    const summary = await reading
+    if (this.closed) return this.leave(turn)
     const chosen = turnModel(this.models, this.settings)
     turn.model = chosen.model ?? this.threadModel
     const { turn: started } = await this.server.request<{ turn: CodexTurn }>("turn/start", {
       threadId,
       clientUserMessageId: turn.message,
       input: userInput(text, images),
-      summary: await summary,
+      summary,
       ...runPolicy(this.settings.permissionMode),
       ...chosen,
       ...(this.options.outputSchema ? { outputSchema: this.options.outputSchema } : {}),
     })
     turn.id ??= started.id
+    if (this.closed) {
+      // A forced stop let the turn go before it started, so nothing waits for its start.
+      if (turn.begun || this.turn !== turn) return this.leave(turn)
+      // Codex may refuse to stop a turn that has not started, so its start stops it again.
+      this.stopTurn(turn)
+    }
     if (started.startedAt !== null) this.started(started.id)
   }
 
@@ -280,10 +317,12 @@ export class CodexSession implements AgentSession, ThreadOwner {
   /** A message steered into a turn that ended first starts the next turn, or joins the one running by then. */
   private async steerInto(turn: Turn, message: string, text: string, images: readonly ImageAttachment[]) {
     const turnId = await turn.started
+    if (this.closed) return
     try {
       if (turnId === undefined || !this.threadId) throw new Error("The turn ended before the message joined it.")
       await this.server.request("turn/steer", { threadId: this.threadId, expectedTurnId: turnId, clientUserMessageId: message, input: userInput(text, images) })
     } catch (error) {
+      if (this.closed) return
       if (!this.turn) return this.run(message, text, images)
       if (this.turn !== turn) return void this.steerInto(this.turn, message, text, images)
       this.emit({ kind: "item", item: errorItem(error) })
@@ -309,9 +348,12 @@ export class CodexSession implements AgentSession, ThreadOwner {
       resume ? { threadId: resume, ...params, excludeTurns: true } : { ...params, ...(this.options.ephemeral ? { ephemeral: true } : {}) },
     )
     this.threadModel = response.model
+    this.loaded = true
+    this.threadId = response.thread.id
+    // The session closed meanwhile, so it only lets the thread go.
+    if (this.closed) return response.thread.id
     this.releases.push(this.server.own(response.thread.id, this))
     if (response.thread.id !== resume) this.options.onSessionId(response.thread.id)
-    this.threadId = response.thread.id
     return response.thread.id
   }
 
@@ -320,6 +362,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
     const turn = this.turn
     if (!turn) return
     turn.start(turnId)
+    if (this.closed) return this.leave(turn)
     if (turn.model) this.announce(turn.model)
   }
 
@@ -399,7 +442,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
    */
   private stalled(turn: Turn, error: string) {
     if (this.turn !== turn || this.stop.pending) return
-    if (turn.id && this.threadId) void this.server.request("turn/interrupt", { threadId: this.threadId, turnId: turn.id }).catch(() => undefined)
+    this.stopTurn(turn)
     this.fail(new Error(`Codex did not recover from a failed request in ${RETRY_STALL_MS / 60_000} minutes, so the turn was stopped. Codex said: ${error}`))
   }
 
@@ -416,6 +459,8 @@ export class CodexSession implements AgentSession, ThreadOwner {
   private complete(ended: CodexTurn) {
     const turn = this.turn
     if (!turn || (turn.id !== undefined && turn.id !== ended.id)) return
+    // The turn ended without starting, such as by the stop that closing asked.
+    if (this.closed) return this.leave(turn)
     this.dismissRequests()
     this.settleOpen(ended.status)
     if (turn.hookStop) this.emit({ kind: "item", item: hookStopItem(ended.id, turn.hookStop, turn.answered) })

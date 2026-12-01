@@ -152,6 +152,19 @@ test("stops a turn whose agent does not answer as it starts: ends its process, a
   expect(run.agent().sent("session/new").length).toBe(1)
 })
 
+test.each(["initialize", "session/new", "session/set_mode"])("a session closed while its agent answers %s sends no prompt", async (method) => {
+  const { promise, resolve } = Promise.withResolvers<unknown>()
+  const run = start({}, { [method]: () => promise })
+  run.session.send("Hello")
+  await until(() => run.agent().sent(method).length === 1)
+  run.session.close()
+  const shown = run.events.length
+  resolve({ sessionId: "s1" })
+  await Bun.sleep(20)
+  expect(run.agent().sent("session/prompt")).toEqual([])
+  expect(run.events.length).toBe(shown)
+})
+
 test("fails a turn whose agent does not answer as it starts, once the bound passes", async () => {
   const run = start({}, { initialize: () => new Promise(() => {}) })
   // The bound starts as the message is sent, so the clock is fake from before it.

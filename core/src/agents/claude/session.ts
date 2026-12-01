@@ -255,6 +255,8 @@ export class ClaudeSession implements AgentSession {
     } catch (error) {
       return this.fail(error)
     }
+    // The session closed meanwhile, and its inbox still holds the message.
+    if (this.closed) return
     this.query = this.runQuery({
       prompt: inbox,
       options: {

@@ -446,6 +446,14 @@ test("a stream that ends between turns shows nothing, and the next message start
   await until(() => s.queries.length === 2)
 })
 
+test("a session closed while it looks for Claude Code starts none", async () => {
+  const s = setup()
+  s.session.send("Hello")
+  s.session.close()
+  await Bun.sleep(5)
+  expect(s.queries).toHaveLength(0)
+})
+
 test("closing the session ends its stream without an error", async () => {
   const s = setup()
   await started(s)

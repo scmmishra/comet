@@ -631,6 +631,95 @@ test("a closed session unsubscribes from its thread, and one that never loaded a
   expect(unopened.codex.sent("thread/unsubscribe")).toEqual([])
 })
 
+/** An answer to a request, held until the test gives it. */
+function held() {
+  const { promise, resolve } = Promise.withResolvers<unknown>()
+  return { answer: () => promise, give: resolve }
+}
+
+test("a tab closed while its thread starts runs no turn, and lets the thread go once it has loaded", async () => {
+  const s = setup()
+  const thread = held()
+  s.codex.answer("thread/start", thread.answer)
+  s.session.send("Hello")
+  await until(() => s.codex.sent("thread/start").length > 0)
+  s.session.close()
+  const shown = s.events.length
+  thread.give({ thread: { id: THREAD }, model: "gpt-6.1-sol" })
+  await until(() => s.codex.sent("thread/unsubscribe").length > 0)
+  await Bun.sleep(20)
+  expect(s.codex.sent("thread/unsubscribe")).toEqual([{ threadId: THREAD }])
+  expect(s.codex.sent("turn/start")).toEqual([])
+  expect(s.sessionIds).toEqual([])
+  // The thread's messages no longer reach the session.
+  s.codex.notify("item/agentMessage/delta", { threadId: THREAD, turnId: TURN, itemId: "m", delta: "late" })
+  await Bun.sleep(20)
+  expect(s.events.length).toBe(shown)
+})
+
+test.each(["model/list", "config/read"])("a tab closed while Codex answers %s runs no turn", async (method) => {
+  const s = setup()
+  const asked = held()
+  s.codex.answer(method, asked.answer)
+  s.session.send("Hello")
+  await until(() => s.codex.sent(method).length > 0)
+  await Bun.sleep(20)
+  s.session.close()
+  asked.give(method === "model/list" ? { data: MODELS, nextCursor: null } : { config: {}, layers: null })
+  await Bun.sleep(20)
+  expect(s.codex.sent("turn/start")).toEqual([])
+  expect(s.codex.sent("thread/unsubscribe")).toEqual(method === "model/list" ? [] : [{ threadId: THREAD }])
+})
+
+test("a tab closed while its turn starts stops the turn once Codex names it, and again once it runs", async () => {
+  const s = setup()
+  const start = held()
+  s.codex.answer("turn/start", start.answer)
+  s.session.send("Hello")
+  await until(() => s.codex.sent("turn/start").length > 0)
+  s.session.steer("Also this")
+  s.session.close()
+  const shown = s.events.length
+  start.give({ turn: turn("inProgress", { startedAt: null }) })
+  await until(() => s.codex.sent("turn/interrupt").length > 0)
+  expect(s.codex.sent("turn/interrupt")).toEqual([{ threadId: THREAD, turnId: TURN }])
+
+  // Codex may refuse to stop a turn that has not started, so it is stopped again as it starts, and the thread is let go.
+  s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress") })
+  await until(() => s.codex.sent("thread/unsubscribe").length > 0)
+  expect(s.codex.sent("turn/interrupt")).toHaveLength(2)
+  await Bun.sleep(20)
+  expect(s.codex.sent("turn/steer")).toEqual([])
+  expect(s.events.length).toBe(shown)
+})
+
+test("a Force stop while the turn starts stops it once Codex names it", async () => {
+  const s = setup()
+  const start = held()
+  s.codex.answer("turn/start", start.answer)
+  s.session.send("Hello")
+  await until(() => s.codex.sent("turn/start").length > 0)
+  void s.session.interrupt()
+  expect(s.session.forceStop()).toBe(true)
+  s.session.close()
+  start.give({ turn: turn("inProgress", { startedAt: null }) })
+  await until(() => s.codex.sent("turn/interrupt").length > 0)
+  expect(s.codex.sent("turn/interrupt")).toEqual([{ threadId: THREAD, turnId: TURN }])
+})
+
+test("a closed tab whose turn fails to start shows nothing", async () => {
+  const s = setup()
+  const start = held()
+  s.codex.answer("turn/start", () => start.answer().then(() => Promise.reject(new Error("Model not available"))))
+  s.session.send("Hello")
+  await until(() => s.codex.sent("turn/start").length > 0)
+  s.session.close()
+  const shown = s.events.length
+  start.give(undefined)
+  await until(() => s.codex.sent("thread/unsubscribe").length > 0)
+  expect(s.events.length).toBe(shown)
+})
+
 test("a turn's end closes the requests it left open", async () => {
   const s = setup()
   await started(s)
