@@ -364,6 +364,23 @@ pub fn accent_soft(dark: bool) -> Color {
     color(colors(dark).accent).alpha(if dark { 0.14 } else { 0.10 })
 }
 
+/// What a terminal draws in: its text and its ground, and the 16 colours a program names.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TerminalColors {
+    pub fg: Color,
+    pub bg: Color,
+    pub named: [Color; 16],
+}
+
+/// The terminal's colours. The ground is the panel, which a terminal draws on.
+pub fn terminal_colors(dark: bool) -> TerminalColors {
+    let d = colors(dark);
+    TerminalColors { fg: color(d.fg), bg: color(d.panel), named: TERMINAL_NAMED.map(color) }
+}
+
+/// Black, red, green, yellow, blue, magenta, cyan and white, then the bright ones.
+const TERMINAL_NAMED: [&str; 16] = ["#1d1f21", "#e8777e", "#62c28a", "#f5c542", "#6ea8fe", "#c68af0", "#5fc8d8", "#c5c8c6", "#62666d", "#ff8f96", "#7edca4", "#ffd86b", "#8cbeff", "#d8a4ff", "#7cdcea", "#ffffff"];
+
 /// Comet's `--color-outline`.
 pub fn outline(dark: bool) -> Color {
     let (hex, alpha) = colors(dark).outline;

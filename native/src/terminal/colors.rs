@@ -1,40 +1,42 @@
-//! The colours of a terminal's cells.
+//! The colours of a terminal's cells. A cell names its colour, and the view reads the theme's colour of that
+//! name as it draws, so a theme change needs nothing from the terminal.
 
+use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 
-/// The theme's foreground, which plain text takes. The view draws it in Comet's own colour.
-pub const FOREGROUND: Rgb = Rgb { r: 0xe3, g: 0xe4, b: 0xe8 };
+/// A cell's colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Paint {
+    /// The theme's text colour.
+    Foreground,
+    /// The theme's ground.
+    Background,
+    /// One of the 16 colours a theme names.
+    Named(u8),
+    /// A colour of the program's own, or one of xterm's 240 after the 16.
+    Rgb(Rgb),
+}
 
-/// A cell's colour: the program's own, else the 256-colour palette. None is the default, which the
-/// theme draws: the panel for backgrounds, `FOREGROUND` for text.
-pub fn resolve(colors: &alacritty_terminal::term::color::Colors, color: Color, foreground: bool) -> Option<Rgb> {
+/// A cell's colour as the program set it. A program can also redefine a colour, which `colors` holds.
+pub fn paint(colors: &Colors, color: Color) -> Paint {
+    let defined = |index: usize, paint: Paint| colors[index].map_or(paint, Paint::Rgb);
     match color {
-        Color::Spec(rgb) => Some(rgb),
-        Color::Indexed(i) => Some(colors[i as usize].unwrap_or_else(|| palette(i))),
-        Color::Named(NamedColor::Foreground | NamedColor::BrightForeground) if foreground => None,
-        Color::Named(NamedColor::Background) => None,
-        Color::Named(named) if (named as usize) < 16 => Some(colors[named as usize].unwrap_or_else(|| palette(named as u8))),
-        Color::Named(_) => None,
+        Color::Spec(rgb) => Paint::Rgb(rgb),
+        Color::Indexed(i) => defined(i as usize, if i < 16 { Paint::Named(i) } else { Paint::Rgb(xterm(i)) }),
+        Color::Named(named) if (named as usize) < 16 => defined(named as usize, Paint::Named(named as u8)),
+        Color::Named(NamedColor::Background) => defined(NamedColor::Background as usize, Paint::Background),
+        Color::Named(_) => defined(NamedColor::Foreground as usize, Paint::Foreground),
     }
 }
 
-/// xterm's 256 colours: the 16 named, a 6×6×6 cube, then 24 greys.
-pub fn palette(i: u8) -> Rgb {
-    const NAMED: [(u8, u8, u8); 16] = [
-        (0x1d, 0x1f, 0x21), (0xe8, 0x77, 0x7e), (0x62, 0xc2, 0x8a), (0xf5, 0xc5, 0x42), (0x6e, 0xa8, 0xfe), (0xc6, 0x8a, 0xf0), (0x5f, 0xc8, 0xd8), (0xc5, 0xc8, 0xc6),
-        (0x62, 0x66, 0x6d), (0xff, 0x8f, 0x96), (0x7e, 0xdc, 0xa4), (0xff, 0xd8, 0x6b), (0x8c, 0xbe, 0xff), (0xd8, 0xa4, 0xff), (0x7c, 0xdc, 0xea), (0xff, 0xff, 0xff),
-    ];
-    let rgb = |(r, g, b)| Rgb { r, g, b };
-    match i {
-        0..16 => rgb(NAMED[i as usize]),
-        16..232 => {
-            let n = i - 16;
-            let level = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
-            rgb((level(n / 36), level(n / 6 % 6), level(n % 6)))
-        }
-        _ => {
-            let v = 8 + (i - 232) * 10;
-            rgb((v, v, v))
-        }
+/// xterm's colours past the 16 named: a 6×6×6 cube, then 24 greys.
+pub fn xterm(i: u8) -> Rgb {
+    if i < 232 {
+        let n = i.saturating_sub(16);
+        let level = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
+        Rgb { r: level(n / 36), g: level(n / 6 % 6), b: level(n % 6) }
+    } else {
+        let v = 8 + (i - 232) * 10;
+        Rgb { r: v, g: v, b: v }
     }
 }

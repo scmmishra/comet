@@ -2,6 +2,7 @@
 //! typed and `pointer.rs` is the mouse. The screen comes from `terminal.rs`, and the shell runs in the core.
 
 mod keys;
+mod lines;
 mod pointer;
 mod rows;
 
@@ -160,7 +161,7 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
     let f = font();
     let (cw, ch) = s.terminals.cell.unwrap_or((7.2, f.line_height));
     let ink = k.c.text_base;
-    let look = Look { ink, tint: crate::theme::accent_soft(k.dark) };
+    let look = Look { colors: crate::theme::terminal_colors(k.dark), tint: crate::theme::accent_soft(k.dark), cell: (cw, ch), scale: 2.0 };
     let rows = s.terminals.grid_rows(id, screen, look);
     let mut grid = rune::grid(screen.size.cols as u16, cw, ch, rows).absolute(PAD, 0.0).size(screen.size.cols as f32 * cw, screen.size.rows as f32 * ch);
     if let Some((x, y)) = screen.cursor {

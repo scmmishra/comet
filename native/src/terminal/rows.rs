@@ -1,33 +1,63 @@
 //! A screen's rows as the view draws them, read from the terminal's grid.
 
 use super::Size;
-use super::colors::{FOREGROUND, resolve};
+use super::colors::{Paint, paint};
 use alacritty_terminal::Term;
 use alacritty_terminal::event::EventListener;
-use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::vte::ansi::Rgb;
+use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::term::color::Colors;
+use alacritty_terminal::vte::ansi::{Color, NamedColor};
 
-/// A run of cells with one look, by byte range of the row's text and by column.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Underline {
+    Single,
+    Double,
+    Curly,
+    Dotted,
+    Dashed,
+}
+
+/// How a cell looks, apart from its character.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Style {
+    pub fg: Paint,
+    /// None where the cell lets the terminal's ground show.
+    pub bg: Option<Paint>,
+    pub bold: bool,
+    pub dim: bool,
+    pub italic: bool,
+    pub strike: bool,
+    pub underline: Option<Underline>,
+    /// The underline's colour, where it is not the text's.
+    pub underline_color: Option<Paint>,
+}
+
+/// A run of cells with one style, by byte range of the row's text and by column.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Run {
     pub start: usize,
     pub end: usize,
     pub col: usize,
     pub cols: usize,
-    pub fg: Rgb,
-    pub bg: Option<Rgb>,
-    pub bold: bool,
-    pub italic: bool,
-    pub underline: bool,
+    pub style: Style,
 }
 
-/// One row as the view draws it: its text, and the runs that colour it. Wide characters draw on their
-/// own, in their cells, so a fallback font's widths cannot push the row off the grid.
+/// A cell that draws on its own, by byte range of the row's text, with the columns it takes. A fallback font's
+/// advance would move the columns after it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pin {
+    pub start: usize,
+    pub end: usize,
+    pub cols: usize,
+}
+
+/// One row as the view draws it: its text, the runs that style it, and the cells to pin to their columns.
+/// Each cell that is not pinned is one character of the text.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Row {
     pub text: String,
     pub runs: Vec<Run>,
-    pub wide: Vec<(usize, String, Rgb)>,
+    pub pins: Vec<Pin>,
     /// The program's line runs on into the next row: the terminal wrapped it at the screen's edge.
     pub wraps: bool,
 }
@@ -36,50 +66,68 @@ pub struct Row {
 pub fn read<T: EventListener>(term: &Term<T>, size: Size) -> Vec<Row> {
     let content = term.renderable_content();
     let offset = content.display_offset as i32;
-    let colors = content.colors;
     let mut rows = vec![Row::default(); size.rows];
-    let mut last: Vec<Option<(Rgb, Option<Rgb>, Flags)>> = vec![None; size.rows];
     for cell in content.display_iter {
         let y = cell.point.line.0 + offset;
         if y < 0 || y as usize >= rows.len() || cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
             continue;
         }
-        let (row, last) = (&mut rows[y as usize], &mut last[y as usize]);
+        let row = &mut rows[y as usize];
         row.wraps |= cell.flags.contains(Flags::WRAPLINE);
-        let inverse = cell.flags.contains(Flags::INVERSE);
-        let (mut fg, mut bg) = (resolve(colors, cell.fg, true), resolve(colors, cell.bg, false));
-        if inverse {
-            std::mem::swap(&mut fg, &mut bg);
-        }
-        let fg = fg.unwrap_or(FOREGROUND);
-        let col = cell.point.column.0;
-        if cell.flags.contains(Flags::WIDE_CHAR) {
-            row.wide.push((col, cell.c.to_string(), fg));
-            row.text.push_str("  ");
-        } else {
-            row.text.push(if cell.c == '\0' { ' ' } else { cell.c });
-        }
-        let end = row.text.len();
-        let look = (fg, bg, cell.flags & (Flags::BOLD | Flags::ITALIC | Flags::UNDERLINE));
-        let width = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
-        match row.runs.last_mut() {
-            Some(run) if *last == Some(look) => {
-                run.end = end;
-                run.cols += width;
-            }
-            _ => row.runs.push(Run {
-                start: end - if width == 2 { 2 } else { cell.c.len_utf8().max(1) },
-                end,
-                col,
-                cols: width,
-                fg,
-                bg,
-                bold: look.2.contains(Flags::BOLD),
-                italic: look.2.contains(Flags::ITALIC),
-                underline: look.2.contains(Flags::UNDERLINE),
-            }),
-        }
-        *last = Some(look);
+        row.push(&cell, cell.point.column.0, style(&cell, content.colors));
     }
     rows
+}
+
+impl Row {
+    fn push(&mut self, cell: &Cell, col: usize, style: Style) {
+        let wide = cell.flags.contains(Flags::WIDE_CHAR);
+        let cols = if wide { 2 } else { 1 };
+        let start = self.text.len();
+        let hidden = cell.flags.contains(Flags::HIDDEN);
+        self.text.push(if hidden || cell.c == '\0' { ' ' } else { cell.c });
+        let end = self.text.len();
+        if wide {
+            self.pins.push(Pin { start, end, cols });
+        }
+        match self.runs.last_mut() {
+            Some(run) if run.style == style => {
+                run.end = end;
+                run.cols += cols;
+            }
+            _ => self.runs.push(Run { start, end, col, cols, style }),
+        }
+    }
+}
+
+fn style(cell: &Cell, colors: &Colors) -> Style {
+    let has = |flag| cell.flags.contains(flag);
+    let (mut fg, mut bg) = (paint(colors, cell.fg), paint(colors, cell.bg));
+    let ground = !has(Flags::INVERSE) && cell.bg == Color::Named(NamedColor::Background);
+    if has(Flags::INVERSE) {
+        std::mem::swap(&mut fg, &mut bg);
+    }
+    let underline = if has(Flags::DOUBLE_UNDERLINE) {
+        Some(Underline::Double)
+    } else if has(Flags::UNDERCURL) {
+        Some(Underline::Curly)
+    } else if has(Flags::DOTTED_UNDERLINE) {
+        Some(Underline::Dotted)
+    } else if has(Flags::DASHED_UNDERLINE) {
+        Some(Underline::Dashed)
+    } else {
+        has(Flags::UNDERLINE).then_some(Underline::Single)
+    };
+    // A hidden cell shows its background alone.
+    let shown = !has(Flags::HIDDEN);
+    Style {
+        fg,
+        bg: (!ground).then_some(bg),
+        bold: has(Flags::BOLD),
+        dim: has(Flags::DIM),
+        italic: has(Flags::ITALIC),
+        strike: shown && has(Flags::STRIKEOUT),
+        underline: underline.filter(|_| shown),
+        underline_color: cell.underline_color().map(|color| paint(colors, color)),
+    }
 }

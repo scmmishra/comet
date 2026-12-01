@@ -14,10 +14,10 @@ use alacritty_terminal::term::{Config, Term, TermMode, viewport_to_point};
 use alacritty_terminal::vte::ansi::Processor;
 use std::sync::{Arc, Mutex};
 
-pub use colors::{FOREGROUND, palette};
+pub use colors::Paint;
 pub use keys::{key_bytes, paste_bytes};
 pub use mouse::{Mouse, mouse_bytes};
-pub use rows::Row;
+pub use rows::{Row, Style, Underline};
 
 /// Lines kept above the screen.
 const SCROLLBACK: usize = 10_000;
@@ -203,7 +203,7 @@ mod tests {
         let reply = screen.feed(b"hi \x1b[31mred\x1b[0m\r\nnext\x1b[6n");
         assert_eq!(screen.rows[0].text.trim_end(), "hi red");
         let red = screen.rows[0].runs.iter().find(|r| &screen.rows[0].text[r.start..r.end] == "red").expect("a run for the red word");
-        assert_eq!(red.fg, palette(1));
+        assert_eq!(red.style.fg, Paint::Named(1));
         assert_eq!(screen.rows[1].text.trim_end(), "next");
         assert_eq!(reply, "\x1b[2;5R", "the cursor report answers the program");
         assert_eq!(screen.cursor, Some((4, 1)));

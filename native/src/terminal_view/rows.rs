@@ -1,26 +1,47 @@
 //! A screen's rows on Rune's grid.
 
+use super::lines::Cells;
 use super::{Terminals, font};
-use crate::terminal::{FOREGROUND, Row, Screen};
+use crate::terminal::{Paint, Row, Screen, Style};
+use crate::theme::TerminalColors;
 use alacritty_terminal::vte::ansi::Rgb;
-use rune::{Color, GridRow, Span, TextStyle};
+use rune::{Color, GridRow, Shape, Span, TextStyle};
 use std::rc::Rc;
 
-fn rgb(c: Rgb) -> Color {
-    rune::color::hex(&format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)).unwrap_or(Color::WHITE)
+const BOLD: f32 = 700.0;
+/// How much of its colour dim text keeps.
+const DIM: f32 = 0.55;
+
+pub fn rgb(c: Rgb) -> Color {
+    let part = |v: u8| rune::color::srgb_decode(v as f32 / 255.0);
+    Color { r: part(c.r), g: part(c.g), b: part(c.b), a: 1.0 }
 }
 
-/// A cell's text colour: the theme's foreground draws in Comet's own ink.
-fn fg_color(fg: Rgb, ink: Color) -> Color {
-    if fg == FOREGROUND { ink } else { rgb(fg) }
-}
-
-/// The theme colours a row draws in.
+/// What a row draws in, beside its own text and styles.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Look {
-    pub ink: Color,
+    pub colors: TerminalColors,
     /// The selection, over the cells' own backgrounds, faint enough to read the text through.
     pub tint: Color,
+    /// A cell's size, and the window's device pixels a point.
+    pub cell: (f32, f32),
+    pub scale: f32,
+}
+
+impl Look {
+    fn color(&self, paint: Paint) -> Color {
+        match paint {
+            Paint::Foreground => self.colors.fg,
+            Paint::Background => self.colors.bg,
+            Paint::Named(i) => self.colors.named[i as usize],
+            Paint::Rgb(c) => rgb(c),
+        }
+    }
+
+    fn text(&self, style: &Style) -> Color {
+        let color = self.color(style.fg);
+        if style.dim { color.alpha(color.a * DIM) } else { color }
+    }
 }
 
 /// A row as last given to the grid, with what it was built from. The grid shapes a row again only when
@@ -59,81 +80,122 @@ impl Terminals {
     }
 }
 
-/// One row for the grid: its text coloured by its runs, wide characters in their cells, and its
-/// background runs with the selection over them.
+/// One row for the grid: its text styled by its runs, the pinned cells on their columns, the lines under and
+/// through the text, and its background runs with the selection over them.
 fn grid_row(row: &Row, selected: Option<(usize, usize)>, font: TextStyle, look: Look) -> GridRow {
-    let mut g = GridRow::new(row.text.clone(), spans(row, look.ink), font).wraps(row.wraps);
-    for (start, end, color) in fills(row, selected, look.tint) {
+    let (mut text, mut spans, mut shape, mut cells) = (String::with_capacity(row.text.len()), Vec::new(), Shape::new(), Vec::new());
+    let mut pins = row.pins.iter().peekable();
+    for run in &row.runs {
+        let (color, style) = (look.text(&run.style), &run.style);
+        let (from, mut col, mut at) = (text.len(), run.col, run.start);
+        while at < run.end {
+            let (end, cols, pinned) = match pins.next_if(|pin| pin.start == at) {
+                Some(pin) => (pin.end, pin.cols, true),
+                None => (at + row.text[at..].chars().next().map_or(1, char::len_utf8), 1, false),
+            };
+            if pinned {
+                cells.push((col, cols, &row.text[at..end], cell_font(style, font), color));
+                text.extend(std::iter::repeat_n(' ', cols));
+            } else {
+                text.push_str(&row.text[at..end]);
+            }
+            (at, col) = (end, col + cols);
+        }
+        spans.push(Span { weight: style.bold.then_some(BOLD), italic: style.italic, ..Span::new(from, text.len()).color(color) });
+        let place = Cells { col: run.col, cols: run.cols, cell: look.cell, scale: look.scale };
+        if let Some(kind) = style.underline {
+            shape = place.underline(shape, kind, style.underline_color.map_or(color, |c| look.color(c)));
+        }
+        if style.strike {
+            shape = place.strike(shape, color);
+        }
+    }
+    let mut g = GridRow::new(text, spans, font).wraps(row.wraps).shape(shape);
+    for (start, end, color) in fills(row, selected, look) {
         g = g.fill(start, end, color);
     }
-    for (col, glyph, fg) in &row.wide {
-        g = g.cell(*col as u16, 2, glyph.clone(), font, fg_color(*fg, look.ink));
+    for (col, cols, glyph, font, color) in cells {
+        g = g.cell(col as u16, cols as u16, glyph, font, color);
     }
     g
 }
 
-/// A span per run, so every cell takes its run's colour, weight, slant and underline.
-fn spans(row: &Row, ink: Color) -> Vec<Span> {
-    row.runs
-        .iter()
-        .map(|r| {
-            let c = fg_color(r.fg, ink);
-            let mut span = Span::new(r.start, r.end).color(c);
-            if r.bold {
-                span = span.weight(700.0);
-            }
-            if r.italic {
-                span = span.italic();
-            }
-            if r.underline {
-                span = span.underline(c);
-            }
-            span
-        })
-        .collect()
+/// A pinned cell's font.
+fn cell_font(style: &Style, font: TextStyle) -> TextStyle {
+    TextStyle { weight: if style.bold { BOLD } else { font.weight }, italic: style.italic, ..font }
 }
 
 /// The columns to fill under the text: each run's background, then the selection over them.
-fn fills(row: &Row, selected: Option<(usize, usize)>, tint: Color) -> Vec<(u16, u16, Color)> {
-    let backgrounds = row.runs.iter().filter_map(|r| r.bg.map(|bg| (r.col as u16, (r.col + r.cols) as u16, rgb(bg))));
-    backgrounds.chain(selected.map(|(from, to)| (from as u16, to as u16 + 1, tint))).collect()
+fn fills(row: &Row, selected: Option<(usize, usize)>, look: Look) -> Vec<(u16, u16, Color)> {
+    let backgrounds = row.runs.iter().filter_map(|r| r.style.bg.map(|bg| (r.col as u16, (r.col + r.cols) as u16, look.color(bg))));
+    backgrounds.chain(selected.map(|(from, to)| (from as u16, to as u16 + 1, look.tint))).collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use super::super::tests::comet;
+    use super::*;
     use crate::shell::Comet;
-    use crate::terminal::{Spot, palette};
+    use crate::terminal::{Spot, Underline};
 
-    const LOOK: Look = Look { ink: Color::WHITE, tint: Color { r: 0.0, g: 0.0, b: 1.0, a: 0.1 } };
+    fn look(dark: bool) -> Look {
+        Look { colors: crate::theme::terminal_colors(dark), tint: Color { r: 0.0, g: 0.0, b: 1.0, a: 0.1 }, cell: (10.0, 20.0), scale: 2.0 }
+    }
+
+    fn row(output: &str) -> Row {
+        comet(output.as_bytes()).terminals.screens["t"].rows[0].clone()
+    }
+
+    fn style_of(output: &str) -> Style {
+        row(output).runs[0].style
+    }
 
     #[test]
-    fn each_run_colours_its_cells_and_the_foreground_draws_in_ink() {
-        let s = comet(b"hi \x1b[1;4;31mred\x1b[0m \x1b[42m ok \x1b[0m");
-        let row = &s.terminals.screens["t"].rows[0];
-        let spans = spans(row, LOOK.ink);
-        assert_eq!(spans.first().and_then(|sp| sp.color), Some(LOOK.ink), "plain text draws in Comet's ink");
-        let red = spans.iter().find(|sp| &row.text[sp.start as usize..sp.end as usize] == "red").expect("a span for the red word");
-        assert_eq!((red.color, red.weight, red.underline), (Some(rgb(palette(1))), Some(700.0), Some(rgb(palette(1)))));
-        assert_eq!(spans.last().map(|sp| sp.end as usize), Some(row.text.len()), "the spans cover the whole row");
-        assert_eq!(fills(row, Some((0, 1)), LOOK.tint), [(7, 11, rgb(palette(2))), (0, 2, LOOK.tint)], "backgrounds first, the selection over them");
+    fn reverse_video_swaps_the_cell_s_colours() {
+        let plain = row("\x1b[7mmenu\x1b[0m x");
+        assert_eq!((plain.runs[0].style.fg, plain.runs[0].style.bg), (Paint::Background, Some(Paint::Foreground)));
+        assert_eq!(fills(&plain, None, look(true))[0], (0, 4, look(true).colors.fg), "the theme's text colour fills behind the text");
+        let on_blue = style_of("\x1b[44;7mx");
+        assert_eq!((on_blue.fg, on_blue.bg), (Paint::Named(4), Some(Paint::Foreground)));
+        let of_red = style_of("\x1b[31;7mx");
+        assert_eq!((of_red.fg, of_red.bg), (Paint::Background, Some(Paint::Named(1))));
+    }
+
+    #[test]
+    fn every_style_a_program_sets_reaches_the_row() {
+        assert!(style_of("\x1b[2mx").dim && style_of("\x1b[9mx").strike);
+        for (code, kind) in [("4", Underline::Single), ("4:2", Underline::Double), ("4:3", Underline::Curly), ("4:4", Underline::Dotted), ("4:5", Underline::Dashed)] {
+            assert_eq!(style_of(&format!("\x1b[{code}mx")).underline, Some(kind), "{code}");
+        }
+        assert_eq!(style_of("\x1b[4;58;2;255;0;0mx").underline_color, Some(Paint::Rgb(Rgb { r: 255, g: 0, b: 0 })));
+        let hidden = row("\x1b[8;4;9;41msecret");
+        assert!(!hidden.text.contains("secret"), "hidden text does not draw");
+        assert_eq!((hidden.runs[0].style.underline, hidden.runs[0].style.strike, hidden.runs[0].style.bg), (None, false, Some(Paint::Named(1))));
+        let dim = Style { dim: true, ..style_of("x") };
+        assert!(look(true).text(&dim).a < look(true).colors.fg.a);
+    }
+
+    #[test]
+    fn a_wide_character_keeps_its_weight_and_slant() {
+        let wide = row("\x1b[1;3m\u{65e5}x");
+        assert_eq!(wide.pins.len(), 1);
+        let font = cell_font(&wide.runs[0].style, font());
+        assert!(font.weight == BOLD && font.italic);
     }
 
     #[test]
     fn a_row_is_built_again_only_when_it_its_selection_or_the_theme_changes() {
         let mut s = comet(b"one\r\ntwo");
-        let rows = |s: &Comet, look| s.terminals.grid_rows("t", &s.terminals.screens["t"], look);
-        let first = rows(&s, LOOK);
-        assert!(first.iter().zip(rows(&s, LOOK)).all(|(a, b)| Rc::ptr_eq(a, &b)), "an unchanged screen hands back the same rows");
+        let rows = |s: &Comet, look: Look| s.terminals.grid_rows("t", &s.terminals.screens["t"], look);
+        let first = rows(&s, look(true));
+        assert!(first.iter().zip(rows(&s, look(true))).all(|(a, b)| Rc::ptr_eq(a, &b)), "an unchanged screen hands back the same rows");
         s.terminals.screens.get_mut("t").unwrap().feed(b"!");
-        let typed = rows(&s, LOOK);
+        let typed = rows(&s, look(true));
         assert!(Rc::ptr_eq(&first[0], &typed[0]) && !Rc::ptr_eq(&first[1], &typed[1]), "only the row typed into is new");
         s.terminals.screens.get_mut("t").unwrap().select_from(Spot { col: 0, row: 0, right: false }, 2);
-        let selected = rows(&s, LOOK);
+        let selected = rows(&s, look(true));
         assert!(!Rc::ptr_eq(&typed[0], &selected[0]) && Rc::ptr_eq(&typed[1], &selected[1]), "only the selected row is new");
-        let light = rows(&s, Look { ink: Color::BLACK, ..LOOK });
+        let light = rows(&s, look(false));
         assert!(!Rc::ptr_eq(&selected[1], &light[1]), "a theme change builds every row again");
     }
 }
