@@ -628,6 +628,7 @@ mod tests {
         rt.update(|s, _| {
             let id = s.workspace.tabs[0].terminals[0].id.clone();
             s.terminals.screens.insert(id.clone(), Screen::new(START));
+            s.terminals.built.get_mut().clear();
             s.terminal_output(&id, "what it printed");
             s.terminal_exit(&id, 1, false);
         });
