@@ -724,7 +724,7 @@ fn permission_view(c: &Ctx, request_id: &str, kind: &str, detail: &str, reason: 
         .child(answer("Decline", "decline", ButtonVariant::GhostMuted))
         .child(answer("Approve", "allow", ButtonVariant::Contrast))
         .child(row().key(format!("{}-trigger", approval_menu_key(request_id))).child(more));
-    col()
+    crate::keyboard::returning(col())
         .w_full()
         .gap(4.0)
         .role("group")

@@ -86,7 +86,11 @@ pub fn tab_bar(s: &Comet, k: &Kit) -> El {
             .control_size(ControlSize::Small)
             .label("Close tab")
             .on_press_tx(move |s: &mut Comet, tx: &mut Tx| s.close_tab_in(&close_id, tx))
-            .build(k);
+            .build(k)
+            // Tab does not stop at each tab's, as in Rune's TabStrip. ⌘W closes a tab from the keyboard.
+            .focusable(false)
+            .preserve_focus_on_press(true)
+            .key(format!("close-{}", tab.id));
         let close = row().absolute(TAB_WIDTH - 20.0 - 6.0, (TAB_HEIGHT - 20.0) / 2.0).child(close);
         let close = if active { close } else { close.group_opacity(0.0, 1.0) };
         let title = text(tab.title.clone())

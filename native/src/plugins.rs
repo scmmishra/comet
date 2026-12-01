@@ -381,11 +381,12 @@ fn node_view(s: &Comet, plugin: &str, id: u64, project: &str, frame: Frame, k: &
                 _ => ButtonVariant::Neutral,
             };
             let on_click = handler(props, "onClick");
-            crate::theme::button(prop(props, "label").unwrap_or(""))
+            let button = crate::theme::button(prop(props, "label").unwrap_or(""))
                 .variant(variant)
                 .disabled(props.get("disabled").and_then(Value::as_bool) == Some(true))
                 .on_press(move |s: &mut Comet| s.fire(&plugin_owned, on_click, Vec::new()))
-                .build(k)
+                .build(k);
+            crate::keyboard::returning(button)
         }
         "textinput" => input_view(s, plugin, id, props, k),
         DIFF_NODE => diff_view(s, plugin, id, k),

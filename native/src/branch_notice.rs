@@ -128,7 +128,7 @@ pub fn notice(s: &Comet, tab: &TabInfo, k: &Kit) -> Option<El> {
         .key("dismiss-branch-notice");
     // A design border takes room, and Rune's does not, so the padding grows by its width.
     Some(
-        row()
+        crate::keyboard::returning(row())
             .key("branch-notice")
             .w_full()
             .gap(8.0)

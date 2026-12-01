@@ -88,7 +88,7 @@ fn line(key: &str, mark: &'static rune::Icon, ink: rune::Color, title: &str, des
         .items_center()
         .child(small(title.to_owned(), k.c.text_muted))
         .children(description.map(|d| small(d, k.c.text_faint).truncate().shrink().min_w(0.0).help_when_truncated(whole)));
-    row().key(key.to_owned()).w_full().h(24.0).gap(6.0).items_center().px(4.0).child(icon(mark, crate::icons::SIZE).color(ink)).child(words)
+    crate::keyboard::returning(row()).key(key.to_owned()).w_full().h(24.0).gap(6.0).items_center().px(4.0).child(icon(mark, crate::icons::SIZE).color(ink)).child(words)
 }
 
 #[cfg(test)]

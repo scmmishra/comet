@@ -108,14 +108,16 @@ impl Comet {
 
 /// The window's keys. With nothing focused, such as after a click in the thread, Rune asks here before anything
 /// else: text goes to the composer, and Escape does what it does there. ⌘C and the rest go on to the selection. With
-/// something focused, Rune asks last, and it keeps its keys.
+/// something focused, Rune asks last, and only Settings hear an Escape nothing took.
 pub fn on_key(s: &mut Comet, event: &KeyEvent, tx: &mut Tx) -> bool {
     let Mods { cmd, ctrl, logo, .. } = event.mods;
-    if cmd || ctrl || logo || tx.focused().is_some() {
+    if cmd || ctrl || logo {
         return false;
     }
     match &event.key {
+        // Also from the tab bar, where nothing else takes it.
         Key::Escape if s.workspace.settings_page.is_some() => s.close_settings(),
+        _ if tx.focused().is_some() => return false,
         Key::Escape => return s.workspace.active.clone().is_some_and(|tab| s.escape(&tab)),
         Key::Text(words) if !words.chars().any(char::is_control) => {
             let Some(tab) = s.hears_stray_keys(tx) else { return false };
@@ -215,6 +217,9 @@ pub mod tests {
         let mut rt = Runtime::new(s, crate::shell::view, (1280.0, 820.0), rune::Env { system_dark: true, scale: 2.0 });
         rt.poll = Some(crate::shell::poll);
         rt.on_key = Some(super::on_key);
+        // macOS has Keyboard navigation off until the user turns it on.
+        rt.set_full_keyboard_access(false);
+        rt.set_tab_visits_controls(true);
         settle(&mut rt);
         let _ = rt.state.sent();
         rt
@@ -721,5 +726,144 @@ pub mod tests {
                 assert!(sent(&rt, "session.interrupt").is_empty(), "{open}");
             }
         }
+    }
+
+    fn tab(rt: &mut Runtime<Comet>) {
+        rt.key(KeyEvent { key: Key::Tab, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+    }
+
+    /// The controls Tab visits, in order, from the one that has the keyboard, and back to it.
+    fn walk(rt: &mut Runtime<Comet>) -> Vec<String> {
+        let mut stops: Vec<(String, String)> = Vec::new();
+        loop {
+            tab(rt);
+            let stop = rt.elements().into_iter().find(|e| e.focused).expect("Tab reaches a control");
+            assert!(!stop.inert && stop.opacity > 0.0, "{} shows", stop.path);
+            if stops.iter().any(|(path, _)| *path == stop.path) {
+                return stops.into_iter().map(|(_, key)| key).collect();
+            }
+            stops.push((stop.path, stop.key.unwrap_or_default()));
+        }
+    }
+
+    /// A window whose agent works and asks to run a command, with a draft, a queued message and the pane open.
+    fn full_window() -> Runtime<Comet> {
+        let mut rt = window();
+        busy(&mut rt);
+        let image = crate::protocol::ImageAttachment { media_type: "image/png".into(), data: "iVBORw==".into() };
+        rt.state.drafts.put_after("t", "draft", &[image]);
+        get(&mut rt, message(json!({ "type": "queue", "tabId": "t", "held": true, "messages": [{ "id": "q0", "text": "Then" }, { "id": "q1", "text": "Then" }] })));
+        for id in ["p", "r"] {
+            get(&mut rt, message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "item", "item": { "type": "permission", "id": id, "requestId": id, "tool": "Bash", "kind": "command", "detail": "rm", "allowSession": true, "answered": false, "outcome": null } } })));
+        }
+        get(&mut rt, message(json!({ "type": "session.rows", "tabId": "t", "rows": [{ "type": "item", "id": "u" }, { "type": "item", "id": "a" }, { "type": "item", "id": "p" }, { "type": "item", "id": "r" }] })));
+        rt.update(|s, _| s.open_file("t", "/code/x/a.rs", None));
+        rt.update(|s, _| s.open_file("t", "/code/x/b.rs", None));
+        run(&mut rt, crate::shell::commands::new_terminal);
+        run(&mut rt, crate::shell::commands::new_terminal);
+        click(&mut rt, "panel-review");
+        click(&mut rt, "composer-input");
+        let _ = rt.state.sent();
+        rt
+    }
+
+    #[test]
+    fn tab_visits_the_controls_that_show_and_no_tab_s_close_button() {
+        let mut rt = full_window();
+        let stops = walk(&mut rt);
+        for key in ["follow-up", "new-terminal", "panel-toggle", "new-tab", "decline", "allow", "edit-queued", "composer-input"] {
+            assert!(stops.contains(&key.to_owned()), "{key} in {stops:?}");
+        }
+        assert!(!stops.contains(&"close-t".to_owned()) && !stops.contains(&"close-u".to_owned()), "{stops:?}");
+        let place = |key: &str| stops.iter().position(|stop| stop == key).unwrap();
+        assert!(place("follow-up") < place("new-terminal") && place("new-terminal") < place("new-tab"), "from the composer to the pane, and round by the tab bar");
+        assert!(place("new-tab") < place("decline") && place("decline") < place("edit-queued"), "then down the session");
+        run(&mut rt, crate::shell::commands::settings);
+        let stops = walk(&mut rt);
+        assert!(!stops.contains(&"follow-up".to_owned()) && !stops.contains(&"settings".to_owned()), "Settings cover the session: {stops:?}");
+        press(&mut rt, Key::Tab);
+        press(&mut rt, Key::Escape);
+        assert_eq!(rt.state.workspace.settings_page, None, "Escape leaves from any of them");
+    }
+
+    #[test]
+    fn a_terminal_hears_tab_and_the_composer_s_list_picks_with_it() {
+        let mut rt = window();
+        run(&mut rt, crate::shell::commands::new_terminal);
+        let key = terminals(&rt).remove(0);
+        let _ = rt.state.sent();
+        for shift in [false, true] {
+            rt.key(KeyEvent { key: Key::Tab, mods: Mods { shift, ..Mods::default() } });
+            settle(&mut rt);
+            assert_eq!(rt.presented_focus_key(), Some(key.as_str()));
+        }
+        assert_eq!(sent(&rt, "terminal.input").len(), 2);
+        click(&mut rt, "composer-input");
+        type_words(&mut rt, "@lo");
+        rt.update(|s, _| s.found_files("/code/x".into(), "lo".into(), vec!["src/login.ts".into()]));
+        settle(&mut rt);
+        press(&mut rt, Key::Tab);
+        typed_into_the_composer(&mut rt, "a pick with Tab");
+        assert!(rt.state.drafts.text("t").starts_with("@src/login.ts"));
+    }
+
+    /// What the core does about a message the app sent it.
+    fn answer(rt: &mut Runtime<Comet>, message_sent: &serde_json::Value) {
+        let queue = |ids: &[&str], held: bool| json!({ "type": "queue", "tabId": "t", "held": held, "messages": ids.iter().map(|id| json!({ "id": id, "text": "Then" })).collect::<Vec<_>>() });
+        let left = |id: &str| if id == "q0" { "q1" } else { "q0" };
+        match message_sent["type"].as_str().unwrap() {
+            "queue.remove" | "queue.send" => get(rt, message(queue(&[left(message_sent["id"].as_str().unwrap())], true))),
+            "queue.resume" => get(rt, message(queue(&["q0", "q1"], false))),
+            "permission.answer" => {
+                let row = |id: &str| json!({ "type": "item", "id": id });
+                let other = if message_sent["requestId"] == "p" { "r" } else { "p" };
+                get(rt, message(json!({ "type": "session.rows", "tabId": "t", "rows": [row("u"), row("a"), row(other)] })));
+            }
+            "session.interrupt" => get(rt, message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "status", "busy": false } }))),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn a_control_space_pressed_never_gives_the_next_space_to_another() {
+        let on = |rt: &Runtime<Comet>| rt.elements().into_iter().find(|e| e.focused).map(|e| (e.path, e.key.unwrap_or_default()));
+        for nth in 1.. {
+            let mut rt = full_window();
+            for _ in 0..nth {
+                tab(&mut rt);
+            }
+            let (control, key) = on(&rt).expect("Tab reaches a control");
+            if key == "composer-input" {
+                break;
+            }
+            press(&mut rt, Key::Text(" ".into()));
+            for told in rt.state.sent() {
+                answer(&mut rt, &told);
+            }
+            if rt.elements().iter().any(|e| e.role == "menu" || e.role == "listbox") {
+                continue;
+            }
+            let (now, key) = on(&rt).unwrap_or_default();
+            let home = key == "composer-input" || key.starts_with("terminal-") || now.is_empty();
+            assert!(home || now == control, "{control} gives it to {now}");
+        }
+    }
+
+    #[test]
+    fn a_press_of_send_or_stop_leaves_the_keyboard_in_the_composer() {
+        let mut rt = window();
+        type_words(&mut rt, "go");
+        click(&mut rt, "send");
+        assert_eq!(sent(&rt, "session.send").len(), 1);
+        busy(&mut rt);
+        typed_into_the_composer(&mut rt, "Send");
+        click(&mut rt, "follow-up");
+        typed_into_the_composer(&mut rt, "Steer");
+        rt.update(|s, _| s.drafts.edit("t").clear());
+        settle(&mut rt);
+        click(&mut rt, "stop");
+        assert_eq!(sent(&rt, "session.interrupt").len(), 1);
+        typed_into_the_composer(&mut rt, "Stop");
     }
 }

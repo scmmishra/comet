@@ -197,6 +197,9 @@ pub fn screen(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
         .h_full()
         .justify_center()
         .focusable(true)
+        // It holds the keyboard for Escape, and has nothing for Tab to stop at.
+        .tab_index(-1)
+        .no_focus_ring()
         .on_key(|s: &mut Comet, event: &KeyEvent, _| {
             if event.key == Key::Escape {
                 s.close_settings();

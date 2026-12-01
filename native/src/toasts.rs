@@ -67,7 +67,7 @@ pub fn region(s: &Comet, k: &Kit) -> Option<El> {
             Some(detail) => toast.description(detail.clone()),
             None => toast,
         };
-        toast.build(k)
+        crate::keyboard::returning(toast.build(k))
     });
     Some(toasts.fold(ToastRegion::new(), |region, t| region.toast(t)).build(k))
 }

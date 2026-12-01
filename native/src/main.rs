@@ -134,6 +134,8 @@ fn main() {
     // Comet's text draws with grayscale smoothing, which is Rune's Off.
     .font_smoothing(rune::FontSmoothing::Off)
     .on_modifiers(shell::modifiers)
+    // macOS lets Tab reach text fields only, until the user turns Keyboard navigation on.
+    .tab_visits_controls(true)
     .titlebar(Titlebar::new(shell::TITLEBAR_HEIGHT));
     for &(title, keys, menu, action) in COMMANDS {
         let item = MenuItem::new(title, action).key_equivalent(keys.parse().expect("a shortcut"));

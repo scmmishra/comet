@@ -348,7 +348,7 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
     let plugin_panels: &[crate::protocol::DrawnView] = s.plugins.layouts.get(&tab.id).map_or(&[], |l| l.panels.as_slice());
     let plugin_panel = plugin_panels.iter().find(|p| Some(&p.id) == tab.panel_active.as_ref());
     let tab_button = |key: String, label: El, active: bool, on: El| {
-        row()
+        crate::keyboard::returning(row())
             .key(key)
             .h(32.0)
             .gap(7.0)

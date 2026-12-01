@@ -731,7 +731,7 @@ fn thumbnail(s: &Comet, tab: &str, index: usize, image: &ImageAttachment, k: &Ki
         .radius(10.0)
         .absolute(THUMB - 14.0, -6.0)
         .group_opacity(0.0, 1.0);
-    el().key(format!("image-{index}")).size(THUMB, THUMB).hover_group().child(picture).child(remove)
+    crate::keyboard::returning(el()).key(format!("image-{index}")).size(THUMB, THUMB).hover_group().child(picture).child(remove)
 }
 
 /// "Next question", or "Submit answer(s)" on the last one. It waits for the question to have an answer.
@@ -855,7 +855,7 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
             .child(col().w_full().mt(6.0).children(options).children(own))
     });
     // The bottom border takes a point of room in CSS, which Rune's does not.
-    col().key("question").w_full().px(16.0).pt(10.0).pb(9.0).border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_base).child(head).children(body)
+    crate::keyboard::returning(col()).key("question").w_full().px(16.0).pt(10.0).pb(9.0).border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_base).child(head).children(body)
 }
 
 /// A radio or checkbox mark, drawn as Comet draws it.
@@ -880,7 +880,7 @@ fn queue_view(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
     let small = |words: &str| text(words.to_owned()).font(crate::theme::text(12.0)).color(k.c.text_faint);
     let held = thread.queue_held.then(|| {
         let tab = tab.to_owned();
-        row()
+        crate::keyboard::returning(row())
             .gap(8.0)
             .items_center()
             .child(small("The queue paused when the turn stopped."))
@@ -955,7 +955,7 @@ fn queued(s: &Comet, tab: &str, message: &QueuedMessage, k: &Kit) -> El {
                 .on_press(move |s: &mut Comet| s.tell(ClientMessage::QueueRemove { tab_id: remove_tab.clone(), id: remove_id.clone() }))
                 .build(k),
         );
-    col().key(message.id.clone()).w_full().items_end().gap(4.0).child(bubble).child(actions)
+    crate::keyboard::returning(col()).key(message.id.clone()).w_full().items_end().gap(4.0).child(bubble).child(actions)
 }
 
 /// A queued message's image, a 26 point tile. It shows grey until it is decoded.
@@ -987,17 +987,23 @@ impl Comet {
 
 fn send_button(s: &Comet, tab: &str, empty: bool, k: &Kit) -> El {
     // `size="large" class="size-8 rounded-full"`: a large button, grown to 32 points and round.
-    let round = |b: IconButton| b.control_size(ControlSize::Large).build(k).size(32.0, 32.0).radius(16.0);
+    // A press sends or stops, and the keyboard stays in the field or goes back there. The button it leaves turns
+    // into another, or into none.
+    let round = |b: IconButton| b.control_size(ControlSize::Large).build(k).size(32.0, 32.0).radius(16.0).preserve_focus_on_press(true);
     if !s.busy(tab) {
-        return round(IconButton::new(&ic::ARROW_UP).variant(IconButtonVariant::Submit).label("Send").disabled(empty).on_press_tx(|s: &mut Comet, _| {
+        return round(IconButton::new(&ic::ARROW_UP).variant(IconButtonVariant::Submit).label("Send").disabled(empty).on_press_tx(|s: &mut Comet, tx| {
             let alternate = s.cmd_held();
             s.submit(alternate);
+            tx.focus(COMPOSER, false);
         }))
         .key("send");
     }
     if empty {
         let tab = tab.to_owned();
-        return round(IconButton::new(&ic::STOP).variant(IconButtonVariant::Contrast).label("Stop").on_press_tx(move |s: &mut Comet, _| s.interrupt(&tab))).key("stop");
+        return round(IconButton::new(&ic::STOP).variant(IconButtonVariant::Contrast).label("Stop").on_press_tx(move |s: &mut Comet, tx| {
+            s.interrupt(&tab);
+            tx.focus(COMPOSER, false);
+        })).key("stop");
     }
     let follow = s.follow_up(false);
     round(
@@ -1005,9 +1011,10 @@ fn send_button(s: &Comet, tab: &str, empty: bool, k: &Kit) -> El {
             .variant(IconButtonVariant::Submit)
             .label(follow.label())
             .help(format!("Click to {}, ⌘-click or ⌘Enter to {}", follow.name(), follow.other().name()))
-            .on_press_tx(|s: &mut Comet, _| {
+            .on_press_tx(|s: &mut Comet, tx| {
                 let alternate = s.cmd_held();
                 s.submit(alternate);
+                tx.focus(COMPOSER, false);
             }),
     )
     .key("follow-up")
