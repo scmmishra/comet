@@ -141,6 +141,15 @@ pub fn poll(s: &mut Comet, tx: &mut Tx) -> bool {
     sent
 }
 
+/// Keeps the thread's end on the composer as the composer grows, such as by a line or a queued message. Rune
+/// would glide the end up after it, and the composer would cover the last row meanwhile. Room the composer
+/// gives up stays for the row a sent message becomes, as Rune keeps it.
+pub fn make_room(s: &mut Comet, tab: &str, height: f32, tx: &mut Tx) {
+    let before = if s.threads.get(tab).is_some() { std::mem::replace(&mut s.threads.get_mut(tab).composer_height, height) } else { 0.0 };
+    // A composer that just appeared has no room to make.
+    if before > 0.0 && height > before { tx.follow_edge() } else { tx.live_only() }
+}
+
 /// After T3 Code: a pill above the composer once the end of the thread is out of view.
 fn scroll_to_end(thread_key: &str, k: &Kit) -> El {
     let key = thread_key.to_owned();
@@ -811,5 +820,41 @@ mod tests {
         add(&mut rt, 41);
         assert_eq!(rt.scroll_at_bottom(THREAD), Some(false));
         assert_eq!(rt.find(&row), Some(before), "the rows in view stay put");
+    }
+
+    /// Runs the frames of a change, and says whether the last row stayed clear of what `edge` names.
+    fn stays_clear(rt: &mut Runtime<Comet>, last: &str, edge: &str) -> bool {
+        (0..60).all(|_| {
+            rt.frame(1.0 / 60.0);
+            let (row, _) = rt.presented(last).unwrap();
+            let (below, _) = rt.presented(edge).unwrap();
+            row[1] + row[3] <= below[1]
+        })
+    }
+
+    #[test]
+    fn the_last_row_stays_clear_of_the_composer_as_it_grows() {
+        use rune::{Key, KeyEvent, Mods};
+        let mut rt = runtime(40);
+        rt.poll = Some(crate::shell::poll);
+        let (x, y) = rt.find("composer-input").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        for _ in 0..2 {
+            rt.key(KeyEvent { key: Key::Enter, mods: Mods { shift: true, ..Default::default() } });
+            rt.key(KeyEvent { key: Key::Text("a".into()), mods: Default::default() });
+        }
+        assert!(stays_clear(&mut rt, "x39", "composer"), "a line typed");
+        let queue = |count: usize| json!({ "type": "queue", "tabId": "a", "held": false, "messages": (0..count).map(|i| json!({ "id": format!("q{i}"), "text": "Then add a test" })).collect::<Vec<_>>() });
+        send(&mut rt, queue(1));
+        assert!(stays_clear(&mut rt, "x39", "queue"), "a queued message");
+        send(&mut rt, queue(2));
+        assert!(stays_clear(&mut rt, "x39", "queue"), "another");
+        send(&mut rt, queue(0));
+        assert!(stays_clear(&mut rt, "x39", "composer"), "the queue gone");
+        send(&mut rt, json!({ "type": "session.event", "tabId": "a", "event": { "kind": "stopping", "since": 1.0, "unresponsive": false } }));
+        assert!(stays_clear(&mut rt, "x39", "stop-notice"), "a stop that waits");
+        assert_eq!(rt.scroll_at_bottom(THREAD), Some(true));
     }
 }

@@ -1,5 +1,6 @@
 //! One native Comet runs at a time: its core saves the window's tabs in one file, which a second
-//! Comet would overwrite. Rune's `single_instance` covers only Windows, so the Mac takes a file lock.
+//! Comet would overwrite. Rune's `single_instance` goes by the app's id,
+//! not by the folder a Comet keeps its data in, so the folder holds a file lock.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};

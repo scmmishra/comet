@@ -48,6 +48,8 @@ pub struct Thread {
     pub retry: Option<Retry>,
     /// Whether the end of the thread is out of view, which shows the Scroll to end pill.
     pub away_from_end: bool,
+    /// How tall the composer under the thread was last laid out, with what stands above it.
+    pub composer_height: f32,
     /// The folds, groups and steps the user opened, by row or item id.
     pub open: HashSet<String>,
     /// Counts the messages the user sent as they arrive, not those the agent started itself.

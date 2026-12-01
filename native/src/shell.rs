@@ -421,8 +421,8 @@ pub mod commands {
 }
 
 /// Follows what was typed, focused and timed since the last frame, and ticks the clock each second while
-/// something with a timer runs. Rune runs a press after this, and may draw no frame after it, so nothing a press
-/// needs may wait for the next call.
+/// something with a timer runs. Rune runs this before the frame's input, and again after a handler that changes
+/// state, so a call may follow another in the same frame.
 pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     s.sync_palette();
     s.sync_plugin_inputs();
@@ -686,7 +686,15 @@ fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window:
 fn thread_composer(s: &Comet, tab: &TabInfo, lane: Option<crate::cards::Lane>, k: &rune_kit::Kit, layer: &mut Vec<El>) -> El {
     let now = crate::thread_now::lines(s, &tab.id, k);
     let now = (!now.is_empty()).then(|| col().w_full().pb(8.0).children(now));
-    thread_view::in_lane(col().w_full().pt(6.0).pb(16.0).children(now).child(composer::composer(s, tab, composer::ListAt::Above, k, layer)), lane)
+    let id = tab.id.clone();
+    let composer = col()
+        .w_full()
+        .pt(6.0)
+        .pb(16.0)
+        .on_layout_tx(move |s: &mut Comet, [_, _, _, height], tx| thread_view::make_room(s, &id, height, tx))
+        .children(now)
+        .child(composer::composer(s, tab, composer::ListAt::Above, k, layer));
+    thread_view::in_lane(composer, lane)
 }
 
 /// A project's name as the user set it. A folder in a worktree takes its repo's.
@@ -823,7 +831,7 @@ mod tests {
         assert!(sent.iter().any(|m| m["type"] == "project.get" && m["part"] == "threads"), "its start screen reads the project's threads");
     }
 
-    /// Rune runs a press after `poll`, and draws no second frame for one that starts no motion.
+    /// Rune draws no second frame for a press that starts no motion.
     #[test]
     fn a_press_that_moves_nothing_saves_and_reads_in_its_own_frame() {
         let mut rt = runtime(vec![tab("a", "First")], "a");

@@ -29,7 +29,7 @@ What changed from the plan:
 - The fonts were first the OpenCode theme's, Inter and IBM Plex Mono, because Geist's npm package ships only woff2, which Rune does not read. The app now carries Geist's variable TTFs from Vercel's repo, in `native/assets/fonts`.
 - The client does not reconnect. The Electron app's client does not either.
 - The theme is a module in the crate, not a crate of its own.
-- The single instance is a file lock in the instance's folder. Rune's `single_instance` covers only Windows, so a second launch exits. `bin/comet` hands a folder to the running Comet through a `comet://open?dir=` link instead, which the bundle declares.
+- The single instance is a file lock in the instance's folder. Rune's `single_instance` covered only Windows then, so a second launch exits. `bin/comet` hands a folder to the running Comet through a `comet://open?dir=` link instead, which the bundle declares.
 
 ### Phase 2: Thread
 
@@ -117,7 +117,7 @@ Left:
 - `Collapsible` builds its content even when closed.
 - `DiffView` scrolls on its own, so it needs a height inside a thread row.
 - rune-kit's `DiffView` now takes a file header, a syntax theme and a code font (78a590a0, 5e70c2ef). Comet still keeps a copy of it in `native/src/diff_view`. The copy splits a diff into sections (`set_sections`, `section`). It draws a 40 point file header, hairlines between files, and a fade for rows that leave. Upstream's `code_font` also sets the row height from the font, which the copy does not.
-- rune-kit's Markdown now takes paragraph, heading and image margins (46f334ef). Tables, lists and quotes still have fixed margins: 12 points where the Electron app sets 10.4.
+- rune-kit's Markdown takes paragraph, heading, list, quote, rule and table margins (46f334ef, 0a52d92c). Comet sets none yet, so they are 12 points where the Electron app sets 10.4.
 - rune-kit's Markdown draws an icon only before a link to a web page, so a file link in a reply has no file icon.
 - A growth stack cannot grow virtual rows open, and holds removed rows 0.15 s before it closes up. Review's files fold at once for this.
 - Text has no unbreakable span, so inline code wraps at its spaces. No-break spaces would keep it whole, but a copied command would then carry them.
@@ -125,7 +125,7 @@ Left:
 - A truncated text draws only its first line, but takes the height of all its lines. Text with newlines makes its row tall, so Comet passes one line to `.truncate()`.
 - rune-kit's `Dialog` draws a 6 point radius. `@opencode/ui`'s dialog now takes 12 px, and its Large size is 680 by 600 px on `bg-base`, with X-large at 880 by 680 px (OpenCode 46744b64, 8bb7fab2, 56625a3e, 40f7e4da).
 - rune-kit's `BadgeVariant` has only Neutral, Accent and Subtle. `@opencode/ui`'s Badge added `danger`: the danger state's fill and ink, with a 0.5 px danger border (OpenCode 9e3290ab). Comet's "N failing" badge draws with its own `tinted_badge` in `native/src/ui.rs`.
-- `El::on_key_preview` (dd9f9886) hears a key before a focused field does. It is not shown to hear a native menu's key equivalents, such as ⌘C. So a shortcut pressed while ⌘ is held, such as ⌘C, may not hide the tab numbers, as it does in OpenCode. Today only a change of modifiers does.
+- `El::on_key_preview` (dd9f9886) hears a key before a focused field does. It is not shown to hear a native menu's key equivalents, such as ⌘C. Neither does `App::on_key_capture` (12223125): the menu takes its keys first. So a shortcut pressed while ⌘ is held, such as ⌘C, may not hide the tab numbers, as it does in OpenCode. Today only a change of modifiers does.
 - rune-kit has no resize handle of its own. Its grip lives inside `SplitView`, a whole window of another shape. Comet's handle in `native/src/panes.rs` follows `@opencode/ui`'s `ResizeHandle`.
 
 ## Comet's design rules

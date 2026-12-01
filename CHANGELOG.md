@@ -33,6 +33,12 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Review and an open file read again when their tab moves to another folder, and Review when another thread takes the tab.
 - An error about something else no longer puts a message that waits for its worktree back in the composer.
 - A plugin's text field keeps every letter you type, however late the plugin answers. A field the plugin does not set keeps its text.
+- Comet uses a newer Rune:
+  - The text caret blinks, and rests after a minute.
+  - A task marked `- [~]` draws as in progress, and a table too wide for the thread fades where it is cut.
+  - Mermaid diagrams are more compact, with code in their labels.
+  - A thread you scrolled up stays where it was when its window shows again.
+  - Comet redraws only what changed, and scrolls more evenly.
 
 ## 0.3.1
 
