@@ -1,5 +1,5 @@
 //! An agent's Markdown as Comet shows it: a single newline breaks
-//! the line, as Claude Code shows it, inline code that names a file opens the file, and each code block
+//! the line, as Claude Code shows it, inline code that names a file and a link to one open it, and each code block
 //! has a header with its language and a Copy button.
 //!
 //! A file link draws as a chip in the accent, without its icon: rune-kit's Markdown puts
@@ -135,7 +135,9 @@ fn is_path(target: &str, line: Option<u32>) -> bool {
         return !is_hostname(first) && !target.ends_with('/');
     }
     // A name alone, such as `README.md`. `tel:123` and `localhost:3000` read as a name and a line too.
-    !target.contains('@') && !(line.is_some() && NUMBERED.contains(&target))
+    // A script ends as a host can, in `.sh`.
+    let host = is_hostname(target) && !target.ends_with(".sh");
+    !host && !target.contains('@') && !(line.is_some() && NUMBERED.contains(&target))
 }
 
 /// `src/a.ts:12-20` with only the first line of its range.
@@ -194,20 +196,23 @@ struct Linked {
 }
 
 thread_local! {
-    /// The text linked last. A reply grows by a few words at a time, and only its last block can change, so
-    /// the blocks before it are not parsed again. Every other text is parsed in full.
+    /// The text that arrives, as linked last. It grows by a few words at a time, and only its last block can
+    /// change, so the blocks before it are not parsed again. A whole text is parsed in full.
     static LINKED: RefCell<Option<Linked>> = const { RefCell::new(None) };
 }
 
 /// The text with each inline code span that names a file turned into a link to it, labelled with its name
 /// and line. Code in a code block or in a link stays as written. `arriving` says the text still grows.
 fn link_file_names(text: &str, arriving: bool) -> String {
+    let fresh = || Linked { text: String::new(), out: String::new(), arriving, last_block: (0, 0) };
+    if !arriving {
+        return link_from(text, fresh()).out;
+    }
     LINKED.with_borrow_mut(|last| {
-        let known = last.take().filter(|l| l.arriving == arriving);
-        let linked = match known {
+        let linked = match last.take() {
             Some(l) if l.text == text => l,
-            Some(l) if arriving && text.starts_with(&l.text) => link_from(text, l),
-            _ => link_from(text, Linked { text: String::new(), out: String::new(), arriving, last_block: (0, 0) }),
+            Some(l) if text.starts_with(&l.text) => link_from(text, l),
+            _ => link_from(text, fresh()),
         };
         last.insert(linked).out.clone()
     })
@@ -471,7 +476,7 @@ mod tests {
         ] {
             assert_eq!(linked_file(target), at(path, line), "{target}");
         }
-        for target in ["https://x.dev/a.ts:12", "http://localhost:3000", "mailto:a@b.dev", "a@b.dev", "tel:123", "localhost:3000", "#intro", "", "//x.dev/a", "github.com/a/b", "vscode://file/a:1", "comet://open?dir=a", "data:text/plain,a", "src/", "file://"] {
+        for target in ["https://x.dev/a.ts:12", "http://localhost:3000", "mailto:a@b.dev", "a@b.dev", "tel:123", "localhost:3000", "example.com", "www.example.com", "example.com:80", "#intro", "", "//x.dev/a", "github.com/a/b", "vscode://file/a:1", "comet://open?dir=a", "data:text/plain,a", "src/", "file://"] {
             assert_eq!(linked_file(target), None, "{target}");
         }
     }
