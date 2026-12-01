@@ -35,6 +35,9 @@ const PICTURE_POINTS: f32 = 720.0;
 /// the same size, so an image keeps its decoded pixels as it moves from one to the next.
 pub const ATTACHED_POINTS: f32 = 240.0;
 
+/// What every GIF file starts with.
+const GIF_START: &[u8] = b"GIF8";
+
 impl Images {
     pub fn setup(&mut self, waker: Waker) {
         self.cache = Some(Rc::new(ImageCache::new(waker.clone())));
@@ -42,9 +45,11 @@ impl Images {
     }
 
     /// An attached image, decoding off the main thread. The caller keeps the handle, since reading the image's
-    /// base64 takes milliseconds. A large one decodes to the size it draws at, and a small one to its own.
+    /// base64 takes milliseconds. A large one decodes to the size it draws at, and a small one to its own. A GIF
+    /// decodes at its own size, since Rune reads only the first frame of one it scales.
     fn attached(&self, image: &ImageAttachment) -> Option<Image> {
-        let picture = self.cache.as_ref()?.load_scaled(base64::decode(&image.data)?, ATTACHED_POINTS, FILE_SCALE);
+        let (cache, bytes) = (self.cache.as_ref()?, base64::decode(&image.data)?);
+        let picture = if bytes.starts_with(GIF_START) { cache.load(bytes) } else { cache.load_scaled(bytes, ATTACHED_POINTS, FILE_SCALE) };
         if !picture.is_ready() {
             self.decoding.borrow_mut().push(picture.clone());
         }
@@ -210,6 +215,19 @@ pub mod tests {
             let image = images.attached(&bitmap(size[0], size[1])).expect("it loads");
             assert_eq!(image.wait(), Ok(decoded), "{size:?}");
         }
+    }
+
+    #[test]
+    fn an_attached_gif_animates() {
+        let mut images = Images::default();
+        images.setup(std::sync::Arc::new(|| {}));
+        // One pixel, black and then white, a tenth of a second each, over and over.
+        let frame = |color: u8| [&[0x21, 0xf9, 4, 0, 10, 0, 0, 0, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2][..], &[0x44 + 8 * color, 1, 0]].concat();
+        let start = [&b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff\x21\xff\x0bNETSCAPE2.0\x03\x01\0\0\0"[..]].concat();
+        let gif = [start, frame(0), frame(1), vec![0x3b]].concat();
+        let image = images.attached(&ImageAttachment { media_type: "image/gif".into(), data: base64::encode(&gif) }).unwrap();
+        assert_eq!(image.wait(), Ok([1, 1]));
+        assert!(image.is_animated());
     }
 
     #[test]
