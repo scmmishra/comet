@@ -58,7 +58,7 @@ fn words(link: Link) -> String {
 pub fn menu(s: &Comet, id: &str, screen: &Screen, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
     let menu = s.terminals.menu.as_ref().filter(|menu| menu.id == id)?;
     let item = |label: &str, act: fn(&mut Comet, Menu, &mut Tx)| MenuItem::new(label).key(label).on_select_tx(move |s: &mut Comet, tx| s.choose(tx, act));
-    let mut list = context_menu("terminal-menu-of", el().absolute(0.0, 0.0), Some(menu.point));
+    let mut list = context_menu("menu-of-terminal", el().absolute(0.0, 0.0), Some(menu.point));
     if let Some(link) = &menu.link {
         let open = item("Open Link", |s, menu, tx| {
             if let Some(link) = menu.link {
