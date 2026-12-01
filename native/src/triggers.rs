@@ -1,5 +1,7 @@
 //! Text typed after a trigger, which the composer offers to complete: `@` lists files, and `/` lists commands.
 
+use rune::TextEdit;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum TriggerKind {
     File,
@@ -38,10 +40,12 @@ pub fn trigger_at(text: &str, caret: usize) -> Option<Trigger> {
     (starts_word && !query.chars().any(|c| c.is_whitespace() || c == '@')).then(|| Trigger { kind: TriggerKind::File, start: at, query: query.to_owned() })
 }
 
-/// `text` with the trigger at `start` replaced by `inserted` and a space, and where the caret goes after it.
-pub fn complete(text: &str, start: usize, caret: usize, inserted: &str) -> (String, usize) {
-    let after = text[caret..].strip_prefix(char::is_whitespace).unwrap_or(&text[caret..]);
-    (format!("{}{inserted} {after}", &text[..start]), start + inserted.len() + 1)
+/// Puts `words` and a space in place of the trigger at `start`, as a step the user can undo.
+pub fn complete(edit: &mut TextEdit, start: usize, words: &str) {
+    let caret = edit.range().1;
+    let space = edit.text[caret..].chars().next().filter(|c| c.is_whitespace()).map_or(0, char::len_utf8);
+    edit.set_selection(start, caret + space);
+    edit.insert(&format!("{words} "));
 }
 
 /// Whether `path` is among the files the core finds for `query`: it holds the query's letters in order, which every
@@ -97,8 +101,12 @@ mod tests {
 
     #[test]
     fn completes_in_place_with_one_space() {
-        assert_eq!(complete("see @ma please", 4, 7, "@main.rs"), ("see @main.rs please".into(), 13));
-        assert_eq!(complete("/com", 0, 4, "/compact"), ("/compact ".into(), 9));
+        for (text, start, caret, words, completed, after) in [("see @ma please", 4, 7, "@main.rs", "see @main.rs please", 13), ("/com", 0, 4, "/compact", "/compact ", 9)] {
+            let mut edit = TextEdit::new(text);
+            edit.set_caret(caret);
+            complete(&mut edit, start, words);
+            assert_eq!((edit.text.as_str(), edit.range()), (completed, (after, after)));
+        }
     }
 
     #[test]

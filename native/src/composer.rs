@@ -162,13 +162,23 @@ impl Drafts {
     /// Puts a message in a tab's composer, before what the user typed there, such as one that could not go out.
     pub fn put_before(&mut self, tab: &str, words: &str, images: &[ImageAttachment]) {
         self.images.entry(tab.to_owned()).or_default().splice(0..0, images.iter().cloned());
-        self.join(tab, |typed| [words, typed].map(str::to_owned));
+        self.join(tab, words, |edit| {
+            let (anchor, focus, typed) = (edit.anchor, edit.focus, edit.text.len());
+            edit.set_caret(0);
+            edit.insert(&format!("{words}\n\n"));
+            // The caret stays where the user types.
+            let added = edit.text.len() - typed;
+            edit.set_selection(anchor + added, focus + added);
+        });
     }
 
     /// Puts a message in a tab's composer to change and send again, after what the user typed there.
     pub fn put_after(&mut self, tab: &str, words: &str, images: &[ImageAttachment]) {
         self.images.entry(tab.to_owned()).or_default().extend(images.iter().cloned());
-        self.join(tab, |typed| [typed, words].map(str::to_owned));
+        self.join(tab, words, |edit| {
+            edit.set_caret(edit.text.len());
+            edit.insert(&format!("\n\n{words}"));
+        });
     }
 
     /// Forgets what the user did in the file and command list, as the field shows another text.
@@ -178,11 +188,18 @@ impl Drafts {
         self.pick_waiting = None;
     }
 
-    fn join(&mut self, tab: &str, parts: impl FnOnce(&str) -> [String; 2]) {
+    /// Adds words to a tab's message, in a step the user can undo: as `beside` adds them to what is typed there, or
+    /// alone when nothing is.
+    fn join(&mut self, tab: &str, words: &str, beside: impl FnOnce(&mut TextEdit)) {
+        if words.trim().is_empty() {
+            return;
+        }
         let edit = self.edit(tab);
-        let parts = parts(&edit.text);
-        let words: Vec<&str> = parts.iter().map(String::as_str).filter(|part| !part.trim().is_empty()).collect();
-        edit.replace_text(words.join("\n\n"));
+        if !edit.text.trim().is_empty() {
+            return beside(edit);
+        }
+        edit.set_selection(0, edit.text.len());
+        edit.insert(words);
     }
 
     fn attached(&self, tab: &str) -> &[ImageAttachment] {
@@ -396,10 +413,7 @@ impl Comet {
                 return;
             }
         };
-        let edit = self.field_mut(tab);
-        let (text, caret) = triggers::complete(&edit.text, trigger.start, edit.range().1, &inserted);
-        edit.replace_text(text);
-        edit.set_caret(caret);
+        triggers::complete(self.field_mut(tab), trigger.start, &inserted);
     }
 
     /// How much longer the files for what is typed may come. None when the caret is in no file mention, or their time is over.
@@ -1052,6 +1066,70 @@ mod tests {
         s.drafts.put_after("t", "edit", &[image("edit")]);
         assert_eq!(s.drafts.text("t"), "back\n\ntyped\n\nedit");
         assert_eq!(s.drafts.images["t"].iter().map(|i| i.data.as_str()).collect::<Vec<_>>(), ["back", "typed", "edit"]);
+    }
+
+    #[test]
+    fn words_that_join_a_message_are_one_step_to_undo_and_leave_the_caret_in_what_was_typed() {
+        let joins: [(fn(&mut Drafts), &str, usize); 2] =
+            [(|d| d.put_before("t", "back", &[]), "back\n\ntyped", 8), (|d| d.put_after("t", "edit", &[]), "typed\n\nedit", 11)];
+        for (join, joined, caret) in joins {
+            let mut s = comet();
+            for letter in ["t", "y", "ped"] {
+                s.drafts.edit("t").insert(letter);
+            }
+            s.drafts.edit("t").set_caret(2);
+            join(&mut s.drafts);
+            let edit = s.drafts.edit("t");
+            assert_eq!((edit.text.as_str(), edit.range()), (joined, (caret, caret)));
+            undo(&mut s);
+            assert_eq!(s.drafts.text("t"), "typed");
+            undo(&mut s);
+            assert_eq!(s.drafts.text("t"), "ty", "what came before can be undone too");
+        }
+    }
+
+    #[test]
+    fn a_join_of_nothing_changes_nothing() {
+        let mut s = comet();
+        s.drafts.put_before("t", "", &[]);
+        assert!(s.drafts.message("t").is_none());
+        s.drafts.edit("t").insert("typed ");
+        s.drafts.edit("t").set_caret(2);
+        s.drafts.edited_at = None;
+        s.drafts.put_before("t", "", &[]);
+        s.drafts.put_after("t", " ", &[]);
+        assert!(s.drafts.edited_at.is_none());
+        let edit = s.drafts.edit("t");
+        assert_eq!((edit.text.as_str(), edit.range()), ("typed ", (2, 2)));
+        undo(&mut s);
+        assert_eq!(s.drafts.text("t"), "");
+    }
+
+    #[test]
+    fn undo_after_a_send_does_not_bring_the_message_back() {
+        let mut s = comet();
+        s.drafts.put_after("t", "Then this", &[]);
+        s.submit(false);
+        undo(&mut s);
+        assert_eq!(s.drafts.text("t"), "");
+        s.drafts.put_before("t", "Then this", &[]);
+        undo(&mut s);
+        assert_eq!(s.drafts.text("t"), "", "nor once it came back");
+    }
+
+    #[test]
+    fn a_pick_is_one_step_to_undo() {
+        let mut s = comet();
+        type_focused(&mut s, "");
+        s.drafts.edit("t").insert("see ");
+        s.drafts.edit("t").insert("@m");
+        sync(&mut s);
+        s.found_files("/code/x".into(), "m".into(), vec!["main.rs".into()]);
+        s.pick_suggestion("t", 0);
+        for text in ["see @main.rs ", "see @m", "see "] {
+            assert_eq!(s.drafts.text("t"), text);
+            undo(&mut s);
+        }
     }
 
     #[test]
