@@ -25,6 +25,8 @@ const TITLE_FADE: f32 = 30.0;
 #[derive(Default)]
 pub struct TabBar {
     drag: Option<TabDrag>,
+    /// Whether a tab is pressed, from the button going down until it comes up.
+    pressed: bool,
     shown: Option<String>,
 }
 
@@ -60,7 +62,8 @@ impl TabDrag {
 
 /// Keeps the active tab in sight: a tab opened, reopened or chosen past the strip's edge scrolls in.
 pub fn follow_active(s: &mut Comet, tx: &mut Tx) {
-    if s.workspace.active != s.tab_bar.shown {
+    // A pressed tab stays under the pointer.
+    if s.workspace.active != s.tab_bar.shown && !s.tab_bar.pressed {
         s.tab_bar.shown = s.workspace.active.clone();
         if let Some(id) = &s.tab_bar.shown {
             tx.scroll_into_view_in("tabs", format!("tab-{id}"));
@@ -121,6 +124,8 @@ pub fn tab_bar(s: &Comet, k: &Kit) -> El {
             .checked(active)
             .label(tab.title.clone())
             .no_window_drag()
+            // A press of the tab in front leaves the keyboard where it is.
+            .preserve_focus_on_press(true)
             .opacity(if lifted { 0.7 } else { 1.0 })
             // Tabs step aside on a quick spring while a tab drags. A drop, and tabs that open,
             // close or move otherwise, reflow.
@@ -165,29 +170,30 @@ pub fn tab_bar(s: &Comet, k: &Kit) -> El {
         .child(el().grow(1.0).h_full().fill(Color::TRANSPARENT))
 }
 
-/// A press that moves past the threshold drags the tab along the strip. A drop moves it to the place
-/// it was over. A press that does not move selects the tab.
+/// A press selects the tab as the button goes down, as Rune's TabStrip does, so a tab that drags is the one in
+/// front. A press that moves past the threshold drags it along the strip, and a drop moves it to the place it was
+/// over. A drag that is cancelled leaves it in front, where it was.
 fn drag(s: &mut Comet, id: &str, index: usize, d: &mut Drag) {
     match d.phase {
-        Phase::Down => {}
+        Phase::Down => {
+            s.tab_bar.pressed = true;
+            s.edit(|w| w.show_tab(id));
+        }
         Phase::Move => {
             if s.tab_bar.drag.is_none() && d.dx.abs() < DRAG_THRESHOLD {
                 return;
             }
             s.tab_bar.drag = Some(follow(index, s.workspace.tabs.len(), id, d.dx));
         }
-        Phase::Up => match s.tab_bar.drag.take() {
-            Some(drag) if !d.cancelled() => {
-                // A tab opened or closed during the drag leaves `from` stale, so find the tab again.
-                if let Some(from) = s.workspace.tabs.iter().position(|t| t.id == drag.id) {
-                    let to = drag.to.min(s.workspace.tabs.len().saturating_sub(1));
-                    s.edit(|w| w.reorder(from, to));
-                }
+        Phase::Up => {
+            s.tab_bar.pressed = false;
+            let Some(drag) = s.tab_bar.drag.take().filter(|_| !d.cancelled()) else { return };
+            // A tab opened or closed during the drag leaves `from` stale, so find the tab again.
+            if let Some(from) = s.workspace.tabs.iter().position(|t| t.id == drag.id) {
+                let to = drag.to.min(s.workspace.tabs.len().saturating_sub(1));
+                s.edit(|w| w.reorder(from, to));
             }
-            Some(_) => {}
-            None if !d.cancelled() => s.edit(|w| w.show_tab(id)),
-            None => {}
-        },
+        }
     }
 }
 
@@ -221,5 +227,105 @@ mod tests {
         assert_eq!((d.to, d.dx), (0, -PITCH));
         let d = follow(1, 3, "t", 5.0 * PITCH);
         assert_eq!((d.to, d.dx), (2, PITCH));
+    }
+
+    use crate::keyboard::tests::{press, run, settle, window};
+    use rune::{PointerButton, Runtime};
+
+    fn active(rt: &Runtime<Comet>) -> &str {
+        rt.state.workspace.active.as_deref().unwrap()
+    }
+
+    fn down(rt: &mut Runtime<Comet>, key: &str) -> (f32, f32) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} shows"));
+        rt.pointer_down(x, y);
+        settle(rt);
+        (x, y)
+    }
+
+    #[test]
+    fn a_tab_shows_as_the_button_goes_down() {
+        let mut rt = window();
+        let (x, y) = down(&mut rt, "tab-u");
+        assert_eq!(active(&rt), "u");
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert_eq!(rt.presented_focus_key(), Some("composer-input"));
+        run(&mut rt, crate::shell::commands::settings);
+        let (x, y) = down(&mut rt, "tab-u");
+        assert_eq!(rt.state.workspace.settings_page, None, "the tab behind Settings shows too");
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        down(&mut rt, "tab-u");
+        assert_eq!(rt.presented_focus_key(), Some("composer-input"), "a press of the tab in front takes nothing");
+    }
+
+    #[test]
+    fn a_drag_moves_the_tab_it_showed_and_a_cancelled_one_moves_none() {
+        for cancelled in [false, true] {
+            let mut rt = window();
+            let (x, y) = down(&mut rt, "tab-u");
+            rt.pointer_move(x - PITCH, y);
+            settle(&mut rt);
+            if cancelled {
+                press(&mut rt, rune::Key::Escape);
+            }
+            rt.pointer_up(x - PITCH, y);
+            settle(&mut rt);
+            assert_eq!(active(&rt), "u");
+            let first = if cancelled { "t" } else { "u" };
+            assert_eq!(rt.state.workspace.tabs[0].id, first);
+        }
+    }
+
+    #[test]
+    fn the_close_button_and_the_other_buttons_show_no_tab() {
+        let mut rt = window();
+        let (x, y) = down(&mut rt, "close-u");
+        assert_eq!(active(&rt), "t");
+        rt.pointer_up(x, y + 100.0);
+        settle(&mut rt);
+        assert_eq!((active(&rt), rt.state.workspace.tabs.len()), ("t", 2));
+        for button in [PointerButton::Secondary, PointerButton::Middle] {
+            let (x, y) = rt.find("tab-u").unwrap();
+            rt.button_down(x, y, button);
+            settle(&mut rt);
+            assert_eq!((active(&rt), rt.state.workspace.tabs.len()), ("t", 2));
+            rt.button_up(x, y, button);
+            settle(&mut rt);
+            assert_eq!(active(&rt), "t");
+        }
+        assert_eq!(rt.state.workspace.tabs.len(), 1, "the middle click closed it");
+    }
+
+    #[test]
+    fn a_tab_cut_off_at_the_strip_s_edge_stays_under_the_pointer_until_the_button_is_up() {
+        let mut rt = window();
+        for _ in 0..8 {
+            run(&mut rt, crate::shell::commands::new_session);
+        }
+        let bar = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tabs")).unwrap().rect;
+        let edge = rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("tab-")) && e.rect[0] < bar[0] && e.rect[0] + e.rect[2] > bar[0] + 40.0).expect("a tab cut off on the left");
+        let key = edge.key.unwrap();
+        let at = bar[0] + 20.0;
+        rt.pointer_down(at, 20.0);
+        settle(&mut rt);
+        assert_eq!(format!("tab-{}", active(&rt)), key);
+        let place = |rt: &Runtime<Comet>| rt.presented(&key).unwrap().0[0];
+        assert!((place(&rt) - edge.rect[0]).abs() < 1.0, "it stays");
+        rt.pointer_up(at, 20.0);
+        settle(&mut rt);
+        assert!(place(&rt) >= bar[0] - 1.0, "then it scrolls into sight");
+    }
+
+    #[test]
+    fn a_pressed_tab_that_closes_lets_the_strip_follow_again() {
+        let mut rt = window();
+        let (x, y) = down(&mut rt, "tab-u");
+        rt.update(|s, _| s.close_tab("u").unwrap());
+        settle(&mut rt);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(!rt.state.tab_bar.pressed);
     }
 }

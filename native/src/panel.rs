@@ -356,6 +356,7 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
             .px(10.0)
             .radius(8.0)
             .preserve_focus_on_press(true)
+            .press_on_down()
             .fill(if active { k.c.layer_02 } else { rune::Color::TRANSPARENT })
             .hover(k.c.hover)
             .child(label)
@@ -835,5 +836,26 @@ mod tests {
         let widths = crate::shell::select_label_widths(s, "review-scope");
         assert_eq!(widths.len(), SCOPES.len());
         assert!(widths.iter().all(|w| *w > 0.0), "each scope's label draws: {widths:?}");
+    }
+
+    #[test]
+    fn a_tab_of_the_pane_shows_as_the_button_goes_down_and_its_close_button_shows_none() {
+        use crate::keyboard::tests::{settle, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_file("t", "/code/x/a.rs", None));
+        rt.update(|s, _| s.open_review("t", "git"));
+        settle(&mut rt);
+        let file = rt.state.workspace.tabs[0].files[0].id.clone();
+        let active = |rt: &rune::Runtime<Comet>| rt.state.workspace.tabs[0].panel_active.clone();
+        let (x, y) = rt.find(&format!("close-{file}")).unwrap();
+        rt.pointer_down(x, y);
+        settle(&mut rt);
+        assert_eq!(active(&rt), None);
+        rt.pointer_up(x, y + 100.0);
+        let (x, y) = rt.find(&format!("panel-{file}")).unwrap();
+        rt.pointer_down(x - 20.0, y);
+        settle(&mut rt);
+        assert_eq!(active(&rt), Some(file));
+        rt.pointer_up(x - 20.0, y);
     }
 }
