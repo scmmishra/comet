@@ -41,6 +41,28 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
   - Comet redraws only what changed, and scrolls more evenly.
 - Inline code that runs over a line in a reply no longer gains spaces, and a `\` at a line's end no longer shows.
 - Dialogs have rounder corners, as OpenCode's do.
+- Remove worktree counts uncommitted work in the whole worktree when you press it. It also says when ignored files go, when commits no branch has go, and when Git could not say. Before, it could delete work without a word.
+- Comet does not remove a worktree while another checkout, or another tab's folder, is inside it.
+- A worktree removal that stops partway can be tried again. Before, Comet said it was the main checkout. Removing one ends its tab's terminals first.
+- A question no longer takes the message you are typing. The answer has its own text, and your message and its images come back when the question ends. To answer in your own words over a message, pick "Type your own answer".
+- When two questions wait, the first stays until it is settled.
+- Codex stops when you close its tab while the thread or the turn is starting. Before, it went on unseen.
+- A message sent to Codex after Stop goes out once the turn has stopped. One that Codex refuses goes back to the queue. Before, both could be lost.
+- One unreadable file, an empty repo in the project, or a CRLF file under `core.safecrlf` no longer stops Review from recording changes. Review says why when it could not record a turn.
+- The Space card no longer says None when Git could not count changes, and Restore branch then asks first.
+- A new worktree is used when only the repo's post-checkout hook failed, and Comet shows the hook's error. Before, each send left another worktree. The hook may run for 10 minutes.
+- A task handed to Claude waits for the turn that uses a subagent's late report.
+- A thread whose saved session Codex or Antigravity no longer has says so, and the next message starts a new one. Before, every message failed.
+- An Antigravity turn that goes silent for 15 minutes ends. It completes if the reply was finished.
+- An Antigravity reply no longer splits in two when a running command reports.
+- A steered Codex turn keeps its changed files after a restart. So does a Claude turn followed by a message that missed it.
+- Enter in the `@` list no longer sends the message before the files arrive. It picks the top file when they do, and the list keeps the files that still match while you type.
+- File names with accents or quotes show as they are in the `@` list, ⌘P and links. A file with a merge conflict lists once.
+- A link to a file, in a reply or in a Markdown file's preview, opens the file in the view pane.
+- Code in a link, in a code block in a list, and names such as `__init__.py` show as written in a reply.
+- A command's label names its program past comments, tests, subshells, quoted variables and wrappers such as `timeout`.
+- A large file with one line shows its start. Before, it opened blank.
+- A carriage return in a file no longer moves part of its patch to the next file in Review.
 
 ## 0.3.1
 
