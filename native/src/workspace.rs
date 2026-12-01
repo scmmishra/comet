@@ -169,7 +169,8 @@ impl Workspace {
     pub fn new_terminal(&mut self, id: &str) -> Option<String> {
         let terminal = ids::uuid();
         self.change_tab(id, |t| {
-            let title = if t.terminals.is_empty() { "Terminal".to_owned() } else { format!("Terminal {}", t.terminals.len() + 1) };
+            let mut names = std::iter::once("Terminal".to_owned()).chain((2..).map(|n| format!("Terminal {n}")));
+            let title = names.find(|name| t.terminals.iter().all(|x| x.title != *name)).expect("a number is free");
             t.terminals.push(crate::protocol::TerminalInfo { id: terminal.clone(), title });
             t.panel_active = Some(terminal.clone());
             t.panel_open = Some(true);
@@ -261,6 +262,19 @@ mod tests {
         assert_eq!(tab.files[0].line, Some(9));
         assert_eq!(tab.panel_active.as_deref(), Some(tab.files[0].id.as_str()));
         assert_eq!(tab.panel_open, Some(true));
+    }
+
+    #[test]
+    fn no_two_terminals_of_a_tab_have_one_name() {
+        let mut w = restored(&["a"], "a");
+        let names = |w: &Workspace| w.tabs[0].terminals.iter().map(|t| t.title.clone()).collect::<Vec<_>>();
+        let first = w.new_terminal("a").unwrap();
+        w.new_terminal("a");
+        w.close_terminal("a", &first);
+        w.new_terminal("a");
+        assert_eq!(names(&w), ["Terminal 2", "Terminal"]);
+        w.new_terminal("a");
+        assert_eq!(names(&w)[2], "Terminal 3");
     }
 
     #[test]

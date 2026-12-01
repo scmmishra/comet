@@ -474,7 +474,7 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
         .role("tab")
         .on_press_tx(move |s: &mut Comet, tx| s.show_panel_tab(&show_tab, Some(show_id.clone()), tx))
     });
-    let terminals = tab.terminals.iter().map(|t| {
+    let terminals = tab.terminals.iter().zip(s.terminals.names(tab)).map(|(t, name)| {
         let active = terminal.is_some_and(|x| x.id == t.id);
         let (show_tab, show_id, close_tab, close_id) = (tab.id.clone(), t.id.clone(), tab.id.clone(), t.id.clone());
         let close = IconButton::new(&ic::XMARK_SMALL)
@@ -490,7 +490,7 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
             .key(format!("close-{}", t.id));
         tab_button(
             format!("panel-{}", t.id),
-            row().gap(7.0).items_center().child(icon(&ic::TERMINAL, 15.0).color(k.c.text_muted)).child(text(t.title.clone()).font(crate::theme::medium(13.0)).color(if active { k.c.text_base } else { k.c.text_muted })),
+            row().gap(7.0).items_center().child(icon(&ic::TERMINAL, 15.0).color(k.c.text_muted)).child(text(name).font(crate::theme::medium(13.0)).color(if active { k.c.text_base } else { k.c.text_muted })),
             active,
             close,
         )

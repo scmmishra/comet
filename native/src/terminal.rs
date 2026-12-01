@@ -26,6 +26,9 @@ pub use mouse::{Button, Mouse, mouse_bytes};
 pub use paste::{Paste, paste, paste_bytes, path_words, shown_lines};
 pub use rows::{Pin, Row, RowCell, Run, Style, Underline};
 
+/// A title keeps this many characters.
+const TITLE_LENGTH: usize = 40;
+
 /// Lines kept above the screen.
 const SCROLLBACK: usize = 10_000;
 
@@ -59,13 +62,13 @@ pub struct Host {
     pub cell: (u16, u16),
 }
 
-/// What the terminal owes the program, in the order it asked.
+/// What the program asked of the terminal, in order.
 #[derive(Clone, Default)]
 struct Asked(Arc<Mutex<Vec<TermEvent>>>);
 
 impl EventListener for Asked {
     fn send_event(&self, event: TermEvent) {
-        if let TermEvent::PtyWrite(_) | TermEvent::ColorRequest(..) | TermEvent::TextAreaSizeRequest(_) = event {
+        if let TermEvent::PtyWrite(_) | TermEvent::ColorRequest(..) | TermEvent::TextAreaSizeRequest(_) | TermEvent::Title(_) | TermEvent::ResetTitle = event {
             self.0.lock().unwrap().push(event);
         }
     }
@@ -79,6 +82,8 @@ pub struct Screen {
     /// What was last read of the terminal, which is out of date while `stale`.
     shown: RefCell<Shown>,
     stale: Cell<bool>,
+    /// The title the program gave its terminal, while it has one.
+    pub title: Option<String>,
     pub size: Size,
 }
 
@@ -125,7 +130,7 @@ impl Screen {
     pub fn new(size: Size) -> Screen {
         let asked = Asked::default();
         let config = Config { scrolling_history: SCROLLBACK, default_cursor_style: CURSOR, ..Config::default() };
-        Screen { term: Term::new(config, &size, asked.clone()), parser: Processor::new(), asked, host: Host { colors: crate::theme::terminal_colors(true), cell: (0, 0) }, shown: RefCell::default(), stale: Cell::new(true), size }
+        Screen { term: Term::new(config, &size, asked.clone()), parser: Processor::new(), asked, host: Host { colors: crate::theme::terminal_colors(true), cell: (0, 0) }, shown: RefCell::default(), stale: Cell::new(true), title: None, size }
     }
 
     /// What to draw. It is read from the terminal here, once however much came since the last time, so output costs
@@ -173,13 +178,21 @@ impl Screen {
         asked.into_iter().filter_map(|event| self.reply(event)).collect()
     }
 
-    fn reply(&self, event: TermEvent) -> Option<String> {
+    fn reply(&mut self, event: TermEvent) -> Option<String> {
         match event {
             TermEvent::PtyWrite(text) => Some(text),
             TermEvent::ColorRequest(index, format) => Some(format(self.term.colors()[index].unwrap_or_else(|| colors::of_theme(&self.host.colors, index)))),
             TermEvent::TextAreaSizeRequest(format) => {
                 let (cell_width, cell_height) = self.host.cell;
                 Some(format(WindowSize { num_lines: self.size.rows as u16, num_cols: self.size.cols as u16, cell_width, cell_height }))
+            }
+            TermEvent::Title(title) => {
+                self.title = one_line(&title);
+                None
+            }
+            TermEvent::ResetTitle => {
+                self.title = None;
+                None
             }
             _ => None,
         }
@@ -302,6 +315,16 @@ impl Shown {
     }
 }
 
+/// A title as one line of words, if it holds any.
+fn one_line(title: &str) -> Option<String> {
+    let words: Vec<&str> = title.split(|c: char| c.is_whitespace() || c.is_control()).filter(|word| !word.is_empty()).collect();
+    let line = words.join(" ");
+    match line.char_indices().nth(TITLE_LENGTH) {
+        Some((end, _)) => Some(format!("{}…", &line[..end])),
+        None => Some(line).filter(|line| !line.is_empty()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,6 +386,17 @@ mod tests {
         assert_eq!((cursor.cols, cursor.color), (2, Some(Rgb { r: 255, g: 0, b: 0 })));
         screen.feed(b"\x1b]112\x07");
         assert_eq!(screen.shown().cursor.unwrap().color, None);
+    }
+
+    #[test]
+    fn a_program_titles_its_terminal_until_it_clears_the_title() {
+        let mut screen = Screen::new(Size { cols: 20, rows: 3 });
+        for (osc, title) in [("2;vim  notes\t.md ", Some("vim notes.md")), ("0;~/code", Some("~/code")), ("1;icon", Some("~/code")), ("2;", None), ("2;\u{85} ", None)] {
+            screen.feed(format!("\x1b]{osc}\x07").as_bytes());
+            assert_eq!(screen.title.as_deref(), title, "{osc:?}");
+        }
+        screen.feed(format!("\x1b]2;{}\x1b\\", "é".repeat(50)).as_bytes());
+        assert_eq!(screen.title, Some(format!("{}…", "é".repeat(40))));
     }
 
     #[test]

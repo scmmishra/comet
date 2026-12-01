@@ -26,8 +26,9 @@ pub use paste::paste_dialog;
 
 /// The room around the grid, Comet's `px-3 pb-3`.
 const PAD: f32 = 12.0;
-/// What a program that ended may have left on: the second screen, mouse reports and a style.
-const LEFT_ON: &str = "\x1b[?1049l\x1b[?1000;1002;1003l\x1b[0m";
+/// What a program that ended may have left on: the second screen, mouse reports, a style
+/// and a title.
+const LEFT_ON: &str = "\x1b[?1049l\x1b[?1000;1002;1003l\x1b[0m\x1b]2;\x07";
 /// How much output of a terminal is taken in before the core hears of it, in bytes. The core stops a terminal that has
 /// several times this much waiting.
 const TAKEN_STEP: usize = 32 * 1024;
@@ -114,6 +115,19 @@ impl Terminals {
         Some((id.clone(), (cursor.col, cursor.row)))
     }
 
+    /// What each of a tab's terminals is called: the title its program gave it, else its own name. Shells in one folder
+    /// may give the same title, so a title that came before is numbered.
+    pub fn names(&self, tab: &TabInfo) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for terminal in &tab.terminals {
+            let title = self.screens.get(&terminal.id).and_then(|s| s.title.as_ref()).unwrap_or(&terminal.title);
+            let numbered = (2..).map(|n| format!("{title} ({n})"));
+            let name = std::iter::once(title.clone()).chain(numbered).find(|name| !names.contains(name)).expect("a number is free");
+            names.push(name);
+        }
+        names
+    }
+
     /// How many screens, opened terminals and built grids are held.
     #[cfg(test)]
     pub fn held(&self) -> [usize; 3] {
@@ -194,9 +208,11 @@ impl Comet {
     /// Takes a shell's output. True when it changed what shows: a terminal out of sight reads it, answers its program
     /// and draws nothing.
     pub fn take_output(&mut self, id: &str, data: &str, tx: &mut Tx) -> bool {
+        let title = |s: &Comet| s.terminals.screens.get(id).and_then(|screen| screen.title.clone());
+        let before = title(self);
         self.terminal_output(id, data);
-        // No frame may come to end an update the output left open.
-        self.terminal_shows(id) | self.end_updates(tx)
+        // The title shows in the pane's tabs. No frame may come to end an update the output left open.
+        self.terminal_shows(id) | (title(self) != before) | self.end_updates(tx)
     }
 
     pub fn terminal_shows(&self, id: &str) -> bool {
@@ -590,6 +606,32 @@ mod tests {
             let sent = sent(&rt, "terminal.open");
             assert_eq!(sent.iter().map(|m| (m["cols"].as_u64(), m["rows"].as_u64())).collect::<Vec<_>>(), [(Some(size.cols as u64), Some(size.rows as u64))]);
         }
+    }
+
+    #[test]
+    fn a_terminal_s_tab_shows_the_title_its_program_sets_and_no_name_twice() {
+        use crate::keyboard::tests::{message, run, settle, window};
+        let mut rt = window();
+        for _ in 0..2 {
+            run(&mut rt, crate::shell::commands::new_terminal);
+        }
+        let ids: Vec<String> = rt.state.workspace.tabs[0].terminals.iter().map(|t| t.id.clone()).collect();
+        let names = |rt: &rune::Runtime<Comet>| rt.state.terminals.names(&rt.state.workspace.tabs[0]);
+        let output = |rt: &mut rune::Runtime<Comet>, at: usize, data: &str| {
+            let event = message(serde_json::json!({ "type": "terminal.output", "id": ids[at], "data": data }));
+            let drawn = rt.update_if(|s, tx| s.receive_if(event, tx));
+            settle(rt);
+            drawn
+        };
+        assert_eq!(names(&rt), ["Terminal", "Terminal 2"]);
+        assert!(!output(&mut rt, 0, "out of sight"));
+        assert!(output(&mut rt, 0, "\x1b]2;~/code\x07"), "its tab shows, though its screen does not");
+        output(&mut rt, 1, "\x1b]2;~/code\x07");
+        assert_eq!(names(&rt), ["~/code", "~/code (2)"]);
+        let _ = rt.state.sent();
+        output(&mut rt, 0, "\x1b]2;\x07");
+        assert_eq!(names(&rt), ["Terminal", "~/code"]);
+        assert!(rt.state.sent().iter().all(|m| m["type"] != "tabs.save"), "a title is not the tab's to save");
     }
 
     #[test]
