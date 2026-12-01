@@ -25,7 +25,7 @@ const NUMBERED: [&str; 3] = ["tel", "sms", "localhost"];
 const IMAGE_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"];
 
 /// A file a reply names, with the line it points at.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FileReference {
     pub path: String,
     pub line: Option<u32>,

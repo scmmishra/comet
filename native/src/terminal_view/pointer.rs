@@ -4,23 +4,48 @@ use crate::protocol::ClientMessage;
 use crate::shell::Comet;
 use crate::terminal::{Button, Mouse, Spot, key_bytes, mouse_bytes};
 use alacritty_terminal::term::TermMode;
-use rune::{Key, Mods, Phase, PointerButton, WheelEvent};
+use rune::{Key, Mods, Phase, PointerButton, Tx, WheelEvent};
+
+/// How often a drag past the edge scrolls, in seconds, and how many lines it scrolls at most.
+const EDGE_STEP: f64 = 0.05;
+const EDGE_LINES: f32 = 10.0;
+
+/// A drag that selects and is held past a terminal's top or bottom edge.
+pub struct Edge {
+    pub id: String,
+    /// Where the pointer is, in the terminal's own points, and how far past the edge that is, up when negative.
+    at: (f32, f32),
+    past: f32,
+    /// When it scrolls next.
+    due: Option<f64>,
+}
 
 impl Comet {
-    /// A press and drag selects text: by characters, or by words and lines after a double or triple click.
+    /// A press and drag selects text: by characters, by words and lines after a double or triple click, or a block
+    /// with Option. A press with Shift moves the selection's end there.
     /// A program that tracks the mouse hears the press instead, with any button, unless Shift is held, as in xterm.
     pub(super) fn terminal_drag(&mut self, id: &str, phase: Phase, (x, y): (f32, f32), clicks: u32, button: PointerButton, mods: Mods) {
         let spot = self.terminals.spot(x, y);
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
-        let tracking = screen.mode().intersects(TermMode::MOUSE_MODE) && !mods.shift;
+        let tracks = screen.mode().intersects(TermMode::MOUSE_MODE);
+        let tracking = tracks && !mods.shift;
         let event = match (phase, self.terminals.pressed) {
             (Phase::Down, _) if tracking => Button::of(button).map(Mouse::Press),
             (Phase::Move, Some(pressed)) => Some(Mouse::Drag(pressed)),
             (Phase::Up, Some(pressed)) => Some(Mouse::Release(pressed)),
             _ if button != PointerButton::Primary => return,
+            (Phase::Down, _) if mods.shift && !tracks && screen.has_selection() => return screen.select_to(spot),
+            (Phase::Down, _) if mods.alt => return screen.select_block_from(spot),
             (Phase::Down, _) => return screen.select_from(spot, clicks),
-            (Phase::Move, _) => return screen.select_to(spot),
-            (Phase::Up, _) => return screen.drop_empty_selection(),
+            (Phase::Move, _) => {
+                screen.select_to(spot);
+                return self.drag_past_edge(id, x, y);
+            }
+            (Phase::Up, _) => {
+                screen.end_selecting();
+                self.terminals.edge = None;
+                return;
+            }
         };
         let Some(event) = event else { return };
         self.terminals.pressed = match event {
@@ -28,6 +53,37 @@ impl Comet {
             _ => None,
         };
         self.report_mouse(id, event, spot, mods);
+    }
+
+    /// Notes a drag that selects past the terminal's top or bottom, where the text scrolls on by itself.
+    fn drag_past_edge(&mut self, id: &str, x: f32, y: f32) {
+        let Some(screen) = self.terminals.screens.get(id) else { return };
+        let height = screen.size.rows as f32 * self.terminals.cell.height;
+        let due = self.terminals.edge.take().map(|edge| edge.due);
+        let past = if y < 0.0 { y } else { (y - height).max(0.0) };
+        if past != 0.0 {
+            self.terminals.edge = Some(Edge { id: id.to_owned(), at: (x, y), past, due: due.flatten() });
+        }
+    }
+
+    /// Scrolls under a drag that rests past the edge, faster the further out it is. True when it scrolled.
+    pub(super) fn scroll_at_edge(&mut self, tx: &mut Tx) -> bool {
+        let Some(edge) = &mut self.terminals.edge else { return false };
+        let now = tx.clock();
+        let due = *edge.due.get_or_insert(now);
+        if now < due {
+            tx.wake_at(due);
+            return false;
+        }
+        edge.due = Some(now + EDGE_STEP);
+        tx.wake_at(now + EDGE_STEP);
+        let (id, (x, y), past) = (edge.id.clone(), edge.at, edge.past);
+        let lines = (past.abs() / self.terminals.cell.height).ceil().min(EDGE_LINES) as i32;
+        let spot = self.terminals.spot(x, y);
+        let Some(screen) = self.terminals.screens.get_mut(&id) else { return false };
+        screen.scroll(if past < 0.0 { lines } else { -lines });
+        screen.select_to(spot);
+        true
     }
 
     /// The pointer over the terminal, for a program that tracks every move.
@@ -201,5 +257,47 @@ mod tests {
         assert_eq!(sent(&s), ["\x1b[<64;1;1M"]);
         s.terminals.keep(&[]);
         assert!(s.terminals.wheel.is_empty());
+    }
+
+    fn at_once(s: &mut Comet, phase: Phase, (x, y): (f32, f32), mods: Mods) {
+        s.terminal_drag("t", phase, (x, y), 1, PointerButton::Primary, mods);
+    }
+
+    #[test]
+    fn shift_and_a_click_move_the_selection_s_end_and_option_selects_a_block() {
+        let mut s = comet(b"one two\r\nred tan");
+        let text = |s: &Comet| s.terminals.screens["t"].selected_text();
+        let (none, shift, alt) = (Mods::default(), Mods { shift: true, ..Mods::default() }, Mods { alt: true, ..Mods::default() });
+        for (phase, col) in [(Phase::Down, 0), (Phase::Move, 2), (Phase::Up, 2)] {
+            at_once(&mut s, phase, at(col, 0), none);
+        }
+        assert_eq!(text(&s).as_deref(), Some("on"));
+        at_once(&mut s, Phase::Down, at(3, 1), shift);
+        at_once(&mut s, Phase::Up, at(3, 1), shift);
+        assert_eq!(text(&s).as_deref(), Some("one two\nred"));
+        for (phase, col, row) in [(Phase::Down, 1, 0), (Phase::Move, 3, 1), (Phase::Up, 3, 1)] {
+            at_once(&mut s, phase, at(col, row), alt);
+        }
+        assert_eq!(text(&s).as_deref(), Some("ne\ned"));
+        s.terminals.screens.get_mut("t").unwrap().feed(b"\x1b[?1000h\x1b[?1006h");
+        at_once(&mut s, Phase::Down, at(0, 0), alt);
+        assert_eq!(sent(&s), ["\x1b[<8;1;1M"], "a program that tracks the mouse has Option");
+    }
+
+    #[test]
+    fn a_drag_held_past_the_edge_scrolls_until_it_ends() {
+        let mut rt = super::super::tests::running("line\r\n".repeat(20).as_bytes());
+        let offset = |rt: &rune::Runtime<Comet>| rt.state.terminals.screens["t"].history().offset;
+        rt.frame(0.1);
+        rt.update(|s, _| at_once(s, Phase::Down, at(3, 2), Mods::default()));
+        rt.update(|s, _| at_once(s, Phase::Move, (PAD, -5.0), Mods::default()));
+        rt.frame(0.0);
+        assert_eq!(offset(&rt), 1);
+        rt.frame(0.06);
+        assert_eq!(offset(&rt), 2, "with the pointer at rest");
+        assert_eq!(rt.state.terminals.screens["t"].selected_text().unwrap().lines().count(), 6, "the press was in the fourth row");
+        rt.update(|s, _| at_once(s, Phase::Up, (PAD, -5.0), Mods::default()));
+        rt.frame(0.06);
+        assert_eq!(offset(&rt), 2);
     }
 }

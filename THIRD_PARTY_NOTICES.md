@@ -4,7 +4,7 @@ Comet includes code from the projects below.
 
 ## OpenCode
 
-`native/src/terminal_view/cell_art.rs` is adapted from OpenCode's terminal, `features/terminal-surface/src/draw.rs`.
+`native/src/terminal_view/cell_art.rs` is adapted from OpenCode's terminal, `features/terminal-surface/src/draw.rs`. `native/src/terminal/links.rs` adapts parts of `features/terminal-surface/src/links.rs`.
 
 MIT License
 

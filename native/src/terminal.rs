@@ -3,16 +3,17 @@
 
 mod colors;
 mod keys;
+mod links;
 mod mouse;
 mod paste;
 mod rows;
+mod selection;
 mod sync;
 
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Point, Side};
-use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::term::cell::{Flags, LineLength};
+use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term, TermMode, viewport_to_point};
 use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, NamedColor, Processor, Rgb};
 use crate::theme::TerminalColors;
@@ -82,6 +83,8 @@ pub struct Screen {
     /// What was last read of the terminal, which is out of date while `stale`.
     shown: RefCell<Shown>,
     stale: Cell<bool>,
+    /// The link a double click selected, while its button is down.
+    clicked: Option<selection::Clicked>,
     /// The title the program gave its terminal, while it has one.
     pub title: Option<String>,
     pub size: Size,
@@ -117,6 +120,13 @@ pub struct Cursor {
     pub color: Option<Rgb>,
 }
 
+/// The lines above the screen, and how many of them the view is scrolled back by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct History {
+    pub lines: usize,
+    pub offset: usize,
+}
+
 /// A point on the screen: its cell, and which half of the cell it is in, which decides whether a
 /// selection takes that cell.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -130,7 +140,7 @@ impl Screen {
     pub fn new(size: Size) -> Screen {
         let asked = Asked::default();
         let config = Config { scrolling_history: SCROLLBACK, default_cursor_style: CURSOR, ..Config::default() };
-        Screen { term: Term::new(config, &size, asked.clone()), parser: Processor::new(), asked, host: Host { colors: crate::theme::terminal_colors(true), cell: (0, 0) }, shown: RefCell::default(), stale: Cell::new(true), title: None, size }
+        Screen { term: Term::new(config, &size, asked.clone()), parser: Processor::new(), asked, host: Host { colors: crate::theme::terminal_colors(true), cell: (0, 0) }, shown: RefCell::default(), stale: Cell::new(true), clicked: None, title: None, size }
     }
 
     /// What to draw. It is read from the terminal here, once however much came since the last time, so output costs
@@ -154,6 +164,8 @@ impl Screen {
     /// Takes output from the shell. Returns the replies the program asked for, to send back as input.
     pub fn feed(&mut self, bytes: &[u8]) -> String {
         let mut replies = String::new();
+        // Output may move the link's cells.
+        self.clicked = None;
         // A program may ask for a colour and then set it at once. Each request ends in one of these two bytes, so
         // it is answered before what follows is read.
         for part in bytes.split_inclusive(|byte| matches!(byte, b'\x07' | b'\\')) {
@@ -217,54 +229,14 @@ impl Screen {
         self.stale.set(true);
     }
 
+    /// How much there is above the screen, and how far back the view is.
+    pub fn history(&self) -> History {
+        let grid = self.term.grid();
+        History { lines: grid.history_size(), offset: grid.display_offset() }
+    }
+
     pub fn mode(&self) -> TermMode {
         *self.term.mode()
-    }
-
-    /// Starts a selection at `spot`: by characters, or by words on a double click and lines on a triple.
-    pub fn select_from(&mut self, spot: Spot, clicks: u32) {
-        let kind = match clicks {
-            2 => SelectionType::Semantic,
-            3.. => SelectionType::Lines,
-            _ => SelectionType::Simple,
-        };
-        let (point, side) = self.point(spot);
-        self.term.selection = Some(Selection::new(kind, point, side));
-        self.stale.set(true);
-    }
-
-    /// Selects all the text: the history and the screen, down to the last line that holds any.
-    pub fn select_all(&mut self) {
-        let grid = self.term.grid();
-        let (top, mut last) = (grid.topmost_line(), grid.bottommost_line());
-        while last > top && grid[last].line_length() == 0 {
-            last -= 1;
-        }
-        let mut selection = Selection::new(SelectionType::Simple, Point::new(top, Column(0)), Side::Left);
-        selection.update(Point::new(last, grid.last_column()), Side::Right);
-        self.term.selection = Some(selection);
-        self.stale.set(true);
-    }
-
-    /// Moves the selection's end to `spot`.
-    pub fn select_to(&mut self, spot: Spot) {
-        let (point, side) = self.point(spot);
-        if let Some(selection) = &mut self.term.selection {
-            selection.update(point, side);
-        }
-        self.stale.set(true);
-    }
-
-    /// Drops a selection that holds no text, as a click without a drag leaves.
-    pub fn drop_empty_selection(&mut self) {
-        if self.term.selection.as_ref().is_some_and(Selection::is_empty) {
-            self.term.selection = None;
-            self.stale.set(true);
-        }
-    }
-
-    pub fn selected_text(&self) -> Option<String> {
-        self.term.selection_to_string().filter(|t| !t.is_empty())
     }
 
     /// The grid point under a spot on screen, counting the lines scrolled back.
@@ -302,26 +274,6 @@ impl Shown {
         }
         self.rows = rows;
         self.read_selection(term, size);
-    }
-
-    /// Reads which cells on screen are selected. Output and resizes move or drop the selection in the terminal.
-    fn read_selection(&mut self, term: &Term<Asked>, size: Size) {
-        self.selection.clear();
-        let Some(range) = term.selection.as_ref().and_then(|s| s.to_range(term)) else { return };
-        let offset = term.grid().display_offset() as i32;
-        let last = size.cols - 1;
-        for row in 0..size.rows {
-            let line = row as i32 - offset;
-            if line < range.start.line.0 || line > range.end.line.0 {
-                continue;
-            }
-            let (from, to) = if range.is_block {
-                (range.start.column.0, range.end.column.0)
-            } else {
-                (if line == range.start.line.0 { range.start.column.0 } else { 0 }, if line == range.end.line.0 { range.end.column.0 } else { last })
-            };
-            self.selection.push((row, from.min(last), to.min(last)));
-        }
     }
 }
 
@@ -424,39 +376,5 @@ mod tests {
         screen.feed(b"c");
         assert_eq!(screen.shown().versions[0], before[0]);
         assert!(screen.shown().versions[1] > before[1]);
-    }
-
-    #[test]
-    fn a_drag_selects_text_and_a_double_click_a_word() {
-        let mut screen = Screen::new(Size { cols: 20, rows: 3 });
-        screen.feed(b"one two\r\nthree four");
-        let at = |col, row| Spot { col, row, right: false };
-        screen.select_from(at(4, 0), 1);
-        screen.select_to(at(5, 1));
-        assert_eq!(screen.selected_text().as_deref(), Some("two\nthree"));
-        assert_eq!(screen.shown().selection, [(0, 4, 19), (1, 0, 4)]);
-        screen.select_from(at(7, 1), 2);
-        assert_eq!(screen.selected_text().as_deref(), Some("four"));
-    }
-
-    #[test]
-    fn a_click_without_a_drag_leaves_no_selection() {
-        let mut screen = Screen::new(Size { cols: 10, rows: 2 });
-        screen.feed(b"hello");
-        screen.select_from(Spot { col: 2, row: 0, right: false }, 1);
-        screen.drop_empty_selection();
-        assert_eq!(screen.selected_text(), None);
-        assert!(screen.shown().selection.is_empty());
-    }
-
-    #[test]
-    fn all_the_text_is_selected_with_the_history_and_without_the_blank_lines_below() {
-        let mut screen = Screen::new(Size { cols: 10, rows: 3 });
-        screen.feed(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\n\x1b[A\x1b[K");
-        screen.select_all();
-        assert_eq!(screen.selected_text().as_deref(), Some("one\ntwo\nthree\nfour"));
-        screen.feed(b"\x1bc");
-        screen.select_all();
-        assert_eq!(screen.selected_text(), None);
     }
 }

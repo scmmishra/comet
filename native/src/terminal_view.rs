@@ -77,6 +77,8 @@ pub struct Terminals {
     reported: Option<(usize, usize)>,
     /// The button whose press went to the program rather than starting a selection.
     pressed: Option<Button>,
+    /// The drag that is held past a terminal's edge, and scrolls it.
+    edge: Option<pointer::Edge>,
     /// The terminal with the keyboard, which the input method types into.
     focused: Option<String>,
     /// The terminals that had the keyboard, the last one last.
@@ -146,6 +148,7 @@ impl Terminals {
         self.taken.retain(|id, _| listed(id));
         self.wheel.retain(|id, _| listed(id));
         self.updates.retain(|id, _| listed(id));
+        self.edge.take_if(|edge| !listed(&edge.id));
         self.asked.take_if(|asked| !listed(&asked.id));
         self.built.get_mut().retain(|id, _| listed(id));
     }
@@ -447,7 +450,7 @@ pub fn terminal(s: &Comet, id: &str, k: &Kit) -> El {
 /// Notes which terminal has the keyboard and how big a cell is, ends the updates left open, and blinks the cursor, from
 /// `shell::poll`. True when that changed what shows.
 pub fn poll(s: &mut Comet, tx: &mut Tx) -> bool {
-    let changed = s.follow_focus(tx.focused()) | s.follow_use() | s.measure_cell(tx.scale()) | s.end_updates(tx);
+    let changed = s.follow_focus(tx.focused()) | s.follow_use() | s.measure_cell(tx.scale()) | s.end_updates(tx) | s.scroll_at_edge(tx);
     // Nothing blinks where nobody sees it.
     let blinking = if tx.window_visible() { s.terminals.blinking() } else { None };
     s.terminals.blink.poll(blinking, tx);
