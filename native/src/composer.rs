@@ -1166,6 +1166,23 @@ mod tests {
         s.drafts.edit("t").text = words.into();
     }
 
+    /// Asks the tab one question, whose options the user may pick several of.
+    fn ask(s: &mut Comet) {
+        let item: crate::protocol::ThreadItem = serde_json::from_value(serde_json::json!({
+            "type": "question", "id": "q", "requestId": "r",
+            "questions": [{ "header": "Tests", "question": "Which tests?", "options": [{ "label": "Unit" }, { "label": "Browser" }], "multiSelect": true }]
+        })).unwrap();
+        s.receive(Event::Message(CoreMessage::SessionEvent { tab_id: "t".into(), event: ThreadEvent::Item { item } })).unwrap();
+    }
+
+    /// A screenshot on the clipboard.
+    fn screenshot() -> rune::ClipboardContent {
+        // A 1×1 PNG's signature and header, which is all the clipboard checks.
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend([0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]);
+        rune::ClipboardContent::new("").with_image(rune::ClipboardImage::from_png(png).expect("a PNG"))
+    }
+
     #[test]
     fn a_message_put_back_comes_before_what_the_user_typed_since_and_one_to_edit_after_it() {
         let image = |data: &str| ImageAttachment { media_type: "image/png".into(), data: data.into() };
@@ -1324,6 +1341,23 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_is_saved_once_typing_has_paused() {
+        let dir = std::env::temp_dir().join(format!("comet-paused-drafts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("drafts.json");
+        let mut s = relaunched(&file, &["t"]);
+        s.edit(|w| w.show_tab_at(0));
+        s.drafts.edit("t").insert("half a thought");
+        let wait = sync(&mut s).expect("the app wakes when the pause is long enough");
+        assert!(!wait.is_zero() && wait <= SAVE_DELAY, "{wait:?}");
+        assert!(!file.exists(), "not while the user types");
+        s.drafts.edited_at = Some(Instant::now() - SAVE_DELAY);
+        assert!(sync(&mut s).is_none(), "nothing is left to save");
+        assert_eq!(relaunched(&file, &["t"]).drafts.text("t"), "half a thought");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_message_sent_while_the_tab_s_worktree_is_made_stays_in_the_composer() {
         let mut s = comet();
         s.pick_checkout("t", None);
@@ -1350,15 +1384,20 @@ mod tests {
     #[test]
     fn a_paste_adds_a_screenshot_or_files_and_leaves_text_alone() {
         let mut s = comet();
-        // A 1×1 PNG's signature and header, which is all the clipboard checks.
-        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-        png.extend([0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]);
-        let shot = rune::ClipboardContent::new("").with_image(rune::ClipboardImage::from_png(png).expect("a PNG"));
-        assert!(s.paste(&shot));
+        assert!(s.paste(&screenshot()));
         assert_eq!(s.drafts.images["t"].iter().map(|a| a.image.media_type.as_str()).collect::<Vec<_>>(), ["image/png"]);
         assert!(s.paste(&rune::ClipboardContent::new("").with_files(["/code/x/notes.txt".into()])), "any other file pastes as its path");
         assert_eq!(s.drafts.text("t"), "@notes.txt ");
         assert!(!s.paste(&rune::ClipboardContent::new("hello")), "text goes into the message");
+    }
+
+    #[test]
+    fn an_answer_refuses_a_pasted_screenshot_and_says_why() {
+        let mut s = comet();
+        ask(&mut s);
+        assert!(s.paste(&screenshot()), "the paste is taken, so nothing of it goes in as text");
+        assert!(s.drafts.attached("t").is_empty());
+        assert_eq!(s.toasts.messages(), ["An answer takes text only. Add images to a message."]);
     }
 
     #[test]
@@ -1416,6 +1455,16 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_keeps_the_name_its_first_message_gave_it() {
+        let mut s = comet();
+        for words in ["Fix the login form", "Now the signup form"] {
+            type_text(&mut s, words);
+            s.submit(false);
+        }
+        assert_eq!(s.workspace.tabs[0].title, "Fix the login form");
+    }
+
+    #[test]
     fn while_claude_works_a_message_steers_and_cmd_queues() {
         let mut s = comet();
         s.threads.apply("t", ThreadEvent::Status { busy: true });
@@ -1457,6 +1506,22 @@ mod tests {
         let answer = sent.iter().find(|m| m["type"] == "question.answer").expect("the answers go out");
         assert_eq!(answer["answers"], serde_json::json!({ "Which form?": "Signup", "Add tests?": "Only unit tests" }));
         assert!(sent.iter().all(|m| m["type"] != "session.send"), "an answer is not a message");
+    }
+
+    #[test]
+    fn options_picked_while_the_field_holds_a_message_are_answered_beside_send() {
+        let mut s = comet();
+        s.receive(Event::Ready).unwrap();
+        type_text(&mut s, "half a thought");
+        ask(&mut s);
+        let mut rt = rune::Runtime::new(s, crate::shell::view, (1280.0, 820.0), rune::Env { system_dark: true, scale: 2.0 });
+        let answers = |rt: &mut rune::Runtime<Comet>| {
+            rt.frame(1.0 / 60.0);
+            rt.elements().iter().any(|e| e.label.as_deref() == Some("Submit answer"))
+        };
+        assert!(!answers(&mut rt), "nothing is picked yet");
+        rt.update(|s, _| s.pick("t", "r", "Unit"));
+        assert!(answers(&mut rt));
     }
 
     fn undo(s: &mut Comet) {
@@ -1593,6 +1658,25 @@ mod tests {
     }
 
     #[test]
+    fn the_window_draws_again_once_the_files_awaited_did_not_come() {
+        let mut s = comet();
+        type_focused(&mut s, "@lo");
+        sync(&mut s);
+        find(&mut s, "lo", &["src/login.ts"]);
+        type_focused(&mut s, "@log");
+        let mut rt = rune::Runtime::new(s, crate::shell::view, (1280.0, 820.0), rune::Env { system_dark: true, scale: 2.0 });
+        let polled = |rt: &mut rune::Runtime<Comet>| {
+            let mut draws = false;
+            rt.update(|s, tx| draws = poll(s, tx));
+            draws
+        };
+        assert!(!polled(&mut rt), "the list waits for the core's answer");
+        rt.update(|s, _| s.drafts.files.run_out());
+        assert!(polled(&mut rt), "the last answer's files leave the list");
+        assert!(!polled(&mut rt), "and it is drawn once");
+    }
+
+    #[test]
     fn typing_more_highlights_the_top_suggestion_again() {
         let mut s = comet();
         type_focused(&mut s, "@log");
@@ -1601,6 +1685,34 @@ mod tests {
         assert!(s.list_key("t", &Key::Down));
         assert_eq!(s.active_row("t"), 1);
         type_focused(&mut s, "@logo");
+        assert_eq!(s.active_row("t"), 0);
+    }
+
+    #[test]
+    fn the_arrows_move_one_row_and_go_round_at_either_end() {
+        let mut s = comet();
+        type_focused(&mut s, "@lo");
+        sync(&mut s);
+        find(&mut s, "lo", &["a/lo.rs", "b/lo.rs", "c/lo.rs"]);
+        for (key, row) in [(Key::Up, 2), (Key::Up, 1), (Key::Down, 2), (Key::Down, 0)] {
+            assert!(s.list_key("t", &key));
+            assert_eq!(s.active_row("t"), row, "after {key:?}");
+        }
+    }
+
+    #[test]
+    fn the_list_in_an_answer_starts_at_the_top_whatever_the_arrows_chose_in_the_message() {
+        let mut s = comet();
+        type_focused(&mut s, "@lo");
+        sync(&mut s);
+        find(&mut s, "lo", &["a/lo.rs", "b/lo.rs"]);
+        assert!(s.list_key("t", &Key::Down));
+        ask(&mut s);
+        s.type_answer("t", "r");
+        let answer = s.field_mut("t");
+        answer.replace_text("@lo");
+        answer.set_caret(3);
+        assert_eq!(s.suggestions("t").len(), 2, "the answer lists the same files");
         assert_eq!(s.active_row("t"), 0);
     }
 
@@ -1778,6 +1890,18 @@ mod tests {
         s.threads.apply("t", ThreadEvent::Status { busy: true });
         s.escape("t", false);
         assert!(s.sent().is_empty());
+        s.escape("t", false);
+        assert_eq!(s.sent()[0]["type"], "session.interrupt");
+    }
+
+    #[test]
+    fn an_escape_long_after_the_first_asks_again() {
+        let mut s = comet();
+        s.threads.apply("t", ThreadEvent::Status { busy: true });
+        s.escape("t", false);
+        s.drafts.escaped_at = Some(Instant::now() - STOP_AGAIN);
+        s.escape("t", false);
+        assert!(s.sent().is_empty(), "the first press no longer counts");
         s.escape("t", false);
         assert_eq!(s.sent()[0]["type"], "session.interrupt");
     }
