@@ -961,6 +961,189 @@ mod tests {
         assert_eq!(rt.state.workspace.tabs.iter().map(|t| t.project.as_str()).collect::<Vec<_>>(), ["/code/picked"]);
     }
 
+    fn get(rt: &mut Runtime<Comet>, value: serde_json::Value) {
+        let message = serde_json::from_value::<CoreMessage>(value).unwrap();
+        rt.update(move |s, tx| s.receive_in(Event::Message(message), tx));
+        rt.frame(1.0 / 60.0);
+    }
+
+    /// Tab `a`, polled once, so what the first frame follows is done.
+    fn polling() -> Runtime<Comet> {
+        let mut rt = runtime(vec![tab("a", "First")], "a");
+        polled(&mut rt, 0.0);
+        rt
+    }
+
+    /// Tab `a`, whose agent left a command running in the background.
+    fn running_in_the_background() -> Runtime<Comet> {
+        let mut rt = polling();
+        get(&mut rt, serde_json::json!({ "type": "session.event", "tabId": "a", "event": { "kind": "background", "tasks": [{ "id": "b1", "label": "npm run dev", "startedAt": 0.0 }] } }));
+        let _ = rt.state.sent();
+        rt
+    }
+
+    /// Runs `poll` as Rune does before a frame, at `later` seconds past the window's clock. Says whether the
+    /// window draws again.
+    fn polled(rt: &mut Runtime<Comet>, later: f64) -> bool {
+        let mut draws = false;
+        rt.update(|s, tx| draws = poll(s, tx.clock() + later, tx));
+        draws
+    }
+
+    #[test]
+    fn a_command_left_running_in_the_background_keeps_the_clock_ticking() {
+        let rt = running_in_the_background();
+        assert!(rt.state.ticking());
+    }
+
+    #[test]
+    fn while_something_ticks_the_window_draws_again_each_second_and_not_in_between() {
+        let mut rt = running_in_the_background();
+        rt.state.now_ms = format::now_ms() - 1000.0;
+        assert!(polled(&mut rt, 0.0), "a second has passed");
+        // A poll that lands in the next second draws, so it is tried again.
+        for _ in 0..3 {
+            let second = (rt.state.now_ms / 1000.0).floor();
+            let draws = polled(&mut rt, 0.0);
+            if (format::now_ms() / 1000.0).floor() == second {
+                assert!(!draws, "no second has passed");
+                return;
+            }
+        }
+        panic!("every poll crossed a second");
+    }
+
+    #[test]
+    fn with_nothing_ticking_the_seconds_that_pass_draw_nothing() {
+        let mut rt = polling();
+        rt.state.now_ms = 0.0;
+        assert!(!rt.state.ticking());
+        assert!(!polled(&mut rt, 0.0));
+    }
+
+    #[test]
+    fn the_window_asks_the_core_for_plan_usage_once_the_core_is_ready() {
+        let mut rt = Runtime::new(Comet::default(), view, (1280.0, 820.0), Env { system_dark: true, scale: 2.0 });
+        polled(&mut rt, 0.0);
+        assert!(rt.state.sent().iter().all(|m| m["type"] != "usage.get"), "not while it starts");
+        rt.update(|s, tx| s.receive_in(Event::Ready, tx));
+        polled(&mut rt, 0.0);
+        assert_eq!(rt.state.sent().iter().filter(|m| m["type"] == "usage.get").count(), 1);
+    }
+
+    #[test]
+    fn a_copy_button_s_check_turns_back_once_its_time_is_up() {
+        let mut rt = polling();
+        rt.state.copied = Some(("reply".into(), std::time::Instant::now() - COPIED));
+        assert!(polled(&mut rt, 0.0), "the window draws the button again");
+        assert!(rt.state.copied.is_none());
+    }
+
+    #[test]
+    fn a_copy_button_keeps_its_check_until_its_time_is_up() {
+        let mut rt = polling();
+        rt.state.copied = Some(("reply".into(), std::time::Instant::now() - COPIED / 3));
+        assert!(!polled(&mut rt, 0.0));
+        assert!(rt.state.copied.is_some());
+    }
+
+    #[test]
+    fn the_input_method_goes_to_the_terminal_with_the_keyboard_and_else_to_the_text_fields() {
+        use crate::keyboard::tests::{run, sent, window};
+        let commit = rune::Ime::Commit("é".into());
+        let mut rt = window();
+        let mut took = true;
+        rt.update(|s, tx| took = ime(s, &commit, tx));
+        assert!(!took, "the composer hears it on its own");
+        run(&mut rt, commands::new_terminal);
+        rt.update(|s, tx| took = ime(s, &commit, tx));
+        assert!(took);
+        assert_eq!(sent(&rt, "terminal.input").len(), 1);
+    }
+
+    #[test]
+    fn the_tab_numbers_draw_once_cmd_has_been_held_long_enough() {
+        let mut rt = polling();
+        rt.update(|s, tx| modifiers(s, rune::Mods { cmd: true, logo: true, ..rune::Mods::default() }, tx));
+        assert!(!polled(&mut rt, 0.0), "not yet");
+        assert!(polled(&mut rt, crate::tab_numbers::DELAY));
+        assert!(rt.state.tab_numbers.shown());
+    }
+
+    #[test]
+    fn a_tab_s_mark_shows_its_project_s_initial_until_the_tab_numbers_show() {
+        let mut rt = runtime(vec![tab("a", "First")], "a");
+        let initial = |rt: &Runtime<Comet>| {
+            let elements = rt.elements();
+            let tab = elements.iter().find(|e| e.key.as_deref() == Some("tab-a")).expect("the tab shows");
+            let inside = format!("{}/", tab.path);
+            elements.iter().find(|e| e.path.starts_with(&inside) && e.text.as_deref() == Some("A")).map(|e| e.opacity).expect("the initial")
+        };
+        assert_eq!(initial(&rt), 1.0);
+        rt.update(|s, _| s.tab_numbers = crate::tab_numbers::TabNumbers::Shown);
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(initial(&rt), 0.0);
+    }
+
+    #[test]
+    fn the_window_says_no_tabs_only_once_the_saved_tabs_have_come() {
+        let mut rt = Runtime::new(Comet { status: CoreState::Ready, ..Comet::default() }, view, (1280.0, 820.0), Env { system_dark: true, scale: 2.0 });
+        rt.frame(0.0);
+        assert!(!texts(&rt).iter().any(|t| t == "No tabs"), "the saved tabs may still come");
+        get(&mut rt, serde_json::json!({ "type": "tabs", "tabs": [], "active": null }));
+        assert!(texts(&rt).iter().any(|t| t == "No tabs"), "{:?}", texts(&rt));
+    }
+
+    #[test]
+    fn open_folder_asks_for_a_folder_and_opens_a_tab_in_the_one_picked() {
+        let mut rt = runtime(vec![tab("a", "First")], "a");
+        rt.update(commands::open_folder);
+        let (_, options) = rt.file_dialog().expect("a folder dialog opens");
+        assert_eq!(options.title, "Open Folder");
+        rt.resolve_file_dialog(Some("/code/picked".into())).unwrap();
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.workspace.tabs.iter().map(|t| t.project.as_str()).collect::<Vec<_>>(), ["/code/a", "/code/picked"]);
+    }
+
+    #[test]
+    fn reopen_tab_and_reload_plugins_ask_the_core() {
+        let mut rt = runtime(vec![tab("a", "First")], "a");
+        let _ = rt.state.sent();
+        rt.update(commands::reopen_tab);
+        rt.update(commands::reload_plugins);
+        let sent: Vec<_> = rt.state.sent().iter().map(|m| m["type"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(sent, ["tab.reopen", "plugins.reload"]);
+    }
+
+    #[test]
+    fn search_threads_lists_the_active_project_s_threads() {
+        use crate::keyboard::tests::{run, sent, window};
+        let mut rt = window();
+        run(&mut rt, commands::search_threads);
+        assert!(rt.state.palette.is_open());
+        assert!(sent(&rt, "project.get").iter().any(|m| m["project"] == "/code/x" && m["part"] == "threads"));
+    }
+
+    #[test]
+    fn search_files_searches_the_active_project_s_files_as_the_user_types() {
+        use crate::keyboard::tests::{run, sent, type_words, window};
+        let mut rt = window();
+        run(&mut rt, commands::search_files);
+        type_words(&mut rt, "lo");
+        assert!(sent(&rt, "files.search").iter().any(|m| m["project"] == "/code/x" && m["query"] == "lo"));
+    }
+
+    #[test]
+    fn a_quit_keeps_the_look_the_core_last_sent_for_the_next_launch() {
+        let mut rt = runtime(vec![tab("a", "First")], "a");
+        get(&mut rt, serde_json::json!({ "type": "settings", "settings": { "appearance": { "theme": "light", "fontSize": 14 }, "threads": { "agent": "claude", "followUp": "steer" }, "agents": {}, "projects": {} } }));
+        assert!(rt.state.account.last_appearance.get().is_none(), "it waits for a pause");
+        rt.update(quitting);
+        assert_eq!(rt.state.account.last_appearance.get().map(|a| a.theme), Some(ThemeChoice::Light));
+    }
+
     #[test]
     fn the_core_hears_the_window_gain_and_lose_focus() {
         let mut rt = crate::keyboard::tests::window();
