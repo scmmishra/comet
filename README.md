@@ -29,6 +29,7 @@ mise run install   # build Comet.app and install it in /Applications
 | `mise run dev` | Runs Comet from the repo, beside the installed one. |
 | `mise run test` | Runs the core, protocol and native tests. |
 | `mise run check` | Typechecks, lints and runs every test. |
+| `mise run mutants` | Lists the changes to the native code that no test notices, in the lines changed since the last commit. Needs `cargo-mutants`. |
 | `mise run package` | Builds `Comet.app` in `dist/mac-arm64`. |
 
 ## How it is built

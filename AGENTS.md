@@ -47,6 +47,7 @@ Build the UI from `rune-kit`. Its components match `@opencode/ui` by name, varia
 - `mise run dev` runs Comet from the repo with `cargo run`. It keeps its tabs and plugin builds in `~/.comet/native`, so it runs beside the installed Comet. Settings, commands and plugins are shared. `COMET_DIR=<folder> mise run dev` opens a folder in it.
 - A Comet run from the repo starts the core with `bun` from `PATH`. Set `COMET_BUN` to use another binary. The core needs Bun 1.4 or newer.
 - `mise run test` runs the core, protocol and native tests. `mise run check` typechecks, lints and runs every test.
+- `mise run mutants` tests the native tests, with `cargo-mutants`. It makes one small change at a time to the lines changed since the last commit, and lists each change no test notices. `mise run mutants <commit>` takes the lines changed since that commit. Other arguments go to `cargo-mutants`, as in `mise run mutants -- --file src/tabs.rs`. It works in a copy of the repo, so no change reaches the files being worked on. The copy takes about a minute, and each change about 9 seconds. It fails when a change goes unnoticed. The core has no such task.
 - `assets/logo.svg` is the logo, which is black in light and dark mode alike. `mise run icons` renders it into `native/assets/Comet.icon`. Commit what it writes.
 
 ## Release
