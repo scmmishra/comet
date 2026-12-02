@@ -64,3 +64,17 @@ impl FileSearch {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn another_query_or_project_is_asked_and_the_same_one_once() {
+        let mut search = FileSearch::default();
+        assert!(search.ask("/code/x", "lo").is_some());
+        assert!(search.ask("/code/x", "lo").is_none(), "the core answers it already");
+        assert!(search.ask("/code/x", "log").is_some(), "the next letter is a new query");
+        assert!(search.ask("/code/y", "log").is_some(), "another project has its own files");
+    }
+}

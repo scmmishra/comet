@@ -107,6 +107,7 @@ mod tests {
         assert_eq!(trigger_at("and/or", 6), None, "a / inside a word is not a command");
         assert_eq!(trigger_at("look at @src/ma", 15), Some(Trigger { kind: TriggerKind::File, start: 8, query: "src/ma".into() }));
         assert_eq!(trigger_at("mail me@home", 12), None, "an @ inside a word is not a mention");
+        assert_eq!(trigger_at("see @main.rs now", 16), None, "a space ends a mention");
         assert_eq!(trigger_at("@", 1), Some(Trigger { kind: TriggerKind::File, start: 0, query: String::new() }));
     }
 

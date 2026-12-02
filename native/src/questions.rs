@@ -81,11 +81,13 @@ mod tests {
         let mut draft = QuestionDraft::default();
         pick(&q, &mut draft, "A");
         assert_eq!(answer_of(&q, &draft).as_deref(), Some("A"));
+        assert!(is_picked(&q, &draft, "A") && !is_picked(&q, &draft, "B"), "only the pick shows picked");
         draft.custom.insert("Which?".into(), "  my own  ".into());
         assert_eq!(answer_of(&q, &draft).as_deref(), Some("my own"));
         assert!(!is_picked(&q, &draft, "A"));
         pick(&q, &mut draft, "B");
         assert_eq!(answer_of(&q, &draft).as_deref(), Some("B"));
+        assert!(is_picked(&q, &draft, "B"));
     }
 
     #[test]
