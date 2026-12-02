@@ -566,6 +566,80 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_ends_unseen_only_if_the_agent_was_working() {
+        let mut threads = Threads::default();
+        threads.apply("t", ThreadEvent::Status { busy: false });
+        assert_eq!(threads.get("t").unwrap().state(), None, "an idle thread did not finish anything");
+        threads.apply("t", ThreadEvent::Status { busy: true });
+        threads.apply("t", ThreadEvent::Status { busy: false });
+        assert_eq!(threads.get("t").unwrap().state(), Some(ThreadState::Finished));
+        threads.seen("t");
+        threads.apply("t", ThreadEvent::Status { busy: false });
+        assert_eq!(threads.get("t").unwrap().state(), None, "a second idle status after the user saw it");
+    }
+
+    #[test]
+    fn the_latest_changes_are_the_last_turn_s() {
+        let mut threads = Threads::default();
+        let changes = |id: &str| ThreadItem::Changes { id: id.into(), files: vec![] };
+        threads.history("t", vec![text("a", "x", true)], None);
+        assert_eq!(threads.get("t").unwrap().latest_changes(), None);
+        threads.history("t", vec![changes("c1"), text("a", "x", true), changes("c2"), text("b", "y", true)], None);
+        assert_eq!(threads.get("t").unwrap().latest_changes(), Some("c2"));
+    }
+
+    #[test]
+    fn a_new_turn_keeps_only_the_subagents_still_running() {
+        let mut threads = Threads::default();
+        for (id, status) in [("a", "running"), ("b", "completed")] {
+            let subagent = serde_json::from_value(serde_json::json!({ "id": id, "description": id, "status": status, "startedAt": 1.0, "items": [] })).unwrap();
+            threads.apply("t", ThreadEvent::Subagent { subagent });
+        }
+        threads.new_turn("t");
+        assert_eq!(threads.get("t").unwrap().subagents.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["a"]);
+    }
+
+    #[test]
+    fn history_frees_the_pictures_only_of_messages_gone_from_the_thread_and_the_queue() {
+        let mut threads = Threads::default();
+        threads.queue("t", vec![QueuedMessage { id: "q1".into(), text: "later".into(), images: vec![] }], false);
+        let pictures = &threads.get_mut("t").pictures;
+        let held = ["u1", "q1", "gone"].map(|id| pictures.files(id));
+        threads.history("t", vec![user("u1", false)], None);
+        let pictures = &threads.get("t").unwrap().pictures;
+        let kept: Vec<bool> = ["u1", "q1", "gone"].iter().zip(&held).map(|(id, before)| std::rc::Rc::ptr_eq(&pictures.files(id), before)).collect();
+        assert_eq!(kept, [true, true, false]);
+    }
+
+    /// A thread the user left away from its end, with `rows` and these rows on screen, each `[top, height]` in a
+    /// view whose top is at 100.
+    fn left(rows: Vec<ThreadRow>, shown: &[(&str, [f32; 2])]) -> Threads {
+        let mut threads = Threads::default();
+        threads.rows("t", rows);
+        let thread = threads.get_mut("t");
+        thread.away_from_end = true;
+        thread.place.view.set([0.0, 100.0, 800.0, 600.0]);
+        for (id, [top, height]) in shown {
+            thread.place.row(id).set([0.0, *top, 800.0, *height]);
+        }
+        thread.place.visible = shown.iter().map(|(id, _)| id.to_string()).collect();
+        threads
+    }
+
+    #[test]
+    fn a_thread_comes_back_to_the_first_row_still_on_screen() {
+        let threads = left(vec![item("a"), item("b")], &[("a", [0.0, 100.0]), ("b", [100.0, 50.0])]);
+        assert_eq!(threads.get("t").unwrap().left_at(), Some(("b", 0.0)), "a row that ends at the view's top is off screen");
+    }
+
+    #[test]
+    fn a_thread_comes_back_to_the_fold_that_holds_the_row_on_screen() {
+        let fold = |id: &str, rows: &[&str]| ThreadRow::Fold { id: id.into(), rows: rows.iter().map(|r| item(r)).collect(), duration_ms: None, stopped: false };
+        let threads = left(vec![fold("fold:1", &["x"]), fold("fold:2", &["b", "c"])], &[("c", [120.0, 50.0])]);
+        assert_eq!(threads.get("t").unwrap().left_at(), Some(("fold:2", 0.0)));
+    }
+
+    #[test]
     fn history_keeps_the_rows_until_new_ones_arrive() {
         let mut threads = Threads::default();
         threads.rows("t", vec![ThreadRow::Item { id: "a".into() }]);
