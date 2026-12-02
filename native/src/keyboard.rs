@@ -453,6 +453,43 @@ pub mod tests {
         typed_into_the_composer(&mut rt, "the first message moves it to the bottom of the thread");
     }
 
+    #[test]
+    fn escape_twice_with_a_modifier_after_a_click_in_the_thread_does_not_stop_the_agent() {
+        for mods in [Mods { cmd: true, ..Mods::default() }, Mods { ctrl: true, ..Mods::default() }, Mods { logo: true, ..Mods::default() }] {
+            let mut rt = window();
+            busy(&mut rt);
+            click(&mut rt, "session-header");
+            for _ in 0..2 {
+                rt.key(KeyEvent { key: Key::Escape, mods });
+                settle(&mut rt);
+            }
+            assert!(sent(&rt, "session.interrupt").is_empty(), "{mods:?}");
+        }
+    }
+
+    #[test]
+    fn escape_closes_settings_with_nothing_focused_and_leaves_the_agent_working() {
+        let mut rt = window();
+        busy(&mut rt);
+        run(&mut rt, crate::shell::commands::settings);
+        rt.update(|_, tx| tx.blur());
+        settle(&mut rt);
+        press(&mut rt, Key::Escape);
+        assert_eq!(rt.state.workspace.settings_page, None);
+        press(&mut rt, Key::Escape);
+        assert!(sent(&rt, "session.interrupt").is_empty(), "the Escape that closed Settings was no first press");
+    }
+
+    #[test]
+    fn a_control_character_with_nothing_focused_leaves_the_composer_alone() {
+        let mut rt = window();
+        type_words(&mut rt, "one");
+        click(&mut rt, "session-header");
+        press(&mut rt, Key::Text("\u{7f}".into()));
+        assert_eq!(rt.state.drafts.text("t"), "one");
+        assert_eq!(rt.presented_focus_key(), None);
+    }
+
     /// The terminals of the tab in front, by the keys of their elements.
     fn terminals(rt: &Runtime<Comet>) -> Vec<String> {
         rt.state.workspace.active_tab().unwrap().terminals.iter().map(|t| terminal_view::key(&t.id)).collect()
@@ -651,6 +688,33 @@ pub mod tests {
             get(&mut rt, panel());
             assert_eq!(rt.find(&key).is_some(), typed);
         }
+    }
+
+    /// Tab `t` with a terminal in the pane, whose find bar has the keyboard.
+    fn finding_in_a_terminal() -> (Runtime<Comet>, String) {
+        let mut rt = window();
+        run(&mut rt, crate::shell::commands::new_terminal);
+        let key = terminals(&rt).remove(0);
+        rt.key(KeyEvent { key: Key::Command('f'), mods: Mods { cmd: true, ..Mods::default() } });
+        settle(&mut rt);
+        assert!(rt.state.finds_in_terminal());
+        (rt, key)
+    }
+
+    #[test]
+    fn a_file_an_agent_opens_waits_behind_the_terminal_whose_find_bar_has_the_keyboard() {
+        let (mut rt, key) = finding_in_a_terminal();
+        get(&mut rt, message(json!({ "type": "file.show", "tabId": "t", "path": "/code/x/a.rs" })));
+        assert!(rt.find(&key).is_some());
+    }
+
+    #[test]
+    fn a_file_an_agent_opens_comes_to_the_front_once_the_user_left_the_find_bar_for_the_composer() {
+        let (mut rt, key) = finding_in_a_terminal();
+        click(&mut rt, "composer-input");
+        assert!(rt.state.finds_in_terminal(), "the find bar stays open");
+        get(&mut rt, message(json!({ "type": "file.show", "tabId": "t", "path": "/code/x/a.rs" })));
+        assert!(rt.find(&key).is_none());
     }
 
     fn busy(rt: &mut Runtime<Comet>) {
