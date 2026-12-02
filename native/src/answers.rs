@@ -331,6 +331,32 @@ mod tests {
     }
 
     #[test]
+    fn a_question_leaves_the_field_to_a_word_being_composed_and_to_a_message_of_images() {
+        for draft in ["composed", "image"] {
+            let mut rt = window();
+            match draft {
+                "composed" => rt.ime(rune::Ime::Preedit("に".into(), None, Vec::new())),
+                _ => rt.state.drafts.put_after("t", "", &[crate::protocol::ImageAttachment { media_type: "image/png".into(), data: "iVBORw==".into() }]),
+            }
+            settle(&mut rt);
+            get(&mut rt, asked("r", false));
+            assert_eq!(rt.state.answering("t"), None, "{draft}");
+        }
+    }
+
+    #[test]
+    fn the_file_the_arrows_chose_stays_chosen_while_the_agent_works() {
+        let mut rt = window();
+        type_words(&mut rt, "@lo");
+        rt.update(|s, _| s.found_files("/code/x".into(), "lo".into(), vec!["src/login.ts".into(), "src/logout.ts".into()]));
+        settle(&mut rt);
+        key(&mut rt, Key::Down);
+        get(&mut rt, message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "status", "busy": true } })));
+        key(&mut rt, Key::Enter);
+        assert_eq!(rt.state.drafts.text("t"), "@src/logout.ts ");
+    }
+
+    #[test]
     fn a_held_enter_that_answers_does_not_send_the_message_that_comes_back() {
         for cmd in [false, true] {
             let mut rt = window();
