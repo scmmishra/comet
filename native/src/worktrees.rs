@@ -349,6 +349,8 @@ mod tests {
         s.move_tab("t", "/code/api".into());
         assert!(s.sent().is_empty());
         assert!(s.worktrees.making("t"), "its composer still waits");
+        s.send_message("t", "Yes".into(), vec![], false);
+        assert_eq!(s.sent()[0].get("newWorktree"), None, "a message sent meanwhile, as a visual's action sends one, asks for no second worktree");
     }
 
     #[test]
@@ -446,6 +448,7 @@ mod tests {
         let words = |repos: &[&str]| confirmation(serde_json::json!({ "branch": "side", "uncommitted": 0, "repos": repos })).strip_prefix("Comet deletes /w/side and closes this tab. The branch side stays.").map(str::to_owned).unwrap();
         assert_eq!(words(&["vendor/lib"]), " The repo in vendor/lib goes too, with its commits.");
         assert_eq!(words(&["a", "b"]), " 2 repos inside it go too, with their commits: a, b.");
+        assert_eq!(words(&["a", "b", "c"]), " 3 repos inside it go too, with their commits: a, b, c.");
         assert_eq!(words(&["a", "b", "c", "d", "e"]), " 5 repos inside it go too, with their commits: a, b, c and 2 more.");
     }
 
