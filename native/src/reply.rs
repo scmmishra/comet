@@ -395,11 +395,21 @@ mod tests {
         assert_eq!(file_reference("app/main.tsx:12:5"), at("app/main.tsx", Some(12)));
         assert_eq!(file_reference("./README.md"), at("./README.md", None));
         assert_eq!(file_reference("README.md:4"), at("README.md", Some(4)));
+        assert_eq!(file_reference("public/jquery-3.6.0.min.js"), at("public/jquery-3.6.0.min.js", None), "a version before the extension");
+        assert_eq!(file_reference("docker/Dockerfile.dev-arm64"), at("docker/Dockerfile.dev-arm64", None));
+    }
+
+    #[test]
+    fn a_path_from_home_root_or_here_is_a_file_even_when_its_name_ends_in_a_version() {
+        for path in ["~/lib/libssl.so.1.1", "./lib/libssl.so.1.1", "../lib/libssl.so.1.1", "/usr/lib/libssl.so.1.1"] {
+            assert_eq!(file_reference(path), at(path, None), "{path}");
+        }
+        assert_eq!(file_reference("lib/libssl.so.1.1"), None);
     }
 
     #[test]
     fn leaves_code_that_is_not_a_path_alone() {
-        for text in ["parseChanges", "git status --short", "a/b", "src/", "https://example.com/a.ts", "github.com/owner/repo", "v1.2.3/x", "src/…/x.ts", "README.md", "/api", "/api/v1/accounts", "~/code/comet"] {
+        for text in ["parseChanges", "git status --short", "a/b", "src/", "https://example.com/a.ts", "github.com/owner/repo", "v1.2.3/x", "src/…/x.ts", "README.md", "/api", "/api/v1/accounts", "~/code/comet", "src/my file.ts", "src/:12", "github.com/owner/repo/README.md", "dist/app-v1.2.3", "tools/node-v20.11", "~/.config", "src/**/*.{ts,tsx}"] {
             assert_eq!(file_reference(text), None, "{text}");
         }
     }
@@ -457,6 +467,7 @@ mod tests {
         assert!(!read[0].0.contains(['[', ']']), "{:?}", read[0].0);
         let read = reads("![the `a/b.ts` file](x.png)");
         assert!(read.iter().all(|(_, links)| links.is_empty()), "nor in an image");
+        assert_eq!(reads("See [the docs](https://x.dev), then `src/a.ts`.")[0].1, ["https://x.dev", "comet-file:src/a.ts"], "code after a link is no part of it");
     }
 
     #[test]
@@ -500,12 +511,51 @@ mod tests {
             ("c#/main.cs", "c#/main.cs", None),
             ("~/notes.md", "~/notes.md", None),
             ("a/100%.ts", "a/100%.ts", None),
+            ("docs/my-notes.md", "docs/my-notes.md", None),
+            ("backups/db-20240501", "backups/db-20240501", None),
+            ("brand_logo.ai", "brand_logo.ai", None),
         ] {
             assert_eq!(linked_file(target), at(path, line), "{target}");
         }
-        for target in ["https://x.dev/a.ts:12", "http://localhost:3000", "mailto:a@b.dev", "a@b.dev", "tel:123", "localhost:3000", "example.com", "www.example.com", "example.com:80", "#intro", "", "//x.dev/a", "github.com/a/b", "vscode://file/a:1", "comet://open?dir=a", "data:text/plain,a", "src/", "file://"] {
+        for target in ["https://x.dev/a.ts:12", "http://localhost:3000", "mailto:a@b.dev", "a@b.dev", "tel:123", "localhost:3000", "example.com", "www.example.com", "example.com:80", "#intro", "", "//x.dev/a", "github.com/a/b", "vscode://file/a:1", "comet://open?dir=a", "data:text/plain,a", "src/", "file://", "my-site.dev/docs/a.md"] {
             assert_eq!(linked_file(target), None, "{target}");
         }
+    }
+
+    /// Presses the element `key` names, and draws what follows.
+    fn press(rt: &mut rune::Runtime<Comet>, key: &str) {
+        let (x, y) = rt.find(key).expect("it shows");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0);
+    }
+
+    #[test]
+    fn a_pressed_web_link_opens_in_the_browser_and_one_it_cannot_open_says_why() {
+        fn view(_: &Comet, _: &mut rune::Cx<Comet>) -> rune::El {
+            let k = theme::kit(true);
+            col().size(400.0, 800.0).child(interactive(document("[site](https://x.dev) and [files](ftp://x.dev)"), "t", "r", None, None, k).build(k))
+        }
+        let mut rt = rune::Runtime::new(Comet::default(), view, (400.0, 800.0), rune::Env { system_dark: true, scale: 2.0 });
+        rt.frame(0.0);
+        press(&mut rt, "https://x.dev");
+        assert_eq!(rt.take_url_requests(), ["https://x.dev"]);
+        assert!(rt.state.toasts.messages().is_empty());
+        press(&mut rt, "ftp://x.dev");
+        assert!(rt.take_url_requests().is_empty());
+        assert_eq!(rt.state.toasts.messages().len(), 1, "a toast says why");
+    }
+
+    #[test]
+    fn only_the_code_block_just_copied_says_copied() {
+        fn view(_: &Comet, _: &mut rune::Cx<Comet>) -> rune::El {
+            let k = theme::kit(true);
+            col().size(400.0, 800.0).child(interactive(document("```\none\n```\n\n```\ntwo\n```"), "t", "r", None, Some("r#code1"), k).build(k))
+        }
+        let mut rt = rune::Runtime::new(Comet::default(), view, (400.0, 800.0), rune::Env { system_dark: true, scale: 2.0 });
+        rt.frame(0.0);
+        let says: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).filter(|t| ["Copy", "Copied"].contains(&t.as_str())).collect();
+        assert_eq!(says, ["Copy", "Copied"]);
     }
 
     #[test]
@@ -513,19 +563,16 @@ mod tests {
         fn view(_: &Comet, _: &mut rune::Cx<Comet>) -> rune::El {
             let k = theme::kit(true);
             let words = interactive(document("[here](src/my%20foo.ts#L4)"), "t", "r", None, None, k).build(k);
-            let preview = interactive(Markdown::new("[beside](b.md)"), "t", "p", Some("/code/x/docs"), None, k).build(k);
+            let preview = interactive(Markdown::new("[beside](b.md) and [root](/abs/c.md)"), "t", "p", Some("/code/x/docs"), None, k).build(k);
             col().size(400.0, 800.0).child(words).child(preview)
         }
         let mut s = Comet::default();
         s.take_tabs(vec![crate::protocol::TabInfo::test("t", "/code/x")], Some("t".into()));
         let mut rt = rune::Runtime::new(s, view, (400.0, 800.0), rune::Env { system_dark: true, scale: 2.0 });
         rt.frame(0.0);
-        for (link, path) in [("src/my%20foo.ts#L4", "src/my foo.ts"), ("b.md", "/code/x/docs/b.md")] {
+        for (link, path) in [("src/my%20foo.ts#L4", "src/my foo.ts"), ("b.md", "/code/x/docs/b.md"), ("/abs/c.md", "/abs/c.md")] {
             let _ = rt.state.sent();
-            let (x, y) = rt.find(link).expect("the link shows");
-            rt.pointer_down(x, y);
-            rt.pointer_up(x, y);
-            rt.frame(1.0);
+            press(&mut rt, link);
             let asked: Vec<_> = rt.state.sent().into_iter().filter(|m| m["type"] == "file.find").map(|m| m["path"].clone()).collect();
             assert_eq!(asked, [path]);
         }
@@ -535,7 +582,9 @@ mod tests {
     #[test]
     fn a_growing_reply_links_as_a_whole_one_does() {
         let text = "# See `a/b.ts`\n\nOne `c/d.ts:2` and\n`e/f.ts`.\n\n- ```js\n  `g/h.ts`\n  ```\n- `i/j.ts`\n\n  more `k/l.ts`\n\n> `m/n.ts`\n\n    `o/p.ts`\n\n| a |\n|---|\n| `q/r.ts` |\n\nEnd [`s/t.ts`][x].\n\n[x]: https://x.dev\n\nAfter `u/v.ts` **`w/x.ts`** ü.";
-        for step in [1, 7, 40] {
+        // A list may start right under a line, which here ends in a character of several bytes.
+        let list = "Tests pass ✅\n- `y/z.ts` and `y/w.ts`";
+        for (text, step) in [text, list].into_iter().flat_map(|text| [1, 7, 40].map(|step| (text, step))) {
             let parts: Vec<&str> = (1..=text.len()).step_by(step).filter_map(|end| text.get(..end)).collect();
             let grown: Vec<String> = parts.iter().map(|part| link_file_names(part, true)).collect();
             for (part, grown) in parts.iter().zip(grown) {
@@ -554,6 +603,20 @@ mod tests {
         }
         assert!(link_file_names("[x] `a/b.ts`", true).contains(FILE_SCHEME), "the brackets before it are closed");
         assert!(link_file_names("[`a/b.ts`] is", true).contains(FILE_SCHEME), "it is no link");
+        assert!(link_file_names("Done ✅\n`a/b.ts`", true).contains(FILE_SCHEME), "the line before it is no part of a link");
+    }
+
+    #[test]
+    fn a_growing_reply_parses_only_its_last_block_again() {
+        LINKED.take();
+        // Marks what was linked before, which a new parse would not show.
+        let mark = || LINKED.with_borrow_mut(|last| last.as_mut().map(|l| l.out = l.out.to_uppercase()));
+        link_file_names("One\n\nTwo", true);
+        mark();
+        assert_eq!(link_file_names("One\n\nTwo", true), "ONE\n\nTWO", "the same text is not parsed again");
+        assert_eq!(link_file_names("One\n\nTwo more", true), "ONE\n\nTwo more");
+        assert_eq!(link_file_names("One\n\nTwo more", false), "One\n\nTwo more", "a whole text is parsed in full");
+        LINKED.take();
     }
 
     #[test]
