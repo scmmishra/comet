@@ -1058,6 +1058,7 @@ mod tests {
         let old = picture(&rt).1;
         old.wait().unwrap();
         settle(&mut rt);
+        assert!(rt.elements().iter().any(|e| e.role == "image"), "the picture draws in place of lines of text");
         rt.update(|s, tx| s.panel.stage.zoom_by(3.0, tx));
         settle(&mut rt);
         assert!(rt.state.panel.stage.zoomed());
@@ -1129,5 +1130,305 @@ mod tests {
         settle(&mut rt);
         assert_eq!(active(&rt), Some(file));
         rt.pointer_up(x - 20.0, y);
+    }
+
+    /// Review's changes to tab `tab` in `scope`: each file by its path and the lines it adds and removes.
+    fn review(tab: &str, scope: &str, files: &[(&str, usize, usize)]) -> Event {
+        let files: Vec<_> = files
+            .iter()
+            .map(|&(p, added, removed)| {
+                let patch = format!("--- a/{p}\n+++ b/{p}\n@@ -1,{} +1,{} @@\n one\n{}{}", removed + 1, added + 1, "-gone\n".repeat(removed), "+two\n".repeat(added));
+                serde_json::json!({ "path": p, "status": "modified", "additions": added, "deletions": removed, "patch": patch })
+            })
+            .collect();
+        crate::keyboard::tests::message(serde_json::json!({ "type": "review", "tabId": tab, "scope": scope, "files": files }))
+    }
+
+    /// The files of the tab's Review that show their lines, not folded to their header.
+    fn unfolded(rt: &rune::Runtime<Comet>, tab: &str) -> Vec<String> {
+        let diff = &rt.state.panel.reviews[tab].diff;
+        diff.files().iter().enumerate().filter(|&(i, _)| !diff.collapsed(i)).map(|(_, f)| f.path().to_owned()).collect()
+    }
+
+    /// The element labelled `label`, as drawn last.
+    fn labelled(rt: &rune::Runtime<Comet>, label: &str) -> Option<rune::ElementInfo> {
+        rt.elements().into_iter().find(|e| e.label.as_deref() == Some(label))
+    }
+
+    fn shows_text(rt: &rune::Runtime<Comet>, words: &str) -> bool {
+        rt.elements().iter().any(|e| e.text.as_deref() == Some(words))
+    }
+
+    fn shows_key(rt: &rune::Runtime<Comet>, key: &str) -> bool {
+        rt.elements().iter().any(|e| e.key.as_deref() == Some(key))
+    }
+
+    /// Presses the element labelled `label`.
+    fn press_labelled(rt: &mut rune::Runtime<Comet>, label: &str) {
+        let r = labelled(rt, label).unwrap_or_else(|| panic!("{label} shows")).rect;
+        let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        crate::keyboard::tests::settle(rt);
+    }
+
+    #[test]
+    fn review_says_in_its_scope_s_words_that_nothing_changed() {
+        use crate::keyboard::tests::{get, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_review("t", "git"));
+        get(&mut rt, review("t", "git", &[]));
+        assert!(shows_text(&rt, "Git changes"), "the menu names the scope");
+        assert!(shows_text(&rt, "There are no uncommitted changes."));
+        assert!(!shows_text(&rt, "0 files") && labelled(&rt, "Collapse all").is_none(), "with no files, nothing counts or folds them");
+    }
+
+    #[test]
+    fn review_counts_the_files_and_the_lines_all_its_changes_add_and_remove() {
+        use crate::keyboard::tests::{get, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_review("t", "thread"));
+        get(&mut rt, review("t", "thread", &[("a", 2, 1), ("b", 3, 2)]));
+        for words in ["2 files", "+5", "-3"] {
+            assert!(shows_text(&rt, words), "{words} shows");
+        }
+    }
+
+    #[test]
+    fn collapse_all_folds_every_file_and_then_offers_to_expand_them() {
+        use crate::keyboard::tests::{get, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_review("t", "thread"));
+        get(&mut rt, changes(&["a", "b"], 1));
+        press_labelled(&mut rt, "Collapse all");
+        assert!(unfolded(&rt, "t").is_empty());
+        press_labelled(&mut rt, "Expand all");
+        assert_eq!(unfolded(&rt, "t"), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_file_s_header_folds_its_diff_and_says_it_can_expand_it() {
+        use crate::keyboard::tests::{get, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_review("t", "thread"));
+        get(&mut rt, changes(&["a", "b"], 1));
+        press_labelled(&mut rt, "Collapse a");
+        assert_eq!(unfolded(&rt, "t"), ["b"]);
+        assert_eq!(labelled(&rt, "Expand a").expect("the header offers to open it again").expanded, Some(false));
+        assert_eq!(labelled(&rt, "Collapse b").expect("the other file stays open").expanded, Some(true));
+    }
+
+    #[test]
+    fn the_split_view_draws_review_split_now_and_when_it_reads_other_changes() {
+        use crate::keyboard::tests::{get, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_review("t", "thread"));
+        get(&mut rt, changes(&["a"], 1));
+        press_labelled(&mut rt, "Split diff");
+        assert_eq!(rt.state.panel.reviews["t"].diff.mode(), DiffMode::Split);
+        rt.update(|s, _| s.open_review("t", "git"));
+        get(&mut rt, review("t", "git", &[("a", 1, 0)]));
+        assert_eq!(rt.state.panel.reviews["t"].diff.mode(), DiffMode::Split, "a scope read afresh draws split too");
+    }
+
+    #[test]
+    fn a_change_of_eight_files_opens_every_diff() {
+        use crate::keyboard::tests::{get, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_review("t", "thread"));
+        let eight = ["0", "1", "2", "3", "4", "5", "6", "7"];
+        get(&mut rt, changes(&eight, 1));
+        assert_eq!(unfolded(&rt, "t"), eight);
+    }
+
+    /// An agent asks to show `path` in the Review of tab `tab`, over `scope`.
+    fn review_show(tab: &str, scope: &str, path: &str) -> Event {
+        crate::keyboard::tests::message(serde_json::json!({ "type": "review.show", "tabId": tab, "scope": scope, "path": path }))
+    }
+
+    /// Nine changed files, past the limit at which Review folds them all.
+    const NINE: [&str; 9] = ["0", "1", "2", "3", "4", "5", "6", "7", "8"];
+
+    #[test]
+    fn the_file_an_agent_shows_opens_in_review_once_review_has_read_it_though_review_folds_the_rest() {
+        use crate::keyboard::tests::{get, window};
+        let mut rt = window();
+        get(&mut rt, review_show("t", "thread", "4"));
+        get(&mut rt, changes(&NINE, 1));
+        assert_eq!(unfolded(&rt, "t"), ["4"]);
+        assert!(rt.state.panel.revealing.is_none(), "it is shown once");
+    }
+
+    #[test]
+    fn the_changes_of_another_tab_do_not_count_as_the_ones_an_agent_waits_on() {
+        use crate::keyboard::tests::{get, window};
+        let mut rt = window();
+        rt.update(|s, _| s.edit(|w| w.set_review_scope("u", "git")));
+        get(&mut rt, review_show("t", "git", "4"));
+        get(&mut rt, review("u", "git", &[("4", 1, 0)]));
+        get(&mut rt, review("t", "git", &NINE.map(|p| (p, 1, 0))));
+        assert_eq!(unfolded(&rt, "t"), ["4"]);
+    }
+
+    #[test]
+    fn a_plugin_panel_in_front_draws_in_place_of_review_and_reads_no_changes() {
+        use crate::keyboard::tests::{click, get, message, sent, window};
+        let mut rt = window();
+        get(&mut rt, message(serde_json::json!({ "type": "layout", "tabId": "t", "layout": { "sidebar": null, "panels": [{ "id": "guide.p", "title": "Guide", "plugin": "guide", "root": 1 }], "cards": [] } })));
+        let _ = rt.state.sent();
+        get(&mut rt, message(serde_json::json!({ "type": "panel.show", "tabId": "t", "id": "guide.p" })));
+        assert!(sent(&rt, "review.get").is_empty());
+        assert!(!shows_key(&rt, "review-scope-trigger"));
+        click(&mut rt, "panel-review");
+        assert_eq!(sent(&rt, "review.get").len(), 1);
+        assert!(shows_key(&rt, "review-scope-trigger"), "Review draws beside the plugin's tab");
+    }
+
+    #[test]
+    fn a_terminal_in_front_of_the_pane_reads_no_changes() {
+        use crate::keyboard::tests::{run, sent, window};
+        let mut rt = window();
+        let _ = rt.state.sent();
+        run(&mut rt, |s, tx| s.new_terminal(tx));
+        assert!(sent(&rt, "review.get").is_empty());
+    }
+
+    #[test]
+    fn the_terminal_whose_tab_is_chosen_in_the_pane_takes_the_keyboard() {
+        use crate::keyboard::tests::{click, settle, window};
+        let mut rt = window();
+        let mut terminal = None;
+        rt.update(|s, _| s.edit(|w| terminal = w.new_terminal("t")));
+        let terminal = terminal.expect("the tab is there");
+        rt.update(|s, _| s.open_file("t", "/code/x/a.rs", None));
+        settle(&mut rt);
+        click(&mut rt, &format!("panel-{terminal}"));
+        let mut focused = None;
+        rt.update(|_, tx| focused = tx.focused().map(str::to_owned));
+        assert_eq!(focused, Some(crate::terminal_view::key(&terminal)));
+    }
+
+    #[test]
+    fn closing_another_tab_does_not_read_review_again() {
+        use crate::keyboard::tests::{sent, settle, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_review("t", "thread"));
+        settle(&mut rt);
+        let _ = rt.state.sent();
+        rt.update(|s, _| s.edit(|w| w.close_tab("u")));
+        assert!(sent(&rt, "review.get").is_empty());
+    }
+
+    #[test]
+    fn a_file_read_for_the_pane_is_held_until_its_tab_closes() {
+        use crate::keyboard::tests::{get, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_file("t", "/code/x/a.rs", None));
+        get(&mut rt, file_read("/code/x/a.rs", serde_json::json!({ "text": "fn a() {}\n" })));
+        rt.update(|s, _| s.open_review("t", "thread"));
+        assert_eq!(rt.state.panel.files_held(), 1, "Review in front leaves the file open in its tab");
+        let file = rt.state.workspace.tabs[0].files[0].id.clone();
+        rt.update(|s, _| s.edit(|w| w.close_file_tab("t", &file)));
+        assert_eq!(rt.state.panel.files_held(), 0);
+    }
+
+    #[test]
+    fn a_markdown_file_opens_on_its_preview_or_at_a_line_on_its_source() {
+        use crate::keyboard::tests::{get, window};
+        let mut rt = window();
+        let words = || serde_json::json!({ "text": "# Hi\nthere\n" });
+        rt.update(|s, _| s.open_file("t", "/code/x/README.md", None));
+        get(&mut rt, file_read("/code/x/README.md", words()));
+        assert!(shows_key(&rt, "preview-t-/code/x/README.md") && !shows_key(&rt, "file-t-/code/x/README.md"));
+        rt.update(|s, _| s.open_file("t", "/code/x/notes.MD", Some(2)));
+        get(&mut rt, file_read("/code/x/notes.MD", words()));
+        assert!(shows_key(&rt, "file-t-/code/x/notes.MD"), "the line shows marked");
+    }
+
+    #[test]
+    fn only_a_markdown_file_offers_a_preview() {
+        use crate::keyboard::tests::{get, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_file("t", "/code/x/a.rs", None));
+        get(&mut rt, file_read("/code/x/a.rs", serde_json::json!({ "text": "fn a() {}\n" })));
+        assert!(labelled(&rt, "Markdown view").is_none());
+        assert!(shows_key(&rt, "file-t-/code/x/a.rs"));
+    }
+
+    #[test]
+    fn a_markdown_file_keeps_the_source_the_user_chose_while_the_tabs_change() {
+        use crate::keyboard::tests::{click, get, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_file("t", "/code/x/README.md", None));
+        get(&mut rt, file_read("/code/x/README.md", serde_json::json!({ "text": "# Hi\n" })));
+        press_labelled(&mut rt, "Source");
+        assert!(shows_key(&rt, "file-t-/code/x/README.md"));
+        click(&mut rt, "panel-review");
+        let file = rt.state.workspace.tabs[0].files[0].id.clone();
+        click(&mut rt, &format!("panel-{file}"));
+        assert!(shows_key(&rt, "file-t-/code/x/README.md"), "it still shows its source");
+    }
+
+    #[test]
+    fn a_missing_file_offers_no_editor_to_open_it_in() {
+        use crate::keyboard::tests::{get, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_file("t", "/code/x/a.rs", None));
+        get(&mut rt, file_read("/code/x/a.rs", serde_json::json!({ "text": "fn a() {}\n" })));
+        assert!(labelled(&rt, "Open in editor").is_some());
+        get(&mut rt, file_read("/code/x/a.rs", serde_json::json!({ "missing": true })));
+        assert!(labelled(&rt, "Open in editor").is_none());
+    }
+
+    #[test]
+    fn a_binary_file_says_to_open_it_in_the_editor() {
+        use crate::keyboard::tests::{get, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_file("t", "/code/x/a.bin", None));
+        get(&mut rt, file_read("/code/x/a.bin", serde_json::json!({ "binary": true })));
+        assert!(shows_text(&rt, "This is a binary file. Open it in the editor to see it."));
+    }
+
+    #[test]
+    fn a_file_s_lines_are_numbered_from_one() {
+        use crate::keyboard::tests::{get, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_file("t", "/code/x/a.rs", None));
+        get(&mut rt, file_read("/code/x/a.rs", serde_json::json!({ "text": "fn a() {}\nfn b() {}\n" })));
+        let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        let number = |line: &str| texts.iter().position(|t| t == line).map(|i| texts[i - 1].clone());
+        assert_eq!((number("fn a() {}"), number("fn b() {}")), (Some("1".to_owned()), Some("2".to_owned())));
+    }
+
+    #[test]
+    fn the_scope_menu_opens_and_review_compares_with_the_scope_chosen_in_it() {
+        use crate::keyboard::tests::{click, sent, settle, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_review("t", "thread"));
+        settle(&mut rt);
+        click(&mut rt, "review-scope-trigger");
+        let _ = rt.state.sent();
+        press_labelled(&mut rt, "Git changes");
+        assert_eq!(rt.state.workspace.tabs[0].review_scope.as_deref(), Some("git"));
+        assert_eq!(sent(&rt, "review.get")[0]["scope"], "git");
+    }
+
+    #[test]
+    fn review_keeps_the_lines_selected_when_it_reads_the_same_changes_again() {
+        use crate::keyboard::tests::{get, settle, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_review("t", "thread"));
+        get(&mut rt, changes(&["a"], 2));
+        let elements = rt.elements();
+        let row = elements.iter().position(|e| e.label.as_deref() == Some("added line 2: two")).expect("the line shows");
+        let number = elements[row..].iter().find(|e| e.key.as_deref() == Some("nn")).expect("its number shows").rect;
+        let (x, y) = (number[0] + number[2] / 2.0, number[1] + number[3] / 2.0);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        let selected = rt.state.panel.reviews["t"].diff.selected_text();
+        assert_eq!(selected.as_deref(), Some("two"));
+        get(&mut rt, changes(&["a"], 2));
+        assert_eq!(rt.state.panel.reviews["t"].diff.selected_text(), selected);
     }
 }
