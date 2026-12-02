@@ -106,16 +106,41 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_comes_once_from_the_launch_folder_and_only_by_a_plain_id() {
+    fn a_prompt_comes_once_from_the_launch_folder() {
         let folder = std::env::temp_dir().join(format!("comet-launch-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("abc-123.txt"), "What's up\n").unwrap();
-        std::fs::write(folder.join("secret.txt"), "nope").unwrap();
         assert_eq!(prompt_in(&folder, "abc-123").as_deref(), Some("What's up"));
         assert_eq!(prompt_in(&folder, "abc-123"), None, "a prompt is read once");
-        for id in ["", "../launch/secret", "secret.txt", "a/b"] {
-            assert_eq!(prompt_in(&folder, id), None, "{id}");
-        }
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_link_that_names_no_prompt_sends_none() {
+        for url in ["comet://open?dir=%2Ftmp", "comet://open?dir=%2Ftmp&name=x", "https://open?prompt=abc"] {
+            assert_eq!(prompt_from_url(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_prompt_id_that_reaches_any_file_but_a_plain_one_in_the_launch_folder_reads_nothing() {
+        let root = std::env::temp_dir().join(format!("comet-launch-reach-{}", std::process::id()));
+        let folder = root.join("launch");
+        std::fs::create_dir_all(folder.join("a")).unwrap();
+        std::fs::create_dir_all(root.join("other")).unwrap();
+        let long = "x".repeat(65);
+        // Each file would be read, and deleted, if the id reached it.
+        let reached = [("", folder.join(".txt")), ("a/b", folder.join("a/b.txt")), ("secret.txt", folder.join("secret.txt.txt")), ("../launch/secret", folder.join("secret.txt")), ("../other/secret", root.join("other/secret.txt")), (long.as_str(), folder.join(format!("{long}.txt")))];
+        for (_, file) in &reached {
+            std::fs::write(file, "a secret").unwrap();
+        }
+        for (id, file) in &reached {
+            assert_eq!(prompt_in(&folder, id), None, "{id}");
+            assert!(file.exists(), "{id} leaves {file:?} alone");
+        }
+        let longest = "x".repeat(64);
+        std::fs::write(folder.join(format!("{longest}.txt")), "Hi").unwrap();
+        assert_eq!(prompt_in(&folder, &longest).as_deref(), Some("Hi"), "an id of 64 characters is plain");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
