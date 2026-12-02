@@ -229,6 +229,19 @@ mod tests {
     }
 
     #[test]
+    fn only_the_first_nine_tabs_have_a_number() {
+        assert_eq!(tab_number(0), Some(1));
+        assert_eq!(tab_number(8), Some(9));
+        assert_eq!(tab_number(9), None);
+    }
+
+    #[test]
+    fn a_saved_active_tab_that_is_gone_gives_the_front_to_the_first() {
+        assert_eq!(restored(&["a", "b"], "b").active.as_deref(), Some("b"));
+        assert_eq!(restored(&["a", "b"], "gone").active.as_deref(), Some("a"));
+    }
+
+    #[test]
     fn a_next_tab_opens_after_the_active_one_and_comes_to_the_front() {
         let mut w = restored(&["a", "b", "c"], "a");
         w.insert(Place::Next, tab("n"));
@@ -251,6 +264,9 @@ mod tests {
         let mut w = restored(&["a", "b", "c"], "a");
         w.reorder(0, 2);
         assert_eq!(order(&w), ["b", "c", "a"]);
+        w.reorder(3, 0);
+        w.reorder(0, 3);
+        assert_eq!(order(&w), ["b", "c", "a"], "a move from or to past the last tab changes nothing");
         w.reopened(tab("d"), 9);
         w.reopened(tab("d"), 0);
         assert_eq!(order(&w), ["b", "c", "a", "d"], "a tab reopened twice is there once");
@@ -271,6 +287,23 @@ mod tests {
     }
 
     #[test]
+    fn closing_a_file_tab_leaves_the_others_open() {
+        let mut w = restored(&["a"], "a");
+        w.open_file_tab("a", "/code/a/x.rs", None);
+        w.open_file_tab("a", "/code/a/y.rs", None);
+        let x = w.tabs[0].files[0].id.clone();
+        w.close_file_tab("a", &x);
+        assert_eq!(w.tabs[0].files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["/code/a/y.rs"]);
+    }
+
+    #[test]
+    fn a_review_scope_is_kept_by_its_own_tab() {
+        let mut w = restored(&["a", "b"], "a");
+        w.set_review_scope("b", "staged");
+        assert_eq!((w.tabs[0].review_scope.as_deref(), w.tabs[1].review_scope.as_deref()), (None, Some("staged")));
+    }
+
+    #[test]
     fn no_two_terminals_of_a_tab_have_one_name() {
         let mut w = restored(&["a"], "a");
         let names = |w: &Workspace| w.tabs[0].terminals.iter().map(|t| t.title.clone()).collect::<Vec<_>>();
@@ -288,6 +321,8 @@ mod tests {
         let mut w = restored(&["a"], "a");
         w.name_tab("a", &format!("{}\nsecond line", "x".repeat(50)));
         assert_eq!(w.tabs[0].title, format!("{}…", "x".repeat(40)));
+        w.name_tab("a", &"y".repeat(40));
+        assert_eq!(w.tabs[0].title, "y".repeat(40), "a line that fits is kept whole");
         w.name_tab("a", "  \n");
         assert_eq!(w.tabs[0].title, NEW_TAB_TITLE);
     }
