@@ -2639,3 +2639,18 @@ test("a message steered into a Codex turn that has not read it waits, held, afte
   window.stop()
   expect(saved().threads.a).toMatchObject({ queue: [{ text: "also this" }], queueHeld: true })
 })
+
+test("a steer handed back as the tab leaves its agent waits, held, in the tab's thread", async () => {
+  const project = tempFolder("leaves")
+  const { window, agent, unread, unsent } = openHandingBack({ tabs: [tab("a", project)], threads: {}, recent: [] })
+  await send(window, "a", "one")
+  agent.sessions[0]!.finish()
+  await settled(window, "a")
+  // The agent never named its session, as after a first turn that failed. Only then does the tab leave the agent.
+  window.store.updateThread("a", { sessionId: undefined, agent: undefined })
+  unread.push(STEER)
+  await saveTabs(window, [{ ...tab("a", project), agent: "codex" }], "a")
+  expect(agent.calls).toContain("close")
+  expect(window.store.thread("a")).toEqual({ queue: [STEER], queueHeld: true })
+  expect(unsent()).toEqual([])
+})
