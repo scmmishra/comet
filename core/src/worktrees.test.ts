@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
-import { basename, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { gitRepo, tempFolder, useTempHome } from "./test-support"
 import { createWorktree, listWorktrees, mainCheckout, matchingFolder, removeWorktree, samePath, slug, worktreeLosses } from "./worktrees"
 
@@ -31,6 +31,19 @@ test("finds the main checkout of a worktree and of a folder in it, and leaves ot
   expect(samePath(mainCheckout(join(worktree, "app")), join(repo.dir, "app"))).toBe(true)
   const plain = tempFolder("plain")
   expect(mainCheckout(plain)).toBe(plain)
+  // A `.git` file that names no Git folder leaves the folder as it is.
+  const broken = tempFolder("broken")
+  writeFileSync(join(broken, ".git"), "not a link\n")
+  expect(mainCheckout(broken)).toBe(broken)
+})
+
+test("a worktree of a bare repo is its own main checkout, and is listed as the only checkout", async () => {
+  const bare = join(tempFolder("bare"), "repo.git")
+  Bun.spawnSync(["git", "clone", "-q", "--bare", gitRepo({ "a.txt": "one\n" }).dir, bare])
+  const worktree = join(tempFolder("worktree"), "side")
+  Bun.spawnSync(["git", "worktree", "add", "-q", "-b", "side", worktree], { cwd: bare })
+  expect(mainCheckout(worktree)).toBe(worktree)
+  expect(await listWorktrees(worktree)).toEqual([{ path: worktree, main: false, branch: "side" }])
 })
 
 test("matches a folder across checkouts of one repo, and not across repos", () => {
@@ -38,6 +51,9 @@ test("matches a folder across checkouts of one repo, and not across repos", () =
   expect(matchingFolder(join(repo.dir, "app"), worktree)).toBe(join(worktree, "app"))
   expect(samePath(matchingFolder(join(worktree, "app"), repo.dir)!, join(repo.dir, "app"))).toBe(true)
   expect(matchingFolder(repo.dir, gitRepo({ "b.txt": "b\n" }).dir)).toBeUndefined()
+  const plain = tempFolder("plain")
+  expect(matchingFolder(plain, worktree)).toBeUndefined()
+  expect(matchingFolder(repo.dir, plain)).toBeUndefined()
 })
 
 test("lists the repo's checkouts, the main one first, each at the project's folder", async () => {
@@ -48,8 +64,25 @@ test("lists the repo's checkouts, the main one first, each at the project's fold
     [false, "side"],
   ])
   expect(samePath(listed[0]!.path, join(repo.dir, "app"))).toBe(true)
-  expect(samePath(listed[1]!.path, join(worktree, "app"))).toBe(true)
+  // The folder asked about keeps its spelling, though the temp folder goes through a link.
+  expect(listed[1]!.path).toBe(join(worktree, "app"))
   expect(await listWorktrees(tempFolder("plain"))).toEqual([])
+  const broken = tempFolder("broken")
+  writeFileSync(join(broken, ".git"), "not a link\n")
+  expect(await listWorktrees(broken)).toEqual([])
+})
+
+test("lists a worktree on a detached HEAD with no branch, and leaves out one whose link Git lost", async () => {
+  const { repo, worktree } = repoWithWorktree()
+  const detached = join(tempFolder("worktree"), "detached")
+  repo.git("worktree", "add", "-q", "--detach", detached)
+  rmSync(join(worktree, ".git"))
+  const listed = await listWorktrees(repo.dir)
+  expect(listed.map((found) => [found.main, found.branch])).toEqual([
+    [true, "main"],
+    [false, undefined],
+  ])
+  expect(samePath(listed[1]!.path, detached)).toBe(true)
 })
 
 test("makes a worktree under Comet's folder on a branch named from the words, and a second one beside it", async () => {
@@ -60,6 +93,41 @@ test("makes a worktree under Comet's folder on a branch named from the words, an
   expect(repo.git("branch", "--list", "comet/*")).toContain("comet/fix-the-login-form")
   const again = await createWorktree(repo.dir, "Fix the login form", noHook)
   expect(basename(again)).toBe("fix-the-login-form-2")
+})
+
+test("names a new worktree past a branch that stays from a removed one, and past a folder someone else made", async () => {
+  const repo = gitRepo({ "a.txt": "one\n" })
+  await removeWorktree(await createWorktree(repo.dir, "Try it", noHook))
+  expect(basename(await createWorktree(repo.dir, "Try it", noHook))).toBe("try-it-2")
+  const taken = join(process.env.COMET_HOME!, "worktrees", basename(repo.dir), "try-it-3")
+  mkdirSync(taken)
+  writeFileSync(join(taken, "keep.txt"), "keep\n")
+  expect(basename(await createWorktree(repo.dir, "Try it", noHook))).toBe("try-it-4")
+  expect(readdirSync(taken)).toEqual(["keep.txt"])
+})
+
+test("makes no worktree outside a repo, from a folder that is not committed or from a repo with no commit", async () => {
+  await expect(createWorktree(tempFolder("plain"), "Try it", noHook)).rejects.toThrow("only in a Git repo")
+  const repo = gitRepo({ "a.txt": "one\n" })
+  repo.write("notes/todo.md", "later\n")
+  await expect(createWorktree(join(repo.dir, "notes"), "Try it", noHook)).rejects.toThrow("would not have notes")
+  // Git makes nothing in the folder, so the folder goes and Git's own message reaches the user.
+  const unborn = tempFolder("unborn")
+  Bun.spawnSync(["git", "init", "-q", "-b", "main"], { cwd: unborn })
+  await expect(createWorktree(unborn, "Try it", noHook)).rejects.toThrow(/^git worktree failed/)
+  expect(readdirSync(join(process.env.COMET_HOME!, "worktrees", basename(unborn)))).toEqual([])
+})
+
+test("says why it cannot make a worktree's folder", async () => {
+  const repo = gitRepo({ "a.txt": "one\n" })
+  const home = join(process.env.COMET_HOME!, "worktrees", basename(repo.dir))
+  mkdirSync(home, { recursive: true })
+  chmodSync(home, 0o555)
+  try {
+    await expect(createWorktree(repo.dir, "Try it", noHook)).rejects.toThrow("EACCES")
+  } finally {
+    chmodSync(home, 0o755)
+  }
 })
 
 /** Gives a repo a post-checkout hook that runs `script`. */
@@ -85,7 +153,7 @@ test("worktrees made at once from the same words each get their own, and a faile
 })
 
 test("names the folder that stays when a failed hook left its checkout incomplete or on another branch", async () => {
-  for (const script of ["rm a.txt; exit 1", "git switch -q -c elsewhere; exit 1"]) {
+  for (const script of ["rm a.txt; exit 1", "git switch -q -c elsewhere; exit 1", "rm .git; exit 1"]) {
     const repo = gitRepo({ "a.txt": "one\n" })
     postCheckout(repo.dir, script)
     const folder = join(process.env.COMET_HOME!, "worktrees", basename(repo.dir), "try-it")
@@ -122,6 +190,19 @@ test("a removal that stops partway leaves a worktree Git knows, and a retry remo
   await removeWorktree(join(worktree, "app"))
   expect(existsSync(worktree)).toBe(false)
   expect(repo.git("worktree", "list", "--porcelain")).not.toContain("side")
+})
+
+test("a removal that cannot delete the worktree's own folder puts its link back", async () => {
+  const { repo, worktree } = repoWithWorktree()
+  chmodSync(dirname(worktree), 0o555)
+  try {
+    await expect(removeWorktree(worktree)).rejects.toThrow("Git still knows the worktree")
+    expect(repo.git("-C", worktree, "rev-parse", "--abbrev-ref", "HEAD")).toBe("side")
+  } finally {
+    chmodSync(dirname(worktree), 0o755)
+  }
+  await removeWorktree(worktree)
+  expect(existsSync(worktree)).toBe(false)
 })
 
 test("a removal deletes links, never what they lead to", async () => {
@@ -278,6 +359,7 @@ test("removes no locked worktree, no copy of one and no folder Git does not list
 test("names a branch from a message's first words, cut at a word", () => {
   expect(slug("Add tests for the login form, then the signup form")).toBe("add-tests-for-the-login-form-then-the")
   expect(slug("?!")).toMatch(/^[0-9a-f]{8}$/)
+  expect(slug("abcdefghij abcdefghij abcdefghij abcdefg more")).toBe("abcdefghij-abcdefghij-abcdefghij-abcdefg")
 })
 
 test("counts the edits a rebase set aside", async () => {
@@ -307,6 +389,8 @@ test("names the repos inside the worktree that go with it, and a submodule only 
   const library = gitRepo({ "lib.ts": "one\n" })
   run("-c", "protocol.file.allow=always", "submodule", "add", "-q", library.dir, "sub")
   run("commit", "-qm", "submodule")
+  // A submodule's Git folder is no worktree's.
+  expect(mainCheckout(join(worktree, "sub"))).toBe(join(worktree, "sub"))
   expect(await worktreeLosses(worktree)).toEqual({ uncommitted: 0, ignored: false, branch: "side", repos: [] })
   writeFileSync(join(worktree, "app", ".gitignore"), "cache/\n")
   for (const path of ["nested/deep", "app/cache"]) {
@@ -322,7 +406,12 @@ test("names the repos inside the worktree that go with it, and a submodule only 
 test("says a worktree Git no longer knows is not one it can remove", async () => {
   const { repo, worktree } = repoWithWorktree()
   rmSync(join(repo.dir, ".git", "worktrees", "side"), { recursive: true })
-  await expect(removeWorktree(worktree)).rejects.toThrow("Git no longer knows")
+  await expect(removeWorktree(join(worktree, "app"))).rejects.toThrow(`Git no longer knows ${worktree} as a worktree`)
   expect(existsSync(join(worktree, "app", "a.ts"))).toBe(true)
   await expect(removeWorktree(repo.dir)).rejects.toThrow("main checkout")
+  const plain = tempFolder("plain")
+  await expect(removeWorktree(plain)).rejects.toThrow(`Git no longer knows ${plain} as a worktree`)
+  const broken = tempFolder("broken")
+  writeFileSync(join(broken, ".git"), "not a link\n")
+  await expect(removeWorktree(broken)).rejects.toThrow(`Git no longer knows ${broken} as a worktree`)
 })
