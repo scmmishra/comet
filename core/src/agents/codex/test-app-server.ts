@@ -33,6 +33,7 @@ export function fakeAppServer() {
   const answers = new Map<string, Answer>([["initialize", () => ({ userAgent: USER_AGENT })]])
   let current: { say(message: Message): void; hangUp(): void } | undefined
   let launches = 0
+  let closed = 0
 
   const launch = (): Transport => {
     launches++
@@ -49,7 +50,16 @@ export function fakeAppServer() {
         )
     })
     current = { say, hangUp }
-    return transport
+    // Counts each process Comet ends once, as a real launch's close kills its process.
+    let ended = false
+    return {
+      ...transport,
+      close: () => {
+        if (!ended) closed++
+        ended = true
+        transport.close()
+      },
+    }
   }
 
   /** Every reply Comet wrote to the request Codex sent with `id`. */
@@ -59,6 +69,10 @@ export function fakeAppServer() {
     launch,
     get launches() {
       return launches
+    },
+    /** How many launched processes Comet has not closed. */
+    get running() {
+      return launches - closed
     },
     /** Answers every later request of `method`, with a value or with what a function of its params returns or throws. */
     answer(method: string, answer: unknown) {

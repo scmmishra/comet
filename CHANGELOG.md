@@ -116,6 +116,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - A plugin that does not build shows its name and the reason. Before, the error said only "Bundle failed".
 - A message that waits in a plugin's thread waits in one tab only. Before, a reopened tab could bring it back, and it could go out twice.
 - After a rewind that Git could not record, Review starts again from the next message, and Comet says so. Before, the next turn listed the files the rewind put back.
+- A Codex that refuses Comet's first message is stopped. Before, it kept running, and the next request started another.
 
 ## 0.3.1
 

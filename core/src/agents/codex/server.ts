@@ -107,20 +107,20 @@ export class AppServer {
   }
 
   /**
-   * Greets the app-server. One that never answers would hold every request behind it, so it is closed after
-   * `INITIALIZE_TIMEOUT_MS`. Closing it clears the connection, so the next request starts a new process.
+   * Greets the app-server. One that never answers would hold every request behind it, so the greeting fails
+   * after `INITIALIZE_TIMEOUT_MS`. An app-server whose greeting fails is closed, or it would run on with
+   * nothing to reach it. Closing it clears the connection, so the next request starts a new process.
    */
   private async greet(rpc: JsonRpc) {
     let timer: ReturnType<typeof setTimeout> | undefined
     const silent = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        // Rejected first: closing fails the pending request, and its message would win the race.
-        reject(new Error(`Codex did not answer its first message in ${INITIALIZE_TIMEOUT_MS / 1000} seconds, so Comet stopped it. The next request starts it again.`))
-        rpc.close()
-      }, INITIALIZE_TIMEOUT_MS)
+      timer = setTimeout(() => reject(new Error(`Codex did not answer its first message in ${INITIALIZE_TIMEOUT_MS / 1000} seconds, so Comet stopped it. The next request starts it again.`)), INITIALIZE_TIMEOUT_MS)
     })
     try {
       return await Promise.race([rpc.request<{ userAgent: string }>("initialize", { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: true } }), silent])
+    } catch (error) {
+      rpc.close()
+      throw error
     } finally {
       clearTimeout(timer)
     }

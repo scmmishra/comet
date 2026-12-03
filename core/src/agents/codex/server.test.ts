@@ -130,6 +130,7 @@ test("closes an app-server that never answers initialize after 30 seconds, and s
   }
   expect(failure?.message).toBe("Codex did not answer its first message in 30 seconds, so Comet stopped it. The next request starts it again.")
   expect(codex.launches).toBe(1)
+  expect(codex.running).toBe(0)
   codex.answer("initialize", { userAgent: "comet/0.167.0 (Mac OS 26.6.2; arm64)" })
   expect(await server.version()).toBe("0.167.0")
   expect(codex.launches).toBe(2)
@@ -147,4 +148,20 @@ test("an app-server that answers initialize in time is not closed", async () => 
   }
   expect(await server.version()).toBe("0.167.0")
   expect(codex.launches).toBe(1)
+})
+
+test("closes an app-server that answers initialize with an error, so the next request leaves one running, not two", async () => {
+  const codex = fakeAppServer()
+  codex.answer("initialize", () => {
+    throw new Error("Codex could not start.")
+  })
+  const server = new AppServer(codex.launch)
+  await expect(server.version()).rejects.toThrow("Codex could not start.")
+  expect(codex.running).toBe(0)
+  codex.answer("initialize", { userAgent: "comet/0.167.0 (Mac OS 26.6.2; arm64)" })
+  expect(await server.version()).toBe("0.167.0")
+  expect(codex.launches).toBe(2)
+  expect(codex.running).toBe(1)
+  server.close()
+  expect(codex.running).toBe(0)
 })
