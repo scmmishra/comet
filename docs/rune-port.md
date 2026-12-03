@@ -122,7 +122,8 @@ Left:
 - rune-kit's Markdown takes paragraph, heading, list, quote, rule and table margins (46f334ef, 0a52d92c). Comet sets none yet, so they are 12 points where the Electron app sets 10.4.
 - rune-kit's Markdown draws an icon only before a link to a web page, so a file link in a reply has no file icon.
 - A growth stack cannot grow virtual rows open, and holds removed rows 0.15 s before it closes up. Review's files fold at once for this.
-- Text has no unbreakable span, so inline code wraps at its spaces. No-break spaces would keep it whole, but a copied command would then carry them.
+- rune-kit's Markdown does not keep inline code on one line, so inline code wraps at its spaces. Rune now has `El::no_wrap_range` (27807fd8), which keeps a span whole with no no-break spaces, but Markdown does not use it.
+- rune-kit's Markdown wraps its paragraphs greedily (0fe180b4), whatever `set_pretty_wrap` says. So a reply's paragraph may end on a lone short word, which OpenCode's `text-wrap-style: pretty` avoids. In exchange, a streamed paragraph does not break again when it ends. Rune gives no switch.
 - A rune-kit `Menu` takes no maximum height, so a long submenu grows as tall as the window. The header's MCP servers and skills open their lists beside the menu in a `PopupList`, which takes a maximum height, not in a submenu.
 - A truncated text draws only its first line, but takes the height of all its lines. Text with newlines makes its row tall, so Comet passes one line to `.truncate()`.
 - rune-kit's `Dialog` has sizes of its own. The Large size of `@opencode/ui`'s dialog is 680 by 600 px on `bg-base`, with X-large at 880 by 680 px (OpenCode 46744b64, 8bb7fab2, 56625a3e, 40f7e4da).
