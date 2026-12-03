@@ -53,6 +53,14 @@ class Turn {
   hookStop?: string
   /** The items the turn started and has not completed, which may stay open for good, by id. Commands are tracked apart, since they may outlive the turn. */
   readonly open = new Map<string, CodexItem>()
+  /** The replies the turn started and has not completed, by id. Commentary is not a reply. */
+  readonly replies = new Set<string>()
+  /**
+   * The replies that were streaming when Codex retried, by id, each with whether a later reply replaced it.
+   * Codex may abandon a reply when its connection drops, and stream it again under a new id, after T3 Code.
+   * It never completes the abandoned one.
+   */
+  readonly retriedReplies = new Map<string, boolean>()
   readonly started: Promise<string | undefined>
   private resolve!: (id: string | undefined) => void
   /** Fails the turn once Codex has said nothing for `RETRY_STALL_MS` after a retry. */
@@ -489,11 +497,20 @@ export class CodexSession implements AgentSession, ThreadOwner {
       if (done) this.turn?.open.delete(item.id)
       else this.turn?.open.set(item.id, item)
     }
+    if (this.turn && item.type === "agentMessage" && item.phase !== "commentary") this.reply(this.turn, item, done)
     if (done && this.turn && answers(item) && item.type === "agentMessage") {
       this.turn.answered = true
       this.turn.answer = item.text
     }
     for (const found of threadItems(this.dir, item, done, done ? Date.now() : undefined)) this.emit({ kind: "item", item: found })
+  }
+
+  /** Tracks a reply until it completes. A completed reply with text replaces each reply a retry abandoned. */
+  private reply(turn: Turn, item: CodexItem, done: boolean) {
+    if (!done) return void turn.replies.add(item.id)
+    turn.replies.delete(item.id)
+    turn.retriedReplies.delete(item.id)
+    if (answers(item)) for (const id of turn.retriedReplies.keys()) turn.retriedReplies.set(id, true)
   }
 
   /** An agent's thread is only watched for the agents it starts in turn, and for requests Codex settles itself. */
@@ -529,6 +546,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
     if (!willRetry || !turn) return
     const progress = RETRY_PROGRESS.exec(error.message)
     turn.attempt = progress ? Number(progress[1]) : turn.attempt + 1
+    for (const id of turn.replies) if (!turn.retriedReplies.has(id)) turn.retriedReplies.set(id, false)
     turn.retried(() => this.stalled(turn, error.message))
     this.emit({ kind: "retry", attempt: turn.attempt, ...(progress ? { maxRetries: Number(progress[2]) } : {}), delayMs: 0, error: error.message })
   }
@@ -562,6 +580,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
     if (this.closed) return this.leave(turn)
     this.dismissRequests()
     this.settleOpen(ended.status)
+    this.dropAbandoned(turn, ended)
     if (turn.hookStop) this.emit({ kind: "item", item: hookStopItem(ended.id, turn.hookStop, turn.answered) })
     if (ended.status === "failed") this.emit({ kind: "item", item: turnError(ended) })
     const result = turnResult(ended, turn.message, this.stop.pending)
@@ -574,6 +593,16 @@ export class CodexSession implements AgentSession, ThreadOwner {
     if (goesOn) this.startWith(unread)
     else this.emit({ kind: "status", busy: false })
     if (this.commands.size && this.threadId) void this.settleExited(this.threadId, [...this.commands.keys()], ended.status)
+  }
+
+  /**
+   * Removes each reply a retry abandoned and a later reply replaced, so it does not stay drawn as arriving.
+   * As in T3 Code, a turn that did not complete keeps its partial replies, and so does one the turn lists.
+   */
+  private dropAbandoned(turn: Turn, ended: CodexTurn) {
+    if (ended.status !== "completed") return
+    const ids = [...turn.retriedReplies].flatMap(([id, replaced]) => (replaced && !ended.items.some((found) => found.id === id) ? [id] : []))
+    if (ids.length) this.emit({ kind: "items.remove", ids })
   }
 
   /**

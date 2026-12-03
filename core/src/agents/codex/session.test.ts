@@ -983,6 +983,48 @@ test("counts on from the last retry when Codex's retry gives no limit", async ()
   ])
 })
 
+/** Codex streams a reply, loses its connection, retries, and streams the reply again under a new id. */
+async function retriedReply(s: ReturnType<typeof setup>) {
+  await started(s)
+  s.codex.notify(...item("item/started", { type: "agentMessage", id: "draft", text: "", phase: "final_answer" }))
+  s.codex.notify("item/agentMessage/delta", { threadId: THREAD, turnId: TURN, itemId: "draft", delta: "The fi" })
+  s.codex.notify("error", { threadId: THREAD, turnId: TURN, willRetry: true, error: { message: "Reconnecting... 1/5" } })
+  s.codex.notify(...item("item/started", { type: "agentMessage", id: "reply", text: "", phase: "final_answer" }))
+  s.codex.notify(...item("item/completed", { type: "agentMessage", id: "reply", text: "The fix is in.", phase: "final_answer" }))
+}
+
+test("removes a reply that Codex abandoned on a retry and streamed again", async () => {
+  const s = setup()
+  await retriedReply(s)
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed", { durationMs: 10 }) })
+  await until(() => !s.session.busy)
+  expect(s.events).toContainEqual({ kind: "items.remove", ids: ["draft"] })
+  expect(s.events.findIndex((event) => event.kind === "items.remove")).toBeLessThan(s.events.findIndex((event) => event.kind === "item" && event.item.type === "result"))
+})
+
+test("keeps an abandoned reply that the turn lists, or that a stop ended", async () => {
+  const listed = setup()
+  await retriedReply(listed)
+  listed.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed", { items: [{ type: "agentMessage", id: "draft", text: "The fi", phase: "final_answer" }] }) })
+  const stopped = setup()
+  await retriedReply(stopped)
+  stopped.codex.notify("turn/completed", { threadId: THREAD, turn: turn("interrupted") })
+  await until(() => !listed.session.busy && !stopped.session.busy)
+  expect(listed.events.some((event) => event.kind === "items.remove")).toBe(false)
+  expect(stopped.events.some((event) => event.kind === "items.remove")).toBe(false)
+})
+
+test("keeps a reply streaming at a retry when no later reply replaces it", async () => {
+  const s = setup()
+  await started(s)
+  s.codex.notify(...item("item/started", { type: "agentMessage", id: "draft", text: "", phase: "final_answer" }))
+  s.codex.notify("error", { threadId: THREAD, turnId: TURN, willRetry: true, error: { message: "Reconnecting... 1/5" } })
+  s.codex.notify(...item("item/completed", { type: "agentMessage", id: "draft", text: "The fix is in.", phase: "final_answer" }))
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await until(() => !s.session.busy)
+  expect(s.events.some((event) => event.kind === "items.remove")).toBe(false)
+})
+
 const MINUTE = 60_000
 
 /** Runs `body` on fake timers. Bun.sleep waits on real time, so `flush` lets the fake app-server's messages land instead. */
