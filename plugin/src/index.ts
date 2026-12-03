@@ -138,9 +138,45 @@ export function definePlugin(setup: PluginDefinition["setup"]): PluginDefinition
 function primitive<T extends UiPrimitive, C = {}>(type: T) {
   return (props: UiPrimitives[T] & C): JSX.Element => {
     const node = createElement(type)
-    spread(node, props as Record<string, unknown>)
+    spread(node, copiedProps(props as Record<string, unknown>))
     return node as unknown as JSX.Element
   }
+}
+
+/**
+ * Gives `spread` a copy of each array and object prop. Solid sets a prop again only when its value is a
+ * new object. A store changed in place, such as with `reconcile`, keeps its object, so the app would never
+ * hear of the change. Copying reads the whole value inside Solid's effect, so the effect follows every
+ * part of it. A copy equal to the last one is not sent again.
+ */
+function copiedProps(props: Record<string, unknown>): Record<string, unknown> {
+  const sent = new Map<string, unknown>()
+  return new Proxy(props, {
+    get(target, key, receiver) {
+      const value = Reflect.get(target, key, receiver)
+      // Children are JSX, which Solid inserts itself.
+      if (typeof key !== "string" || key === "children" || key === "ref" || !value || typeof value !== "object") return value
+      const copy = copyOf(value)
+      if (!sameData(copy, sent.get(key))) sent.set(key, copy)
+      return sent.get(key)
+    },
+  })
+}
+
+/** A plain copy of an array or object, made of new arrays and objects all the way down. */
+function copyOf(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(copyOf)
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, copyOf(entry)]))
+  return value
+}
+
+/** Whether two copies made by `copyOf` hold the same values. Functions match only themselves. */
+function sameData(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((entry, at) => sameData(entry, b[at]))
+  if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(b)) return false
+  const keys = Object.keys(a)
+  return keys.length === Object.keys(b).length && keys.every((key) => key in b && sameData((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]))
 }
 
 type Children = { children?: JSX.Element }

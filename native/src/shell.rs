@@ -566,7 +566,10 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
     let mut layer = Vec::new();
     let w = &s.workspace;
     // The title bar: its tabs start 84 points in, past the window's buttons, and it ends 10 points in.
-    let titlebar = WindowTitlebar::from_insets(cx.chrome_insets()).leading_padding(8.0).trailing_padding(10.0).gap(4.0).tabs(crate::tab_bar::tab_bar(s, k));
+    // With no buttons, as in full screen, the first tab lines up with the cards' edge below.
+    let insets = cx.chrome_insets();
+    let leading = if insets.leading > 0.0 { 8.0 } else { PANEL_INSET - crate::tab_bar::GAP };
+    let titlebar = WindowTitlebar::from_insets(insets).leading_padding(leading).trailing_padding(10.0).gap(4.0).tabs(crate::tab_bar::tab_bar(s, k));
     let titlebar = match crate::meters::usage_button(s, k, &mut layer) {
         Some(usage) => titlebar.trailing(usage),
         None => titlebar,

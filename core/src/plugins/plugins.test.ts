@@ -153,6 +153,41 @@ test("keeps text in order when the values inside it change, in the app's copy an
   plugins.stop()
 }, 20_000)
 
+/** A conversation whose messages a button reads again into a store, in place, as `reconcile` does. */
+const CONVERSATION = `
+import { definePlugin, Button, Messages, Stack } from "@comet/plugin"
+import { createStore, reconcile } from "solid-js/store"
+
+const FIRST = { id: "1", text: "Hello", at: 0, kind: "message", incoming: true }
+const REPLY = { id: "2", text: "Hi", at: 1, kind: "message", incoming: false }
+
+export default definePlugin((comet) => {
+  const [thread, setThread] = createStore({ messages: [FIRST] })
+  comet.panel("main", {
+    title: "Conversation",
+    view: () => (
+      <Stack>
+        <Messages items={thread.messages} />
+        <Button label="Read" onClick={() => setThread("messages", reconcile([FIRST, REPLY], { key: "id" }))} />
+      </Stack>
+    ),
+  })
+})
+`
+
+test("sends a prop again when a store changes it in place", async () => {
+  installPlugin("conversation", CONVERSATION)
+  turnOn({ everywhere: ["conversation"] })
+  const { plugins, layouts, nodes, handler } = harness()
+  await layouts.openPanel("tab-1", "conversation.main")
+  const items = () => Object.values(nodes.conversation ?? {}).find((node) => node.type === "messages")?.props.items as { text: string }[] | undefined
+  await until(() => items()?.length === 1)
+  await plugins.event("conversation", handler("conversation", "button", "onClick")!, [])
+  await until(() => items()?.length === 2)
+  expect(items()!.map((message) => message.text)).toEqual(["Hello", "Hi"])
+  plugins.stop()
+}, 20_000)
+
 test("a plugin that is on but not installed is left out, reported once, and named as the cause", async () => {
   turnOn({ everywhere: ["missing"] })
   const { plugins, project, errors } = harness()

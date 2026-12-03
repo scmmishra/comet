@@ -15,7 +15,7 @@ const TAB_WIDTH: f32 = 210.0;
 const TAB_HEIGHT: f32 = 32.0;
 const TAB_RADIUS: f32 = 8.0;
 /// The space between tabs, and around the strip.
-const GAP: f32 = 4.0;
+pub const GAP: f32 = 4.0;
 /// How far a pressed tab moves before it drags. A press that moves less stays a click.
 const DRAG_THRESHOLD: f32 = 4.0;
 /// The distance from one tab's start to the next.

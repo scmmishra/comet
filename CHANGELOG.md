@@ -4,6 +4,8 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 ## Unreleased
 
+- In full screen, the first tab lines up with the edge of the panes below it.
+- A plugin view updates when the plugin changes a store in place, such as with `reconcile`. Before, a list such as a conversation's messages kept showing what it showed first.
 - A new session starts in the repo's main checkout, even when the tab in front works in a worktree.
 - A change to the tabs that Comet cannot save no longer blocks every later one. Before, new tabs could not open a thread or send a message until you restarted Comet.
 - A thread with nothing to show, such as one that only ran `/mcp`, no longer shows the start screen, where picking a project or a checkout failed.
