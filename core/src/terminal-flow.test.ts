@@ -72,9 +72,10 @@ test("a stopped terminal hears Ctrl+C, and the next command loses nothing", asyn
   terminals.input("t1", "\x03")
   taking = true
   terminals.taken("t1", Buffer.byteLength(output))
-  // `sed` shows each line once, so the count says that none was lost.
+  // `sed` shows each line once, so the count says that none was lost. The kernel may send a line's carriage
+  // return twice when the write waits on a full terminal, so the count ignores carriage returns.
   terminals.input("t1", `seq 200000 | sed 's/$/;/'; echo "=$((40+2))="\r`)
   await until(() => output.includes("=42="))
-  expect(output.split(";\r\n").length - 1).toBe(200000)
+  expect(output.replaceAll("\r", "").split(";\n").length - 1).toBe(200000)
   terminals.closeAll()
 })
