@@ -2668,3 +2668,27 @@ test("a tab that reopens while another shows its plugin thread with no session t
   expect(window.store.thread("b")).toEqual({ key: "conv-1", queue: [waits], queueHeld: true })
   expect(window.store.thread("a")).toEqual({ key: "conv-1" })
 })
+
+/** Runs a turn that changes a.txt, rewinds it with its files put back, and runs a turn that changes b.txt. `capture` fails once, in the rewind, when `failCapture` is set. */
+async function turnAfterRewind(failCapture: boolean) {
+  const repo = gitRepo({ "a.txt": "one\n", "b.txt": "one\n" })
+  const { window, claude, sent } = openWithAgents({ tabs: [tab("a", repo.dir)], threads: {}, recent: [] })
+  await send(window, "a", "Go")
+  repo.write("a.txt", "two\n")
+  claude.sessions[0]!.finish()
+  expect((await review(window, "a", "turn")).map((file) => file.path)).toEqual(["a.txt"])
+  // The fake agent puts no file back, so the test does what a restore would.
+  repo.write("a.txt", "one\n")
+  if (failCapture) spyOn(checkpoints, "capture").mockImplementationOnce(() => Promise.reject(new Error("index.lock exists")))
+  claude.rewound = { empty: false }
+  await ask(window, { type: "thread.rewind", tabId: "a", messageId: "u1", restoreFiles: true })
+  await send(window, "a", "Again")
+  repo.write("b.txt", "two\n")
+  claude.sessions.at(-1)!.finish()
+  return { turn: (await review(window, "a", "turn")).map((file) => file.path), errors: sent.flatMap((message) => (message.type === "error" ? [message.detail] : [])) }
+}
+
+test("the turn after a rewind lists only its own changes, though Git could not record the files the rewind put back", async () => {
+  expect(await turnAfterRewind(false)).toEqual({ turn: ["b.txt"], errors: [] })
+  expect(await turnAfterRewind(true)).toEqual({ turn: ["b.txt"], errors: ["index.lock exists"] })
+})

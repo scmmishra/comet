@@ -2,6 +2,7 @@ import type { AgentId, ThreadSummary } from "@comet/protocol"
 import { requireFeature } from "../agents/agent"
 import type { Handlers, Send } from "../handlers"
 import { capture } from "../checkpoints"
+import { errorMessage } from "../errors"
 import { CHECKOUT_TIMEOUT_MS, git } from "../git"
 import { isProjectFolder } from "../project-path"
 import { listWorktrees, mainCheckout, samePath } from "../worktrees"
@@ -103,13 +104,18 @@ export class Threads {
     this.sessions.closeSession(tabId)
     const rewound = await agent.threads.rewind!(project, sessionId, messageId)
     // The last turn's checkpoints describe work the rewind took back. The next turn starts from the files as they are now.
-    const turnTo = await capture(project).catch(() => undefined)
+    const turnTo = await capture(project).catch((error) => {
+      this.hooks.broadcast({ type: "error", message: "Comet could not record the files the thread was rewound to, so Review starts again from the next message", detail: errorMessage(error) })
+      return undefined
+    })
     requireStill()
     const thread = this.store.thread(tabId)
-    const kept = { ...startedOver(thread), ...(thread.threadStart ? { threadStart: thread.threadStart } : {}), ...(turnTo ? { turnTo } : {}) }
+    // With no checkpoint of the files as they are now, the thread keeps none, and takes its first again before the
+    // next turn. A turn measured from an older one would list what the rewind put back as its own changes.
+    const checkpoints = { threadStart: turnTo && thread.threadStart, turnFrom: undefined, turnTo }
     // A rewind to the first message leaves nothing to resume, so the next message starts a new session.
     const rewind = !rewound.empty && rewound.resumeAt ? { at: rewound.resumeAt, from: messageId } : undefined
-    this.store.setThread(tabId, rewound.empty ? kept : { ...thread, ...kept, turnFrom: undefined, rewind })
+    this.store.setThread(tabId, { ...(rewound.empty ? startedOver(thread) : thread), ...checkpoints, rewind })
     reply({ type: "thread.rewound", tabId, messageId })
     this.hooks.broadcast(this.transcripts.message(tabId, await this.transcripts.read(tabId)))
   }
