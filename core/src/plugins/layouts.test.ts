@@ -12,6 +12,7 @@ export default definePlugin((comet) => {
   comet.sidebar("inbox", { title: "Inbox", view: (ctx) => <List><Item title="One" onSelect={() => ctx.open("support.conversation", { id: 1 })} /></List> })
   comet.panel("conversation", { title: (params) => "#" + params.id, params: ["id"], single: true, view: (ctx) => <Text>{String(ctx.params.id)}<Item title="Close" onSelect={() => ctx.close()} /></Text> })
   comet.panel("notes", { title: "Notes", view: () => <Text>notes</Text> })
+  comet.panel("log", { title: (params) => "Log " + params.id, params: ["id"], view: (ctx) => <Text>{String(ctx.params.id)}</Text> })
   comet.panel("broken", { title: "Broken", view: () => { throw new Error("no data") } })
   comet.card("status", { title: "Status", view: () => <Text>ok</Text> })
   comet.card("empty", { title: "Empty", view: () => null })
@@ -83,11 +84,19 @@ test("a command with input opens the panel it names", async () => {
 
 test("a single panel replaces its open instance in place, and other panels keep theirs", async () => {
   const { plugins, layouts, saved, layout } = support()
-  await layouts.openPanel("tab-1", "support.notes")
   await layouts.openPanel("tab-1", "support.conversation", { id: 1 })
+  await layouts.openPanel("tab-1", "support.notes")
+  await layouts.openPanel("tab-1", "support.notes")
+  await layouts.openPanel("tab-1", "support.log", { id: 1 })
   await layouts.openPanel("tab-1", "support.conversation", { id: 2 })
-  expect(saved["tab-1"]?.panels).toEqual([{ panel: "support.notes", params: {} }, { panel: "support.conversation", params: { id: 2 } }])
-  expect(layout("tab-1")?.panels.map((panel) => panel.title)).toEqual(["Notes", "#2"])
+  await layouts.openPanel("tab-1", "support.log", { id: 2 })
+  expect(saved["tab-1"]?.panels).toEqual([
+    { panel: "support.conversation", params: { id: 2 } },
+    { panel: "support.notes", params: {} },
+    { panel: "support.log", params: { id: 1 } },
+    { panel: "support.log", params: { id: 2 } },
+  ])
+  expect(layout("tab-1")?.panels.map((panel) => panel.title)).toEqual(["#2", "Notes", "Log 1", "Log 2"])
   plugins.stop()
 }, 20_000)
 
@@ -98,8 +107,80 @@ test("a panel that cannot be drawn is closed, and a card that cannot is left out
   expect(saved["tab-1"]?.panels).toEqual([{ panel: "support.notes", params: {} }])
   expect(ids(layout("tab-1"))).toEqual({ sidebar: undefined, panels: ["support.notes"], cards: ["support.status", "support.empty"] })
   await layouts.send("tab-1")
-  expect(errors().filter((error) => error.includes("support.broken"))).toHaveLength(1)
+  expect(errors().filter((error) => error.includes("support.broken"))).toEqual(["support.broken could not be drawn, so it was closed: no data"])
+  expect(errors().filter((error) => error.includes("support.faulty"))).toEqual(["support.faulty could not be drawn, so it was left out: card failed"])
+  plugins.stop()
+}, 20_000)
+
+/** A sidebar that cannot be drawn, beside a panel that can. */
+const SHAKY = `
+import { definePlugin, Text } from "@comet/plugin"
+
+export default definePlugin((comet) => {
+  comet.sidebar("side", { title: "Side", view: () => { throw new Error("no list") } })
+  comet.panel("page", { title: "Page", view: () => <Text>page</Text> })
+  comet.setup("shaky", { title: "Shaky", sidebar: "shaky.side", panels: ["shaky.page"] })
+})
+`
+
+test("a sidebar that cannot be drawn is closed, and a panel that cannot leaves the sidebar open", async () => {
+  installPlugin("support", SUPPORT)
+  installPlugin("shaky", SHAKY)
+  turnOn({ everywhere: ["support", "shaky"] })
+  const { plugins, layouts, saved, layout, errors, ids } = harness()
+  await layouts.openSetup("tab-1", "support.support")
+  await layouts.openPanel("tab-1", "support.broken")
+  expect(saved["tab-1"]).toEqual({ sidebar: "support.inbox", panels: [{ panel: "support.notes", params: {} }, { panel: "elsewhere.panel", params: {} }], hiddenCards: ["support.empty", "support.faulty"] })
+
+  await layouts.openSetup("tab-2", "shaky.shaky")
+  expect(saved["tab-2"]).toEqual({ panels: [{ panel: "shaky.page", params: {} }], hiddenCards: [] })
+  expect(ids(layout("tab-2"))).toEqual({ sidebar: undefined, panels: ["shaky.page"], cards: ["support.status", "support.empty"] })
+  expect(errors()).toContain("shaky.side could not be drawn, so it was closed: no list")
+  plugins.stop()
+}, 20_000)
+
+test("lays out a tab once when two sends overlap, from the later one", async () => {
+  const { plugins, layouts, sent } = support()
+  await Promise.all([layouts.send("tab-1"), layouts.send("tab-1")])
+  expect(sent.filter((message) => message.type === "layout")).toHaveLength(1)
+  plugins.stop()
+}, 20_000)
+
+test("a reload lays out again each tab still open, and gives a card that failed another try", async () => {
+  const { plugins, layouts, reload, sent, errors } = support()
+  await layouts.send("tab-1")
+  await layouts.send("tab-2")
+  layouts.dropTab("tab-2")
+  expect(errors().filter((error) => error.includes("support.faulty"))).toHaveLength(2)
+  sent.length = 0
+  await reload()
+  expect(sent.flatMap((message) => (message.type === "layout" ? [message.tabId] : []))).toEqual(["tab-1"])
   expect(errors().filter((error) => error.includes("support.faulty"))).toHaveLength(1)
+  plugins.stop()
+}, 20_000)
+
+/** A sidebar that says whether its panel is open in the tab. */
+const OPENER = `
+import { definePlugin, Text } from "@comet/plugin"
+
+export default definePlugin((comet) => {
+  comet.sidebar("side", { title: "Side", view: (ctx) => <Text>{ctx.isOpen("opener.page") ? "open" : "shut"}</Text> })
+  comet.panel("page", { title: "Page", view: () => <Text>page</Text> })
+  comet.setup("opener", { title: "Opener", sidebar: "opener.side", panels: [] })
+})
+`
+
+test("tells a view which panels are open in its tab", async () => {
+  installPlugin("opener", OPENER)
+  turnOn({ everywhere: ["opener"] })
+  const { plugins, layouts, layout, textOf } = harness()
+  await layouts.openSetup("tab-1", "opener.opener")
+  const shown = () => textOf("opener", layout("tab-1")!.sidebar!.root)
+  await until(() => shown() === "shut")
+  await layouts.openPanel("tab-1", "opener.page")
+  await until(() => shown() === "open")
+  await layouts.closePanel("tab-1", "opener.page")
+  await until(() => shown() === "shut")
   plugins.stop()
 }, 20_000)
 

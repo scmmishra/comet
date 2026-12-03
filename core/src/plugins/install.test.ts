@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { tempFolder, until, useTempHome } from "../test-support"
 import { pluginsOn, setPluginOn, whereOn } from "./config"
 import { addPlugin, availableUpdate, linkPlugin, listPlugins, packagesFolder, removePlugin, updatePlugins } from "./install"
+import { hasPluginSettings, savePluginSetting } from "./settings"
 import { harness, installPlugin, turnOn } from "./test-plugins"
 import { watchInstalls } from "./watch"
 
@@ -41,6 +42,7 @@ function gitPackage(name: string) {
   git("add", "-A")
   git("commit", "-qm", "1.0.0")
   return {
+    folder,
     source: `git+file://${folder}`,
     commit(version: string, comet?: Record<string, unknown>) {
       setVersion(folder, version, comet)
@@ -127,7 +129,55 @@ test("links a folder and removes only the link, and never removes a folder made 
   turnOn({ everywhere: ["handmade"] })
   await expect(removePlugin("handmade")).rejects.toThrow("Comet did not install handmade")
   expect(existsSync(join(home(), "plugins", "handmade", "index.tsx"))).toBe(true)
-  await expect(updatePlugins(["handmade"])).rejects.toThrow("Comet did not install handmade")
+  await expect(updatePlugins(["handmade"])).rejects.toThrow("Comet did not install handmade, so it cannot update it.")
+})
+
+test("refuses a source, a folder or a name it cannot use, before it runs Bun", async () => {
+  // A source that starts with - would reach Bun as a flag.
+  await expect(addPlugin("--help")).rejects.toThrow(`"--help" is not a plugin source.`)
+  await expect(addPlugin("  ")).rejects.toThrow("is not a plugin source.")
+  expect(listPlugins()).toEqual([])
+  await expect(updatePlugins(["nope"])).rejects.toThrow("No plugin named nope is installed. There are none.")
+  await expect(removePlugin("nope")).rejects.toThrow("No plugin named nope is in")
+
+  expect(() => linkPlugin(tempFolder("empty"))).toThrow("has no index.tsx or index.ts")
+  const badly = join(tempFolder("source"), "Bad Name")
+  mkdirSync(badly)
+  writeFileSync(join(badly, "index.tsx"), "export default 1")
+  expect(() => linkPlugin(badly)).toThrow("Bad Name is not a plugin name")
+  expect(existsSync(join(home(), "plugins", "Bad Name"))).toBe(false)
+})
+
+test("links a folder with no manifest under its own name, and keeps its settings unless removed with purge", async () => {
+  const plain = join(tempFolder("source"), "plain")
+  mkdirSync(plain)
+  writeFileSync(join(plain, "index.tsx"), "export default 1")
+  expect(linkPlugin(plain)).toEqual({ name: "plain", kind: "linked", source: plain })
+  const other = pluginPackage("other", "1.0.0")
+  linkPlugin(other)
+  installPlugin("handmade", "export default 1")
+
+  // A linked plugin has no newer version, so neither a check nor an update runs Bun for it.
+  expect(await availableUpdate(listPlugins().find((found) => found.name === "plain")!)).toBeUndefined()
+  expect(await updatePlugins()).toEqual([])
+  await expect(updatePlugins(["handmade", "plain"])).rejects.toThrow("Comet did not install handmade, plain, so it cannot update them.")
+  await expect(updatePlugins(["nope"])).rejects.toThrow("No plugin named nope is installed. There are: handmade, other, plain.")
+
+  const settings = [{ key: "repo", title: "Repository", type: "string" as const }]
+  savePluginSetting("plain", settings, "repo", "a/b")
+  savePluginSetting("other", settings, "repo", "c/d")
+  await removePlugin("plain")
+  expect(hasPluginSettings("plain")).toBe(true)
+  await removePlugin("other", { purge: true })
+  expect(hasPluginSettings("other")).toBe(false)
+
+  // A link whose folder is gone stays listed, with why it cannot run.
+  const gone = join(tempFolder("source"), "gone")
+  mkdirSync(gone)
+  writeFileSync(join(gone, "index.tsx"), "export default 1")
+  linkPlugin(gone)
+  rmSync(gone, { recursive: true })
+  expect(listPlugins().find((found) => found.name === "gone")?.error).toBe(`gone links to ${gone}, which is gone.`)
 })
 
 test("turns a plugin on and off everywhere and per project, keeping a project's saved key", () => {
@@ -165,7 +215,20 @@ test("tells a running Comet when a plugin is installed, updated, turned on, link
   stop()
 }, 60_000)
 
+test("finds a plugin by its name or its package, refuses a source installed already, and updates only the one named", async () => {
+  installPlugin("handmade", "export default 1")
+  await addPlugin(pluginPackage("alpha", "1.0.0"))
+  const beta = pluginPackage("beta", "1.0.0")
+  expect(await addPlugin(beta)).toMatchObject({ name: "beta", package: "comet-plugin-beta" })
+  await expect(addPlugin(beta)).rejects.toThrow(`beta is installed from ${beta} already.`)
+
+  await expect(updatePlugins(["nope"])).rejects.toThrow("There are: alpha (comet-plugin-alpha), beta (comet-plugin-beta), handmade.")
+  expect(await updatePlugins(["comet-plugin-beta"])).toEqual([{ name: "beta", from: "1.0.0", to: "1.0.0" }])
+}, 60_000)
+
 test("names the plugin whose source folder is gone, which stops every install", async () => {
+  // A plugin listed before it is not the one named.
+  installPlugin("a-local", "export default 1")
   const gone = pluginPackage("gone", "1.0.0")
   await addPlugin(gone)
   rmSync(gone, { recursive: true })
@@ -187,6 +250,9 @@ test("finds the newer commit a git source has, and nothing once it is taken", as
   expect(newer).toMatch(/^[0-9a-f]{7}$/)
   await updatePlugins(["fresh"])
   expect(await availableUpdate(listPlugins().find((found) => found.name === "fresh")!)).toBeUndefined()
+  // A repo it cannot reach, as offline, offers nothing.
+  rmSync(repo.folder, { recursive: true })
+  expect(await availableUpdate(listPlugins().find((found) => found.name === "fresh")!)).toBeUndefined()
 }, 60_000)
 
 test("offers a folder's version when it differs from the installed one", async () => {
@@ -196,4 +262,6 @@ test("offers a folder's version when it differs from the installed one", async (
   expect(await availableUpdate(installed())).toBeUndefined()
   setVersion(source, "1.2.0")
   expect(await availableUpdate(installed())).toBe("1.2.0")
+  rmSync(source, { recursive: true })
+  expect(await availableUpdate(installed())).toBeUndefined()
 }, 60_000)

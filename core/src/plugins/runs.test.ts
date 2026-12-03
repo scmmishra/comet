@@ -38,12 +38,27 @@ test("runs the prompt on the tab's agent and model, in its folder, in a session 
   expect(codex.calls.at(-1)).toBe("close")
 })
 
+test("takes the tab's fast mode on the tab's agent", async () => {
+  const { agents: found, codex } = await agents()
+  runForPlugin(found, { ...TAB, fast: true }, "Write a guide.")
+  expect(codex.sessions[0]!.options.settings).toEqual({ agent: "codex", model: "gpt", effort: "high", fast: true, permissionMode: "default" })
+})
+
+test("closes its session at once when the plugin stops", async () => {
+  const { agents: found, codex } = await agents()
+  const run = runForPlugin(found, TAB, "Write a guide.")
+  run.close()
+  expect(codex.calls).toEqual(["send Write a guide.", "close"])
+})
+
 test("declines every request, since no thread shows them", async () => {
   const { agents: found, codex } = await agents()
   runForPlugin(found, TAB, "Write a guide.")
   const [session] = codex.sessions
   session!.emit({ kind: "item", item: { type: "permission", id: "p1", requestId: "r1", tool: "Bash", kind: "command", detail: "git diff", allowSession: false } })
   session!.emit({ kind: "item", item: { type: "question", id: "q1", requestId: "r2", questions: [] } })
+  // A request already answered needs no answer.
+  session!.emit({ kind: "item", item: { type: "permission", id: "p2", requestId: "r3", tool: "Bash", kind: "command", detail: "git diff", allowSession: false, answered: true } })
   expect(codex.calls).toEqual(["send Write a guide.", "permission r1 decline", "question r2"])
 })
 
@@ -84,6 +99,8 @@ test("refuses a model without its agent, and an agent, model or effort Comet doe
   const { agents: found, claude } = await agents()
   expect(() => runForPlugin(found, TAB, "Go.", { model: "haiku" })).toThrow("names a model only with its agent")
   expect(() => runForPlugin(found, TAB, "Go.", { agent: "gemini" })).toThrow('Comet runs no agent called "gemini". Its agents are: claude, codex, antigravity.')
+  // These agents leave out Antigravity, so nothing is known of it.
+  expect(() => runForPlugin(found, TAB, "Go.", { agent: "antigravity" })).toThrow('Comet runs no agent called "antigravity".')
   expect(() => runForPlugin(found, TAB, "Go.", { agent: "claude", model: "opus" })).toThrow('has no model called "opus"')
   expect(() => runForPlugin(found, TAB, "Go.", { agent: "claude", model: "haiku", effort: "high" })).toThrow('has no effort level "high"')
   expect(claude.sessions).toEqual([])
@@ -110,5 +127,7 @@ test("refuses a schema on an agent that cannot follow one, and a schema that is 
   const { agents: found, codex } = await agents()
   expect(() => runForPlugin(found, TAB, "Go.", { schema: { type: "object" } })).toThrow("Fake codex cannot give a reply that follows a JSON schema.")
   expect(() => runForPlugin(found, TAB, "Go.", { agent: "claude", schema: [] })).toThrow("must be a JSON schema object")
+  expect(() => runForPlugin(found, TAB, "Go.", { agent: "claude", schema: null })).toThrow("must be a JSON schema object")
+  expect(() => runForPlugin(found, TAB, "Go.", { agent: "claude", schema: "object" })).toThrow("must be a JSON schema object")
   expect(codex.sessions).toEqual([])
 })
