@@ -220,9 +220,7 @@ async function strandedCommits(root: string): Promise<number> {
   const starts = await namedCommits(root, STARTED_FROM)
   // A branch with no commit yet has no HEAD to count from.
   if (await isUnborn(root)) return 0
-  const count = (await git(root, ["rev-list", "--count", "HEAD", ...starts, "--glob=refs/bisect/*", "--not", "--branches", "--tags", "--remotes"])).trim()
-  if (!/^\d+$/.test(count)) throw new Error("Git gave no count of commits.")
-  return Number(count)
+  return Number(await git(root, ["rev-list", "--count", "HEAD", ...starts, "--glob=refs/bisect/*", "--not", "--branches", "--tags", "--remotes"]))
 }
 
 /** Whether HEAD names a branch that has no commit yet. It throws when Git cannot say. */
