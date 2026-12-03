@@ -25,6 +25,9 @@ const CARD_RADIUS: f32 = 12.0;
 const MAX_LINES: usize = 12;
 /// A second Escape within this long stops the agent.
 const STOP_AGAIN: std::time::Duration = std::time::Duration::from_millis(1500);
+/// A click on Stop within this many seconds of a click on Send is ignored. Stop takes Send's place once a send
+/// leaves the field empty, so the second click of a double click would stop the turn it sent.
+const STOP_AFTER_SEND: f64 = 0.4;
 const PLACEHOLDER: &str = "Ask anything, @ to add files, / for commands";
 const ANSWER_PLACEHOLDER: &str = "Type your own answer, or leave this blank to use the selected option";
 /// Options past this many get no number.
@@ -95,7 +98,8 @@ impl FollowUp {
     }
 }
 
-/// Each tab's unsent message, what the user gave the agent's open questions, and when Escape was last pressed.
+/// Each tab's unsent message, what the user gave the agent's open questions, and when Escape was last pressed and
+/// Send last clicked.
 #[derive(Default)]
 pub struct Drafts {
     file: Option<std::path::PathBuf>,
@@ -103,6 +107,8 @@ pub struct Drafts {
     /// Tabs whose draft was saved or that closed, the one that closed last at the end.
     kept: Vec<String>,
     escaped_at: Option<Instant>,
+    /// On the window's clock, which a headless run steps.
+    send_clicked_at: Option<f64>,
     /// By request id. They last while the app runs.
     questions: HashMap<String, QuestionDraft>,
     pub answers: Answers,
@@ -1117,18 +1123,21 @@ fn send_button(s: &Comet, tab: &str, empty: bool, k: &Kit) -> El {
     // A press sends or stops, and the keyboard stays in the field or goes back there. The button it leaves turns
     // into another, or into none.
     let round = |b: IconButton| b.control_size(ControlSize::Large).build(k).size(32.0, 32.0).radius(16.0).preserve_focus_on_press(true);
+    let send = |s: &mut Comet, tx: &mut rune::Tx| {
+        s.drafts.send_clicked_at = Some(tx.clock());
+        let alternate = s.cmd_held();
+        s.submit(alternate);
+        tx.focus(COMPOSER, false);
+    };
     if !s.busy(tab) {
-        return round(IconButton::new(&ic::ARROW_UP).variant(IconButtonVariant::Submit).label("Send").disabled(empty).on_press_tx(|s: &mut Comet, tx| {
-            let alternate = s.cmd_held();
-            s.submit(alternate);
-            tx.focus(COMPOSER, false);
-        }))
-        .key("send");
+        return round(IconButton::new(&ic::ARROW_UP).variant(IconButtonVariant::Submit).label("Send").disabled(empty).on_press_tx(send)).key("send");
     }
     if empty {
         let tab = tab.to_owned();
         return round(IconButton::new(&ic::STOP).variant(IconButtonVariant::Contrast).label("Stop").on_press_tx(move |s: &mut Comet, tx| {
-            s.interrupt(&tab);
+            if !s.drafts.send_clicked_at.is_some_and(|at| tx.clock() - at < STOP_AFTER_SEND) {
+                s.interrupt(&tab);
+            }
             tx.focus(COMPOSER, false);
         })).key("stop");
     }
@@ -1138,11 +1147,7 @@ fn send_button(s: &Comet, tab: &str, empty: bool, k: &Kit) -> El {
             .variant(IconButtonVariant::Submit)
             .label(follow.label())
             .help(format!("Click to {}, ⌘-click or ⌘Enter to {}", follow.name(), follow.other().name()))
-            .on_press_tx(|s: &mut Comet, tx| {
-                let alternate = s.cmd_held();
-                s.submit(alternate);
-                tx.focus(COMPOSER, false);
-            }),
+            .on_press_tx(send),
     )
     .key("follow-up")
 }
@@ -1904,5 +1909,75 @@ mod tests {
         assert!(s.sent().is_empty(), "the first press no longer counts");
         s.escape("t", false);
         assert_eq!(s.sent()[0]["type"], "session.interrupt");
+    }
+
+    mod stop_after_send {
+        use super::super::STOP_AFTER_SEND;
+        use crate::keyboard::tests::{message, sent, type_words, window};
+        use rune::{Key, KeyEvent, Mods, Runtime};
+        use serde_json::json;
+        use crate::shell::Comet;
+
+        const FRAME: f64 = 1.0 / 60.0;
+
+        /// A click, and one frame to draw what it changed. `settle` would run past the window.
+        fn quick_click(rt: &mut Runtime<Comet>, at: &str) {
+            let (x, y) = rt.find(at).unwrap_or_else(|| panic!("{at} shows"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(FRAME);
+        }
+
+        fn busy(rt: &mut Runtime<Comet>) {
+            rt.update(|s, tx| s.receive_in(message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "status", "busy": true } })), tx));
+            rt.frame(FRAME);
+        }
+
+        /// Runs frames until the window after a Send click has passed.
+        fn wait_out(rt: &mut Runtime<Comet>) {
+            for _ in 0..=(STOP_AFTER_SEND / FRAME).ceil() as usize {
+                rt.frame(FRAME);
+            }
+        }
+
+        #[test]
+        fn a_double_click_on_the_follow_up_button_does_not_stop_the_agent() {
+            let mut rt = window();
+            busy(&mut rt);
+            type_words(&mut rt, "and the tests");
+            quick_click(&mut rt, "follow-up");
+            quick_click(&mut rt, "stop");
+            assert!(sent(&rt, "session.interrupt").is_empty(), "the second click of a double click lands on Stop");
+            wait_out(&mut rt);
+            quick_click(&mut rt, "stop");
+            assert_eq!(sent(&rt, "session.interrupt").len(), 1, "a click on Stop after the window stops");
+        }
+
+        #[test]
+        fn a_double_click_on_send_does_not_stop_the_turn_it_starts() {
+            let mut rt = window();
+            type_words(&mut rt, "Fix it");
+            quick_click(&mut rt, "send");
+            // The core says the agent works as soon as it takes the message.
+            busy(&mut rt);
+            quick_click(&mut rt, "stop");
+            assert!(sent(&rt, "session.interrupt").is_empty());
+            wait_out(&mut rt);
+            quick_click(&mut rt, "stop");
+            assert_eq!(sent(&rt, "session.interrupt").len(), 1);
+        }
+
+        #[test]
+        fn escape_twice_stops_the_agent_right_after_a_send_click() {
+            let mut rt = window();
+            busy(&mut rt);
+            type_words(&mut rt, "and the tests");
+            quick_click(&mut rt, "follow-up");
+            for _ in 0..2 {
+                rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+                rt.frame(FRAME);
+            }
+            assert_eq!(sent(&rt, "session.interrupt").len(), 1);
+        }
     }
 }
