@@ -10,6 +10,19 @@ const NAMED_KINDS = 2
 /** What a folded turn keeps in view: errors, warnings, compactions, visuals, and permission requests still waiting for the user. */
 const staysOut = (item: ThreadItem) => item.type === "error" || (item.type === "notice" && item.warning) || item.type === "compaction" || item.type === "permission" || item.type === "visual"
 
+/**
+ * A short last reply keeps an earlier, longer answer in view, after T3 Code. A sign-off is short when it
+ * has at most this many characters, no heading, code or table, and fewer than two list items.
+ */
+const SIGN_OFF_LENGTH = 260
+/** An answer the sign-off keeps has at least this many characters, and this many times the sign-off's. */
+const ANSWER_LENGTH = 180
+const ANSWER_RATIO = 1.5
+/** The sign-off keeps the answer only when at most this many tool calls ran between them. */
+const TOOLS_BETWEEN = 4
+const STRUCTURE = /^#{1,6}\s+\S|^```|^\|.+\|\s*$/m
+const LIST_ITEM = /^\s*(?:[-*+]|\d+\.)\s+\S/gm
+
 /** A message that only asks the agent to compact, such as `/compact` or `/compact keep the plan`. */
 const COMPACT_COMMAND = /^\/compact(\s|$)/
 
@@ -20,6 +33,31 @@ const COMPACT_COMMAND = /^\/compact(\s|$)/
 const shown = (item: ThreadItem) => !(item.type === "question" || (item.type === "permission" && item.answered))
 
 const itemRow = (item: ThreadItem): ItemRow => ({ type: "item", id: item.id })
+
+/**
+ * The earlier answer a finished turn's short last reply keeps in view, if any: the turn's work in
+ * `body`, which ends with that reply. Thoughts and short notes between them do not count, and only a few
+ * tool calls may. T3 Code counts only its housekeeping tools. Comet counts any, since it has no such
+ * tools, and an agent often runs a command such as a push after it answers. Anything else between them
+ * means the sign-off is not what hid the answer.
+ */
+function answerBefore(body: readonly ThreadItem[]): ThreadItem | undefined {
+  const last = body.at(-1)
+  if (last?.type !== "text") return undefined
+  const signOff = last.text.trim()
+  if (signOff.length > SIGN_OFF_LENGTH || STRUCTURE.test(signOff) || (signOff.match(LIST_ITEM)?.length ?? 0) >= 2) return undefined
+  let tools = 0
+  for (let index = body.length - 2; index >= 0; index--) {
+    const item = body[index]!
+    if (item.type === "thinking") continue
+    if (item.type === "tool" && ++tools <= TOOLS_BETWEEN) continue
+    if (item.type !== "text") return undefined
+    const text = item.text.trim()
+    if (text.length < ANSWER_LENGTH) continue
+    return text.length >= signOff.length * ANSWER_RATIO ? item : undefined
+  }
+  return undefined
+}
 
 /** Items with each run of steps gathered into a group. Anything else, such as text or a request, ends a group. */
 function grouped(items: readonly ThreadItem[], live: boolean): (ItemRow | StepGroup)[] {
@@ -38,9 +76,9 @@ function grouped(items: readonly ThreadItem[], live: boolean): (ItemRow | StepGr
 /**
  * The thread as rows, after T3 Code. A running turn opens with a "Working for" head, and shows its work
  * as groups, with the last one live. A finished turn folds everything before its answer into one row.
- * Its answer is the text and the visuals it ends with. Errors, visuals and open permission requests stay
- * out of the fold. A turn is finished once another message follows
- * it, or once the tab stops working, so restored threads, which carry no live events, fold the same way.
+ * Its answer is the text and the visuals it ends with, and an earlier answer a short sign-off follows.
+ * Errors, visuals and open permission requests stay out of the fold. A turn is finished once another
+ * message follows it, or once the tab stops working, so restored threads, which carry no live events, fold the same way.
  */
 export function threadRows(items: readonly ThreadItem[], busy: boolean): ThreadRow[] {
   const out: ThreadRow[] = []
@@ -67,9 +105,11 @@ export function threadRows(items: readonly ThreadItem[], busy: boolean): ThreadR
     // The answer may end with a visual, or with text after one. All of it stays in view.
     let end = body.length
     while (end > 0 && (body[end - 1]!.type === "text" || body[end - 1]!.type === "visual")) end--
-    const work = body.slice(0, end).filter((item) => !staysOut(item))
+    const answer = answerBefore(body)
+    const inView = (item: ThreadItem) => item === answer || staysOut(item)
+    const work = body.slice(0, end).filter((item) => !inView(item))
     if (work.length) out.push({ type: "fold", id: `fold:${id}`, rows: grouped(work, false), ...(result ? { durationMs: result.durationMs } : {}), stopped: !!result?.stopped })
-    out.push(...body.slice(0, end).filter(staysOut).map(itemRow), ...body.slice(end).map(itemRow), ...summary)
+    out.push(...body.slice(0, end).filter(inView).map(itemRow), ...body.slice(end).map(itemRow), ...summary)
   }
   for (const item of items.filter(shown)) {
     if (item.type === "user") {

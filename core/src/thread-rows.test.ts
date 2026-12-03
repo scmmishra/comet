@@ -1,5 +1,5 @@
 import type { ThreadItem, ThreadRow } from "@comet/protocol"
-import { expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import type { StepKind } from "@comet/protocol"
 import { thought as thoughtStep, tool as toolStep } from "./agents/steps"
 import { ThreadRows, threadRows } from "./thread-rows"
@@ -182,4 +182,41 @@ test("sums a group by its two most important kinds, counting files once and thou
   expect(summaryOf(did("read", "a.ts"), did("command", "ls"), did("command", "pwd"))).toBe("Read a file and ran 2 commands")
   expect(summaryOf(did("search", "x"), did("read", "a.ts"), did("command", "ls"), did("web", "u"))).toBe("Read a file, ran a command, and performed 2 other actions")
   expect(summaryOf(thought("t1"), thought("t2"))).toBe("Thought (×2)")
+})
+
+describe("a short sign-off after an answer", () => {
+  const answer = "Closed #25391, #24213 and #16016 as fixed, plus #16252 since it no longer occurs, each with a comment that says why. #25623 was already closed, and #25632 now has main merged in at 0a511f7."
+  const said = (id: string, body: string): ThreadItem => ({ type: "text", id, text: body, done: true })
+  const done: ThreadItem = { type: "result", id: "r", durationMs: 1, isError: false }
+  const turn = (...items: ThreadItem[]) => laidOut([user("u1"), tool("a"), ...items, said("end", "Pushed."), done], false)
+
+  test("keeps the answer in view, above the sign-off, with the work around it folded", () => {
+    const items = [user("u1"), tool("a"), said("answer", answer), tool("push"), said("end", "Pushed."), done]
+    const rows = threadRows(items, false)
+    expect(rows.slice(1)).toEqual([
+      { type: "fold", id: "fold:u1", rows: [{ type: "group", id: "group:a", steps: ["a", "push"], live: false, summary: "Ran 2 commands" }], durationMs: 1, stopped: false },
+      { type: "item", id: "answer" },
+      { type: "item", id: "end" },
+    ])
+    // Thoughts and short notes between them do not count.
+    expect(turn(said("answer", answer), thought("t"), tool("b"), said("note", "The push is up."), tool("c"))).toEqual(["user", "fold", "text", "text"])
+  })
+
+  test("folds the answer as before when the sign-off is not what hid it", () => {
+    const cases: Record<string, ThreadItem[]> = {
+      "too many tools ran in between": [said("answer", answer), tool("b"), tool("c"), tool("d"), tool("e"), tool("f")],
+      "the answer is short": [said("answer", "I found the bug in the login form and fixed it."), tool("b")],
+      "something else came between": [said("answer", answer), { type: "notice", id: "n", text: "Switched model", warning: false }, tool("b")],
+    }
+    for (const [name, items] of Object.entries(cases)) expect(turn(...items), name).toEqual(["user", "fold", "text"])
+  })
+
+  test("keeps nothing more when the last reply is long or structured, or ends with a visual", () => {
+    const visual: ThreadItem = { type: "visual", id: "v", parts: [{ type: "actions", options: ["Go on"] }] }
+    const last = (...end: ThreadItem[]) => laidOut([user("u1"), said("answer", answer), tool("b"), ...end, done], false)
+    expect(last(said("end", `### Done\n\nPushed.`))).toEqual(["user", "fold", "text"])
+    expect(last(said("end", "- one\n- two"))).toEqual(["user", "fold", "text"])
+    expect(last(said("end", "Pushed. ".repeat(40)))).toEqual(["user", "fold", "text"])
+    expect(last(said("end", "Pushed."), visual)).toEqual(["user", "fold", "text", "visual"])
+  })
 })
