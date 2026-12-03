@@ -41,6 +41,7 @@ test("lists the configured servers as pending, then as Codex reports them, with 
   const published: (McpServer[] | null)[] = []
   await servers.read("/code/web", (list) => void published.push(list))
   expect(codex.sent("config/read")).toEqual([{ cwd: "/code/web", includeLayers: true }])
+  expect(codex.sent("mcpServerStatus/list")).toEqual([{ detail: "toolsAndAuthOnly" }, { detail: "toolsAndAuthOnly", cursor: "2" }])
   expect(published[0]!.map((server) => [server.name, server.status])).toEqual([["github", "pending"], ["sentry", "disabled"], ["db", "pending"]])
   expect(published[1]).toEqual([
     { name: "github", status: "connected", scope: "user", ownProject: false, target: "npx github-mcp", tools: 2, toggleable: true },
@@ -55,15 +56,31 @@ test("shows a failed server's error, and one that needs a sign-in", async () => 
   const { codex, mcp: servers } = mcp()
   codex.answer("mcpServerStatus/list", {
     data: [
-      { name: "github", tools: {}, toolsError: "MCP startup failed", authStatus: "unsupported" },
+      { name: "github", tools: { a: {} }, toolsError: "MCP startup failed", authStatus: "unsupported" },
       { name: "db", tools: {}, toolsError: null, authStatus: "notLoggedIn" },
     ],
     nextCursor: null,
   })
   let last: McpServer[] | null = null
   await servers.read("/code/web", (list) => void (last = list))
-  expect(last!.find((server) => server.name === "github")).toMatchObject({ status: "failed", error: "MCP startup failed" })
+  expect(last!.find((server) => server.name === "github")).toMatchObject({ status: "failed", error: "MCP startup failed", tools: 0 })
   expect(last!.find((server) => server.name === "db")).toMatchObject({ status: "needs-auth" })
+})
+
+test("names the layer that sets a server, past layers that set none, and no layer for a server none sets", async () => {
+  const { codex, mcp: servers } = mcp()
+  const github = { command: "npx", args: ["github-mcp"] }
+  codex.answer("config/read", {
+    config: { mcp_servers: { github, managed: { command: "managed-mcp" } } },
+    layers: [{ name: { type: "system" }, config: null, disabledReason: null }, { name: { type: "project" }, config: {}, disabledReason: null }, { ...USER, config: { mcp_servers: { github } } }],
+  })
+  codex.answer("mcpServerStatus/list", { data: [], nextCursor: null })
+  let last: McpServer[] | null = null
+  await servers.read("/code/web", (list) => void (last = list))
+  expect(last!.map((server) => [server.name, server.scope, server.toggleable])).toEqual([
+    ["github", "user", true],
+    ["managed", undefined, false],
+  ])
 })
 
 test("publishes null when Codex cannot be asked", async () => {
@@ -89,6 +106,6 @@ test("turns a server of the user's config off, reloads the servers and reads the
 test("refuses to turn off a server the user's config does not set, since Codex writes only that file", async () => {
   const { codex, mcp: servers } = mcp()
   await expect(servers.toggle("/code/web", "db", false, () => undefined)).rejects.toThrow("~/.codex/config.toml")
-  await expect(servers.toggle("/code/web", "codex_apps", false, () => undefined)).rejects.toThrow()
+  await expect(servers.toggle("/code/web", "codex_apps", false, () => undefined)).rejects.toThrow("~/.codex/config.toml")
   expect(codex.sent("config/value/write")).toEqual([])
 })

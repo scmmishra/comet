@@ -102,4 +102,6 @@ test("rewinds to before a message's turn, and leaves a thread rewound to its fir
   expect(codex.sent("thread/revert")).toEqual([{ threadId: THREAD, beforeTurnId: "turn-3" }])
   expect(codex.sent("thread/unsubscribe")).toEqual([{ threadId: THREAD }])
   expect(await threads.rewind!(DIR, THREAD, "nope").catch((error: Error) => error.message)).toBe("Codex has no such message in the thread.")
+  // Only the user's messages open a turn, so an agent message's id finds none.
+  expect(await threads.rewind!(DIR, THREAD, "msg_1").catch((error: Error) => error.message)).toBe("Codex has no such message in the thread.")
 })

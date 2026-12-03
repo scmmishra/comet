@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mayStayOpen, threadItems, unfinishedItems } from "./items"
+import { changedPaths, mayStayOpen, threadItems, unfinishedItems } from "./items"
 
 const DIR = "/p"
 
@@ -20,7 +20,56 @@ test("draws a show call as its visual, and one Comet cannot draw as a failed cal
   expect(threadItems(DIR, call, true)).toEqual([visual])
   const wrong = { ...call, status: "failed", arguments: { title: "Next", parts: [] }, result: null, error: { message: "`parts` needs at least one part." } } as const
   expect(threadItems(DIR, wrong, true)).toEqual([{ type: "tool", id: "m1", name: "comet.show", summary: "Next", result: { output: "`parts` needs at least one part.", isError: true }, kind: "other", label: "Tried to show Next" }])
-  expect(threadItems(DIR, { ...call, server: "github" }, true)[0]).toMatchObject({ type: "tool", name: "github.show" })
+  expect(threadItems(DIR, { ...call, server: "github" }, true)[0]).toMatchObject({ type: "tool", name: "github.show", label: `github.show ${JSON.stringify(call.arguments)}` })
+})
+
+test("stamps an agent's text only once it is done", () => {
+  const message = { type: "agentMessage", id: "a1", text: "Hi" } as const
+  expect(threadItems(DIR, message, true, 1790295409000)).toEqual([{ type: "text", id: "a1", text: "Hi", done: true, at: 1790295409000 }])
+  expect(threadItems(DIR, message, false, 1790295409000)[0]).not.toHaveProperty("at")
+  expect(threadItems(DIR, message, true)[0]).not.toHaveProperty("at")
+})
+
+test("shows reasoning by its summary, else by its full text", () => {
+  expect(threadItems(DIR, { type: "reasoning", id: "r1", summary: ["Plan", "Act"], content: ["Long thought"] }, true)).toEqual([{ type: "thinking", id: "r1", text: "Plan\n\nAct", kind: "thought", label: "Plan Act" }])
+  expect(threadItems(DIR, { type: "reasoning", id: "r1", summary: [], content: ["Long thought"] }, true)[0]).toMatchObject({ text: "Long thought" })
+})
+
+test("shows each file of a patch by its path in the project, and whether it applied", () => {
+  const patch = {
+    type: "fileChange",
+    id: "p1",
+    status: "completed",
+    changes: [
+      { path: "/p/new.ts", kind: { type: "add" }, diff: "one\n" },
+      { path: "/p/old.ts", kind: { type: "delete" }, diff: "gone\n" },
+      { path: "/elsewhere/a.ts", kind: { type: "update", move_path: null }, diff: "@@ -1 +1 @@\n-a\n+b\n" },
+    ],
+  } as const
+  expect(threadItems(DIR, patch, true)).toEqual([
+    { type: "tool", id: "p1:0", name: "Edit", summary: "new.ts", file: "new.ts", edits: [{ before: "", after: "one\n" }], result: { output: "", isError: false }, kind: "edit", label: "Wrote new.ts" },
+    { type: "tool", id: "p1:1", name: "Edit", summary: "old.ts", file: "old.ts", edits: [{ before: "gone\n", after: "" }], result: { output: "", isError: false }, kind: "edit", label: "Deleted old.ts" },
+    { type: "tool", id: "p1:2", name: "Edit", summary: "/elsewhere/a.ts", file: "/elsewhere/a.ts", edits: [{ before: "a", after: "b" }], result: { output: "", isError: false }, kind: "edit", label: "Edited /elsewhere/a.ts" },
+  ])
+  expect(threadItems(DIR, { ...patch, status: "declined" }, true).map((found) => found.type === "tool" && found.result)).toEqual([{ output: "", isError: true }, { output: "", isError: true }, { output: "", isError: true }])
+  expect(threadItems(DIR, { ...patch, status: "inProgress" }, false).filter((found) => "result" in found)).toEqual([])
+  expect(changedPaths(DIR, patch.changes)).toEqual(["new.ts", "old.ts", "/elsewhere/a.ts"])
+})
+
+test("summarizes a call's arguments, cut when long, and shows a result's parts that are not text by type", () => {
+  const call = { type: "mcpToolCall", id: "m1", server: "github", tool: "search", status: "completed", arguments: null, result: { content: [] }, error: null } as const
+  expect(threadItems(DIR, call, true)[0]).toMatchObject({ summary: "", label: "github.search" })
+  expect(threadItems(DIR, { ...call, arguments: undefined }, true)[0]).toMatchObject({ summary: "" })
+  // Quotes and braces take 8 characters, so `q` is exactly 200 long.
+  const fits = { q: "x".repeat(192) }
+  expect(threadItems(DIR, { ...call, arguments: fits }, true)[0]).toMatchObject({ summary: JSON.stringify(fits) })
+  const summary = threadItems(DIR, { ...call, arguments: { q: "x".repeat(193) } }, true)[0]
+  expect(summary).toMatchObject({ summary: `{"q":"${"x".repeat(193)}…` })
+  expect(summary?.type === "tool" && summary.summary.length).toBe(200)
+  const parts = [null, { text: "no type" }, { type: "text" }, { type: "text", text: 5 }]
+  expect(threadItems(DIR, { ...call, result: { content: parts } }, true)[0]).toMatchObject({ result: { output: "[content]\n[content]\n[text]\n[text]", isError: false } })
+  // A failed call may come with neither a result nor an error.
+  expect(threadItems(DIR, { ...call, status: "failed", result: null }, true)[0]).toMatchObject({ result: { output: "", isError: true } })
 })
 
 test("shows another MCP server's call by server and tool, with its text result or its error", () => {
@@ -38,6 +87,7 @@ test("shows a web search by its query, and a compaction while it runs and once d
   expect(threadItems(DIR, { type: "webSearch", id: "w1", query: "bun 1.4 release" }, true)).toEqual([
     { type: "tool", id: "w1", name: "WebSearch", summary: "bun 1.4 release", result: { output: "", isError: false }, kind: "web", label: "Searched the web for bun 1.4 release" },
   ])
+  expect(threadItems(DIR, { type: "webSearch", id: "w1", query: "bun 1.4 release" }, false)[0]).not.toHaveProperty("result")
   expect(threadItems(DIR, { type: "contextCompaction", id: "c1" }, false)).toEqual([{ type: "compaction", id: "c1", status: "running" }])
   expect(threadItems(DIR, { type: "contextCompaction", id: "c1" }, true)).toEqual([{ type: "compaction", id: "c1", status: "done" }])
 })
@@ -50,10 +100,15 @@ test("shows an image Codex generates by its prompt, with where Codex saved it or
   })
   expect(threadItems(DIR, { ...image, status: "failed", failure: { type: "usageLimitExceeded" } }, true)[0]).toMatchObject({ result: { output: "The image generation limit is used up.", isError: true } })
   expect(threadItems(DIR, { ...image, revisedPrompt: null }, false)[0]).toMatchObject({ summary: "", label: "Generated an image" })
+  expect(threadItems(DIR, { ...image, status: "failed" }, true)[0]).toMatchObject({ result: { output: "Codex could not generate the image.", isError: true } })
+  expect(threadItems(DIR, { ...image, status: "completed", failure: { type: "contentPolicy" } }, true)[0]).toMatchObject({ result: { output: "Codex could not generate the image.", isError: true } })
 })
 
 test("shows an agent Codex starts, and leaves out its other agent calls and the user's messages", () => {
-  expect(threadItems(DIR, { type: "subAgentActivity", id: "s1", kind: "started", agentThreadId: "t", agentPath: "/root/say_hello" }, true)[0]).toMatchObject({ label: "Started an agent: say_hello" })
+  expect(threadItems(DIR, { type: "subAgentActivity", id: "s1", kind: "started", agentThreadId: "t", agentPath: "/root/say_hello" }, true)[0]).toMatchObject({ label: "Started an agent: say_hello", result: { isError: false } })
+  const spawn = { type: "collabAgentToolCall", id: "c2", tool: "spawnAgent", status: "completed", receiverThreadIds: [], prompt: "Review the diff\nCarefully" } as const
+  expect(threadItems(DIR, spawn, true)).toEqual([{ type: "tool", id: "c2", name: "Agent", summary: "Review the diff", result: { output: "", isError: false }, kind: "other", label: "Started an agent: Review the diff" }])
+  expect(threadItems(DIR, { ...spawn, status: "failed", prompt: null }, true)[0]).toMatchObject({ summary: "", label: "Started an agent:", result: { isError: true } })
   expect(threadItems(DIR, { type: "subAgentActivity", id: "s2", kind: "completed", agentThreadId: "t", agentPath: "/root/say_hello" }, true)).toEqual([])
   expect(threadItems(DIR, { type: "collabAgentToolCall", id: "c1", tool: "wait", status: "completed", receiverThreadIds: [], prompt: null }, true)).toEqual([])
   expect(threadItems(DIR, { type: "userMessage", id: "u1", clientId: null, content: [] }, true)).toEqual([])
@@ -64,6 +119,28 @@ test("marks a declined command as failed, and cuts long output", () => {
   const [found] = threadItems(DIR, command, true)
   expect(found).toMatchObject({ label: "Failed rm", result: { isError: true } })
   expect(found?.type === "tool" && found.result?.output.length).toBe(4002)
+})
+
+test("marks a command failed by its status or its exit code, and shows one still running with no result", () => {
+  const command = { type: "commandExecution", id: "e1", command: "npm test", status: "completed", aggregatedOutput: "ok", exitCode: 0 } as const
+  const result = (item: object) => threadItems(DIR, { ...command, ...item }, true)[0]
+  expect(result({})).toMatchObject({ label: "Ran npm", result: { output: "ok", isError: false } })
+  expect(result({ exitCode: null })).toMatchObject({ result: { isError: false } })
+  expect(result({ exitCode: 1 })).toMatchObject({ label: "Failed npm", result: { isError: true } })
+  expect(result({ status: "failed" })).toMatchObject({ label: "Failed npm", result: { isError: true } })
+  expect(result({ aggregatedOutput: null })).toMatchObject({ result: { output: "" } })
+  const running = threadItems(DIR, { ...command, status: "inProgress", exitCode: null }, false)[0]
+  expect(running).toMatchObject({ label: "Running npm" })
+  expect(running).not.toHaveProperty("result")
+})
+
+test("shows an open command as stopped when the user stopped its turn, else as failed", () => {
+  const command = { type: "commandExecution", id: "e1", command: "npm run dev", status: "inProgress", aggregatedOutput: "listening", exitCode: null } as const
+  expect(unfinishedItems(DIR, command, "interrupted")).toEqual([
+    { type: "tool", id: "e1", name: "Bash", summary: "npm run dev", result: { output: "The tool call did not finish.", isError: true, stopped: true }, kind: "command", label: "Stopped npm" },
+  ])
+  expect(unfinishedItems(DIR, command, "failed")[0]).toMatchObject({ label: "Failed npm", result: { output: "The tool call did not finish.", isError: true } })
+  expect(unfinishedItems(DIR, command, "failed")[0]).not.toHaveProperty("result.stopped")
 })
 
 test("shows an open web search as one that did not finish, with its turn's end deciding whether it is an error", () => {
@@ -80,5 +157,6 @@ test("shows an open compaction as stopped, or failed when the turn failed", () =
   expect(unfinishedItems(DIR, compaction, "interrupted")).toEqual([{ type: "compaction", id: "c1", status: "stopped" }])
   expect(unfinishedItems(DIR, compaction, "failed")).toEqual([{ type: "compaction", id: "c1", status: "failed" }])
   expect(mayStayOpen(compaction)).toBe(true)
+  expect(mayStayOpen({ type: "webSearch", id: "w1", query: "bun" })).toBe(true)
   expect(mayStayOpen({ type: "agentMessage", id: "a1", text: "" })).toBe(false)
 })

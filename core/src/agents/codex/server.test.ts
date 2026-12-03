@@ -37,6 +37,46 @@ test("sends a thread's messages to its owner, and the rest to listeners", async 
   expect(heard).toHaveLength(2)
 })
 
+test("routes Codex's older approvals by their conversation, and refuses a request about no thread", async () => {
+  const codex = fakeAppServer()
+  const server = new AppServer(codex.launch)
+  await server.version()
+  server.own("t1", { notify: () => {}, request: (method) => Promise.resolve({ method }), lost: () => {} })
+  codex.ask(0, "execCommandApproval", { conversationId: "t1", callId: "c1" })
+  codex.ask(1, "item/tool/requestUserInput", undefined as never)
+  await until(() => codex.reply(0) !== undefined && codex.reply(1) !== undefined)
+  expect(codex.reply(0)).toEqual({ id: 0, result: { method: "execCommandApproval" } })
+  expect(codex.reply(1)).toEqual({ id: 1, error: { code: -32601, message: "Comet does not handle that request." } })
+})
+
+test("passes a notification with no params to its listeners, and stops once a listener is released", async () => {
+  const codex = fakeAppServer()
+  const server = new AppServer(codex.launch)
+  await server.version()
+  let heard = 0
+  const off = server.on("skills/changed", () => void heard++)
+  codex.notify("skills/changed", undefined as never)
+  await until(() => heard === 1)
+  off()
+  codex.notify("skills/changed", {})
+  await Bun.sleep(20)
+  expect(heard).toBe(1)
+})
+
+test("keeps a thread with the owner that claimed it last, when an earlier owner releases it", async () => {
+  const codex = fakeAppServer()
+  const server = new AppServer(codex.launch)
+  await server.version()
+  const heard: string[] = []
+  const owner = (name: string) => ({ notify: () => void heard.push(name), request: () => undefined, lost: () => {} })
+  const releaseFirst = server.own("t1", owner("first"))
+  server.own("t1", owner("second"))
+  releaseFirst()
+  codex.notify("turn/started", { threadId: "t1", turn: { id: "u1" } })
+  await until(() => heard.length > 0)
+  expect(heard).toEqual(["second"])
+})
+
 test("tells each owner once the app-server ends, and starts a new one on the next request", async () => {
   const codex = fakeAppServer()
   const server = new AppServer(codex.launch)
@@ -50,6 +90,25 @@ test("tells each owner once the app-server ends, and starts a new one on the nex
   expect(lost).toEqual(["The agent's process ended."])
   await server.version()
   expect(codex.launches).toBe(2)
+})
+
+test("tells each owner when Comet closes the app-server, and starts a new one on the next request", async () => {
+  const codex = fakeAppServer()
+  const server = new AppServer(codex.launch)
+  server.close()
+  await server.version()
+  const lost: string[] = []
+  server.own("t1", { notify: () => {}, request: () => undefined, lost: (error: Error) => void lost.push(error.message) })
+  server.close()
+  expect(lost).toEqual(["The connection was closed."])
+  await server.version()
+  expect(codex.launches).toBe(2)
+})
+
+test("runs a Codex whose user agent names no version", async () => {
+  const codex = fakeAppServer()
+  codex.answer("initialize", { userAgent: "" })
+  expect(await new AppServer(codex.launch).version()).toBeUndefined()
 })
 
 test("closes an app-server that never answers initialize after 30 seconds, and starts a new one on the next request", async () => {
