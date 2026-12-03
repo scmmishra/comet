@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { commandLabel, cutOutput, thought, tool } from "./steps"
+import { commandLabel, cutOutput, relativeTo, thought, tool, unfinishedResult } from "./steps"
 
 const done = { output: "", isError: false }
 
@@ -8,6 +8,12 @@ test("labels a thought by its heading or first sentence, and a thought with no t
   expect(thought("t", "The user wants a fold. It should match T3.").label).toBe("The user wants a fold.")
   expect(thought("t", "No sentence end here").label).toBe("No sentence end here")
   expect(thought("t").label).toBe("Thought")
+})
+
+test("keeps a thought's text trimmed, and no text for a blank thought", () => {
+  expect(thought("t", "  Checking.  ")).toEqual({ type: "thinking", id: "t", text: "Checking.", kind: "thought", label: "Checking." })
+  // A blank thought has no text key at all, so the thread draws no empty body.
+  expect(thought("t", "  \n ")).toStrictEqual({ type: "thinking", id: "t", kind: "thought", label: "Thought" })
 })
 
 test("labels a command by the program it runs, past setup, variables and wrappers", () => {
@@ -21,6 +27,19 @@ test("says whether a command is running, ran or failed", () => {
   expect(commandLabel("npm test", undefined)).toBe("Running npm")
   expect(commandLabel("npm test", done)).toBe("Ran npm")
   expect(commandLabel("npm test", { output: "1 failed", isError: true })).toBe("Failed npm")
+  expect(commandLabel("npm test", unfinishedResult("stopped"))).toBe("Stopped npm")
+  expect(commandLabel("npm test", unfinishedResult("failed"))).toBe("Failed npm")
+})
+
+test("ends a tool call its turn left unfinished as stopped or failed", () => {
+  expect(unfinishedResult("stopped")).toStrictEqual({ output: "The tool call did not finish.", isError: true, stopped: true })
+  expect(unfinishedResult("failed")).toStrictEqual({ output: "The tool call did not finish.", isError: true })
+})
+
+test("shows a path inside the project relative to it, and any other path whole", () => {
+  expect(relativeTo("/work/app", "/work/app/src/a.ts")).toBe("src/a.ts")
+  expect(relativeTo("/work/app", "/work/apple/a.ts")).toBe("/work/apple/a.ts")
+  expect(relativeTo("/work/app", "/etc/hosts")).toBe("/etc/hosts")
 })
 
 test("keeps every label to one line", () => {
@@ -31,6 +50,7 @@ test("cuts long tool output between whole characters, so the message that carrie
   const output = cutOutput(`${"a".repeat(3999)}${"😀".repeat(10)}`)
   expect(output).toBe(`${"a".repeat(3999)}\n…`)
   expect(JSON.stringify(output)).not.toMatch(/\\ud[89a-f][0-9a-f]{2}/i)
+  expect(cutOutput("a".repeat(4000))).toBe("a".repeat(4000))
 })
 
 test.each([
@@ -44,6 +64,9 @@ test.each([
   ["working\r       \r\n  \n", "working\n  \n"],
   ["no codes, 😀 [31m", "no codes, 😀 [31m"],
   ["", ""],
+  // An output that ends inside a code it never finishes loses only the code's start.
+  ["cut off \x1b[31", "cut off [31"],
+  ["cut off \x1b]0;a title", "cut off ]0;a title"],
 ])("shows the tool output %j as plain text", (output, plain) => {
   expect(cutOutput(output)).toBe(plain)
 })
@@ -108,6 +131,7 @@ test.each([
   ["grep -E 'a|b' x", "grep"],
   ["cat <<'EOF'\n# heading\nFOO=1\nEOF", "cat"],
   ["./run.sh", "run.sh"],
+  ["toString x", "toString"],
 ])("labels %s as before, when there is nothing to skip or nothing is left", (command, program) => {
   expect(commandLabel(command, done)).toBe(`Ran ${program}`)
 })

@@ -62,15 +62,80 @@ test("passes on the peer's notifications, and answers its requests, even ones th
   expect(written[1]).toEqual({ id: "a", result: { decision: "accept" } })
 })
 
+test("answers a request whose handler fails without a code with JSON-RPC's internal error", async () => {
+  const { transport, written, say } = peer()
+  new JsonRpc(
+    transport,
+    {
+      ...noHandlers,
+      request: (method) => {
+        throw method === "plain" ? new Error("Broke.") : new RpcError("No code.")
+      },
+    },
+    { versioned: false },
+  )
+  say({ id: 1, method: "plain" })
+  say({ id: 2, method: "rpc" })
+  await until(() => written.length === 2)
+  expect(written).toEqual([
+    { id: 1, error: { code: -32603, message: "Broke." } },
+    { id: 2, error: { code: -32603, message: "No code." } },
+  ])
+})
+
 test("hands a line that is not JSON to the caller and reads on", async () => {
   const { transport, say } = peer()
   const stray: string[] = []
   const rpc = new JsonRpc(transport, noHandlers, { versioned: true, stray: (line) => void stray.push(line) })
   const asked = rpc.request("session/new")
   say("Open the following link to authenticate: https://example.com")
+  // A blank line is no message, and nothing to report.
+  say("  ")
   say({ jsonrpc: "2.0", id: 1, result: { sessionId: "s1" } })
   expect(await asked).toEqual({ sessionId: "s1" })
   expect(stray).toEqual(["Open the following link to authenticate: https://example.com"])
+})
+
+test("reads on past a line that is not JSON when no one listens for one, and past an answer to no request", async () => {
+  const { transport, say } = peer()
+  const closed: string[] = []
+  const rpc = new JsonRpc(transport, { ...noHandlers, closed: (error) => void closed.push(error.message) }, { versioned: false })
+  const asked = rpc.request("thread/start")
+  say("Starting up")
+  say({ id: 99, result: {} })
+  say({ id: 1, result: { threadId: "t1" } })
+  expect(await asked).toEqual({ threadId: "t1" })
+  expect(closed).toEqual([])
+})
+
+test("a close fails every waiting request, hangs up on the peer, says so once, and sends nothing more", async () => {
+  const { transport, written } = peer()
+  const closed: string[] = []
+  let hungUp = false
+  const rpc = new JsonRpc({ ...transport, close: () => ((hungUp = true), transport.close()) }, { ...noHandlers, closed: (error) => void closed.push(error.message) }, { versioned: false })
+  const waiting = rpc.request("turn/start").catch((error: Error) => error.message)
+  rpc.close()
+  expect(await waiting).toBe("The connection was closed.")
+  expect(hungUp).toBe(true)
+  rpc.notify("turn/interrupt")
+  await Bun.sleep(0)
+  expect(closed).toEqual(["The connection was closed."])
+  expect(written).toEqual([{ id: 1, method: "turn/start" }])
+})
+
+test("ends with an error when the peer's lines fail with something that is not one", async () => {
+  const closed: unknown[] = []
+  const transport = {
+    lines: (async function* () {
+      throw "stdout broke"
+    })(),
+    write: () => {},
+    close: () => {},
+  }
+  new JsonRpc(transport, { ...noHandlers, closed: (error) => void closed.push(error) }, { versioned: false })
+  await until(() => closed.length === 1)
+  expect(closed[0]).toBeInstanceOf(Error)
+  expect((closed[0] as Error).message).toBe("stdout broke")
 })
 
 test("fails every waiting request once the peer is gone, and says so once", async () => {

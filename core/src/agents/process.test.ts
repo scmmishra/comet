@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test"
-import { explainEnd, lines, run } from "./process"
+import { realpathSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { explainEnd, lines, run, type Spawned } from "./process"
 import { JsonRpc } from "./json-rpc"
 
 test("splits a byte stream into lines across chunks, and keeps a last line with no newline", async () => {
@@ -12,6 +14,28 @@ test("splits a byte stream into lines across chunks, and keeps a last line with 
   const found: string[] = []
   for await (const line of lines(stream)) found.push(line)
   expect(found).toEqual(['{"a":1}', '{"b":2}', '{"c":3}'])
+})
+
+test("keeps a character whose bytes span two chunks, and an empty line", async () => {
+  const bytes = new TextEncoder().encode("\nCafé\n")
+  // "é" is two bytes, and the split falls between them.
+  const split = bytes.indexOf(0xc3) + 1
+  const stream = (async function* () {
+    yield bytes.slice(0, split)
+    yield bytes.slice(split)
+  })()
+  const found: string[] = []
+  for await (const line of lines(stream)) found.push(line)
+  expect(found).toEqual(["", "Café"])
+})
+
+test("writes each line to the program's stdin, in the folder it is given", async () => {
+  const dir = realpathSync(tmpdir())
+  const program = run(["/bin/sh", "-c", "pwd; read line; echo \"got $line\""], { cwd: dir })
+  program.write("hello")
+  const found: string[] = []
+  for await (const line of program.lines) found.push(line)
+  expect(found).toEqual([dir, "got hello"])
 })
 
 /** Resolves with the exit code, or with "running" if the program has not exited within `ms`. */
@@ -71,6 +95,38 @@ test("the error names the signal that ended the program, and keeps only the last
   expect(await failureOf(["/bin/sh", "-c", `printf '${noise}\\n' >&2; kill -9 $$`])).toBe("Codex was ended by SIGKILL.\n\nline 8\nline 9\nline 10\nline 11\nline 12")
   const long = await failureOf(["/bin/sh", "-c", "head -c 3000 /dev/zero | tr '\\0' x >&2; exit 1"])
   expect(long).toMatch(/^Codex exited with code 1\.\n\n…x{500}$/)
+  // Stderr of exactly the limit shows whole.
+  const limit = await failureOf(["/bin/sh", "-c", "head -c 500 /dev/zero | tr '\\0' x >&2; exit 1"])
+  expect(limit).toMatch(/^Codex exited with code 1\.\n\nx{500}$/)
+})
+
+/** A program that runs until `exit`, whose stdin fails each write with `failure`. */
+function brokenStdin(failure: Error & { code?: string }) {
+  const exit = Promise.withResolvers<number>()
+  const program: Spawned = {
+    lines: (async function* () {})(),
+    write: () => {
+      throw failure
+    },
+    close: () => {},
+    stderr: () => "",
+    onStderrLine: () => {},
+    exited: exit.promise,
+    drained: Promise.resolve(),
+    signal: () => null,
+  }
+  return { program: explainEnd(program, "Codex"), exit: (code: number) => exit.resolve(code) }
+}
+
+test("drops a write that fails with EPIPE, and reports any other write that fails while the program runs", async () => {
+  const epipe = brokenStdin(Object.assign(new Error("Broken pipe"), { code: "EPIPE" }))
+  expect(() => epipe.program.write("{}")).not.toThrow()
+  const full = brokenStdin(new Error("The pipe is full."))
+  expect(() => full.program.write("{}")).toThrow("The pipe is full.")
+  // Once the program has ended, its end reports what went wrong.
+  full.exit(1)
+  await Bun.sleep(0)
+  expect(() => full.program.write("{}")).not.toThrow()
 })
 
 test("a program that exits with nothing on stderr gives only how it exited", async () => {
