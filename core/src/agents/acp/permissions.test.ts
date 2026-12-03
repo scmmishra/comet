@@ -19,6 +19,13 @@ test("shows a command's request with the command, and offers the session when th
   expect(edit).toMatchObject({ kind: "file-change", detail: "/repo/a.ts", allowSession: false })
 })
 
+test("names a request with no title or command by what it can, and still shows it", () => {
+  const untitled = { ...request, toolCall: { toolCallId: "t3", kind: "fetch" as const } }
+  expect(permissionItem(untitled, acpToolReader)).toMatchObject({ tool: "Run a tool", kind: "permission", detail: "Run a tool" })
+  const noPlace = { ...request, toolCall: { toolCallId: "t4", title: "Edit", kind: "edit" as const, locations: [] } }
+  expect(permissionItem(noPlace, acpToolReader)).toMatchObject({ tool: "Edit", kind: "file-change", detail: "Edit" })
+})
+
 test("answers with the option of each answer's kind", () => {
   const picked = (answer: Parameters<typeof permissionResponse>[1]) => permissionResponse(request, answer)
   expect(picked("allow")).toEqual({ outcome: { outcome: "selected", optionId: "once" } })
@@ -45,4 +52,10 @@ test("asks a question with the request's options, and answers with the one chose
   })
   expect(questionResponse(asked, { "Which database?": "SQLite" })).toEqual({ outcome: { outcome: "selected", optionId: "b" } })
   expect(questionResponse(asked, undefined)).toEqual(CANCELLED)
+})
+
+test("asks a question with no title as a choice, and answers by that text", () => {
+  const asked: PermissionRequest = { sessionId: "s1", toolCall: { toolCallId: "interaction_2" }, options: [{ optionId: "a", name: "Yes", kind: "allow_once" }] }
+  expect(questionItem(asked).questions[0]?.question).toBe("Choose an option.")
+  expect(questionResponse(asked, { "Choose an option.": "Yes" })).toEqual({ outcome: { outcome: "selected", optionId: "a" } })
 })
