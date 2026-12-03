@@ -31,3 +31,14 @@ test("finds a skill's SKILL.md or a command's file in the project, the user's fo
   ], root)
   expect(found.map((one) => one.path)).toEqual([undefined, review, pdf, component, figma, undefined])
 })
+
+test("gives Claude Code's own command no file, and finds a plugin's skill named without its plugin", () => {
+  const base = mkdtempSync(join(tmpdir(), "comet-skill-files-"))
+  const [project, root] = [join(base, "web"), join(base, "claude")]
+  file(join(root, "commands", "help.md"))
+  const figma = file(join(base, "plugin-figma", "commands", "figma-use.md"))
+  // A plugin listed with no install is skipped, and the others still list.
+  file(join(root, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { "broken@official": [], "figma@official": [{ installPath: join(base, "plugin-figma") }] } }))
+  const found = withFiles(project, [skill("help", "Claude Code", { builtin: true }), skill("figma-use", "Plugin: figma"), skill("linear:triage", "Plugin: linear")], root)
+  expect(found.map((one) => one.path)).toEqual([undefined, figma, undefined])
+})

@@ -16,3 +16,11 @@ test("sorts Claude Code's tools into the kinds a group counts", () => {
   const kind = (name: string) => toolStep({ type: "tool", id: name, name, summary: "x" }).kind
   expect(["Read", "Bash", "Edit", "Grep", "WebFetch", "mcp__github__search"].map(kind)).toEqual(["read", "command", "edit", "search", "web", "other"])
 })
+
+test("labels a question, a call of Comet's own tool, and another MCP tool", () => {
+  expect(label("AskUserQuestion", "Which branch?", {})).toBe("Asking a question")
+  expect(label("AskUserQuestion", "Which branch?")).toBe("Asked a question")
+  expect(label("mcp__comet__list_agents", "", {})).toBe("Listing the agents")
+  expect(label("mcp__comet__list_agents", "")).toBe("Listed the agents")
+  expect(label("mcp__github__search", "issues")).toBe("mcp__github__search issues")
+})

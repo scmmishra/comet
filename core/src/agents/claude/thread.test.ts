@@ -313,3 +313,169 @@ test("takes out the refused reply a fallback notice names when no reply named it
   const events = mapper.map(sdk({ type: "system", subtype: "model_refusal_fallback", uuid: "f1", content: "Retried on another model.", retracted_message_uuids: ["a1"] }))
   expect(events[0]).toEqual({ kind: "items.remove", ids: ["a1:0"] })
 })
+
+test("shapes a Write or a MultiEdit as its file and edits, and no other tool as edits", () => {
+  expect(toolItem(DIR, "t1", "Write", { file_path: `${DIR}/b.ts`, content: "x" })).toEqual({
+    type: "tool",
+    id: "t1",
+    name: "Write",
+    summary: "b.ts",
+    file: "b.ts",
+    edits: [{ before: "", after: "x" }],
+    kind: "edit",
+    label: "Wrote b.ts",
+  })
+  const multi = toolItem(DIR, "t2", "MultiEdit", { file_path: `${DIR}/b.ts`, edits: [{ old_string: "a", new_string: "b" }, { old_string: "c", new_string: "d" }] })
+  expect(multi).toMatchObject({ file: "b.ts", edits: [{ before: "a", after: "b" }, { before: "c", after: "d" }], label: "Edited b.ts" })
+  // A MultiEdit whose edits cannot be read shows as a call with no diff.
+  const unreadable = toolItem(DIR, "t3", "MultiEdit", { file_path: `${DIR}/b.ts`, edits: "bad" })
+  expect([unreadable.file, unreadable.edits]).toEqual([undefined, undefined])
+  const other = toolItem(DIR, "t4", "Custom", { file_path: `${DIR}/b.ts`, edits: [{ old_string: "a", new_string: "b" }] })
+  expect([other.file, other.edits]).toEqual([undefined, undefined])
+})
+
+test("ends a turn with its result, and its structured output only when it succeeded", () => {
+  const mapper = new ThreadMapper(DIR)
+  const result = (extra: object) => mapper.map(sdk({ type: "result", uuid: "r1", duration_ms: 1200, ...extra }))
+  expect(result({ subtype: "success", is_error: false, structured_output: { ok: true } })).toEqual([
+    { kind: "item", item: { type: "result", id: "r1", durationMs: 1200, isError: false, output: { ok: true } } },
+  ])
+  expect(result({ subtype: "error_during_execution", is_error: true, structured_output: { ok: false } })).toEqual([
+    { kind: "item", item: { type: "result", id: "r1", durationMs: 1200, isError: true } },
+  ])
+})
+
+test("ends a retry when the turn ends, so the next response says nothing at its start", () => {
+  const mapper = new ThreadMapper(DIR)
+  const messageStart = sdk({ type: "stream_event", uuid: "s1", parent_tool_use_id: null, event: { type: "message_start", message: {} } })
+  // A fresh thread has no retry to end.
+  expect(mapper.map(messageStart)).toEqual([])
+  mapper.map(sdk({ type: "system", subtype: "api_retry", attempt: 1, max_retries: 10, retry_delay_ms: 500, error_status: 529, error: "overloaded", uuid: "r1" }))
+  mapper.map(sdk({ type: "result", subtype: "error_during_execution", uuid: "r2", duration_ms: 1, is_error: true }))
+  expect(mapper.map(messageStart)).toEqual([])
+})
+
+test("finishes the reply a steer cut short, with the text it had streamed", () => {
+  const mapper = new ThreadMapper(DIR)
+  const stream = (event: object) => mapper.map(sdk({ type: "stream_event", uuid: "s1", parent_tool_use_id: null, event }))
+  stream({ type: "content_block_start", content_block: { type: "text" } })
+  stream({ type: "content_block_delta", delta: { type: "text_delta", text: "Hal" } })
+  stream({ type: "content_block_delta", delta: { type: "text_delta", text: "f" } })
+  expect(mapper.interruptedReply(9)).toEqual({ type: "text", id: "s1", text: "Half", done: true, interrupted: true, at: 9 })
+  // The reply is finished once.
+  expect(mapper.interruptedReply(10)).toBeUndefined()
+
+  // A reply that only opened has nothing to keep.
+  stream({ type: "content_block_start", content_block: { type: "text" } })
+  stream({ type: "content_block_delta", delta: { type: "text_delta", text: "  " } })
+  expect(mapper.interruptedReply(11)).toBeUndefined()
+})
+
+test("finishes a full reply a steer cut short at its own time, unless a fallback took it out", () => {
+  const mapper = new ThreadMapper(DIR)
+  const assistant = (uuid: string, text: string) => mapper.map(sdk({ type: "assistant", uuid, parent_tool_use_id: null, message: { content: [{ type: "text", text }] } }), 5)
+  const fallback = (uuids: string[]) => mapper.map(sdk({ type: "system", subtype: "model_refusal_fallback", uuid: "f1", content: "Retried.", retracted_message_uuids: uuids }))
+  assistant("a1", "Sure")
+  assistant("a2", "Here it is")
+  fallback(["a1"])
+  expect(mapper.interruptedReply(9)).toEqual({ type: "text", id: "a2:0", text: "Here it is", done: true, interrupted: true, at: 5 })
+
+  assistant("a3", "Sure")
+  fallback(["a3"])
+  expect(mapper.interruptedReply(9)).toBeUndefined()
+})
+
+test("streams only the text of a top-level reply", () => {
+  const mapper = new ThreadMapper(DIR)
+  const stream = (event: object, parent: string | null = null) => mapper.map(sdk({ type: "stream_event", uuid: "s1", parent_tool_use_id: parent, event }))
+  expect(stream({ type: "content_block_start", content_block: { type: "text" } }, "task-1")).toEqual([])
+  expect(stream({ type: "content_block_delta", delta: { type: "text_delta", text: "inner" } })).toEqual([])
+  stream({ type: "content_block_start", content_block: { type: "text" } })
+  // A tool call's input that streams after the text is not part of it.
+  expect(stream({ type: "content_block_delta", delta: { type: "input_json_delta", partial_json: '{"command":' } })).toEqual([])
+  expect(stream({ type: "content_block_stop" })).toEqual([])
+})
+
+test("shows a tool result with no content as empty, and names the parts that are not text", () => {
+  const mapper = new ThreadMapper(DIR)
+  mapper.map(sdk({ type: "assistant", uuid: "a1", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "true" } }, { type: "tool_use", id: "t2", name: "Read", input: { file_path: `${DIR}/a.png` } }] } }))
+  const output = (events: ReturnType<ThreadMapper["map"]>) => events.map((event) => (event.kind === "item" && event.item.type === "tool" ? event.item.result?.output : undefined))
+  expect(output(mapper.map(sdk({ type: "user", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: "t1", is_error: false }] } })))).toEqual([""])
+  const parts = [{ type: "text", text: "A screenshot" }, { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBOR" } }]
+  expect(output(mapper.map(sdk({ type: "user", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: "t2", content: parts, is_error: false }] } })))).toEqual(["A screenshot\n[image]"])
+})
+
+test("leaves out the system messages and content blocks it does not know", () => {
+  const mapper = new ThreadMapper(DIR)
+  expect(mapper.map(sdk({ type: "system", subtype: "hook_started", uuid: "h1" }))).toEqual([])
+  // A status that is not a compaction starts none.
+  expect(mapper.map(sdk({ type: "system", subtype: "status", status: null, compact_result: "success", uuid: "s1" }))).toEqual([])
+  expect(mapper.map(sdk({ type: "assistant", uuid: "a1", parent_tool_use_id: null, message: { content: [{ type: "redacted_thinking", data: "x" }] } }))).toEqual([])
+})
+
+test("cuts a plugin's error after 300 characters", () => {
+  const mapper = new ThreadMapper(DIR)
+  const notice = (uuid: string, message: string) => {
+    const events = mapper.map(sdk({ type: "system", subtype: "init", uuid, model: "claude-opus-5-5", plugin_errors: [{ plugin: "p", type: "generic-error", message }] }))
+    return events[1]?.kind === "item" && events[1].item.type === "notice" ? events[1].item.text : undefined
+  }
+  expect(notice("i1", "a".repeat(300))).toBe(`A plugin did not load.\np: ${"a".repeat(300)}`)
+  expect(notice("i2", "b".repeat(301))).toBe(`A plugin did not load.\np: ${"b".repeat(300)}...`)
+})
+
+test("says a retried request failed when the API gave no status", () => {
+  const mapper = new ThreadMapper(DIR)
+  expect(mapper.map(sdk({ type: "system", subtype: "api_retry", attempt: 1, max_retries: 10, retry_delay_ms: 500, error_status: null, error: "unknown", uuid: "r1" }))[0]).toMatchObject({ error: "The request failed" })
+})
+
+test("shows a hook's warning and an ordinary notice, though they start like a Stop hook's summary", () => {
+  const mapper = new ThreadMapper(DIR)
+  const notice = (uuid: string, level: string, content: string) => mapper.map(sdk({ type: "system", subtype: "informational", uuid, level, content }))
+  expect(notice("n1", "warning", "Stop says: the hook failed")).toEqual([{ kind: "item", item: { type: "notice", id: "n1", text: "Stop says: the hook failed", warning: true } }])
+  expect(notice("n2", "notice", "Tool output was trimmed")).toEqual([{ kind: "item", item: { type: "notice", id: "n2", text: "Tool output was trimmed", warning: false } }])
+})
+
+test("opens a turn of Claude's own with the default line when the task finished during a turn", () => {
+  const mapper = new ThreadMapper(DIR)
+  mapper.map(finished("A task completed"), 1, false)
+  expect(mapper.map(init("i1"), 2, true)[1]).toMatchObject({ item: { text: "Claude Code started a turn on its own." } })
+})
+
+test("restores a background task's notice stored as text blocks, and one with no summary", () => {
+  const at = Date.parse("2026-11-09T10:00:00.000Z")
+  const restored = new ThreadMapper(DIR).history([
+    { type: "user", uuid: "n1", session_id: "s", parent_tool_use_id: null, timestamp: "2026-11-09T10:00:00.000Z", message: { role: "user", content: [{ type: "text", text: NOTICE }] } },
+    { type: "user", uuid: "n2", session_id: "s", parent_tool_use_id: null, message: { role: "user", content: "<task-notification>\n<status>completed</status>\n</task-notification>" } },
+    { type: "assistant", uuid: "a1", session_id: "s", parent_tool_use_id: null, timestamp: "2026-11-09T10:00:02.000Z", message: { content: [{ type: "text", text: "Noted." }] } },
+  ] as never)
+  // A turn whose opener has no time shows no result.
+  expect(restored).toEqual([
+    { type: "user", id: "n1", text: 'Background command "Run the review" completed (exit code 0)', selfStarted: true, at },
+    { type: "user", id: "n2", text: "A background task finished.", selfStarted: true },
+    { type: "text", id: "a1:0", text: "Noted.", done: true, at: at + 2000 },
+  ])
+})
+
+test("restores a turn a subagent started as its report", () => {
+  const restored = new ThreadMapper(DIR).history([
+    { type: "user", uuid: "p1", session_id: "s", parent_tool_use_id: null, origin: { kind: "peer", from: "s2", senderTaskId: "t1" }, message: { role: "user", content: HANDBACK } },
+  ] as never)
+  expect(restored).toEqual([{ type: "user", id: "p1", text: "A subagent reported back.", selfStarted: true }])
+})
+
+test("restores a transcript that opens mid-turn, and times only the turns it can", () => {
+  const items = new ThreadMapper(DIR).history([
+    { type: "assistant", uuid: "a0", session_id: "s", parent_tool_use_id: null, timestamp: "2026-11-09T10:00:00.000Z", message: { content: [{ type: "text", text: "Earlier." }] } },
+    { type: "user", uuid: "x0", session_id: "s", parent_tool_use_id: null, message: { role: "user", content: "[Request interrupted by user]" } },
+    { type: "user", uuid: "u1", session_id: "s", parent_tool_use_id: null, message: { role: "user", content: "Go" } },
+    { type: "assistant", uuid: "s1", session_id: "s", parent_tool_use_id: "task-1", timestamp: "2026-11-09T10:00:01.000Z", message: { content: [{ type: "text", text: "inner" }] } },
+    { type: "assistant", uuid: "a1", session_id: "s", parent_tool_use_id: null, timestamp: "2026-11-09T10:00:02.000Z", message: { content: [{ type: "text", text: "Done." }] } },
+    { type: "user", uuid: "u2", session_id: "s", parent_tool_use_id: null, timestamp: "2026-11-09T10:01:00.000Z", message: { role: "user", content: "Again" } },
+    { type: "assistant", uuid: "a2", session_id: "s", parent_tool_use_id: null, timestamp: "2026-11-09T10:01:03.000Z", message: { content: [{ type: "text", text: "Done again." }] } },
+    // A message with no time leaves the turn's end where it was.
+    { type: "assistant", uuid: "a3", session_id: "s", parent_tool_use_id: null, message: { content: [{ type: "text", text: "And more." }] } },
+  ] as never)
+  // The turn whose message has no time shows no result.
+  expect(items.map((found) => `${found.type}:${found.id}`)).toEqual(["text:a0:0", "user:u1", "text:a1:0", "user:u2", "text:a2:0", "text:a3:0", "result:result:u2"])
+  expect(items.at(-1)).toEqual({ type: "result", id: "result:u2", durationMs: 3000, isError: false })
+})

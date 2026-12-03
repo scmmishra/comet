@@ -22,3 +22,14 @@ test("moves the source out of the description, and groups Claude Code's own comm
     { name: "deploy", description: "Deploys the app.", ownProject: false, group: "Other" },
   ])
 })
+
+test("keeps a command's argument hint, and lists plugins before other sources whatever their names", () => {
+  const skills = skillsFrom([
+    { ...command("audit", "Audits the repo. (managed)"), argumentHint: "<path>" },
+    command("figma:figma-use", "(figma) Load before every use_figma call."),
+  ])
+  expect(skills).toEqual([
+    { name: "figma:figma-use", description: "Load before every use_figma call.", ownProject: false, group: "Plugin: figma" },
+    { name: "audit", description: "Audits the repo.", argumentHint: "<path>", ownProject: false, group: "managed" },
+  ])
+})

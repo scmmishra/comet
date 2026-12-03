@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { permissionItem, permissionResult, questionItem, questionResult } from "./requests"
+import { keptApprovals, permissionItem, permissionResult, questionItem, questionResult } from "./requests"
 
 const options = (extra: object = {}) => ({ signal: new AbortController().signal, toolUseID: "req-1", requestId: "control-1", ...extra })
 
@@ -14,11 +14,19 @@ test("names a file change with Claude Code's sentence, and gives its reason when
   expect(permissionItem("Write", {}, options({ decisionReason: "Same" }))).not.toHaveProperty("reason")
 })
 
+test("asks with Claude Code's sentence when the command is blank", () => {
+  expect(permissionItem("Bash", { command: "  " }, options({ title: "Claude wants to run a command" })).detail).toBe("Claude wants to run a command")
+})
+
 test("falls back to the tool and its path, or its input cut short", () => {
   expect(permissionItem("Read", { file_path: "/x/a.ts" }, options()).detail).toBe("Read: /x/a.ts")
+  expect(permissionItem("LS", { path: "/x" }, options()).detail).toBe("LS: /x")
   const long = permissionItem("mcp__x__y", { text: "a".repeat(1000) }, options())
   expect(long).toMatchObject({ kind: "permission" })
   expect(long.detail.length).toBe("mcp__x__y: ".length + 400)
+  // A path of exactly the limit is shown whole.
+  const limit = "/".repeat(400)
+  expect(permissionItem("Read", { file_path: limit }, options()).detail).toBe(`Read: ${limit}`)
 })
 
 test("withholds Always allow when Claude Code says its rule would grant more than this call", () => {
@@ -31,6 +39,17 @@ test("allows for the session with Claude Code's suggestions as session rules, el
   expect(permissionResult("allow-session", "Bash", input, [suggestion])).toEqual({ behavior: "allow", updatedInput: input, updatedPermissions: [{ ...suggestion, destination: "session" }] })
   expect(permissionResult("allow-session", "Bash", input, undefined)).toEqual({ behavior: "allow", updatedInput: input, updatedPermissions: [{ type: "addRules", rules: [{ toolName: "Bash" }], behavior: "allow", destination: "session" }] })
   expect(permissionResult("allow", "Bash", input, [suggestion])).toEqual({ behavior: "allow", updatedInput: input })
+})
+
+test("a new process keeps only the session's allow rules and folders", () => {
+  const approvals = [
+    { type: "addRules" as const, rules: [{ toolName: "Bash", ruleContent: "npm test:*" }, { toolName: "Read" }], behavior: "allow" as const, destination: "session" as const },
+    { type: "addRules" as const, rules: [{ toolName: "Write" }], behavior: "deny" as const, destination: "session" as const },
+    { type: "removeRules" as const, rules: [{ toolName: "Edit" }], behavior: "allow" as const, destination: "session" as const },
+    { type: "addDirectories" as const, directories: ["/x/lib"], destination: "session" as const },
+    { type: "removeDirectories" as const, directories: ["/x/old"], destination: "session" as const },
+  ]
+  expect(keptApprovals(approvals)).toEqual({ allowedTools: ["Bash(npm test:*)", "Read"], additionalDirectories: ["/x/lib"] })
 })
 
 test("declining lets the turn go on, and cancelling stops it", () => {
@@ -58,6 +77,12 @@ test("reads AskUserQuestion's questions, numbering a headerless one and leaving 
       { header: "Question 3", question: "Anything else?", options: [], multiSelect: true },
     ],
   })
+})
+
+test("leaves out malformed questions and options instead of failing", () => {
+  expect(questionItem({}, "req-3").questions).toEqual([])
+  const item = questionItem({ questions: [null, { question: 5 }, { question: "Which?", options: [null, { label: 3 }, { label: "A", description: 7 }] }] }, "req-3")
+  expect(item.questions).toEqual([{ header: "Question 3", question: "Which?", options: [{ label: "A" }], multiSelect: false }])
 })
 
 test("answers go back as AskUserQuestion's input, and a dismissal declines it", () => {

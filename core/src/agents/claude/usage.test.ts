@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { PlanUsage } from "@comet/protocol"
-import { applyRateLimit, usageFromResponse } from "./usage"
+import { applyRateLimit, Usage, usageFromResponse } from "./usage"
 
 test("reads the session and weekly windows from the usage response", () => {
   const usage = usageFromResponse({
@@ -18,8 +18,10 @@ test("reads the session and weekly windows from the usage response", () => {
   })
 })
 
-test("has no reading where plan limits do not apply", () => {
+test("has no reading where plan limits do not apply, or no window has a number", () => {
   expect(usageFromResponse({ rate_limits_available: false, rate_limits: null } as never)).toBeUndefined()
+  expect(usageFromResponse({ rate_limits_available: false, rate_limits: { five_hour: { utilization: 42 } } } as never)).toBeUndefined()
+  expect(usageFromResponse({ rate_limits_available: true, rate_limits: {} } as never)).toBeUndefined()
 })
 
 test("updates one window from a rate-limit event, keeping the windows in order", () => {
@@ -29,10 +31,31 @@ test("updates one window from a rate-limit event, keeping the windows in order",
     ["five_hour", 45],
     ["seven_day", 60],
   ])
+  expect(after?.windows[0]?.resetsAt).toBe(new Date(1_794_250_000_000).toISOString())
 })
 
 test("adds a window the reading lacked, in its place", () => {
   const before: PlanUsage = { windows: [{ id: "seven_day", label: "This week", percent: 60 }] }
   const after = applyRateLimit(before, { status: "allowed", rateLimitType: "five_hour", utilization: 0.1 })
   expect(after?.windows.map((window) => window.id)).toEqual(["five_hour", "seven_day"])
+})
+
+test("reads only the windows the response has", () => {
+  const usage = usageFromResponse({ rate_limits_available: true, rate_limits: { five_hour: { utilization: 130 } } } as never)
+  expect(usage).toEqual({ windows: [{ id: "five_hour", label: "Session", percent: 100 }] })
+})
+
+test("updates the weekly window, and ignores an event for a limit Comet does not show or with no utilization", () => {
+  const before: PlanUsage = { windows: [{ id: "five_hour", label: "Session", percent: 40 }] }
+  expect(applyRateLimit(before, { status: "allowed", rateLimitType: "seven_day", utilization: 0.2 })).toEqual({
+    windows: [{ id: "five_hour", label: "Session", percent: 40 }, { id: "seven_day", label: "This week", percent: 20 }],
+  })
+  expect(applyRateLimit(before, { status: "allowed", rateLimitType: "overage", utilization: 0.9 })).toBe(before)
+  expect(applyRateLimit(before, { status: "allowed", rateLimitType: "five_hour" })).toBe(before)
+})
+
+test("publishes a rate-limit event that arrives before any reading", () => {
+  const published: (PlanUsage | undefined)[] = []
+  new Usage((usage) => published.push(usage)).rateLimit({ status: "allowed", rateLimitType: "five_hour", utilization: 0.3 })
+  expect(published).toEqual([{ windows: [{ id: "five_hour", label: "Session", percent: 30 }] }])
 })

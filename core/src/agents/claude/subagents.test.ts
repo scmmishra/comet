@@ -32,6 +32,79 @@ test("leaves out tasks that are not agents, and messages from tool calls it does
   expect(events).toEqual([])
 })
 
+test("a subagent's streamed parts do not reach its card", () => {
+  const events: ThreadEvent[] = []
+  const subagents = new Subagents(DIR, (event) => events.push(event))
+  subagents.handle({ type: "system", subtype: "task_started", task_id: "t1", tool_use_id: "call1", task_type: "local_agent", description: "Find tests" } as never, 1)
+  subagents.handle({ type: "stream_event", uuid: "s1", parent_tool_use_id: "call1", event: { type: "message_start" } } as never, 2)
+  expect(events).toHaveLength(1)
+})
+
+test("keeps a subagent's summary until a later frame brings a new one, and takes its tool uses from the end", () => {
+  const events: ThreadEvent[] = []
+  const subagents = new Subagents(DIR, (event) => events.push(event))
+  const last = () => (events.findLast((event) => event.kind === "subagent") as { subagent: Subagent }).subagent
+  subagents.handle({ type: "system", subtype: "task_started", task_id: "t1", tool_use_id: "call1", task_type: "local_agent", description: "Find tests" } as never, 1)
+  subagents.handle({ type: "system", subtype: "task_progress", task_id: "t1", description: "Find tests", usage: { total_tokens: 10, tool_uses: 1, duration_ms: 200 }, summary: "Listing folders" } as never, 2)
+  subagents.handle({ type: "system", subtype: "task_progress", task_id: "t1", description: "Find tests", usage: { total_tokens: 20, tool_uses: 2, duration_ms: 300 } } as never, 3)
+  expect(last()).toMatchObject({ toolUses: 2, summary: "Listing folders" })
+  subagents.handle({ type: "system", subtype: "task_notification", task_id: "t1", status: "completed", output_file: "", usage: { total_tokens: 30, tool_uses: 5, duration_ms: 400 } } as never, 4)
+  expect(last()).toMatchObject({ status: "completed", endedAt: 4, toolUses: 5, summary: "Listing folders" })
+  expect(subagents.running).toBe(false)
+})
+
+test("follows a subagent's updates: a move to the background, a new description and its end", () => {
+  const events: ThreadEvent[] = []
+  const subagents = new Subagents(DIR, (event) => events.push(event))
+  const latest = (id: string) => (events.findLast((event) => event.kind === "subagent" && event.subagent.id === id) as { subagent: Subagent }).subagent
+  const start = (id: string) => subagents.handle({ type: "system", subtype: "task_started", task_id: id, tool_use_id: `call-${id}`, task_type: "local_agent", description: "Find tests" } as never, 1)
+  const updated = (id: string, patch: object, now: number) => subagents.handle({ type: "system", subtype: "task_updated", task_id: id, patch } as never, now)
+
+  start("t1")
+  updated("t1", { is_backgrounded: true }, 2)
+  expect(latest("t1")).toMatchObject({ status: "running", background: true })
+  updated("t1", { status: "running", description: "Find the slow tests" }, 3)
+  expect(latest("t1")).toMatchObject({ status: "running", background: true, description: "Find the slow tests" })
+  expect(latest("t1").endedAt).toBeUndefined()
+  updated("t1", { is_backgrounded: false }, 4)
+  expect(latest("t1").background).toBe(false)
+  updated("t1", { status: "killed", end_time: 900 }, 5)
+  expect(latest("t1")).toMatchObject({ status: "stopped", endedAt: 900, description: "Find the slow tests" })
+
+  start("t2")
+  updated("t2", { status: "failed" }, 50)
+  expect(latest("t2")).toMatchObject({ status: "failed", endedAt: 50 })
+  start("t3")
+  updated("t3", { status: "completed", end_time: 60 }, 70)
+  expect(latest("t3")).toMatchObject({ status: "completed", endedAt: 60 })
+})
+
+test("runs while a subagent runs, and stops the running ones once the process is gone", () => {
+  const events: ThreadEvent[] = []
+  const subagents = new Subagents(DIR, (event) => events.push(event))
+  const start = (id: string) => subagents.handle({ type: "system", subtype: "task_started", task_id: id, tool_use_id: `call-${id}`, task_type: "local_agent", description: "Find tests" } as never, 1)
+  expect(subagents.running).toBe(false)
+  start("t1")
+  start("t2")
+  subagents.handle({ type: "system", subtype: "task_notification", task_id: "t2", status: "completed", output_file: "" } as never, 2)
+  expect(subagents.running).toBe(true)
+
+  const before = events.length
+  subagents.stopRunning(9000)
+  // Only the subagent that still ran ends, and the finished one keeps its status.
+  expect(events.slice(before)).toEqual([{ kind: "subagent", subagent: expect.objectContaining({ id: "t1", status: "stopped", endedAt: 9000 }) }])
+  expect(subagents.running).toBe(false)
+})
+
+test("a resumed subagent keeps its type when the new start does not name one", () => {
+  const events: ThreadEvent[] = []
+  const subagents = new Subagents(DIR, (event) => events.push(event))
+  const last = () => (events.findLast((event) => event.kind === "subagent") as { subagent: Subagent }).subagent
+  subagents.handle({ type: "system", subtype: "task_started", task_id: "t1", run_id: "r1", tool_use_id: "callA", task_type: "local_agent", description: "Reply", subagent_type: "Explore" } as never, 1)
+  subagents.handle({ type: "system", subtype: "task_started", task_id: "t1", run_id: "r2", tool_use_id: "callB", task_type: "local_agent", description: "Reply" } as never, 2)
+  expect(last()).toMatchObject({ status: "running", type: "Explore" })
+})
+
 test("drops a subagent's step once a later message of its own replaces it", () => {
   const events: ThreadEvent[] = []
   const subagents = new Subagents(DIR, (event) => events.push(event))

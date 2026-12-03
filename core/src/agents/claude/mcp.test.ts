@@ -13,3 +13,17 @@ test("describes a server by its command or URL, and tells a project's own server
     ownProject: true,
   })
 })
+
+test("shows a server's scope and error, and a server with no config has no target", () => {
+  expect(mcpServer({ name: "files", status: "failed", scope: "project", config: { command: "files-server" }, error: "spawn failed" })).toEqual({
+    name: "files",
+    status: "failed",
+    scope: "project",
+    ownProject: true,
+    target: "files-server",
+    tools: 0,
+    error: "spawn failed",
+    toggleable: true,
+  })
+  expect(mcpServer({ name: "claude.ai Gmail", status: "needs-auth" } as never)).toEqual({ name: "claude.ai Gmail", status: "needs-auth", ownProject: false, tools: 0, toggleable: true })
+})

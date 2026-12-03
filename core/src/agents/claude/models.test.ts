@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { claudeAccount, modelLabel, modelOptions } from "./models"
+import { claudeAccount, defaultEfforts, modelLabel, modelOptions, sdkEffort } from "./models"
 
 test("keeps each model's effort levels and default, and none for a model without effort", () => {
   const options = modelOptions([
@@ -24,4 +24,35 @@ test("reads the signed-in account, and none when Claude Code is not signed in", 
   expect(claudeAccount({ apiProvider: "bedrock" })).toEqual({ method: "bedrock" })
   expect(claudeAccount({ apiProvider: "firstParty" })).toBeUndefined()
   expect(claudeAccount(undefined)).toBeUndefined()
+})
+
+test("reads each effort model's default effort, and skips a model whose reading fails", async () => {
+  const set: (string | undefined)[] = []
+  const efforts: Record<string, string | null> = { default: "high", "claude-opus-4-8": null }
+  let current: string | undefined
+  // A fake of the probe's query: it reads the effort of the model it was last switched to.
+  const running = {
+    setModel: async (model?: string) => {
+      set.push(model)
+      current = model ?? "default"
+    },
+    getSettings: async () => {
+      if (current === "claude-sonnet-5-5") throw new Error("no settings")
+      return { applied: { effort: efforts[current!] } }
+    },
+  }
+  const models = [
+    { value: "default", displayName: "Default", description: "", supportsEffort: true },
+    { value: "claude-haiku-4-5", displayName: "Haiku 4.5", description: "" },
+    { value: "claude-sonnet-5-5", displayName: "Sonnet 5.5", description: "", supportsEffort: true },
+    { value: "claude-opus-4-8", displayName: "Opus 4.8", description: "", supportsEffort: true },
+  ]
+  expect(await defaultEfforts(running as never, models)).toEqual(new Map([["default", "high"]]))
+  // Claude Code's default model is the absence of a model, and a model without effort is never switched to.
+  expect(set).toEqual([undefined, "claude-sonnet-5-5", "claude-opus-4-8"])
+  expect(sdkEffort("high")).toBe("high")
+})
+
+test("shows the account's organization", () => {
+  expect(claudeAccount({ email: "ada@example.com", organization: "Analytical Engines" })).toEqual({ email: "ada@example.com", organization: "Analytical Engines" })
 })
