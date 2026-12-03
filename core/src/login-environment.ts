@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs"
+import { readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { cometHome, writeJsonFile } from "./data-files"
 import { spawn } from "./environment"
@@ -51,9 +51,9 @@ export function takeLoginEnvironment(interactiveTimeoutMs = INTERACTIVE_TIMEOUT_
   const key = JSON.stringify([shell, process.env.HOME ?? "", process.env.ZDOTDIR ?? ""])
   const cached = readCache(key)
   if (cached) apply(inherited, cached)
-  const refreshed = readEnvironment(shell, interactiveTimeoutMs)
+  const refreshed = readEnvironment(shell, interactiveTimeoutMs, inherited.PATH)
     .then(({ environment, fromShell }) => {
-      // Without a shell's answer, the cache stays: launchd's PATH would only take tools away.
+      // Without a shell's answer, the cache stays: a guessed PATH would only take tools away.
       if (fromShell || !cached) apply(inherited, environment)
       if (fromShell) writeJsonFile(cachePath(), { key, environment })
     })
@@ -63,16 +63,30 @@ export function takeLoginEnvironment(interactiveTimeoutMs = INTERACTIVE_TIMEOUT_
 
 /**
  * Asks an interactive login shell first, which reads .zprofile and .zshrc as a terminal does. A shell
- * that fails or hangs is asked again without .zshrc. When neither answers, launchd's PATH is the last resort.
+ * that fails or hangs is asked again without .zshrc. When neither answers, Comet takes launchd's PATH and
+ * the folders tools are most often installed in, after T3 Code. Recent macOS gives no launchd PATH, so
+ * these folders are all that find claude then. They go after the inherited PATH, so a tool the app was
+ * given still wins.
  */
-async function readEnvironment(shell: string, interactiveTimeoutMs: number): Promise<{ environment: Captured; fromShell: boolean }> {
+async function readEnvironment(shell: string, interactiveTimeoutMs: number, inheritedPath: string | undefined): Promise<{ environment: Captured; fromShell: boolean }> {
   for (const [flags, timeout] of [["-ilc", interactiveTimeoutMs], ["-lc", LOGIN_TIMEOUT_MS]] as const) {
     const output = await read([shell, flags, CAPTURE], timeout, END)
     const environment = output === undefined ? {} : parse(output)
     if (environment.PATH) return { environment, fromShell: true }
   }
-  const path = (await read(["/bin/launchctl", "getenv", "PATH"], LAUNCHCTL_TIMEOUT_MS))?.trim()
+  const launchd = (await read(["/bin/launchctl", "getenv", "PATH"], LAUNCHCTL_TIMEOUT_MS))?.trim()
+  const home = process.env.HOME
+  const folders = ["/opt/homebrew/bin", "/usr/local/bin", ...(home ? [join(home, ".local", "bin")] : [])].filter(isFolder)
+  const path = joinPaths(launchd, inheritedPath, ...folders)
   return { environment: path ? { PATH: path } : {}, fromShell: false }
+}
+
+function isFolder(path: string): boolean {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
+  }
 }
 
 /**

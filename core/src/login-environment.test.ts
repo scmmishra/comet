@@ -61,7 +61,7 @@ function makeHome() {
  * PATH and Claude Code's session markers. It must run in its own process: Bun copies the environment
  * at start, and the test runner's environment already holds the user's tools.
  */
-async function startFromDock(home: ReturnType<typeof makeHome>, options: { shell?: string; timeoutMs?: number } = {}): Promise<Report & { ms: number }> {
+async function startFromDock(home: ReturnType<typeof makeHome>, options: { shell?: string; timeoutMs?: number; path?: string } = {}): Promise<Report & { ms: number }> {
   const script = join(home.dir, "start.ts")
   writeFileSync(script, SCRIPT)
   const started = performance.now()
@@ -72,7 +72,7 @@ async function startFromDock(home: ReturnType<typeof makeHome>, options: { shell
     env: {
       HOME: home.home,
       COMET_HOME: join(home.dir, "comet"),
-      PATH: LAUNCHD_PATH,
+      PATH: options.path ?? LAUNCHD_PATH,
       SHELL: options.shell ?? "/bin/zsh",
       CLAUDECODE: "1",
       CLAUDE_CODE_ENTRYPOINT: "cli",
@@ -145,9 +145,24 @@ test("what the core starts runs with the shell's PATH and without Claude Code's 
   expect(extra![4]).toBe("yes")
 })
 
-test("a shell that cannot start leaves the core running on the PATH it was given", async () => {
+test("a shell that cannot start leaves the core on the PATH it was given, with ~/.local/bin after it", async () => {
   const home = makeHome()
-  const { claude, path } = await startFromDock(home, { shell: join(home.dir, "missing-shell") })
-  expect(claude).toBeNull()
-  expect(path.split(":")).toContain("/usr/bin")
+  const shell = join(home.dir, "missing-shell")
+  // No ~/.local/bin yet: a folder that is not there is not added.
+  expect((await startFromDock(home, { shell })).path.split(":")).not.toContain(join(home.home, ".local", "bin"))
+
+  const local = join(home.home, ".local", "bin")
+  mkdirSync(local, { recursive: true })
+  writeFileSync(join(local, "claude"), REPORTER)
+  chmodSync(join(local, "claude"), 0o755)
+  const { claude, path } = await startFromDock(home, { shell })
+  expect(claude).toBe(join(local, "claude"))
+  const folders = path.split(":")
+  expect(folders.slice(0, 4)).toEqual(LAUNCHD_PATH.split(":"))
+  expect(folders.indexOf(local)).toBeGreaterThan(3)
+
+  // A folder the core was given already keeps its place, once.
+  const given = await startFromDock(home, { shell, path: `${local}:${LAUNCHD_PATH}` })
+  expect(given.path.split(":").filter((folder) => folder === local)).toEqual([local])
+  expect(given.path.split(":")[0]).toBe(local)
 })
