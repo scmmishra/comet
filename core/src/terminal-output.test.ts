@@ -22,6 +22,8 @@ function output() {
 
 test("sends the first output at once and gathers what follows", () => {
   const { made, sent, pass, waits } = output()
+  made.push("")
+  expect([sent, waits()]).toEqual([[], false])
   made.push("l")
   expect(sent).toEqual(["l"])
   made.push("s")
@@ -41,4 +43,13 @@ test("ends with all that came, in order, and nothing after", () => {
   made.end()
   expect(sent).toEqual(["a", "bc"])
   expect(waits()).toBe(false)
+})
+
+test("ends and drops quietly when nothing was gathered", () => {
+  const { made, sent, waits } = output()
+  made.drop()
+  made.end()
+  expect([sent, waits()]).toEqual([[], false])
+  made.push("a")
+  expect(sent).toEqual(["a"])
 })
