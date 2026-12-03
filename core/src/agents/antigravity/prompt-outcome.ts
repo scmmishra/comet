@@ -181,7 +181,7 @@ function resetDelay(text: string): number | undefined {
   const delay = RESET_DELAYS.map((pattern) => pattern.exec(text)?.[1]).find((found) => found !== undefined)
   if (delay === undefined) return undefined
   const ms = [...delay.matchAll(DURATION_PART)].reduce((sum, [, amount, unit]) => sum + Number(amount) * UNIT_MS[unit!]!, 0)
-  return ms > 0 ? ms : undefined
+  return ms
 }
 
 /** A wait in hours, minutes and seconds, such as `1h` or `4m42s`. It rounds up to a second. */

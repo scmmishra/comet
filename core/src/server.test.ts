@@ -2,11 +2,11 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { createConnection } from "node:net"
 import { tmpdir } from "node:os"
-import { basename, join } from "node:path"
-import type { ClientMessage, CoreMessage } from "@comet/protocol"
+import { basename, join, relative } from "node:path"
+import type { ClientMessage, CoreMessage, ProjectPart, ProjectParts } from "@comet/protocol"
 import { Layouts } from "./plugins/layouts"
 import { startCore, type CoreServer } from "./server"
-import { tempFolder, until } from "./test-support"
+import { gitRepo, tempFolder, until } from "./test-support"
 
 // Each test starts on an empty ~/.comet of its own, so no test sees tabs another saved.
 beforeEach(() => (process.env.COMET_HOME = mkdtempSync(join(tmpdir(), "comet-home-"))))
@@ -23,6 +23,8 @@ async function connect() {
   const ws = new WebSocket(`ws://127.0.0.1:${core.port}/?token=secret`)
   const messages: CoreMessage[] = []
   ws.onmessage = (event) => messages.push(JSON.parse(String(event.data)))
+  let closed = false
+  ws.onclose = () => (closed = true)
   await new Promise((resolve) => (ws.onopen = resolve))
   const next = <T extends CoreMessage["type"]>(type: T) =>
     new Promise<Extract<CoreMessage, { type: T }>>((resolve) => {
@@ -33,7 +35,7 @@ async function connect() {
       }
       take()
     })
-  return { next, send: (message: ClientMessage) => ws.send(JSON.stringify(message)), close: () => ws.close() }
+  return { next, send: (message: ClientMessage) => ws.send(JSON.stringify(message)), close: () => ws.close(), closed: () => closed }
 }
 
 const tab = (project: string) => ({ id: "t1", title: "New session", project, terminals: [], agent: "claude" as const, model: "default", permissionMode: "default" as const })
@@ -152,6 +154,25 @@ test("keeps each project's commands apart", async () => {
   expect(await client.next("project")).toMatchObject({ project: one, part: "commands", value: [{ name: "Dev" }] })
   client.send({ type: "project.get", project: two, part: "commands" })
   expect(await client.next("project")).toEqual({ type: "project", project: two, part: "commands", value: [] })
+  client.send({ type: "project.get", project: one, part: "commands" })
+  const saved = await client.next("project")
+  expect(saved).toMatchObject({ project: one, part: "commands", value: [{ name: "Dev" }] })
+  client.send({ type: "commands.remove", project: one, ids: (saved.value as readonly { id: string }[]).map((command) => command.id) })
+  expect(await client.next("project")).toEqual({ type: "project", project: one, part: "commands", value: [] })
+  client.close()
+})
+
+test("stops a command it started in a project", async () => {
+  const [project, pids] = [tempFolder("stop"), tempFolder("pids")]
+  const pidFile = join(pids, "wait")
+  const client = await connect()
+  client.send({ type: "commands.save", project, name: "wait", processes: [{ name: "wait", command: `echo $$ > ${pidFile}; exec sleep 20` }], replacing: [] })
+  const ids = ((await client.next("project")).value as readonly { id: string }[]).map((command) => command.id)
+  client.send({ type: "commands.run", project, ids })
+  await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() !== "")
+  const runs = () => Bun.spawnSync(["kill", "-0", readFileSync(pidFile, "utf8").trim()]).exitCode === 0
+  client.send({ type: "commands.stop", project, ids })
+  await until(() => !runs())
   client.close()
 })
 
@@ -165,6 +186,61 @@ test("serves a project's icon and refuses a path outside it", async () => {
   expect(found.headers.get("content-type")).toBe("image/svg+xml")
   expect((await fetch(url("../etc/hosts"))).status).toBe(404)
   expect((await fetch(url("logo.svg", "wrong"))).status).toBe(403)
+  // A relative folder would be read from wherever the core runs.
+  expect((await fetch(`http://127.0.0.1:${core.port}/project-icon?token=secret&dir=${encodeURIComponent(relative(process.cwd(), project))}&path=logo.svg`)).status).toBe(404)
+})
+
+test("answers a plain request that holds the token with no WebSocket", async () => {
+  core = startCore({ token: "secret" })
+  expect((await fetch(`http://127.0.0.1:${core.port}/?token=secret`)).status).toBe(426)
+})
+
+test("answers what the app asks about a project and its files", async () => {
+  const { dir: project } = gitRepo({ "src/app.ts": "one\n", "Procfile": "web: echo hi\nworker: true\n", "logo.svg": "<svg/>" })
+  const client = await connect()
+  const ask = async <K extends ProjectPart>(part: K) => {
+    client.send({ type: "project.get", project, part })
+    let found = await client.next("project")
+    while (found.part !== part) found = await client.next("project")
+    return found.value as ProjectParts[K]
+  }
+  client.send({ type: "commands.save", project, name: "Worker", processes: [{ name: "", command: "true" }], replacing: [] })
+  await client.next("project")
+  // A command already saved is not offered again.
+  expect(await ask("commandSources")).toEqual([{ name: "Procfile", commands: [{ name: "web", command: "echo hi" }] }])
+  expect(await ask("space")).toMatchObject({ branch: "main" })
+  expect((await ask("worktrees")).map((worktree) => worktree.branch)).toEqual(["main"])
+  expect(await ask("icons")).toContain("logo.svg")
+  expect(await ask("plugins")).toEqual({ panels: [], setups: [], commands: [] })
+  client.send({ type: "file.find", project, path: "app.ts" })
+  expect(await client.next("file.found")).toEqual({ type: "file.found", project, path: "app.ts", file: join(project, "src", "app.ts") })
+  client.send({ type: "file.read", project, path: "src/app.ts" })
+  expect(await client.next("file")).toMatchObject({ project, path: "src/app.ts", file: { text: "one\n" } })
+  client.send({ type: "files.search", project, query: "app" })
+  expect(await client.next("files.found")).toMatchObject({ project, query: "app", paths: ["src/app.ts"] })
+  client.send({ type: "file.open", project, path: "gone.ts" })
+  expect((await client.next("error")).message).toContain("can only open a file that exists")
+  client.send({ type: "setups.get", project })
+  expect((await client.next("setups")).setups).toBeArray()
+  client.send({ type: "plugins.get" })
+  expect((await client.next("plugins")).plugins).toEqual([])
+  client.close()
+})
+
+test("turns a plugin off in a project that is gone", async () => {
+  const client = await connect()
+  client.send({ type: "plugin.toggle", name: "notes", on: false, project: "/no/such/folder" })
+  expect((await client.next("notice")).message).toBe("notes is off in /no/such/folder.")
+  client.close()
+})
+
+test("closes its clients and stops listening when it stops", async () => {
+  const client = await connect()
+  const port = core!.port
+  core!.stop()
+  core = undefined
+  await until(client.closed)
+  await expect(fetch(`http://127.0.0.1:${port}/?token=secret`)).rejects.toThrow()
 })
 
 test("refuses a caller of Comet's tools that has no session's token", async () => {

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { chmodSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { branchBase, capture, captureWithin, changesSince, checkpointChanges, headTree, releaseCheckpoints, snapshot, uncommittedCounts, uncommittedWork } from "./checkpoints"
 import { gitRepo, tempFolder } from "./test-support"
@@ -20,12 +20,16 @@ test("reports what changed since a snapshot, new and deleted files included", as
   expect(changes[0]!.patch).toContain("+three")
 })
 
-test("reports a renamed file under its new path", async () => {
-  const repo = gitRepo({ "src/old-name.ts": "export const a = 1\n".repeat(20) })
+test("reports a renamed file under its new path, and the next file its own counts", async () => {
+  const repo = gitRepo({ "src/old-name.ts": "export const a = 1\n".repeat(20), "z.txt": "one\n" })
+  // A user who turned rename detection off still sees a move as one change.
+  repo.git("config", "diff.renames", "false")
   const base = (await snapshot(repo.dir))?.tree
   repo.git("mv", "src/old-name.ts", "src/new-name.ts")
-  const [change] = await changesSince(repo.dir, async () => base)
+  repo.write("z.txt", "one\ntwo\nthree\n")
+  const [change, z] = await changesSince(repo.dir, async () => base)
   expect(change).toMatchObject({ path: "src/new-name.ts", status: "renamed" })
+  expect(z).toMatchObject({ path: "z.txt", status: "modified", additions: 2, deletions: 0 })
 })
 
 test("leaves the user's index alone", async () => {
@@ -58,8 +62,50 @@ test("compares uncommitted work with the last commit, and a branch's work with w
   expect(branch.map((file) => file.path).sort()).toEqual(["a.ts", "b.ts"])
 })
 
+test("compares a branch with the remote's default branch, whatever its name", async () => {
+  const upstream = gitRepo({ "a.ts": "one\n" })
+  upstream.git("branch", "-m", "main", "trunk")
+  const dir = join(tempFolder("clone"), "clone")
+  Bun.spawnSync(["git", "clone", "-q", upstream.dir, dir])
+  const git = (...args: string[]) => Bun.spawnSync(["git", "-c", "user.name=Comet", "-c", "user.email=comet@example.com", ...args], { cwd: dir })
+  git("checkout", "-q", "-b", "feature")
+  writeFileSync(join(dir, "b.ts"), "committed on the branch\n")
+  git("add", ".")
+  git("commit", "-q", "-m", "branch work")
+  expect(paths(await changesSince(dir, branchBase))).toEqual(["b.ts"])
+})
+
+test("with no default branch to compare with, a branch's work is its uncommitted work", async () => {
+  const { dir, git, write } = gitRepo({ "a.ts": "one\n" })
+  git("branch", "-m", "main", "trunk")
+  write("b.ts", "committed\n")
+  git("add", ".")
+  git("commit", "-q", "-m", "more")
+  write("a.ts", "two\n")
+  expect(paths(await changesSince(dir, branchBase))).toEqual(["a.ts"])
+})
+
 test("has no base outside a Git repo", async () => {
   expect(await headTree(tempFolder("plain"))).toBeUndefined()
+})
+
+test("a repo with no commits compares its files with none", async () => {
+  const dir = tempFolder("fresh")
+  Bun.spawnSync(["git", "init", "-q", dir])
+  writeFileSync(join(dir, "a.txt"), "one\n")
+  expect((await changesSince(dir, headTree)).map(({ path, status }) => ({ path, status }))).toEqual([{ path: "a.txt", status: "added" }])
+  expect(await uncommittedCounts(dir)).toEqual({ files: 1, additions: 1, deletions: 0 })
+})
+
+test("a bare repo and a repo's .git folder have no working tree, so no changes", async () => {
+  const bare = tempFolder("bare")
+  Bun.spawnSync(["git", "init", "-q", "--bare", bare])
+  // Git finds a .git folder's repo and its last commit, but no working tree to snapshot.
+  for (const dir of [bare, join(gitRepo({ "a.txt": "one\n" }).dir, ".git")]) {
+    expect(await snapshot(dir)).toBeUndefined()
+    expect(await changesSince(dir, headTree)).toEqual([])
+    expect(await uncommittedCounts(dir)).toBeUndefined()
+  }
 })
 
 /** Commits everything with a commit time an hour ago, as work done before a turn started. */
@@ -312,6 +358,59 @@ test("keeps a file the turn committed by amending the last commit", async () => 
   expect(paths(await checkpointChanges(dir, from, (await capture(dir))!))).toEqual(["a.ts"])
 })
 
+test("a turn that changed nothing has no changes, even when both checkpoints are one commit", async () => {
+  const { dir } = gitRepo({ "a.ts": "one\n" })
+  const commit = (await capture(dir))!
+  expect(await checkpointChanges(dir, commit, commit)).toEqual([])
+})
+
+test("keeps every file of a turn that made a repo's first commit", async () => {
+  const dir = tempFolder("fresh")
+  Bun.spawnSync(["git", "init", "-q", dir])
+  const from = (await capture(dir))!
+  writeFileSync(join(dir, "a.txt"), "committed\n")
+  Bun.spawnSync(["git", "add", "a.txt"], { cwd: dir })
+  Bun.spawnSync(["git", "-c", "user.name=Comet", "-c", "user.email=comet@example.com", "commit", "-q", "-m", "first"], { cwd: dir })
+  writeFileSync(join(dir, "b.txt"), "uncommitted\n")
+  expect(paths(await checkpointChanges(dir, from, (await capture(dir))!))).toEqual(["a.txt", "b.txt"])
+})
+
+test("keeps a file a long turn committed, from any moment after the turn started", async () => {
+  const { dir, git, write } = gitRepo({ "a.ts": "one\n" })
+  // The turn started an hour ago, and committed half an hour later.
+  const started = Math.floor(Date.now() / 1000) - 3600
+  process.env.GIT_COMMITTER_DATE = `@${started}`
+  let from: string
+  try {
+    from = (await capture(dir))!
+  } finally {
+    delete process.env.GIT_COMMITTER_DATE
+  }
+  write("a.ts", "two\n")
+  git("add", "a.ts")
+  Bun.spawnSync(["git", "commit", "-q", "-m", "turn"], { cwd: dir, env: { ...process.env, GIT_COMMITTER_DATE: `@${started + 1800}` } })
+  expect(paths(await checkpointChanges(dir, from, (await capture(dir))!))).toEqual(["a.ts"])
+})
+
+test("keeps a new file the turn removed when a switch brings it back under another name", async () => {
+  const text = "export const shared = 1\n".repeat(20)
+  const { dir, git, write } = gitRepo({ "z.ts": "one\n" })
+  git("checkout", "-q", "-b", "other")
+  write("theirs.ts", text)
+  commitEarlier(dir, "theirs")
+  git("checkout", "-q", "main")
+  write("mine.ts", text)
+  const from = (await capture(dir))!
+  rmSync(join(dir, "mine.ts"))
+  git("checkout", "-q", "other")
+  write("z.ts", "one\ntwo\n")
+  const changes = await checkpointChanges(dir, from, (await capture(dir))!)
+  expect(changes.map(({ path, status, additions }) => ({ path, status, additions }))).toEqual([
+    { path: "theirs.ts", status: "renamed", additions: 0 },
+    { path: "z.ts", status: "modified", additions: 1 },
+  ])
+})
+
 test("a capture that takes longer than its bound gives none, and one within it gives its commit", async () => {
   const repo = gitRepo({ "a.txt": "one\n" })
   expect(await captureWithin(repo.dir, 0)).toBeUndefined()
@@ -432,4 +531,57 @@ test("leaves out a folder that became unreadable, whose new files are not delete
     const after = (await capture(project))!
     expect((await checkpointChanges(project, from, after)).map((change) => change.path)).toEqual(["app/a.txt"])
   }
+})
+
+test("lists a checkout's uncommitted files, the repos Git does not track in it, and whether it holds ignored files", async () => {
+  const { dir, write } = gitRepo({ "a.ts": "one\n", ".gitignore": "*.log\nbuild/\n" })
+  expect(await uncommittedWork(dir)).toEqual({ files: [], repos: [], ignored: false })
+  write("a.ts", "two\n")
+  write("new/b.ts", "new\n")
+  write("debug.log", "ignored\n")
+  // An ignored folder is listed as a folder, but is no repo.
+  write("build/out.js", "ignored\n")
+  emptyRepo(join(dir, "nested"))
+  write("nested/c.ts", "in the nested repo\n")
+  expect(await uncommittedWork(dir)).toEqual({ files: ["a.ts", "new/b.ts"], repos: ["nested"], ignored: true })
+  await expect(uncommittedWork(tempFolder("plain"))).rejects.toThrow("no working tree")
+})
+
+test("sees edits to a skip-worktree file in a worktree, and keeps its sparse checkout's absent files", async () => {
+  const { git } = gitRepo({ "skipped.txt": "one\n", "sparse.txt": "one\n" })
+  const worktree = join(tempFolder("worktree"), "tree")
+  git("worktree", "add", "-q", "-b", "side", worktree)
+  // A worktree's index lives under the main repo's folder, where Git names it by its full path.
+  Bun.spawnSync(["git", "update-index", "--skip-worktree", "skipped.txt", "sparse.txt"], { cwd: worktree })
+  writeFileSync(join(worktree, "skipped.txt"), "two\n")
+  rmSync(join(worktree, "sparse.txt"))
+  expect(paths(await changesSince(worktree, headTree))).toEqual(["skipped.txt"])
+})
+
+test("sees a same-size edit that keeps the time the user's index has for the file", async () => {
+  const { dir, git, write } = gitRepo({ "a.ts": "one\n" })
+  // With trustctime off, Git takes a file whose size and time match the index's as unchanged, unless the index is no older.
+  git("config", "core.trustctime", "false")
+  const at = new Date((Math.floor(Date.now() / 1000) - 100) * 1000)
+  utimesSync(join(dir, "a.ts"), at, at)
+  git("update-index", "--refresh")
+  utimesSync(join(dir, ".git", "index"), at, at)
+  write("a.ts", "two\n")
+  utimesSync(join(dir, "a.ts"), at, at)
+  expect(paths(await changesSince(dir, headTree))).toEqual(["a.ts"])
+})
+
+test("a file Git cannot read, in a folder whose name holds a newline, leaves out no other folder", async () => {
+  const { dir, write } = gitRepo({ "b/a.ts": "one\n" })
+  // Git's error for "x\nb/secret.txt" puts "b/secret.txt" on a line of its own, as if it named the folder b.
+  for (const folder of ["x\nb", "x\nc"]) {
+    write(`${folder}/secret.txt`, "secret\n")
+    chmodSync(join(dir, folder, "secret.txt"), 0)
+  }
+  const from = (await capture(dir))!
+  write("b/a.ts", "two\n")
+  // The folder c is made only after the first checkpoint.
+  write("c/new.ts", "new\n")
+  expect(paths(await checkpointChanges(dir, from, (await capture(dir))!))).toEqual(["b/a.ts", "c/new.ts"])
+  expect(paths(await changesSince(dir, headTree))).toEqual(["b/a.ts", "c/new.ts"])
 })

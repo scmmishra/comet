@@ -98,6 +98,8 @@ test("runs a whole turn: the thread, the message with its settings, and every it
   s.codex.notify(...item("item/completed", { ...command, status: "completed", aggregatedOutput: "1 failing", exitCode: 1 }))
   const patch = { type: "fileChange", id: "exec-2", status: "completed", changes: [{ path: `${DIR}/src/a.ts`, kind: { type: "update", move_path: null }, diff: "@@ -1 +1 @@\n-const a = 1\n+const a = 2\n" }, { path: `${DIR}/b.txt`, kind: { type: "add" }, diff: "new\n" }] }
   s.codex.notify(...item("item/completed", patch))
+  // A reading without the model's window gives no percentage.
+  s.codex.notify("thread/tokenUsage/updated", { threadId: THREAD, turnId: TURN, tokenUsage: { total: { totalTokens: 9 }, last: { totalTokens: 9 }, modelContextWindow: null } })
   s.codex.notify("thread/tokenUsage/updated", { threadId: THREAD, turnId: TURN, tokenUsage: { total: { totalTokens: 9 }, last: { totalTokens: 25840 }, modelContextWindow: 258400 } })
   s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed", { completedAt: 1790296994, durationMs: 4289 }) })
   await until(() => !s.session.busy)
@@ -118,8 +120,11 @@ test("runs a whole turn: the thread, the message with its settings, and every it
     { type: "tool", id: "exec-2:1", name: "Edit", summary: "b.txt", file: "b.txt", edits: [{ before: "", after: "new\n" }], result: { output: "", isError: false }, kind: "edit", label: "Wrote b.txt" },
     { type: "result", id: `result:${message.id}`, durationMs: 4289, isError: false },
   ])
-  expect(s.events).toContainEqual({ kind: "context", reading: { percent: 10, tokens: 25840, maxTokens: 258400 } })
+  expect(s.events.filter((event) => event.kind === "context")).toEqual([{ kind: "context", reading: { percent: 10, tokens: 25840, maxTokens: 258400 } }])
   expect(s.events.at(-1)).toEqual({ kind: "status", busy: false })
+  // No command is left open, so Codex is not asked for its terminals.
+  await Bun.sleep(20)
+  expect(s.codex.sent("thread/backgroundTerminals/list")).toEqual([])
 })
 
 test("starts an ephemeral thread when the session leaves no saved thread", async () => {
@@ -155,6 +160,13 @@ test("leaves the output out of a turn without a schema, and of one whose answer 
   prose.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
   await until(() => prose.last("result") !== undefined)
   expect(prose.last("result")).not.toHaveProperty("output")
+
+  const failed = setup({ outputSchema: { type: "object" } })
+  await started(failed)
+  failed.codex.notify(...item("item/completed", { type: "agentMessage", id: "msg_1", text: '{"title":"Guide"}', phase: "final_answer" }))
+  failed.codex.notify("turn/completed", { threadId: THREAD, turn: turn("failed", { error: { message: "No." } }) })
+  await until(() => failed.last("result") !== undefined)
+  expect(failed.last("result")).not.toHaveProperty("output")
 })
 
 test("names the default model and its effort, and takes new settings from the next turn", async () => {
@@ -322,6 +334,8 @@ test("messages sent after Stop start the next turn once the stopped one ends, an
   expect(thread(s).map((found) => [found.type, found.id])).toEqual([["user", s.items()[0]!.id], ["result", `result:${s.items()[0]!.id}`], ["user", first!.id], ["user", second!.id]])
   expect(thread(s)[2]).not.toHaveProperty("steered")
   expect(thread(s)[2]).not.toHaveProperty("waiting")
+  expect(thread(s)[3]).toMatchObject({ steered: true })
+  expect(thread(s)[3]).not.toHaveProperty("waiting")
 
   s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress", { id: "turn-2" }) })
   await until(() => s.codex.sent("turn/steer").length === 1)
@@ -532,6 +546,9 @@ test("asks to approve a command, and answers with the user's decision", async ()
     s.codex.ask(index, "item/commandExecution/requestApproval", { kind: "command", threadId: THREAD, turnId: TURN, itemId: `exec-${index}`, reason: "May I write the file?", command: "/bin/bash -lc \"printf 'x' > a.txt\"" })
     await until(() => s.last("permission")?.requestId === `exec-${index}`)
     expect(s.last("permission")).toEqual({ type: "permission", id: `permission:exec-${index}`, requestId: `exec-${index}`, tool: "Bash", kind: "command", detail: "printf 'x' > a.txt", reason: "May I write the file?", allowSession: true })
+    // An answer to a question settles no approval, and one to a request that is gone does nothing.
+    s.session.answerQuestion(`exec-${index}`, {})
+    s.session.answerQuestion("gone", {})
     s.session.answerPermission(`exec-${index}`, answer)
     await until(() => s.codex.reply(index) !== undefined)
     expect(s.codex.reply(index)).toEqual({ id: index, result: { decision } })
@@ -638,12 +655,20 @@ test("a request Codex settles itself leaves the thread, and Codex gets no second
   const s = setup()
   await started(s)
   s.codex.ask(7, "item/commandExecution/requestApproval", { kind: "command", threadId: THREAD, turnId: TURN, itemId: "exec-1", command: "ls" })
-  await until(() => s.last("permission") !== undefined)
+  s.codex.ask(8, "item/commandExecution/requestApproval", { kind: "command", threadId: THREAD, turnId: TURN, itemId: "exec-2", command: "pwd" })
+  await until(() => s.last("permission")?.requestId === "exec-2")
+  // A request Comet never had settles nothing.
+  s.codex.notify("serverRequest/resolved", { threadId: THREAD, requestId: 99 })
   s.codex.notify("serverRequest/resolved", { threadId: THREAD, requestId: 7 })
-  await until(() => s.last("permission")?.answered === true && s.codex.reply(7) !== undefined)
+  await until(() => s.codex.reply(7) !== undefined)
+  expect(s.items().filter((found) => found.type === "permission" && found.answered).map((found) => found.type === "permission" && found.requestId)).toEqual(["exec-1"])
   s.session.answerPermission("exec-1", "allow")
   await Bun.sleep(20)
   expect(s.codex.replies(7)).toEqual([{ id: 7, result: { decision: "decline" } }])
+  expect(s.codex.reply(8)).toBeUndefined()
+  s.session.answerPermission("exec-2", "allow")
+  await until(() => s.codex.reply(8) !== undefined)
+  expect(s.codex.reply(8)).toEqual({ id: 8, result: { decision: "accept" } })
 })
 
 test("approves a call of Comet's own tools itself, and asks the user about another MCP server's", async () => {
@@ -751,6 +776,18 @@ test("takes requests from the threads of agents Codex starts", async () => {
   expect(s.last("tool")).toMatchObject({ id: "call_spawn", label: "Started an agent: Read package.json" })
   // The child's own items stay out of the thread.
   expect(s.items().some((found) => found.id === "call_x")).toBe(false)
+
+  // The child's other messages change nothing, and an agent it reports as completed is claimed too.
+  s.codex.notify("item/agentMessage/delta", { threadId: "child", turnId: "t2", itemId: "m", delta: "Reading" })
+  s.codex.notify("item/completed", { threadId: "child", turnId: "t2", item: { type: "subAgentActivity", id: "call_y", kind: "started", agentThreadId: "sibling", agentPath: "/root/a/c" } })
+  s.codex.ask(1, "item/commandExecution/requestApproval", { kind: "command", threadId: "sibling", turnId: "t4", itemId: "exec-s", command: "pwd" })
+  await until(() => s.last("permission")?.requestId === "exec-s")
+  // A child's agent settles a request itself.
+  s.codex.notify("serverRequest/resolved", { threadId: "child", requestId: 1 })
+  await until(() => s.codex.reply(1) !== undefined)
+  expect(s.codex.reply(1)).toEqual({ id: 1, result: { decision: "decline" } })
+  expect(s.codex.reply(0)).toBeUndefined()
+  expect(s.codex.launches).toBe(1)
 })
 
 test("closing the tab declines open requests and stops the turn", async () => {
@@ -774,10 +811,20 @@ test("a closed session unsubscribes from its thread, and one that never loaded a
   await until(() => s.codex.sent("thread/unsubscribe").length > 0)
   expect(s.codex.sent("thread/unsubscribe")).toEqual([{ threadId: THREAD }])
 
+  // Closing again lets go of nothing more.
+  s.session.close()
+  await Bun.sleep(20)
+  expect(s.codex.sent("thread/unsubscribe")).toHaveLength(1)
+
   const unopened = setup()
   unopened.session.close()
+  // A saved thread the tab never sent a message to was never loaded.
+  const unloaded = setup({ resume: THREAD })
+  unloaded.session.close()
   await Bun.sleep(20)
   expect(unopened.codex.sent("thread/unsubscribe")).toEqual([])
+  expect(unloaded.codex.sent("thread/unsubscribe")).toEqual([])
+  expect(unloaded.codex.launches).toBe(0)
 })
 
 /** An answer to a request, held until the test gives it. */
@@ -806,17 +853,20 @@ test("a tab closed while its thread starts runs no turn, and lets the thread go 
   expect(s.events.length).toBe(shown)
 })
 
-test.each(["model/list", "config/read"])("a tab closed while Codex answers %s runs no turn", async (method) => {
+test.each(["model/list", "config/read"])("a tab closed while Codex answers %s runs no turn, and asks Codex to stop none, even after a Stop", async (method) => {
   const s = setup()
   const asked = held()
   s.codex.answer(method, asked.answer)
   s.session.send("Hello")
   await until(() => s.codex.sent(method).length > 0)
   await Bun.sleep(20)
+  const stopping = s.session.interrupt()
   s.session.close()
   asked.give(method === "model/list" ? { data: MODELS, nextCursor: null } : { config: {}, layers: null })
+  await stopping
   await Bun.sleep(20)
   expect(s.codex.sent("turn/start")).toEqual([])
+  expect(s.codex.sent("turn/interrupt")).toEqual([])
   expect(s.codex.sent("thread/unsubscribe")).toEqual(method === "model/list" ? [] : [{ threadId: THREAD }])
 })
 
@@ -1206,4 +1256,248 @@ test("closing hands back nothing that a Codex with no message ids accepted, as i
   await Bun.sleep(5)
   s.session.close()
   expect(unsent).toEqual([])
+})
+
+test("a message steered while no turn runs starts a turn of its own", async () => {
+  const s = setup()
+  s.session.steer("Hello")
+  await until(() => s.codex.sent("turn/start").length === 1)
+  const message = s.last("user")!
+  expect(message).not.toHaveProperty("steered")
+  expect(s.codex.sent("turn/start")[0]).toMatchObject({ clientUserMessageId: message.id })
+  expect(s.codex.sent("turn/steer")).toEqual([])
+})
+
+test("a message steered into a turn that ends before it starts begins the next turn", async () => {
+  const s = setup()
+  s.session.send("Hello")
+  await until(() => s.codex.sent("turn/start").length === 1)
+  s.session.steer("Also this")
+  const steered = s.last("user")!
+  await Bun.sleep(20)
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("interrupted") })
+  await until(() => s.codex.sent("turn/start").length === 2)
+  expect(s.codex.sent("turn/start")[1]).toMatchObject({ clientUserMessageId: steered.id })
+  expect(s.codex.sent("turn/steer")).toEqual([])
+})
+
+test("a turn Codex names as started in its answer takes steered messages without waiting for turn/started", async () => {
+  const s = setup()
+  s.codex.answer("turn/start", { turn: turn("inProgress") })
+  s.session.send("Hello")
+  await until(() => s.events.some((event) => event.kind === "init"))
+  s.session.steer("Also this")
+  await until(() => s.codex.sent("turn/steer").length === 1)
+  expect(s.codex.sent("turn/steer")[0]).toMatchObject({ expectedTurnId: TURN, clientUserMessageId: s.last("user")!.id })
+})
+
+test("a message steered before the turn starts waits for the next turn when a Stop comes before the start", async () => {
+  const { s, unsent } = unsentOf()
+  s.session.send("Hello")
+  await until(() => s.codex.sent("turn/start").length === 1)
+  s.session.steer("Also this")
+  const steered = s.last("user")!
+  void s.session.interrupt()
+  s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress") })
+  await until(() => s.codex.sent("turn/interrupt").length === 1)
+  await until(() => s.last("user")?.waiting === true)
+  expect(s.codex.sent("turn/steer")).toEqual([])
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("interrupted") })
+  await until(() => s.codex.sent("turn/start").length === 2)
+  expect(s.codex.sent("turn/start")[1]).toMatchObject({ clientUserMessageId: steered.id })
+  expect(unsent).toEqual([])
+})
+
+test("a message Codex refuses after its turn ended joins the turn that runs by then", async () => {
+  const { s, unsent } = unsentOf()
+  const first = held()
+  let steers = 0
+  s.codex.answer("turn/steer", () => (steers++ === 0 ? first.answer().then(refuse("no active turn to steer")) : { turnId: "turn-2" }))
+  await started(s)
+  s.session.steer("Also this")
+  const steered = s.last("user")!
+  await until(() => s.codex.sent("turn/steer").length === 1)
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await until(() => !s.session.busy)
+  s.session.send("Next")
+  await until(() => s.codex.sent("turn/start").length === 2)
+  s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress", { id: "turn-2" }) })
+  first.give(undefined)
+  await until(() => s.codex.sent("turn/steer").length === 2)
+  expect(s.codex.sent("turn/steer")[1]).toMatchObject({ expectedTurnId: "turn-2", clientUserMessageId: steered.id })
+  expect(unsent).toEqual([])
+})
+
+test("a turn that fails to start after a Force stop leaves the next turn running", async () => {
+  const s = setup()
+  const start = held()
+  let starts = 0
+  s.codex.answer("turn/start", () => (starts++ === 0 ? start.answer().then(() => Promise.reject(new Error("Model not available"))) : { turn: turn("inProgress", { id: "turn-2", startedAt: null }) }))
+  s.session.send("Hello")
+  await until(() => s.codex.sent("turn/start").length === 1)
+  void s.session.interrupt()
+  expect(s.session.forceStop()).toBe(true)
+  s.session.send("Again")
+  await until(() => s.codex.sent("turn/start").length === 2)
+  start.give(undefined)
+  await Bun.sleep(20)
+  expect(s.session.busy).toBe(true)
+  expect(s.last("error")).toBeUndefined()
+})
+
+test("a request that arrives after the tab closed is declined", async () => {
+  const s = setup()
+  const start = held()
+  s.codex.answer("turn/start", start.answer)
+  s.session.send("Hello")
+  await until(() => s.codex.sent("turn/start").length === 1)
+  s.session.close()
+  s.codex.ask(0, "item/commandExecution/requestApproval", { kind: "command", threadId: THREAD, turnId: TURN, itemId: "exec-1", command: "ls" })
+  await until(() => s.codex.reply(0) !== undefined)
+  expect(s.codex.reply(0)).toEqual({ id: 0, result: { decision: "decline" } })
+})
+
+test("a closed tab whose turn ends before it starts lets the thread go", async () => {
+  const s = setup()
+  const start = held()
+  s.codex.answer("turn/start", start.answer)
+  s.session.send("Hello")
+  await until(() => s.codex.sent("turn/start").length === 1)
+  s.session.close()
+  start.give({ turn: turn("inProgress", { startedAt: null }) })
+  await until(() => s.codex.sent("turn/interrupt").length === 1)
+  expect(s.codex.sent("thread/unsubscribe")).toEqual([])
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("interrupted") })
+  await until(() => s.codex.sent("thread/unsubscribe").length === 1)
+  expect(s.codex.sent("thread/unsubscribe")).toEqual([{ threadId: THREAD }])
+})
+
+test("a thread found gone after the tab closed is not dropped from the tab", async () => {
+  let lost = 0
+  const s = setup({ resume: THREAD, onSessionLost: () => void lost++ })
+  const resume = held()
+  s.codex.answer("thread/resume", () => resume.answer().then(refuse(`no rollout found for thread id ${THREAD}`, -32600)))
+  s.session.send("Hello")
+  await until(() => s.codex.sent("thread/resume").length === 1)
+  s.session.close()
+  resume.give(undefined)
+  await Bun.sleep(20)
+  expect(lost).toBe(0)
+})
+
+test("a thread Codex no longer has shows why, for a session that does not listen for it", async () => {
+  const s = setup({ resume: THREAD })
+  s.codex.answer("thread/resume", refuse(`no rollout found for thread id ${THREAD}`, -32600))
+  s.session.send("Hello")
+  await until(() => !s.session.busy)
+  expect(s.last("error")).toMatchObject({ message: "Codex could not find the earlier conversation. Your next message starts a new conversation in this tab." })
+})
+
+test("what Codex says about a turn after a Force stop ended it changes nothing", async () => {
+  const s = setup()
+  await started(s)
+  void s.session.interrupt()
+  expect(s.session.forceStop()).toBe(true)
+  const shown = s.items().length
+  s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress") })
+  s.codex.notify("model/rerouted", { threadId: THREAD, turnId: TURN, fromModel: "gpt-6.1-sol", toModel: "gpt-6-luna", reason: "highRiskCyberActivity" })
+  s.codex.notify(...item("item/started", { type: "userMessage", id: "u9", clientId: "late", content: [] }))
+  s.codex.notify(...item("item/started", { type: "webSearch", id: "w9", query: "late" }))
+  s.codex.notify(...item("item/completed", { type: "webSearch", id: "w9", query: "late" }))
+  s.codex.notify(...item("item/completed", { type: "agentMessage", id: "msg_9", text: "Done.", phase: "final_answer" }))
+  s.codex.notify("hook/completed", hookRun("stop", "stopped", [{ kind: "stop", text: "Stop here." }]))
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("interrupted") })
+  await until(() => s.items().some((found) => found.id === "msg_9"))
+  await Bun.sleep(20)
+  expect(s.session.busy).toBe(false)
+  expect(s.items().slice(shown).filter((found) => found.type === "result" || found.type === "error")).toEqual([])
+  // The app-server is still the one that ran the turn.
+  s.session.send("Again")
+  await until(() => s.codex.sent("turn/start").length === 2)
+  expect(s.codex.launches).toBe(1)
+})
+
+test("shows the model Codex moved a turn to before the turn started", async () => {
+  const s = setup()
+  s.session.send("Hello")
+  await until(() => s.codex.sent("turn/start").length === 1)
+  s.codex.notify("model/rerouted", { threadId: THREAD, turnId: TURN, fromModel: "gpt-6.1-sol", toModel: "gpt-6-luna", reason: "highRiskCyberActivity" })
+  s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress") })
+  await until(() => s.events.some((event) => event.kind === "init"))
+  await Bun.sleep(20)
+  expect(s.events.filter((event) => event.kind === "init")).toEqual([{ kind: "init", model: "GPT-6-Luna" }])
+})
+
+test("tells the tab the model once, while each turn runs on the same one", async () => {
+  const s = setup()
+  await started(s)
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await until(() => !s.session.busy)
+  s.session.send("Again")
+  await until(() => s.codex.sent("turn/start").length === 2)
+  s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress", { id: "turn-2" }) })
+  await until(() => s.session.busy && s.events.filter((event) => event.kind === "init").length >= 1)
+  await Bun.sleep(20)
+  expect(s.events.filter((event) => event.kind === "init")).toEqual([{ kind: "init", model: "GPT-6.1-Sol" }])
+})
+
+test("the end of another turn leaves the running turn going", async () => {
+  const s = setup()
+  await started(s)
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed", { id: "another-turn" }) })
+  await Bun.sleep(20)
+  expect(s.session.busy).toBe(true)
+  expect(s.last("result")).toBeUndefined()
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await until(() => !s.session.busy)
+  expect(s.last("result")).toMatchObject({ id: `result:${s.items()[0]!.id}` })
+})
+
+test("a turn that Codex ends before it answers turn/start still ends", async () => {
+  const s = setup()
+  const start = held()
+  s.codex.answer("turn/start", start.answer)
+  s.session.send("Hello")
+  await until(() => s.codex.sent("turn/start").length === 1)
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("failed", { error: { message: "No." } }) })
+  await until(() => !s.session.busy)
+  expect(s.last("result")).toMatchObject({ isError: true })
+})
+
+test("a command with no process id settles when every live terminal belongs to another command", async () => {
+  const s = setup()
+  s.codex.answer("thread/backgroundTerminals/list", { data: [{ processId: "p-live" }], nextCursor: null })
+  await started(s)
+  s.codex.notify(...item("item/started", runningCommand("live", "p-live")))
+  s.codex.notify(...item("item/started", runningCommand("unknown", null)))
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await until(() => commandResults(s, "unknown").length > 0)
+  expect(commandResults(s, "unknown")).toEqual([expect.objectContaining({ result: { output: "The tool call did not finish.", isError: true } })])
+  expect(commandResults(s, "live")).toEqual([])
+})
+
+test("joins the reasons of every hook that stopped a turn, and a blank answer is no answer", async () => {
+  const s = setup()
+  await started(s)
+  s.codex.notify(...item("item/completed", { type: "agentMessage", id: "msg_1", text: "  ", phase: "final_answer" }))
+  s.codex.notify("hook/completed", hookRun("preToolUse", "stopped", []))
+  s.codex.notify("hook/completed", hookRun("stop", "stopped", [{ kind: "stop", text: "Enough." }]))
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await until(() => !s.session.busy)
+  expect(s.last("error")).toEqual({ type: "error", id: `hook-stop:${TURN}`, message: "The preToolUse hook stopped the turn.\nThe stop hook stopped the turn.\nEnough." })
+})
+
+test("an app-server that dies while the tab is idle shows nothing, and closing the tab then starts no new one", async () => {
+  const s = setup()
+  await started(s)
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await until(() => !s.session.busy)
+  const shown = s.events.length
+  s.codex.hangUp()
+  await Bun.sleep(20)
+  expect(s.events.length).toBe(shown)
+  s.session.close()
+  await Bun.sleep(20)
+  expect(s.codex.launches).toBe(1)
+  expect(s.codex.sent("thread/unsubscribe")).toEqual([])
 })

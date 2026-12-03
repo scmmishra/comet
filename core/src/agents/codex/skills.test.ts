@@ -5,11 +5,13 @@ import { fakeAppServer } from "./test-app-server"
 
 const skill = (name: string, scope: "user" | "repo" | "system" | "admin", extra: { enabled?: boolean; pluginId?: string } = {}) => ({ name, description: `${name} skill`, scope, enabled: extra.enabled ?? true, pluginId: extra.pluginId ?? null, path: `/skills/${name}/SKILL.md` })
 
-test("groups the project's skills first, then the user's, then each plugin's, then Codex's own, and leaves out those turned off", () => {
-  const skills = skillsFrom([skill("imagegen", "system"), skill("pdf:pdf", "user", { pluginId: "pdf@openai-primary-runtime" }), skill("review", "user"), skill("deploy", "repo"), skill("old", "user", { enabled: false })])
+test("groups the project's skills first, then the user's, then each plugin's, then Codex's own, sorts each group by name, and leaves out those turned off", () => {
+  // Codex lists them in no order the result keeps, forward or back.
+  const skills = skillsFrom([skill("review", "user"), skill("imagegen", "system"), skill("deploy", "repo"), skill("pdf:pdf", "user", { pluginId: "pdf@openai-primary-runtime" }), skill("old", "user", { enabled: false }), skill("brainstorm", "user")])
   expect(skills[0]!.path).toBe("/skills/deploy/SKILL.md")
   expect(skills.map((one) => [one.name, one.group, one.ownProject])).toEqual([
     ["deploy", "Project", true],
+    ["brainstorm", "User", false],
     ["review", "User", false],
     ["pdf:pdf", "Plugin: pdf", false],
     ["imagegen", "Codex", false],

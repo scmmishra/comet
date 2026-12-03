@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test"
 import type { CommandInfo } from "@comet/protocol"
-import { existsSync, mkdtempSync } from "node:fs"
-import { join } from "node:path"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
 import { Commands } from "./commands"
+import { projectDataPath } from "./data-files"
 import { tempFolder, until, useTempHome } from "./test-support"
 
 useTempHome()
@@ -17,6 +18,24 @@ const project = () => {
 }
 
 const shape = (list: readonly CommandInfo[]) => list.map(({ name, command, group }) => ({ name, command, group }))
+
+/** A command that writes its shell's pid to `file`, then waits. */
+const writesPid = (file: string) => `echo $$ > "${file}"; sleep 30`
+
+/** The pid a command wrote, once it has written it. */
+const pidIn = async (file: string) => {
+  await until(() => existsSync(file) && readFileSync(file, "utf8").trim() !== "")
+  return Number(readFileSync(file, "utf8").trim())
+}
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
 
 test("saves one process as a plain command, and loads it in a new core", () => {
   const { dir, commands } = project()
@@ -49,12 +68,41 @@ test("saves several processes as a group, in the place of what they replace, kee
   expect(commands.list()[1]!.id).toBe(web.id)
 })
 
+test("keeps an edited first command first", () => {
+  const { commands } = project()
+  commands.save("Web", [{ name: "", command: "bin/rails s" }], [])
+  commands.save("Worker", [{ name: "", command: "bundle exec sidekiq" }], [])
+  const web = commands.list()[0]!
+  commands.save("Web server", [{ id: web.id, name: "", command: "bin/rails s" }], [web.id])
+  expect(commands.list().map((command) => command.name)).toEqual(["Web server", "Worker"])
+})
+
+test("gives a process a new id when it replaces no command of that id", () => {
+  const { commands } = project()
+  commands.save("Web", [{ name: "", command: "bin/rails s" }], [])
+  const [web] = commands.list()
+  commands.save("Copy", [{ id: web!.id, name: "", command: "bin/rails s" }], [])
+  const ids = commands.list().map((command) => command.id)
+  expect(ids).toHaveLength(2)
+  expect(ids[1]).not.toBe(web!.id)
+})
+
+test("skips a saved command that is broken, and keeps the rest", () => {
+  const { dir } = project()
+  const path = projectDataPath("commands", dir)
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, JSON.stringify([null, "ls", { id: 1, name: "Bad", command: "ls" }, { id: "dev", name: "Dev", command: "bun run dev" }]))
+  expect(new Commands(dir, () => {}).list()).toEqual([{ id: "dev", name: "Dev", command: "bun run dev", run: { state: "idle" } }])
+})
+
 test("refuses a draft with no name, an empty command or two processes with one name", () => {
   const { commands } = project()
   expect(() => commands.save(" ", [{ name: "", command: "ls" }], [])).toThrow()
   expect(() => commands.save("List", [{ name: "", command: "" }], [])).toThrow()
   expect(() => commands.save("Dev", [{ name: "", command: "a" }, { name: "Web", command: "b" }], [])).toThrow()
   expect(() => commands.save("Dev", [{ name: "Web", command: "a" }, { name: "Web", command: "b" }], [])).toThrow()
+  expect(() => commands.save(" ", [{ name: "Web", command: "a" }, { name: "Worker", command: "b" }], [])).toThrow()
+  expect(() => commands.save("Dev", [], [])).toThrow()
   expect(commands.list()).toEqual([])
 })
 
@@ -69,6 +117,55 @@ test("reports a run that exits, and one that fails with its code", async () => {
   expect(run("Bad")).toEqual({ state: "failed", code: 3 })
 })
 
+test("reports a run that a signal ends as failed", async () => {
+  const { commands, run, ids } = project()
+  commands.save("Killed", [{ name: "", command: "kill -TERM $$" }], [])
+  commands.run(ids())
+  await until(() => run("Killed")?.state !== "running")
+  expect(run("Killed")).toEqual({ state: "failed", code: 1 })
+})
+
+test("reports a run whose shell cannot start as failed", async () => {
+  const { commands, run, ids } = project()
+  const shell = process.env.SHELL
+  process.env.SHELL = join(root, "no-such-shell")
+  try {
+    commands.save("Dev", [{ name: "", command: "bun run dev" }], [])
+    commands.run(ids())
+  } finally {
+    process.env.SHELL = shell
+  }
+  await until(() => run("Dev")?.state !== "running")
+  expect(run("Dev")).toEqual({ state: "failed", code: 127 })
+})
+
+test("ignores a run of a command that is gone, and a stop of one that is not running", () => {
+  const { commands, run, ids } = project()
+  commands.save("Dev", [{ name: "", command: "bun run dev" }], [])
+  commands.run(["gone"])
+  commands.stop(ids())
+  expect(run("Dev")).toEqual({ state: "idle" })
+})
+
+test("keeps running a command an edit keeps, and stops one an edit drops or stopAll ends", async () => {
+  const { dir, commands, run } = project()
+  const keepFile = join(dir, "keep.pid")
+  const dropFile = join(dir, "drop.pid")
+  commands.save("Keep", [{ name: "", command: writesPid(keepFile) }], [])
+  commands.save("Drop", [{ name: "", command: writesPid(dropFile) }], [])
+  const [keep, drop] = commands.list()
+  commands.run([keep!.id, drop!.id])
+  const [keepPid, dropPid] = [await pidIn(keepFile), await pidIn(dropFile)]
+  commands.save("Kept", [{ id: keep!.id, name: "", command: writesPid(keepFile) }], [keep!.id])
+  commands.save("New", [{ name: "", command: "true" }], [drop!.id])
+  expect(run("Kept")).toEqual({ state: "running" })
+  await until(() => !alive(dropPid))
+  expect(alive(keepPid)).toBe(true)
+  commands.stopAll()
+  expect(run("Kept")).toEqual({ state: "idle" })
+  await until(() => !alive(keepPid))
+})
+
 test("runs in the project's folder and stops the processes a command starts", async () => {
   const { dir, commands, run, ids } = project()
   const marker = join(dir, "child-alive")
@@ -81,6 +178,8 @@ test("runs in the project's folder and stops the processes a command starts", as
   expect(run("Server")).toEqual({ state: "idle" })
   await Bun.sleep(1500)
   expect(existsSync(marker)).toBe(false)
+  // The exit that a stop causes is not a failure.
+  expect(run("Server")).toEqual({ state: "idle" })
 })
 
 test("runs and stops a group's commands together, and removing them stops them", () => {

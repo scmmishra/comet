@@ -19,6 +19,8 @@ test("tells how a turn ended from its result, and counts a turn with an error or
   expect(ending(result({ isError: true }), idle)).toEqual({ outcome: "error", held: true })
   expect(ending(result(), error, idle)).toEqual({ outcome: "error", held: true })
   expect(ending(idle)).toEqual({ outcome: "error", held: false })
+  // A message is not a result, so a turn with only its message still failed.
+  expect(ending({ kind: "item", item: { type: "user", id: "u1", text: "Hi" } }, idle)).toEqual({ outcome: "error", held: false })
 })
 
 test("a turn ends only when its session is no longer busy, and the next turn starts afresh", () => {
@@ -27,7 +29,12 @@ test("a turn ends only when its session is no longer busy, and the next turn sta
   expect(watch.take(error)).toBeUndefined()
   expect(watch.take(idle)).toEqual({ outcome: "error", held: true })
   watch.take(result())
+  expect(watch.take({ kind: "text.delta", id: "t", delta: "Hi" })).toBeUndefined()
   expect(watch.take(idle)).toEqual({ outcome: "done", held: false })
+  // A failed turn does not hold the queue for the turn after it.
+  watch.take(error)
+  watch.take(idle)
+  expect(watch.take(idle)).toEqual({ outcome: "error", held: false })
 })
 
 test("names the message the running turn answers", () => {

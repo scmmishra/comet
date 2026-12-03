@@ -60,6 +60,18 @@ test("opens the link the agent prints once, and is done when a session opens", a
   expect(await agent.process.exited).toBe(1)
 })
 
+test("refuses every permission the agent asks for while the user signs in", async () => {
+  let answer: unknown
+  const agent = fakeAcpAgent({
+    authenticate: async () => {
+      answer = await agent.request("session/request_permission", { sessionId: "s1", toolCall: { toolCallId: "t1", title: "Run ls" }, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] })
+      return {}
+    },
+  })
+  await signInWithGoogle(agent.process, { connect: CONNECT, cwd: "/tmp", open: () => {}, learn: () => {}, signal: new AbortController().signal })
+  expect(answer).toEqual({ outcome: { outcome: "cancelled" } })
+})
+
 test("says so when the account has no plan, and gives up after the timeout", async () => {
   const options = { connect: CONNECT, cwd: "/tmp", open: () => {}, learn: () => {}, signal: new AbortController().signal }
   const refused = fakeAcpAgent({ "session/new": () => Promise.reject({ code: -32603, message: "SUBSCRIPTION_REQUIRED: no plan" }) })

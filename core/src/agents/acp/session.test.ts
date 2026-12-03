@@ -91,6 +91,8 @@ test("runs a turn: starts the session in the tab's settings, sends the message a
   expect(run.last("text")).toMatchObject({ text: "Done.", done: true })
   expect(run.last("result")).toMatchObject({ id: `result:${user.id}`, isError: false })
   expect(run.last("result")?.stopped).toBeUndefined()
+  expect(run.last("result")!.durationMs).toBeGreaterThanOrEqual(0)
+  expect(run.last("result")!.durationMs).toBeLessThan(60_000)
   expect(run.events.at(-1)).toEqual({ kind: "status", busy: false })
   expect((await run.threads.history("/repo", "s1")).map((item) => item.type)).toEqual(["user", "text", "result"])
 
@@ -196,7 +198,10 @@ test.each([
   expect(run.last("result")).toMatchObject({ isError: true })
 })
 
-test.each(["end_turn", "cancelled"])("shows no reason for a turn that stopped on %s", async (stopReason) => {
+test.each([
+  ["end_turn", undefined],
+  ["cancelled", true],
+])("shows no reason for a turn that stopped on %s", async (stopReason, stopped) => {
   const run = start()
   run.session.send("Hello")
   await until(() => run.agent().sent("session/prompt").length === 1)
@@ -204,6 +209,8 @@ test.each(["end_turn", "cancelled"])("shows no reason for a turn that stopped on
   await until(() => !run.session.busy)
   expect(run.items().filter((item) => item.type === "error")).toEqual([])
   expect(run.last("result")).toMatchObject({ isError: false })
+  // A turn the agent cancelled by itself ends as stopped, though the user asked no stop.
+  expect(run.last("result")?.stopped).toBe(stopped)
 })
 
 test("asks for permission, answers with the chosen option, and cancels open requests on close", async () => {
@@ -400,6 +407,224 @@ test("keeps a reply that says more than the error, and does not check a stopped 
   await until(() => !run.session.busy)
   expect(checked).toBe(1)
   expect(run.last("result")).toMatchObject({ isError: false, stopped: true })
+})
+
+test("force stop does nothing while no stop is asked", async () => {
+  const run = start()
+  expect(run.session.forceStop()).toBe(false)
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  expect(run.session.forceStop()).toBe(false)
+  expect(run.session.busy).toBe(true)
+  expect(run.last("result")).toBeUndefined()
+})
+
+test("a stop asked before the prompt goes out cancels the turn, and sends no prompt", async () => {
+  const run = start()
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+  // The session is live, so the second message waits only a moment before its prompt.
+  run.session.send("Again")
+  await run.session.interrupt()
+  await until(() => !run.session.busy)
+  expect(run.last("result")).toMatchObject({ isError: false, stopped: true })
+  expect(run.agent().sent("session/prompt")).toHaveLength(1)
+})
+
+test("answering a permission with cancel stops the turn", async () => {
+  const run = start()
+  run.session.send("Run tests")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  const asked = run.agent().request("session/request_permission", { sessionId: "s1", toolCall: { toolCallId: "t1", title: "Run", kind: "execute" }, options: [{ optionId: "once", name: "Allow", kind: "allow_once" }] })
+  await until(() => !!run.last("permission"))
+  run.session.answerPermission("t1", "cancel")
+  expect(await asked).toEqual({ outcome: { outcome: "cancelled" } })
+  expect(run.agent().sent("session/cancel")).toEqual([{ sessionId: "s1" }])
+  run.agent().endTurn("cancelled")
+  await until(() => !run.session.busy)
+  expect(run.last("result")).toMatchObject({ stopped: true })
+})
+
+test("an answer of the wrong kind, or to a request that is not open, changes nothing", async () => {
+  const run = start()
+  run.session.send("Run tests")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  const options = [{ optionId: "once", name: "Allow", kind: "allow_once" }]
+  void run.agent().request("session/request_permission", { sessionId: "s1", toolCall: { toolCallId: "t1", title: "Run", kind: "execute" }, options })
+  void run.agent().request("session/request_permission", { sessionId: "s1", toolCall: { toolCallId: "question_1", title: "Which one?" }, options })
+  await until(() => !!run.last("permission") && !!run.last("question"))
+  run.session.answerQuestion("t1", { "Which one?": "Allow" })
+  run.session.answerPermission("question_1", "allow")
+  run.session.answerPermission("gone", "allow")
+  run.session.answerQuestion("gone", undefined)
+  expect(run.last("permission")?.answered).toBeUndefined()
+  expect(run.last("question")?.answered).toBeUndefined()
+  expect(run.agent().written.filter((message) => !message.method)).toEqual([])
+  run.session.close()
+})
+
+test("a request with no turn open still reaches the user, and the answer reaches the agent", async () => {
+  const run = start()
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+  const asked = run.agent().request("session/request_permission", { sessionId: "s1", toolCall: { toolCallId: "t1", title: "Run", kind: "execute" }, options: [{ optionId: "once", name: "Allow", kind: "allow_once" }] })
+  await until(() => !!run.last("permission"))
+  run.session.answerPermission("t1", "allow")
+  expect(await asked).toEqual({ outcome: { outcome: "selected", optionId: "once" } })
+  expect(run.session.busy).toBe(false)
+})
+
+test("closes a session that never ran, and one whose turn has ended", async () => {
+  start().session.close()
+  const run = start()
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+  run.session.close()
+  await run.agent().process.exited
+})
+
+test("settings changed before the agent starts wait for its start", async () => {
+  const run = start()
+  await run.session.configure({ ...SETTINGS, effort: "high" })
+  expect(run.agents[0]!.written).toEqual([])
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  // The fake starts on high thinking already, so only the model changes.
+  expect(run.agent().sent("session/set_config_option")).toEqual([{ sessionId: "s1", configId: "model", value: "claude-sonnet" }])
+})
+
+test("sets no option the session already runs, nor a thinking level the model does not offer", async () => {
+  const run = start({ settings: { ...SETTINGS, model: "gemini-pro", effort: "medium" } })
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  expect(run.agent().sent("session/set_config_option")).toEqual([])
+})
+
+test("runs a session whose agent reports no settings", async () => {
+  const run = start({}, { "session/new": () => ({ sessionId: "s1" }) })
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  expect(run.events.filter((event) => event.kind === "init")).toEqual([])
+})
+
+test("goes on when the agent answers a change of settings without them", async () => {
+  const run = start({}, { "session/set_config_option": () => ({}) })
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  expect(run.events.filter((event) => event.kind === "init")).toEqual([{ kind: "init", model: "Gemini Pro" }])
+})
+
+test("names the model the agent reports it switched to", async () => {
+  const run = start()
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  const before = run.events.length
+  run.agent().update({ sessionUpdate: "config_option_update", configOptions: [{ ...FAKE_OPTIONS[0]!, currentValue: "gemini-pro" }] })
+  await until(() => run.events.length > before)
+  expect(run.events.slice(before)).toEqual([{ kind: "init", model: "Gemini Pro" }])
+  expect(run.learned.at(-1)?.options[0]?.currentValue).toBe("gemini-pro")
+})
+
+test("fails a turn whose agent opens a session without an id", async () => {
+  const run = start({}, { "session/new": () => ({}) })
+  run.session.send("Hello")
+  await until(() => !run.session.busy)
+  expect(run.last("error")?.message).toBe("The agent opened a session without an id.")
+  expect(run.ids).toEqual([])
+})
+
+test("a resumed session has heard of Comet's tools, so its first message goes without them", async () => {
+  const run = start({ resume: "s1", tools: TOOLS })
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  expect(run.agent().sent("session/prompt")[0].prompt).toEqual([{ type: "text", text: "Hello" }])
+})
+
+test("a slash command goes without the tools' instructions, and the next message carries them", async () => {
+  const run = start({ tools: TOOLS })
+  run.session.send("/help")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  expect(run.agent().sent("session/prompt")[0].prompt).toEqual([{ type: "text", text: "/help" }])
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+  run.session.send("Fix the build")
+  await until(() => run.agent().sent("session/prompt").length === 2)
+  expect(run.agent().sent("session/prompt")[1].prompt[0].text).toContain(TOOLS.instructions)
+})
+
+test("ignores a stray line that is not a sign-in", async () => {
+  const run = start()
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().print("Loading extensions…")
+  // An update after the line shows the process lived on.
+  run.agent().update(text("Hi"))
+  await until(() => run.last("text")?.text === "Hi")
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+  expect(run.last("error")).toBeUndefined()
+  expect(run.signedOut()).toBe(0)
+})
+
+test("a sign-in failure does not stay with the next turn", async () => {
+  const run = start({}, { authenticate: () => new Promise(() => {}) })
+  run.session.send("Hello")
+  await until(() => run.agent().sent("authenticate").length === 1)
+  run.agent().print(SIGN_IN_LINE)
+  await until(() => !run.session.busy)
+  run.agents.push(fakeAcpAgent())
+  run.session.send("Again")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().failTurn("Internal error")
+  await until(() => !run.session.busy)
+  expect(run.last("error")?.message).toBe("Internal error")
+  expect(run.signedOut()).toBe(1)
+})
+
+test("a prompt the agent refuses for a sign-in ends the process, and any other error keeps it", async () => {
+  const run = start()
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().failTurn("Internal error")
+  await until(() => !run.session.busy)
+  run.session.send("Again")
+  await until(() => run.agent().sent("session/prompt").length === 2)
+  expect(run.agent().sent("initialize")).toHaveLength(1)
+
+  let exited = false
+  void run.agent().process.exited.then(() => (exited = true))
+  run.agent().failTurn("Authentication required", -32000)
+  await until(() => !run.session.busy)
+  expect(run.last("error")?.message).toBe(SIGN_IN_TO_SEND)
+  await until(() => exited)
+})
+
+test("a resume refused for a sign-in keeps the session, and asks for the sign-in", async () => {
+  let lost = 0
+  const run = start({ resume: "s1", onSessionLost: () => void lost++ }, { "session/resume": () => Promise.reject({ code: -32000, message: "Authentication required" }) })
+  run.session.send("Hello")
+  await until(() => !run.session.busy)
+  expect(run.last("error")?.message).toBe(SIGN_IN_TO_SEND)
+  expect(run.agent().sent("session/load")).toEqual([])
+  expect(lost).toBe(0)
+})
+
+test("an ephemeral session still takes back a reply that only repeats the error", async () => {
+  const run = start({ ephemeral: true }, {}, () => ({ message: "The model rejected the thread.", repeats: () => true }))
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update(text("! rejected"))
+  await until(() => !!run.last("text"))
+  const reply = run.last("text")!
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+  expect(run.events).toContainEqual({ kind: "items.remove", ids: [reply.id] })
 })
 
 /** An agent that runs commands past its prompt, except daemons, and ends each reply with its usage, as Antigravity does. */
@@ -631,6 +856,8 @@ test("leaves an agent that does not work past its prompt as it was: no turn open
   await until(() => run.last("text")?.text === "Stray")
   expect(run.session.busy).toBe(false)
   expect(run.items().map((item) => item.type)).toEqual(["user", "result", "text"])
+  // What lands with no turn open is saved with the thread.
+  expect((await run.threads.history("/repo", "s1")).map((item) => item.type)).toEqual(["user", "result", "text"])
 })
 
 test("ends a reply whose end the agent never marks, once it has been quiet past the limit", async () => {
@@ -729,6 +956,7 @@ test("ends a silent prompt whose reply is finished as completed, and the next me
     expect(run.last("text")).toMatchObject({ text: "The README describes Comet.", done: true })
     expect(run.last("error")).toBeUndefined()
     expect(run.items().filter((item) => item.type === "result")).toEqual([expect.objectContaining({ isError: false })])
+    expect(run.last("result")?.stopped).toBeUndefined()
     run.agents.push(fakeAcpAgent())
     run.session.send("Again")
     await land()
@@ -782,7 +1010,8 @@ test("a prompt whose request waits for the user is not silent, and the wait star
   await silentPrompt(false, async (run, wait) => {
     void run.agent().request("session/request_permission", { sessionId: "s1", toolCall: { toolCallId: "p1", title: "Edit", kind: "edit" }, options: [{ optionId: "ok", name: "Allow", kind: "allow_once" }] })
     await land()
-    await wait(4 * SILENCE_MS)
+    // The answer lands between two counts, so the wait must start from the answer itself.
+    await wait(4 * SILENCE_MS + MINUTE_MS / 2)
     expect(run.session.busy).toBe(true)
     run.session.answerPermission(run.last("permission")!.requestId, "allow")
     await land()
@@ -803,6 +1032,8 @@ test("a call an earlier turn left open does not keep a silent prompt open", asyn
     await land()
     await wait(SILENCE_MS)
     expect(run.session.busy).toBe(false)
+    // Comet ended the process, so the call is gone with it.
+    expect(run.items().findLast((item) => item.type === "tool" && item.id === "server")).toMatchObject({ result: unfinishedResult("failed") })
   })
 })
 
@@ -825,6 +1056,8 @@ test("leaves a silent prompt the user is stopping to the stop, and an agent with
     await wait(2 * SILENCE_MS)
     expect(run.session.busy).toBe(true)
     expect(run.session.forceStop()).toBe(true)
+    expect(run.session.busy).toBe(false)
+    expect(run.last("result")).toMatchObject({ isError: false, stopped: true })
   })
   await fakeTime(async () => {
     const run = start()
@@ -834,4 +1067,83 @@ test("leaves a silent prompt the user is stopping to the stop, and an agent with
     await land()
     expect(run.session.busy).toBe(true)
   })
+})
+
+test("a request in a held turn holds it however long the user takes", async () => {
+  const run = await heldTurn()
+  let allowed: Promise<unknown> = Promise.resolve()
+  await fakeTime(async () => {
+    // The agent's reply sets the turn's wait on the fake clock, which the request must lift.
+    run.agent().update(text("Editing."))
+    await flush()
+    allowed = run.agent().request("session/request_permission", { sessionId: "s1", toolCall: { toolCallId: "t2", title: "Edit", kind: "edit" }, options: [{ optionId: "ok", name: "Allow", kind: "allow_once" }] })
+    await flush()
+    jest.advanceTimersByTime(2 * HOLD_LIMIT_MS)
+    expect(run.session.busy).toBe(true)
+    run.session.answerPermission("t2", "allow")
+    await flush()
+    run.agent().update(command("t1-update", "completed"))
+    run.agent().update(text("Edited."))
+    run.agent().update(USAGE)
+    await flush()
+    jest.advanceTimersByTime(SETTLE_MS)
+  })
+  expect(await allowed).toEqual({ outcome: { outcome: "selected", optionId: "ok" } })
+  expect(run.session.busy).toBe(false)
+})
+
+test("an answered request in a turn the agent started waits for the reply, and ends the turn if none comes", async () => {
+  const run = start({}, {}, undefined, BACKGROUND)
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+  await fakeTime(async () => {
+    void run.agent().request("session/request_permission", { sessionId: "s1", toolCall: { toolCallId: "t2", title: "Edit", kind: "edit" }, options: [{ optionId: "ok", name: "Allow", kind: "allow_once" }] })
+    await flush()
+    run.session.answerPermission("t2", "allow")
+    jest.advanceTimersByTime(REPLY_LIMIT_MS - 1)
+    expect(run.session.busy).toBe(true)
+    jest.advanceTimersByTime(1)
+  })
+  expect(run.session.busy).toBe(false)
+  expect(run.last("result")).toMatchObject({ isError: false })
+})
+
+test.each([
+  ["the check finds a failure", "end_turn", "Quota reached."],
+  ["the turn stopped on refusal", "refusal", "The agent refused this request. Its next turn won't include this message or its reply."],
+])("a prompt that answers while a command runs ends its turn at once when %s", async (_, stopReason, message) => {
+  const run = await heldTurn(stopReason === "end_turn" ? () => ({ message }) : undefined, false)
+  await fakeTime(async () => {
+    run.agent().endTurn(stopReason)
+    await flush()
+  })
+  expect(run.session.busy).toBe(false)
+  expect(run.items().filter((item) => item.type === "error").map((item) => item.type === "error" && item.message)).toEqual([message])
+  expect(run.last("result")).toMatchObject({ isError: true })
+})
+
+test("a prompt that answers as cancelled while a command runs ends its turn at once, as stopped", async () => {
+  const run = await heldTurn(undefined, false)
+  await fakeTime(async () => {
+    run.agent().endTurn("cancelled")
+    await flush()
+  })
+  expect(run.session.busy).toBe(false)
+  expect(run.last("result")).toMatchObject({ isError: false, stopped: true })
+})
+
+test("does not check a held turn the user stopped", async () => {
+  let checks = 0
+  const run = await heldTurn(() => (++checks > 1 ? { message: "Quota reached." } : undefined))
+  await fakeTime(async () => {
+    await run.session.interrupt()
+    await flush()
+    jest.advanceTimersByTime(SETTLE_MS)
+  })
+  expect(run.session.busy).toBe(false)
+  expect(checks).toBe(1)
+  expect(run.last("error")).toBeUndefined()
+  expect(run.last("result")).toMatchObject({ stopped: true })
 })

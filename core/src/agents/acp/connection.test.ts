@@ -28,9 +28,62 @@ test("closes the process when authentication fails", async () => {
 test("refuses the agent's requests for files Comet does not offer", async () => {
   const agent = fakeAcpAgent()
   await AcpConnection.open(agent.process, client, { clientInfo: CLIENT_INFO })
+  // Without an auth method, Comet relies on the agent's own sign-in.
+  expect(agent.written.map((message) => message.method)).toEqual(["initialize"])
   agent.print(JSON.stringify({ jsonrpc: "2.0", id: 9, method: "fs/read_text_file", params: { path: "/etc/hosts" } }))
   await until(() => agent.written.some((message) => message.id === 9))
   expect(agent.written.find((message) => message.id === 9)?.error).toEqual({ code: -32601, message: "Comet does not handle fs/read_text_file." })
+})
+
+test("passes on the agent's session updates and permission requests, and nothing else", async () => {
+  const agent = fakeAcpAgent()
+  const updates: unknown[] = []
+  const allow = { outcome: { outcome: "selected", optionId: "once" } } as const
+  await AcpConnection.open(agent.process, { ...client, update: (notification) => updates.push(notification), permission: async () => allow }, { clientInfo: CLIENT_INFO })
+  agent.print(JSON.stringify({ jsonrpc: "2.0", method: "session/other", params: { sessionId: "s1" } }))
+  agent.update({ sessionUpdate: "usage_update", used: 1, size: 10 })
+  const answer = await agent.request("session/request_permission", { sessionId: "s1", toolCall: { toolCallId: "t1" }, options: [] })
+  expect(answer).toEqual(allow)
+  expect(updates).toEqual([{ sessionId: "s1", update: { sessionUpdate: "usage_update", used: 1, size: 10 } }])
+})
+
+test("hands the agent's stray lines on stdout and stderr to the client", async () => {
+  const agent = fakeAcpAgent()
+  const stray: string[] = []
+  await AcpConnection.open(agent.process, { ...client, stray: (line) => stray.push(line) }, { clientInfo: CLIENT_INFO })
+  agent.print("Loading the model")
+  agent.printError("warning: slow disk")
+  await until(() => stray.length === 2)
+  expect(stray.sort()).toEqual(["Loading the model", "warning: slow disk"])
+})
+
+test("sends each session call to the agent and answers what it says", async () => {
+  const agent = fakeAcpAgent({ "session/load": () => ({ configOptions: [] }) })
+  const connection = await AcpConnection.open(agent.process, client, { clientInfo: CLIENT_INFO })
+  const params = { cwd: "/repo", mcpServers: [] }
+  expect(await connection.newSession(params)).toMatchObject({ sessionId: "s1" })
+  expect(await connection.loadSession("s1", params)).toEqual({ configOptions: [] })
+  expect(agent.sent("session/load")).toEqual([{ sessionId: "s1", ...params }])
+  const prompting = connection.prompt("s1", [{ type: "text", text: "Hi" }])
+  await until(() => agent.sent("session/prompt").length === 1)
+  connection.cancel("s1")
+  await until(() => agent.sent("session/cancel").length === 1)
+  agent.endTurn("cancelled")
+  expect(await prompting).toBe("cancelled")
+  expect(agent.sent("session/prompt")).toEqual([{ sessionId: "s1", prompt: [{ type: "text", text: "Hi" }] }])
+  expect(agent.sent("session/cancel")).toEqual([{ sessionId: "s1" }])
+  await connection.setMode("s1", "plan")
+  expect(agent.sent("session/set_mode")).toEqual([{ sessionId: "s1", modeId: "plan" }])
+  expect((await connection.setConfigOption("s1", "thinking", "low"))?.find((option) => option.id === "thinking")?.currentValue).toBe("low")
+  expect(agent.sent("session/set_config_option")).toEqual([{ sessionId: "s1", configId: "thinking", value: "low" }])
+  connection.close()
+  await agent.process.exited
+})
+
+test("answers no settings when the agent sends none back", async () => {
+  const agent = fakeAcpAgent({ "session/set_config_option": () => null })
+  const connection = await AcpConnection.open(agent.process, client, { clientInfo: CLIENT_INFO })
+  expect(await connection.setConfigOption("s1", "model", "claude-sonnet")).toBeUndefined()
 })
 
 test("gives up on an agent that does not answer a call that starts a session, and ends its process", async () => {

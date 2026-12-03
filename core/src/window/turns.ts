@@ -79,7 +79,7 @@ export class Turns {
     const to = await capture(tab.project).catch((error) => {
       if (!current()) return undefined
       this.broadcast({ type: "error", message: `Comet could not record what the turn in “${tab.title}” changed`, detail: errorMessage(error) })
-      // A rewind starts the thread from a checkpoint of its own.
+      // A move into a worktree starts the thread from a checkpoint of its own, in the same tab.
       const { turnTo } = this.store.thread(tabId)
       this.failures.set(tabId, { why: errorMessage(error), current: () => still() && this.store.thread(tabId).turnTo === turnTo })
       return undefined

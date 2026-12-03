@@ -21,6 +21,8 @@ test("reads the version, the ChatGPT account and the models", async () => {
   codex.answer("model/list", ({ cursor }: { cursor?: string }) => (cursor ? { data: MODELS.slice(1), nextCursor: null } : { data: MODELS.slice(0, 1), nextCursor: "2" }))
   await codexComet.inspect()
   expect(readings[0]).toEqual({ version: { installed: "0.167.0", updateAvailable: false, updatable: false } })
+  // A refresh would sign Codex in again on every look at Settings.
+  expect(codex.sent("account/read")).toEqual([{ refreshToken: false }])
   expect(readings[1]).toEqual({ state: "ready", problem: undefined, account: { email: "ada@example.com", plan: "plus", organization: "Analytical" } })
   expect(readings[2]!.models!.map((model) => model.value)).toEqual(["default", "gpt-6.1-sol", "gpt-6-luna"])
 })
@@ -31,6 +33,14 @@ test("says how to install Codex when Comet finds none", async () => {
   })
   await codexComet.inspect()
   expect(readings).toEqual([{ state: "missing", problem: "Install the Codex CLI so `codex` is on your PATH." }])
+})
+
+test("fails the look when Codex cannot start for another reason than being missing", async () => {
+  const { readings, agent: codexComet } = agent(() => {
+    throw new Error("spawn failed")
+  })
+  await expect(codexComet.inspect()).rejects.toThrow("spawn failed")
+  expect(readings).toEqual([])
 })
 
 test("says how to sign in when Codex has no account, and names other ways of signing in", async () => {
@@ -67,4 +77,29 @@ test("reads plan usage by window, and keeps it current from Codex's updates", as
   codex.answer("account/rateLimits/read", { rateLimits: { limitId: "codex", primary: null, secondary: null } })
   await codexComet.refreshUsage()
   expect(readings.at(-1)).toEqual({ usage: undefined })
+})
+
+test("offers what Codex can do, and reads its skills for a folder", async () => {
+  const { codex, agent: codexComet } = agent()
+  expect(codexComet).toMatchObject({ features: ["steer", "rewind", "fork", "rename", "delete", "mcp", "structured-output"], movesThreads: true, drawsVisuals: true })
+  codex.answer("skills/list", { data: [{ cwd: "/code/web", skills: [{ name: "review", description: "Review", scope: "user", enabled: true, pluginId: null, path: "/skills/review/SKILL.md" }], errors: [] }] })
+  expect((await codexComet.commands!("/code/web"))!.map((one) => one.name)).toEqual(["review"])
+})
+
+test("opens each session on the one app-server, and ends it when Comet closes", async () => {
+  const { codex, agent: codexComet } = agent()
+  codex.answer("model/list", { data: MODELS, nextCursor: null })
+  codex.answer("config/read", { config: {}, layers: null })
+  codex.answer("thread/start", { thread: { id: "thread-1" }, model: "gpt-6.1-sol" })
+  codex.answer("turn/start", { turn: { id: "turn-1", items: [], itemsView: "notLoaded", status: "inProgress", error: null, startedAt: null, completedAt: null, durationMs: null } })
+  const session = codexComet.open("/code/web", () => undefined, { settings: { agent: "codex", model: "default", permissionMode: "default" }, onSessionId: () => undefined })
+  session.send("Hello")
+  await until(() => codex.sent("turn/start").length > 0)
+  expect(codex.sent("thread/start")[0]).toMatchObject({ cwd: "/code/web" })
+  expect(codex.launches).toBe(1)
+  codexComet.close()
+  // The next need starts a new app-server.
+  codex.answer("skills/list", { data: [] })
+  await codexComet.commands!("/code/web")
+  expect(codex.launches).toBe(2)
 })

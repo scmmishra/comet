@@ -28,6 +28,22 @@ test("each client gets the rows that follow what it was sent, and a reply to one
   const ids = (client: ReturnType<typeof socket>) => (client.rows().at(-1) as Extract<CoreMessage, { type: "session.rows" }>).rows.map((row) => row.id)
   expect(ids(b)).toEqual(["u1", "x1"])
   expect(ids(a)).toEqual(["u9", "x9", "x1"])
+
+  // A message with no rows to follow is sent alone.
+  clients.broadcast({ type: "recent", projects: [] })
+  expect(a.got.at(-1)).toEqual({ type: "recent", projects: [] })
+  expect(a.got.at(-2)?.type).toBe("session.rows")
+})
+
+test("a closed tab's thread starts again from nothing", () => {
+  const clients = new Clients()
+  const a = socket()
+  clients.add(a)
+  clients.broadcast({ type: "session.history", tabId: "t", items: [user("u1")] })
+  clients.forget("t")
+  clients.broadcast({ type: "session.event", tabId: "t", event: { kind: "item", item: text("x1") } })
+  const last = a.rows().at(-1) as Extract<CoreMessage, { type: "session.rows" }>
+  expect(last.rows.map((row) => row.id)).toEqual(["x1"])
 })
 
 test("a client that left is sent nothing", () => {

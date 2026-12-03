@@ -19,7 +19,7 @@ export default definePlugin((comet) => {
     view: (ctx) => (
       <Stack>
         <Text>Count {count()}</Text>
-        <Button label="Bump" onClick={() => { setCount(count() + 1); ctx.openThread({ key: "k" + count(), title: "Thread " + count() }) }} />
+        <Button label="Bump" onClick={() => { setCount(count() + 1); ctx.openThread({ key: "k" + count(), title: "Thread " + count(), prompt: "Start " + count() }) }} />
       </Stack>
     ),
   })
@@ -63,6 +63,9 @@ test("offers only the plugins on in a project, and lets the palette start what n
   expect(offered.cards).toEqual([{ id: "inbox.count", title: "Count" }])
   expect(offered.setups).toEqual([{ id: "inbox.triage", title: "Triage", sidebar: "inbox.list", panels: [], hiddenCards: ["other.card"] }])
   await expect(plugins.find(tempFolder("there"), "setups", "inbox.triage")).rejects.toThrow("No plugin on in this project")
+  // Another plugin's panel is there, and is not taken for this one.
+  await expect(plugins.find(tempFolder("there"), "panels", "inbox.item")).rejects.toThrow("No plugin on in this project offers inbox.item.")
+  await expect(plugins.event("nobody", 1, [])).rejects.toThrow("The plugin nobody is not running.")
 
   expect(await plugins.contributions(here)).toEqual({
     panels: [{ id: "counter.main", title: "Counter" }],
@@ -83,7 +86,7 @@ test("draws a panel as operations, runs its handlers, and opens threads under ke
 
   await plugins.event("counter", handler("counter", "button", "onClick")!, [])
   await until(() => threads.length > 0)
-  expect(threads).toEqual([{ tabId: "tab-1", key: "counter.k1", title: "Thread 1" }])
+  expect(threads).toEqual([{ tabId: "tab-1", key: "counter.k1", title: "Thread 1", prompt: "Start 1" }])
   await until(() => textOf("counter", view.root).startsWith("Count 1"))
 
   // Laying the tab out again keeps the same tree, so the app's copy stays valid.
@@ -141,9 +144,11 @@ test("keeps text in order when the values inside it change, in the app's copy an
   await plugins.event("label", handler("label", "button", "onClick")!, [])
   await until(() => textOf("label", root).startsWith("#1002"))
   expect(textOf("label", root)).toBe("#1002 · pending · sample")
-  delete nodes.label
+  // A node the app holds that the plugin no longer has goes with the snapshot.
+  nodes.label = { 9999: { id: 9999, type: "text", props: {}, text: "stale" } as never }
   plugins.resend()
   await until(() => textOf("label", root) !== "")
+  expect(nodes.label[9999]).toBeUndefined()
   expect(textOf("label", root)).toBe("#1002 · pending · sample")
   plugins.stop()
 }, 20_000)
@@ -226,8 +231,13 @@ import { definePlugin } from "@comet/plugin"
 export default definePlugin((comet) => { comet.setup("focus", { title: "Focus" }) })
 `)
   const here = tempFolder("here")
+  installPlugin("elsewhere", `
+import { definePlugin } from "@comet/plugin"
+export default definePlugin((comet) => { comet.setup("gone", { title: "Gone" }) })
+`)
   const there = tempFolder("there")
-  turnOn({ everywhere: ["comet"], projects: { [here]: ["inbox"], [join(there, "missing")]: ["inbox"] } })
+  // A project folder that is gone offers nothing, even a setup no other project has.
+  turnOn({ everywhere: ["comet"], projects: { [here]: ["inbox"], [join(there, "missing")]: ["inbox", "elsewhere"] } })
   const { plugins } = harness()
   expect(await plugins.setups(there)).toEqual([
     { project: there, id: "comet.focus", title: "Focus" },
@@ -333,7 +343,11 @@ test("stops a run when its plugin aborts it or its tab closes, and ends a stoppi
 
   await reload()
   expect(runs[1]!.closed).toBe(true)
+
+  await plugins.command("tab-1", project, "runner.ask", "Four.")
+  await until(() => runs.length === 4)
   plugins.stop()
+  await until(() => runs[3]!.closed)
 }, 20_000)
 
 /** A card that draws a variable from its environment. */
@@ -363,13 +377,14 @@ test("starts a plugin with the environment the core set, such as the login shell
 }, 20_000)
 
 test("a reload starts each plugin again from its files, and gives one that failed another try", async () => {
-  const card = (words: string) => `
+  const card = (words: string, more = "") => `
 import { definePlugin, Text } from "@comet/plugin"
 export default definePlugin((comet) => {
-  comet.card("status", { title: "Status", view: () => <Text>${words}</Text> })
+  comet.card("status", { title: "Status", view: () => <Text>${words}${more}</Text> })
 })
 `
-  installPlugin("edited", card("Before"))
+  // The first version draws more nodes than the second, so a node the reload leaves behind shows.
+  installPlugin("edited", card("Before", "<Text></Text><Text></Text>"))
   installPlugin("broken", `export default 42`)
   turnOn({ everywhere: ["edited", "broken"] })
   const { plugins, reload, layouts, layout, nodes, textOf, errors } = harness()

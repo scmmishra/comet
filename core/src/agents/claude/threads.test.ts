@@ -5,15 +5,15 @@ import { join } from "node:path"
 import { tempFolder } from "../../test-support"
 import { claudeThreads } from "./threads"
 
-/** One entry of a Claude transcript: a message the user sent, or Claude's text reply. */
-type TranscriptEntry = { readonly user: string } | { readonly assistant: string }
+/** One entry of a Claude transcript: a message the user sent, Claude's text reply, or the boundary of a compaction. */
+type TranscriptEntry = { readonly user: string } | { readonly assistant: string } | { readonly compacted: true }
 
 /**
  * A Claude transcript in a new project, kept in a temporary Claude config folder for the file's tests.
  * Each entry follows the one before it. The project's path is resolved, as Claude Code names its folder
- * after the real path. Answers the project, the session, the transcript's file and each entry's uuid.
+ * after the real path. A branch, when given, is the one each entry ran on. Answers the project, the session, the transcript's file and each entry's uuid.
  */
-function claudeTranscript(entries: readonly TranscriptEntry[]) {
+function claudeTranscript(entries: readonly TranscriptEntry[], gitBranch?: string) {
   process.env.CLAUDE_CONFIG_DIR ??= tempFolder("claude")
   const project = realpathSync(tempFolder("sessions"))
   const folder = join(process.env.CLAUDE_CONFIG_DIR, "projects", project.replace(/[^a-zA-Z0-9]/g, "-"))
@@ -21,9 +21,11 @@ function claudeTranscript(entries: readonly TranscriptEntry[]) {
   const sessionId = crypto.randomUUID()
   const uuids = entries.map(() => crypto.randomUUID())
   const lines = entries.map((entry, index) => {
+    const base = { uuid: uuids[index], parentUuid: uuids[index - 1] ?? null, sessionId, cwd: project, ...(gitBranch ? { gitBranch } : {}), timestamp: new Date(Date.now() + index).toISOString() }
+    if ("compacted" in entry) return JSON.stringify({ type: "system", subtype: "compact_boundary", content: "Conversation compacted", ...base })
     const message = "user" in entry ? { role: "user", content: entry.user } : { role: "assistant", content: [{ type: "text", text: entry.assistant }] }
     const type = "user" in entry ? "user" : "assistant"
-    return JSON.stringify({ type, uuid: uuids[index], parentUuid: uuids[index - 1] ?? null, sessionId, cwd: project, timestamp: new Date(Date.now() + index).toISOString(), message })
+    return JSON.stringify({ type, uuid: uuids[index], parentUuid: uuids[index - 1] ?? null, sessionId, cwd: project, ...(gitBranch ? { gitBranch } : {}), timestamp: new Date(Date.now() + index).toISOString(), message })
   })
   const file = join(folder, `${sessionId}.jsonl`)
   writeFileSync(file, `${lines.join("\n")}\n`)
@@ -71,4 +73,22 @@ test("a rewind to the first message leaves nothing to resume", async () => {
 test("refuses to rewind to a message that is not one the user sent", async () => {
   const { project, sessionId, uuids } = claudeTranscript(TWO_TURNS)
   await expect(claudeThreads.rewind!(project, sessionId, uuids[1]!)).rejects.toThrow("could not find that message")
+})
+
+test("lists a thread with the branch and the folder it started in", async () => {
+  const { project, sessionId } = claudeTranscript([{ user: "Fix the login form" }], "login-fix")
+  expect(await claudeThreads.list(project)).toMatchObject([{ id: sessionId, branch: "login-fix", dir: project }])
+})
+
+test("reads a thread's history back, with a compaction at its boundary", async () => {
+  const { project, sessionId, uuids } = claudeTranscript([...TWO_TURNS.slice(0, 2), { compacted: true }, { user: "This session is being continued from a previous conversation. Summary." }, ...TWO_TURNS.slice(2)])
+  const items = await claudeThreads.history(project, sessionId)
+  expect(items.flatMap((item) => ("text" in item ? [[item.type, item.text]] : []))).toEqual([
+    ["user", "Fix the login form"],
+    ["text", "Fixed it."],
+    ["user", "Now add a test"],
+    ["text", "Added one."],
+  ])
+  // The boundary names the compaction, not the summary that follows it.
+  expect(items.filter((item) => item.type === "compaction").map((item) => item.id)).toEqual([`compaction:${uuids[2]}`])
 })

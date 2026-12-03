@@ -65,20 +65,49 @@ class FakeQuery implements AsyncIterable<SDKMessage> {
   async interrupt() {
     this.interrupts++
   }
-  async setModel() {}
-  async applyFlagSettings() {}
-  async setPermissionMode() {}
-  async stopTask() {}
+  /** The control calls the session made, in order, each with its name first. */
+  readonly calls: unknown[][] = []
+  /** What a file rewind answers. */
+  rewound: { canRewind: boolean; error?: string } = { canRewind: true }
+  /** Whether closing fails the stream rather than ending it. */
+  failsOnClose = false
+  async setModel(model?: string) {
+    this.calls.push(["setModel", model])
+  }
+  async applyFlagSettings(flags: object) {
+    this.calls.push(["applyFlagSettings", flags])
+  }
+  async setPermissionMode(mode: string) {
+    this.calls.push(["setPermissionMode", mode])
+  }
+  async stopTask(id: string) {
+    this.calls.push(["stopTask", id])
+  }
+  async rewindFiles(messageId: string) {
+    this.calls.push(["rewindFiles", messageId])
+    return this.rewound
+  }
   async getContextUsage() {
     return { percentage: 10, totalTokens: 20_000, maxTokens: 200_000 }
   }
   close() {
     this.closed = true
-    this.end()
+    if (this.failsOnClose) this.fail(new Error("Claude Code was closed"))
+    else this.end()
   }
 }
 
-function setup(resume?: string, onUnsent?: SessionOptions["onUnsent"], { idleMs, ephemeral, outputSchema, tools }: { idleMs?: number; ephemeral?: boolean; outputSchema?: Record<string, unknown>; tools?: SessionOptions["tools"] } = {}) {
+interface SetupOptions {
+  idleMs?: number
+  ephemeral?: boolean
+  outputSchema?: Record<string, unknown>
+  tools?: SessionOptions["tools"]
+  settings?: RunSettings
+  resumeAt?: string
+  compactIdle?: boolean
+}
+
+function setup(resume?: string, onUnsent?: SessionOptions["onUnsent"], { idleMs, ephemeral, outputSchema, tools, settings = SETTINGS, resumeAt, compactIdle = false }: SetupOptions = {}) {
   const events: ThreadEvent[] = []
   const queries: FakeQuery[] = []
   const run = ({ prompt, options }: { prompt?: AsyncIterable<SDKUserMessage>; options?: Options }) => {
@@ -89,12 +118,15 @@ function setup(resume?: string, onUnsent?: SessionOptions["onUnsent"], { idleMs,
   const renames: string[] = []
   const moves: string[] = []
   const sessionIds: (string | undefined)[] = []
+  const rateLimits: unknown[] = []
+  let resumedAt = 0
   const session = new ClaudeSession(
     DIR,
     (event) => void events.push(event),
     {
-      settings: SETTINGS,
+      settings,
       ...(resume ? { resume } : {}),
+      ...(resumeAt ? { resumeAt, onResumedAt: () => void resumedAt++ } : {}),
       onSessionId: (id) => void sessionIds.push(id),
       onSessionLost: () => void sessionIds.push(undefined),
       onRenamed: (title) => void renames.push(title),
@@ -103,8 +135,8 @@ function setup(resume?: string, onUnsent?: SessionOptions["onUnsent"], { idleMs,
       ...(ephemeral ? { ephemeral } : {}),
       ...(outputSchema ? { outputSchema } : {}),
       ...(tools ? { tools } : {}),
-      onRateLimit: () => {},
-      compactIdle: () => false,
+      onRateLimit: (info) => void rateLimits.push(info),
+      compactIdle: () => compactIdle,
     },
     run as never,
     idleMs,
@@ -112,7 +144,8 @@ function setup(resume?: string, onUnsent?: SessionOptions["onUnsent"], { idleMs,
   const items = () => events.flatMap((event) => (event.kind === "item" ? [event.item] : []))
   const results = () => items().filter((item): item is Extract<ThreadItem, { type: "result" }> => item.type === "result")
   const statuses = () => events.flatMap((event) => (event.kind === "status" ? [event.busy] : []))
-  return { session, events, queries, items, results, statuses, renames, moves, sessionIds }
+  const contexts = () => events.filter((event) => event.kind === "context")
+  return { session, events, queries, items, results, statuses, contexts, renames, moves, sessionIds, rateLimits, resumedAt: () => resumedAt }
 }
 
 /** Sends a message and waits for the session to start its query. */
@@ -155,6 +188,129 @@ test("connects Claude Code to Comet's tools, with time for a handed-off task", a
   const tools = { url: "http://127.0.0.1:4000/mcp", authorization: "Bearer t", instructions: "Hand work to other agents." }
   const running = await started(setup(undefined, undefined, { tools }))
   expect(running.options.mcpServers).toEqual({ comet: { type: "http", url: tools.url, headers: { Authorization: "Bearer t" }, timeout: 3_900_000 } })
+  expect(running.options.allowedTools).toEqual(["mcp__comet__*"])
+  expect(running.options.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: "Hand work to other agents." })
+})
+
+test("starts Claude Code with streamed replies, subagent text, file copies and every permission mode on offer", async () => {
+  const running = await started(setup())
+  expect(running.options).toMatchObject({
+    cwd: DIR,
+    includePartialMessages: true,
+    forwardSubagentText: true,
+    agentProgressSummaries: true,
+    allowDangerouslySkipPermissions: true,
+    enableFileCheckpointing: true,
+    supportedDialogKinds: ["resume_return"],
+    permissionMode: "default",
+  })
+  expect(running.options.systemPrompt).toEqual({ type: "preset", preset: "claude_code" })
+  // A plain session keeps its transcript, runs at the model's own speed, and has nothing approved yet.
+  expect(running.options.persistSession).toBeUndefined()
+  expect(running.options.settings).toBeUndefined()
+  expect(running.options.allowedTools).toBeUndefined()
+  expect(running.options.additionalDirectories).toBeUndefined()
+})
+
+test("starts Claude Code at the tab's model, effort and speed", async () => {
+  const running = await started(setup(undefined, undefined, { settings: { ...SETTINGS, model: "opus", effort: "high", fast: true } }))
+  expect(running.options).toMatchObject({ model: "opus", effort: "high", settings: { fastMode: true } })
+})
+
+test("a change of settings reaches a running Claude Code, and a cleared effort or speed goes back to the model's own", async () => {
+  const s = setup()
+  // Before Claude Code starts, the settings wait for its start.
+  await s.session.configure({ ...SETTINGS, model: "opus" })
+  const running = await started(s)
+  expect(running.options.model).toBe("opus")
+  expect(running.calls).toEqual([])
+
+  await s.session.configure({ ...SETTINGS, model: "opus", effort: "high", fast: true, permissionMode: "acceptEdits" })
+  await s.session.configure(SETTINGS)
+  expect(running.calls).toEqual([
+    ["setModel", "opus"],
+    ["applyFlagSettings", { effortLevel: "high", fastMode: true }],
+    ["setPermissionMode", "acceptEdits"],
+    ["setModel", undefined],
+    ["applyFlagSettings", { effortLevel: null, fastMode: null }],
+    ["setPermissionMode", "default"],
+  ])
+})
+
+test("resumes at a rewound message for the next turn only, and says when that turn has ended", async () => {
+  const s = setup("s1", undefined, { resumeAt: "m1", idleMs: IDLE_MS })
+  const first = await started(s)
+  expect(first.options).toMatchObject({ resume: "s1", resumeSessionAt: "m1" })
+  first.push(result("r1"))
+  await until(() => s.statuses().length === 2)
+  expect(s.resumedAt()).toBe(1)
+
+  await until(() => first.closed)
+  s.session.send("Again")
+  await until(() => s.queries.length === 2)
+  const second = s.queries[1]!
+  expect(second.options.resume).toBe("s1")
+  expect(second.options.resumeSessionAt).toBeUndefined()
+  second.push(result("r2"))
+  await until(() => s.statuses().length === 4)
+  expect(s.resumedAt()).toBe(1)
+
+  // A rewound message means nothing without a conversation to resume.
+  const fresh = await started(setup(undefined, undefined, { resumeAt: "m1" }))
+  expect(fresh.options.resumeSessionAt).toBeUndefined()
+})
+
+test("Claude Code's question about compacting an idle thread is answered by the setting, and no other dialog shows", async () => {
+  for (const compactIdle of [true, false]) {
+    const running = await started(setup(undefined, undefined, { compactIdle }))
+    const dialog = running.options.onUserDialog!
+    const options = { signal: new AbortController().signal } as never
+    expect(await dialog({ dialogKind: "resume_return" } as never, options)).toEqual({ behavior: "completed", result: compactIdle ? "compact" : "continue" })
+    expect(await dialog({ dialogKind: "other" } as never, options)).toEqual({ behavior: "cancelled" })
+  }
+})
+
+test("passes on each plan rate-limit update, and nothing from other frames", async () => {
+  const s = setup()
+  const running = await started(s)
+  const info = { status: "allowed_warning", rateLimitType: "five_hour", utilization: 0.9 }
+  running.push({ type: "rate_limit_event", rate_limit_info: info, uuid: "rl1", session_id: "s1" })
+  running.push(result("r1"))
+  await until(() => s.statuses().length === 2)
+  expect(s.rateLimits).toStrictEqual([info])
+})
+
+test("stops the background commands it names in Claude Code, and none before Claude Code runs", async () => {
+  const s = setup()
+  await s.session.stopTasks(["b0"])
+  const running = await started(s)
+  await s.session.stopTasks(["b1", "b2"])
+  expect(running.calls).toEqual([
+    ["stopTask", "b1"],
+    ["stopTask", "b2"],
+  ])
+})
+
+test("restoring files opens Claude Code without a message, and says why Claude Code could not restore them", async () => {
+  const s = setup()
+  await s.session.restoreFiles("m1")
+  expect(s.queries).toHaveLength(1)
+  const running = s.queries[0]!
+  expect(running.calls).toEqual([["rewindFiles", "m1"]])
+  expect(s.events).toEqual([])
+
+  running.rewound = { canRewind: false, error: "That message is too old." }
+  await expect(s.session.restoreFiles("m2")).rejects.toThrow("That message is too old.")
+  running.rewound = { canRewind: false }
+  await expect(s.session.restoreFiles("m3")).rejects.toThrow("Claude Code kept no copies of the files from that message.")
+  // Each restore uses the Claude Code already running.
+  expect(s.queries).toHaveLength(1)
+})
+
+test("restoring files in a closed session says Claude Code did not start", async () => {
+  const s = setup()
+  s.session.close()
+  await expect(s.session.restoreFiles("m1")).rejects.toThrow("Claude Code did not start, so Comet could not restore the files.")
 })
 
 test("a turn Claude Code starts after a background task makes the tab busy until it ends", async () => {
@@ -174,18 +330,28 @@ test("a turn Claude Code starts after a background task makes the tab busy until
   expect(s.statuses()).toEqual([true, false, true, false])
 })
 
-test("a steered message that cuts the turn's step keeps the turn going and hides that step's result", async () => {
-  const s = setup()
-  const running = await started(s)
-  s.session.steer("Also check the tests")
-  expect(s.items().at(-1)).toMatchObject({ type: "user", text: "Also check the tests", steered: true })
+for (const reason of ["aborted_streaming", "aborted_tools"]) {
+  test(`a steered message that cuts the turn's step (${reason}) keeps the turn going and hides that step's result`, async () => {
+    const s = setup()
+    const running = await started(s)
+    s.session.steer("Also check the tests")
+    expect(s.items().at(-1)).toMatchObject({ type: "user", text: "Also check the tests", steered: true })
 
-  running.push(result("cut", { terminal_reason: "aborted_streaming" }))
-  running.push(result("r2"))
-  await until(() => s.statuses().length === 2)
-  expect(s.results().map((found) => found.id)).toEqual(["r2"])
-  expect(s.statuses()).toEqual([true, false])
-})
+    // A frame before the cut result leaves the steer waiting for it.
+    const content = [
+      { type: "text", text: "Running the tests." },
+      { type: "tool_use", id: "call1", name: "Bash", input: { command: "npm test" } },
+    ]
+    running.push({ type: "assistant", uuid: "a1", session_id: "s1", parent_tool_use_id: null, message: { content } })
+    running.push(result("cut", { terminal_reason: reason }))
+    running.push(result("r2"))
+    await until(() => s.statuses().length === 2)
+    expect(s.results().map((found) => found.id)).toEqual(["r2"])
+    expect(s.statuses()).toEqual([true, false])
+    // Only a cut stream ends a reply short. A cut tool leaves the reply before it whole.
+    expect(s.items().some((item) => item.type === "text" && !!item.interrupted)).toBe(reason === "aborted_streaming")
+  })
+}
 
 test("a steered message that cuts a streaming reply marks that reply as cut short", async () => {
   const s = setup()
@@ -415,7 +581,8 @@ async function inbox(running: FakeQuery, count: number) {
   const read: unknown[] = []
   const messages = running.prompt![Symbol.asyncIterator]()
   while (read.length < count) {
-    const { value } = await messages.next()
+    const { value, done } = await messages.next()
+    if (done) break
     read.push({ uuid: value.uuid, content: value.message.content, ...(value.priority ? { priority: value.priority } : {}) })
   }
   return read
@@ -439,6 +606,9 @@ for (const end of ["end", "fail"] as const) {
     await until(() => s.queries.length === 2)
     const next = s.items().findLast((item) => item.type === "user" && item.text === "Again")!
     expect(await inbox(s.queries[1]!, 1)).toEqual([{ uuid: next.id, content: "Again" }])
+    // The new query's result ends its turn, since the queued steer no longer waits on it.
+    s.queries[1]!.push(result("r2"))
+    await until(() => !s.session.busy)
   })
 }
 
@@ -562,7 +732,7 @@ test("a Force stop hands a steer Claude Code has not read to the queue, and none
   await s.session.interrupt()
   expect(s.session.forceStop()).toBe(true)
   expect(s.events).toContainEqual({ kind: "items.remove", ids: [steer.id] })
-  expect(unsent).toEqual([{ id: steer.id, text: "Also check the tests" }])
+  expect(unsent).toStrictEqual([{ id: steer.id, text: "Also check the tests" }])
   const shown = new Map(s.items().map((item) => [item.id, item]))
   for (const { ids } of s.events.flatMap((event) => (event.kind === "items.remove" ? [event] : []))) for (const id of ids) shown.delete(id)
   expect([...shown.values()].some((item) => item.type === "user" && item.waiting)).toBe(false)
@@ -652,6 +822,9 @@ test("an idle session closes Claude Code's process, and shows nothing for it", a
 test("a busy session keeps its process", async () => {
   const s = setup(undefined, undefined, { idleMs: IDLE_MS })
   const running = await started(s)
+  // Each frame starts the idle wait again, which a running turn must still hold off.
+  running.push({ type: "system", subtype: "init", uuid: "i1", session_id: "s1", model: "claude-opus-5-5" })
+  await until(() => s.events.some((event) => event.kind === "init"))
   await pastIdle()
   expect(running.closed).toBe(false)
 })
@@ -713,6 +886,167 @@ test("a session that leaves no transcript keeps its process, since nothing could
   expect(running.closed).toBe(false)
 })
 
+test("an idle close that fails Claude Code's stream shows nothing", async () => {
+  const s = setup(undefined, undefined, { idleMs: IDLE_MS })
+  const running = await started(s)
+  // Claude Code's stream may end with an error when the session closes it.
+  running.failsOnClose = true
+  running.push(result("r1"))
+  await until(() => s.statuses().length === 2)
+  await until(() => running.closed)
+  s.session.send("Again")
+  await until(() => s.queries.length === 2)
+  expect(s.items().some((item) => item.type === "error")).toBe(false)
+  expect(s.statuses()).toEqual([true, false, true])
+})
+
+test("each message reaches Claude Code in order, with its images before its text", async () => {
+  const s = setup()
+  const running = await started(s)
+  // Claude Code reads the next message before it is sent.
+  const read = inbox(running, 3)
+  running.push(result("r1"))
+  await until(() => s.statuses().length === 2)
+  const image = { mediaType: "image/png" as const, data: "abc" }
+  s.session.send("Look at this", [image])
+  s.session.send("", [image])
+  const ids = s.items().flatMap((item) => (item.type === "user" ? [item.id] : []))
+  const block = { type: "image", source: { type: "base64", media_type: "image/png", data: "abc" } }
+  expect(await read).toEqual([
+    { uuid: ids[0], content: "Hello" },
+    { uuid: ids[1], content: [block, { type: "text", text: "Look at this" }] },
+    { uuid: ids[2], content: [block] },
+  ])
+})
+
+test("closing the session ends the messages Claude Code reads", async () => {
+  const s = setup()
+  const running = await started(s)
+  const messages = running.prompt![Symbol.asyncIterator]()
+  await messages.next()
+  const waiting = messages.next()
+  s.session.close()
+  expect(await waiting).toEqual({ value: undefined, done: true })
+  expect(await messages.next()).toEqual({ value: undefined, done: true })
+})
+
+test("closing a session that never started shows and hands back nothing", () => {
+  const unsent: unknown[] = []
+  const s = setup(undefined, (messages) => void unsent.push(messages))
+  s.session.close()
+  expect(s.events).toEqual([])
+  expect(unsent).toEqual([])
+})
+
+test("a steer while no turn runs sends the message as a new turn", async () => {
+  const s = setup()
+  s.session.steer("Hello")
+  await until(() => s.queries.length === 1)
+  expect(s.items()).toEqual([{ type: "user", id: expect.any(String), text: "Hello", at: expect.any(Number) }])
+  expect(s.statuses()).toEqual([true])
+})
+
+test("a frame that names a steer as its one user message shows it taken", async () => {
+  const s = setup()
+  const running = await started(s)
+  s.session.steer("Also check the tests")
+  const steer = s.items().at(-1)!
+  running.push({ type: "user", uuid: "u2", session_id: "s1", parent_tool_use_id: null, user_message_uuid: steer.id, message: { role: "user", content: [] } })
+  await until(() => s.items().filter((item) => item.id === steer.id).length === 2)
+  expect(s.items().at(-1)).toEqual({ type: "user", id: steer.id, text: "Also check the tests", at: expect.any(Number), steered: true })
+})
+
+test("during a stop, a reply still streams, a compaction that fails shows as stopped, and a call that succeeds stays a success", async () => {
+  const s = setup()
+  const running = await started(s)
+  running.push(toolUse("call1", "ls"))
+  await until(() => tools(s).length === 1)
+  await s.session.interrupt()
+  const stream = (event: object) => ({ type: "stream_event", uuid: "a2", session_id: "s1", parent_tool_use_id: null, event })
+  running.push(stream({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }))
+  running.push(stream({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Stopping" } }))
+  running.push({ type: "system", subtype: "status", status: "compacting", uuid: "c1", session_id: "s1" })
+  running.push({ type: "system", subtype: "status", status: null, compact_result: "failed", uuid: "c2", session_id: "s1" })
+  running.push({ type: "user", uuid: "u2", session_id: "s1", parent_tool_use_id: null, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "call1", content: "a.ts" }] } })
+  running.push(result("r1"))
+  await until(() => s.statuses().length === 2)
+  expect(s.events).toContainEqual(expect.objectContaining({ kind: "text.delta" }))
+  expect(s.items().flatMap((item) => (item.type === "compaction" ? [item.status] : []))).toEqual(["running", "stopped"])
+  expect(tools(s).at(-1)).toMatchObject({ id: "call1", result: { isError: false } })
+  expect(tools(s).at(-1)).not.toHaveProperty("result.stopped")
+})
+
+test("an AskUserQuestion call asks its questions, and only answers settle it", async () => {
+  const s = setup()
+  const running = await started(s)
+  const ask = running.options.canUseTool as CanUseTool
+  const input = { questions: [{ question: "Which file?", header: "File", options: [{ label: "a.ts" }, { label: "b.ts" }] }] }
+  const reply = ask("AskUserQuestion", input, { signal: new AbortController().signal, toolUseID: "call1" } as never)
+  expect(s.items().at(-1)).toMatchObject({ type: "question", requestId: "call1" })
+
+  s.session.answerPermission("call1", "allow")
+  s.session.answerQuestion("call1", { "Which file?": "a.ts" })
+  expect(await reply).toEqual({ behavior: "allow", updatedInput: { ...input, answers: { "Which file?": "a.ts" } } })
+})
+
+test("a request still open is denied when the session closes or fails, or when Claude Code cancels it", async () => {
+  const messages = { close: "The session was closed.", fail: "The session failed.", abort: "The request was cancelled." }
+  for (const end of ["close", "fail", "abort"] as const) {
+    const s = setup()
+    const running = await started(s)
+    const ask = running.options.canUseTool as CanUseTool
+    const controller = new AbortController()
+    const reply = ask("Bash", { command: "ls" }, { signal: controller.signal, toolUseID: "call1" } as never)
+    if (end === "close") s.session.close()
+    else if (end === "fail") running.fail(new Error("Claude Code exited"))
+    else controller.abort()
+    expect(await reply).toEqual({ behavior: "deny", message: messages[end] })
+    expect(s.items().some((item) => item.type === "permission" && item.answered)).toBe(true)
+  }
+})
+
+test("reports how full the context is after a compaction and after each turn, and not for other frames", async () => {
+  const s = setup()
+  const running = await started(s)
+  running.push({ type: "system", subtype: "compact_boundary", uuid: "cb1", session_id: "s1", compact_metadata: { trigger: "auto", pre_tokens: 150_000 } })
+  await until(() => s.contexts().length === 1)
+
+  running.push({ type: "system", subtype: "init", uuid: "i1", session_id: "s1", model: "claude-opus-5-5" })
+  running.push(result("r1"))
+  await until(() => s.statuses().length === 2)
+  // A later frame lets each reading that was asked for arrive.
+  running.push({ type: "system", subtype: "informational", level: "warning", content: "A hook says hello.", uuid: "n1", session_id: "s1" })
+  await until(() => s.items().some((item) => item.type === "notice"))
+  expect(s.contexts()).toEqual([
+    { kind: "context", reading: { percent: 10, tokens: 20_000, maxTokens: 200_000 } },
+    { kind: "context", reading: { percent: 10, tokens: 20_000, maxTokens: 200_000 } },
+  ])
+})
+
+test("a notice between turns leaves the tab idle", async () => {
+  const s = setup()
+  const running = await started(s)
+  running.push(result("r1"))
+  await until(() => s.statuses().length === 2)
+  running.push({ type: "system", subtype: "informational", level: "warning", content: "A hook says hello.", uuid: "n1", session_id: "s1" })
+  await until(() => s.items().some((item) => item.type === "notice"))
+  expect(s.session.busy).toBe(false)
+  expect(s.statuses()).toEqual([true, false])
+})
+
+test("a new title waits for /rename's result, and another turn's result does not apply it", async () => {
+  const s = setup()
+  const running = await started(s)
+  running.push({ type: "system", subtype: "session_title_changed", title: "Probe title", uuid: "t1", session_id: "s1" })
+  running.push(result("r1"))
+  await until(() => s.statuses().length === 2)
+  expect(s.renames).toEqual([])
+  s.session.send("/rename Probe title")
+  running.push(result("r2", { local_command: "rename", num_turns: 0 }))
+  await until(() => s.statuses().length === 4)
+  expect(s.renames).toEqual(["Probe title"])
+})
+
 /** A task handed to Claude, whose subagent runs in the background. What the task ends with, once it has. */
 async function taskWithSubagent(schema?: Record<string, unknown>) {
   let running!: FakeQuery
@@ -737,6 +1071,7 @@ const woken = { type: "system", subtype: "init", uuid: "i2", model: "claude-haik
 test("a task whose subagent reports while the last text is written waits for the turn that uses the report", async () => {
   const s = await taskWithSubagent()
   expect(s.running.options.env).toMatchObject({ CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1", PATH: process.env.PATH })
+  expect(s.running.options.persistSession).toBe(false)
   s.push(toolResult, reported, said("a1", "The subagent still runs."), result("r1"))
   await Bun.sleep(30)
   expect(s.ended()).toBeUndefined()

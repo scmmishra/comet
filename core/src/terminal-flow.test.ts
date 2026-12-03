@@ -7,6 +7,9 @@ import { until } from "./test-support"
 test("stops a terminal the app falls behind on, and starts it once the app caught up", () => {
   const heard: string[] = []
   const flow = new TerminalFlow({ stop: () => heard.push("stop"), start: () => heard.push("start") })
+  // A terminal that was never stopped is not started.
+  flow.taken(1)
+  expect(heard).toEqual([])
   flow.came("x".repeat(LIMIT))
   expect(heard).toEqual([])
   flow.came("é")
@@ -21,6 +24,36 @@ test("stops a terminal the app falls behind on, and starts it once the app caugh
   flow.taken(LIMIT)
   flow.came("x".repeat(LIMIT))
   expect(heard.length).toBe(3)
+})
+
+test("starts a stopped terminal once no more than half the limit waits", () => {
+  const heard: string[] = []
+  const flow = new TerminalFlow({ stop: () => heard.push("stop"), start: () => heard.push("start") })
+  flow.came("x".repeat(LIMIT + 1))
+  flow.taken(LIMIT / 2)
+  expect(heard).toEqual(["stop"])
+  flow.taken(1)
+  expect(heard).toEqual(["stop", "start"])
+})
+
+test("a terminal the app falls behind on prints nothing more until the app takes its output", async () => {
+  let output = ""
+  const terminals = new Terminals({ output: (_, data) => (output += data), exit: () => {} })
+  terminals.open("t1", tmpdir(), 80, 24)
+  terminals.input("t1", "yes\r")
+  // Stopped output stays the same over several reads in a row. A terminal that runs on grows between any two.
+  let seen = -1
+  let still = 0
+  await until(() => {
+    still = output.length > LIMIT && output.length === seen ? still + 1 : 0
+    seen = output.length
+    return still >= 10
+  })
+  terminals.taken("t1", Buffer.byteLength(output))
+  const taken = output.length
+  await until(() => output.length > taken)
+  terminals.input("t1", "\x03")
+  terminals.closeAll()
 })
 
 test("a stopped terminal hears Ctrl+C, and the next command loses nothing", async () => {

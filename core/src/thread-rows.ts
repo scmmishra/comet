@@ -55,8 +55,8 @@ export function threadRows(items: readonly ThreadItem[], busy: boolean): ThreadR
     turn = []
     // A /compact turn is the compaction itself, after T3 Code: its divider stands in for the message and the working head.
     if (opener && COMPACT_COMMAND.test(opener.text) && body.some((item) => item.type === "compaction")) {
-      const last = out.at(-1)
-      if (last?.type === "item" && last.id === opener.id) out.pop()
+      // The opener's row is the last one: a turn's rows are added only when it closes.
+      out.pop()
       out.push(...body.filter((item) => !isStep(item)).map(itemRow), ...summary)
       return
     }
@@ -94,7 +94,7 @@ export class ThreadRows {
     if (message.type === "session.history") {
       const thread = { items: [...message.items], busy: false, rows: "" }
       this.threads.set(message.tabId, thread)
-      return this.rows(message.tabId, thread, true)
+      return this.rows(message.tabId, thread)
     }
     if (message.type !== "session.event") return undefined
     const { tabId, event } = message
@@ -109,17 +109,18 @@ export class ThreadRows {
       thread.items = thread.items.filter((item) => !ids.has(item.id))
     } else if (event.kind === "status") thread.busy = event.busy
     else return undefined
-    return this.rows(tabId, thread, false)
+    return this.rows(tabId, thread)
   }
 
   forget(tabId: string) {
     this.threads.delete(tabId)
   }
 
-  private rows(tabId: string, thread: { items: ThreadItem[]; busy: boolean; rows: string }, always: boolean): CoreMessage | undefined {
+  /** A thread's rows, unless they are the rows sent last. A history's thread has none sent yet. */
+  private rows(tabId: string, thread: { items: ThreadItem[]; busy: boolean; rows: string }): CoreMessage | undefined {
     const rows = threadRows(thread.items, thread.busy)
     const key = JSON.stringify(rows)
-    if (!always && key === thread.rows) return undefined
+    if (key === thread.rows) return undefined
     thread.rows = key
     return { type: "session.rows", tabId, rows }
   }

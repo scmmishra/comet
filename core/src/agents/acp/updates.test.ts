@@ -23,6 +23,15 @@ test("grows one thought from its chunks, and a usage update reads as context", (
   expect(second).toMatchObject({ id: first.id, text: "Read the file." })
   expect(mapper.map({ sessionUpdate: "usage_update", used: 50_000, size: 200_000 }, 3)).toEqual([{ kind: "context", reading: { percent: 25, tokens: 50_000, maxTokens: 200_000 } }])
   expect(mapper.finish(4)).toEqual([])
+  // An agent that does not know its window reports a size of zero.
+  expect(mapper.map({ sessionUpdate: "usage_update", used: 0, size: 0 }, 5)).toEqual([])
+})
+
+test("shows nothing for a chunk that is not text", () => {
+  const mapper = new UpdateMapper("/repo", acpToolReader)
+  const image = { type: "image", data: "", mimeType: "image/png" } as const
+  expect(mapper.map({ sessionUpdate: "agent_message_chunk", content: image }, 1)).toEqual([])
+  expect(mapper.map({ sessionUpdate: "agent_thought_chunk", content: image }, 2)).toEqual([])
 })
 
 test("completes a tool call from its updates, keeping what earlier updates said", () => {
@@ -31,6 +40,34 @@ test("completes a tool call from its updates, keeping what earlier updates said"
   expect(started).toEqual([{ type: "tool", id: "t1", name: "Bash", summary: "cd app && npm test", kind: "command", label: "Running npm" }])
   const done = items(mapper.map({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", content: [{ type: "content", content: { type: "text", text: "ok" } }], title: null }, 2))
   expect(done).toEqual([{ type: "tool", id: "t1", name: "Bash", summary: "cd app && npm test", result: { output: "ok", isError: false }, kind: "command", label: "Ran npm" }])
+  expect(mapper.call("t1")).toMatchObject({ toolCallId: "t1", title: "npm test", kind: "execute", status: "completed" })
+  expect(mapper.call("t2")).toBeUndefined()
+})
+
+test("keeps a call's title when an update clears it", () => {
+  const mapper = new UpdateMapper("/repo", acpToolReader)
+  mapper.map({ sessionUpdate: "tool_call", toolCallId: "o1", title: "Open the browser", kind: "other", status: "in_progress" }, 1)
+  const [done] = items(mapper.map({ sessionUpdate: "tool_call_update", toolCallId: "o1", status: "completed", title: null }, 2))
+  expect(done).toMatchObject({ label: "Open the browser" })
+})
+
+test("ends the calls still open as failed, or only those never started while the agent lives", () => {
+  const mapper = new UpdateMapper("/repo", acpToolReader)
+  const start = (toolCallId: string, status?: "pending" | "in_progress" | "completed" | "failed") =>
+    mapper.map({ sessionUpdate: "tool_call", toolCallId, title: toolCallId, kind: "other", ...(status ? { status } : {}) }, 1)
+  start("unsure")
+  start("pending", "pending")
+  start("running", "in_progress")
+  start("done", "completed")
+  start("failed", "failed")
+  const ended = (pendingOnly: boolean) => items(mapper.endTools(pendingOnly)).map((tool) => tool.type === "tool" && [tool.id, tool.result?.isError])
+  expect(ended(true)).toEqual([
+    ["unsure", true],
+    ["pending", true],
+  ])
+  expect(mapper.call("pending")?.status).toBe("failed")
+  expect(ended(false)).toEqual([["running", true]])
+  expect(ended(false)).toEqual([])
 })
 
 test("shows an edit with its file relative to the project and its diff", () => {
@@ -94,7 +131,22 @@ test("text after a reply's end is a reply of its own, and the ended one can stil
   const mapper = new UpdateMapper("/repo", acpToolReader)
   const first = items(mapper.map(chunk("First."), 1))[0]!
   mapper.endReply()
-  expect(items(mapper.map(chunk("Second."), 2))).toMatchObject([{ id: first.id, text: "First.", done: true, at: 2 }, { type: "text", text: "Second.", done: false }])
+  const shown = items(mapper.map(chunk("Second."), 2))
+  expect(shown).toMatchObject([{ id: first.id, text: "First.", done: true, at: 2 }, { type: "text", text: "Second.", done: false }])
+  const second = shown[1]!
   mapper.endReply()
-  expect(mapper.dropText((text) => text === "Second.")).toHaveLength(1)
+  // Only what the agent writes starts a reply of its own. A usage update leaves the ended one open to be taken back.
+  expect(mapper.map({ sessionUpdate: "usage_update", used: 1, size: 10 }, 3)).toHaveLength(1)
+  expect(mapper.dropText((text) => text === "Other.")).toEqual([])
+  expect(mapper.dropText((text) => text === "Second.")).toEqual([{ kind: "items.remove", ids: [second.id] }])
+  expect(mapper.dropText(() => true)).toEqual([])
+})
+
+test("a thought after a reply's end is a thought of its own", () => {
+  const mapper = new UpdateMapper("/repo", acpToolReader)
+  const first = items(mapper.map(thoughtChunk("Read it."), 1))[0]!
+  mapper.endReply()
+  const second = items(mapper.map(thoughtChunk("Then fix it."), 2))[0]!
+  expect(second).toMatchObject({ type: "thinking", text: "Then fix it." })
+  expect(second.id).not.toBe(first.id)
 })

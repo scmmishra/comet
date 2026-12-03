@@ -25,3 +25,17 @@ test("lists the account's default first, then each model, and learns thinking le
   expect(learned[2]).toMatchObject({ value: "claude-sonnet", efforts: ["max"] })
   expect(cache.learn([], false)).toEqual(learned)
 })
+
+test("names no default before a session opens, and gives a model without thinking levels none", () => {
+  const path = join(tempFolder("antigravity-models"), "models.json")
+  const cache = new ModelCache(() => path)
+  const [model] = FAKE_OPTIONS
+  // A model setting that names no model says nothing of the models.
+  expect(cache.learn([{ ...model!, currentValue: false }], true)).toEqual([{ value: "default", label: "Default", description: "", efforts: [], fast: false, permissionModes: MODES }])
+
+  expect(cache.learn([{ ...model!, currentValue: "claude-sonnet" }], false)).toEqual([
+    { value: "default", label: "Default", description: "", efforts: [], fast: false, permissionModes: MODES },
+    { value: "gemini-pro", label: "Gemini Pro", description: "Google's best", efforts: [], fast: false, permissionModes: MODES },
+    { value: "claude-sonnet", label: "Claude Sonnet", description: "", efforts: [], fast: false, permissionModes: MODES },
+  ])
+})

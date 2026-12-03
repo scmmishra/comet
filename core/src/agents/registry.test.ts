@@ -1,7 +1,7 @@
 import { expect, test, spyOn } from "bun:test"
 import type { AgentInfo, CoreMessage } from "@comet/protocol"
 import { fakeAgent, until } from "../test-support"
-import { requireFeature } from "./agent"
+import { requireFeature, type AgentMcp } from "./agent"
 import { Agents } from "./registry"
 
 const settings = { compactIdle: () => false }
@@ -82,16 +82,24 @@ test("a cancel stops an install, and leaves an update running, so an update that
   const sent: CoreMessage[] = []
   const claude = fakeAgent("claude")
   let fail = (_error: Error) => {}
+  let stopped = false
   const agents = new Agents((message) => sent.push(message), settings, {
     claude: (host) => ({
       ...claude.make(host),
       update: () => new Promise<void>((_, reject) => (fail = reject)),
-      install: (signal) => new Promise<void>((_, reject) => signal.addEventListener("abort", () => reject(new Error("Cancelled.")))),
+      install: (signal) =>
+        new Promise<void>((_, reject) =>
+          signal.addEventListener("abort", () => {
+            stopped = true
+            reject(new Error("Cancelled."))
+          }),
+        ),
     }),
   })
   const installing = agents.run("claude", "install")
   agents.cancel("claude")
   await installing
+  expect(stopped).toBe(true)
   expect(row(last(sent), "claude").state).toBe("ready")
 
   const updating = agents.run("claude", "update")
@@ -144,6 +152,26 @@ test("reads a folder's commands once at a time, and not again for 30 seconds unl
   } finally {
     clock.mockRestore()
   }
+})
+
+test("gives an agent's MCP reader, and refuses an agent without one", () => {
+  const claude = fakeAgent("claude", ["mcp"])
+  const reader: AgentMcp = { read: async () => {}, toggle: async () => {} }
+  const agents = new Agents(() => {}, settings, {
+    claude: (host) => ({ ...claude.make(host), mcp: reader }),
+    codex: fakeAgent("codex", ["mcp"]).make,
+    antigravity: fakeAgent("antigravity").make,
+  })
+  expect(agents.mcp("claude")).toBe(reader)
+  expect(() => agents.mcp("codex")).toThrow("Fake codex lists the mcp feature but has no MCP reader.")
+  expect(() => agents.mcp("antigravity")).toThrow("Fake antigravity cannot list its MCP servers.")
+})
+
+test("closes every agent", () => {
+  const claude = fakeAgent("claude")
+  const codex = fakeAgent("codex")
+  new Agents(() => {}, settings, { claude: claude.make, codex: codex.make }).close()
+  expect([claude.calls, codex.calls]).toEqual([["closed"], ["closed"]])
 })
 
 test("runs what an agent can do to itself, reads it again, and refuses what it cannot do", async () => {

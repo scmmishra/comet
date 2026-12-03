@@ -60,6 +60,8 @@ test("fails a turn whose prompt added an error step, and knows the reply that re
   expect(failure.repeats?.(REPLY)).toBe(true)
   expect(failure.repeats?.(`I looked at it.${REPLY}`)).toBe(false)
   expect(failure.repeats?.("⚠ something else")).toBe(false)
+  // A reply that quotes the error without the CLI's mark is the model's own.
+  expect(failure.repeats?.(`> ${SIGNATURE_LINE}`)).toBe(false)
 })
 
 test("reads the message of an error, without the stack trace, else says only that it stopped", () => {
@@ -100,27 +102,44 @@ test("says when the quota resets, from the first place the error says it", () =>
     expect(quotaMessage(details("quotaResetDelay:3600s quotaResetTimeStamp:2026-11-25T12:30:05.2Z"))).toBe(`${QUOTA_REACHED} It resets in 2h30m6s.`)
     // A reset time that has passed gives way to the delay.
     expect(quotaMessage(details("quotaResetDelay:90.5s quotaResetTimeStamp:2026-11-09T01:05:00Z"))).toBe(`${QUOTA_REACHED} It resets in 1m31s.`)
+    expect(quotaMessage(details("quotaResetDelay:90.5s quotaResetTimeStamp:2026-11-25T10:00:00Z"))).toBe(`${QUOTA_REACHED} It resets in 1m31s.`)
   } finally {
     setSystemTime()
   }
   expect(quotaMessage("Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED, Details: [reason:QUOTA_EXHAUSTED]")).toBe(QUOTA_REACHED)
+  // A delay of nothing says no time.
+  expect(quotaMessage(details("quotaResetDelay:0s"))).toBe(QUOTA_REACHED)
 })
 
-/** A 403 that asks for Google's account check, as T3 Code's fixture has it, with its body indented or compact. */
-function verificationPayload(url: string | undefined, compact = false) {
+const INFO = { "@type": "type.googleapis.com/google.rpc.ErrorInfo", domain: "cloudcode-pa.googleapis.com", reason: "VALIDATION_REQUIRED" }
+
+/** A 403 that asks for Google's account check, as T3 Code's fixture has it, with its body indented or compact, and the parts a case changes. */
+function verificationPayload(url: string | undefined, compact = false, change: { error?: object; info?: object } = {}) {
   const response = {
     error: {
       code: 403,
-      details: [
-        { "@type": "type.googleapis.com/google.rpc.Help", links: [] },
-        { "@type": "type.googleapis.com/google.rpc.ErrorInfo", domain: "cloudcode-pa.googleapis.com", metadata: { validation_url: url }, reason: "VALIDATION_REQUIRED" },
-      ],
+      details: [{ "@type": "type.googleapis.com/google.rpc.Help", links: [] }, null, { ...INFO, metadata: { validation_url: url }, ...change.info }],
       message: "Verify your account to continue.",
       status: "PERMISSION_DENIED",
+      ...change.error,
     },
   }
   const body = compact ? JSON.stringify(response) : JSON.stringify(response, null, 2)
   return errorPayload("PERMISSION_DENIED (code 403): Verify your account to continue.", `HTTP 403 Forbidden\n\n${body}\ngoroutine 1 [running]:\nmain.main()`)
+}
+
+/** The message a turn gives for an error step with `payload`. */
+function messageOf(payload: Uint8Array) {
+  const id = sessionWith()
+  const check = watchPrompt(id)!
+  add(id, [[USER_STEP, plain("hi")], [ERROR_STEP, payload]])
+  return check()?.message
+}
+
+/** A link to Google's account check that is `length` characters long. */
+const longLink = (length: number) => {
+  const start = "https://accounts.google.com/signin/continue?plt="
+  return start + "a".repeat(length - start.length)
 }
 
 test("links to Google's account check when a turn needs it, and only to a link on accounts.google.com", () => {
@@ -133,6 +152,8 @@ test("links to Google's account check when a turn needs it, and only to a link o
     ["https://accounts.google.com/v3/signin/continue?plt=fixture#frag", true, false],
     ["https://accounts.google.com/logout?continue=https://example.invalid", true, false],
     ["http://accounts.google.com/v3/signin/continue?plt=fixture", true, false],
+    [longLink(4096), true, true],
+    [longLink(4097), true, false],
   ]
   for (const [url, compact, linked] of cases) {
     const id = sessionWith()
@@ -145,6 +166,29 @@ test("links to Google's account check when a turn needs it, and only to a link o
   const check = watchPrompt(id)!
   add(id, [[USER_STEP, plain("hi")], [15, verificationPayload(cases[0]![0])]])
   expect(check()).toBeUndefined()
+})
+
+test("asks for the account check only for Google's 403 that names it, else reads the error line", () => {
+  const url = "https://accounts.google.com/v3/signin/continue?plt=fixture"
+  const line = "Verify your account to continue."
+  const others: { error?: object; info?: object }[] = [
+    { error: { code: 400 } },
+    { error: { status: "UNAUTHENTICATED" } },
+    { error: { details: "none" } },
+    { info: { "@type": "type.googleapis.com/google.rpc.Help" } },
+    { info: { domain: "googleapis.com" } },
+    { info: { reason: "QUOTA_EXHAUSTED" } },
+  ]
+  for (const change of others) expect(messageOf(verificationPayload(url, true, change))).toBe(line)
+  // An ErrorInfo with no metadata still asks, with no link.
+  expect(messageOf(verificationPayload(url, true, { info: { metadata: undefined } }))).toBe(VERIFY_ACCOUNT)
+  // Quotes and braces in the body's strings do not end it.
+  expect(messageOf(verificationPayload(url, true, { error: { message: 'Say "}" to continue' } }))).toBe(`${VERIFY_ACCOUNT}\n${url}`)
+  // A body that is not JSON, or that the log cut short, or whose error is null, is no check.
+  const cut = (trace: string) => errorPayload(`PERMISSION_DENIED (code 403): ${line}`, trace)
+  expect(messageOf(cut('HTTP 403 Forbidden\n{"error": {"code": 403, "status": "PERMISSION_DENIED", "details": ['))).toBe(line)
+  expect(messageOf(cut('HTTP 403 Forbidden\n{"error": {"code": 403,}}'))).toBe(line)
+  expect(messageOf(cut('HTTP 403 Forbidden\n{"error": null}'))).toBe(line)
 })
 
 test("reads the message of an HTTP error, and of the one error a match may not run past", () => {
@@ -187,6 +231,18 @@ test("checks nothing when the log is missing or cannot be read", () => {
   writeFileSync(sessionLog(id), "not a database")
   expect(watchPrompt(id)).toBeUndefined()
   expect(watchPrompt("../escape")).toBeUndefined()
+})
+
+test("reads a log the CLI has not made its steps in yet", () => {
+  const id = "no-steps"
+  new Database(sessionLog(id), { create: true }).close()
+  const check = watchPrompt(id)!
+  expect(watchReply(id)()).toBe(false)
+  const log = new Database(sessionLog(id))
+  log.exec("CREATE TABLE `steps` (`idx` integer, `step_type` integer NOT NULL DEFAULT 0, `step_payload` blob, PRIMARY KEY (`idx`))")
+  log.query("INSERT INTO steps VALUES (0, ?, ?)").run(ERROR_STEP, errorPayload("UNAVAILABLE (code 503): Overloaded"))
+  log.close()
+  expect(check()?.message).toBe("Overloaded")
 })
 
 test("finds a finished reply only when it is the last step since the prompt", () => {

@@ -11,4 +11,6 @@ test("shows the script inside Codex's login shell, however Codex quoted it", () 
 test("reads the script of a command given as words", () => {
   expect(scriptOfWords(["/bin/zsh", "-lc", "rg foo"])).toBe("rg foo")
   expect(scriptOfWords(["git", "status"])).toBe("git status")
+  // A fourth word is not part of a login shell's script, so the words show as they are.
+  expect(scriptOfWords(["/bin/zsh", "-lc", "rg", "foo"])).toBe("/bin/zsh -lc rg foo")
 })

@@ -1,8 +1,9 @@
 import { afterAll, expect, test } from "bun:test"
 import type { AgentVersion } from "@comet/protocol"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { until, useTempHome } from "../../test-support"
+import { AcpSession } from "../acp/session"
+import { tempFolder, until, useTempHome } from "../../test-support"
 import type { AgentReading } from "../agent"
 import { FAKE_OPTIONS } from "../acp/test-agent"
 import { EXECUTABLE, markInstalled, modelsPath, runtimeFolder } from "./home"
@@ -46,4 +47,23 @@ test("reads where Antigravity stands from its files and the keychain, then offer
   const models = new ModelCache(modelsPath).learn(FAKE_OPTIONS, true)
   await agent.inspect()
   expect(readings).toContainEqual({ state: "ready", problem: undefined, version, models })
+  expect(agent.features).toEqual(["delete", "install", "sign-in"])
+  expect(agent.open("/repo", () => {}, { settings: { agent: "antigravity", model: "default", permissionMode: "default" }, onSessionId: () => {}, ephemeral: true })).toBeInstanceOf(AcpSession)
+})
+
+test("offers no update for an agy that COMET_ANTIGRAVITY names, since Comet did not install it", async () => {
+  const program = join(tempFolder("antigravity-override"), "agy")
+  writeFileSync(program, "")
+  chmodSync(program, 0o755)
+  const readings: AgentReading[] = []
+  const checked: string[] = []
+  const agent = antigravityAgent({ publish: (reading) => void readings.push(reading), compactIdle: () => false }, { checkForUpdate: async (installed) => (checked.push(installed), { installed, updateAvailable: true, updatable: true }), hasSignIn: async () => true })
+  process.env.COMET_ANTIGRAVITY = program
+  try {
+    await agent.inspect()
+  } finally {
+    delete process.env.COMET_ANTIGRAVITY
+  }
+  expect(readings).toEqual([{ state: "ready", problem: undefined, version: { updateAvailable: false, updatable: false }, models: expect.any(Array) }])
+  expect(checked).toEqual([])
 })

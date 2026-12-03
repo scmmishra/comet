@@ -1,7 +1,26 @@
 import { expect, test } from "bun:test"
 import { DEFAULT_MODEL, PERMISSION_MODES } from "@comet/protocol"
-import { modelName, modelOptions, turnModel } from "./models"
-import { MODELS } from "./test-app-server"
+import { ModelCatalog, modelName, modelOptions, turnModel } from "./models"
+import { AppServer } from "./server"
+import { fakeAppServer, MODELS } from "./test-app-server"
+
+test("reads Codex's models page by page, once, and again after a failed read", async () => {
+  const codex = fakeAppServer()
+  const [first, second, third] = MODELS
+  codex.answer("model/list", ({ cursor }: { cursor?: string }) => (cursor === "page-2" ? { data: [third], nextCursor: null } : { data: [first, second], nextCursor: "page-2" }))
+  const catalog = new ModelCatalog(new AppServer(codex.launch))
+  expect(await catalog.get()).toEqual(MODELS)
+  expect(await catalog.get()).toEqual(MODELS)
+  expect(codex.sent("model/list")).toEqual([{}, { cursor: "page-2" }])
+  codex.answer("model/list", () => {
+    throw new Error("Not signed in")
+  })
+  expect(await catalog.read().catch((error: Error) => error.message)).toBe("Not signed in")
+  expect(await catalog.get()).toEqual([])
+  codex.answer("model/list", { data: [first], nextCursor: null })
+  expect(await catalog.get()).toEqual([first])
+  expect(codex.sent("model/list")).toHaveLength(5)
+})
 
 test("lists Codex's default first, then every model Codex shows", () => {
   expect(modelOptions(MODELS)).toEqual([
@@ -9,12 +28,16 @@ test("lists Codex's default first, then every model Codex shows", () => {
     { value: "gpt-6.1-sol", label: "GPT-6.1-Sol", description: "GPT-6.1-Sol model", efforts: ["low", "high"], defaultEffort: "low", fast: true, permissionModes: PERMISSION_MODES },
     { value: "gpt-6-luna", label: "GPT-6-Luna", description: "GPT-6-Luna model", efforts: ["low", "high"], defaultEffort: "high", fast: false, permissionModes: PERMISSION_MODES },
   ])
+  // With no default, there is no Default to offer. A tier other than Fast does not make a model fast.
+  const [, luna] = MODELS
+  expect(modelOptions([{ ...luna!, serviceTiers: [{ id: "flex" }] }])).toEqual([expect.objectContaining({ value: "gpt-6-luna", fast: false })])
 })
 
 test("names the model, effort and speed of every turn, so a tab set back to Default runs the default", () => {
   const settings = { agent: "codex" as const, permissionMode: "default" as const }
   expect(turnModel(MODELS, { ...settings, model: DEFAULT_MODEL })).toEqual({ model: "gpt-6.1-sol", effort: "low", serviceTier: null })
   expect(turnModel(MODELS, { ...settings, model: "gpt-6-luna", effort: "low", fast: true })).toEqual({ model: "gpt-6-luna", effort: "low", serviceTier: "priority" })
+  expect(turnModel(MODELS, { ...settings, model: "gpt-6-luna" })).toEqual({ model: "gpt-6-luna", effort: "high", serviceTier: null })
   expect(turnModel([], { ...settings, model: DEFAULT_MODEL })).toEqual({ serviceTier: null })
   expect(turnModel([], { ...settings, model: "gpt-7" })).toEqual({ model: "gpt-7", serviceTier: null })
 })

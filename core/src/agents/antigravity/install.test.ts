@@ -1,6 +1,6 @@
 import { expect, jest, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, useTempHome } from "../../test-support"
 import { antigravityHome, EXECUTABLE, isInstalled, markInstalled, runtimeFolder, serverTemp } from "./home"
@@ -18,8 +18,13 @@ function release(files: Record<string, string>, version: string): { release: Rel
   for (const [name, text] of Object.entries(files)) writeFileSync(join(folder, name), text, { mode: 0o755 })
   const archive = join(tempFolder("antigravity-archive"), "cli.tar.gz")
   Bun.spawnSync(["/usr/bin/tar", "-czf", archive, "-C", folder, ...Object.keys(files)])
+  return { archive, release: named(archive, version) }
+}
+
+/** The release that names the file at `archive`, with its SHA-512. */
+function named(archive: string, version: string): Release {
   const sha512 = createHash("sha512").update(readFileSync(archive)).digest("hex")
-  return { archive, release: { version, url: "https://example.invalid/cli.tar.gz", sha512 } }
+  return { version, url: "https://example.invalid/cli.tar.gz", sha512 }
 }
 
 const copyFrom = (archive: string) => async (_url: string, path: string) => copyFileSync(archive, path)
@@ -77,6 +82,35 @@ test("refuses an archive that holds other files than the CLI", async () => {
   const error = await installRuntime({ release: built.release, download: copyFrom(built.archive) }).catch((caught: Error) => caught.message)
   expect(error).toBe("The Antigravity download holds other files than the CLI. Nothing was installed.")
   expect(existsSync(runtimeFolder("9.0.2"))).toBe(false)
+  // One program under another name.
+  const renamed = release({ agy: cli("9.0.2") }, "9.0.2")
+  expect(await installRuntime({ release: renamed.release, download: copyFrom(renamed.archive) }).catch((caught: Error) => caught.message)).toBe(error)
+  // A link by the CLI's name, which would point outside the folder.
+  const folder = tempFolder("antigravity-tar")
+  const outside = join(tempFolder("antigravity-outside"), "target")
+  writeFileSync(outside, cli("9.0.2"), { mode: 0o755 })
+  symlinkSync(outside, join(folder, EXECUTABLE))
+  const linked = join(tempFolder("antigravity-archive"), "cli.tar.gz")
+  Bun.spawnSync(["/usr/bin/tar", "-czf", linked, "-C", folder, EXECUTABLE])
+  expect(await installRuntime({ release: named(linked, "9.0.2"), download: copyFrom(linked) }).catch((caught: Error) => caught.message)).toBe(error)
+  expect(existsSync(runtimeFolder("9.0.2"))).toBe(false)
+})
+
+test("says tar could not read a download that is no archive", async () => {
+  const garbage = join(tempFolder("antigravity-archive"), "cli.tar.gz")
+  writeFileSync(garbage, "not an archive")
+  const error = await installRuntime({ release: named(garbage, "9.0.9"), download: copyFrom(garbage) }).catch((caught: Error) => caught.message)
+  expect(error).toMatch(/^Comet could not extract the Antigravity download\. tar: /)
+  expect(existsSync(runtimeFolder("9.0.9"))).toBe(false)
+})
+
+test("replaces what an unfinished install of the same version left", async () => {
+  mkdirSync(runtimeFolder("9.0.10"), { recursive: true })
+  writeFileSync(join(runtimeFolder("9.0.10"), "stale"), "")
+  const built = release({ [EXECUTABLE]: cli("9.0.10") }, "9.0.10")
+  await installRuntime({ release: built.release, download: copyFrom(built.archive) })
+  expect(isInstalled("9.0.10")).toBe(true)
+  expect(existsSync(join(runtimeFolder("9.0.10"), "stale"))).toBe(false)
 })
 
 test("leaves no usable install when the CLI is another version than Google named, or does not start", async () => {
@@ -84,7 +118,8 @@ test("leaves no usable install when the CLI is another version than Google named
   const error = await installRuntime({ release: other.release, download: copyFrom(other.archive) }).catch((caught: Error) => caught.message)
   expect(error).toBe("The Antigravity download says it is version 9.0.4, not 9.0.3. Nothing was installed.")
   expect(existsSync(runtimeFolder("9.0.3"))).toBe(false)
-  const failing = release({ [EXECUTABLE]: "#!/bin/sh\nexit 1\n" }, "9.0.3")
+  // It prints the right version but fails.
+  const failing = release({ [EXECUTABLE]: "#!/bin/sh\necho 9.0.3\nexit 1\n" }, "9.0.3")
   const failed = await installRuntime({ release: failing.release, download: copyFrom(failing.archive) }).catch((caught: Error) => caught.message)
   expect(failed).toBe("The downloaded Antigravity CLI did not start on this Mac. Nothing was installed.")
   expect(isInstalled("9.0.3")).toBe(false)
@@ -106,6 +141,13 @@ test("says in plain words that Google could not be reached, and that nothing was
   }
   const error = await installRuntime({ release: built.release, download: fetchWith(unreachable) }).catch((caught: Error) => caught.message)
   expect(error).toBe("Comet could not download Antigravity from Google. Check the network connection and any proxy settings, then try again. Nothing was installed.")
+  expect(noDownloadLeft()).toBe(true)
+})
+
+test("says the HTTP status Google answered with, and that nothing was installed", async () => {
+  const built = release({ [EXECUTABLE]: cli("9.0.11") }, "9.0.11")
+  const error = await installRuntime({ release: built.release, download: fetchWith(async () => new Response("gone", { status: 404 })) }).catch((caught: Error) => caught.message)
+  expect(error).toBe("The Antigravity download failed with HTTP 404. Nothing was installed.")
   expect(noDownloadLeft()).toBe(true)
 })
 
