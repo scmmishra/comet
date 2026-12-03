@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { UpdateMapper } from "../acp/updates"
-import { antigravityTools } from "./normalize"
+import { antigravityTools, isCometTool } from "./normalize"
 
 test("reads a command and its output from Antigravity's own field names", () => {
   const mapper = new UpdateMapper("/repo", antigravityTools)
@@ -23,4 +23,19 @@ test("names agy's update_steps call as Claude's plan updates are named, through 
   // A command whose title looks like it still reads as a command.
   const [command] = mapper.map({ sessionUpdate: "tool_call", toolCallId: "u2", title: "Run update_steps", kind: "execute", rawInput: { CommandLine: "ls" } }, 3)
   expect(command).toMatchObject({ item: { kind: "command", label: "Running ls" } })
+  // Only that title is a plan update.
+  expect(antigravityTools.updatesPlan?.({ toolCallId: "u3", title: "Run view_file", kind: "other" })).toBe(false)
+  expect(antigravityTools.updatesPlan?.({ toolCallId: "u4", kind: "other" })).toBe(false)
+})
+
+test("knows a call of Comet's own tools by its title, and never a command", () => {
+  expect(isCometTool({ toolCallId: "c1", title: "Run mcp_comet_delegate ", kind: "other", rawInput: { agent: "codex" } })).toBe(true)
+  expect(isCometTool({ toolCallId: "c2", title: "Run mcp_comet_show?" })).toBe(true)
+  const refused = [
+    { toolCallId: "c3", title: "Run mcp_comet_delegate", kind: "execute" as const },
+    { toolCallId: "c4", title: "Run mcp_comet_delegate", rawInput: { CommandLine: "mcp_comet_delegate" } },
+    { toolCallId: "c5", title: "Run mcp_github_search" },
+    { toolCallId: "c6", kind: "other" as const },
+  ]
+  expect(refused.map(isCometTool)).toEqual(refused.map(() => false))
 })

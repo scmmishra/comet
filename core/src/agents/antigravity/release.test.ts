@@ -20,6 +20,10 @@ test("reads Google's manifest, and refuses one that names an old release or an a
     { url: MANIFEST.url.replace("darwin-arm", "linux-arm") },
     { url: `${MANIFEST.url}?redirect=elsewhere` },
     { url: MANIFEST.url.replace("1.5.9-", "1.5.8-") },
+    // A list reads as the text it holds, so each field must be a string.
+    { version: [MANIFEST.version] },
+    { url: [MANIFEST.url] },
+    { sha512: [MANIFEST.sha512] },
   ]
   expect(refused.map((change) => parseRelease({ ...MANIFEST, ...change }))).toEqual(refused.map(() => undefined))
   expect(parseRelease(null)).toBeUndefined()
@@ -33,6 +37,19 @@ test("says in plain words when Google's channel names no release Comet installs"
   await expect(latestRelease({ fetcher: unreachable })).rejects.toThrow(message)
   await expect(latestRelease({ fetcher: async () => Response.json({ version: "1.4.5" }) })).rejects.toThrow(message)
   expect(await latestRelease({ fetcher: async () => Response.json(MANIFEST) })).toMatchObject({ version: "1.5.9" })
+})
+
+test("stops the lookup when the user stops what waits for it", async () => {
+  const stop = new AbortController()
+  let lookup: AbortSignal | undefined
+  const served = async (_url: string, init: RequestInit) => {
+    lookup = init.signal ?? undefined
+    return Response.json(MANIFEST)
+  }
+  await latestRelease({ signal: stop.signal, fetcher: served })
+  expect(lookup?.aborted).toBe(false)
+  stop.abort()
+  expect(lookup?.aborted).toBe(true)
 })
 
 test("offers the update once Google names a newer release, and says only what is installed without an answer", async () => {
