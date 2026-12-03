@@ -336,6 +336,9 @@ pub fn interactive(markdown: Markdown, tab: &str, id: &str, folder: Option<&str>
             },
             None => open_link(s, url, tx),
         })
+        // Markdown keeps a settled code block while the reply grows, until this key changes. So it holds
+        // all the frame reads: the reply, which of its blocks was copied, and the colours.
+        .code_frame_key((&id, copied.as_deref().filter(|key| key.starts_with(&format!("{id}#code"))), [ink, hover, text_base, surface].map(|c| [c.r, c.g, c.b, c.a].map(f32::to_bits))))
         .code_frame(move |card, frame| {
             let key = format!("{id}#code{}", frame.index);
             let done = copied.as_deref() == Some(key.as_str());
@@ -556,6 +559,39 @@ mod tests {
         rt.frame(0.0);
         let says: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).filter(|t| ["Copy", "Copied"].contains(&t.as_str())).collect();
         assert_eq!(says, ["Copy", "Copied"]);
+    }
+
+    #[test]
+    fn a_settled_code_block_of_a_growing_reply_redraws_when_it_is_copied_or_the_theme_changes() {
+        struct Reply {
+            text: String,
+            copied: Option<&'static str>,
+            dark: bool,
+        }
+        fn view(r: &Reply, _: &mut rune::Cx<Reply>) -> rune::El {
+            let k = theme::kit(r.dark);
+            col().size(400.0, 800.0).child(interactive(arriving(&r.text), "t", "r", None, r.copied, k).build(k))
+        }
+        let mut rt = rune::Runtime::new(Reply { text: "```\none\n```\n\nMore".into(), copied: None, dark: true }, view, (400.0, 800.0), rune::Env { system_dark: true, scale: 2.0 });
+        rt.frame(0.0);
+        let says = |rt: &mut rune::Runtime<Reply>| rt.elements().into_iter().filter_map(|e| e.text).filter(|t| ["Copy", "Copied"].contains(&t.as_str())).collect::<Vec<_>>();
+        // Markdown keys the frame by its block, `b0`.
+        let fill = |rt: &mut rune::Runtime<Reply>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("b0")).expect("the block shows").fill;
+        assert_eq!(says(&mut rt), ["Copy"]);
+        let dark = fill(&mut rt);
+        // Each change comes with more of the reply, so the block above the tail is one a cache would keep.
+        rt.update(|r, _| {
+            r.text.push_str(" words");
+            r.copied = Some("r#code0");
+        });
+        rt.frame(1.0);
+        assert_eq!(says(&mut rt), ["Copied"]);
+        rt.update(|r, _| {
+            r.text.push_str(" and more");
+            r.dark = false;
+        });
+        rt.frame(1.0);
+        assert_ne!(fill(&mut rt), dark, "the block takes the light theme's fill");
     }
 
     #[test]
