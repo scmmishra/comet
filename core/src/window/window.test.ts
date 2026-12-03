@@ -2654,3 +2654,17 @@ test("a steer handed back as the tab leaves its agent waits, held, in the tab's 
   expect(window.store.thread("a")).toEqual({ queue: [STEER], queueHeld: true })
   expect(unsent()).toEqual([])
 })
+
+test("a tab that reopens while another shows its plugin thread with no session takes none of the messages that wait there", async () => {
+  const project = tempFolder("shared")
+  const waits = { id: "m1", text: "Then check the refund" }
+  const { window } = openWithAgents({ tabs: [tab("a", project), tab("b", project)], threads: { a: { key: "conv-1", sessionId: "s1", agent: "claude", queue: [waits], queueHeld: true } }, recent: [] })
+  // A cleared thread keeps its key and its queue, and has no session.
+  await ask(window, { type: "thread.clear", tabId: "a" })
+  await saveTabs(window, [tab("b", project)], "b")
+  await window.sessions.openKey("b", { key: "conv-1" })
+  await ask(window, { type: "tab.reopen" })
+  await saveTabs(window, [tab("a", project), tab("b", project)], "a")
+  expect(window.store.thread("b")).toEqual({ key: "conv-1", queue: [waits], queueHeld: true })
+  expect(window.store.thread("a")).toEqual({ key: "conv-1" })
+})

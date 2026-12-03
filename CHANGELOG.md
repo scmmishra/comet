@@ -114,6 +114,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - A long thread scrolls and streams with less work, and the tab in front reads its thread first at launch.
 - Images, files and terminals free their memory once nothing shows them.
 - A plugin that does not build shows its name and the reason. Before, the error said only "Bundle failed".
+- A message that waits in a plugin's thread waits in one tab only. Before, a reopened tab could bring it back, and it could go out twice.
 
 ## 0.3.1
 

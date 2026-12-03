@@ -106,14 +106,18 @@ export class Store {
     return () => !!this.findTab(tabId) && this.shown.get(tabId) === shown
   }
 
-  /** The thread for a plugin's key that is away from every tab, else a new one on the session of the tab that shows the key. */
+  /**
+   * The thread for a plugin's key that is away from every tab. Else a new one on the session and the agent of the
+   * tab that shows the key, with none of that tab's queue, so a message waits in one tab only. Undefined for a key no thread has.
+   */
   keyedThread(project: string, key: string): TabThread | undefined {
     const { keyed, tabs } = this.state
     const away = keyed[keyedId(project, key)]
     if (away) return away
     const tab = tabs.find((found) => found.project === project && this.threadKeyOf(found.id) === key)
-    const { sessionId, agent } = tab ? this.thread(tab.id) : {}
-    return sessionId ? { key, sessionId, agent } : undefined
+    if (!tab) return undefined
+    const { sessionId, agent } = this.thread(tab.id)
+    return { key, sessionId, agent }
   }
 
   /** Changes the thread a tab shows. */
