@@ -67,3 +67,18 @@ test("offers no update for an agy that COMET_ANTIGRAVITY names, since Comet did 
   expect(readings).toEqual([{ state: "ready", problem: undefined, version: { updateAvailable: false, updatable: false }, models: expect.any(Array) }])
   expect(checked).toEqual([])
 })
+
+test("reports the plan usage agy reads", async () => {
+  const program = join(tempFolder("antigravity-usage"), "agy")
+  const bucket = { id: "gemini-5h", window: "5h", remaining_fraction: 0.5, reset_time: "1970-01-01T00:00:00Z" }
+  writeFileSync(program, `#!/bin/sh\necho '${JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups: [{ name: "Gemini Models", buckets: [bucket] }] } } })}'\n`, { mode: 0o755 })
+  const readings: AgentReading[] = []
+  const agent = antigravityAgent({ publish: (reading) => void readings.push(reading), compactIdle: () => false })
+  process.env.COMET_ANTIGRAVITY = program
+  try {
+    await agent.refreshUsage()
+  } finally {
+    delete process.env.COMET_ANTIGRAVITY
+  }
+  expect(readings).toEqual([{ usage: { windows: [{ id: "gemini-5h", label: "Gemini Models · Session", percent: 50 }] } }])
+})

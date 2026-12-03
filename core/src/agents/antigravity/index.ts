@@ -13,6 +13,7 @@ import { ModelCache } from "./models"
 import { checkForUpdate } from "./release"
 import { onlyServerInstalled, resolveRuntime } from "./runtime"
 import { signInWithGoogle } from "./sign-in"
+import { Usage } from "./usage"
 
 interface AntigravityOptions {
   /** A test's, in place of Google's release channel. */
@@ -31,6 +32,7 @@ export function antigravityAgent(host: AgentHost, options: AntigravityOptions = 
   const threads = new AcpThreadStore(threadsFolder)
   const check = options.checkForUpdate ?? ((installed: string) => checkForUpdate(installed))
   const signedIn = options.hasSignIn ?? hasSignIn
+  const usage = new Usage((reading) => host.publish({ usage: reading }))
   /** The process of a sign-in that runs, which closing Comet ends. */
   let signingIn: Process | undefined
   return {
@@ -51,8 +53,7 @@ export function antigravityAgent(host: AgentHost, options: AntigravityOptions = 
       if (installed) void check(installed).then((checked) => host.publish({ version: checked }))
     },
 
-    /** Antigravity's ACP server reports no plan usage. */
-    refreshUsage: async () => {},
+    refreshUsage: () => usage.refresh(),
 
     open: (dir, emit, options) => new AcpSession(dir, emit, options, flavor, threads),
 
