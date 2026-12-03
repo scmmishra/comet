@@ -4,6 +4,13 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 ## Unreleased
 
+- A double click on Send no longer stops the agent. Comet ignores a click on Stop for 0.4 seconds after a click on Send.
+- A Codex reply that a dropped connection cut short no longer stays above the full reply.
+- An answer stays in view when the agent ends its turn with a short note after it, such as "Pushed.". Before, the fold hid the answer.
+- Comet finds tools in Homebrew's folders and `~/.local/bin` when the login shell does not answer at start.
+- A failed Antigravity edit reads as failed, without the diff it never applied.
+- Antigravity's plan usage shows in the tab bar, as Claude's and Codex's does. It needs agy 1.5.22 or newer.
+- Review scrolls to the end of a long line that does not wrap. Before, the end could be out of reach until the line came into view.
 - In full screen, the first tab lines up with the edge of the panes below it.
 - A plugin view updates when the plugin changes a store in place, such as with `reconcile`. Before, a list such as a conversation's messages kept showing what it showed first.
 - A new session starts in the repo's main checkout, even when the tab in front works in a worktree.
@@ -41,6 +48,10 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
   - Mermaid diagrams are more compact, with code in their labels.
   - A thread you scrolled up stays where it was when its window shows again.
   - Comet redraws only what changed, and scrolls more evenly.
+  - A paragraph in a reply wraps as each line fills. So it may end on a short last word, where before Comet balanced its lines.
+  - Code blocks that a streaming reply has finished are no longer rebuilt as more of the reply arrives.
+  - macOS 27 no longer marks Comet as Not Responding in the Dock while it opens.
+  - Text an input method is still composing survives a change of input source.
 - Inline code that runs over a line in a reply no longer gains spaces, and a `\` at a line's end no longer shows.
 - Dialogs have rounder corners, as OpenCode's do.
 - Remove worktree counts uncommitted work in the whole worktree when you press it. It also says when ignored files go, when commits no branch has go, and when Git could not say. Before, it could delete work without a word.
