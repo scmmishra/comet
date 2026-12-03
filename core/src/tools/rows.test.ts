@@ -6,6 +6,8 @@ test("sums a handed task by its agent and its title, else the task's first line"
   expect(cometToolSummary("delegate", { agent: "codex", task: "Long task", title: "Review login" })).toBe("codex: Review login")
   expect(cometToolSummary("list_agents", {})).toBe("")
   expect(cometToolSummary("search", {})).toBeUndefined()
+  // A tool that is not Comet's reads as its name and summary.
+  expect(cometToolLabel("search", "login", true)).toBe("search login")
   expect(cometToolLabel("delegate", "codex: Review login", false)).toBe("Handing a task to codex: Review login")
   expect(cometToolLabel("list_agents", "", true)).toBe("Listed the agents")
   expect(cometToolSummary("move_to_worktree", { path: "/Users/me/.comet/worktrees/web/login" })).toBe("login")

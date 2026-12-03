@@ -51,6 +51,16 @@ test("lists the agents with their models, and why one is not ready", async () =>
   })
 })
 
+test("leaves out an agent Comet is still checking, and lists no efforts for a model that takes none", async () => {
+  const checking = await delegations("default", { state: "checking" })
+  const names = JSON.parse((await checking.tools.call("list_agents", {}, new AbortController().signal)).text).agents.map((agent: { agent: string }) => agent.agent)
+  expect(names).toEqual(["claude"])
+
+  const plain = await delegations("default", { models: [{ value: "default", label: "Default", description: "", efforts: [], fast: false, permissionModes: MODES }] })
+  const listed = JSON.parse((await plain.tools.call("list_agents", {}, new AbortController().signal)).text)
+  expect(listed.agents[1]).toEqual({ agent: "codex", name: "Fake codex", ready: true, models: [{ model: "default", name: "Default" }] })
+})
+
 test("runs a task on the agent it names, in the caller's folder, and answers with the agent's final message", async () => {
   const { codex, call, last } = await delegations()
   const answer = call({ agent: "codex", task: "Review the login form.\nReport the bugs.", effort: "high", title: "Review login" })
@@ -58,9 +68,10 @@ test("runs a task on the agent it names, in the caller's folder, and answers wit
   expect(codex.calls).toEqual(["send Review the login form.\nReport the bugs."])
   expect(session).toMatchObject({ dir: "/work/app", options: { ephemeral: true, settings: { agent: "codex", model: "default", effort: "high", permissionMode: "acceptEdits" } } })
   expect(session!.options.tools).toBeUndefined()
-  expect(last()).toMatchObject({ description: "Review login", agent: "codex", model: "GPT-6 Astra", status: "running", prompt: "Review the login form.\nReport the bugs.", items: [] })
+  expect(last()).toMatchObject({ description: "Review login", agent: "codex", model: "GPT-6 Astra", status: "running", background: false, prompt: "Review the login form.\nReport the bugs.", items: [] })
 
   session!.emit({ kind: "item", item: { type: "tool", id: "t1", name: "Bash", summary: "ls", kind: "command", label: "Ran ls" } })
+  expect(last().toolUses).toBe(1)
   session!.emit({ kind: "item", item: { type: "text", id: "x1", text: "Two bugs.\nBoth in validate().", done: true } })
   expect(last()).toMatchObject({ status: "running", toolUses: 1 })
   expect(last().items.map((item) => item.id)).toEqual(["t1", "x1"])
@@ -110,6 +121,7 @@ test("refuses a task it cannot run, in words the asking agent can pass on", asyn
   const refusal = (input: Record<string, unknown>) => call(input).then(() => "ran", (error: Error) => error.message)
   expect(await refusal({ agent: "cursor", task: "x" })).toBe('Comet runs no agent called "cursor". Call list_agents to see the agents it runs.')
   expect(await refusal({ agent: "codex", task: " " })).toBe("`task` says what the agent should do. It cannot be empty.")
+  expect(await refusal({ agent: "codex", task: 5 })).toBe("`task` says what the agent should do. It cannot be empty.")
   expect(await refusal({ agent: "codex", task: "x", model: "gpt-9" })).toBe('Fake codex has no model called "gpt-9". Its models are: default.')
   expect(await refusal({ agent: "codex", task: "x", effort: "max" })).toBe('Fake codex\'s Default has no effort level "max". Its levels are: low, high.')
   expect(codex.sessions).toEqual([])
@@ -136,6 +148,24 @@ test("shows a task's permission request in the thread and sends the answer back 
   codex.sessions[0]!.emit({ kind: "item", item: { ...request, answered: true } })
   expect(handoffs.pending()).toEqual([])
   expect(handoffs.answerPermission("r1", "allow")).toBe(false)
+})
+
+test("shows a task's question in the thread and sends the answer back to the task", async () => {
+  const { handoffs, codex, call } = await delegations()
+  void call({ agent: "codex", task: "Fix it." })
+  const question = { type: "question" as const, id: "question:q1", requestId: "q1", questions: [{ question: "Which file?", header: "File", options: [], multiSelect: false }] }
+  codex.sessions[0]!.emit({ kind: "item", item: question })
+  expect(handoffs.pending()).toEqual([question])
+  expect(handoffs.answerQuestion("other", { "Which file?": "a.ts" })).toBe(false)
+  expect(handoffs.answerQuestion("q1", { "Which file?": "a.ts" })).toBe(true)
+  expect(codex.calls).toContain("question q1")
+})
+
+test("a task that ends without an answer says so", async () => {
+  const { codex, call } = await delegations()
+  const answer = call({ agent: "codex", task: "Fix it." })
+  codex.sessions[0]!.finish()
+  expect(await answer).toEqual({ text: "The task ended without an answer.", isError: true })
 })
 
 test("a stopped thread stops its tasks, and a task that was stopped or failed says so", async () => {
