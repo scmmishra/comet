@@ -13,6 +13,10 @@ use super::pairs::SplitRow;
 use rune_kit::line_selection::{Column, LineEvent, LinePoint, LineSelection, Lines};
 use rune_kit::syntax::{Highlight, Highlighter};
 
+mod measure;
+
+pub(crate) use measure::mono_advance;
+
 /// How a diff lays out its two sides.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum DiffMode {
@@ -196,8 +200,8 @@ pub struct DiffState {
     gaps: Vec<Vec<Gap>>,
     /// Per file, the digits its line numbers take (at least three).
     digits: Vec<u32>,
-    /// The widest line of any file, in columns.
-    columns: u32,
+    /// Per file, its widest unwrapped code line in points, cached per `(font, font_epoch)`.
+    file_widths: RefCell<Option<measure::MeasuredWidths>>,
     pub(crate) rows: Vec<Row>,
     pub(crate) keys: Vec<String>,
     row_of: HashMap<(u32, Side, u32), u32>,
@@ -245,7 +249,7 @@ impl DiffState {
             side_lines: Vec::new(),
             gaps: Vec::new(),
             digits: Vec::new(),
-            columns: 0,
+            file_widths: RefCell::new(None),
             rows: Vec::new(),
             keys: Vec::new(),
             row_of: HashMap::new(),
@@ -281,7 +285,7 @@ impl DiffState {
             .collect();
         self.gaps = files.iter().map(gaps).collect();
         self.digits = files.iter().map(|f| f.last_line().max(1).ilog10() + 1).map(|d| d.max(3)).collect();
-        self.columns = files.iter().map(FileDiff::columns).max().unwrap_or(0);
+        *self.file_widths.borrow_mut() = None;
         self.ids = ids(&files);
         self.files = files;
         // Sections name files by their place, so they describe only the files they came with.
@@ -904,11 +908,6 @@ impl DiffState {
     pub(crate) fn digits(&self, file: usize) -> u32 {
         self.digits.get(file).copied().unwrap_or(3)
     }
-
-    /// The widest line of any file, in columns.
-    pub(crate) fn columns(&self) -> u32 {
-        self.columns
-    }
 }
 
 /// A number for each file that its path gives it. A path listed twice, as for a file that became a link, gives two.
@@ -953,6 +952,27 @@ mod tests {
         let old = numbered(100);
         let new = old.replace("line 50\n", "line fifty\n");
         DiffState::new(vec![FileDiff::from_texts("a.txt", &old, &new)])
+    }
+
+    #[test]
+    fn a_files_code_width_is_how_wide_its_widest_line_draws() {
+        let mono = crate::theme::mono(12.0);
+        let measure = |line: &str| rune::text::measure(line, &[], mono, None).0;
+        let ascii = "a line too wide for a split column ".repeat(5);
+        let tabbed = format!("\t\t{}", "x".repeat(40));
+        let cjk = "日本語テスト文字列".repeat(12);
+        let mut s = DiffState::new(vec![
+            FileDiff::from_texts("ascii.txt", "short\n", &ascii),
+            FileDiff::from_texts("tab.txt", "short\n", &tabbed),
+            FileDiff::from_texts("cjk.txt", &"a".repeat(60), &cjk),
+            FileDiff::from_texts("same.txt", &ascii, &ascii),
+        ]);
+        assert_eq!(s.file_code_width(0, mono), measure(&ascii));
+        assert_eq!(s.file_code_width(1, mono), measure(&format!("\t   \t   {}", "x".repeat(40))), "a tab pads to the next fourth column");
+        assert_eq!(s.file_code_width(2, mono), measure(&cjk), "wide characters beat a longer line of narrow ones");
+        assert_eq!(s.file_code_width(3, mono), 0.0, "an unchanged file shows no code");
+        s.set_files(vec![FileDiff::from_texts("tiny.txt", "a\n", "ab\n")]);
+        assert_eq!(s.file_code_width(0, mono), measure("ab"), "new files measure again");
     }
 
     fn shown(s: &DiffState) -> Vec<String> {

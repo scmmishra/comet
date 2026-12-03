@@ -229,7 +229,7 @@ struct Look {
     /// [`FoldRow::LineInfo`]'s row: the background 2% toward black, 5% toward white in dark
     /// (OpenCode's `--diffs-bg-separator-override`).
     separator: Color,
-    /// The advance of a mono column.
+    /// The advance of a digit in the code's font, measured.
     adv: f32,
     bg: Color,
     text: Color,
@@ -285,7 +285,7 @@ impl Look {
             small: TextStyle { size: 12.0, line_height: 16.0, ..k.ty.mono },
             separator_text: TextStyle { size: font.size, line_height: GAP_H, ..k.ty.ui },
             separator: tint(bg, if dark { c.white } else { Color::BLACK }, if dark { 0.05 } else { 0.02 }),
-            adv: 0.6 * font.size,
+            adv: super::state::mono_advance(font),
             bg,
             text: c.text_base,
             muted: c.text_muted,
@@ -312,6 +312,7 @@ impl Look {
             [c.r, c.g, c.b, c.a].map(f32::to_bits).hash(&mut h);
         }
         look.font.size.to_bits().hash(&mut h);
+        look.adv.to_bits().hash(&mut h);
         look.syntax.hash(&mut h);
         look.version = h.finish();
         look
@@ -379,10 +380,19 @@ struct View<S> {
 
 impl<S: 'static> View<S> {
     /// How wide unwrapped (unified) content is, so the list doesn't change width as rows are built.
+    /// It measures how wide each file's longest line draws in the code's font, so the end of every
+    /// line can scroll into view (rune-kit a916e15c).
     fn content_width(&self, st: &DiffState) -> f32 {
         let l = &self.look;
-        let digits = (0..st.files().len()).map(|f| st.digits(f)).max().unwrap_or(3);
-        BAR + 2.0 * l.number_w(digits) + st.columns() as f32 * l.adv + CODE_PAD.0 + CODE_PAD.1
+        (0..st.files().len())
+            .map(|f| {
+                let line_w = st.file_code_width(f, l.font);
+                if line_w <= 0.0 {
+                    return 0.0;
+                }
+                BAR + 2.0 * l.number_w(st.digits(f)) + line_w + CODE_PAD.0 + CODE_PAD.1
+            })
+            .fold(0.0f32, f32::max)
     }
 
     /// The most a full-width part of a row (a header, an annotation) spans: the viewport, not
@@ -928,7 +938,7 @@ fn layer(len: usize, syntax: &[(Range<usize>, Color)], words: &[Range<usize>], b
 /// to the next four-column stop; and when `wrap`, a zero-width space after `.`, `(`, `[` and
 /// `/` lets a long call chain or path break there. Returns the text, `spans` moved to match,
 /// and the inserted ranges (drawn, never copied).
-fn tabbed(code: &str, mut spans: Vec<Span>, wrap: bool) -> (String, Vec<Span>, Vec<Range<usize>>) {
+pub(super) fn tabbed(code: &str, mut spans: Vec<Span>, wrap: bool) -> (String, Vec<Span>, Vec<Range<usize>>) {
     if !code.contains('\t') && !(wrap && code.contains(['.', '(', '[', '/'])) {
         return (code.to_owned(), spans, Vec::new());
     }
@@ -981,6 +991,26 @@ mod tests {
         let spans = layer(10, &[(0..6, red)], &[3..8], Some(green));
         let got: Vec<(u32, u32, Option<Color>, Option<Color>)> = spans.iter().map(|s| (s.start, s.end, s.color, s.bg)).collect();
         assert_eq!(got, vec![(0, 3, Some(red), None), (3, 6, Some(red), Some(green)), (6, 8, None, Some(green))]);
+    }
+
+    #[test]
+    fn unwrapped_content_is_as_wide_as_its_longest_line_draws_before_that_line_is_built() {
+        use super::super::{DiffState, FileDiff};
+        fn view(st: &DiffState, _: &mut rune::Cx<DiffState>) -> El {
+            let k = crate::theme::kit(true);
+            col().size(500.0, 400.0).child(DiffView::new(|s: &DiffState| s, |s: &mut DiffState| s).code_font(crate::theme::mono(12.0)).build(st, k).grow(1.0))
+        }
+        // Wider than 0.6 em a character in any font, and below the rows the view builds.
+        let line = "W".repeat(120);
+        let state = DiffState::new(vec![FileDiff::from_texts("a.txt", "", &format!("{}{line}\n", "a\n".repeat(300)))]);
+        let mut rt = rune::Runtime::new(state, view, (500.0, 400.0), rune::Env { system_dark: true, scale: 2.0 });
+        rt.frame(0.0);
+        let elements = rt.elements();
+        assert!(!elements.iter().any(|e| e.text.as_deref() == Some(line.as_str())), "the long line is not built");
+        let rows = elements.iter().find(|e| e.key.as_deref() == Some("rows")).expect("the rows show");
+        let code = elements.iter().find(|e| e.text.as_deref() == Some("a")).expect("a short line shows");
+        let end = code.rect[0] + rune::text::measure(&line, &[], crate::theme::mono(12.0), None).0 + CODE_PAD.1;
+        assert!(rows.rect[0] + rows.rect[2] >= end - 0.5, "the rows end at {}, the long line at {end}", rows.rect[0] + rows.rect[2]);
     }
 
     #[test]
