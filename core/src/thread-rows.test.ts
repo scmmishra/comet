@@ -28,6 +28,19 @@ test("a running turn opens with its head, merges thoughts and tools into groups,
 
 test("a running turn with no steps yet shows only its head", () => {
   expect(laidOut([user("u1")], true)).toEqual(["user", "working"])
+  // A head with no time to count from has no `since` key at all.
+  expect(threadRows([user("u1")], true)[1]).toStrictEqual({ type: "working", id: "working:u1" })
+  expect(threadRows([], true)).toStrictEqual([{ type: "working", id: "working:start" }])
+})
+
+test("folds work that comes before any message as a turn of its own", () => {
+  const items = [tool("a"), text("b"), user("u1"), text("c")]
+  expect(threadRows(items, false)).toEqual([
+    { type: "fold", id: "fold:a", rows: [{ type: "group", id: "group:a", steps: ["a"], live: false, summary: "Ran a command" }], stopped: false },
+    { type: "item", id: "b" },
+    { type: "item", id: "u1" },
+    { type: "item", id: "c" },
+  ])
 })
 
 test("a finished turn folds everything before its answer, text included, and keeps errors and open requests out", () => {
@@ -44,7 +57,25 @@ test("a finished turn folds everything before its answer, text included, and kee
   const rows = threadRows(items, false)
   expect(kinds(rows, items)).toEqual(["user", "fold", "error", "text", "user"])
   expect(rows[1]).toMatchObject({ id: "fold:u1", durationMs: 63_000, stopped: true })
-  expect(kinds((rows[1] as Extract<ThreadRow, { type: "fold" }>).rows, items)).toEqual(["group", "text", "group"])
+  const fold = rows[1] as Extract<ThreadRow, { type: "fold" }>
+  expect(kinds(fold.rows, items)).toEqual(["group", "text", "group"])
+  // Nothing in a finished turn still runs.
+  expect(fold.rows.map((row) => row.type === "group" && row.live)).toEqual([false, false, false])
+})
+
+test("keeps a warning out of the fold, and folds a plain notice with the work", () => {
+  const items: ThreadItem[] = [
+    user("u1"),
+    tool("a"),
+    { type: "notice", id: "w", text: "Rate limited", warning: true },
+    { type: "notice", id: "n", text: "Switched model", warning: false },
+    tool("b"),
+    text("answer"),
+  ]
+  const rows = threadRows(items, false)
+  expect(kinds(rows, items)).toEqual(["user", "fold", "notice", "text"])
+  expect(rows[2]).toEqual({ type: "item", id: "w" })
+  expect(kinds((rows[1] as Extract<ThreadRow, { type: "fold" }>).rows, items)).toEqual(["group", "notice", "group"])
 })
 
 test("keeps a visual out of the fold, above the answer", () => {
@@ -71,7 +102,10 @@ test("keeps a turn's file summary under its answer, out of the fold", () => {
 test("shows a permission request only while it waits, and Claude's questions never, as they show in the composer", () => {
   const permission = (answered?: boolean): ThreadItem => ({ type: "permission", id: "p", requestId: "p", tool: "Bash", kind: "command", detail: "ls", allowSession: true, ...(answered ? { answered } : {}) })
   const question: ThreadItem = { type: "question", id: "q", requestId: "q", questions: [] }
-  expect(laidOut([user("u1"), tool("a"), permission(), question, text("answer")], false)).toEqual(["user", "fold", "permission", "text"])
+  const items = [user("u1"), tool("a"), permission(), question, text("answer")]
+  const rows = threadRows(items, false)
+  expect(kinds(rows, items)).toEqual(["user", "fold", "permission", "text"])
+  expect(kinds((rows[1] as Extract<ThreadRow, { type: "fold" }>).rows, items)).toEqual(["group"])
   expect(laidOut([user("u1"), tool("a"), permission(true), question, text("answer")], false)).toEqual(["user", "fold", "text"])
 })
 
@@ -84,6 +118,10 @@ test("shows a /compact turn as its compaction alone, running or done", () => {
   const compact: ThreadItem = { type: "user", id: "u2", text: "/compact keep the plan" }
   const running: ThreadItem = { type: "compaction", id: "c", status: "running" }
   expect(laidOut([user("u1"), text("hi"), compact, running], true)).toEqual(["user", "text", "compaction"])
+  // Until the compaction starts, the message and its head show as for any turn.
+  expect(laidOut([user("u1"), text("hi"), compact], true)).toEqual(["user", "text", "user", "working"])
+  // A /compact that fails before it compacts keeps its message above the error.
+  expect(laidOut([user("u1"), text("hi"), compact, { type: "error", id: "e", message: "boom" }], false)).toEqual(["user", "text", "user", "error"])
   const done: ThreadItem = { ...running, status: "done" } as ThreadItem
   expect(laidOut([user("u1"), text("hi"), compact, done, user("u3")], false)).toEqual(["user", "text", "compaction", "user"])
   // A message that only mentions compacting is an ordinary turn.
@@ -107,6 +145,36 @@ test("lays the rows out again without the items an agent took back", () => {
   rows.after({ type: "session.history", tabId: "t", items: [user("u1"), text("refused"), text("answer")] })
   expect(rows.after({ type: "session.event", tabId: "t", event: { kind: "items.remove", ids: ["refused"] } })).toEqual({ type: "session.rows", tabId: "t", rows: [{ type: "item", id: "u1" }, { type: "item", id: "answer" }] })
   expect(rows.after({ type: "session.event", tabId: "t", event: { kind: "items.remove", ids: ["unknown"] } })).toBeUndefined()
+})
+
+test("updates an item in place, whatever its place, and starts an unknown tab idle", () => {
+  const rows = new ThreadRows()
+  rows.after({ type: "session.history", tabId: "t", items: [user("u1"), text("hi")] })
+  // The first item changed, so its row stays once.
+  expect(rows.after({ type: "session.event", tabId: "t", event: { kind: "item", item: { type: "user", id: "u1", text: "edited" } } })).toBeUndefined()
+  expect(rows.after({ type: "session.event", tabId: "new", event: { kind: "item", item: user("u1") } })).toEqual({ type: "session.rows", tabId: "new", rows: [{ type: "item", id: "u1" }] })
+})
+
+test("keeps a busy tab busy through events that do not say its status", () => {
+  const rows = new ThreadRows()
+  rows.after({ type: "session.history", tabId: "t", items: [user("u1"), text("hi")] })
+  expect(rows.after({ type: "session.event", tabId: "t", event: { kind: "status", busy: true } })).toBeDefined()
+  expect(rows.after({ type: "session.event", tabId: "t", event: { kind: "text.delta", id: "hi", delta: "!" } })).toBeUndefined()
+})
+
+test("forgets a closed tab's items", () => {
+  const rows = new ThreadRows()
+  rows.after({ type: "session.history", tabId: "t", items: [user("u1"), text("hi")] })
+  rows.forget("t")
+  expect(rows.after({ type: "session.event", tabId: "t", event: { kind: "item", item: text("new") } })).toEqual({ type: "session.rows", tabId: "t", rows: [{ type: "item", id: "new" }] })
+})
+
+test("names a lone thought, one other action, and counts commands that repeat", () => {
+  expect(summaryOf(thought("t1"))).toBe("Thought")
+  expect(summaryOf(did("read", "a.ts"), did("command", "ls"), did("search", "x"))).toBe("Read a file, ran a command, and performed 1 other action")
+  // Only files count once. A command run twice ran twice.
+  expect(summaryOf(did("command", "ls"), did("command", "ls"))).toBe("Ran 2 commands")
+  expect(summaryOf(did("edit", "a.ts"), did("edit", "a.ts"))).toBe("Changed a file")
 })
 
 test("sums a group by its two most important kinds, counting files once and thoughts not at all", () => {

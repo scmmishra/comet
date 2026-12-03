@@ -38,6 +38,21 @@ test("refuses values Comet cannot use", () => {
   expect(() => updateSettings(DEFAULT_SETTINGS, { threads: { agent: "cursor" as never } })).toThrow()
   expect(() => updateSettings(DEFAULT_SETTINGS, { project: { dir: "/work/comet", settings: { color: "teal" as never } } })).toThrow()
   expect(() => updateSettings(DEFAULT_SETTINGS, { project: { dir: "/work/comet", settings: { icon: "../secret.png" } } })).toThrow()
+  expect(() => updateSettings(DEFAULT_SETTINGS, { project: { dir: "/work/comet", settings: { icon: "/work/comet/logo.svg" } } })).toThrow()
+  expect(() => updateSettings(DEFAULT_SETTINGS, { project: { dir: "work/comet", settings: {} } })).toThrow()
+})
+
+test("takes a font size only as a whole number in its range", () => {
+  const size = (fontSize: number) => updateSettings(DEFAULT_SETTINGS, { appearance: { fontSize } }).appearance.fontSize
+  expect([size(11), size(20)]).toEqual([11, 20])
+  expect(() => size(10)).toThrow()
+  expect(() => size(21)).toThrow()
+  expect(() => size(14.5)).toThrow()
+})
+
+test("keeps a font's name without the spaces around it", () => {
+  const next = updateSettings(DEFAULT_SETTINGS, { appearance: { uiFont: " Inter ", codeFont: " JetBrains Mono " } })
+  expect(next.appearance).toMatchObject({ uiFont: "Inter", codeFont: "JetBrains Mono" })
 })
 
 test("keeps a project's settings without blank fields", () => {
@@ -49,8 +64,16 @@ test("keeps a project's settings without blank fields", () => {
 
 test("falls back to the default for a broken saved value, of any type", () => {
   mkdirSync(dirname(settingsPath()), { recursive: true })
-  writeFileSync(settingsPath(), JSON.stringify({ appearance: { theme: "neon", fontSize: 13, uiFont: 3 }, agents: { codex: "gpt" }, threads: { agent: "cursor" }, projects: { "/work/comet": null } }))
-  expect(loadSettings()).toEqual({ ...DEFAULT_SETTINGS, appearance: { ...DEFAULT_SETTINGS.appearance, fontSize: 13 }, projects: { "/work/comet": {} } })
+  writeFileSync(
+    settingsPath(),
+    JSON.stringify({
+      appearance: { theme: "neon", fontSize: 13, uiFont: 3, codeFont: 3 },
+      agents: { codex: "gpt", claude: { model: 3, permissionMode: "plan" } },
+      threads: { agent: "cursor", compactIdle: "yes" },
+      projects: { "/work/comet": null, "/work/desk": { name: 3, icon: 3 }, "/work/rune": { icon: "/etc/logo.svg" } },
+    }),
+  )
+  expect(loadSettings()).toEqual({ ...DEFAULT_SETTINGS, appearance: { ...DEFAULT_SETTINGS.appearance, fontSize: 13 }, projects: { "/work/comet": {}, "/work/desk": {}, "/work/rune": {} } })
   rmSync(settingsPath())
 })
 

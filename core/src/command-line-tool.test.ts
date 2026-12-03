@@ -1,12 +1,15 @@
 import { expect, test } from "bun:test"
 import { readlinkSync, symlinkSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import { tempFolder } from "./test-support"
-import { bundledCommand, linkCommand } from "./command-line-tool"
+import { bundledCommand, commandFolder, linkCommand } from "./command-line-tool"
 
 test("finds the command Comet.app carries, and none for a core run from the repo", () => {
   expect(bundledCommand("/Applications/Comet.app/Contents/Resources/core/core/src")).toBe("/Applications/Comet.app/Contents/Resources/bin/comet")
   expect(bundledCommand("/Users/me/code/comet/core/src")).toBeUndefined()
+  // A folder on many PATHs that needs no admin password.
+  expect(commandFolder()).toBe(join(homedir(), ".local", "bin"))
 })
 
 test("links the command where nothing is, or a link points nowhere, and leaves a working one", () => {
