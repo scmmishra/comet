@@ -5,6 +5,8 @@ import type { ToolCall, ToolKind } from "./protocol"
 type ToolItem = Extract<ThreadItem, { type: "tool" }>
 
 const EDIT_VERBS = { edit: "Edited", delete: "Deleted", move: "Moved" } as const
+/** How a failed change reads, in the word a failed command reads with. */
+const FAILED_EDIT_VERBS = { edit: "Failed to edit", delete: "Failed to delete", move: "Failed to move" } as const
 
 /**
  * Where an agent keeps what a tool call ran and printed, and which of its calls update its plan. ACP has no
@@ -56,8 +58,10 @@ export function toolItem(dir: string, call: ToolCall, reader: ToolReader): ToolI
     case "edit":
     case "delete":
     case "move": {
-      const edits = diffEdits(call)
-      return step("Edit", "edit", target, `${EDIT_VERBS[kind]} ${target}`, { ...(path ? { file: target } : {}), ...(edits.length ? { edits } : {}) })
+      // A failed change was never applied, so its diff would only mislead. Its error shows instead.
+      const failed = call.status === "failed"
+      const edits = failed ? [] : diffEdits(call)
+      return step("Edit", "edit", target, `${(failed ? FAILED_EDIT_VERBS : EDIT_VERBS)[kind]} ${target}`, { ...(path ? { file: target } : {}), ...(edits.length ? { edits } : {}) })
     }
     case "read":
       return step("Read", "read", target, `Read ${target}`)

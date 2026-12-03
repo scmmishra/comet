@@ -74,12 +74,23 @@ test("shows an edit with its file relative to the project and its diff", () => {
   const mapper = new UpdateMapper("/repo", acpToolReader)
   const [edit] = items(
     mapper.map(
-      { sessionUpdate: "tool_call", toolCallId: "e1", title: "Edit main.ts", kind: "edit", status: "failed", content: [{ type: "diff", path: "/repo/src/main.ts", oldText: "a", newText: "b" }], rawOutput: "x".repeat(4100) },
+      { sessionUpdate: "tool_call", toolCallId: "e1", title: "Edit main.ts", kind: "edit", status: "completed", content: [{ type: "diff", path: "/repo/src/main.ts", oldText: "a", newText: "b" }], rawOutput: "x".repeat(4100) },
       1,
     ),
   )
   expect(edit).toMatchObject({ name: "Edit", summary: "src/main.ts", file: "src/main.ts", edits: [{ before: "a", after: "b" }], kind: "edit", label: "Edited src/main.ts" })
-  expect(edit?.type === "tool" && edit.result).toEqual({ output: `${"x".repeat(4000)}\n…`, isError: true })
+  expect(edit?.type === "tool" && edit.result).toEqual({ output: `${"x".repeat(4000)}\n…`, isError: false })
+})
+
+test("shows a failed edit as failed, with its error and without the diff it never applied", () => {
+  const mapper = new UpdateMapper("/repo", acpToolReader)
+  // As agy sends an edit whose target is not in the file: the diff first, then the failure, with no content of its own.
+  const call = { toolCallId: "e1", title: "Edit main.ts", kind: "edit" as const, locations: [{ path: "/repo/src/main.ts" }] }
+  mapper.map({ sessionUpdate: "tool_call", ...call, status: "in_progress", content: [{ type: "diff", path: "/repo/src/main.ts", oldText: "a", newText: "b" }] }, 1)
+  const error = "target content not found in the file"
+  const [edit] = items(mapper.map({ sessionUpdate: "tool_call_update", ...call, status: "failed", rawOutput: error }, 2))
+  expect(edit).toMatchObject({ name: "Edit", file: "src/main.ts", kind: "edit", label: "Failed to edit src/main.ts", result: { output: error, isError: true } })
+  expect(edit).not.toHaveProperty("edits")
 })
 
 test("names reads, searches, fetches and other tools by ACP's kind", () => {
