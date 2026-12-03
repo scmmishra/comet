@@ -102,7 +102,8 @@ fn main() {
     }
     rune::prewarm_gpu();
     // OpenCode sets `text-wrap-style: pretty` on every element: a paragraph never ends on a lone short word.
-    // Rune caches text layouts, so this runs before any text is laid out.
+    // rune-kit's Markdown wraps its paragraphs greedily whatever this says, so a streamed paragraph does not
+    // break again when it ends. Rune caches text layouts, so this runs before any text is laid out.
     rune::text::set_pretty_wrap(true);
     let core = core::Core::default();
     let state = core.clone();
