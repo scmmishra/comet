@@ -75,5 +75,5 @@ export default definePlugin((comet) => comet.card("note", { title, view: () => <
   expect(await Bun.file(bundle).text()).toContain("from a file")
 
   rmSync(join(folder, "label.ts"))
-  await expect(bundlePlugin("typed", join(folder, "index.tsx"))).rejects.toThrow()
+  await expect(bundlePlugin("typed", join(folder, "index.tsx"))).rejects.toThrow(/^Comet could not build the plugin typed: .*\.\/label/s)
 })

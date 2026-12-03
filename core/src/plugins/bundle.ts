@@ -75,6 +75,8 @@ export async function bundlePlugin(name: string, plugin: string): Promise<string
     // import names it by its full path, since the app reads it from there.
     publicPath: `${outdir}/`,
     metafile: true,
+    // Bun.build throws "Bundle failed" by default, which names neither the plugin nor the reason.
+    throw: false,
   })
   if (!result.success) throw new Error(`Comet could not build the plugin ${name}: ${result.logs.map(String).join("\n")}`)
   // The metafile names inputs from the working folder. This file shapes every bundle without being one of them.

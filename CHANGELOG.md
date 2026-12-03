@@ -113,6 +113,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - An error of several lines no longer draws over its neighbours.
 - A long thread scrolls and streams with less work, and the tab in front reads its thread first at launch.
 - Images, files and terminals free their memory once nothing shows them.
+- A plugin that does not build shows its name and the reason. Before, the error said only "Bundle failed".
 
 ## 0.3.1
 
