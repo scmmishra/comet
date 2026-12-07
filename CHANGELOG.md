@@ -8,6 +8,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 - An Antigravity command that exits with an error code reads as failed.
 - An Antigravity tab whose model Google has retired runs the default model instead of failing.
+- Antigravity reads your global rules, skills and MCP servers from `~/.gemini`, as your own `agy` does.
 
 ## 0.4.0
 

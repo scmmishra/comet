@@ -39,9 +39,10 @@ export const installedVersions = () =>
 
 /**
  * Antigravity's own folder for this Comet, which the CLI takes as `--gemini-dir`. It holds the agent's
- * settings, MCP servers and conversations, so the agent never reads those of an Antigravity the user runs
- * elsewhere. The Google sign-in is not in it: the CLI keeps that in the Mac's keychain. `agy usage` takes no
- * such flag, so Comet's read of plan usage runs on `~/.gemini`.
+ * settings and conversations, apart from those of an Antigravity the user runs elsewhere. The user's global
+ * rules, skills and MCP servers are linked into it from `~/.gemini` (`user-config.ts`). The Google sign-in is
+ * not in it: the CLI keeps that in the Mac's keychain. `agy usage` takes no such flag, so Comet's read of
+ * plan usage runs on `~/.gemini`.
  */
 export const geminiHome = () => join(antigravityHome(), "home")
 

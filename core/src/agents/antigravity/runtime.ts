@@ -6,6 +6,7 @@ import { isNewer } from "../versions"
 import { APP_DATA, EXECUTABLE, geminiHome, installedVersions, runtimeFolder } from "./home"
 import { MIN_VERSION } from "./release"
 import { BROWSER_COMMAND } from "./sign-in-link"
+import { linkUserConfig } from "./user-config"
 
 /**
  * Variables that would sign the agent in some other way than the user's Google account, as T3 Code
@@ -55,9 +56,13 @@ function executable(path: string) {
   }
 }
 
-/** Starts the CLI's ACP server in a folder, on Comet's own Gemini folder. If it ends, the error says how and what it printed on stderr. */
+/**
+ * Starts the CLI's ACP server in a folder, on Comet's own Gemini folder, with the user's global setup linked
+ * into it. If it ends, the error says how and what it printed on stderr.
+ */
 export function launch(runtime: Runtime, dir: string): Process {
   mkdirSync(geminiHome(), { recursive: true, mode: 0o700 })
+  linkUserConfig()
   return explainEnd(run([runtime.command, "acp", "--gemini-dir", geminiHome(), "--app-data-dir", APP_DATA], { cwd: dir, env: environment() }), "Antigravity")
 }
 
