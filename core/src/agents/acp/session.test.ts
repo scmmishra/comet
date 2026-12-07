@@ -506,6 +506,14 @@ test("sets no option the session already runs, nor a thinking level the model do
   expect(run.agent().sent("session/set_config_option")).toEqual([])
 })
 
+test("runs the agent's default model in place of one it no longer offers, and names it", async () => {
+  const run = start({ settings: { ...SETTINGS, model: "gemini-retired", effort: undefined } })
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  expect(run.agent().sent("session/set_config_option")).toEqual([])
+  expect(run.events.filter((event) => event.kind === "init")).toEqual([{ kind: "init", model: "Gemini Pro" }])
+})
+
 test("runs a session whose agent reports no settings", async () => {
   const run = start({}, { "session/new": () => ({ sessionId: "s1" }) })
   run.session.send("Hello")

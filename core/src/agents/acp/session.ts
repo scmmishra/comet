@@ -323,8 +323,10 @@ export class AcpSession implements AgentSession {
       await live.connection.setMode(live.sessionId, mode)
       live.mode = mode
     }
+    // A model the agent no longer offers, such as one it retired, leaves the session on its default.
     const model = modelOption(this.configOptions)
-    if (model && this.settings.model !== DEFAULT_MODEL && model.currentValue !== this.settings.model) await this.setOption(live, model.id, this.settings.model)
+    const wanted = this.settings.model
+    if (model && wanted !== DEFAULT_MODEL && model.currentValue !== wanted && choices(model).some((choice) => choice.value === wanted)) await this.setOption(live, model.id, wanted)
     // The thinking levels are the chosen model's, so they are read after the model is set.
     const thought = thoughtOption(this.configOptions)
     const effort = this.settings.effort
