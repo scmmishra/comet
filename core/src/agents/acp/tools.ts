@@ -20,6 +20,8 @@ export interface ToolReader {
   output(call: ToolCall): string | undefined
   /** Whether the call updates the agent's plan. */
   updatesPlan?(call: ToolCall): boolean
+  /** The exit code of a finished command, for an agent that reports a failed command as completed. */
+  exitCode?(call: ToolCall): number | undefined
 }
 
 /** How an agent that follows ACP's own fields reports a call: the command in `rawInput.command`, the output as text content. */
@@ -48,7 +50,8 @@ export function toolItem(dir: string, call: ToolCall, reader: ToolReader): ToolI
   const title = call.title?.trim() || kind
   const path = filePath(call)
   const target = path ? relativeTo(dir, path) : title
-  const result = call.status === "completed" || call.status === "failed" ? { output: cutOutput(reader.output(call) ?? ""), isError: call.status === "failed" } : undefined
+  const failed = call.status === "failed" || (call.status === "completed" && kind === "execute" && (reader.exitCode?.(call) ?? 0) !== 0)
+  const result = call.status === "completed" || call.status === "failed" ? { output: cutOutput(reader.output(call) ?? ""), isError: failed } : undefined
   const step = (name: string, stepKind: StepKind, summary: string, label: string, extra: Pick<ToolItem, "file" | "edits"> = {}) =>
     tool({ type: "tool", id: call.toolCallId, name, summary, ...extra, ...(result ? { result } : {}) }, stepKind, label)
   if (reader.updatesPlan?.(call)) return step(title, "other", title, PLAN_UPDATED)
@@ -59,7 +62,6 @@ export function toolItem(dir: string, call: ToolCall, reader: ToolReader): ToolI
     case "delete":
     case "move": {
       // A failed change was never applied, so its diff would only mislead. Its error shows instead.
-      const failed = call.status === "failed"
       const edits = failed ? [] : diffEdits(call)
       return step("Edit", "edit", target, `${(failed ? FAILED_EDIT_VERBS : EDIT_VERBS)[kind]} ${target}`, { ...(path ? { file: target } : {}), ...(edits.length ? { edits } : {}) })
     }

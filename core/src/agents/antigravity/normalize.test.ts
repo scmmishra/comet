@@ -13,6 +13,21 @@ test("reads a command and its output from Antigravity's own field names", () => 
   expect(antigravityTools.output({ toolCallId: "t4", content: [{ type: "content", content: { type: "text", text: "plain" } }] })).toBe("plain")
 })
 
+test("shows a command that exited non-zero as failed, though agy reports it completed", () => {
+  const mapper = new UpdateMapper("/repo", antigravityTools)
+  const run = (toolCallId: string, update: object) => {
+    mapper.map({ sessionUpdate: "tool_call", toolCallId, kind: "execute", status: "in_progress", rawInput: { CommandLine: "cargo build" } }, 1)
+    const [done] = mapper.map({ sessionUpdate: "tool_call_update", toolCallId, status: "completed", ...update }, 2)
+    return done?.kind === "item" && done.item.type === "tool" ? [done.item.label, done.item.result?.isError] : undefined
+  }
+  // agy 1.5 writes the exit code only in its text output, after the command's timestamps.
+  const text = (code: number) => ({ content: [{ type: "content", content: { type: "text", text: `Created At: 2026-12-06T11:24:12+05:30\nCommand exited with code ${code}.\n\nCommand output:\nerror` } }] })
+  expect(run("t1", text(101))).toEqual(["Failed cargo", true])
+  expect(run("t2", text(0))).toEqual(["Ran cargo", false])
+  expect(run("t3", { rawOutput: { combined_output: "error", exit_code: 2 } })).toEqual(["Failed cargo", true])
+  expect(run("t4", { rawOutput: { combinedOutput: "ok" } })).toEqual(["Ran cargo", false])
+})
+
 test("names agy's update_steps call as Claude's plan updates are named, through the update that names it only by id", () => {
   const mapper = new UpdateMapper("/repo", antigravityTools)
   const steps = [{ title: "Create a.txt", status: "in_progress" }]

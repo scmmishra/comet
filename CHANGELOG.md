@@ -2,6 +2,12 @@
 
 All notable changes to Comet are listed here. Changes go under `## Unreleased` until they ship. The release workflow publishes the section for the version in `native/Cargo.toml` as that release's notes.
 
+## Unreleased
+
+### Agents
+
+- An Antigravity command that exits with an error code reads as failed.
+
 ## 0.4.0
 
 ### Threads and the composer

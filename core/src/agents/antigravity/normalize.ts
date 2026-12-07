@@ -16,7 +16,24 @@ const COMET_TOOL_TITLE = new RegExp(`^Run mcp_${SERVER_NAME}_\\w+\\??$`)
 /** The title of the call that updates Antigravity's plan, a checklist of steps, as T3 Code found it. */
 const UPDATE_STEPS_TITLE = "Run update_steps"
 
-const firstField = (raw: unknown, keys: readonly string[]) => keys.map((key) => stringField(raw, key)).find((value) => value !== undefined)
+/** Where a finished command keeps its exit code, as T3 Code found them. */
+const EXIT_CODE_FIELDS = ["exitCode", "exit_code"]
+/** The line agy 1.5 starts a command's text output with, after its timestamps. */
+const EXIT_LINE = /^Command exited with code (-?\d+)\.$/m
+
+const firstField =(raw: unknown, keys: readonly string[]) => keys.map((key) => stringField(raw, key)).find((value) => value !== undefined)
+
+/**
+ * A finished command's exit code. agy reports a command that exits non-zero as completed, so its exit code
+ * says whether it failed. agy 1.5 writes it only in the text output, and T3 Code read it from `rawOutput`.
+ */
+function exitCode(call: ToolCall): number | undefined {
+  const raw = call.rawOutput && typeof call.rawOutput === "object" ? (call.rawOutput as Record<string, unknown>) : {}
+  const field = EXIT_CODE_FIELDS.map((key) => raw[key]).find((value) => typeof value === "number")
+  if (typeof field === "number") return field
+  const line = EXIT_LINE.exec(acpToolReader.output(call) ?? "")
+  return line ? Number(line[1]) : undefined
+}
 
 /**
  * How Antigravity reports a tool call: its own field names in `rawInput` and `rawOutput`, else ACP's. Its
@@ -26,6 +43,7 @@ export const antigravityTools: ToolReader = {
   command: (call: ToolCall) => firstField(call.rawInput, COMMAND_INPUTS) ?? firstField(call.rawOutput, COMMAND_OUTPUTS),
   output: (call: ToolCall) => firstField(call.rawOutput, OUTPUT_FIELDS) ?? acpToolReader.output(call),
   updatesPlan: (call: ToolCall) => (!call.kind || call.kind === "other") && call.title?.trim() === UPDATE_STEPS_TITLE,
+  exitCode,
 }
 
 /** Whether a call runs one of Comet's tools. A command whose title looks like one is not. */
