@@ -11,7 +11,7 @@ type Scene = (&'static str, fn(&mut Comet));
 pub const SCENES: &[Scene] = &[("thread", thread), ("models", models), ("models-other-agent", models_other_agent), ("models-missing-agent", models_missing_agent), ("models-new-tab", models_new_tab), ("start", start), ("worktree", worktree), ("review", review), ("terminal", terminal), ("composer-chips", composer_chips), ("palette", palette), ("plugin", plugin), ("panes", panes), ("settings", settings), ("settings-codex", settings_codex), ("settings-antigravity", settings_antigravity), ("settings-signing-in", settings_signing_in), ("models-signing-in", models_signing_in), ("settings-projects", settings_projects), ("settings-plugins", settings_plugins), ("settings-appearance", settings_appearance), ("settings-verdigris", settings_verdigris), ("settings-dracula", settings_dracula), ("extensions", extensions), ("extensions-skills", extensions_skills), ("stop-notice", stop_notice), ("branch-notice", branch_notice), ("branch-confirm", branch_confirm), ("markdown", markdown), ("file", file)];
 
 /// The core messages in the JSON file `COMET_SCENE_FILE` names, with the thread rows in its `open` list
-/// opened.
+/// opened, and the rewind to the message its `rewind` names asked.
 fn file(s: &mut Comet) {
     let path = std::env::var("COMET_SCENE_FILE").expect("COMET_SCENE_FILE names the scene's file");
     let scene: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("the scene's file reads")).expect("the scene's file is JSON");
@@ -26,6 +26,9 @@ fn file(s: &mut Comet) {
     }
     if let Some(page) = scene["settings"].as_str() {
         s.open_settings(page);
+    }
+    if let Some(message) = scene["rewind"].as_str() {
+        s.ask_rewind(&tab, message, "", &[]);
     }
     match scene["palette"].as_str() {
         Some("setups") => s.show_palette(vec![crate::palette::Page::Setups]),

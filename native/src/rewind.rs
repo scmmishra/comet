@@ -4,7 +4,7 @@
 
 use crate::protocol::{ClientMessage, ImageAttachment};
 use crate::shell::Comet;
-use rune::{El, col, row};
+use rune::{El, col, row, text};
 use rune_kit::{ButtonVariant, Checkbox, Dialog, Kit};
 
 #[derive(Default)]
@@ -54,6 +54,14 @@ impl Comet {
     }
 }
 
+/// What a rewind ends in a tab: the commands the agent left running, then the subagents and delegated tasks that
+/// run. The rewind closes the agent's session, and they run in it.
+fn ending<'a>(s: &'a Comet, tab: &str) -> Vec<&'a str> {
+    let Some(thread) = s.threads.get(tab) else { return Vec::new() };
+    let commands = thread.background.iter().map(|task| task.label.as_str());
+    commands.chain(thread.subagents.iter().filter(|subagent| subagent.status == "running").map(|subagent| subagent.description.as_str())).collect()
+}
+
 /// The confirmation, for the tab it was asked in.
 pub fn dialog(s: &Comet, tab: &str, k: &Kit, layer: &mut Vec<El>) {
     let Some(ask) = s.rewind.asking.as_ref().filter(|ask| ask.tab == tab) else { return };
@@ -68,6 +76,11 @@ pub fn dialog(s: &Comet, tab: &str, k: &Kit, layer: &mut Vec<El>) {
             }
         })
         .build(k));
+    let ending = ending(s, tab);
+    let ending = (!ending.is_empty()).then(|| {
+        let lines = ending.into_iter().map(|label| text(crate::format::one_line(label)).font(crate::theme::text(13.0)).color(k.c.text_base).truncate().help_when_truncated(label.to_owned()));
+        col().key("rewind-ending").w_full().gap(4.0).child(text("These stop too:").font(crate::theme::text(13.0)).color(k.c.text_muted)).children(lines.collect::<Vec<_>>())
+    });
     let footer = row()
         .w_full()
         .gap(8.0)
@@ -79,7 +92,7 @@ pub fn dialog(s: &Comet, tab: &str, k: &Kit, layer: &mut Vec<El>) {
         .open(true)
         .fit()
         .on_close(|s: &mut Comet| s.rewind.asking = None)
-        .child(col().w_full().gap(16.0).px(16.0).pb(16.0).children(restore).child(footer))
+        .child(col().w_full().gap(16.0).px(16.0).pb(16.0).children(ending).children(restore).child(footer))
         .build(k, layer);
 }
 
@@ -126,6 +139,23 @@ mod tests {
         assert_eq!(s.drafts.text("t"), "typed meanwhile\n\nMessage u2");
         s.receive(rewound("t", "u1")).unwrap();
         assert_eq!(s.drafts.text("t"), "typed meanwhile\n\nMessage u2", "a refused one never comes back");
+    }
+
+    #[test]
+    fn the_dialog_lists_the_background_commands_and_running_subagents_the_rewind_ends() {
+        let mut s = comet();
+        assert!(super::ending(&s, "t").is_empty());
+        let events = serde_json::json!([
+            { "kind": "background", "tasks": [{ "id": "b1", "label": "npm run dev", "startedAt": 1.0 }] },
+            { "kind": "subagent", "subagent": { "id": "a1", "description": "Find every form", "status": "running", "startedAt": 1.0, "toolUses": 0, "items": [] } },
+            { "kind": "subagent", "subagent": { "id": "delegated:1", "description": "Write tests", "agent": "codex", "status": "running", "startedAt": 2.0, "toolUses": 0, "items": [] } },
+            { "kind": "subagent", "subagent": { "id": "a2", "description": "Read the docs", "status": "completed", "startedAt": 1.0, "toolUses": 0, "items": [] } },
+        ]);
+        for event in events.as_array().unwrap() {
+            let message = serde_json::json!({ "type": "session.event", "tabId": "t", "event": event });
+            s.receive(Event::Message(serde_json::from_value::<CoreMessage>(message).unwrap())).unwrap();
+        }
+        assert_eq!(super::ending(&s, "t"), ["npm run dev", "Find every form", "Write tests"]);
     }
 
     #[test]
