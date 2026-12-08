@@ -450,6 +450,8 @@ export interface AgentInfo {
   readonly features: readonly AgentFeature[]
   /** The account's plan usage. Absent until read, and when the account has no plan limits. */
   readonly usage?: PlanUsage
+  /** Why the agent could not read plan usage, in one line, such as a sign-in or an update it needs. */
+  readonly usageProblem?: string
   /** The page a sign-in that runs waits on, so the user can open it again after closing it. */
   readonly signInLink?: string
 }

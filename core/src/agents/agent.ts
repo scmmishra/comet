@@ -57,7 +57,7 @@ export interface Agent {
 }
 
 /** What an agent learned about itself. Each field replaces what Comet knew, and absent fields stay. */
-export type AgentReading = Partial<Pick<AgentInfo, "state" | "problem" | "version" | "account" | "models" | "usage" | "signInLink">>
+export type AgentReading = Partial<Pick<AgentInfo, "state" | "problem" | "version" | "account" | "models" | "usage" | "usageProblem" | "signInLink">>
 
 /** What the core gives an agent: where to report what it learns, and the settings it reads. */
 export interface AgentHost {

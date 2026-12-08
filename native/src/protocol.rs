@@ -310,6 +310,8 @@ pub struct AgentInfo {
     pub features: Vec<String>,
     /// Absent until read, and when the account has no plan limits.
     pub usage: Option<PlanUsage>,
+    /// Why the agent could not read plan usage, in one line.
+    pub usage_problem: Option<String>,
     /// The page a sign-in that runs waits on, so the user can open it again after closing it.
     pub sign_in_link: Option<String>,
 }
@@ -1351,6 +1353,14 @@ mod tests {
         assert_eq!(tabs.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Fix the login form", "New session"]);
         assert_eq!(tabs[0].project, "/Users/me/code/web");
         assert_eq!(active.as_deref(), Some("tab-2"));
+    }
+
+    #[test]
+    fn reads_why_an_agent_has_no_plan_usage() {
+        let agents = core_messages().into_iter().find_map(|m| if let CoreMessage::Agents { agents } = m { Some(agents) } else { None }).expect("an agents fixture");
+        let antigravity = agents.iter().find(|a| a.id == "antigravity").unwrap();
+        assert_eq!(antigravity.usage_problem.as_deref(), Some("Sign in to Antigravity to see your plan usage."));
+        assert!(agents.iter().find(|a| a.id == "claude").unwrap().usage_problem.is_none());
     }
 
     #[test]

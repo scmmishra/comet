@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, expect, setSystemTime, test } from "bun:test"
 import type { PlanUsage } from "@comet/protocol"
+import type { AgentReading } from "../agent"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, useTempHome } from "../../test-support"
@@ -89,42 +90,49 @@ test("has no reading from output agy did not finish, or that is not JSON", () =>
 
 test("runs agy usage at most once a minute, with agy's updates off", async () => {
   fakeAgy({ stdout: output() })
-  const published: (PlanUsage | undefined)[] = []
+  const published: AgentReading[] = []
   const usage = new Usage((reading) => void published.push(reading))
   await usage.refresh()
   await usage.refresh()
-  expect(published).toEqual([reading, reading])
+  expect(published).toEqual([{ usage: reading }, { usage: reading }])
   expect(readFileSync(runs, "utf8")).toBe("usage --json true\n")
 })
 
 test("keeps the last reading when a read fails", async () => {
   fakeAgy({ stdout: output() })
-  const published: (PlanUsage | undefined)[] = []
+  const published: AgentReading[] = []
   const usage = new Usage((reading) => void published.push(reading))
   await usage.refresh()
   fakeAgy({ stderr: "Error: could not reach Google", code: 1 })
   laterMinute()
   await usage.refresh()
-  expect(published).toEqual([reading, reading])
+  expect(published).toEqual([{ usage: reading }, { usage: reading }])
   expect(ranTimes()).toBe(2)
 })
 
-test("drops the reading once agy is signed out", async () => {
+test("says agy could not read plan usage when a read fails with no reading to keep", async () => {
+  fakeAgy({ stderr: "Error: could not reach Google", code: 1 })
+  const published: AgentReading[] = []
+  await new Usage((reading) => void published.push(reading)).refresh()
+  expect(published).toEqual([{ usage: undefined, usageProblem: "agy could not read your plan usage." }])
+})
+
+test("drops the reading once agy is signed out, and says to sign in", async () => {
   fakeAgy({ stdout: output() })
-  const published: (PlanUsage | undefined)[] = []
+  const published: AgentReading[] = []
   const usage = new Usage((reading) => void published.push(reading))
   await usage.refresh()
   fakeAgy({ stderr: "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.", code: 1 })
   laterMinute()
   await usage.refresh()
-  expect(published).toEqual([reading, undefined])
+  expect(published).toEqual([{ usage: reading }, { usage: undefined, usageProblem: "Sign in to Antigravity to see your plan usage." }])
 })
 
-test("shows no usage for an agy older than the usage command", async () => {
+test("says an agy older than the usage command cannot show usage", async () => {
   fakeAgy({ stderr: 'error: unexpected argument "usage"', code: 2 })
-  const published: (PlanUsage | undefined)[] = []
+  const published: AgentReading[] = []
   await new Usage((reading) => void published.push(reading)).refresh()
-  expect(published).toEqual([undefined])
+  expect(published).toEqual([{ usage: undefined, usageProblem: "Plan usage needs agy 1.5.22 or newer." }])
 
   // Comet knows the version of an agy it installed, so it does not run one that is too old.
   delete process.env.COMET_ANTIGRAVITY
@@ -133,6 +141,6 @@ test("shows no usage for an agy older than the usage command", async () => {
   markInstalled("1.5.21")
   writeFileSync(runs, "")
   await new Usage((reading) => void published.push(reading)).refresh()
-  expect(published).toEqual([undefined, undefined])
+  expect(published.at(-1)).toEqual({ usage: undefined, usageProblem: "Plan usage needs agy 1.5.22 or newer, and this one is 1.5.21." })
   expect(ranTimes()).toBe(0)
 })

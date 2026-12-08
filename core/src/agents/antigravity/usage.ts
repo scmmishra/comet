@@ -1,6 +1,7 @@
 import type { PlanUsage, UsageWindow } from "@comet/protocol"
 import { homedir } from "node:os"
 import { spawn } from "../../environment"
+import type { AgentReading } from "../agent"
 import { isNewer } from "../versions"
 import { environment, resolveRuntime } from "./runtime"
 
@@ -35,29 +36,37 @@ interface UsageBucket {
   readonly reset_time?: string
 }
 
-/** What a read found. Usage is undefined when the account shows no limits, such as when it is signed out. */
+/** What the user reads when agy cannot read plan usage, by why. */
+const SIGN_IN_FOR_USAGE = "Sign in to Antigravity to see your plan usage."
+const READ_FAILED = "agy could not read your plan usage."
+const tooOld = (version?: string) => `Plan usage needs agy ${USAGE_VERSION} or newer${version ? `, and this one is ${version}` : ""}.`
+
+/** What a read found. Usage is undefined when the account shows no limits, or when agy cannot tell, which `problem` says. */
 interface Reading {
   readonly usage: PlanUsage | undefined
+  readonly problem?: string
 }
 
 /**
  * The Google account's plan usage, read with `agy usage --json`. Usage is extra information, so a read that
- * fails keeps the last reading. A read that finds no account, or an agy too old to tell, drops it.
+ * fails keeps the last reading. A read that finds no account, or an agy too old to tell, drops it. Without a
+ * reading, the problem says why.
  */
 export class Usage {
-  private usage?: PlanUsage
+  private reading: Reading = { usage: undefined }
   private readAt = 0
 
-  constructor(private readonly publish: (usage: PlanUsage | undefined) => void) {}
+  constructor(private readonly publish: (reading: AgentReading) => void) {}
 
   /** Reads again unless a read started in the last minute, then reports the reading. */
   async refresh() {
     if (Date.now() - this.readAt >= READ_INTERVAL_MS) {
       this.readAt = Date.now()
       const read = await readUsage()
-      if (read) this.usage = read.usage
+      if (read) this.reading = read
+      else if (!this.reading.usage) this.reading = { usage: undefined, problem: READ_FAILED }
     }
-    this.publish(this.usage)
+    this.publish({ usage: this.reading.usage, usageProblem: this.reading.problem })
   }
 }
 
@@ -69,12 +78,13 @@ export class Usage {
 async function readUsage(): Promise<Reading | undefined> {
   const runtime = resolveRuntime()
   if (!runtime) return undefined
-  if (runtime.version && isNewer(USAGE_VERSION, runtime.version)) return { usage: undefined }
+  if (runtime.version && isNewer(USAGE_VERSION, runtime.version)) return { usage: undefined, problem: tooOld(runtime.version) }
   try {
     const child = spawn([runtime.command, "usage", "--json"], { cwd: homedir(), stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: READ_TIMEOUT_MS, env: environment() })
     const [output, errors, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
     if (code === 0) return usageFromOutput(output)
-    if (SIGNED_OUT.test(errors) || NO_USAGE_COMMAND.test(errors)) return { usage: undefined }
+    if (SIGNED_OUT.test(errors)) return { usage: undefined, problem: SIGN_IN_FOR_USAGE }
+    if (NO_USAGE_COMMAND.test(errors)) return { usage: undefined, problem: tooOld() }
     return undefined
   } catch {
     return undefined

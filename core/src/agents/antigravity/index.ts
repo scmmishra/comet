@@ -36,7 +36,7 @@ export function antigravityAgent(host: AgentHost, options: AntigravityOptions = 
   const threads = new AcpThreadStore(threadsFolder, removeSessionFiles)
   const check = options.checkForUpdate ?? ((installed: string, updatable: boolean) => checkForUpdate(installed, updatable))
   const signedIn = options.hasSignIn ?? hasSignIn
-  const usage = new Usage((reading) => host.publish({ usage: reading }))
+  const usage = new Usage(host.publish)
   /** The process of a sign-in that runs, which closing Comet ends. */
   let signingIn: Process | undefined
   return {

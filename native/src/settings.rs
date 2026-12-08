@@ -380,7 +380,7 @@ fn agent_heading(agent: &AgentInfo, k: &Kit) -> El {
     row().key(format!("agent-heading-{}", agent.id)).w_full().gap(8.0).items_center().child(text(status_line(agent)).font(crate::theme::text(13.0)).color(k.c.text_muted).truncate().grow(1.0).min_w(0.0)).child(badge)
 }
 
-/// An agent's rows: its account, its version, what a new tab starts it with, and its plan usage. An agent
+/// An agent's rows: its account, its version, what a new tab starts it with, and its plan usage or why it has none. An agent
 /// that is not ready shows only what stands in the way, with the button that clears it.
 fn agent_settings(s: &Comet, agent: &AgentInfo, k: &Kit, layer: &mut Vec<El>) -> El {
     let mut rows = Vec::new();
@@ -408,6 +408,8 @@ fn agent_settings(s: &Comet, agent: &AgentInfo, k: &Kit, layer: &mut Vec<El>) ->
     if let Some(usage) = &agent.usage {
         let plan = agent.account.as_ref().and_then(|a| a.plan.as_deref()).map_or_else(|| "Plan usage".to_owned(), |p| format!("{} plan", crate::agents::capitalized(p)));
         rows.push(setting(k, title(k, &plan), Some(format!("Your plan's usage limits, as {} reports them.", agent.name)), Some(usage_windows(usage, k))));
+    } else if let Some(problem) = &agent.usage_problem {
+        rows.push(setting(k, title(k, "Plan usage"), Some(problem.clone()), None));
     }
     if rows.is_empty() {
         return text(agent.problem.clone().unwrap_or_else(|| "Nothing to set yet.".to_owned())).key(format!("agent-rows-{}", agent.id)).font(crate::theme::text(13.0)).color(k.c.text_faint).wrap();
@@ -907,6 +909,21 @@ mod tests {
         let sent = s.sent();
         let change = sent.iter().find(|m| m["type"] == "settings.update").expect("a settings update");
         assert_eq!(change["change"], json!({ "project": { "dir": "/code/web", "settings": { "name": "Web", "color": "blue", "icon": "web.png" } } }));
+    }
+
+    #[test]
+    fn an_agent_says_why_it_shows_no_plan_usage() {
+        let mut s = comet();
+        let agents = json!({ "type": "agents", "agents": [{ "id": "antigravity", "name": "Antigravity", "state": "ready", "features": [], "models": [], "usageProblem": "Sign in to Antigravity to see your plan usage." }] });
+        s.receive(Event::Message(serde_json::from_value(agents).unwrap())).unwrap();
+        s.open_settings("providers");
+        s.status = crate::shell::CoreState::Ready;
+        let mut rt = rune::Runtime::new(s, crate::shell::view, (1280.0, 820.0), rune::Env { system_dark: true, scale: 2.0 });
+        rt.frame(0.0);
+        let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        for words in ["Plan usage", "Sign in to Antigravity to see your plan usage."] {
+            assert!(texts.iter().any(|t| t == words), "{words:?} shows in {texts:?}");
+        }
     }
 
     #[test]
