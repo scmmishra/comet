@@ -44,9 +44,8 @@ fn arc(value: f32) -> &'static Icon {
     arc
 }
 
-/// `@opencode/ui`'s Badge in colours of the caller's choosing, as the Space card's checks badge uses it:
-/// 16 points tall, 11 point text at weight 530.
-/// rune-kit's Badge takes only its own variants' colours.
+/// `@opencode/ui`'s Badge in colours of the caller's choosing: 16 points tall, 11 point text at weight 530.
+/// A plugin row's badge uses it for tints such as blue and orange, which rune-kit's Badge variants do not have.
 pub fn tinted_badge(label: impl Into<String>, fill: Color, ink: Color) -> El {
     row()
         .h(16.0)
