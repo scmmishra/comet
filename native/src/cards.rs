@@ -219,11 +219,11 @@ fn space_card(space: &Space, tab: &str, k: &Kit) -> El {
         let total = pr.checks.passed + pr.checks.failed + pr.checks.pending;
         let checks = (total > 0).then(|| {
             let badge = if pr.checks.failed > 0 {
-                crate::ui::tinted_badge(format!("{} failing", pr.checks.failed), k.c.danger.bg, k.c.danger.fg)
+                Badge::new(format!("{} failing", pr.checks.failed)).variant(BadgeVariant::Danger).build(k)
             } else if pr.checks.pending > 0 {
                 Badge::new(format!("{} running", pr.checks.pending)).variant(BadgeVariant::Subtle).build(k)
             } else {
-                crate::ui::tinted_badge(format!("{} / {total}", pr.checks.passed), k.c.success.bg, k.c.success.fg)
+                Badge::new(format!("{} / {total}", pr.checks.passed)).variant(BadgeVariant::Success).build(k)
             };
             line(k, &ic::CHECK, "Checks".into(), Some(badge))
         });
