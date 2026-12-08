@@ -71,7 +71,9 @@ test("holds a turn for a command or a scheduled wake that runs past the prompt, 
 })
 
 test("says Antigravity is not installed when there is no CLI to start, and starts the one there is", async () => {
-  const saved = process.env.COMET_ANTIGRAVITY
+  const saved = { PATH: process.env.PATH, COMET_ANTIGRAVITY: process.env.COMET_ANTIGRAVITY }
+  // The user's own agy on the PATH must not answer for the test.
+  process.env.PATH = ""
   delete process.env.COMET_ANTIGRAVITY
   try {
     expect(() => flavor.launch(tempFolder("antigravity-project"))).toThrow(`Antigravity is not installed. ${INSTALL_PROBLEM}`)
@@ -81,8 +83,9 @@ test("says Antigravity is not installed when there is no CLI to start, and start
     process.env.COMET_ANTIGRAVITY = agy
     await flavor.launch(tempFolder("antigravity-project")).exited
   } finally {
-    if (saved === undefined) delete process.env.COMET_ANTIGRAVITY
-    else process.env.COMET_ANTIGRAVITY = saved
+    process.env.PATH = saved.PATH
+    if (saved.COMET_ANTIGRAVITY === undefined) delete process.env.COMET_ANTIGRAVITY
+    else process.env.COMET_ANTIGRAVITY = saved.COMET_ANTIGRAVITY
   }
 })
 

@@ -5,14 +5,12 @@ import { join } from "node:path"
 import { spawn } from "../../environment"
 import { antigravityHome, EXECUTABLE, markInstalled, runtimeFolder, serverTemp, versionFolders } from "./home"
 import { latestRelease, RELEASE_PLATFORM, type Release } from "./release"
-import { environment } from "./runtime"
+import { programVersion } from "./runtime"
 
 const TAR = "/usr/bin/tar"
 const NOTHING_INSTALLED = "Nothing was installed."
 /** How long the download may go without a byte before it fails. The archive is about 85 MB, so a limit on the whole download would fail a slow link that still works. */
 const DOWNLOAD_IDLE_MS = 60_000
-/** How long the new CLI has to print its version. It answers in well under a second. */
-const VERSION_TIMEOUT_MS = 30_000
 const UNREACHABLE = `Comet could not download Antigravity from Google. Check the network connection and any proxy settings, then try again. ${NOTHING_INSTALLED}`
 const STALLED = `The Antigravity download stopped: no data came from Google for ${DOWNLOAD_IDLE_MS / 1000} seconds. Check the network connection, then try again. ${NOTHING_INSTALLED}`
 
@@ -58,7 +56,7 @@ export async function installRuntime({ signal = new AbortController().signal, re
     await tar(["-xzf", archive, "-C", folder, EXECUTABLE])
     const program = join(folder, EXECUTABLE)
     chmodSync(program, 0o755)
-    const reported = await versionOf(program)
+    const reported = await programVersion(program)
     if (!reported) throw new Error(`The downloaded Antigravity CLI did not start on this Mac. ${NOTHING_INSTALLED}`)
     if (reported !== chosen.version) throw new Error(`The Antigravity download says it is version ${reported}, not ${chosen.version}. ${NOTHING_INSTALLED}`)
     markInstalled(chosen.version)
@@ -123,15 +121,4 @@ async function tar(args: string[]) {
   const [output, errors, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
   if (code !== 0) throw new Error(`Comet could not extract the Antigravity download. ${errors.trim() || NOTHING_INSTALLED}`)
   return output
-}
-
-/** The version a program says it is, from `--version`. Empty when it does not run. */
-async function versionOf(program: string) {
-  try {
-    const child = spawn([program, "--version"], { stdout: "pipe", stderr: "ignore", timeout: VERSION_TIMEOUT_MS, env: environment() })
-    const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited])
-    return code === 0 ? output.trim() : ""
-  } catch {
-    return ""
-  }
 }

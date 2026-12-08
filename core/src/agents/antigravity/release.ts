@@ -16,7 +16,7 @@ const MANIFEST = "https://antigravity-cli-auto-updater-974169037036.us-central1.
 const LOOKUP_TIMEOUT_MS = 10_000
 
 /**
- * The oldest release Comet installs or runs from its install. Before 1.5.1 the CLI offers models other
+ * The oldest release Comet installs or runs. Before 1.5.1 the CLI offers models other
  * than Gemini only to clients it allowlists, such as Zed, as T3 Code found. Releases before 1.5.0 are
  * Google's ACP server, which an earlier Comet installed.
  */
@@ -53,11 +53,14 @@ export async function latestRelease({ signal, fetcher = fetch }: LookupOptions =
   return release
 }
 
-/** Comet's install of the CLI against the newest release, which Comet updates it to. Without an answer from Google, it says only what is installed. */
-export async function checkForUpdate(installed: string, options: LookupOptions = {}): Promise<AgentVersion> {
+/**
+ * An install of the CLI against the newest release. Comet updates only its own install, which `updatable`
+ * says. Without an answer from Google, it says only what is installed.
+ */
+export async function checkForUpdate(installed: string, updatable: boolean, options: LookupOptions = {}): Promise<AgentVersion> {
   const latest = await latestRelease(options).then(
     (release) => release.version,
     () => undefined,
   )
-  return { installed, ...(latest ? { latest } : {}), updateAvailable: !!latest && isNewer(latest, installed), updatable: true }
+  return { installed, ...(latest ? { latest } : {}), updateAvailable: !!latest && isNewer(latest, installed), updatable }
 }

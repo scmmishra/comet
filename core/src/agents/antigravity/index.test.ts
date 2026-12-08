@@ -11,10 +11,13 @@ import { antigravityAgent } from "."
 import { ModelCache } from "./models"
 
 useTempHome()
-const saved = process.env.COMET_ANTIGRAVITY
+const saved = { PATH: process.env.PATH, COMET_ANTIGRAVITY: process.env.COMET_ANTIGRAVITY }
+// The user's own agy on the PATH must not answer for the tests.
+process.env.PATH = ""
 delete process.env.COMET_ANTIGRAVITY
 afterAll(() => {
-  if (saved !== undefined) process.env.COMET_ANTIGRAVITY = saved
+  process.env.PATH = saved.PATH
+  if (saved.COMET_ANTIGRAVITY !== undefined) process.env.COMET_ANTIGRAVITY = saved.COMET_ANTIGRAVITY
 })
 
 function install(version: string) {
@@ -66,6 +69,24 @@ test("offers no update for an agy that COMET_ANTIGRAVITY names, since Comet did 
   }
   expect(readings).toEqual([{ state: "ready", problem: undefined, version: { updateAvailable: false, updatable: false }, models: expect.any(Array) }])
   expect(checked).toEqual([])
+})
+
+test("offers no update for the user's agy on the PATH, and says when Google has a newer one", async () => {
+  const program = join(tempFolder("antigravity-path"), "agy")
+  writeFileSync(program, "#!/bin/sh\necho 1.5.20\n", { mode: 0o755 })
+  const readings: AgentReading[] = []
+  const checked: [string, boolean][] = []
+  const newer: AgentVersion = { installed: "1.5.20", latest: "1.5.21", updateAvailable: true, updatable: false }
+  const agent = antigravityAgent({ publish: (reading) => void readings.push(reading), compactIdle: () => false }, { checkForUpdate: async (installed, updatable) => (checked.push([installed, updatable]), newer), hasSignIn: async () => true })
+  process.env.PATH = join(program, "..")
+  try {
+    await agent.inspect()
+  } finally {
+    process.env.PATH = ""
+  }
+  expect(readings[0]).toEqual({ state: "ready", problem: undefined, version: { installed: "1.5.20", updateAvailable: false, updatable: false }, models: expect.any(Array) })
+  expect(checked).toEqual([["1.5.20", false]])
+  await until(() => readings.at(-1)?.version === newer)
 })
 
 test("reports the plan usage agy reads", async () => {

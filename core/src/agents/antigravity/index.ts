@@ -11,26 +11,27 @@ import { installRuntime } from "./install"
 import { hasSignIn } from "./keychain"
 import { ModelCache } from "./models"
 import { checkForUpdate } from "./release"
-import { onlyServerInstalled, resolveRuntime } from "./runtime"
+import { askPathRuntime, onlyServerInstalled, resolveRuntime } from "./runtime"
 import { signInWithGoogle } from "./sign-in"
 import { Usage } from "./usage"
 
 interface AntigravityOptions {
   /** A test's, in place of Google's release channel. */
-  readonly checkForUpdate?: (installed: string) => Promise<AgentVersion>
+  readonly checkForUpdate?: (installed: string, updatable: boolean) => Promise<AgentVersion>
   /** A test's, in place of the keychain. */
   readonly hasSignIn?: () => Promise<boolean>
 }
 
 /**
- * Google Antigravity, run as the ACP server of Google's `agy` CLI, not the Antigravity app. Comet installs
- * the CLI itself and updates it, and the user signs in with their Google account, so their Google AI plan is used.
+ * Google Antigravity, run as the ACP server of Google's `agy` CLI, not the Antigravity app. Comet runs the
+ * user's own `agy` when it is a version Comet runs, else installs the CLI itself and updates it. The user signs
+ * in with their Google account, so their Google AI plan is used.
  */
 export function antigravityAgent(host: AgentHost, options: AntigravityOptions = {}): Agent {
   const models = new ModelCache(modelsPath)
   const flavor = antigravityFlavor(host, models)
   const threads = new AcpThreadStore(threadsFolder)
-  const check = options.checkForUpdate ?? ((installed: string) => checkForUpdate(installed))
+  const check = options.checkForUpdate ?? ((installed: string, updatable: boolean) => checkForUpdate(installed, updatable))
   const signedIn = options.hasSignIn ?? hasSignIn
   const usage = new Usage((reading) => host.publish({ usage: reading }))
   /** The process of a sign-in that runs, which closing Comet ends. */
@@ -41,16 +42,18 @@ export function antigravityAgent(host: AgentHost, options: AntigravityOptions = 
     features: ["delete", "install", "sign-in"],
     threads,
 
-    /** Reads the install and whether the keychain holds the agent's sign-in, then asks Google for a newer release of Comet's install. */
+    /** Reads the install and whether the keychain holds the agent's sign-in, then asks Google for a newer release of the CLI that runs. */
     async inspect() {
+      await askPathRuntime()
       const runtime = resolveRuntime()
       if (!runtime) return host.publish({ state: "missing", problem: onlyServerInstalled() ? SERVER_PROBLEM : INSTALL_PROBLEM })
-      // Only Comet's install has a version Comet knows and can update.
+      // Comet updates only its own install.
       const installed = runtime.version
-      const version = { ...(installed ? { installed } : {}), updateAvailable: false, updatable: !!installed }
+      const updatable = !!runtime.own
+      const version = { ...(installed ? { installed } : {}), updateAvailable: false, updatable }
       if (!(await signedIn())) host.publish({ state: "signed-out", problem: SIGN_IN_PROBLEM, version })
       else host.publish({ state: "ready", problem: undefined, version, models: models.options() })
-      if (installed) void check(installed).then((checked) => host.publish({ version: checked }))
+      if (installed) void check(installed, updatable).then((checked) => host.publish({ version: checked }))
     },
 
     refreshUsage: () => usage.refresh(),

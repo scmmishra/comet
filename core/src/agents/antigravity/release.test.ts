@@ -54,7 +54,9 @@ test("stops the lookup when the user stops what waits for it", async () => {
 
 test("offers the update once Google names a newer release, and says only what is installed without an answer", async () => {
   const served = async () => Response.json(MANIFEST)
-  expect(await checkForUpdate("1.5.8", { fetcher: served })).toEqual({ installed: "1.5.8", latest: "1.5.9", updateAvailable: true, updatable: true })
-  expect(await checkForUpdate("1.5.9", { fetcher: served })).toEqual({ installed: "1.5.9", latest: "1.5.9", updateAvailable: false, updatable: true })
-  expect(await checkForUpdate("1.5.9", { fetcher: async () => new Response("", { status: 503 }) })).toEqual({ installed: "1.5.9", updateAvailable: false, updatable: true })
+  expect(await checkForUpdate("1.5.8", true, { fetcher: served })).toEqual({ installed: "1.5.8", latest: "1.5.9", updateAvailable: true, updatable: true })
+  expect(await checkForUpdate("1.5.9", true, { fetcher: served })).toEqual({ installed: "1.5.9", latest: "1.5.9", updateAvailable: false, updatable: true })
+  expect(await checkForUpdate("1.5.9", true, { fetcher: async () => new Response("", { status: 503 }) })).toEqual({ installed: "1.5.9", updateAvailable: false, updatable: true })
+  // The user's own agy is theirs to update.
+  expect(await checkForUpdate("1.5.8", false, { fetcher: served })).toEqual({ installed: "1.5.8", latest: "1.5.9", updateAvailable: true, updatable: false })
 })
