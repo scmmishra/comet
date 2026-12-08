@@ -86,7 +86,7 @@ export class ThreadMapper {
       case "system":
         if (message.subtype === "init") return [{ kind: "init", model: modelLabel(message.model) }, ...this.selfStarted(message.uuid, at, idle), ...this.mapPluginErrors(message)]
         if (message.subtype === "task_notification") {
-          if (idle) this.wake = message.summary
+          if (idle && !ownedBySubagent(message)) this.wake = message.summary
           return []
         }
         // A command such as /context answers with text of its own, not a reply from Claude.
@@ -349,6 +349,12 @@ export class ThreadMapper {
 }
 
 const item = (found: ThreadItem): ThreadEvent => ({ kind: "item", item: found })
+
+/**
+ * Whether a frame is about a task a subagent started, after T3 Code. Claude Code hands such a task's notice to
+ * that subagent, so no turn of the main thread reads it. The SDK does not type the field.
+ */
+export const ownedBySubagent = (message: SDKMessage) => (message as { owned_by_subagent?: unknown }).owned_by_subagent === true
 
 /** A tool call as the thread draws it. A call that edits a file carries the file and its edits. */
 export function toolItem(dir: string, id: string, name: string, input: Record<string, unknown>): ToolItem {

@@ -1140,6 +1140,16 @@ test("a task with a schema does not take its last tool result, which is its outp
   await until(() => s.ended() === "Draft.")
 })
 
+test("a task ends with its turn when only a subagent's own subagent reports after the last tool result", async () => {
+  const s = await taskWithSubagent()
+  // Claude Code hands such a report to the subagent that started it, so no turn of the main thread follows.
+  const nested = { task_id: "t2", owned_by_subagent: true }
+  s.push({ type: "system", subtype: "task_started", task_type: "local_agent", description: "Look deeper", uuid: "ts2", ...nested })
+  s.push(reported, toolResult, { ...reported, uuid: "tn2", ...nested }, said("a1", "Three callers."), result("r1"))
+  await until(() => s.ended() !== undefined)
+  expect(s.ended()).toBe("Three callers.")
+})
+
 test("a task whose subagent's report starts no turn ends once Claude Code rests, or once the wait is over", async () => {
   const rested = await taskWithSubagent()
   rested.push(reported, said("a1", "Done."), result("r1"), idle)

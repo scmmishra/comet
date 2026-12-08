@@ -1,5 +1,6 @@
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
 import { isSubagentTask } from "./subagents"
+import { ownedBySubagent } from "./thread"
 
 /** How long the turn Claude Code owes may take to start. Claude Code 2.1.333 started it within 20 milliseconds. */
 export const WAKE_LIMIT_MS = 10_000
@@ -24,7 +25,7 @@ export class OwedTurn {
     if (message.type === "user" && !message.parent_tool_use_id && !this.schema && hasToolResult(message.message.content)) this.owed = false
     if (message.type !== "system") return
     if (message.subtype === "task_started" && isSubagentTask(message.task_type)) this.subagents.add(message.task_id)
-    if (message.subtype === "task_notification" && this.subagents.has(message.task_id)) this.owed = true
+    if (message.subtype === "task_notification" && this.subagents.has(message.task_id) && !ownedBySubagent(message)) this.owed = true
     // The owed turn starts. Others may be owed still, so only a rest says that none is.
     if (message.subtype === "init") this.waiting?.end()
     if (message.subtype === "session_state_changed" && message.state === "idle") this.settle()

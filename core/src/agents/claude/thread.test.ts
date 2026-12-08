@@ -209,6 +209,13 @@ test("opens a turn of Claude's own when a turn starts while none runs, named by 
   expect(mapper.map(init("i3"), 10, true)[1]).toMatchObject({ item: { text: "Claude Code started a turn on its own." } })
 })
 
+test("a notice of a subagent's own task does not name the turn Claude starts on its own", () => {
+  const mapper = new ThreadMapper(DIR)
+  // Claude Code hands such a notice to the subagent that ran the task, not to the main thread.
+  mapper.map(sdk({ type: "system", subtype: "task_notification", uuid: "tn2", task_id: "b2", status: "completed", summary: 'Background command "git log" completed', owned_by_subagent: true }), 6, true)
+  expect(mapper.map(init("i1"), 7, true)[1]).toMatchObject({ item: { text: "Claude Code started a turn on its own." } })
+})
+
 test("restores a turn of Claude's own after a background task's notice", () => {
   const restored = new ThreadMapper(DIR).history([
     { type: "user", uuid: "u1", session_id: "s", parent_tool_use_id: null, timestamp: "2026-11-09T10:00:00.000Z", message: { role: "user", content: "Progress?" } },
