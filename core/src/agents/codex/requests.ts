@@ -2,6 +2,8 @@ import type { PermissionAnswer, PermissionKind, Question, ThreadItem } from "@co
 import { SERVER_NAME } from "../../tools/mcp"
 import { textStart } from "../../text"
 import type { RequestId } from "../json-rpc"
+import { relativeTo } from "../steps"
+import { changedPaths } from "./items"
 import { scriptOfWords, shellScript } from "./shell"
 
 // What Comet shows for Codex's requests, and how the user's answers go back, after T3 Code. An approval
@@ -43,13 +45,14 @@ type Params = Record<string, unknown> & { readonly itemId?: string; readonly rea
 
 /**
  * The request Codex asks with `method`: one for the user, one Comet answers itself, or undefined for one
- * Comet does not handle. `rpcId` is the id Codex gave the request. `files` gives the paths of a file
- * change Codex has already reported, by its item id. `accept` says the user allowed everything, as in
- * full access, so Comet accepts what it can without asking.
+ * Comet does not handle. `dir` is the project's folder. `rpcId` is the id Codex gave the request. `files`
+ * gives the paths of a file change Codex has already reported, by its item id. `accept` says the user
+ * allowed everything, as in full access, so Comet accepts what it can without asking.
  */
 export function readRequest(
   method: string,
   params: Params,
+  dir: string,
   rpcId: RequestId,
   files: (itemId: string) => readonly string[] | undefined,
   accept: boolean,
@@ -60,12 +63,12 @@ export function readRequest(
       if (accept && !asksNetwork(ask)) return { answer: decide("allow") }
       const command = (typeof params.command === "string" ? shellScript(params.command) : "") || "Run a command"
       const target = ask.networkApprovalContext
-      const detail = target ? `${command}\nNetwork access to ${target.host} (${target.protocol})` : command
+      const detail = lines(command, runsIn(dir, params.cwd), target && `Network access to ${target.host} (${target.protocol})`)
       return asking(permission(String(params.approvalId ?? params.itemId), "Bash", "command", detail, params.reason), decide)
     }
     case "item/fileChange/requestApproval": {
-      const paths = files(String(params.itemId))
-      return asking(permission(String(params.itemId), "Edit", "file-change", paths?.join(", ") || params.reason || "Change files", params.reason), decide)
+      const paths = files(String(params.itemId))?.join(", ") || params.reason || "Change files"
+      return asking(permission(String(params.itemId), "Edit", "file-change", lines(paths, writeAccess(params.grantRoot)), params.reason), decide)
     }
     case "item/permissions/requestApproval":
       return permissionsRequest(params as Params & { permissions: Permissions })
@@ -73,11 +76,12 @@ export function readRequest(
       return questionRequest(String(params.itemId), params.questions as readonly CodexQuestion[])
     case "execCommandApproval": {
       const command = scriptOfWords(params.command as string[])
-      return asking(permission(String(params.approvalId ?? params.callId), "Bash", "command", command, params.reason), review)
+      return asking(permission(String(params.approvalId ?? params.callId), "Bash", "command", lines(command, runsIn(dir, params.cwd)), params.reason), review)
     }
     case "applyPatchApproval": {
-      const paths = Object.keys((params.fileChanges as object | null) ?? {})
-      return asking(permission(String(params.callId), "Edit", "file-change", paths.join(", ") || "Change files", params.reason), review)
+      const changes = Object.entries((params.fileChanges as Record<string, { move_path?: string | null }> | null) ?? {}).map(([path, kind]) => ({ path, kind }))
+      const paths = changedPaths(dir, changes).join(", ") || "Change files"
+      return asking(permission(String(params.callId), "Edit", "file-change", lines(paths, writeAccess(params.grantRoot)), params.reason), review)
     }
     case ELICITATION:
       return elicitationRequest(params as Params & Elicitation, rpcId, accept)
@@ -85,6 +89,15 @@ export function readRequest(
       return undefined
   }
 }
+
+/** An approval's detail, one line for each part it has. */
+const lines = (...parts: (string | null | undefined)[]) => parts.filter(Boolean).join("\n")
+
+/** Where a command runs, when that is not the project's folder. */
+const runsIn = (dir: string, cwd: unknown) => (typeof cwd === "string" && cwd && cwd !== dir ? `Runs in ${relativeTo(dir, cwd)}` : undefined)
+
+/** The folder a file change asks to write to for the rest of the session, beside its files. */
+const writeAccess = (root: unknown) => (typeof root === "string" && root.trim() ? `Write access to ${root.trim()} for the session` : undefined)
 
 /** What a command approval carries when the command needs network access that Codex's network settings do not allow. */
 interface NetworkAsk {

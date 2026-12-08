@@ -394,7 +394,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
   }
 
   request(method: string, params: ThreadParams, rpcId: RequestId): Promise<unknown> | undefined {
-    const asked = readRequest(method, params, rpcId, (itemId) => this.files.get(itemId), acceptsPrompts(this.settings.permissionMode))
+    const asked = readRequest(method, params, this.dir, rpcId, (itemId) => this.files.get(itemId), acceptsPrompts(this.settings.permissionMode))
     if (!asked) return undefined
     if ("answer" in asked) return Promise.resolve(asked.answer)
     // A turn that started as its session closed may still ask.

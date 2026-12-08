@@ -709,6 +709,18 @@ test("names the host a command asks to reach", async () => {
   expect(s.last("permission")).toMatchObject({ detail: "curl https://example.com\nNetwork access to example.com (https)", reason: "Needs network" })
 })
 
+test("names the folder a command runs in outside the project, the files a change moves, and the folder it asks to write to", async () => {
+  const s = setup()
+  await started(s)
+  s.codex.ask(0, "item/commandExecution/requestApproval", { threadId: THREAD, turnId: TURN, itemId: "exec-web", command: "npm test", cwd: `${DIR}/web`, reason: null })
+  s.codex.notify(...item("item/started", { type: "fileChange", id: "exec-9", status: "inProgress", changes: [{ path: `${DIR}/src/a.ts`, kind: { type: "update", move_path: `${DIR}/src/b.ts` }, diff: "" }] }))
+  s.codex.ask(1, "item/fileChange/requestApproval", { threadId: THREAD, turnId: TURN, itemId: "exec-9", reason: null, grantRoot: "/Users/ada/shared" })
+  s.codex.ask(2, "applyPatchApproval", { conversationId: THREAD, callId: "c2", fileChanges: { "src/c.ts": { type: "update", unified_diff: "", move_path: "src/d.ts" } }, reason: null, grantRoot: null })
+  s.codex.ask(3, "execCommandApproval", { conversationId: THREAD, callId: "c3", approvalId: null, command: ["ls"], cwd: "/tmp", reason: null, parsedCmd: [] })
+  await until(() => s.items().filter((found) => found.type === "permission").length === 4)
+  expect(s.items().flatMap((found) => (found.type === "permission" ? [found.detail] : []))).toEqual(["npm test\nRuns in web", "src/a.ts → src/b.ts\nWrite access to /Users/ada/shared for the session", "src/c.ts → src/d.ts", "ls\nRuns in /tmp"])
+})
+
 test("answers Codex's older approvals in their own words", async () => {
   const s = setup()
   await started(s)

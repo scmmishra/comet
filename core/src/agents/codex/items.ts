@@ -125,8 +125,9 @@ function fileItem(dir: string, id: string, change: FileUpdate, isError: boolean 
   return editStep({ type: "tool", id, name: "Edit", summary: file, file, edits: fileEdits(change), ...result }, kind, file)
 }
 
-/** The paths a patch changes, relative to the project, for the request that asks to apply it. */
-export const changedPaths = (dir: string, changes: readonly { readonly path: string }[]) => changes.map((change) => relativeTo(dir, change.path))
+/** The paths a patch changes, relative to the project, for the request that asks to apply it. A move names both paths. */
+export const changedPaths = (dir: string, changes: readonly { readonly path: string; readonly kind?: { readonly move_path?: string | null } }[]) =>
+  changes.map(({ path, kind }) => (kind?.move_path ? `${relativeTo(dir, path)} → ${relativeTo(dir, kind.move_path)}` : relativeTo(dir, path)))
 
 /** How each status of a plan's step reads in the step's output. */
 const PLAN_MARKS: Record<PlanUpdate["plan"][number]["status"], string> = { completed: "[x]", inProgress: "[>]", pending: "[ ]" }
