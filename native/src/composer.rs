@@ -357,14 +357,11 @@ impl Comet {
     pub fn add_files(&mut self, paths: &[std::path::PathBuf]) {
         let (mut images, mut others) = (Vec::new(), Vec::new());
         for path in paths {
-            match crate::attachments::media_type(path) {
-                Some(media_type) => images.push((path, media_type)),
-                None => others.push(path),
-            }
+            if crate::attachments::is_image(path) { images.push(path) } else { others.push(path) }
         }
         if !images.is_empty() && !self.refuses_images() {
-            for (path, media_type) in images {
-                self.attach_image(crate::attachments::read(path, media_type));
+            for path in images {
+                self.attach_image(crate::attachments::read(path));
             }
         }
         if !others.is_empty() {
@@ -1884,12 +1881,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("comet-composer-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let png = dir.join("a.png");
-        std::fs::write(&png, [137, 80, 78, 71]).unwrap();
+        std::fs::write(&png, [137, 80, 78, 71, 13, 10, 26, 10]).unwrap();
         s.add_files(&[png]);
         s.submit(false);
         let sent = s.sent();
         let send = sent.iter().find(|m| m["type"] == "session.send").expect("an image alone sends");
-        assert_eq!(send["images"], serde_json::json!([{ "mediaType": "image/png", "data": "iVBORw==" }]));
+        assert_eq!(send["images"], serde_json::json!([{ "mediaType": "image/png", "data": "iVBORw0KGgo=" }]));
         assert!(s.drafts.images.get("t").is_none_or(Vec::is_empty));
         let _ = std::fs::remove_dir_all(dir);
     }
