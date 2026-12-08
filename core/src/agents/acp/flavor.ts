@@ -1,8 +1,8 @@
-import type { PermissionMode } from "@comet/protocol"
+import type { PermissionMode, Question } from "@comet/protocol"
 import type { RpcError } from "../json-rpc"
 import type { Process } from "../process"
 import type { ConnectOptions } from "./connection"
-import type { AvailableCommand, ConfigOption, InitializeResult, PermissionRequest, SessionUpdate, StopReason, ToolCall } from "./protocol"
+import type { AvailableCommand, ConfigOption, ElicitationRequest, ElicitationResponse, InitializeResult, PermissionRequest, SessionUpdate, StopReason, ToolCall } from "./protocol"
 import type { ToolReader } from "./tools"
 
 /**
@@ -32,6 +32,8 @@ export interface AcpFlavor {
   instructionsMeta?(agent: InitializeResult, instructions: string): Readonly<Record<string, unknown>> | undefined
   /** Whether a permission request asks a multiple-choice question instead. */
   isQuestion?(request: PermissionRequest): boolean
+  /** The questions a form asks, as Comet asks them. An agent that gives this is offered forms. Undefined declines a form it cannot read. */
+  readForm?(request: ElicitationRequest): FormQuestions | undefined
   /** Whether a permission request asks to run one of Comet's own tools, which Comet approves itself. */
   isCometTool?(request: PermissionRequest): boolean
   /**
@@ -67,6 +69,12 @@ export interface AcpFlavor {
   learnModes?(modes: readonly string[]): void
   /** The commands a session offers in its folder, which the agent sends once the session opens and again when they change. */
   learnCommands?(dir: string, commands: readonly AvailableCommand[]): void
+}
+
+/** A form's questions, and what the user's answers to them, by question, send back. */
+export interface FormQuestions {
+  readonly questions: readonly Question[]
+  respond(answers: Readonly<Record<string, string>>): ElicitationResponse
 }
 
 /** What ends a prompt the agent went silent on. */

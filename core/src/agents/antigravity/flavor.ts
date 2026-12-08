@@ -12,6 +12,7 @@ import type { ModelCache } from "./models"
 import { modeId } from "./modes"
 import { antigravityTools, isCometTool } from "./normalize"
 import { watchPrompt, watchReply } from "./prompt-outcome"
+import { readForm } from "./questions"
 import { MIN_VERSION } from "./release"
 import { launch, onlyServerInstalled, resolveRuntime, tooOldOnPath } from "./runtime"
 import { signInLink } from "./sign-in-link"
@@ -116,6 +117,7 @@ export function antigravityFlavor(host: AgentHost, models: ModelCache, commands:
     tools: antigravityTools,
     instructionsMeta: (agent, append) => (appendsSystemPrompt(agent) ? { antigravity: { systemPrompt: { append } } } : undefined),
     isQuestion: (request) => request.toolCall.toolCallId.startsWith(QUESTION_PREFIX),
+    readForm,
     isCometTool: (request) => isCometTool(request.toolCall),
     // agy 1.5.20 answers a load this way. Its answer to a resume reads the same for a log it cannot read.
     sessionGone: (error, sessionId) => error.code === SESSION_NOT_FOUND && error.reason === `Session not found: ${sessionId}`,

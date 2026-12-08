@@ -12,7 +12,17 @@ import { AcpConnection, StartTimeout, type SessionParams } from "./connection"
 import type { AcpFlavor, PromptCheck, PromptFailure } from "./flavor"
 import { CANCELLED, permissionItem, permissionResponse, questionItem, questionResponse } from "./permissions"
 import { promptContent } from "./prompt"
-import { AUTH_REQUIRED, type ConfigOption, type McpServer, type PermissionRequest, type PermissionResponse, type SessionNotification, type StopReason } from "./protocol"
+import {
+  AUTH_REQUIRED,
+  type ConfigOption,
+  type ElicitationRequest,
+  type ElicitationResponse,
+  type McpServer,
+  type PermissionRequest,
+  type PermissionResponse,
+  type SessionNotification,
+  type StopReason,
+} from "./protocol"
 import type { AcpThreadStore, ThreadRecord } from "./thread-record"
 import { Silence } from "./silence"
 import { UpdateMapper } from "./updates"
@@ -66,10 +76,19 @@ interface Turn {
   exitWait?: ReturnType<typeof setTimeout>
 }
 
-/** A request waiting for the user, with what the agent asked. */
-interface AcpRequest extends OpenRequest<PermissionResponse> {
-  readonly request: PermissionRequest
+/** A request waiting for the user, with what each kind of answer replies to the agent. */
+interface AcpRequest extends OpenRequest<unknown> {
+  /** The reply to an answer to a permission. */
+  readonly permit?: (answer: PermissionAnswer) => PermissionResponse
+  /** The reply to answers to questions, or to their dismissal. */
+  readonly reply?: (answers: Readonly<Record<string, string>> | undefined) => unknown
+  /** The reply once nobody can answer it, such as when the turn stops. */
+  readonly cancelled: unknown
 }
+
+/** The replies to a form the user dismissed, and to one Comet cannot ask. */
+const FORM_CANCELLED: ElicitationResponse = { action: "cancel" }
+const FORM_DECLINED: ElicitationResponse = { action: "decline" }
 
 /**
  * One conversation with an ACP agent. ACP runs one agent process per connection, so each
@@ -82,7 +101,7 @@ export class AcpSession implements AgentSession {
   /** Absent for an ephemeral session, which leaves no saved thread. */
   private readonly record?: ThreadRecord
   private readonly stop: Stop
-  private readonly requests: Requests<PermissionResponse, AcpRequest>
+  private readonly requests: Requests<unknown, AcpRequest>
   private settings: RunSettings
   /** The session's settings as the agent last reported them. */
   private configOptions: readonly ConfigOption[] = []
@@ -190,8 +209,8 @@ export class AcpSession implements AgentSession {
 
   answerPermission(requestId: string, answer: PermissionAnswer) {
     const open = this.requests.get(requestId)
-    if (open?.item.type !== "permission") return
-    this.requests.settle(open, permissionResponse(open.request, answer))
+    if (open?.item.type !== "permission" || !open.permit) return
+    this.requests.settle(open, open.permit(answer))
     // Cancel also stops the turn, as it does for every agent.
     if (answer === "cancel") void this.interrupt()
     else this.answered()
@@ -199,8 +218,8 @@ export class AcpSession implements AgentSession {
 
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined) {
     const open = this.requests.get(requestId)
-    if (open?.item.type !== "question") return
-    this.requests.settle(open, questionResponse(open.request, answers))
+    if (open?.item.type !== "question" || !open.reply) return
+    this.requests.settle(open, open.reply(answers))
     this.answered()
   }
 
@@ -316,6 +335,7 @@ export class AcpSession implements AgentSession {
         // What a load replays is in the thread already.
         update: (notification) => void (replaying || this.update(notification)),
         permission: this.ask,
+        ...(this.flavor.readForm ? { elicit: this.elicit } : {}),
         closed: (error) => {
           gone = error
           this.ended(process, error)
@@ -485,15 +505,29 @@ export class AcpSession implements AgentSession {
    * permission mode, and work handed to another agent runs no broader than it. A request that offers no
    * way to allow it once waits for the user.
    */
-  private ask = (request: PermissionRequest) => {
+  private ask = (request: PermissionRequest): Promise<PermissionResponse> => {
     const own = this.flavor.isCometTool?.(request) ? permissionResponse(request, "allow") : undefined
     if (own && own !== CANCELLED) return Promise.resolve(own)
-    return new Promise<PermissionResponse>((resolve) => {
+    if (this.flavor.isQuestion?.(request)) return this.hold({ item: questionItem(request), reply: (answers) => questionResponse(request, answers), cancelled: CANCELLED })
+    return this.hold({ item: permissionItem(request, this.flavor.tools), permit: (answer) => permissionResponse(request, answer), cancelled: CANCELLED })
+  }
+
+  /** A form shows as a question item, with its call's id when a call asks it. A form the flavor cannot read is declined. */
+  private elicit = (request: ElicitationRequest): Promise<ElicitationResponse> => {
+    const form = this.flavor.readForm?.(request)
+    if (!form) return Promise.resolve(FORM_DECLINED)
+    const id = request.toolCallId || crypto.randomUUID()
+    const item: Extract<ThreadItem, { type: "question" }> = { type: "question", id: `question:${id}`, requestId: id, questions: form.questions }
+    return this.hold({ item, reply: (answers) => (answers ? form.respond(answers) : FORM_CANCELLED), cancelled: FORM_CANCELLED })
+  }
+
+  /** Shows a request until the user answers it. One with no turn open starts one, for an agent that works on its own. */
+  private hold<Reply>(request: Omit<AcpRequest, "resolve">): Promise<Reply> {
+    return new Promise<Reply>((resolve) => {
       if (!this.turn && this.flavor.background) this.selfStart()
-      const item = this.flavor.isQuestion?.(request) ? questionItem(request) : permissionItem(request, this.flavor.tools)
       // A request is output of the reply under way, as T3 Code counts it.
       if (this.turn?.steersDue) this.takeSteers(this.turn)
-      this.requests.add({ item, request, resolve })
+      this.requests.add({ ...request, resolve: resolve as (reply: unknown) => void })
       if (this.turn) this.wait(this.turn)
     })
   }
@@ -520,7 +554,7 @@ export class AcpSession implements AgentSession {
   }
 
   private cancelRequests() {
-    this.requests.settleAll(() => CANCELLED)
+    this.requests.settleAll((request) => request.cancelled)
   }
 
   /**

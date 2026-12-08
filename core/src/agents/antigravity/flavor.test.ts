@@ -60,6 +60,11 @@ test("reads a permission request whose call id marks an interaction as a questio
   expect(flavor.isQuestion?.(request("t1"))).toBe(false)
 })
 
+test("asks the questions of agy's forms", () => {
+  const form = { sessionId: "s1", mode: "form", message: "1 question", requestedSchema: { properties: { q1: { type: "string", title: "Which?", enum: ["A", "B"] } } } }
+  expect(flavor.readForm?.(form)?.questions).toEqual([{ header: "Question 1", question: "Which?", options: [{ label: "A" }, { label: "B" }], multiSelect: false }])
+})
+
 test("knows a permission request for one of Comet's own tools by the server its title names", () => {
   const request = (toolCall: Omit<ToolCall, "toolCallId">): PermissionRequest => ({ sessionId: "s1", toolCall: { toolCallId: "call_1", ...toolCall }, options: [] })
   // As agy 1.5.15 asks for an MCP tool: the input holds only the tool's arguments.

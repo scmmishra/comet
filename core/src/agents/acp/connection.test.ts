@@ -16,6 +16,16 @@ test("initializes without offering Comet's files or terminals, then authenticate
   expect(agent.written.every((message) => message.jsonrpc === "2.0")).toBe(true)
 })
 
+test("offers form questions only to an agent whose client answers them, and passes them on", async () => {
+  const agent = fakeAcpAgent()
+  const asked: unknown[] = []
+  await AcpConnection.open(agent.process, { ...client, elicit: async (request) => (asked.push(request), { action: "decline" }) }, { clientInfo: CLIENT_INFO })
+  expect(agent.sent("initialize")[0].clientCapabilities).toEqual({ fs: { readTextFile: false, writeTextFile: false }, terminal: false, elicitation: { form: {} } })
+  const form = { sessionId: "s1", mode: "form", message: "1 question", requestedSchema: { type: "object", properties: {} } }
+  expect(await agent.request("elicitation/create", form)).toEqual({ action: "decline" })
+  expect(asked).toEqual([form])
+})
+
 test("closes the process when authentication fails", async () => {
   const agent = fakeAcpAgent({ authenticate: () => Promise.reject({ code: -32000, message: "Authentication required" }) })
   const error = await AcpConnection.open(agent.process, client, { clientInfo: CLIENT_INFO, authMethod: "fake-auth" }).catch((caught) => caught)

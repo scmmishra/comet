@@ -327,6 +327,36 @@ test("asks for permission, answers with the chosen option, and cancels open requ
   expect(await open).toEqual({ outcome: { outcome: "cancelled" } })
 })
 
+test("asks a form's questions, answers with what the flavor makes of the answers, and declines a form it cannot read", async () => {
+  const readForm: AcpFlavor["readForm"] = (request) =>
+    request.message === "unreadable"
+      ? undefined
+      : { questions: [{ header: "Q", question: "Which?", options: [{ label: "A" }], multiSelect: false }], respond: (answers) => ({ action: "accept", content: { q1: answers["Which?"] ?? "" } }) }
+  const run = start({}, {}, undefined, undefined, undefined, { readForm })
+  run.session.send("Ask me")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  expect(run.agent().sent("initialize")[0].clientCapabilities.elicitation).toEqual({ form: {} })
+
+  const form = { sessionId: "s1", toolCallId: "call_1", mode: "form", message: "1 question", requestedSchema: { type: "object", properties: {} } }
+  const answered = run.agent().request("elicitation/create", form)
+  await until(() => !!run.last("question"))
+  expect(run.last("question")).toEqual({ type: "question", id: "question:call_1", requestId: "call_1", questions: [{ header: "Q", question: "Which?", options: [{ label: "A" }], multiSelect: false }] })
+  run.session.answerQuestion("call_1", { "Which?": "A" })
+  expect(await answered).toEqual({ action: "accept", content: { q1: "A" } })
+
+  const dismissed = run.agent().request("elicitation/create", { ...form, toolCallId: "call_2" })
+  await until(() => run.last("question")?.requestId === "call_2")
+  run.session.answerQuestion("call_2", undefined)
+  expect(await dismissed).toEqual({ action: "cancel" })
+
+  expect(await run.agent().request("elicitation/create", { ...form, message: "unreadable" })).toEqual({ action: "decline" })
+
+  const open = run.agent().request("elicitation/create", { ...form, toolCallId: "call_3" })
+  await until(() => run.last("question")?.requestId === "call_3")
+  run.session.close()
+  expect(await open).toEqual({ action: "cancel" })
+})
+
 test("allows a call of Comet's own tools once without asking, unless the request offers no way to allow it once", async () => {
   const run = start()
   run.session.send("Hand this to Codex")

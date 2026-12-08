@@ -125,3 +125,22 @@ export interface PermissionRequest {
 export interface PermissionResponse {
   readonly outcome: { readonly outcome: "cancelled" } | { readonly outcome: "selected"; readonly optionId: string }
 }
+
+/**
+ * The agent asks the user to fill in a form, as MCP's elicitation does. Comet offers only form mode. The
+ * schema is a flat object whose properties are the form's fields.
+ */
+export interface ElicitationRequest {
+  readonly sessionId?: string
+  /** The tool call that asks, when a call does. */
+  readonly toolCallId?: string | null
+  readonly mode: string
+  readonly message: string
+  readonly requestedSchema?: { readonly properties?: Readonly<Record<string, unknown>> | null; readonly required?: readonly string[] | null } | null
+}
+
+/** A value of a form's field: text, a number, a yes or no, or the choices of a field that takes several. */
+export type ElicitationValue = string | number | boolean | readonly string[]
+
+/** The client's answer to a form: its fields, or that the user declined it or dismissed it. */
+export type ElicitationResponse = { readonly action: "accept"; readonly content: Readonly<Record<string, ElicitationValue>> } | { readonly action: "decline" | "cancel" }

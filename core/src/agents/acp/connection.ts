@@ -5,6 +5,8 @@ import {
   type ClientInfo,
   type ConfigOption,
   type ContentBlock,
+  type ElicitationRequest,
+  type ElicitationResponse,
   type InitializeResult,
   type McpServer,
   type PermissionRequest,
@@ -27,6 +29,8 @@ export interface AcpClient {
   readonly update: (notification: SessionNotification) => void
   /** Answers once the user has chosen, or once the turn is cancelled. */
   readonly permission: (request: PermissionRequest) => Promise<PermissionResponse>
+  /** Answers a form once the user has filled it in. Without it, Comet offers the agent no forms. */
+  readonly elicit?: (request: ElicitationRequest) => Promise<ElicitationResponse>
   /** The agent is gone. Every request still waiting has failed with `error`. */
   readonly closed: (error: Error) => void
   /** A line the agent printed outside the protocol: on stdout, a line that is not a message, and every line on stderr. */
@@ -68,6 +72,7 @@ export class AcpConnection {
         notification: (method, params) => method === "session/update" && client.update(params as SessionNotification),
         request: (method, params) => {
           if (method === "session/request_permission") return client.permission(params as PermissionRequest)
+          if (method === "elicitation/create" && client.elicit) return client.elicit(params as ElicitationRequest)
           throw new RpcError(`Comet does not handle ${method}.`, METHOD_NOT_FOUND)
         },
         closed: client.closed,
@@ -77,7 +82,7 @@ export class AcpConnection {
     try {
       const agent = await answerInTime<InitializeResult | null>(rpc, "initialize", {
         protocolVersion: PROTOCOL_VERSION,
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, ...(client.elicit ? { elicitation: { form: {} } } : {}) },
         clientInfo: options.clientInfo,
       })
       if (options.authMethod) await rpc.request("authenticate", { methodId: options.authMethod })
