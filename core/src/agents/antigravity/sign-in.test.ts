@@ -58,8 +58,26 @@ test("opens the link the agent prints once, and is done when a session opens", a
   expect(opened).toEqual([LINK])
   expect(agent.sent("authenticate")).toEqual([{ methodId: "fake-auth" }])
   expect(agent.sent("session/new")).toEqual([{ cwd: "/tmp/sign-in", mcpServers: [] }])
-  expect(learned).toEqual([[FAKE_OPTIONS, true]])
+  expect(learned[0]).toEqual([FAKE_OPTIONS, true])
   expect(await agent.process.exited).toBe(1)
+})
+
+test("selects each other model once to learn its thinking levels, then selects the default again", async () => {
+  const [model, thinking] = FAKE_OPTIONS
+  // agy lists thinking levels only for the selected model, and Claude Sonnet has none.
+  const selected = (value: string) => [{ ...model!, currentValue: value }, ...(value === "gemini-pro" ? [thinking!] : [])]
+  const agent = fakeAcpAgent({ "session/set_config_option": ({ value }) => ({ configOptions: selected(value) }) })
+  const learned: [unknown, boolean][] = []
+  await signInWithGoogle(agent.process, { ...OPTIONS, learn: (options, opened) => void learned.push([options, opened]) })
+  expect(agent.sent("session/set_config_option")).toEqual([
+    { sessionId: "s1", configId: "model", value: "claude-sonnet" },
+    { sessionId: "s1", configId: "model", value: "gemini-pro" },
+  ])
+  expect(learned).toEqual([
+    [FAKE_OPTIONS, true],
+    [selected("claude-sonnet"), false],
+    [selected("gemini-pro"), false],
+  ])
 })
 
 test("learns the modes the signed-in account offers", async () => {

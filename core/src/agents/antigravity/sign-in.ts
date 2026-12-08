@@ -1,5 +1,6 @@
 import { errorMessage } from "../../errors"
 import { AcpConnection, StartTimeout, type ConnectOptions } from "../acp/connection"
+import { choices, modelOption } from "../acp/config-options"
 import { CANCELLED } from "../acp/permissions"
 import type { ConfigOption, SessionSetup } from "../acp/protocol"
 import type { Process } from "../process"
@@ -33,7 +34,8 @@ export interface SignInOptions {
 /**
  * Signs the user in to Antigravity with their Google account, on a process started for it. The agent
  * announces Google's link once it authenticates, and Comet opens the link after it checks it. The sign-in
- * is done once the agent opens a session, which also reads the account's models. It stops when the user
+ * is done once the agent opens a session, which also reads the account's models and modes, and each
+ * model's thinking levels. It stops when the user
  * stops it or after a timeout. The process ends either way.
  */
 export async function signInWithGoogle(process: Process, options: SignInOptions) {
@@ -43,7 +45,8 @@ export async function signInWithGoogle(process: Process, options: SignInOptions)
     const connection = await AcpConnection.open(
       process,
       {
-        update: () => {},
+        // An agent may report the settings a model change brings as an update, not in its answer.
+        update: ({ update }) => void (update.sessionUpdate === "config_option_update" && options.learn(update.configOptions, false)),
         permission: async () => CANCELLED,
         closed: () => {},
         stray: (line) => {
@@ -59,6 +62,7 @@ export async function signInWithGoogle(process: Process, options: SignInOptions)
     options.learn(setup.configOptions ?? [], true)
     const modes = setup.modes?.availableModes
     if (modes) options.learnModes(modes.map((mode) => mode.id))
+    if (setup.sessionId) await learnThinkingLevels(connection, setup.sessionId, setup.configOptions ?? [], options.learn)
   })()
   // After a timeout, closing the process fails the sign-in too, and nothing waits for it any more.
   signedIn.catch(() => undefined)
@@ -74,5 +78,22 @@ export async function signInWithGoogle(process: Process, options: SignInOptions)
   } finally {
     clearTimeout(timer)
     process.close()
+  }
+}
+
+/**
+ * Selects each model the session did not, then the one it did, as T3 Code does. Antigravity lists a model's
+ * thinking levels only while it is selected, so the picker then has every model's levels. A model that
+ * fails to select is skipped, since the sign-in itself is done.
+ */
+async function learnThinkingLevels(connection: AcpConnection, sessionId: string, opened: readonly ConfigOption[], learn: SignInOptions["learn"]) {
+  const model = modelOption(opened)
+  const current = model?.currentValue
+  if (!model || typeof current !== "string") return
+  const others = choices(model).filter((choice) => choice.value !== current)
+  if (!others.length) return
+  for (const value of [...others.map((choice) => choice.value), current]) {
+    const options = await connection.setConfigOption(sessionId, model.id, value).catch(() => undefined)
+    if (options) learn(options, false)
   }
 }

@@ -19,7 +19,7 @@ interface CachedModels {
 /**
  * The models and modes Antigravity offers the account, kept in a file so the picker has them before a
  * session runs. The agent lists a model's thinking levels only while that model is selected, so the cache
- * learns each model's levels as sessions select it.
+ * learns each model's levels as the sign-in and sessions select it.
  */
 export class ModelCache {
   constructor(private readonly path: () => string) {}
