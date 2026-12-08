@@ -113,6 +113,13 @@ function ask({ command, build }: { readonly command: string; readonly build: str
   return entry
 }
 
+/** The version of the user's `agy` on the PATH, when it said one older than Comet runs. */
+export function tooOldOnPath(): string | undefined {
+  const found = onPath()
+  const said = found && ask(found).version
+  return said && isNewer(MIN_VERSION, said) ? said : undefined
+}
+
 /** Whether Comet once installed Google's ACP server, which it no longer runs, and has no CLI in its place. */
 export const onlyServerInstalled = () => !resolveRuntime() && installedVersions().some((installed) => isNewer(MIN_VERSION, installed))
 

@@ -7,13 +7,24 @@ import type { ModelCache } from "./models"
 import { modeId } from "./modes"
 import { antigravityTools, isCometTool } from "./normalize"
 import { watchPrompt, watchReply } from "./prompt-outcome"
-import { launch, resolveRuntime } from "./runtime"
+import { MIN_VERSION } from "./release"
+import { launch, onlyServerInstalled, resolveRuntime, tooOldOnPath } from "./runtime"
 import { signInLink } from "./sign-in-link"
 
 /** What to do when Antigravity is not installed, as the app shows it after its own "Antigravity is not installed". */
 export const INSTALL_PROBLEM = "Install it to use the models of your Google account."
 /** What to do when only the ACP server an earlier Comet installed is there. */
-export const SERVER_PROBLEM = "Comet now runs Google's Antigravity CLI, not the server it installed before. Install the CLI to go on."
+const SERVER_PROBLEM = "Comet now runs Google's Antigravity CLI, not the server it installed before. Install the CLI to go on."
+/** What to do when the only `agy` is the user's own on the PATH, at a version older than Comet runs. */
+export const tooOldProblem = (version: string) => `The agy on your PATH is version ${version}, and Comet runs ${MIN_VERSION} or newer. Update it, or install Comet's own.`
+
+/** What to do when Comet finds no `agy` it runs, as the app shows it after its own "Antigravity is not installed". */
+export function missingProblem(): string {
+  const old = tooOldOnPath()
+  if (old) return tooOldProblem(old)
+  return onlyServerInstalled() ? SERVER_PROBLEM : INSTALL_PROBLEM
+}
+
 /** What to do when Antigravity is not signed in, as the app shows it after its own "Antigravity is not signed in". */
 export const SIGN_IN_PROBLEM = "Sign in with your Google account to use its models."
 /** What a turn says when Antigravity needs a sign-in. */
@@ -54,7 +65,7 @@ const SESSION_NOT_FOUND = -32002
 /** Starts Antigravity in a folder. It throws a sentence the user reads when Antigravity is not installed. */
 export function launchAntigravity(dir: string): Process {
   const runtime = resolveRuntime()
-  if (!runtime) throw new Error(`Antigravity is not installed. ${INSTALL_PROBLEM}`)
+  if (!runtime) throw new Error(`Antigravity is not installed. ${missingProblem()}`)
   return launch(runtime, dir)
 }
 

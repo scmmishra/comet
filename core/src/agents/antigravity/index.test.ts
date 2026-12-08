@@ -1,12 +1,12 @@
 import { afterAll, expect, test } from "bun:test"
 import type { AgentVersion } from "@comet/protocol"
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { AcpSession } from "../acp/session"
 import { tempFolder, until, useTempHome } from "../../test-support"
 import type { AgentReading } from "../agent"
 import { FAKE_OPTIONS } from "../acp/test-agent"
-import { EXECUTABLE, markInstalled, modelsPath, runtimeFolder } from "./home"
+import { antigravityHome, EXECUTABLE, markInstalled, modelsPath, runtimeFolder } from "./home"
 import { antigravityAgent } from "."
 import { ModelCache } from "./models"
 
@@ -102,4 +102,19 @@ test("reports the plan usage agy reads", async () => {
     delete process.env.COMET_ANTIGRAVITY
   }
   expect(readings).toEqual([{ usage: { windows: [{ id: "gemini-5h", label: "Gemini Models · Session", percent: 50 }] } }])
+})
+
+test("says the user's agy on the PATH is too old when Comet has no install of its own to run instead", async () => {
+  rmSync(antigravityHome(), { recursive: true, force: true })
+  const program = join(tempFolder("antigravity-old"), "agy")
+  writeFileSync(program, "#!/bin/sh\necho 1.4.0\n", { mode: 0o755 })
+  const readings: AgentReading[] = []
+  const agent = antigravityAgent({ publish: (reading) => void readings.push(reading), compactIdle: () => false }, { hasSignIn: async () => true })
+  process.env.PATH = join(program, "..")
+  try {
+    await agent.inspect()
+  } finally {
+    process.env.PATH = ""
+  }
+  expect(readings).toEqual([{ state: "missing", problem: "The agy on your PATH is version 1.4.0, and Comet runs 1.5.1 or newer. Update it, or install Comet's own." }])
 })

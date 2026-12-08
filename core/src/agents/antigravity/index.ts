@@ -5,13 +5,13 @@ import type { Agent, AgentHost } from "../agent"
 import { AcpSession } from "../acp/session"
 import { AcpThreadStore } from "../acp/thread-record"
 import type { Process } from "../process"
-import { antigravityFlavor, INSTALL_PROBLEM, launchAntigravity, SERVER_PROBLEM, SIGN_IN_PROBLEM } from "./flavor"
+import { antigravityFlavor, launchAntigravity, missingProblem, SIGN_IN_PROBLEM } from "./flavor"
 import { modelsPath, signInFolder, threadsFolder } from "./home"
 import { installRuntime } from "./install"
 import { hasSignIn } from "./keychain"
 import { ModelCache } from "./models"
 import { checkForUpdate } from "./release"
-import { askPathRuntime, onlyServerInstalled, resolveRuntime } from "./runtime"
+import { askPathRuntime, resolveRuntime } from "./runtime"
 import { signInWithGoogle } from "./sign-in"
 import { Usage } from "./usage"
 
@@ -46,7 +46,7 @@ export function antigravityAgent(host: AgentHost, options: AntigravityOptions = 
     async inspect() {
       await askPathRuntime()
       const runtime = resolveRuntime()
-      if (!runtime) return host.publish({ state: "missing", problem: onlyServerInstalled() ? SERVER_PROBLEM : INSTALL_PROBLEM })
+      if (!runtime) return host.publish({ state: "missing", problem: missingProblem() })
       // Comet updates only its own install.
       const installed = runtime.version
       const updatable = !!runtime.own
