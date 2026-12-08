@@ -40,6 +40,8 @@ const CAPACITY_FIRST_WAIT_MS = 2_000
 const CAPACITY_LONGEST_WAIT_MS = 30_000
 /** The code Codex gives a turn the model was at capacity for. */
 const SERVER_OVERLOADED = "serverOverloaded"
+/** The message that asks Codex to compact the thread, as in Codex's own CLI. */
+const COMPACT = "/compact"
 
 /**
  * A turn, from the message that opens it until it ends. Codex names it in its answer to `turn/start`.
@@ -76,6 +78,8 @@ class Turn {
   readonly denials = new Map<string, string>()
   /** The terminals of the commands the turn started and has not completed, by process id. Stop ends them. */
   readonly terminals = new Set<string>()
+  /** Whether the turn compacts the thread rather than sending a message to the model. */
+  readonly compacts: boolean
   /** The items the turn started and has not completed, which may stay open for good, by id. Commands are tracked apart, since they may outlive the turn. */
   readonly open = new Map<string, CodexItem>()
   /** The replies the turn started and has not completed, by id. Commentary is not a reply. */
@@ -99,6 +103,9 @@ class Turn {
     readonly images: readonly ImageAttachment[],
   ) {
     this.started = new Promise((resolve) => (this.resolve = resolve))
+    this.compacts = !images.length && text.trim().toLowerCase() === COMPACT
+    // Codex records no message for a compaction, so a Stop does not drop one.
+    this.recorded = this.compacts
   }
 
   start(id: string) {
@@ -434,6 +441,8 @@ export class CodexSession implements AgentSession, ThreadOwner {
     const summary = config?.model_reasoning_summary ?? DEFAULT_SUMMARY
     const chosen = turnModel(this.models, this.settings, config)
     turn.model = chosen.model ?? this.threadModel
+    // Codex names a compaction's turn only once it starts it, after T3 Code.
+    if (turn.compacts) return void (await this.server.request("thread/compact/start", { threadId }))
     const { turn: started } = await this.server.request<{ turn: CodexTurn }>("turn/start", {
       threadId,
       ...(message ? { clientUserMessageId: message } : {}),
@@ -770,14 +779,15 @@ export class CodexSession implements AgentSession, ThreadOwner {
   }
 
   /**
-   * Waits, then goes on with a turn that failed because the model was at capacity, after T3 Code. The next
+   * Waits, then goes on with a turn that failed because the model was at capacity, after T3 Code. A compaction
+   * does not go on, since an empty turn would not compact. The next
    * turn takes no message and goes on from the thread's history, and the tab stays busy. It counts as the same
    * turn, so its result closes the user's message. A turn the user is stopping does not go on. Messages Codex
    * took into the failed turn and never recorded go back to the queue. One it was still asked to take joins the
    * next turn once Codex refuses it.
    */
   private goesOnAtCapacity(turn: Turn, ended: CodexTurn): boolean {
-    if (ended.status !== "failed" || this.stop.pending || turn.capacityRetries >= CAPACITY_RETRIES) return false
+    if (ended.status !== "failed" || this.stop.pending || turn.compacts || turn.capacityRetries >= CAPACITY_RETRIES) return false
     if ((errorCode(ended.error) ?? turn.failure) !== SERVER_OVERLOADED) return false
     this.queueSteers([...this.untaken.values()].filter((item) => this.accepted.has(item.id)))
     turn.end()
