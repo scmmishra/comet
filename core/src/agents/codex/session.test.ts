@@ -332,6 +332,7 @@ test("a steered message that missed its turn moves after that turn's result, as 
 test("messages sent after Stop start the next turn once the stopped one ends, and Codex is not asked to take them before", async () => {
   const { s, unsent } = unsentOf()
   await started(s)
+  s.codex.notify(...recorded(s.items()[0]!.id))
   void s.session.interrupt()
   s.session.steer("Do this instead")
   s.session.steer("And this")
@@ -366,6 +367,7 @@ test("a message Codex refuses because a Stop came first starts the next turn", a
   const steer = held()
   s.codex.answer("turn/steer", () => steer.answer().then(refuse("the turn is being interrupted")))
   await started(s)
+  s.codex.notify(...recorded(s.items()[0]!.id))
   s.session.steer("Also this")
   const steered = s.last("user")!
   await until(() => s.codex.sent("turn/steer").length === 1)
@@ -1087,6 +1089,7 @@ test("keeps an abandoned reply that the turn lists, or that a stop ended", async
   listed.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed", { items: [{ type: "agentMessage", id: "draft", text: "The fi", phase: "final_answer" }] }) })
   const stopped = setup()
   await retriedReply(stopped)
+  stopped.codex.notify(...recorded(stopped.items()[0]!.id))
   stopped.codex.notify("turn/completed", { threadId: THREAD, turn: turn("interrupted") })
   await until(() => !listed.session.busy && !stopped.session.busy)
   expect(listed.events.some((event) => event.kind === "items.remove")).toBe(false)
@@ -1376,6 +1379,48 @@ test("a Codex that reports no message ids drops none of the messages it took", a
   expect(unsent).toEqual([])
 })
 
+test("a first message that a Stop ended the turn before Codex recorded goes back to the queue", async () => {
+  const unsent: string[][] = []
+  const s = setup({ onUnsent: (messages) => void unsent.push(messages.map((message) => message.text)) })
+  await started(s)
+  const message = s.items()[0]!.id
+  void s.session.interrupt()
+  await until(() => s.codex.sent("turn/interrupt").length === 1)
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("interrupted") })
+  await until(() => !s.session.busy)
+  expect(unsent).toEqual([["Hello"]])
+  expect(s.events).toContainEqual({ kind: "items.remove", ids: [message] })
+  expect(s.codex.sent("turn/start")).toHaveLength(1)
+})
+
+test("a first message a Stop dropped goes out before one sent after the stop, in the turn that follows", async () => {
+  const s = setup()
+  await started(s)
+  void s.session.interrupt()
+  await until(() => s.codex.sent("turn/interrupt").length === 1)
+  s.session.steer("Second")
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("interrupted") })
+  await until(() => s.codex.sent("turn/start").length === 2)
+  expect(s.codex.sent("turn/start")[1].input).toMatchObject([{ text: "Hello" }])
+  s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress", { id: "turn-2" }) })
+  await until(() => s.codex.sent("turn/steer").length === 1)
+  expect(s.codex.sent("turn/steer")[0].input).toMatchObject([{ text: "Second" }])
+})
+
+test("a stopped turn keeps a first message that Codex lists in the ended turn, or recorded with no id", async () => {
+  for (const clientId of ["listed", null]) {
+    const unsent: unknown[] = []
+    const s = setup({ onUnsent: (messages) => void unsent.push(...messages) })
+    await started(s)
+    const message = { type: "userMessage", id: "u1", clientId: clientId && s.items()[0]!.id, content: [] }
+    if (!clientId) s.codex.notify(...item("item/started", message))
+    s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("interrupted", clientId ? { items: [message] } : {}) })
+    await until(() => !s.session.busy)
+    expect(unsent).toEqual([])
+    expect(s.events.some((event) => event.kind === "items.remove")).toBe(false)
+  }
+})
+
 test("a message Codex took is handed back when its turn fails before it was recorded", async () => {
   const s = await recording()
   await s.steer("Dropped")
@@ -1485,6 +1530,7 @@ test("a message steered before the turn starts waits for the next turn when a St
   const steered = s.last("user")!
   void s.session.interrupt()
   s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress") })
+  s.codex.notify(...recorded(s.items()[0]!.id))
   await until(() => s.codex.sent("turn/interrupt").length === 1)
   await until(() => s.last("user")?.waiting === true)
   expect(s.codex.sent("turn/steer")).toEqual([])

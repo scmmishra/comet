@@ -51,6 +51,8 @@ class Turn {
   refusesSteers = false
   /** Whether Codex reports the messages it took with the ids Comet gave them, as it did the turn's first. */
   reportsMessages = false
+  /** Whether Codex recorded the turn's first message as an item. A Codex that reports no ids counts as having recorded it. */
+  recorded = false
   /** Why a hook stopped the turn, once one has. */
   hookStop?: string
   /** The items the turn started and has not completed, which may stay open for good, by id. Commands are tracked apart, since they may outlive the turn. */
@@ -70,7 +72,11 @@ class Turn {
   /** Fails the turn once a streak of retries has run for `RETRY_STALL_MS`. */
   private stall?: ReturnType<typeof setTimeout>
 
-  constructor(readonly message: string) {
+  constructor(
+    readonly message: string,
+    readonly text: string,
+    readonly images: readonly ImageAttachment[],
+  ) {
     this.started = new Promise((resolve) => (this.resolve = resolve))
   }
 
@@ -325,7 +331,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
   }
 
   private run(message: string, text: string, images: readonly ImageAttachment[]) {
-    const turn = (this.turn = new Turn(message))
+    const turn = (this.turn = new Turn(message, text, images))
     this.emit({ kind: "status", busy: true })
     void this.startTurn(turn, text, images).catch((error) => {
       if (this.closed) this.leave(turn)
@@ -500,6 +506,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
 
   private item(item: CodexItem, done: boolean) {
     if (this.threadId) this.claimAgents(item, this.threadId)
+    if (item.type === "userMessage" && this.turn && (item.clientId === null || item.clientId === this.turn.message)) this.turn.recorded = true
     if (item.type === "userMessage" && item.clientId) {
       if (this.turn?.message === item.clientId) this.turn.reportsMessages = true
       this.taken(item.clientId)
@@ -617,8 +624,8 @@ export class CodexSession implements AgentSession, ThreadOwner {
   /**
    * The turn ended. Requests it left open are over, a failed turn shows its error, and its result closes it.
    * The messages that waited behind a Stop start the next turn, with the tab busy throughout, as with Claude Code,
-   * and take those Codex dropped with them. Without one that waited, those Codex dropped go back to the queue.
-   * Then the commands still open are checked against the thread's terminals.
+   * and take those Codex dropped with them, the turn's first message first. Without one that waited, those Codex
+   * dropped go back to the queue. Then the commands still open are checked against the thread's terminals.
    */
   private complete(ended: CodexTurn) {
     const turn = this.turn
@@ -633,7 +640,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
     const result = turnResult(ended, turn.message, this.stop.pending)
     const output = this.options.outputSchema && ended.status === "completed" ? parsedOutput(turn.answer) : undefined
     this.emit({ kind: "item", item: output === undefined ? result : { ...result, output } })
-    const unread = [...this.untaken.values()].filter((item) => item.waiting || this.accepted.has(item.id))
+    const unread = [...(droppedFirst(turn, ended) ? [userItem(turn.message, turn.text, turn.images)] : []), ...[...this.untaken.values()].filter((item) => item.waiting || this.accepted.has(item.id))]
     const goesOn = unread.some((item) => item.waiting)
     if (!goesOn) this.queueSteers(unread)
     this.clearTurn()
@@ -756,6 +763,12 @@ export class CodexSession implements AgentSession, ThreadOwner {
 
 /** Whether a resume failed because Codex has no such thread. Only its exact answer counts, since a match drops the thread. */
 const threadGone = (error: unknown, threadId: string) => error instanceof RpcError && error.code === INVALID_REQUEST && error.reason === `no rollout found for thread id ${threadId}`
+
+/**
+ * Whether a Stop ended the turn before Codex recorded its first message. Codex may answer `turn/start` before it
+ * records the message, and then drops it, after T3 Code. The model never saw it, and the thread would not keep it.
+ */
+const droppedFirst = (turn: Turn, ended: CodexTurn) => ended.status === "interrupted" && !turn.recorded && !ended.items.some((item) => item.type === "userMessage")
 
 /** Whether an item answers the user. Codex marks the messages it writes before a tool call as commentary. */
 const answers = (item: CodexItem) => item.type === "agentMessage" && item.phase !== "commentary" && item.text.trim() !== ""
