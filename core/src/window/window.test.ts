@@ -2084,6 +2084,16 @@ test("what the user typed comes back when it did not go out, and not when it did
   expect(await failure(ask(window, { type: "queue.send", tabId: "a", id: "q" }))).toBe("the agent broke")
 })
 
+test("a message to a tab whose folder is gone comes back, with an error that names the folder", async () => {
+  const project = tempFolder("gone")
+  const { window, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
+  rmSync(project, { recursive: true })
+  const replies: CoreMessage[] = []
+  await expect(dispatch(window.handlers, { type: "session.send", tabId: "a", text: "Go on" }, (reply) => replies.push(reply))).rejects.toThrow(`${project} is gone`)
+  expect(replies).toContainEqual(expect.objectContaining({ type: "session.unsent", tabId: "a", text: "Go on" }))
+  expect(claude.calls).toEqual([])
+})
+
 test("a message to a tab that is gone comes back, and what asks for a tab's session does nothing before it has one", async () => {
   const project = tempFolder("none")
   const { window, claude } = openWithAgents({ tabs: [tab("a", project)], threads: {}, recent: [] })

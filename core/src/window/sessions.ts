@@ -186,7 +186,7 @@ export class Sessions {
     const current = () => still() && this.starting.get(tabId) === starting
     let handed = false
     try {
-      this.store.tab(tabId)
+      this.requireFolder(tabId)
       if (starting.newWorktree) this.requireWorktreeAhead(tabId)
       this.starting.set(tabId, starting)
       if (starting.newWorktree) await this.moveIntoWorktree(tabId, starting, current)
@@ -253,6 +253,12 @@ export class Sessions {
     this.store.tab(tabId)
     if (this.store.threadKeyOf(tabId)) throw new Error("A plugin's thread stays in the folder its key belongs to.")
     if (this.started(tabId) || this.starting.has(tabId)) throw new Error("A tab can change its project only before its thread starts.")
+  }
+
+  /** Refuses a message for a tab whose folder was moved or deleted. Its agent and Git would fail there with an error that does not say why. */
+  private requireFolder(tabId: string) {
+    const { project } = this.store.tab(tabId)
+    if (!isProjectFolder(project)) throw new Error(`The message was not sent, since the tab’s folder ${project} is gone. Open the project again where it is now.`)
   }
 
   /** Refuses a queued message that was to start its thread in a new worktree, when the thread has started where the tab is. */
