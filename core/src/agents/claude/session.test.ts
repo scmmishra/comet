@@ -654,6 +654,23 @@ test("a failure shows an error and ends the turn, and the next message starts ag
   expect(s.statuses()).toEqual([true, false, true])
 })
 
+test("a new session that fails before Claude Code starts it keeps no id, so the next message starts a new one", async () => {
+  const s = setup()
+  const running = await started(s)
+  // Claude Code writes a new session only after init. One that exits before then may still name it on its result.
+  running.push(result("r1", { subtype: "error_during_execution", is_error: true, session_id: "unwritten", errors: ["API Error: 500"] }))
+  running.fail(new Error("Claude Code process exited with code 1"))
+  await until(() => !s.session.busy)
+  expect(s.sessionIds).toEqual([])
+
+  s.session.send("Again")
+  await until(() => s.queries.length === 2)
+  expect(s.queries[1]!.options.resume).toBeUndefined()
+  s.queries[1]!.push({ type: "system", subtype: "init", uuid: "i1", session_id: "s2", model: "claude-opus-5-5" })
+  await until(() => s.sessionIds.length === 1)
+  expect(s.sessionIds).toEqual(["s2"])
+})
+
 const toolUse = (id: string, command: string) => ({ type: "assistant", uuid: `a-${id}`, session_id: "s1", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id, name: "Bash", input: { command } }] } })
 const tools = (s: ReturnType<typeof setup>) => s.items().filter((item): item is Extract<ThreadItem, { type: "tool" }> => item.type === "tool")
 
@@ -801,6 +818,7 @@ const IDLE_MS = 20
 async function idleAfterTurn() {
   const s = setup(undefined, undefined, { idleMs: IDLE_MS })
   const running = await started(s)
+  running.push({ type: "system", subtype: "init", uuid: "i1", session_id: "s1", model: "claude-opus-5-5" })
   running.push(result("r1"))
   await until(() => s.statuses().length === 2)
   return { s, running }

@@ -309,12 +309,16 @@ export class ClaudeSession implements AgentSession {
   }
 
   private async pump(running: Query) {
+    // Claude Code writes a new session only after its init, after T3 Code. A frame before then, such as the
+    // result of a start that failed, may name a session that does not exist, which no message could resume.
+    let initialized = false
     try {
       for await (const message of running) {
         // A query the session let go, such as one closed while idle, no longer speaks for it.
         if (this.query !== running) return
+        if (message.type === "system" && message.subtype === "init") initialized = true
         // A session Claude Code could not find stays dropped, whatever id the rest of its frames carry.
-        if (message.session_id && message.session_id !== this.sessionId && !this.lost) {
+        if (initialized && message.session_id && message.session_id !== this.sessionId && !this.lost) {
           this.sessionId = message.session_id
           this.options.onSessionId(message.session_id)
         }
