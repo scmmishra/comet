@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test"
 import type { CommandInfo } from "@comet/protocol"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { Commands } from "./commands"
+import { CommandsByFolder } from "./commands"
 import { projectDataPath } from "./data-files"
-import { tempFolder, until, useTempHome } from "./test-support"
+import { gitRepo, tempFolder, until, useTempHome } from "./test-support"
 
 useTempHome()
 const root = tempFolder("projects")
@@ -13,7 +13,7 @@ const root = tempFolder("projects")
 const project = () => {
   const dir = mkdtempSync(join(root, "project-"))
   let latest: readonly CommandInfo[] = []
-  const commands = new Commands(dir, (list) => (latest = list))
+  const commands = new CommandsByFolder((_, list) => (latest = list)).of(dir)
   return { dir, commands, run: (name: string) => latest.find((command) => command.name === name)?.run, ids: () => commands.list().map((command) => command.id) }
 }
 
@@ -42,7 +42,7 @@ test("saves one process as a plain command, and loads it in a new core", () => {
   commands.save(" Dev ", [{ name: "", command: " bun run dev " }], [])
   const [dev] = commands.list()
   commands.save("Dev server", [{ id: dev!.id, name: "", command: "bun run dev" }], [dev!.id])
-  expect(new Commands(dir, () => {}).list()).toEqual([{ id: dev!.id, name: "Dev server", command: "bun run dev", run: { state: "idle" } }])
+  expect(new CommandsByFolder(() => {}).of(dir).list()).toEqual([{ id: dev!.id, name: "Dev server", command: "bun run dev", run: { state: "idle" } }])
 })
 
 test("saves several processes as a group, in the place of what they replace, keeping the replaced id", () => {
@@ -92,7 +92,7 @@ test("skips a saved command that is broken, and keeps the rest", () => {
   const path = projectDataPath("commands", dir)
   mkdirSync(dirname(path), { recursive: true })
   writeFileSync(path, JSON.stringify([null, "ls", { id: 1, name: "Bad", command: "ls" }, { id: "dev", name: "Dev", command: "bun run dev" }]))
-  expect(new Commands(dir, () => {}).list()).toEqual([{ id: "dev", name: "Dev", command: "bun run dev", run: { state: "idle" } }])
+  expect(new CommandsByFolder(() => {}).of(dir).list()).toEqual([{ id: "dev", name: "Dev", command: "bun run dev", run: { state: "idle" } }])
 })
 
 test("refuses a draft with no name, an empty command or two processes with one name", () => {
@@ -203,4 +203,37 @@ test("runs and stops a group's commands together, and removing them stops them",
   expect(commands.list().map((command) => command.name)).toEqual(["Solo"])
   expect(run("Web")).toBeUndefined()
   commands.stopAll()
+})
+
+test("shares a checkout's saved commands with its worktrees, and runs each in its own folder", async () => {
+  // Git names a worktree's main checkout by its real path, and the temporary folder is behind a link on a Mac.
+  const repo = gitRepo({ "a.txt": "one\n" })
+  const [checkout, worktree] = [realpathSync(repo.dir), join(realpathSync(tempFolder("worktree")), "side")]
+  repo.git("worktree", "add", "-q", "-b", "side", worktree)
+  const latest = new Map<string, readonly CommandInfo[]>()
+  const folders = new CommandsByFolder((dir, list) => latest.set(dir, list))
+  const [main, side] = [folders.of(checkout), folders.of(worktree)]
+  main.save("Where", [{ name: "", command: `pwd > "$COMET_SPACE_ROOT/where"; sleep 30` }], [])
+  // An edit in the main checkout reaches the worktree's tabs at once.
+  expect(shape(latest.get(worktree) ?? [])).toEqual([{ name: "Where", command: expect.any(String), group: undefined }])
+  const [where] = side.list()
+  side.run([where!.id])
+  await until(() => existsSync(join(worktree, "where")))
+  expect((await Bun.file(join(worktree, "where")).text()).trim()).toBe(worktree)
+  // The run belongs to the worktree.
+  expect(main.list()[0]!.run).toEqual({ state: "idle" })
+  expect(side.list()[0]!.run).toEqual({ state: "running" })
+  main.run([where!.id])
+  folders.stopInside(worktree)
+  expect(side.list()[0]!.run).toEqual({ state: "idle" })
+  expect(main.list()[0]!.run).toEqual({ state: "running" })
+  // An edit in the worktree reaches the main checkout, and removing a command stops its runs everywhere.
+  side.save("Dev", [{ name: "", command: "bun run dev" }], [])
+  side.remove([where!.id])
+  expect(shape(latest.get(checkout) ?? [])).toEqual([{ name: "Dev", command: "bun run dev", group: undefined }])
+  expect(main.list().map((command) => command.run)).toEqual([{ state: "idle" }])
+  // The list lives in the main checkout's file, which a new core reads for the worktree.
+  expect(existsSync(projectDataPath("commands", worktree))).toBe(false)
+  expect(shape(new CommandsByFolder(() => {}).of(worktree).list())).toEqual([{ name: "Dev", command: "bun run dev", group: undefined }])
+  folders.stopAll()
 })

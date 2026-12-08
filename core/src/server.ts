@@ -1,7 +1,7 @@
 import { type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
 import { Agents } from "./agents/registry"
 import { discoverCommands } from "./command-sources"
-import { Commands } from "./commands"
+import { CommandsByFolder } from "./commands"
 import { Delegations } from "./delegate/delegations"
 import { Clients } from "./clients"
 import { errorMessage } from "./errors"
@@ -20,7 +20,7 @@ import { readSpace } from "./space"
 import { serveMcp } from "./tools/mcp"
 import { ToolSessions } from "./tools/sessions"
 import { openWindow } from "./window"
-import { isInside, listWorktrees } from "./worktrees"
+import { listWorktrees } from "./worktrees"
 
 /** Where agents reach Comet's own tools, over MCP. */
 const MCP_PATH = "/mcp"
@@ -62,7 +62,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
       ui.dropTab(tabId)
     },
     worktreeGoing: (root) => {
-      for (const [dir, found] of commands) if (isInside(root, dir)) found.stopAll()
+      commands.stopInside(root)
     },
     turnEnded: (tabId, threadKey, outcome) => plugins.turnEnded(tabId, threadKey, outcome),
     tabsChanged: () => layouts.sendVisible(),
@@ -76,16 +76,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
   const stopWatching = watchInstalls(() => void ui.reload().catch(report))
   // A changed setting reaches the running plugin, which redraws what depends on it, without a reload.
   const stopWatchingSettings = watchSettings((plugin) => void plugins.settingsChanged(plugin).catch(report))
-  // Each project's commands, made the first time the project is named. They run as long as the core.
-  const commands = new Map<string, Commands>()
-  const commandsOf = (dir: string) => {
-    let found = commands.get(dir)
-    if (!found) {
-      found = new Commands(dir, (list) => broadcast(project(dir, "commands", list)))
-      commands.set(dir, found)
-    }
-    return found
-  }
+  const commands = new CommandsByFolder((dir, list) => broadcast(project(dir, "commands", list)))
 
   const requireFile = (dir: string, path: string) => {
     const file = openableFile(dir, path)
@@ -95,8 +86,8 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
 
   const readers: { [K in ProjectPart]: (dir: string, reply: (value: ProjectParts[K]) => void) => unknown } = {
     space: (dir, reply) => readSpace(dir).then(reply),
-    commands: (dir, reply) => reply(commandsOf(dir).list()),
-    commandSources: (dir, reply) => discoverCommands(dir, new Set(commandsOf(dir).list().map((command) => command.command))).then(reply),
+    commands: (dir, reply) => reply(commands.of(dir).list()),
+    commandSources: (dir, reply) => discoverCommands(dir, new Set(commands.of(dir).list().map((command) => command.command))).then(reply),
     threads: (dir, reply) => sendThreads(dir, () => window.threads.list(dir), reply),
     worktrees: (dir, reply) => listWorktrees(dir).then(reply),
     icons: (dir, reply) => findIconFiles(dir).then(reply),
@@ -118,10 +109,10 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     "file.open": (message) => openInEditor(requireFile(message.project, message.path), message.line),
     "file.find": async (message, reply) => reply({ type: "file.found", project: message.project, path: message.path, file: await findNamedFile(message.project, message.path) }),
     "file.read": (message, reply) => reply({ type: "file", project: message.project, path: message.path, file: readForView(message.project, message.path) }),
-    "commands.save": (message) => commandsOf(message.project).save(message.name, message.processes, message.replacing),
-    "commands.remove": (message) => commandsOf(message.project).remove(message.ids),
-    "commands.run": (message) => commandsOf(message.project).run(message.ids),
-    "commands.stop": (message) => commandsOf(message.project).stop(message.ids),
+    "commands.save": (message) => commands.of(message.project).save(message.name, message.processes, message.replacing),
+    "commands.remove": (message) => commands.of(message.project).remove(message.ids),
+    "commands.run": (message) => commands.of(message.project).run(message.ids),
+    "commands.stop": (message) => commands.of(message.project).stop(message.ids),
     "agents.get": (_, reply) => agents.send(reply),
     "usage.get": () => agents.refreshUsage(),
     "agent.update": (message) => agents.run(message.agent, "update"),
@@ -213,7 +204,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
       stopWatching()
       stopWatchingSettings()
       plugins.stop()
-      for (const found of commands.values()) found.stopAll()
+      commands.stopAll()
       server.stop(true)
     },
   }
