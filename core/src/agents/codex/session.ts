@@ -10,7 +10,7 @@ import { userInput } from "./input"
 import { changedPaths, mayStayOpen, threadItems, unfinishedItems } from "./items"
 import { modelName, turnModel, type ModelCatalog } from "./models"
 import { acceptsPrompts, runPolicy, threadPolicy } from "./permissions"
-import type { BackgroundTerminals, CodexConfigRead, CodexItem, CodexModel, CodexTurn, HookCompleted, HookEntry, McpStartup, ReasoningSummary, ThreadStatus, TokenUsage } from "./protocol"
+import type { BackgroundTerminals, CodexConfigRead, CodexItem, CodexModel, CodexTurn, HookCompleted, HookEntry, McpStartup, ReasoningSummary, ThreadStatus, TokenUsage, TurnError } from "./protocol"
 import { asksApproval, readRequest, type CodexRequest } from "./requests"
 import { INVALID_REQUEST, type AppServer, type ThreadOwner, type ThreadParams } from "./server"
 
@@ -29,6 +29,15 @@ const RETRY_STALL_MS = 10 * 60_000
  * reporting token usage, hooks and MCP servers while it retries, so those do not end one.
  */
 const MODEL_OUTPUT = new Set(["item/started", "item/agentMessage/delta", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta", "item/plan/delta", "turn/plan/updated"])
+/**
+ * How often, and after how long, a turn the model was at capacity for goes on, as in T3 Code. Codex may end
+ * such a turn without retrying it. Each wait is twice the last, from 2 seconds up to 30.
+ */
+const CAPACITY_RETRIES = 5
+const CAPACITY_FIRST_WAIT_MS = 2_000
+const CAPACITY_LONGEST_WAIT_MS = 30_000
+/** The code Codex gives a turn the model was at capacity for. */
+const SERVER_OVERLOADED = "serverOverloaded"
 
 /**
  * A turn, from the message that opens it until it ends. Codex names it in its answer to `turn/start`.
@@ -55,6 +64,12 @@ class Turn {
   recorded = false
   /** Why a hook stopped the turn, once one has. */
   hookStop?: string
+  /** The code of the last error Codex reported in the turn without retrying it. A turn that fails may leave its own code out. */
+  failure?: string
+  /** How often the turn has gone on after the model was at capacity. */
+  capacityRetries = 0
+  /** The failed turn this one waits to go on from, after the model was at capacity, with the timer that starts it. */
+  backoff?: { readonly failed: CodexTurn; readonly timer: ReturnType<typeof setTimeout> }
   /** The items the turn started and has not completed, which may stay open for good, by id. Commands are tracked apart, since they may outlive the turn. */
   readonly open = new Map<string, CodexItem>()
   /** The replies the turn started and has not completed, by id. Commentary is not a reply. */
@@ -89,6 +104,7 @@ class Turn {
   end() {
     this.resolve(undefined)
     this.progressed()
+    clearTimeout(this.backoff?.timer)
   }
 
   /**
@@ -219,10 +235,19 @@ export class CodexSession implements AgentSession, ThreadOwner {
     return this.turn?.refusesSteers ?? false
   }
 
-  /** A turn still waiting to start is stopped once it starts, since Codex stops only a running turn. */
+  /**
+   * A turn still waiting to start is stopped once it starts, since Codex stops only a running turn. A turn that
+   * waits to go on after the model was at capacity runs nothing, so it ends at once with its failure.
+   */
   async interrupt() {
     const turn = this.turn
     if (!turn || !this.stop.begin()) return
+    const backoff = turn.backoff
+    if (backoff) {
+      clearTimeout(backoff.timer)
+      turn.backoff = undefined
+      return this.complete(backoff.failed)
+    }
     const turnId = await turn.started
     if (turnId === undefined || this.turn !== turn || !this.threadId) return
     await this.server.request("turn/interrupt", { threadId: this.threadId, turnId })
@@ -261,7 +286,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
     this.dismissRequests()
     this.stop.clear()
     this.closed = true
-    if (!this.turn || this.turn.begun) this.leave(this.turn)
+    if (!this.turn || this.turn.begun || this.turn.backoff) this.leave(this.turn)
   }
 
   /** Stops what a closed session still runs in the app-server, and lets its thread go. */
@@ -297,7 +322,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
       case "thread/tokenUsage/updated":
         return this.context(params.tokenUsage as TokenUsage)
       case "error":
-        return this.retry(params as ThreadParams & { error: { message: string }; willRetry: boolean })
+        return this.retry(params as ThreadParams & { error: TurnError; willRetry: boolean })
       case "serverRequest/resolved":
         return this.settled(params.requestId as RequestId)
       case "mcpServer/startupStatus/updated":
@@ -333,15 +358,20 @@ export class CodexSession implements AgentSession, ThreadOwner {
   private run(message: string, text: string, images: readonly ImageAttachment[]) {
     const turn = (this.turn = new Turn(message, text, images))
     this.emit({ kind: "status", busy: true })
-    void this.startTurn(turn, text, images).catch((error) => {
-      if (this.closed) this.leave(turn)
-      else if (this.turn === turn) this.fail(error)
-    })
+    this.begin(turn, userInput(text, images), message)
     return turn
   }
 
+  /** Starts `turn` in Codex, with the user's message as `input`, or with none to go on from the thread's history. */
+  private begin(turn: Turn, input: readonly object[], message?: string) {
+    void this.startTurn(turn, input, message).catch((error) => {
+      if (this.closed) this.leave(turn)
+      else if (this.turn === turn) this.fail(error)
+    })
+  }
+
   /** The session may close at any step, so each one checks before it takes the turn further. */
-  private async startTurn(turn: Turn, text: string, images: readonly ImageAttachment[]) {
+  private async startTurn(turn: Turn, input: readonly object[], message: string | undefined) {
     const reading = this.reasoningSummary()
     this.models = await this.catalog.get()
     if (this.closed) return this.leave(turn)
@@ -352,8 +382,8 @@ export class CodexSession implements AgentSession, ThreadOwner {
     turn.model = chosen.model ?? this.threadModel
     const { turn: started } = await this.server.request<{ turn: CodexTurn }>("turn/start", {
       threadId,
-      clientUserMessageId: turn.message,
-      input: userInput(text, images),
+      ...(message ? { clientUserMessageId: message } : {}),
+      input,
       summary,
       ...runPolicy(this.settings.permissionMode),
       ...chosen,
@@ -595,8 +625,9 @@ export class CodexSession implements AgentSession, ThreadOwner {
    * reports it. A retry without "2/5" in its text has no limit, after T3 Code: Codex drops the count once
    * it waits for the network. Its attempt counts on from the turn's last retry.
    */
-  private retry({ error, willRetry }: { error: { message: string }; willRetry: boolean }) {
+  private retry({ error, willRetry }: { error: TurnError; willRetry: boolean }) {
     const turn = this.turn
+    if (turn && !willRetry) turn.failure = errorCode(error)
     if (!willRetry || !turn) return
     const progress = RETRY_PROGRESS.exec(error.message)
     turn.attempt = progress ? Number(progress[1]) : turn.attempt + 1
@@ -629,11 +660,13 @@ export class CodexSession implements AgentSession, ThreadOwner {
    */
   private complete(ended: CodexTurn) {
     const turn = this.turn
-    if (!turn || (turn.id !== undefined && turn.id !== ended.id)) return
+    // A turn that waits to go on runs nothing in Codex yet.
+    if (!turn || turn.backoff || (turn.id !== undefined && turn.id !== ended.id)) return
     // The turn ended without starting, such as by the stop that closing asked.
     if (this.closed) return this.leave(turn)
     this.dismissRequests()
     this.settleOpen(ended.status)
+    if (this.goesOnAtCapacity(turn, ended)) return
     this.dropAbandoned(turn, ended)
     if (turn.hookStop) this.emit({ kind: "item", item: hookStopItem(ended.id, turn.hookStop, turn.answered) })
     if (ended.status === "failed") this.emit({ kind: "item", item: turnError(ended) })
@@ -647,6 +680,32 @@ export class CodexSession implements AgentSession, ThreadOwner {
     if (goesOn) this.startWith(unread)
     else this.emit({ kind: "status", busy: false })
     if (this.commands.size && this.threadId) void this.settleExited(this.threadId, [...this.commands.keys()], ended.status)
+  }
+
+  /**
+   * Waits, then goes on with a turn that failed because the model was at capacity, after T3 Code. The next
+   * turn takes no message and goes on from the thread's history, and the tab stays busy. It counts as the same
+   * turn, so its result closes the user's message. A turn the user is stopping does not go on. Messages Codex
+   * took into the failed turn and never recorded go back to the queue. One it was still asked to take joins the
+   * next turn once Codex refuses it.
+   */
+  private goesOnAtCapacity(turn: Turn, ended: CodexTurn): boolean {
+    if (ended.status !== "failed" || this.stop.pending || turn.capacityRetries >= CAPACITY_RETRIES) return false
+    if ((errorCode(ended.error) ?? turn.failure) !== SERVER_OVERLOADED) return false
+    this.queueSteers([...this.untaken.values()].filter((item) => this.accepted.has(item.id)))
+    turn.end()
+    const next = (this.turn = new Turn(turn.message, turn.text, turn.images))
+    next.capacityRetries = turn.capacityRetries + 1
+    next.recorded = true
+    next.reportsMessages = turn.reportsMessages
+    const delayMs = Math.min(CAPACITY_FIRST_WAIT_MS * 2 ** (next.capacityRetries - 1), CAPACITY_LONGEST_WAIT_MS)
+    const timer = setTimeout(() => {
+      next.backoff = undefined
+      this.begin(next, [])
+    }, delayMs)
+    next.backoff = { failed: ended, timer }
+    this.emit({ kind: "retry", attempt: next.capacityRetries, maxRetries: CAPACITY_RETRIES, delayMs, error: turnError(ended).message })
+    return true
   }
 
   /**
@@ -769,6 +828,12 @@ const threadGone = (error: unknown, threadId: string) => error instanceof RpcErr
  * records the message, and then drops it, after T3 Code. The model never saw it, and the thread would not keep it.
  */
 const droppedFirst = (turn: Turn, ended: CodexTurn) => ended.status === "interrupted" && !turn.recorded && !ended.items.some((item) => item.type === "userMessage")
+
+/** The code of an error Codex reported: its own string, or the one key of its object. */
+function errorCode(error: TurnError | null | undefined): string | undefined {
+  const info = error?.codexErrorInfo
+  return typeof info === "string" ? info : info ? Object.keys(info)[0] : undefined
+}
 
 /** Whether an item answers the user. Codex marks the messages it writes before a tool call as commentary. */
 const answers = (item: CodexItem) => item.type === "agentMessage" && item.phase !== "commentary" && item.text.trim() !== ""

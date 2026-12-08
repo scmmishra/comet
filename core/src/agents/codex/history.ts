@@ -54,7 +54,7 @@ const ENCRYPTED_HISTORY_CODE = "invalid_encrypted_content"
  * request too large and history the provider could not read each read as one sentence, in place of the
  * provider's answer.
  */
-export function turnError(turn: CodexTurn): ThreadItem {
+export function turnError(turn: CodexTurn): Extract<ThreadItem, { type: "error" }> {
   const short = turn.error?.message ?? "Codex could not finish the turn."
   const message = turn.error?.additionalDetails?.trim() || short
   const texts = [short, message]

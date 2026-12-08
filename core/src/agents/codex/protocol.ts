@@ -6,11 +6,19 @@ export interface CodexTurn {
   readonly items: readonly CodexItem[]
   readonly status: "completed" | "interrupted" | "failed" | "inProgress"
   /** Why the turn failed. Codex may add details, such as the provider's own words, to its short message. */
-  readonly error: { readonly message: string; readonly additionalDetails?: string | null } | null
+  readonly error: TurnError | null
   /** Seconds since the epoch. A turn queued behind another has none yet. */
   readonly startedAt: number | null
   readonly completedAt: number | null
   readonly durationMs: number | null
+}
+
+/** Why a turn failed, or why Codex retries a request in it. */
+export interface TurnError {
+  readonly message: string
+  readonly additionalDetails?: string | null
+  /** What kind of failure it is: a code such as "serverOverloaded", or an object keyed by one, such as `{ httpConnectionFailed: … }`. */
+  readonly codexErrorInfo?: string | Readonly<Record<string, unknown>> | null
 }
 
 /** What a loaded thread does, as `thread/read` gives it. A thread is `active` while a turn runs. */

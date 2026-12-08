@@ -1733,3 +1733,96 @@ test("an app-server that dies while the tab is idle shows nothing, and closing t
   expect(s.codex.launches).toBe(1)
   expect(s.codex.sent("thread/unsubscribe")).toEqual([])
 })
+
+/** What Codex says when the model is at capacity, as T3 Code falls back to. */
+const AT_CAPACITY = "Selected model is at capacity. Please try a different model."
+const overloaded = (id = TURN, error: object = { message: AT_CAPACITY, codexErrorInfo: "serverOverloaded" }) => ["turn/completed", { threadId: THREAD, turn: turn("failed", { id, error }) }] as const
+
+test("continues a turn the model was at capacity for, after a wait, with no new message", async () => {
+  const s = setup()
+  await started(s)
+  const message = s.items()[0]!.id
+  await fakeTime(async () => {
+    s.codex.notify(...overloaded())
+    await flush()
+    expect(s.session.busy).toBe(true)
+    expect(s.events.at(-1)).toEqual({ kind: "retry", attempt: 1, maxRetries: 5, delayMs: 2000, error: AT_CAPACITY })
+    jest.advanceTimersByTime(2000 - 1)
+    await flush()
+    expect(s.codex.sent("turn/start")).toHaveLength(1)
+    jest.advanceTimersByTime(1)
+    await flush()
+  })
+  await until(() => s.codex.sent("turn/start").length === 2)
+  const again = s.codex.sent("turn/start")[1]
+  expect(again).toMatchObject({ threadId: THREAD, input: [], model: "gpt-6.1-sol" })
+  expect(again).not.toHaveProperty("clientUserMessageId")
+  s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress", { id: "turn-2" }) })
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed", { id: "turn-2", durationMs: 5 }) })
+  await until(() => !s.session.busy)
+  expect(s.items().some((found) => found.type === "error")).toBe(false)
+  expect(s.items().filter((found) => found.type === "result")).toEqual([{ type: "result", id: `result:${message}`, durationMs: 5, isError: false }])
+  expect(s.events.filter((event) => event.kind === "status" && !event.busy)).toHaveLength(1)
+})
+
+test("gives up on a model at capacity after 5 retries, each wait twice the last up to 30 seconds", async () => {
+  const s = setup()
+  await started(s)
+  const delays: number[] = []
+  await fakeTime(async () => {
+    for (let attempt = 1; attempt <= 6; attempt++) {
+      const id = attempt === 1 ? TURN : `turn-${attempt}`
+      if (attempt > 1) {
+        await until(() => s.codex.sent("turn/start").length === attempt)
+        s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress", { id }) })
+      }
+      // Codex may name the code only in the error it reports before the turn ends.
+      if (attempt === 2) {
+        s.codex.notify("error", { threadId: THREAD, turnId: id, willRetry: false, error: { message: AT_CAPACITY, codexErrorInfo: "serverOverloaded" } })
+        s.codex.notify(...overloaded(id, { message: AT_CAPACITY }))
+      } else s.codex.notify(...overloaded(id))
+      await flush()
+      const retry = s.events.at(-1)
+      if (retry?.kind !== "retry") break
+      delays.push(retry.delayMs)
+      jest.advanceTimersByTime(retry.delayMs)
+      await flush()
+    }
+  })
+  expect(delays).toEqual([2000, 4000, 8000, 16000, 30000])
+  await until(() => !s.session.busy)
+  expect(s.last("error")?.message).toBe(AT_CAPACITY)
+  expect(s.last("result")).toMatchObject({ isError: true })
+})
+
+test("a Stop while a turn waits to retry a model at capacity ends the turn without another try", async () => {
+  const s = setup()
+  await started(s)
+  await fakeTime(async () => {
+    s.codex.notify(...overloaded())
+    await flush()
+    await s.session.interrupt()
+    await flush()
+    jest.advanceTimersByTime(60_000)
+    await flush()
+  })
+  expect(s.session.busy).toBe(false)
+  expect(s.codex.sent("turn/start")).toHaveLength(1)
+  expect(s.codex.sent("turn/interrupt")).toEqual([])
+  expect(s.last("error")?.message).toBe(AT_CAPACITY)
+  expect(s.last("result")).toMatchObject({ isError: true, stopped: true })
+})
+
+test("closing a tab while its turn waits to retry a model at capacity tries no more, and lets the thread go", async () => {
+  const s = setup()
+  await started(s)
+  await fakeTime(async () => {
+    s.codex.notify(...overloaded())
+    await flush()
+    s.session.close()
+    jest.advanceTimersByTime(60_000)
+    await flush()
+  })
+  await until(() => s.codex.sent("thread/unsubscribe").length === 1)
+  expect(s.codex.sent("turn/start")).toHaveLength(1)
+})
