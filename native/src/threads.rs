@@ -254,6 +254,8 @@ pub struct Threads {
     revision: u64,
     /// The approval request whose More menu is open, by tab and request id.
     pub approval_menu: Option<(String, String)>,
+    /// The find bar, while it is open over a thread.
+    pub find: Option<crate::thread_find::ThreadFind>,
 }
 
 impl Threads {
@@ -274,6 +276,11 @@ impl Threads {
 
     pub fn get_mut(&mut self, tab: &str) -> &mut Thread {
         self.by_tab.entry(tab.to_owned()).or_default()
+    }
+
+    /// Moves on every change to any thread's items or rows.
+    pub fn changes(&self) -> u64 {
+        self.revision
     }
 
     fn next(&mut self) -> u64 {
@@ -304,10 +311,11 @@ impl Threads {
 
     pub fn rows(&mut self, tab: &str, rows: Vec<ThreadRow>) {
         let keeps = self.get(tab).is_some_and(|thread| keeps_ids(&thread.rows, &rows));
-        let revision = if keeps { None } else { Some(self.next()) };
+        // The counter moves for rows that only grow too, so `changes` sees them.
+        let revision = self.next();
         let thread = self.get_mut(tab);
         thread.rows = rows;
-        if let Some(revision) = revision {
+        if !keeps {
             thread.rows_version = revision;
             thread.place.keep(&thread.rows);
         }

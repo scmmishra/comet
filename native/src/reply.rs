@@ -291,6 +291,12 @@ pub fn arriving(text: &str) -> Markdown {
     prose(link_file_names(text, true)).streaming(true)
 }
 
+/// The matches of `query` in a reply, as `document` or `arriving` draws it, by its Markdown's source ranges.
+pub fn find(text: &str, done: bool, query: &str) -> Vec<Vec<std::ops::Range<usize>>> {
+    let dialect = rune_kit::markdown::Dialect::new().hard_breaks(true);
+    Markdown::find_with(&link_file_names(text, !done), query, rune_kit::markdown::Case::Folded(rune_kit::search::Fold::default()), dialect)
+}
+
 /// Markdown whose single newlines break the line, as Claude Code shows them, and whose long code lines
 /// scroll sideways rather than wrapping.
 fn prose(text: String) -> Markdown {

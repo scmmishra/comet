@@ -110,7 +110,12 @@ impl Comet {
 /// else: text goes to the composer, and Escape does what it does there. ⌘C and the rest go on to the selection. With
 /// something focused, Rune asks last, and only Settings hear an Escape nothing took.
 pub fn on_key(s: &mut Comet, event: &KeyEvent, tx: &mut Tx) -> bool {
-    let Mods { cmd, ctrl, logo, .. } = event.mods;
+    let Mods { cmd, ctrl, logo, shift, alt } = event.mods;
+    // ⌘F finds in the thread. A terminal with the keyboard takes it first, to find in itself. macOS sets `logo` with ⌘.
+    if event.key == Key::Command('f') && cmd && !(ctrl || shift || alt) && s.workspace.settings_page.is_none() {
+        s.open_thread_find(tx);
+        return true;
+    }
     if cmd || ctrl || logo {
         return false;
     }

@@ -9,7 +9,7 @@ use crate::theme;
 use crate::cards::Lane;
 use crate::threads::Thread;
 use rune::{Color, El, GrowthSpec, Icon, Link, ScrollSpec, Span, Tx, col, el, icon, memo, row, text};
-use rune_kit::{ButtonVariant, CopyButton, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement, Spinner};
+use rune_kit::{ButtonVariant, CopyButton, Highlight, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement, Spinner};
 use rune_theme_opencode::icons as ic;
 use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -134,7 +134,7 @@ pub fn thread(s: &Comet, tab: &str, dark: bool, lane: Option<Lane>) -> El {
         .on_mount(move |s: &mut Comet, tx: &mut Tx| land(s, &mount_tab, tx))
         .child(list);
     let k = theme::kit(dark);
-    col().w_full().grow(1.0).min_h(0.0).child(scroll).children(thread.away_from_end.then(|| scroll_to_end(&key, k)))
+    col().w_full().grow(1.0).min_h(0.0).child(scroll).children(thread.away_from_end.then(|| scroll_to_end(&key, k))).children(crate::thread_find::bar(s, tab, k).map(|bar| crate::thread_find::over_lane(bar, lane)))
 }
 
 /// Shows a thread where the user left it, as its tab comes to the front. It is drawn for the first time there.
@@ -158,7 +158,7 @@ pub fn poll(s: &mut Comet, tx: &mut Tx) -> bool {
     if sent {
         tx.scroll_to_bottom_instant(format!("thread-{tab}"));
     }
-    sent
+    s.thread_find_on() | sent
 }
 
 /// Keeps the thread's end on the composer as the composer grows, such as by a line or a queued message. Rune
@@ -246,6 +246,7 @@ fn hash_row(c: &Ctx, r: &ThreadRow, h: &mut DefaultHasher) {
             // A message's Rewind and Fork follow the session and whether the agent works.
             (c.thread.busy, c.thread.session_id.is_some(), c.s.tab_can(c.tab, "rewind"), c.s.tab_can(c.tab, "fork")).hash(h);
             c.s.threads.approval_menu.hash(h);
+            crate::thread_find::hash_marks(c.s, c.tab, id, h);
         }
         ThreadRow::Group { id, steps, live, summary } => {
             (live, summary).hash(h);
@@ -308,6 +309,7 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
             let bubble = el().max_w(c.bubble_max).min_w(0.0).fill(k.c.layer_02).radius(BUBBLE_RADIUS).px(BUBBLE_PAD_X).py(9.0).child(
                 with_links(
                     text(words.clone())
+                        .text_highlights(find_marks(c, item.id()).into_iter().flat_map(|(ranges, current)| ranges.into_iter().map(move |r| find_mark(k.find_highlight(r, current), current))))
                         .wrap_anywhere()
                         .shrink()
                         .min_w(0.0)
@@ -335,7 +337,8 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
             let copied = c.s.copied.key();
             let document = if *done { crate::reply::document(words) } else { crate::reply::arriving(words) };
             let document = document.images(reply_images(c, item.id()));
-            let reply = crate::reply::interactive(document, c.tab, item.id(), None, copied, k).style(theme::markdown(k, c.size)).selectable(true).build(k).selection_group(false);
+            let marks = find_marks(c, item.id()).into_iter().map(|(ranges, current)| (ranges, if current { Highlight::current().key(crate::thread_find::CURRENT) } else { Highlight::new() }));
+            let reply = crate::reply::interactive(document, c.tab, item.id(), None, copied, k).highlights(marks).style(theme::markdown(k, c.size)).selectable(true).build(k).selection_group(false);
             // A reply a steered message cut short says so, so it does not read as the whole answer.
             let cut = interrupted.then(|| text("Cut short by your message").font(crate::theme::text(12.0)).color(k.c.text_faint));
             // A reply still streaming has nothing final to copy.
@@ -354,6 +357,16 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
         // Results end turns and questions show in the composer. Neither draws in the thread.
         ThreadItem::Result { .. } | ThreadItem::Question { .. } => el(),
     }
+}
+
+/// The find bar's matches in an item, each with whether it is the current one.
+fn find_marks(c: &Ctx, id: &str) -> Vec<(Vec<std::ops::Range<usize>>, bool)> {
+    crate::thread_find::marks(c.s, c.tab, id)
+}
+
+/// A match in a message, keyed when it is the current one, so a step scrolls to it.
+fn find_mark(mark: rune::TextHighlight, current: bool) -> rune::TextHighlight {
+    if current { mark.key(crate::thread_find::CURRENT) } else { mark }
 }
 
 /// Loads the image files a reply shows, which the thread keeps.
