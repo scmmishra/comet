@@ -1092,7 +1092,41 @@ test("fails a turn that Codex has not resumed 10 minutes after a retry, and asks
   expect(s.codex.sent("turn/interrupt")).toEqual([{ threadId: THREAD, turnId: TURN }])
 })
 
-test("a new retry starts the 10 minutes again, and any other word from Codex ends the wait", async () => {
+test("a later retry does not move the 10 minutes, and the turn fails with Codex's last error", async () => {
+  const s = setup()
+  await started(s)
+  const retry = (attempt: number) => s.codex.notify("error", { threadId: THREAD, turnId: TURN, willRetry: true, error: { message: `Reconnecting... ${attempt}/5` } })
+  await fakeTime(async () => {
+    retry(1)
+    await flush()
+    jest.advanceTimersByTime(9 * MINUTE)
+    retry(2)
+    await flush()
+    jest.advanceTimersByTime(MINUTE - 1)
+    expect(s.session.busy).toBe(true)
+    jest.advanceTimersByTime(1)
+  })
+  expect(s.session.busy).toBe(false)
+  expect(s.last("error")?.message).toBe("Codex did not recover from a failed request in 10 minutes, so the turn was stopped. Codex said: Reconnecting... 2/5")
+})
+
+test("what Codex reports while it retries, other than the model's output, does not end the retry streak", async () => {
+  const s = setup()
+  await started(s)
+  await fakeTime(async () => {
+    s.codex.notify("error", { threadId: THREAD, turnId: TURN, willRetry: true, error: { message: "Reconnecting... 1/5" } })
+    await flush()
+    jest.advanceTimersByTime(5 * MINUTE)
+    s.codex.notify("thread/tokenUsage/updated", { threadId: THREAD, turnId: TURN, tokenUsage: { last: { totalTokens: 9 }, modelContextWindow: null } })
+    s.codex.notify("mcpServer/startupStatus/updated", { threadId: THREAD, name: "docs", status: "ready", error: null })
+    s.codex.notify("hook/completed", { threadId: THREAD, turnId: TURN, run: { eventName: "Stop", status: "completed", entries: [] } })
+    await flush()
+    jest.advanceTimersByTime(5 * MINUTE)
+  })
+  expect(s.session.busy).toBe(false)
+})
+
+test("the model's output ends a retry streak, and the next retry starts a new 10 minutes", async () => {
   const s = setup()
   await started(s)
   const retry = () => s.codex.notify("error", { threadId: THREAD, turnId: TURN, willRetry: true, error: { message: "Reconnecting... 1/5" } })
@@ -1100,16 +1134,17 @@ test("a new retry starts the 10 minutes again, and any other word from Codex end
     retry()
     await flush()
     jest.advanceTimersByTime(9 * MINUTE)
-    retry()
-    await flush()
-    jest.advanceTimersByTime(9 * MINUTE)
-    expect(s.session.busy).toBe(true)
     s.codex.notify("item/agentMessage/delta", { threadId: THREAD, turnId: TURN, itemId: "m1", delta: "Back" })
     await flush()
     jest.advanceTimersByTime(60 * MINUTE)
+    expect(s.session.busy).toBe(true)
+    retry()
+    await flush()
+    jest.advanceTimersByTime(10 * MINUTE - 1)
+    expect(s.session.busy).toBe(true)
+    jest.advanceTimersByTime(1)
   })
-  expect(s.session.busy).toBe(true)
-  expect(s.codex.sent("turn/interrupt")).toEqual([])
+  expect(s.session.busy).toBe(false)
 })
 
 test("leaves a stalled retry to a stop the user asked for", async () => {

@@ -19,11 +19,16 @@ const RETRY_PROGRESS = /\b(\d+)\s*\/\s*(\d+)\b/
 /** The reasoning summary a turn asks for when Codex's config sets none. */
 const DEFAULT_SUMMARY: ReasoningSummary = "auto"
 /**
- * How long a turn waits for Codex to say anything after a retry before the turn fails, as in T3 Code. Codex
- * retries with no limit while it waits for the network, and T3 Code saw it announce a retry and never resume.
- * A retry that works resumes within about 75 seconds, after T3 Code.
+ * How long a streak of retries may run before the turn fails, as in T3 Code. Codex retries with no limit while
+ * it waits for the network, and T3 Code saw it announce a retry and never resume. A retry that works resumes
+ * within about 75 seconds, after T3 Code.
  */
 const RETRY_STALL_MS = 10 * 60_000
+/**
+ * What Codex says once the model writes again, which ends a streak of retries, after T3 Code. Codex goes on
+ * reporting token usage, hooks and MCP servers while it retries, so those do not end one.
+ */
+const MODEL_OUTPUT = new Set(["item/started", "item/agentMessage/delta", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta", "item/plan/delta", "turn/plan/updated"])
 
 /** The code of Codex's answer to a request it refuses, such as a resume of a thread it does not have. */
 const INVALID_REQUEST = -32600
@@ -63,7 +68,9 @@ class Turn {
   readonly retriedReplies = new Map<string, boolean>()
   readonly started: Promise<string | undefined>
   private resolve!: (id: string | undefined) => void
-  /** Fails the turn once Codex has said nothing for `RETRY_STALL_MS` after a retry. */
+  /** Codex's last error in the running streak of retries. */
+  retryError?: string
+  /** Fails the turn once a streak of retries has run for `RETRY_STALL_MS`. */
   private stall?: ReturnType<typeof setTimeout>
 
   constructor(readonly message: string) {
@@ -81,16 +88,20 @@ class Turn {
     this.progressed()
   }
 
-  /** Codex retries a request. `stalled` runs if Codex then says nothing in time. A later retry starts the wait again. */
-  retried(stalled: () => void) {
-    clearTimeout(this.stall)
-    this.stall = setTimeout(stalled, RETRY_STALL_MS)
+  /**
+   * Codex retries a request. The first retry of a streak starts the wait, and `stalled` runs if the model writes
+   * nothing in time. A later retry keeps the wait, so a turn that retries for good still fails.
+   */
+  retried(error: string, stalled: () => void) {
+    this.retryError = error
+    this.stall ??= setTimeout(stalled, RETRY_STALL_MS)
   }
 
-  /** Codex said something after a retry, so the retry has not stalled. */
+  /** The model wrote again, so the streak of retries is over. */
   progressed() {
     clearTimeout(this.stall)
     this.stall = undefined
+    this.retryError = undefined
   }
 }
 
@@ -269,8 +280,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
   /** A notification about the thread, or about the thread of one of Codex's own agents. */
   notify(method: string, params: ThreadParams) {
     if (params.threadId !== this.threadId) return this.notifyChild(method, params)
-    // Anything Codex says about the thread, but another retry, shows it did not stall, after T3 Code.
-    if (method !== "error") this.turn?.progressed()
+    if (MODEL_OUTPUT.has(method)) this.turn?.progressed()
     switch (method) {
       case "turn/started":
         return this.started((params.turn as CodexTurn).id)
@@ -587,18 +597,18 @@ export class CodexSession implements AgentSession, ThreadOwner {
     const progress = RETRY_PROGRESS.exec(error.message)
     turn.attempt = progress ? Number(progress[1]) : turn.attempt + 1
     for (const id of turn.replies) if (!turn.retriedReplies.has(id)) turn.retriedReplies.set(id, false)
-    turn.retried(() => this.stalled(turn, error.message))
+    turn.retried(error.message, () => this.stalled(turn))
     this.emit({ kind: "retry", attempt: turn.attempt, ...(progress ? { maxRetries: Number(progress[2]) } : {}), delayMs: 0, error: error.message })
   }
 
   /**
-   * Codex said nothing for `RETRY_STALL_MS` after a retry. The turn fails with Codex's last error, and Codex
-   * is asked to stop it. A stop the user asked for is left to finish, since Force stop can end it.
+   * A streak of retries ran for `RETRY_STALL_MS`. The turn fails with Codex's last error, and Codex is asked to
+   * stop it. A stop the user asked for is left to finish, since Force stop can end it.
    */
-  private stalled(turn: Turn, error: string) {
+  private stalled(turn: Turn) {
     if (this.turn !== turn || this.stop.pending) return
     this.stopTurn(turn)
-    this.fail(new Error(`Codex did not recover from a failed request in ${RETRY_STALL_MS / 60_000} minutes, so the turn was stopped. Codex said: ${error}`))
+    this.fail(new Error(`Codex did not recover from a failed request in ${RETRY_STALL_MS / 60_000} minutes, so the turn was stopped. Codex said: ${turn.retryError}`))
   }
 
   /** Codex settled a request itself, such as when its reviewer answered. The request leaves the thread. */
