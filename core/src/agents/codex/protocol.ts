@@ -76,7 +76,7 @@ export type CodexItem = { readonly startedAtMs?: number | null; readonly complet
       readonly result: { readonly content: readonly unknown[] } | null
       readonly error: { readonly message: string } | null
     }
-  | { readonly type: "webSearch"; readonly id: string; readonly query: string }
+  | { readonly type: "webSearch"; readonly id: string; readonly query: string; readonly action?: WebSearchAction | null }
   | { readonly type: "contextCompaction"; readonly id: string }
   | {
       readonly type: "collabAgentToolCall"
@@ -99,6 +99,13 @@ export type CodexItem = { readonly startedAtMs?: number | null; readonly complet
       readonly savedPath?: string
     }
 )
+
+/** What a web search did. Codex may leave out any of its values. */
+export type WebSearchAction =
+  | { readonly type: "search"; readonly query?: string | null; readonly queries?: readonly string[] | null }
+  | { readonly type: "openPage"; readonly url?: string | null }
+  | { readonly type: "findInPage"; readonly url?: string | null; readonly pattern?: string | null }
+  | { readonly type: "other" }
 
 export interface CodexModel {
   readonly id: string

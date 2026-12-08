@@ -97,6 +97,17 @@ test("shows a web search by its query, and a compaction while it runs and once d
   expect(threadItems(DIR, { type: "contextCompaction", id: "c1" }, true)).toEqual([{ type: "compaction", id: "c1", status: "done" }])
 })
 
+test("labels a web search by what it did: searched, opened a page or found words in one", () => {
+  const search = (action: object, query = "") => ({ type: "webSearch", id: "w1", query, action }) as const
+  const shown = (found: ReturnType<typeof search>, done = true) => threadItems(DIR, found, done)[0]
+  expect(shown(search({ type: "search", query: "bun release", queries: ["bun release", "bun 1.4 notes"] }, "bun release"))).toMatchObject({ summary: "bun release, bun 1.4 notes", label: "Searched the web for bun release, bun 1.4 notes" })
+  expect(shown(search({ type: "openPage", url: "https://bun.sh/blog" }, "https://bun.sh/blog"))).toMatchObject({ summary: "https://bun.sh/blog", label: "Opened https://bun.sh/blog" })
+  expect(shown(search({ type: "findInPage", url: "https://bun.sh/blog", pattern: "1.4" }))).toMatchObject({ summary: "1.4 in https://bun.sh/blog", label: "Searched https://bun.sh/blog for 1.4" })
+  expect(shown(search({ type: "other" }, "bun"))).toMatchObject({ summary: "bun", label: "Searched the web for bun" })
+  expect(unfinishedItems(DIR, search({ type: "openPage", url: "https://bun.sh/blog" }), "interrupted")[0]).toMatchObject({ label: "Did not finish opening https://bun.sh/blog" })
+  expect(unfinishedItems(DIR, search({ type: "findInPage", url: "https://bun.sh/blog", pattern: "1.4" }), "failed")[0]).toMatchObject({ label: "Did not finish searching https://bun.sh/blog for 1.4" })
+})
+
 test("shows an image Codex generates by its prompt, with where Codex saved it or why it failed", () => {
   const image = { type: "imageGeneration", id: "ig_1", status: "generating", revisedPrompt: "A red fox in snow\nWatercolor", failure: null } as const
   expect(threadItems(DIR, image, false)).toEqual([{ type: "tool", id: "ig_1", name: "ImageGeneration", summary: "A red fox in snow", kind: "other", label: "Generated an image: A red fox in snow" }])

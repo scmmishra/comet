@@ -45,8 +45,10 @@ export function threadItems(dir: string, item: CodexItem, done: boolean, at?: nu
       const summary = comet ?? argumentsSummary(item.arguments)
       return [tool({ type: "tool", id: item.id, name, summary, ...(result ? { result } : {}) }, "other", comet === undefined ? `${name} ${summary}` : cometToolLabel(item.tool, summary, done))]
     }
-    case "webSearch":
-      return [tool({ type: "tool", id: item.id, name: "WebSearch", summary: item.query, ...finished(done, false) }, "web", `Searched the web for ${item.query}`)]
+    case "webSearch": {
+      const search = webSearch(item)
+      return [tool({ type: "tool", id: item.id, name: "WebSearch", summary: search.summary, ...finished(done, false) }, "web", search.done)]
+    }
     case "contextCompaction":
       return [{ type: "compaction", id: item.id, status: done ? "done" : "running" }]
     case "collabAgentToolCall":
@@ -85,10 +87,29 @@ export function unfinishedItems(dir: string, item: CodexItem, turn: CodexTurn["s
     return threadItems(dir, item, true).map((found) => (found.type === "tool" ? tool({ ...found, result }, "command", commandLabel(found.summary, result)) : found))
   }
   return threadItems(dir, item, true).map((found) =>
-    found.type === "tool"
-      ? tool({ ...found, result: { output: "The search did not finish.", isError: turn !== "completed", ...(turn === "interrupted" ? { stopped: true } : {}) } }, "web", `Did not finish searching the web for ${found.summary}`)
+    found.type === "tool" && item.type === "webSearch"
+      ? tool({ ...found, result: { output: "The search did not finish.", isError: turn !== "completed", ...(turn === "interrupted" ? { stopped: true } : {}) } }, "web", `Did not finish ${webSearch(item).doing}`)
       : found,
   )
+}
+
+type WebSearch = Extract<CodexItem, { type: "webSearch" }>
+
+/**
+ * What a web search did, after T3 Code: searched for its queries, opened a page, or looked for words in one.
+ * `done` labels it once it ran, and `doing` names it in "Did not finish …". Codex repeats a value of the
+ * action in `query`, so each value counts once.
+ */
+function webSearch(item: WebSearch): { readonly summary: string; readonly done: string; readonly doing: string } {
+  const action = item.action
+  if (action?.type === "openPage" && action.url) return { summary: action.url, done: `Opened ${action.url}`, doing: `opening ${action.url}` }
+  if (action?.type === "findInPage" && action.pattern) {
+    const page = action.url ?? "the page"
+    return { summary: `${action.pattern} in ${page}`, done: `Searched ${page} for ${action.pattern}`, doing: `searching ${page} for ${action.pattern}` }
+  }
+  const queries = action?.type === "search" ? [...(action.queries ?? []), action.query, item.query] : [item.query]
+  const summary = [...new Set(queries.flatMap((query) => (query?.trim() ? [query.trim()] : [])))].join(", ")
+  return { summary, done: `Searched the web for ${summary}`, doing: `searching the web for ${summary}` }
 }
 
 /** One file of a patch, with its path relative to the project. */
