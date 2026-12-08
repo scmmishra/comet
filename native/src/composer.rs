@@ -133,6 +133,8 @@ pub struct Drafts {
     commands_of: Option<String>,
     /// Each tab's attached images. They stay in memory only, since one can run to megabytes.
     images: HashMap<String, Vec<Attached>>,
+    /// The prompt ↑ or ↓ last put in a composer from its tab's history.
+    pub recalled: Option<crate::prompt_history::Recalled>,
 }
 
 impl Drafts {
@@ -616,6 +618,9 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: 
                     tx.scroll_into_view_in("suggestions", format!("suggestion-{}", s.active_row(&tab)));
                 }
                 return true;
+            }
+            if matches!(key.key, Key::Up | Key::Down) {
+                return s.recall_prompt(&tab, key.key == Key::Up);
             }
             if key.key != Key::Escape {
                 return false;
