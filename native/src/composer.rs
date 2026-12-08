@@ -1980,4 +1980,17 @@ mod tests {
             assert_eq!(sent(&rt, "session.interrupt").len(), 1);
         }
     }
+
+    #[test]
+    fn a_click_on_send_sends_the_word_being_composed() {
+        use crate::keyboard::tests::{click, sent, settle, type_words, window};
+        let mut rt = window();
+        type_words(&mut rt, "hello ");
+        rt.ime(rune::Ime::Preedit("にほん".into(), None, Vec::new()));
+        settle(&mut rt);
+        click(&mut rt, "send");
+        let sends = sent(&rt, "session.send");
+        assert_eq!(sends.len(), 1);
+        assert_eq!(sends[0]["text"], "hello にほん");
+    }
 }
