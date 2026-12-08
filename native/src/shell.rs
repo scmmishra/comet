@@ -266,6 +266,7 @@ impl Comet {
             CoreMessage::ThreadBranch { tab_id, branch } => self.threads.get_mut(&tab_id).branch = branch,
             CoreMessage::SessionUnsent { tab_id, text, images, new_worktree } => self.unsent(&tab_id, text, images, new_worktree),
             CoreMessage::WorktreeWaitEnded { tab_id, again } => self.worktree_wait_ended(&tab_id, again),
+            CoreMessage::WorktreeSetup { tab_id, terminal } => self.worktree_setup(&tab_id, terminal),
             CoreMessage::WorktreeLosses { tab_id, losses } => self.worktree_checked(tab_id, losses),
             CoreMessage::WorktreeRemoved { tab_id } => result = self.close_tab(&tab_id),
             CoreMessage::TabMoved { tab_id, project } => self.tab_moved(&tab_id, project),

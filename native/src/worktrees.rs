@@ -3,7 +3,7 @@
 //! message goes out. A tab in a worktree shows it on the Space card, which can remove it.
 
 use crate::format;
-use crate::protocol::{ClientMessage, ImageAttachment, Space, TabInfo, WorktreeLosses};
+use crate::protocol::{ClientMessage, ImageAttachment, Space, TabInfo, TerminalInfo, WorktreeLosses};
 use crate::shell::Comet;
 use rune::{El, icon, row, text};
 use rune_kit::{ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement};
@@ -125,6 +125,18 @@ impl Comet {
         if again && !self.threads.started(tab) {
             self.worktrees.new.insert(tab.to_owned(), NewWorktree::Chosen);
         }
+    }
+
+    /// A tab's new worktree runs its setup command in `terminal`. The tab shows it in its open pane, so the user
+    /// sees it run. The core starts the command once the terminal opens, which it does while the tab is in front.
+    pub fn worktree_setup(&mut self, tab: &str, terminal: TerminalInfo) {
+        self.edit(|w| {
+            w.change_tab(tab, |t| {
+                t.panel_active = Some(terminal.id.clone());
+                t.panel_open = Some(true);
+                t.terminals.push(terminal);
+            })
+        });
     }
 
     /// Picks the checkout a tab's thread starts in: a folder in a checkout that exists, or None for a new worktree.
@@ -295,6 +307,20 @@ mod tests {
         let _ = s.sent();
         s.send_message("t", "And docs".into(), vec![], false);
         assert_eq!(s.sent(), [serde_json::json!({ "type": "session.send", "tabId": "t", "text": "And docs" })]);
+    }
+
+    #[test]
+    fn a_new_worktree_s_setup_terminal_joins_its_tab_and_shows_and_the_tab_saves() {
+        let mut s = comet();
+        let setup = TerminalInfo { id: "setup-1".into(), title: "Install".into() };
+        s.receive(Event::Message(CoreMessage::WorktreeSetup { tab_id: "u".into(), terminal: setup.clone() })).unwrap();
+        let tab = s.workspace.tab("u").unwrap();
+        assert_eq!(tab.terminals, [setup]);
+        assert_eq!((tab.panel_active.as_deref(), tab.panel_open), (Some("setup-1"), Some(true)));
+        assert!(sent(&s).contains(&"tabs.save".to_owned()));
+        // A tab that closed meanwhile gets nothing.
+        s.receive(Event::Message(CoreMessage::WorktreeSetup { tab_id: "gone".into(), terminal: TerminalInfo { id: "setup-2".into(), title: "Install".into() } })).unwrap();
+        assert!(s.workspace.tab_of_terminal("setup-2").is_none());
     }
 
     #[test]

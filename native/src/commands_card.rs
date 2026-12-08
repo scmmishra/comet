@@ -1,6 +1,7 @@
 //! The Commands card: a project's commands, each run in the
 //! background, with Run or Stop beside its name. Commands that share a group show as one row. A right-click
-//! edits or deletes a row, and the editor adds, changes or removes commands.
+//! edits or deletes a row, and the editor adds, changes or removes commands. A mark shows the command that runs in each
+//! new worktree Comet makes for a thread.
 
 use crate::protocol::{ClientMessage, CommandInfo, CommandProcess, CommandRun, CommandSource, FoundCommand};
 use crate::shell::Comet;
@@ -8,6 +9,9 @@ use rune::{El, PointerPress, TextEdit, col, el, icon, row, text};
 use rune_kit::{ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement, TextInput, context_menu};
 use rune_theme_opencode::icons as ic;
 use std::collections::HashSet;
+
+/// What the mark beside a command that runs in new worktrees says.
+const SETUP_HELP: &str = "Runs in each new worktree";
 
 /// A row of the card: a command on its own, or a group of commands that share a name.
 enum Entry<'a> {
@@ -247,6 +251,7 @@ fn command_row(s: &Comet, project: &str, command: &CommandInfo, k: &Kit, layer: 
         .key(format!("command-{}", command.id))
         .child(run_dot(&command.run, k))
         .child(text(command.name.clone()).font(crate::theme::text(13.0)).color(k.c.text_base).truncate().grow(1.0))
+        .children(command.setup.then(|| row().size(15.0, 15.0).center().label(SETUP_HELP).help(SETUP_HELP).child(icon(&ic::OUTLINE_WORKTREE, 13.0).color(k.c.text_faint))))
         .child(run_button(&command.name, command.run.state == "running", project, vec![command.id.clone()], k));
     let target = Target { project: project.to_owned(), name: command.name.clone(), members: vec![command.clone()] };
     with_menu(s, format!("command-{}", command.id), target, content, k, layer)
@@ -436,7 +441,7 @@ mod tests {
     use super::*;
 
     fn command(id: &str, group: Option<&str>, state: &str) -> CommandInfo {
-        CommandInfo { id: id.into(), name: id.into(), command: "x".into(), group: group.map(Into::into), run: CommandRun { state: state.into(), code: None } }
+        CommandInfo { id: id.into(), name: id.into(), command: "x".into(), group: group.map(Into::into), setup: false, run: CommandRun { state: state.into(), code: None } }
     }
 
     #[test]

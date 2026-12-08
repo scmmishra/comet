@@ -620,6 +620,9 @@ pub struct CommandInfo {
     pub name: String,
     pub command: String,
     pub group: Option<String>,
+    /// Runs in a terminal of the tab each time Comet makes a worktree for a thread from this project.
+    #[serde(default)]
+    pub setup: bool,
     pub run: CommandRun,
 }
 
@@ -968,6 +971,9 @@ pub enum CoreMessage {
     /// A tab's first message does not go out in a new worktree, as it was sent to. With `again`, the next one asks for one.
     #[serde(rename = "worktree.waitEnded", rename_all = "camelCase")]
     WorktreeWaitEnded { tab_id: String, again: bool },
+    /// A tab's new worktree runs its project's setup command in this terminal, which the app adds to the tab and opens.
+    #[serde(rename = "worktree.setup", rename_all = "camelCase")]
+    WorktreeSetup { tab_id: String, terminal: TerminalInfo },
     /// What removing the worktree a tab works in would lose.
     #[serde(rename = "worktree.losses", rename_all = "camelCase")]
     WorktreeLosses {
