@@ -53,7 +53,7 @@ export const CORE_MESSAGES = [
           ],
         },
       },
-      { id: "codex", name: "Codex", state: "signed-out", problem: "Run `codex login` in a terminal to sign in.", account: { method: "an API key" }, models: [], features: ["steer"] },
+      { id: "codex", name: "Codex", state: "signed-out", problem: "Sign in with your ChatGPT account to use its models.", account: { method: "an API key" }, models: [], features: ["steer"] },
       {
         id: "antigravity",
         name: "Antigravity",

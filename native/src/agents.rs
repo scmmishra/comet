@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn an_agent_that_is_not_ready_says_what_to_do() {
-        let mut agent = AgentInfo { id: "codex".into(), name: "Codex".into(), state: AgentState::SignedOut, problem: Some("Run `codex login` in a terminal to sign in.".into()), version: None, account: None, models: vec![], features: vec![], usage: None, usage_problem: None, sign_in_link: None };
+        let mut agent = AgentInfo { id: "codex".into(), name: "Codex".into(), state: AgentState::SignedOut, problem: Some("Sign in with your ChatGPT account to use its models.".into()), version: None, account: None, models: vec![], features: vec![], usage: None, usage_problem: None, sign_in_link: None };
         assert_eq!(status_line(&agent), "Codex is not signed in");
         assert_eq!(state_sentence(&agent), "Codex is not signed in");
         agent.state = AgentState::Ready;

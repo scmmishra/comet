@@ -80,7 +80,7 @@ test("says how to sign in when Codex has no account, and names other ways of sig
   const { codex, readings, agent: codexComet } = agent()
   codex.answer("account/read", { account: null, requiresOpenaiAuth: true })
   await codexComet.inspect()
-  expect(readings.at(-1)).toEqual({ state: "signed-out", problem: "Run `codex login` in a terminal to sign in.", account: undefined })
+  expect(readings.at(-1)).toEqual({ state: "signed-out", problem: "Sign in with your ChatGPT account to use its models.", account: undefined })
   codex.answer("account/read", { account: { type: "apiKey" }, requiresOpenaiAuth: true })
   codex.answer("model/list", { data: [], nextCursor: null })
   await codexComet.inspect()
@@ -97,6 +97,19 @@ test("counts Codex ready with no account when its config needs no OpenAI sign-in
   await codexComet.inspect()
   expect(readings[1]).toEqual({ state: "ready", problem: undefined, account: undefined })
   expect(readings[2]!.models!.map((model) => model.value)).toEqual(["default", "gpt-6.1-sol", "gpt-6-luna"])
+})
+
+test("signs in to ChatGPT in the browser, and keeps the page for the user to open again", async () => {
+  const opened: string[] = []
+  const { codex, readings, agent: codexComet } = agent(undefined, { open: (link) => void opened.push(link) })
+  const page = "https://auth.openai.com/oauth/authorize?state=s"
+  codex.answer("account/login/start", () => {
+    codex.notify("account/login/completed", { loginId: "login-1", success: true })
+    return { type: "chatgpt", loginId: "login-1", authUrl: page }
+  })
+  await codexComet.signIn!(new AbortController().signal)
+  expect(opened).toEqual([page])
+  expect(readings).toContainEqual({ signInLink: page })
 })
 
 test("reads plan usage by window, and keeps it current from Codex's updates", async () => {
@@ -124,7 +137,7 @@ test("reads plan usage by window, and keeps it current from Codex's updates", as
 
 test("offers what Codex can do, and reads its skills for a folder", async () => {
   const { codex, agent: codexComet } = agent()
-  expect(codexComet).toMatchObject({ features: ["steer", "rewind", "fork", "rename", "delete", "mcp", "structured-output"], movesThreads: true, drawsVisuals: true })
+  expect(codexComet).toMatchObject({ features: ["steer", "rewind", "fork", "rename", "delete", "mcp", "structured-output", "sign-in"], movesThreads: true, drawsVisuals: true })
   codex.answer("skills/list", { data: [{ cwd: "/code/web", skills: [{ name: "review", description: "Review", scope: "user", enabled: true, pluginId: null, path: "/skills/review/SKILL.md" }], errors: [] }] })
   expect((await codexComet.commands!("/code/web"))!.map((one) => one.name)).toEqual(["review"])
 })

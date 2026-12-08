@@ -1,6 +1,7 @@
 import type { AgentVersion } from "@comet/protocol"
+import { spawn } from "../../environment"
 import type { Agent, AgentHost, Emit, SessionOptions } from "../agent"
-import { codexAccount } from "./account"
+import { codexAccount, signInWithChatGpt } from "./account"
 import { CodexMissing } from "./executable"
 import { ModelCatalog, modelOptions } from "./models"
 import type { AccountRead } from "./protocol"
@@ -12,8 +13,8 @@ import { codexThreads } from "./threads"
 import { Usage } from "./usage"
 import { checkForUpdate } from "./version"
 
-/** Codex keeps its own login, which its CLI runs. Comet uses whatever account Codex has. */
-const SIGN_IN = "Run `codex login` in a terminal to sign in."
+/** Codex keeps its own login, which Comet can start. Comet uses whatever account Codex has. */
+const SIGN_IN = "Sign in with your ChatGPT account to use its models."
 
 /**
  * How long after its first look Comet reads the models again. Codex refreshes its catalog online once it
@@ -26,6 +27,8 @@ export interface CodexOptions {
   readonly checkForUpdate?: (installed: string) => Promise<AgentVersion>
   /** A test's, in place of `CATALOG_REFRESH_MS`. */
   readonly catalogRefreshMs?: number
+  /** A test's, in place of the browser. */
+  readonly open?: (link: string) => void
 }
 
 /**
@@ -37,6 +40,7 @@ export function codexAgent(host: AgentHost, launch: Launch = launchCodex, option
   const server = new AppServer(launch)
   const catalog = new ModelCatalog(server)
   const usage = new Usage(server, (reading) => host.publish({ usage: reading }))
+  const openLink = options.open ?? ((link: string) => void spawn(["open", link]))
   const check = options.checkForUpdate ?? ((installed: string) => checkForUpdate(installed))
   let refresh: ReturnType<typeof setTimeout> | undefined
   /** Reads the models again once, a while after the first read, and lists them if the read works. */
@@ -46,7 +50,7 @@ export function codexAgent(host: AgentHost, launch: Launch = launchCodex, option
   return {
     id: "codex",
     name: "Codex",
-    features: ["steer", "rewind", "fork", "rename", "delete", "mcp", "structured-output"],
+    features: ["steer", "rewind", "fork", "rename", "delete", "mcp", "structured-output", "sign-in"],
     // Codex resumes a thread in whatever folder it is given.
     movesThreads: true,
     drawsVisuals: true,
@@ -75,6 +79,15 @@ export function codexAgent(host: AgentHost, launch: Launch = launchCodex, option
     },
 
     refreshUsage: () => usage.refresh(),
+
+    signIn: (signal) =>
+      signInWithChatGpt(server, {
+        open: (link) => {
+          openLink(link)
+          host.publish({ signInLink: link })
+        },
+        signal,
+      }),
 
     open: (dir: string, emit: Emit, options: SessionOptions) => new CodexSession(dir, emit, options, server, catalog),
 
