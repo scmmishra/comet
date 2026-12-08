@@ -1,4 +1,5 @@
-import type { ImageAttachment, PermissionAnswer, RunSettings, ThreadItem } from "@comet/protocol"
+import type { BackgroundTask, ImageAttachment, PermissionAnswer, RunSettings, ThreadItem } from "@comet/protocol"
+import { firstLine } from "../../text"
 import { SERVER_NAME, TOOL_TIMEOUT_MS } from "../../tools/mcp"
 import type { AgentSession, Emit, SessionOptions, ToolServer } from "../agent"
 import { RpcError, type RequestId } from "../json-rpc"
@@ -13,6 +14,7 @@ import { acceptsPrompts, runPolicy, threadPolicy } from "./permissions"
 import type { BackgroundTerminals, CodexConfig, CodexConfigRead, CodexItem, CodexModel, AutoReview, CodexTurn, HookCompleted, HookEntry, McpStartup, PlanUpdate, ReasoningSummary, ThreadStatus, TokenUsage, TurnError } from "./protocol"
 import { asksApproval, readRequest, type CodexRequest } from "./requests"
 import { INVALID_REQUEST, type AppServer, type ThreadOwner, type ThreadParams } from "./server"
+import { shellScript } from "./shell"
 
 /** How a retry notice gives its attempt, such as "Reconnecting... 2/5". */
 const RETRY_PROGRESS = /\b(\d+)\s*\/\s*(\d+)\b/
@@ -194,6 +196,8 @@ export class CodexSession implements AgentSession, ThreadOwner {
   private failedServers = new Set<string>()
   /** The commands Codex started and has not completed, by id. A command in a background terminal outlives its turn. */
   private commands = new Map<string, Command>()
+  /** The commands that outlived their turn in a terminal, by id, for the Background card. */
+  private background = new Map<string, BackgroundTask>()
 
   constructor(
     private readonly dir: string,
@@ -291,6 +295,18 @@ export class CodexSession implements AgentSession, ThreadOwner {
     this.queueSteers([...this.untaken.values()])
     this.endTurn()
     return true
+  }
+
+  /** Ends the terminals of commands running in the background. Each command Codex ended settles as stopped. */
+  async stopTasks(ids: readonly string[]) {
+    const threadId = this.threadId
+    if (!threadId) return
+    const ending = ids.flatMap((id) => {
+      const processId = this.commands.get(id)?.processId
+      return processId ? [{ id, processId }] : []
+    })
+    const ended = await Promise.all(ending.map(({ id, processId }) => this.server.request("thread/backgroundTerminals/terminate", { threadId, processId }).then(() => [id], () => [])))
+    this.settleCommands(ended.flat(), "interrupted")
   }
 
   answerPermission(requestId: string, answer: PermissionAnswer) {
@@ -587,6 +603,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
     if (item.type === "commandExecution") {
       if (done) this.commands.delete(item.id)
       else this.commands.set(item.id, item)
+      if (done) this.leaveBackground([item.id])
       if (item.processId) {
         if (done) this.turn?.terminals.delete(item.processId)
         else this.turn?.terminals.add(item.processId)
@@ -806,6 +823,28 @@ export class CodexSession implements AgentSession, ThreadOwner {
       }),
       status,
     )
+    this.enterBackground(ids)
+  }
+
+  /**
+   * Lists each command of `ids` that still runs in a terminal as running in the background, so the Background
+   * card can show and stop it. One with no process id cannot be stopped, so it stays out.
+   */
+  private enterBackground(ids: readonly string[]) {
+    const now = Date.now()
+    const entering = ids.flatMap((id) => {
+      const command = this.commands.get(id)
+      return command?.processId && !this.background.has(id) ? [{ id, label: firstLine(shellScript(command.command)), startedAt: now }] : []
+    })
+    if (!entering.length) return
+    for (const task of entering) this.background.set(task.id, task)
+    this.emit({ kind: "background", tasks: [...this.background.values()] })
+  }
+
+  /** Takes commands that ended out of the background list. */
+  private leaveBackground(ids: readonly string[]) {
+    const left = ids.filter((id) => this.background.delete(id))
+    if (left.length) this.emit({ kind: "background", tasks: [...this.background.values()] })
   }
 
   /** The process ids of the terminals the thread still runs. */
@@ -828,6 +867,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
       this.commands.delete(id)
       for (const item of unfinishedItems(this.dir, command, status)) this.emit({ kind: "item", item })
     }
+    this.leaveBackground(ids)
   }
 
   /**

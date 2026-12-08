@@ -529,6 +529,29 @@ test("a command settles as stopped when the user stopped its turn, and not when 
   expect(commandResults(s, "late")).toEqual([expect.objectContaining({ result: { output: "", isError: false } })])
 })
 
+test("lists the commands a turn left in terminals as running in the background, until each ends or the user stops it", async () => {
+  const s = setup()
+  s.codex.answer("thread/backgroundTerminals/list", { data: [{ processId: "p-dev" }, { processId: "p-watch" }], nextCursor: null })
+  s.codex.answer("thread/backgroundTerminals/terminate", {})
+  const background = () => s.events.flatMap((event) => (event.kind === "background" ? [event.tasks.map((task) => task.id)] : []))
+  await started(s)
+  s.codex.notify(...item("item/started", { ...runningCommand("dev", "p-dev"), command: "/bin/zsh -lc 'npm run dev'" }))
+  s.codex.notify(...item("item/started", runningCommand("watch", "p-watch")))
+  s.codex.notify(...item("item/started", runningCommand("gone", "p-gone")))
+  expect(background()).toEqual([])
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await until(() => background().length > 0)
+  const listed = s.events.findLast((event) => event.kind === "background")
+  expect(listed).toEqual({ kind: "background", tasks: [{ id: "dev", label: "npm run dev", startedAt: expect.any(Number) }, { id: "watch", label: "sleep 40", startedAt: expect.any(Number) }] })
+  s.codex.notify(...item("item/completed", { ...runningCommand("watch", "p-watch"), status: "completed", aggregatedOutput: "", exitCode: 0 }))
+  await until(() => background().length > 1)
+  expect(background().at(-1)).toEqual(["dev"])
+  await s.session.stopTasks(["dev"])
+  expect(s.codex.sent("thread/backgroundTerminals/terminate")).toEqual([{ threadId: THREAD, processId: "p-dev" }])
+  expect(background().at(-1)).toEqual([])
+  expect(commandResults(s, "dev")).toEqual([expect.objectContaining({ label: "Stopped npm", result: expect.objectContaining({ stopped: true }) })])
+})
+
 test("an open command stays running when Codex cannot list the terminals, and settles when the app-server dies", async () => {
   const s = setup()
   s.codex.answer("thread/backgroundTerminals/list", () => {
