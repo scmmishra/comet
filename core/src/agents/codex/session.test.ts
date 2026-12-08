@@ -1869,3 +1869,66 @@ test("a tab that resumes a thread another tab just closed waits until Codex has 
   s.codex.notify("thread/closed", { threadId: THREAD })
   await until(() => s.codex.sent("thread/resume").length === 2)
 })
+
+/** A running turn whose agent `child` Codex started and that runs a turn of its own. */
+async function withAgent() {
+  const s = setup()
+  s.codex.answer("thread/backgroundTerminals/terminate", { terminated: true })
+  s.codex.answer("thread/backgroundTerminals/list", { data: [], nextCursor: null })
+  await started(s)
+  s.codex.notify(...recordedItem(s))
+  const spawn = { type: "collabAgentToolCall", id: "call_spawn", tool: "spawnAgent", status: "completed", receiverThreadIds: ["child"], prompt: "Run the tests", agentsStates: {} }
+  s.codex.notify(...item("item/completed", spawn))
+  s.codex.notify("turn/started", { threadId: "child", turn: turn("inProgress", { id: "child-turn" }) })
+  return s
+}
+const recordedItem = (s: ReturnType<typeof setup>) => item("item/started", { type: "userMessage", id: "u1", clientId: s.items()[0]!.id, content: [] })
+
+test("Stop also stops the running turn of each agent Codex started", async () => {
+  const s = await withAgent()
+  // An agent whose turn has ended is left alone.
+  s.codex.notify("item/started", { threadId: "child", turnId: "child-turn", item: { type: "subAgentActivity", id: "a2", kind: "started", agentThreadId: "idle", agentPath: "/root/b" } })
+  s.codex.notify("turn/started", { threadId: "idle", turn: turn("inProgress", { id: "idle-turn" }) })
+  s.codex.notify("turn/completed", { threadId: "idle", turn: turn("completed", { id: "idle-turn" }) })
+  await Bun.sleep(5)
+  await s.session.interrupt()
+  await until(() => s.codex.sent("turn/interrupt").length === 2)
+  expect(s.codex.sent("turn/interrupt")).toEqual([
+    { threadId: THREAD, turnId: TURN },
+    { threadId: "child", turnId: "child-turn" },
+  ])
+})
+
+test("Stop ends the terminals the stopped turn and its agents opened, and leaves older ones running", async () => {
+  const s = setup()
+  s.codex.answer("thread/backgroundTerminals/terminate", { terminated: true })
+  const live = new Set(["p-old", "p-new", "p-child"])
+  s.codex.answer("thread/backgroundTerminals/list", () => ({ data: [...live].map((processId) => ({ processId })), nextCursor: null }))
+  // A command from an earlier turn runs on in the background.
+  await started(s)
+  s.codex.notify(...item("item/started", runningCommand("old", "p-old")))
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await until(() => !s.session.busy)
+  s.session.send("Again")
+  await until(() => s.codex.sent("turn/start").length === 2)
+  s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress", { id: "turn-2" }) })
+  s.codex.notify("item/started", { threadId: THREAD, turnId: "turn-2", item: runningCommand("new", "p-new") })
+  s.codex.notify("item/completed", { threadId: THREAD, turnId: "turn-2", item: { type: "collabAgentToolCall", id: "spawn", tool: "spawnAgent", status: "completed", receiverThreadIds: ["child"], prompt: "Serve", agentsStates: {} } })
+  s.codex.notify("turn/started", { threadId: "child", turn: turn("inProgress", { id: "child-turn" }) })
+  s.codex.notify("item/started", { threadId: "child", turnId: "child-turn", item: runningCommand("child-cmd", "p-child") })
+  await Bun.sleep(5)
+  s.codex.answer("thread/backgroundTerminals/terminate", ({ processId }: { processId: string }) => {
+    live.delete(processId)
+    return { terminated: true }
+  })
+  await s.session.interrupt()
+  await until(() => s.codex.sent("thread/backgroundTerminals/terminate").length === 2)
+  expect(s.codex.sent("thread/backgroundTerminals/terminate")).toEqual([
+    { threadId: THREAD, processId: "p-new" },
+    { threadId: "child", processId: "p-child" },
+  ])
+  // The stopped command settles as stopped, even before Codex ends the turn.
+  await until(() => commandResults(s, "new").length > 0)
+  expect(commandResults(s, "new")).toEqual([expect.objectContaining({ result: expect.objectContaining({ stopped: true }) })])
+  expect(commandResults(s, "old")).toEqual([])
+})

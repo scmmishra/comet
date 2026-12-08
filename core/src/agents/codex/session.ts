@@ -70,6 +70,8 @@ class Turn {
   capacityRetries = 0
   /** The failed turn this one waits to go on from, after the model was at capacity, with the timer that starts it. */
   backoff?: { readonly failed: CodexTurn; readonly timer: ReturnType<typeof setTimeout> }
+  /** The terminals of the commands the turn started and has not completed, by process id. Stop ends them. */
+  readonly terminals = new Set<string>()
   /** The items the turn started and has not completed, which may stay open for good, by id. Commands are tracked apart, since they may outlive the turn. */
   readonly open = new Map<string, CodexItem>()
   /** The replies the turn started and has not completed, by id. Commentary is not a reply. */
@@ -132,10 +134,14 @@ interface LoadedThread {
 
 type UserItem = Extract<ThreadItem, { type: "user" }>
 
-/** The thread of an agent Codex started, with the thread that started it, and what releases it from this session. */
+/**
+ * The thread of an agent Codex started, with the thread that started it, and what releases it from this session.
+ * Its running turn, if any, holds the terminals of the commands it started and has not completed, by process id.
+ */
 interface Child {
   readonly parent: string
   readonly release: () => void
+  turn?: { readonly id: string; readonly terminals: Set<string> }
 }
 
 /** A command Codex reports. */
@@ -249,8 +255,31 @@ export class CodexSession implements AgentSession, ThreadOwner {
       return this.complete(backoff.failed)
     }
     const turnId = await turn.started
-    if (turnId === undefined || this.turn !== turn || !this.threadId) return
-    await this.server.request("turn/interrupt", { threadId: this.threadId, turnId })
+    const threadId = this.threadId
+    if (turnId === undefined || this.turn !== turn || !threadId) return
+    await Promise.all([this.server.request("turn/interrupt", { threadId, turnId }), ...this.stopAgents()])
+    await this.endTerminals(threadId, turn)
+  }
+
+  /**
+   * Stops the running turn of each agent Codex started, after T3 Code. Codex stops only the turn it is asked
+   * to, so the agents would work on after a Stop. An agent whose turn has ended already is left alone.
+   */
+  private stopAgents() {
+    return [...this.children].flatMap(([threadId, child]) => (child.turn ? [this.server.request("turn/interrupt", { threadId, turnId: child.turn.id }).catch(() => undefined)] : []))
+  }
+
+  /**
+   * Ends the terminals that the stopped turn and its agents' turns opened, after T3 Code. Codex leaves them
+   * running when it stops a turn, so a dev server or a long test would go on. Terminals from earlier turns run on.
+   * The turn's commands whose terminals are gone then settle as stopped.
+   */
+  private async endTerminals(threadId: string, turn: Turn) {
+    const terminals = [...[...turn.terminals].map((processId) => [threadId, processId] as const), ...[...this.children].flatMap(([id, child]) => [...(child.turn?.terminals ?? [])].map((processId) => [id, processId] as const))]
+    if (!terminals.length) return
+    await Promise.all(terminals.map(([id, processId]) => this.server.request("thread/backgroundTerminals/terminate", { threadId: id, processId }).catch(() => undefined)))
+    const ids = [...this.commands].flatMap(([id, command]) => (command.processId && turn.terminals.has(command.processId) ? [id] : []))
+    if (ids.length) await this.settleExited(threadId, ids, "interrupted")
   }
 
   forceStop(): boolean {
@@ -552,6 +581,10 @@ export class CodexSession implements AgentSession, ThreadOwner {
     if (item.type === "commandExecution") {
       if (done) this.commands.delete(item.id)
       else this.commands.set(item.id, item)
+      if (item.processId) {
+        if (done) this.turn?.terminals.delete(item.processId)
+        else this.turn?.terminals.add(item.processId)
+      }
     }
     if (mayStayOpen(item)) {
       if (done) this.turn?.open.delete(item.id)
@@ -574,12 +607,21 @@ export class CodexSession implements AgentSession, ThreadOwner {
   }
 
   /**
-   * An agent's thread is only watched for the agents it starts in turn, and for requests Codex settles itself.
-   * Once the session has closed, the end of a turn or a command may leave the agent idle.
+   * An agent's thread is only watched for the agents it starts in turn, for requests Codex settles itself, and
+   * for its running turn and the terminals that turn opens, which a Stop ends. Once the session has closed, the
+   * end of a turn or a command may leave the agent idle.
    */
   private notifyChild(method: string, params: ThreadParams) {
     const threadId = params.threadId
     if (threadId === undefined) return
+    const child = this.children.get(threadId)
+    if (child && method === "turn/started") child.turn = { id: (params.turn as CodexTurn).id, terminals: new Set() }
+    if (child && method === "turn/completed" && child.turn?.id === (params.turn as CodexTurn).id) child.turn = undefined
+    const found = params.item as CodexItem | undefined
+    if (child?.turn && found?.type === "commandExecution" && found.processId) {
+      if (method === "item/started") child.turn.terminals.add(found.processId)
+      if (method === "item/completed") child.turn.terminals.delete(found.processId)
+    }
     if (method === "item/started" || method === "item/completed") this.claimAgents(params.item as CodexItem, threadId)
     if (method === "serverRequest/resolved") this.settled(params.requestId as RequestId)
     const ended = method === "turn/completed" || (method === "item/completed" && (params.item as CodexItem).type === "commandExecution")
