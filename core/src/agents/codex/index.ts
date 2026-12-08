@@ -58,7 +58,7 @@ export function codexAgent(host: AgentHost, launch: Launch = launchCodex, option
   return {
     id: "codex",
     name: "Codex",
-    features: ["steer", "rewind", "fork", "rename", "delete", "mcp", "structured-output", "sign-in"],
+    features: ["steer", "rewind", "live-rewind", "fork", "rename", "delete", "mcp", "structured-output", "sign-in"],
     // Codex resumes a thread in whatever folder it is given.
     movesThreads: true,
     drawsVisuals: true,

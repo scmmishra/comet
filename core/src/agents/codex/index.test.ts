@@ -149,7 +149,7 @@ test("reads plan usage by window, and keeps it current from Codex's updates", as
 
 test("offers what Codex can do, and reads its skills for a folder", async () => {
   const { codex, agent: codexComet } = agent()
-  expect(codexComet).toMatchObject({ features: ["steer", "rewind", "fork", "rename", "delete", "mcp", "structured-output", "sign-in"], movesThreads: true, drawsVisuals: true })
+  expect(codexComet).toMatchObject({ features: ["steer", "rewind", "live-rewind", "fork", "rename", "delete", "mcp", "structured-output", "sign-in"], movesThreads: true, drawsVisuals: true })
   codex.answer("skills/list", { data: [{ cwd: "/code/web", skills: [{ name: "review", description: "Review", scope: "user", enabled: true, pluginId: null, path: "/skills/review/SKILL.md" }], errors: [] }] })
   expect((await codexComet.commands!("/code/web"))!.map((one) => one.name)).toEqual(["review"])
 })
