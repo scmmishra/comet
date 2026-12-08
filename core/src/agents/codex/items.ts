@@ -117,17 +117,22 @@ function webSearch(item: WebSearch): { readonly summary: string; readonly done: 
   return { summary, done: `Searched the web for ${summary}`, doing: `searching the web for ${summary}` }
 }
 
-/** One file of a patch, with its path relative to the project. */
+/** One file of a patch, with its path relative to the project. A moved file names both paths, and opens where it went. */
 function fileItem(dir: string, id: string, change: FileUpdate, isError: boolean | undefined): ToolItem {
-  const file = relativeTo(dir, change.path)
-  const kind = change.kind.type === "add" ? "write" : change.kind.type === "delete" ? "delete" : "edit"
+  const moved = change.kind.type === "update" ? change.kind.move_path : null
+  const file = relativeTo(dir, moved || change.path)
+  const target = changeTarget(dir, change.path, moved)
+  const kind = moved ? "move" : change.kind.type === "add" ? "write" : change.kind.type === "delete" ? "delete" : "edit"
   const result = isError === undefined ? {} : { result: { output: "", isError } }
-  return editStep({ type: "tool", id, name: "Edit", summary: file, file, edits: fileEdits(change), ...result }, kind, file)
+  return editStep({ type: "tool", id, name: "Edit", summary: target, file, edits: fileEdits(change), ...result }, kind, target)
 }
 
 /** The paths a patch changes, relative to the project, for the request that asks to apply it. A move names both paths. */
 export const changedPaths = (dir: string, changes: readonly { readonly path: string; readonly kind?: { readonly move_path?: string | null } }[]) =>
-  changes.map(({ path, kind }) => (kind?.move_path ? `${relativeTo(dir, path)} → ${relativeTo(dir, kind.move_path)}` : relativeTo(dir, path)))
+  changes.map(({ path, kind }) => changeTarget(dir, path, kind?.move_path))
+
+/** The file a change makes, relative to the project. A move names the path it left and the path it went to. */
+const changeTarget = (dir: string, path: string, movedTo: string | null | undefined) => (movedTo ? `${relativeTo(dir, path)} → ${relativeTo(dir, movedTo)}` : relativeTo(dir, path))
 
 /** How each status of a plan's step reads in the step's output. */
 const PLAN_MARKS: Record<PlanUpdate["plan"][number]["status"], string> = { completed: "[x]", inProgress: "[>]", pending: "[ ]" }

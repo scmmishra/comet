@@ -108,6 +108,14 @@ test("labels a web search by what it did: searched, opened a page or found words
   expect(unfinishedItems(DIR, search({ type: "findInPage", url: "https://bun.sh/blog", pattern: "1.4" }), "failed")[0]).toMatchObject({ label: "Did not finish searching https://bun.sh/blog for 1.4" })
 })
 
+test("shows a file Codex moved as moved, by both its paths, and opens it where it went", () => {
+  const moved = { type: "fileChange", id: "p1", status: "completed", changes: [{ path: "/p/src/a.ts", kind: { type: "update", move_path: "/p/lib/a.ts" }, diff: "@@ -1 +1 @@\n-a\n+b\n" }] } as const
+  expect(threadItems(DIR, moved, true)).toEqual([
+    { type: "tool", id: "p1:0", name: "Edit", summary: "src/a.ts → lib/a.ts", file: "lib/a.ts", edits: [{ before: "a", after: "b" }], result: { output: "", isError: false }, kind: "edit", label: "Moved src/a.ts → lib/a.ts" },
+  ])
+  expect(threadItems(DIR, { ...moved, status: "failed" }, true)[0]).toMatchObject({ label: "Failed to move src/a.ts → lib/a.ts" })
+})
+
 test("shows an image Codex looked at as a read of its file", () => {
   expect(threadItems(DIR, { type: "imageView", id: "i1", path: "/p/shots/home.png" }, true)).toEqual([{ type: "tool", id: "i1", name: "Read", summary: "shots/home.png", file: "shots/home.png", result: { output: "", isError: false }, kind: "read", label: "Read shots/home.png" }])
   expect(threadItems(DIR, { type: "imageView", id: "i1", path: "/tmp/a.png" }, false)[0]).not.toHaveProperty("result")
