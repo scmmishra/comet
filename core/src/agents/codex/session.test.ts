@@ -1169,6 +1169,36 @@ test("a hook that stops a turn after only commentary shows as an error", async (
   expect(s.last("error")).toEqual({ type: "error", id: `hook-stop:${TURN}`, message: "The preToolUse hook stopped the turn.\nNo tests on Fridays." })
 })
 
+test("shows each hook run's warnings as a notice, and the turn goes on", async () => {
+  const s = setup()
+  await started(s)
+  s.codex.notify("hook/completed", hookRun("preToolUse", "completed", [{ kind: "warning", text: " Tests are slow. " }, { kind: "context", text: "Read the docs." }, { kind: "warning", text: "Lint is off." }]))
+  s.codex.notify("hook/completed", hookRun("preToolUse", "completed", [{ kind: "warning", text: "Tests are slow." }]))
+  s.codex.notify("hook/completed", hookRun("postToolUse", "completed", [{ kind: "warning", text: " " }]))
+  s.codex.notify("hook/completed", { ...hookRun("preToolUse", "completed", [{ kind: "warning", text: "Not this turn." }]), turnId: "another-turn" })
+  // A message after the hooks shows that Comet has read them all.
+  s.codex.notify(...item("item/completed", { type: "agentMessage", id: "msg_1", text: "Done.", phase: "final_answer" }))
+  await until(() => s.last("text") !== undefined)
+  const notices = s.items().filter((found) => found.type === "notice")
+  expect(notices).toEqual([
+    { type: "notice", id: expect.stringMatching(/^hook-warning:/), text: "The preToolUse hook warned.\nTests are slow.\nLint is off.", warning: true },
+    { type: "notice", id: expect.stringMatching(/^hook-warning:/), text: "The preToolUse hook warned.\nTests are slow.", warning: true },
+  ])
+  // One hook may run twice in a turn, so each run's notice has its own id.
+  expect(notices[0]!.id).not.toBe(notices[1]!.id)
+  expect(s.session.busy).toBe(true)
+})
+
+test("a hook that warns and stops the turn shows both", async () => {
+  const s = setup()
+  await started(s)
+  s.codex.notify("hook/completed", hookRun("userPromptSubmit", "stopped", [{ kind: "warning", text: "Main is protected." }, { kind: "stop", text: "Prompts on main are blocked." }]))
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await until(() => !s.session.busy)
+  expect(s.last("notice")).toMatchObject({ text: "The userPromptSubmit hook warned.\nMain is protected.", warning: true })
+  expect(s.last("error")).toEqual({ type: "error", id: `hook-stop:${TURN}`, message: "The userPromptSubmit hook stopped the turn.\nPrompts on main are blocked." })
+})
+
 /** Codex reports a message it took as an item, with the id Comet gave it, recorded from 0.169. */
 const recorded = (id: string) => item("item/started", { type: "userMessage", id: `codex-${id}`, clientId: id, content: [] })
 

@@ -174,13 +174,19 @@ export interface McpStartup {
   readonly error: string | null
 }
 
+/** One line a hook run reported. */
+export interface HookEntry {
+  readonly kind: "warning" | "stop" | "feedback" | "context" | "error"
+  readonly text: string
+}
+
 /** A hook run that ended, as `hook/completed` gives it. A hook that ends the turn has status `stopped`, and its reason in `stop` entries. */
 export interface HookCompleted {
   readonly turnId: string | null
   readonly run: {
     readonly eventName: string
     readonly status: "running" | "completed" | "failed" | "blocked" | "stopped"
-    readonly entries: readonly { readonly kind: "warning" | "stop" | "feedback" | "context" | "error"; readonly text: string }[]
+    readonly entries: readonly HookEntry[]
   }
 }
 

@@ -10,7 +10,7 @@ import { userInput } from "./input"
 import { changedPaths, mayStayOpen, threadItems, unfinishedItems } from "./items"
 import { modelName, turnModel, type ModelCatalog } from "./models"
 import { acceptsPrompts, runPolicy, threadPolicy } from "./permissions"
-import type { BackgroundTerminals, CodexConfigRead, CodexItem, CodexModel, CodexTurn, HookCompleted, McpStartup, ReasoningSummary, TokenUsage } from "./protocol"
+import type { BackgroundTerminals, CodexConfigRead, CodexItem, CodexModel, CodexTurn, HookCompleted, HookEntry, McpStartup, ReasoningSummary, TokenUsage } from "./protocol"
 import { asksApproval, readRequest, type CodexRequest } from "./requests"
 import type { AppServer, ThreadOwner, ThreadParams } from "./server"
 
@@ -660,13 +660,19 @@ export class CodexSession implements AgentSession, ThreadOwner {
   }
 
   /**
-   * A hook that stops the turn leaves its reason, after T3 Code. Codex then reports the turn as completed,
-   * so the reason shows when the turn ends. Codex keeps no trace of it in the thread's history.
+   * A hook's warnings show as a notice when it ends, after T3 Code. A hook that stops the turn also leaves
+   * its reason. Codex then reports the turn as completed, so the reason shows when the turn ends. Codex
+   * keeps no trace of either in the thread's history.
    */
   private hookCompleted({ turnId, run }: HookCompleted) {
     const turn = this.turn
-    if (!turn || turnId === null || turn.id !== turnId || run.status !== "stopped") return
-    const reason = run.entries.flatMap((entry) => (entry.kind === "stop" && entry.text.trim() ? [entry.text.trim()] : [])).join("\n")
+    if (!turn || turnId === null || turn.id !== turnId) return
+    const entries = (kind: HookEntry["kind"]) => run.entries.flatMap((entry) => (entry.kind === kind && entry.text.trim() ? [entry.text.trim()] : [])).join("\n")
+    const warning = entries("warning")
+    // One hook may run twice in a turn, so each run's notice gets its own id.
+    if (warning) this.emit({ kind: "item", item: { type: "notice", id: `hook-warning:${crypto.randomUUID()}`, text: `The ${run.eventName} hook warned.\n${warning}`, warning: true } })
+    if (run.status !== "stopped") return
+    const reason = entries("stop")
     const text = reason ? `The ${run.eventName} hook stopped the turn.\n${reason}` : `The ${run.eventName} hook stopped the turn.`
     turn.hookStop = turn.hookStop ? `${turn.hookStop}\n${text}` : text
   }
