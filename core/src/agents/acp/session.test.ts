@@ -1086,6 +1086,55 @@ test("ends a reply whose end the agent never marks, once it has been quiet past 
   expect(run.last("text")).toMatchObject({ text: "DONE", done: true })
 })
 
+test("keeps a turn open while the agent has a reply queued, so the reply lands in the same turn, and waits for it no longer than an open reply", async () => {
+  let queued = true
+  const asked: string[] = []
+  // The flavor reads the queue of the session it is asked about.
+  const pending: BackgroundWork = { ...BACKGROUND, pendingReply: (id) => (asked.push(id), queued) }
+  const run = start({}, {}, undefined, pending)
+  run.session.send("Sleep twice, then tell me")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update(command("t1", "in_progress"))
+  run.agent().update(USAGE)
+  run.agent().endTurn()
+  await until(() => run.items().some((item) => item.type === "tool"))
+  await fakeTime(async () => {
+    // The first wake's reply ends while a second wake waits in the agent's queue.
+    run.agent().update(command("t1-update", "completed"))
+    run.agent().update(text("First done."))
+    run.agent().update(USAGE)
+    await flush()
+    jest.advanceTimersByTime(SETTLE_MS)
+    expect(run.session.busy).toBe(true)
+    expect(asked.at(-1)).toBe("s1")
+    run.agent().update(text("Second done."))
+    run.agent().update(USAGE)
+    queued = false
+    await flush()
+    jest.advanceTimersByTime(SETTLE_MS)
+  })
+  expect(run.session.busy).toBe(false)
+  expect(run.items().filter((item) => item.type === "result")).toHaveLength(1)
+  expect(run.items().filter((item) => item.type === "user")).toHaveLength(1)
+
+  // A reply that stays queued holds the turn only as long as an open reply may stay quiet.
+  queued = true
+  run.session.send("Again")
+  await until(() => run.agent().sent("session/prompt").length === 2)
+  await fakeTime(async () => {
+    run.agent().update(text("Done."))
+    run.agent().update(USAGE)
+    run.agent().endTurn()
+    await flush()
+    jest.advanceTimersByTime(SETTLE_MS)
+    expect(run.session.busy).toBe(true)
+    jest.advanceTimersByTime(REPLY_LIMIT_MS - 1)
+    expect(run.session.busy).toBe(true)
+    jest.advanceTimersByTime(1)
+  })
+  expect(run.session.busy).toBe(false)
+})
+
 test("checks a turn the agent starts itself, as it checks a prompt", async () => {
   let checks = 0
   const run = start({}, {}, () => (++checks === 2 ? { message: "Quota reached." } : undefined), BACKGROUND)

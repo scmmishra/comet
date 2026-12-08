@@ -92,6 +92,12 @@ export interface BackgroundWork {
   outlivesPrompt(call: ToolCall): boolean
   /** Whether an update ends a reply. A reply the agent starts by itself has no prompt to answer, so this ends it. */
   endsReply(update: SessionUpdate): boolean
+  /**
+   * Whether the agent has a reply queued that it has not started, such as for a second command that ended
+   * while it replied to the first. The turn then waits for that reply, as long as an open reply may stay
+   * quiet. It may not throw, and says no when it cannot tell.
+   */
+  pendingReply?(sessionId: string): boolean
 }
 
 /**

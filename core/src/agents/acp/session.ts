@@ -237,7 +237,7 @@ export class AcpSession implements AgentSession {
   /** A new turn. For an agent that works past its prompt, the turn follows that work. */
   private open(id: string, prompting: boolean): Turn {
     const work = this.flavor.background
-    return { id, start: Date.now(), prompting, prompts: 0, steers: [], steersDue: false, ...(work ? { after: new AfterPrompt(work, (callId) => this.mapper.call(callId)) } : {}) }
+    return { id, start: Date.now(), prompting, prompts: 0, steers: [], steersDue: false, ...(work ? { after: new AfterPrompt(work, (callId) => this.mapper.call(callId), () => this.live?.sessionId) } : {}) }
   }
 
   /** Opens a turn the agent started itself, such as when a command it ran past its prompt ended. */
@@ -574,10 +574,10 @@ export class AcpSession implements AgentSession {
   /**
    * Ends a turn whose latest prompt answered. `prompt` counts which prompt it was, and an answer a steer
    * superseded changes nothing. The flavor's check may find that the turn failed, or, once in a turn, that it
-   * hit an error that may pass, and the turn goes on. A stopped turn is not
-   * checked. A turn whose agent goes on with a call it runs past the prompt waits for that call instead.
-   * A `cancelled` nobody asked for waits briefly for the agent to exit, whose error then fails the turn in
-   * `ended`. A turn whose agent stays up ends as stopped.
+   * hit an error that may pass, and the turn goes on. A stopped turn is not checked. A turn whose agent goes
+   * on with a call it runs past the prompt, or has a reply queued, waits for that instead. A `cancelled` nobody
+   * asked for waits briefly for the agent to exit, whose error then fails the turn in `ended`. A turn whose
+   * agent stays up ends as stopped.
    */
   private finish(turn: Turn, stopReason: StopReason, prompt: number) {
     if (this.turn !== turn || prompt !== turn.prompts) return
@@ -593,7 +593,7 @@ export class AcpSession implements AgentSession {
     const failure = stopped ? undefined : turn.check?.(stopReason)
     if (this.resumes(turn, failure)) return
     const unfinished = UNFINISHED_STOPS[stopReason]
-    if (!stopped && !failure && !unfinished && turn.after?.holds()) {
+    if (!stopped && !failure && !unfinished && (turn.after?.holds() || turn.after?.pending())) {
       // The prompt's reply has ended, though its turn goes on.
       for (const event of this.mapper.finish(Date.now())) this.emit(event)
       turn.after.promptAnswered()

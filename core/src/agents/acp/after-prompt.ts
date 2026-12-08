@@ -42,6 +42,8 @@ export class AfterPrompt {
     private readonly work: BackgroundWork,
     /** A call as the session knows it now. */
     private readonly call: (toolCallId: string) => ToolCall | undefined,
+    /** The session's id, once it has one. */
+    private readonly sessionId: () => string | undefined,
   ) {}
 
   /** Follows an update of the turn. */
@@ -74,11 +76,25 @@ export class AfterPrompt {
     })
   }
 
-  /** Calls `end` once the agent has been quiet long enough. Each call starts the wait again. A stop waits only to let the agent's last frames land. */
+  /** Whether the agent has a reply queued that it has not started. */
+  pending(): boolean {
+    const id = this.sessionId()
+    return id !== undefined && !!this.work.pendingReply?.(id)
+  }
+
+  /**
+   * Calls `end` once the agent has been quiet long enough. Each call starts the wait again. A stop waits only
+   * to let the agent's last frames land. A reply the agent has queued counts as open, as T3 Code waits for it.
+   */
   wait(stopping: boolean, end: () => void) {
     this.clear()
+    const settling = !stopping && !this.holds() && !this.replyOpen
     const quiet = stopping ? SETTLE_MS : this.holds() ? HOLD_LIMIT_MS : this.replyOpen ? REPLY_LIMIT_MS : SETTLE_MS
-    this.timer = setTimeout(end, quiet)
+    this.timer = setTimeout(() => {
+      if (!settling || !this.pending()) return end()
+      this.replyOpen = true
+      this.wait(stopping, end)
+    }, quiet)
   }
 
   clear() {

@@ -55,6 +55,9 @@ export const APP_DATA = "antigravity-acp"
 /** The CLI's log of one session's steps, a SQLite database. */
 export const sessionLog = (sessionId: string) => join(geminiHome(), APP_DATA, "conversations", `${sessionId}.db`)
 
+/** The CLI's folder of one session's own records, such as its inbox and transcript. */
+export const brainFolder = (sessionId: string) => join(geminiHome(), APP_DATA, "brain", sessionId)
+
 export const threadsFolder = () => join(antigravityHome(), "threads")
 
 /** Where a session's agy writes its log while it runs, when Comet reads it. */

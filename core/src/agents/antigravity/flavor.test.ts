@@ -9,7 +9,7 @@ import type { PermissionRequest, ToolCall } from "../acp/protocol"
 import { FAKE_OPTIONS } from "../acp/test-agent"
 import { antigravityFlavor, INSTALL_PROBLEM, SIGN_IN_PROBLEM } from "./flavor"
 import { CommandCache } from "./commands"
-import { commandsPath, geminiHome, logsFolder, modelsPath } from "./home"
+import { brainFolder, commandsPath, geminiHome, logsFolder, modelsPath } from "./home"
 import { ModelCache } from "./models"
 
 useTempHome()
@@ -91,6 +91,15 @@ test("holds a turn for a command or a scheduled wake that runs past the prompt, 
   expect(background.outlivesPrompt({ toolCallId: "t3", kind: "read", title: "Read a.ts" })).toBe(false)
   expect(background.endsReply({ sessionUpdate: "usage_update", used: 1, size: 2 })).toBe(true)
   expect(background.endsReply({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "DONE" } })).toBe(false)
+})
+
+test("waits for a wake agy has queued in the session's inbox", () => {
+  const id = "00000000-0000-0000-0000-000000000001"
+  expect(flavor.background!.pendingReply?.(id)).toBe(false)
+  const inbox = join(brainFolder(id), ".system_generated", "messages")
+  mkdirSync(inbox, { recursive: true })
+  writeFileSync(join(inbox, "m1.json"), JSON.stringify({ id: "m1", priority: "MESSAGE_PRIORITY_HIGH" }))
+  expect(flavor.background!.pendingReply?.(id)).toBe(true)
 })
 
 test("says Antigravity is not installed when there is no CLI to start, and starts the one there is", async () => {

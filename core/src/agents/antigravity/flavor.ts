@@ -10,6 +10,7 @@ import type { CommandCache } from "./commands"
 import { logsFolder } from "./home"
 import type { ModelCache } from "./models"
 import { modeId } from "./modes"
+import { pendingReply } from "./pending-reply"
 import { antigravityTools, isCometTool } from "./normalize"
 import { watchPrompt, watchReply } from "./prompt-outcome"
 import { readForm } from "./questions"
@@ -56,11 +57,13 @@ const runsDaemon = (call: ToolCall) => !!call.rawInput && typeof call.rawInput =
  * What Antigravity does after its prompt answers. It answers while a command it put in the background
  * still runs, and replies by itself once the command ends. Its `schedule` call runs until its wake fires,
  * and the wake replies the same way. A daemon may never end, so it does not hold the turn. Antigravity
- * sends usage after each model call, and that update ends a reply it started itself.
+ * sends usage after each model call, and that update ends a reply it started itself. A wake that comes
+ * while it replies waits in its inbox, and Comet reads it there.
  */
 export const antigravityBackground: BackgroundWork = {
   outlivesPrompt: (call) => SCHEDULE_TITLES.has(call.title ?? "") || (call.kind === "execute" && !runsDaemon(call)),
   endsReply: (update) => update.sessionUpdate === "usage_update",
+  pendingReply,
 }
 
 /** Whether agy's answer to `initialize` says a session's setup may add to its system prompt, as T3 Code checks it. */
