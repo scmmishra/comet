@@ -435,11 +435,12 @@ test("rewinds through the thread's agent, restoring files first when asked, and 
   const project = tempFolder("agents")
   const { window, claude, sent } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude", context: reading } }, recent: [] })
   expect(await ask(window, { type: "thread.rewind", tabId: "a", messageId: "u1", restoreFiles: true })).toEqual([{ type: "thread.rewound", tabId: "a", messageId: "u1" }])
-  // The thread keeps its reading until the next reply, so the ring stays.
-  expect(sent.find((message) => message.type === "session.history")).toMatchObject({ context: reading })
+  // The reading counted the turns the rewind took back, so the thread drops it and the ring clears.
+  expect(sent.find((message) => message.type === "session.history")).not.toHaveProperty("context")
   expect(claude.calls).toEqual(["restore u1", "close", "rewind c1 u1"])
   expect(saved().threads.a).toMatchObject({ sessionId: "c1", agent: "claude" })
   expect(saved().threads.a.rewind).toBeUndefined()
+  expect(saved().threads.a.context).toBeUndefined()
 })
 
 test("renames a thread through its agent, and tells the app the tab's new title", async () => {
@@ -1477,6 +1478,16 @@ test("a thread with no context reading gets one, unless it took another thread o
   // A plugin's new thread has no session to take a reading of.
   await window.sessions.openKey("a", { key: "x.new" })
   expect(claude.contextReads).toBe(1)
+})
+
+test("a thread rewound before its agent resumes it takes no context reading until its next turn", async () => {
+  const project = tempFolder("context")
+  const { window, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude", rewind: { at: "a0", from: "c1-u1" } } }, recent: [] })
+  claude.reading = reading
+  await shown(window, "a")
+  await Bun.sleep(0)
+  expect(claude.contextReads).toBe(0)
+  expect(window.store.thread("a").context).toBeUndefined()
 })
 
 test("a thread its agent has no context reading for keeps none, and the app hears of none", async () => {

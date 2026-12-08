@@ -51,12 +51,15 @@ export class Transcripts {
     return { type: "session.history", tabId, items, ...(context ? { context } : {}) }
   }
 
-  /** A thread with no context reading gets one now, so its ring shows before its next reply. */
+  /**
+   * A thread with no context reading gets one now, so its ring shows before its next reply. A thread with a
+   * rewind waiting gets none: the agent reads the whole transcript, which still holds the rewound turns.
+   */
   fillContext(tabId: string) {
     const tab = this.store.findTab(tabId)
-    const { sessionId, context: known } = this.store.thread(tabId)
+    const { sessionId, context: known, rewind } = this.store.thread(tabId)
     const still = this.store.watch(tabId)
-    if (!tab || !sessionId || known) return
+    if (!tab || !sessionId || known || rewind) return
     const read = async () => this.agents.get(this.store.agentOf(tabId)).threads.context(tab.project, sessionId)
     void read().catch(() => undefined).then((context) => {
       // The tab may have moved to another thread, or taken a live reading, while the probe ran.

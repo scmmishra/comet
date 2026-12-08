@@ -129,7 +129,9 @@ export class Threads {
     const checkpoints = { threadStart: turnTo && thread.threadStart, turnFrom: undefined, turnTo }
     // A rewind to the first message leaves nothing to resume, so the next message starts a new session.
     const rewind = !rewound.empty && rewound.resumeAt ? { at: rewound.resumeAt, from: messageId } : undefined
-    this.store.setThread(tabId, { ...(rewound.empty ? startedOver(thread) : thread), ...checkpoints, rewind })
+    // The context reading counted the turns the rewind took back. The next turn reads it again.
+    const { context: _, ...kept } = thread
+    this.store.setThread(tabId, { ...(rewound.empty ? startedOver(thread) : kept), ...checkpoints, rewind })
     reply({ type: "thread.rewound", tabId, messageId })
     this.hooks.broadcast(this.transcripts.message(tabId, await this.transcripts.read(tabId)))
   }
