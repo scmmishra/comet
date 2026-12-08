@@ -109,6 +109,8 @@ export interface CodexModel {
   readonly supportedReasoningEfforts: readonly { readonly reasoningEffort: string }[]
   readonly defaultReasoningEffort: string
   readonly serviceTiers: readonly { readonly id: string }[]
+  /** The tier the model runs at when a turn names none. */
+  readonly defaultServiceTier?: string | null
 }
 
 export type CodexAccount =
@@ -186,6 +188,10 @@ export interface CodexConfig {
   readonly model_reasoning_summary?: ReasoningSummary | null
   /** What the user tells the model in every thread, beside Codex's own instructions. */
   readonly developer_instructions?: string | null
+  /** The model, effort and service tier the user runs by default, such as "fast". */
+  readonly model?: string | null
+  readonly model_reasoning_effort?: string | null
+  readonly service_tier?: string | null
 }
 
 /** A server as `mcpServerStatus/list` gives it. */

@@ -410,7 +410,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
     // The reasoning summary the user set, else `auto`, after T3 Code. A turn's summary replaces the config's, and
     // some providers, such as Amazon Bedrock, refuse `detailed`. A model may default to `none`, so the turn still names one.
     const summary = config?.model_reasoning_summary ?? DEFAULT_SUMMARY
-    const chosen = turnModel(this.models, this.settings)
+    const chosen = turnModel(this.models, this.settings, config)
     turn.model = chosen.model ?? this.threadModel
     const { turn: started } = await this.server.request<{ turn: CodexTurn }>("turn/start", {
       threadId,
@@ -431,7 +431,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
     if (started.startedAt !== null) this.started(started.id)
   }
 
-  /** Codex's config for the project, read for each turn. A config Comet cannot read changes nothing. */
+  /** Codex's config for the project, read once for each turn. A config Comet cannot read changes nothing. */
   private async readConfig(): Promise<CodexConfig | undefined> {
     const read = await this.server.request<CodexConfigRead>("config/read", { cwd: this.dir, includeLayers: false }).catch(() => undefined)
     return read?.config
@@ -512,7 +512,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
 
   /** A thread's developer instructions replace those in Codex's config, so Comet's follow the user's own. */
   private async open(models: readonly CodexModel[], config: CodexConfig | undefined): Promise<string> {
-    const { model } = turnModel(models, this.settings)
+    const { model } = turnModel(models, this.settings, config)
     const tools = this.options.tools
     const params = {
       cwd: this.dir,

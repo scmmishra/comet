@@ -1,9 +1,11 @@
 import { DEFAULT_MODEL, PERMISSION_MODES, type ModelOption, type RunSettings } from "@comet/protocol"
-import type { CodexModel } from "./protocol"
+import type { CodexConfig, CodexModel } from "./protocol"
 import type { AppServer } from "./server"
 
 /** The service tier Codex calls Fast. */
 const FAST_TIER = "priority"
+/** What Codex's config may call the Fast tier, as T3 Code reads it. */
+const FAST_ALIAS = "fast"
 
 /**
  * The models Codex offers the account, read once and kept. A turn names its model and effort from
@@ -72,14 +74,24 @@ export interface TurnModel {
 /**
  * What a turn runs with. Codex keeps a turn's model, effort and tier for the turns after it, so each
  * turn names all three. Otherwise a tab set back to Default would keep the model it had before. Default
- * names the model Codex marks as its default, which is the one Comet shows Default runs. An effort the
- * tab leaves unset is the model's default effort.
+ * names the model and effort in Codex's config for the project, else the model Codex marks as its default,
+ * which is the one Comet shows Default runs. An effort the tab leaves unset is the model's default effort.
+ * A tab that leaves Fast unset runs at the tier in Codex's config, after T3 Code, else at the model's default tier.
  */
-export function turnModel(models: readonly CodexModel[], settings: RunSettings): TurnModel {
-  const chosen = settings.model === DEFAULT_MODEL ? models.find((model) => model.isDefault) : models.find((model) => model.id === settings.model)
-  const model = chosen?.id ?? (settings.model === DEFAULT_MODEL ? undefined : settings.model)
-  const effort = settings.effort ?? chosen?.defaultReasoningEffort
-  return { ...(model ? { model } : {}), ...(effort ? { effort } : {}), serviceTier: settings.fast ? FAST_TIER : null }
+export function turnModel(models: readonly CodexModel[], settings: RunSettings, config: CodexConfig = {}): TurnModel {
+  const byDefault = settings.model === DEFAULT_MODEL
+  const configured = byDefault ? config.model || undefined : undefined
+  const chosen = configured ? models.find((model) => model.id === configured) : byDefault ? models.find((model) => model.isDefault) : models.find((model) => model.id === settings.model)
+  const model = chosen?.id ?? configured ?? (byDefault ? undefined : settings.model)
+  const effort = settings.effort ?? (byDefault ? config.model_reasoning_effort || undefined : undefined) ?? chosen?.defaultReasoningEffort
+  return { ...(model ? { model } : {}), ...(effort ? { effort } : {}), serviceTier: serviceTier(settings.fast, config.service_tier, chosen?.defaultServiceTier) }
+}
+
+/** The tier a turn runs at: the tab's Fast when it is set, else the config's, else the model's. Null runs at standard speed. */
+function serviceTier(fast: boolean | undefined, configured: string | null | undefined, modelDefault: string | null | undefined): string | null {
+  if (fast !== undefined) return fast ? FAST_TIER : null
+  if (configured) return configured === FAST_ALIAS ? FAST_TIER : configured
+  return modelDefault || null
 }
 
 /** A model's name as Comet shows it, such as "GPT-6-Sol". An unknown id passes through. */

@@ -1276,6 +1276,15 @@ test("asks for the reasoning summary Codex's config sets for the project, else a
   expect(unread.codex.sent("turn/start")[0]).toMatchObject({ summary: "auto" })
 })
 
+test("runs Default on the model, effort and speed in Codex's config, read once per turn", async () => {
+  const s = setup()
+  s.codex.answer("config/read", { config: { model: "gpt-6-luna", model_reasoning_effort: "low", service_tier: "fast" }, layers: null })
+  await started(s)
+  expect(s.codex.sent("config/read")).toHaveLength(1)
+  expect(s.codex.sent("thread/start")[0]).toMatchObject({ model: "gpt-6-luna" })
+  expect(s.codex.sent("turn/start")[0]).toMatchObject({ model: "gpt-6-luna", effort: "low", serviceTier: "priority" })
+})
+
 /** A `hook/completed` notice for the running turn. */
 const hookRun = (eventName: string, status: string, entries: readonly { kind: string; text: string }[]) => ({ threadId: THREAD, turnId: TURN, run: { eventName, status, entries } })
 
