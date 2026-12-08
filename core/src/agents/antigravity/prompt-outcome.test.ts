@@ -111,6 +111,19 @@ test("says when the quota resets, from the first place the error says it", () =>
   expect(quotaMessage(details("quotaResetDelay:0s"))).toBe(QUOTA_REACHED)
 })
 
+test("says when to try again after a rate limit, from the delay the error gives", () => {
+  const retry = (delay: string) => `Details: [map[@type:type.googleapis.com/google.rpc.RetryInfo retryDelay:${delay}]]`
+  const cases: [string, string][] = [
+    [`Error 429, Message: Too many requests, Status: RESOURCE_EXHAUSTED, ${retry("42s")}`, "Too many requests. Try again in 42s."],
+    [`Error 400, Message: Slow down., Status: RESOURCE_EXHAUSTED, ${retry("42s")}`, "Slow down. Try again in 42s."],
+    [`Error 503, Message: Overloaded, Status: UNAVAILABLE, ${retry("42s")}`, "Overloaded"],
+    ["Error 429, Message: Too many requests, Status: RESOURCE_EXHAUSTED", "Too many requests"],
+  ]
+  for (const [line, message] of cases) expect(messageOf(errorPayload(line))).toBe(message)
+  // The error line ends its field. The delay is in the HTTP body that follows.
+  expect(messageOf(errorPayload("RESOURCE_EXHAUSTED (code 429): Slow down.", `HTTP 429\n{"error": {"details": [{"retryDelay": "1m30s"}]}}`))).toBe("Slow down. Try again in 1m30s.")
+})
+
 const INFO = { "@type": "type.googleapis.com/google.rpc.ErrorInfo", domain: "cloudcode-pa.googleapis.com", reason: "VALIDATION_REQUIRED" }
 
 /** A 403 that asks for Google's account check, as T3 Code's fixture has it, with its body indented or compact, and the parts a case changes. */

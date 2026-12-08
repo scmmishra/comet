@@ -58,12 +58,15 @@ const CHECK_REASON = "VALIDATION_REQUIRED"
  * A Google API error, as the CLI writes it, after T3 Code. Its status is a gRPC code, or an HTTP status
  * line such as `502 Bad Gateway`. The message stops at the next error, so a match never spans two.
  */
-const API_ERROR = /Error \d{3}, Message: ((?:(?!, Status: |Error \d{3}, Message: ).)+), Status: (?:[A-Z_]+|\d{3}[^,\n]*)/s
+const API_ERROR = /Error (\d{3}), Message: ((?:(?!, Status: |Error \d{3}, Message: ).)+), Status: ([A-Z_]+|\d{3}[^,\n]*)/s
 /**
  * The error line the CLI also sends as the reply, such as `INVALID_ARGUMENT (code 400): <message>`. The
  * step is protobuf, and the byte before the status is its length, so only what follows the code is read.
  */
-const ERROR_LINE = /\(code \d{3}\): ([^\x00-\x1f]+)/
+const ERROR_LINE = /\(code (\d{3})\): ([^\x00-\x1f]+)/
+/** The HTTP code and the gRPC status of a rate limit. */
+const RATE_LIMITED = "429"
+const EXHAUSTED = "RESOURCE_EXHAUSTED"
 /** How the CLI marks the error line it sends as the reply. */
 const REPLY_MARK = "⚠ "
 
@@ -133,8 +136,12 @@ function failure(text: string): PromptFailure {
   if (QUOTA.test(text)) return { ...quotaFailure(text), repeats }
   const check = accountCheck(text)
   if (check) return { message: check.link ? `${VERIFY_ACCOUNT}\n${check.link}` : VERIFY_ACCOUNT, repeats }
-  const message = API_ERROR.exec(text)?.[1] ?? ERROR_LINE.exec(text)?.[1]
-  return { message: message?.trim() || STOPPED_BY_ERROR, repeats }
+  const [, code, message, status] = API_ERROR.exec(text) ?? ERROR_LINE.exec(text) ?? []
+  const said = message?.trim()
+  if (!said) return { message: STOPPED_BY_ERROR, repeats }
+  // A rate limit, as T3 Code reads one, may say when to try again, as a quota does.
+  const reset = (code === RATE_LIMITED || status === EXHAUSTED) && resetDelay(text)
+  return { message: reset ? `${said}${/[.!?]$/.test(said) ? "" : "."} Try again in ${duration(reset)}.` : said, repeats }
 }
 
 /** The quota is used up. `text` is the error, which may say when the quota resets. */
@@ -187,7 +194,7 @@ function parsed(json: string | undefined): unknown {
   }
 }
 
-/** How long until the quota resets, in milliseconds. A reset time that has passed or does not parse gives way to a delay. */
+/** How long until the quota resets, or until a rate limit lets the next request through, in milliseconds. A reset time that has passed or does not parse gives way to a delay. */
 function resetDelay(text: string): number | undefined {
   const time = Date.parse(RESET_TIME.exec(text)?.[1] ?? "")
   if (time > Date.now()) return time - Date.now()
