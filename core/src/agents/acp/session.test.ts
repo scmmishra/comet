@@ -1371,3 +1371,34 @@ test("a steer the agent has not taken when its turn stops goes back to the queue
   expect(run.events).toContainEqual({ kind: "items.remove", ids: [(unsent[0] as { id: string }).id] })
   expect((await run.threads.history("/repo", "s1")).filter((item) => item.type === "user")).toHaveLength(1)
 })
+
+test("goes on once after an error that may pass: shows it, sends the flavor's prompt into the turn, and fails the turn if it comes again", async () => {
+  const passing = { message: "Not found.", resumeWith: "continue", repeats: (text: string) => text.trim() === "! Not found." }
+  let failures = 1
+  const run = start({}, {}, () => (failures-- > 0 ? passing : undefined))
+  run.session.send("Fix the build")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update(text("! Not found."))
+  await until(() => run.items().some((item) => item.type === "text"))
+  run.agent().endTurn()
+  await until(() => run.agent().sent("session/prompt").length === 2)
+  expect(run.agent().sent("session/prompt")[1]).toEqual({ sessionId: "s1", prompt: [{ type: "text", text: "continue" }] })
+  expect(run.session.busy).toBe(true)
+  expect(run.last("notice")).toMatchObject({ text: "Not found.\nComet asked the agent to go on.", warning: true })
+  run.agent().update(text("Done."))
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+  expect(run.last("result")).toMatchObject({ isError: false })
+  expect((await run.threads.history("/repo", "s1")).map((item) => item.type)).toEqual(["user", "notice", "text", "result"])
+
+  // Once in a turn: the same error again fails it.
+  failures = 2
+  run.session.send("Again")
+  await until(() => run.agent().sent("session/prompt").length === 3)
+  run.agent().endTurn()
+  await until(() => run.agent().sent("session/prompt").length === 4)
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+  expect(run.last("error")?.message).toBe("Not found.")
+  expect(run.last("result")).toMatchObject({ isError: true })
+})

@@ -124,6 +124,22 @@ test("says when to try again after a rate limit, from the delay the error gives"
   expect(messageOf(errorPayload("RESOURCE_EXHAUSTED (code 429): Slow down.", `HTTP 429\n{"error": {"details": [{"retryDelay": "1m30s"}]}}`))).toBe("Slow down. Try again in 1m30s.")
 })
 
+test("reads a 404 after the model replied in the turn as passing, worth one prompt to go on", () => {
+  const line = "NOT_FOUND (code 404): Requested entity was not found."
+  const id = sessionWith([[REPLY_STEP, plain("an earlier turn's reply")]])
+  const check = watchPrompt(id)
+  add(id, [[USER_STEP, plain("hi")], [ERROR_STEP, errorPayload(line)]])
+  // Before the model replied, a 404 means a model the account cannot use.
+  expect(check()).toMatchObject({ message: "Requested entity was not found." })
+  expect(check()?.resumeWith).toBeUndefined()
+  add(id, [[REPLY_STEP, plain("Looking.")], [ERROR_STEP, errorPayload(line)]])
+  expect(check()).toMatchObject({ message: "Requested entity was not found.", resumeWith: "continue" })
+  add(id, [[REPLY_STEP, plain("Looking.")], [ERROR_STEP, errorPayload("Error 404, Message: Not found, Status: NOT_FOUND")]])
+  expect(check()?.resumeWith).toBe("continue")
+  add(id, [[REPLY_STEP, plain("Looking.")], [ERROR_STEP, errorPayload("UNAVAILABLE (code 503): Overloaded")]])
+  expect(check()?.resumeWith).toBeUndefined()
+})
+
 const INFO = { "@type": "type.googleapis.com/google.rpc.ErrorInfo", domain: "cloudcode-pa.googleapis.com", reason: "VALIDATION_REQUIRED" }
 
 /** A 403 that asks for Google's account check, as T3 Code's fixture has it, with its body indented or compact, and the parts a case changes. */

@@ -54,6 +54,8 @@ interface Turn {
   readonly steers: UserItem[]
   /** Set once the reply that ran when the waiting steers were sent has ended. The agent's next output answers them. */
   steersDue: boolean
+  /** Set once the turn went on after an error that may pass. A second one fails it. */
+  resumed?: boolean
   /** What keeps the turn open after its prompt, for an agent that works past it. */
   readonly after?: AfterPrompt
   /** Ends the turn once its prompt has been silent for too long, for an agent that may never answer it. */
@@ -509,7 +511,8 @@ export class AcpSession implements AgentSession {
 
   /**
    * Ends a turn whose latest prompt answered. `prompt` counts which prompt it was, and an answer a steer
-   * superseded changes nothing. The flavor's check may find that the turn failed. A stopped turn is not
+   * superseded changes nothing. The flavor's check may find that the turn failed, or, once in a turn, that it
+   * hit an error that may pass, and the turn goes on. A stopped turn is not
    * checked. A turn whose agent goes on with a call it runs past the prompt waits for that call instead.
    * A `cancelled` nobody asked for waits briefly for the agent to exit, whose error then fails the turn in
    * `ended`. A turn whose agent stays up ends as stopped.
@@ -526,6 +529,7 @@ export class AcpSession implements AgentSession {
     // The agent answered the latest prompt, so it took the steers before it.
     if (!stopped) this.takeSteers(turn)
     const failure = stopped ? undefined : turn.check?.(stopReason)
+    if (failure?.resumeWith && !turn.resumed && this.live) return this.resume(turn, this.live, { ...failure, resumeWith: failure.resumeWith })
     const unfinished = UNFINISHED_STOPS[stopReason]
     if (!stopped && !failure && !unfinished && turn.after?.holds()) {
       // The prompt's reply has ended, though its turn goes on.
@@ -535,6 +539,15 @@ export class AcpSession implements AgentSession {
       return this.wait(turn)
     }
     this.conclude(turn, stopped, failure, unfinished)
+  }
+
+  /** Shows an error that may pass, in place of the reply that only repeats it, and sends the flavor's prompt so the agent goes on with the turn. */
+  private resume(turn: Turn, live: Live, { message, repeats, resumeWith }: PromptFailure & { readonly resumeWith: string }) {
+    turn.resumed = true
+    if (repeats) for (const event of this.mapper.dropText(repeats)) this.emit(event)
+    for (const event of this.mapper.finish(Date.now())) this.emit(event)
+    this.emit({ kind: "item", item: { type: "notice", id: crypto.randomUUID(), text: `${message}\nComet asked the agent to go on.`, warning: true } })
+    void this.prompt(turn, live, resumeWith, [])
   }
 
   /** Ends a turn that ran its course, with the failure its check found or the reason it did not finish. */

@@ -83,4 +83,6 @@ export interface PromptFailure {
   readonly message: string
   /** Whether the text the agent is writing only repeats the error. The error item then takes its place. */
   readonly repeats?: (text: string) => boolean
+  /** Set for an error that may pass. The turn then sends this prompt once, so the agent goes on, before it fails. */
+  readonly resumeWith?: string
 }

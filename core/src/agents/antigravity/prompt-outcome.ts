@@ -64,6 +64,9 @@ const API_ERROR = /Error (\d{3}), Message: ((?:(?!, Status: |Error \d{3}, Messag
  * step is protobuf, and the byte before the status is its length, so only what follows the code is read.
  */
 const ERROR_LINE = /\(code (\d{3})\): ([^\x00-\x1f]+)/
+/** The HTTP code of an entity Google did not find, and the prompt that goes on after one that passes, as T3 Code sends it. */
+const NOT_FOUND = "404"
+const GO_ON = "continue"
 /** The HTTP code and the gRPC status of a rate limit. */
 const RATE_LIMITED = "429"
 const EXHAUSTED = "RESOURCE_EXHAUSTED"
@@ -85,6 +88,8 @@ interface ErrorInfo {
 interface Step {
   readonly type: number
   readonly payload: Uint8Array
+  /** Whether the model replied since the log was noted. */
+  readonly replied: boolean
 }
 
 /**
@@ -102,7 +107,7 @@ export function watchPrompt(sessionId: string): PromptCheck {
     const step = lastStep?.()
     const text = step?.type === ERROR_STEP ? new TextDecoder().decode(step.payload) : undefined
     if (stopReason === "refusal") return quotaFailure(text ?? "")
-    return text === undefined ? undefined : failure(text)
+    return text === undefined ? undefined : failure(text, step!.replied)
   }
 }
 
@@ -125,8 +130,12 @@ function watchLog<T>(sessionId: string, read: (log: Database, start: number) => 
   return () => (existsSync(path) ? readLog(path, (log) => read(log, start)) : undefined)
 }
 
-/** The failure an error step's text names. */
-function failure(text: string): PromptFailure {
+/**
+ * The failure an error step's text names. A 404 before the model replied means a model the account cannot
+ * use. After it replied, as T3 Code reads it, the 404 is a passing error of Google's edge, and a "continue"
+ * lets the session go on.
+ */
+function failure(text: string, replied: boolean): PromptFailure {
   const repeats = (reply: string) => {
     const line = reply.trim()
     const error = line.slice(REPLY_MARK.length)
@@ -141,7 +150,8 @@ function failure(text: string): PromptFailure {
   if (!said) return { message: STOPPED_BY_ERROR, repeats }
   // A rate limit, as T3 Code reads one, may say when to try again, as a quota does.
   const reset = (code === RATE_LIMITED || status === EXHAUSTED) && resetDelay(text)
-  return { message: reset ? `${said}${/[.!?]$/.test(said) ? "" : "."} Try again in ${duration(reset)}.` : said, repeats }
+  const shown = reset ? `${said}${/[.!?]$/.test(said) ? "" : "."} Try again in ${duration(reset)}.` : said
+  return { message: shown, repeats, ...(code === NOT_FOUND && replied ? { resumeWith: GO_ON } : {}) }
 }
 
 /** The quota is used up. `text` is the error, which may say when the quota resets. */
@@ -250,5 +260,7 @@ function stepAfter(log: Database, index: number): Step | undefined {
   const row = log
     .query<{ type: number; payload: Uint8Array | null }, [number, number]>("SELECT step_type AS type, substr(step_payload, 1, ?) AS payload FROM steps WHERE idx > ? ORDER BY idx DESC LIMIT 1")
     .get(MAX_PAYLOAD_BYTES, index)
-  return row ? { type: row.type, payload: row.payload ?? new Uint8Array() } : undefined
+  if (!row) return undefined
+  const replied = log.query<unknown, [number, number]>("SELECT 1 FROM steps WHERE idx > ? AND step_type = ? LIMIT 1").get(index, REPLY_STEP) !== null
+  return { type: row.type, payload: row.payload ?? new Uint8Array(), replied }
 }
