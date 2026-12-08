@@ -555,13 +555,16 @@ export class AcpSession implements AgentSession {
   /**
    * Waits for a turn that goes on after its prompt to end. A request that waits for the user holds the
    * turn with no limit. A stop ends it as stopped once the agent is quiet. Otherwise it ends as completed,
-   * and the flavor's check may find that it failed.
+   * and the flavor's check may find that it failed, or, once in a turn, that it hit an error that may pass.
    */
   private wait(turn: Turn) {
     if (this.turn !== turn || turn.prompting || !turn.after) return
     const stopping = this.stop.pending
     if (!stopping && this.requests.waiting) return turn.after.clear()
-    turn.after.wait(stopping, () => this.conclude(turn, stopping, stopping ? undefined : turn.check?.()))
+    turn.after.wait(stopping, () => {
+      const failure = stopping ? undefined : turn.check?.()
+      if (!this.resumes(turn, failure)) this.conclude(turn, stopping, failure)
+    })
   }
 
   private cancelRequests() {
@@ -588,25 +591,32 @@ export class AcpSession implements AgentSession {
     // The agent answered the latest prompt, so it took the steers before it.
     if (!stopped) this.takeSteers(turn)
     const failure = stopped ? undefined : turn.check?.(stopReason)
-    if (failure?.resumeWith && !turn.resumed && this.live) return this.resume(turn, this.live, { ...failure, resumeWith: failure.resumeWith })
+    if (this.resumes(turn, failure)) return
     const unfinished = UNFINISHED_STOPS[stopReason]
     if (!stopped && !failure && !unfinished && turn.after?.holds()) {
       // The prompt's reply has ended, though its turn goes on.
       for (const event of this.mapper.finish(Date.now())) this.emit(event)
       turn.after.promptAnswered()
-      turn.check = this.watch()
+      turn.check = this.watch(turn.check)
       return this.wait(turn)
     }
     this.conclude(turn, stopped, failure, unfinished)
   }
 
-  /** Shows an error that may pass, in place of the reply that only repeats it, and sends the flavor's prompt so the agent goes on with the turn. */
-  private resume(turn: Turn, live: Live, { message, repeats, resumeWith }: PromptFailure & { readonly resumeWith: string }) {
+  /**
+   * Goes on after an error that may pass, once in a turn: shows it, in place of the reply that only repeats it,
+   * and sends the flavor's prompt so the agent goes on with the turn. Says whether it did.
+   */
+  private resumes(turn: Turn, failure: PromptFailure | undefined): boolean {
+    const live = this.live
+    if (!failure?.resumeWith || turn.resumed || !live) return false
+    const { message, repeats, resumeWith } = failure
     turn.resumed = true
     if (repeats) for (const event of this.mapper.dropText(repeats)) this.emit(event)
     for (const event of this.mapper.finish(Date.now())) this.emit(event)
     this.emit({ kind: "item", item: { type: "notice", id: crypto.randomUUID(), text: `${message}\nComet asked the agent to go on.`, warning: true } })
     void this.prompt(turn, live, resumeWith, [])
+    return true
   }
 
   /** Ends a turn that ran its course, with the failure its check found or the reason it did not finish. */
@@ -618,9 +628,9 @@ export class AcpSession implements AgentSession {
     this.endTurn(turn, { isError: problem !== undefined, stopped })
   }
 
-  /** What the flavor reads now, to check the work the agent does from here on. */
-  private watch(): PromptCheck | undefined {
-    return this.live ? this.flavor.watchPrompt?.(this.live.sessionId) : undefined
+  /** What the flavor reads now, to check the work the agent does from here on. `turn` is the check of the turn so far, if any. */
+  private watch(turn?: PromptCheck): PromptCheck | undefined {
+    return this.live ? this.flavor.watchPrompt?.(this.live.sessionId, turn) : undefined
   }
 
   /**

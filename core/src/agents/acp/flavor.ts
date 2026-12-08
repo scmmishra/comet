@@ -47,10 +47,11 @@ export interface AcpFlavor {
    * Reads what is needed to check, once a turn ends, the work the agent did since. An agent that reports
    * some failures as a normal end gives this, and the check finds them. It is read before each prompt. For
    * an agent with `background` work, it is also read when a prompt answers while that work goes on, and when
-   * a turn ends, for a turn the agent may start next. The check runs unless the turn was stopped. Neither the
-   * read nor the check may throw.
+   * a turn ends, for a turn the agent may start next. `turn` is the check read earlier in the same turn, if
+   * any, so the check can read the whole turn. The check runs unless the turn was stopped. Neither the read
+   * nor the check may throw.
    */
-  watchPrompt?(sessionId: string): PromptCheck | undefined
+  watchPrompt?(sessionId: string, turn?: PromptCheck): PromptCheck | undefined
   /** Set for an agent that may finish a reply and never answer its prompt. A prompt silent for too long then ends. */
   readonly silence?: PromptSilence
   /**

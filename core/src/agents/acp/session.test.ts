@@ -919,6 +919,42 @@ test("checks a held turn's late reply once it ends, and fails it when the check 
   expect(run.last("result")).toMatchObject({ isError: true })
 })
 
+test("a held turn's late reply that hits an error that may pass goes on once, checked against the whole turn", async () => {
+  const passing = { message: "Not found.", resumeWith: "continue" }
+  const first: PromptCheck = () => undefined
+  const turns: (PromptCheck | undefined)[] = []
+  let late = 0
+  const run = start({}, {}, undefined, BACKGROUND, undefined, {
+    watchPrompt: (_id, turn) => {
+      turns.push(turn)
+      return turns.length === 1 ? first : () => (++late === 1 ? passing : undefined)
+    },
+  })
+  run.session.send("Sleep, then tell me")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update(command("t1", "in_progress"))
+  run.agent().update(USAGE)
+  run.agent().endTurn()
+  await until(() => turns.length === 2)
+  // The check of the work after the prompt knows the turn's first check.
+  expect(turns).toEqual([undefined, first])
+  await fakeTime(async () => {
+    run.agent().update(command("t1-update", "completed"))
+    run.agent().update(text("! Not found."))
+    run.agent().update(USAGE)
+    await flush()
+    jest.advanceTimersByTime(SETTLE_MS)
+    await flush()
+  })
+  expect(run.agent().sent("session/prompt")[1]).toEqual({ sessionId: "s1", prompt: [{ type: "text", text: "continue" }] })
+  expect(run.last("notice")).toMatchObject({ text: "Not found.\nComet asked the agent to go on.", warning: true })
+  expect(run.session.busy).toBe(true)
+  run.agent().update(text("Done."))
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+  expect(run.last("result")).toMatchObject({ isError: false })
+})
+
 test("stops a held turn: cancels the command, and ends as stopped once the agent is quiet", async () => {
   const run = await heldTurn()
   await fakeTime(async () => {

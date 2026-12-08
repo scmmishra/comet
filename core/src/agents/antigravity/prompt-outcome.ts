@@ -88,27 +88,36 @@ interface ErrorInfo {
 interface Step {
   readonly type: number
   readonly payload: Uint8Array
-  /** Whether the model replied since the log was noted. */
+  /** Whether the model replied in the turn. */
   readonly replied: boolean
 }
+
+/** Where the turn of each check began in its session's log, so a check made later in that turn reads the turn from there. */
+const turnStarts = new WeakMap<PromptCheck, { readonly sessionId: string; readonly start: number }>()
 
 /**
  * Antigravity ends a prompt that an API error stopped as a normal turn, with the error line as its reply.
  * Its session log ends that turn with an error step. So this notes the log's last step now, before a prompt
  * or before work the agent does after it, and once the turn ends reads the last step added since. A log it
- * cannot read leaves the turn as the agent ended it.
+ * cannot read leaves the turn as the agent ended it. `turn` is the check made earlier in the same turn, if
+ * any, and whether the model replied is read from where it began, as T3 Code reads it.
  *
  * Antigravity answers `refusal` only when its SDK stops for QUOTA_EXHAUSTED, as T3 Code reads it. So a refusal
  * says the quota is used up, with the reset its error step gives, and even when there is no step to read.
  */
-export function watchPrompt(sessionId: string): PromptCheck {
-  const lastStep = watchLog(sessionId, stepAfter)
-  return (stopReason) => {
-    const step = lastStep?.()
+export function watchPrompt(sessionId: string, turn?: PromptCheck): PromptCheck {
+  const log = watchLog(sessionId)
+  const begun = turn && turnStarts.get(turn)
+  // A turn that began before this log was made, such as one whose session started again, does not count.
+  const turnStart = log && begun?.sessionId === sessionId && begun.start <= log.start ? begun.start : log?.start
+  const check: PromptCheck = (stopReason) => {
+    const step = log?.read((db, start) => stepAfter(db, start, turnStart ?? start))
     const text = step?.type === ERROR_STEP ? new TextDecoder().decode(step.payload) : undefined
     if (stopReason === "refusal") return quotaFailure(text ?? "")
     return text === undefined ? undefined : failure(text, step!.replied)
   }
+  if (turnStart !== undefined) turnStarts.set(check, { sessionId, start: turnStart })
+  return check
 }
 
 /**
@@ -116,18 +125,25 @@ export function watchPrompt(sessionId: string): PromptCheck {
  * that is done. A log with no statuses, or one Comet cannot read, says nothing.
  */
 export function watchReply(sessionId: string): () => boolean {
-  const replied = watchLog(sessionId, repliedAfter)
-  return () => replied?.() ?? false
+  const log = watchLog(sessionId)
+  return () => log?.read(repliedAfter) ?? false
 }
 
-/** Notes a session log's last step now. The answer reads the log from that step on. Undefined when the log cannot be read. */
-function watchLog<T>(sessionId: string, read: (log: Database, start: number) => T): (() => T | undefined) | undefined {
+/** A session log, with its last step as it was noted. */
+interface NotedLog {
+  readonly start: number
+  /** Reads the log as it is now, from the noted step on. Undefined when it cannot be read. */
+  read<T>(read: (log: Database, start: number) => T): T | undefined
+}
+
+/** Notes a session log's last step now. Undefined when the log cannot be read. */
+function watchLog(sessionId: string): NotedLog | undefined {
   if (!SESSION_ID.test(sessionId)) return undefined
   const path = sessionLog(sessionId)
   // A session's first prompt may create its log, and then every step is the prompt's.
   const start = existsSync(path) ? readLog(path, lastIndex) : -1
   if (start === undefined) return undefined
-  return () => (existsSync(path) ? readLog(path, (log) => read(log, start)) : undefined)
+  return { start, read: (read) => (existsSync(path) ? readLog(path, (log) => read(log, start)) : undefined) }
 }
 
 /**
@@ -255,12 +271,13 @@ function repliedAfter(log: Database, index: number): boolean {
   return row?.type === REPLY_STEP && row.status === DONE_STATUS
 }
 
-function stepAfter(log: Database, index: number): Step | undefined {
+/** The last step after `index`, and whether the model replied after `turnIndex`. */
+function stepAfter(log: Database, index: number, turnIndex: number): Step | undefined {
   if (!hasSteps(log)) return undefined
   const row = log
     .query<{ type: number; payload: Uint8Array | null }, [number, number]>("SELECT step_type AS type, substr(step_payload, 1, ?) AS payload FROM steps WHERE idx > ? ORDER BY idx DESC LIMIT 1")
     .get(MAX_PAYLOAD_BYTES, index)
   if (!row) return undefined
-  const replied = log.query<unknown, [number, number]>("SELECT 1 FROM steps WHERE idx > ? AND step_type = ? LIMIT 1").get(index, REPLY_STEP) !== null
+  const replied = log.query<unknown, [number, number]>("SELECT 1 FROM steps WHERE idx > ? AND step_type = ? LIMIT 1").get(turnIndex, REPLY_STEP) !== null
   return { type: row.type, payload: row.payload ?? new Uint8Array(), replied }
 }

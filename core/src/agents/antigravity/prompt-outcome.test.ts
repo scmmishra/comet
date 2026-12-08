@@ -140,6 +140,22 @@ test("reads a 404 after the model replied in the turn as passing, worth one prom
   expect(check()?.resumeWith).toBeUndefined()
 })
 
+test("reads a 404 on work after the prompt as passing when the model replied anywhere in the turn, as T3 Code reads the whole turn", () => {
+  const line = "NOT_FOUND (code 404): Requested entity was not found."
+  const id = sessionWith([[REPLY_STEP, plain("an earlier turn's reply")]])
+  const turn = watchPrompt(id)
+  add(id, [[USER_STEP, plain("sleep, then tell me")], [REPLY_STEP, plain("Started it.")]])
+  // The prompt answered while a command runs. The command ends, and the first model call after it fails.
+  const after = watchPrompt(id, turn)
+  add(id, [[ERROR_STEP, errorPayload(line)]])
+  expect(after()).toMatchObject({ message: "Requested entity was not found.", resumeWith: "continue" })
+  // A check with no turn behind it, such as for a turn the agent starts itself, counts from where it began.
+  expect(watchPrompt(id)()).toBeUndefined()
+  const alone = watchPrompt(id)
+  add(id, [[ERROR_STEP, errorPayload(line)]])
+  expect(alone()?.resumeWith).toBeUndefined()
+})
+
 const INFO = { "@type": "type.googleapis.com/google.rpc.ErrorInfo", domain: "cloudcode-pa.googleapis.com", reason: "VALIDATION_REQUIRED" }
 
 /** A 403 that asks for Google's account check, as T3 Code's fixture has it, with its body indented or compact, and the parts a case changes. */
