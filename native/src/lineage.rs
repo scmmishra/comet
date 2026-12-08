@@ -210,7 +210,7 @@ mod tests {
         for words in ["Lineage · 1 running", "Forked from", "Forks", "Try a server-side check", "Subagents", "Find every form", "Read the docs", "Running"] {
             assert!(shown.iter().any(|t| t == words), "{words:?} shows in {shown:?}");
         }
-        let fork = rt.elements().into_iter().filter(|e| e.text.as_deref() == Some("Try a server-side check")).last().unwrap().rect;
+        let fork = rt.elements().into_iter().rfind(|e| e.text.as_deref() == Some("Try a server-side check")).unwrap().rect;
         rt.pointer_down(fork[0] + 4.0, fork[1] + fork[3] / 2.0);
         rt.pointer_up(fork[0] + 4.0, fork[1] + fork[3] / 2.0);
         rt.frame(1.0 / 60.0);
