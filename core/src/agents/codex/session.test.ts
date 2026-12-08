@@ -217,15 +217,16 @@ test("resumes a saved thread", async () => {
   expect(s.sessionIds).toEqual([])
 })
 
-const refuse = (message: string, code?: number) => () => {
-  throw new RpcError(message, code)
+const refuse = (message: string, code?: number, detail?: string) => () => {
+  throw new RpcError(message, code, detail)
 }
 
 test("a thread Codex no longer has is dropped, and the next message starts a new one", async () => {
   let lost = 0
   const s = setup({ resume: THREAD, onSessionLost: () => void lost++ })
   // What Codex 0.169 answers for a thread that does not exist.
-  s.codex.answer("thread/resume", refuse(`no rollout found for thread id ${THREAD}`, -32600))
+  // Detail Codex may add in the error's data does not hide the exact answer.
+  s.codex.answer("thread/resume", refuse(`no rollout found for thread id ${THREAD}`, -32600, "rollout file missing"))
   s.session.send("Hello")
   await until(() => !s.session.busy)
   expect(s.items().filter((found) => found.type === "error")).toEqual([expect.objectContaining({ message: "Codex could not find the earlier conversation. Your next message starts a new conversation in this tab." })])

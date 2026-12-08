@@ -2,7 +2,7 @@ import { memoryTransport } from "../../test-support"
 import type { Transport } from "../json-rpc"
 import type { CodexModel } from "./protocol"
 
-type Message = { readonly id?: number | string; readonly method?: string; readonly params?: any; readonly result?: any; readonly error?: { readonly code?: number; readonly message: string } }
+type Message = { readonly id?: number | string; readonly method?: string; readonly params?: any; readonly result?: any; readonly error?: { readonly code?: number; readonly message: string; readonly data?: unknown } }
 type Answer = (params: any) => unknown
 
 const model = (id: string, displayName: string, extra: Partial<CodexModel> = {}): CodexModel => ({
@@ -46,7 +46,8 @@ export function fakeAppServer() {
         .then(() => answer(message.params))
         .then(
           (result) => say({ id: message.id, result }),
-          (error: Error & { code?: number }) => say({ id: message.id, error: { ...(error.code === undefined ? {} : { code: error.code }), message: error.message } }),
+          (error: Error & { code?: number; reason?: string; detail?: string }) =>
+            say({ id: message.id, error: { ...(error.code === undefined ? {} : { code: error.code }), message: error.reason ?? error.message, ...(error.detail ? { data: error.detail } : {}) } }),
         )
     })
     current = { say, hangUp }

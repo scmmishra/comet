@@ -748,7 +748,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
 }
 
 /** Whether a resume failed because Codex has no such thread. Only its exact answer counts, since a match drops the thread. */
-const threadGone = (error: unknown, threadId: string) => error instanceof RpcError && error.code === INVALID_REQUEST && error.message === `no rollout found for thread id ${threadId}`
+const threadGone = (error: unknown, threadId: string) => error instanceof RpcError && error.code === INVALID_REQUEST && error.reason === `no rollout found for thread id ${threadId}`
 
 /** Whether an item answers the user. Codex marks the messages it writes before a tool call as commentary. */
 const answers = (item: CodexItem) => item.type === "agentMessage" && item.phase !== "commentary" && item.text.trim() !== ""

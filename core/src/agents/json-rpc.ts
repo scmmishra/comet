@@ -26,7 +26,7 @@ export class RpcError extends Error {
   constructor(
     message: string,
     readonly code?: number,
-    detail?: string,
+    readonly detail?: string,
   ) {
     super(detail && !message.includes(detail) ? `${message}\n\n${detail}` : message)
     this.reason = message
