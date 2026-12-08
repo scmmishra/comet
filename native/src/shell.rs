@@ -116,6 +116,7 @@ pub struct Comet {
     pub minimap: crate::minimap::Minimap,
     pub plugins: crate::plugins::Plugins,
     pub settings: crate::settings::SettingsUi,
+    pub notifier: crate::notifications::Notifier,
     /// Whether ⌘ is held, so the new tab button opens its tab next to the active one.
     cmd_held: bool,
     pub tab_bar: crate::tab_bar::TabBar,
@@ -278,6 +279,9 @@ impl Comet {
                     if matches!(item, crate::protocol::ThreadItem::Result { .. }) {
                         self.pane_stale(&tab_id);
                     }
+                }
+                if let Some(tab) = self.workspace.tab(&tab_id) {
+                    self.notifier.event(tab, self.threads.get(&tab_id), &event);
                 }
                 self.changing_field(&tab_id, |s| s.threads.apply(&tab_id, event));
             }
@@ -561,6 +565,7 @@ impl Comet {
     /// Coming back to the window is when files and usage most likely changed outside Comet. Plugins hear of
     /// both gaining and losing focus, so they can pause work while Comet is in the background.
     fn window_focus(&mut self, focused: bool) {
+        self.notifier.focused = focused;
         self.terminals_window_focus(focused);
         if self.status == CoreState::Ready {
             self.tell(ClientMessage::WindowFocus { focused });

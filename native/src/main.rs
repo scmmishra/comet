@@ -130,6 +130,7 @@ fn main() {
         comet.window_frame = frame;
         comet.account = account;
         // A Comet run from the repo opens the folder `COMET_DIR` names, as `COMET_DIR=<folder> mise run dev` does.
+        comet.notifier = notifications::Notifier::new(!headless);
         if let Some(dir) = opening::folder_from_env() {
             comet.open_asked(dir, None);
         }
@@ -170,6 +171,7 @@ fn main() {
         core.start(move |event| handle.update_if(move |s: &mut Comet, tx| s.receive_if(event, tx)));
         core.stop_at_quit();
     }
+        notifications::on_click(app.handle());
     // Rune ends the process when the app quits, so code after this line does not run.
     app.run();
 }

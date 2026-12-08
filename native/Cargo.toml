@@ -11,6 +11,8 @@ publish = false
 rune = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0", default-features = false, features = ["accessibility", "dbus", "hunspell", "metal-backend", "native-file-dialog", "ogg-audio", "png", "svg", "wayland-csd-title"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0", features = ["markdown", "mermaid"] }
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
+# System notifications: UNUserNotificationCenter, which posts only from a bundled Comet.app.
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
 # rune-kit's Markdown parser, to find the code a reply names files in. It stays on the version and the features
 # rune-kit has it with, so check it when Rune moves.
 pulldown-cmark = { version = "0.13", default-features = false }

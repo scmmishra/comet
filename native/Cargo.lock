@@ -656,6 +656,7 @@ dependencies = [
  "pulldown-cmark",
  "rune",
  "rune-kit",
+ "rune-notify",
  "rune-theme-opencode",
  "serde",
  "serde_json",
@@ -3128,6 +3129,22 @@ dependencies = [
 name = "rune-motion"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=22c732ed89a68805a00ee3542e1dd9cab2f694c0#22c732ed89a68805a00ee3542e1dd9cab2f694c0"
+
+[[package]]
+name = "rune-notify"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=22c732ed89a68805a00ee3542e1dd9cab2f694c0#22c732ed89a68805a00ee3542e1dd9cab2f694c0"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "block2 0.6.2",
+ "futures-lite",
+ "objc2 0.6.5",
+ "windows",
+ "windows-core",
+ "windows-registry",
+ "zbus",
+]
 
 [[package]]
 name = "rune-spell"
