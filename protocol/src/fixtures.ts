@@ -59,6 +59,7 @@ export const CORE_MESSAGES = [
   },
   { type: "tab.reopened", tab: TABS[1]!, index: 0 },
   { type: "tab.title", tabId: "tab-2", title: "Support conversation" },
+  { type: "tab.mode", tabId: "tab-2", permissionMode: "acceptEdits" },
   { type: "thread.session", tabId: "tab-1", sessionId: "s1", agent: "claude" },
   { type: "thread.session", tabId: "tab-2" },
   { type: "thread.forked", tabId: "tab-1", agent: "claude", threadId: "s2", title: "Fix the login form (fork)" },

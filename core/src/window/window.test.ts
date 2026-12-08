@@ -462,6 +462,14 @@ test("a session the agent renamed itself names its tab, without a rename back to
   expect(claude.calls).toEqual(["send /rename Probe title"])
 })
 
+test("a session whose agent changed its own mode tells the app the tab's new mode", async () => {
+  const project = tempFolder("agents")
+  const { window, sent, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
+  await send(window, "a", "Plan it")
+  claude.sessions.at(-1)!.options.onModeChanged!("acceptEdits")
+  expect(sent).toContainEqual({ type: "tab.mode", tabId: "a", permissionMode: "acceptEdits" })
+})
+
 test("forks a thread under the tab's name, from a message when given, and answers with the copy", async () => {
   const project = tempFolder("agents")
   const { window, claude } = openWithAgents({ tabs: [{ ...tab("a", project), title: "Fix the login form" }], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })

@@ -1193,6 +1193,8 @@ export type CoreMessage =
   | { readonly type: "review.show"; readonly tabId: string; readonly scope: ReviewScope; readonly path?: string }
   /** A tab's new name, from a plugin's thread or a rename. */
   | { readonly type: "tab.title"; readonly tabId: string; readonly title: string }
+  /** A tab's new permission mode, which its agent switched to by itself. The app sets it as if the user had picked it. */
+  | { readonly type: "tab.mode"; readonly tabId: string; readonly permissionMode: PermissionMode }
   /**
    * The session a tab's thread runs in, and the agent it runs on. Both are absent until the thread's first
    * message starts one. A started thread keeps its agent, so the app sets the tab's agent to it.

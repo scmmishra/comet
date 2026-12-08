@@ -935,6 +935,9 @@ pub enum CoreMessage {
         tab_id: String,
         title: String,
     },
+    /// A tab's new permission mode, which its agent switched to by itself.
+    #[serde(rename = "tab.mode", rename_all = "camelCase")]
+    TabMode { tab_id: String, permission_mode: String },
     /// The session a tab's thread runs in, and the agent it runs on. Both are absent until the thread's first message starts one.
     #[serde(rename = "thread.session", rename_all = "camelCase")]
     ThreadSession {

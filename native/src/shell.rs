@@ -248,6 +248,8 @@ impl Comet {
             CoreMessage::Tabs { tabs, active } => result = self.restore_tabs(tabs, active),
             CoreMessage::TabReopened { tab, index } => self.edit(|w| w.reopened(tab, index)),
             CoreMessage::TabTitle { tab_id, title } => self.edit(|w| w.name_tab(&tab_id, &title)),
+            // The tab takes the mode as if the user had picked it. The core finds the session in it already.
+            CoreMessage::TabMode { tab_id, permission_mode } => self.edit(|w| w.change_tab(&tab_id, |t| t.permission_mode = permission_mode)),
             CoreMessage::ThreadSession { tab_id, session_id, agent } => {
                 if session_id.is_some() {
                     self.worktrees.settled(&tab_id);
@@ -863,6 +865,16 @@ mod tests {
         rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::SessionHistory { tab_id: "a".into(), items: vec![], context: None }), tx));
         rt.frame(1.0);
         assert!(rt.find("project-switcher").is_none(), "a started thread keeps its project");
+    }
+
+    #[test]
+    fn a_tab_takes_the_mode_its_agent_switched_to_and_saves_it() {
+        let mut rt = runtime(vec![tab("a", "First")], "a");
+        let _ = rt.state.sent();
+        rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::TabMode { tab_id: "a".into(), permission_mode: "acceptEdits".into() }), tx));
+        assert_eq!(rt.state.workspace.tabs[0].permission_mode, "acceptEdits");
+        let saved = rt.state.sent().into_iter().find(|m| m["type"] == "tabs.save").expect("the tab is saved");
+        assert_eq!(saved["tabs"][0]["permissionMode"], "acceptEdits");
     }
 
     #[test]

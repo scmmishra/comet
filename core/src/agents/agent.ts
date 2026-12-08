@@ -1,4 +1,4 @@
-import type { AgentFeature, AgentId, AgentInfo, ContextReading, ImageAttachment, McpServer, PermissionAnswer, QueuedMessage, RunSettings, Skill, ThreadEvent, ThreadItem, ThreadSummary } from "@comet/protocol"
+import type { AgentFeature, AgentId, AgentInfo, ContextReading, ImageAttachment, McpServer, PermissionAnswer, PermissionMode, QueuedMessage, RunSettings, Skill, ThreadEvent, ThreadItem, ThreadSummary } from "@comet/protocol"
 
 /**
  * What Comet needs from a coding agent, such as Claude Code or Codex. An agent runs conversations, keeps
@@ -103,6 +103,8 @@ export interface SessionOptions {
   readonly onSessionLost?: () => void
   /** Called when the agent renames the session itself, such as from a `/rename` in a message. The agent has already saved the title. */
   readonly onRenamed?: (title: string) => void
+  /** Called when the agent switched the session to another of Comet's permission modes by itself. */
+  readonly onModeChanged?: (mode: PermissionMode) => void
   /** Called when the agent moved its session into another folder with a tool of its own, such as a worktree it entered. */
   readonly onMoved?: (dir: string) => void
   /**

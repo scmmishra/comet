@@ -1,4 +1,4 @@
-import { isSlashCommand, DEFAULT_MODEL, type ImageAttachment, type PermissionAnswer, type RunSettings } from "@comet/protocol"
+import { isSlashCommand, DEFAULT_MODEL, PERMISSION_MODES, type ImageAttachment, type PermissionAnswer, type RunSettings } from "@comet/protocol"
 import { SERVER_NAME } from "../../tools/mcp"
 import type { AgentSession, Emit, SessionOptions, ToolServer } from "../agent"
 import { RpcError } from "../json-rpc"
@@ -356,10 +356,21 @@ export class AcpSession implements AgentSession {
     if (name) this.emit({ kind: "init", model: name })
   }
 
+  /**
+   * The agent switched its mode by itself. The tab takes Comet's mode that maps to it. A mode Comet does not
+   * offer leaves the tab's, which the next change of settings puts back.
+   */
+  private modeChanged(modeId: string) {
+    if (!this.live) return
+    this.live.mode = modeId
+    if (this.flavor.modeId(this.settings.permissionMode) === modeId) return
+    const mode = PERMISSION_MODES.find((mode) => this.flavor.modeId(mode) === modeId)
+    if (mode) this.options.onModeChanged?.(mode)
+  }
+
   private update = ({ update }: SessionNotification) => {
     if (update.sessionUpdate === "config_option_update") return this.take(update.configOptions)
-    // The agent may switch its mode by itself. The next change of settings then puts the tab's mode back.
-    if (update.sessionUpdate === "current_mode_update") return void (this.live && (this.live.mode = update.currentModeId))
+    if (update.sessionUpdate === "current_mode_update") return this.modeChanged(update.currentModeId)
     if (!this.turn && this.flavor.background && opensTurn(update)) this.selfStart()
     const events = this.mapper.map(update, Date.now())
     for (const event of events) this.emit(event)

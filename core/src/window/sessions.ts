@@ -525,6 +525,8 @@ export class Sessions {
       onSessionLost: () => saveSession({ sessionId: undefined, rewind: undefined }),
       // The app names the tab and saves it, as after a rename from Comet. A parked thread's tab shows another thread.
       onRenamed: (title) => current() && this.hooks.broadcast({ type: "tab.title", tabId: tab.id, title }),
+      // The app sets the tab's mode and saves it, as if the user had picked it.
+      onModeChanged: (permissionMode) => current() && this.hooks.broadcast({ type: "tab.mode", tabId: tab.id, permissionMode }),
       ...(movable(agent, key) ? { onMoved: (dir: string) => void (current() && this.askMove(tab.id, created, dir)) } : {}),
       onUnsent: (messages) => {
         // Another tab may show a thread that was parked here.

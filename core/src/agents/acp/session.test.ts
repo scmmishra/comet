@@ -126,13 +126,30 @@ test("changes the mode and model of a running session, and leaves the agent's de
   expect(run.agent().sent("session/set_config_option").at(-1)).toEqual({ sessionId: "s1", configId: "thinking", value: "low" })
 })
 
-test("follows a mode the agent switches to by itself, so the next change of settings puts the tab's mode back", async () => {
-  const run = start()
+test("tells the tab a mode the agent switches to by itself, as Comet's mode that maps to it", async () => {
+  const modes: string[] = []
+  const run = start({ onModeChanged: (mode) => void modes.push(mode) })
   run.session.send("Hello")
   await until(() => run.agent().sent("session/prompt").length === 1)
-  expect(run.agent().sent("session/set_mode")).toEqual([{ sessionId: "s1", modeId: "never-ask" }])
+  run.agent().update({ sessionUpdate: "current_mode_update", currentModeId: "never-ask" })
+  await flush()
+  expect(modes).toEqual([])
   run.agent().update({ sessionUpdate: "current_mode_update", currentModeId: "default" })
   await flush()
+  expect(modes).toEqual(["default"])
+  // The tab takes the mode, so its next settings set nothing.
+  await run.session.configure({ ...SETTINGS, permissionMode: "default" })
+  expect(run.agent().sent("session/set_mode")).toEqual([{ sessionId: "s1", modeId: "never-ask" }])
+})
+
+test("keeps the tab's mode when the agent switches to a mode Comet does not offer, and puts it back on the next change of settings", async () => {
+  const modes: string[] = []
+  const run = start({ onModeChanged: (mode) => void modes.push(mode) })
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update({ sessionUpdate: "current_mode_update", currentModeId: "plan" })
+  await flush()
+  expect(modes).toEqual([])
   await run.session.configure({ ...SETTINGS, effort: "high" })
   expect(run.agent().sent("session/set_mode")).toEqual([
     { sessionId: "s1", modeId: "never-ask" },
