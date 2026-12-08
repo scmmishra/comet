@@ -71,3 +71,14 @@ test("asks Codex to stop waiting when the user stops the sign-in, or when it tim
   await expect(slow.run()).rejects.toThrow("ChatGPT sign-in timed out. Start sign-in again.")
   await until(() => slow.codex.sent("account/login/cancel").length === 1)
 })
+
+test("ends the sign-in when Codex's app-server ends, without starting another to cancel it", async () => {
+  const { codex, opened, run } = signIn()
+  const waiting = run()
+  await until(() => opened.length === 1)
+  codex.hangUp()
+  await expect(waiting).rejects.toThrow()
+  await Bun.sleep(5)
+  expect(codex.launches).toBe(1)
+  expect(codex.sent("account/login/cancel")).toEqual([])
+})

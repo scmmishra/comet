@@ -46,7 +46,8 @@ export interface SignInOptions {
 /**
  * Signs the user in to Codex with their ChatGPT account, after T3 Code. Codex serves the page's callback on
  * this Mac and saves the login itself, so Comet opens the page and waits for Codex to say the sign-in ended.
- * A sign-in the user stops, or that times out, asks Codex to stop waiting.
+ * A sign-in the user stops, or that times out, asks Codex to stop waiting. One whose app-server ends fails at
+ * once, since that app-server served the callback.
  */
 export async function signInWithChatGpt(server: AppServer, options: SignInOptions) {
   // Codex may say the sign-in ended before Comet reads its answer to the start, so Comet listens first.
@@ -59,24 +60,30 @@ export async function signInWithChatGpt(server: AppServer, options: SignInOption
   let waiting: string | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    const started = await server.request<LoginStarted>("account/login/start", { type: "chatgpt" })
-    if (!("authUrl" in started) || !WEB_PAGE.test(started.authUrl)) throw new Error("Codex gave no sign-in page Comet can open. Start sign-in again.")
-    const { loginId, authUrl } = started
-    waiting = loginId
-    options.open(authUrl)
-    const completed = new Promise<LoginCompleted>((resolve) => {
-      heard = () => {
-        const one = ended.get(loginId)
-        if (one) resolve(one)
-      }
-      heard()
+    await server.whileRunning(async () => {
+      const started = await server.request<LoginStarted>("account/login/start", { type: "chatgpt" })
+      if (!("authUrl" in started) || !WEB_PAGE.test(started.authUrl)) throw new Error("Codex gave no sign-in page Comet can open. Start sign-in again.")
+      const { loginId, authUrl } = started
+      waiting = loginId
+      options.open(authUrl)
+      const completed = new Promise<LoginCompleted>((resolve) => {
+        heard = () => {
+          const one = ended.get(loginId)
+          if (one) resolve(one)
+        }
+        heard()
+      })
+      const timedOut = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("ChatGPT sign-in timed out. Start sign-in again.")), options.timeoutMs ?? SIGN_IN_TIMEOUT_MS)
+      })
+      const { success, error } = await Promise.race([completed, timedOut, whenAborted(options.signal)])
+      waiting = undefined
+      if (!success) throw new Error(`Codex could not sign you in to ChatGPT${error ? `: ${error.replace(/\.$/, "")}` : ""}. Start sign-in again.`)
     })
-    const timedOut = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("ChatGPT sign-in timed out. Start sign-in again.")), options.timeoutMs ?? SIGN_IN_TIMEOUT_MS)
-    })
-    const { success, error } = await Promise.race([completed, timedOut, whenAborted(options.signal)])
-    waiting = undefined
-    if (!success) throw new Error(`Codex could not sign you in to ChatGPT${error ? `: ${error.replace(/\.$/, "")}` : ""}. Start sign-in again.`)
+  } catch (error) {
+    // An app-server that ended has no sign-in left to cancel.
+    if (!server.running) waiting = undefined
+    throw error
   } finally {
     clearTimeout(timer)
     stopListening()

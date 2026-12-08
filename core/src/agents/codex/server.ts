@@ -62,6 +62,13 @@ export interface ThreadOwner {
 
 type Listener = (params: never) => void
 
+/** A running app-server: its connection, its version, and what fails with its error once its process ends. */
+interface Connection {
+  readonly rpc: JsonRpc
+  readonly version?: string
+  readonly ended: Promise<never>
+}
+
 /**
  * One Codex app-server, shared by Comet's Codex sessions, its thread list and its settings. It starts on
  * the first request. Codex keeps many threads in one process, so the server sends each thread's messages
@@ -69,7 +76,7 @@ type Listener = (params: never) => void
  * starts a new process.
  */
 export class AppServer {
-  private connection?: Promise<{ readonly rpc: JsonRpc; readonly version?: string }>
+  private connection?: Promise<Connection>
   private rpc?: JsonRpc
   private readonly owners = new Map<string, ThreadOwner>()
   private readonly listeners = new Map<string, Set<Listener>>()
@@ -151,7 +158,21 @@ export class AppServer {
     return (await this.connect()).version
   }
 
-  /** Sends a thread's notifications and requests to `owner`, until the returned function releases it. */
+  /** Whether an app-server process runs now. */
+  get running() {
+    return this.rpc !== undefined
+  }
+
+  /**
+   * Runs `work` on the app-server, such as a sign-in that waits for a notification. It fails with the
+   * app-server's error if the process ends first, since nothing would answer it then.
+   */
+  async whileRunning<T>(work: () => Promise<T>): Promise<T> {
+    const { ended } = await this.connect()
+    return Promise.race([work(), ended])
+  }
+
+    /** Sends a thread's notifications and requests to `owner`, until the returned function releases it. */
   own(threadId: string, owner: ThreadOwner): () => void {
     this.owners.set(threadId, owner)
     return () => this.owners.get(threadId) === owner && this.owners.delete(threadId)
@@ -178,20 +199,26 @@ export class AppServer {
     return this.connection
   }
 
-  private async open() {
+  private async open(): Promise<Connection> {
+    const ended = Promise.withResolvers<never>()
+    // Nothing may wait on it, and its failure is not an error then.
+    ended.promise.catch(() => undefined)
     const rpc = new JsonRpc(
       this.launch(),
       {
         notification: (method, params) => this.route(method, params as ThreadParams),
         request: (method, params, id) => this.answer(method, params as ThreadParams, id),
-        closed: (error) => this.lost(rpc, error),
+        closed: (error) => {
+          ended.reject(error)
+          this.lost(rpc, error)
+        },
       },
       { versioned: false },
     )
     this.rpc = rpc
     const { userAgent } = await this.greet(rpc)
     rpc.notify("initialized")
-    return { rpc, version: installedVersion(userAgent) }
+    return { rpc, version: installedVersion(userAgent), ended: ended.promise }
   }
 
   /**
