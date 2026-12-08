@@ -15,14 +15,31 @@ export const METHOD_NOT_FOUND = -32601
 /** JSON-RPC's code for an error inside a handler. */
 const INTERNAL_ERROR = -32603
 
-/** An error that answers a request: one a peer sent back, or one a handler throws to pick the code of its answer. */
+/**
+ * An error that answers a request: one a peer sent back, or one a handler throws to pick the code of its
+ * answer. Its message adds the reason the peer gave in the error's data. `reason` keeps the peer's own
+ * message, which a check that matches an exact answer reads.
+ */
 export class RpcError extends Error {
+  readonly reason: string
+
   constructor(
     message: string,
     readonly code?: number,
+    detail?: string,
   ) {
-    super(message)
+    super(detail && !message.includes(detail) ? `${message}\n\n${detail}` : message)
+    this.reason = message
   }
+}
+
+/**
+ * The reason behind an error's generic message, after T3 Code. JSON-RPC leaves `data` open, and ACP agents
+ * put the reason there as a string or as `details`.
+ */
+function errorDetail(data: unknown): string | undefined {
+  const detail = data && typeof data === "object" && "details" in data ? data.details : data
+  return typeof detail === "string" ? detail.trim() || undefined : undefined
 }
 
 type Message = { readonly id?: RequestId; readonly method?: string; readonly params?: unknown; readonly result?: unknown; readonly error?: { readonly code?: number; readonly message?: string; readonly data?: unknown } }
@@ -122,7 +139,7 @@ export class JsonRpc {
     const waiting = message.id === undefined ? undefined : this.waiting.get(message.id)
     if (!waiting) return
     this.waiting.delete(message.id!)
-    if (message.error) waiting.reject(new RpcError(message.error.message ?? "The agent answered with an error.", message.error.code))
+    if (message.error) waiting.reject(new RpcError(message.error.message ?? "The agent answered with an error.", message.error.code, errorDetail(message.error.data)))
     else waiting.resolve(message.result)
   }
 

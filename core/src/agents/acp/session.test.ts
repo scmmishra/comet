@@ -40,7 +40,7 @@ function start(options: Partial<SessionOptions> = {}, handlers: Parameters<typeo
       return SIGN_IN_TO_SEND
     },
     learn: (found, opened) => void learned.push({ options: found, opened }),
-    sessionGone: (error, sessionId) => error.code === -32002 && error.message === `Session not found: ${sessionId}`,
+    sessionGone: (error, sessionId) => error.code === -32002 && error.reason === `Session not found: ${sessionId}`,
     ...(check ? { watchPrompt: () => check } : {}),
     ...(background ? { background } : {}),
     ...(silence ? { silence } : {}),
@@ -369,6 +369,15 @@ test("ends only the tool calls the agent never started when its prompt fails wit
   expect(tool("t1")).not.toHaveProperty("result")
   expect(tool("t2")).toMatchObject({ result: unfinishedResult("failed") })
   expect(run.last("error")?.message).toBe("Internal error")
+})
+
+test("shows the reason the agent puts in its error's data", async () => {
+  const run = start()
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().failTurn("Internal error", -32603, { details: "The model is overloaded." })
+  await until(() => !run.session.busy)
+  expect(run.last("error")?.message).toBe("Internal error\n\nThe model is overloaded.")
 })
 
 test("fails a turn the flavor's check finds failed, in place of the reply that only repeats the error", async () => {

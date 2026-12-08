@@ -68,7 +68,7 @@ export function antigravityFlavor(host: AgentHost, models: ModelCache): AcpFlavo
     isQuestion: (request) => request.toolCall.toolCallId.startsWith(QUESTION_PREFIX),
     isCometTool: (request) => isCometTool(request.toolCall),
     // agy 1.5.20 answers a load this way. Its answer to a resume reads the same for a log it cannot read.
-    sessionGone: (error, sessionId) => error.code === SESSION_NOT_FOUND && error.message === `Session not found: ${sessionId}`,
+    sessionGone: (error, sessionId) => error.code === SESSION_NOT_FOUND && error.reason === `Session not found: ${sessionId}`,
     needsSignIn: (line) => signInLink(line) !== undefined,
     watchPrompt,
     silence: { limitMs: SILENCE_LIMIT_MS, watchReply },

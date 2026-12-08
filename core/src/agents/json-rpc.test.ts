@@ -24,6 +24,25 @@ test("answers a request with the peer's result, and fails it with the peer's err
   expect(error).toMatchObject({ message: "No such thread", code: -32600 })
 })
 
+test("adds the reason a peer puts in its error's data to the message, and keeps the peer's own message apart", async () => {
+  const { transport, say } = peer()
+  const rpc = new JsonRpc(transport, noHandlers, { versioned: true })
+  let id = 0
+  const failed = async (data: unknown, message = "Internal error") => {
+    const answer = rpc.request("authenticate")
+    say({ jsonrpc: "2.0", id: ++id, error: { code: -32603, message, data } })
+    const error = (await answer.catch((caught) => caught)) as RpcError
+    return [error.message, error.reason]
+  }
+  expect(await failed("Missing API key.")).toEqual(["Internal error\n\nMissing API key.", "Internal error"])
+  expect(await failed({ details: " Missing API key. " })).toEqual(["Internal error\n\nMissing API key.", "Internal error"])
+  expect(await failed({ code: 7 })).toEqual(["Internal error", "Internal error"])
+  expect(await failed({ details: 7 })).toEqual(["Internal error", "Internal error"])
+  expect(await failed("  ")).toEqual(["Internal error", "Internal error"])
+  // A reason the message already says is not said twice.
+  expect(await failed("Missing API key.", "Failed: Missing API key.")).toEqual(["Failed: Missing API key.", "Failed: Missing API key."])
+})
+
 test("marks each message with the JSON-RPC version only for a peer that needs it", () => {
   const { transport, written } = peer()
   const rpc = new JsonRpc(transport, noHandlers, { versioned: true })

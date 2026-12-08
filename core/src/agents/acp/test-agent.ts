@@ -33,7 +33,7 @@ export function fakeAcpAgent(handlers: Record<string, Handler> = {}) {
   let nextId = 1
   const waiting = new Map<number | string, (result: unknown) => void>()
   let endPrompt: ((stopReason: string) => void) | undefined
-  let failPrompt: ((error: { code: number; message: string }) => void) | undefined
+  let failPrompt: ((error: { code: number; message: string; data?: unknown }) => void) | undefined
   let options = FAKE_OPTIONS
 
   const { transport, say, hangUp } = memoryTransport((line) => {
@@ -68,7 +68,8 @@ export function fakeAcpAgent(handlers: Record<string, Handler> = {}) {
       .then(() => (handler ? handler(message.params) : null))
       .then(
         (result) => say({ jsonrpc: "2.0", id: message.id, result: result ?? null }),
-        (error: { code?: number; message?: string }) => say({ jsonrpc: "2.0", id: message.id, error: { code: error.code ?? -32603, message: error.message ?? "failed" } }),
+        (error: { code?: number; message?: string; data?: unknown }) =>
+          say({ jsonrpc: "2.0", id: message.id, error: { code: error.code ?? -32603, message: error.message ?? "failed", ...(error.data === undefined ? {} : { data: error.data }) } }),
       )
   }
 
@@ -106,7 +107,7 @@ export function fakeAcpAgent(handlers: Record<string, Handler> = {}) {
     /** Ends the running prompt's turn. */
     endTurn: (stopReason = "end_turn") => endPrompt?.(stopReason),
     /** Answers the running prompt with an RPC error, as an agent that is still alive does. */
-    failTurn: (message = "Prompt failed", code = -32603) => failPrompt?.({ code, message }),
+    failTurn: (message = "Prompt failed", code = -32603, data?: unknown) => failPrompt?.({ code, message, data }),
     /** Ends the process with `code`, after printing `text` on stderr. */
     die(text = "", code = 1) {
       stderr = text

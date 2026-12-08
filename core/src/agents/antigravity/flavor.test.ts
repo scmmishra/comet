@@ -32,6 +32,8 @@ test("knows a session is gone by the agent's exact answer, for that session", ()
   expect(gone("Session not found: s10", -32002)).toBe(false)
   expect(gone("Session not found: s1", -32603)).toBe(false)
   expect(gone("Failed to read session s1; retry, or load it with session/load", -32603)).toBe(false)
+  // A reason the agent adds in the error's data does not hide its answer.
+  expect(flavor.sessionGone?.(new RpcError("Session not found: s1", -32002, "No such file."), "s1")).toBe(true)
 })
 
 test("reads a permission request whose call id marks an interaction as a question", () => {
