@@ -469,6 +469,7 @@ export class AcpSession implements AgentSession {
     const endsReply = this.flavor.background?.endsReply(update)
     if (endsReply && !turn.prompting) this.mapper.endReply()
     if (turn.steers.length) {
+      if (endsReply && !turn.steersDue) this.lowerSteers(turn)
       if (endsReply) this.steersDue(turn)
       else if (isOutput(update) && turn.steersDue) this.takeSteers(turn)
     }
@@ -480,6 +481,16 @@ export class AcpSession implements AgentSession {
   private steersDue(turn: Turn) {
     turn.steersDue = true
     this.mapper.endReply()
+  }
+
+  /**
+   * Moves the waiting steers below what the reply that just ended showed after they were sent, such as a tool
+   * call. agy finishes that reply before it takes them, so T3 Code orders a steer after it. The thread keeps an
+   * item where it first came, so each steer leaves it and comes back at its end.
+   */
+  private lowerSteers(turn: Turn) {
+    this.emit({ kind: "items.remove", ids: turn.steers.map((item) => item.id) })
+    for (const item of turn.steers) this.emit({ kind: "item", item })
   }
 
   /** The agent took the waiting steers, so they no longer show as waiting. */

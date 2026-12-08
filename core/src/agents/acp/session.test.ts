@@ -1388,6 +1388,36 @@ test("steers a message into a running prompt: the first prompt's answer does not
   expect(run.agent().sent("session/cancel")).toEqual([])
 })
 
+test("a steer sent while a reply runs a tool call moves below that reply once it ends, as T3 Code orders it", async () => {
+  const run = start({}, {}, undefined, BACKGROUND)
+  run.session.send("Fix the build")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update(text("Looking."))
+  await until(() => run.items().some((item) => item.type === "text"))
+  run.session.steer!("Also add a test")
+  await until(() => run.agent().sent("session/prompt").length === 2)
+  // The reply under way goes on with a call, then ends.
+  run.agent().update(command("t1", "in_progress"))
+  run.agent().update(command("t1-update", "completed"))
+  run.agent().update(USAGE)
+  await flush()
+  const order = () => [...new Map(run.items().map((item) => [item.id, item])).values()]
+  // The app keeps an item where it first came, so the steer moves by leaving and coming back.
+  const shown: string[] = []
+  for (const event of run.events) {
+    if (event.kind === "items.remove") for (const id of event.ids) shown.splice(shown.indexOf(id), 1)
+    if (event.kind === "item" && !shown.includes(event.item.id)) shown.push(event.item.id)
+  }
+  const types = (ids: readonly string[]) => ids.map((id) => order().find((item) => item.id === id)!.type)
+  expect(types(shown)).toEqual(["user", "text", "tool", "user"])
+  expect(userMessages(run.items())[1]?.waiting).toBe(true)
+  run.agent().endTurn("end_turn", 0)
+  run.agent().update(text("Added one."))
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+  expect((await run.threads.history("/repo", "s1")).map((item) => (item.type === "text" ? item.text : item.type))).toEqual(["user", "Looking.", "tool", "user", "Added one.", "result"])
+})
+
 test("steers into a turn held by a background command: the command keeps running, and holds the turn past the steer's answer", async () => {
   const run = await heldTurn()
   await fakeTime(async () => {
