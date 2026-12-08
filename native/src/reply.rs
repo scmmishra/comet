@@ -355,7 +355,7 @@ pub fn interactive(markdown: Markdown, tab: &str, id: &str, folder: Option<&str>
                 .label("Copy code")
                 .on_press_tx(move |s: &mut Comet, tx: &mut Tx| {
                     tx.copy(source.clone());
-                    s.copied = Some((copy_key.clone(), std::time::Instant::now()));
+                    s.copied.copy(&copy_key, tx);
                 })
                 .child(text(if done { "Copied" } else { "Copy" }).font(theme::text(11.0)).color(if done { text_base } else { ink }))
                 .group_color(text_base);

@@ -782,7 +782,7 @@ fn image_view(s: &Comet, path: &str, shown: &ShownFile, k: &Kit) -> El {
 /// the file's text as written: a single newline joins lines, as Markdown means it to.
 fn preview(s: &Comet, tab: &TabInfo, path: &str, shown: &ShownFile, k: &Kit) -> El {
     let id = format!("preview-{}-{path}", tab.id);
-    let copied = s.copied.as_ref().map(|(key, _)| key.as_str());
+    let copied = s.copied.key();
     let document = rune_kit::Markdown::new(shown.file.text.as_deref().unwrap_or("")).scroll_wide(true);
     // A link's path starts from the file's own folder.
     let folder = path.rsplit_once('/').map(|(folder, _)| folder);

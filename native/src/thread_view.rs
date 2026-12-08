@@ -9,7 +9,7 @@ use crate::theme;
 use crate::cards::Lane;
 use crate::threads::Thread;
 use rune::{Color, El, GrowthSpec, Icon, Link, ScrollSpec, Span, Tx, col, el, icon, memo, row, text};
-use rune_kit::{ButtonVariant, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement, Spinner};
+use rune_kit::{ButtonVariant, CopyButton, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement, Spinner};
 use rune_theme_opencode::icons as ic;
 use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -241,7 +241,7 @@ fn hash_row(c: &Ctx, r: &ThreadRow, h: &mut DefaultHasher) {
             }
             c.thread.pictures.files_landed(id).hash(h);
             // A copied message or one of its code blocks.
-            c.s.copied.as_ref().filter(|(copied, _)| copied == id || copied.starts_with(&format!("{id}#"))).map(|(copied, _)| copied).hash(h);
+            c.s.copied.key().filter(|copied| *copied == id || copied.starts_with(&format!("{id}#"))).hash(h);
             (c.thread.latest_changes() == Some(id.as_str())).hash(h);
             // A message's Rewind and Fork follow the session and whether the agent works.
             (c.thread.busy, c.thread.session_id.is_some(), c.s.tab_can(c.tab, "rewind"), c.s.tab_can(c.tab, "fork")).hash(h);
@@ -332,7 +332,7 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
         }
         // Markdown makes its own selection group. Leaving it joins its texts to the thread's, so a drag crosses messages.
         ThreadItem::Text { text: words, done, interrupted, .. } => {
-            let copied = c.s.copied.as_ref().map(|(key, _)| key.as_str());
+            let copied = c.s.copied.key();
             let document = if *done { crate::reply::document(words) } else { crate::reply::arriving(words) };
             let document = document.images(reply_images(c, item.id()));
             let reply = crate::reply::interactive(document, c.tab, item.id(), None, copied, k).style(theme::markdown(k, c.size)).selectable(true).build(k).selection_group(false);
@@ -382,17 +382,18 @@ fn with_links(words: El, message: &str, ink: Color) -> El {
 /// message is hovered, so the thread reads as text.
 fn message_meta(c: &Ctx, id: &str, words: &str, actions: impl IntoIterator<Item = El>) -> El {
     let k = c.k;
-    let copied = c.s.copied.as_ref().is_some_and(|(copied, _)| copied == id);
     let time = message_time(c, id).map(|time| text(time).font(crate::theme::text(12.0)).color(k.c.text_faint));
+    let copied = c.s.copied.key() == Some(id);
     let (id, words) = (id.to_owned(), words.to_owned());
-    let copy = IconButton::new(if copied { &ic::CHECK } else { &ic::COPY })
-        .variant(IconButtonVariant::GhostMuted)
+    let copy = CopyButton::new(words)
         .label("Copy message")
-        .help(if copied { "Copied" } else { "Copy" })
-        .on_press_tx(move |s: &mut Comet, tx| {
-            tx.copy(words.clone());
-            s.copied = Some((id.clone(), std::time::Instant::now()));
-        })
+        .help("Copy")
+        .copied_help("Copied")
+        // OpenCode's check, in the button's own muted ink rather than the kit's green.
+        .copied_icon(&ic::CHECK)
+        .copied_color(k.c.icon_muted)
+        .copied(copied)
+        .on_copy(move |s: &mut Comet, tx| s.copied.copy(&id, tx))
         .build(k);
     row().h(24.0).gap(6.0).items_center().group_opacity(0.0, 1.0).child(copy).children(actions).children(time)
 }
@@ -648,7 +649,7 @@ fn edit_view(c: &Ctx, file: &str, edits: &[crate::protocol::TextEdit]) -> El {
 fn visual_view(c: &Ctx, id: &str, title: Option<&str>, parts: &[VisualPart]) -> El {
     let k = c.k;
     let title = title.map(|words| text(words.to_owned()).font(crate::theme::medium(c.size)).color(k.c.text_base).wrap());
-    let copied = c.s.copied.as_ref().map(|(key, _)| key.as_str());
+    let copied = c.s.copied.key();
     col().w_full().gap(VISUAL_GAP).children(title).children(parts.iter().enumerate().map(|(index, part)| match part {
         VisualPart::Markdown { text: words } => crate::reply::interactive(crate::reply::document(words).images(reply_images(c, id)), c.tab, &format!("{id}#{index}"), None, copied, k).style(theme::markdown(k, c.size)).selectable(true).build(k).selection_group(false),
         VisualPart::Actions { options } => row().w_full().gap(6.0).flex_wrap().children(options.iter().map(|option| {
@@ -821,6 +822,20 @@ mod tests {
         rt.frame(0.0);
         settle(&mut rt);
         rt
+    }
+
+    #[test]
+    fn a_message_s_copy_button_says_it_copied() {
+        let mut rt = runtime(1);
+        let label = |rt: &Runtime<Comet>| rt.elements().into_iter().find(|e| e.role == "button" && e.help.as_deref().is_some_and(|h| h.starts_with("Cop"))).and_then(|e| e.label);
+        let r = rt.elements().into_iter().find(|e| e.label.as_deref() == Some("Copy message")).expect("the copy button").rect;
+        let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        assert_eq!(rt.state.copied.key(), Some("x0"));
+        assert_eq!(label(&rt).as_deref(), Some("Copied"));
     }
 
     #[test]

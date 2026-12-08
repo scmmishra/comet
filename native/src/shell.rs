@@ -12,6 +12,7 @@ use crate::tabs::NeedsFolder;
 use crate::workspace::{Place, Workspace};
 use rune::{Color, Cx, El, FileDialogOptions, Tx, col, row, text};
 use std::time::Duration;
+use rune_kit::CopyButtonState;
 use rune_kit::shell::WindowTitlebar;
 
 /// The tab bar's height. The window's buttons sit centred in it.
@@ -102,8 +103,7 @@ pub struct Comet {
     pub images: crate::images::Images,
     pub panel: crate::panel::Panel,
     pub terminals: crate::terminal_view::Terminals,
-    /// The message whose copy button shows a check, and since when.
-    pub copied: Option<(String, std::time::Instant)>,
+    pub copied: Copied,
     /// The wall clock, in milliseconds since the epoch, as of the last tick. It ticks each second
     /// while a turn runs, for the working head.
     pub now_ms: f64,
@@ -446,7 +446,7 @@ pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     crate::keyboard::poll(s, tx);
     crate::window_frame::poll(s, tx);
     crate::appearance::poll(s, tx);
-    let composed = composer::poll(s, tx) | copied_poll(s, tx) | toasts_poll(s, tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | s.images.landed() | tab_numbers_poll(s, clock, tx);
+    let composed = composer::poll(s, tx) | s.copied.state.poll(clock) | toasts_poll(s, tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | s.images.landed() | tab_numbers_poll(s, clock, tx);
     if s.status == CoreState::Ready {
         let next = s.refresh_usage();
         tx.wake_after(next);
@@ -490,18 +490,28 @@ fn tab_numbers_poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     shown
 }
 
-/// How long a copy button says it copied.
-const COPIED: Duration = Duration::from_millis(1500);
+/// How long a copy button says it copied, in seconds.
+const COPIED: f64 = 1.5;
 
-/// Turns a copy button's check back after a while.
-fn copied_poll(s: &mut Comet, tx: &mut Tx) -> bool {
-    let Some((_, at)) = &s.copied else { return false };
-    if at.elapsed() >= COPIED {
-        s.copied = None;
-        return true;
+/// The copy button that says it copied: a message's, or a code block's in a reply. One shows it at a time.
+#[derive(Default)]
+pub struct Copied {
+    /// The key of the button that copied last.
+    key: String,
+    state: CopyButtonState,
+}
+
+impl Copied {
+    /// The key of the button that says it copied, while it does.
+    pub fn key(&self) -> Option<&str> {
+        self.state.is_copied().then_some(self.key.as_str())
     }
-    tx.wake_after(COPIED - at.elapsed());
-    false
+
+    /// Button `key` copied, so it says so for a while, and any other stops.
+    pub fn copy(&mut self, key: &str, tx: &mut Tx) {
+        key.clone_into(&mut self.key);
+        self.state.trigger_tx(COPIED, tx);
+    }
 }
 
 /// A Comet link. `comet://open?dir=`, as `bin/comet` opens it, opens the folder in a new tab, and sends
@@ -1037,17 +1047,18 @@ mod tests {
     #[test]
     fn a_copy_button_s_check_turns_back_once_its_time_is_up() {
         let mut rt = polling();
-        rt.state.copied = Some(("reply".into(), std::time::Instant::now() - COPIED));
-        assert!(polled(&mut rt, 0.0), "the window draws the button again");
-        assert!(rt.state.copied.is_none());
+        rt.update(|s, tx| s.copied.copy("reply", tx));
+        assert_eq!(rt.state.copied.key(), Some("reply"));
+        assert!(polled(&mut rt, COPIED), "the window draws the button again");
+        assert_eq!(rt.state.copied.key(), None);
     }
 
     #[test]
     fn a_copy_button_keeps_its_check_until_its_time_is_up() {
         let mut rt = polling();
-        rt.state.copied = Some(("reply".into(), std::time::Instant::now() - COPIED / 3));
-        assert!(!polled(&mut rt, 0.0));
-        assert!(rt.state.copied.is_some());
+        rt.update(|s, tx| s.copied.copy("reply", tx));
+        assert!(!polled(&mut rt, COPIED / 3.0));
+        assert_eq!(rt.state.copied.key(), Some("reply"));
     }
 
     #[test]
