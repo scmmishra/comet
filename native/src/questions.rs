@@ -5,7 +5,7 @@
 use crate::protocol::Question;
 use std::collections::{BTreeMap, HashMap};
 
-/// What the user has given so far, by question text.
+/// What the user has given so far, by each question's key: its id, else its words.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct QuestionDraft {
     pub index: usize,
@@ -15,18 +15,18 @@ pub struct QuestionDraft {
 
 /// A question's answer: the user's own text, else the picked options joined, else none yet.
 pub fn answer_of(question: &Question, draft: &QuestionDraft) -> Option<String> {
-    let custom = draft.custom.get(&question.question).map(|t| t.trim()).unwrap_or("");
+    let custom = draft.custom.get(question.key()).map(|t| t.trim()).unwrap_or("");
     if !custom.is_empty() {
         return Some(custom.to_owned());
     }
-    let selected = draft.selected.get(&question.question).filter(|s| !s.is_empty())?;
+    let selected = draft.selected.get(question.key()).filter(|s| !s.is_empty())?;
     Some(selected.join(", "))
 }
 
 /// Picks an option. A single-choice question keeps only it, and a multiple-choice one toggles it.
 /// A picked option answers the question, so text typed for it gives way.
 pub fn pick(question: &Question, draft: &mut QuestionDraft, label: &str) {
-    let current = draft.selected.entry(question.question.clone()).or_default();
+    let current = draft.selected.entry(question.key().to_owned()).or_default();
     if !question.multi_select {
         *current = vec![label.to_owned()];
     } else if let Some(at) = current.iter().position(|l| l == label) {
@@ -34,12 +34,12 @@ pub fn pick(question: &Question, draft: &mut QuestionDraft, label: &str) {
     } else {
         current.push(label.to_owned());
     }
-    draft.custom.insert(question.question.clone(), String::new());
+    draft.custom.insert(question.key().to_owned(), String::new());
 }
 
 pub fn is_picked(question: &Question, draft: &QuestionDraft, label: &str) -> bool {
-    let typed = draft.custom.get(&question.question).is_some_and(|t| !t.trim().is_empty());
-    !typed && draft.selected.get(&question.question).is_some_and(|s| s.iter().any(|l| l == label))
+    let typed = draft.custom.get(question.key()).is_some_and(|t| !t.trim().is_empty());
+    !typed && draft.selected.get(question.key()).is_some_and(|s| s.iter().any(|l| l == label))
 }
 
 pub enum Advance {
@@ -122,5 +122,17 @@ mod tests {
         pick(&questions[1], &mut draft, "B");
         let Some(Advance::Answers(answers)) = advance(&questions, &mut draft) else { panic!("answers") };
         assert_eq!(answers, [("source".to_owned(), "A".to_owned()), ("Two?".to_owned(), "B".to_owned())].into());
+    }
+
+    #[test]
+    fn two_questions_with_the_same_words_keep_their_own_picks() {
+        let questions = [Question { id: Some("a".into()), ..question("Which?", false) }, Question { id: Some("b".into()), ..question("Which?", false) }];
+        let mut draft = QuestionDraft::default();
+        pick(&questions[0], &mut draft, "A");
+        assert!(!is_picked(&questions[1], &draft, "A"), "a pick for one question leaves the other unanswered");
+        advance(&questions, &mut draft);
+        pick(&questions[1], &mut draft, "B");
+        let Some(Advance::Answers(answers)) = advance(&questions, &mut draft) else { panic!("answers") };
+        assert_eq!(answers, [("a".to_owned(), "A".to_owned()), ("b".to_owned(), "B".to_owned())].into());
     }
 }

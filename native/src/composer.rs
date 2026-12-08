@@ -220,7 +220,7 @@ impl Drafts {
     fn keep_typed(&mut self, request: &str, questions: &[Question]) {
         let draft = self.questions.entry(request.to_owned()).or_default();
         if let Some(q) = questions.get(draft.index).filter(|_| self.answers.in_field(request)) {
-            draft.custom.insert(q.question.clone(), self.answers.typed(request).to_owned());
+            draft.custom.insert(q.key().to_owned(), self.answers.typed(request).to_owned());
         }
     }
 
@@ -229,9 +229,9 @@ impl Drafts {
     fn show_typed(&mut self, request: &str, questions: &[Question]) {
         let draft = self.questions.entry(request.to_owned()).or_default();
         let Some(q) = questions.get(draft.index) else { return };
-        self.answers.show(request, draft.custom.get(&q.question).map_or("", String::as_str));
+        self.answers.show(request, draft.custom.get(q.key()).map_or("", String::as_str));
         if self.answers.in_field(request) {
-            draft.custom.remove(&q.question);
+            draft.custom.remove(q.key());
         }
         self.forget_list();
     }
