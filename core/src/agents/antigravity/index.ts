@@ -11,6 +11,7 @@ import { installRuntime } from "./install"
 import { hasSignIn } from "./keychain"
 import { ModelCache } from "./models"
 import { checkForUpdate } from "./release"
+import { removeSessionFiles } from "./session-files"
 import { askPathRuntime, resolveRuntime } from "./runtime"
 import { signInWithGoogle } from "./sign-in"
 import { Usage } from "./usage"
@@ -30,7 +31,7 @@ interface AntigravityOptions {
 export function antigravityAgent(host: AgentHost, options: AntigravityOptions = {}): Agent {
   const models = new ModelCache(modelsPath)
   const flavor = antigravityFlavor(host, models)
-  const threads = new AcpThreadStore(threadsFolder)
+  const threads = new AcpThreadStore(threadsFolder, removeSessionFiles)
   const check = options.checkForUpdate ?? ((installed: string, updatable: boolean) => checkForUpdate(installed, updatable))
   const signedIn = options.hasSignIn ?? hasSignIn
   const usage = new Usage((reading) => host.publish({ usage: reading }))

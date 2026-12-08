@@ -1,9 +1,14 @@
 import { expect, jest, test } from "bun:test"
-import { until } from "../../test-support"
+import { existsSync, mkdirSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { until, useTempHome } from "../../test-support"
 import { START_TIMEOUT_MS } from "../acp/connection"
 import { fakeAcpAgent, FAKE_OPTIONS } from "../acp/test-agent"
+import { APP_DATA, geminiHome } from "./home"
 import { signInWithGoogle } from "./sign-in"
 import { BROWSER_COMMAND, signInLink } from "./sign-in-link"
+
+useTempHome()
 
 const LINK = "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&response_type=code&state=abc&redirect_uri=http%3A%2F%2F127.0.0.1%3A40123%2F"
 /** The line the browser helper prints on the agent's stderr. */
@@ -78,6 +83,16 @@ test("selects each other model once to learn its thinking levels, then selects t
     [selected("claude-sonnet"), false],
     [selected("gemini-pro"), false],
   ])
+})
+
+test("removes the files agy kept for the sign-in's session once its process ends", async () => {
+  const id = "0b6f7c1e-8a2d-4c3b-9e1f-2a3b4c5d6e7f"
+  const log = join(geminiHome(), APP_DATA, "conversations", `${id}.db`)
+  mkdirSync(join(log, ".."), { recursive: true })
+  writeFileSync(log, "")
+  const agent = fakeAcpAgent({ "session/new": () => ({ sessionId: id, configOptions: [] }) })
+  await signInWithGoogle(agent.process, OPTIONS)
+  expect(existsSync(log)).toBe(false)
 })
 
 test("learns the modes the signed-in account offers", async () => {

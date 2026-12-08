@@ -85,3 +85,15 @@ test("lists the newest thread first, and skips a file it cannot read", async () 
   // An agent that never saved a thread has no folder yet.
   expect(await new AcpThreadStore(() => join(folder, "missing")).list("/repo")).toEqual([])
 })
+
+test("deletes the agent's own files of a thread with Comet's record", async () => {
+  const folder = tempFolder("acp-threads")
+  const forgotten: string[] = []
+  const threads = new AcpThreadStore(() => folder, async (sessionId) => void forgotten.push(sessionId))
+  const record = threads.record("/repo")
+  record.name("s1")
+  record.save()
+  await threads.delete("/repo", "s1")
+  expect(await threads.list("/repo")).toEqual([])
+  expect(forgotten).toEqual(["s1"])
+})

@@ -69,9 +69,13 @@ export class ThreadRecord {
 /**
  * Where an ACP agent's threads are saved, one file per session in `folder`. Sessions write their records
  * here, and Comet reads them back as `AgentThreads`. The folder is read at each call, so a test can move it.
+ * An agent that keeps files of its own for a session gives `removeSession`, which a delete runs too.
  */
 export class AcpThreadStore implements AgentThreads {
-  constructor(private readonly folder: () => string) {}
+  constructor(
+    private readonly folder: () => string,
+    private readonly removeSession?: (sessionId: string) => Promise<void>,
+  ) {}
 
   /** The record a session in `dir` writes. A resumed session adds to the thread saved before. */
   record(dir: string, resume?: string) {
@@ -101,7 +105,7 @@ export class AcpThreadStore implements AgentThreads {
     return undefined
   }
 
-  delete(_dir: string, threadId: string) {
-    return rm(threadPath(this.folder(), threadId), { force: true })
+  async delete(_dir: string, threadId: string) {
+    await Promise.all([rm(threadPath(this.folder(), threadId), { force: true }), this.removeSession?.(threadId)])
   }
 }

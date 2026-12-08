@@ -5,6 +5,7 @@ import { CANCELLED } from "../acp/permissions"
 import type { ConfigOption, SessionSetup } from "../acp/protocol"
 import type { Process } from "../process"
 import { whenAborted } from "./abort"
+import { removeSessionFiles } from "./session-files"
 import { signInLink } from "./sign-in-link"
 
 /** How long the user has to finish signing in, as in T3 Code. */
@@ -36,10 +37,11 @@ export interface SignInOptions {
  * announces Google's link once it authenticates, and Comet opens the link after it checks it. The sign-in
  * is done once the agent opens a session, which also reads the account's models and modes, and each
  * model's thinking levels. It stops when the user
- * stops it or after a timeout. The process ends either way.
+ * stops it or after a timeout. The process ends either way, and the files agy kept for the session go.
  */
 export async function signInWithGoogle(process: Process, options: SignInOptions) {
   let opened = false
+  let sessionId: string | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   const signedIn = (async () => {
     const connection = await AcpConnection.open(
@@ -59,6 +61,7 @@ export async function signInWithGoogle(process: Process, options: SignInOptions)
       options.connect,
     )
     const setup: ListedModes = await connection.newSession({ cwd: options.cwd, mcpServers: [] })
+    sessionId = setup.sessionId
     options.learn(setup.configOptions ?? [], true)
     const modes = setup.modes?.availableModes
     if (modes) options.learnModes(modes.map((mode) => mode.id))
@@ -78,6 +81,9 @@ export async function signInWithGoogle(process: Process, options: SignInOptions)
   } finally {
     clearTimeout(timer)
     process.close()
+    // The sign-in's session is no thread, so nothing of it is kept.
+    const session = sessionId
+    if (session) await process.exited.then(() => removeSessionFiles(session)).catch(() => undefined)
   }
 }
 
