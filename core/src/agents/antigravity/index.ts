@@ -40,7 +40,8 @@ export function antigravityAgent(host: AgentHost, options: AntigravityOptions = 
   return {
     id: "antigravity",
     name: "Antigravity",
-    features: ["delete", "install", "sign-in"],
+    // agy reads a prompt sent mid-turn as a steer from 1.5.0, as T3 Code found, and Comet runs none older.
+    features: ["steer", "delete", "install", "sign-in"],
     threads,
 
     /** Reads the install and whether the keychain holds the agent's sign-in, then asks Google for a newer release of the CLI that runs. */

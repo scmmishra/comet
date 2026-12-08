@@ -1263,3 +1263,111 @@ test("does not check a held turn the user stopped", async () => {
   expect(run.last("error")).toBeUndefined()
   expect(run.last("result")).toMatchObject({ stopped: true })
 })
+
+/** The user's messages as the thread shows them now, by text: whether each was steered and still waits. */
+function userMessages(items: readonly ThreadItem[]) {
+  const latest = new Map<string, ThreadItem>()
+  for (const item of items) if (item.type === "user") latest.set(item.id, item)
+  return [...latest.values()].map((item) => (item.type === "user" ? { text: item.text, steered: !!item.steered, waiting: !!item.waiting } : undefined))
+}
+
+test("steers a message into a running prompt: the first prompt's answer does not end the turn, and the reply under way stays above it", async () => {
+  const run = start({}, {}, undefined, BACKGROUND)
+  run.session.send("Fix the build")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update(text("Looking"))
+  await until(() => run.items().some((item) => item.type === "text"))
+  expect(run.session.refusesSteers).toBe(false)
+  run.session.steer!("Also add a test")
+  await until(() => run.agent().sent("session/prompt").length === 2)
+  expect(run.agent().sent("session/prompt")[1]).toEqual({ sessionId: "s1", prompt: [{ type: "text", text: "Also add a test" }] })
+  expect(userMessages(run.items())).toEqual([
+    { text: "Fix the build", steered: false, waiting: false },
+    { text: "Also add a test", steered: true, waiting: true },
+  ])
+  // The agent answers the first prompt and goes on under the steer's.
+  run.agent().endTurn("end_turn", 0)
+  run.agent().update(text(" at it."))
+  run.agent().update(USAGE)
+  await flush()
+  expect(run.session.busy).toBe(true)
+  expect(userMessages(run.items())[1]?.waiting).toBe(true)
+  // The reply after the model call that ran is the steer's.
+  run.agent().update(text("Added one."))
+  await until(() => !userMessages(run.items())[1]?.waiting)
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+  expect((await run.threads.history("/repo", "s1")).map((item) => (item.type === "text" ? item.text : item.type))).toEqual(["user", "Looking at it.", "user", "Added one.", "result"])
+  expect(run.items().filter((item) => item.type === "result")).toHaveLength(1)
+  expect(run.agent().sent("session/cancel")).toEqual([])
+})
+
+test("steers into a turn held by a background command: the command keeps running, and holds the turn past the steer's answer", async () => {
+  const run = await heldTurn()
+  await fakeTime(async () => {
+    run.session.steer!("How is it going?")
+    await flush()
+    expect(run.agent().sent("session/prompt")).toHaveLength(2)
+    // No reply was under way, so the next one is the steer's.
+    run.agent().update(text("Still sleeping."))
+    run.agent().update(USAGE)
+    await flush()
+    expect(userMessages(run.items())[1]).toEqual({ text: "How is it going?", steered: true, waiting: false })
+    run.agent().endTurn()
+    await flush()
+    jest.advanceTimersByTime(SETTLE_MS)
+    expect(run.session.busy).toBe(true)
+    run.agent().update(command("t1-update", "completed"))
+    run.agent().update(text("DONE"))
+    run.agent().update(USAGE)
+    await flush()
+    jest.advanceTimersByTime(SETTLE_MS)
+  })
+  expect(run.session.busy).toBe(false)
+  expect(run.agent().sent("session/cancel")).toEqual([])
+  expect(run.items().filter((item) => item.type === "text" && item.done).map((item) => item.type === "text" && item.text)).toEqual(["STARTED", "Still sleeping.", "DONE"])
+  expect(run.last("result")).toMatchObject({ isError: false })
+})
+
+test("takes no steer while a request waits for the user, while a stop is under way, or before the agent has started", async () => {
+  const run = start({}, {}, undefined, BACKGROUND)
+  run.session.send("Hello")
+  expect(run.session.refusesSteers).toBe(true)
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  expect(run.session.refusesSteers).toBe(false)
+  const answer = run.agent().request("session/request_permission", {
+    sessionId: "s1",
+    toolCall: { toolCallId: "t1", title: "rm -rf build", kind: "execute" },
+    options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+  })
+  await until(() => run.items().some((item) => item.type === "permission"))
+  expect(run.session.refusesSteers).toBe(true)
+  run.session.answerPermission(run.last("permission")!.requestId, "allow")
+  await answer
+  expect(run.session.refusesSteers).toBe(false)
+  await run.session.interrupt()
+  expect(run.session.refusesSteers).toBe(true)
+  run.agent().endTurn("cancelled")
+  await until(() => !run.session.busy)
+})
+
+test("a steer the agent has not taken when its turn stops goes back to the queue", async () => {
+  const unsent: unknown[] = []
+  const run = start({ onUnsent: (messages) => void unsent.push(...messages) }, {}, undefined, BACKGROUND)
+  run.session.send("Fix the build")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update(text("Looking"))
+  await until(() => run.items().some((item) => item.type === "text"))
+  run.session.steer!("Also add a test")
+  await until(() => run.agent().sent("session/prompt").length === 2)
+  const steered = userMessages(run.items())[1]
+  expect(steered?.waiting).toBe(true)
+  await run.session.interrupt()
+  run.agent().endTurn("end_turn", 0)
+  run.agent().endTurn("cancelled")
+  await until(() => !run.session.busy)
+  expect(run.last("result")).toMatchObject({ stopped: true })
+  expect(unsent).toEqual([{ id: expect.any(String), text: "Also add a test" }])
+  expect(run.events).toContainEqual({ kind: "items.remove", ids: [(unsent[0] as { id: string }).id] })
+  expect((await run.threads.history("/repo", "s1")).filter((item) => item.type === "user")).toHaveLength(1)
+})

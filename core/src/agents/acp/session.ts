@@ -1,4 +1,4 @@
-import { isSlashCommand, DEFAULT_MODEL, PERMISSION_MODES, type ImageAttachment, type PermissionAnswer, type RunSettings } from "@comet/protocol"
+import { isSlashCommand, DEFAULT_MODEL, PERMISSION_MODES, type ImageAttachment, type PermissionAnswer, type RunSettings, type ThreadItem } from "@comet/protocol"
 import { SERVER_NAME } from "../../tools/mcp"
 import type { AgentSession, Emit, SessionOptions, ToolServer } from "../agent"
 import { RpcError } from "../json-rpc"
@@ -6,7 +6,7 @@ import type { Process } from "../process"
 import { Requests, type OpenRequest } from "../requests"
 import { Stop } from "../stopping"
 import { conversationLost, errorItem, resultId, selfStartedItem, userItem } from "../turn-items"
-import { AfterPrompt, opensTurn } from "./after-prompt"
+import { AfterPrompt, isOutput, opensTurn } from "./after-prompt"
 import { choices, currentName, modelOption, thoughtOption } from "./config-options"
 import { AcpConnection, StartTimeout, type SessionParams } from "./connection"
 import type { AcpFlavor, PromptCheck, PromptFailure } from "./flavor"
@@ -40,17 +40,25 @@ interface Live {
   mode?: string
 }
 
+type UserItem = Extract<ThreadItem, { type: "user" }>
+
 /** A turn, from its message until its result. */
 interface Turn {
   readonly id: string
   readonly start: number
-  /** Set while the turn's prompt waits for its answer. A turn the agent started itself has no prompt. */
+  /** Set while the turn's latest prompt waits for its answer. A turn the agent started itself has no prompt until a steer sends one. */
   prompting: boolean
+  /** How many prompts the turn sent. Each steer sends one, and only the latest prompt's answer ends the turn. */
+  prompts: number
+  /** The steered messages the agent has not taken yet. */
+  readonly steers: UserItem[]
+  /** Set once the reply that ran when the waiting steers were sent has ended. The agent's next output answers them. */
+  steersDue: boolean
   /** What keeps the turn open after its prompt, for an agent that works past it. */
   readonly after?: AfterPrompt
   /** Ends the turn once its prompt has been silent for too long, for an agent that may never answer it. */
   silence?: Silence
-  /** Checks the turn once it ends after its prompt. */
+  /** Checks the turn once it ends: from its first prompt on, or from where its prompt answered while work went on. */
   check?: PromptCheck
   /** Set while the turn waits for the agent to exit, after a `cancelled` nobody asked for. */
   exitWait?: ReturnType<typeof setTimeout>
@@ -115,12 +123,40 @@ export class AcpSession implements AgentSession {
     return this.turn !== undefined
   }
 
+  /**
+   * Whether the running turn takes no steer now. It takes one only while it waits on the model or on work past
+   * its prompt, as T3 Code steers: not while a request waits for the user, a stop or an exit is under way, or the
+   * agent has not started.
+   */
+  get refusesSteers() {
+    const turn = this.turn
+    return !!turn && (!this.live || this.requests.waiting || this.stop.pending || turn.exitWait !== undefined)
+  }
+
   send(text: string, images: readonly ImageAttachment[] = []) {
     const turn = this.open(crypto.randomUUID(), true)
     this.emit({ kind: "item", item: userItem(turn.id, text, images) })
     this.turn = turn
     this.emit({ kind: "status", busy: true })
     void this.run(turn, text, images)
+  }
+
+  /**
+   * Sends a message into the running turn as another prompt, for an agent that reads one sent mid-turn as a
+   * steer, as agy 1.5 does after T3 Code. It answers the running prompt and goes on under the new one, and
+   * leaves its commands and subagents running. It finishes the model call under way first, so the message
+   * waits until the agent's next reply. A turn that ends before the agent took it hands it back to the queue.
+   */
+  steer(text: string, images: readonly ImageAttachment[] = []) {
+    const turn = this.turn
+    const live = this.live
+    if (!turn || !live) return this.send(text, images)
+    const item: UserItem = { ...userItem(crypto.randomUUID(), text, images, true), waiting: true }
+    this.emit({ kind: "item", item })
+    turn.steers.push(item)
+    // With no reply under way, what the agent writes next answers the steer, so it starts below the steer.
+    if (!(turn.after?.replying ?? true)) this.steersDue(turn)
+    void this.prompt(turn, live, text, images)
   }
 
   /**
@@ -167,6 +203,7 @@ export class AcpSession implements AgentSession {
   }
 
   close() {
+    if (this.turn) this.giveBackSteers(this.turn)
     this.stop.clear()
     this.turn?.after?.clear()
     this.turn?.silence?.clear()
@@ -179,7 +216,7 @@ export class AcpSession implements AgentSession {
   /** A new turn. For an agent that works past its prompt, the turn follows that work. */
   private open(id: string, prompting: boolean): Turn {
     const work = this.flavor.background
-    return { id, start: Date.now(), prompting, ...(work ? { after: new AfterPrompt(work, (callId) => this.mapper.call(callId)) } : {}) }
+    return { id, start: Date.now(), prompting, prompts: 0, steers: [], steersDue: false, ...(work ? { after: new AfterPrompt(work, (callId) => this.mapper.call(callId)) } : {}) }
   }
 
   /** Opens a turn the agent started itself, such as when a command it ran past its prompt ended. */
@@ -198,26 +235,38 @@ export class AcpSession implements AgentSession {
       live = await this.connect()
     } catch (error) {
       // A stop while the agent started ended its process, so the start failed because of the stop.
-      if (this.stop.pending) return this.finish(turn, "cancelled")
+      if (this.stop.pending) return this.finish(turn, "cancelled", turn.prompts)
       return this.fail(turn, error instanceof StartTimeout ? new Error(`${error.message} The next message starts it again.`) : error)
     }
+    // A stop asked as the start finished cancels the turn before its prompt.
+    if (this.stop.pending) return this.finish(turn, "cancelled", turn.prompts)
+    await this.prompt(turn, live, text, images)
+  }
+
+  /**
+   * Sends a prompt of the turn: its message, or a steer. A steer's prompt is checked from the turn's first
+   * prompt, or from where work past a prompt began. An answer a later prompt superseded is left alone.
+   */
+  private async prompt(turn: Turn, live: Live, text: string, images: readonly ImageAttachment[]) {
+    const prompt = ++turn.prompts
+    turn.prompting = true
+    turn.after?.clear()
+    turn.check ??= this.flavor.watchPrompt?.(live.sessionId)
+    this.watchSilence(turn, live)
     try {
-      // A stop asked as the start finished cancels the turn before its prompt.
-      if (this.stop.pending) return this.finish(turn, "cancelled")
-      const check = this.flavor.watchPrompt?.(live.sessionId)
-      this.watchSilence(turn, live, check)
-      this.finish(turn, await live.connection.prompt(live.sessionId, this.prompt(text, images)), check)
+      this.finish(turn, await live.connection.prompt(live.sessionId, this.content(text, images)), prompt)
     } catch (error) {
-      this.fail(turn, error)
+      if (prompt === turn.prompts) this.fail(turn, error)
     }
   }
 
   /** A prompt that goes silent for too long ends its turn, for an agent that may never answer one. */
-  private watchSilence(turn: Turn, live: Live, check: PromptCheck | undefined) {
+  private watchSilence(turn: Turn, live: Live) {
     const { silence } = this.flavor
     if (!silence) return
+    turn.silence?.clear()
     const replied = silence.watchReply(live.sessionId)
-    turn.silence = new Silence(silence.limitMs, (id) => this.mapper.call(id), () => this.requests.waiting, () => this.silent(turn, live, silence.limitMs, replied, check))
+    turn.silence = new Silence(silence.limitMs, (id) => this.mapper.call(id), () => this.requests.waiting, () => this.silent(turn, live, silence.limitMs, replied))
     turn.silence.restart()
   }
 
@@ -225,16 +274,19 @@ export class AcpSession implements AgentSession {
    * The agent never answered a prompt and went silent, after T3 Code. Its process ends, since it may still hold
    * the prompt. A reply it had finished completes the turn. A stop the user asked for is left to Force stop.
    */
-  private silent(turn: Turn, live: Live, limitMs: number, replied: () => boolean, check: PromptCheck | undefined) {
+  private silent(turn: Turn, live: Live, limitMs: number, replied: () => boolean) {
     if (this.turn !== turn || this.stop.pending) return
     live.connection.close()
-    const failure = check?.()
+    const failure = turn.check?.()
     for (const event of this.mapper.endTools("failed")) this.emit(event)
-    this.conclude(turn, false, failure, replied() ? undefined : `The agent sent nothing for ${limitMs / 60_000} minutes, so Comet stopped it. The next message starts it again.`)
+    // A finished reply to the latest prompt answered its steers.
+    const finished = replied()
+    if (finished) this.takeSteers(turn)
+    this.conclude(turn, false, failure, finished ? undefined : `The agent sent nothing for ${limitMs / 60_000} minutes, so Comet stopped it. The next message starts it again.`)
   }
 
   /** The tools' instructions go with the first message of a new session that can carry them. */
-  private prompt(text: string, images: readonly ImageAttachment[]) {
+  private content(text: string, images: readonly ImageAttachment[]) {
     // A slash command must stay at the start of the prompt for the agent to run it, as T3 Code found.
     const instructions = this.instruct && !isSlashCommand(text) ? this.options.tools?.instructions : undefined
     if (instructions) this.instruct = false
@@ -378,9 +430,37 @@ export class AcpSession implements AgentSession {
     // A call that ends with no turn open, such as one a stop ended, is saved with the thread.
     if (!turn) return void (events.some((event) => event.kind === "item") && this.record?.save())
     turn.after?.take(update)
-    if (!turn.prompting && this.flavor.background?.endsReply(update)) this.mapper.endReply()
+    const endsReply = this.flavor.background?.endsReply(update)
+    if (endsReply && !turn.prompting) this.mapper.endReply()
+    if (turn.steers.length) {
+      if (endsReply) this.steersDue(turn)
+      else if (isOutput(update) && turn.steersDue) this.takeSteers(turn)
+    }
     if (turn.prompting) turn.silence?.take(update)
     this.wait(turn)
+  }
+
+  /** The reply that ran when the waiting steers were sent has ended. What the agent writes next answers them, so it starts below them. */
+  private steersDue(turn: Turn) {
+    turn.steersDue = true
+    this.mapper.endReply()
+  }
+
+  /** The agent took the waiting steers, so they no longer show as waiting. */
+  private takeSteers(turn: Turn) {
+    for (const { waiting: _, ...item } of turn.steers.splice(0)) this.emit({ kind: "item", item })
+    turn.steersDue = false
+  }
+
+  /**
+   * Hands each steer the agent has not taken to the window's queue, where the user can send, edit or drop it.
+   * The turn ended without it: a stop, a failure or the session's close cut it off. It leaves the thread.
+   */
+  private giveBackSteers(turn: Turn) {
+    const unread = turn.steers.splice(0)
+    if (!unread.length) return
+    this.emit({ kind: "items.remove", ids: unread.map((item) => item.id) })
+    this.options.onUnsent?.(unread.map(({ id, text, images }) => ({ id, text, ...(images?.length ? { images } : {}) })))
   }
 
   /**
@@ -395,6 +475,8 @@ export class AcpSession implements AgentSession {
     return new Promise<PermissionResponse>((resolve) => {
       if (!this.turn && this.flavor.background) this.selfStart()
       const item = this.flavor.isQuestion?.(request) ? questionItem(request) : permissionItem(request, this.flavor.tools)
+      // A request is output of the reply under way, as T3 Code counts it.
+      if (this.turn?.steersDue) this.takeSteers(this.turn)
       this.requests.add({ item, request, resolve })
       if (this.turn) this.wait(this.turn)
     })
@@ -426,13 +508,14 @@ export class AcpSession implements AgentSession {
   }
 
   /**
-   * Ends a turn whose prompt answered. The flavor's check may find that it failed. A stopped turn is not
+   * Ends a turn whose latest prompt answered. `prompt` counts which prompt it was, and an answer a steer
+   * superseded changes nothing. The flavor's check may find that the turn failed. A stopped turn is not
    * checked. A turn whose agent goes on with a call it runs past the prompt waits for that call instead.
    * A `cancelled` nobody asked for waits briefly for the agent to exit, whose error then fails the turn in
    * `ended`. A turn whose agent stays up ends as stopped.
    */
-  private finish(turn: Turn, stopReason: StopReason, check?: PromptCheck) {
-    if (this.turn !== turn) return
+  private finish(turn: Turn, stopReason: StopReason, prompt: number) {
+    if (this.turn !== turn || prompt !== turn.prompts) return
     turn.prompting = false
     turn.silence?.clear()
     if (stopReason === "cancelled" && !this.stop.pending) {
@@ -440,7 +523,9 @@ export class AcpSession implements AgentSession {
       return
     }
     const stopped = this.stop.pending
-    const failure = stopped ? undefined : check?.(stopReason)
+    // The agent answered the latest prompt, so it took the steers before it.
+    if (!stopped) this.takeSteers(turn)
+    const failure = stopped ? undefined : turn.check?.(stopReason)
     const unfinished = UNFINISHED_STOPS[stopReason]
     if (!stopped && !failure && !unfinished && turn.after?.holds()) {
       // The prompt's reply has ended, though its turn goes on.
@@ -487,6 +572,7 @@ export class AcpSession implements AgentSession {
    * the tool calls left open as stopped, since nothing else would end them.
    */
   private endTurn(turn: Turn, result?: { readonly isError: boolean; readonly stopped: boolean }) {
+    this.giveBackSteers(turn)
     const now = Date.now()
     if (result?.stopped) for (const event of this.mapper.endTools("stopped")) this.emit(event)
     for (const event of this.mapper.finish(now)) this.emit(event)

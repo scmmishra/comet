@@ -18,7 +18,7 @@ export const HOLD_LIMIT_MS = 30 * 60_000
 const OUTPUT: ReadonlySet<SessionUpdate["sessionUpdate"]> = new Set(["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"])
 
 /** Whether an update carries what the agent wrote or did. */
-const isOutput = (update: SessionUpdate) => OUTPUT.has(update.sessionUpdate)
+export const isOutput = (update: SessionUpdate) => OUTPUT.has(update.sessionUpdate)
 
 /**
  * Whether an update starts a turn when none is open. A lone update of a call does not: a call that a stop
@@ -34,7 +34,8 @@ export const opensTurn = (update: SessionUpdate) => update.sessionUpdate !== "to
 export class AfterPrompt {
   /** The calls the turn ran, by id. Only these hold it, so a call an earlier turn gave up on does not. */
   private readonly calls = new Set<string>()
-  private replying = false
+  /** A turn opens on a model call: its prompt's, or the one whose output started it. */
+  private replyOpen = true
   private timer?: ReturnType<typeof setTimeout>
 
   constructor(
@@ -46,18 +47,23 @@ export class AfterPrompt {
   /** Follows an update of the turn. */
   take(update: SessionUpdate) {
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") this.calls.add(update.toolCallId)
-    if (this.work.endsReply(update)) this.replying = false
-    else if (isOutput(update)) this.replying = true
+    if (this.work.endsReply(update)) this.replyOpen = false
+    else if (isOutput(update)) this.replyOpen = true
   }
 
   /** The prompt answered, which ended its reply. */
   promptAnswered() {
-    this.replying = false
+    this.replyOpen = false
   }
 
   /** The user answered a request, and the agent goes on with its reply. */
   answered() {
-    this.replying = true
+    this.replyOpen = true
+  }
+
+  /** Whether a reply is under way: the agent has written or acted since the last reply ended. */
+  get replying() {
+    return this.replyOpen
   }
 
   /** Whether a call the turn ran still runs past its prompt. A call that waits for permission has not started. */
@@ -71,7 +77,7 @@ export class AfterPrompt {
   /** Calls `end` once the agent has been quiet long enough. Each call starts the wait again. A stop waits only to let the agent's last frames land. */
   wait(stopping: boolean, end: () => void) {
     this.clear()
-    const quiet = stopping ? SETTLE_MS : this.holds() ? HOLD_LIMIT_MS : this.replying ? REPLY_LIMIT_MS : SETTLE_MS
+    const quiet = stopping ? SETTLE_MS : this.holds() ? HOLD_LIMIT_MS : this.replyOpen ? REPLY_LIMIT_MS : SETTLE_MS
     this.timer = setTimeout(end, quiet)
   }
 

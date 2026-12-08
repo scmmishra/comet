@@ -50,7 +50,7 @@ test("reads where Antigravity stands from its files and the keychain, then offer
   const models = new ModelCache(modelsPath).learn(FAKE_OPTIONS, true)
   await agent.inspect()
   expect(readings).toContainEqual({ state: "ready", problem: undefined, version, models })
-  expect(agent.features).toEqual(["delete", "install", "sign-in"])
+  expect(agent.features).toEqual(["steer", "delete", "install", "sign-in"])
   expect(agent.open("/repo", () => {}, { settings: { agent: "antigravity", model: "default", permissionMode: "default" }, onSessionId: () => {}, ephemeral: true })).toBeInstanceOf(AcpSession)
 })
 

@@ -5,6 +5,9 @@ import type { ConfigOption, SessionUpdate } from "./protocol"
 type Message = { readonly jsonrpc?: string; readonly id?: number | string; readonly method?: string; readonly params?: any; readonly result?: any; readonly error?: any }
 type Handler = (params: any) => unknown
 
+/** What a prompt's answer becomes once it is given, so it is given only once. */
+const answered = () => {}
+
 /** Settings a fake session reports: two models, of which the first has thinking levels. */
 export const FAKE_OPTIONS: ConfigOption[] = [
   {
@@ -32,8 +35,10 @@ export function fakeAcpAgent(handlers: Record<string, Handler> = {}) {
   const stderrListeners: ((line: string) => void)[] = []
   let nextId = 1
   const waiting = new Map<number | string, (result: unknown) => void>()
-  let endPrompt: ((stopReason: string) => void) | undefined
-  let failPrompt: ((error: { code: number; message: string; data?: unknown }) => void) | undefined
+  /** The answer of each prompt the client sent, in order, until it is given. */
+  const prompts: { end: (stopReason: string) => void; fail: (error: { code: number; message: string; data?: unknown }) => void }[] = []
+  /** The latest prompt still open. */
+  const latest = () => prompts.findLast((prompt) => prompt.end !== answered)
   let options = FAKE_OPTIONS
 
   const { transport, say, hangUp } = memoryTransport((line) => {
@@ -58,8 +63,17 @@ export function fakeAcpAgent(handlers: Record<string, Handler> = {}) {
     },
     "session/prompt": () =>
       new Promise((resolve, reject) => {
-        endPrompt = (stopReason) => resolve({ stopReason })
-        failPrompt = reject
+        const prompt = {
+          end: (stopReason: string) => {
+            prompt.end = answered
+            resolve({ stopReason })
+          },
+          fail: (error: { code: number; message: string; data?: unknown }) => {
+            prompt.end = answered
+            reject(error)
+          },
+        }
+        prompts.push(prompt)
       }),
   }
   const answer = (message: Message) => {
@@ -104,10 +118,10 @@ export function fakeAcpAgent(handlers: Record<string, Handler> = {}) {
     print: (line: string) => say(line),
     /** Prints a line on stderr. */
     printError: (line: string) => stderrListeners.forEach((listener) => listener(line)),
-    /** Ends the running prompt's turn. */
-    endTurn: (stopReason = "end_turn") => endPrompt?.(stopReason),
-    /** Answers the running prompt with an RPC error, as an agent that is still alive does. */
-    failTurn: (message = "Prompt failed", code = -32603, data?: unknown) => failPrompt?.({ code, message, data }),
+    /** Ends the turn of the latest prompt still open, or of the `index`th prompt sent, from 0. */
+    endTurn: (stopReason = "end_turn", index?: number) => (index === undefined ? latest() : prompts[index])?.end(stopReason),
+    /** Answers the latest prompt still open with an RPC error, as an agent that is still alive does. */
+    failTurn: (message = "Prompt failed", code = -32603, data?: unknown) => latest()?.fail({ code, message, data }),
     /** Ends the process with `code`, after printing `text` on stderr. */
     die(text = "", code = 1) {
       stderr = text
