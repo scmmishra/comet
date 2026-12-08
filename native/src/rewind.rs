@@ -2,7 +2,7 @@
 //! thread to before it and puts the message back in the composer, after the user confirms. The fork
 //! beside it opens a copy of the thread, through that message's turn, in a new tab.
 
-use crate::protocol::{ClientMessage, ImageAttachment};
+use crate::protocol::{ClientMessage, ImageAttachment, ThreadItem};
 use crate::shell::Comet;
 use rune::{El, col, row, text};
 use rune_kit::{ButtonVariant, Checkbox, Dialog, Kit};
@@ -54,12 +54,21 @@ impl Comet {
     }
 }
 
-/// What a rewind ends in a tab: the commands the agent left running, then the subagents and delegated tasks that
-/// run. The rewind closes the agent's session, and they run in it.
-fn ending<'a>(s: &'a Comet, tab: &str) -> Vec<&'a str> {
+/// What a rewind to `message` ends in a tab: the commands the agent left running, then the subagents and delegated
+/// tasks that run. They run in the agent's session, which the rewind closes. An agent with `live-rewind` keeps it,
+/// unless the rewind goes into the thread's first turn and leaves nothing to keep.
+fn ending<'a>(s: &'a Comet, tab: &str, message: &str) -> Vec<&'a str> {
     let Some(thread) = s.threads.get(tab) else { return Vec::new() };
+    if s.tab_can(tab, "live-rewind") && !in_first_turn(&thread.items, message) {
+        return Vec::new();
+    }
     let commands = thread.background.iter().map(|task| task.label.as_str());
     commands.chain(thread.subagents.iter().filter(|subagent| subagent.status == "running").map(|subagent| subagent.description.as_str())).collect()
+}
+
+/// Whether a message comes before the thread's first result, so it is in the first turn.
+fn in_first_turn(items: &[ThreadItem], message: &str) -> bool {
+    items.iter().take_while(|item| !matches!(item, ThreadItem::Result { .. })).any(|item| item.id() == message)
 }
 
 /// The confirmation, for the tab it was asked in.
@@ -76,7 +85,7 @@ pub fn dialog(s: &Comet, tab: &str, k: &Kit, layer: &mut Vec<El>) {
             }
         })
         .build(k));
-    let ending = ending(s, tab);
+    let ending = ending(s, tab, &ask.message);
     let ending = (!ending.is_empty()).then(|| {
         let lines = ending.into_iter().map(|label| text(crate::format::one_line(label)).font(crate::theme::text(13.0)).color(k.c.text_base).truncate().help_when_truncated(label.to_owned()));
         col().key("rewind-ending").w_full().gap(4.0).child(text("These stop too:").font(crate::theme::text(13.0)).color(k.c.text_muted)).children(lines.collect::<Vec<_>>())
@@ -144,7 +153,7 @@ mod tests {
     #[test]
     fn the_dialog_lists_the_background_commands_and_running_subagents_the_rewind_ends() {
         let mut s = comet();
-        assert!(super::ending(&s, "t").is_empty());
+        assert!(super::ending(&s, "t", "u1").is_empty());
         let events = serde_json::json!([
             { "kind": "background", "tasks": [{ "id": "b1", "label": "npm run dev", "startedAt": 1.0 }] },
             { "kind": "subagent", "subagent": { "id": "a1", "description": "Find every form", "status": "running", "startedAt": 1.0, "toolUses": 0, "items": [] } },
@@ -155,7 +164,29 @@ mod tests {
             let message = serde_json::json!({ "type": "session.event", "tabId": "t", "event": event });
             s.receive(Event::Message(serde_json::from_value::<CoreMessage>(message).unwrap())).unwrap();
         }
-        assert_eq!(super::ending(&s, "t"), ["npm run dev", "Find every form", "Write tests"]);
+        assert_eq!(super::ending(&s, "t", "u1"), ["npm run dev", "Find every form", "Write tests"]);
+    }
+
+    #[test]
+    fn an_agent_that_rewinds_live_stops_nothing_unless_the_rewind_starts_the_thread_over() {
+        let mut s = comet();
+        let agents = serde_json::json!({ "type": "agents", "agents": [{ "id": "claude", "name": "Claude Code", "state": "ready", "features": ["rewind", "live-rewind"], "models": [] }] });
+        s.receive(Event::Message(serde_json::from_value::<CoreMessage>(agents).unwrap())).unwrap();
+        let events = serde_json::json!([
+            { "kind": "item", "item": { "type": "user", "id": "u1", "text": "Start the server" } },
+            { "kind": "item", "item": { "type": "user", "id": "s1", "text": "On port 4000", "steered": true } },
+            { "kind": "item", "item": { "type": "result", "id": "r1", "durationMs": 1.0, "isError": false } },
+            { "kind": "item", "item": { "type": "user", "id": "u2", "text": "Now add a test" } },
+            { "kind": "background", "tasks": [{ "id": "b1", "label": "npm run dev", "startedAt": 1.0 }] },
+        ]);
+        for event in events.as_array().unwrap() {
+            let message = serde_json::json!({ "type": "session.event", "tabId": "t", "event": event });
+            s.receive(Event::Message(serde_json::from_value::<CoreMessage>(message).unwrap())).unwrap();
+        }
+        assert!(super::ending(&s, "t", "u2").is_empty());
+        // A rewind into the first turn starts a new session, so what runs stops.
+        assert_eq!(super::ending(&s, "t", "u1"), ["npm run dev"]);
+        assert_eq!(super::ending(&s, "t", "s1"), ["npm run dev"]);
     }
 
     #[test]

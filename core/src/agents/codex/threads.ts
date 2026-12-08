@@ -13,6 +13,34 @@ interface TurnPage {
   readonly nextCursor?: string | null
 }
 
+/**
+ * The turn a user message opened, and whether it is the thread's first. Codex keeps the id Comet gave the
+ * message, so Comet finds its turn by it. Codex lists the turns page by page, newest first, so a rewind to a
+ * recent message reads only the last turns, after T3 Code.
+ */
+async function turnOf(server: AppServer, threadId: string, message: string) {
+  let cursor: string | null | undefined
+  do {
+    const page: TurnPage = await server.request("thread/turns/list", { threadId, itemsView: "full", sortDirection: "desc", limit: TURN_PAGE, ...(cursor ? { cursor } : {}) })
+    const index = page.data.findIndex((turn) => turn.items.some((item) => item.type === "userMessage" && messageId(item) === message))
+    if (index >= 0) return { id: page.data[index]!.id, first: !page.nextCursor && index === page.data.length - 1 }
+    cursor = page.nextCursor
+  } while (cursor)
+  throw new Error("Codex has no such message in the thread.")
+}
+
+/**
+ * Cuts a thread before the turn of `message`, at once. Codex reverts only a thread it has loaded, so `load`
+ * loads it first. A rewind to the first message leaves nothing, so the thread is left as it is and not loaded.
+ */
+export async function revert(server: AppServer, threadId: string, message: string, load: () => Promise<unknown>): Promise<Rewound> {
+  const turn = await turnOf(server, threadId, message)
+  if (turn.first) return { empty: true }
+  await load()
+  await server.request("thread/revert", { threadId, beforeTurnId: turn.id })
+  return { empty: false }
+}
+
 /** The conversations Codex saved, which it keeps in `~/.codex` and lists by project folder. */
 export function codexThreads(server: AppServer): AgentThreads {
   /**
@@ -21,22 +49,6 @@ export function codexThreads(server: AppServer): AgentThreads {
    */
   const release = (threadId: string) => server.unsubscribe(threadId)
   const read = async (threadId: string) => (await server.request<{ thread: CodexThread }>("thread/read", { threadId, includeTurns: true })).thread
-
-  /**
-   * The turn a user message opened, and whether it is the thread's first. Codex keeps the id Comet gave the
-   * message, so Comet finds its turn by it. Codex lists the turns page by page, newest first, so a rewind to a
-   * recent message reads only the last turns, after T3 Code.
-   */
-  const turnOf = async (threadId: string, message: string) => {
-    let cursor: string | null | undefined
-    do {
-      const page: TurnPage = await server.request("thread/turns/list", { threadId, itemsView: "full", sortDirection: "desc", limit: TURN_PAGE, ...(cursor ? { cursor } : {}) })
-      const index = page.data.findIndex((turn) => turn.items.some((item) => item.type === "userMessage" && messageId(item) === message))
-      if (index >= 0) return { id: page.data[index]!.id, first: !page.nextCursor && index === page.data.length - 1 }
-      cursor = page.nextCursor
-    } while (cursor)
-    throw new Error("Codex has no such message in the thread.")
-  }
 
   return {
     async list(dir) {
@@ -58,7 +70,7 @@ export function codexThreads(server: AppServer): AgentThreads {
 
     /** Codex copies the thread through the turn of `messageId`, which it keeps. */
     async fork(_dir, threadId, { title, messageId: message }) {
-      const lastTurnId = message ? (await turnOf(threadId, message)).id : undefined
+      const lastTurnId = message ? (await turnOf(server, threadId, message)).id : undefined
       const { thread } = await server.reopen<{ thread: { id: string } }>("thread/fork", { threadId, ...(lastTurnId ? { lastTurnId } : {}), excludeTurns: true })
       await server.request("thread/name/set", { threadId: thread.id, name: title })
       await release(thread.id)
@@ -67,18 +79,11 @@ export function codexThreads(server: AppServer): AgentThreads {
 
     delete: async (_dir, threadId) => void (await server.request("thread/delete", { threadId })),
 
-    /**
-     * Codex cuts the thread before the turn of `messageId` at once, so the session resumes at the end. Codex
-     * reverts only a thread it has loaded, so the thread is resumed first. A rewind to the first message
-     * leaves nothing, so the thread is left as it is and the tab starts a new one.
-     */
+    /** Codex cuts the thread at once, so the session resumes at the end. Comet loads the thread only to cut it, and lets it go after. */
     async rewind(dir, threadId, message): Promise<Rewound> {
-      const turn = await turnOf(threadId, message)
-      if (turn.first) return { empty: true }
-      await server.reopen("thread/resume", { threadId, cwd: dir, excludeTurns: true })
-      await server.request("thread/revert", { threadId, beforeTurnId: turn.id })
-      await release(threadId)
-      return { empty: false }
+      const rewound = await revert(server, threadId, message, () => server.reopen("thread/resume", { threadId, cwd: dir, excludeTurns: true }))
+      if (!rewound.empty) await release(threadId)
+      return rewound
     },
   }
 }

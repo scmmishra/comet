@@ -338,7 +338,7 @@ fn agents(s: &mut Comet) {
                 "id": "codex", "name": "Codex", "state": "ready",
                 "version": { "installed": "0.167.0", "updateAvailable": false, "updatable": false },
                 "account": { "email": "me@example.com", "plan": "plus" },
-                "features": ["steer", "rewind", "fork", "rename", "delete"],
+                "features": ["steer", "rewind", "live-rewind", "fork", "rename", "delete"],
                 "usage": { "windows": [{ "id": "primary", "label": "Session", "percent": 9 }, { "id": "secondary", "label": "This week", "percent": 31 }] },
                 "models": [
                     { "value": "default", "label": "Default", "description": "Latest workhorse model for coding and everyday work.", "runs": "GPT-6.1-Sol", "efforts": codex_efforts, "defaultEffort": "low", "fast": true, "permissionModes": modes },

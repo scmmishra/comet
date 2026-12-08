@@ -596,6 +596,50 @@ test("a rewind to the first message leaves the tab to start a new session", asyn
   expect(sent).toContainEqual({ type: "session.history", tabId: "a", items: [] })
 })
 
+/** A window over a fake agent that rewinds its running session in place, with the rewinds that session took. */
+function openWithLiveRewind(state: object) {
+  const fake = fakeAgent("claude", ["rewind", "live-rewind"], [{ id: "c1", title: "Older", updatedAt: 1 }])
+  const make = (host: AgentHost): Agent => {
+    const agent = fake.make(host)
+    return { ...agent, open: (dir, emit, options) => Object.assign(agent.open(dir, emit, options), { rewind: async (messageId: string) => (fake.calls.push(`live rewind ${messageId}`), fake.rewound) }) }
+  }
+  writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify(state))
+  const sent: CoreMessage[] = []
+  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: make })
+  const hooks = { tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} }
+  const window = openWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), ...hooks })
+  return { window, sent, fake }
+}
+
+test("an agent that rewinds live keeps the tab's session, and its work, through a rewind", async () => {
+  const project = tempFolder("live")
+  const { window, fake } = openWithLiveRewind({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude", context: reading } }, recent: [] })
+  await send(window, "a", "Start a server")
+  fake.sessions[0]!.finish()
+  await settled(window, "a")
+  expect(await ask(window, { type: "thread.rewind", tabId: "a", messageId: "u2", restoreFiles: false })).toEqual([{ type: "thread.rewound", tabId: "a", messageId: "u2" }])
+  expect(fake.calls).toEqual(["send Start a server", "live rewind u2"])
+  expect(saved().threads.a).toMatchObject({ sessionId: "c1", agent: "claude" })
+  expect(saved().threads.a.context).toBeUndefined()
+  // The next message goes to the same session.
+  await send(window, "a", "Again")
+  expect(fake.sessions).toHaveLength(1)
+})
+
+test("an agent that rewinds live to the first message, or with no session open, closes the session as before", async () => {
+  const project = tempFolder("live")
+  const { window, fake } = openWithLiveRewind({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
+  await ask(window, { type: "thread.rewind", tabId: "a", messageId: "u2", restoreFiles: false })
+  expect(fake.calls).toEqual(["rewind c1 u2"])
+  await send(window, "a", "Start a server")
+  fake.sessions[0]!.finish()
+  await settled(window, "a")
+  fake.rewound = { empty: true }
+  await ask(window, { type: "thread.rewind", tabId: "a", messageId: "c1-u1", restoreFiles: false })
+  expect(fake.calls.slice(2)).toEqual(["live rewind c1-u1", "close"])
+  expect(saved().threads.a.sessionId).toBeUndefined()
+})
+
 const codexTab = (id: string, project: string): TabInfo => ({ ...tab(id, project), agent: "codex" })
 
 test("sends the next queued message once the turn ends", async () => {

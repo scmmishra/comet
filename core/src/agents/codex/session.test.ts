@@ -2088,3 +2088,29 @@ test("compacts the thread on /compact, and does not go on with it when the model
   expect(s.last("error")?.message).toBe(AT_CAPACITY)
   expect(s.last("result")).toBeDefined()
 })
+
+test("rewinds the thread it has loaded in place, so its agents and terminals run on, and leaves a rewind to the first message to the window", async () => {
+  const s = setup()
+  await started(s)
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await until(() => !s.session.busy)
+  const turns = [{ id: "turn-2", items: [{ type: "userMessage", id: "i2", clientId: "comet-2", content: [] }] }, { id: TURN, items: [{ type: "userMessage", id: "i1", clientId: "comet-1", content: [] }] }]
+  s.codex.answer("thread/turns/list", { data: turns, nextCursor: null })
+  s.codex.answer("thread/revert", { thread: { id: THREAD } })
+  expect(await s.session.rewind!("comet-2")).toEqual({ empty: false })
+  expect(s.codex.sent("thread/revert")).toEqual([{ threadId: THREAD, beforeTurnId: "turn-2" }])
+  // The thread stays loaded, so Codex keeps what it runs.
+  expect(s.codex.sent("thread/resume")).toEqual([])
+  expect(s.codex.sent("thread/unsubscribe")).toEqual([])
+  expect(await s.session.rewind!("comet-1")).toEqual({ empty: true })
+  expect(s.codex.sent("thread/revert")).toHaveLength(1)
+})
+
+test("loads a thread it has not loaded before it rewinds it in place", async () => {
+  const s = setup({ resume: THREAD })
+  s.codex.answer("thread/turns/list", { data: [{ id: "turn-2", items: [{ type: "userMessage", id: "i2", clientId: "comet-2", content: [] }] }, { id: TURN, items: [] }], nextCursor: null })
+  s.codex.answer("thread/revert", { thread: { id: THREAD } })
+  expect(await s.session.rewind!("comet-2")).toEqual({ empty: false })
+  expect(s.codex.sent("thread/resume")).toHaveLength(1)
+  expect(s.codex.sent("thread/revert")).toEqual([{ threadId: THREAD, beforeTurnId: "turn-2" }])
+})

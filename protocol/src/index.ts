@@ -399,13 +399,15 @@ export interface ModelOption {
  * core refuses the rest.
  * - `steer`: a message joins the running turn. Without it, every message sent meanwhile waits in the queue.
  * - `rewind`: a thread goes back to before a message. `restore-files` also takes its file changes back.
+ * - `live-rewind`: a rewind keeps the running session, so the commands and agents it runs go on. Without it, a
+ *   rewind closes the session, and they stop. A rewind to the first message always starts a new session.
  * - `fork`, `rename`, `delete`: what the session menu does to a thread.
  * - `compact-idle`: the agent compacts a large thread that sat idle.
  * - `sign-in`: Comet can start the agent's sign-in. `install`: Comet can install the agent.
  * - `mcp`: Comet lists the agent's MCP servers in a project and turns them on or off.
  * - `slash-commands`: the agent runs a skill or command named after a `/` in a message, so the composer offers them.
  */
-export const AGENT_FEATURES = ["steer", "rewind", "restore-files", "fork", "rename", "delete", "compact-idle", "sign-in", "install", "mcp", "slash-commands", "structured-output"] as const
+export const AGENT_FEATURES = ["steer", "rewind", "live-rewind", "restore-files", "fork", "rename", "delete", "compact-idle", "sign-in", "install", "mcp", "slash-commands", "structured-output"] as const
 export type AgentFeature = (typeof AGENT_FEATURES)[number]
 
 /** An agent's version on this Mac, and whether a newer one is out. A version that could not be read is absent. */

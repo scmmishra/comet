@@ -148,6 +148,11 @@ export interface AgentSession {
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined): void
   /** Stops commands running in the background. An agent that shows none has no such method. */
   stopTasks?(ids: readonly string[]): Promise<void>
+  /**
+   * Takes the thread back to before one of the user's messages, in the session, so the work it runs goes on.
+   * Only an agent with `live-rewind` has it. A rewind to the first message leaves nothing, and changes nothing.
+   */
+  rewind?(messageId: string): Promise<Rewound>
   /** Restores the files the agent's tools changed from a message on. Only an agent with `restore-files` has it. */
   restoreFiles?(messageId: string): Promise<void>
   close(): void

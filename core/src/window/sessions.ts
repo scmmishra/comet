@@ -1,6 +1,6 @@
 import type { TurnOutcome } from "@comet/plugin"
 import { followUpFor, type AgentId, type CoreMessage, type FollowUp, type ImageAttachment, type PermissionAnswer, type ProjectPart, type TabInfo, type ThreadEvent } from "@comet/protocol"
-import type { Agent, AgentSession } from "../agents/agent"
+import type { Agent, AgentSession, Rewound } from "../agents/agent"
 import type { Agents } from "../agents/registry"
 import type { Delegations, Handoffs } from "../delegate/delegations"
 import { errorMessage } from "../errors"
@@ -338,6 +338,16 @@ export class Sessions {
   /** Restores the files a tab's agent changed with its tools from a message on. */
   restoreFiles(tabId: string, messageId: string) {
     return this.live(this.store.tab(tabId)).session.restoreFiles!(messageId)
+  }
+
+  /**
+   * Rewinds a tab's open session in place, when its agent can, so what the session runs goes on. Undefined
+   * when the tab has no open session or its agent cannot.
+   */
+  rewindLive(tabId: string, messageId: string): Promise<Rewound> | undefined {
+    const live = this.sessions.get(tabId)
+    if (!live || !this.agent(tabId).features.includes("live-rewind")) return undefined
+    return live.session.rewind!(messageId)
   }
 
   /**

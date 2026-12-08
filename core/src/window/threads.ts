@@ -116,8 +116,10 @@ export class Threads {
     // The files go back first, while the transcript still holds the messages that changed them.
     if (restoreFiles) await this.sessions.restoreFiles(tabId, messageId)
     requireStill()
-    this.sessions.closeSession(tabId)
-    const rewound = await agent.threads.rewind!(project, sessionId, messageId)
+    // A session that rewinds in place keeps the commands and agents it runs. A rewind to the first message starts a new one.
+    const inPlace = await this.sessions.rewindLive(tabId, messageId)
+    if (!inPlace || inPlace.empty) this.sessions.closeSession(tabId)
+    const rewound = inPlace ?? (await agent.threads.rewind!(project, sessionId, messageId))
     // The last turn's checkpoints describe work the rewind took back. The next turn starts from the files as they are now.
     const turnTo = await capture(project).catch((error) => {
       this.hooks.broadcast({ type: "error", message: "Comet could not record the files the thread was rewound to, so Review starts again from the next message", detail: errorMessage(error) })

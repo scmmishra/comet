@@ -16,6 +16,7 @@ import { asksApproval, readRequest, type CodexRequest } from "./requests"
 import { INVALID_REQUEST, type AppServer, type ThreadOwner, type ThreadParams } from "./server"
 import { shellScript } from "./shell"
 import { CodexSubagents } from "./subagents"
+import { revert } from "./threads"
 
 /** How a retry notice gives its attempt, such as "Reconnecting... 2/5". */
 const RETRY_PROGRESS = /\b(\d+)\s*\/\s*(\d+)\b/
@@ -319,6 +320,20 @@ export class CodexSession implements AgentSession, ThreadOwner {
     })
     const ended = await Promise.all(ending.map(({ id, processId }) => this.server.request("thread/backgroundTerminals/terminate", { threadId, processId }).then(() => [id], () => [])))
     this.settleCommands(ended.flat(), "interrupted")
+  }
+
+  /**
+   * Cuts the thread the session has loaded, so the agents and terminals it runs go on. A session that has not
+   * loaded it yet, or lost it, loads it as a turn would.
+   */
+  async rewind(message: string) {
+    const threadId = this.threadId
+    if (!threadId) throw new Error("The thread has not started yet.")
+    return revert(this.server, threadId, message, async () => {
+      if (this.loading) return this.loading
+      this.models = await this.catalog.get()
+      return this.load(this.models, await this.readConfig())
+    })
   }
 
   answerPermission(requestId: string, answer: PermissionAnswer) {
