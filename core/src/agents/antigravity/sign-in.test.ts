@@ -15,7 +15,7 @@ const LINK = "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&response_
 const PRINTED = `COMET_ANTIGRAVITY_SIGN_IN ${LINK}`
 const CONNECT = { clientInfo: { name: "fake-client", version: "1.0.0" }, authMethod: "fake-auth" }
 /** What a sign-in that nobody watches is given. */
-const OPTIONS = { connect: CONNECT, cwd: "/tmp", open: () => {}, learn: () => {}, learnModes: () => {}, hint: () => {}, signal: new AbortController().signal }
+const OPTIONS = { connect: CONNECT, cwd: "/tmp", open: () => {}, learn: () => {}, learnModes: () => {}, learnCommands: () => {}, hint: () => {}, signal: new AbortController().signal }
 
 test("reads Google's sign-in link back to this Mac, and refuses any other", () => {
   expect(signInLink(PRINTED)).toBe(LINK)
@@ -59,12 +59,24 @@ test("opens the link the agent prints once, and is done when a session opens", a
     opened.push(link)
     linkOpened.resolve()
   }
-  await signInWithGoogle(agent.process, { connect: CONNECT, cwd: "/tmp/sign-in", open, learn: (options, fresh) => void learned.push([options, fresh]), learnModes: () => {}, hint: () => {}, signal: new AbortController().signal })
+  await signInWithGoogle(agent.process, { connect: CONNECT, cwd: "/tmp/sign-in", open, learn: (options, fresh) => void learned.push([options, fresh]), learnModes: () => {}, learnCommands: () => {}, hint: () => {}, signal: new AbortController().signal })
   expect(opened).toEqual([LINK])
   expect(agent.sent("authenticate")).toEqual([{ methodId: "fake-auth" }])
   expect(agent.sent("session/new")).toEqual([{ cwd: "/tmp/sign-in", mcpServers: [] }])
   expect(learned[0]).toEqual([FAKE_OPTIONS, true])
   expect(await agent.process.exited).toBe(1)
+})
+
+test("keeps the commands the signed-in session offers, so the / list has them before the first message", async () => {
+  const learned: unknown[] = []
+  const agent = fakeAcpAgent({
+    "session/new": () => {
+      agent.update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "compact", description: "Compact the conversation" }] }, "s1")
+      return { sessionId: "s1", configOptions: [] }
+    },
+  })
+  await signInWithGoogle(agent.process, { ...OPTIONS, cwd: "/tmp/sign-in", learnCommands: (dir, commands) => void learned.push([dir, commands]) })
+  expect(learned).toEqual([["/tmp/sign-in", [{ name: "compact", description: "Compact the conversation" }]]])
 })
 
 test("selects each other model once to learn its thinking levels, then selects the default again", async () => {

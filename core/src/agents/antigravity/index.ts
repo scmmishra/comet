@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs"
 import { spawn } from "../../environment"
 import type { Agent, AgentHost } from "../agent"
 import { AcpSession } from "../acp/session"
+import type { AvailableCommand } from "../acp/protocol"
 import { AcpThreadStore } from "../acp/thread-record"
 import type { Process } from "../process"
 import { CommandCache } from "./commands"
@@ -80,7 +81,8 @@ export function antigravityAgent(host: AgentHost, options: AntigravityOptions = 
           host.publish({ signInLink: link })
         }
         const learnModes = (modes: readonly string[]) => flavor.learnModes?.(modes)
-        await signInWithGoogle(signingIn, { connect: flavor.connect, cwd: signInFolder(), open, learn: flavor.learn, learnModes, hint: (problem) => host.publish({ problem }), signal })
+        const learnCommands = (dir: string, offered: readonly AvailableCommand[]) => flavor.learnCommands?.(dir, offered)
+        await signInWithGoogle(signingIn, { connect: flavor.connect, cwd: signInFolder(), open, learn: flavor.learn, learnModes, learnCommands, hint: (problem) => host.publish({ problem }), signal })
       } finally {
         signingIn = undefined
       }
