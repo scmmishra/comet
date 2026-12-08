@@ -1,5 +1,5 @@
 import { expect, jest, test } from "bun:test"
-import type { CanUseTool, Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
+import type { CanUseTool, Options, Query, SDKMessage, SDKUserMessage, SessionCronSummary } from "@anthropic-ai/claude-agent-sdk"
 import type { RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
 import type { SessionOptions } from "../agent"
 import { until } from "../../test-support"
@@ -842,6 +842,27 @@ test("a session keeps its process while background work runs, and waits idle aga
   expect(running.closed).toBe(false)
 
   running.push({ type: "system", subtype: "task_notification", uuid: "tn1", session_id: "s1", task_id: "t1", status: "completed", output_file: "", summary: "Found them" })
+  await until(() => running.closed)
+})
+
+/** Runs the Stop hooks the session gave Claude Code, as Claude Code does before a turn's result, with the jobs scheduled. */
+async function stopHook(running: FakeQuery, crons: SessionCronSummary[]) {
+  const input = { hook_event_name: "Stop", session_id: "s1", transcript_path: "/tmp/s1.jsonl", cwd: DIR, stop_hook_active: false, session_crons: crons } as const
+  for (const matcher of running.options.hooks?.Stop ?? []) for (const hook of matcher.hooks) await hook(input, undefined, { signal: new AbortController().signal })
+}
+
+test("a session keeps its process while Claude Code has jobs scheduled, and waits idle again once none is left", async () => {
+  const s = setup(undefined, undefined, { idleMs: IDLE_MS })
+  const running = await started(s)
+  await stopHook(running, [{ id: "c1", schedule: "*/5 * * * *", recurring: true, prompt: "Check the deploy" }])
+  running.push(result("r1"))
+  await until(() => !s.session.busy)
+  await pastIdle()
+  expect(running.closed).toBe(false)
+
+  // The job fires a turn, and that turn's Stop reports the whole list again.
+  await stopHook(running, [])
+  running.push(result("r2"))
   await until(() => running.closed)
 })
 

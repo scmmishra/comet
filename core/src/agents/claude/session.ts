@@ -1,4 +1,4 @@
-import { query, type CanUseTool, type PermissionResult, type PermissionUpdate, type Query, type SDKMessage, type SDKRateLimitInfo, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
+import { query, type CanUseTool, type HookCallback, type PermissionResult, type PermissionUpdate, type Query, type SDKMessage, type SDKRateLimitInfo, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 import type { UUID } from "node:crypto"
 import type { ImageAttachment, PermissionAnswer, RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
 import { SERVER_NAME, TOOL_TIMEOUT_MS } from "../../tools/mcp"
@@ -117,6 +117,8 @@ export class ClaudeSession implements AgentSession {
   private idleTimer?: ReturnType<typeof setTimeout>
   /** The rules and folders the user allowed for the session. A new process takes them at start, so they outlast the process. */
   private approvals: PermissionUpdate[] = []
+  /** Whether Claude Code has jobs that will wake the session later, such as a `/loop`. They live only in its process. */
+  private scheduled = false
 
   constructor(
     private readonly dir: string,
@@ -300,6 +302,7 @@ export class ClaudeSession implements AgentSession {
           request.dialogKind === "resume_return" ? { behavior: "completed", result: this.options.compactIdle() ? "compact" : "continue" } : { behavior: "cancelled" },
         // Comet cannot show an MCP elicitation, so the user made no choice. MCP keeps "decline" for an explicit no.
         onElicitation: async () => ({ action: "cancel" }),
+        hooks: { Stop: [{ hooks: [this.readSchedule(inbox)] }] },
       },
     })
     void this.pump(this.query)
@@ -508,11 +511,11 @@ export class ClaudeSession implements AgentSession {
 
   /**
    * Whether Claude Code's process may close. It may not while a turn runs, a request waits or a stop is
-   * pending, nor while background work runs, which would end with it. A session that leaves no transcript
-   * cannot resume, so its process stays.
+   * pending, nor while background work runs or a job is scheduled, which would end with it. A session that
+   * leaves no transcript cannot resume, so its process stays.
    */
   private get idle() {
-    const working = this.running || this.stop.pending || this.requests.waiting || this.subagents.running || this.backgroundTasks.running
+    const working = this.running || this.stop.pending || this.requests.waiting || this.subagents.running || this.backgroundTasks.running || this.scheduled
     return !!this.query && !working && !this.options.ephemeral
   }
 
@@ -533,11 +536,24 @@ export class ClaudeSession implements AgentSession {
     running.close()
   }
 
-  /** Claude Code's process is gone or going, and the subagents and commands it ran in the background end with it. */
+  /** Claude Code's process is gone or going, and the subagents, commands and jobs it ran in the background end with it. */
   private endWork() {
+    this.scheduled = false
     this.subagents.stopRunning()
     this.backgroundTasks.clear()
     this.owed.settle()
+  }
+
+  /**
+   * A Stop hook that records whether Claude Code has jobs scheduled, after T3 Code. Claude Code lists CronCreate,
+   * ScheduleWakeup and `/loop` jobs only to this hook, in full at the end of each turn, before the turn's result.
+   * The hook belongs to the query that reads `inbox`, so a query the session let go records nothing.
+   */
+  private readSchedule(inbox: Inbox): HookCallback {
+    return async (input) => {
+      if (this.inbox === inbox && input.hook_event_name === "Stop" && input.session_crons) this.scheduled = input.session_crons.length > 0
+      return {}
+    }
   }
 
   private async reportContext(running: Query) {
