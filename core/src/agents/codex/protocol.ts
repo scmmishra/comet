@@ -166,12 +166,7 @@ export interface CodexConfigLayer {
 export type ReasoningSummary = "auto" | "concise" | "detailed" | "none"
 
 export interface CodexConfigRead {
-  readonly config: {
-    readonly mcp_servers?: Readonly<Record<string, CodexMcpConfig>>
-    readonly model_reasoning_summary?: ReasoningSummary | null
-    readonly model?: string | null
-    readonly model_reasoning_effort?: string | null
-  }
+  readonly config: { readonly mcp_servers?: Readonly<Record<string, CodexMcpConfig>>; readonly model_reasoning_summary?: ReasoningSummary | null }
   readonly layers: readonly CodexConfigLayer[] | null
 }
 
