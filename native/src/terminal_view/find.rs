@@ -3,16 +3,12 @@
 use super::key;
 use crate::shell::Comet;
 use crate::terminal::{Found, Screen};
-use rune::{El, Key, KeyEvent, TextEdit, Tx, row, text};
-use rune_kit::{IconButton, IconButtonVariant, Kit, TextInput};
-use rune_theme_opencode::icons as ic;
+use rune::{El, Key, KeyEvent, TextEdit, Tx};
+use rune_kit::Kit;
 
 /// The key of the bar's field.
 const FIELD: &str = "find-in-terminal";
 const BAR: &str = "find-bar";
-/// The field's width, and the room for the count, so the buttons stay in place.
-const FIELD_WIDTH: f32 = 160.0;
-const COUNT_WIDTH: f32 = 72.0;
 /// How far the bar is from the corner.
 const INSET: f32 = 8.0;
 /// How long the output must rest before the history is searched again, in seconds.
@@ -119,60 +115,27 @@ impl Comet {
         }
         done
     }
-
-    fn find_field_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        let Some(id) = self.terminals.find.as_ref().map(|find| find.id.clone()) else { return false };
-        match &event.key {
-            Key::Escape => self.close_find(tx),
-            Key::Enter => self.find_step(!event.mods.shift),
-            _ => return self.find_key(&id, event, tx),
-        }
-        true
-    }
-}
-
-/// What the bar says of the matches.
-fn count(found: Option<Found>) -> String {
-    match found {
-        None => String::new(),
-        Some(Found { total: 0, .. }) => "No matches".to_owned(),
-        Some(Found { total, current: Some(current) }) => format!("{current} of {total}"),
-        Some(Found { total, current: None }) => format!("{total}"),
-    }
 }
 
 /// The bar, while it is open over terminal `id`.
 pub fn bar(s: &Comet, id: &str, screen: &Screen, k: &Kit) -> Option<El> {
     let find = s.terminals.find.as_ref().filter(|find| find.id == id)?;
-    let field = TextInput::new(&find.edit)
+    let of = id.to_owned();
+    let mut bar = rune_kit::FindBar::new(&find.edit)
         .placeholder("Find")
         .label("Find in the terminal")
-        .width(Some(FIELD_WIDTH))
-        .plain()
+        .input_key(FIELD)
+        .autofocus()
         .on_edit(|s: &mut Comet| &mut s.terminals.find.as_mut().expect("the bar is open").edit)
         .on_change(|s: &mut Comet, _| s.find_words())
-        .on_key(|s: &mut Comet, event: &KeyEvent, tx| s.find_field_key(event, tx))
-        .build(k)
-        .key(FIELD)
-        .autofocus();
-    let button = |icon, label: &str, key: &str, act: fn(&mut Comet, &mut Tx)| IconButton::new(icon).variant(IconButtonVariant::GhostMuted).label(label).help(label).on_press_tx(act).build(k).key(key).preserve_focus_on_press(true);
-    Some(
-        crate::keyboard::returning(row())
-            .key(BAR)
-            .pin(None, Some(INSET), Some(INSET + super::PAD), None)
-            .items_center()
-            .gap(2.0)
-            .padding(4.0)
-            .radius(8.0)
-            .fill(k.c.layer_02)
-            .border(1.0, k.c.border_muted)
-            .hit()
-            .child(field)
-            .child(row().w(COUNT_WIDTH).justify_end().pr(4.0).child(text(count(screen.found())).font(crate::theme::text(12.0)).color(k.c.text_muted).truncate()))
-            .child(button(&crate::icons::CHEVRON_UP, "Previous match", "find-previous", |s, _| s.find_step(false)))
-            .child(button(&ic::CHEVRON_DOWN, "Next match", "find-next", |s, _| s.find_step(true)))
-            .child(button(&ic::XMARK_SMALL, "Close", "find-close", |s, tx| s.close_find(tx))),
-    )
+        .on_step(|s: &mut Comet, forward, _| s.find_step(forward))
+        .on_close(|s: &mut Comet, tx| s.close_find(tx))
+        .on_key(move |s: &mut Comet, event: &KeyEvent, tx| s.find_key(&of, event, tx));
+    // A search still under way has no count yet.
+    if let Some(Found { total, current }) = screen.found() {
+        bar = bar.matches(current.map(|at| at - 1), total);
+    }
+    Some(crate::keyboard::returning(bar.build(k)).key(BAR).pin(None, Some(INSET), Some(INSET + super::PAD), None).hit())
 }
 
 #[cfg(test)]
@@ -186,11 +149,12 @@ mod tests {
         settle(rt);
     }
 
-    fn found(rt: &mut Runtime<Comet>, id: &str) -> String {
+    /// What the bar says of the matches.
+    fn found(rt: &mut Runtime<Comet>) -> String {
         for _ in 0..6 {
             rt.frame(0.1);
         }
-        super::count(rt.state.terminals.screens[id].found())
+        rt.elements().into_iter().find(|e| e.role == "status" && e.path.contains(super::BAR)).and_then(|e| e.label).unwrap_or_default()
     }
 
     #[test]
@@ -204,21 +168,21 @@ mod tests {
         command(&mut rt, 'f', false);
         assert!(rt.state.terminals.find.as_ref().unwrap().edit.focused);
         type_words(&mut rt, "one");
-        assert_eq!(found(&mut rt, &id), "50 of 50");
+        assert_eq!(found(&mut rt), "50 of 50");
         press(&mut rt, Key::Enter);
-        assert_eq!(found(&mut rt, &id), "1 of 50", "around the end");
+        assert_eq!(found(&mut rt), "1 of 50", "around the end");
         assert!(rt.state.terminals.screens[&id].history().offset > 0, "it shows");
         rt.key(KeyEvent { key: Key::Enter, mods: Mods { shift: true, ..Mods::default() } });
-        assert_eq!(found(&mut rt, &id), "50 of 50");
+        assert_eq!(found(&mut rt), "50 of 50");
         command(&mut rt, 'g', true);
-        assert_eq!(found(&mut rt, &id), "49 of 50");
+        assert_eq!(found(&mut rt), "49 of 50");
         rt.update(|s: &mut Comet, tx| tx.focus(super::key(&s.terminals.find.as_ref().unwrap().id), false));
         settle(&mut rt);
         command(&mut rt, 'g', false);
-        assert_eq!(found(&mut rt, &id), "50 of 50", "from the terminal too");
+        assert_eq!(found(&mut rt), "50 of 50", "from the terminal too");
         let of = id.clone();
         rt.update(move |s: &mut Comet, _| s.terminal_output(&of, "one\r\n"));
-        assert_eq!(found(&mut rt, &id), "50 of 51", "and over output that comes");
+        assert_eq!(found(&mut rt), "50 of 51", "and over output that comes");
         command(&mut rt, 'f', false);
         press(&mut rt, Key::Escape);
         assert!(rt.find("find-bar").is_none());
