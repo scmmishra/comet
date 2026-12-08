@@ -1,3 +1,4 @@
+import { realpathSync, statSync } from "node:fs"
 import { which } from "../../environment"
 
 /** What to tell the user when Comet finds no Codex to run. */
@@ -13,6 +14,21 @@ let found: string | undefined
 export function codexPath(): string | undefined {
   found ??= process.env.COMET_CODEX || which("codex") || undefined
   return found
+}
+
+/**
+ * Which Codex binary `codexPath` runs now: the file it leads to and when that file last changed. An upgrade
+ * changes one or the other. Undefined when Comet finds no Codex, or cannot read the file.
+ */
+export function codexBinary(): string | undefined {
+  const path = codexPath()
+  if (!path) return undefined
+  try {
+    const file = realpathSync(path)
+    return `${file}@${statSync(file).mtimeMs}`
+  } catch {
+    return undefined
+  }
 }
 
 /** Comet found no Codex to run. Its message tells the user what to do. */

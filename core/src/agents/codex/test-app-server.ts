@@ -34,6 +34,8 @@ export function fakeAppServer() {
   let current: { say(message: Message): void; hangUp(): void } | undefined
   let launches = 0
   let closed = 0
+  /** The Codex binary installed now, which an upgrade changes. */
+  let installed = "codex-1"
 
   const launch = (): Transport => {
     launches++
@@ -63,6 +65,8 @@ export function fakeAppServer() {
     }
   }
 
+  launch.binary = () => installed
+
   /** Every reply Comet wrote to the request Codex sent with `id`. */
   const replies = (id: number | string) => written.filter((message) => message.method === undefined && message.id === id)
 
@@ -89,5 +93,7 @@ export function fakeAppServer() {
     ask: (id: number | string, method: string, params: object) => current!.say({ id, method, params }),
     /** The app-server's process ends. */
     hangUp: () => current!.hangUp(),
+    /** Codex is upgraded on disk. The app-server already running keeps the old binary. */
+    upgrade: () => void (installed = `codex-${Number(installed.split("-")[1]) + 1}`),
   }
 }

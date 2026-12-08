@@ -346,3 +346,44 @@ test("an app-server that ends lets a resume waiting on a closing thread go on", 
   expect(await resumed).toEqual({ thread: { id: "t1" } })
   expect(codex.launches).toBe(2)
 })
+
+test("restarts an app-server that runs an old Codex once nothing uses it, and leaves one that has work", async () => {
+  const codex = fakeAppServer()
+  codex.answer("account/read", { account: null, requiresOpenaiAuth: true })
+  let loaded: string[] = ["thread-a"]
+  codex.answer("thread/loaded/list", () => ({ data: loaded, nextCursor: null }))
+  const server = new AppServer(codex.launch)
+  await server.request("account/read")
+  // The same binary leaves the app-server alone, and asks nothing.
+  await server.request("account/read")
+  expect(codex.sent("thread/loaded/list")).toEqual([])
+
+  // Work still waiting on it, such as a sign-in, keeps it.
+  let finish!: () => void
+  const signIn = server.whileRunning(() => new Promise<void>((resolve) => (finish = resolve)))
+  await Bun.sleep(1)
+  codex.upgrade()
+  await server.request("account/read")
+  expect(codex.sent("thread/loaded/list")).toEqual([])
+  // So does a thread Comet holds.
+  const release = server.own("thread-b", { notify() {}, request: () => undefined, lost() {} })
+  finish()
+  await signIn
+  await server.request("account/read")
+  expect(codex.sent("thread/loaded/list")).toEqual([])
+  release()
+  // So does a thread Codex still has loaded.
+  await server.request("account/read")
+  expect(codex.sent("thread/loaded/list")).toHaveLength(1)
+  expect(codex.launches).toBe(1)
+
+  loaded = []
+  await server.request("account/read")
+  expect(codex.launches).toBe(2)
+  expect(codex.running).toBe(1)
+  expect(codex.sent("account/read")).toHaveLength(6)
+  // The new app-server runs the new binary, so it is not asked again.
+  await server.request("account/read")
+  expect(codex.sent("thread/loaded/list")).toHaveLength(2)
+  expect(codex.launches).toBe(2)
+})

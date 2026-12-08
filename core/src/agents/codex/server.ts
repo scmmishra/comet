@@ -1,10 +1,13 @@
 import { version as coreVersion } from "../../../package.json"
 import { JsonRpc, METHOD_NOT_FOUND, RpcError, type RequestId, type Transport } from "../json-rpc"
 import { explainEnd, run } from "../process"
-import { codexPath, CodexMissing } from "./executable"
+import { codexBinary, codexPath, CodexMissing } from "./executable"
 
-/** Starts an app-server and gives its stdio. A test passes its own. */
-export type Launch = () => Transport
+/**
+ * Starts an app-server and gives its stdio. A test passes its own. `binary` names the binary a launch runs now,
+ * so an app-server that runs an older one can be started again.
+ */
+export type Launch = (() => Transport) & { readonly binary?: () => string | undefined }
 
 /** How Comet names itself to Codex. The core does not know Comet's version, so it gives its own. */
 const CLIENT_INFO = { name: "comet", title: "Comet", version: coreVersion }
@@ -39,11 +42,14 @@ export const INVALID_REQUEST = -32600
  * thread loaded for a while after its last unsubscribe, with the config it loaded with, so Comet asks it to
  * unload at once, after T3 Code. A Codex older than 0.154 does not know the key, and ignores it.
  */
-export const launchCodex: Launch = () => {
-  const path = codexPath()
-  if (!path) throw new CodexMissing()
-  return explainEnd(run([path, "app-server", "-c", "thread_unload_delay_secs=0"]), "Codex")
-}
+export const launchCodex: Launch = Object.assign(
+  () => {
+    const path = codexPath()
+    if (!path) throw new CodexMissing()
+    return explainEnd(run([path, "app-server", "-c", "thread_unload_delay_secs=0"]), "Codex")
+  },
+  { binary: codexBinary },
+)
 
 /** What a request or a notification about one thread carries. Codex's older approvals name the thread `conversationId`. */
 export type ThreadParams = { readonly threadId?: string; readonly conversationId?: string } & Record<string, unknown>
@@ -67,6 +73,8 @@ interface Connection {
   readonly rpc: JsonRpc
   readonly version?: string
   readonly ended: Promise<never>
+  /** The binary it runs, as `Launch.binary` named it at launch. */
+  readonly binary?: string
 }
 
 /**
@@ -82,6 +90,10 @@ export class AppServer {
   private readonly listeners = new Map<string, Set<Listener>>()
   /** The threads Comet let go of that Codex has not closed yet, each with what settles once it has. */
   private readonly closings = new Map<string, PromiseWithResolvers<void>>()
+  /** How many requests and other work wait on the app-server now. A restart would fail them. */
+  private busy = 0
+  /** The check for an app-server that runs an older binary, while one runs. */
+  private renewing?: Promise<void>
 
   constructor(private readonly launch: Launch) {}
 
@@ -90,10 +102,48 @@ export class AppServer {
    * deadline is closed, so the next request starts a new one. The request is not sent again, after T3 Code,
    * since no one knows whether Codex acted on it.
    */
-  async request<T>(method: string, params?: unknown): Promise<T> {
-    const { rpc } = await this.connect()
-    const asked = rpc.request<T>(method, params)
-    return DEADLINE_METHODS.has(method) ? deadline(rpc, asked, REQUEST_TIMEOUT_MS, `Codex did not answer ${method} in ${REQUEST_TIMEOUT_MS / 60_000} minutes, so Comet stopped it. The next request starts it again.`) : asked
+  request<T>(method: string, params?: unknown): Promise<T> {
+    return this.using(async () => {
+      const { rpc } = await this.connect()
+      const asked = rpc.request<T>(method, params)
+      return DEADLINE_METHODS.has(method) ? deadline(rpc, asked, REQUEST_TIMEOUT_MS, `Codex did not answer ${method} in ${REQUEST_TIMEOUT_MS / 60_000} minutes, so Comet stopped it. The next request starts it again.`) : asked
+    })
+  }
+
+  /** Runs `work` on the app-server, after starting it again if Codex was upgraded meanwhile. */
+  private using<T>(work: () => Promise<T>): Promise<T> {
+    const run = async () => {
+      this.busy++
+      try {
+        return await work()
+      } finally {
+        this.busy--
+      }
+    }
+    const renewing = this.renew()
+    return renewing ? renewing.then(run) : run()
+  }
+
+  /**
+   * Ends an app-server that runs an older Codex than the one installed now, once nothing uses it, so the next
+   * request starts the new one and an upgrade needs no restart of Comet. Nothing uses it when no request or other
+   * work waits on it, Comet holds none of its threads, and Codex says it has none loaded.
+   */
+  private renew(): Promise<void> | undefined {
+    if (this.renewing) return this.renewing
+    if (!this.idle() || !this.rpc) return
+    const rpc = this.rpc
+    return (this.renewing = this.connection!.then(async ({ binary }) => {
+      if (binary === undefined || binary === this.launch.binary?.()) return
+      const loaded = await rpc.request<{ data: readonly string[] }>("thread/loaded/list", {}).catch(() => undefined)
+      if (loaded?.data.length || !this.idle() || this.rpc !== rpc) return
+      rpc.close(new Error("Codex was upgraded, so Comet started it again."))
+    }).finally(() => (this.renewing = undefined)))
+  }
+
+  /** Whether no work waits on the app-server, and Comet holds none of its threads. */
+  private idle() {
+    return this.busy === 0 && this.owners.size === 0 && this.closings.size === 0
   }
 
   /**
@@ -155,6 +205,7 @@ export class AppServer {
 
   /** The Codex version that runs, as its handshake reports it. */
   async version(): Promise<string | undefined> {
+    await this.renew()
     return (await this.connect()).version
   }
 
@@ -168,8 +219,10 @@ export class AppServer {
    * app-server's error if the process ends first, since nothing would answer it then.
    */
   async whileRunning<T>(work: () => Promise<T>): Promise<T> {
-    const { ended } = await this.connect()
-    return Promise.race([work(), ended])
+    return this.using(async () => {
+      const { ended } = await this.connect()
+      return Promise.race([work(), ended])
+    })
   }
 
     /** Sends a thread's notifications and requests to `owner`, until the returned function releases it. */
@@ -200,6 +253,7 @@ export class AppServer {
   }
 
   private async open(): Promise<Connection> {
+    const binary = this.launch.binary?.()
     const ended = Promise.withResolvers<never>()
     // Nothing may wait on it, and its failure is not an error then.
     ended.promise.catch(() => undefined)
@@ -218,7 +272,7 @@ export class AppServer {
     this.rpc = rpc
     const { userAgent } = await this.greet(rpc)
     rpc.notify("initialized")
-    return { rpc, version: installedVersion(userAgent), ended: ended.promise }
+    return { rpc, version: installedVersion(userAgent), ended: ended.promise, binary }
   }
 
   /**
