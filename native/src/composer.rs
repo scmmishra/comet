@@ -133,6 +133,8 @@ pub struct Drafts {
     commands_of: Option<String>,
     /// Each tab's attached images. They stay in memory only, since one can run to megabytes.
     images: HashMap<String, Vec<Attached>>,
+    /// Each tab's terminal output that goes before its next message.
+    pub terminal_outputs: crate::context_chips::TerminalOutputs,
     /// The prompt ↑ or ↓ last put in a composer from its tab's history.
     pub recalled: Option<crate::prompt_history::Recalled>,
 }
@@ -252,9 +254,9 @@ impl Drafts {
         self.images.get(tab).map_or(&[], Vec::as_slice)
     }
 
-    /// Whether the tab's message has text or images to send.
+    /// Whether the tab's message has text, images or terminal output to send.
     pub fn has_content(&self, tab: &str) -> bool {
-        !self.text(tab).trim().is_empty() || !self.attached(tab).is_empty()
+        !self.text(tab).trim().is_empty() || !self.attached(tab).is_empty() || !self.terminal_outputs.of(tab).is_empty()
     }
 }
 
@@ -323,9 +325,9 @@ impl Comet {
         if let Err(reason) = crate::attachments::check_total(self.drafts.attached(&tab).iter().map(|a| &a.image)) {
             return self.toasts.show(reason, true);
         }
-        let text = match self.take_review_comments(&tab) {
-            Some(comments) if text.is_empty() => comments,
-            Some(comments) => format!("{comments}\n\n{text}"),
+        let text = match self.take_context(&tab) {
+            Some(context) if text.is_empty() => context,
+            Some(context) => format!("{context}\n\n{text}"),
             None => text,
         };
         let attached = self.drafts.images.remove(&tab).unwrap_or_default();
@@ -581,9 +583,10 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: 
     let edit = s.field(tab).cloned().unwrap_or_else(|| TextEdit::new(""));
     let question = s.question(tab);
     let answering = s.answering(tab).is_some();
-    // The images go with the message, so they show with it.
+    // The images and the chips go with the message, so they show with it.
     let attached = if answering { &[] } else { s.drafts.attached(tab) };
-    let empty = edit.text.trim().is_empty() && attached.is_empty();
+    let chips = if answering { None } else { crate::context_chips::chips(s, tab, k) };
+    let empty = edit.text.trim().is_empty() && attached.is_empty() && chips.is_none();
     let field = text_input(&edit, theme::composer_text(k, s.account.text_size()))
         .key(COMPOSER)
         .w_full()
@@ -664,6 +667,7 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: 
         .border(1.0, border)
         .children(question.as_ref().map(|(request, questions)| question_panel(s, tab, request, questions, k)))
         .children(thumbs)
+        .children(chips)
         .child(input)
         .child(actions)
         .on_drop_files(|s: &mut Comet, paths: &[std::path::PathBuf], _| s.add_files(paths));

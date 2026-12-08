@@ -80,6 +80,11 @@ pub fn menu(s: &Comet, id: &str, screen: &Screen, k: &Kit, layer: &mut Vec<El>) 
                 tx.copy(text);
             }
         }));
+        list = list.item(item("Add to Message", |s, menu, tx| {
+            if let Some(text) = s.terminals.screens.get(&menu.id).and_then(Screen::selected_text) {
+                s.add_terminal_output(&menu.id, &text, tx);
+            }
+        }));
     }
     list = list.item(item("Paste", |s, menu, tx| s.paste_clipboard(&menu.id, tx))).item(item("Select All", |s, menu, _| {
         if let Some(screen) = s.terminals.screens.get_mut(&menu.id) {

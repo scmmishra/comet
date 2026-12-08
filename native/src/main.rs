@@ -10,6 +10,7 @@ mod branch_notice;
 mod cards;
 mod commands_card;
 mod composer;
+mod context_chips;
 mod core;
 mod diff;
 // A copy of rune-kit's diff view, for what rune-kit's does not do. `diff_view/mod.rs` says what that is.

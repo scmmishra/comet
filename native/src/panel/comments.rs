@@ -8,6 +8,7 @@ use rune::{El, Key, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextArea};
 use rune_theme_opencode::icons as ic;
 
+use crate::context_chips::fence;
 use crate::diff_view::{Annotation, DiffState, LineRange, LineRef, Side};
 use crate::shell::Comet;
 
@@ -34,12 +35,6 @@ impl Comment {
         let fence = fence(&self.excerpt);
         format!("Comment on `{}`, {}:\n{fence}diff\n{}\n{fence}\n{}", self.path, lines_words(self.lines), self.excerpt, self.text)
     }
-}
-
-/// A fence longer than any run of backticks in `text`, so Markdown holds the text whole.
-fn fence(text: &str) -> String {
-    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
-    "`".repeat((longest + 1).max(3))
 }
 
 /// The lines in words, such as "line 3", "lines 3-5" or "old line 2 to line 3". A line numbered on the
@@ -80,7 +75,6 @@ impl Comments {
         self.tabs.get(tab).is_some_and(|t| t.draft.is_some())
     }
 
-    #[cfg(test)]
     pub fn count(&self, tab: &str) -> usize {
         self.tabs.get(tab).map_or(0, |t| t.comments.len())
     }
@@ -146,6 +140,11 @@ impl Comet {
             t.comments.retain(|c| c.id != id);
         }
         self.show_comments(tab);
+    }
+
+    /// How many comments wait in the tab's Review to go with its next message.
+    pub fn review_comments(&self, tab: &str) -> usize {
+        self.panel.comments.count(tab)
     }
 
     /// The tab's comments as the agent reads them, taken out of Review to go with the message being sent.
@@ -297,6 +296,10 @@ mod tests {
         rt.elements().iter().any(|e| e.text.as_deref() == Some(words))
     }
 
+    fn labelled(rt: &Runtime<Comet>, label: &str) -> bool {
+        rt.elements().iter().any(|e| e.label.as_deref() == Some(label))
+    }
+
     /// Presses the element labelled `label`.
     fn press_labelled(rt: &mut Runtime<Comet>, label: &str) {
         let r = rt.elements().into_iter().find(|e| e.label.as_deref() == Some(label)).unwrap_or_else(|| panic!("{label} shows")).rect;
@@ -312,6 +315,7 @@ mod tests {
         assert!(shows_text(&rt, "Name it better"), "the comment shows under its line");
         assert_eq!(rt.presented_focus_key(), Some(crate::keyboard::COMPOSER), "the keyboard goes back to the composer");
         assert!(rt.state.panel.comments.count("t") == 1);
+        assert!(labelled(&rt, "1 Review comment"), "a chip says the comment goes with the message");
         type_words(&mut rt, "Then ship");
         press(&mut rt, Key::Enter);
         let sends = sent(&rt, "session.send");
@@ -319,6 +323,7 @@ mod tests {
         assert_eq!(sends[0]["text"], "Comment on `src/a.rs`, line 2:\n```diff\n+two\n```\nName it better\n\nThen ship");
         assert_eq!(rt.state.panel.comments.count("t"), 0, "a comment goes once");
         assert!(!shows_text(&rt, "Name it better"), "a comment that went leaves Review");
+        assert!(!labelled(&rt, "1 Review comment"));
     }
 
     #[test]
@@ -393,11 +398,5 @@ mod tests {
         type_words(&mut rt, "Why");
         press(&mut rt, Key::Enter);
         assert_eq!(rt.state.panel.comments.message("t").unwrap(), "Comment on `src/a.rs`, old line 2:\n```diff\n-old\n```\nWhy");
-    }
-
-    #[test]
-    fn a_fence_outgrows_the_backticks_in_the_lines() {
-        assert_eq!(super::fence("+let a = 1;"), "```");
-        assert_eq!(super::fence("+/// ```rust"), "````");
     }
 }
