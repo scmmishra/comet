@@ -3,7 +3,7 @@ import { RpcError } from "../json-rpc"
 import { AcpConnection, StartTimeout, type ConnectOptions } from "../acp/connection"
 import { choices, modelOption } from "../acp/config-options"
 import { CANCELLED } from "../acp/permissions"
-import type { ConfigOption, SessionSetup } from "../acp/protocol"
+import type { ConfigOption } from "../acp/protocol"
 import type { Process } from "../process"
 import { whenAborted } from "./abort"
 import { removeSessionFiles } from "./session-files"
@@ -24,9 +24,6 @@ const INTERNAL_ERROR = -32603
 const HINT_MS = 30_000
 const STILL_WAITING = "Still waiting for Google after 30 seconds. Check this Mac's network connection."
 const NO_MODELS = "Antigravity signed you in, but could not load your account's models. Start sign-in again."
-
-/** A new session's setup with the modes ACP lists, which only the sign-in reads. */
-type ListedModes = SessionSetup & { readonly modes?: { readonly availableModes?: readonly { readonly id: string }[] } | null }
 
 export interface SignInOptions {
   /** How to connect. Its auth method is the Google sign-in. */
@@ -77,7 +74,7 @@ export async function signInWithGoogle(process: Process, options: SignInOptions)
       },
       options.connect,
     )
-    const setup: ListedModes = await connection.newSession({ cwd: options.cwd, mcpServers: [] }).catch((error: unknown) => {
+    const setup = await connection.newSession({ cwd: options.cwd, mcpServers: [] }).catch((error: unknown) => {
       throw error instanceof RpcError && error.code === INTERNAL_ERROR && !error.message.includes(SUBSCRIPTION_REQUIRED) ? new Error(NO_MODELS) : error
     })
     clearTimeout(hint)

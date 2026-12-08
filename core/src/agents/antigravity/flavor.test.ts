@@ -23,11 +23,11 @@ test("names itself Comet, and runs each of Comet's modes the CLI has, asking in 
 })
 
 test("runs a tab set to Auto in agy's default mode once a session listed no auto mode", () => {
-  const cache = new ModelCache(modelsPath)
-  cache.learnModes(["default", "accept-edits"])
+  flavor.learnModes?.(["default", "accept-edits"])
   expect(flavor.modeId("auto")).toBe("default")
   expect(flavor.modeId("acceptEdits")).toBe("accept-edits")
-  cache.learnModes(["default", "accept-edits", "auto"])
+  expect(published.at(-1)?.models?.[0]?.permissionModes).toEqual(["default", "acceptEdits"])
+  flavor.learnModes?.(["default", "accept-edits", "auto"])
   expect(flavor.modeId("auto")).toBe("auto")
 })
 

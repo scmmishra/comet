@@ -340,6 +340,8 @@ export class AcpSession implements AgentSession {
       }
       const live: Live = { connection, sessionId: this.sessionId, ...(setup.modes ? { mode: setup.modes.currentModeId } : {}) }
       this.take(setup.configOptions ?? [], opened)
+      const modes = setup.modes?.availableModes
+      if (modes) this.flavor.learnModes?.(modes.map((mode) => mode.id))
       await this.apply(live)
       this.live = live
       return live

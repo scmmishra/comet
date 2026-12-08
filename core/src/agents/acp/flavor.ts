@@ -53,6 +53,8 @@ export interface AcpFlavor {
    * session's first report, before Comet changed anything, so its model is the account's default.
    */
   learn(options: readonly ConfigOption[], opened: boolean): void
+  /** The modes a session listed, by the agent's ids, which the agent may offer only to some accounts. Read before `modeId`. */
+  learnModes?(modes: readonly string[]): void
 }
 
 /** What ends a prompt the agent went silent on. */

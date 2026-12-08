@@ -89,5 +89,6 @@ export function antigravityFlavor(host: AgentHost, models: ModelCache): AcpFlavo
       return SIGN_IN_TO_SEND
     },
     learn: (options, opened) => host.publish({ models: models.learn(options, opened) }),
+    learnModes: (modes) => host.publish({ models: models.learnModes(modes) }),
   }
 }

@@ -51,7 +51,8 @@ export interface ConfigOption {
 export interface SessionSetup {
   readonly sessionId?: string
   readonly configOptions?: readonly ConfigOption[] | null
-  readonly modes?: { readonly currentModeId: string } | null
+  /** The agent's modes: the one the session runs, and those it offers, by id. */
+  readonly modes?: { readonly currentModeId: string; readonly availableModes?: readonly { readonly id: string }[] | null } | null
 }
 
 /** Why a prompt's turn ended. */

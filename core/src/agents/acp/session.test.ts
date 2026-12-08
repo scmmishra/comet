@@ -18,7 +18,7 @@ const SIGN_IN_LINE = "SIGN IN https://example.com/sign-in"
 const SIGN_IN_TO_SEND = "Sign in, then send again."
 
 /** A session on a fake agent, with what it emitted, the session ids it reported and what its flavor heard. */
-function start(options: Partial<SessionOptions> = {}, handlers: Parameters<typeof fakeAcpAgent>[0] = {}, check?: PromptCheck, background?: BackgroundWork, silence?: PromptSilence) {
+function start(options: Partial<SessionOptions> = {}, handlers: Parameters<typeof fakeAcpAgent>[0] = {}, check?: PromptCheck, background?: BackgroundWork, silence?: PromptSilence, parts: Partial<AcpFlavor> = {}) {
   const agents = [fakeAcpAgent(handlers)]
   const events: ThreadEvent[] = []
   const ids: string[] = []
@@ -44,6 +44,7 @@ function start(options: Partial<SessionOptions> = {}, handlers: Parameters<typeo
     ...(check ? { watchPrompt: () => check } : {}),
     ...(background ? { background } : {}),
     ...(silence ? { silence } : {}),
+    ...parts,
   }
   const session = new AcpSession("/repo", (event) => void events.push(event), { settings: SETTINGS, onSessionId: (id) => void ids.push(id), ...options }, flavor, threads)
   const items = () => events.flatMap((event) => (event.kind === "item" ? [event.item] : []))
@@ -101,6 +102,18 @@ test("runs a turn: starts the session in the tab's settings, sends the message a
   await until(() => agent.sent("session/prompt").length === 2)
   expect(agent.sent("session/prompt")[1].prompt).toEqual([{ type: "text", text: "Again" }])
   expect(agent.sent("initialize").length).toBe(1)
+})
+
+test("tells the flavor the modes a session lists before it sets the tab's mode", async () => {
+  let listed: readonly string[] | undefined
+  const modes = { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }, { id: "accept-edits", name: "Accept edits" }] }
+  // As agy runs a tab set to Auto on an account that lacks it: in the mode that asks.
+  const modeId = () => (listed?.includes("never-ask") ? "never-ask" : "default")
+  const run = start({}, { "session/new": () => ({ sessionId: "s1", configOptions: FAKE_OPTIONS, modes }) }, undefined, undefined, undefined, { learnModes: (ids) => void (listed = ids), modeId })
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  expect(listed).toEqual(["default", "accept-edits"])
+  expect(run.agent().sent("session/set_mode")).toEqual([])
 })
 
 test("leaves no saved thread for an ephemeral session", async () => {
