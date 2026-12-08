@@ -37,9 +37,7 @@ export class Commands {
    * its own name. A process keeps its id, and its run, when it replaces a command with that id.
    */
   save(name: string, processes: readonly CommandProcess[], replacing: readonly string[]) {
-    const setup = this.saved.find((command) => command.setup)?.id
-    // A command that joins a group no longer runs alone, so it loses the mark.
-    const saved = draftCommands(name, processes, new Set(replacing)).map((command): SpaceCommand => (command.id === setup && !command.group ? { ...command, setup: true } : command))
+    const saved = draftCommands(name, processes, new Set(replacing))
     const kept = new Set(saved.map((command) => command.id))
     const dropped = replacing.filter((id) => !kept.has(id))
     for (const id of dropped) this.forget(id)
@@ -54,15 +52,6 @@ export class Commands {
   remove(ids: readonly string[]) {
     for (const id of ids) this.forget(id)
     this.saved = this.saved.filter((command) => !ids.includes(command.id))
-    this.persist()
-  }
-
-  /** Marks the command that runs in each new worktree made from the project, or none. A group's processes run together, so none of them runs alone. */
-  markSetup(id: string | null) {
-    const command = id === null ? undefined : this.saved.find((found) => found.id === id)
-    if (id !== null && !command) throw new Error("Comet could not find that command.")
-    if (command?.group) throw new Error("Only a command that is not in a group can run in new worktrees.")
-    this.saved = this.saved.map(({ setup: _, ...saved }) => (saved.id === id ? { ...saved, setup: true } : saved))
     this.persist()
   }
 
@@ -155,9 +144,6 @@ function draftCommands(name: string, processes: readonly CommandProcess[], repla
     return grouped ? { id, name: own, command, group: title } : { id, name: own, command }
   })
 }
-
-/** The command marked to run in each new worktree made from `dir`, read from its saved file. */
-export const setupCommand = (dir: string): SpaceCommand | undefined => loadCommands(dir).find((command) => command.setup)
 
 function loadCommands(dir: string): SpaceCommand[] {
   try {

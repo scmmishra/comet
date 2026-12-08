@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import type { CommandInfo } from "@comet/protocol"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { Commands, setupCommand } from "./commands"
+import { Commands } from "./commands"
 import { projectDataPath } from "./data-files"
 import { tempFolder, until, useTempHome } from "./test-support"
 
@@ -203,25 +203,4 @@ test("runs and stops a group's commands together, and removing them stops them",
   expect(commands.list().map((command) => command.name)).toEqual(["Solo"])
   expect(run("Web")).toBeUndefined()
   commands.stopAll()
-})
-
-test("marks one plain command to run in new worktrees, keeps the mark through an edit, and refuses a group's", () => {
-  const { dir, commands, ids } = project()
-  commands.save("Install", [{ name: "", command: "bun install" }], [])
-  commands.save("Seed", [{ name: "", command: "bin/seed" }], [])
-  commands.save("Dev", [{ name: "Web", command: "bin/rails s" }, { name: "Worker", command: "sidekiq" }], [])
-  const [install, seed, web] = ids()
-  expect(setupCommand(dir)).toBeUndefined()
-  commands.markSetup(install!)
-  commands.markSetup(seed!)
-  expect(commands.list().filter((command) => command.setup).map((command) => command.name)).toEqual(["Seed"])
-  commands.save("Seed db", [{ id: seed!, name: "", command: "bin/seed --all" }], [seed!])
-  expect(setupCommand(dir)).toMatchObject({ id: seed, name: "Seed db", command: "bin/seed --all", setup: true })
-  expect(() => commands.markSetup(web!)).toThrow("not in a group")
-  // A command that joins a group no longer runs alone, so it loses the mark.
-  commands.save("Seed", [{ id: seed!, name: "Seed", command: "bin/seed" }, { name: "Other", command: "true" }], [seed!])
-  expect(setupCommand(dir)).toBeUndefined()
-  commands.markSetup(install!)
-  commands.markSetup(null)
-  expect(setupCommand(dir)).toBeUndefined()
 })

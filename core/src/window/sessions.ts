@@ -19,7 +19,6 @@ import type { Queue } from "./queue"
 import { keyedId, threadRef, type TabThread } from "./state"
 import type { Store } from "./store"
 import type { Transcripts } from "./transcripts"
-import type { WindowTerminals } from "./terminals"
 import type { Turns } from "./turns"
 
 type SessionMessage =
@@ -134,8 +133,6 @@ export class Sessions {
     private readonly turns: Turns,
     private readonly transcripts: Transcripts,
     private readonly hooks: SessionHooks,
-    /** Runs a new worktree's setup command in a terminal of its tab. */
-    private readonly terminals: Pick<WindowTerminals, "setUp">,
   ) {}
 
   /** Sends what the user typed. A message that does not reach the agent comes back. */
@@ -235,14 +232,11 @@ export class Sessions {
   /** Makes a worktree for a thread's first message and puts its tab there, with what else waits in it. */
   private async moveIntoWorktree(tabId: string, message: Starting, current: () => boolean) {
     const hookFailed = (detail: string) => this.hooks.broadcast({ type: "error", message: "The worktree was made, but the repo’s post-checkout hook failed in it", detail })
-    const from = this.store.projectOf(tabId)
-    const folder = await createWorktree(from, message.text, hookFailed)
+    const folder = await createWorktree(this.store.projectOf(tabId), message.text, hookFailed)
     const why = message.settled === "removed" ? "you removed it" : "its thread left the tab first"
     if (!current()) throw new Error(`The message was not sent, since ${why}. The worktree made for it stays, at ${folder}.`)
     this.closeSession(tabId)
     this.store.moveTab(tabId, folder)
-    // The setup runs beside the agent, as T3 Code's does by default. Its terminal shows how it goes.
-    this.terminals.setUp(tabId, from, folder)
     this.queue.worktreeMade(tabId)
     message.newWorktree = false
   }

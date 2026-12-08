@@ -127,7 +127,6 @@ export const CORE_MESSAGES = [
   { type: "thread.branch", tabId: "tab-1", branch: "login" },
   { type: "thread.branch", tabId: "tab-2" },
   { type: "worktree.waitEnded", tabId: "tab-2", again: true },
-  { type: "worktree.setup", tabId: "tab-1", terminal: { id: "term-setup", title: "Install" } },
   { type: "session.unsent", tabId: "tab-2", text: "Add tests for the login form", images: [], newWorktree: true },
   { type: "worktree.losses", tabId: "tab-2", uncommitted: 3, ignored: true, branch: "comet/add-tests", repos: ["vendor/lib"] },
   { type: "worktree.losses", tabId: "tab-2", uncommitted: 0, ignored: false, commits: 2 },
@@ -212,7 +211,6 @@ export const CORE_MESSAGES = [
     value: [
       { id: "c1", name: "web", command: "bun run dev", group: "Dev", run: { state: "running" } },
       { id: "c2", name: "Tests", command: "bun test", run: { state: "failed", code: 1 } },
-      { id: "c3", name: "Install", command: "bun install", setup: true, run: { state: "idle" } },
     ],
   },
   { type: "files.found", project: "/Users/me/code/web", query: "login", paths: ["src/login.ts", "test/login.test.ts"] },
