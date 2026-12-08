@@ -1,3 +1,4 @@
+import type { AgentVersion } from "@comet/protocol"
 import type { Agent, AgentHost, Emit, SessionOptions } from "../agent"
 import { codexAccount } from "./account"
 import { CodexMissing } from "./executable"
@@ -9,19 +10,39 @@ import { CodexSession } from "./session"
 import { readSkills } from "./skills"
 import { codexThreads } from "./threads"
 import { Usage } from "./usage"
+import { checkForUpdate } from "./version"
 
 /** Codex keeps its own login, which its CLI runs. Comet uses whatever account Codex has. */
 const SIGN_IN = "Run `codex login` in a terminal to sign in."
+
+/**
+ * How long after its first look Comet reads the models again. Codex refreshes its catalog online once it
+ * starts, and lists the one an earlier run kept until then, as T3 Code found. T3 Code waits up to this long.
+ */
+const CATALOG_REFRESH_MS = 3000
+
+export interface CodexOptions {
+  /** A test's, in place of npm. */
+  readonly checkForUpdate?: (installed: string) => Promise<AgentVersion>
+  /** A test's, in place of `CATALOG_REFRESH_MS`. */
+  readonly catalogRefreshMs?: number
+}
 
 /**
  * OpenAI's Codex, run through its app-server. Comet runs the `codex` installed on this Mac, so it uses the
  * account and the settings Codex already has in `~/.codex`. One app-server serves every Codex tab, the
  * thread list, Settings and the project's MCP servers and skills. It starts on the first need and ends with Comet. `launch` lets a test play the app-server.
  */
-export function codexAgent(host: AgentHost, launch: Launch = launchCodex): Agent {
+export function codexAgent(host: AgentHost, launch: Launch = launchCodex, options: CodexOptions = {}): Agent {
   const server = new AppServer(launch)
   const catalog = new ModelCatalog(server)
   const usage = new Usage(server, (reading) => host.publish({ usage: reading }))
+  const check = options.checkForUpdate ?? ((installed: string) => checkForUpdate(installed))
+  let refresh: ReturnType<typeof setTimeout> | undefined
+  /** Reads the models again once, a while after the first read, and lists them if the read works. */
+  const refreshCatalog = () => {
+    refresh ??= setTimeout(() => void catalog.read().then((models) => host.publish({ models: modelOptions(models) }), () => undefined), options.catalogRefreshMs ?? CATALOG_REFRESH_MS)
+  }
   return {
     id: "codex",
     name: "Codex",
@@ -42,18 +63,24 @@ export function codexAgent(host: AgentHost, launch: Launch = launchCodex): Agent
         throw error
       }
       host.publish({ version: { installed, updateAvailable: false, updatable: false } })
+      if (installed) void check(installed).then((version) => host.publish({ version }))
       const { account, requiresOpenaiAuth } = await server.request<AccountRead>("account/read", { refreshToken: false })
       const found = codexAccount(account)
       // A config that sends Codex to another model provider, with its own key, needs no account.
       const ready = !!found || !requiresOpenaiAuth
       host.publish({ state: ready ? "ready" : "signed-out", problem: ready ? undefined : SIGN_IN, account: found })
-      if (ready) host.publish({ models: modelOptions(await catalog.read()) })
+      if (!ready) return
+      host.publish({ models: modelOptions(await catalog.read()) })
+      refreshCatalog()
     },
 
     refreshUsage: () => usage.refresh(),
 
     open: (dir: string, emit: Emit, options: SessionOptions) => new CodexSession(dir, emit, options, server, catalog),
 
-    close: () => server.close(),
+    close() {
+      clearTimeout(refresh)
+      server.close()
+    },
   }
 }

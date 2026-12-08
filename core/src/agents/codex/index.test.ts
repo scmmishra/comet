@@ -2,14 +2,17 @@ import { expect, test } from "bun:test"
 import type { AgentReading } from "../agent"
 import { until } from "../../test-support"
 import { CodexMissing } from "./executable"
-import { codexAgent } from "./index"
+import { codexAgent, type CodexOptions } from "./index"
 import type { Launch } from "./server"
 import { fakeAppServer, MODELS } from "./test-app-server"
 
-function agent(launch?: Launch) {
+/** A lookup of npm that never answers, so a test that is not about it sees only what Codex reports. */
+const UNANSWERED = () => new Promise<never>(() => {})
+
+function agent(launch?: Launch, options: CodexOptions = {}) {
   const codex = fakeAppServer()
   const readings: AgentReading[] = []
-  const made = codexAgent({ publish: (reading) => void readings.push(reading), compactIdle: () => false }, launch ?? codex.launch)
+  const made = codexAgent({ publish: (reading) => void readings.push(reading), compactIdle: () => false }, launch ?? codex.launch, { checkForUpdate: UNANSWERED, ...options })
   return { codex, readings, agent: made }
 }
 
@@ -25,6 +28,36 @@ test("reads the version, the ChatGPT account and the models", async () => {
   expect(codex.sent("account/read")).toEqual([{ refreshToken: false }])
   expect(readings[1]).toEqual({ state: "ready", problem: undefined, account: { email: "ada@example.com", plan: "plus", organization: "Analytical" } })
   expect(readings[2]!.models!.map((model) => model.value)).toEqual(["default", "gpt-6.1-sol", "gpt-6-luna"])
+})
+
+test("says when npm has a newer Codex, once npm answers", async () => {
+  const newer = { installed: "0.167.0", latest: "0.168.0", updateAvailable: true, updatable: false }
+  const checked: string[] = []
+  const { codex, readings, agent: codexComet } = agent(undefined, {
+    checkForUpdate: async (installed) => {
+      checked.push(installed)
+      return newer
+    },
+  })
+  codex.answer("account/read", { account: null, requiresOpenaiAuth: true })
+  await codexComet.inspect()
+  await until(() => readings.some((reading) => reading.version?.latest))
+  expect(checked).toEqual(["0.167.0"])
+  expect(readings).toContainEqual({ version: newer })
+})
+
+test("reads the models once more after Codex has refreshed its catalog", async () => {
+  const { codex, readings, agent: codexComet } = agent(undefined, { catalogRefreshMs: 0 })
+  codex.answer("account/read", { account: { type: "apiKey" }, requiresOpenaiAuth: true })
+  codex.answer("model/list", { data: MODELS.slice(1), nextCursor: null })
+  await codexComet.inspect()
+  codex.answer("model/list", { data: MODELS, nextCursor: null })
+  await until(() => readings.filter((reading) => reading.models).length === 2)
+  expect(readings.at(-1)!.models!.map((model) => model.value)).toEqual(["default", "gpt-6.1-sol", "gpt-6-luna"])
+  // Only the first look waits for the refresh.
+  await codexComet.inspect()
+  await Bun.sleep(5)
+  expect(codex.sent("model/list")).toHaveLength(3)
 })
 
 test("says how to install Codex when Comet finds none", async () => {
