@@ -117,6 +117,7 @@ function setup(resume?: string, onUnsent?: SessionOptions["onUnsent"], { idleMs,
   }
   const renames: string[] = []
   const moves: string[] = []
+  const modes: string[] = []
   const sessionIds: (string | undefined)[] = []
   const rateLimits: unknown[] = []
   let resumedAt = 0
@@ -131,6 +132,7 @@ function setup(resume?: string, onUnsent?: SessionOptions["onUnsent"], { idleMs,
       onSessionLost: () => void sessionIds.push(undefined),
       onRenamed: (title) => void renames.push(title),
       onMoved: (dir) => void moves.push(dir),
+      onModeChanged: (mode) => void modes.push(mode),
       ...(onUnsent ? { onUnsent } : {}),
       ...(ephemeral ? { ephemeral } : {}),
       ...(outputSchema ? { outputSchema } : {}),
@@ -145,7 +147,7 @@ function setup(resume?: string, onUnsent?: SessionOptions["onUnsent"], { idleMs,
   const results = () => items().filter((item): item is Extract<ThreadItem, { type: "result" }> => item.type === "result")
   const statuses = () => events.flatMap((event) => (event.kind === "status" ? [event.busy] : []))
   const contexts = () => events.filter((event) => event.kind === "context")
-  return { session, events, queries, items, results, statuses, contexts, renames, moves, sessionIds, rateLimits, resumedAt: () => resumedAt }
+  return { session, events, queries, items, results, statuses, contexts, renames, moves, modes, sessionIds, rateLimits, resumedAt: () => resumedAt }
 }
 
 /** Sends a message and waits for the session to start its query. */
@@ -420,6 +422,30 @@ test("a /rename names the tab once its result arrives", async () => {
   running.push(result("r2"))
   await until(() => s.statuses().length === 4)
   expect(s.renames).toEqual(["Probe title"])
+})
+
+test("tells the tab a mode Claude Code switches to by itself, and no mode it only repeats", async () => {
+  const s = setup()
+  const running = await started(s)
+  const status = (permissionMode: string) => running.push({ type: "system", subtype: "status", status: null, permissionMode, uuid: crypto.randomUUID(), session_id: "s1" })
+  status("default")
+  // EnterPlanMode switches to a mode Comet does not offer, so the tab keeps its own.
+  status("plan")
+  // Leaving plan mode can switch to auto-accepting edits.
+  status("acceptEdits")
+  status("acceptEdits")
+  running.push(result("r1"))
+  await until(() => s.statuses().length === 2)
+  expect(s.modes).toEqual(["acceptEdits"])
+
+  // A report sent before Claude Code took the tab's new mode does not undo it.
+  await s.session.configure({ ...SETTINGS, permissionMode: "bypassPermissions" })
+  s.session.send("Hi")
+  status("acceptEdits")
+  status("bypassPermissions")
+  running.push(result("r2"))
+  await until(() => s.statuses().length === 4)
+  expect(s.modes).toEqual(["acceptEdits"])
 })
 
 test("reports the folder Claude Code's worktree tools moved the session to, and no subagent's worktree", async () => {

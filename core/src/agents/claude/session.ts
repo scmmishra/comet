@@ -1,6 +1,6 @@
 import { query, type CanUseTool, type HookCallback, type PermissionResult, type PermissionUpdate, type Query, type SDKMessage, type SDKRateLimitInfo, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 import type { UUID } from "node:crypto"
-import type { ImageAttachment, PermissionAnswer, RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
+import { PERMISSION_MODES, type ImageAttachment, type PermissionAnswer, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
 import { SERVER_NAME, TOOL_TIMEOUT_MS } from "../../tools/mcp"
 import type { AgentHost, AgentSession, Emit, SessionOptions, ToolServer } from "../agent"
 import { Requests, type OpenRequest } from "../requests"
@@ -109,6 +109,8 @@ export class ClaudeSession implements AgentSession {
   private resumeAt?: string
   /** The title a `/rename` gave the session, until the command's result applies it. */
   private renamedTo?: string
+  /** The mode Claude Code last reported, or the one its process started in. Only a change from it counts as a switch. */
+  private reportedMode?: string
   /** EnterWorktree and ExitWorktree calls waiting for their results. */
   private readonly worktreeCalls = new Set<string>()
   /** Set once Claude Code said the conversation to resume is gone, so the failure that follows adds no second error. */
@@ -269,6 +271,7 @@ export class ClaudeSession implements AgentSession {
     }
     // The session closed meanwhile, and its inbox still holds the message.
     if (this.closed) return
+    this.reportedMode = this.settings.permissionMode
     this.query = this.runQuery({
       prompt: inbox,
       options: {
@@ -326,6 +329,7 @@ export class ClaudeSession implements AgentSession {
         if (message.type === "result" && message.subtype !== "success" && message.errors.some((error) => error.startsWith(CONVERSATION_NOT_FOUND))) this.forget()
         this.markSteersTaken(message)
         this.followRename(message)
+        this.followMode(message)
         this.followWorktree(message)
         this.subagents.handle(message)
         this.backgroundTasks.handle(message)
@@ -496,6 +500,18 @@ export class ClaudeSession implements AgentSession {
       const dir = typeof result?.originalCwd === "string" ? result.originalCwd : result?.worktreePath
       if (typeof dir === "string") this.options.onMoved?.(dir)
     }
+  }
+
+  /**
+   * Tells the tab a mode Claude Code switched to by itself, such as one the user picked as plan mode ended.
+   * A report Claude Code sent before it took the tab's new mode only repeats the old one, so it changes nothing.
+   * A mode Comet does not offer, such as plan, leaves the tab's, which the next change of settings puts back.
+   */
+  private followMode(message: SDKMessage) {
+    if (message.type !== "system" || message.subtype !== "status" || !message.permissionMode || message.permissionMode === this.reportedMode) return
+    this.reportedMode = message.permissionMode
+    const mode = PERMISSION_MODES.find((found) => found === message.permissionMode)
+    if (mode && mode !== this.settings.permissionMode) this.options.onModeChanged?.(mode)
   }
 
   /**
