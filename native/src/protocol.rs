@@ -813,6 +813,15 @@ pub enum ThreadItem {
     Changes { id: String, files: Vec<ChangedFile> },
     /// What the agent showed with Comet's `show` tool, in place of the tool call.
     Visual { id: String, title: Option<String>, parts: Vec<VisualPart> },
+    /// Where the thread was handed to another agent. The turns before it ran on `from`, and the turns after it run on `to`.
+    Handoff { id: String, from: HandoffEnd, to: HandoffEnd },
+}
+
+/// One side of a handoff: the agent, and its model when the core knows it.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HandoffEnd {
+    pub agent: String,
+    pub model: Option<String>,
 }
 
 /// One part of a visual. The core turns a table, a chart or a diagram into Markdown. A press of an
@@ -838,7 +847,8 @@ impl ThreadItem {
             | ThreadItem::Error { id, .. }
             | ThreadItem::Notice { id, .. }
             | ThreadItem::Changes { id, .. }
-            | ThreadItem::Visual { id, .. } => id,
+            | ThreadItem::Visual { id, .. }
+            | ThreadItem::Handoff { id, .. } => id,
         }
     }
 }

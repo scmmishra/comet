@@ -123,6 +123,12 @@ pub struct Thread {
 }
 
 impl Thread {
+    /// Whether an item came before the thread's last handoff, so it belongs to a session on another agent.
+    pub fn before_handoff(&self, id: &str) -> bool {
+        let handoff = self.items.iter().rposition(|item| matches!(item, ThreadItem::Handoff { .. }));
+        handoff.is_some_and(|at| self.items[..at].iter().any(|item| item.id() == id))
+    }
+
     pub fn item(&self, id: &str) -> Option<&ThreadItem> {
         self.index.get(id).map(|&i| &self.items[i])
     }

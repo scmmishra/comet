@@ -362,11 +362,13 @@ fn models(s: &mut Comet) {
     s.toggle_picker();
 }
 
-/// The picker of a started thread, showing another agent: its models, and the way to a new tab on it.
+/// The picker of a thread whose agent works, showing another agent: its models, which wait for the turn, and the way to a new tab on it.
 fn models_other_agent(s: &mut Comet) {
     models(s);
     let session = serde_json::json!({ "type": "thread.session", "tabId": "tab", "sessionId": "s1", "agent": "claude" });
     s.receive(Event::Message(serde_json::from_value(session).expect("the session decodes"))).expect("a session needs no folder");
+    let working = serde_json::json!({ "type": "session.event", "tabId": "tab", "event": { "kind": "status", "busy": true } });
+    s.receive(Event::Message(serde_json::from_value(working).expect("the status decodes"))).expect("a status needs no folder");
     s.view_agent("codex");
 }
 

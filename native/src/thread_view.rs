@@ -3,7 +3,7 @@
 
 use crate::diff::{LineKind, line_diff};
 use crate::format;
-use crate::protocol::{StepKind, ThreadItem, ThreadRow, VisualPart};
+use crate::protocol::{HandoffEnd, StepKind, ThreadItem, ThreadRow, VisualPart};
 use crate::shell::Comet;
 use crate::theme;
 use crate::cards::Lane;
@@ -246,8 +246,8 @@ fn hash_row(c: &Ctx, r: &ThreadRow, h: &mut DefaultHasher) {
             // A copied message or one of its code blocks.
             c.s.copied.key().filter(|copied| *copied == id || copied.starts_with(&format!("{id}#"))).hash(h);
             (c.thread.latest_changes() == Some(id.as_str())).hash(h);
-            // A message's Rewind and Fork follow the session and whether the agent works.
-            (c.thread.busy, c.thread.session_id.is_some(), c.s.tab_can(c.tab, "rewind"), c.s.tab_can(c.tab, "fork")).hash(h);
+            // A message's Rewind and Fork follow the session, whether the agent works, and whether a handoff came after the message.
+            (c.thread.busy, c.thread.session_id.is_some(), c.s.tab_can(c.tab, "rewind"), c.s.tab_can(c.tab, "fork"), c.thread.before_handoff(id)).hash(h);
             c.s.threads.approval_menu.hash(h);
             crate::thread_find::hash_marks(c.s, c.tab, id, h);
         }
@@ -348,6 +348,7 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
             col().w_full().gap(4.0).hover_group().child(reply).children(cut).children(done.then(|| message_meta(c, item.id(), words, [])))
         }
         ThreadItem::Compaction { status, pre_tokens, post_tokens, error, .. } => compaction_view(c, status, *pre_tokens, *post_tokens, error.as_deref()),
+        ThreadItem::Handoff { from, to, .. } => handoff_view(c, from, to),
         ThreadItem::Error { message, .. } => error_view(c, message),
         ThreadItem::Notice { text: words, warning, .. } => {
             let (mark, color) = if *warning { (&ic::WARNING, k.c.warning.fg) } else { (&ic::INFO, k.c.text_faint) };
@@ -415,9 +416,13 @@ fn message_meta(c: &Ctx, id: &str, words: &str, actions: impl IntoIterator<Item 
 }
 
 /// Rewind and Fork for a message the user sent, after T3 Code. Both need the session the agent keeps, and
-/// an agent that can do them. A thread can rewind only while the agent is not working.
+/// an agent that can do them. A thread can rewind only while the agent is not working. A message sent before a
+/// handoff went to the session of another agent, so it has neither.
 fn message_actions(c: &Ctx, id: &str, words: &str, images: &[crate::protocol::ImageAttachment]) -> Option<Vec<El>> {
     c.thread.session_id.as_ref()?;
+    if c.thread.before_handoff(id) {
+        return None;
+    }
     let k = c.k;
     let (tab, message) = (c.tab.to_owned(), id.to_owned());
     let (rewind_tab, rewind_message, rewind_words, rewind_images) = (tab.clone(), message.clone(), words.to_owned(), images.to_vec());
@@ -476,6 +481,23 @@ fn compaction_view(c: &Ctx, status: &str, pre: Option<f64>, post: Option<f64>, e
         error.map(|e| text(format!("· {}", format::one_line(e))).font(crate::theme::text(12.0)).color(ink.alpha(0.8)).truncate().shrink().min_w(0.0).help_when_truncated(e.to_owned())),
     );
     row().w_full().gap(12.0).items_center().py(4.0).role("separator").label(label).child(line()).child(words).child(line())
+}
+
+/// Where the thread was handed to another agent, as a line across the thread that names both, after T3 Code's handoff row.
+fn handoff_view(c: &Ctx, from: &HandoffEnd, to: &HandoffEnd) -> El {
+    let k = c.k;
+    let ink = k.c.text_faint;
+    let words = |end: &HandoffEnd| {
+        let name = c.s.agent_name(&end.agent);
+        match end.model.as_deref() {
+            Some(model) => format!("{name} · {}", c.s.account.model(&end.agent, model).map_or(model, |option| option.label.as_str())),
+            None => name.to_owned(),
+        }
+    };
+    let side = |end: &HandoffEnd| row().gap(6.0).items_center().shrink().min_w(0.0).child(crate::agents::mark(&end.agent, crate::icons::SIZE, k)).child(text(words(end)).font(crate::theme::text(12.0)).color(ink).truncate().shrink().min_w(0.0));
+    let line = || el().h(1.0).grow(1.0).fill(k.c.border_base);
+    let ends = row().gap(8.0).items_center().shrink().min_w(0.0).child(side(from)).child(icon(&ic::ARROW_RIGHT, crate::icons::SIZE).color(ink)).child(side(to));
+    row().w_full().gap(12.0).items_center().py(4.0).role("separator").label(format!("Handed off from {} to {}", words(from), words(to))).child(line()).child(ends).child(line())
 }
 
 /// A finished turn's work, folded into one row. It opens to the turn's groups and the text between them.
@@ -863,6 +885,25 @@ mod tests {
         send(&mut rt, json!({ "type": "session.rows", "tabId": "a", "rows": [{ "type": "item", "id": "x0" }, { "type": "item", "id": "e1" }] }));
         settle(&mut rt);
         assert!(rt.find(url).is_some(), "the link shows as a link of its own");
+    }
+
+    #[test]
+    fn a_handoff_names_both_agents_and_only_a_message_since_can_rewind() {
+        let mut rt = runtime(0);
+        let agent = |id: &str, name: &str| json!({ "id": id, "name": name, "state": "ready", "features": ["rewind"], "models": [{ "value": "gpt-6", "label": "GPT-6", "description": "", "efforts": [], "fast": false, "permissionModes": ["default"] }] });
+        send(&mut rt, json!({ "type": "agents", "agents": [agent("claude", "Claude Code"), agent("codex", "Codex")] }));
+        send(&mut rt, json!({ "type": "thread.session", "tabId": "a", "sessionId": "s1", "agent": "claude" }));
+        let items = json!([
+            { "type": "user", "id": "u0", "text": "Before" },
+            { "type": "handoff", "id": "h", "from": { "agent": "codex", "model": "gpt-6" }, "to": { "agent": "claude" } },
+            { "type": "user", "id": "u1", "text": "After" },
+        ]);
+        send(&mut rt, json!({ "type": "session.history", "tabId": "a", "items": items }));
+        send(&mut rt, json!({ "type": "session.rows", "tabId": "a", "rows": [{ "type": "item", "id": "u0" }, { "type": "item", "id": "h" }, { "type": "item", "id": "u1" }] }));
+        settle(&mut rt);
+        let elements = rt.elements();
+        assert!(elements.iter().any(|e| e.role == "separator" && e.label.as_deref() == Some("Handed off from Codex · GPT-6 to Claude Code")));
+        assert_eq!(elements.iter().filter(|e| e.label.as_deref() == Some("Rewind to this message")).count(), 1, "a message sent before the handoff went to Codex");
     }
 
     /// The version of row `i` at a moment, which says whether the row is built again.

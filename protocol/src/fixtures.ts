@@ -96,6 +96,7 @@ export const CORE_MESSAGES = [
       { type: "changes", id: "ch1", files: [{ path: "src/login.ts", status: "modified", additions: 3, deletions: 1 }] },
       { type: "user", id: "u2", text: "A background task finished", selfStarted: true },
       { type: "user", id: "u3", text: "Also check the tests", at: 1_700_000_070_000, steered: true, waiting: true },
+      { type: "handoff", id: "handoff:claude:s0", from: { agent: "claude", model: "opus" }, to: { agent: "codex" } },
     ],
   },
   {

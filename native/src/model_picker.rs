@@ -50,13 +50,13 @@ impl Comet {
         self.picker.viewing.as_deref().unwrap_or(&tab.agent)
     }
 
-    /// Puts a tab on a model. A model of another agent moves the tab to that agent first, which only a
-    /// tab whose thread has not started can do. What the new model does not take falls back: its default
-    /// effort, standard speed, Supervised.
+    /// Puts a tab on a model. A model of another agent moves the tab to that agent first, and the core hands a
+    /// started thread to it. A handoff waits for no turn, so a tab whose agent works stays on it. What the new
+    /// model does not take falls back: its default effort, standard speed, Supervised.
     fn pick_model(&mut self, tab: &str, agent: &str, value: &str) {
         let Some(option) = self.account.model(agent, value).cloned() else { return };
         let moving = self.tab_agent(tab) != agent;
-        if moving && self.threads.started(tab) {
+        if moving && self.threads.get(tab).is_some_and(|t| t.busy) {
             return;
         }
         let Some(info) = self.workspace.tab(tab).cloned() else { return };
@@ -262,8 +262,8 @@ fn model_column(s: &Comet, tab: &TabInfo, viewed: &str, k: &Kit) -> El {
 }
 
 fn model_list(s: &Comet, tab: &TabInfo, agent: &AgentInfo, k: &Kit) -> El {
-    // A thread keeps the agent it started on, so another agent's models open a new tab instead.
-    let locked = agent.id != tab.agent && s.threads.started(&tab.id);
+    // A handoff waits for no turn, so another agent's models wait while the thread's agent works.
+    let locked = agent.id != tab.agent && s.threads.get(&tab.id).is_some_and(|t| t.busy);
     let recent: Vec<&ModelOption> = agent.models.iter().filter(|o| !o.older).collect();
     let shown: Vec<&ModelOption> = if s.picker.show_older { agent.models.iter().collect() } else { recent.clone() };
     let check = || icon(&ic::CHECK, 15.0).color(k.c.text_base);
@@ -301,10 +301,10 @@ fn model_list(s: &Comet, tab: &TabInfo, agent: &AgentInfo, k: &Kit) -> El {
         .child(col().w_full().shrink().min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: false }).child(list))
 }
 
-/// Says why another agent's models cannot be picked in a started thread, and opens a new tab on that agent.
+/// Says why another agent's models cannot be picked while the thread's agent works, and opens a new tab on that agent.
 fn other_agent_notice(s: &Comet, tab: &TabInfo, agent: &AgentInfo, k: &Kit) -> El {
     let on = agent.id.clone();
-    let words = format!("This thread runs on {}. A thread keeps the agent it started on.", s.agent_name(&tab.agent));
+    let words = format!("{} is working on this thread. Stop it to hand the thread to {}.", s.agent_name(&tab.agent), agent.name);
     col()
         .w_full()
         .px(6.0)
@@ -461,13 +461,27 @@ mod tests {
     }
 
     #[test]
-    fn a_started_thread_keeps_its_agent_and_another_agent_opens_a_new_tab() {
+    fn a_model_of_another_agent_hands_a_started_thread_to_that_agent() {
         let mut s = comet();
         start_thread(&mut s);
         s.toggle_picker();
         s.view_agent("codex");
+        assert!(s.pick_model_by_number(1));
+        let tab = s.workspace.active_tab().unwrap();
+        assert_eq!((tab.id.as_str(), tab.agent.as_str(), tab.model.as_str()), ("t", "codex", "gpt-6-astra"));
+        assert!(s.sent().iter().any(|m| m["type"] == "tabs.save" && m["tabs"][0]["agent"] == "codex"), "the core hands the thread over");
+    }
+
+    #[test]
+    fn a_thread_whose_agent_works_keeps_it_and_another_agent_opens_a_new_tab() {
+        let mut s = comet();
+        start_thread(&mut s);
+        let working = serde_json::json!({ "type": "session.event", "tabId": "t", "event": { "kind": "status", "busy": true } });
+        s.receive(Event::Message(serde_json::from_value(working).unwrap())).unwrap();
+        s.toggle_picker();
+        s.view_agent("codex");
         s.pick_model_by_number(1);
-        assert_eq!(s.workspace.active_tab().unwrap().agent, "claude", "the thread stays on Claude");
+        assert_eq!(s.workspace.active_tab().unwrap().agent, "claude", "the thread stays on Claude while it works");
         s.new_tab_on("codex");
         let tab = s.workspace.active_tab().unwrap();
         assert_eq!((tab.id != "t", tab.agent.as_str(), tab.model.as_str(), tab.project.as_str()), (true, "codex", "gpt-6-astra", "/code/web"));
