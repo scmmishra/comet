@@ -1216,7 +1216,7 @@ export type CoreMessage =
   | { readonly type: "tab.mode"; readonly tabId: string; readonly permissionMode: PermissionMode }
   /**
    * The session a tab's thread runs in, and the agent it runs on. Both are absent until the thread's first
-   * message starts one. A started thread keeps its agent, so the app sets the tab's agent to it.
+   * message starts one, and while a handoff waits for its first message on the new agent. The app sets the tab's agent to the thread's.
    */
   | { readonly type: "thread.session"; readonly tabId: string; readonly sessionId?: string; readonly agent?: AgentId }
   /** A tab's thread went back to before `messageId`, one of the user's messages, which the app puts back in the composer. */

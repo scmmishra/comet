@@ -2,8 +2,8 @@
 //! beside it, and the model's effort on the right, with speed and the permission mode under them. The
 //! button shows the agent's mark and names the model that runs, so "Default" reads as "Opus 5.5".
 //!
-//! A thread keeps the agent it started on. Until its first message a tab can move to any agent. After
-//! it, the other agents still show their models, with a button that opens a new tab on that agent.
+//! A tab can move to any agent between turns. The core hands a started thread to the new agent. While the
+//! thread's agent works, the other agents still show their models, with a button that opens a new tab on that agent.
 
 use crate::agents::{self, mark, state_label};
 use crate::icons;

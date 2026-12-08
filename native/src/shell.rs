@@ -257,7 +257,7 @@ impl Comet {
                     self.worktrees.settled(&tab_id);
                 }
                 self.threads.get_mut(&tab_id).session_id = session_id;
-                // A started thread keeps the agent it started on, so the tab follows it.
+                // A thread's session runs on one agent, so the tab follows it, as when a handoff waited for a turn.
                 if let Some(agent) = agent.filter(|a| self.workspace.tab(&tab_id).is_some_and(|t| t.agent != *a)) {
                     self.set_agent(&tab_id, &agent);
                 }
