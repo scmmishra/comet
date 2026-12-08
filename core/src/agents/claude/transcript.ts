@@ -21,7 +21,11 @@ export class Transcript {
 
   /** The last message before `messageId`, where a rewound thread resumes. Undefined when the message opens the thread. */
   before(messageId: string): string | undefined {
-    return this.messages[this.indexOf(messageId) - 1]?.uuid
+    let index = this.indexOf(messageId) - 1
+    // A steer is stored as an attachment, not as a message, so the CLI cannot resume at its uuid.
+    // The SDK marks it with a field its types leave out.
+    while (index >= 0 && (this.messages[index] as { isQueuedCommand?: boolean }).isQueuedCommand === true) index--
+    return this.messages[index]?.uuid
   }
 
   /** The last message of the turn `messageId` starts, where a fork ends. Undefined when that turn is the last one. */
