@@ -409,6 +409,27 @@ test("keeps a reply that says more than the error, and does not check a stopped 
   expect(run.last("result")).toMatchObject({ isError: false, stopped: true })
 })
 
+test("a stopped turn ends the tool calls it left open as stopped, whether its prompt answers or the user forces the stop", async () => {
+  const run = start()
+  const tool = (id: string) => run.items().findLast((item) => item.type === "tool" && item.id === id)
+  const stop = async (force: boolean) => {
+    run.session.send("Hello")
+    await until(() => run.agent().sent("session/prompt").length === (force ? 2 : 1))
+    run.agent().update({ sessionUpdate: "tool_call", toolCallId: `run-${force}`, title: "Run", kind: "execute", status: "in_progress", rawInput: { command: "npm test" } })
+    run.agent().update({ sessionUpdate: "tool_call", toolCallId: `done-${force}`, title: "Search", kind: "search", status: "completed" })
+    await until(() => tool(`done-${force}`) !== undefined)
+    await run.session.interrupt()
+    if (force) expect(run.session.forceStop()).toBe(true)
+    else run.agent().endTurn("cancelled")
+    await until(() => !run.session.busy)
+    expect(tool(`run-${force}`)).toMatchObject({ result: unfinishedResult("stopped"), label: "Stopped npm" })
+    expect(tool(`done-${force}`)).toMatchObject({ result: { output: "", isError: false } })
+    expect(run.last("result")).toMatchObject({ isError: false, stopped: true })
+  }
+  await stop(false)
+  await stop(true)
+})
+
 test("force stop does nothing while no stop is asked", async () => {
   const run = start()
   expect(run.session.forceStop()).toBe(false)

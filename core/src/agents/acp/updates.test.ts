@@ -60,7 +60,7 @@ test("ends the calls still open as failed, or only those never started while the
   start("running", "in_progress")
   start("done", "completed")
   start("failed", "failed")
-  const ended = (pendingOnly: boolean) => items(mapper.endTools(pendingOnly)).map((tool) => tool.type === "tool" && [tool.id, tool.result?.isError])
+  const ended = (pendingOnly: boolean) => items(mapper.endTools("failed", pendingOnly)).map((tool) => tool.type === "tool" && [tool.id, tool.result?.isError])
   expect(ended(true)).toEqual([
     ["unsure", true],
     ["pending", true],

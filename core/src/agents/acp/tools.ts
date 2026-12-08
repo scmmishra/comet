@@ -42,16 +42,17 @@ export function stringField(raw: unknown, key: string): string | undefined {
 
 /**
  * A tool call as the thread draws it, from everything the agent reported about it so far. ACP's kind
- * picks the tool's name and step kind, after the names Claude Code's tools show under.
+ * picks the tool's name and step kind, after the names Claude Code's tools show under. A call its turn
+ * ended without shows `unfinished` as its result.
  */
-export function toolItem(dir: string, call: ToolCall, reader: ToolReader): ToolItem {
+export function toolItem(dir: string, call: ToolCall, reader: ToolReader, unfinished?: ToolItem["result"]): ToolItem {
   const command = reader.command(call)
   const kind: ToolKind = call.kind ?? (command ? "execute" : "other")
   const title = call.title?.trim() || kind
   const path = filePath(call)
   const target = path ? relativeTo(dir, path) : title
   const failed = call.status === "failed" || (call.status === "completed" && kind === "execute" && (reader.exitCode?.(call) ?? 0) !== 0)
-  const result = call.status === "completed" || call.status === "failed" ? { output: cutOutput(reader.output(call) ?? ""), isError: failed } : undefined
+  const result = unfinished ?? (call.status === "completed" || call.status === "failed" ? { output: cutOutput(reader.output(call) ?? ""), isError: failed } : undefined)
   const step = (name: string, stepKind: StepKind, summary: string, label: string, extra: Pick<ToolItem, "file" | "edits"> = {}) =>
     tool({ type: "tool", id: call.toolCallId, name, summary, ...extra, ...(result ? { result } : {}) }, stepKind, label)
   if (reader.updatesPlan?.(call)) return step(title, "other", title, PLAN_UPDATED)

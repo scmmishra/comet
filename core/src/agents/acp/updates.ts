@@ -68,17 +68,16 @@ export class UpdateMapper {
   }
 
   /**
-   * Ends each tool call still open as one that did not finish, in the error look, after T3 Code. With
-   * `pendingOnly`, it ends only the calls the agent never started, since an agent that is still alive may
-   * finish the rest.
+   * Ends each tool call still open as one that did not finish, after T3 Code: as stopped when the user
+   * stopped the turn, else as failed. With `pendingOnly`, it ends only the calls the agent never started,
+   * since an agent that is still alive may finish the rest.
    */
-  endTools(pendingOnly: boolean): ThreadEvent[] {
+  endTools(end: "failed" | "stopped", pendingOnly = false): ThreadEvent[] {
     const open = [...this.tools.values()].filter((call) => (pendingOnly ? (call.status ?? "pending") === "pending" : call.status !== "completed" && call.status !== "failed"))
     return open.map((known) => {
       const call: ToolCall = { ...known, status: "failed" }
       this.tools.set(call.toolCallId, call)
-      const found = toolItem(this.dir, call, this.reader)
-      return item({ ...found, result: unfinishedResult("failed") })
+      return item(toolItem(this.dir, call, this.reader, unfinishedResult(end)))
     })
   }
 

@@ -220,7 +220,7 @@ export class AcpSession implements AgentSession {
     if (this.turn !== turn || this.stop.pending) return
     live.connection.close()
     const failure = check?.()
-    for (const event of this.mapper.endTools(false)) this.emit(event)
+    for (const event of this.mapper.endTools("failed")) this.emit(event)
     this.conclude(turn, false, failure, replied() ? undefined : `The agent sent nothing for ${limitMs / 60_000} minutes, so Comet stopped it. The next message starts it again.`)
   }
 
@@ -449,14 +449,18 @@ export class AcpSession implements AgentSession {
     this.signInNeeded = false
     const shown = signIn ? this.flavor.signedOut() : error
     if (signIn) this.process?.close()
-    for (const event of this.mapper.endTools(error instanceof RpcError && !signIn)) this.emit(event)
+    for (const event of this.mapper.endTools("failed", error instanceof RpcError && !signIn)) this.emit(event)
     this.emit({ kind: "item", item: errorItem(shown) })
     this.endTurn(turn)
   }
 
-  /** Finishes the text being written, adds the result when there is one, and saves the thread. */
+  /**
+   * Finishes the text being written, adds the result when there is one, and saves the thread. A stop ends
+   * the tool calls left open as stopped, since nothing else would end them.
+   */
   private endTurn(turn: Turn, result?: { readonly isError: boolean; readonly stopped: boolean }) {
     const now = Date.now()
+    if (result?.stopped) for (const event of this.mapper.endTools("stopped")) this.emit(event)
     for (const event of this.mapper.finish(now)) this.emit(event)
     if (result) this.emit({ kind: "item", item: { type: "result", id: resultId(turn.id), durationMs: now - turn.start, isError: result.isError, ...(result.stopped ? { stopped: true } : {}) } })
     this.stop.clear()
