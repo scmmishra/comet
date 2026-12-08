@@ -5,8 +5,9 @@ import type { Agent, AgentHost } from "../agent"
 import { AcpSession } from "../acp/session"
 import { AcpThreadStore } from "../acp/thread-record"
 import type { Process } from "../process"
+import { CommandCache } from "./commands"
 import { antigravityFlavor, launchAntigravity, missingProblem, SIGN_IN_PROBLEM } from "./flavor"
-import { modelsPath, signInFolder, threadsFolder } from "./home"
+import { commandsPath, modelsPath, signInFolder, threadsFolder } from "./home"
 import { installRuntime } from "./install"
 import { hasSignIn } from "./keychain"
 import { ModelCache } from "./models"
@@ -30,7 +31,8 @@ interface AntigravityOptions {
  */
 export function antigravityAgent(host: AgentHost, options: AntigravityOptions = {}): Agent {
   const models = new ModelCache(modelsPath)
-  const flavor = antigravityFlavor(host, models)
+  const commands = new CommandCache(commandsPath)
+  const flavor = antigravityFlavor(host, models, commands)
   const threads = new AcpThreadStore(threadsFolder, removeSessionFiles)
   const check = options.checkForUpdate ?? ((installed: string, updatable: boolean) => checkForUpdate(installed, updatable))
   const signedIn = options.hasSignIn ?? hasSignIn
@@ -41,8 +43,10 @@ export function antigravityAgent(host: AgentHost, options: AntigravityOptions = 
     id: "antigravity",
     name: "Antigravity",
     // agy reads a prompt sent mid-turn as a steer from 1.5.0, as T3 Code found, and Comet runs none older.
-    features: ["steer", "delete", "install", "sign-in"],
+    features: ["steer", "delete", "install", "sign-in", "slash-commands"],
     threads,
+
+    commands: async (dir) => commands.of(dir),
 
     /** Reads the install and whether the keychain holds the agent's sign-in, then asks Google for a newer release of the CLI that runs. */
     async inspect() {

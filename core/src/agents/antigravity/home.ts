@@ -63,6 +63,9 @@ export const logsFolder = () => join(antigravityHome(), "logs")
 /** The models a session last reported, so the picker has them before a session runs. */
 export const modelsPath = () => join(antigravityHome(), "models.json")
 
+/** The commands a session last offered, so the `/` list has them before a session runs. */
+export const commandsPath = () => join(antigravityHome(), "commands.json")
+
 /** The folder a sign-in runs in. Antigravity adds folders of its own to the folder it works in, so it is not the user's. */
 export const signInFolder = () => join(antigravityHome(), "sign-in")
 

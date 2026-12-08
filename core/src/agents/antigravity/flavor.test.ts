@@ -8,13 +8,14 @@ import { RpcError } from "../json-rpc"
 import type { PermissionRequest, ToolCall } from "../acp/protocol"
 import { FAKE_OPTIONS } from "../acp/test-agent"
 import { antigravityFlavor, INSTALL_PROBLEM, SIGN_IN_PROBLEM } from "./flavor"
-import { geminiHome, logsFolder, modelsPath } from "./home"
+import { CommandCache } from "./commands"
+import { commandsPath, geminiHome, logsFolder, modelsPath } from "./home"
 import { ModelCache } from "./models"
 
 useTempHome()
 
 const published: AgentReading[] = []
-const flavor = antigravityFlavor({ publish: (reading) => published.push(reading), compactIdle: () => false }, new ModelCache(modelsPath))
+const flavor = antigravityFlavor({ publish: (reading) => published.push(reading), compactIdle: () => false }, new ModelCache(modelsPath), new CommandCache(commandsPath))
 
 test("names itself Comet, and runs each of Comet's modes the CLI has, asking in the one it lacks", () => {
   expect(flavor.connect).toEqual({ clientInfo: { name: "comet", version: expect.any(String) }, authMethod: "oauth-personal" })

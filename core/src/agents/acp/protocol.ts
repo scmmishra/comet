@@ -84,13 +84,22 @@ export interface ToolCall {
   readonly rawOutput?: unknown
 }
 
+/** A command the agent runs when a prompt names it after a `/`. */
+export interface AvailableCommand {
+  readonly name: string
+  readonly description: string
+  /** What the command takes after its name, as a hint. */
+  readonly input?: { readonly hint: string } | null
+}
+
 export type SessionUpdate =
   | { readonly sessionUpdate: "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk"; readonly content: ContentBlock }
   | ({ readonly sessionUpdate: "tool_call" | "tool_call_update" } & ToolCall)
   | { readonly sessionUpdate: "usage_update"; readonly used: number; readonly size: number }
   | { readonly sessionUpdate: "config_option_update"; readonly configOptions: readonly ConfigOption[] }
   | { readonly sessionUpdate: "current_mode_update"; readonly currentModeId: string }
-  | { readonly sessionUpdate: "plan" | "available_commands_update" | "session_info_update" }
+  | { readonly sessionUpdate: "available_commands_update"; readonly availableCommands: readonly AvailableCommand[] }
+  | { readonly sessionUpdate: "plan" | "session_info_update" }
 
 export interface SessionNotification {
   readonly sessionId: string

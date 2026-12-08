@@ -6,6 +6,7 @@ import type { AgentHost } from "../agent"
 import type { AcpFlavor, BackgroundWork } from "../acp/flavor"
 import type { InitializeResult, ToolCall } from "../acp/protocol"
 import type { Process } from "../process"
+import type { CommandCache } from "./commands"
 import { logsFolder } from "./home"
 import type { ModelCache } from "./models"
 import { modeId } from "./modes"
@@ -102,7 +103,7 @@ function launchSession(dir: string, loading: WeakMap<Process, Loading>): Process
 }
 
 /** How Comet runs Antigravity over ACP. */
-export function antigravityFlavor(host: AgentHost, models: ModelCache): AcpFlavor {
+export function antigravityFlavor(host: AgentHost, models: ModelCache, commands: CommandCache): AcpFlavor {
   const loading = new WeakMap<Process, Loading>()
   return {
     launch: (dir) => launchSession(dir, loading),
@@ -128,5 +129,6 @@ export function antigravityFlavor(host: AgentHost, models: ModelCache): AcpFlavo
     },
     learn: (options, opened) => host.publish({ models: models.learn(options, opened) }),
     learnModes: (modes) => host.publish({ models: models.learnModes(modes) }),
+    learnCommands: (dir, offered) => commands.learn(dir, offered),
   }
 }

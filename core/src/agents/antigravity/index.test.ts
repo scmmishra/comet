@@ -6,7 +6,9 @@ import { AcpSession } from "../acp/session"
 import { tempFolder, until, useTempHome } from "../../test-support"
 import type { AgentReading } from "../agent"
 import { FAKE_OPTIONS } from "../acp/test-agent"
-import { antigravityHome, EXECUTABLE, markInstalled, modelsPath, runtimeFolder } from "./home"
+import { CommandCache } from "./commands"
+import { antigravityFlavor } from "./flavor"
+import { antigravityHome, commandsPath, EXECUTABLE, markInstalled, modelsPath, runtimeFolder } from "./home"
 import { antigravityAgent } from "."
 import { ModelCache } from "./models"
 
@@ -50,8 +52,15 @@ test("reads where Antigravity stands from its files and the keychain, then offer
   const models = new ModelCache(modelsPath).learn(FAKE_OPTIONS, true)
   await agent.inspect()
   expect(readings).toContainEqual({ state: "ready", problem: undefined, version, models })
-  expect(agent.features).toEqual(["steer", "delete", "install", "sign-in"])
+  expect(agent.features).toEqual(["steer", "delete", "install", "sign-in", "slash-commands"])
   expect(agent.open("/repo", () => {}, { settings: { agent: "antigravity", model: "default", permissionMode: "default" }, onSessionId: () => {}, ephemeral: true })).toBeInstanceOf(AcpSession)
+})
+
+test("lists the commands agy's sessions offered", async () => {
+  const agent = antigravityAgent({ publish: () => {}, compactIdle: () => false })
+  expect(await agent.commands?.("/repo")).toEqual([])
+  antigravityFlavor({ publish: () => {}, compactIdle: () => false }, new ModelCache(modelsPath), new CommandCache(commandsPath)).learnCommands?.("/repo", [{ name: "goal", description: "Set a goal" }])
+  expect((await agent.commands?.("/repo"))?.map((command) => command.name)).toEqual(["goal"])
 })
 
 test("offers no update for an agy that COMET_ANTIGRAVITY names, since Comet did not install it", async () => {
