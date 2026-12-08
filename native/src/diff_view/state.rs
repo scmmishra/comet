@@ -486,6 +486,61 @@ impl DiffState {
         Some(out.join("\n"))
     }
 
+    /// Comet's change: `sel` as it runs down the diff, from the line above to the line below.
+    pub fn ordered(&self, sel: LineRange) -> LineRange {
+        let row = |at: LineRef| self.row_of.get(&(sel.file as u32, at.side, at.line));
+        match (row(sel.start), row(sel.end)) {
+            (Some(a), Some(b)) if a > b => LineRange { file: sel.file, start: sel.end, end: sel.start },
+            _ => sel,
+        }
+    }
+
+    /// Comet's change: the lines of `sel` as a unified diff writes them, each after its marker: ` `, `-` or `+`.
+    /// In split mode, a line of a side `sel` does not start or end on is left out, as it shows unselected,
+    /// and removed lines come before the added lines beside them.
+    pub fn excerpt(&self, sel: &LineRange) -> Option<String> {
+        let (a, b) = self.selected_rows(sel)?;
+        let split = self.mode == DiffMode::Split;
+        let takes = |side: Side| !split || sel.start.side == side || sel.end.side == side;
+        let mark = |kind: LineKind| match kind {
+            LineKind::Context => ' ',
+            LineKind::Removed => '-',
+            LineKind::Added => '+',
+        };
+        let (mut out, mut added) = (Vec::new(), Vec::new());
+        for r in a..=b {
+            let row = self.rows[r as usize];
+            if !matches!(row, Row::Pair { .. }) {
+                out.append(&mut added);
+            }
+            match row {
+                Row::Pair { f, h, del, add } => {
+                    let lines = &self.files[f as usize].hunks[h as usize].lines;
+                    if takes(Side::Old) {
+                        out.push(format!("-{}", lines[del as usize].text));
+                    }
+                    if takes(Side::New) {
+                        added.push(format!("+{}", lines[add as usize].text));
+                    }
+                }
+                Row::Line { f, h, i } => {
+                    let l = &self.files[f as usize].hunks[h as usize].lines[i as usize];
+                    let side = if l.kind == LineKind::Removed { Side::Old } else { Side::New };
+                    if l.kind == LineKind::Context || takes(side) {
+                        out.push(format!("{}{}", mark(l.kind), l.text));
+                    }
+                }
+                Row::Ctx { f, old, new } => {
+                    let text = self.side_line(f as usize, Side::New, new).or_else(|| self.side_line(f as usize, Side::Old, old)).unwrap_or("");
+                    out.push(format!(" {text}"));
+                }
+                _ => {}
+            }
+        }
+        out.append(&mut added);
+        Some(out.join("\n"))
+    }
+
     /// The selection's first and last rows.
     fn selected_rows(&self, sel: &LineRange) -> Option<(u32, u32)> {
         let a = *self.row_of.get(&(sel.file as u32, sel.start.side, sel.start.line))?;

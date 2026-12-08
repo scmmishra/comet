@@ -22,8 +22,8 @@ mod state;
 mod view;
 mod words;
 
-pub use model::{FileDiff, FileStatus, parse};
-pub use state::{DiffMode, DiffState};
+pub use model::{FileDiff, FileStatus, Side, parse};
+pub use state::{Annotation, DiffMode, DiffState, LineRange, LineRef};
 pub use view::DiffView;
 
 
