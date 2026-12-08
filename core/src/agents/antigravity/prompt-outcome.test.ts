@@ -136,6 +136,37 @@ function messageOf(payload: Uint8Array) {
   return check()?.message
 }
 
+/** A quota error whose details come only as the HTTP JSON body, indented or compact, as T3 Code's fixture has it. */
+function jsonQuotaPayload(metadata: Record<string, string>, compact: boolean) {
+  const response = {
+    error: {
+      code: 429,
+      details: [
+        { "@type": "type.googleapis.com/google.rpc.ErrorInfo", domain: "cloudcode-pa.googleapis.com", metadata, reason: "QUOTA_EXHAUSTED" },
+        { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "42s" },
+      ],
+      message: "Quota exhausted for test model.",
+      status: "RESOURCE_EXHAUSTED",
+    },
+  }
+  const body = compact ? JSON.stringify(response) : JSON.stringify(response, null, 2)
+  return errorPayload("RESOURCE_EXHAUSTED (code 429): Quota exhausted for test model.", `HTTP 429 Too Many Requests\n\n${body}\n`)
+}
+
+test("reads a quota error and its reset from the HTTP JSON body", () => {
+  for (const compact of [false, true]) {
+    setSystemTime(new Date("2026-11-09T00:05:00Z"))
+    try {
+      expect(messageOf(jsonQuotaPayload({ quotaResetDelay: "3600s", quotaResetTimeStamp: "2026-11-09T01:05:00Z" }, compact))).toBe(`${QUOTA_REACHED} It resets in 1h.`)
+    } finally {
+      setSystemTime()
+    }
+    // The quota reset delay outranks the retry delay.
+    expect(messageOf(jsonQuotaPayload({ quotaResetDelay: "90s" }, compact))).toBe(`${QUOTA_REACHED} It resets in 1m30s.`)
+    expect(messageOf(jsonQuotaPayload({}, compact))).toBe(`${QUOTA_REACHED} It resets in 42s.`)
+  }
+})
+
 /** A link to Google's account check that is `length` characters long. */
 const longLink = (length: number) => {
   const start = "https://accounts.google.com/signin/continue?plt="
@@ -177,7 +208,7 @@ test("asks for the account check only for Google's 403 that names it, else reads
     { error: { details: "none" } },
     { info: { "@type": "type.googleapis.com/google.rpc.Help" } },
     { info: { domain: "googleapis.com" } },
-    { info: { reason: "QUOTA_EXHAUSTED" } },
+    { info: { reason: "RATE_LIMIT_EXCEEDED" } },
   ]
   for (const change of others) expect(messageOf(verificationPayload(url, true, change))).toBe(line)
   // An ErrorInfo with no metadata still asks, with no link.

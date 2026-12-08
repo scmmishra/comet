@@ -23,15 +23,21 @@ const MAX_PAYLOAD_BYTES = 16_384
 const SESSION_ID = /^[\w-]+$/
 /** Claude's answer for a thinking block without a valid signature, as T3 Code reads it. */
 const SIGNATURE = /\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)/
-const QUOTA = /\breason:QUOTA_EXHAUSTED\b/
+/** The details come as a Go map (`reason:QUOTA_EXHAUSTED`) or as the HTTP JSON body (`"reason": "QUOTA_EXHAUSTED"`), after T3 Code. */
+const QUOTA = /\breason"?\s*:\s*"?QUOTA_EXHAUSTED\b/
 /** A Go duration, such as `4m42s` or `3600s`. */
 const GO_DURATION = String.raw`(?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+`
 /**
  * Where a quota error says when the quota resets, after T3 Code, in the order it reads them: Google's reset
- * time, its delay, the delay to retry after, and the CLI's own words, such as "Resets in 4m42s.".
+ * time, its delay, the delay to retry after, and the CLI's own words, such as "Resets in 4m42s.". The first three
+ * come as a Go map or as the HTTP JSON body.
  */
-const RESET_TIME = /\bquotaResetTimeStamp:([^\s\]]+)/
-const RESET_DELAYS = [new RegExp(String.raw`\bquotaResetDelay:(${GO_DURATION})(?=[\s\]])`), new RegExp(String.raw`\bretryDelay:(${GO_DURATION})(?=[\s\]])`), new RegExp(String.raw`\bResets in (${GO_DURATION})(?!\w|\.\d)`)]
+const RESET_TIME = /\bquotaResetTimeStamp"?\s*:\s*"?([^\s\]",}]+)/
+const RESET_DELAYS = [
+  new RegExp(String.raw`\bquotaResetDelay"?\s*:\s*"?(${GO_DURATION})(?=[\s\]",}])`),
+  new RegExp(String.raw`\bretryDelay"?\s*:\s*"?(${GO_DURATION})(?=[\s\]",}])`),
+  new RegExp(String.raw`\bResets in (${GO_DURATION})(?!\w|\.\d)`),
+]
 /** One part of a Go duration, and how many milliseconds each of its units is. */
 const DURATION_PART = /(\d+(?:\.\d+)?)(ns|us|µs|μs|ms|h|m|s)/g
 const UNIT_MS: Record<string, number> = { ns: 1e-6, us: 1e-3, µs: 1e-3, μs: 1e-3, ms: 1, s: 1_000, m: 60_000, h: 3_600_000 }
