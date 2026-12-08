@@ -1,10 +1,15 @@
-import { PERMISSION_MODES, type AgentId, type AgentInfo, type PermissionAnswer, type PermissionMode, type RunSettings, type Subagent, type ThreadEvent, type ThreadItem } from "@comet/protocol"
+import { isSlashCommand, PERMISSION_MODES, type AgentId, type AgentInfo, type PermissionAnswer, type PermissionMode, type RunSettings, type Subagent, type ThreadEvent, type ThreadItem } from "@comet/protocol"
 import type { AgentSession } from "../agents/agent"
 import type { Agents } from "../agents/registry"
 import { chosenEffort, chosenModel, notReady, startTask, type TaskOutcome } from "../agents/tasks"
 import type { ToolResult } from "../tools/mcp"
 import type { ToolGroup } from "../tools/tool"
 import { DELEGATE, INSTRUCTIONS, LIST_AGENTS, taskWords } from "./tools"
+
+/** A `/` that starts a word that may name a command, after T3 Code. A word that holds a second `/` is a path. */
+const COMMAND_SLASH = /(?<=^|\s)\/(?=[^\s/]+(?:\s|$))/gu
+/** U+2060, which joins the `/` to its word with no visible change. */
+const WORD_JOINER = "\u2060"
 
 /** What Comet reads about the session whose agent hands work off. */
 export interface DelegationHost {
@@ -107,7 +112,7 @@ export class Delegations {
       host.emit({ kind: "subagent", subagent })
     }
     const requests = new Map<string, ThreadItem>()
-    const running = startTask(this.agents.get(info.id), host.project, { settings }, task, {
+    const running = startTask(this.agents.get(info.id), host.project, { settings }, inertCommands(task), {
       items: (items) => show({ items: [...items], toolUses: items.filter((item) => item.type === "tool").length }),
       // Only the user can answer a request, so it shows in the caller's thread, and its answer comes back here.
       request: (item) => {
@@ -144,6 +149,16 @@ function listed(info: AgentInfo | undefined) {
   if (!info || info.state === "checking") return []
   const models = info.models.map((model) => ({ model: model.value, name: model.runs ?? model.label, ...(model.efforts.length ? { efforts: model.efforts, ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}) } : {}) }))
   return [{ agent: info.id, name: info.name, ready: info.state === "ready", ...(info.state === "ready" ? { models } : { problem: info.problem ?? info.state }) }]
+}
+
+/**
+ * A task's text, with each slash command in it kept from running, except one it starts with, which runs on
+ * every agent. agy runs a known command found anywhere in a prompt, as T3 Code found in a42329e46, and a
+ * task may name a command it does not mean to run.
+ */
+function inertCommands(task: string): string {
+  const lead = isSlashCommand(task) ? /^\s*\S+/.exec(task)![0] : ""
+  return lead + task.slice(lead.length).replace(COMMAND_SLASH, `/${WORD_JOINER}`)
 }
 
 /**

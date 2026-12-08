@@ -294,3 +294,11 @@ test("the asking agent giving up on a task that waits for its subagent stops it,
   // No turn runs, so there is none to interrupt. Closing the session ends the subagent.
   expect(codex.calls.slice(-1)).toEqual(["close"])
 })
+
+test("sends a task's slash commands inert, except one it starts with, and paths as they are", async () => {
+  const { codex, call, last } = await delegations()
+  void call({ agent: "codex", task: "/review the diff, then explain what /clear does.\nKeep /usr/bin and a/b as they are. /compact" })
+  expect(codex.calls).toEqual(["send /review the diff, then explain what /⁠clear does.\nKeep /usr/bin and a/b as they are. /⁠compact"])
+  // The user reads the task as the agent wrote it.
+  expect(last().prompt).toBe("/review the diff, then explain what /clear does.\nKeep /usr/bin and a/b as they are. /compact")
+})
