@@ -24,9 +24,17 @@ const TURNS = [
   turn("turn-4", "inProgress", [userMessage("u5", "comet-5", "Still going")]),
 ]
 
+/** Codex's turns newest first, two to a page, whatever the limit asked. A page's cursor is where the next starts. */
+function turnPages({ cursor, sortDirection }: { cursor?: string; sortDirection?: string }) {
+  const newest = sortDirection === "desc" ? TURNS.toReversed() : TURNS
+  const start = Number(cursor ?? 0)
+  return { data: newest.slice(start, start + 2), nextCursor: start + 2 < newest.length ? String(start + 2) : null, backwardsCursor: null }
+}
+
 function setup() {
   const codex = fakeAppServer()
   codex.answer("thread/read", { thread: { id: THREAD, turns: TURNS } })
+  codex.answer("thread/turns/list", turnPages)
   codex.answer("thread/unsubscribe", { status: "unsubscribed" })
   const server = new AppServer(codex.launch)
   return { codex, server, threads: codexThreads(server) }
@@ -87,6 +95,10 @@ test("forks a thread through the turn of a message, and names the copy", async (
   codex.answer("thread/name/set", {})
   expect(await threads.fork!(DIR, THREAD, { title: "Fork of tests", messageId: "comet-2" })).toBe("copy")
   expect(codex.sent("thread/fork")).toEqual([{ threadId: THREAD, lastTurnId: "turn-2", excludeTurns: true }])
+  // Codex lists the turns newest first, page by page, until the message's turn.
+  const page = { threadId: THREAD, itemsView: "full", sortDirection: "desc", limit: 20 }
+  expect(codex.sent("thread/turns/list")).toEqual([page, { ...page, cursor: "2" }])
+  expect(codex.sent("thread/read")).toEqual([])
   expect(codex.sent("thread/name/set")).toEqual([{ threadId: "copy", name: "Fork of tests" }])
   await threads.fork!(DIR, THREAD, { title: "Whole" })
   expect(codex.sent("thread/fork")[1]).toEqual({ threadId: THREAD, excludeTurns: true })
@@ -99,7 +111,10 @@ test("rewinds to before a message's turn, and leaves a thread rewound to its fir
   codex.answer("thread/revert", { thread: { id: THREAD } })
   expect(await threads.rewind!(DIR, THREAD, "comet-1")).toEqual({ empty: true })
   expect(codex.sent("thread/revert")).toEqual([])
+  const listed = codex.sent("thread/turns/list").length
   expect(await threads.rewind!(DIR, THREAD, "u4")).toEqual({ empty: false })
+  // The message's turn is on the first page, so no other page is read.
+  expect(codex.sent("thread/turns/list")).toHaveLength(listed + 1)
   expect(codex.sent("thread/resume")).toEqual([{ threadId: THREAD, cwd: DIR, excludeTurns: true }])
   expect(codex.sent("thread/revert")).toEqual([{ threadId: THREAD, beforeTurnId: "turn-3" }])
   expect(codex.sent("thread/unsubscribe")).toEqual([{ threadId: THREAD }])

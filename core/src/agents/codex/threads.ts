@@ -1,8 +1,17 @@
 import { firstLine } from "../../text"
 import { THREAD_LIMIT, type AgentThreads, type Rewound } from "../agent"
 import { historyItems, messageId } from "./history"
-import type { CodexThread } from "./protocol"
+import type { CodexThread, CodexTurn } from "./protocol"
 import type { AppServer } from "./server"
+
+/** How many turns a page of `thread/turns/list` asks for. A rewind is mostly to a recent message. */
+const TURN_PAGE = 20
+
+/** A page of a thread's turns, as `thread/turns/list` gives it. */
+interface TurnPage {
+  readonly data: readonly CodexTurn[]
+  readonly nextCursor?: string | null
+}
 
 /** The conversations Codex saved, which it keeps in `~/.codex` and lists by project folder. */
 export function codexThreads(server: AppServer): AgentThreads {
@@ -13,12 +22,20 @@ export function codexThreads(server: AppServer): AgentThreads {
   const release = (threadId: string) => server.unsubscribe(threadId)
   const read = async (threadId: string) => (await server.request<{ thread: CodexThread }>("thread/read", { threadId, includeTurns: true })).thread
 
-  /** The turn a user message opened. Codex keeps the id Comet gave the message, so Comet finds its turn by it. */
+  /**
+   * The turn a user message opened, and whether it is the thread's first. Codex keeps the id Comet gave the
+   * message, so Comet finds its turn by it. Codex lists the turns page by page, newest first, so a rewind to a
+   * recent message reads only the last turns, after T3 Code.
+   */
   const turnOf = async (threadId: string, message: string) => {
-    const turns = (await read(threadId)).turns
-    const index = turns.findIndex((turn) => turn.items.some((item) => item.type === "userMessage" && messageId(item) === message))
-    if (index < 0) throw new Error("Codex has no such message in the thread.")
-    return { turns, index }
+    let cursor: string | null | undefined
+    do {
+      const page: TurnPage = await server.request("thread/turns/list", { threadId, itemsView: "full", sortDirection: "desc", limit: TURN_PAGE, ...(cursor ? { cursor } : {}) })
+      const index = page.data.findIndex((turn) => turn.items.some((item) => item.type === "userMessage" && messageId(item) === message))
+      if (index >= 0) return { id: page.data[index]!.id, first: !page.nextCursor && index === page.data.length - 1 }
+      cursor = page.nextCursor
+    } while (cursor)
+    throw new Error("Codex has no such message in the thread.")
   }
 
   return {
@@ -41,7 +58,7 @@ export function codexThreads(server: AppServer): AgentThreads {
 
     /** Codex copies the thread through the turn of `messageId`, which it keeps. */
     async fork(_dir, threadId, { title, messageId: message }) {
-      const lastTurnId = message ? await turnOf(threadId, message).then(({ turns, index }) => turns[index]!.id) : undefined
+      const lastTurnId = message ? (await turnOf(threadId, message)).id : undefined
       const { thread } = await server.reopen<{ thread: { id: string } }>("thread/fork", { threadId, ...(lastTurnId ? { lastTurnId } : {}), excludeTurns: true })
       await server.request("thread/name/set", { threadId: thread.id, name: title })
       await release(thread.id)
@@ -56,10 +73,10 @@ export function codexThreads(server: AppServer): AgentThreads {
      * leaves nothing, so the thread is left as it is and the tab starts a new one.
      */
     async rewind(dir, threadId, message): Promise<Rewound> {
-      const { turns, index } = await turnOf(threadId, message)
-      if (index === 0) return { empty: true }
+      const turn = await turnOf(threadId, message)
+      if (turn.first) return { empty: true }
       await server.reopen("thread/resume", { threadId, cwd: dir, excludeTurns: true })
-      await server.request("thread/revert", { threadId, beforeTurnId: turns[index]!.id })
+      await server.request("thread/revert", { threadId, beforeTurnId: turn.id })
       await release(threadId)
       return { empty: false }
     },
