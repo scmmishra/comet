@@ -71,6 +71,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - A fork made right after a rewind leaves out the messages the rewind removed.
 - A rewind clears the context ring until the next turn.
 - Restore branch waits until no tab in the checkout is working.
+- Pick another agent's model in a started thread to hand the thread over. The tab keeps its turns and shows a line naming both agents. Your next message gives the new agent a transcript of them.
 - A forked thread names the thread it came from, at its top and in the header. Stop and rewind keep the link.
 - A Lineage menu in the thread header lists the thread's source, its forks and its subagents. Each running one can be stopped.
 - Rewinding a Codex thread keeps the agents and background commands it runs.
