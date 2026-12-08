@@ -107,7 +107,7 @@ test("starts the CLI's ACP server in Comet's own Gemini folder, without the user
   expect(readFileSync(args, "utf8").trim().split("\n")).toEqual(["acp", "--gemini-dir", geminiHome(), "--app-data-dir", "antigravity-acp"])
   const env = environment()
   // A variable set to undefined is removed from what the CLI inherits.
-  for (const name of ["GEMINI_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS"]) expect(name in env && env[name] === undefined).toBe(true)
+  for (const name of ["GEMINI_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GEMINI_HOME", "AGY_ACP_FORCE_FILE_STORAGE", "AGY_ACP_ENABLE_OAUTH", "AGY_ACP_CCPA_PROJECT"]) expect(name in env && env[name] === undefined).toBe(true)
   expect(env.BROWSER).toBe(BROWSER_COMMAND)
   expect(env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true")
 })

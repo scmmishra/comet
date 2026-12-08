@@ -9,8 +9,9 @@ import { BROWSER_COMMAND } from "./sign-in-link"
 import { linkUserConfig } from "./user-config"
 
 /**
- * Variables that would sign the agent in some other way than the user's Google account, as T3 Code
- * removes them. BROWSER is replaced by Comet's helper.
+ * Variables that would sign the agent in some other way than the user's Google account, or move its
+ * files or its sign-in, as T3 Code removes them. AGY_ACP_FORCE_FILE_STORAGE would keep the sign-in in a
+ * file, not in the keychain Comet reads. BROWSER is replaced by Comet's helper.
  */
 const REMOVED = [
   "GEMINI_API_KEY",
@@ -22,6 +23,10 @@ const REMOVED = [
   "GOOGLE_GENAI_USE_VERTEXAI",
   "GCLOUD_PROJECT",
   "CLOUDSDK_CORE_PROJECT",
+  "AGY_ACP_CCPA_PROJECT",
+  "AGY_ACP_ENABLE_OAUTH",
+  "GEMINI_HOME",
+  "AGY_ACP_FORCE_FILE_STORAGE",
 ]
 
 /** The name the user's own `agy` has on the PATH. */
