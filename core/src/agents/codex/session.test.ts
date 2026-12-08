@@ -141,6 +141,17 @@ test("gives a thread without Comet's tools the same config, and a resume too", a
   }
 })
 
+test("joins the developer instructions in Codex's config with Comet's, so Comet's do not replace them", async () => {
+  const tools = { url: "http://127.0.0.1:4000/mcp", authorization: "Bearer t", instructions: "Hand work to other agents." }
+  for (const resume of [undefined, THREAD]) {
+    const s = setup({ tools, resume })
+    s.codex.answer("config/read", { config: { developer_instructions: "  Write tests first.\n" }, layers: null })
+    await started(s)
+    expect(s.codex.sent("config/read")[0]).toEqual({ cwd: DIR, includeLayers: false })
+    expect(s.codex.sent(resume ? "thread/resume" : "thread/start")[0].developerInstructions).toBe("Write tests first.\n\nHand work to other agents.")
+  }
+})
+
 test("starts an ephemeral thread when the session leaves no saved thread", async () => {
   const s = setup({ ephemeral: true })
   s.session.send("Review this")
@@ -962,7 +973,9 @@ test.each(["model/list", "config/read"])("a tab closed while Codex answers %s ru
   await Bun.sleep(20)
   expect(s.codex.sent("turn/start")).toEqual([])
   expect(s.codex.sent("turn/interrupt")).toEqual([])
-  expect(s.codex.sent("thread/unsubscribe")).toEqual(method === "model/list" ? [] : [{ threadId: THREAD }])
+  // The thread loads only once both have answered, so there is none to let go.
+  expect(s.codex.sent("thread/start")).toEqual([])
+  expect(s.codex.sent("thread/unsubscribe")).toEqual([])
 })
 
 test("a tab closed while its turn starts stops the turn once Codex names it, and again once it runs", async () => {

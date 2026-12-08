@@ -10,7 +10,7 @@ import { userInput } from "./input"
 import { changedPaths, mayStayOpen, threadItems, unfinishedItems } from "./items"
 import { modelName, turnModel, type ModelCatalog } from "./models"
 import { acceptsPrompts, runPolicy, threadPolicy } from "./permissions"
-import type { BackgroundTerminals, CodexConfigRead, CodexItem, CodexModel, CodexTurn, HookCompleted, HookEntry, McpStartup, ReasoningSummary, ThreadStatus, TokenUsage, TurnError } from "./protocol"
+import type { BackgroundTerminals, CodexConfig, CodexConfigRead, CodexItem, CodexModel, CodexTurn, HookCompleted, HookEntry, McpStartup, ReasoningSummary, ThreadStatus, TokenUsage, TurnError } from "./protocol"
 import { asksApproval, readRequest, type CodexRequest } from "./requests"
 import { INVALID_REQUEST, type AppServer, type ThreadOwner, type ThreadParams } from "./server"
 
@@ -372,12 +372,15 @@ export class CodexSession implements AgentSession, ThreadOwner {
 
   /** The session may close at any step, so each one checks before it takes the turn further. */
   private async startTurn(turn: Turn, input: readonly object[], message: string | undefined) {
-    const reading = this.reasoningSummary()
+    const reading = this.readConfig()
     this.models = await this.catalog.get()
+    const config = await reading
     if (this.closed) return this.leave(turn)
-    const threadId = await this.load(this.models)
-    const summary = await reading
+    const threadId = await this.load(this.models, config)
     if (this.closed) return this.leave(turn)
+    // The reasoning summary the user set, else `auto`, after T3 Code. A turn's summary replaces the config's, and
+    // some providers, such as Amazon Bedrock, refuse `detailed`. A model may default to `none`, so the turn still names one.
+    const summary = config?.model_reasoning_summary ?? DEFAULT_SUMMARY
     const chosen = turnModel(this.models, this.settings)
     turn.model = chosen.model ?? this.threadModel
     const { turn: started } = await this.server.request<{ turn: CodexTurn }>("turn/start", {
@@ -399,14 +402,10 @@ export class CodexSession implements AgentSession, ThreadOwner {
     if (started.startedAt !== null) this.started(started.id)
   }
 
-  /**
-   * The reasoning summary the user set in Codex's config, else `auto`, after T3 Code. A turn's summary
-   * replaces the config's, and some providers, such as Amazon Bedrock, refuse `detailed`. A model may
-   * default to `none`, so the turn still names one.
-   */
-  private async reasoningSummary(): Promise<ReasoningSummary> {
+  /** Codex's config for the project, read for each turn. A config Comet cannot read changes nothing. */
+  private async readConfig(): Promise<CodexConfig | undefined> {
     const read = await this.server.request<CodexConfigRead>("config/read", { cwd: this.dir, includeLayers: false }).catch(() => undefined)
-    return read?.config.model_reasoning_summary ?? DEFAULT_SUMMARY
+    return read?.config
   }
 
   /**
@@ -474,15 +473,16 @@ export class CodexSession implements AgentSession, ThreadOwner {
   }
 
   /** Loads the thread into the app-server: a new one, or the one the tab resumes. Comet's tools join it as an MCP server. */
-  private load(models: readonly CodexModel[]): Promise<string> {
-    this.loading ??= this.open(models).catch((error) => {
+  private load(models: readonly CodexModel[], config: CodexConfig | undefined): Promise<string> {
+    this.loading ??= this.open(models, config).catch((error) => {
       this.loading = undefined
       throw error
     })
     return this.loading
   }
 
-  private async open(models: readonly CodexModel[]): Promise<string> {
+  /** A thread's developer instructions replace those in Codex's config, so Comet's follow the user's own. */
+  private async open(models: readonly CodexModel[], config: CodexConfig | undefined): Promise<string> {
     const { model } = turnModel(models, this.settings)
     const tools = this.options.tools
     const params = {
@@ -490,7 +490,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
       ...threadPolicy(this.settings.permissionMode),
       ...(model ? { model } : {}),
       config: { ...THREAD_CONFIG, ...(tools ? toolServer(tools) : {}) },
-      ...(tools ? { developerInstructions: tools.instructions } : {}),
+      ...(tools ? { developerInstructions: [config?.developer_instructions?.trim(), tools.instructions].filter(Boolean).join("\n\n") } : {}),
     }
     const resume = this.threadId
     // An ephemeral thread is not written to disk, so Codex neither lists nor resumes it.

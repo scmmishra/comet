@@ -176,8 +176,16 @@ export interface CodexConfigLayer {
 export type ReasoningSummary = "auto" | "concise" | "detailed" | "none"
 
 export interface CodexConfigRead {
-  readonly config: { readonly mcp_servers?: Readonly<Record<string, CodexMcpConfig>>; readonly model_reasoning_summary?: ReasoningSummary | null }
+  readonly config: CodexConfig
   readonly layers: readonly CodexConfigLayer[] | null
+}
+
+/** Codex's config, as the layers join it. */
+export interface CodexConfig {
+  readonly mcp_servers?: Readonly<Record<string, CodexMcpConfig>>
+  readonly model_reasoning_summary?: ReasoningSummary | null
+  /** What the user tells the model in every thread, beside Codex's own instructions. */
+  readonly developer_instructions?: string | null
 }
 
 /** A server as `mcpServerStatus/list` gives it. */
