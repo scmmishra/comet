@@ -51,6 +51,22 @@ function modelOptions({ current, models, efforts }: CachedModels): ModelOption[]
   const runs = models.find((model) => model.value === current)?.name
   return [
     { ...option(DEFAULT_MODEL, "Default", ""), efforts: current ? (efforts[current] ?? []) : [], ...(runs ? { runs } : {}) },
-    ...models.map((model) => option(model.value, model.name, model.description ?? "")),
+    ...distinct(models).map((model) => option(model.value, model.label, model.description ?? "")),
   ]
+}
+
+/**
+ * Each model once, by id. Antigravity can list two ids under one name, so a name that repeats an earlier
+ * one also gives the id, as T3 Code labels it.
+ */
+function distinct(models: readonly SelectChoice[]) {
+  const ids = new Set<string>()
+  const names = new Set<string>()
+  return models.flatMap((model) => {
+    if (ids.has(model.value)) return []
+    ids.add(model.value)
+    const label = names.has(model.name) ? `${model.name} (${model.value})` : model.name
+    names.add(model.name)
+    return [{ ...model, label }]
+  })
 }

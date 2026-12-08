@@ -39,3 +39,16 @@ test("names no default before a session opens, and gives a model without thinkin
     { value: "claude-sonnet", label: "Claude Sonnet", description: "", efforts: [], fast: false, permissionModes: MODES },
   ])
 })
+
+test("adds the id to a model whose name repeats an earlier one, and lists a repeated id once", () => {
+  const path = join(tempFolder("antigravity-models"), "models.json")
+  const cache = new ModelCache(() => path)
+  const [model] = FAKE_OPTIONS
+  const options = [{ value: "gemini-pro", name: "Gemini Pro" }, { value: "gemini-pro-preview", name: "Gemini Pro" }, { value: "gemini-pro", name: "Gemini Pro" }]
+  const labels = cache.learn([{ ...model!, options }], true).map((option) => [option.value, option.label])
+  expect(labels).toEqual([
+    ["default", "Default"],
+    ["gemini-pro", "Gemini Pro"],
+    ["gemini-pro-preview", "Gemini Pro (gemini-pro-preview)"],
+  ])
+})
