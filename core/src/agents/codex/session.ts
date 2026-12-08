@@ -484,7 +484,14 @@ export class CodexSession implements AgentSession, ThreadOwner {
 
   private async open(models: readonly CodexModel[]): Promise<string> {
     const { model } = turnModel(models, this.settings)
-    const params = { cwd: this.dir, ...threadPolicy(this.settings.permissionMode), ...(model ? { model } : {}), ...(this.options.tools ? toolServer(this.options.tools) : {}) }
+    const tools = this.options.tools
+    const params = {
+      cwd: this.dir,
+      ...threadPolicy(this.settings.permissionMode),
+      ...(model ? { model } : {}),
+      config: { ...THREAD_CONFIG, ...(tools ? toolServer(tools) : {}) },
+      ...(tools ? { developerInstructions: tools.instructions } : {}),
+    }
     const resume = this.threadId
     // An ephemeral thread is not written to disk, so Codex neither lists nor resumes it.
     const request = resume
@@ -848,10 +855,20 @@ function hookStopItem(turnId: string, reason: string, answered: boolean): Thread
   return answered ? { type: "notice", id, text: reason, warning: true, stopsTurn: true } : { type: "error", id, message: reason }
 }
 
-/** Comet's tools as an MCP server Codex connects to over HTTP, with what to tell the model about them. */
+/**
+ * What each thread Comet loads sets in Codex's config, after T3 Code. Codex waits 10 seconds for the user's MCP
+ * servers, not its default of 1, so a server that starts slowly, such as through npx or uvx, is in the first
+ * request. Tool calls do not wait for the reasoning summary.
+ */
+const THREAD_CONFIG = { mcp_optional_startup_grace_ms: 10_000, "features.concurrent_reasoning_summaries": true }
+
+/**
+ * Comet's tools as an MCP server Codex connects to over HTTP. Codex may run MCP tools inside Code Mode, or offer
+ * them only through tool search. `delegate` blocks until its task ends, and the model would poll it there, so
+ * Comet's tools are offered as plain tools, after T3 Code.
+ */
 const toolServer = (tools: ToolServer) => ({
-  config: { [`mcp_servers.${SERVER_NAME}`]: { url: tools.url, http_headers: { Authorization: tools.authorization }, tool_timeout_sec: TOOL_TIMEOUT_MS / 1000 } },
-  developerInstructions: tools.instructions,
+  [`mcp_servers.${SERVER_NAME}`]: { url: tools.url, http_headers: { Authorization: tools.authorization }, tool_timeout_sec: TOOL_TIMEOUT_MS / 1000, omit_tools_from: ["code_mode", "deferred"] },
 })
 
 /** The JSON a turn's final answer holds, or undefined for an answer that is not JSON. */

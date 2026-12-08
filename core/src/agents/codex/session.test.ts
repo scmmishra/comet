@@ -62,7 +62,11 @@ test("runs a whole turn: the thread, the message with its settings, and every it
       approvalsReviewer: "user",
       sandbox: "workspace-write",
       model: "gpt-6-luna",
-      config: { "mcp_servers.comet": { url: tools.url, http_headers: { Authorization: "Bearer t" }, tool_timeout_sec: 3900 } },
+      config: {
+        mcp_optional_startup_grace_ms: 10000,
+        "features.concurrent_reasoning_summaries": true,
+        "mcp_servers.comet": { url: tools.url, http_headers: { Authorization: "Bearer t" }, tool_timeout_sec: 3900, omit_tools_from: ["code_mode", "deferred"] },
+      },
       developerInstructions: "Hand work to other agents.",
     },
   ])
@@ -127,6 +131,16 @@ test("runs a whole turn: the thread, the message with its settings, and every it
   expect(s.codex.sent("thread/backgroundTerminals/list")).toEqual([])
 })
 
+test("gives a thread without Comet's tools the same config, and a resume too", async () => {
+  for (const resume of [undefined, THREAD]) {
+    const s = setup({ resume })
+    await started(s)
+    const [params] = s.codex.sent(resume ? "thread/resume" : "thread/start")
+    expect(params.config).toEqual({ mcp_optional_startup_grace_ms: 10000, "features.concurrent_reasoning_summaries": true })
+    expect(params).not.toHaveProperty("developerInstructions")
+  }
+})
+
 test("starts an ephemeral thread when the session leaves no saved thread", async () => {
   const s = setup({ ephemeral: true })
   s.session.send("Review this")
@@ -172,7 +186,7 @@ test("leaves the output out of a turn without a schema, and of one whose answer 
 test("names the default model and its effort, and takes new settings from the next turn", async () => {
   const s = setup()
   await started(s)
-  expect(s.codex.sent("thread/start")[0]).toEqual({ cwd: DIR, approvalPolicy: "untrusted", approvalsReviewer: "user", sandbox: "read-only", model: "gpt-6.1-sol" })
+  expect(s.codex.sent("thread/start")[0]).toMatchObject({ cwd: DIR, approvalPolicy: "untrusted", approvalsReviewer: "user", sandbox: "read-only", model: "gpt-6.1-sol" })
   expect(s.codex.sent("turn/start")[0]).toMatchObject({ model: "gpt-6.1-sol", effort: "low", serviceTier: null, approvalPolicy: "untrusted", sandboxPolicy: { type: "readOnly", networkAccess: false } })
   expect(s.events).toContainEqual({ kind: "init", model: "GPT-6.1-Sol" })
   s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
