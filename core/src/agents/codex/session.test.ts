@@ -34,7 +34,7 @@ function setup(options: Partial<SessionOptions> = {}) {
   const session = new CodexSession(DIR, (event) => void events.push(event), { settings: SETTINGS, onSessionId: (id) => void sessionIds.push(id), ...options }, server, new ModelCatalog(server))
   const items = () => events.flatMap((event) => (event.kind === "item" ? [event.item] : []))
   const last = <T extends ThreadItem["type"]>(type: T) => items().findLast((item): item is Extract<ThreadItem, { type: T }> => item.type === type)
-  return { codex, session, events, sessionIds, items, last }
+  return { codex, server, session, events, sessionIds, items, last }
 }
 
 /** Sends a message and waits for Codex to start its turn. */
@@ -258,7 +258,7 @@ test.each([
   ["no rollout found for thread id 11a0d604-1f8d-7522-8fe1-371c6626896e", -32600],
   [`no rollout found for thread id ${THREAD}`, -32603],
   [`failed to read thread: no rollout found for thread id ${THREAD}`, -32600],
-  [`thread ${THREAD} is closing; retry thread/resume after the thread is closed`, -32600],
+  ["thread 11a0d604-1f8d-7522-8fe1-371c6626896e is closing; retry thread/resume after the thread is closed", -32600],
 ])("a thread Codex could not resume for another reason stays: %s (%d)", async (message, code) => {
   let lost = 0
   const s = setup({ resume: THREAD, onSessionLost: () => void lost++ })
@@ -1825,4 +1825,20 @@ test("closing a tab while its turn waits to retry a model at capacity tries no m
   })
   await until(() => s.codex.sent("thread/unsubscribe").length === 1)
   expect(s.codex.sent("turn/start")).toHaveLength(1)
+})
+
+test("a tab that resumes a thread another tab just closed waits until Codex has closed it", async () => {
+  const s = setup({ resume: THREAD })
+  await started(s)
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await until(() => !s.session.busy)
+  s.session.close()
+  await until(() => s.codex.sent("thread/unsubscribe").length === 1)
+  // The same app-server serves the next tab, as it does in the core.
+  const next = new CodexSession(DIR, () => {}, { settings: SETTINGS, resume: THREAD, onSessionId: () => {} }, s.server, new ModelCatalog(s.server))
+  next.send("Again")
+  await Bun.sleep(20)
+  expect(s.codex.sent("thread/resume")).toHaveLength(1)
+  s.codex.notify("thread/closed", { threadId: THREAD })
+  await until(() => s.codex.sent("thread/resume").length === 2)
 })

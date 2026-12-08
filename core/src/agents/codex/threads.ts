@@ -10,7 +10,7 @@ export function codexThreads(server: AppServer): AgentThreads {
    * Lets Codex unload a thread Comet loaded only to change it. A session resumes a thread with Comet's tools
    * in its config, and a resume of a thread that is still loaded keeps the config it loaded with.
    */
-  const release = (threadId: string) => server.request("thread/unsubscribe", { threadId }).catch(() => undefined)
+  const release = (threadId: string) => server.unsubscribe(threadId)
   const read = async (threadId: string) => (await server.request<{ thread: CodexThread }>("thread/read", { threadId, includeTurns: true })).thread
 
   /** The turn a user message opened. Codex keeps the id Comet gave the message, so Comet finds its turn by it. */

@@ -253,3 +253,93 @@ test("a thread still archived after it was unarchived fails, and other answers f
   }
   expect(codex.sent("thread/unarchive")).toHaveLength(1)
 })
+
+/** What Codex answers a resume of a thread it is still unloading, as T3 Code's tests record it. */
+const closing = (id: string) => new RpcError(`thread ${id} is closing; retry thread/resume after the thread is closed`, -32600)
+
+test("a resume after an unsubscribe waits until Codex has closed the thread", async () => {
+  const codex = fakeAppServer()
+  codex.answer("thread/unsubscribe", { status: "unsubscribed" })
+  codex.answer("thread/resume", { thread: { id: "t1" } })
+  const server = new AppServer(codex.launch)
+  await server.unsubscribe("t1")
+  const resumed = server.reopen("thread/resume", { threadId: "t1" })
+  await Bun.sleep(20)
+  expect(codex.sent("thread/resume")).toEqual([])
+  codex.notify("thread/closed", { threadId: "t1" })
+  expect(await resumed).toEqual({ thread: { id: "t1" } })
+  // Once closed, the next resume waits for nothing.
+  await server.reopen("thread/resume", { threadId: "t1" })
+  expect(codex.sent("thread/resume")).toHaveLength(2)
+})
+
+test.each(["notLoaded", "notSubscribed"])("a resume after an unsubscribe Codex answers %s waits for nothing", async (status) => {
+  const codex = fakeAppServer()
+  codex.answer("thread/unsubscribe", { status })
+  codex.answer("thread/resume", { thread: { id: "t1" } })
+  const server = new AppServer(codex.launch)
+  await server.unsubscribe("t1")
+  expect(await server.reopen("thread/resume", { threadId: "t1" })).toEqual({ thread: { id: "t1" } })
+})
+
+test("a resume waits at most 10 seconds for a thread to close", async () => {
+  const codex = fakeAppServer()
+  codex.answer("thread/unsubscribe", { status: "unsubscribed" })
+  codex.answer("thread/resume", { thread: { id: "t1" } })
+  const server = new AppServer(codex.launch)
+  await server.unsubscribe("t1")
+  jest.useFakeTimers()
+  try {
+    void server.reopen("thread/resume", { threadId: "t1" })
+    await Promise.resolve()
+    jest.advanceTimersByTime(10_000 - 1)
+    await Promise.resolve()
+    expect(codex.sent("thread/resume")).toEqual([])
+    jest.advanceTimersByTime(1)
+  } finally {
+    jest.useRealTimers()
+  }
+  await until(() => codex.sent("thread/resume").length === 1)
+})
+
+test("a resume Codex refuses as closing tries again once the thread has closed", async () => {
+  const codex = fakeAppServer()
+  let tries = 0
+  codex.answer("thread/resume", () => {
+    if (tries++ === 0) throw closing("t1")
+    return { thread: { id: "t1" } }
+  })
+  const server = new AppServer(codex.launch)
+  const resumed = server.reopen("thread/resume", { threadId: "t1" })
+  await until(() => tries === 1)
+  await Bun.sleep(20)
+  expect(tries).toBe(1)
+  codex.notify("thread/closed", { threadId: "t1" })
+  expect(await resumed).toEqual({ thread: { id: "t1" } })
+  expect(tries).toBe(2)
+})
+
+test("a resume still refused as closing on its second try fails", async () => {
+  const codex = fakeAppServer()
+  codex.answer("thread/resume", () => {
+    throw closing("t1")
+  })
+  const server = new AppServer(codex.launch)
+  const resumed = server.reopen("thread/resume", { threadId: "t1" }).catch((error: Error) => error)
+  await until(() => codex.sent("thread/resume").length === 1)
+  codex.notify("thread/closed", { threadId: "t1" })
+  expect(((await resumed) as Error).message).toBe("thread t1 is closing; retry thread/resume after the thread is closed")
+  expect(codex.sent("thread/resume")).toHaveLength(2)
+})
+
+test("an app-server that ends lets a resume waiting on a closing thread go on", async () => {
+  const codex = fakeAppServer()
+  codex.answer("thread/unsubscribe", { status: "unsubscribed" })
+  codex.answer("thread/resume", { thread: { id: "t1" } })
+  const server = new AppServer(codex.launch)
+  await server.unsubscribe("t1")
+  const resumed = server.reopen("thread/resume", { threadId: "t1" })
+  codex.hangUp()
+  expect(await resumed).toEqual({ thread: { id: "t1" } })
+  expect(codex.launches).toBe(2)
+})

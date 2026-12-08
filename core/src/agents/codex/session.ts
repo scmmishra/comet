@@ -293,7 +293,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
   private leave(turn: Turn | undefined) {
     turn?.end()
     if (turn) this.stopTurn(turn)
-    if (this.loaded && this.threadId) void this.server.request("thread/unsubscribe", { threadId: this.threadId }).catch(() => undefined)
+    if (this.loaded && this.threadId) void this.server.unsubscribe(this.threadId)
     this.loaded = false
     this.release?.()
     this.release = undefined
@@ -603,7 +603,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
     if (!idle || !child || startedAgents()) return
     this.children.delete(id)
     child.release()
-    void this.server.request("thread/unsubscribe", { threadId: id }).catch(() => undefined)
+    void this.server.unsubscribe(id)
     if (this.children.has(child.parent)) void this.letGo(child.parent)
   }
 

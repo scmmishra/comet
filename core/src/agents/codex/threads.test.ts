@@ -28,7 +28,8 @@ function setup() {
   const codex = fakeAppServer()
   codex.answer("thread/read", { thread: { id: THREAD, turns: TURNS } })
   codex.answer("thread/unsubscribe", { status: "unsubscribed" })
-  return { codex, threads: codexThreads(new AppServer(codex.launch)) }
+  const server = new AppServer(codex.launch)
+  return { codex, server, threads: codexThreads(server) }
 }
 
 test("rebuilds a thread from Codex's turns, with the ids Comet gave its messages", async () => {
@@ -121,4 +122,23 @@ test.each(["thread/fork", "thread/resume"])("a fork or a rewind unarchives a thr
   else expect(await threads.rewind!(DIR, THREAD, "u4")).toEqual({ empty: false })
   expect(codex.sent("thread/unarchive")).toEqual([{ threadId: THREAD }])
   expect(codex.sent(method)).toHaveLength(2)
+})
+
+test("a rewind waits until Codex has closed a thread a session just let go of", async () => {
+  const { codex, threads, server } = setup()
+  codex.answer("thread/resume", { thread: { id: THREAD } })
+  codex.answer("thread/revert", { thread: { id: THREAD } })
+  await server.unsubscribe(THREAD)
+  const rewound = threads.rewind!(DIR, THREAD, "u4")
+  await Bun.sleep(20)
+  expect(codex.sent("thread/resume")).toEqual([])
+  codex.notify("thread/closed", { threadId: THREAD })
+  expect(await rewound).toEqual({ empty: false })
+  // The rewind lets the thread go too, so the session that resumes it next waits as well.
+  codex.answer("thread/resume", { thread: { id: THREAD } })
+  const resumed = server.reopen("thread/resume", { threadId: THREAD })
+  await Bun.sleep(20)
+  expect(codex.sent("thread/resume")).toHaveLength(1)
+  codex.notify("thread/closed", { threadId: THREAD })
+  await resumed
 })

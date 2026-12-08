@@ -20,17 +20,22 @@ const INITIALIZE_TIMEOUT_MS = 30_000
 const DEADLINE_METHODS = new Set(["thread/start", "thread/resume", "turn/start", "config/read"])
 const REQUEST_TIMEOUT_MS = 2 * 60_000
 
+/** How long a resume waits for Codex to close a thread Comet let go of, as in T3 Code. */
+const CLOSE_TIMEOUT_MS = 10_000
+
 /** The code of Codex's answer to a request it refuses, such as a resume of a thread it does not have. */
 export const INVALID_REQUEST = -32600
 
 /**
  * Runs `codex app-server`, which speaks one JSON message per line over stdio. It throws `CodexMissing` when
- * Comet finds no Codex. If the process ends, the error says how and what it printed on stderr.
+ * Comet finds no Codex. If the process ends, the error says how and what it printed on stderr. Codex keeps a
+ * thread loaded for a while after its last unsubscribe, with the config it loaded with, so Comet asks it to
+ * unload at once, after T3 Code. A Codex older than 0.154 does not know the key, and ignores it.
  */
 export const launchCodex: Launch = () => {
   const path = codexPath()
   if (!path) throw new CodexMissing()
-  return explainEnd(run([path, "app-server"]), "Codex")
+  return explainEnd(run([path, "app-server", "-c", "thread_unload_delay_secs=0"]), "Codex")
 }
 
 /** What a request or a notification about one thread carries. Codex's older approvals name the thread `conversationId`. */
@@ -61,6 +66,8 @@ export class AppServer {
   private rpc?: JsonRpc
   private readonly owners = new Map<string, ThreadOwner>()
   private readonly listeners = new Map<string, Set<Listener>>()
+  /** The threads Comet let go of that Codex has not closed yet, each with what settles once it has. */
+  private readonly closings = new Map<string, PromiseWithResolvers<void>>()
 
   constructor(private readonly launch: Launch) {}
 
@@ -77,16 +84,59 @@ export class AppServer {
 
   /**
    * Resumes or forks a saved thread. Codex refuses a thread archived elsewhere, such as in its own app, so
-   * the thread is unarchived and tried once more, after T3 Code.
+   * the thread is unarchived and tried once more, after T3 Code. A resume waits until Codex has closed a
+   * thread Comet let go of. Until then, it would rejoin the thread with the config it loaded with, which holds
+   * a closed session's token for Comet's tools, or Codex refuses it as closing. A refused resume waits and
+   * tries once more.
    */
   async reopen<T>(method: "thread/resume" | "thread/fork", params: { readonly threadId: string } & Record<string, unknown>): Promise<T> {
+    const { threadId } = params
+    if (method === "thread/resume") await this.closed(threadId)
     try {
       return await this.request<T>(method, params)
     } catch (error) {
-      if (!archived(error, params.threadId)) throw error
-      await this.request("thread/unarchive", { threadId: params.threadId })
+      if (archived(error, threadId)) await this.request("thread/unarchive", { threadId })
+      else if (method === "thread/resume" && stillClosing(error, threadId)) await this.closed(threadId, true)
+      else throw error
       return this.request<T>(method, params)
     }
+  }
+
+  /**
+   * Lets a thread go, so Codex unloads it once no one else holds it. A resume of the thread waits until Codex
+   * says it has closed it. A thread Codex had not loaded, or that this app-server did not hold, closes at
+   * once. One whose unsubscribe fails is not waited for.
+   */
+  async unsubscribe(threadId: string): Promise<void> {
+    const pending = this.closings.get(threadId)
+    const closing = pending ?? Promise.withResolvers<void>()
+    this.closings.set(threadId, closing)
+    const status = await this.request<{ status: string }>("thread/unsubscribe", { threadId }).then(
+      (answer) => answer.status,
+      () => undefined,
+    )
+    if (status === undefined || status === "notLoaded" || (status === "notSubscribed" && !pending)) this.forgetClosing(threadId, closing)
+  }
+
+  /**
+   * Waits until Codex has closed a thread Comet let go of, for up to `CLOSE_TIMEOUT_MS`. `refused` says Codex
+   * refused the thread as closing, so it waits even when Comet did not let the thread go itself.
+   */
+  private async closed(threadId: string, refused = false) {
+    if (refused && !this.closings.has(threadId)) this.closings.set(threadId, Promise.withResolvers())
+    const closing = this.closings.get(threadId)
+    if (!closing) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([closing.promise, new Promise<void>((resolve) => (timer = setTimeout(resolve, CLOSE_TIMEOUT_MS)))])
+    clearTimeout(timer)
+    // A thread that never said it closed is not waited for again.
+    this.forgetClosing(threadId, closing)
+  }
+
+  /** Settles the wait for a thread to close, unless a later unsubscribe has replaced it. */
+  private forgetClosing(threadId: string, closing: PromiseWithResolvers<void>) {
+    closing.resolve()
+    if (this.closings.get(threadId) === closing) this.closings.delete(threadId)
   }
 
   /** The Codex version that runs, as its handshake reports it. */
@@ -153,6 +203,8 @@ export class AppServer {
   }
 
   private route(method: string, params: ThreadParams) {
+    const closing = method === "thread/closed" && params?.threadId !== undefined ? this.closings.get(params.threadId) : undefined
+    if (closing) this.forgetClosing(params.threadId!, closing)
     const owner = params?.threadId === undefined ? undefined : this.owners.get(params.threadId)
     if (owner) return owner.notify(method, params)
     for (const listener of this.listeners.get(method) ?? []) listener(params as never)
@@ -171,6 +223,8 @@ export class AppServer {
     this.connection = undefined
     const owners = new Set(this.owners.values())
     this.owners.clear()
+    // The threads unloaded with the process.
+    for (const [threadId, closing] of this.closings) this.forgetClosing(threadId, closing)
     for (const owner of owners) owner.lost(error)
   }
 }
@@ -184,6 +238,9 @@ function archived(error: unknown, threadId: string): boolean {
   const said = `session ${threadId} is archived`
   return error.reason === said || error.reason === `${said}. Run \`codex unarchive ${threadId}\` to unarchive it first.`
 }
+
+/** Whether Codex refused a resume because it is still unloading the thread. Only its exact answer counts, as T3 Code's tests record it. */
+const stillClosing = (error: unknown, threadId: string) => error instanceof RpcError && error.code === INVALID_REQUEST && error.reason === `thread ${threadId} is closing; retry thread/resume after the thread is closed`
 
 /**
  * Waits for `answer`, and closes the app-server if it takes longer than `ms`. The request, every other
