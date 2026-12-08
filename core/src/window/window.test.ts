@@ -203,6 +203,22 @@ test("switches a tab's project back to the branch its thread last ran on, and sa
   expect(stale).toEqual([`space ${repo.dir}`, `space ${repo.dir}`])
 })
 
+test("refuses to switch a checkout's branch while a tab in it works, and leaves other checkouts' tabs out", async () => {
+  const repo = gitRepo({ "sub/a.ts": "one\n" })
+  repo.git("checkout", "-q", "-b", "feature")
+  const sub = join(repo.dir, "sub")
+  const other = tempFolder("other")
+  const { window, claude } = openWithAgents({ tabs: [tab("a", repo.dir), tab("b", sub), tab("c", other)], threads: { a: { branch: "main" } }, recent: [] })
+  await send(window, "c", "Elsewhere")
+  await send(window, "b", "Working")
+  await expect(ask(window, { type: "branch.restore", tabId: "a" })).rejects.toThrow("Stop Fake claude before you switch the branch.")
+  expect(repo.git("branch", "--show-current")).toBe("feature")
+
+  claude.sessions[1]!.finish()
+  await ask(window, { type: "branch.restore", tabId: "a" })
+  expect(repo.git("branch", "--show-current")).toBe("main")
+})
+
 test("keeps a plugin thread's queue with the thread when the tab switches to another key, and brings it back", async () => {
   const project = tempFolder("plugin")
   const queued = { id: "m1", text: "Then check the refund" }

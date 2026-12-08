@@ -5,7 +5,7 @@ import { capture } from "../checkpoints"
 import { errorMessage } from "../errors"
 import { CHECKOUT_TIMEOUT_MS, git } from "../git"
 import { isProjectFolder } from "../project-path"
-import { listWorktrees, mainCheckout, samePath } from "../worktrees"
+import { checkoutRoot, listWorktrees, mainCheckout, samePath } from "../worktrees"
 import type { SessionHooks, Sessions } from "./sessions"
 import { startedOver, threadRef } from "./state"
 import type { Store } from "./store"
@@ -165,13 +165,18 @@ export class Threads {
 
   /**
    * Switches the tab's project back to the branch its thread last ran on, after T3 Code. Git refuses
-   * when uncommitted changes would be lost, and the user sees why.
+   * when uncommitted changes would be lost, and the user sees why. A switch changes the files under every
+   * tab in the checkout, so none of them may be working.
    */
   private async restoreBranch(tabId: string) {
     const project = this.store.projectOf(tabId)
     const { branch } = this.store.thread(tabId)
     try {
       if (!branch) throw new Error("This thread has no branch to go back to.")
+      const root = checkoutRoot(project) ?? project
+      for (const tab of this.store.saved.tabs) {
+        if (samePath(checkoutRoot(tab.project) ?? tab.project, root)) this.sessions.requireIdle(tab.id, "switch the branch")
+      }
       await git(project, ["switch", branch], { timeoutMs: CHECKOUT_TIMEOUT_MS })
     } finally {
       this.hooks.stale(project, "space")
