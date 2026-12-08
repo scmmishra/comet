@@ -922,6 +922,55 @@ test("takes requests from the threads of agents Codex starts", async () => {
   expect(s.codex.launches).toBe(1)
 })
 
+test("shows each agent Codex starts as a subagent, with what it does, how it ends and what it reports", async () => {
+  const s = setup()
+  await started(s)
+  const subagents = () => s.events.flatMap((event) => (event.kind === "subagent" ? [event.subagent] : []))
+  const spawn = { type: "collabAgentToolCall", id: "call_spawn", tool: "spawnAgent", status: "completed", senderThreadId: THREAD, receiverThreadIds: ["child"], prompt: "Find the bugs\nin src.", model: null, reasoningEffort: null, agentsStates: { child: { status: "pendingInit", message: null } } }
+  s.codex.notify(...item("item/completed", spawn))
+  await until(() => subagents().length > 0)
+  expect(subagents()[0]).toEqual({ id: "child", description: "Find the bugs", prompt: "Find the bugs\nin src.", status: "running", background: true, startedAt: expect.any(Number), toolUses: 0, items: [] })
+  const child = (method: string, params: object) => s.codex.notify(method, { threadId: "child", ...params })
+  child("turn/started", { turn: turn("inProgress", { id: "t-child" }) })
+  const command = { type: "commandExecution", id: "exec-c", command: "rg TODO", cwd: DIR, status: "inProgress", commandActions: [], aggregatedOutput: null, exitCode: null }
+  child("item/started", { turnId: "t-child", item: command })
+  child("item/completed", { turnId: "t-child", item: { ...command, status: "completed", aggregatedOutput: "3 found", exitCode: 0 } })
+  child("item/completed", { turnId: "t-child", item: { type: "agentMessage", id: "m-c", text: "Found 3 bugs.", phase: "final_answer" } })
+  // A later call, such as waiting for the agent, reports how it ended.
+  s.codex.notify(...item("item/completed", { ...spawn, id: "call_wait", tool: "wait", agentsStates: { child: { status: "completed", message: "Found 3 bugs in src." } } }))
+  child("turn/completed", { turn: turn("completed", { id: "t-child" }) })
+  await until(() => subagents().at(-1)?.status === "completed")
+  expect(subagents().at(-1)).toEqual({
+    id: "child",
+    description: "Find the bugs",
+    prompt: "Find the bugs\nin src.",
+    status: "completed",
+    background: true,
+    startedAt: expect.any(Number),
+    endedAt: expect.any(Number),
+    summary: "Found 3 bugs in src.",
+    toolUses: 1,
+    items: [
+      { type: "tool", id: "exec-c", name: "Bash", summary: "rg TODO", result: { output: "3 found", isError: false }, kind: "command", label: "Ran rg" },
+      { type: "text", id: "m-c", text: "Found 3 bugs.", done: true, at: expect.any(Number) },
+    ],
+  })
+  // An agent that started its own shows by its name, and one Codex stopped shows as stopped.
+  child("item/started", { turnId: "t-child", item: { type: "subAgentActivity", id: "call_x", kind: "started", agentThreadId: "grandchild", agentPath: "/root/child/say_hello" } })
+  await until(() => subagents().some((found) => found.id === "grandchild"))
+  const grandchild = () => subagents().findLast((found) => found.id === "grandchild")
+  expect(grandchild()).toMatchObject({ description: "say_hello", status: "running" })
+  child("item/completed", { turnId: "t-child", item: { type: "subAgentActivity", id: "call_y", kind: "interrupted", agentThreadId: "grandchild", agentPath: "/root/child/say_hello" } })
+  await until(() => grandchild()?.status === "stopped")
+  // The child's own items stay out of the thread.
+  expect(s.items().some((found) => found.id === "exec-c" || found.id === "m-c")).toBe(false)
+  // An agent still running when the app-server dies ends with it.
+  s.codex.notify(...item("item/completed", { ...spawn, id: "call_more", receiverThreadIds: ["other"], agentsStates: {} }))
+  await until(() => subagents().some((found) => found.id === "other"))
+  s.codex.hangUp()
+  await until(() => subagents().findLast((found) => found.id === "other")?.status === "stopped")
+})
+
 test("closing the tab declines open requests and stops the turn", async () => {
   const s = setup()
   await started(s)

@@ -15,6 +15,7 @@ import type { BackgroundTerminals, CodexConfig, CodexConfigRead, CodexItem, Code
 import { asksApproval, readRequest, type CodexRequest } from "./requests"
 import { INVALID_REQUEST, type AppServer, type ThreadOwner, type ThreadParams } from "./server"
 import { shellScript } from "./shell"
+import { CodexSubagents } from "./subagents"
 
 /** How a retry notice gives its attempt, such as "Reconnecting... 2/5". */
 const RETRY_PROGRESS = /\b(\d+)\s*\/\s*(\d+)\b/
@@ -178,6 +179,8 @@ export class CodexSession implements AgentSession, ThreadOwner {
   private release?: () => void
   /** The threads of Codex's own agents, by id. */
   private children = new Map<string, Child>()
+  /** Codex's own agents as the subagents the tab shows. */
+  private subagents: CodexSubagents
   /** Whether the app-server has the thread loaded for this session. */
   private loaded = false
   /** Set once the window closes the session. Nothing it hears after that shows. */
@@ -219,6 +222,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
     this.settings = options.settings
     this.stop = new Stop(this.emit)
     this.requests = new Requests(this.emit)
+    this.subagents = new CodexSubagents(dir, this.emit)
   }
 
   get busy() {
@@ -408,6 +412,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
     this.loaded = false
     this.release = undefined
     this.children.clear()
+    this.subagents.stopRunning()
     // The commands ran in the app-server that ended, so none of them completes.
     this.settleCommands([...this.commands.keys()], "failed")
     if (this.turn) this.fail(error)
@@ -604,6 +609,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
 
   private item(item: CodexItem, done: boolean) {
     if (this.threadId) this.claimAgents(item, this.threadId)
+    this.subagents.item(item)
     if (item.type === "userMessage" && this.turn && (item.clientId === null || item.clientId === this.turn.message)) this.turn.recorded = true
     if (item.type === "userMessage" && item.clientId) {
       if (this.turn?.message === item.clientId) this.turn.reportsMessages = true
@@ -655,8 +661,8 @@ export class CodexSession implements AgentSession, ThreadOwner {
   }
 
   /**
-   * An agent's thread is only watched for the agents it starts in turn, for requests Codex settles itself, and
-   * for its running turn and the terminals that turn opens, which a Stop ends. Once the session has closed, the
+   * An agent's thread is watched for what its subagent shows, for the agents it starts in turn, for requests Codex
+   * settles itself, and for its running turn and the terminals that turn opens, which a Stop ends. Once the session has closed, the
    * end of a turn or a command may leave the agent idle.
    */
   private notifyChild(method: string, params: ThreadParams) {
@@ -670,7 +676,11 @@ export class CodexSession implements AgentSession, ThreadOwner {
       if (method === "item/started") child.turn.terminals.add(found.processId)
       if (method === "item/completed") child.turn.terminals.delete(found.processId)
     }
-    if (method === "item/started" || method === "item/completed") this.claimAgents(params.item as CodexItem, threadId)
+    if (method === "item/started" || method === "item/completed") {
+      this.claimAgents(params.item as CodexItem, threadId)
+      this.subagents.item(params.item as CodexItem)
+    }
+    this.subagents.notify(threadId, method, params)
     if (method === "serverRequest/resolved") this.settled(params.requestId as RequestId)
     const ended = method === "turn/completed" || (method === "item/completed" && (params.item as CodexItem).type === "commandExecution")
     if (this.closed && ended) void this.letGo(threadId)

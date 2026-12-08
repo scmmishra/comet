@@ -11,7 +11,7 @@ import { shellScript } from "./shell"
 /** A tool call's arguments beyond this many characters are cut in its summary. */
 const MAX_SUMMARY = 200
 /** The collab tool that starts one of Codex's own agents. Its other tools, such as waiting for one, are not shown. */
-const SPAWN_AGENT = "spawnAgent"
+export const SPAWN_AGENT = "spawnAgent"
 
 type ToolItem = Extract<ThreadItem, { type: "tool" }>
 
@@ -156,7 +156,7 @@ const finished = (done: boolean, isError: boolean) => (done ? { result: { output
 const imageFailure = (failure: { readonly type: string } | null) => (failure?.type === "usageLimitExceeded" ? "The image generation limit is used up." : "Codex could not generate the image.")
 
 /** The last part of a subagent's path, such as "say_hello" from "/root/say_hello". */
-const agentName = (path: string) => path.split("/").filter(Boolean).at(-1) ?? path
+export const agentName = (path: string) => path.split("/").filter(Boolean).at(-1) ?? path
 
 function argumentsSummary(args: unknown): string {
   const text = args === null || args === undefined ? "" : JSON.stringify(args)

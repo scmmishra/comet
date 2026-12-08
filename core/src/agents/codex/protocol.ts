@@ -87,6 +87,8 @@ export type CodexItem = { readonly startedAtMs?: number | null; readonly complet
       readonly status: "inProgress" | "completed" | "failed"
       readonly receiverThreadIds: readonly string[]
       readonly prompt: string | null
+      /** The state of each agent the call names, by its thread. */
+      readonly agentsStates?: Readonly<Record<string, AgentState>>
     }
   | { readonly type: "subAgentActivity"; readonly id: string; readonly kind: "started" | "interacted" | "interrupted" | "completed"; readonly agentThreadId: string; readonly agentPath: string }
   | {
@@ -108,6 +110,12 @@ export type WebSearchAction =
   | { readonly type: "openPage"; readonly url?: string | null }
   | { readonly type: "findInPage"; readonly url?: string | null; readonly pattern?: string | null }
   | { readonly type: "other" }
+
+/** What Codex reports about one of its agents in a collab call: its state, and its last message once it ended. */
+export interface AgentState {
+  readonly status: "pendingInit" | "running" | "interrupted" | "completed" | "errored" | "shutdown" | "notFound"
+  readonly message?: string | null
+}
 
 export interface CodexModel {
   readonly id: string
