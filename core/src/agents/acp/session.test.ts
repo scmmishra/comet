@@ -8,7 +8,7 @@ import { START_TIMEOUT_MS } from "./connection"
 import { HOLD_LIMIT_MS, REPLY_LIMIT_MS, SETTLE_MS } from "./after-prompt"
 import type { AcpFlavor, BackgroundWork, PromptCheck, PromptSilence } from "./flavor"
 import type { ConfigOption, SessionUpdate } from "./protocol"
-import { AcpSession } from "./session"
+import { AcpSession, CANCEL_EXIT_GRACE_MS } from "./session"
 import { AcpThreadStore } from "./thread-record"
 import { acpToolReader } from "./tools"
 
@@ -1153,14 +1153,40 @@ test.each([
   expect(run.last("result")).toMatchObject({ isError: true })
 })
 
-test("a prompt that answers as cancelled while a command runs ends its turn at once, as stopped", async () => {
+test("a prompt that answers as cancelled while a command runs, with no stop asked, ends its turn as stopped once the agent has not exited", async () => {
   const run = await heldTurn(undefined, false)
   await fakeTime(async () => {
     run.agent().endTurn("cancelled")
     await flush()
+    jest.advanceTimersByTime(CANCEL_EXIT_GRACE_MS - 1)
+    expect(run.session.busy).toBe(true)
+    jest.advanceTimersByTime(1)
   })
   expect(run.session.busy).toBe(false)
   expect(run.last("result")).toMatchObject({ isError: false, stopped: true })
+  expect(run.items().findLast((item) => item.type === "tool" && item.id === "t1")).toMatchObject({ result: unfinishedResult("stopped") })
+})
+
+test("a prompt that answers as cancelled with no stop asked fails its turn with the exit that follows", async () => {
+  await fakeTime(async () => {
+    const run = start()
+    run.session.send("Hello")
+    await land()
+    run.agent().update({ sessionUpdate: "tool_call", toolCallId: "t1", title: "Run", kind: "execute", status: "in_progress", rawInput: { command: "npm test" } })
+    await flush()
+    run.agent().endTurn("cancelled")
+    await flush()
+    expect(run.session.busy).toBe(true)
+    run.agent().die("shutting down", 1)
+    await land()
+    expect(run.session.busy).toBe(false)
+    expect(run.last("error")?.message).toBe("The fake agent exited with code 1.\n\nshutting down")
+    expect(run.last("result")).toBeUndefined()
+    expect(run.items().findLast((item) => item.type === "tool" && item.id === "t1")).toMatchObject({ result: unfinishedResult("failed") })
+    // The wait for the exit ends with the turn.
+    jest.advanceTimersByTime(CANCEL_EXIT_GRACE_MS)
+    expect(run.last("result")).toBeUndefined()
+  })
 })
 
 test("does not check a held turn the user stopped", async () => {

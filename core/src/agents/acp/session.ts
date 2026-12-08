@@ -24,6 +24,12 @@ const UNFINISHED_STOPS: Partial<Record<StopReason, string>> = {
   max_turn_requests: "The agent stopped because it reached its request limit for this turn.",
 }
 
+/**
+ * How long a prompt that answered `cancelled`, with no stop asked, waits for the agent to exit. An agent
+ * that shuts down may answer so just before its process ends, after T3 Code.
+ */
+export const CANCEL_EXIT_GRACE_MS = 3_000
+
 /** The opener of a turn the agent started itself. */
 const SELF_STARTED = "The agent started a turn on its own."
 
@@ -46,6 +52,8 @@ interface Turn {
   silence?: Silence
   /** Checks the turn once it ends after its prompt. */
   check?: PromptCheck
+  /** Set while the turn waits for the agent to exit, after a `cancelled` nobody asked for. */
+  exitWait?: ReturnType<typeof setTimeout>
 }
 
 /** A request waiting for the user, with what the agent asked. */
@@ -162,6 +170,7 @@ export class AcpSession implements AgentSession {
     this.stop.clear()
     this.turn?.after?.clear()
     this.turn?.silence?.clear()
+    clearTimeout(this.turn?.exitWait)
     this.turn = undefined
     this.cancelRequests()
     this.process?.close()
@@ -406,12 +415,18 @@ export class AcpSession implements AgentSession {
   /**
    * Ends a turn whose prompt answered. The flavor's check may find that it failed. A stopped turn is not
    * checked. A turn whose agent goes on with a call it runs past the prompt waits for that call instead.
+   * A `cancelled` nobody asked for waits briefly for the agent to exit, whose error then fails the turn in
+   * `ended`. A turn whose agent stays up ends as stopped.
    */
   private finish(turn: Turn, stopReason: StopReason, check?: PromptCheck) {
     if (this.turn !== turn) return
     turn.prompting = false
     turn.silence?.clear()
-    const stopped = stopReason === "cancelled" || this.stop.pending
+    if (stopReason === "cancelled" && !this.stop.pending) {
+      turn.exitWait = setTimeout(() => this.conclude(turn, true), CANCEL_EXIT_GRACE_MS)
+      return
+    }
+    const stopped = this.stop.pending
     const failure = stopped ? undefined : check?.()
     const unfinished = UNFINISHED_STOPS[stopReason]
     if (!stopped && !failure && !unfinished && turn.after?.holds()) {
@@ -466,6 +481,7 @@ export class AcpSession implements AgentSession {
     this.stop.clear()
     turn.after?.clear()
     turn.silence?.clear()
+    clearTimeout(turn.exitWait)
     this.turn = undefined
     if (turn.after) this.nextCheck = this.watch()
     this.emit({ kind: "status", busy: false })
