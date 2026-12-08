@@ -31,8 +31,11 @@ const REMOVED = [
 
 /** The name the user's own `agy` has on the PATH. */
 const PATH_COMMAND = "agy"
-/** How long a CLI has to print its version. It answers in well under a second. */
-const VERSION_TIMEOUT_MS = 30_000
+/**
+ * How long a CLI has to print its version, as in T3 Code. It answers in well under a second, and
+ * `inspect` waits for it before Settings shows the agent.
+ */
+const VERSION_TIMEOUT_MS = 5_000
 /** What `agy --version` prints, after T3 Code. */
 const VERSION_OUTPUT = /^v?(\d+\.\d+\.\d+)$/
 
