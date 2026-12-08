@@ -1,6 +1,7 @@
 import { SERVER_NAME } from "../../tools/mcp"
 import { acpToolReader, stringField, type ToolReader } from "../acp/tools"
 import type { ToolCall } from "../acp/protocol"
+import { childCallTitle } from "./children"
 
 /** Where Antigravity's tools put the command they run, by the names T3 Code found, in the order it reads them. */
 const COMMAND_INPUTS = ["CommandLine", "command_line", "commandLine", "command"]
@@ -37,13 +38,15 @@ function exitCode(call: ToolCall): number | undefined {
 
 /**
  * How Antigravity reports a tool call: its own field names in `rawInput` and `rawOutput`, else ACP's. Its
- * plan updates come as `update_steps` calls, of no kind or of kind `other`, since agy sends no ACP plan.
+ * plan updates come as `update_steps` calls, of no kind or of kind `other`, since agy sends no ACP plan. A call
+ * that starts its own subagents gets a title a person can read.
  */
 export const antigravityTools: ToolReader = {
   command: (call: ToolCall) => firstField(call.rawInput, COMMAND_INPUTS) ?? firstField(call.rawOutput, COMMAND_OUTPUTS),
   output: (call: ToolCall) => firstField(call.rawOutput, OUTPUT_FIELDS) ?? acpToolReader.output(call),
   updatesPlan: (call: ToolCall) => (!call.kind || call.kind === "other") && call.title?.trim() === UPDATE_STEPS_TITLE,
   exitCode,
+  title: childCallTitle,
 }
 
 /** Whether a call runs one of Comet's tools. A command whose title looks like one is not. */
