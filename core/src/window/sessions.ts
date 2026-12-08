@@ -15,8 +15,9 @@ import { viewPaneTools } from "../tools/view-pane"
 import { TurnWatch } from "../turn"
 import { SHOW_TOOLS } from "../visuals/show"
 import { createWorktree, matchingFolder, samePath } from "../worktrees"
+import { handoffPrompt, withoutHandoff } from "./handoff"
 import type { Queue } from "./queue"
-import { keyedId, threadRef, type TabThread } from "./state"
+import { handOffAgain, keyedId, refAgent, refSession, threadRef, type Handoff, type TabThread } from "./state"
 import type { Store } from "./store"
 import type { Transcripts } from "./transcripts"
 import type { Turns } from "./turns"
@@ -192,6 +193,7 @@ export class Sessions {
       if (starting.newWorktree) await this.moveIntoWorktree(tabId, starting, current)
       const checkpoint = current() ? this.turns.begin(tabId) : undefined
       if (checkpoint) await checkpoint
+      const sending = current() ? await this.withHandoff(tabId, starting.text) : starting.text
       if (!current()) throw new ThreadGone()
       const { id, text, images = [] } = starting
       // The user took the message off the queue meanwhile, so what waits behind it goes out.
@@ -205,7 +207,7 @@ export class Sessions {
       handed = true
       // An agent that fails from here on shows the message in the thread, so it leaves the queue either way.
       if (id) this.queue.remove(tabId, id)
-      session.send(text, images)
+      session.send(sending, images)
     } catch (error) {
       // What waited behind the message stays for the user to send.
       if (still() && !starting.settled) this.queue.hold(tabId)
@@ -215,6 +217,13 @@ export class Sessions {
       if (this.starting.get(tabId) === starting) this.starting.delete(tabId)
     }
     void this.turns.recordBranch(tabId)
+  }
+
+  /** A message as its agent gets it. The first on the agent a thread was handed to carries a transcript of the turns before. */
+  private async withHandoff(tabId: string, text: string) {
+    const { handoff } = this.store.thread(tabId)
+    if (!handoff) return text
+    return handoffPrompt(await this.transcripts.handedOver(tabId), this.hooks.agents.get(refAgent(handoff.from)).name, text)
   }
 
   /** Does something to a tab's thread that no message may go out during. What is sent meanwhile waits, then goes out. */
@@ -248,7 +257,7 @@ export class Sessions {
     this.store.moveTab(tabId, project)
   }
 
-  /** A thread has a session only once its agent names it, so one whose first message is on its way counts as started too. */
+  /** A thread has a session only once its agent names it, so one whose first message is on its way, or one handed from another agent, counts as started too. */
   private requireUnstarted(tabId: string) {
     this.store.tab(tabId)
     if (this.store.threadKeyOf(tabId)) throw new Error("A plugin's thread stays in the folder its key belongs to.")
@@ -267,7 +276,8 @@ export class Sessions {
   }
 
   private started(tabId: string) {
-    return !!this.store.thread(tabId).sessionId || !!this.sessions.get(tabId)?.session.busy
+    const { sessionId, handoff } = this.store.thread(tabId)
+    return !!sessionId || !!handoff || !!this.sessions.get(tabId)?.session.busy
   }
 
   /** Sends a queued message now. It stays queued while another is about to go out. */
@@ -359,20 +369,53 @@ export class Sessions {
   }
 
   /**
-   * Closes a tab's idle session when its tab has left the agent it runs on, as after a first turn that failed. A
-   * turn that runs goes on: once its agent names the session, the tab follows it back.
+   * Follows a tab that moved from the agent `left` names to another. An idle session on another agent than the
+   * thread's closes, as after a first turn that failed. A started thread is handed to the tab's agent. A turn that
+   * runs goes on, and its thread keeps its agent: the tab hears which once the agent names the session, or now
+   * if it has, and follows it back.
    */
-  leaveAgent(tabId: string) {
+  leaveAgent(tabId: string, left: TabInfo) {
     const live = this.sessions.get(tabId)
     if (live && !live.session.busy && live.agent !== this.store.agentOf(tabId)) this.closeSession(tabId)
+    // A thread saved before Comet ran more than one agent names none, and ran on its tab's.
+    const { sessionId, agent = left.agent, handoff } = this.store.thread(tabId)
+    if (live?.session.busy || this.starting.has(tabId)) {
+      if (sessionId) this.hooks.broadcast({ type: "thread.session", tabId, sessionId, agent })
+      return
+    }
+    // A thread already on another agent than the one the app left is not what the user moved.
+    if (sessionId && agent === left.agent) this.handOff(tabId, left, sessionId, agent)
+    else if (handoff && !sessionId) this.redirect(tabId, handoff)
   }
 
-  /** Changes how a tab's running session runs. One that starts later takes its tab's settings then. */
+  /**
+   * Hands a tab's idle thread to the agent its tab names now. The session closes. The thread shows the turns so
+   * far, and its next message opens a session on the new agent and carries them.
+   */
+  private handOff(tabId: string, left: TabInfo, sessionId: string, agent: AgentId) {
+    this.closeSession(tabId)
+    // The context reading was the old agent's.
+    const { sessionId: _, agent: _agent, context: _context, rewind, ...kept } = this.store.thread(tabId)
+    this.store.setThread(tabId, { ...kept, handoff: { from: threadRef(agent, sessionId), fromModel: left.model, ...(rewind ? { rewind } : {}) } })
+    void this.transcripts.show(tabId, this.hooks.broadcast)
+  }
+
+  /** Sends a thread waiting for its first turn on another agent to the agent its tab names now. Back on the agent it came from, it goes on in the session it had there. */
+  private redirect(tabId: string, handoff: Handoff) {
+    if (refAgent(handoff.from) === this.store.tab(tabId).agent) {
+      const { handoff: _, ...kept } = this.store.thread(tabId)
+      this.store.setThread(tabId, { ...kept, sessionId: refSession(handoff.from), agent: refAgent(handoff.from), ...(handoff.rewind ? { rewind: handoff.rewind } : {}) })
+    }
+    void this.transcripts.show(tabId, this.hooks.broadcast)
+  }
+
+  /** Changes how a tab's running session runs. One that starts later takes its tab's settings then. A thread waiting for its first turn on another agent shows the model it goes to. */
   configure(tab: TabInfo) {
     this.sessions
       .get(tab.id)
       ?.session.configure(tab)
       .catch((error) => this.hooks.broadcast({ type: "error", message: "Comet could not change how the thread runs", detail: errorMessage(error) }))
+    if (this.store.thread(tab.id).handoff) void this.transcripts.show(tab.id, this.hooks.broadcast)
   }
 
   /** Ends what runs for a tab's thread, and a message about to go out in it with it. What waits, and what the agent has not read, stays for the user to send. */
@@ -519,7 +562,7 @@ export class Sessions {
   private live(tab: TabInfo): Live {
     const found = this.sessions.get(tab.id)
     if (found) return found
-    const { key, sessionId, rewind } = this.store.thread(tab.id)
+    const { key, sessionId, rewind, handoff } = this.store.thread(tab.id)
     const agent = this.agent(tab.id)
     // A closed session may still deliver a message. It no longer speaks for the tab, so it is ignored.
     const current = () => this.sessions.get(tab.id) === created
@@ -538,15 +581,27 @@ export class Sessions {
       const { keyed } = this.store.saved
       if (id && keyed[id]) this.store.update({ keyed: { ...keyed, [id]: { ...keyed[id], ...change } } })
     }
+    // The session the agent names last, and the handoff its first turn takes.
+    let named = sessionId
+    let handing = handoff
     const session = agent.open(tab.project, emit, {
       resume: sessionId,
       ...(rewind ? { resumeAt: rewind.at, onResumedAt: () => current() && this.store.updateThread(tab.id, { rewind: undefined }) } : {}),
       settings: tab,
       tools: tools.server,
-      // The thread belongs to the agent that started it from here on.
-      onSessionId: (id) => saveSession({ sessionId: id, agent: agent.id }),
-      // A lost session is dropped with the rewind that waited on it, so neither comes back after a restart. The thread keeps its agent.
-      onSessionLost: () => saveSession({ sessionId: undefined, rewind: undefined }),
+      // The thread belongs to the agent that started it from here on. A handed-off thread's session keeps what it continues.
+      onSessionId: (id) => {
+        if (handing) this.store.update({ handoffs: { ...this.store.saved.handoffs, [threadRef(agent.id, id)]: { ...handing, toModel: tab.model } } })
+        handing = undefined
+        named = id
+        saveSession({ sessionId: id, agent: agent.id, handoff: undefined })
+      },
+      // A lost session is dropped with the rewind that waited on it, so neither comes back after a restart. The thread keeps its
+      // agent. A handed-off thread waits to be handed over again, so its next message carries the turns before.
+      onSessionLost: () => {
+        const lost = named ? this.store.saved.handoffs[threadRef(agent.id, named)] : undefined
+        saveSession({ sessionId: undefined, rewind: undefined, ...(lost ? { handoff: handOffAgain(lost) } : {}) })
+      },
       // The app names the tab and saves it, as after a rename from Comet. A parked thread's tab shows another thread.
       onRenamed: (title) => current() && this.hooks.broadcast({ type: "tab.title", tabId: tab.id, title }),
       // The app sets the tab's mode and saves it, as if the user had picked it.
@@ -582,7 +637,8 @@ export class Sessions {
         return
       }
       if (event.kind === "context") this.store.updateThread(tab.id, { context: event.reading })
-      this.hooks.broadcast({ type: "session.event", tabId: tab.id, event })
+      // The thread shows the user's message without the transcript a handoff put before it.
+      this.hooks.broadcast({ type: "session.event", tabId: tab.id, event: event.kind === "item" ? { ...event, item: withoutHandoff(event.item) } : event })
       if (event.kind === "item" && event.item.type === "result" && turn.message) summary = this.turns.end(tab.id, turn.message, current)
       if (!ended) return
       // A stop or a failure holds the queue at once. A Force stop closes the session right after, before the summary below is made.

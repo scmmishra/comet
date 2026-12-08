@@ -7,13 +7,13 @@ import { loadWindowState, paneWidths, saveWindowState, windowStatePath } from ".
 beforeEach(() => (process.env.COMET_HOME = tempFolder("home")))
 
 test("an empty window when nothing is saved", () => {
-  expect(loadWindowState(windowStatePath())).toEqual({ tabs: [], threads: {}, recent: [], keyed: {}, layouts: {}, closed: [], moved: {}, forks: {}, widths: {} })
+  expect(loadWindowState(windowStatePath())).toEqual({ tabs: [], threads: {}, recent: [], keyed: {}, layouts: {}, closed: [], moved: {}, forks: {}, handoffs: {}, widths: {} })
 })
 
 test("saves and loads the window's tabs across projects, with each tab's thread", () => {
   const comet = { id: "t1", title: "Fix tabs", project: "/work/comet", terminals: [{ id: "x1", title: "Terminal" }], panelActive: "x1", agent: "codex" as const, model: "opus", effort: "high" as const, fast: true, permissionMode: "acceptEdits" as const }
   const chatwoot = { id: "t2", title: "Inbox", project: "/work/chatwoot", terminals: [], agent: "claude" as const, model: "default", permissionMode: "default" as const }
-  const state = { tabs: [comet, chatwoot], active: "t2", threads: { t1: { sessionId: "s1", threadStart: "abc", turnFrom: "def", turnTo: "123" } }, recent: ["/work/chatwoot", "/work/comet"], keyed: { "/work/comet\nconv-1": { key: "conv-1", sessionId: "s1" } }, layouts: { t2: { sidebar: "support.inbox", panels: [{ panel: "support.conversation", params: { id: 1 } }], hiddenCards: [] } }, closed: [], moved: { "codex\nth1": "/work/comet-side" }, forks: { "codex\nth2": "codex\nth1" }, widths: { sidebar: 280, session: 640 } }
+  const state = { tabs: [comet, chatwoot], active: "t2", threads: { t1: { sessionId: "s1", threadStart: "abc", turnFrom: "def", turnTo: "123" } }, recent: ["/work/chatwoot", "/work/comet"], keyed: { "/work/comet\nconv-1": { key: "conv-1", sessionId: "s1" } }, layouts: { t2: { sidebar: "support.inbox", panels: [{ panel: "support.conversation", params: { id: 1 } }], hiddenCards: [] } }, closed: [], moved: { "codex\nth1": "/work/comet-side" }, forks: { "codex\nth2": "codex\nth1" }, handoffs: { "claude\nth3": { from: "codex\nth2", fromModel: "gpt-5", toModel: "opus" } }, widths: { sidebar: 280, session: 640 } }
   saveWindowState(windowStatePath(), state)
   expect(loadWindowState(windowStatePath())).toEqual(state)
 })
@@ -53,7 +53,7 @@ test("a tab saved before Comet ran more than one agent runs Claude Code, open or
 
 test("reads each part of a broken window that has the wrong shape as empty, and keeps what is whole", () => {
   const tab = { id: "t1", title: "Fix tabs", project: "/work/comet", terminals: [], agent: "codex" as const, model: "opus", permissionMode: "default" as const }
-  const empty = { tabs: [], threads: {}, recent: [], keyed: {}, layouts: {}, closed: [], moved: {}, forks: {}, widths: {} }
+  const empty = { tabs: [], threads: {}, recent: [], keyed: {}, layouts: {}, closed: [], moved: {}, forks: {}, handoffs: {}, widths: {} }
   const broken = { tabs: "t1", active: 1, threads: "t1", recent: [1, "/work/comet"], keyed: "k", layouts: "l", closed: [null, { tab, index: 1.5 }, { tab, index: 2 }], moved: "m" }
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify(broken))
   expect(loadWindowState(windowStatePath())).toEqual({ ...empty, recent: ["/work/comet"], closed: [{ tab, index: 2 }] })
@@ -74,10 +74,10 @@ test("keeps only the pane widths that are a positive number of points", () => {
 
 test("a dev Comet keeps its window apart from the installed Comet's", () => {
   const home = process.env.COMET_HOME!
-  saveWindowState(windowStatePath(), { tabs: [], threads: {}, recent: ["/work/installed"], keyed: {}, layouts: {}, closed: [], moved: {}, forks: {}, widths: {} })
+  saveWindowState(windowStatePath(), { tabs: [], threads: {}, recent: ["/work/installed"], keyed: {}, layouts: {}, closed: [], moved: {}, forks: {}, handoffs: {}, widths: {} })
   process.env.COMET_INSTANCE = "dev"
   try {
-    saveWindowState(windowStatePath(), { tabs: [], threads: {}, recent: ["/work/dev"], keyed: {}, layouts: {}, closed: [], moved: {}, forks: {}, widths: {} })
+    saveWindowState(windowStatePath(), { tabs: [], threads: {}, recent: ["/work/dev"], keyed: {}, layouts: {}, closed: [], moved: {}, forks: {}, handoffs: {}, widths: {} })
     expect(existsSync(join(home, "dev", "window.json"))).toBe(true)
     expect(loadWindowState(windowStatePath()).recent).toEqual(["/work/dev"])
   } finally {

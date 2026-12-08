@@ -2,7 +2,7 @@ import type { AgentId, CoreMessage, PluginLayout, TabInfo } from "@comet/protoco
 import type { Send } from "../handlers"
 import { isProjectFolder, requireProjectFolder } from "../project-path"
 import { mainCheckout } from "../worktrees"
-import { keyedId, loadWindowState, saveWindowState, windowStatePath, type TabThread, type WindowState } from "./state"
+import { keyedId, loadWindowState, saveWindowState, threadRef, windowStatePath, type Handoff, type TabThread, type WindowState } from "./state"
 
 /** Enough recent folders to pick from. */
 const MAX_RECENT = 20
@@ -94,6 +94,12 @@ export class Store {
     return this.thread(tabId).agent ?? this.tab(tabId).agent
   }
 
+  /** What a tab's thread continues, when it was handed from another agent: the handoff its session took, else the one that waits for its first turn. */
+  handoffOf(tabId: string): Handoff | undefined {
+    const { sessionId, handoff } = this.thread(tabId)
+    return sessionId ? this.state.handoffs[threadRef(this.agentOf(tabId), sessionId)] : handoff
+  }
+
   /** The full key of the plugin thread a tab shows, or undefined while it shows its own thread. */
   threadKeyOf(tabId: string): string | undefined {
     return this.thread(tabId).key
@@ -107,7 +113,7 @@ export class Store {
   }
 
   /**
-   * The thread for a plugin's key that is away from every tab. Else a new one on the session and the agent of the
+   * The thread for a plugin's key that is away from every tab. Else a new one on the session, the agent and the handoff of the
    * tab that shows the key, with none of that tab's queue, so a message waits in one tab only. Undefined for a key no thread has.
    */
   keyedThread(project: string, key: string): TabThread | undefined {
@@ -116,8 +122,8 @@ export class Store {
     if (away) return away
     const tab = tabs.find((found) => found.project === project && this.threadKeyOf(found.id) === key)
     if (!tab) return undefined
-    const { sessionId, agent } = this.thread(tab.id)
-    return { key, sessionId, agent }
+    const { sessionId, agent, handoff } = this.thread(tab.id)
+    return { key, sessionId, agent, handoff }
   }
 
   /** Changes the thread a tab shows. */

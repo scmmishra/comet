@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test"
-import type { ClientMessage, CoreMessage, TabInfo } from "@comet/protocol"
+import type { ClientMessage, CoreMessage, TabInfo, ThreadItem } from "@comet/protocol"
 import { chmodSync, existsSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { fakeAgent, gitRepo, tempFolder, until } from "../test-support"
@@ -351,7 +351,7 @@ test("a session the agent lost is dropped with its rewind, so a restart does not
   expect(saved().keyed).toEqual({})
 })
 
-test("runs a tab on the agent it names, and its thread stays on the agent that started it", async () => {
+test("runs a tab on the agent it names, and a thread whose turn runs keeps its agent when the tab names another", async () => {
   const project = tempFolder("agents")
   const { window, sent, claude, codex } = openWithAgents({ tabs: [{ ...tab("a", project), agent: "codex" }], threads: {}, recent: [] })
   await send(window, "a", "hello")
@@ -359,13 +359,102 @@ test("runs a tab on the agent it names, and its thread stays on the agent that s
   expect(claude.calls).toEqual([])
   expect(saved().threads.a).toMatchObject({ sessionId: "codex-session", agent: "codex" })
   expect(sent).toContainEqual({ type: "thread.session", tabId: "a", sessionId: "codex-session", agent: "codex" })
-  // The app may still name another agent for the tab. The thread's own agent answers.
+  // A handoff waits for no turn, so the tab hears the thread's agent again, and follows it back.
+  sent.length = 0
   await saveTabs(window, [tab("a", project)], "a")
+  expect(sent).toEqual([{ type: "thread.session", tabId: "a", sessionId: "codex-session", agent: "codex" }])
   codex.sessions[0]!.finish()
   await settled(window, "a")
+  await saveTabs(window, [{ ...tab("a", project), agent: "codex" }], "a")
   await send(window, "a", "again")
   expect(codex.calls).toContain("send again")
   expect(claude.calls).toEqual([])
+})
+
+const HANDED = { "claude\nclaude-session": { from: "codex\nx1", fromModel: "default", toModel: "opus" } }
+
+test("a started thread handed to another agent shows its earlier turns, and its next message carries them", async () => {
+  const project = tempFolder("handoff")
+  const { window, sent, claude, codex } = openWithAgents({ tabs: [codexTab("a", project)], threads: { a: { sessionId: "x1", agent: "codex", context: reading, turnChanges: { "x1-u1": [{ path: "a.ts", status: "modified", additions: 1, deletions: 0 }] } } }, recent: [] })
+  codex.history = [{ type: "user", id: "x1-u1", text: "Fix the form" }, { type: "text", id: "x1-x1", text: "Fixed it.", done: true }, { type: "result", id: "result:x1-u1", durationMs: 1, isError: false }]
+  await saveTabs(window, [{ ...tab("a", project), model: "opus" }], "a")
+  expect(saved().threads.a).toEqual({ turnChanges: expect.any(Object), handoff: { from: "codex\nx1", fromModel: "default" } })
+  expect(sent).toContainEqual({ type: "thread.session", tabId: "a" })
+  const divider: ThreadItem = { type: "handoff", id: "handoff:codex:x1", from: { agent: "codex", model: "default" }, to: { agent: "claude", model: "opus" } }
+  await until(() => sent.some((message) => message.type === "session.history"))
+  expect(sent.findLast((message) => message.type === "session.history")).toEqual({ type: "session.history", tabId: "a", items: [...codex.history, { type: "changes", id: "changes:x1-u1", files: [{ path: "a.ts", status: "modified", additions: 1, deletions: 0 }] }, divider] })
+  // The thread has started, so it stays in its folder.
+  await expect(ask(window, { type: "tab.move", tabId: "a", project: tempFolder("other") })).rejects.toThrow("only before its thread starts")
+
+  await send(window, "a", "Now the tests")
+  const [handed] = claude.calls
+  expect(handed).toStartWith("send <comet-handoff>")
+  expect(handed).toEndWith("\n\nNow the tests")
+  for (const earlier of ["Fake codex", "Fix the form", "Fixed it.", "a.ts"]) expect(handed).toContain(earlier)
+  // The thread shows the message as the user sent it.
+  expect(sent).toContainEqual({ type: "session.event", tabId: "a", event: { kind: "item", item: { type: "user", id: "u1", text: "Now the tests" } } })
+  expect(saved().threads.a).toMatchObject({ sessionId: "claude-session", agent: "claude" })
+  expect(saved().threads.a.handoff).toBeUndefined()
+  expect(saved().handoffs).toEqual(HANDED)
+
+  // Read back, the thread shows the turns on both agents with the divider between them.
+  claude.history = [{ type: "user", id: "c-u1", text: handed!.slice("send ".length) }, { type: "text", id: "c-x1", text: "Tests pass.", done: true }]
+  const [history] = await shown(window, "a")
+  expect(history).toMatchObject({ items: [...codex.history, expect.objectContaining({ type: "changes" }), { ...divider, id: "handoff:codex:x1" }, { type: "user", id: "c-u1", text: "Now the tests" }, claude.history[1]] })
+})
+
+test("a thread handed to another agent and back before its next message goes on in the session it had", async () => {
+  const project = tempFolder("handoff")
+  const rewind = { at: "a0", from: "x1-u2" }
+  const { window, sent, codex } = openWithAgents({ tabs: [codexTab("a", project)], threads: { a: { sessionId: "x1", agent: "codex", rewind } }, recent: [] })
+  codex.history = [{ type: "user", id: "x1-u1", text: "Kept" }, { type: "user", id: "x1-u2", text: "Rewound" }]
+  await saveTabs(window, [tab("a", project)], "a")
+  expect(saved().threads.a.handoff).toEqual({ from: "codex\nx1", fromModel: "default", rewind })
+  // The rewound message stays out.
+  await until(() => sent.some((message) => message.type === "session.history"))
+  expect(sent.findLast((message) => message.type === "session.history")).toMatchObject({ items: [codex.history[0], { type: "handoff" }] })
+  await saveTabs(window, [codexTab("a", project)], "a")
+  expect(saved().threads.a).toEqual({ sessionId: "x1", agent: "codex", rewind })
+  await send(window, "a", "Again")
+  expect(codex.calls).toEqual(["send Again"])
+  expect(codex.sessions[0]!.options).toMatchObject({ resume: "x1", resumeAt: "a0" })
+})
+
+test("a handed-off thread rewinds and forks only from a message sent since the handoff", async () => {
+  const project = tempFolder("handoff")
+  const { window, sent, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "claude-session", agent: "claude" } }, handoffs: HANDED, recent: [] })
+  claude.history = [{ type: "user", id: "c-u1", text: "Next" }]
+  await expect(ask(window, { type: "thread.rewind", tabId: "a", messageId: "x1-u1", restoreFiles: false })).rejects.toThrow("handed to Fake claude")
+  await expect(ask(window, { type: "thread.fork", tabId: "a", messageId: "x1-u1" })).rejects.toThrow("handed to Fake claude")
+  // A fork goes on from the same handoff.
+  await ask(window, { type: "thread.fork", tabId: "a", messageId: "c-u1" })
+  expect(saved().handoffs).toEqual({ ...HANDED, "claude\nclaude-session-fork": HANDED["claude\nclaude-session"] })
+  // A rewind to the first message since the handoff leaves the thread to be handed over again.
+  claude.rewound = { empty: true }
+  await ask(window, { type: "thread.rewind", tabId: "a", messageId: "c-u1", restoreFiles: false })
+  expect(saved().threads.a).toEqual({ handoff: { from: "codex\nx1", fromModel: "default" } })
+  expect(sent.findLast((message) => message.type === "session.history")).toMatchObject({ items: [{ id: "x1-u1" }, { type: "handoff" }] })
+  await send(window, "a", "Again")
+  expect(claude.calls.at(-1)).toStartWith("send <comet-handoff>")
+})
+
+test("a handed-off session that the agent lost waits to be handed over again, and a deleted one forgets its handoff", async () => {
+  const project = tempFolder("handoff")
+  const { window, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "claude-session", agent: "claude" } }, handoffs: HANDED, recent: [] })
+  await send(window, "a", "Next")
+  claude.sessions[0]!.options.onSessionLost!()
+  expect(saved().threads.a).toEqual({ agent: "claude", handoff: { from: "codex\nx1", fromModel: "default" } })
+  window.store.updateThread("a", { sessionId: "claude-session", handoff: undefined })
+  await ask(window, { type: "thread.delete", tabId: "a" })
+  expect(saved().handoffs).toEqual({})
+})
+
+test("a thread waiting for its first turn on another agent shows the model it goes to", async () => {
+  const project = tempFolder("handoff")
+  const { window, sent } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { handoff: { from: "codex\nx1" } } }, recent: [] })
+  await saveTabs(window, [{ ...tab("a", project), model: "sonnet" }], "a")
+  await until(() => sent.some((message) => message.type === "session.history"))
+  expect(sent.findLast((message) => message.type === "session.history")).toMatchObject({ items: [{ id: "x1-u1" }, { type: "handoff", from: { agent: "codex" }, to: { agent: "claude", model: "sonnet" } }] })
 })
 
 test("a tab that changes its agent before its thread starts opens its session on the new one", async () => {

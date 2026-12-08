@@ -1,8 +1,9 @@
-import type { CoreMessage, ThreadItem } from "@comet/protocol"
+import type { AgentId, CoreMessage, HandoffEnd, ThreadItem } from "@comet/protocol"
 import type { Agents } from "../agents/registry"
 import { errorMessage } from "../errors"
 import type { Send } from "../handlers"
-import { refSession, threadRef } from "./state"
+import { withoutHandoff } from "./handoff"
+import { refAgent, refSession, threadRef, type Handoff } from "./state"
 import type { Store } from "./store"
 import type { Turns } from "./turns"
 
@@ -15,9 +16,10 @@ export class Transcripts {
     private readonly broadcast: Send,
   ) {}
 
-  /** Sends a tab's thread, then its context reading when the core holds none. A thread that has not started shows nothing. */
+  /** Sends a tab's thread, then its context reading when the core holds none. A thread that has not started, on this agent or one before, shows nothing. */
   async show(tabId: string, send: Send) {
-    if (!this.store.thread(tabId).sessionId) return
+    const { sessionId, handoff } = this.store.thread(tabId)
+    if (!sessionId && !handoff) return
     const still = this.store.watch(tabId)
     const items = await this.read(tabId)
     if (!still()) return
@@ -25,21 +27,43 @@ export class Transcripts {
     this.fillContext(tabId)
   }
 
-  /** A tab's thread, read back. A thread that cannot be read shows empty, and the user is told. */
+  /**
+   * A tab's thread, read back. A thread handed from another agent shows the turns it ran there first, then a
+   * handoff. A thread that cannot be read shows empty, and the user is told.
+   */
   async read(tabId: string): Promise<ThreadItem[]> {
     const tab = this.store.tab(tabId)
-    const { sessionId } = this.store.thread(tabId)
-    if (!sessionId) return []
+    const { sessionId, rewind } = this.store.thread(tabId)
+    const handoff = this.store.handoffOf(tabId)
+    if (!sessionId && !handoff) return []
     let items: ThreadItem[] = []
     try {
+      const agent = this.store.agentOf(tabId)
       // A thread may have run on an agent this Comet does not have.
-      items = await this.agents.get(this.store.agentOf(tabId)).threads.history(tab.project, sessionId)
+      const own = sessionId ? kept(await this.agents.get(agent).threads.history(tab.project, sessionId), rewind) : []
+      // Until its first turn, a thread goes to the model its tab names.
+      items = handoff ? [...(await this.before(tab.project, handoff)), handoffItem(handoff, end(agent, sessionId ? handoff.toModel : tab.model)), ...own] : own
     } catch (error) {
       this.broadcast({ type: "error", message: `Comet could not read the thread in “${tab.title}”`, detail: errorMessage(error) })
     }
-    const thread = this.store.thread(tabId)
-    const cut = thread.rewind ? items.findIndex((item) => item.id === thread.rewind!.from) : -1
-    return this.turns.withSummaries(thread, cut < 0 ? items : items.slice(0, cut))
+    return this.turns.withSummaries(this.store.thread(tabId), items)
+  }
+
+  /**
+   * The turns a tab's thread ran before it was handed to its agent, which its first message there carries.
+   * It throws when they cannot be read, so that message does not go out without them.
+   */
+  async handedOver(tabId: string): Promise<ThreadItem[]> {
+    const handoff = this.store.handoffOf(tabId)
+    return handoff ? this.turns.withSummaries(this.store.thread(tabId), await this.before(this.store.projectOf(tabId), handoff)) : []
+  }
+
+  /** The thread a handoff continues, after the threads it continues in turn. */
+  private async before(project: string, { from, rewind }: Handoff): Promise<ThreadItem[]> {
+    const agent = refAgent(from)
+    const items = kept(await this.agents.get(agent).threads.history(project, refSession(from)), rewind)
+    const earlier = this.store.saved.handoffs[from]
+    return earlier ? [...(await this.before(project, earlier)), handoffItem(earlier, end(agent, earlier.toModel)), ...items] : items
   }
 
   /**
@@ -71,3 +95,19 @@ export class Transcripts {
     })
   }
 }
+
+/** A session's items as its thread shows them: up to a rewind that waits, and each message without the transcript a handoff put before it. */
+function kept(items: readonly ThreadItem[], rewind: Handoff["rewind"]): ThreadItem[] {
+  const cut = rewind ? items.findIndex((item) => item.id === rewind.from) : -1
+  return (cut < 0 ? items : items.slice(0, cut)).map(withoutHandoff)
+}
+
+/** The line between a handoff's two agents. It is named after the thread before, which holds one handoff only. */
+const handoffItem = ({ from, fromModel }: Handoff, to: HandoffEnd): ThreadItem => ({
+  type: "handoff",
+  id: `handoff:${refAgent(from)}:${refSession(from)}`,
+  from: end(refAgent(from), fromModel),
+  to,
+})
+
+const end = (agent: AgentId, model: string | undefined): HandoffEnd => ({ agent, ...(model ? { model } : {}) })

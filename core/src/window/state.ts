@@ -51,6 +51,23 @@ export interface TabThread {
    * another folder, so the thread cannot rewind to it or before it.
    */
   readonly movedAt?: string
+  /**
+   * Set when the tab handed its started thread to another agent, until the thread's first turn there names its
+   * session. That turn's message carries a transcript of the thread before.
+   */
+  readonly handoff?: Handoff
+}
+
+/** What a thread handed to another agent continues. */
+export interface Handoff {
+  /** The thread before, on the agent it was handed from, as `threadRef` names it. */
+  readonly from: string
+  /** The model the thread before ran on, when Comet knows it. */
+  readonly fromModel?: string
+  /** The model the thread went to, set once its first turn there named its session. */
+  readonly toModel?: string
+  /** A rewind that waited in the thread before. Its transcript still holds the rewound messages, which the handoff leaves out. */
+  readonly rewind?: TabThread["rewind"]
 }
 
 /** The window: its tabs in their order across projects, each tab's thread, and the folders tabs have opened. */
@@ -80,6 +97,11 @@ export interface WindowState {
    * thread, not its tab, so a stop or a rewind leaves it. A thread that starts over is a new one, with no source.
    */
   readonly forks: Readonly<Record<string, string>>
+  /**
+   * The thread each handed-off thread continues, by agent and thread id, as `threadRef` names both. Like `forks`,
+   * it belongs to the thread, so a stop or a rewind leaves it.
+   */
+  readonly handoffs: Readonly<Record<string, Handoff>>
   /** The widths the user dragged the panes to. */
   readonly widths: PaneWidths
 }
@@ -103,6 +125,12 @@ export const threadRef = (agent: AgentId, sessionId: string) => `${agent}\n${ses
 /** The session id in what `threadRef` made. */
 export const refSession = (ref: string) => ref.slice(ref.indexOf("\n") + 1)
 
+/** The agent in what `threadRef` made. */
+export const refAgent = (ref: string) => ref.slice(0, ref.indexOf("\n")) as AgentId
+
+/** A handoff a thread takes again once its session on the new agent is gone. It goes to the model its tab names then. */
+export const handOffAgain = ({ toModel: _, ...handoff }: Handoff): Handoff => handoff
+
 /** What a thread keeps when it starts over: its plugin key and the messages that wait. */
 export const startedOver = ({ key, queue, queueHeld }: TabThread): TabThread => ({ ...(key ? { key } : {}), ...(queue ? { queue, queueHeld } : {}) })
 
@@ -124,7 +152,7 @@ export function loadWindowState(path: string): WindowState {
   try {
     saved = JSON.parse(readFileSync(path, "utf8")) as Partial<WindowState>
   } catch {
-    return { tabs: [], threads: {}, recent: [], keyed: {}, layouts: {}, closed: [], moved: {}, forks: {}, widths: {} }
+    return { tabs: [], threads: {}, recent: [], keyed: {}, layouts: {}, closed: [], moved: {}, forks: {}, handoffs: {}, widths: {} }
   }
   return {
     tabs: Array.isArray(saved.tabs) ? saved.tabs.filter(isTab).map(withAgent) : [],
@@ -136,6 +164,7 @@ export function loadWindowState(path: string): WindowState {
     closed: Array.isArray(saved.closed) ? saved.closed.filter((closed) => isTab(closed?.tab) && Number.isInteger(closed.index)).map((closed) => ({ ...closed, tab: withAgent(closed.tab), ...(closed.thread ? { thread: held(closed.thread) } : {}) })) : [],
     moved: typeof saved.moved === "object" && saved.moved ? saved.moved : {},
     forks: typeof saved.forks === "object" && saved.forks ? saved.forks : {},
+    handoffs: typeof saved.handoffs === "object" && saved.handoffs ? saved.handoffs : {},
     widths: paneWidths(saved.widths),
   }
 }

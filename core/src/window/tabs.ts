@@ -79,10 +79,10 @@ export class Tabs {
   /**
    * Takes the app's tabs. A tab it knows stays in the folder it is in. A new tab whose folder is not there
    * is left out, and the app hears of it and goes back to the tabs that were saved. A tab that opened a
-   * folder makes it the most recent. A tab that changed its agent starts its session there. A tab that
-   * closed ends its shells and its session, which first hands its thread the messages it never read. A tab
-   * that was closed and is listed again takes its thread and layout back. A thread keeps the agent it started
-   * on, whatever its tab says later.
+   * folder makes it the most recent. A tab that changed its agent starts its session there, and hands its
+   * thread there once the thread has started. A tab that closed ends its shells and its session, which first
+   * hands its thread the messages it never read. A tab that was closed and is listed again takes its thread and
+   * layout back.
    */
   private save(listed: readonly TabInfo[], front: string | undefined, reply: Send) {
     const kept = new Set(listed.map((tab) => tab.id))
@@ -115,7 +115,7 @@ export class Tabs {
 
     for (const tab of tabs) {
       const old = before.get(tab.id)
-      if (old && old.agent !== tab.agent) this.sessions.leaveAgent(tab.id)
+      if (old && old.agent !== tab.agent) this.sessions.leaveAgent(tab.id, old)
       else if (old && !sameRunSettings(old, tab)) this.sessions.configure(tab)
     }
     for (const { tab } of closing) {

@@ -7,7 +7,7 @@ import { CHECKOUT_TIMEOUT_MS, git } from "../git"
 import { isProjectFolder } from "../project-path"
 import { checkoutRoot, listWorktrees, mainCheckout, samePath } from "../worktrees"
 import type { SessionHooks, Sessions } from "./sessions"
-import { refSession, startedOver, threadRef } from "./state"
+import { handOffAgain, refAgent, refSession, startedOver, threadRef } from "./state"
 import type { Store } from "./store"
 import type { Transcripts } from "./transcripts"
 
@@ -65,15 +65,19 @@ export class Threads {
 
   /**
    * Copies a tab's session into a new one, under the tab's name, for the app to open beside it. Given
-   * one of the user's messages, the copy ends with that message's turn.
+   * one of the user's messages, the copy ends with that message's turn. A copy of a handed-off thread continues
+   * what the thread does.
    */
   private async fork(tabId: string, reply: Send, messageId?: string) {
     const { agent, project, sessionId } = this.started(tabId)
     requireFeature(agent, "fork", "fork a thread")
+    if (messageId) await this.requireSinceHandoff(tabId, messageId, "fork")
     const title = `${this.store.tab(tabId).title} (fork)`
     const upTo = messageId ?? (await this.lastKept(tabId))
     const threadId = await agent.threads.fork!(project, sessionId, { title, ...(upTo ? { messageId: upTo } : {}) })
-    this.store.update({ forks: { ...this.store.saved.forks, [threadRef(agent.id, threadId)]: threadRef(agent.id, sessionId) } })
+    const copy = threadRef(agent.id, threadId)
+    const handoff = this.store.handoffOf(tabId)
+    this.store.update({ forks: { ...this.store.saved.forks, [copy]: threadRef(agent.id, sessionId) }, ...(handoff ? { handoffs: { ...this.store.saved.handoffs, [copy]: handoff } } : {}) })
     this.listsStale(project)
     reply({ type: "thread.forked", tabId, agent: agent.id, threadId, title })
   }
@@ -111,6 +115,7 @@ export class Threads {
     const requireStill = () => {
       if (!still()) throw new Error("The thread left the tab before it was rewound.")
     }
+    await this.requireSinceHandoff(tabId, messageId, "rewind")
     await this.requireAfterMove(tabId, messageId)
     requireStill()
     // The files go back first, while the transcript still holds the messages that changed them.
@@ -130,13 +135,24 @@ export class Threads {
     // With no checkpoint of the files as they are now, the thread keeps none, and takes its first again before the
     // next turn. A turn measured from an older one would list what the rewind put back as its own changes.
     const checkpoints = { threadStart: turnTo && thread.threadStart, turnFrom: undefined, turnTo }
-    // A rewind to the first message leaves nothing to resume, so the next message starts a new session.
+    // A rewind to the first message leaves nothing to resume, so the next message starts a new session. A
+    // handed-off thread's next message carries the turns before the handoff again.
     const rewind = !rewound.empty && rewound.resumeAt ? { at: rewound.resumeAt, from: messageId } : undefined
+    const handoff = rewound.empty ? this.store.handoffOf(tabId) : undefined
     // The context reading counted the turns the rewind took back. The next turn reads it again.
     const { context: _, ...kept } = thread
-    this.store.setThread(tabId, { ...(rewound.empty ? startedOver(thread) : kept), ...checkpoints, rewind })
+    this.store.setThread(tabId, { ...(rewound.empty ? startedOver(thread) : kept), ...checkpoints, rewind, ...(handoff ? { handoff: handOffAgain(handoff) } : {}) })
     reply({ type: "thread.rewound", tabId, messageId })
     this.hooks.broadcast(this.transcripts.message(tabId, await this.transcripts.read(tabId)))
+  }
+
+  /** Refuses to rewind or fork a handed-off thread from a message its session never had: one sent before the handoff, to another agent. */
+  private async requireSinceHandoff(tabId: string, messageId: string, action: string) {
+    const handoff = this.store.handoffOf(tabId)
+    if (!handoff) return
+    const { agent, project, sessionId } = this.started(tabId)
+    const ids = (await agent.threads.history(project, sessionId)).map((item) => item.id)
+    if (!ids.includes(messageId)) throw new Error(`That message went to ${this.hooks.agents.get(refAgent(handoff.from)).name} before the thread was handed to ${agent.name}, so the thread can ${action} only from a message sent since.`)
   }
 
   /** Refuses a rewind to the message whose turn moved the thread into its folder, or to one before it. Those turns ran in another folder. */
@@ -163,7 +179,8 @@ export class Threads {
       this.listsStale(project)
       await agent.threads.delete!(project, sessionId)
       const { [ref]: _, ...forks } = this.store.saved.forks
-      this.store.update({ forks })
+      const { [ref]: _handoff, ...handoffs } = this.store.saved.handoffs
+      this.store.update({ forks, handoffs })
     } finally {
       this.deleting.delete(ref)
       this.listsStale(project)
