@@ -128,8 +128,8 @@ function fileItem(dir: string, id: string, change: FileUpdate, isError: boolean 
 }
 
 /** The paths a patch changes, relative to the project, for the request that asks to apply it. A move names both paths. */
-export const changedPaths = (dir: string, changes: readonly { readonly path: string; readonly kind?: { readonly move_path?: string | null } }[]) =>
-  changes.map(({ path, kind }) => changeTarget(dir, path, kind?.move_path))
+export const changedPaths = (dir: string, changes: readonly { readonly path: string; readonly kind?: { readonly type?: string; readonly move_path?: string | null } }[]) =>
+  changes.map(({ path, kind }) => changeTarget(dir, path, kind && "move_path" in kind ? kind.move_path : null))
 
 /** The file a change makes, relative to the project. A move names the path it left and the path it went to. */
 const changeTarget = (dir: string, path: string, movedTo: string | null | undefined) => (movedTo ? `${relativeTo(dir, path)} → ${relativeTo(dir, movedTo)}` : relativeTo(dir, path))

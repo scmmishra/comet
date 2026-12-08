@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { changedPaths, mayStayOpen, threadItems, unfinishedItems } from "./items"
+import type { WebSearchAction } from "./protocol"
 
 const DIR = "/p"
 
@@ -98,7 +99,7 @@ test("shows a web search by its query, and a compaction while it runs and once d
 })
 
 test("labels a web search by what it did: searched, opened a page or found words in one", () => {
-  const search = (action: object, query = "") => ({ type: "webSearch", id: "w1", query, action }) as const
+  const search = (action: WebSearchAction, query = "") => ({ type: "webSearch", id: "w1", query, action }) as const
   const shown = (found: ReturnType<typeof search>, done = true) => threadItems(DIR, found, done)[0]
   expect(shown(search({ type: "search", query: "bun release", queries: ["bun release", "bun 1.4 notes"] }, "bun release"))).toMatchObject({ summary: "bun release, bun 1.4 notes", label: "Searched the web for bun release, bun 1.4 notes" })
   expect(shown(search({ type: "openPage", url: "https://bun.sh/blog" }, "https://bun.sh/blog"))).toMatchObject({ summary: "https://bun.sh/blog", label: "Opened https://bun.sh/blog" })

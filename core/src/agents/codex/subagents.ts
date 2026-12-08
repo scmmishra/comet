@@ -50,7 +50,7 @@ export class CodexSubagents {
   }
 
   /** A notification from an agent's own thread: its turns, and the items that show what it does. */
-  notify(threadId: string, method: string, params: { readonly turn?: unknown; readonly item?: unknown }, now = Date.now()) {
+  notify(threadId: string, method: string, params: Readonly<Record<string, unknown>>, now = Date.now()) {
     const tracked = this.byThread.get(threadId)
     if (!tracked) return
     if (method === "turn/started") return this.update(tracked, { status: "running" }, true)
