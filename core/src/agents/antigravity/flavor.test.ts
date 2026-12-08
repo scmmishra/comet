@@ -102,6 +102,10 @@ test("waits for a wake agy has queued in the session's inbox", () => {
   expect(flavor.background!.pendingReply?.(id)).toBe(true)
 })
 
+test("names agy's subagent calls in the thread", () => {
+  expect(flavor.tools.title?.({ toolCallId: "t1", title: "Run invoke_subagent", kind: "other", rawInput: { Role: "Researcher" } })).toBe("Started a subagent: Researcher")
+})
+
 test("holds a turn while subagents agy started in it still work", () => {
   const background = flavor.background!
   expect(background.startsChildren?.({ toolCallId: "t1", title: "Run invoke_subagent", kind: "other", status: "completed" })).toBe(true)

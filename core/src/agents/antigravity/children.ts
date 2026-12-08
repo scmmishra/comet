@@ -1,6 +1,7 @@
 import { readdirSync } from "node:fs"
 import { join } from "node:path"
 import type { ToolCall } from "../acp/protocol"
+import { stringField } from "../acp/tools"
 import { inbox, isSessionId, present, record, recordsOf, type InboxMessage } from "./brain"
 
 /** The titles of the calls that start a subagent, as T3 Code found them. agy 1.5 runs one it approved itself as "Run invoke_subagent". */
@@ -23,21 +24,102 @@ interface CallMeta {
   readonly antigravity?: { readonly swarm?: { readonly tool?: unknown; readonly action?: unknown } | null } | null
 }
 
+/** One of agy's own calls that manage subagents: one that starts a subagent, or a `swarm` call and its action. */
+type ChildCall = { readonly tool: "subagent" } | { readonly tool: "swarm"; readonly action?: string }
+
 /**
- * Whether a call starts subagents of agy's own, after T3 Code's `classifyAntigravitySubagentToolCall`: an
- * `invoke_subagent` or `start_subagent` call, or a `swarm` call that adds workers. A tool of the same name on an
- * MCP server is not agy's.
+ * Which of agy's own calls that manage subagents a call is, after T3 Code's `classifyAntigravitySubagentToolCall`:
+ * an `invoke_subagent` or `start_subagent` call, or a `swarm` call. A tool of the same name on an MCP server is
+ * not agy's.
  */
-export function startsChildren(call: ToolCall): boolean {
-  if (call.kind && call.kind !== "other") return false
+function childCall(call: ToolCall): ChildCall | undefined {
+  if (call.kind && call.kind !== "other") return undefined
   const meta = (call._meta ?? {}) as CallMeta
-  if (meta.is_mcp_tool_call === true) return false
+  if (meta.is_mcp_tool_call === true) return undefined
   const swarm = meta.antigravity?.swarm
   const tool = typeof swarm?.tool === "string" ? swarm.tool : SWARM_TITLES.has(call.title?.trim() ?? "") ? "swarm" : undefined
-  if (tool === undefined) return SUBAGENT_TITLES.has(call.title ?? "")
-  const input = call.rawInput as { action?: unknown } | null | undefined
-  const action = typeof swarm?.action === "string" ? swarm.action : input?.action
-  return tool === "swarm" && typeof action === "string" && action.trim().toLowerCase() === "add"
+  if (tool === undefined) return SUBAGENT_TITLES.has(call.title ?? "") ? { tool: "subagent" } : undefined
+  if (tool !== "swarm") return undefined
+  const action = (typeof swarm?.action === "string" && swarm.action.trim()) || stringField(call.rawInput, "action")
+  return { tool, ...(action ? { action } : {}) }
+}
+
+/** Whether a call starts subagents of agy's own: one that starts a subagent, or a `swarm` call that adds workers. */
+export function startsChildren(call: ToolCall): boolean {
+  const child = childCall(call)
+  return child?.tool === "subagent" || child?.action?.toLowerCase() === "add"
+}
+
+/**
+ * The title the thread shows for a call that starts a subagent or runs `swarm`, in place of agy's title, which
+ * only names the tool. Undefined for any other call, and for a `swarm` call agy already gave a title of its own.
+ */
+export function childCallTitle(call: ToolCall): string | undefined {
+  const child = childCall(call)
+  if (child?.tool === "subagent") {
+    const named = argument(call.rawInput, "Role") ?? argument(call.rawInput, "Prompt")?.split("\n")[0]?.trim()
+    return named ? `${SUBAGENT_STARTED}: ${named}` : SUBAGENT_STARTED
+  }
+  if (child && SWARM_TITLES.has(call.title?.trim() ?? "")) return swarmTitle(child.action, call.rawInput)
+  return undefined
+}
+
+/** How the thread names a call that starts a subagent. */
+const SUBAGENT_STARTED = "Started a subagent"
+
+/** A string argument of a call. agy's transcript keeps each one as JSON text, so a quoted one is read as JSON. */
+function argument(raw: unknown, key: string): string | undefined {
+  const value = stringField(raw, key)
+  if (!value?.startsWith('"')) return value
+  try {
+    const parsed: unknown = JSON.parse(value)
+    return typeof parsed === "string" && parsed.trim() ? parsed.trim() : undefined
+  } catch {
+    return value
+  }
+}
+
+/** The title of a `swarm` call, by its action, from T3 Code's `formatSwarmToolPresentation` (MIT). */
+function swarmTitle(action: string | undefined, raw: unknown): string {
+  const input = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {}
+  const name = stringField(input, "name")?.replace(/^@/, "") ?? ""
+  switch (action?.toLowerCase()) {
+    case "add": {
+      const tasks = Array.isArray(input.tasks) ? input.tasks.length : 0
+      const n = typeof input.n === "number" && Number.isFinite(input.n) ? Math.trunc(input.n) : 0
+      const count = Math.max(tasks, n)
+      if (count > 1) return name ? `Add ${count} swarm workers (@${name}-1..${count})` : `Add ${count} swarm workers`
+      return name ? `Add swarm worker @${name}` : "Add swarm worker"
+    }
+    case "kill":
+      return name ? `Stop swarm worker @${name}` : "Stop swarm worker"
+    case "status":
+      return "Check swarm status"
+    case "models":
+      return "List swarm models"
+    case "model": {
+      const model = stringField(input, "model")
+      if (name && model) return `Switch @${name} model to ${model}`
+      if (name) return `Switch swarm model for @${name}`
+      return model ? `Switch swarm model to ${model}` : "Switch swarm model"
+    }
+    case "title": {
+      const title = stringField(input, "title")
+      return title ? `Set swarm title "${title}"` : "Set swarm title"
+    }
+    case "channel": {
+      const op = stringField(input, "op")
+      const channel = stringField(input, "channel")?.replace(/^#/, "")
+      if (op && channel) return `Swarm channel ${op} #${channel}`
+      return op ? `Swarm channel ${op}` : "Manage swarm channels"
+    }
+    case "join": {
+      const swarm = stringField(input, "swarm")
+      return swarm ? `Join swarm ${swarm}` : "Join swarm"
+    }
+    default:
+      return "Run swarm"
+  }
 }
 
 /**

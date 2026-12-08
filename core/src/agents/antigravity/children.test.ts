@@ -3,7 +3,7 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { tempFolder, useTempHome } from "../../test-support"
 import type { ToolCall } from "../acp/protocol"
-import { childrenAtWork, startsChildren } from "./children"
+import { childCallTitle, childrenAtWork, startsChildren } from "./children"
 import { brainFolder } from "./home"
 
 useTempHome()
@@ -41,6 +41,34 @@ test("knows the calls that start agy's own subagents, as T3 Code names them", ()
   expect(startsChildren(swarm("status"))).toBe(false)
   expect(startsChildren(call("Post", { _meta: { antigravity: { swarm: { tool: "post_message", action: "add" } } } }))).toBe(false)
   expect(startsChildren(call("Run ls"))).toBe(false)
+})
+
+test("names a call that starts a subagent by the role or the task agy gave it", () => {
+  // agy 1.5.24 names the arguments `Prompt`, `Role` and `TypeName`.
+  const prompt = "Inspect the repository at `/repo` to see how it signs in.\n\nFind and report the files."
+  expect(childCallTitle(call("Run invoke_subagent", { rawInput: { Prompt: prompt, Role: "Auth Researcher", TypeName: "research" } }))).toBe("Started a subagent: Auth Researcher")
+  expect(childCallTitle(call("Running start_subagent", { rawInput: { Prompt: prompt } }))).toBe("Started a subagent: Inspect the repository at `/repo` to see how it signs in.")
+  // agy's transcript keeps each argument as JSON text.
+  expect(childCallTitle(call("Run invoke_subagent", { rawInput: { Role: '"Auth Researcher"' } }))).toBe("Started a subagent: Auth Researcher")
+  expect(childCallTitle(call("Run invoke_subagent?"))).toBe("Started a subagent")
+  expect(childCallTitle(call("Run invoke_subagent", { _meta: { is_mcp_tool_call: true } }))).toBeUndefined()
+  expect(childCallTitle(call("Run ls"))).toBeUndefined()
+})
+
+test("names a swarm call by what it does, as T3 Code does", () => {
+  const swarm = (input: Record<string, unknown>, title = "Run swarm", meta = true) => call(title, { rawInput: input, ...(meta ? { _meta: { antigravity: { swarm: { tool: "swarm", action: input.action } } } } : {}) })
+  expect(childCallTitle(swarm({ action: "add", tasks: ["a", "b", "c"] }))).toBe("Add 3 swarm workers")
+  expect(childCallTitle(swarm({ action: "add", n: 2, name: "@tester" }))).toBe("Add 2 swarm workers (@tester-1..2)")
+  expect(childCallTitle(swarm({ action: "add", name: "tester" }))).toBe("Add swarm worker @tester")
+  expect(childCallTitle(swarm({ action: "kill", name: "tester" }))).toBe("Stop swarm worker @tester")
+  expect(childCallTitle(swarm({ action: "status" }))).toBe("Check swarm status")
+  expect(childCallTitle(swarm({ action: "model", name: "a", model: "flash" }))).toBe("Switch @a model to flash")
+  expect(childCallTitle(swarm({ action: "channel", op: "create", channel: "#ops" }))).toBe("Swarm channel create #ops")
+  expect(childCallTitle(swarm({ action: "dance" }))).toBe("Run swarm")
+  // A release that did not mark the call in `_meta` is known by its title.
+  expect(childCallTitle(swarm({ action: "add", n: 3 }, "Running swarm", false))).toBe("Add 3 swarm workers")
+  // A title agy already wrote for a marked call stays.
+  expect(childCallTitle(swarm({ action: "add", n: 3 }, "Add workers"))).toBeUndefined()
 })
 
 test("a child works until its report, or the runtime's notice that it went idle, is in the parent's inbox, or it was killed", () => {

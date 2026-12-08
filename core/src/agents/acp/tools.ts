@@ -14,6 +14,8 @@ export interface ToolReader {
   command(call: ToolCall): string | undefined
   /** What the call printed or answered. */
   output(call: ToolCall): string | undefined
+  /** A title for a call whose own title only names its tool, such as `Run invoke_subagent`. Undefined keeps the call's title. */
+  title?(call: ToolCall): string | undefined
   /** Whether the call updates the agent's plan. */
   updatesPlan?(call: ToolCall): boolean
   /** The exit code of a finished command, for an agent that reports a failed command as completed. */
@@ -44,7 +46,7 @@ export function stringField(raw: unknown, key: string): string | undefined {
 export function toolItem(dir: string, call: ToolCall, reader: ToolReader, unfinished?: ToolItem["result"]): ToolItem {
   const command = reader.command(call)
   const kind: ToolKind = call.kind ?? (command ? "execute" : "other")
-  const title = call.title?.trim() || kind
+  const title = reader.title?.(call) ?? (call.title?.trim() || kind)
   const path = filePath(call)
   const target = path ? relativeTo(dir, path) : title
   const failed = call.status === "failed" || (call.status === "completed" && kind === "execute" && (reader.exitCode?.(call) ?? 0) !== 0)

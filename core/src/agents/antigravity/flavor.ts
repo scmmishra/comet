@@ -6,7 +6,7 @@ import type { AgentHost } from "../agent"
 import type { AcpFlavor, BackgroundWork } from "../acp/flavor"
 import type { InitializeResult, ToolCall } from "../acp/protocol"
 import type { Process } from "../process"
-import { childrenAtWork, startsChildren } from "./children"
+import { childCallTitle, childrenAtWork, startsChildren } from "./children"
 import type { CommandCache } from "./commands"
 import { logsFolder } from "./home"
 import type { ModelCache } from "./models"
@@ -121,7 +121,7 @@ export function antigravityFlavor(host: AgentHost, models: ModelCache, commands:
       if (load) await waitForMcpServers(load.log, load.servers, process.exited)
     },
     modeId: (mode) => modeId(mode, models.modes()),
-    tools: antigravityTools,
+    tools: { ...antigravityTools, title: childCallTitle },
     instructionsMeta: (agent, append) => (appendsSystemPrompt(agent) ? { antigravity: { systemPrompt: { append } } } : undefined),
     isQuestion: (request) => request.toolCall.toolCallId.startsWith(QUESTION_PREFIX),
     readForm,
