@@ -254,14 +254,14 @@ fn status_mark(subagent: &Subagent, thread_agent: &str, k: &Kit) -> El {
         .child(row().absolute(9.0, 9.0).size(11.0, 11.0).radius(5.5).center().fill(k.c.layer_01).child(el().size(7.0, 7.0).radius(3.5).fill((status(subagent).1)(k))))
 }
 
-/// The subagents the agent started, at the top of the stack. The card shows while one runs, or while the turn
-/// that started them runs. A subagent opens beside the card with what it has done so far.
+/// The subagents the agent started, at the top of the stack. The card shows while the thread holds any, so a
+/// stopped one stays until the user starts the next turn. A subagent opens beside the card with what it has done so far.
 fn subagents_card(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
     let thread = s.threads.get(&tab.id)?;
     let mut list: Vec<&Subagent> = thread.subagents.iter().collect();
     list.sort_by(|a, b| a.started_at.total_cmp(&b.started_at));
     let running = list.iter().filter(|x| x.status == "running").count();
-    if running == 0 && !(thread.busy && !list.is_empty()) {
+    if list.is_empty() {
         return None;
     }
     let now = s.now_ms;
@@ -385,6 +385,19 @@ mod tests {
         assert!(background_card(&s, "t", k).is_some());
         s.receive(crate::core::Event::Message(tasks(serde_json::json!([])))).unwrap();
         assert!(background_card(&s, "t", k).is_none());
+    }
+
+    #[test]
+    fn the_subagents_card_keeps_a_stopped_subagent_after_the_turn_ends() {
+        let mut s = Comet::default();
+        let k = theme::kit(true);
+        let tab = serde_json::json!({ "type": "tabs", "active": "t", "tabs": [{ "id": "t", "title": "New session", "project": "/code/web", "terminals": [], "agent": "claude", "model": "default", "permissionMode": "auto" }] });
+        s.receive(crate::core::Event::Message(serde_json::from_value(tab).unwrap())).unwrap();
+        let stopped = serde_json::json!({ "type": "session.event", "tabId": "t", "event": { "kind": "subagent", "subagent": { "id": "a", "description": "Review the diff", "agent": "codex", "status": "stopped", "startedAt": 0.0, "endedAt": 1.0, "items": [] } } });
+        s.receive(crate::core::Event::Message(serde_json::from_value(stopped).unwrap())).unwrap();
+        assert!(!s.threads.get("t").unwrap().busy);
+        let info = s.workspace.tabs.iter().find(|x| x.id == "t").unwrap().clone();
+        assert!(subagents_card(&s, &info, k, &mut Vec::new()).is_some());
     }
 
     #[test]
