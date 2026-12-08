@@ -116,6 +116,16 @@ test("tells the flavor the modes a session lists before it sets the tab's mode",
   expect(run.agent().sent("session/set_mode")).toEqual([])
 })
 
+test("gives the tools' instructions in the session's setup when the flavor can, not with the first message", async () => {
+  const agentCapabilities = { _meta: { fake: { instructions: true } } }
+  const instructionsMeta: AcpFlavor["instructionsMeta"] = (agent, instructions) => (agent.agentCapabilities?._meta?.fake ? { fake: { instructions } } : undefined)
+  const run = start({ tools: TOOLS }, { initialize: () => ({ protocolVersion: 1, agentCapabilities }) }, undefined, undefined, undefined, { instructionsMeta })
+  run.session.send("Fix the build")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  expect(run.agent().sent("session/new")[0]._meta).toEqual({ fake: { instructions: TOOLS.instructions } })
+  expect(run.agent().sent("session/prompt")[0].prompt).toEqual([{ type: "text", text: "Fix the build" }])
+})
+
 test("leaves no saved thread for an ephemeral session", async () => {
   const run = start({ ephemeral: true })
   run.session.send("Review this")

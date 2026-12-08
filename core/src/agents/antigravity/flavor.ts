@@ -1,7 +1,7 @@
 import { version as coreVersion } from "../../../package.json"
 import type { AgentHost } from "../agent"
 import type { AcpFlavor, BackgroundWork } from "../acp/flavor"
-import type { ToolCall } from "../acp/protocol"
+import type { InitializeResult, ToolCall } from "../acp/protocol"
 import type { Process } from "../process"
 import type { ModelCache } from "./models"
 import { modeId } from "./modes"
@@ -56,6 +56,12 @@ export const antigravityBackground: BackgroundWork = {
   endsReply: (update) => update.sessionUpdate === "usage_update",
 }
 
+/** Whether agy's answer to `initialize` says a session's setup may add to its system prompt, as T3 Code checks it. */
+function appendsSystemPrompt(agent: InitializeResult): boolean {
+  const own = agent.agentCapabilities?._meta?.antigravity as { systemPrompt?: { append?: unknown } } | undefined
+  return own?.systemPrompt?.append === true
+}
+
 /** How long a prompt may be silent before Comet ends it, as T3 Code. */
 const SILENCE_LIMIT_MS = 15 * 60_000
 
@@ -76,6 +82,7 @@ export function antigravityFlavor(host: AgentHost, models: ModelCache): AcpFlavo
     connect: { clientInfo: CLIENT_INFO, authMethod: PERSONAL_GOOGLE_AUTH },
     modeId: (mode) => modeId(mode, models.modes()),
     tools: antigravityTools,
+    instructionsMeta: (agent, append) => (appendsSystemPrompt(agent) ? { antigravity: { systemPrompt: { append } } } : undefined),
     isQuestion: (request) => request.toolCall.toolCallId.startsWith(QUESTION_PREFIX),
     isCometTool: (request) => isCometTool(request.toolCall),
     // agy 1.5.20 answers a load this way. Its answer to a resume reads the same for a log it cannot read.

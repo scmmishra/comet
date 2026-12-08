@@ -21,6 +21,11 @@ export interface ClientInfo {
   readonly version: string
 }
 
+/** What `initialize` answers about the agent. `_meta` holds what an agent offers beyond ACP, under its own key. */
+export interface InitializeResult {
+  readonly agentCapabilities?: { readonly _meta?: Readonly<Record<string, unknown>> | null } | null
+}
+
 /** An MCP server the agent connects to for a session. Comet offers its tools over HTTP. */
 export interface McpServer {
   readonly type: "http"

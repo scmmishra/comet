@@ -5,6 +5,7 @@ import {
   type ClientInfo,
   type ConfigOption,
   type ContentBlock,
+  type InitializeResult,
   type McpServer,
   type PermissionRequest,
   type PermissionResponse,
@@ -43,6 +44,8 @@ export interface ConnectOptions {
 export interface SessionParams {
   readonly cwd: string
   readonly mcpServers: readonly McpServer[]
+  /** What the agent takes beyond ACP, under its own key. */
+  readonly _meta?: Readonly<Record<string, unknown>>
 }
 
 /**
@@ -50,7 +53,11 @@ export interface SessionParams {
  * its file system nor its terminals, so the agent uses its own. Requests Comet does not handle are refused.
  */
 export class AcpConnection {
-  private constructor(private readonly rpc: JsonRpc) {}
+  private constructor(
+    private readonly rpc: JsonRpc,
+    /** What the agent answered to `initialize`. */
+    readonly agent: InitializeResult,
+  ) {}
 
   /** Initializes the agent in `process`, then authenticates. A connection that fails to open is closed. */
   static async open(process: Process, client: AcpClient, options: ConnectOptions): Promise<AcpConnection> {
@@ -68,13 +75,13 @@ export class AcpConnection {
       { versioned: true, ...(client.stray ? { stray: client.stray } : {}) },
     )
     try {
-      await answerInTime(rpc, "initialize", {
+      const agent = await answerInTime<InitializeResult | null>(rpc, "initialize", {
         protocolVersion: PROTOCOL_VERSION,
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
         clientInfo: options.clientInfo,
       })
       if (options.authMethod) await rpc.request("authenticate", { methodId: options.authMethod })
-      return new AcpConnection(rpc)
+      return new AcpConnection(rpc, agent ?? {})
     } catch (error) {
       rpc.close()
       throw error

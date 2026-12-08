@@ -2,7 +2,7 @@ import type { PermissionMode } from "@comet/protocol"
 import type { RpcError } from "../json-rpc"
 import type { Process } from "../process"
 import type { ConnectOptions } from "./connection"
-import type { ConfigOption, PermissionRequest, SessionUpdate, StopReason, ToolCall } from "./protocol"
+import type { ConfigOption, InitializeResult, PermissionRequest, SessionUpdate, StopReason, ToolCall } from "./protocol"
 import type { ToolReader } from "./tools"
 
 /**
@@ -20,6 +20,11 @@ export interface AcpFlavor {
   /** The agent's mode for one of Comet's permission modes. */
   modeId(mode: PermissionMode): string
   readonly tools: ToolReader
+  /**
+   * The `_meta` of a session's setup that adds Comet's instructions for its tools to the agent's system prompt,
+   * for an agent whose answer to `initialize` says it takes them. Undefined sends them with the first message.
+   */
+  instructionsMeta?(agent: InitializeResult, instructions: string): Readonly<Record<string, unknown>> | undefined
   /** Whether a permission request asks a multiple-choice question instead. */
   isQuestion?(request: PermissionRequest): boolean
   /** Whether a permission request asks to run one of Comet's own tools, which Comet approves itself. */

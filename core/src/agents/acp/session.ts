@@ -94,7 +94,7 @@ export class AcpSession implements AgentSession {
   private turn?: Turn
   /** For an agent that works past its prompt: checks the turn it may start itself, read when the last turn ended. */
   private nextCheck?: PromptCheck
-  /** Set for a new session until a prompt has carried the tools' instructions. */
+  /** Set for a new session until a prompt, or the session's setup, has carried the tools' instructions. */
   private instruct: boolean
   /** Set when the agent printed that it waits for a sign-in, until the turn has failed with it. */
   private signInNeeded = false
@@ -325,7 +325,9 @@ export class AcpSession implements AgentSession {
       this.flavor.connect,
     )
     try {
-      const params = { cwd: this.dir, mcpServers: toolServers(this.options.tools) }
+      const tools = this.options.tools
+      const meta = tools && this.flavor.instructionsMeta?.(connection.agent, tools.instructions)
+      const params: SessionParams = { cwd: this.dir, mcpServers: toolServers(tools), ...(meta ? { _meta: meta } : {}) }
       const opened = !this.sessionId
       const resume = this.sessionId
       const setup = await (resume ? connection.resumeSession(resume, params) : connection.newSession(params)).catch(async (error) => {
@@ -338,6 +340,8 @@ export class AcpSession implements AgentSession {
         this.record?.name(setup.sessionId)
         this.options.onSessionId(setup.sessionId)
       }
+      // The setup gave the instructions, so no message carries them.
+      if (meta) this.instruct = false
       const live: Live = { connection, sessionId: this.sessionId, ...(setup.modes ? { mode: setup.modes.currentModeId } : {}) }
       this.take(setup.configOptions ?? [], opened)
       const modes = setup.modes?.availableModes

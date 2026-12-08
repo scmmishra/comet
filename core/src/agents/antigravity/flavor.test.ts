@@ -31,6 +31,14 @@ test("runs a tab set to Auto in agy's default mode once a session listed no auto
   expect(flavor.modeId("auto")).toBe("auto")
 })
 
+test("adds Comet's instructions to agy's system prompt only when its initialize says it takes them", () => {
+  const advertised = { agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } } }
+  expect(flavor.instructionsMeta?.(advertised, "Use Comet's tools.")).toEqual({ antigravity: { systemPrompt: { append: "Use Comet's tools." } } })
+  expect(flavor.instructionsMeta?.({ agentCapabilities: { _meta: { antigravity: { systemPrompt: {} } } } }, "x")).toBeUndefined()
+  expect(flavor.instructionsMeta?.({ agentCapabilities: {} }, "x")).toBeUndefined()
+  expect(flavor.instructionsMeta?.({}, "x")).toBeUndefined()
+})
+
 test("a prompt may be silent for 15 minutes", () => {
   expect(flavor.silence).toMatchObject({ limitMs: 15 * 60_000 })
 })
