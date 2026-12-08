@@ -126,6 +126,20 @@ test("changes the mode and model of a running session, and leaves the agent's de
   expect(run.agent().sent("session/set_config_option").at(-1)).toEqual({ sessionId: "s1", configId: "thinking", value: "low" })
 })
 
+test("follows a mode the agent switches to by itself, so the next change of settings puts the tab's mode back", async () => {
+  const run = start()
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  expect(run.agent().sent("session/set_mode")).toEqual([{ sessionId: "s1", modeId: "never-ask" }])
+  run.agent().update({ sessionUpdate: "current_mode_update", currentModeId: "default" })
+  await flush()
+  await run.session.configure({ ...SETTINGS, effort: "high" })
+  expect(run.agent().sent("session/set_mode")).toEqual([
+    { sessionId: "s1", modeId: "never-ask" },
+    { sessionId: "s1", modeId: "never-ask" },
+  ])
+})
+
 test("cancels a turn and waits for its prompt to answer, then ends it as stopped", async () => {
   const run = start()
   run.session.send("Long task")

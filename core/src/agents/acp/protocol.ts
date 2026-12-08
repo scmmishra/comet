@@ -83,7 +83,8 @@ export type SessionUpdate =
   | ({ readonly sessionUpdate: "tool_call" | "tool_call_update" } & ToolCall)
   | { readonly sessionUpdate: "usage_update"; readonly used: number; readonly size: number }
   | { readonly sessionUpdate: "config_option_update"; readonly configOptions: readonly ConfigOption[] }
-  | { readonly sessionUpdate: "plan" | "current_mode_update" | "available_commands_update" | "session_info_update" }
+  | { readonly sessionUpdate: "current_mode_update"; readonly currentModeId: string }
+  | { readonly sessionUpdate: "plan" | "available_commands_update" | "session_info_update" }
 
 export interface SessionNotification {
   readonly sessionId: string

@@ -358,6 +358,8 @@ export class AcpSession implements AgentSession {
 
   private update = ({ update }: SessionNotification) => {
     if (update.sessionUpdate === "config_option_update") return this.take(update.configOptions)
+    // The agent may switch its mode by itself. The next change of settings then puts the tab's mode back.
+    if (update.sessionUpdate === "current_mode_update") return void (this.live && (this.live.mode = update.currentModeId))
     if (!this.turn && this.flavor.background && opensTurn(update)) this.selfStart()
     const events = this.mapper.map(update, Date.now())
     for (const event of events) this.emit(event)
