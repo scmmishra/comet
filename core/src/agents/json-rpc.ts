@@ -94,8 +94,9 @@ export class JsonRpc {
     if (!this.ended) this.write({ method, ...(params === undefined ? {} : { params }) })
   }
 
-  close() {
-    this.end(new Error("The connection was closed."))
+  /** Ends the connection. Each request still waiting fails with `reason`, and so does the peer's end. */
+  close(reason = new Error("The connection was closed.")) {
+    this.end(reason)
     this.transport.close()
   }
 

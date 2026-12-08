@@ -13,6 +13,14 @@ const CLIENT_INFO = { name: "comet", title: "Comet", version: coreVersion }
 const INITIALIZE_TIMEOUT_MS = 30_000
 
 /**
+ * The requests that start a thread or a turn, and how long Codex has to answer each, as in T3 Code. Codex
+ * answers them at once, so silence this long means the app-server is stuck. Other requests may wait on the
+ * network or the user, and have no deadline.
+ */
+const DEADLINE_METHODS = new Set(["thread/start", "thread/resume", "turn/start", "config/read"])
+const REQUEST_TIMEOUT_MS = 2 * 60_000
+
+/**
  * Runs `codex app-server`, which speaks one JSON message per line over stdio. It throws `CodexMissing` when
  * Comet finds no Codex. If the process ends, the error says how and what it printed on stderr.
  */
@@ -53,9 +61,15 @@ export class AppServer {
 
   constructor(private readonly launch: Launch) {}
 
-  /** Asks the app-server, starting it first if it is not running. */
+  /**
+   * Asks the app-server, starting it first if it is not running. An app-server that misses a request's
+   * deadline is closed, so the next request starts a new one. The request is not sent again, after T3 Code,
+   * since no one knows whether Codex acted on it.
+   */
   async request<T>(method: string, params?: unknown): Promise<T> {
-    return (await this.connect()).rpc.request<T>(method, params)
+    const { rpc } = await this.connect()
+    const asked = rpc.request<T>(method, params)
+    return DEADLINE_METHODS.has(method) ? deadline(rpc, asked, REQUEST_TIMEOUT_MS, `Codex did not answer ${method} in ${REQUEST_TIMEOUT_MS / 60_000} minutes, so Comet stopped it. The next request starts it again.`) : asked
   }
 
   /** The Codex version that runs, as its handshake reports it. */
@@ -112,17 +126,12 @@ export class AppServer {
    * nothing to reach it. Closing it clears the connection, so the next request starts a new process.
    */
   private async greet(rpc: JsonRpc) {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const silent = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`Codex did not answer its first message in ${INITIALIZE_TIMEOUT_MS / 1000} seconds, so Comet stopped it. The next request starts it again.`)), INITIALIZE_TIMEOUT_MS)
-    })
+    const greeting = rpc.request<{ userAgent: string }>("initialize", { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: true } })
     try {
-      return await Promise.race([rpc.request<{ userAgent: string }>("initialize", { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: true } }), silent])
+      return await deadline(rpc, greeting, INITIALIZE_TIMEOUT_MS, `Codex did not answer its first message in ${INITIALIZE_TIMEOUT_MS / 1000} seconds, so Comet stopped it. The next request starts it again.`)
     } catch (error) {
       rpc.close()
       throw error
-    } finally {
-      clearTimeout(timer)
     }
   }
 
@@ -146,6 +155,19 @@ export class AppServer {
     const owners = new Set(this.owners.values())
     this.owners.clear()
     for (const owner of owners) owner.lost(error)
+  }
+}
+
+/**
+ * Waits for `answer`, and closes the app-server if it takes longer than `ms`. The request, every other
+ * request still waiting and each thread's owner fail with `message`.
+ */
+async function deadline<T>(rpc: JsonRpc, answer: Promise<T>, ms: number, message: string): Promise<T> {
+  const timer = setTimeout(() => rpc.close(new Error(message)), ms)
+  try {
+    return await answer
+  } finally {
+    clearTimeout(timer)
   }
 }
 

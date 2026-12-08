@@ -165,3 +165,48 @@ test("closes an app-server that answers initialize with an error, so the next re
   server.close()
   expect(codex.running).toBe(0)
 })
+
+test.each(["thread/start", "thread/resume", "turn/start", "config/read"])("closes an app-server that does not answer %s in 2 minutes, and starts a new one on the next request", async (method) => {
+  const codex = fakeAppServer()
+  codex.answer(method, () => new Promise(() => {}))
+  const server = new AppServer(codex.launch)
+  await server.version()
+  const lost: string[] = []
+  server.own("t1", { notify: () => {}, request: () => undefined, lost: (error: Error) => void lost.push(error.message) })
+  jest.useFakeTimers()
+  let failure: Error | undefined
+  try {
+    const waiting = server.request(method, { threadId: "t1" }).catch((error: Error) => (failure = error))
+    await Promise.resolve()
+    jest.advanceTimersByTime(2 * 60_000 - 1)
+    expect(failure).toBeUndefined()
+    jest.advanceTimersByTime(1)
+    await waiting
+  } finally {
+    jest.useRealTimers()
+  }
+  const said = `Codex did not answer ${method} in 2 minutes, so Comet stopped it. The next request starts it again.`
+  expect(failure?.message).toBe(said)
+  expect(lost).toEqual([said])
+  expect(codex.running).toBe(0)
+  await server.version()
+  expect(codex.launches).toBe(2)
+})
+
+test("waits as long as Codex takes for a request with no deadline", async () => {
+  const codex = fakeAppServer()
+  codex.answer("thread/read", () => new Promise(() => {}))
+  const server = new AppServer(codex.launch)
+  await server.version()
+  jest.useFakeTimers()
+  let failure: Error | undefined
+  try {
+    void server.request("thread/read", { threadId: "t1" }).catch((error: Error) => (failure = error))
+    await Promise.resolve()
+    jest.advanceTimersByTime(60 * 60_000)
+  } finally {
+    jest.useRealTimers()
+  }
+  expect(failure).toBeUndefined()
+  expect(codex.running).toBe(1)
+})
