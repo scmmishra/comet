@@ -827,6 +827,40 @@ test("a closed session unsubscribes from its thread, and one that never loaded a
   expect(unloaded.codex.launches).toBe(0)
 })
 
+test("a closed session lets go of each agent thread Codex started once it and the agents it started are idle", async () => {
+  const s = setup()
+  // What Codex says each thread runs: whether a turn is active, and the processes of its background terminals.
+  const active = new Set(["grandchild"])
+  const terminals = new Map([["busy", ["p1"]]])
+  s.codex.answer("thread/read", ({ threadId }: { threadId: string }) => ({ thread: { id: threadId, status: active.has(threadId) ? { type: "active", activeFlags: [] } : { type: "idle" } } }))
+  s.codex.answer("thread/backgroundTerminals/list", ({ threadId }: { threadId: string }) => ({ data: (terminals.get(threadId) ?? []).map((processId) => ({ processId })), nextCursor: null }))
+  await started(s)
+  const spawn = { type: "collabAgentToolCall", id: "call_spawn", tool: "spawnAgent", status: "completed", senderThreadId: THREAD, receiverThreadIds: ["idle", "busy", "child"], prompt: "Look around.", model: null, reasoningEffort: null, agentsStates: {} }
+  s.codex.notify(...item("item/completed", spawn))
+  s.codex.notify("item/started", { threadId: "child", turnId: "t2", item: { type: "subAgentActivity", id: "call_x", kind: "started", agentThreadId: "grandchild", agentPath: "/root/a/b" } })
+  await until(() => s.items().some((found) => found.id === "call_spawn"))
+  const unsubscribed = () => s.codex.sent("thread/unsubscribe").map((params) => params.threadId)
+  s.session.close()
+  await until(() => unsubscribed().length === 2)
+  await Bun.sleep(20)
+  expect(unsubscribed()).toEqual([THREAD, "idle"])
+
+  // A command in a background terminal keeps its thread loaded until it ends.
+  terminals.delete("busy")
+  const command = { type: "commandExecution", id: "exec-b", command: "npm run dev", status: "completed", aggregatedOutput: "", exitCode: 0, processId: "p1" }
+  s.codex.notify("item/completed", { threadId: "busy", turnId: "t3", item: command })
+  await until(() => unsubscribed().length === 3)
+  expect(unsubscribed()[2]).toBe("busy")
+
+  // An agent whose own agent still runs stays loaded until that one ends.
+  active.delete("grandchild")
+  s.codex.notify("turn/completed", { threadId: "grandchild", turn: { ...turn("completed"), id: "t4" } })
+  await until(() => unsubscribed().length === 5)
+  expect(unsubscribed().slice(3)).toEqual(["grandchild", "child"])
+  await Bun.sleep(20)
+  expect(unsubscribed()).toHaveLength(5)
+})
+
 /** An answer to a request, held until the test gives it. */
 function held() {
   const { promise, resolve } = Promise.withResolvers<unknown>()

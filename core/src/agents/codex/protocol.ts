@@ -12,6 +12,11 @@ export interface CodexTurn {
   readonly durationMs: number | null
 }
 
+/** What a loaded thread does, as `thread/read` gives it. A thread is `active` while a turn runs. */
+export interface ThreadStatus {
+  readonly type: "notLoaded" | "idle" | "systemError" | "active"
+}
+
 export interface CodexThread {
   readonly id: string
   readonly name: string | null

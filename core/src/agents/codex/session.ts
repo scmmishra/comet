@@ -10,7 +10,7 @@ import { userInput } from "./input"
 import { changedPaths, mayStayOpen, threadItems, unfinishedItems } from "./items"
 import { modelName, turnModel, type ModelCatalog } from "./models"
 import { acceptsPrompts, runPolicy, threadPolicy } from "./permissions"
-import type { BackgroundTerminals, CodexConfigRead, CodexItem, CodexModel, CodexTurn, HookCompleted, HookEntry, McpStartup, ReasoningSummary, TokenUsage } from "./protocol"
+import type { BackgroundTerminals, CodexConfigRead, CodexItem, CodexModel, CodexTurn, HookCompleted, HookEntry, McpStartup, ReasoningSummary, ThreadStatus, TokenUsage } from "./protocol"
 import { asksApproval, readRequest, type CodexRequest } from "./requests"
 import type { AppServer, ThreadOwner, ThreadParams } from "./server"
 
@@ -102,6 +102,12 @@ interface LoadedThread {
 
 type UserItem = Extract<ThreadItem, { type: "user" }>
 
+/** The thread of an agent Codex started, with the thread that started it, and what releases it from this session. */
+interface Child {
+  readonly parent: string
+  readonly release: () => void
+}
+
 /** A command Codex reports. */
 type Command = Extract<CodexItem, { type: "commandExecution" }>
 
@@ -120,9 +126,10 @@ export class CodexSession implements AgentSession, ThreadOwner {
   /** The model the thread started or resumed on, which a turn that names none runs on. */
   private threadModel?: string
   private models: readonly CodexModel[] = []
-  /** Releases the thread, and the threads of Codex's own agents, from this session. */
-  private releases: (() => void)[] = []
-  private children = new Set<string>()
+  /** Releases the thread from this session. */
+  private release?: () => void
+  /** The threads of Codex's own agents, by id. */
+  private children = new Map<string, Child>()
   /** Whether the app-server has the thread loaded for this session. */
   private loaded = false
   /** Set once the window closes the session. Nothing it hears after that shows. */
@@ -232,7 +239,8 @@ export class CodexSession implements AgentSession, ThreadOwner {
    * closes. A turn that is still starting is left once it has started, or once its start gave up. Closing
    * also unsubscribes from the thread, after T3 Code, so Codex unloads it once idle. A resume of
    * a thread that is still loaded rejoins it with the config it loaded with, which holds this session's
-   * token for Comet's tools. The next session's resume then loads it with its own.
+   * token for Comet's tools. The next session's resume then loads it with its own. The threads of Codex's
+   * own agents are let go once their work ends.
    */
   close() {
     this.queueSteers([...this.untaken.values()])
@@ -248,8 +256,9 @@ export class CodexSession implements AgentSession, ThreadOwner {
     if (turn) this.stopTurn(turn)
     if (this.loaded && this.threadId) void this.server.request("thread/unsubscribe", { threadId: this.threadId }).catch(() => undefined)
     this.loaded = false
-    for (const release of this.releases) release()
-    this.releases = []
+    this.release?.()
+    this.release = undefined
+    for (const id of this.children.keys()) void this.letGo(id)
   }
 
   /** Asks Codex to stop a turn no one waits for any more. */
@@ -300,7 +309,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
   lost(error: Error) {
     this.loading = undefined
     this.loaded = false
-    this.releases = []
+    this.release = undefined
     this.children.clear()
     // The commands ran in the app-server that ended, so none of them completes.
     this.settleCommands([...this.commands.keys()], "failed")
@@ -446,7 +455,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
     this.threadId = response.thread.id
     // The session closed meanwhile, so it only lets the thread go.
     if (this.closed) return response.thread.id
-    this.releases.push(this.server.own(response.thread.id, this))
+    this.release = this.server.own(response.thread.id, this)
     if (response.thread.id !== resume) this.options.onSessionId(response.thread.id)
     return response.thread.id
   }
@@ -483,7 +492,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
   }
 
   private item(item: CodexItem, done: boolean) {
-    this.claimAgents(item)
+    if (this.threadId) this.claimAgents(item, this.threadId)
     if (item.type === "userMessage" && item.clientId) {
       if (this.turn?.message === item.clientId) this.turn.reportsMessages = true
       this.taken(item.clientId)
@@ -513,20 +522,51 @@ export class CodexSession implements AgentSession, ThreadOwner {
     if (answers(item)) for (const id of turn.retriedReplies.keys()) turn.retriedReplies.set(id, true)
   }
 
-  /** An agent's thread is only watched for the agents it starts in turn, and for requests Codex settles itself. */
+  /**
+   * An agent's thread is only watched for the agents it starts in turn, and for requests Codex settles itself.
+   * Once the session has closed, the end of a turn or a command may leave the agent idle.
+   */
   private notifyChild(method: string, params: ThreadParams) {
-    if (method === "item/started" || method === "item/completed") this.claimAgents(params.item as CodexItem)
+    const threadId = params.threadId
+    if (threadId === undefined) return
+    if (method === "item/started" || method === "item/completed") this.claimAgents(params.item as CodexItem, threadId)
     if (method === "serverRequest/resolved") this.settled(params.requestId as RequestId)
+    const ended = method === "turn/completed" || (method === "item/completed" && (params.item as CodexItem).type === "commandExecution")
+    if (this.closed && ended) void this.letGo(threadId)
   }
 
-  /** Claims the threads of the agents an item starts, so their requests reach this session. */
-  private claimAgents(item: CodexItem) {
+  /** Claims the threads of the agents an item of `parent` starts, so their requests reach this session. A closed session holds one only until it is idle. */
+  private claimAgents(item: CodexItem, parent: string) {
     const ids = item.type === "collabAgentToolCall" ? item.receiverThreadIds : item.type === "subAgentActivity" ? [item.agentThreadId] : []
     for (const id of ids) {
       if (this.children.has(id)) continue
-      this.children.add(id)
-      this.releases.push(this.server.own(id, this))
+      this.children.set(id, { parent, release: this.server.own(id, this) })
+      if (this.closed) void this.letGo(id)
     }
+  }
+
+  /**
+   * Unsubscribes from an agent's thread once it and every agent it started are idle, after T3 Code. Each agent
+   * holds its own MCP servers until Codex unloads it, and the parent's unsubscribe leaves it loaded. Unloading
+   * ends an agent's background terminals, so one that runs a turn or a terminal stays, and is checked again
+   * when one ends. An agent Codex cannot report on stays loaded. Once it goes, its parent is checked again.
+   */
+  private async letGo(id: string) {
+    const startedAgents = () => [...this.children.values()].some((child) => child.parent === id)
+    if (startedAgents()) return
+    const idle = await this.idle(id).catch(() => false)
+    const child = this.children.get(id)
+    if (!idle || !child || startedAgents()) return
+    this.children.delete(id)
+    child.release()
+    void this.server.request("thread/unsubscribe", { threadId: id }).catch(() => undefined)
+    if (this.children.has(child.parent)) void this.letGo(child.parent)
+  }
+
+  /** Whether a thread runs no turn and no background terminal. */
+  private async idle(threadId: string): Promise<boolean> {
+    const { thread } = await this.server.request<{ thread: { status: ThreadStatus } }>("thread/read", { threadId, includeTurns: false })
+    return thread.status.type !== "active" && (await this.liveTerminals(threadId)).size === 0
   }
 
   private context(usage: TokenUsage) {
