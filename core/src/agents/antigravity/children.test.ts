@@ -65,6 +65,38 @@ test("a child works until its report, or the runtime's notice that it went idle,
   expect(childrenAtWork(ROOT)).toBe(true)
 })
 
+test("the runtime's notice that it stopped every subagent ends each child started before it, though agy leaves their records alive", () => {
+  // As agy 1.5 wrote them on a user's Mac: the record stays ALIVE, and the child never writes to the parent.
+  const root = "0b1f8d3e-7777-4a5b-8c7d-000000000001"
+  const stopped = child(undefined, root)
+  expect(childrenAtWork(root)).toBe(true)
+  const notice = (name: string, reason: string, timestamp: string) =>
+    write(root, `messages/${name}.json`, {
+      id: name,
+      recipient: root,
+      sender: "system",
+      priority: "MESSAGE_PRIORITY_LOW",
+      timestamp,
+      hideFromUser: true,
+      content: `[Notice] All your subagents and background tasks have been stopped due to ${reason}. If you want a subagent to continue working, it needs to be revived by sending it a new message. If resuming work, please check on status and restart as needed.`,
+    })
+  notice("n1", "user force cancellation", "2026-12-01T11:00:00Z")
+  expect(childrenAtWork(root)).toBe(false)
+  // A child started after the notice works, and so does one the parent revives with a message.
+  const later = child(undefined, root)
+  write(later, "messages/launch.json", { sender: root, timestamp: "2026-12-01T12:00:00Z", content: "Count words" })
+  expect(childrenAtWork(root)).toBe(true)
+  notice("n2", "server restart", "2026-12-01T13:00:00Z")
+  expect(childrenAtWork(root)).toBe(false)
+  write(stopped, "messages/revive.json", { sender: root, timestamp: "2026-12-01T14:00:00Z", content: "Go on" })
+  expect(childrenAtWork(root)).toBe(true)
+  // Any other runtime notice says nothing about the children.
+  const other = "0b1f8d3e-8888-4a5b-8c7d-000000000001"
+  child(undefined, other)
+  write(other, "messages/n.json", { sender: "system", priority: "MESSAGE_PRIORITY_LOW", timestamp: "2026-12-01T11:00:00Z", content: "[Notice] Something else happened." })
+  expect(childrenAtWork(other)).toBe(true)
+})
+
 test("swarm workers work as the swarm's roster says, whatever they posted to the parent", () => {
   const root = "0b1f8d3e-3333-4a5b-8c7d-000000000001"
   const worker = nextChild()

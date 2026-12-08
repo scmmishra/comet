@@ -25,6 +25,7 @@ export interface InboxMessage {
   readonly sender: string
   readonly timestamp?: unknown
   readonly priority?: unknown
+  readonly content?: unknown
   readonly sourceMetadata?: { readonly conversationId?: unknown } | null
 }
 

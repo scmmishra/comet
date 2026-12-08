@@ -11,6 +11,11 @@ const SWARM_TITLES = new Set(["Running swarm", "Run swarm?", "Run swarm"])
 const MAX_CHILDREN = 64
 /** A subagent's state once it was killed, which only rewrites its record. */
 const KILLED = "SUBAGENT_STATE_KILLED"
+/**
+ * How the runtime's notice starts when it stopped every subagent, such as on a forced stop or a restart, as agy
+ * 1.5.24 writes it. It leaves each child's record alive, and the child never reports.
+ */
+const ALL_STOPPED = "[Notice] All your subagents and background tasks have been stopped"
 
 /** What agy adds of its own to a call. */
 interface CallMeta {
@@ -39,8 +44,9 @@ export function startsChildren(call: ToolCall): boolean {
  * Whether a subagent agy started in a session still works, after T3 Code's `readAntigravityChildrenAtWork`. agy
  * 1.5 says nothing over ACP when one ends. A swarm worker works as the swarm's roster says. Any other child works
  * until its message, or the runtime's notice that it went idle, is in the parent's inbox, or its record says
- * it was killed. It works again once the parent writes to it after its report. Anything it cannot read, or in a
- * shape it does not know, means no work.
+ * it was killed. The runtime's notice that it stopped every subagent counts as a report from each. A child works
+ * again once the parent writes to it after its report. Anything it cannot read, or in a shape it does not know,
+ * means no work.
  */
 export function childrenAtWork(sessionId: string): boolean {
   const records = recordsOf(sessionId)
@@ -64,8 +70,9 @@ export function childrenAtWork(sessionId: string): boolean {
 function works(records: string, parent: string, child: string, reported: ReadonlyMap<string, number>): boolean {
   const state = record(join(records, "subagents", `${child}.json`)) as { conversationId?: unknown; state?: unknown } | undefined
   if (state?.state === KILLED && (state.conversationId === undefined || state.conversationId === child)) return false
-  const report = reported.get(child)
-  if (report === undefined) return true
+  const times = [reported.get(child), reported.get(ALL)].filter((time) => time !== undefined)
+  if (!times.length) return true
+  const report = Math.max(...times)
   const childRecords = recordsOf(child)
   const sent = childRecords ? inbox(childRecords) : undefined
   return !!sent?.some((message) => message.sender === parent && timeOf(message, Number.NEGATIVE_INFINITY) > report)
@@ -108,10 +115,14 @@ function swarmRoster(path: string): Map<string, boolean> | undefined {
   return roster
 }
 
-/** When each child last reported to the parent. A report with no time counts as the latest. */
+/** When each child last reported to the parent, by its id, and when every child was stopped, as `ALL`. A report with no time counts as the latest. */
 function lastReports(messages: readonly InboxMessage[]): Map<string, number> {
   const reported = new Map<string, number>()
   for (const message of messages) {
+    if (message.sender === "system" && typeof message.content === "string" && message.content.startsWith(ALL_STOPPED)) {
+      reported.set(ALL, Math.max(reported.get(ALL) ?? Number.NEGATIVE_INFINITY, timeOf(message, Number.POSITIVE_INFINITY)))
+      continue
+    }
     // A child that ends its turn without a message is reported by the runtime, which names it only in the metadata.
     const child = message.sender === "system" ? message.sourceMetadata?.conversationId : message.sender
     if (typeof child !== "string") continue
@@ -119,6 +130,9 @@ function lastReports(messages: readonly InboxMessage[]): Map<string, number> {
   }
   return reported
 }
+
+/** The key of the time every child was stopped. No subagent has this id, since it is not a session id. */
+const ALL = "*"
 
 const timeOf = (message: InboxMessage, missing: number) => {
   const time = typeof message.timestamp === "string" ? Date.parse(message.timestamp) : Number.NaN
