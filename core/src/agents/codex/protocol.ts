@@ -108,6 +108,12 @@ export type CodexAccount =
   | { readonly type: "amazonBedrock" }
   | { readonly type: "gcp" }
 
+/** What `account/read` gives. Codex needs an OpenAI sign-in only when its config sends it to OpenAI. */
+export interface AccountRead {
+  readonly account: CodexAccount | null
+  readonly requiresOpenaiAuth: boolean
+}
+
 export interface RateLimitWindow {
   readonly usedPercent: number
   readonly windowDurationMins: number | null

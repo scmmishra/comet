@@ -2,7 +2,7 @@ import type { Agent, AgentHost, Emit, SessionOptions } from "../agent"
 import { codexAccount } from "./account"
 import { CodexMissing } from "./executable"
 import { ModelCatalog, modelOptions } from "./models"
-import type { CodexAccount } from "./protocol"
+import type { AccountRead } from "./protocol"
 import { AppServer, launchCodex, type Launch } from "./server"
 import { codexMcp } from "./mcp"
 import { CodexSession } from "./session"
@@ -42,10 +42,12 @@ export function codexAgent(host: AgentHost, launch: Launch = launchCodex): Agent
         throw error
       }
       host.publish({ version: { installed, updateAvailable: false, updatable: false } })
-      const { account } = await server.request<{ account: CodexAccount | null }>("account/read", { refreshToken: false })
+      const { account, requiresOpenaiAuth } = await server.request<AccountRead>("account/read", { refreshToken: false })
       const found = codexAccount(account)
-      host.publish({ state: found ? "ready" : "signed-out", problem: found ? undefined : SIGN_IN, account: found })
-      if (found) host.publish({ models: modelOptions(await catalog.read()) })
+      // A config that sends Codex to another model provider, with its own key, needs no account.
+      const ready = !!found || !requiresOpenaiAuth
+      host.publish({ state: ready ? "ready" : "signed-out", problem: ready ? undefined : SIGN_IN, account: found })
+      if (ready) host.publish({ models: modelOptions(await catalog.read()) })
     },
 
     refreshUsage: () => usage.refresh(),

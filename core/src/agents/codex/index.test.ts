@@ -57,6 +57,15 @@ test("says how to sign in when Codex has no account, and names other ways of sig
   expect(readings).toContainEqual({ state: "ready", problem: undefined, account: { method: "Amazon Bedrock" } })
 })
 
+test("counts Codex ready with no account when its config needs no OpenAI sign-in, such as a custom model provider", async () => {
+  const { codex, readings, agent: codexComet } = agent()
+  codex.answer("account/read", { account: null, requiresOpenaiAuth: false })
+  codex.answer("model/list", { data: MODELS, nextCursor: null })
+  await codexComet.inspect()
+  expect(readings[1]).toEqual({ state: "ready", problem: undefined, account: undefined })
+  expect(readings[2]!.models!.map((model) => model.value)).toEqual(["default", "gpt-6.1-sol", "gpt-6-luna"])
+})
+
 test("reads plan usage by window, and keeps it current from Codex's updates", async () => {
   const { codex, readings, agent: codexComet } = agent()
   codex.answer("account/rateLimits/read", { rateLimits: LIMITS })
