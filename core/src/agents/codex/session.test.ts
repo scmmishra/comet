@@ -1952,3 +1952,14 @@ test("shows Codex's plan as one step per turn, with each step and its status as 
   expect(plans.map((plan) => plan.id)).toEqual([`plan:${TURN}`, `plan:${TURN}`])
   expect(plans[1]).toEqual({ type: "tool", id: `plan:${TURN}`, name: "UpdatePlan", summary: "Fix the bug", kind: "other", label: "Updated the plan", result: { output: "Found it.\n\n[x] Read the code\n[>] Fix the bug", isError: false } })
 })
+
+test("shows why Auto-review denied a command as the declined command's output", async () => {
+  const s = setup()
+  await started(s)
+  const command = { type: "commandExecution", id: "exec-1", command: "rm -rf build", cwd: DIR, status: "inProgress", commandActions: [], aggregatedOutput: null, exitCode: null }
+  s.codex.notify(...item("item/started", command))
+  s.codex.notify("item/autoApprovalReview/completed", { threadId: THREAD, turnId: TURN, reviewId: "r1", targetItemId: "exec-1", startedAtMs: 1, completedAtMs: 2, decisionSource: "agent", action: {}, review: { status: "denied", rationale: " It deletes files outside the task. " } })
+  s.codex.notify(...item("item/completed", { ...command, status: "declined" }))
+  await until(() => s.items().some((found) => found.type === "tool" && found.result !== undefined))
+  expect(s.last("tool")).toMatchObject({ id: "exec-1", label: "Failed rm", result: { output: "Auto-review denied this command: It deletes files outside the task.", isError: true } })
+})

@@ -238,3 +238,9 @@ export interface PlanUpdate {
   readonly explanation?: string | null
   readonly plan: readonly { readonly step: string; readonly status: "pending" | "inProgress" | "completed" }[]
 }
+
+/** What Codex's Auto-review decided about an action, as `item/autoApprovalReview/completed` says. `targetItemId` names the item it reviewed. */
+export interface AutoReview {
+  readonly targetItemId?: string | null
+  readonly review: { readonly status: "inProgress" | "approved" | "denied" | "timedOut" | "aborted"; readonly rationale?: string | null }
+}

@@ -10,7 +10,7 @@ import { userInput } from "./input"
 import { changedPaths, mayStayOpen, planStep, threadItems, unfinishedItems } from "./items"
 import { modelName, turnModel, type ModelCatalog } from "./models"
 import { acceptsPrompts, runPolicy, threadPolicy } from "./permissions"
-import type { BackgroundTerminals, CodexConfig, CodexConfigRead, CodexItem, CodexModel, CodexTurn, HookCompleted, HookEntry, McpStartup, PlanUpdate, ReasoningSummary, ThreadStatus, TokenUsage, TurnError } from "./protocol"
+import type { BackgroundTerminals, CodexConfig, CodexConfigRead, CodexItem, CodexModel, AutoReview, CodexTurn, HookCompleted, HookEntry, McpStartup, PlanUpdate, ReasoningSummary, ThreadStatus, TokenUsage, TurnError } from "./protocol"
 import { asksApproval, readRequest, type CodexRequest } from "./requests"
 import { INVALID_REQUEST, type AppServer, type ThreadOwner, type ThreadParams } from "./server"
 
@@ -70,6 +70,8 @@ class Turn {
   capacityRetries = 0
   /** The failed turn this one waits to go on from, after the model was at capacity, with the timer that starts it. */
   backoff?: { readonly failed: CodexTurn; readonly timer: ReturnType<typeof setTimeout> }
+  /** Why Codex's Auto-review denied each command it denied in the turn, by the command's item id. */
+  readonly denials = new Map<string, string>()
   /** The terminals of the commands the turn started and has not completed, by process id. Stop ends them. */
   readonly terminals = new Set<string>()
   /** The items the turn started and has not completed, which may stay open for good, by id. Commands are tracked apart, since they may outlive the turn. */
@@ -360,6 +362,8 @@ export class CodexSession implements AgentSession, ThreadOwner {
         return this.serverStatus(params as ThreadParams & McpStartup)
       case "hook/completed":
         return this.hookCompleted(params as ThreadParams & HookCompleted)
+      case "item/autoApprovalReview/completed":
+        return this.reviewed(params as ThreadParams & AutoReview)
       case "turn/completed":
         return this.complete(params.turn as CodexTurn)
     }
@@ -597,7 +601,22 @@ export class CodexSession implements AgentSession, ThreadOwner {
       this.turn.answered = true
       this.turn.answer = item.text
     }
-    for (const found of threadItems(this.dir, item, done, done ? Date.now() : undefined)) this.emit({ kind: "item", item: found })
+    for (const found of threadItems(this.dir, this.withDenial(item), done, done ? Date.now() : undefined)) this.emit({ kind: "item", item: found })
+  }
+
+  /**
+   * Keeps why Auto-review denied a command, after T3 Code. Codex then completes the command as declined with
+   * no output, so the reason shows as its output.
+   */
+  private reviewed({ targetItemId, review }: AutoReview) {
+    const rationale = review.rationale?.trim()
+    if (review.status === "denied" && targetItemId && rationale) this.turn?.denials.set(targetItemId, `Auto-review denied this command: ${rationale}`)
+  }
+
+  /** A declined command with the reason Auto-review gave as its output. */
+  private withDenial(item: CodexItem): CodexItem {
+    const denial = item.type === "commandExecution" && item.status === "declined" ? this.turn?.denials.get(item.id) : undefined
+    return denial && item.type === "commandExecution" ? { ...item, aggregatedOutput: denial } : item
   }
 
   /** Tracks a reply until it completes. A completed reply with text replaces each reply a retry abandoned. */
