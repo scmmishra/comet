@@ -11,6 +11,8 @@ use rune_kit::{ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, S
 use rune_theme_opencode::icons as ic;
 use std::collections::HashMap;
 
+mod comments;
+
 /// Review's scopes, in OpenCode's words, and what each says when nothing changed.
 const SCOPES: [(&str, &str, &str); 4] = [
     ("thread", "Thread changes", "This thread has not changed any files."),
@@ -154,6 +156,8 @@ pub struct Panel {
     scope_open: bool,
     /// The tab the pane's strip last scrolled to: the session's tab, then the pane's own. None while the pane is closed.
     followed: Option<(String, String)>,
+    /// The comments on lines of each tab's Review.
+    comments: comments::Comments,
 }
 
 /// Keeps the pane's tab in front in sight: one opened or chosen past the strip's edge scrolls in.
@@ -191,10 +195,12 @@ impl Comet {
                 let collapsed = starts_folded(&diffs);
                 review.diff.update_files(diffs, collapsed);
                 review.files = files;
+                self.show_comments(&tab);
             }
             None => {
                 let diff = self.panel.diff_state(diffs(&files));
-                self.panel.reviews.insert(tab, Review { scope, files, diff });
+                self.panel.reviews.insert(tab.clone(), Review { scope, files, diff });
+                self.show_comments(&tab);
             }
         }
     }
@@ -366,6 +372,15 @@ impl Panel {
     pub fn forget_tab(&mut self, tab: &str) {
         self.shown.take_if(|shown| shown.tab == tab);
         self.reviews.remove(tab);
+        self.comments.forget_tab(tab);
+    }
+
+    fn review_diff(&self, tab: &str) -> Option<&DiffState> {
+        self.reviews.get(tab).map(|r| &r.diff)
+    }
+
+    fn review_diff_mut(&mut self, tab: &str) -> Option<&mut DiffState> {
+        self.reviews.get_mut(tab).map(|r| &mut r.diff)
     }
 
     /// How many files the panel holds.
@@ -614,12 +629,16 @@ fn review_view(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
         Some(r) if r.files.is_empty() => centred(k, scope_words(scope).1),
         Some(_) => {
             let (get, get_mut) = (tab.id.clone(), tab.id.clone());
-            DiffView::new(move |s: &Comet| &s.panel.reviews[&get].diff, move |s: &mut Comet| &mut s.panel.reviews.get_mut(&get_mut).expect("a review that showed").diff)
+            let mut view = DiffView::new(move |s: &Comet| &s.panel.reviews[&get].diff, move |s: &mut Comet| &mut s.panel.reviews.get_mut(&get_mut).expect("a review that showed").diff)
                 .key(format!("review-{}", tab.id))
                 .file_header(file_header(tab.id.clone(), k.dark))
+                .annotation(comments::annotation(tab.id.clone(), k.dark))
                 .syntax_theme(crate::theme::code_colors(k.dark))
-                .code_font(crate::theme::mono(12.0))
-                .build(s, crate::theme::review_kit(k.dark))
+                .code_font(crate::theme::mono(12.0));
+            if let Some(f) = comments::on_comment(s, &tab.id) {
+                view = view.on_comment(f);
+            }
+            view.build(s, crate::theme::review_kit(k.dark))
                 .grow(1.0)
                 .min_h(0.0)
         }
