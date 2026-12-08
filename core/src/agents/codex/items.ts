@@ -49,6 +49,11 @@ export function threadItems(dir: string, item: CodexItem, done: boolean, at?: nu
       const search = webSearch(item)
       return [tool({ type: "tool", id: item.id, name: "WebSearch", summary: search.summary, ...finished(done, false) }, "web", search.done)]
     }
+    case "imageView": {
+      // Codex looked at an image, and the step names its file, as a read does.
+      const file = relativeTo(dir, item.path)
+      return [tool({ type: "tool", id: item.id, name: "Read", summary: file, file, ...finished(done, false) }, "read", `Read ${file}`)]
+    }
     case "contextCompaction":
       return [{ type: "compaction", id: item.id, status: done ? "done" : "running" }]
     case "collabAgentToolCall":

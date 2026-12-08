@@ -108,6 +108,11 @@ test("labels a web search by what it did: searched, opened a page or found words
   expect(unfinishedItems(DIR, search({ type: "findInPage", url: "https://bun.sh/blog", pattern: "1.4" }), "failed")[0]).toMatchObject({ label: "Did not finish searching https://bun.sh/blog for 1.4" })
 })
 
+test("shows an image Codex looked at as a read of its file", () => {
+  expect(threadItems(DIR, { type: "imageView", id: "i1", path: "/p/shots/home.png" }, true)).toEqual([{ type: "tool", id: "i1", name: "Read", summary: "shots/home.png", file: "shots/home.png", result: { output: "", isError: false }, kind: "read", label: "Read shots/home.png" }])
+  expect(threadItems(DIR, { type: "imageView", id: "i1", path: "/tmp/a.png" }, false)[0]).not.toHaveProperty("result")
+})
+
 test("shows an image Codex generates by its prompt, with where Codex saved it or why it failed", () => {
   const image = { type: "imageGeneration", id: "ig_1", status: "generating", revisedPrompt: "A red fox in snow\nWatercolor", failure: null } as const
   expect(threadItems(DIR, image, false)).toEqual([{ type: "tool", id: "ig_1", name: "ImageGeneration", summary: "A red fox in snow", kind: "other", label: "Generated an image: A red fox in snow" }])

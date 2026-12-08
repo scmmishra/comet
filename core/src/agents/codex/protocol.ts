@@ -78,6 +78,8 @@ export type CodexItem = { readonly startedAtMs?: number | null; readonly complet
     }
   | { readonly type: "webSearch"; readonly id: string; readonly query: string; readonly action?: WebSearchAction | null }
   | { readonly type: "contextCompaction"; readonly id: string }
+  /** An image Codex looked at, by its path. */
+  | { readonly type: "imageView"; readonly id: string; readonly path: string }
   | {
       readonly type: "collabAgentToolCall"
       readonly id: string
