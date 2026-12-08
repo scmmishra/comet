@@ -3,7 +3,7 @@ import type { PermissionAnswer, RunSettings, ThreadEvent, ThreadItem } from "@co
 import { until } from "../../test-support"
 import type { SessionOptions } from "../agent"
 import { RpcError } from "../json-rpc"
-import { REQUEST_TOO_LARGE } from "./history"
+import { ENCRYPTED_HISTORY, REQUEST_TOO_LARGE } from "./history"
 import { fakeAppServer, MODELS } from "./test-app-server"
 import { ModelCatalog } from "./models"
 import { AppServer } from "./server"
@@ -513,6 +513,17 @@ test.each([
   s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("failed", { error }) })
   await until(() => !s.session.busy)
   expect(s.last("error")?.message).toBe(shown)
+})
+
+test.each(["message", "additionalDetails"])("a turn whose encrypted history Codex could not read, as its %s says, asks for a new thread and leaves out the provider's answer", async (field) => {
+  const s = setup()
+  await started(s)
+  // The answer the provider gives, which T3 Code's tests take from Codex. It carries headers.
+  const answer = JSON.stringify({ error: { type: "invalid_request_error", code: "invalid_encrypted_content", message: "Encrypted content could not be decrypted or parsed." }, headers: { "x-codex-turn-state": "secret" }, status: 400 })
+  const error = field === "message" ? { message: answer } : { message: "Codex could not finish the turn.", additionalDetails: answer }
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("failed", { error }) })
+  await until(() => !s.session.busy)
+  expect(s.last("error")?.message).toBe(ENCRYPTED_HISTORY)
 })
 
 test("a turn that failed on a request too large reads as one sentence, not the provider's HTML page", async () => {

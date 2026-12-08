@@ -41,14 +41,35 @@ const REQUEST_TOO_LARGE_REASON = /\b(?:Request Entity|Payload|Content) Too Large
 export const REQUEST_TOO_LARGE = "The request was too large for the provider. Start a new thread, or remove large attachments."
 
 /**
+ * What a turn reads as when the provider could not read the thread's encrypted history, after T3 Code, which
+ * names a change of account or workspace as a cause. Sending again fails the same way, and Comet has no copy
+ * of the history to start over from.
+ */
+export const ENCRYPTED_HISTORY = "Codex could not read this thread's encrypted history. Start a new thread to go on."
+/** The provider's code for that failure. Codex passes on the provider's answer as JSON. */
+const ENCRYPTED_HISTORY_CODE = "invalid_encrypted_content"
+
+/**
  * Why the turn failed: the details Codex adds when it has them, else its short message, after T3 Code. A
- * request too large reads as one sentence, in place of the provider's page.
+ * request too large and history the provider could not read each read as one sentence, in place of the
+ * provider's answer.
  */
 export function turnError(turn: CodexTurn): ThreadItem {
   const short = turn.error?.message ?? "Codex could not finish the turn."
   const message = turn.error?.additionalDetails?.trim() || short
-  const tooLarge = [short, message].some((text) => REQUEST_TOO_LARGE_STATUS.test(text) || REQUEST_TOO_LARGE_REASON.test(text))
-  return { type: "error", id: `error:${turn.id}`, message: tooLarge ? REQUEST_TOO_LARGE : message }
+  const texts = [short, message]
+  const tooLarge = texts.some((text) => REQUEST_TOO_LARGE_STATUS.test(text) || REQUEST_TOO_LARGE_REASON.test(text))
+  const unreadable = texts.some((text) => providerCode(text) === ENCRYPTED_HISTORY_CODE)
+  return { type: "error", id: `error:${turn.id}`, message: tooLarge ? REQUEST_TOO_LARGE : unreadable ? ENCRYPTED_HISTORY : message }
+}
+
+/** The code in a provider's answer that Codex passed on as JSON, such as `{"error":{"code":"…"}}`. */
+function providerCode(text: string): unknown {
+  try {
+    return JSON.parse(text)?.error?.code
+  } catch {
+    return undefined
+  }
 }
 
 /** A user message. The turn it opened gives its time. A message steered into the turn has its own time, when Codex recorded it. */
