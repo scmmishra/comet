@@ -1,4 +1,5 @@
 import { errorMessage } from "../../errors"
+import { RpcError } from "../json-rpc"
 import { AcpConnection, StartTimeout, type ConnectOptions } from "../acp/connection"
 import { choices, modelOption } from "../acp/config-options"
 import { CANCELLED } from "../acp/permissions"
@@ -12,6 +13,17 @@ import { signInLink } from "./sign-in-link"
 const SIGN_IN_TIMEOUT_MS = 5 * 60_000
 /** What Google answers for an account whose plan does not include Antigravity. */
 const SUBSCRIPTION_REQUIRED = "SUBSCRIPTION_REQUIRED"
+/** What Google answers when the user does not approve the sign-in, as T3 Code matches it. */
+const DENIED = /access_denied|denied access|cancelled/i
+/** JSON-RPC's code for an internal error, which agy answers when it signed in but could not open a session. */
+const INTERNAL_ERROR = -32603
+/**
+ * How long the sign-in waits for Google's link before it hints at the network, as in T3 Code. A sign-in
+ * that already holds an account opens its session sooner.
+ */
+const HINT_MS = 30_000
+const STILL_WAITING = "Still waiting for Google after 30 seconds. Check this Mac's network connection."
+const NO_MODELS = "Antigravity signed you in, but could not load your account's models. Start sign-in again."
 
 /** A new session's setup with the modes ACP lists, which only the sign-in reads. */
 type ListedModes = SessionSetup & { readonly modes?: { readonly availableModes?: readonly { readonly id: string }[] } | null }
@@ -27,9 +39,12 @@ export interface SignInOptions {
   readonly learn: (options: readonly ConfigOption[], opened: boolean) => void
   /** The modes the signed-in session listed, by the agent's ids. */
   readonly learnModes: (modes: readonly string[]) => void
+  /** Says what the user may do while the sign-in still waits for Google. */
+  readonly hint: (message: string) => void
   /** Aborts when the user stops the sign-in. */
   readonly signal: AbortSignal
   readonly timeoutMs?: number
+  readonly hintMs?: number
 }
 
 /**
@@ -43,6 +58,7 @@ export async function signInWithGoogle(process: Process, options: SignInOptions)
   let opened = false
   let sessionId: string | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
+  const hint = setTimeout(() => options.hint(STILL_WAITING), options.hintMs ?? HINT_MS)
   const signedIn = (async () => {
     const connection = await AcpConnection.open(
       process,
@@ -55,12 +71,16 @@ export async function signInWithGoogle(process: Process, options: SignInOptions)
           const link = signInLink(line)
           if (!link || opened) return
           opened = true
+          clearTimeout(hint)
           options.open(link)
         },
       },
       options.connect,
     )
-    const setup: ListedModes = await connection.newSession({ cwd: options.cwd, mcpServers: [] })
+    const setup: ListedModes = await connection.newSession({ cwd: options.cwd, mcpServers: [] }).catch((error: unknown) => {
+      throw error instanceof RpcError && error.code === INTERNAL_ERROR && !error.message.includes(SUBSCRIPTION_REQUIRED) ? new Error(NO_MODELS) : error
+    })
+    clearTimeout(hint)
     sessionId = setup.sessionId
     options.learn(setup.configOptions ?? [], true)
     const modes = setup.modes?.availableModes
@@ -77,9 +97,11 @@ export async function signInWithGoogle(process: Process, options: SignInOptions)
   } catch (error) {
     if (error instanceof StartTimeout) throw new Error(`${error.message} Start sign-in again.`)
     const message = errorMessage(error)
-    throw message.includes(SUBSCRIPTION_REQUIRED) ? new Error("This Google account has no plan that includes Antigravity.") : error
+    if (message.includes(SUBSCRIPTION_REQUIRED)) throw new Error("This Google account has no plan that includes Antigravity.")
+    throw error instanceof RpcError && DENIED.test(error.message) ? new Error("Google sign-in was not approved. Start sign-in again.") : error
   } finally {
     clearTimeout(timer)
+    clearTimeout(hint)
     process.close()
     // The sign-in's session is no thread, so nothing of it is kept.
     const session = sessionId

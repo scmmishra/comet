@@ -111,7 +111,8 @@ pub fn setup_hint(agent: &AgentInfo) -> Option<String> {
     match agent.state {
         AgentState::Installing => Some("Downloading and installing. This takes a minute or two.".to_owned()),
         AgentState::SigningIn if agent.sign_in_link.is_some() => Some("Finish signing in in your browser. If you closed the page, open it again.".to_owned()),
-        AgentState::SigningIn => Some("Opening the sign-in page in your browser…".to_owned()),
+        // The core may hint at what holds the sign-in up before the page opens.
+        AgentState::SigningIn => Some(agent.problem.clone().unwrap_or_else(|| "Opening the sign-in page in your browser…".to_owned())),
         _ => agent.problem.clone(),
     }
 }
@@ -173,6 +174,16 @@ mod tests {
         assert_eq!(state_sentence(&agent), "Codex is not signed in");
         agent.state = AgentState::Ready;
         assert_eq!(status_line(&agent), "Ready");
+    }
+
+    #[test]
+    fn a_sign_in_says_what_the_core_hints_until_the_page_opens() {
+        let mut agent = AgentInfo { id: "antigravity".into(), name: "Antigravity".into(), state: AgentState::SigningIn, problem: None, version: None, account: None, models: vec![], features: vec![], usage: None, sign_in_link: None };
+        assert_eq!(setup_hint(&agent).as_deref(), Some("Opening the sign-in page in your browser…"));
+        agent.problem = Some("Still waiting for Google after 30 seconds. Check this Mac's network connection.".into());
+        assert_eq!(setup_hint(&agent), agent.problem);
+        agent.sign_in_link = Some("https://accounts.google.com/".into());
+        assert_eq!(setup_hint(&agent).as_deref(), Some("Finish signing in in your browser. If you closed the page, open it again."));
     }
 
     #[test]

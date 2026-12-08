@@ -75,7 +75,7 @@ export function antigravityAgent(host: AgentHost, options: AntigravityOptions = 
           host.publish({ signInLink: link })
         }
         const learnModes = (modes: readonly string[]) => host.publish({ models: models.learnModes(modes) })
-        await signInWithGoogle(signingIn, { connect: flavor.connect, cwd: signInFolder(), open, learn: flavor.learn, learnModes, signal })
+        await signInWithGoogle(signingIn, { connect: flavor.connect, cwd: signInFolder(), open, learn: flavor.learn, learnModes, hint: (problem) => host.publish({ problem }), signal })
       } finally {
         signingIn = undefined
       }

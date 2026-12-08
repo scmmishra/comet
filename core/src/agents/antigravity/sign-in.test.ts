@@ -15,7 +15,7 @@ const LINK = "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&response_
 const PRINTED = `COMET_ANTIGRAVITY_SIGN_IN ${LINK}`
 const CONNECT = { clientInfo: { name: "fake-client", version: "1.0.0" }, authMethod: "fake-auth" }
 /** What a sign-in that nobody watches is given. */
-const OPTIONS = { connect: CONNECT, cwd: "/tmp", open: () => {}, learn: () => {}, learnModes: () => {}, signal: new AbortController().signal }
+const OPTIONS = { connect: CONNECT, cwd: "/tmp", open: () => {}, learn: () => {}, learnModes: () => {}, hint: () => {}, signal: new AbortController().signal }
 
 test("reads Google's sign-in link back to this Mac, and refuses any other", () => {
   expect(signInLink(PRINTED)).toBe(LINK)
@@ -59,7 +59,7 @@ test("opens the link the agent prints once, and is done when a session opens", a
     opened.push(link)
     linkOpened.resolve()
   }
-  await signInWithGoogle(agent.process, { connect: CONNECT, cwd: "/tmp/sign-in", open, learn: (options, fresh) => void learned.push([options, fresh]), learnModes: () => {}, signal: new AbortController().signal })
+  await signInWithGoogle(agent.process, { connect: CONNECT, cwd: "/tmp/sign-in", open, learn: (options, fresh) => void learned.push([options, fresh]), learnModes: () => {}, hint: () => {}, signal: new AbortController().signal })
   expect(opened).toEqual([LINK])
   expect(agent.sent("authenticate")).toEqual([{ methodId: "fake-auth" }])
   expect(agent.sent("session/new")).toEqual([{ cwd: "/tmp/sign-in", mcpServers: [] }])
@@ -122,6 +122,34 @@ test("says so when the account has no plan, and gives up after the timeout", asy
   const waiting = fakeAcpAgent({ authenticate: () => new Promise(() => {}) })
   await expect(signInWithGoogle(waiting.process, { ...options, timeoutMs: 20 })).rejects.toThrow("Google sign-in timed out. Start sign-in again.")
   expect(await waiting.process.exited).toBe(1)
+})
+
+test("says plainly when Google was not approved, and when the account's models did not load", async () => {
+  const denied = fakeAcpAgent({ authenticate: () => Promise.reject({ code: -32603, message: "OAuth error: access_denied" }) })
+  await expect(signInWithGoogle(denied.process, OPTIONS)).rejects.toThrow("Google sign-in was not approved. Start sign-in again.")
+  const noModels = fakeAcpAgent({ "session/new": () => Promise.reject({ code: -32603, message: "internal error" }) })
+  await expect(signInWithGoogle(noModels.process, OPTIONS)).rejects.toThrow("Antigravity signed you in, but could not load your account's models. Start sign-in again.")
+})
+
+test("hints that it still waits for Google until the agent prints the link", async () => {
+  const hints: string[] = []
+  const linked = Promise.withResolvers<void>()
+  const agent = fakeAcpAgent({
+    authenticate: async () => {
+      await until(() => hints.length === 1)
+      agent.printError(PRINTED)
+      await linked.promise
+      return {}
+    },
+  })
+  const open = () => linked.resolve()
+  await signInWithGoogle(agent.process, { ...OPTIONS, open, hint: (message) => void hints.push(message), hintMs: 0 })
+  expect(hints).toEqual(["Still waiting for Google after 30 seconds. Check this Mac's network connection."])
+  // Once the link opened, the hint is not given again.
+  const quick = fakeAcpAgent()
+  const none: string[] = []
+  await signInWithGoogle(quick.process, { ...OPTIONS, hint: (message) => void none.push(message) })
+  expect(none).toEqual([])
 })
 
 test("says to start sign-in again when the agent does not answer as it starts", async () => {
