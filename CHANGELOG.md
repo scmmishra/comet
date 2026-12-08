@@ -9,6 +9,35 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - An Antigravity command that exits with an error code reads as failed.
 - An Antigravity tab whose model Google has retired runs the default model instead of failing.
 - Antigravity reads your global rules, skills and MCP servers from `~/.gemini`, as your own `agy` does.
+- Comet runs the `agy` on your PATH when it is new enough, and its own install otherwise.
+- An Antigravity quota error shows when its quota resets, however Google words the error.
+- Stopping an Antigravity turn ends its open tool calls as stopped. An Antigravity that cancels a turn as it shuts down fails the turn with its error.
+- An Antigravity error shows the reason it gives beyond its first line.
+- A tab shows the mode Antigravity switches to by itself, and keeps it.
+- A Claude `/loop` or scheduled job keeps Claude Code running past 20 idle minutes.
+- A Claude Code that fails before it starts no longer leaves the thread on a conversation that does not exist.
+- A subagent's own notices no longer name the next turn Claude starts by itself.
+- A skill with an argument hint Comet cannot read no longer hides the `/` list.
+- Codex hooks' warnings show in the thread.
+- Codex subagents unload once their work ends after the tab closes.
+
+### Threads and Git
+
+- A fork made right after a rewind leaves out the messages the rewind removed.
+- A rewind clears the context ring until the next turn.
+- Restore branch waits until no tab in the checkout is working.
+
+### The app
+
+- Comet uses a newer Rune:
+  - Clicking Send keeps a word the input method is still composing.
+  - Emoji & Symbols and dictation reach the composer.
+  - Auto theme follows macOS again, and menus and tooltips follow Comet's theme.
+  - A thread keeps its layout when you switch tabs back to it.
+  - Frames recover after sleep, and Comet reserves less GPU memory.
+  - Spinners draw at the display's full rate, up to 120 times a second.
+- The terminal's find bar is rune-kit's. Its buttons keep the field focused, and "No matches" shows in red.
+- Inline code in a reply has more room on each side.
 
 ## 0.4.0
 
