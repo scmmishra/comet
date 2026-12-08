@@ -150,7 +150,6 @@ impl Comet {
 
     /// The tab's comments as the agent reads them, taken out of Review to go with the message being sent.
     /// None without any.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the composer's submit calls it once it is wired"))]
     pub fn take_review_comments(&mut self, tab: &str) -> Option<String> {
         let message = self.panel.comments.message(tab)?;
         if let Some(t) = self.panel.comments.tabs.get_mut(tab) {
@@ -256,7 +255,7 @@ fn draft(tab: &str, c: &Comment, edit: &TextEdit, k: &Kit) -> El {
 
 #[cfg(test)]
 mod tests {
-    use crate::keyboard::tests::{get, message, press, settle, type_words, window};
+    use crate::keyboard::tests::{get, message, press, sent, settle, type_words, window};
     use rune::{Key, Runtime};
     use crate::shell::Comet;
     use crate::diff_view::{LineRange, LineRef, Side};
@@ -313,13 +312,25 @@ mod tests {
         assert!(shows_text(&rt, "Name it better"), "the comment shows under its line");
         assert_eq!(rt.presented_focus_key(), Some(crate::keyboard::COMPOSER), "the keyboard goes back to the composer");
         assert!(rt.state.panel.comments.count("t") == 1);
-        let mut sent = None;
-        rt.update(|s, _| sent = s.take_review_comments("t"));
-        let sent = sent.expect("the comment goes with the message");
-        assert_eq!(sent, "Comment on `src/a.rs`, line 2:\n```diff\n+two\n```\nName it better");
-        assert!(rt.state.take_review_comments("t").is_none(), "a comment goes once");
-        settle(&mut rt);
+        type_words(&mut rt, "Then ship");
+        press(&mut rt, Key::Enter);
+        let sends = sent(&rt, "session.send");
+        assert_eq!(sends.len(), 1);
+        assert_eq!(sends[0]["text"], "Comment on `src/a.rs`, line 2:\n```diff\n+two\n```\nName it better\n\nThen ship");
+        assert_eq!(rt.state.panel.comments.count("t"), 0, "a comment goes once");
         assert!(!shows_text(&rt, "Name it better"), "a comment that went leaves Review");
+    }
+
+    #[test]
+    fn comments_go_without_words_typed() {
+        let mut rt = review();
+        comment_on(&mut rt, "added line 2: two");
+        type_words(&mut rt, "Name it better");
+        press(&mut rt, Key::Enter);
+        press(&mut rt, Key::Enter);
+        let sends = sent(&rt, "session.send");
+        assert_eq!(sends.len(), 1);
+        assert_eq!(sends[0]["text"], "Comment on `src/a.rs`, line 2:\n```diff\n+two\n```\nName it better");
     }
 
     #[test]

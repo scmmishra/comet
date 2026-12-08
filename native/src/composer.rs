@@ -323,6 +323,11 @@ impl Comet {
         if let Err(reason) = crate::attachments::check_total(self.drafts.attached(&tab).iter().map(|a| &a.image)) {
             return self.toasts.show(reason, true);
         }
+        let text = match self.take_review_comments(&tab) {
+            Some(comments) if text.is_empty() => comments,
+            Some(comments) => format!("{comments}\n\n{text}"),
+            None => text,
+        };
         let attached = self.drafts.images.remove(&tab).unwrap_or_default();
         if text.is_empty() && attached.is_empty() {
             return;
