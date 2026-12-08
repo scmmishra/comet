@@ -231,3 +231,10 @@ export interface BackgroundTerminals {
   readonly data: readonly { readonly processId: string }[]
   readonly nextCursor: string | null
 }
+
+/** The whole plan of a turn, as `turn/plan/updated` sends it each time it changes. */
+export interface PlanUpdate {
+  readonly turnId: string
+  readonly explanation?: string | null
+  readonly plan: readonly { readonly step: string; readonly status: "pending" | "inProgress" | "completed" }[]
+}

@@ -7,10 +7,10 @@ import { Stop } from "../stopping"
 import { conversationLost, errorItem, forcedStop, userItem } from "../turn-items"
 import { turnError, turnResult } from "./history"
 import { userInput } from "./input"
-import { changedPaths, mayStayOpen, threadItems, unfinishedItems } from "./items"
+import { changedPaths, mayStayOpen, planStep, threadItems, unfinishedItems } from "./items"
 import { modelName, turnModel, type ModelCatalog } from "./models"
 import { acceptsPrompts, runPolicy, threadPolicy } from "./permissions"
-import type { BackgroundTerminals, CodexConfig, CodexConfigRead, CodexItem, CodexModel, CodexTurn, HookCompleted, HookEntry, McpStartup, ReasoningSummary, ThreadStatus, TokenUsage, TurnError } from "./protocol"
+import type { BackgroundTerminals, CodexConfig, CodexConfigRead, CodexItem, CodexModel, CodexTurn, HookCompleted, HookEntry, McpStartup, PlanUpdate, ReasoningSummary, ThreadStatus, TokenUsage, TurnError } from "./protocol"
 import { asksApproval, readRequest, type CodexRequest } from "./requests"
 import { INVALID_REQUEST, type AppServer, type ThreadOwner, type ThreadParams } from "./server"
 
@@ -348,6 +348,8 @@ export class CodexSession implements AgentSession, ThreadOwner {
         return this.item(params.item as CodexItem, method === "item/completed")
       case "item/agentMessage/delta":
         return this.emit({ kind: "text.delta", id: String(params.itemId), delta: String(params.delta) })
+      case "turn/plan/updated":
+        return this.emit({ kind: "item", item: planStep(params as ThreadParams & PlanUpdate) })
       case "thread/tokenUsage/updated":
         return this.context(params.tokenUsage as TokenUsage)
       case "error":

@@ -3,9 +3,9 @@ import { SERVER_NAME } from "../../tools/mcp"
 import { cometToolLabel, cometToolSummary } from "../../tools/rows"
 import { visualItem } from "../../visuals/show"
 import { firstLine, textStart } from "../../text"
-import { commandLabel, cutOutput, editStep, relativeTo, thought, tool, unfinishedResult } from "../steps"
+import { commandLabel, cutOutput, editStep, PLAN_UPDATED, relativeTo, thought, tool, unfinishedResult } from "../steps"
 import { fileEdits } from "./diff"
-import type { CodexItem, CodexTurn, FileUpdate } from "./protocol"
+import type { CodexItem, CodexTurn, FileUpdate, PlanUpdate } from "./protocol"
 import { shellScript } from "./shell"
 
 /** A tool call's arguments beyond this many characters are cut in its summary. */
@@ -101,6 +101,21 @@ function fileItem(dir: string, id: string, change: FileUpdate, isError: boolean 
 
 /** The paths a patch changes, relative to the project, for the request that asks to apply it. */
 export const changedPaths = (dir: string, changes: readonly { readonly path: string }[]) => changes.map((change) => relativeTo(dir, change.path))
+
+/** How each status of a plan's step reads in the step's output. */
+const PLAN_MARKS: Record<PlanUpdate["plan"][number]["status"], string> = { completed: "[x]", inProgress: "[>]", pending: "[ ]" }
+
+/**
+ * Codex's plan as a step. Codex's plan tool makes no item, and each update sends the whole plan, so one
+ * step per turn shows the latest. Its output lists each step with its status, and its summary names the
+ * step in progress.
+ */
+export function planStep(update: PlanUpdate): ToolItem {
+  const steps = update.plan.map(({ step, status }) => `${PLAN_MARKS[status] ?? PLAN_MARKS.pending} ${step}`).join("\n")
+  const output = [update.explanation?.trim(), steps].filter(Boolean).join("\n\n")
+  const current = update.plan.find((step) => step.status === "inProgress") ?? update.plan.find((step) => step.status === "pending")
+  return tool({ type: "tool", id: `plan:${update.turnId}`, name: "UpdatePlan", summary: current?.step ?? "", result: { output, isError: false } }, "other", PLAN_UPDATED)
+}
 
 /** A result with no output, for a call whose output Comet does not show. A call still running has none. */
 const finished = (done: boolean, isError: boolean) => (done ? { result: { output: "", isError } } : {})

@@ -1941,3 +1941,14 @@ test("Stop ends the terminals the stopped turn and its agents opened, and leaves
   expect(commandResults(s, "new")).toEqual([expect.objectContaining({ result: expect.objectContaining({ stopped: true }) })])
   expect(commandResults(s, "old")).toEqual([])
 })
+
+test("shows Codex's plan as one step per turn, with each step and its status as its output", async () => {
+  const s = setup()
+  await started(s)
+  s.codex.notify("turn/plan/updated", { threadId: THREAD, turnId: TURN, explanation: null, plan: [{ step: "Read the code", status: "inProgress" }, { step: "Fix the bug", status: "pending" }] })
+  s.codex.notify("turn/plan/updated", { threadId: THREAD, turnId: TURN, explanation: "Found it.", plan: [{ step: "Read the code", status: "completed" }, { step: "Fix the bug", status: "inProgress" }] })
+  await until(() => s.items().filter((item) => item.type === "tool").length === 2)
+  const plans = s.items().filter((item) => item.type === "tool")
+  expect(plans.map((plan) => plan.id)).toEqual([`plan:${TURN}`, `plan:${TURN}`])
+  expect(plans[1]).toEqual({ type: "tool", id: `plan:${TURN}`, name: "UpdatePlan", summary: "Fix the bug", kind: "other", label: "Updated the plan", result: { output: "Found it.\n\n[x] Read the code\n[>] Fix the bug", isError: false } })
+})
