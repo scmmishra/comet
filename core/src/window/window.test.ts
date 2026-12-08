@@ -454,6 +454,19 @@ test("forks a thread under the tab's name, from a message when given, and answer
   expect(replies[0]).toEqual({ type: "thread.forked", tabId: "a", agent: "claude", threadId: "c1-fork", title: "Fix the login form (fork)" })
 })
 
+test("a fork of a thread rewound before its agent resumes it leaves out the rewound messages", async () => {
+  const project = tempFolder("agents")
+  const { window, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude", rewind: { at: "a1", from: "u2" } } }, recent: [] })
+  claude.history = [
+    { type: "user", id: "u1", text: "Keep" },
+    { type: "text", id: "a1", text: "Kept", done: true },
+    { type: "user", id: "u2", text: "Rewound" },
+    { type: "user", id: "u3", text: "Rewound too" },
+  ]
+  await ask(window, { type: "thread.fork", tabId: "a" })
+  expect(claude.calls).toEqual(["fork c1 u1"])
+})
+
 test("deletes a thread through its agent, and starts the tab afresh", async () => {
   const project = tempFolder("agents")
   const { window, sent, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })

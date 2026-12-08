@@ -71,9 +71,23 @@ export class Threads {
     const { agent, project, sessionId } = this.started(tabId)
     requireFeature(agent, "fork", "fork a thread")
     const title = `${this.store.tab(tabId).title} (fork)`
-    const threadId = await agent.threads.fork!(project, sessionId, { title, ...(messageId ? { messageId } : {}) })
+    const upTo = messageId ?? (await this.lastKept(tabId))
+    const threadId = await agent.threads.fork!(project, sessionId, { title, ...(upTo ? { messageId: upTo } : {}) })
     this.listsStale(project)
     reply({ type: "thread.forked", tabId, agent: agent.id, threadId, title })
+  }
+
+  /**
+   * The user's last message before a rewind that waits for the next turn. The transcript still holds the
+   * rewound messages, so a copy of the whole thread would bring them back. Undefined with no such rewind.
+   */
+  private async lastKept(tabId: string) {
+    const { rewind } = this.store.thread(tabId)
+    if (!rewind) return undefined
+    const { agent, project, sessionId } = this.started(tabId)
+    const items = await agent.threads.history(project, sessionId)
+    const cut = items.findIndex((item) => item.id === rewind.from)
+    return cut < 0 ? undefined : items.slice(0, cut).findLast((item) => item.type === "user")?.id
   }
 
   /**
