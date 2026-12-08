@@ -504,12 +504,31 @@ test("an open command stays running when Codex cannot list the terminals, and se
   expect(commandResults(s, "open")).toEqual([expect.objectContaining({ result: { output: "The tool call did not finish.", isError: true }, label: "Failed sleep" })])
 })
 
+test.each([
+  ["the details Codex adds", { message: "stream disconnected before completion", additionalDetails: " The model provider closed the connection: upstream timed out. " }, "The model provider closed the connection: upstream timed out."],
+  ["the short message when Codex adds blank details", { message: "stream disconnected before completion", additionalDetails: " " }, "stream disconnected before completion"],
+])("a failed turn shows %s", async (_, error, shown) => {
+  const s = setup()
+  await started(s)
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("failed", { error }) })
+  await until(() => !s.session.busy)
+  expect(s.last("error")?.message).toBe(shown)
+})
+
 test("a turn that failed on a request too large reads as one sentence, not the provider's HTML page", async () => {
   const s = setup()
   await started(s)
   const message =
     "unexpected status 413 Payload Too Large: <html><head><title>413 Request Entity Too Large</title></head><body><center><h1>413 Request Entity Too Large</h1></center><hr><center>nginx</center></body></html>, url: http://127.0.0.1:18413/v1/responses"
   s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("failed", { error: { message } }) })
+  await until(() => !s.session.busy)
+  expect(s.last("error")?.message).toBe(REQUEST_TOO_LARGE)
+})
+
+test("a turn that failed on a request too large reads as one sentence when only Codex's short message says so", async () => {
+  const s = setup()
+  await started(s)
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("failed", { error: { message: "unexpected status 413 Payload Too Large", additionalDetails: "<html><body>nginx</body></html>" } }) })
   await until(() => !s.session.busy)
   expect(s.last("error")?.message).toBe(REQUEST_TOO_LARGE)
 })
