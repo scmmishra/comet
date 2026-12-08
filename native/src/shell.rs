@@ -122,6 +122,7 @@ pub struct Comet {
     pub tab_bar: crate::tab_bar::TabBar,
     pub tab_numbers: crate::tab_numbers::TabNumbers,
     pub session_menu: crate::session_menu::SessionMenu,
+    pub lineage: crate::lineage::Lineage,
     pub new_menu: crate::new_menu::NewMenu,
     pub rewind: crate::rewind::Rewind,
     pub branch_notices: crate::branch_notice::BranchNotices,
@@ -694,6 +695,7 @@ fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window:
         .items_center()
         // Without room for the rail, the project's cards fold into a chip.
         .children(width.filter(|w| !crate::cards::Lane::rail(*w)).map(|_| crate::cards::space_chip(s, tab, k, layer)))
+        .children(crate::lineage::menu(s, tab, k, layer))
         .children(crate::extensions::button(s, tab, k, layer))
         .children(s.threads.get(&tab.id).and_then(|t| t.context.as_ref()).map(|reading| crate::meters::context_ring(reading, k)));
     // The header keeps its last 48 points for the panel toggle, which sits over the corner. While the pane

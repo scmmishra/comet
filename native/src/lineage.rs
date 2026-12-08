@@ -1,17 +1,30 @@
-//! Where a tab's thread came from, after T3 Code. The core keeps the thread each fork was copied from, and
-//! sends it with the thread. Its name comes from the project's thread list, which the tab in front reads.
+//! Where a tab's thread came from and what came from it, after T3 Code: the thread it was forked from, its forks,
+//! and the subagents it started. The core keeps the thread each fork was copied from, and sends it with the
+//! thread and the thread list. Names come from the project's thread list, which the tab in front reads.
 
 use crate::protocol::{TabInfo, ThreadSummary};
 use crate::shell::Comet;
 use rune::{El, icon, row, text};
-use rune_kit::{Kit, Link, LinkVariant};
+use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Link, LinkVariant, Menu, MenuItem, Placement};
 use rune_theme_opencode::icons as ic;
+
+#[derive(Default)]
+pub struct Lineage {
+    /// Whether the active tab's lineage menu is open.
+    open: bool,
+}
 
 impl Comet {
     /// The thread a tab's thread was forked from: its id, and its entry when the project's thread list holds it.
     pub fn fork_source(&self, tab: &TabInfo) -> Option<(&str, Option<&ThreadSummary>)> {
         let id = self.threads.get(&tab.id)?.forked_from.as_deref()?;
         Some((id, self.listed(tab).into_iter().find(|thread| thread.id == id)))
+    }
+
+    /// The listed forks of a tab's thread.
+    fn forks_of(&self, tab: &TabInfo) -> Vec<&ThreadSummary> {
+        let Some(id) = self.threads.get(&tab.id).and_then(|thread| thread.session_id.as_deref()) else { return Vec::new() };
+        self.listed(tab).into_iter().filter(|thread| thread.forked_from.as_deref() == Some(id)).collect()
     }
 
     /// The project's listed threads on the tab's agent. A fork runs on the agent of the thread it came from.
@@ -56,6 +69,60 @@ pub fn forked_line(s: &Comet, tab: &TabInfo, k: &Kit) -> Option<El> {
 pub fn source_link(s: &Comet, tab: &TabInfo, k: &Kit) -> Option<El> {
     let (_, Some(thread)) = s.fork_source(tab)? else { return None };
     Some(row().key("fork-source").min_w(0.0).shrink().gap(7.0).items_center().child(open_link(thread, "fork-source-link", k)).child(text("/").font(crate::theme::text(13.0)).color(k.c.text_faint)))
+}
+
+/// A menu item that opens a listed thread.
+fn open_item(thread: &ThreadSummary) -> MenuItem {
+    let open = thread.clone();
+    MenuItem::new(thread.title.clone()).on_select(move |s: &mut Comet| {
+        s.lineage.open = false;
+        s.open_thread(&open);
+    })
+}
+
+/// The header's lineage menu: the thread's source, its forks, and its subagents, with how many run. None for a
+/// thread with none of them. A subagent opens nowhere, since the Subagents card shows what it did.
+pub fn menu(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
+    let thread = s.threads.get(&tab.id)?;
+    let source = s.fork_source(tab);
+    let forks = s.forks_of(tab);
+    if source.is_none() && forks.is_empty() && thread.subagents.is_empty() {
+        return None;
+    }
+    let running = thread.subagents.iter().filter(|subagent| subagent.status == "running").count();
+    let heading = if running > 0 { format!("Lineage · {running} running") } else { "Lineage".into() };
+    let trigger = IconButton::new(&ic::FORK)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Regular)
+        .label("Lineage")
+        .help(heading.clone())
+        .on_press(|s: &mut Comet| s.lineage.open = !s.lineage.open)
+        .build(k)
+        .key("lineage");
+    let mut menu = Menu::new("lineage-menu").trigger(trigger).open(s.lineage.open).placement(Placement::BottomEnd).min_width(240.0).max_width(360.0).on_close(|s: &mut Comet| s.lineage.open = false).group_label(heading);
+    if let Some((_, source)) = source {
+        menu = menu.group_label("Forked from");
+        menu = match source {
+            Some(thread) => menu.item(open_item(thread).icon(&ic::FORK)),
+            None => menu.item(MenuItem::new("Another thread").icon(&ic::FORK).on_select(|s: &mut Comet| s.lineage.open = false)),
+        };
+    }
+    if !forks.is_empty() {
+        menu = menu.group_label("Forks");
+        for fork in forks {
+            menu = menu.item(open_item(fork));
+        }
+    }
+    if !thread.subagents.is_empty() {
+        menu = menu.group_label("Subagents");
+        for subagent in &thread.subagents {
+            let item = MenuItem::new(crate::format::one_line(&subagent.description))
+                .lead(crate::agents::mark(subagent.agent.as_deref().unwrap_or(&tab.agent), 14.0, k))
+                .on_select(|s: &mut Comet| s.lineage.open = false);
+            menu = menu.item(if subagent.status == "running" { item.badge("Running") } else { item });
+        }
+    }
+    Some(menu.build(k, layer))
 }
 
 #[cfg(test)]
@@ -124,5 +191,38 @@ mod tests {
         hear(&mut rt, serde_json::json!({ "type": "session.history", "tabId": "a", "items": [] }));
         rt.frame(1.0);
         assert!(rt.find("forked-from").is_none(), "a thread that started over has no source");
+    }
+
+    #[test]
+    fn the_lineage_menu_lists_the_source_the_forks_and_the_subagents_and_opens_a_fork() {
+        let listed = serde_json::json!([
+            { "id": "s2", "agent": "claude", "title": "Try a server-side check", "updatedAt": 3.0, "project": "/code/web", "forkedFrom": "s1" },
+            { "id": "s1", "agent": "claude", "title": "Fix the login form (fork)", "updatedAt": 2.0, "project": "/code/web", "forkedFrom": "s0" },
+            { "id": "s0", "agent": "claude", "title": "Fix the login form", "updatedAt": 1.0, "project": "/code/web" },
+        ]);
+        let mut rt = forked(listed);
+        for subagent in [("a1", "Find every form", "running"), ("a2", "Read the docs", "completed")] {
+            hear(&mut rt, serde_json::json!({ "type": "session.event", "tabId": "a", "event": { "kind": "subagent", "subagent": { "id": subagent.0, "description": subagent.1, "status": subagent.2, "startedAt": 1.0, "toolUses": 0, "items": [] } } }));
+        }
+        rt.frame(1.0);
+        press(&mut rt, "lineage");
+        let shown = texts(&rt);
+        for words in ["Lineage · 1 running", "Forked from", "Forks", "Try a server-side check", "Subagents", "Find every form", "Read the docs", "Running"] {
+            assert!(shown.iter().any(|t| t == words), "{words:?} shows in {shown:?}");
+        }
+        let fork = rt.elements().into_iter().filter(|e| e.text.as_deref() == Some("Try a server-side check")).last().unwrap().rect;
+        rt.pointer_down(fork[0] + 4.0, fork[1] + fork[3] / 2.0);
+        rt.pointer_up(fork[0] + 4.0, fork[1] + fork[3] / 2.0);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.sent().iter().any(|m| m["type"] == "thread.resume" && m["threadId"] == "s2"), "the fork opens");
+    }
+
+    #[test]
+    fn a_thread_with_no_lineage_has_no_menu() {
+        let mut rt = forked(serde_json::json!([]));
+        assert!(rt.find("lineage").is_some(), "a fork has a source");
+        hear(&mut rt, serde_json::json!({ "type": "session.history", "tabId": "a", "items": [] }));
+        rt.frame(1.0);
+        assert!(rt.find("lineage").is_none());
     }
 }
