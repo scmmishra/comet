@@ -2,6 +2,7 @@ import type { CoreMessage, ThreadItem } from "@comet/protocol"
 import type { Agents } from "../agents/registry"
 import { errorMessage } from "../errors"
 import type { Send } from "../handlers"
+import { refSession, threadRef } from "./state"
 import type { Store } from "./store"
 import type { Turns } from "./turns"
 
@@ -42,13 +43,14 @@ export class Transcripts {
   }
 
   /**
-   * A tab's thread as the app takes it, with the context reading the core holds now. The app takes the ring
+   * A tab's thread as the app takes it, with the context reading the core holds now and the thread it was forked from. The app takes the ring
    * from this message, so a history without the reading would clear it. It is made after the transcript is
    * read, since a reading may arrive while a long transcript is read.
    */
   message(tabId: string, items: readonly ThreadItem[]): CoreMessage {
-    const { context } = this.store.thread(tabId)
-    return { type: "session.history", tabId, items, ...(context ? { context } : {}) }
+    const { context, sessionId } = this.store.thread(tabId)
+    const source = sessionId && this.store.saved.forks[threadRef(this.store.agentOf(tabId), sessionId)]
+    return { type: "session.history", tabId, items, ...(context ? { context } : {}), ...(source ? { forkedFrom: refSession(source) } : {}) }
   }
 
   /**

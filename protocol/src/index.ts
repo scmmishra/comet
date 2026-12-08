@@ -477,6 +477,8 @@ export interface ThreadSummary {
   readonly updatedAt: number
   /** The folder the thread runs in: the project's own, or the matching one in another checkout of its repo. */
   readonly project: string
+  /** The id of the thread this one was forked from, on the same agent. */
+  readonly forkedFrom?: string
 }
 
 /** A checkout of a project's repo. `path` is the folder in it that matches the project. */
@@ -1178,8 +1180,11 @@ export type CoreMessage =
   | { readonly type: "session.event"; readonly tabId: string; readonly event: ThreadEvent }
   /** A tab's thread as rows, sent after its history and whenever an event changes them. */
   | { readonly type: "session.rows"; readonly tabId: string; readonly rows: readonly ThreadRow[] }
-  /** A restored thread, read back from its agent's transcript in one message, so the app can tell it from live events. */
-  | { readonly type: "session.history"; readonly tabId: string; readonly items: readonly ThreadItem[]; readonly context?: ContextReading }
+  /**
+   * A restored thread, read back from its agent's transcript in one message, so the app can tell it from live events.
+   * `forkedFrom` is the id of the thread it was forked from, on the same agent.
+   */
+  | { readonly type: "session.history"; readonly tabId: string; readonly items: readonly ThreadItem[]; readonly context?: ContextReading; readonly forkedFrom?: string }
   /** Changes to a plugin's UI. With `reset`, they replace every node the app holds for the plugin. */
   | { readonly type: "plugin.ops"; readonly plugin: string; readonly ops: readonly UiOp[]; readonly reset?: boolean }
   /** What plugins show in a tab, sent whole on every change. */

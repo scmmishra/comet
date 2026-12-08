@@ -76,6 +76,7 @@ export const CORE_MESSAGES = [
     type: "session.history",
     tabId: "tab-1",
     context: { percent: 12, tokens: 24_000, maxTokens: 200_000 },
+    forkedFrom: "s0",
     items: [
       { type: "user", id: "u1", text: "Fix the login form", images: [{ mediaType: "image/png", data: "iVBORw==" }], at: 1_700_000_000_000, steered: true },
       { type: "thinking", id: "th1", text: "**Reading the form**", kind: "thought", label: "Reading the form" },
@@ -139,7 +140,7 @@ export const CORE_MESSAGES = [
     part: "threads",
     value: [
       { id: "s1", agent: "claude", title: "Fix the login form", branch: "login", pr: { number: 42, title: "Fix login", url: "https://github.com/me/web/pull/42" }, updatedAt: 1_700_000_000_000, project: "/Users/me/code/web" },
-      { id: "s2", agent: "codex", title: "Add tests", updatedAt: 1_699_000_000_000, project: "/Users/me/.comet/worktrees/web/add-tests" },
+      { id: "s2", agent: "codex", title: "Add tests", updatedAt: 1_699_000_000_000, project: "/Users/me/.comet/worktrees/web/add-tests", forkedFrom: "s0" },
     ],
   },
   {

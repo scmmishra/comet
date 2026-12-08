@@ -269,8 +269,9 @@ impl Comet {
             CoreMessage::WorktreeLosses { tab_id, losses } => self.worktree_checked(tab_id, losses),
             CoreMessage::WorktreeRemoved { tab_id } => result = self.close_tab(&tab_id),
             CoreMessage::TabMoved { tab_id, project } => self.tab_moved(&tab_id, project),
-            CoreMessage::SessionHistory { tab_id, items, context } => {
+            CoreMessage::SessionHistory { tab_id, items, context, forked_from } => {
                 self.changing_field(&tab_id, |s| s.threads.history(&tab_id, items, context));
+                self.threads.get_mut(&tab_id).forked_from = forked_from;
             }
             CoreMessage::SessionRows { tab_id, rows } => self.threads.rows(&tab_id, rows),
             CoreMessage::SessionEvent { tab_id, event } => {
@@ -682,6 +683,7 @@ fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window:
         .child(project_mark(s, &tab.project, k))
         .child(text(name).font(crate::theme::text(13.0)).color(k.c.text_muted))
         .child(text("/").font(crate::theme::text(13.0)).color(k.c.text_faint))
+        .children(crate::lineage::source_link(s, tab, k))
         .child(text(tab.title.clone()).font(crate::theme::medium(13.0)).color(k.c.text_base).truncate())
         .children(crate::session_menu::button(s, tab, k, layer));
     crate::rewind::dialog(s, &tab.id, k, layer);
@@ -867,7 +869,7 @@ mod tests {
         let mut rt = runtime(vec![tab("a", "/mcp")], "a");
         assert!(rt.find("project-switcher").is_some(), "a new tab can change its project");
         rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::ThreadSession { tab_id: "a".into(), session_id: Some("s1".into()), agent: Some("claude".into()) }), tx));
-        rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::SessionHistory { tab_id: "a".into(), items: vec![], context: None }), tx));
+        rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::SessionHistory { tab_id: "a".into(), items: vec![], context: None, forked_from: None }), tx));
         rt.frame(1.0);
         assert!(rt.find("project-switcher").is_none(), "a started thread keeps its project");
     }

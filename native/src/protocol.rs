@@ -497,6 +497,8 @@ pub struct ThreadSummary {
     pub updated_at: f64,
     /// The folder the thread runs in: the project's own, or the matching one in another checkout of its repo.
     pub project: String,
+    /// The id of the thread this one was forked from, on the same agent.
+    pub forked_from: Option<String>,
 }
 
 /// A checkout of a project's repo. `path` is the folder in it that matches the project.
@@ -994,6 +996,9 @@ pub enum CoreMessage {
         tab_id: String,
         items: Vec<ThreadItem>,
         context: Option<ContextReading>,
+        /// The id of the thread it was forked from, on the same agent.
+        #[serde(rename = "forkedFrom")]
+        forked_from: Option<String>,
     },
     /// A tab's thread as rows, sent after its history and whenever an event changes them.
     #[serde(rename = "session.rows")]
@@ -1353,6 +1358,15 @@ mod tests {
         assert_eq!(tabs.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Fix the login form", "New session"]);
         assert_eq!(tabs[0].project, "/Users/me/code/web");
         assert_eq!(active.as_deref(), Some("tab-2"));
+    }
+
+    #[test]
+    fn reads_the_thread_a_fork_came_from() {
+        let messages = core_messages();
+        let history = messages.iter().find_map(|m| if let CoreMessage::SessionHistory { forked_from, .. } = m { Some(forked_from) } else { None }).expect("a history fixture");
+        assert_eq!(history.as_deref(), Some("s0"));
+        let threads = messages.iter().find_map(|m| if let CoreMessage::Project { part, value, .. } = m { (part == "threads").then(|| serde_json::from_value::<Vec<ThreadSummary>>(value.clone()).unwrap()) } else { None }).expect("a threads fixture");
+        assert_eq!(threads.iter().map(|t| t.forked_from.as_deref()).collect::<Vec<_>>(), [None, Some("s0")]);
     }
 
     #[test]

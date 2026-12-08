@@ -129,11 +129,14 @@ pub fn thread(s: &Comet, tab: &str, dark: bool, lane: Option<Lane>) -> El {
     let key = format!("thread-{tab}");
     let at_tab = tab.to_owned();
     let mount_tab = tab.to_owned();
+    let k = theme::kit(dark);
+    // The core makes the rows and knows no thread's name, so the line that names a fork's source sits above them.
+    let forked = s.workspace.tab(tab).and_then(|info| crate::lineage::forked_line(s, info, k)).map(|line| in_lane(line.px(LANE_PADDING).pt(LANE_TOP), lane));
     let scroll = col().key(key.clone()).w_full().h_full().scroll(ScrollSpec { stick_bottom: true }).on_at_bottom(move |s: &mut Comet, at| s.threads.get_mut(&at_tab).away_from_end = !at)
         .drawn_rect_into(&thread.place.view)
         .on_mount(move |s: &mut Comet, tx: &mut Tx| land(s, &mount_tab, tx))
+        .children(forked)
         .child(list);
-    let k = theme::kit(dark);
     col().w_full().grow(1.0).min_h(0.0).child(scroll).children(thread.away_from_end.then(|| scroll_to_end(&key, k))).children(crate::thread_find::bar(s, tab, k).map(|bar| crate::thread_find::over_lane(bar, lane)))
 }
 

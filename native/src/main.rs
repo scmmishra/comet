@@ -25,6 +25,7 @@ mod ids;
 mod images;
 mod instance;
 mod keyboard;
+mod lineage;
 mod meters;
 mod minimap;
 mod model_picker;

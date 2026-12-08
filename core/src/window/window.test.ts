@@ -479,6 +479,41 @@ test("forks a thread under the tab's name, from a message when given, and answer
   expect(replies[0]).toEqual({ type: "thread.forked", tabId: "a", agent: "claude", threadId: "c1-fork", title: "Fix the login form (fork)" })
 })
 
+test("a fork remembers the thread it came from, and keeps it through a stop and a rewind", async () => {
+  const project = tempFolder("agents")
+  const { window, claude } = openWithAgents({ tabs: [tab("a", project), tab("b", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
+  await ask(window, { type: "thread.fork", tabId: "a", messageId: "u1" })
+  expect(saved().forks).toEqual({ "claude\nc1-fork": "claude\nc1" })
+  // The fork opens in a tab of its own, and its history names the thread it came from.
+  const opened = await ask(window, { type: "thread.resume", tabId: "b", agent: "claude", threadId: "c1-fork" })
+  expect(opened).toContainEqual(expect.objectContaining({ type: "session.history", tabId: "b", forkedFrom: "c1" }))
+  // The source's history names none.
+  expect((await shown(window, "a"))[0]).not.toHaveProperty("forkedFrom")
+  await send(window, "b", "Go on")
+  await ask(window, { type: "session.interrupt", tabId: "b" })
+  await ask(window, { type: "thread.rewind", tabId: "b", messageId: "c1-fork-u1", restoreFiles: false })
+  expect(claude.calls).toContain("rewind c1-fork c1-fork-u1")
+  expect(saved().forks).toEqual({ "claude\nc1-fork": "claude\nc1" })
+  expect((await shown(window, "b"))[0]).toMatchObject({ forkedFrom: "c1" })
+})
+
+test("a fork rewound to its first message starts a thread of its own, and the fork it was keeps its source", async () => {
+  const project = tempFolder("agents")
+  const { window, sent, claude } = openWithAgents({ tabs: [tab("b", project)], threads: { b: { sessionId: "c1-fork", agent: "claude" } }, forks: { "claude\nc1-fork": "claude\nc1" }, recent: [] })
+  claude.rewound = { empty: true }
+  await ask(window, { type: "thread.rewind", tabId: "b", messageId: "c1-fork-u1", restoreFiles: false })
+  expect(sent.findLast((message) => message.type === "session.history")).toEqual({ type: "session.history", tabId: "b", items: [] })
+  expect(saved().forks).toEqual({ "claude\nc1-fork": "claude\nc1" })
+})
+
+test("the thread list names the thread each fork came from, and a deleted fork forgets it", async () => {
+  const project = tempFolder("agents")
+  const { window } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, forks: { "claude\nc1": "claude\nc0" }, recent: [] })
+  expect((await window.threads.list(project)).find((thread) => thread.id === "c1")).toMatchObject({ forkedFrom: "c0" })
+  await ask(window, { type: "thread.delete", tabId: "a" })
+  expect(saved().forks).toEqual({})
+})
+
 test("a fork of a thread rewound before its agent resumes it leaves out the rewound messages", async () => {
   const project = tempFolder("agents")
   const { window, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude", rewind: { at: "a1", from: "u2" } } }, recent: [] })

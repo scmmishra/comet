@@ -75,6 +75,11 @@ export interface WindowState {
    * now. An agent lists a thread under the folder it started in, so this says where to resume it.
    */
   readonly moved: Readonly<Record<string, string>>
+  /**
+   * The thread each fork was copied from, by agent and thread id, as `threadRef` names both. It belongs to the
+   * thread, not its tab, so a stop or a rewind leaves it. A thread that starts over is a new one, with no source.
+   */
+  readonly forks: Readonly<Record<string, string>>
   /** The widths the user dragged the panes to. */
   readonly widths: PaneWidths
 }
@@ -94,6 +99,9 @@ export const keyedProject = (id: string) => id.slice(0, id.indexOf("\n"))
 
 /** What names a thread among every agent's. Two agents may give their sessions the same id. */
 export const threadRef = (agent: AgentId, sessionId: string) => `${agent}\n${sessionId}`
+
+/** The session id in what `threadRef` made. */
+export const refSession = (ref: string) => ref.slice(ref.indexOf("\n") + 1)
 
 /** What a thread keeps when it starts over: its plugin key and the messages that wait. */
 export const startedOver = ({ key, queue, queueHeld }: TabThread): TabThread => ({ ...(key ? { key } : {}), ...(queue ? { queue, queueHeld } : {}) })
@@ -116,7 +124,7 @@ export function loadWindowState(path: string): WindowState {
   try {
     saved = JSON.parse(readFileSync(path, "utf8")) as Partial<WindowState>
   } catch {
-    return { tabs: [], threads: {}, recent: [], keyed: {}, layouts: {}, closed: [], moved: {}, widths: {} }
+    return { tabs: [], threads: {}, recent: [], keyed: {}, layouts: {}, closed: [], moved: {}, forks: {}, widths: {} }
   }
   return {
     tabs: Array.isArray(saved.tabs) ? saved.tabs.filter(isTab).map(withAgent) : [],
@@ -127,6 +135,7 @@ export function loadWindowState(path: string): WindowState {
     layouts: typeof saved.layouts === "object" && saved.layouts ? saved.layouts : {},
     closed: Array.isArray(saved.closed) ? saved.closed.filter((closed) => isTab(closed?.tab) && Number.isInteger(closed.index)).map((closed) => ({ ...closed, tab: withAgent(closed.tab), ...(closed.thread ? { thread: held(closed.thread) } : {}) })) : [],
     moved: typeof saved.moved === "object" && saved.moved ? saved.moved : {},
+    forks: typeof saved.forks === "object" && saved.forks ? saved.forks : {},
     widths: paneWidths(saved.widths),
   }
 }

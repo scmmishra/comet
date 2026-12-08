@@ -99,6 +99,8 @@ pub struct Thread {
     pub background: Vec<crate::protocol::BackgroundTask>,
     /// The agent's session the thread runs in, once its first message started one.
     pub session_id: Option<String>,
+    /// The thread it was forked from, on the same agent, as its history last said.
+    pub forked_from: Option<String>,
     /// The branch the thread last ran on, as the core recorded it.
     pub branch: Option<String>,
     /// A stop the user asked of the running turn, until the turn ends.

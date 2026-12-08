@@ -7,7 +7,7 @@ import { CHECKOUT_TIMEOUT_MS, git } from "../git"
 import { isProjectFolder } from "../project-path"
 import { checkoutRoot, listWorktrees, mainCheckout, samePath } from "../worktrees"
 import type { SessionHooks, Sessions } from "./sessions"
-import { startedOver, threadRef } from "./state"
+import { refSession, startedOver, threadRef } from "./state"
 import type { Store } from "./store"
 import type { Transcripts } from "./transcripts"
 
@@ -73,6 +73,7 @@ export class Threads {
     const title = `${this.store.tab(tabId).title} (fork)`
     const upTo = messageId ?? (await this.lastKept(tabId))
     const threadId = await agent.threads.fork!(project, sessionId, { title, ...(upTo ? { messageId: upTo } : {}) })
+    this.store.update({ forks: { ...this.store.saved.forks, [threadRef(agent.id, threadId)]: threadRef(agent.id, sessionId) } })
     this.listsStale(project)
     reply({ type: "thread.forked", tabId, agent: agent.id, threadId, title })
   }
@@ -159,6 +160,8 @@ export class Threads {
       this.clear(tabId)
       this.listsStale(project)
       await agent.threads.delete!(project, sessionId)
+      const { [ref]: _, ...forks } = this.store.saved.forks
+      this.store.update({ forks })
     } finally {
       this.deleting.delete(ref)
       this.listsStale(project)
@@ -215,7 +218,8 @@ export class Threads {
           if (found.has(ref) || this.deleting.has(ref)) continue
           // A thread runs where it last moved, else where its agent says it started, else where it was listed.
           const moved = this.store.saved.moved[ref]
-          found.set(ref, { ...thread, agent: agent.id, project: (moved && isProjectFolder(moved) ? moved : undefined) ?? ours(dir) ?? folder })
+          const source = this.store.saved.forks[ref]
+          found.set(ref, { ...thread, agent: agent.id, project: (moved && isProjectFolder(moved) ? moved : undefined) ?? ours(dir) ?? folder, ...(source ? { forkedFrom: refSession(source) } : {}) })
         }
       }
     }
