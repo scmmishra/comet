@@ -3,7 +3,7 @@ import { SERVER_NAME } from "../../tools/mcp"
 import { cometToolLabel, cometToolSummary } from "../../tools/rows"
 import { visualItem } from "../../visuals/show"
 import { firstLine, textStart } from "../../text"
-import { commandLabel, cutOutput, relativeTo, thought, tool, unfinishedResult } from "../steps"
+import { commandLabel, cutOutput, editStep, relativeTo, thought, tool, unfinishedResult } from "../steps"
 import { fileEdits } from "./diff"
 import type { CodexItem, CodexTurn, FileUpdate } from "./protocol"
 import { shellScript } from "./shell"
@@ -94,9 +94,9 @@ export function unfinishedItems(dir: string, item: CodexItem, turn: CodexTurn["s
 /** One file of a patch, with its path relative to the project. */
 function fileItem(dir: string, id: string, change: FileUpdate, isError: boolean | undefined): ToolItem {
   const file = relativeTo(dir, change.path)
-  const verb = change.kind.type === "add" ? "Wrote" : change.kind.type === "delete" ? "Deleted" : "Edited"
+  const kind = change.kind.type === "add" ? "write" : change.kind.type === "delete" ? "delete" : "edit"
   const result = isError === undefined ? {} : { result: { output: "", isError } }
-  return tool({ type: "tool", id, name: "Edit", summary: file, file, edits: fileEdits(change), ...result }, "edit", `${verb} ${file}`)
+  return editStep({ type: "tool", id, name: "Edit", summary: file, file, edits: fileEdits(change), ...result }, kind, file)
 }
 
 /** The paths a patch changes, relative to the project, for the request that asks to apply it. */

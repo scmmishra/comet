@@ -51,7 +51,12 @@ test("shows each file of a patch by its path in the project, and whether it appl
     { type: "tool", id: "p1:1", name: "Edit", summary: "old.ts", file: "old.ts", edits: [{ before: "gone\n", after: "" }], result: { output: "", isError: false }, kind: "edit", label: "Deleted old.ts" },
     { type: "tool", id: "p1:2", name: "Edit", summary: "/elsewhere/a.ts", file: "/elsewhere/a.ts", edits: [{ before: "a", after: "b" }], result: { output: "", isError: false }, kind: "edit", label: "Edited /elsewhere/a.ts" },
   ])
-  expect(threadItems(DIR, { ...patch, status: "declined" }, true).map((found) => found.type === "tool" && found.result)).toEqual([{ output: "", isError: true }, { output: "", isError: true }, { output: "", isError: true }])
+  // A declined patch was never applied, so its diff would only mislead.
+  expect(threadItems(DIR, { ...patch, status: "declined" }, true)).toEqual([
+    { type: "tool", id: "p1:0", name: "Edit", summary: "new.ts", file: "new.ts", result: { output: "", isError: true }, kind: "edit", label: "Failed to write new.ts" },
+    { type: "tool", id: "p1:1", name: "Edit", summary: "old.ts", file: "old.ts", result: { output: "", isError: true }, kind: "edit", label: "Failed to delete old.ts" },
+    { type: "tool", id: "p1:2", name: "Edit", summary: "/elsewhere/a.ts", file: "/elsewhere/a.ts", result: { output: "", isError: true }, kind: "edit", label: "Failed to edit /elsewhere/a.ts" },
+  ])
   expect(threadItems(DIR, { ...patch, status: "inProgress" }, false).filter((found) => "result" in found)).toEqual([])
   expect(changedPaths(DIR, patch.changes)).toEqual(["new.ts", "old.ts", "/elsewhere/a.ts"])
 })

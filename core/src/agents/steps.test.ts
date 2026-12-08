@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { commandLabel, cutOutput, relativeTo, thought, tool, unfinishedResult } from "./steps"
+import { commandLabel, cutOutput, editStep, relativeTo, thought, tool, unfinishedResult } from "./steps"
 
 const done = { output: "", isError: false }
 
@@ -134,4 +134,18 @@ test.each([
   ["toString x", "toString"],
 ])("labels %s as before, when there is nothing to skip or nothing is left", (command, program) => {
   expect(commandLabel(command, done)).toBe(`Ran ${program}`)
+})
+
+test("names a change to a file by how it ended, and drops the diff of a change that failed", () => {
+  const edits = [{ before: "a", after: "b" }]
+  const step = (result?: { output: string; isError: boolean; stopped?: boolean }) => ({ type: "tool" as const, id: "e", name: "Edit", summary: "a.ts", file: "a.ts", edits, ...(result ? { result } : {}) })
+  expect(editStep(step(done), "edit", "a.ts")).toMatchObject({ kind: "edit", label: "Edited a.ts", edits })
+  expect(editStep(step(), "write", "a.ts")).toMatchObject({ label: "Wrote a.ts", edits })
+  const failed = editStep(step({ output: "not found", isError: true }), "write", "a.ts")
+  expect(failed).toMatchObject({ label: "Failed to write a.ts", result: { output: "not found", isError: true } })
+  // A failed change was never applied.
+  expect(failed).not.toHaveProperty("edits")
+  // A stopped change did not fail, and may have been applied.
+  expect(editStep(step(unfinishedResult("stopped")), "delete", "a.ts")).toMatchObject({ label: "Stopped deleting a.ts", edits })
+  expect(editStep(step(unfinishedResult("failed")), "move", "a.ts").label).toBe("Failed to move a.ts")
 })

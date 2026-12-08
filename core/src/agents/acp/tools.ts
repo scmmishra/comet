@@ -1,12 +1,8 @@
 import type { StepKind, TextEdit, ThreadItem } from "@comet/protocol"
-import { commandLabel, cutOutput, PLAN_UPDATED, relativeTo, tool } from "../steps"
+import { commandLabel, cutOutput, editStep, PLAN_UPDATED, relativeTo, tool } from "../steps"
 import type { ToolCall, ToolKind } from "./protocol"
 
 type ToolItem = Extract<ThreadItem, { type: "tool" }>
-
-const EDIT_VERBS = { edit: "Edited", delete: "Deleted", move: "Moved" } as const
-/** How a failed change reads, in the word a failed command reads with. */
-const FAILED_EDIT_VERBS = { edit: "Failed to edit", delete: "Failed to delete", move: "Failed to move" } as const
 
 /**
  * Where an agent keeps what a tool call ran and printed, and which of its calls update its plan. ACP has no
@@ -53,8 +49,7 @@ export function toolItem(dir: string, call: ToolCall, reader: ToolReader, unfini
   const target = path ? relativeTo(dir, path) : title
   const failed = call.status === "failed" || (call.status === "completed" && kind === "execute" && (reader.exitCode?.(call) ?? 0) !== 0)
   const result = unfinished ?? (call.status === "completed" || call.status === "failed" ? { output: cutOutput(reader.output(call) ?? ""), isError: failed } : undefined)
-  const step = (name: string, stepKind: StepKind, summary: string, label: string, extra: Pick<ToolItem, "file" | "edits"> = {}) =>
-    tool({ type: "tool", id: call.toolCallId, name, summary, ...extra, ...(result ? { result } : {}) }, stepKind, label)
+  const step = (name: string, stepKind: StepKind, summary: string, label: string) => tool({ type: "tool", id: call.toolCallId, name, summary, ...(result ? { result } : {}) }, stepKind, label)
   if (reader.updatesPlan?.(call)) return step(title, "other", title, PLAN_UPDATED)
   switch (kind) {
     case "execute":
@@ -62,9 +57,8 @@ export function toolItem(dir: string, call: ToolCall, reader: ToolReader, unfini
     case "edit":
     case "delete":
     case "move": {
-      // A failed change was never applied, so its diff would only mislead. Its error shows instead.
-      const edits = failed ? [] : diffEdits(call)
-      return step("Edit", "edit", target, `${(failed ? FAILED_EDIT_VERBS : EDIT_VERBS)[kind]} ${target}`, { ...(path ? { file: target } : {}), ...(edits.length ? { edits } : {}) })
+      const edits = diffEdits(call)
+      return editStep({ type: "tool", id: call.toolCallId, name: "Edit", summary: target, ...(path ? { file: target } : {}), ...(edits.length ? { edits } : {}), ...(result ? { result } : {}) }, kind, target)
     }
     case "read":
       return step("Read", "read", target, `Read ${target}`)

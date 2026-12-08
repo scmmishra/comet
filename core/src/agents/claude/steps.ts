@@ -1,7 +1,7 @@
 import type { Step, StepKind } from "@comet/protocol"
 import { SERVER_NAME } from "../../tools/mcp"
 import { cometToolLabel } from "../../tools/rows"
-import { commandLabel, PLAN_UPDATED, tool, type BareStep } from "../steps"
+import { commandLabel, editStep, type FileChange, PLAN_UPDATED, tool, type BareStep } from "../steps"
 import { ASK_USER_QUESTION } from "./requests"
 
 type Tool = Extract<Step, { type: "tool" }>
@@ -10,15 +10,19 @@ type BareTool = Extract<BareStep, { type: "tool" }>
 /** How Claude Code names a tool of Comet's own MCP server, such as `mcp__comet__delegate`. */
 export const COMET_TOOL = `mcp__${SERVER_NAME}__`
 
-/** What each of Claude Code's tools does, which picks its icon. Others are plain tools. */
+/** The change each of Claude Code's tools that change a file makes. */
+const CHANGE_BY_TOOL: Record<string, FileChange> = {
+  Edit: "edit",
+  MultiEdit: "edit",
+  NotebookEdit: "edit",
+  Write: "write",
+}
+
+/** What each of Claude Code's other tools does, which picks its icon. Others are plain tools. */
 const KIND_BY_TOOL: Record<string, StepKind> = {
   Bash: "command",
   BashOutput: "command",
   KillShell: "command",
-  Edit: "edit",
-  MultiEdit: "edit",
-  Write: "edit",
-  NotebookEdit: "edit",
   Read: "read",
   Grep: "search",
   Glob: "search",
@@ -34,12 +38,6 @@ function label(step: BareTool): string {
       return commandLabel(step.summary, step.result)
     case "Read":
       return `Read ${target}`
-    case "Edit":
-    case "MultiEdit":
-    case "NotebookEdit":
-      return `Edited ${target}`
-    case "Write":
-      return `Wrote ${target}`
     case "Grep":
       return `Searched ${target}`
     case "Glob":
@@ -66,4 +64,7 @@ function label(step: BareTool): string {
 export const cometTool = (name: string) => (name.startsWith(COMET_TOOL) ? name.slice(COMET_TOOL.length) : undefined)
 
 /** A call of one of Claude Code's tools as a step, with its kind and label. */
-export const toolStep = (step: BareTool): Tool => tool(step, KIND_BY_TOOL[step.name] ?? "other", label(step))
+export function toolStep(step: BareTool): Tool {
+  const change = Object.hasOwn(CHANGE_BY_TOOL, step.name) ? CHANGE_BY_TOOL[step.name]! : undefined
+  return change ? editStep(step, change, step.file ?? step.summary) : tool(step, KIND_BY_TOOL[step.name] ?? "other", label(step))
+}

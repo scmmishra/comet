@@ -84,6 +84,29 @@ export const unfinishedResult = (end: "failed" | "stopped"): NonNullable<Tool["r
   ...(end === "stopped" ? { stopped: true } : {}),
 })
 
+/** A change a tool makes to a file. */
+export type FileChange = keyof typeof CHANGE_WORDS
+
+/** How each change reads once it ran, and in the word a stopped one and a failed one read with. */
+const CHANGE_WORDS = {
+  edit: { done: "Edited", doing: "editing", verb: "edit" },
+  write: { done: "Wrote", doing: "writing", verb: "write" },
+  delete: { done: "Deleted", doing: "deleting", verb: "delete" },
+  move: { done: "Moved", doing: "moving", verb: "move" },
+} as const
+
+/**
+ * A tool call that changes a file as a step, named by how it ended, in the words a command reads with.
+ * A failed change was never applied, so its diff would only mislead, and its error shows instead. A
+ * stopped one keeps its diff, since it may have been applied.
+ */
+export function editStep({ edits, ...step }: Extract<BareStep, { type: "tool" }>, change: FileChange, target: string): Tool {
+  const words = CHANGE_WORDS[change]
+  const failed = step.result?.isError && !step.result.stopped
+  const label = step.result?.stopped ? `Stopped ${words.doing}` : failed ? `Failed to ${words.verb}` : words.done
+  return tool({ ...step, ...(edits && !failed ? { edits } : {}) }, "edit", `${label} ${target}`)
+}
+
 /** A command's label: the program it runs, and whether it is running, ran, was stopped or failed. */
 export const commandLabel = (command: string, result: Tool["result"]) => `${!result ? "Running" : result.stopped ? "Stopped" : result.isError ? "Failed" : "Ran"} ${commandProgram(command)}`
 
