@@ -6,6 +6,7 @@ import type { AgentHost } from "../agent"
 import type { AcpFlavor, BackgroundWork } from "../acp/flavor"
 import type { InitializeResult, ToolCall } from "../acp/protocol"
 import type { Process } from "../process"
+import { childrenAtWork, startsChildren } from "./children"
 import type { CommandCache } from "./commands"
 import { logsFolder } from "./home"
 import type { ModelCache } from "./models"
@@ -58,12 +59,15 @@ const runsDaemon = (call: ToolCall) => !!call.rawInput && typeof call.rawInput =
  * still runs, and replies by itself once the command ends. Its `schedule` call runs until its wake fires,
  * and the wake replies the same way. A daemon may never end, so it does not hold the turn. Antigravity
  * sends usage after each model call, and that update ends a reply it started itself. A wake that comes
- * while it replies waits in its inbox, and Comet reads it there.
+ * while it replies waits in its inbox, and Comet reads it there. Its own subagents work on after the call
+ * that started them, and Comet reads their records to know when they end.
  */
 export const antigravityBackground: BackgroundWork = {
   outlivesPrompt: (call) => SCHEDULE_TITLES.has(call.title ?? "") || (call.kind === "execute" && !runsDaemon(call)),
   endsReply: (update) => update.sessionUpdate === "usage_update",
   pendingReply,
+  startsChildren,
+  childrenAtWork,
 }
 
 /** Whether agy's answer to `initialize` says a session's setup may add to its system prompt, as T3 Code checks it. */

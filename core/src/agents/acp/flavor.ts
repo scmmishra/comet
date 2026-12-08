@@ -98,6 +98,13 @@ export interface BackgroundWork {
    * quiet. It may not throw, and says no when it cannot tell.
    */
   pendingReply?(sessionId: string): boolean
+  /** Whether a call starts subagents of the agent's own, which work on after the call ends. */
+  startsChildren?(call: ToolCall): boolean
+  /**
+   * Whether a subagent the agent started still works. The agent says nothing when one ends, so a turn that
+   * started one reads this until it says no. It may not throw, and says no when it cannot tell.
+   */
+  childrenAtWork?(sessionId: string): boolean
 }
 
 /**

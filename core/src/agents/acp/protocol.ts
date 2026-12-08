@@ -82,6 +82,8 @@ export interface ToolCall {
   readonly locations?: readonly { readonly path: string }[] | null
   readonly rawInput?: unknown
   readonly rawOutput?: unknown
+  /** What the agent adds of its own, outside the protocol. */
+  readonly _meta?: Readonly<Record<string, unknown>> | null
 }
 
 /** A command the agent runs when a prompt names it after a `/`. */

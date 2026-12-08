@@ -5,7 +5,7 @@ import type { SessionOptions } from "../agent"
 import { unfinishedResult } from "../steps"
 import { FAKE_OPTIONS, fakeAcpAgent } from "./test-agent"
 import { START_TIMEOUT_MS } from "./connection"
-import { HOLD_LIMIT_MS, REPLY_LIMIT_MS, SETTLE_MS } from "./after-prompt"
+import { CHILD_POLL_MS, HOLD_LIMIT_MS, REPLY_LIMIT_MS, SETTLE_MS } from "./after-prompt"
 import type { AcpFlavor, BackgroundWork, PromptCheck, PromptSilence } from "./flavor"
 import type { ConfigOption, SessionUpdate } from "./protocol"
 import { AcpSession, CANCEL_EXIT_GRACE_MS } from "./session"
@@ -1131,6 +1131,58 @@ test("keeps a turn open while the agent has a reply queued, so the reply lands i
     jest.advanceTimersByTime(REPLY_LIMIT_MS - 1)
     expect(run.session.busy).toBe(true)
     jest.advanceTimersByTime(1)
+  })
+  expect(run.session.busy).toBe(false)
+})
+
+test("holds a turn while subagents the agent started in it still work, though their call has ended, and no longer than a quiet call", async () => {
+  let atWork = true
+  const asked: string[] = []
+  const children: BackgroundWork = { ...BACKGROUND, startsChildren: (call) => call.title === "Run invoke_subagent", childrenAtWork: (id) => (asked.push(id), atWork) }
+  const run = start({}, {}, undefined, children)
+  // A turn that started no subagent does not read about them.
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update(text("Hi."))
+  run.agent().update(USAGE)
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+  expect(asked).toEqual([])
+
+  const launch = (status: "in_progress" | "completed", toolCallId = "sub1"): SessionUpdate => ({ sessionUpdate: status === "in_progress" ? "tool_call" : "tool_call_update", toolCallId, title: "Run invoke_subagent", kind: "other", status })
+  run.session.send("Ask a subagent")
+  await until(() => run.agent().sent("session/prompt").length === 2)
+  run.agent().update(launch("in_progress"))
+  run.agent().update(launch("completed"))
+  run.agent().update(text("Started a subagent."))
+  run.agent().update(USAGE)
+  await until(() => run.items().some((item) => item.type === "tool"))
+  await fakeTime(async () => {
+    run.agent().endTurn()
+    await flush()
+    jest.advanceTimersByTime(REPLY_LIMIT_MS)
+    expect(run.session.busy).toBe(true)
+    expect(asked.at(-1)).toBe("s1")
+    // The child ends, and agy says nothing over ACP. The turn reads that it ended.
+    atWork = false
+    jest.advanceTimersByTime(CHILD_POLL_MS + SETTLE_MS)
+  })
+  expect(run.session.busy).toBe(false)
+  expect(run.last("result")).toMatchObject({ isError: false })
+
+  // A child that never ends holds its turn as long as a quiet call may.
+  atWork = true
+  run.session.send("Ask another")
+  await until(() => run.agent().sent("session/prompt").length === 3)
+  run.agent().update(launch("in_progress", "sub2"))
+  run.agent().update(launch("completed", "sub2"))
+  await until(() => run.items().some((item) => item.type === "tool" && item.id.includes("sub2")))
+  await fakeTime(async () => {
+    run.agent().endTurn()
+    await flush()
+    jest.advanceTimersByTime(HOLD_LIMIT_MS - CHILD_POLL_MS)
+    expect(run.session.busy).toBe(true)
+    jest.advanceTimersByTime(CHILD_POLL_MS)
   })
   expect(run.session.busy).toBe(false)
 })

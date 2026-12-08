@@ -9,10 +9,14 @@ export const SETTLE_MS = 3_000
 /** How long an open reply may stay quiet before its turn ends anyway. A model can be silent for seconds before its first token. As T3 Code. */
 export const REPLY_LIMIT_MS = 2 * 60_000
 /**
- * How long a call the turn waits on may stay quiet before the turn ends anyway, as T3 Code. A call the
- * agent never reports on would keep the tab busy for good. If the call ends later, its reply starts a turn.
+ * How long a call the turn waits on, or a subagent it started, may stay quiet before the turn ends anyway, as
+ * T3 Code. A call the agent never reports on would keep the tab busy for good. If the call ends later, its
+ * reply starts a turn.
  */
 export const HOLD_LIMIT_MS = 30 * 60_000
+
+/** How often a turn reads whether the subagents it started still work, since the agent says nothing when one ends. */
+export const CHILD_POLL_MS = 5_000
 
 /** The updates that carry what the agent wrote or did. */
 const OUTPUT: ReadonlySet<SessionUpdate["sessionUpdate"]> = new Set(["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"])
@@ -29,7 +33,8 @@ export const opensTurn = (update: SessionUpdate) => update.sessionUpdate !== "to
 /**
  * What keeps one turn open after its prompt answered, for an agent that works past its prompt. It follows
  * the calls the turn runs and whether a reply is open. The turn ends once the agent has been quiet long
- * enough: briefly after a reply ends, longer while a reply is open, and longest while a call it waits on runs.
+ * enough: briefly after a reply ends, longer while a reply is open, and longest while a call it waits on runs
+ * or a subagent it started works.
  */
 export class AfterPrompt {
   /** The calls the turn ran, by id. Only these hold it, so a call an earlier turn gave up on does not. */
@@ -68,12 +73,27 @@ export class AfterPrompt {
     return this.replyOpen
   }
 
-  /** Whether a call the turn ran still runs past its prompt. A call that waits for permission has not started. */
+  /** Whether the turn waits on work past its prompt: a call it ran that still runs, or subagents it started that still work. */
   holds(): boolean {
+    return this.callsRun() || this.childrenWork()
+  }
+
+  /** Whether a call the turn ran still runs past its prompt. A call that waits for permission has not started. */
+  private callsRun(): boolean {
     return [...this.calls].some((id) => {
       const call = this.call(id)
       return call?.status === "in_progress" && this.work.outlivesPrompt(call)
     })
+  }
+
+  /** Whether the turn started subagents, and one of them still works. */
+  private childrenWork(): boolean {
+    const id = this.sessionId()
+    const started = [...this.calls].some((callId) => {
+      const call = this.call(callId)
+      return !!call && !!this.work.startsChildren?.(call)
+    })
+    return started && id !== undefined && !!this.work.childrenAtWork?.(id)
   }
 
   /** Whether the agent has a reply queued that it has not started. */
@@ -85,11 +105,18 @@ export class AfterPrompt {
   /**
    * Calls `end` once the agent has been quiet long enough. Each call starts the wait again. A stop waits only
    * to let the agent's last frames land. A reply the agent has queued counts as open, as T3 Code waits for it.
+   * While subagents the turn started work, it reads every few seconds whether they still do, up to the
+   * limit of a quiet call.
    */
-  wait(stopping: boolean, end: () => void) {
+  wait(stopping: boolean, end: () => void, quietMs = 0) {
     this.clear()
-    const settling = !stopping && !this.holds() && !this.replyOpen
-    const quiet = stopping ? SETTLE_MS : this.holds() ? HOLD_LIMIT_MS : this.replyOpen ? REPLY_LIMIT_MS : SETTLE_MS
+    if (!stopping && !this.callsRun() && this.childrenWork()) {
+      if (quietMs >= HOLD_LIMIT_MS) return end()
+      this.timer = setTimeout(() => this.wait(stopping, end, quietMs + CHILD_POLL_MS), CHILD_POLL_MS)
+      return
+    }
+    const settling = !stopping && !this.callsRun() && !this.replyOpen
+    const quiet = stopping ? SETTLE_MS : this.callsRun() ? HOLD_LIMIT_MS : this.replyOpen ? REPLY_LIMIT_MS : SETTLE_MS
     this.timer = setTimeout(() => {
       if (!settling || !this.pending()) return end()
       this.replyOpen = true

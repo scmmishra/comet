@@ -102,6 +102,18 @@ test("waits for a wake agy has queued in the session's inbox", () => {
   expect(flavor.background!.pendingReply?.(id)).toBe(true)
 })
 
+test("holds a turn while subagents agy started in it still work", () => {
+  const background = flavor.background!
+  expect(background.startsChildren?.({ toolCallId: "t1", title: "Run invoke_subagent", kind: "other", status: "completed" })).toBe(true)
+  const id = "00000000-0000-0000-0000-000000000002"
+  expect(background.childrenAtWork?.(id)).toBe(false)
+  const child = "00000000-0000-0000-0000-000000000003"
+  const subagents = join(brainFolder(id), ".system_generated", "subagents")
+  mkdirSync(subagents, { recursive: true })
+  writeFileSync(join(subagents, `${child}.json`), JSON.stringify({ conversationId: child, state: "SUBAGENT_STATE_ALIVE" }))
+  expect(background.childrenAtWork?.(id)).toBe(true)
+})
+
 test("says Antigravity is not installed when there is no CLI to start, and starts the one there is", async () => {
   const saved = { PATH: process.env.PATH, COMET_ANTIGRAVITY: process.env.COMET_ANTIGRAVITY }
   // The user's own agy on the PATH must not answer for the test.
