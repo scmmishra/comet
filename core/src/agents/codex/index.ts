@@ -4,7 +4,7 @@ import type { Agent, AgentHost, Emit, SessionOptions } from "../agent"
 import { codexAccount, signInWithChatGpt } from "./account"
 import { CodexMissing } from "./executable"
 import { ModelCatalog, modelOptions } from "./models"
-import type { AccountRead } from "./protocol"
+import type { AccountRead, CodexConfigRead, CodexModel } from "./protocol"
 import { AppServer, launchCodex, type Launch } from "./server"
 import { codexMcp } from "./mcp"
 import { CodexSession } from "./session"
@@ -42,10 +42,18 @@ export function codexAgent(host: AgentHost, launch: Launch = launchCodex, option
   const usage = new Usage(server, (reading) => host.publish({ usage: reading }))
   const openLink = options.open ?? ((link: string) => void spawn(["open", link]))
   const check = options.checkForUpdate ?? ((installed: string) => checkForUpdate(installed))
+  /**
+   * The models as Settings lists them. Settings lists them for every project, so Default is described from
+   * the user's config, not a project's. A config Comet cannot read leaves Default on the catalog's default.
+   */
+  const listModels = async (models: Promise<readonly CodexModel[]>) => {
+    const config = server.request<CodexConfigRead>("config/read", { includeLayers: false }).then((read) => read.config, () => undefined)
+    return modelOptions(await models, await config)
+  }
   let refresh: ReturnType<typeof setTimeout> | undefined
   /** Reads the models again once, a while after the first read, and lists them if the read works. */
   const refreshCatalog = () => {
-    refresh ??= setTimeout(() => void catalog.read().then((models) => host.publish({ models: modelOptions(models) }), () => undefined), options.catalogRefreshMs ?? CATALOG_REFRESH_MS)
+    refresh ??= setTimeout(() => void listModels(catalog.read()).then((models) => host.publish({ models }), () => undefined), options.catalogRefreshMs ?? CATALOG_REFRESH_MS)
   }
   return {
     id: "codex",
@@ -74,7 +82,7 @@ export function codexAgent(host: AgentHost, launch: Launch = launchCodex, option
       const ready = !!found || !requiresOpenaiAuth
       host.publish({ state: ready ? "ready" : "signed-out", problem: ready ? undefined : SIGN_IN, account: found })
       if (!ready) return
-      host.publish({ models: modelOptions(await catalog.read()) })
+      host.publish({ models: await listModels(catalog.read()) })
       refreshCatalog()
     },
 

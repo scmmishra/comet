@@ -6,6 +6,8 @@ import type { AppServer } from "./server"
 const FAST_TIER = "priority"
 /** What Codex's config may call the Fast tier, as T3 Code reads it. */
 const FAST_ALIAS = "fast"
+/** How Settings describes a model Default runs from Codex's config that the catalog does not list. */
+const CONFIGURED_MODEL = "The model set in Codex's config"
 
 /**
  * The models Codex offers the account, read once and kept. A turn names its model and effort from
@@ -43,12 +45,28 @@ async function listModels(server: AppServer): Promise<CodexModel[]> {
   return models
 }
 
-/** The models as Comet lists them: Codex's default first, then each model Codex shows in its own picker. */
-export function modelOptions(models: readonly CodexModel[]): ModelOption[] {
-  const fallback = models.find((model) => model.isDefault)
+/**
+ * The models as Comet lists them: Default first, then each model Codex shows in its own picker. Default
+ * describes the model it runs, from Codex's config. A model the catalog does not list takes the catalog
+ * default's efforts and speed, since Comet knows none of its own.
+ */
+export function modelOptions(models: readonly CodexModel[], config: CodexConfig = {}): ModelOption[] {
   const shown = models.filter((model) => !model.hidden).map((model) => option(model))
-  if (!fallback) return shown
-  return [{ ...option(fallback), value: DEFAULT_MODEL, label: "Default", runs: fallback.displayName }, ...shown]
+  const runs = runsByDefault(models, config)
+  const fallback = models.find((model) => model.isDefault)
+  if (runs.model) return [{ ...option(runs.model), value: DEFAULT_MODEL, label: "Default", runs: runs.model.displayName }, ...shown]
+  if (!fallback || !runs.id) return shown
+  return [{ ...option(fallback), value: DEFAULT_MODEL, label: "Default", runs: runs.id, description: CONFIGURED_MODEL }, ...shown]
+}
+
+/**
+ * The model Default runs: the one Codex's config names, else the one Codex marks as its default. `model` is
+ * missing when the config names a model the catalog does not list.
+ */
+function runsByDefault(models: readonly CodexModel[], config: CodexConfig): { readonly id?: string; readonly model?: CodexModel } {
+  const configured = config.model || undefined
+  const model = configured ? models.find((found) => found.id === configured) : models.find((found) => found.isDefault)
+  return { id: configured ?? model?.id, model }
 }
 
 function option(model: CodexModel): ModelOption {
@@ -74,15 +92,14 @@ export interface TurnModel {
 /**
  * What a turn runs with. Codex keeps a turn's model, effort and tier for the turns after it, so each
  * turn names all three. Otherwise a tab set back to Default would keep the model it had before. Default
- * names the model and effort in Codex's config for the project, else the model Codex marks as its default,
- * which is the one Comet shows Default runs. An effort the tab leaves unset is the model's default effort.
+ * names the model and effort in Codex's config for the project, else the model Codex marks as its default.
+ * Settings shows the model the user's config names, so a project's config may run another. An effort the
+ * tab leaves unset is the model's default effort.
  * A tab that leaves Fast unset runs at the tier in Codex's config, after T3 Code, else at the model's default tier.
  */
 export function turnModel(models: readonly CodexModel[], settings: RunSettings, config: CodexConfig = {}): TurnModel {
   const byDefault = settings.model === DEFAULT_MODEL
-  const configured = byDefault ? config.model || undefined : undefined
-  const chosen = configured ? models.find((model) => model.id === configured) : byDefault ? models.find((model) => model.isDefault) : models.find((model) => model.id === settings.model)
-  const model = chosen?.id ?? configured ?? (byDefault ? undefined : settings.model)
+  const { id: model, model: chosen } = byDefault ? runsByDefault(models, config) : { id: settings.model, model: models.find((found) => found.id === settings.model) }
   const effort = settings.effort ?? (byDefault ? config.model_reasoning_effort || undefined : undefined) ?? chosen?.defaultReasoningEffort
   return { ...(model ? { model } : {}), ...(effort ? { effort } : {}), serviceTier: serviceTier(settings.fast, config.service_tier, chosen?.defaultServiceTier) }
 }

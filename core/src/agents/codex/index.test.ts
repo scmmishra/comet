@@ -11,6 +11,7 @@ const UNANSWERED = () => new Promise<never>(() => {})
 
 function agent(launch?: Launch, options: CodexOptions = {}) {
   const codex = fakeAppServer()
+  codex.answer("config/read", { config: {}, layers: null })
   const readings: AgentReading[] = []
   const made = codexAgent({ publish: (reading) => void readings.push(reading), compactIdle: () => false }, launch ?? codex.launch, { checkForUpdate: UNANSWERED, ...options })
   return { codex, readings, agent: made }
@@ -44,6 +45,17 @@ test("says when npm has a newer Codex, once npm answers", async () => {
   await until(() => readings.some((reading) => reading.version?.latest))
   expect(checked).toEqual(["0.167.0"])
   expect(readings).toContainEqual({ version: newer })
+})
+
+test("describes Default by the model the user's Codex config runs", async () => {
+  const { codex, readings, agent: codexComet } = agent()
+  codex.answer("account/read", { account: { type: "apiKey" }, requiresOpenaiAuth: true })
+  codex.answer("model/list", { data: MODELS, nextCursor: null })
+  codex.answer("config/read", { config: { model: "gpt-6-luna" }, layers: null })
+  await codexComet.inspect()
+  // Settings lists the models for every project, so it reads the user's config, not a project's.
+  expect(codex.sent("config/read")).toEqual([{ includeLayers: false }])
+  expect(readings.at(-1)!.models![0]).toMatchObject({ value: "default", label: "Default", runs: "GPT-6-Luna", description: "GPT-6-Luna model" })
 })
 
 test("reads the models once more after Codex has refreshed its catalog", async () => {
