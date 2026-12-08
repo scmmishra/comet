@@ -5,7 +5,7 @@ import { choices, modelOption } from "../acp/config-options"
 import { CANCELLED } from "../acp/permissions"
 import type { AvailableCommand, ConfigOption } from "../acp/protocol"
 import type { Process } from "../process"
-import { whenAborted } from "./abort"
+import { whenAborted } from "../abort"
 import { removeSessionFiles } from "./session-files"
 import { signInLink } from "./sign-in-link"
 
