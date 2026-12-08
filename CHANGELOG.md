@@ -14,6 +14,19 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Stopping an Antigravity turn ends its open tool calls as stopped. An Antigravity that cancels a turn as it shuts down fails the turn with its error.
 - An Antigravity error shows the reason it gives beyond its first line.
 - A tab shows the mode Antigravity switches to by itself, and keeps it.
+- A message sent while Antigravity works goes into its turn, as with Claude and Codex. Its background commands keep running.
+- Antigravity's own slash commands show in the `/` list.
+- Antigravity's questions with several parts, multi-select and typed answers show as Comet's questions.
+- Antigravity gets Comet's tool instructions in its system prompt, when agy offers that.
+- The first Antigravity prompt waits up to 5 seconds for your MCP servers to load.
+- An Antigravity "refusal" shows as the used-up quota it means. A rate limit says when to try again.
+- After an Antigravity reply, a passing 404 lets the turn go on instead of failing it.
+- Auto shows for Antigravity only when your account offers it.
+- Every Antigravity model shows its thinking levels, and two models with one name show their ids.
+- An `agy` on your PATH that is too old says so, and names its version.
+- Deleting an Antigravity thread removes agy's files for it.
+- An Antigravity sign-in says why it failed, and hints when Google is slow to answer.
+- Settings says why an agent shows no plan usage.
 - A Claude `/loop` or scheduled job keeps Claude Code running past 20 idle minutes.
 - A Claude Code that fails before it starts no longer leaves the thread on a conversation that does not exist.
 - A subagent's own notices no longer name the next turn Claude starts by itself.
