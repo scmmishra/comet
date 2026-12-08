@@ -33,3 +33,8 @@ test("keeps a command's argument hint, and lists plugins before other sources wh
     { name: "audit", description: "Audits the repo.", argumentHint: "<path>", ownProject: false, group: "managed" },
   ])
 })
+
+test("drops an argument hint that is not text, which an older Claude Code sends for a plugin's unquoted YAML list", () => {
+  const listed = { ...command("audit", "Audits the repo. (user)"), argumentHint: ["fast", "full"] } as unknown as SlashCommand
+  expect(skillsFrom([listed])).toEqual([{ name: "audit", description: "Audits the repo.", ownProject: false, group: "User" }])
+})

@@ -30,7 +30,10 @@ export function skillsFrom(commands: readonly SlashCommand[]): Skill[] {
 
 /** A command as Comet lists it, with the source Claude Code marks in its description moved out of it. */
 function skill(command: SlashCommand): Skill {
-  const hint = command.argumentHint ? { argumentHint: command.argumentHint } : {}
+  // An older Claude Code sends a plugin's unquoted YAML `argument-hint: [a|b]` as an array, after T3 Code,
+  // though the SDK types it as text. The app reads a hint only as text.
+  const argumentHint: unknown = command.argumentHint
+  const hint = typeof argumentHint === "string" && argumentHint ? { argumentHint } : {}
   if (command.builtin) return { name: command.name, description: command.description, ...hint, builtin: true, ownProject: false, group: BUILT_IN }
   const plugin = PLUGIN_PREFIX.exec(command.description)
   if (plugin) return { name: command.name, description: command.description.slice(plugin[0].length), ...hint, ownProject: false, group: `Plugin: ${plugin[1]}` }
