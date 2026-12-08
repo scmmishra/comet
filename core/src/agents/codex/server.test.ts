@@ -4,6 +4,9 @@ import { RpcError } from "../json-rpc"
 import { fakeAppServer } from "./test-app-server"
 import { AppServer } from "./server"
 
+/** The notifications Comet does not read, which Codex sends often. */
+const IGNORED = ["turn/diff/updated", "item/commandExecution/outputDelta", "item/fileChange/outputDelta", "item/reasoning/summaryTextDelta", "item/reasoning/summaryPartAdded", "item/reasoning/textDelta", "item/plan/delta"]
+
 test("starts one app-server on the first request, greets it, and shares it", async () => {
   const codex = fakeAppServer()
   codex.answer("account/read", { account: null, requiresOpenaiAuth: true })
@@ -11,7 +14,7 @@ test("starts one app-server on the first request, greets it, and shares it", asy
   expect(codex.launches).toBe(0)
   await Promise.all([server.request("account/read", { refreshToken: false }), server.version()])
   expect(codex.launches).toBe(1)
-  expect(codex.sent("initialize")).toEqual([{ clientInfo: { name: "comet", title: "Comet", version: expect.any(String) }, capabilities: { experimentalApi: true } }])
+  expect(codex.sent("initialize")).toEqual([{ clientInfo: { name: "comet", title: "Comet", version: expect.any(String) }, capabilities: { experimentalApi: true, optOutNotificationMethods: IGNORED } }])
   expect(codex.sent("initialized")).toEqual([undefined])
   expect(await server.version()).toBe("0.167.0")
 })

@@ -28,9 +28,10 @@ const DEFAULT_SUMMARY: ReasoningSummary = "auto"
 const RETRY_STALL_MS = 10 * 60_000
 /**
  * What Codex says once the model writes again, which ends a streak of retries, after T3 Code. Codex goes on
- * reporting token usage, hooks and MCP servers while it retries, so those do not end one.
+ * reporting token usage, hooks and MCP servers while it retries, so those do not end one. Comet opts out of
+ * the reasoning deltas, so a thought ends a streak when it starts.
  */
-const MODEL_OUTPUT = new Set(["item/started", "item/agentMessage/delta", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta", "item/plan/delta", "turn/plan/updated"])
+const MODEL_OUTPUT = new Set(["item/started", "item/agentMessage/delta", "turn/plan/updated"])
 /**
  * How often, and after how long, a turn the model was at capacity for goes on, as in T3 Code. Codex may end
  * such a turn without retrying it. Each wait is twice the last, from 2 seconds up to 30.

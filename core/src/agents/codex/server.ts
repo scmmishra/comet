@@ -9,6 +9,13 @@ export type Launch = () => Transport
 /** How Comet names itself to Codex. The core does not know Comet's version, so it gives its own. */
 const CLIENT_INFO = { name: "comet", title: "Comet", version: coreVersion }
 
+/**
+ * The notifications Comet does not read, which Codex sends many of in a turn: the whole turn's diff, the
+ * output of commands and patches as it streams, and reasoning and plans as they stream. Comet reads each
+ * item when it completes. Codex sends none of them to a client that opts out, after T3 Code.
+ */
+const IGNORED_NOTIFICATIONS = ["turn/diff/updated", "item/commandExecution/outputDelta", "item/fileChange/outputDelta", "item/reasoning/summaryTextDelta", "item/reasoning/summaryPartAdded", "item/reasoning/textDelta", "item/plan/delta"]
+
 /** How long Codex has to answer `initialize`, as in T3 Code. It answers in under a second, and a slow first start has room. */
 const INITIALIZE_TIMEOUT_MS = 30_000
 
@@ -193,7 +200,7 @@ export class AppServer {
    * nothing to reach it. Closing it clears the connection, so the next request starts a new process.
    */
   private async greet(rpc: JsonRpc) {
-    const greeting = rpc.request<{ userAgent: string }>("initialize", { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: true } })
+    const greeting = rpc.request<{ userAgent: string }>("initialize", { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: true, optOutNotificationMethods: IGNORED_NOTIFICATIONS } })
     try {
       return await deadline(rpc, greeting, INITIALIZE_TIMEOUT_MS, `Codex did not answer its first message in ${INITIALIZE_TIMEOUT_MS / 1000} seconds, so Comet stopped it. The next request starts it again.`)
     } catch (error) {
