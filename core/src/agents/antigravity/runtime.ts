@@ -145,12 +145,13 @@ function executable(path: string) {
 
 /**
  * Starts the CLI's ACP server in a folder, on Comet's own Gemini folder, with the user's global setup linked
- * into it. If it ends, the error says how and what it printed on stderr.
+ * into it. With `log`, it writes its log to that file. If it ends, the error says how and what it printed on stderr.
  */
-export function launch(runtime: Runtime, dir: string): Process {
+export function launch(runtime: Runtime, dir: string, log?: string): Process {
   mkdirSync(geminiHome(), { recursive: true, mode: 0o700 })
   linkUserConfig()
-  return explainEnd(run([runtime.command, "acp", "--gemini-dir", geminiHome(), "--app-data-dir", APP_DATA], { cwd: dir, env: environment() }), "Antigravity")
+  const command = [runtime.command, "acp", "--gemini-dir", geminiHome(), "--app-data-dir", APP_DATA, ...(log ? ["--log-file", log] : [])]
+  return explainEnd(run(command, { cwd: dir, env: environment() }), "Antigravity")
 }
 
 /**

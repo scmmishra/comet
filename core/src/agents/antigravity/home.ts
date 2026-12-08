@@ -57,6 +57,9 @@ export const sessionLog = (sessionId: string) => join(geminiHome(), APP_DATA, "c
 
 export const threadsFolder = () => join(antigravityHome(), "threads")
 
+/** Where a session's agy writes its log while it runs, when Comet reads it. */
+export const logsFolder = () => join(antigravityHome(), "logs")
+
 /** The models a session last reported, so the picker has them before a session runs. */
 export const modelsPath = () => join(antigravityHome(), "models.json")
 

@@ -17,6 +17,11 @@ export interface AcpFlavor {
    */
   launch(dir: string): Process
   readonly connect: ConnectOptions
+  /**
+   * Waits, once a new process opened its session, for what the agent loads only after that, such as the
+   * user's MCP servers, so the first prompt finds it. It ends once the process does, and never throws.
+   */
+  loaded?(process: Process): Promise<void>
   /** The agent's mode for one of Comet's permission modes. */
   modeId(mode: PermissionMode): string
   readonly tools: ToolReader

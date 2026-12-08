@@ -308,13 +308,18 @@ export class AcpSession implements AgentSession {
     const process = this.flavor.launch(this.dir)
     this.process = process
     let replaying = false
+    /** Set once the process ended, so a start that outlived it fails as it did. */
+    let gone: Error | undefined
     const connection = await AcpConnection.open(
       process,
       {
         // What a load replays is in the thread already.
         update: (notification) => void (replaying || this.update(notification)),
         permission: this.ask,
-        closed: (error) => this.ended(process, error),
+        closed: (error) => {
+          gone = error
+          this.ended(process, error)
+        },
         stray: (line) => {
           // The agent waits for a browser sign-in it cannot finish in a session, so the turn fails instead.
           if (!this.flavor.needsSignIn?.(line)) return
@@ -347,6 +352,8 @@ export class AcpSession implements AgentSession {
       const modes = setup.modes?.availableModes
       if (modes) this.flavor.learnModes?.(modes.map((mode) => mode.id))
       await this.apply(live)
+      await this.flavor.loaded?.(process)
+      if (gone) throw gone
       this.live = live
       return live
     } catch (error) {

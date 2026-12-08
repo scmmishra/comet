@@ -1,14 +1,14 @@
 import { expect, test } from "bun:test"
-import { chmodSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { PermissionMode } from "@comet/protocol"
-import { tempFolder, useTempHome } from "../../test-support"
+import { tempFolder, until, useTempHome } from "../../test-support"
 import type { AgentReading } from "../agent"
 import { RpcError } from "../json-rpc"
 import type { PermissionRequest, ToolCall } from "../acp/protocol"
 import { FAKE_OPTIONS } from "../acp/test-agent"
 import { antigravityFlavor, INSTALL_PROBLEM, SIGN_IN_PROBLEM } from "./flavor"
-import { modelsPath } from "./home"
+import { geminiHome, logsFolder, modelsPath } from "./home"
 import { ModelCache } from "./models"
 
 useTempHome()
@@ -103,6 +103,39 @@ test("says Antigravity is not installed when there is no CLI to start, and start
     process.env.PATH = saved.PATH
     if (saved.COMET_ANTIGRAVITY === undefined) delete process.env.COMET_ANTIGRAVITY
     else process.env.COMET_ANTIGRAVITY = saved.COMET_ANTIGRAVITY
+  }
+})
+
+test("a session's first prompt waits until agy has loaded the user's MCP servers, and the log agy kept for it goes", async () => {
+  const saved = process.env.COMET_ANTIGRAVITY
+  let calls = 0
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () => Response.json({ states: [{ spec: { serverName: "github" }, status: ++calls < 3 ? "MCP_SERVER_STATUS_PENDING" : "MCP_SERVER_STATUS_READY" }] }),
+  })
+  const config = join(geminiHome(), "config")
+  mkdirSync(config, { recursive: true })
+  writeFileSync(join(config, "mcp_config.json"), JSON.stringify({ mcpServers: { github: { command: "gh" } } }))
+  // An agy that writes the line naming its language server's port to the log it is given, then runs until stopped.
+  const agy = join(tempFolder("antigravity-bin"), "agy")
+  const line = `I0101 10:00:00.000000 1 server.go:1] Language server listening on random port at ${server.port} for HTTP`
+  writeFileSync(agy, `#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = --log-file ] && echo '${line}' > "$2"; shift; done\nexec sleep 30\n`)
+  chmodSync(agy, 0o755)
+  process.env.COMET_ANTIGRAVITY = agy
+  try {
+    const started = flavor.launch(tempFolder("antigravity-project"))
+    await until(() => readdirSync(logsFolder()).length === 1 && readFileSync(join(logsFolder(), readdirSync(logsFolder())[0]!), "utf8").includes(line))
+    await flavor.loaded?.(started)
+    expect(calls).toBe(3)
+    started.close()
+    await started.exited
+    await until(() => readdirSync(logsFolder()).length === 0)
+  } finally {
+    server.stop()
+    rmSync(join(config, "mcp_config.json"))
+    if (saved === undefined) delete process.env.COMET_ANTIGRAVITY
+    else process.env.COMET_ANTIGRAVITY = saved
   }
 })
 

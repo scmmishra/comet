@@ -1,8 +1,12 @@
+import { mkdirSync } from "node:fs"
+import { rm } from "node:fs/promises"
+import { join } from "node:path"
 import { version as coreVersion } from "../../../package.json"
 import type { AgentHost } from "../agent"
 import type { AcpFlavor, BackgroundWork } from "../acp/flavor"
 import type { InitializeResult, ToolCall } from "../acp/protocol"
 import type { Process } from "../process"
+import { logsFolder } from "./home"
 import type { ModelCache } from "./models"
 import { modeId } from "./modes"
 import { antigravityTools, isCometTool } from "./normalize"
@@ -10,6 +14,7 @@ import { watchPrompt, watchReply } from "./prompt-outcome"
 import { MIN_VERSION } from "./release"
 import { launch, onlyServerInstalled, resolveRuntime, tooOldOnPath } from "./runtime"
 import { signInLink } from "./sign-in-link"
+import { userMcpServers, waitForMcpServers } from "./user-mcp"
 
 /** What to do when Antigravity is not installed, as the app shows it after its own "Antigravity is not installed". */
 export const INSTALL_PROBLEM = "Install it to use the models of your Google account."
@@ -68,18 +73,44 @@ const SILENCE_LIMIT_MS = 15 * 60_000
 /** The code of the agent's answer about a session it does not have. */
 const SESSION_NOT_FOUND = -32002
 
-/** Starts Antigravity in a folder. It throws a sentence the user reads when Antigravity is not installed. */
-export function launchAntigravity(dir: string): Process {
+/** Starts Antigravity in a folder, with its log in `log` if given. It throws a sentence the user reads when Antigravity is not installed. */
+export function launchAntigravity(dir: string, log?: string): Process {
   const runtime = resolveRuntime()
   if (!runtime) throw new Error(`Antigravity is not installed. ${missingProblem()}`)
-  return launch(runtime, dir)
+  return launch(runtime, dir, log)
+}
+
+/** What a session's process loads after its session opens: the user's MCP servers, and the log that tells when. */
+interface Loading {
+  readonly log: string
+  readonly servers: readonly string[]
+}
+
+/**
+ * Starts Antigravity for a session. When the user has MCP servers, agy writes its log to a file, which names
+ * the port the wait for those servers asks. The file goes once the process ends.
+ */
+function launchSession(dir: string, loading: WeakMap<Process, Loading>): Process {
+  const servers = userMcpServers()
+  if (!servers.length) return launchAntigravity(dir)
+  mkdirSync(logsFolder(), { recursive: true, mode: 0o700 })
+  const log = join(logsFolder(), `${crypto.randomUUID()}.log`)
+  const agy = launchAntigravity(dir, log)
+  loading.set(agy, { log, servers })
+  void agy.exited.then(() => rm(log, { force: true })).catch(() => undefined)
+  return agy
 }
 
 /** How Comet runs Antigravity over ACP. */
 export function antigravityFlavor(host: AgentHost, models: ModelCache): AcpFlavor {
+  const loading = new WeakMap<Process, Loading>()
   return {
-    launch: launchAntigravity,
+    launch: (dir) => launchSession(dir, loading),
     connect: { clientInfo: CLIENT_INFO, authMethod: PERSONAL_GOOGLE_AUTH },
+    async loaded(process) {
+      const load = loading.get(process)
+      if (load) await waitForMcpServers(load.log, load.servers, process.exited)
+    },
     modeId: (mode) => modeId(mode, models.modes()),
     tools: antigravityTools,
     instructionsMeta: (agent, append) => (appendsSystemPrompt(agent) ? { antigravity: { systemPrompt: { append } } } : undefined),

@@ -126,6 +126,27 @@ test("gives the tools' instructions in the session's setup when the flavor can, 
   expect(run.agent().sent("session/prompt")[0].prompt).toEqual([{ type: "text", text: "Fix the build" }])
 })
 
+test("waits for what the agent loads after its session opens before the first prompt", async () => {
+  let loaded = () => {}
+  const run = start({}, {}, undefined, undefined, undefined, { loaded: () => new Promise<void>((resolve) => (loaded = resolve)) })
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/set_config_option").length === 2)
+  await Bun.sleep(10)
+  expect(run.agent().sent("session/prompt")).toEqual([])
+  loaded()
+  await until(() => run.agent().sent("session/prompt").length === 1)
+})
+
+test("a stop while the agent loads ends its process, and the turn as stopped", async () => {
+  const run = start({}, {}, undefined, undefined, undefined, { loaded: (process) => process.exited.then(() => {}) })
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/set_config_option").length === 2)
+  void run.session.interrupt()
+  await until(() => !run.session.busy)
+  expect(run.last("result")).toMatchObject({ stopped: true, isError: false })
+  expect(run.agent().sent("session/prompt")).toEqual([])
+})
+
 test("leaves no saved thread for an ephemeral session", async () => {
   const run = start({ ephemeral: true })
   run.session.send("Review this")
