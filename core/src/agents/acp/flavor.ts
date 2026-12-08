@@ -2,7 +2,7 @@ import type { PermissionMode } from "@comet/protocol"
 import type { RpcError } from "../json-rpc"
 import type { Process } from "../process"
 import type { ConnectOptions } from "./connection"
-import type { ConfigOption, PermissionRequest, SessionUpdate, ToolCall } from "./protocol"
+import type { ConfigOption, PermissionRequest, SessionUpdate, StopReason, ToolCall } from "./protocol"
 import type { ToolReader } from "./tools"
 
 /**
@@ -71,8 +71,11 @@ export interface BackgroundWork {
   endsReply(update: SessionUpdate): boolean
 }
 
-/** Checks a turn once it ended. Undefined means the turn ends as its stop reason says. */
-export type PromptCheck = () => PromptFailure | undefined
+/**
+ * Checks a turn once it ended. `stopReason` is how its prompt answered, and is absent for work the agent did
+ * after its prompt. Undefined means the turn ends as its stop reason says.
+ */
+export type PromptCheck = (stopReason?: StopReason) => PromptFailure | undefined
 
 /** Why a turn failed although the agent ended it as normal. */
 export interface PromptFailure {

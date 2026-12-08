@@ -89,13 +89,17 @@ interface Step {
  * Its session log ends that turn with an error step. So this notes the log's last step now, before a prompt
  * or before work the agent does after it, and once the turn ends reads the last step added since. A log it
  * cannot read leaves the turn as the agent ended it.
+ *
+ * Antigravity answers `refusal` only when its SDK stops for QUOTA_EXHAUSTED, as T3 Code reads it. So a refusal
+ * says the quota is used up, with the reset its error step gives, and even when there is no step to read.
  */
-export function watchPrompt(sessionId: string): PromptCheck | undefined {
+export function watchPrompt(sessionId: string): PromptCheck {
   const lastStep = watchLog(sessionId, stepAfter)
-  if (!lastStep) return undefined
-  return () => {
-    const step = lastStep()
-    return step?.type === ERROR_STEP ? failure(new TextDecoder().decode(step.payload)) : undefined
+  return (stopReason) => {
+    const step = lastStep?.()
+    const text = step?.type === ERROR_STEP ? new TextDecoder().decode(step.payload) : undefined
+    if (stopReason === "refusal") return quotaFailure(text ?? "")
+    return text === undefined ? undefined : failure(text)
   }
 }
 
@@ -126,14 +130,17 @@ function failure(text: string): PromptFailure {
     return line.startsWith(REPLY_MARK) && error.length > 0 && !error.includes("\n") && text.includes(error)
   }
   if (SIGNATURE.test(text)) return { message: SIGNATURE_REJECTED, repeats }
-  if (QUOTA.test(text)) {
-    const reset = resetDelay(text)
-    return { message: reset ? `${QUOTA_REACHED} It resets in ${duration(reset)}.` : QUOTA_REACHED, repeats }
-  }
+  if (QUOTA.test(text)) return { ...quotaFailure(text), repeats }
   const check = accountCheck(text)
   if (check) return { message: check.link ? `${VERIFY_ACCOUNT}\n${check.link}` : VERIFY_ACCOUNT, repeats }
   const message = API_ERROR.exec(text)?.[1] ?? ERROR_LINE.exec(text)?.[1]
   return { message: message?.trim() || STOPPED_BY_ERROR, repeats }
+}
+
+/** The quota is used up. `text` is the error, which may say when the quota resets. */
+function quotaFailure(text: string): PromptFailure {
+  const reset = resetDelay(text)
+  return { message: reset ? `${QUOTA_REACHED} It resets in ${duration(reset)}.` : QUOTA_REACHED }
 }
 
 /**

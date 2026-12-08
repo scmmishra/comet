@@ -17,7 +17,7 @@ import type { AcpThreadStore, ThreadRecord } from "./thread-record"
 import { Silence } from "./silence"
 import { UpdateMapper } from "./updates"
 
-/** Stop reasons that mean the turn did not finish its work, with the sentence that tells the user why. */
+/** Stop reasons that mean the turn did not finish its work, with the sentence that tells the user why. A flavor's check may word one for its agent. */
 const UNFINISHED_STOPS: Partial<Record<StopReason, string>> = {
   refusal: "The agent refused this request. Its next turn won't include this message or its reply.",
   max_tokens: "The agent stopped because its reply reached the output token limit.",
@@ -440,7 +440,7 @@ export class AcpSession implements AgentSession {
       return
     }
     const stopped = this.stop.pending
-    const failure = stopped ? undefined : check?.()
+    const failure = stopped ? undefined : check?.(stopReason)
     const unfinished = UNFINISHED_STOPS[stopReason]
     if (!stopped && !failure && !unfinished && turn.after?.holds()) {
       // The prompt's reply has ended, though its turn goes on.

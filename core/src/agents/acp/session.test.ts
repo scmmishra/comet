@@ -426,6 +426,27 @@ test("fails a turn the flavor's check finds failed, in place of the reply that o
   expect((await run.threads.history("/repo", "s1")).map((item) => item.type)).toEqual(["user", "error", "result"])
 })
 
+test("a refusal reads as the flavor's check words it, else in general words", async () => {
+  const heard: (string | undefined)[] = []
+  const run = start({}, {}, (stopReason) => {
+    heard.push(stopReason)
+    return stopReason === "refusal" ? { message: "Quota reached." } : undefined
+  })
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().endTurn("refusal")
+  await until(() => !run.session.busy)
+  expect(heard).toEqual(["refusal"])
+  expect(run.items().filter((item) => item.type === "error").map((item) => item.type === "error" && item.message)).toEqual(["Quota reached."])
+
+  const plain = start()
+  plain.session.send("Hello")
+  await until(() => plain.agent().sent("session/prompt").length === 1)
+  plain.agent().endTurn("refusal")
+  await until(() => !plain.session.busy)
+  expect(plain.last("error")?.message).toBe("The agent refused this request. Its next turn won't include this message or its reply.")
+})
+
 test("keeps a reply that says more than the error, and does not check a stopped turn", async () => {
   let checked = 0
   const run = start({}, {}, () => {

@@ -52,7 +52,7 @@ const plain = (text: string) => new TextEncoder().encode(text)
 
 test("fails a turn whose prompt added an error step, and knows the reply that repeats it", () => {
   const id = sessionWith([[USER_STEP, plain("hi")], [15, plain("thinking")]])
-  const check = watchPrompt(id)!
+  const check = watchPrompt(id)
   add(id, [[USER_STEP, plain("again")], [ERROR_STEP, errorPayload(SIGNATURE_LINE)]])
   expect(SIGNATURE_LINE.length).toBeGreaterThan(64)
   const failure = check()!
@@ -73,7 +73,7 @@ test("reads the message of an error, without the stack trace, else says only tha
   ]
   for (const [line, message] of cases) {
     const id = sessionWith()
-    const check = watchPrompt(id)!
+    const check = watchPrompt(id)
     add(id, [[USER_STEP, plain("hi")], [ERROR_STEP, errorPayload(line)]])
     expect(check()?.message).toBe(message)
   }
@@ -82,7 +82,7 @@ test("reads the message of an error, without the stack trace, else says only tha
 /** The message a quota error step gives. */
 function quotaMessage(line: string) {
   const id = sessionWith()
-  const check = watchPrompt(id)!
+  const check = watchPrompt(id)
   add(id, [[USER_STEP, plain("hi")], [ERROR_STEP, errorPayload(line)]])
   return check()?.message
 }
@@ -131,7 +131,7 @@ function verificationPayload(url: string | undefined, compact = false, change: {
 /** The message a turn gives for an error step with `payload`. */
 function messageOf(payload: Uint8Array) {
   const id = sessionWith()
-  const check = watchPrompt(id)!
+  const check = watchPrompt(id)
   add(id, [[USER_STEP, plain("hi")], [ERROR_STEP, payload]])
   return check()?.message
 }
@@ -188,13 +188,13 @@ test("links to Google's account check when a turn needs it, and only to a link o
   ]
   for (const [url, compact, linked] of cases) {
     const id = sessionWith()
-    const check = watchPrompt(id)!
+    const check = watchPrompt(id)
     add(id, [[USER_STEP, plain("hi")], [ERROR_STEP, verificationPayload(url, compact)]])
     expect(check()?.message).toBe(linked ? `${VERIFY_ACCOUNT}\n${url}` : VERIFY_ACCOUNT)
   }
   // The same body in the model's reply is not an error.
   const id = sessionWith()
-  const check = watchPrompt(id)!
+  const check = watchPrompt(id)
   add(id, [[USER_STEP, plain("hi")], [15, verificationPayload(cases[0]![0])]])
   expect(check()).toBeUndefined()
 })
@@ -232,7 +232,7 @@ test("reads the message of an HTTP error, and of the one error a match may not r
   ]
   for (const [payload, message] of cases) {
     const id = sessionWith()
-    const check = watchPrompt(id)!
+    const check = watchPrompt(id)
     add(id, [[USER_STEP, plain("hi")], [ERROR_STEP, payload]])
     expect(check()?.message).toBe(message)
   }
@@ -240,7 +240,7 @@ test("reads the message of an HTTP error, and of the one error a match may not r
 
 test("leaves a turn whose prompt added no error step, even when an earlier one ended with one", () => {
   const id = sessionWith([[USER_STEP, plain("hi")], [ERROR_STEP, errorPayload(SIGNATURE_LINE)]])
-  const check = watchPrompt(id)!
+  const check = watchPrompt(id)
   expect(check()).toBeUndefined()
   add(id, [[USER_STEP, plain("again")], [15, plain("Done.")]])
   expect(check()).toBeUndefined()
@@ -248,7 +248,7 @@ test("leaves a turn whose prompt added no error step, even when an earlier one e
 
 test("reads every step of a log the prompt created", () => {
   const id = "s-new"
-  const check = watchPrompt(id)!
+  const check = watchPrompt(id)
   const log = new Database(sessionLog(id), { create: true })
   log.exec("CREATE TABLE `steps` (`idx` integer, `step_type` integer NOT NULL DEFAULT 0, `step_payload` blob, PRIMARY KEY (`idx`))")
   log.query("INSERT INTO steps VALUES (0, ?, ?)").run(ERROR_STEP, errorPayload("UNAVAILABLE (code 503): Overloaded"))
@@ -257,17 +257,28 @@ test("reads every step of a log the prompt created", () => {
 })
 
 test("checks nothing when the log is missing or cannot be read", () => {
-  expect(watchPrompt("missing")!()).toBeUndefined()
+  expect(watchPrompt("missing")()).toBeUndefined()
   const id = "broken"
   writeFileSync(sessionLog(id), "not a database")
-  expect(watchPrompt(id)).toBeUndefined()
-  expect(watchPrompt("../escape")).toBeUndefined()
+  expect(watchPrompt(id)()).toBeUndefined()
+  expect(watchPrompt("../escape")()).toBeUndefined()
+})
+
+test("reads a refusal as a used-up quota, with the reset an error step gives, even with no log to read", () => {
+  const id = sessionWith()
+  const check = watchPrompt(id)
+  expect(check("refusal")?.message).toBe(QUOTA_REACHED)
+  expect(check("end_turn")).toBeUndefined()
+  add(id, [[USER_STEP, plain("hi")], [ERROR_STEP, errorPayload("RESOURCE_EXHAUSTED (code 429): Out of quota [retryDelay:42s]")]])
+  expect(check("refusal")?.message).toBe(`${QUOTA_REACHED} It resets in 42s.`)
+  expect(watchPrompt("missing")("refusal")?.message).toBe(QUOTA_REACHED)
+  expect(watchPrompt("../escape")("refusal")?.message).toBe(QUOTA_REACHED)
 })
 
 test("reads a log the CLI has not made its steps in yet", () => {
   const id = "no-steps"
   new Database(sessionLog(id), { create: true }).close()
-  const check = watchPrompt(id)!
+  const check = watchPrompt(id)
   expect(watchReply(id)()).toBe(false)
   const log = new Database(sessionLog(id))
   log.exec("CREATE TABLE `steps` (`idx` integer, `step_type` integer NOT NULL DEFAULT 0, `step_payload` blob, PRIMARY KEY (`idx`))")
