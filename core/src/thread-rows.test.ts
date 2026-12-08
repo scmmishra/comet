@@ -114,6 +114,12 @@ test("keeps a compaction out of the fold, as a line in the thread", () => {
   expect(laidOut([user("u1"), tool("a"), compaction, tool("b"), text("answer")], false)).toEqual(["user", "fold", "compaction", "text"])
 })
 
+test("a handoff ends the turn before it, whose answer stays in view, and stands alone", () => {
+  const handoff: ThreadItem = { type: "handoff", id: "h", from: { agent: "claude" }, to: { agent: "codex" } }
+  expect(laidOut([user("u1"), tool("a"), text("answer"), handoff], false)).toEqual(["user", "fold", "text", "handoff"])
+  expect(laidOut([user("u1"), tool("a"), text("answer"), handoff, user("u2"), tool("b")], true)).toEqual(["user", "fold", "text", "handoff", "user", "working", "group"])
+})
+
 test("shows a /compact turn as its compaction alone, running or done", () => {
   const compact: ThreadItem = { type: "user", id: "u2", text: "/compact keep the plan" }
   const running: ThreadItem = { type: "compaction", id: "c", status: "running" }

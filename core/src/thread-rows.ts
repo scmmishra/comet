@@ -78,7 +78,7 @@ function grouped(items: readonly ThreadItem[], live: boolean): (ItemRow | StepGr
  * as groups, with the last one live. A finished turn folds everything before its answer into one row.
  * Its answer is the text and the visuals it ends with, and an earlier answer a short sign-off follows.
  * Errors, visuals and open permission requests stay out of the fold. A turn is finished once another
- * message follows it, or once the tab stops working, so restored threads, which carry no live events, fold the same way.
+ * message or a handoff follows it, or once the tab stops working, so restored threads, which carry no live events, fold the same way.
  */
 export function threadRows(items: readonly ThreadItem[], busy: boolean): ThreadRow[] {
   const out: ThreadRow[] = []
@@ -112,9 +112,10 @@ export function threadRows(items: readonly ThreadItem[], busy: boolean): ThreadR
     out.push(...body.slice(0, end).filter(inView).map(itemRow), ...body.slice(end).map(itemRow), ...summary)
   }
   for (const item of items.filter(shown)) {
-    if (item.type === "user") {
+    if (item.type === "user" || item.type === "handoff") {
       if (opener || turn.length) close(true)
-      opener = item
+      // A handoff ends the turns of the agent before it, and belongs to no turn.
+      opener = item.type === "user" ? item : undefined
       out.push(itemRow(item))
     } else turn.push(item)
   }

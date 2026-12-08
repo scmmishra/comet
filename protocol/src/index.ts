@@ -162,6 +162,14 @@ export type ThreadItem =
    * place of the tool call, and stays out of its turn's fold.
    */
   | { readonly type: "visual"; readonly id: string; readonly title?: string; readonly parts: readonly VisualPart[] }
+  /** Where the thread was handed to another agent. The turns before it ran on `from`, and the turns after it run on `to`. */
+  | { readonly type: "handoff"; readonly id: string; readonly from: HandoffEnd; readonly to: HandoffEnd }
+
+/** One side of a handoff: the agent, and its model when Comet knows it. */
+export interface HandoffEnd {
+  readonly agent: AgentId
+  readonly model?: string
+}
 
 /**
  * One part of a visual, shaped for drawing. The core turns the data the agent sent into Markdown: a table
