@@ -68,6 +68,7 @@ test("counts Codex ready with no account when its config needs no OpenAI sign-in
 
 test("reads plan usage by window, and keeps it current from Codex's updates", async () => {
   const { codex, readings, agent: codexComet } = agent()
+  codex.answer("account/read", { account: { type: "chatgpt", email: null, planType: "plus", workspaceName: null }, requiresOpenaiAuth: true })
   codex.answer("account/rateLimits/read", { rateLimits: LIMITS })
   await codexComet.refreshUsage()
   expect(readings.at(-1)).toEqual({

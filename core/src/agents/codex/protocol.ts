@@ -125,6 +125,8 @@ export interface RateLimitWindow {
 /** A plan's usage limits. An update may leave a window null, which means it is unknown, not gone. */
 export interface RateLimitSnapshot {
   readonly limitId: string | null
+  /** The account's plan, such as "free" or "plus". An update may leave it out. */
+  readonly planType?: string | null
   readonly primary: RateLimitWindow | null
   readonly secondary: RateLimitWindow | null
 }
