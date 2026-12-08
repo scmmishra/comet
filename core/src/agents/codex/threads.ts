@@ -42,7 +42,7 @@ export function codexThreads(server: AppServer): AgentThreads {
     /** Codex copies the thread through the turn of `messageId`, which it keeps. */
     async fork(_dir, threadId, { title, messageId: message }) {
       const lastTurnId = message ? await turnOf(threadId, message).then(({ turns, index }) => turns[index]!.id) : undefined
-      const { thread } = await server.request<{ thread: { id: string } }>("thread/fork", { threadId, ...(lastTurnId ? { lastTurnId } : {}), excludeTurns: true })
+      const { thread } = await server.reopen<{ thread: { id: string } }>("thread/fork", { threadId, ...(lastTurnId ? { lastTurnId } : {}), excludeTurns: true })
       await server.request("thread/name/set", { threadId: thread.id, name: title })
       await release(thread.id)
       return thread.id
@@ -58,7 +58,7 @@ export function codexThreads(server: AppServer): AgentThreads {
     async rewind(dir, threadId, message): Promise<Rewound> {
       const { turns, index } = await turnOf(threadId, message)
       if (index === 0) return { empty: true }
-      await server.request("thread/resume", { threadId, cwd: dir, excludeTurns: true })
+      await server.reopen("thread/resume", { threadId, cwd: dir, excludeTurns: true })
       await server.request("thread/revert", { threadId, beforeTurnId: turns[index]!.id })
       await release(threadId)
       return { empty: false }

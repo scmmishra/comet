@@ -221,6 +221,20 @@ const refuse = (message: string, code?: number, detail?: string) => () => {
   throw new RpcError(message, code, detail)
 }
 
+test("resumes a thread archived elsewhere once Codex has unarchived it", async () => {
+  const s = setup({ resume: THREAD })
+  let tries = 0
+  s.codex.answer("thread/resume", () => {
+    if (tries++ === 0) refuse(`session ${THREAD} is archived. Run \`codex unarchive ${THREAD}\` to unarchive it first.`, -32600)()
+    return { thread: { id: THREAD }, model: "gpt-6.1-sol" }
+  })
+  s.codex.answer("thread/unarchive", { thread: { id: THREAD } })
+  await started(s)
+  expect(s.codex.sent("thread/unarchive")).toEqual([{ threadId: THREAD }])
+  expect(s.codex.sent("thread/resume")).toHaveLength(2)
+  expect(s.items().some((found) => found.type === "error")).toBe(false)
+})
+
 test("a thread Codex no longer has is dropped, and the next message starts a new one", async () => {
   let lost = 0
   const s = setup({ resume: THREAD, onSessionLost: () => void lost++ })

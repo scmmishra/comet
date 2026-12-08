@@ -12,7 +12,7 @@ import { modelName, turnModel, type ModelCatalog } from "./models"
 import { acceptsPrompts, runPolicy, threadPolicy } from "./permissions"
 import type { BackgroundTerminals, CodexConfigRead, CodexItem, CodexModel, CodexTurn, HookCompleted, HookEntry, McpStartup, ReasoningSummary, ThreadStatus, TokenUsage } from "./protocol"
 import { asksApproval, readRequest, type CodexRequest } from "./requests"
-import type { AppServer, ThreadOwner, ThreadParams } from "./server"
+import { INVALID_REQUEST, type AppServer, type ThreadOwner, type ThreadParams } from "./server"
 
 /** How a retry notice gives its attempt, such as "Reconnecting... 2/5". */
 const RETRY_PROGRESS = /\b(\d+)\s*\/\s*(\d+)\b/
@@ -29,9 +29,6 @@ const RETRY_STALL_MS = 10 * 60_000
  * reporting token usage, hooks and MCP servers while it retries, so those do not end one.
  */
 const MODEL_OUTPUT = new Set(["item/started", "item/agentMessage/delta", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta", "item/plan/delta", "turn/plan/updated"])
-
-/** The code of Codex's answer to a request it refuses, such as a resume of a thread it does not have. */
-const INVALID_REQUEST = -32600
 
 /**
  * A turn, from the message that opens it until it ends. Codex names it in its answer to `turn/start`.
@@ -455,7 +452,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
     const resume = this.threadId
     // An ephemeral thread is not written to disk, so Codex neither lists nor resumes it.
     const request = resume
-      ? this.server.request<LoadedThread>("thread/resume", { threadId: resume, ...params, excludeTurns: true })
+      ? this.server.reopen<LoadedThread>("thread/resume", { threadId: resume, ...params, excludeTurns: true })
       : this.server.request<LoadedThread>("thread/start", { ...params, ...(this.options.ephemeral ? { ephemeral: true } : {}) })
     const response = await request.catch((error) => {
       throw resume && threadGone(error, resume) ? this.forget() : error

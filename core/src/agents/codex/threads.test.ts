@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { RpcError } from "../json-rpc"
 import { fakeAppServer } from "./test-app-server"
 import { AppServer } from "./server"
 import { codexThreads } from "./threads"
@@ -104,4 +105,20 @@ test("rewinds to before a message's turn, and leaves a thread rewound to its fir
   expect(await threads.rewind!(DIR, THREAD, "nope").catch((error: Error) => error.message)).toBe("Codex has no such message in the thread.")
   // Only the user's messages open a turn, so an agent message's id finds none.
   expect(await threads.rewind!(DIR, THREAD, "msg_1").catch((error: Error) => error.message)).toBe("Codex has no such message in the thread.")
+})
+
+test.each(["thread/fork", "thread/resume"])("a fork or a rewind unarchives a thread archived elsewhere, through %s", async (method) => {
+  const { codex, threads } = setup()
+  let tries = 0
+  codex.answer(method, () => {
+    if (tries++ === 0) throw new RpcError(`session ${THREAD} is archived`, -32600)
+    return { thread: { id: method === "thread/fork" ? "copy" : THREAD } }
+  })
+  codex.answer("thread/unarchive", { thread: { id: THREAD } })
+  codex.answer("thread/name/set", {})
+  codex.answer("thread/revert", { thread: { id: THREAD } })
+  if (method === "thread/fork") expect(await threads.fork!(DIR, THREAD, { title: "Copy" })).toBe("copy")
+  else expect(await threads.rewind!(DIR, THREAD, "u4")).toEqual({ empty: false })
+  expect(codex.sent("thread/unarchive")).toEqual([{ threadId: THREAD }])
+  expect(codex.sent(method)).toHaveLength(2)
 })

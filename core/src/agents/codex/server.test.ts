@@ -1,5 +1,6 @@
 import { expect, jest, test } from "bun:test"
 import { until } from "../../test-support"
+import { RpcError } from "../json-rpc"
 import { fakeAppServer } from "./test-app-server"
 import { AppServer } from "./server"
 
@@ -209,4 +210,46 @@ test("waits as long as Codex takes for a request with no deadline", async () => 
   }
   expect(failure).toBeUndefined()
   expect(codex.running).toBe(1)
+})
+
+/** Codex's answers for a thread archived elsewhere, as T3 Code's tests record them: the older, and the one that names the command. */
+const archived = (id: string) => [`session ${id} is archived`, `session ${id} is archived. Run \`codex unarchive ${id}\` to unarchive it first.`]
+
+test.each(["thread/resume", "thread/fork"] as const)("%s unarchives a thread archived elsewhere and tries once more", async (method) => {
+  for (const words of archived("t1")) {
+    const codex = fakeAppServer()
+    let tries = 0
+    codex.answer(method, () => {
+      if (tries++ === 0) throw new RpcError(words, -32600)
+      return { thread: { id: "t1" } }
+    })
+    codex.answer("thread/unarchive", { thread: { id: "t1" } })
+    const server = new AppServer(codex.launch)
+    expect(await server.reopen(method, { threadId: "t1", cwd: "/p" })).toEqual({ thread: { id: "t1" } })
+    expect(codex.sent("thread/unarchive")).toEqual([{ threadId: "t1" }])
+    expect(codex.sent(method)).toEqual([
+      { threadId: "t1", cwd: "/p" },
+      { threadId: "t1", cwd: "/p" },
+    ])
+  }
+})
+
+test("a thread still archived after it was unarchived fails, and other answers fail as they are", async () => {
+  const codex = fakeAppServer()
+  codex.answer("thread/resume", () => {
+    throw new RpcError("session t1 is archived", -32600)
+  })
+  codex.answer("thread/unarchive", { thread: { id: "t1" } })
+  const server = new AppServer(codex.launch)
+  await expect(server.reopen("thread/resume", { threadId: "t1" })).rejects.toThrow("session t1 is archived")
+  expect(codex.sent("thread/resume")).toHaveLength(2)
+  expect(codex.sent("thread/unarchive")).toHaveLength(1)
+  // Another thread's archive, or looser words, are not this thread's.
+  for (const words of ["session t2 is archived", "session t1 is archived for good"]) {
+    codex.answer("thread/resume", () => {
+      throw new RpcError(words, -32600)
+    })
+    await expect(server.reopen("thread/resume", { threadId: "t1" })).rejects.toThrow(words)
+  }
+  expect(codex.sent("thread/unarchive")).toHaveLength(1)
 })

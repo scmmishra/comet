@@ -20,6 +20,9 @@ const INITIALIZE_TIMEOUT_MS = 30_000
 const DEADLINE_METHODS = new Set(["thread/start", "thread/resume", "turn/start", "config/read"])
 const REQUEST_TIMEOUT_MS = 2 * 60_000
 
+/** The code of Codex's answer to a request it refuses, such as a resume of a thread it does not have. */
+export const INVALID_REQUEST = -32600
+
 /**
  * Runs `codex app-server`, which speaks one JSON message per line over stdio. It throws `CodexMissing` when
  * Comet finds no Codex. If the process ends, the error says how and what it printed on stderr.
@@ -70,6 +73,20 @@ export class AppServer {
     const { rpc } = await this.connect()
     const asked = rpc.request<T>(method, params)
     return DEADLINE_METHODS.has(method) ? deadline(rpc, asked, REQUEST_TIMEOUT_MS, `Codex did not answer ${method} in ${REQUEST_TIMEOUT_MS / 60_000} minutes, so Comet stopped it. The next request starts it again.`) : asked
+  }
+
+  /**
+   * Resumes or forks a saved thread. Codex refuses a thread archived elsewhere, such as in its own app, so
+   * the thread is unarchived and tried once more, after T3 Code.
+   */
+  async reopen<T>(method: "thread/resume" | "thread/fork", params: { readonly threadId: string } & Record<string, unknown>): Promise<T> {
+    try {
+      return await this.request<T>(method, params)
+    } catch (error) {
+      if (!archived(error, params.threadId)) throw error
+      await this.request("thread/unarchive", { threadId: params.threadId })
+      return this.request<T>(method, params)
+    }
   }
 
   /** The Codex version that runs, as its handshake reports it. */
@@ -156,6 +173,16 @@ export class AppServer {
     this.owners.clear()
     for (const owner of owners) owner.lost(error)
   }
+}
+
+/**
+ * Whether Codex refused a thread because it is archived. Only its exact answers count, as T3 Code's tests
+ * record them: the older one, and the one that names the command that unarchives it.
+ */
+function archived(error: unknown, threadId: string): boolean {
+  if (!(error instanceof RpcError) || error.code !== INVALID_REQUEST) return false
+  const said = `session ${threadId} is archived`
+  return error.reason === said || error.reason === `${said}. Run \`codex unarchive ${threadId}\` to unarchive it first.`
 }
 
 /**
