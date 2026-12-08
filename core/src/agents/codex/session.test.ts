@@ -775,7 +775,7 @@ test("approves a call of Comet's own tools itself, and asks the user about anoth
   expect(s.codex.reply(0)).toEqual({ id: 0, result: { action: "accept", content: { remember: false }, _meta: null } })
   expect(s.last("permission")).toBeUndefined()
 
-  s.codex.ask(1, "mcpServer/elicitation/request", { threadId: THREAD, turnId: TURN, serverName: "github", mode: "form", _meta: null, message: "Allow github to run create_issue?", requestedSchema: form })
+  s.codex.ask(1, "mcpServer/elicitation/request", { threadId: THREAD, turnId: TURN, serverName: "github", mode: "form", _meta: { persist: ["session", "always"] }, message: "Allow github to run create_issue?", requestedSchema: form })
   await until(() => s.last("permission") !== undefined)
   expect(s.last("permission")).toMatchObject({ tool: "github", kind: "permission", detail: "Allow github to run create_issue?", allowSession: true })
   s.session.answerPermission(s.last("permission")!.requestId, "allow-session")
@@ -787,6 +787,31 @@ test("approves a call of Comet's own tools itself, and asks the user about anoth
   s.session.answerPermission(s.last("permission")!.requestId, "decline")
   await until(() => s.codex.reply(2) !== undefined)
   expect(s.codex.reply(2)).toEqual({ id: 2, result: { action: "decline", content: null, _meta: null } })
+})
+
+test("answers an MCP prompt by picking the option that allows once or for the session, and offers the session only when the server keeps one", async () => {
+  const s = setup()
+  await started(s)
+  const choice = { type: "object", properties: { decision: { type: "string", enum: ["deny", "allow_session", "allow_once"] }, note: { type: "string", default: "ok" } }, required: ["decision"] }
+  const ask = (id: number, extra: object) => s.codex.ask(id, "mcpServer/elicitation/request", { threadId: THREAD, turnId: TURN, serverName: "github", mode: "form", _meta: null, message: `Allow call ${id}?`, requestedSchema: choice, ...extra })
+  ask(0, {})
+  await until(() => s.last("permission")?.detail === "Allow call 0?")
+  expect(s.last("permission")?.allowSession).toBe(true)
+  s.session.answerPermission(s.last("permission")!.requestId, "allow")
+  await until(() => s.codex.reply(0) !== undefined)
+  expect(s.codex.reply(0)).toEqual({ id: 0, result: { action: "accept", content: { decision: "allow_once", note: "ok" }, _meta: null } })
+  ask(1, {})
+  await until(() => s.last("permission")?.detail === "Allow call 1?")
+  s.session.answerPermission(s.last("permission")!.requestId, "allow-session")
+  await until(() => s.codex.reply(1) !== undefined)
+  expect(s.codex.reply(1)).toEqual({ id: 1, result: { action: "accept", content: { decision: "allow_session", note: "ok" }, _meta: { persist: "session" } } })
+  // An approval with nothing that keeps it for the session offers only once. A yes-or-no field that would keep it for good says no.
+  ask(2, { requestedSchema: { type: "object", properties: { persist: { type: "boolean" } }, required: ["persist"] } })
+  await until(() => s.last("permission")?.detail === "Allow call 2?")
+  expect(s.last("permission")?.allowSession).toBe(false)
+  s.session.answerPermission(s.last("permission")!.requestId, "allow")
+  await until(() => s.codex.reply(2) !== undefined)
+  expect(s.codex.reply(2)).toEqual({ id: 2, result: { action: "accept", content: { persist: false }, _meta: null } })
 })
 
 test("in full access, asks Codex for MCP prompts and accepts each without a card, and still runs commands without asking", async () => {

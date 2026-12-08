@@ -211,32 +211,77 @@ interface Elicitation {
   readonly serverName: string
   readonly mode: string
   readonly message?: string
-  readonly requestedSchema?: { readonly properties?: Readonly<Record<string, { readonly default?: unknown }>>; readonly required?: readonly string[] }
+  /** Such as `persist`, which lists how long the server may keep an approval: "session", "always" or both. */
+  readonly _meta?: { readonly persist?: string | readonly string[] | null } | null
+  readonly requestedSchema?: { readonly properties?: Readonly<Record<string, FormField>>; readonly required?: readonly string[] | null }
 }
+
+/** A field of an MCP server's form. A choice lists its values in `enum`, or in `oneOf` with a title each. */
+interface FormField {
+  readonly type?: string | null
+  readonly title?: string | null
+  readonly description?: string | null
+  readonly default?: unknown
+  readonly enum?: readonly string[] | null
+  readonly oneOf?: readonly { readonly const: string }[] | null
+}
+
+/** A value that names allowing once, such as "allow_once" or "approve this time", as T3 Code matches it. */
+const ONCE = /^(?:once|accept|approve|allow)(?:[_\s-]*(?:once(?:[_\s-]*only)?|this[_\s-]*time))?$/i
 
 /**
  * An MCP server's question. Codex asks before it calls an MCP tool. Comet approves a call of its own tools
  * itself: the user chose the thread's permission mode, and work handed to another agent runs no broader
  * than it. With `accept`, it approves every question. A question that sends the user to a page is
  * cancelled, since Comet opens none. An MCP server's question has no item of its own, so the request's own id names it.
+ * Allowing for the session is offered only when the server keeps such an approval, after T3 Code.
  */
 function elicitationRequest(asked: Elicitation, rpcId: RequestId, accept: boolean): CodexRequest | AnsweredRequest {
   if (asked.mode === "url") return { answer: elicitationReply(asked, "cancel") }
   if (accept || asked.serverName === SERVER_NAME) return { answer: elicitationReply(asked, "allow") }
   const message = asked.message?.trim() || `Allow ${asked.serverName} to run a tool`
-  return asking(permission(`elicitation:${rpcId}`, asked.serverName, "permission", textStart(message, MAX_DETAIL), undefined), (answer) => elicitationReply(asked, answer))
+  const allowSession = keepsForSession(asked) && elicitationReply(asked, "allow-session").action === "accept"
+  return asking({ ...permission(`elicitation:${rpcId}`, asked.serverName, "permission", textStart(message, MAX_DETAIL), undefined), allowSession }, (answer) => elicitationReply(asked, answer))
+}
+
+/** Whether the server keeps an approval for the session: its `_meta` says so, or its form offers a choice that does. */
+function keepsForSession(asked: Elicitation): boolean {
+  const persist = asked._meta?.persist
+  const listed = typeof persist === "string" ? [persist] : (persist ?? [])
+  const offered = Object.values(asked.requestedSchema?.properties ?? {}).flatMap(choices)
+  return [...listed, ...offered].some(forSession)
 }
 
 /**
- * Codex's reply for an answer. Accepting fills each field of the form with its default, which is how a
- * plain approval answers, and allowing for the session asks Codex to keep the approval. A form with a
- * required field that has no default is cancelled, after T3 Code: Comet cannot fill it, and a decline
+ * Codex's reply for an answer, after T3 Code. Allowing fills each field of the form: a choice with the value
+ * that allows once, or for the session, a yes-or-no field that keeps the approval with no, and any other field
+ * with its default. Allowing for the session also
+ * asks Codex to keep the approval. A form with a required field Comet cannot fill is cancelled: a decline
  * reads as the user's refusal, which Codex may keep.
  */
 function elicitationReply(asked: Elicitation, answer: PermissionAnswer) {
   if (answer === "decline" || answer === "cancel") return { action: answer, content: null, _meta: null }
-  const defaults = Object.entries(asked.requestedSchema?.properties ?? {}).flatMap(([field, { default: value }]) => (value === undefined || value === null ? [] : [[field, value] as const]))
-  const filled = new Set(defaults.map(([field]) => field))
-  if (asked.requestedSchema?.required?.some((field) => !filled.has(field))) return elicitationReply(asked, "cancel")
-  return { action: "accept", content: Object.fromEntries(defaults), _meta: answer === "allow-session" ? { persist: "session" } : null }
+  const session = answer === "allow-session"
+  const content = Object.fromEntries(
+    Object.entries(asked.requestedSchema?.properties ?? {}).flatMap(([name, field]) => {
+      const chosen = choices(field).find((value) => (session ? forSession(value) : ONCE.test(value.trim()) && !keeps(value)))
+      // T3 Code reads such a field as keeping the approval for good, which Comet never asks for.
+      const value = chosen ?? (field.type === "boolean" && keepsField(name, field) ? false : field.default)
+      return value === undefined || value === null ? [] : [[name, value] as const]
+    }),
+  )
+  if (asked.requestedSchema?.required?.some((name) => !Object.hasOwn(content, name))) return elicitationReply(asked, "cancel")
+  return { action: "accept", content, _meta: session ? { persist: "session" } : null }
 }
+
+/** The values a field offers to choose from. */
+const choices = (field: FormField) => (field.oneOf ? field.oneOf.map((option) => option.const) : (field.enum ?? []))
+
+/** Whether a value keeps an approval for the session. */
+const forSession = (value: string) => value.toLowerCase().includes("session")
+
+/** Whether a value keeps an approval beyond this call, for the session or for good. */
+const keeps = (value: string) => forSession(value) || /always|permanent|forever|persistent/i.test(value)
+
+/** Whether a field asks to keep the approval, by its name, title or description. */
+const keepsField = (name: string, field: FormField) => name.toLowerCase() === "persist" || [name, field.title ?? "", field.description ?? ""].some(keeps)
