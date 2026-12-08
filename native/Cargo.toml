@@ -8,9 +8,9 @@ publish = false
 # Rune is pre-release. Apps pin a rev of its `dev` branch, which is never rewritten.
 # These are Rune's default features with `native-file-dialog`, and without `embedded-fonts`, since Comet
 # draws in macOS's own fonts. `web-video` and `x11` are left out too: they do nothing on macOS.
-rune = { git = "https://github.com/anomalyco/rune", rev = "6f0df42b84991341134f5dea59aad0ac73bd59ac", default-features = false, features = ["accessibility", "dbus", "hunspell", "metal-backend", "native-file-dialog", "ogg-audio", "png", "svg", "wayland-csd-title"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "6f0df42b84991341134f5dea59aad0ac73bd59ac", features = ["markdown", "mermaid"] }
-rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "6f0df42b84991341134f5dea59aad0ac73bd59ac" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0", default-features = false, features = ["accessibility", "dbus", "hunspell", "metal-backend", "native-file-dialog", "ogg-audio", "png", "svg", "wayland-csd-title"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0", features = ["markdown", "mermaid"] }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
 # rune-kit's Markdown parser, to find the code a reply names files in. It stays on the version and the features
 # rune-kit has it with, so check it when Rune moves.
 pulldown-cmark = { version = "0.13", default-features = false }
@@ -22,7 +22,7 @@ tungstenite = { version = "0.28", default-features = false, features = ["handsha
 
 [dev-dependencies]
 # Tests measure text in the font Rune embeds, so they measure the same on every Mac. `cargo build` leaves it out.
-rune = { git = "https://github.com/anomalyco/rune", rev = "6f0df42b84991341134f5dea59aad0ac73bd59ac", default-features = false, features = ["embedded-fonts"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0", default-features = false, features = ["embedded-fonts"] }
 
 # Rune builds against its own copies of these crates, and a dependency's `[patch]` does not reach
 # Comet. Without them Comet builds against the stock crates and loses Rune's input method, text
@@ -31,15 +31,15 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "6f0df42b84991341134f5
 # sctk-adwaita. `accesskit_atspi_common` and `accesskit_unix` are for Linux only. The list follows
 # the `[patch.crates-io]` table in Rune's root `Cargo.toml`, at the same rev as above.
 [patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "6f0df42b84991341134f5dea59aad0ac73bd59ac" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "6f0df42b84991341134f5dea59aad0ac73bd59ac" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "6f0df42b84991341134f5dea59aad0ac73bd59ac" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "6f0df42b84991341134f5dea59aad0ac73bd59ac" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "6f0df42b84991341134f5dea59aad0ac73bd59ac" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "6f0df42b84991341134f5dea59aad0ac73bd59ac" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "6f0df42b84991341134f5dea59aad0ac73bd59ac" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "6f0df42b84991341134f5dea59aad0ac73bd59ac" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "6f0df42b84991341134f5dea59aad0ac73bd59ac" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
 
 # Rune's own profiles. Full debug info for Rune made one test build take tens of GB of memory.
 [profile.dev]
