@@ -2373,7 +2373,12 @@ function openWithCodex(state: object) {
   const turn = { id: "turn-1", items: [], status: "inProgress", error: null, startedAt: 1, completedAt: null, durationMs: null }
   server.answer("model/list", { data: MODELS, nextCursor: null })
   server.answer("thread/start", { thread: { id: "thread-1" }, model: "gpt-6.1-sol" })
-  server.answer("turn/start", { turn })
+  // Codex records the turn's message as an item once it has taken the turn, and a turn stopped with no such item
+  // lost its message. This Codex reports no message ids, so Comet takes each message it accepts as taken.
+  server.answer("turn/start", () => {
+    server.notify("item/started", { threadId: "thread-1", turnId: turn.id, item: { type: "userMessage", id: "u-1", clientId: null, content: [] } })
+    return { turn }
+  })
   server.answer("turn/interrupt", {})
   server.answer("config/read", { config: {}, layers: null })
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify(state))
