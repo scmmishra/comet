@@ -188,6 +188,19 @@ test("a stopped thread stops its tasks, and a task that was stopped or failed sa
   expect(await reported).toEqual({ text: "The task failed: Connection lost\n\nIts last report before it failed:\n\nNo blocking issues.", isError: true })
 })
 
+test("stops one task by its subagent's id, and says whether the id was a task's", async () => {
+  const { handoffs, codex, call, events } = await delegations()
+  const first = call({ agent: "codex", task: "Long task.", title: "First" })
+  call({ agent: "codex", task: "Other task.", title: "Second" })
+  await Bun.sleep(0)
+  const id = events.flatMap((event) => (event.kind === "subagent" && event.subagent.description === "First" ? [event.subagent.id] : []))[0]!
+  expect(handoffs.stopTask("a1")).toBe(false)
+  expect(handoffs.stopTask(id)).toBe(true)
+  expect(await first).toEqual({ text: "The task was stopped before it finished.", isError: true })
+  expect(codex.calls.filter((found) => found === "interrupt")).toHaveLength(1)
+  expect(handoffs.stopTask(id)).toBe(false)
+})
+
 test("the asking agent giving up on the call stops the task", async () => {
   const { codex, call } = await delegations()
   const abort = new AbortController()

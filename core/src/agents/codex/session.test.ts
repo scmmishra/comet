@@ -2017,6 +2017,14 @@ test("Stop also stops the running turn of each agent Codex started", async () =>
   ])
 })
 
+test("stops the running turn of one agent Codex started, by its thread's id, and leaves the thread's own turn running", async () => {
+  const s = await withAgent()
+  await Bun.sleep(5)
+  await s.session.stopTasks(["child", "nobody"])
+  expect(s.codex.sent("turn/interrupt")).toEqual([{ threadId: "child", turnId: "child-turn" }])
+  expect(s.session.busy).toBe(true)
+})
+
 test("Stop ends the terminals the stopped turn and its agents opened, and leaves older ones running", async () => {
   const s = setup()
   s.codex.answer("thread/backgroundTerminals/terminate", { terminated: true })

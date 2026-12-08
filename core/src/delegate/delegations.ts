@@ -31,12 +31,16 @@ export interface Handoffs {
   pending(): ThreadItem[]
   /** Stops the tasks, as stopping the session's turn does. */
   stop(): void
+  /** Stops one task, by the id of the subagent it shows as. Says whether the id was a running task's. */
+  stopTask(id: string): boolean
   /** Ends the tasks, once the session has closed. */
   close(): void
 }
 
 /** One task running for a session: its own session, and the requests of it that wait for the user. */
 interface Child {
+  /** The id of the subagent the task shows as. */
+  readonly id: string
   readonly session: AgentSession
   readonly requests: Map<string, ThreadItem>
   /** Stops the task, which then ends with what it has said so far. */
@@ -78,6 +82,11 @@ export class Delegations {
       pending: () => [...caller.children].flatMap((child) => [...child.requests.values()]),
       stop: () => {
         for (const child of caller.children) child.stop()
+      },
+      stopTask: (id) => {
+        const child = [...caller.children].find((found) => found.id === id)
+        child?.stop()
+        return !!child
       },
       close: () => {
         for (const child of caller.children) child.session.close()
@@ -123,7 +132,7 @@ export class Delegations {
     })
     // The task shows once its session opened, so a session that fails to open leaves nothing running in the thread.
     show({})
-    const child: Child = { session: running.session, requests, stop: running.stop }
+    const child: Child = { id: subagent.id, session: running.session, requests, stop: running.stop }
     children.add(child)
     // The agent that asked gave up on the call, such as when the user stopped its turn.
     signal.addEventListener("abort", running.stop)

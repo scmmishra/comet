@@ -282,10 +282,11 @@ export class CodexSession implements AgentSession, ThreadOwner {
 
   /**
    * Stops the running turn of each agent Codex started, after T3 Code. Codex stops only the turn it is asked
-   * to, so the agents would work on after a Stop. An agent whose turn has ended already is left alone.
+   * to, so the agents would work on after a Stop. An agent whose turn has ended already is left alone. Given
+   * `ids`, only the agents whose threads they name stop.
    */
-  private stopAgents() {
-    return [...this.children].flatMap(([threadId, child]) => (child.turn ? [this.server.request("turn/interrupt", { threadId, turnId: child.turn.id }).catch(() => undefined)] : []))
+  private stopAgents(ids?: readonly string[]) {
+    return [...this.children].flatMap(([threadId, child]) => (child.turn && (!ids || ids.includes(threadId)) ? [this.server.request("turn/interrupt", { threadId, turnId: child.turn.id }).catch(() => undefined)] : []))
   }
 
   /**
@@ -310,10 +311,14 @@ export class CodexSession implements AgentSession, ThreadOwner {
     return true
   }
 
-  /** Ends the terminals of commands running in the background. Each command Codex ended settles as stopped. */
+  /**
+   * Ends the terminals of commands running in the background, and stops the turns of Codex's own agents, which
+   * show as subagents under their threads' ids. Each command Codex ended settles as stopped.
+   */
   async stopTasks(ids: readonly string[]) {
     const threadId = this.threadId
     if (!threadId) return
+    await Promise.all(this.stopAgents(ids))
     const ending = ids.flatMap((id) => {
       const processId = this.commands.get(id)?.processId
       return processId ? [{ id, processId }] : []

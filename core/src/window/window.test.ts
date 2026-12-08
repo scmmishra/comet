@@ -297,6 +297,20 @@ test("refuses to rename, fork or delete a thread that has not started", async ()
   await expect(ask(window, { type: "thread.delete", tabId: "a" })).rejects.toThrow("not started")
 })
 
+test("stops the tasks a tab's agent delegated by their ids, and asks its session to stop the rest", async () => {
+  const project = tempFolder("tasks")
+  const open = Delegations.prototype.open
+  spyOn(Delegations.prototype, "open").mockImplementation(function (this: Delegations, host) {
+    return { ...open.call(this, host), stopTask: (id: string) => id === "delegated:1" }
+  })
+  const { window, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
+  await send(window, "a", "Work")
+  await ask(window, { type: "tasks.stop", tabId: "a", ids: ["delegated:1", "b1"] })
+  expect(claude.calls).toEqual(["send Work", "tasks b1"])
+  await ask(window, { type: "tasks.stop", tabId: "a", ids: ["delegated:1"] })
+  expect(claude.calls).toEqual(["send Work", "tasks b1"])
+})
+
 /** A window over fake agents: Claude with every thread feature, and a Codex that can only run turns. */
 function openWithAgents(state: object) {
   const claude = fakeAgent("claude", ["steer", "rewind", "restore-files", "fork", "rename", "delete"], [{ id: "c1", title: "Older", updatedAt: 1 }])

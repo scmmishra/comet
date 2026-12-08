@@ -2,16 +2,18 @@
 //! and the subagents it started. The core keeps the thread each fork was copied from, and sends it with the
 //! thread and the thread list. Names come from the project's thread list, which the tab in front reads.
 
-use crate::protocol::{TabInfo, ThreadSummary};
+use crate::protocol::{ClientMessage, TabInfo, ThreadSummary};
 use crate::shell::Comet;
 use rune::{El, icon, row, text};
-use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Link, LinkVariant, Menu, MenuItem, Placement};
+use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Link, LinkVariant, Menu, MenuEntry, MenuItem, Placement};
 use rune_theme_opencode::icons as ic;
 
 #[derive(Default)]
 pub struct Lineage {
     /// Whether the active tab's lineage menu is open.
     open: bool,
+    /// The running subagent whose row shows its Stop, by id.
+    stopping: Option<String>,
 }
 
 impl Comet {
@@ -80,8 +82,19 @@ fn open_item(thread: &ThreadSummary) -> MenuItem {
     })
 }
 
+/// A running subagent's row, with a submenu that stops it. The core stops a delegated task, and the agent's
+/// session its own subagents.
+fn stoppable(item: MenuItem, tab: &str, id: &str, open: bool) -> MenuItem {
+    let (tab, stop, shown) = (tab.to_owned(), id.to_owned(), id.to_owned());
+    let stop = MenuItem::new("Stop").icon(&ic::STOP).key(format!("lineage-stop-{id}")).on_select(move |s: &mut Comet| {
+        s.lineage.open = false;
+        s.tell(ClientMessage::TasksStop { tab_id: tab.clone(), ids: vec![stop.clone()] });
+    });
+    item.badge("Running").submenu(vec![MenuEntry::item(stop)], open).submenu_min_width(0.0).on_submenu(move |s: &mut Comet, open| s.lineage.stopping = open.then(|| shown.clone()))
+}
+
 /// The header's lineage menu: the thread's source, its forks, and its subagents, with how many run. None for a
-/// thread with none of them. A subagent opens nowhere, since the Subagents card shows what it did.
+/// thread with none of them. A subagent opens nowhere, since the Subagents card shows what it did. A running one stops from its submenu.
 pub fn menu(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
     let thread = s.threads.get(&tab.id)?;
     let source = s.fork_source(tab);
@@ -117,9 +130,9 @@ pub fn menu(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<El
         menu = menu.group_label("Subagents");
         for subagent in &thread.subagents {
             let item = MenuItem::new(crate::format::one_line(&subagent.description))
-                .lead(crate::agents::mark(subagent.agent.as_deref().unwrap_or(&tab.agent), 14.0, k))
-                .on_select(|s: &mut Comet| s.lineage.open = false);
-            menu = menu.item(if subagent.status == "running" { item.badge("Running") } else { item });
+                .key(format!("lineage-subagent-{}", subagent.id))
+                .lead(crate::agents::mark(subagent.agent.as_deref().unwrap_or(&tab.agent), 14.0, k));
+            menu = menu.item(if subagent.status == "running" { stoppable(item, &tab.id, &subagent.id, s.lineage.stopping.as_deref() == Some(subagent.id.as_str())) } else { item.on_select(|s: &mut Comet| s.lineage.open = false) });
         }
     }
     Some(menu.build(k, layer))
@@ -161,6 +174,14 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
+    }
+
+    /// Rests the pointer on a row, which opens its submenu after a short delay.
+    fn hover(rt: &mut Runtime<Comet>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} shows"));
+        rt.pointer_move(x, y);
+        rt.frame(1.0);
+        rt.frame(1.0);
     }
 
     #[test]
@@ -215,6 +236,24 @@ mod tests {
         rt.pointer_up(fork[0] + 4.0, fork[1] + fork[3] / 2.0);
         rt.frame(1.0 / 60.0);
         assert!(rt.state.sent().iter().any(|m| m["type"] == "thread.resume" && m["threadId"] == "s2"), "the fork opens");
+    }
+
+    #[test]
+    fn a_running_subagent_stops_from_its_row_and_a_finished_one_has_no_stop() {
+        let mut rt = forked(serde_json::json!([]));
+        for subagent in [("delegated:1", "Write tests", "running"), ("a2", "Read the docs", "completed")] {
+            hear(&mut rt, serde_json::json!({ "type": "session.event", "tabId": "a", "event": { "kind": "subagent", "subagent": { "id": subagent.0, "description": subagent.1, "status": subagent.2, "startedAt": 1.0, "toolUses": 0, "items": [] } } }));
+        }
+        rt.frame(1.0);
+        press(&mut rt, "lineage");
+        hover(&mut rt, "lineage-subagent-delegated:1");
+        press(&mut rt, "lineage-stop-delegated:1");
+        assert!(rt.state.sent().iter().any(|m| m["type"] == "tasks.stop" && m["tabId"] == "a" && m["ids"] == serde_json::json!(["delegated:1"])));
+        assert!(!rt.state.lineage.open, "the menu closes");
+        press(&mut rt, "lineage");
+        hover(&mut rt, "lineage-subagent-a2");
+        assert!(rt.find("lineage-subagent-a2").is_some());
+        assert!(rt.find("lineage-stop-a2").is_none());
     }
 
     #[test]

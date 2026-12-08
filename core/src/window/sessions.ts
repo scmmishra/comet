@@ -122,7 +122,7 @@ export class Sessions {
       this.queue.release(tabId)
       this.sendNextQueued(tabId)
     },
-    "tasks.stop": ({ tabId, ids }) => this.sessions.get(tabId)?.session.stopTasks?.(ids),
+    "tasks.stop": ({ tabId, ids }) => this.stopTasks(tabId, ids),
     "permission.answer": ({ tabId, requestId, answer }) => this.answerPermission(tabId, requestId, answer),
     "question.answer": ({ tabId, requestId, answers }) => this.answerQuestion(tabId, requestId, answers),
   }
@@ -318,6 +318,14 @@ export class Sessions {
   /** Ends a turn that did not stop when asked. Its session closes, and the next message starts a new one on the thread. */
   private forceStop(tabId: string) {
     if (this.sessions.get(tabId)?.session.forceStop()) this.close(tabId)
+  }
+
+  /** Stops work in a tab by the ids its thread shows it under. A task handed to another agent stops there, and its session stops the rest. */
+  private async stopTasks(tabId: string, ids: readonly string[]) {
+    const live = this.sessions.get(tabId)
+    if (!live) return
+    const rest = ids.filter((id) => !live.handoffs.stopTask(id))
+    if (rest.length) await live.session.stopTasks?.(rest)
   }
 
   /** Answers a request in a tab's thread. A request of work handed to another agent goes to that agent. */

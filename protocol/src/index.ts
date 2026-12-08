@@ -1041,7 +1041,7 @@ export type ClientMessage =
   | { readonly type: "worktree.check"; readonly tabId: string }
   /** Removes the worktree a tab works in, with what is uncommitted in it. Its branch stays. The core answers with `worktree.removed`. */
   | { readonly type: "worktree.remove"; readonly tabId: string }
-  /** Stops commands the agent left running in the background in a tab. */
+  /** Stops work in a tab by the ids it shows under: commands the agent left running in the background, and running subagents and delegated tasks. */
   | { readonly type: "tasks.stop"; readonly tabId: string; readonly ids: readonly string[] }
   /** Lists the setups of every project with plugins on, the active `project`'s first. The core answers with `setups`. */
   | { readonly type: "setups.get"; readonly project: string }
