@@ -181,6 +181,8 @@ export type PermissionAnswer = "allow" | "allow-session" | "decline" | "cancel"
 
 /** One question the agent asks the user. */
 export interface Question {
+  /** The agent's own id for the question, when it gives one. The answers name each question by it, else by its words. */
+  readonly id?: string
   readonly header: string
   readonly question: string
   readonly options: readonly { readonly label: string; readonly description?: string }[]
@@ -1060,7 +1062,7 @@ export type ClientMessage =
   /** Deletes a tab's session from this Mac, after stopping a running turn. The tab starts afresh, as after /clear. */
   | { readonly type: "thread.delete"; readonly tabId: string }
   | { readonly type: "permission.answer"; readonly tabId: string; readonly requestId: string; readonly answer: PermissionAnswer }
-  /** Answers the agent's questions, by question text. Without `answers`, the user dismissed them. */
+  /** Answers the agent's questions, each by its `id`, else by its words. Without `answers`, the user dismissed them. */
   | { readonly type: "question.answer"; readonly tabId: string; readonly requestId: string; readonly answers?: Readonly<Record<string, string>> }
   /** Asks for what plugins show in a saved tab. The core draws it and answers with `layout`. */
   | { readonly type: "layout.get"; readonly tabId: string }

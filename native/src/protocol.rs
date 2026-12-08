@@ -389,14 +389,24 @@ pub struct ChangedFile {
     pub deletions: u32,
 }
 
-/// One question of an AskUserQuestion call.
+/// One question the agent asks, such as one of an AskUserQuestion call.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Question {
+    /// The agent's own id for the question, when it gives one.
+    #[serde(default)]
+    pub id: Option<String>,
     pub header: String,
     pub question: String,
     pub options: Vec<QuestionOption>,
     pub multi_select: bool,
+}
+
+impl Question {
+    /// What the answers name the question by: its id, else its words.
+    pub fn key(&self) -> &str {
+        self.id.as_deref().unwrap_or(&self.question)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

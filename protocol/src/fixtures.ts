@@ -84,7 +84,7 @@ export const CORE_MESSAGES = [
       { type: "tool", id: "t3", name: "Bash", summary: "sleep 20", result: { output: "Stopped", isError: true, stopped: true }, kind: "command", label: "Stopped sleep" },
       { type: "tool", id: "t2", name: "Edit", summary: "src/login.ts", file: "src/login.ts", edits: [{ before: "a", after: "b" }], kind: "edit", label: "Edited src/login.ts" },
       { type: "permission", id: "p1", requestId: "r1", tool: "Bash", kind: "command", detail: "rm -rf dist", reason: "It deletes files", allowSession: false },
-      { type: "question", id: "q1", requestId: "r2", questions: [{ header: "Scope", question: "Which form?", options: [{ label: "Login" }], multiSelect: false }] },
+      { type: "question", id: "q1", requestId: "r2", questions: [{ header: "Scope", question: "Which form?", options: [{ label: "Login" }], multiSelect: false }, { id: "target", header: "Target", question: "Which form?", options: [], multiSelect: false }] },
       { type: "visual", id: "v1", title: "Slow queries", parts: [{ type: "markdown", text: "| Query | Calls |\n| :-- | --: |\n| users | 1200 |" }, { type: "actions", options: ["Fix the slowest"] }] },
       { type: "compaction", id: "c1", status: "done", preTokens: 180_000, postTokens: 32_000 },
       { type: "text", id: "x0", text: "I will rewrite the", done: true, at: 1_700_000_030_000, interrupted: true },

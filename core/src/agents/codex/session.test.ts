@@ -745,10 +745,10 @@ test("asks Codex's questions, and answers by question id", async () => {
     type: "question",
     id: "question:call_1",
     requestId: "call_1",
-    questions: [{ header: "Fixture", question: "Strict schemas or UI flexibility?", options: [{ label: "Strict schemas", description: "Validate tightly." }, { label: "UI flexibility" }], multiSelect: false }],
+    questions: [{ id: "schema_preference", header: "Fixture", question: "Strict schemas or UI flexibility?", options: [{ label: "Strict schemas", description: "Validate tightly." }, { label: "UI flexibility" }], multiSelect: false }],
   })
   s.session.answerPermission("call_1", "allow")
-  s.session.answerQuestion("call_1", { "Strict schemas or UI flexibility?": "Strict schemas" })
+  s.session.answerQuestion("call_1", { schema_preference: "Strict schemas" })
   await until(() => s.codex.reply(0) !== undefined)
   expect(s.codex.reply(0)).toEqual({ id: 0, result: { answers: { schema_preference: { answers: ["Strict schemas"] } } } })
   s.codex.ask(1, "item/tool/requestUserInput", { threadId: THREAD, turnId: TURN, itemId: "call_2", questions: [question], isBlocking: true, autoResolutionMs: null })
@@ -756,6 +756,17 @@ test("asks Codex's questions, and answers by question id", async () => {
   s.session.answerQuestion("call_2", undefined)
   await until(() => s.codex.reply(1) !== undefined)
   expect(s.codex.reply(1)).toEqual({ id: 1, result: { answers: { schema_preference: { answers: [] } } } })
+})
+
+test("two of Codex's questions with the same words each get their own answer", async () => {
+  const s = setup()
+  await started(s)
+  const asked = (id: string, header: string) => ({ id, header, question: "Which file?", isOther: true, isSecret: false, options: [] })
+  s.codex.ask(0, "item/tool/requestUserInput", { threadId: THREAD, turnId: TURN, itemId: "call_1", questions: [asked("source", "Source"), asked("target", "Target")], isBlocking: true, autoResolutionMs: null })
+  await until(() => s.last("question") !== undefined)
+  s.session.answerQuestion("call_1", { source: "a.ts", target: "b.ts" })
+  await until(() => s.codex.reply(0) !== undefined)
+  expect(s.codex.reply(0)).toEqual({ id: 0, result: { answers: { source: { answers: ["a.ts"] }, target: { answers: ["b.ts"] } } } })
 })
 
 test("a request Codex settles itself leaves the thread, and Codex gets no second answer", async () => {

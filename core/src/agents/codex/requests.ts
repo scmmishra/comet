@@ -210,12 +210,13 @@ interface CodexQuestion {
  */
 function questionRequest(requestId: string, asked: readonly CodexQuestion[]): CodexRequest {
   const questions: Question[] = asked.map((entry) => ({
+    id: entry.id,
     header: entry.header,
     question: entry.question,
     options: (entry.options ?? []).map(({ label, description }) => ({ label, ...(description && description !== label ? { description } : {}) })),
     multiSelect: false,
   }))
-  const reply = (answers: Answers) => ({ answers: Object.fromEntries(asked.map((entry) => [entry.id, { answers: answers?.[entry.question] !== undefined ? [answers[entry.question]] : [] }])) })
+  const reply = (answers: Answers) => ({ answers: Object.fromEntries(asked.map((entry) => [entry.id, { answers: answers?.[entry.id] !== undefined ? [answers[entry.id]] : [] }])) })
   return { item: { type: "question", id: `question:${requestId}`, requestId, questions }, reply, dismissed: reply(undefined) }
 }
 

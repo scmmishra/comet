@@ -45,7 +45,7 @@ pub fn is_picked(question: &Question, draft: &QuestionDraft, label: &str) -> boo
 pub enum Advance {
     /// The next question shows.
     Next,
-    /// Every question has its answer, by question text, which is how AskUserQuestion takes them.
+    /// Every question has its answer, by the question's id, else its text, which is how AskUserQuestion takes them.
     Answers(BTreeMap<String, String>),
 }
 
@@ -57,7 +57,7 @@ pub fn advance(questions: &[Question], draft: &mut QuestionDraft) -> Option<Adva
         draft.index += 1;
         return Some(Advance::Next);
     }
-    questions.iter().map(|q| answer_of(q, draft).map(|a| (q.question.clone(), a))).collect::<Option<_>>().map(Advance::Answers)
+    questions.iter().map(|q| answer_of(q, draft).map(|a| (q.key().to_owned(), a))).collect::<Option<_>>().map(Advance::Answers)
 }
 
 /// Goes back to the question before, with every answer kept.
@@ -72,7 +72,7 @@ mod tests {
 
     fn question(text: &str, multi_select: bool) -> Question {
         let option = |label: &str| QuestionOption { label: label.into(), description: None };
-        Question { header: "H".into(), question: text.into(), options: vec![option("A"), option("B")], multi_select }
+        Question { id: None, header: "H".into(), question: text.into(), options: vec![option("A"), option("B")], multi_select }
     }
 
     #[test]
@@ -111,5 +111,16 @@ mod tests {
         pick(&questions[1], &mut draft, "B");
         let Some(Advance::Answers(answers)) = advance(&questions, &mut draft) else { panic!("answers") };
         assert_eq!(answers, [("One?".to_owned(), "A".to_owned()), ("Two?".to_owned(), "B".to_owned())].into());
+    }
+
+    #[test]
+    fn answers_name_a_question_by_its_id_when_it_has_one() {
+        let questions = [Question { id: Some("source".into()), ..question("One?", false) }, question("Two?", false)];
+        let mut draft = QuestionDraft::default();
+        pick(&questions[0], &mut draft, "A");
+        advance(&questions, &mut draft);
+        pick(&questions[1], &mut draft, "B");
+        let Some(Advance::Answers(answers)) = advance(&questions, &mut draft) else { panic!("answers") };
+        assert_eq!(answers, [("source".to_owned(), "A".to_owned()), ("Two?".to_owned(), "B".to_owned())].into());
     }
 }
