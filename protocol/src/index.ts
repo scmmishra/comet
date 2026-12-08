@@ -624,6 +624,11 @@ export interface SpaceCommand {
   readonly command: string
   /** Commands that share a group show as one row and run and stop together, as Rune's did. */
   readonly group?: string
+  /**
+   * Runs in a terminal of the tab each time Comet makes a worktree for a thread from this project, such as to
+   * install packages. One command at most has it, and never one in a group. The thread does not wait for it.
+   */
+  readonly setup?: true
 }
 
 /**
@@ -1158,6 +1163,11 @@ export type CoreMessage =
    * waits there held. The app waits for the worktree until it hears. With `again`, the tab's next message asks for one.
    */
   | { readonly type: "worktree.waitEnded"; readonly tabId: string; readonly again: boolean }
+  /**
+   * A tab's new worktree runs its project's setup command in this terminal. The app adds the terminal to the tab's
+   * panel and shows it. The command starts when the app opens the terminal, so the app sees all of its output.
+   */
+  | { readonly type: "worktree.setup"; readonly tabId: string; readonly terminal: TerminalInfo }
   /**
    * What removing the worktree a tab works in would lose: how many files in all of the worktree have
    * uncommitted work, whether files that Git ignores go too, and the paths of the repos inside it, which go

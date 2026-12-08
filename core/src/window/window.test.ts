@@ -18,6 +18,7 @@ import { openWindow, type Window } from "."
 import * as checkpoints from "../checkpoints"
 import * as space from "../space"
 import { samePath } from "../worktrees"
+import { Commands } from "../commands"
 
 // Each test's window is saved in a folder of its own, so one that still writes as its test ends changes no other's.
 beforeEach(() => (process.env.COMET_HOME = tempFolder("home")))
@@ -981,6 +982,43 @@ test("sends a thread's first message from a new worktree named from it, once the
   expect(saved().tabs[0].project).toBe(made)
   const order = sent.flatMap((message) => (message.type === "tab.moved" || message.type === "session.event" ? [message.type] : []))
   expect(order.slice(0, 2)).toEqual(["tab.moved", "session.event"])
+  // The project has no setup command.
+  expect(sent.some((message) => message.type === "worktree.setup")).toBe(false)
+})
+
+/** Saves a command for `dir` and marks it to run in new worktrees. */
+function markSetup(dir: string, command: string) {
+  const commands = new Commands(dir, () => {})
+  commands.save("Install", [{ name: "", command }], [])
+  commands.markSetup(commands.list()[0]!.id)
+}
+const setupOf = (sent: CoreMessage[]) => sent.find((message): message is Extract<CoreMessage, { type: "worktree.setup" }> => message.type === "worktree.setup")
+
+test("runs the setup command in a terminal of the tab once the app opens it, and sends the message without waiting", async () => {
+  const { repo, agent, window, sent, tabIn } = openInRepo()
+  markSetup(repo.dir, 'echo "$(pwd -P)|$COMET_SPACE_ROOT|$COMET_PROJECT_ROOT" > setup.txt')
+  await ask(window, { type: "session.send", tabId: "a", text: "Add tests", newWorktree: true })
+  const made = agent.sessions[0]!.dir
+  expect(agent.calls).toEqual(["send Add tests"])
+  const setup = setupOf(sent)!
+  expect(setup).toMatchObject({ tabId: "a", terminal: { title: "Install" } })
+  expect(sent.indexOf(setup)).toBeGreaterThan(sent.findIndex((message) => message.type === "tab.moved"))
+  await saveTabs(window, [{ ...tabIn(made), terminals: [setup.terminal] }], "a")
+  await ask(window, { type: "terminal.open", id: setup.terminal.id, cols: 80, rows: 24 })
+  await until(() => sent.some((message) => message.type === "terminal.exit" && message.id === setup.terminal.id))
+  expect(readFileSync(join(made, "setup.txt"), "utf8").trim()).toBe(`${realpathSync(made)}|${made}|${repo.dir}`)
+  expect(sent.filter((message) => message.type === "error")).toEqual([])
+})
+
+test("says when the setup command fails", async () => {
+  const { repo, agent, window, sent, tabIn } = openInRepo()
+  markSetup(repo.dir, "exit 3")
+  await ask(window, { type: "session.send", tabId: "a", text: "Add tests", newWorktree: true })
+  const setup = setupOf(sent)!
+  await saveTabs(window, [{ ...tabIn(agent.sessions[0]!.dir), terminals: [setup.terminal] }], "a")
+  await ask(window, { type: "terminal.open", id: setup.terminal.id, cols: 80, rows: 24 })
+  await until(() => sent.some((message) => message.type === "error"))
+  expect(sent.find((message) => message.type === "error")).toMatchObject({ message: "The setup command Install failed in the new worktree", detail: "It exited with code 3. Its output is in the tab’s Install terminal." })
 })
 
 test("holds what else a tab is asked for while its worktree is made, and makes one worktree", async () => {

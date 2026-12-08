@@ -40,6 +40,12 @@ let region: string | undefined
 /** The region in System Settings. Bun's Intl reads it from the locale that is missing here. */
 const userRegion = () => (region ??= spawnSync("/usr/bin/defaults", ["read", "-g", "AppleLocale"], { encoding: "utf8" }).stdout ?? "")
 
+/** A command line a terminal runs in place of an interactive shell, and what it adds to the environment. */
+export interface Run {
+  readonly command: string
+  readonly env: Record<string, string>
+}
+
 /** Shell sessions, each on its own PTY under an id the app chose. They live as long as the core. */
 export class Terminals {
   private running = new Map<string, Running>()
@@ -51,14 +57,17 @@ export class Terminals {
     },
   ) {}
 
-  /** Starts a terminal in `dir`, unless one runs under this id. The app opens each once, and keeps what it showed. */
-  open(id: string, dir: string, cols: number, rows: number) {
+  /**
+   * Starts a terminal in `dir`, unless one runs under this id. The app opens each once, and keeps what it showed.
+   * With `run`, the terminal runs that command line and ends with it.
+   */
+  open(id: string, dir: string, cols: number, rows: number, run?: Run) {
     if (this.running.has(id)) return
     const decoder = new TextDecoder()
     const output = new TerminalOutput((data) => this.events.output(id, data))
-    const shell = spawn(loginShell(), {
+    const shell = spawn(loginShell(run?.command), {
       cwd: dir,
-      env: { TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "Comet", ...locale(process.env) },
+      env: { TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "Comet", ...locale(process.env), ...run?.env },
       terminal: {
         cols,
         rows,
