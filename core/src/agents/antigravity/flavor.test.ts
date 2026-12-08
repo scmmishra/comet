@@ -22,6 +22,15 @@ test("names itself Comet, and runs each of Comet's modes the CLI has, asking in 
   expect(modes.map((mode) => flavor.modeId(mode))).toEqual(["default", "accept-edits", "auto", "default"])
 })
 
+test("runs a tab set to Auto in agy's default mode once a session listed no auto mode", () => {
+  const cache = new ModelCache(modelsPath)
+  cache.learnModes(["default", "accept-edits"])
+  expect(flavor.modeId("auto")).toBe("default")
+  expect(flavor.modeId("acceptEdits")).toBe("accept-edits")
+  cache.learnModes(["default", "accept-edits", "auto"])
+  expect(flavor.modeId("auto")).toBe("auto")
+})
+
 test("a prompt may be silent for 15 minutes", () => {
   expect(flavor.silence).toMatchObject({ limitMs: 15 * 60_000 })
 })

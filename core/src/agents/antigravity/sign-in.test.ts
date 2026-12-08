@@ -9,6 +9,8 @@ const LINK = "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&response_
 /** The line the browser helper prints on the agent's stderr. */
 const PRINTED = `COMET_ANTIGRAVITY_SIGN_IN ${LINK}`
 const CONNECT = { clientInfo: { name: "fake-client", version: "1.0.0" }, authMethod: "fake-auth" }
+/** What a sign-in that nobody watches is given. */
+const OPTIONS = { connect: CONNECT, cwd: "/tmp", open: () => {}, learn: () => {}, learnModes: () => {}, signal: new AbortController().signal }
 
 test("reads Google's sign-in link back to this Mac, and refuses any other", () => {
   expect(signInLink(PRINTED)).toBe(LINK)
@@ -52,12 +54,20 @@ test("opens the link the agent prints once, and is done when a session opens", a
     opened.push(link)
     linkOpened.resolve()
   }
-  await signInWithGoogle(agent.process, { connect: CONNECT, cwd: "/tmp/sign-in", open, learn: (options, fresh) => void learned.push([options, fresh]), signal: new AbortController().signal })
+  await signInWithGoogle(agent.process, { connect: CONNECT, cwd: "/tmp/sign-in", open, learn: (options, fresh) => void learned.push([options, fresh]), learnModes: () => {}, signal: new AbortController().signal })
   expect(opened).toEqual([LINK])
   expect(agent.sent("authenticate")).toEqual([{ methodId: "fake-auth" }])
   expect(agent.sent("session/new")).toEqual([{ cwd: "/tmp/sign-in", mcpServers: [] }])
   expect(learned).toEqual([[FAKE_OPTIONS, true]])
   expect(await agent.process.exited).toBe(1)
+})
+
+test("learns the modes the signed-in account offers", async () => {
+  const modes = { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }, { id: "accept-edits", name: "Accept edits" }] }
+  const agent = fakeAcpAgent({ "session/new": () => ({ sessionId: "s1", configOptions: [], modes }) })
+  const learned: (readonly string[])[] = []
+  await signInWithGoogle(agent.process, { ...OPTIONS, learnModes: (ids) => void learned.push(ids) })
+  expect(learned).toEqual([["default", "accept-edits"]])
 })
 
 test("refuses every permission the agent asks for while the user signs in", async () => {
@@ -68,12 +78,12 @@ test("refuses every permission the agent asks for while the user signs in", asyn
       return {}
     },
   })
-  await signInWithGoogle(agent.process, { connect: CONNECT, cwd: "/tmp", open: () => {}, learn: () => {}, signal: new AbortController().signal })
+  await signInWithGoogle(agent.process, OPTIONS)
   expect(answer).toEqual({ outcome: { outcome: "cancelled" } })
 })
 
 test("says so when the account has no plan, and gives up after the timeout", async () => {
-  const options = { connect: CONNECT, cwd: "/tmp", open: () => {}, learn: () => {}, signal: new AbortController().signal }
+  const options = OPTIONS
   const refused = fakeAcpAgent({ "session/new": () => Promise.reject({ code: -32603, message: "SUBSCRIPTION_REQUIRED: no plan" }) })
   await expect(signInWithGoogle(refused.process, options)).rejects.toThrow("This Google account has no plan that includes Antigravity.")
   const waiting = fakeAcpAgent({ authenticate: () => new Promise(() => {}) })
@@ -87,7 +97,7 @@ test("says to start sign-in again when the agent does not answer as it starts", 
   jest.useFakeTimers()
   let failure: Error | undefined
   try {
-    const signingIn = signInWithGoogle(silent.process, { connect: CONNECT, cwd: "/tmp", open: () => {}, learn: () => {}, signal: new AbortController().signal }).catch((error: Error) => (failure = error))
+    const signingIn = signInWithGoogle(silent.process, OPTIONS).catch((error: Error) => (failure = error))
     jest.advanceTimersByTime(START_TIMEOUT_MS)
     await signingIn
   } finally {
@@ -105,7 +115,7 @@ test("stops when the user stops it, and ends the agent's process", async () => {
       return new Promise(() => {})
     },
   })
-  const signingIn = signInWithGoogle(waiting.process, { connect: CONNECT, cwd: "/tmp", open: (link) => void opened.push(link), learn: () => {}, signal: stop.signal })
+  const signingIn = signInWithGoogle(waiting.process, { ...OPTIONS, open: (link) => void opened.push(link), signal: stop.signal })
   await until(() => opened.length === 1)
   stop.abort()
   await expect(signingIn).rejects.toThrow("Cancelled.")

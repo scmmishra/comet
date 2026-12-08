@@ -1,7 +1,7 @@
 import { errorMessage } from "../../errors"
 import { AcpConnection, StartTimeout, type ConnectOptions } from "../acp/connection"
 import { CANCELLED } from "../acp/permissions"
-import type { ConfigOption } from "../acp/protocol"
+import type { ConfigOption, SessionSetup } from "../acp/protocol"
 import type { Process } from "../process"
 import { whenAborted } from "./abort"
 import { signInLink } from "./sign-in-link"
@@ -10,6 +10,9 @@ import { signInLink } from "./sign-in-link"
 const SIGN_IN_TIMEOUT_MS = 5 * 60_000
 /** What Google answers for an account whose plan does not include Antigravity. */
 const SUBSCRIPTION_REQUIRED = "SUBSCRIPTION_REQUIRED"
+
+/** A new session's setup with the modes ACP lists, which only the sign-in reads. */
+type ListedModes = SessionSetup & { readonly modes?: { readonly availableModes?: readonly { readonly id: string }[] } | null }
 
 export interface SignInOptions {
   /** How to connect. Its auth method is the Google sign-in. */
@@ -20,6 +23,8 @@ export interface SignInOptions {
   readonly open: (link: string) => void
   /** The settings the signed-in session reported, such as the account's models. */
   readonly learn: (options: readonly ConfigOption[], opened: boolean) => void
+  /** The modes the signed-in session listed, by the agent's ids. */
+  readonly learnModes: (modes: readonly string[]) => void
   /** Aborts when the user stops the sign-in. */
   readonly signal: AbortSignal
   readonly timeoutMs?: number
@@ -50,8 +55,10 @@ export async function signInWithGoogle(process: Process, options: SignInOptions)
       },
       options.connect,
     )
-    const setup = await connection.newSession({ cwd: options.cwd, mcpServers: [] })
+    const setup: ListedModes = await connection.newSession({ cwd: options.cwd, mcpServers: [] })
     options.learn(setup.configOptions ?? [], true)
+    const modes = setup.modes?.availableModes
+    if (modes) options.learnModes(modes.map((mode) => mode.id))
   })()
   // After a timeout, closing the process fails the sign-in too, and nothing waits for it any more.
   signedIn.catch(() => undefined)

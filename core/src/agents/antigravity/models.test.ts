@@ -52,3 +52,16 @@ test("adds the id to a model whose name repeats an earlier one, and lists a repe
     ["gemini-pro-preview", "Gemini Pro (gemini-pro-preview)"],
   ])
 })
+
+test("offers Auto only once a session listed agy's auto mode, and keeps the modes with the models", () => {
+  const path = join(tempFolder("antigravity-models"), "models.json")
+  const cache = new ModelCache(() => path)
+  // Before any session listed its modes, Comet offers each mode the CLI has.
+  expect(cache.modes()).toBeUndefined()
+  cache.learn(FAKE_OPTIONS, true)
+  const without = cache.learnModes(["default", "accept-edits"])
+  expect(without.map((option) => option.permissionModes)).toEqual([["default", "acceptEdits"], ["default", "acceptEdits"], ["default", "acceptEdits"]])
+  // Models a later session reports keep the modes.
+  expect(new ModelCache(() => path).learn(FAKE_OPTIONS, false)[0]?.permissionModes).toEqual(["default", "acceptEdits"])
+  expect(cache.learnModes(["default", "accept-edits", "auto"])[0]?.permissionModes).toEqual(MODES)
+})

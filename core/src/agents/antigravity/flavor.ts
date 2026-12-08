@@ -16,7 +16,7 @@ export const INSTALL_PROBLEM = "Install it to use the models of your Google acco
 /** What to do when only the ACP server an earlier Comet installed is there. */
 const SERVER_PROBLEM = "Comet now runs Google's Antigravity CLI, not the server it installed before. Install the CLI to go on."
 /** What to do when the only `agy` is the user's own on the PATH, at a version older than Comet runs. */
-export const tooOldProblem = (version: string) => `The agy on your PATH is version ${version}, and Comet runs ${MIN_VERSION} or newer. Update it, or install Comet's own.`
+const tooOldProblem = (version: string) => `The agy on your PATH is version ${version}, and Comet runs ${MIN_VERSION} or newer. Update it, or install Comet's own.`
 
 /** What to do when Comet finds no `agy` it runs, as the app shows it after its own "Antigravity is not installed". */
 export function missingProblem(): string {
@@ -74,7 +74,7 @@ export function antigravityFlavor(host: AgentHost, models: ModelCache): AcpFlavo
   return {
     launch: launchAntigravity,
     connect: { clientInfo: CLIENT_INFO, authMethod: PERSONAL_GOOGLE_AUTH },
-    modeId,
+    modeId: (mode) => modeId(mode, models.modes()),
     tools: antigravityTools,
     isQuestion: (request) => request.toolCall.toolCallId.startsWith(QUESTION_PREFIX),
     isCometTool: (request) => isCometTool(request.toolCall),
