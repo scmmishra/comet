@@ -29,6 +29,7 @@ export function openWindow(hooks: WindowHooks) {
     stop() {
       sessions.closeAll()
       terminals.closeAll()
+      store.flush()
     },
   }
 }

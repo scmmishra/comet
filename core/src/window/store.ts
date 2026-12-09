@@ -2,10 +2,12 @@ import type { AgentId, CoreMessage, PluginLayout, TabInfo } from "@comet/protoco
 import type { Send } from "../handlers"
 import { isProjectFolder, requireProjectFolder } from "../project-path"
 import { checkoutRoot, mainCheckout, samePath } from "../worktrees"
-import { keyedId, keyedProject, loadWindowState, saveWindowState, threadRef, windowStatePath, type Handoff, type TabThread, type WindowState } from "./state"
+import { keyedId, keyedProject, loadWindowState, saveWindowState, saveWindowStateAsync, threadRef, windowStatePath, type Handoff, type TabThread, type WindowState } from "./state"
 
 /** Enough recent folders to pick from. */
 const MAX_RECENT = 20
+/** Coalesces rapid in-turn window state updates (such as mid-turn context ticks) into one async write. */
+export const SAVE_DEBOUNCE_MS = 100
 
 export interface StoreHooks {
   readonly broadcast: Send
@@ -16,15 +18,20 @@ export interface StoreHooks {
 }
 
 /**
- * The window as it is saved: its tabs, each tab's thread and layout, and the recent folders. Every change is
- * written at once. A change of a thread, a tab's folder or the recent folders is also told to the app. The app
- * owns the tabs, except the folder each is in.
+ * The window as it is saved: its tabs, each tab's thread and layout, and the recent folders. State writes
+ * are coalesced and flushed asynchronously so rapid turn events never stall the event loop; `flush()` writes
+ * pending changes synchronously on shutdown. A change of a thread, a tab's folder or the recent folders is
+ * also told to the app. The app owns the tabs, except the folder each is in.
  */
 export class Store {
   /** What tells each tab's thread from the one before it. It changes when another thread takes the tab. */
   private readonly shown = new Map<string, symbol>()
   private readonly path = windowStatePath()
   private state: WindowState = loadWindowState(this.path)
+  private saveTimer?: ReturnType<typeof setTimeout>
+  private dirty = false
+  private saving = false
+  private generation = 0
 
   constructor(private readonly hooks: StoreHooks) {}
 
@@ -34,11 +41,54 @@ export class Store {
 
   update(change: Partial<WindowState>) {
     this.state = { ...this.state, ...change }
-    saveWindowState(this.path, this.state)
+    this.dirty = true
+    this.generation++
+    this.scheduleSave()
     if (!change.tabs) return
     // A tab that closes and comes back shows its thread anew, so what waited for it before does not act on it.
     for (const id of this.shown.keys()) if (!this.findTab(id)) this.shown.delete(id)
     this.hooks.tabsChanged()
+  }
+
+  /** Cancels any pending debounce timer and writes pending window state synchronously. */
+  flush() {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer)
+      this.saveTimer = undefined
+    }
+    this.generation++
+    if (!this.dirty && !this.saving) return
+    this.dirty = false
+    saveWindowState(this.path, this.state)
+  }
+
+  private scheduleSave() {
+    if (this.saveTimer || this.saving) return
+    this.saveTimer = setTimeout(() => void this.persist(), SAVE_DEBOUNCE_MS)
+    this.saveTimer.unref()
+  }
+
+  private async persist() {
+    this.saveTimer = undefined
+    if (!this.dirty || this.saving) return
+    this.saving = true
+    try {
+      while (this.dirty) {
+        this.dirty = false
+        const snapshot = this.state
+        const gen = this.generation
+        try {
+          await saveWindowStateAsync(this.path, snapshot)
+        } catch {
+          // Next update or shutdown flush will persist the latest state.
+        }
+        // If flush() ran while an older async write was in flight, ensure the flushed state stays newest on disk.
+        if (this.generation !== gen) this.dirty = true
+      }
+    } finally {
+      this.saving = false
+      if (this.dirty) this.scheduleSave()
+    }
   }
 
   findTab(tabId: string): TabInfo | undefined {

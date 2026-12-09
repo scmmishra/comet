@@ -1,7 +1,7 @@
 import { DEFAULT_AGENT, type AgentId, type ChangedFile, type ContextReading, type PaneWidths, type PluginLayout, type QueuedMessage, type TabInfo } from "@comet/protocol"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { instanceHome, writeJsonFile } from "../data-files"
+import { instanceHome, writeJsonFile, writeJsonFileAsync } from "../data-files"
 
 /** A message in a thread's queue, as the core keeps it. */
 export interface WaitingMessage extends QueuedMessage {
@@ -173,6 +173,10 @@ export function loadWindowState(path: string): WindowState {
 
 export function saveWindowState(path: string, state: WindowState) {
   writeJsonFile(path, state)
+}
+
+export function saveWindowStateAsync(path: string, state: WindowState): Promise<void> {
+  return writeJsonFileAsync(path, state)
 }
 
 /**

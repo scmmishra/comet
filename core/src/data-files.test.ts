@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, expect, test } from "bun:test"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { instanceHome, instanceName, projectDataPath, writeJsonFile } from "./data-files"
+import { instanceHome, instanceName, projectDataPath, writeJsonFile, writeJsonFileAsync } from "./data-files"
 import { tempFolder, useTempHome } from "./test-support"
 
 useTempHome()
@@ -28,4 +28,16 @@ test("writes a JSON file into a folder it makes, and leaves no temporary file", 
   expect(JSON.parse(readFileSync(join(folder, "window.json"), "utf8"))).toEqual({ tabs: [1] })
   expect(readdirSync(folder)).toEqual(["window.json"])
   expect(existsSync(join(folder, "window.json.tmp"))).toBe(false)
+})
+
+test("writes JSON asynchronously and handles concurrent writes without temp file collisions", async () => {
+  const folder = join(tempFolder("data-async"), "nested")
+  const target = join(folder, "window.json")
+  await writeJsonFileAsync(target, { ok: true })
+  expect(JSON.parse(readFileSync(target, "utf8"))).toEqual({ ok: true })
+
+  await Promise.all(Array.from({ length: 12 }, (_, step) => writeJsonFileAsync(target, { step })))
+  const written = JSON.parse(readFileSync(target, "utf8")) as { step: number }
+  expect(typeof written.step).toBe("number")
+  expect(readdirSync(folder)).toEqual(["window.json"])
 })

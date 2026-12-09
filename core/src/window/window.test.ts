@@ -19,9 +19,19 @@ import * as checkpoints from "../checkpoints"
 import * as space from "../space"
 import { samePath } from "../worktrees"
 
+const windows: Window[] = []
+const trackWindow = (hooks: Parameters<typeof openWindow>[0]): Window => {
+  const window = openWindow(hooks)
+  windows.push(window)
+  return window
+}
+
 // Each test's window is saved in a folder of its own, so one that still writes as its test ends changes no other's.
 beforeEach(() => (process.env.COMET_HOME = tempFolder("home")))
-afterEach(() => mock.restore())
+afterEach(() => {
+  for (const window of windows.splice(0)) window.stop()
+  mock.restore()
+})
 
 const tab = (id: string, project: string): TabInfo => ({ id, title: "New session", project, terminals: [], agent: "claude", model: "default", permissionMode: "default" })
 /** Asks the window something as the app does. Resolves to what it answers the app with, and rejects as the app would hear of. */
@@ -44,7 +54,10 @@ async function settled(window: Window, tabId: string) {
   await ask(window, { type: "review.get", tabId, scope: "turn" })
   await Bun.sleep(0)
 }
-const saved = () => JSON.parse(readFileSync(join(process.env.COMET_HOME!, "window.json"), "utf8"))
+const saved = () => {
+  for (const window of windows) window.store.flush()
+  return JSON.parse(readFileSync(join(process.env.COMET_HOME!, "window.json"), "utf8"))
+}
 
 /** A window whose saved file holds `state`, the messages it sends, and each thread a tab moved to. */
 function open(state: object) {
@@ -53,7 +66,7 @@ function open(state: object) {
   const stale: string[] = []
   const shown: [string, string | undefined][] = []
   const agents = new Agents(() => {}, { compactIdle: () => false })
-  const window = openWindow({
+  const window = trackWindow({
     broadcast: (message) => sent.push(message),
     agents,
     delegations: new Delegations(agents),
@@ -322,7 +335,7 @@ function openWithAgents(state: object) {
   const closed: string[] = []
   let shownChanges = 0
   const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make, codex: codex.make })
-  const window = openWindow({
+  const window = trackWindow({
     broadcast: (message) => sent.push(message),
     agents,
     delegations: new Delegations(agents),
@@ -710,7 +723,7 @@ function openWithLiveRewind(state: object) {
   const sent: CoreMessage[] = []
   const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: make })
   const hooks = { tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} }
-  const window = openWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), ...hooks })
+  const window = trackWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), ...hooks })
   return { window, sent, fake }
 }
 
@@ -980,7 +993,7 @@ function openInRepo(threads: { id: string; title: string; updatedAt: number }[] 
   const sent: CoreMessage[] = []
   const agents = new Agents(() => {}, { compactIdle: () => false }, { [id]: agent.make })
   const tools = new ToolSessions(() => "http://127.0.0.1:0/mcp")
-  const window = openWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools, tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
+  const window = trackWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools, tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   const moved = () => sent.find((message): message is Extract<CoreMessage, { type: "tab.moved" }> => message.type === "tab.moved")
   return { repo, worktree, agent, window, sent, tools, moved, tabIn }
 }
@@ -1029,7 +1042,7 @@ test("gives Comet's move tool only to an agent whose threads can move, and its s
   const drawing = fakeAgent("claude")
   const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: (host: AgentHost): Agent => ({ ...drawing.make(host), drawsVisuals: true }) })
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a", tempFolder("draws"))], threads: {}, recent: [] }))
-  const other = openWindow({ broadcast: () => {}, agents, delegations: new Delegations(agents), tools, tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
+  const other = trackWindow({ broadcast: () => {}, agents, delegations: new Delegations(agents), tools, tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   await send(other, "a", "Hi")
   expect(tools.toolsFor(drawing.sessions[0]!.options.tools!.authorization)!.tools.map((tool) => tool.name)).toContain("show")
 })
@@ -1065,7 +1078,7 @@ test("finds a changed file for a project in a folder of its repo, which Review l
   const agent = fakeAgent("claude")
   const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: agent.make })
   const sessions = new ToolSessions(() => "http://127.0.0.1:0/mcp")
-  const window = openWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: sessions, tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
+  const window = trackWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: sessions, tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   await send(window, "a", "Show me the diff")
   const tools = sessions.toolsFor(agent.sessions[0]!.options.tools!.authorization)!
   writeFileSync(join(project, "src/a.ts"), "two\n")
@@ -1103,7 +1116,7 @@ test("refuses to restore the files of a thread whose agent can rewind but not re
   const agent = fakeAgent("claude", ["rewind"])
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a", tempFolder("rewind"))], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] }))
   const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: agent.make })
-  const window = openWindow({ broadcast: () => {}, agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
+  const window = trackWindow({ broadcast: () => {}, agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   await expect(ask(window, { type: "thread.rewind", tabId: "a", messageId: "u1", restoreFiles: true })).rejects.toThrow("Fake claude cannot restore the files a thread changed.")
   expect(agent.calls).toEqual([])
 })
@@ -1134,7 +1147,7 @@ test("lists the threads of the agents that answer when another agent cannot list
   }
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a", project)], threads: {}, recent: [] }))
   const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make, codex: broken })
-  const window = openWindow({ broadcast: () => {}, agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
+  const window = trackWindow({ broadcast: () => {}, agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   expect(await window.threads.list(project)).toEqual([{ id: "c1", title: "Older", updatedAt: 1, agent: "claude", project }])
 })
 
@@ -1534,7 +1547,7 @@ async function openDelegating(threads: object = {}) {
   await until(() => agents.info("codex")?.state === "ready")
   const tools = new ToolSessions(() => "http://127.0.0.1:0/mcp")
   const sent: CoreMessage[] = []
-  const window = openWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools, tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
+  const window = trackWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools, tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   return { window, claude, codex, tools, sent }
 }
 
@@ -2279,7 +2292,7 @@ test("a running session that cannot take its tab's new settings says why", async
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a", project)], threads: {}, recent: [] }))
   const sent: CoreMessage[] = []
   const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: make })
-  const window = openWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
+  const window = trackWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   await send(window, "a", "Go")
   await saveTabs(window, [{ ...tab("a", project), model: "new" }], "a")
   await until(() => sent.some((message) => message.type === "error"))
@@ -2622,7 +2635,7 @@ function openWithCodex(state: object) {
   const codex = (host: AgentHost): Agent => ({ ...fake.make(host), threads: codexThreads(app), open: (dir, emit, options) => new CodexSession(dir, emit, options, app, new ModelCatalog(app)) })
   const agents = new Agents(() => {}, { compactIdle: () => false }, { codex })
   const hooks = { tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} }
-  const window = openWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), ...hooks })
+  const window = trackWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), ...hooks })
   const end = (status: string) => server.notify("turn/completed", { threadId: "thread-1", turn: { ...turn, status } })
   return { window, sent, server, end, queue: () => (saved().threads.a.queue ?? []).map((message: { text: string }) => message.text) }
 }
@@ -2782,7 +2795,7 @@ function openHandingBack(state: object) {
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify(state))
   const sent: CoreMessage[] = []
   const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: make, codex: fakeAgent("codex").make })
-  const window = openWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
+  const window = trackWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   const unsent = () => sent.flatMap((message) => (message.type === "session.unsent" ? [message] : []))
   return { window, agent, unread, sent, unsent }
 }
