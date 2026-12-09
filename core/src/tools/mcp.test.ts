@@ -11,7 +11,7 @@ const tools: ToolSet = {
 const known = (authorization: string) => (authorization === "Bearer good" ? tools : undefined)
 
 const post = (body: unknown, authorization = "Bearer good") => serveMcp(new Request("http://127.0.0.1/mcp", { method: "POST", headers: { authorization }, body: typeof body === "string" ? body : JSON.stringify(body) }), known)
-const result = async (body: unknown) => (await (await post(body)).json()) as { result?: Record<string, unknown>; error?: { message: string } }
+const result = async (body: unknown) => (await (await post(body)).json()) as { result?: Record<string, unknown>; error?: { code?: number; message: string } }
 
 test("refuses a caller it does not know", async () => {
   expect((await post({ jsonrpc: "2.0", id: 1, method: "tools/list" }, "Bearer bad")).status).toBe(401)
@@ -42,7 +42,22 @@ test("a tool that fails tells the model why, and an unknown method is a protocol
   expect((await result({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "missing" } })).result).toEqual({ content: [{ type: "text", text: "No tool called missing." }], isError: true })
   expect((await result({ jsonrpc: "2.0", id: 4, method: "tools/call" })).result).toEqual({ content: [{ type: "text", text: "No tool called undefined." }], isError: true })
   expect((await result({ jsonrpc: "2.0", id: 5, method: "resources/list" })).error?.message).toBe("Comet's MCP server has no method resources/list.")
-  expect(((await (await post("not json")).json()) as { error: { message: string } }).error.message).toBe("The request is not JSON.")
+  const invalidJson = await post("not json")
+  expect(invalidJson.status).toBe(400)
+  expect(await invalidJson.json()).toEqual({
+    jsonrpc: "2.0",
+    id: null,
+    error: { code: -32600, message: "The request is not JSON." },
+  })
+  for (const nonObject of [null, [], 123, '"str"']) {
+    const response = await post(nonObject)
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32600, message: "The request must be a JSON object." },
+    })
+  }
 })
 
 test("keeps no event stream and lets a client end its session", async () => {

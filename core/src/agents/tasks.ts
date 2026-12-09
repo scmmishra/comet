@@ -29,6 +29,8 @@ export interface Task {
   readonly done: Promise<TaskOutcome>
   /** Stops the task, which then ends with what it has said so far. */
   stop(): void
+  /** Closes the task's session at once and settles `done` as stopped. */
+  close(): void
 }
 
 /**
@@ -102,6 +104,7 @@ export function startTask(agent: Pick<Agent, "open">, dir: string, run: Pick<Ses
       stopping = true
       void session.interrupt().catch(() => undefined)
     },
+    close: () => finish(true),
   }
 }
 

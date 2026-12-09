@@ -678,13 +678,20 @@ export class ClaudeSession implements AgentSession {
   private askPermission: CanUseTool = (tool, input, options) =>
     new Promise((resolve) => {
       const item = tool === ASK_USER_QUESTION ? questionItem(input, options.toolUseID) : permissionItem(tool, input, options)
-      const request = { item, tool, input, suggestions: options.suggestions, resolve }
-      this.requests.add(request)
-      // An interrupted turn cancels its request.
-      options.signal.addEventListener("abort", () => {
+      let request!: ClaudeRequest
+      const onAbort = () => {
         this.requests.settle(request, { behavior: "deny", message: "The request was cancelled." })
         this.waitIdle()
-      })
+      }
+      const finish = (result: PermissionResult) => {
+        options.signal.removeEventListener("abort", onAbort)
+        resolve(result)
+      }
+      request = { item, tool, input, suggestions: options.suggestions, resolve: finish }
+      this.requests.add(request)
+      // An interrupted turn cancels its request.
+      if (options.signal.aborted) onAbort()
+      else options.signal.addEventListener("abort", onAbort, { once: true })
     })
 }
 

@@ -36,6 +36,7 @@ export class ToolSessions {
 
   /** The tools of the session an Authorization header names, or nothing for a header Comet did not give out. */
   toolsFor(authorization: string): ToolSet | undefined {
-    return this.sessions.get(authorization.replace(/^Bearer /, ""))
+    if (!authorization.startsWith("Bearer ")) return undefined
+    return this.sessions.get(authorization.slice("Bearer ".length))
   }
 }

@@ -23,8 +23,9 @@ interface ProbeOptions {
 export async function probe<T>(dir: string, read: (running: Query) => Promise<T>, options: ProbeOptions = {}): Promise<T | undefined> {
   const abort = new AbortController()
   const timer = setTimeout(() => abort.abort(), PROBE_TIMEOUT_MS)
+  let running: Query | undefined
   try {
-    const running = query({
+    running = query({
       prompt: (async function* (): AsyncGenerator<SDKUserMessage> {
         await new Promise((resolve) => abort.signal.addEventListener("abort", resolve))
       })(),
@@ -49,6 +50,11 @@ export async function probe<T>(dir: string, read: (running: Query) => Promise<T>
   } finally {
     clearTimeout(timer)
     abort.abort()
+    try {
+      running?.close()
+    } catch {
+      // Query may not have started cleanly or may already be closed.
+    }
   }
 }
 

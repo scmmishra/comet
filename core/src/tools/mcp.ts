@@ -51,12 +51,16 @@ export async function serveMcp(request: globalThis.Request, toolsFor: (authoriza
   // A client asks for an event stream with GET and ends its session with DELETE. Comet keeps neither.
   if (request.method === "DELETE") return new Response(null, { status: 200 })
   if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405, headers: { allow: "POST, DELETE" } })
-  let message: Request
+  let raw: unknown
   try {
-    message = (await request.json()) as Request
+    raw = await request.json()
   } catch {
-    return json({ jsonrpc: "2.0", id: null, error: { code: INVALID_REQUEST, message: "The request is not JSON." } })
+    return json({ jsonrpc: "2.0", id: null, error: { code: INVALID_REQUEST, message: "The request is not JSON." } }, 400)
   }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return json({ jsonrpc: "2.0", id: null, error: { code: INVALID_REQUEST, message: "The request must be a JSON object." } }, 400)
+  }
+  const message = raw as Request
   // A notification expects no answer.
   if (message.id === undefined) return new Response(null, { status: 202 })
   try {
@@ -87,4 +91,4 @@ async function answer(message: Request, tools: ToolSet, signal: AbortSignal): Pr
   }
 }
 
-const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } })
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })

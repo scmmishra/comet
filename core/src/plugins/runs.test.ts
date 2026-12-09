@@ -49,6 +49,7 @@ test("closes its session at once when the plugin stops", async () => {
   const run = runForPlugin(found, TAB, "Write a guide.")
   run.close()
   expect(codex.calls).toEqual(["send Write a guide.", "close"])
+  await expect(run.done).rejects.toThrow("The run was stopped before it finished.")
 })
 
 test("declines every request, since no thread shows them", async () => {

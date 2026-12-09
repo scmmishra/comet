@@ -212,9 +212,10 @@ test("the asking agent giving up on the call stops the task", async () => {
 
 test("a closed session ends its tasks", async () => {
   const { handoffs, codex, call } = await delegations()
-  void call({ agent: "codex", task: "Long task." })
+  const answer = call({ agent: "codex", task: "Long task." })
   handoffs.close()
   expect(codex.calls.at(-1)).toBe("close")
+  expect(await answer).toEqual({ text: "The task was stopped before it finished.", isError: true })
 })
 
 const subagentOf = (status: Subagent["status"]): ThreadEvent => ({ kind: "subagent", subagent: { id: "a1", description: "Explore", status, background: true, startedAt: 0, toolUses: 0, items: [] } })

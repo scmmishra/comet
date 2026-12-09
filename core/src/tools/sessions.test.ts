@@ -15,6 +15,7 @@ test("gives each session its groups' tools under its own token, and knows no oth
   expect(server).toMatchObject({ url: "http://127.0.0.1:4000/mcp", instructions: "Call `echo` to hear it back.\nCall `shout` to hear it back." })
   expect(sessions.open([group("echo")]).server.authorization).not.toBe(server.authorization)
   expect(sessions.toolsFor("Bearer nope")).toBeUndefined()
+  expect(sessions.toolsFor(server.authorization.slice("Bearer ".length))).toBeUndefined()
 
   const tools = sessions.toolsFor(server.authorization)!
   const signal = new AbortController().signal

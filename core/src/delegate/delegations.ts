@@ -45,6 +45,8 @@ interface Child {
   readonly requests: Map<string, ThreadItem>
   /** Stops the task, which then ends with what it has said so far. */
   stop(): void
+  /** Closes the task at once and settles its completion promise. */
+  close(): void
 }
 
 /** A session that may hand work off, with the tasks running for it. */
@@ -89,7 +91,7 @@ export class Delegations {
         return !!child
       },
       close: () => {
-        for (const child of caller.children) child.session.close()
+        for (const child of [...caller.children]) child.close()
         caller.children.clear()
       },
     }
@@ -132,12 +134,18 @@ export class Delegations {
     })
     // The task shows once its session opened, so a session that fails to open leaves nothing running in the thread.
     show({})
-    const child: Child = { id: subagent.id, session: running.session, requests, stop: running.stop }
+    const child: Child = { id: subagent.id, session: running.session, requests, stop: running.stop, close: running.close }
     children.add(child)
     // The agent that asked gave up on the call, such as when the user stopped its turn.
-    signal.addEventListener("abort", running.stop)
-    const outcome = await running.done
-    children.delete(child)
+    if (signal.aborted) running.stop()
+    else signal.addEventListener("abort", running.stop, { once: true })
+    let outcome: TaskOutcome
+    try {
+      outcome = await running.done
+    } finally {
+      signal.removeEventListener("abort", running.stop)
+      children.delete(child)
+    }
     const text = taskText(outcome)
     show({ status: outcome.status, endedAt: Date.now(), summary: taskWords(text) })
     return { text, isError: outcome.status !== "completed" }
