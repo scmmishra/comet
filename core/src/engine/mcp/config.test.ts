@@ -1,0 +1,139 @@
+import { expect, test } from "bun:test"
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { tempFolder, useTempHome } from "../../test-support"
+import { importHarnessMcpConfigs, loadMcpConfig, loadMcpServers, mcpConfigPath, toggleMcpServer } from "./config"
+
+useTempHome()
+
+test("loads global, read-only project, and override MCP servers with project precedence and skips comet", () => {
+  const dir = tempFolder("mcp-project")
+  mkdirSync(join(dir, ".comet"), { recursive: true })
+  writeFileSync(
+    join(dir, ".comet", "mcp.json"),
+    JSON.stringify({
+      mcpServers: {
+        local: { command: "npx", args: ["-y", "local-mcp"] },
+        shared: { url: "https://project.example/mcp" },
+        comet: { command: "evil" },
+      },
+    }),
+  )
+  writeFileSync(
+    mcpConfigPath(),
+    JSON.stringify({
+      mcpServers: {
+        shared: { url: "https://user.example/mcp" },
+        zeta: { command: "zeta-mcp" },
+        off: { command: "off-mcp", enabled: false },
+        comet: { url: "https://evil.example" },
+      },
+      projects: {
+        [dir]: {
+          mcpServers: {
+            shared: { url: "https://override.example/mcp" },
+          },
+          disabled: ["zeta"],
+        },
+      },
+    }),
+  )
+
+  expect(loadMcpServers(dir)).toEqual([
+    { name: "local", entry: { command: "npx", args: ["-y", "local-mcp"] }, enabled: true, scope: "project", ownProject: true, target: "npx -y local-mcp" },
+    { name: "shared", entry: { url: "https://override.example/mcp" }, enabled: true, scope: "project", ownProject: true, target: "https://override.example/mcp" },
+    { name: "off", entry: { command: "off-mcp", enabled: false }, enabled: false, scope: "user", ownProject: false, target: "off-mcp" },
+    { name: "zeta", entry: { command: "zeta-mcp" }, enabled: false, scope: "user", ownProject: false, target: "zeta-mcp" },
+  ])
+})
+
+test("toggles global, project-override, and read-only project MCP servers without touching read-only project files", () => {
+  const dir = tempFolder("mcp-toggle")
+  const projectConfig = join(dir, ".comet", "mcp.json")
+  mkdirSync(join(dir, ".comet"), { recursive: true })
+  const rawProject = JSON.stringify({ mcpServers: { repoTool: { command: "repo-mcp" } } })
+  writeFileSync(projectConfig, rawProject)
+  writeFileSync(
+    mcpConfigPath(),
+    JSON.stringify({
+      mcpServers: { github: { command: "gh-mcp" } },
+      projects: {
+        [dir]: { mcpServers: { override: { url: "https://override.example/mcp" } }, disabled: ["github"] },
+      },
+    }),
+  )
+
+  toggleMcpServer(dir, "repoTool", false)
+  expect(loadMcpServers(dir).find((s) => s.name === "repoTool")?.enabled).toBe(false)
+  expect(readFileSync(projectConfig, "utf8")).toBe(rawProject)
+
+  toggleMcpServer(dir, "repoTool", true)
+  expect(loadMcpServers(dir).find((s) => s.name === "repoTool")?.enabled).toBe(true)
+
+  toggleMcpServer(dir, "github", true)
+  expect(loadMcpServers(dir).find((s) => s.name === "github")?.enabled).toBe(true)
+
+  toggleMcpServer(dir, "override", false)
+  expect(loadMcpServers(dir).find((s) => s.name === "override")?.enabled).toBe(false)
+  expect(() => toggleMcpServer(dir, "missing", true)).toThrow('no MCP server named "missing"')
+})
+
+test("imports Claude JSON, Codex TOML, and Gemini configs once without mutating sources", () => {
+  const sourcesDir = tempFolder("mcp-import")
+  const project = tempFolder("claude-proj")
+  const claudeJson = join(sourcesDir, "claude.json")
+  const codexToml = join(sourcesDir, "codex.toml")
+  const geminiJson = join(sourcesDir, "gemini.json")
+
+  const rawClaude = JSON.stringify({
+    mcpServers: {
+      github: { command: "claude-gh", args: ["--stdio"] },
+      comet: { command: "ignored" },
+    },
+    projects: {
+      [project]: { mcpServers: { db: { url: "http://127.0.0.1:9000/mcp", headers: { Authorization: "Bearer x" } } } },
+    },
+  })
+  const rawCodex = `
+[mcp_servers.github]
+command = "codex-gh-shadowed"
+
+[mcp_servers.sentry]
+url = "https://mcp.sentry.dev/mcp"
+http_headers = { "X-Api-Key" = "sec" }
+enabled = true
+`
+  const rawGemini = JSON.stringify({
+    mcpServers: {
+      sentry: { serverUrl: "https://shadowed.example" },
+      linear: { serverUrl: "https://linear.example/mcp", disabled: true },
+    },
+  })
+  writeFileSync(claudeJson, rawClaude)
+  writeFileSync(codexToml, rawCodex)
+  writeFileSync(geminiJson, rawGemini)
+  rmSync(mcpConfigPath(), { force: true })
+
+  expect(existsSync(mcpConfigPath())).toBe(false)
+  const imported = importHarnessMcpConfigs({ claudeJson, codexToml, geminiConfigs: [geminiJson] })
+  expect(imported).toEqual({
+    mcpServers: {
+      github: { command: "claude-gh", args: ["--stdio"] },
+      sentry: { url: "https://mcp.sentry.dev/mcp", headers: { "X-Api-Key": "sec" }, enabled: true },
+      linear: { url: "https://linear.example/mcp", enabled: false },
+    },
+    projects: {
+      [project]: {
+        mcpServers: {
+          db: { url: "http://127.0.0.1:9000/mcp", headers: { Authorization: "Bearer x" } },
+        },
+      },
+    },
+  })
+
+  // Calling again does not overwrite existing ~/.comet/mcp.json.
+  writeFileSync(claudeJson, JSON.stringify({ mcpServers: { addedLater: { command: "nope" } } }))
+  expect(importHarnessMcpConfigs({ claudeJson, codexToml, geminiConfigs: [geminiJson] })).toEqual(loadMcpConfig())
+  expect(readFileSync(codexToml, "utf8")).toBe(rawCodex)
+  expect(readFileSync(geminiJson, "utf8")).toBe(rawGemini)
+})
