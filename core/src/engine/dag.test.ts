@@ -127,3 +127,38 @@ test("core/src/desktop non-test modules never import drivers directly, and clien
   expect(violations).toEqual([])
 })
 
+const WIRE_TEST_DIR = resolve(CORE_SRC, "..", "test", "wire")
+const ALLOWED_WIRE_PACKAGES = new Set(["@comet/protocol", "bun:test"])
+
+function moduleImports(file: string): string[] {
+  const source = readFileSync(file, "utf8")
+  const specifiers: string[] = []
+  const staticImport = /^\s*(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/gm
+  const dynamicImport = /\bimport\(\s*["']([^"']+)["']\s*\)/g
+  for (const pattern of [staticImport, dynamicImport]) {
+    for (const match of source.matchAll(pattern)) {
+      const spec = match[1]
+      if (spec) specifiers.push(spec)
+    }
+  }
+  return specifiers
+}
+
+test("core/test/wire stays strictly black-box and never imports core/src", () => {
+  if (!existsSync(WIRE_TEST_DIR)) return
+  const violations: string[] = []
+  for (const file of walkTs(WIRE_TEST_DIR)) {
+    for (const spec of moduleImports(file)) {
+      if (spec.startsWith(".")) {
+        const target = resolve(dirname(file), spec)
+        const inWire = target === WIRE_TEST_DIR || target.startsWith(`${WIRE_TEST_DIR}${sep}`)
+        const inSrc = target === CORE_SRC || target.startsWith(`${CORE_SRC}${sep}`)
+        if (inSrc || !inWire) violations.push(`${relative(WIRE_TEST_DIR, file)} -> ${spec}`)
+      } else if (!spec.startsWith("node:") && !ALLOWED_WIRE_PACKAGES.has(spec)) {
+        violations.push(`${relative(WIRE_TEST_DIR, file)} -> ${spec}`)
+      }
+    }
+  }
+  expect(violations).toEqual([])
+})
+

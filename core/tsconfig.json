@@ -5,5 +5,5 @@
     "target": "ES2024",
     "types": ["bun"]
   },
-  "include": ["src"]
+  "include": ["src", "test"]
 }
