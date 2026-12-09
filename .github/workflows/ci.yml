@@ -1,7 +1,7 @@
 name: CI
 
-# Runs OS-independent Bun checks on fast Linux runners in parallel with macOS-only core tests,
-# native Rust checks, and app packaging on the macOS 26 runner.
+# Runs 3 parallel jobs: OS-independent Bun checks on fast Linux runners alongside macOS
+# native checks/tests and macOS app packaging on macos-26 runners.
 on:
   push:
     branches: [main]
@@ -33,13 +33,10 @@ jobs:
 
       - run: bun test core protocol
 
-  macos:
+  native-test:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v6
-
-      # Comet.icon compiles with actool from Xcode 26.
-      - run: sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -69,6 +66,25 @@ jobs:
 
       # Some tests start a real core, which the bun install above makes ready.
       - run: cargo test --manifest-path native/Cargo.toml
+
+  package:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v6
+
+      # Comet.icon compiles with actool from Xcode 26.
+      - run: sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # Rune and its dependencies take minutes to build from nothing.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
 
       - run: scripts/package.sh
 
