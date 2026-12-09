@@ -5,7 +5,7 @@ import { SERVER_NAME, TOOL_TIMEOUT_MS } from "../../tools/mcp"
 import type { AgentHost, AgentSession, Emit, SessionOptions, ToolServer } from "../agent"
 import { Requests, type OpenRequest } from "../requests"
 import { Stop } from "../stopping"
-import { Silence } from "../acp/silence"
+import { Silence } from "../silence"
 import { errorMessage } from "../../errors"
 import { conversationLost, errorItem, forcedStop, userItem } from "../turn-items"
 import { readContext } from "./context"
@@ -157,7 +157,7 @@ export class ClaudeSession implements AgentSession {
     this.backgroundTasks = new BackgroundTasks(emit)
     this.owed = new OwedTurn(!!options.outputSchema)
     // Claude Code reports no tool calls to this count, and a request that waits for the user sends nothing.
-    this.unanswered = new Silence(requestLimitMs, () => undefined, () => this.requests.waiting, () => this.failUnanswered())
+    this.unanswered = new Silence(requestLimitMs, () => this.requests.waiting, () => this.failUnanswered())
   }
 
   async configure(settings: RunSettings) {

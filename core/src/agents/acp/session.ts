@@ -24,7 +24,7 @@ import {
   type StopReason,
 } from "./protocol"
 import type { AcpThreadStore, ThreadRecord } from "./thread-record"
-import { Silence } from "./silence"
+import { PromptSilence } from "./silence"
 import { UpdateMapper } from "./updates"
 
 /** Stop reasons that mean the turn did not finish its work, with the sentence that tells the user why. A flavor's check may word one for its agent. */
@@ -69,7 +69,7 @@ interface Turn {
   /** What keeps the turn open after its prompt, for an agent that works past it. */
   readonly after?: AfterPrompt
   /** Ends the turn once its prompt has been silent for too long, for an agent that may never answer it. */
-  silence?: Silence
+  silence?: PromptSilence
   /** Checks the turn once it ends: from its first prompt on, or from where its prompt answered while work went on. */
   check?: PromptCheck
   /** Set while the turn waits for the agent to exit, after a `cancelled` nobody asked for. */
@@ -287,7 +287,7 @@ export class AcpSession implements AgentSession {
     if (!silence) return
     turn.silence?.clear()
     const replied = silence.watchReply(live.sessionId)
-    turn.silence = new Silence(silence.limitMs, (id) => this.mapper.call(id), () => this.requests.waiting, () => this.silent(turn, live, silence.limitMs, replied))
+    turn.silence = new PromptSilence(silence.limitMs, (id) => this.mapper.call(id), () => this.requests.waiting, () => this.silent(turn, live, silence.limitMs, replied))
     turn.silence.restart()
   }
 
