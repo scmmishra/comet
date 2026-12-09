@@ -1,6 +1,5 @@
 import type { PermissionAnswer, PermissionKind, Question, ThreadItem } from "@comet/protocol"
-import { SERVER_NAME } from "../../tools/mcp"
-import { isAutoApprovedCometTool } from "../../tools/rows"
+import type { McpEndpoint } from "../../engine/driver"
 import { textStart } from "../../text"
 import type { RequestId } from "../../platform/json-rpc"
 import { relativeTo } from "../../engine/steps"
@@ -57,6 +56,7 @@ export function readRequest(
   rpcId: RequestId,
   files: (itemId: string) => readonly string[] | undefined,
   accept: boolean,
+  tools?: McpEndpoint,
 ): CodexRequest | AnsweredRequest | undefined {
   switch (method) {
     case "item/commandExecution/requestApproval": {
@@ -85,7 +85,7 @@ export function readRequest(
       return asking(permission(String(params.callId), "Edit", "file-change", lines(paths, writeAccess(params.grantRoot)), params.reason), review)
     }
     case ELICITATION:
-      return elicitationRequest(params as Params & Elicitation, rpcId, accept)
+      return elicitationRequest(params as Params & Elicitation, rpcId, accept, tools)
     default:
       return undefined
   }
@@ -258,12 +258,12 @@ function elicitedCometTool(asked: Elicitation): string | undefined {
  * cancelled, since Comet opens none. An MCP server's question has no item of its own, so the request's own id names it.
  * Allowing for the session is offered only when the server keeps such an approval, after T3 Code.
  */
-function elicitationRequest(asked: Elicitation, rpcId: RequestId, accept: boolean): CodexRequest | AnsweredRequest {
+function elicitationRequest(asked: Elicitation, rpcId: RequestId, accept: boolean, tools?: McpEndpoint): CodexRequest | AnsweredRequest {
   if (asked.mode === "url") return { answer: elicitationReply(asked, "cancel") }
   if (accept) return { answer: elicitationReply(asked, "allow") }
-  if (asked.serverName === SERVER_NAME) {
+  if (tools && asked.serverName === tools.name) {
     const toolName = elicitedCometTool(asked)
-    if (!toolName || isAutoApprovedCometTool(toolName)) return { answer: elicitationReply(asked, "allow") }
+    if (!toolName || tools.autoApprovedTools.includes(toolName)) return { answer: elicitationReply(asked, "allow") }
   }
   const message = asked.message?.trim() || `Allow ${asked.serverName} to run a tool`
   const allowSession = keepsForSession(asked) && elicitationReply(asked, "allow-session").action === "accept"

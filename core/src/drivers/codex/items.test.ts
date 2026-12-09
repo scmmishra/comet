@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { cometToolPresenter } from "../../engine/comet-items"
 import { changedPaths, mayStayOpen, threadItems, unfinishedItems } from "./items"
 import type { WebSearchAction } from "./protocol"
 
@@ -6,22 +7,22 @@ const DIR = "/p"
 
 test("shows a call of Comet's tools in the words every agent's thread uses", () => {
   const delegate = { type: "mcpToolCall", id: "m1", server: "comet", tool: "delegate", status: "completed", arguments: { agent: "antigravity", task: "Check the build." }, result: { content: [{ type: "text", text: "It builds." }] }, error: null } as const
-  expect(threadItems(DIR, delegate, true)).toEqual([
+  expect(threadItems(DIR, delegate, true, undefined, cometToolPresenter)).toEqual([
     { type: "tool", id: "m1", name: "comet.delegate", summary: "antigravity: Check the build.", result: { output: "It builds.", isError: false }, kind: "other", label: "Handed a task to antigravity: Check the build." },
   ])
-  expect(threadItems(DIR, delegate, false)[0]).toMatchObject({ label: "Handing a task to antigravity: Check the build." })
+  expect(threadItems(DIR, delegate, false, undefined, cometToolPresenter)[0]).toMatchObject({ label: "Handing a task to antigravity: Check the build." })
   const listAgents = { ...delegate, id: "m2", tool: "list_agents", arguments: {} }
-  expect(threadItems(DIR, listAgents, true)[0]).toMatchObject({ name: "comet.list_agents", summary: "", label: "Listed the agents" })
+  expect(threadItems(DIR, listAgents, true, undefined, cometToolPresenter)[0]).toMatchObject({ name: "comet.list_agents", summary: "", label: "Listed the agents" })
 })
 
 test("draws a show call as its visual, and one Comet cannot draw as a failed call", () => {
   const call = { type: "mcpToolCall", id: "m1", server: "comet", tool: "show", status: "completed", arguments: { title: "Next", parts: [{ type: "actions", options: ["Go on"] }] }, result: { content: [{ type: "text", text: "Shown" }] }, error: null } as const
   const visual = { type: "visual", id: "m1", title: "Next", parts: [{ type: "actions", options: ["Go on"] }] } as const
-  expect(threadItems(DIR, call, false)).toEqual([visual])
-  expect(threadItems(DIR, call, true)).toEqual([visual])
+  expect(threadItems(DIR, call, false, undefined, cometToolPresenter)).toEqual([visual])
+  expect(threadItems(DIR, call, true, undefined, cometToolPresenter)).toEqual([visual])
   const wrong = { ...call, status: "failed", arguments: { title: "Next", parts: [] }, result: null, error: { message: "`parts` needs at least one part." } } as const
-  expect(threadItems(DIR, wrong, true)).toEqual([{ type: "tool", id: "m1", name: "comet.show", summary: "Next", result: { output: "`parts` needs at least one part.", isError: true }, kind: "other", label: "Tried to show Next" }])
-  expect(threadItems(DIR, { ...call, server: "github" }, true)[0]).toMatchObject({ type: "tool", name: "github.show", label: `github.show ${JSON.stringify(call.arguments)}` })
+  expect(threadItems(DIR, wrong, true, undefined, cometToolPresenter)).toEqual([{ type: "tool", id: "m1", name: "comet.show", summary: "Next", result: { output: "`parts` needs at least one part.", isError: true }, kind: "other", label: "Tried to show Next" }])
+  expect(threadItems(DIR, { ...call, server: "github" }, true, undefined, cometToolPresenter)[0]).toMatchObject({ type: "tool", name: "github.show", label: `github.show ${JSON.stringify(call.arguments)}` })
 })
 
 test("stamps an agent's text only once it is done", () => {

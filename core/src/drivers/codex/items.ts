@@ -1,7 +1,5 @@
 import type { ThreadItem } from "@comet/protocol"
-import { SERVER_NAME } from "../../tools/mcp"
-import { cometToolLabel, cometToolSummary } from "../../tools/rows"
-import { visualItem } from "../../visuals/show"
+import { NULL_PRESENTER, type CometToolPresenter } from "../../engine/driver"
 import { firstLine, textStart } from "../../text"
 import { commandLabel, cutOutput, editStep, PLAN_UPDATED, planText, relativeTo, thought, tool, unfinishedResult } from "../../engine/steps"
 import { fileEdits } from "./diff"
@@ -20,7 +18,13 @@ type ToolItem = Extract<ThreadItem, { type: "tool" }>
  * file change becomes one item per file. A user message makes none, since the session or the history
  * adds the user's messages itself. Items Comet does not show, such as plans, make none.
  */
-export function threadItems(dir: string, item: CodexItem, done: boolean, at?: number): ThreadItem[] {
+export function threadItems(
+  dir: string,
+  item: CodexItem,
+  done: boolean,
+  at?: number,
+  presenter: CometToolPresenter = NULL_PRESENTER,
+): ThreadItem[] {
   switch (item.type) {
     case "agentMessage":
       return [{ type: "text", id: item.id, text: item.text, done, ...(done && at !== undefined ? { at } : {}) }]
@@ -36,14 +40,15 @@ export function threadItems(dir: string, item: CodexItem, done: boolean, at?: nu
       return item.changes.map((change, index) => fileItem(dir, `${item.id}:${index}`, change, done ? item.status !== "completed" : undefined))
     case "mcpToolCall": {
       // A visual draws in place of its call, and its result adds nothing to it.
-      const visual = item.server === SERVER_NAME ? visualItem(item.id, item.tool, item.arguments) : undefined
+      const isComet = item.server === presenter.serverName
+      const visual = isComet ? presenter.visual(item.id, item.tool, item.arguments) : undefined
       if (visual) return [visual]
       const result = done ? (item.error ? { output: cutOutput(item.error.message), isError: true } : { output: cutOutput(contentText(item.result?.content ?? [])), isError: item.status === "failed" }) : undefined
       const name = `${item.server}.${item.tool}`
       // A tool of Comet's own reads the same in every agent's thread.
-      const comet = item.server === SERVER_NAME ? cometToolSummary(item.tool, item.arguments) : undefined
+      const comet = isComet ? presenter.summary(item.tool, item.arguments) : undefined
       const summary = comet ?? argumentsSummary(item.arguments)
-      return [tool({ type: "tool", id: item.id, name, summary, ...(result ? { result } : {}) }, "other", comet === undefined ? `${name} ${summary}` : cometToolLabel(item.tool, summary, done))]
+      return [tool({ type: "tool", id: item.id, name, summary, ...(result ? { result } : {}) }, "other", comet === undefined ? `${name} ${summary}` : presenter.label(item.tool, summary, done))]
     }
     case "webSearch": {
       const search = webSearch(item)
@@ -85,13 +90,18 @@ export const mayStayOpen = (item: CodexItem) => item.type === "webSearch" || ite
  * to show, so its step says so. It is an error when the turn failed or the user stopped it, after T3 Code.
  * A command's result is not known, so it shows as failed, or as stopped when the user stopped the turn.
  */
-export function unfinishedItems(dir: string, item: CodexItem, turn: CodexTurn["status"]): ThreadItem[] {
+export function unfinishedItems(
+  dir: string,
+  item: CodexItem,
+  turn: CodexTurn["status"],
+  presenter: CometToolPresenter = NULL_PRESENTER,
+): ThreadItem[] {
   if (item.type === "contextCompaction") return [{ type: "compaction", id: item.id, status: turn === "failed" ? "failed" : "stopped" }]
   if (item.type === "commandExecution") {
     const result = unfinishedResult(turn === "interrupted" ? "stopped" : "failed")
-    return threadItems(dir, item, true).map((found) => (found.type === "tool" ? tool({ ...found, result }, "command", commandLabel(found.summary, result)) : found))
+    return threadItems(dir, item, true, undefined, presenter).map((found) => (found.type === "tool" ? tool({ ...found, result }, "command", commandLabel(found.summary, result)) : found))
   }
-  return threadItems(dir, item, true).map((found) =>
+  return threadItems(dir, item, true, undefined, presenter).map((found) =>
     found.type === "tool" && item.type === "webSearch"
       ? tool({ ...found, result: { output: "The search did not finish.", isError: turn !== "completed", ...(turn === "interrupted" ? { stopped: true } : {}) } }, "web", `Did not finish ${webSearch(item).doing}`)
       : found,

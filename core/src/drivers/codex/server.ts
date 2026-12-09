@@ -1,4 +1,3 @@
-import { version as coreVersion } from "../../../package.json"
 import { JsonRpc, METHOD_NOT_FOUND, RpcError, type RequestId, type Transport } from "../../platform/json-rpc"
 import { explainEnd, run } from "../../platform/process"
 import { codexBinary, codexPath, CodexMissing } from "./executable"
@@ -8,9 +7,6 @@ import { codexBinary, codexPath, CodexMissing } from "./executable"
  * so an app-server that runs an older one can be started again.
  */
 export type Launch = (() => Transport) & { readonly binary?: () => string | undefined }
-
-/** How Comet names itself to Codex. The core does not know Comet's version, so it gives its own. */
-const CLIENT_INFO = { name: "comet", title: "Comet", version: coreVersion }
 
 /**
  * The notifications Comet does not read, which Codex sends many of in a turn: the whole turn's diff, the
@@ -95,7 +91,10 @@ export class AppServer {
   /** The check for an app-server that runs an older binary, while one runs. */
   private renewing?: Promise<void>
 
-  constructor(private readonly launch: Launch) {}
+  constructor(
+    private readonly launch: Launch,
+    private readonly coreVersion = "0.0.0",
+  ) {}
 
   /**
    * Asks the app-server, starting it first if it is not running. An app-server that misses a request's
@@ -281,7 +280,8 @@ export class AppServer {
    * nothing to reach it. Closing it clears the connection, so the next request starts a new process.
    */
   private async greet(rpc: JsonRpc) {
-    const greeting = rpc.request<{ userAgent: string }>("initialize", { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: true, optOutNotificationMethods: IGNORED_NOTIFICATIONS } })
+    const clientInfo = { name: "comet", title: "Comet", version: this.coreVersion }
+    const greeting = rpc.request<{ userAgent: string }>("initialize", { clientInfo, capabilities: { experimentalApi: true, optOutNotificationMethods: IGNORED_NOTIFICATIONS } })
     try {
       return await deadline(rpc, greeting, INITIALIZE_TIMEOUT_MS, `Codex did not answer its first message in ${INITIALIZE_TIMEOUT_MS / 1000} seconds, so Comet stopped it. The next request starts it again.`)
     } catch (error) {

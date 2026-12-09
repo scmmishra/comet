@@ -1,0 +1,92 @@
+import { expect, test } from "bun:test"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
+import { dirname, join, relative, resolve, sep } from "node:path"
+
+const CORE_SRC = resolve(import.meta.dir, "..")
+const LEAF_HELPERS = new Set(["environment", "text", "errors", "data-files"])
+const ALLOWED_ENGINE_PROD = new Set([
+  "driver",
+  "requests",
+  "steers",
+  "stopping",
+  "silence",
+  "steps",
+  "subagents",
+  "turn-items",
+  "usage",
+])
+
+function walkTs(dir: string): string[] {
+  const files: string[] = []
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) files.push(...walkTs(full))
+    else if (entry.isFile() && entry.name.endsWith(".ts")) files.push(full)
+  }
+  return files
+}
+
+function relativeImports(file: string): string[] {
+  const source = readFileSync(file, "utf8")
+  const specifiers: string[] = []
+  const staticImport = /^\s*(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/gm
+  const dynamicImport = /\bimport\(\s*["']([^"']+)["']\s*\)/g
+  for (const pattern of [staticImport, dynamicImport]) {
+    for (const match of source.matchAll(pattern)) {
+      const spec = match[1]
+      if (spec?.startsWith(".")) specifiers.push(spec)
+    }
+  }
+  return specifiers
+}
+
+function isTestFile(file: string): boolean {
+  const base = file.split(sep).pop() ?? ""
+  return base.endsWith(".test.ts") || base.startsWith("test-")
+}
+
+test("leaf utilities have no relative imports", () => {
+  const violations = [...LEAF_HELPERS].flatMap((helper) => relativeImports(join(CORE_SRC, `${helper}.ts`)).map((spec) => `${helper}.ts -> ${spec}`))
+  expect(violations).toEqual([])
+})
+
+test("legacy core/src/agents directory has been completely removed", () => {
+  expect(existsSync(join(CORE_SRC, "agents"))).toBe(false)
+})
+
+test("core/src/platform imports only sibling modules and leaf utilities", () => {
+  const platformDir = join(CORE_SRC, "platform")
+  const violations: string[] = []
+  for (const file of walkTs(platformDir)) {
+    const testOnly = isTestFile(file)
+    for (const spec of relativeImports(file)) {
+      const rel = relative(CORE_SRC, resolve(dirname(file), spec)).replace(/\.ts$/, "")
+      const ok = rel.startsWith(`platform${sep}`) || LEAF_HELPERS.has(rel) || (testOnly && rel === "test-support")
+      if (!ok) violations.push(`${relative(CORE_SRC, file)} -> ${spec} (${rel})`)
+    }
+  }
+  expect(violations).toEqual([])
+})
+
+test("core/src/drivers depend strictly on platform, Engine SPI/primitives, and own files", () => {
+  const driversDir = join(CORE_SRC, "drivers")
+  const violations: string[] = []
+  for (const entry of readdirSync(driversDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    const driver = entry.name
+    const driverPrefix = `drivers${sep}${driver}${sep}`
+    for (const file of walkTs(join(driversDir, driver))) {
+      const testOnly = isTestFile(file)
+      for (const spec of relativeImports(file)) {
+        const resolved = resolve(dirname(file), spec)
+        const rel = relative(CORE_SRC, resolved).replace(/\.ts$/, "")
+        const inOwnDriver = `${rel}${sep}`.startsWith(driverPrefix) || rel === `drivers${sep}${driver}`
+        const inPlatform = rel.startsWith(`platform${sep}`)
+        const inEngine = rel.startsWith(`engine${sep}`) && (testOnly || ALLOWED_ENGINE_PROD.has(rel.slice(`engine${sep}`.length)))
+        const ok = inOwnDriver || inPlatform || inEngine || LEAF_HELPERS.has(rel) || (testOnly && rel === "test-support")
+        if (!ok) violations.push(`${relative(CORE_SRC, file)} -> ${spec} (${rel})`)
+      }
+    }
+  }
+  expect(violations).toEqual([])
+})

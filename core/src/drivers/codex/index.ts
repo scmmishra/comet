@@ -35,7 +35,7 @@ export interface CodexOptions {
  * thread list, Settings and the project's MCP servers and skills. It starts on the first need and ends with Comet. `launch` lets a test play the app-server.
  */
 export function codexAgent(host: AgentHost, launch: Launch = launchCodex, options: CodexOptions = {}): Agent {
-  const server = new AppServer(launch)
+  const server = new AppServer(launch, host.coreVersion)
   const catalog = new ModelCatalog(server)
   const usage = new Usage(server, (reading) => host.publish({ usage: reading }))
   const openLink = options.open ?? ((link: string) => void spawn(["open", link]))
@@ -60,7 +60,7 @@ export function codexAgent(host: AgentHost, launch: Launch = launchCodex, option
     // Codex resumes a thread in whatever folder it is given.
     movesThreads: true,
     drawsVisuals: true,
-    threads: codexThreads(server),
+    threads: codexThreads(server, host.presenter),
 
     async inspect() {
       let installed: string | undefined
@@ -93,7 +93,7 @@ export function codexAgent(host: AgentHost, launch: Launch = launchCodex, option
         signal,
       }),
 
-    open: (dir: string, emit: Emit, options: SessionOptions) => new CodexSession(dir, emit, options, server, catalog),
+    open: (dir: string, emit: Emit, options: SessionOptions) => new CodexSession(dir, emit, options, server, catalog, host.presenter),
 
     close() {
       clearTimeout(refresh)

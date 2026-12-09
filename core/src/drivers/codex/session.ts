@@ -1,9 +1,9 @@
 import type { BackgroundTask, ImageAttachment, PermissionAnswer, RunSettings, ThreadItem } from "@comet/protocol"
 import { firstLine } from "../../text"
-import { SERVER_NAME, TOOL_TIMEOUT_MS } from "../../tools/mcp"
-import type { AgentSession, Emit, SessionOptions, ToolServer } from "../../engine/driver"
+import { NULL_PRESENTER, type AgentSession, type CometToolPresenter, type Emit, type McpEndpoint, type SessionOptions } from "../../engine/driver"
 import { RpcError, type RequestId } from "../../platform/json-rpc"
 import { Requests } from "../../engine/requests"
+import { SteerBuffer } from "../../engine/steers"
 import { Stop } from "../../engine/stopping"
 import { conversationLost, errorItem, forcedStop, userItem } from "../../engine/turn-items"
 import { turnError, turnResult } from "./history"
@@ -194,9 +194,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
    * and starts the next turn once the stopped one ends. Codex has been asked to take each of the others. It
    * has taken one once it reports it as an item of the thread.
    */
-  private untaken = new Map<string, UserItem>()
-  /** The untaken messages whose steer Codex accepted. It drops one it has not reported when a Stop ends the turn. */
-  private accepted = new Set<string>()
+  private untaken: SteerBuffer
   private stop: Stop
   private settings: RunSettings
   /** The model Comet last told the tab runs, by name. */
@@ -217,13 +215,15 @@ export class CodexSession implements AgentSession, ThreadOwner {
     private readonly options: SessionOptions,
     private readonly server: AppServer,
     private readonly catalog: ModelCatalog,
+    private readonly presenter: CometToolPresenter = NULL_PRESENTER,
   ) {
     this.emit = (event) => void (this.closed || emit(event))
     this.threadId = options.resume
     this.settings = options.settings
     this.stop = new Stop(this.emit)
     this.requests = new Requests(this.emit)
-    this.subagents = new CodexSubagents(dir, this.emit)
+    this.untaken = new SteerBuffer(this.emit, options.onUnsent)
+    this.subagents = new CodexSubagents(dir, this.emit, presenter)
   }
 
   get busy() {
@@ -250,8 +250,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
     if (!this.turn) return this.send(text, images)
     const item = userItem(crypto.randomUUID(), text, images, true)
     if (this.stop.pending) return this.keepWaiting(item)
-    this.untaken.set(item.id, item)
-    this.emit({ kind: "item", item })
+    this.untaken.add(item)
     void this.steerInto(this.turn, item.id)
   }
 
@@ -306,7 +305,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
     if (!this.stop.pending) return false
     this.settleOpen("interrupted")
     this.emit({ kind: "item", item: forcedStop(this.turn?.message) })
-    this.queueSteers([...this.untaken.values()])
+    this.untaken.returnToQueue()
     this.endTurn()
     return true
   }
@@ -361,7 +360,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
    * own agents are let go once their work ends.
    */
   close() {
-    this.queueSteers([...this.untaken.values()])
+    this.untaken.returnToQueue()
     this.dismissRequests()
     this.stop.clear()
     this.closed = true
@@ -418,7 +417,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
   }
 
   request(method: string, params: ThreadParams, rpcId: RequestId): Promise<unknown> | undefined {
-    const asked = readRequest(method, params, this.dir, rpcId, (itemId) => this.files.get(itemId), acceptsPrompts(this.settings.permissionMode))
+    const asked = readRequest(method, params, this.dir, rpcId, (itemId) => this.files.get(itemId), acceptsPrompts(this.settings.permissionMode), this.options.tools)
     if (!asked) return undefined
     if ("answer" in asked) return Promise.resolve(asked.answer)
     // A turn that started as its session closed may still ask.
@@ -508,23 +507,22 @@ export class CodexSession implements AgentSession, ThreadOwner {
       if (turnId === undefined || !this.threadId) throw new Error("The turn ended before the message joined it.")
       await this.server.request("turn/steer", { threadId: this.threadId, expectedTurnId: turnId, clientUserMessageId: id, input: userInput(item.text, item.images ?? []) })
       // A Codex that reports no ids cannot say which messages it took.
-      if (!turn.reportsMessages) this.untaken.delete(id)
-      else if (this.untaken.has(id)) this.accepted.add(id)
+      if (!turn.reportsMessages) this.untaken.take(id, false)
+      else this.untaken.markAccepted(id)
     } catch {
       if (this.closed || !this.untaken.has(id)) return
       if (!this.turn) return this.startWith([item])
       if (this.turn !== turn) return void this.steerInto(this.turn, id)
       if (this.stop.pending) return this.keepWaiting(item)
       turn.refusesSteers = true
-      this.queueSteers([item])
+      this.untaken.returnToQueue((entry) => entry.id === id)
     }
   }
 
   /** Keeps a message for after the turn the user is stopping. Codex may take a message into such a turn and drop it as the turn ends. */
   private keepWaiting(item: UserItem) {
-    const waiting = { ...item, waiting: true }
-    this.untaken.set(item.id, waiting)
-    this.emit({ kind: "item", item: waiting })
+    if (this.untaken.has(item.id)) this.untaken.setWaiting(item.id)
+    else this.untaken.add({ ...item, waiting: true })
   }
 
   /** Starts a turn with a message the last turn ended without, after that turn's result. Further ones are steered into it. */
@@ -532,30 +530,14 @@ export class CodexSession implements AgentSession, ThreadOwner {
     this.emit({ kind: "items.remove", ids: items.map((item) => item.id) })
     const [first, ...rest] = items.map(({ waiting: _, steered: _steered, ...item }): UserItem => item)
     if (!first) return
-    for (const item of items) this.accepted.delete(item.id)
-    this.untaken.delete(first.id)
+    for (const item of items) this.untaken.take(item.id, false)
     this.emit({ kind: "item", item: first })
     const turn = this.run(first.id, first.text, first.images ?? [])
     for (const item of rest) {
       const steered = { ...item, steered: true }
-      this.untaken.set(item.id, steered)
-      this.emit({ kind: "item", item: steered })
+      this.untaken.add(steered)
       void this.steerInto(turn, item.id)
     }
-  }
-
-  /** A message needs no more care: Codex took it, or the window has it. */
-  private taken(id: string) {
-    this.untaken.delete(id)
-    this.accepted.delete(id)
-  }
-
-  /** Hands messages Codex did not take to the window's queue. A turn that ends without them hands them before it ends, as with Claude Code. */
-  private queueSteers(items: readonly UserItem[]) {
-    if (!items.length) return
-    for (const item of items) this.taken(item.id)
-    this.emit({ kind: "items.remove", ids: items.map((item) => item.id) })
-    this.options.onUnsent?.(items.map(({ id, text, images }) => ({ id, text, ...(images?.length ? { images } : {}) })))
   }
 
   /** Loads the thread into the app-server: a new one, or the one the tab resumes. Comet's tools join it as an MCP server. */
@@ -576,7 +558,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
       ...threadPolicy(this.settings.permissionMode),
       ...(model ? { model } : {}),
       // Strict Comet MCP Gateway: suppress every native Codex MCP server from `config/read` on thread open.
-      config: { ...THREAD_CONFIG, ...suppressedMcpServers(config), ...(tools ? toolServer(tools) : {}) },
+      config: { ...THREAD_CONFIG, ...suppressedMcpServers(config, tools?.name ?? this.presenter.serverName), ...(tools ? toolServer(tools) : {}) },
       ...(tools ? { developerInstructions: [config?.developer_instructions?.trim(), tools.instructions].filter(Boolean).join("\n\n") } : {}),
     }
     const resume = this.threadId
@@ -634,7 +616,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
     if (item.type === "userMessage" && this.turn && (item.clientId === null || item.clientId === this.turn.message)) this.turn.recorded = true
     if (item.type === "userMessage" && item.clientId) {
       if (this.turn?.message === item.clientId) this.turn.reportsMessages = true
-      this.taken(item.clientId)
+      this.untaken.take(item.clientId, false)
     }
     if (item.type === "fileChange") this.files.set(item.id, changedPaths(this.dir, item.changes))
     if (item.type === "commandExecution") {
@@ -655,7 +637,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
       this.turn.answered = true
       this.turn.answer = item.text
     }
-    for (const found of threadItems(this.dir, this.withDenial(item), done, done ? Date.now() : undefined)) this.emit({ kind: "item", item: found })
+    for (const found of threadItems(this.dir, this.withDenial(item), done, done ? Date.now() : undefined, this.presenter)) this.emit({ kind: "item", item: found })
   }
 
   /**
@@ -801,9 +783,19 @@ export class CodexSession implements AgentSession, ThreadOwner {
     const result = turnResult(ended, turn.message, this.stop.pending)
     const output = this.options.outputSchema && ended.status === "completed" ? parsedOutput(turn.answer) : undefined
     this.emit({ kind: "item", item: output === undefined ? result : { ...result, output } })
-    const unread = [...(droppedFirst(turn, ended) ? [userItem(turn.message, turn.text, turn.images)] : []), ...[...this.untaken.values()].filter((item) => item.waiting || this.accepted.has(item.id))]
+    const firstDropped = droppedFirst(turn, ended)
+    const trailing = this.untaken.values().filter((item) => item.waiting || this.untaken.isAccepted(item.id))
+    const unread = [...(firstDropped ? [userItem(turn.message, turn.text, turn.images)] : []), ...trailing]
     const goesOn = unread.some((item) => item.waiting)
-    if (!goesOn) this.queueSteers(unread)
+    if (!goesOn && unread.length) {
+      if (firstDropped) {
+        for (const item of trailing) this.untaken.take(item.id, false)
+        this.emit({ kind: "items.remove", ids: unread.map((item) => item.id) })
+        this.options.onUnsent?.(unread.map(({ id, text, images }) => ({ id, text, ...(images?.length ? { images } : {}) })))
+      } else {
+        this.untaken.returnToQueue((item) => !!item.waiting || this.untaken.isAccepted(item.id))
+      }
+    }
     this.clearTurn()
     if (goesOn) this.startWith(unread)
     else this.emit({ kind: "status", busy: false })
@@ -821,7 +813,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
   private goesOnAtCapacity(turn: Turn, ended: CodexTurn): boolean {
     if (ended.status !== "failed" || this.stop.pending || turn.compacts || turn.capacityRetries >= CAPACITY_RETRIES) return false
     if ((errorCode(ended.error) ?? turn.failure) !== SERVER_OVERLOADED) return false
-    this.queueSteers([...this.untaken.values()].filter((item) => this.accepted.has(item.id)))
+    this.untaken.returnToQueue((item) => this.untaken.isAccepted(item.id))
     turn.end()
     const next = (this.turn = new Turn(turn.message, turn.text, turn.images))
     next.capacityRetries = turn.capacityRetries + 1
@@ -957,13 +949,13 @@ export class CodexSession implements AgentSession, ThreadOwner {
     this.dismissRequests()
     this.settleOpen("failed")
     this.emit({ kind: "item", item: errorItem(error) })
-    this.queueSteers([...this.untaken.values()])
+    this.untaken.returnToQueue()
     this.endTurn()
   }
 
   /** Shows each item the turn left open as unfinished, so none shows as running once the turn is over. */
   private settleOpen(status: CodexTurn["status"]) {
-    for (const open of this.turn?.open.values() ?? []) for (const item of unfinishedItems(this.dir, open, status)) this.emit({ kind: "item", item })
+    for (const open of this.turn?.open.values() ?? []) for (const item of unfinishedItems(this.dir, open, status, this.presenter)) this.emit({ kind: "item", item })
     this.turn?.open.clear()
   }
 
@@ -1008,10 +1000,10 @@ function hookStopItem(turnId: string, reason: string, answered: boolean): Thread
 const THREAD_CONFIG = { mcp_optional_startup_grace_ms: 10_000, "features.concurrent_reasoning_summaries": true }
 
 /** Suppresses every pre-existing MCP server in Codex's config so only Comet's gateway server attaches. */
-function suppressedMcpServers(config: CodexConfig | undefined): Record<string, boolean> {
+function suppressedMcpServers(config: CodexConfig | undefined, serverName: string): Record<string, boolean> {
   return Object.fromEntries(
     Object.keys(config?.mcp_servers ?? {})
-      .filter((name) => name !== SERVER_NAME && !name.includes("."))
+      .filter((name) => name !== serverName && !name.includes("."))
       .map((name) => [`mcp_servers.${name}.enabled`, false]),
   )
 }
@@ -1021,8 +1013,8 @@ function suppressedMcpServers(config: CodexConfig | undefined): Record<string, b
  * them only through tool search. `delegate` blocks until its task ends, and the model would poll it there, so
  * Comet's tools are offered as plain tools, after T3 Code.
  */
-const toolServer = (tools: ToolServer) => ({
-  [`mcp_servers.${SERVER_NAME}`]: { url: tools.url, http_headers: { Authorization: tools.authorization }, tool_timeout_sec: TOOL_TIMEOUT_MS / 1000, omit_tools_from: ["code_mode", "deferred"] },
+const toolServer = (tools: McpEndpoint) => ({
+  [`mcp_servers.${tools.name}`]: { url: tools.url, http_headers: { Authorization: tools.authorization }, tool_timeout_sec: tools.timeoutMs / 1000, omit_tools_from: ["code_mode", "deferred"] },
 })
 
 /** The JSON a turn's final answer holds, or undefined for an answer that is not JSON. */

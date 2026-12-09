@@ -1,4 +1,5 @@
 import type { PlanUsage, UsageWindow } from "@comet/protocol"
+import { clampPercent, makePlanUsage, resetIsoFromSeconds } from "../../engine/usage"
 import type { AccountRead, RateLimitSnapshot, RateLimitWindow } from "./protocol"
 import type { AppServer } from "./server"
 
@@ -67,15 +68,16 @@ export function planUsage(limits: RateLimitSnapshot): PlanUsage | undefined {
     const monthly = id === "primary" && !window.windowDurationMins && MONTHLY_PLANS.has(limits.planType ?? "")
     return [usageWindow(id, monthly ? { ...window, windowDurationMins: MINUTES_PER_MONTH } : window)]
   })
-  return windows.length ? { windows: windows as [UsageWindow, ...UsageWindow[]] } : undefined
+  return makePlanUsage(windows)
 }
 
 function usageWindow(id: string, window: RateLimitWindow): UsageWindow {
+  const resetsAt = resetIsoFromSeconds(window.resetsAt)
   return {
     id,
     label: windowLabel(window.windowDurationMins),
-    percent: Math.min(100, Math.max(0, window.usedPercent)),
-    ...(window.resetsAt ? { resetsAt: new Date(window.resetsAt * 1000).toISOString() } : {}),
+    percent: clampPercent(window.usedPercent),
+    ...(resetsAt ? { resetsAt } : {}),
   }
 }
 

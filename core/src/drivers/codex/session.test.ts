@@ -809,7 +809,8 @@ test("a request Codex settles itself leaves the thread, and Codex gets no second
 })
 
 test("approves a call of Comet's own tools itself, and asks the user about another MCP server's", async () => {
-  const s = setup()
+  const tools = { name: "comet", url: "http://127.0.0.1:4000/mcp", authorization: "Bearer t", timeoutMs: 60_000, autoApprovedTools: ["list_agents", "delegate", "show", "move_to_worktree", "open_file", "open_diff", "mcp_search", "mcp_describe", "load_skill"], instructions: "" }
+  const s = setup({ tools })
   await started(s)
   const form = { type: "object", properties: { remember: { type: "boolean", default: false } } }
   s.codex.ask(0, "mcpServer/elicitation/request", { threadId: THREAD, turnId: TURN, serverName: "comet", mode: "form", _meta: null, message: "Allow comet to run list_agents?", requestedSchema: form })

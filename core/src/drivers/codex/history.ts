@@ -1,4 +1,5 @@
 import type { ThreadItem } from "@comet/protocol"
+import { NULL_PRESENTER, type CometToolPresenter } from "../../engine/driver"
 import { resultId } from "../../engine/turn-items"
 import { imageAttachment } from "./input"
 import { threadItems } from "./items"
@@ -12,11 +13,11 @@ type UserMessage = Extract<CodexItem, { type: "userMessage" }>
  * closes with a result named after its first message, as Comet names every restored result. A failed
  * turn shows its error first.
  */
-export function historyItems(dir: string, turns: readonly CodexTurn[]): ThreadItem[] {
+export function historyItems(dir: string, turns: readonly CodexTurn[], presenter: CometToolPresenter = NULL_PRESENTER): ThreadItem[] {
   return turns.flatMap((turn) => {
     const messages = turn.items.filter((item): item is UserMessage => item.type === "userMessage")
     const items = turn.items.flatMap((item): ThreadItem[] =>
-      item.type === "userMessage" ? [restoredUserItem(item, item === messages[0] ? turn : undefined)] : threadItems(dir, item, true, item.completedAtMs ?? undefined),
+      item.type === "userMessage" ? [restoredUserItem(item, item === messages[0] ? turn : undefined)] : threadItems(dir, item, true, item.completedAtMs ?? undefined, presenter),
     )
     if (turn.status === "inProgress") return items
     const opener = messages[0] ? messageId(messages[0]) : turn.id
