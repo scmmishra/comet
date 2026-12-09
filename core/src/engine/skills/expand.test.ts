@@ -45,3 +45,20 @@ test("expands known /skill prompts with $ARGUMENTS and directory, skipping reser
   const item: ThreadItem = { type: "user", id: "u2", text: handed }
   expect(withoutSkill(withoutHandoff(item))).toEqual({ type: "user", id: "u2", text: "  /review src/main.ts --strict" })
 })
+
+test("preserves literal $, $&, $', $`, $$ and $1 sequences inside /skill arguments", async () => {
+  const project = tempFolder("expand-dollar-project")
+  const skillDir = join(project, ".comet", "skills", "sedcheck")
+  mkdirSync(skillDir, { recursive: true })
+  writeFileSync(
+    join(skillDir, "SKILL.md"),
+    "---\nname: sedcheck\ndescription: Check args\n---\nBEFORE $ARGUMENTS MIDDLE $ARGUMENTS AFTER",
+  )
+
+  registry = new SkillsRegistry({ discoverLegacy: false })
+  const rawArgs = "$& $' $` $$ $1 $12.34"
+  const expanded = await expandSkill(registry, project, `/sedcheck ${rawArgs}`)
+  expect(expanded).toBe(
+    `<comet-skill>\nSkill: sedcheck\nDirectory: ${skillDir}\n\nBEFORE ${rawArgs} MIDDLE ${rawArgs} AFTER\n</comet-skill>\n\n/sedcheck ${rawArgs}`,
+  )
+})

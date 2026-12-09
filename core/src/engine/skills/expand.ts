@@ -24,7 +24,8 @@ export async function expandSkill(registry: SkillsRegistry, dir: string, text: s
   if (!loaded) return text
 
   const args = (match[2] ?? "").trim()
-  const substituted = loaded.body.includes("$ARGUMENTS") ? loaded.body.replaceAll("$ARGUMENTS", args) : loaded.body
+  // Use a replacer function so `$&`, `$'`, `` $` ``, and `$$` in user arguments are inserted verbatim.
+  const substituted = loaded.body.includes("$ARGUMENTS") ? loaded.body.replaceAll("$ARGUMENTS", () => args) : loaded.body
   const safeBody = substituted.replaceAll(CLOSE_TAG, "</comet-skill >")
   return `${OPEN}Skill: ${loaded.skill.name}\nDirectory: ${loaded.dir}\n\n${safeBody}${CLOSE}${text}`
 }
