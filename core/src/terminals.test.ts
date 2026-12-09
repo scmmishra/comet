@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { realpathSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { type Exit, locale, Terminals } from "./terminals"
@@ -7,6 +7,7 @@ import { tempFolder, until } from "./test-support"
 const first = realpathSync(tempFolder("first"))
 const second = realpathSync(tempFolder("second"))
 
+describe.skipIf(process.platform !== "darwin")("macOS PTY terminals", () => {
 test("runs a shell on a PTY, and takes input", async () => {
   let output = ""
   const dec = new TextDecoder()
@@ -113,4 +114,5 @@ test("a shell gets the region's locale only when nothing sets one", () => {
 test("a shell gets the region System Settings has", () => {
   const region = Bun.spawnSync(["/usr/bin/defaults", "read", "-g", "AppleLocale"]).stdout.toString()
   expect(locale({})).toEqual(locale({}, () => region))
+})
 })

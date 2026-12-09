@@ -1,9 +1,10 @@
-import { expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { tmpdir } from "node:os"
 import { LIMIT, TerminalFlow } from "./terminal-flow"
 import { Terminals } from "./terminals"
 import { until } from "./test-support"
 
+describe.skipIf(process.platform !== "darwin")("macOS tcflow terminal flow control", () => {
 test("stops a terminal the app falls behind on, and starts it once the app caught up", () => {
   const heard: string[] = []
   const flow = new TerminalFlow({ stop: () => heard.push("stop"), start: () => heard.push("start") })
@@ -81,4 +82,5 @@ test("a stopped terminal hears Ctrl+C, and the next command loses nothing", asyn
   await until(() => output.includes("=42="))
   expect(output.replaceAll("\r", "").split(";\n").length - 1).toBe(200000)
   terminals.closeAll()
+})
 })

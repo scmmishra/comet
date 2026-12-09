@@ -1,5 +1,5 @@
 import type { CoreReady } from "@comet/protocol"
-import { expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, until } from "./test-support"
@@ -23,7 +23,8 @@ async function start() {
   return { child, project, errors, ready: JSON.parse(line) as CoreReady }
 }
 
-test("the core makes its token, tells it only in its ready line, and no process it starts gets it", async () => {
+describe.skipIf(process.platform !== "darwin")("macOS main env isolation", () => {
+  test("the core makes its token, tells it only in its ready line, and no process it starts gets it", async () => {
   const { child, project, errors, ready } = await start()
   // Comparisons print only true or false, so a failure never prints a token.
   expect(/^[0-9a-f]{48}$/.test(ready.token)).toBe(true)
@@ -57,4 +58,5 @@ echo $name $value $core > report.tmp; mv report.tmp report
   child.stdin.end()
   await child.exited
   expect((await errors).includes(ready.token)).toBe(false)
-}, 20_000)
+  }, 20_000)
+})

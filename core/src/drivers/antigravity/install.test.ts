@@ -1,4 +1,4 @@
-import { expect, jest, test } from "bun:test"
+import { describe, expect, jest, test } from "bun:test"
 import { createHash } from "node:crypto"
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -30,6 +30,7 @@ function named(archive: string, version: string): Release {
 const copyFrom = (archive: string) => async (_url: string, path: string) => copyFileSync(archive, path)
 const noDownloadLeft = () => !readdirSync(antigravityHome()).some((name) => name.startsWith("download-"))
 
+describe.skipIf(process.platform !== "darwin")("macOS Antigravity runtime installer", () => {
 test("installs the CLI as a program and marks the install finished", async () => {
   // The CLI prints its version only when told not to update itself, so the check runs it the way Comet always does.
   const built = release({ [EXECUTABLE]: `#!/bin/sh\n[ "$AGY_CLI_DISABLE_AUTO_UPDATE" = true ] && echo 9.0.0\n` }, "9.0.0")
@@ -174,4 +175,5 @@ test("fails a download that stops sending for 60 seconds, and removes what it sa
   }
   expect(await installing).toBe("The Antigravity download stopped: no data came from Google for 60 seconds. Check the network connection, then try again. Nothing was installed.")
   expect(noDownloadLeft()).toBe(true)
+})
 })

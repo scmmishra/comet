@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder } from "./test-support"
@@ -84,6 +84,7 @@ async function startFromDock(home: ReturnType<typeof makeHome>, options: { shell
   return { ...(JSON.parse(out) as Report), ms: performance.now() - started }
 }
 
+describe.skipIf(process.platform !== "darwin")("macOS login environment", () => {
 test("Comet opened from the Dock finds claude on the PATH .zprofile sets", async () => {
   const home = makeHome()
   const tools = home.tools("tools")
@@ -165,4 +166,5 @@ test("a shell that cannot start leaves the core on the PATH it was given, with ~
   const given = await startFromDock(home, { shell, path: `${local}:${LAUNCHD_PATH}` })
   expect(given.path.split(":").filter((folder) => folder === local)).toEqual([local])
   expect(given.path.split(":")[0]).toBe(local)
+})
 })
