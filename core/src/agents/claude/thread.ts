@@ -67,6 +67,9 @@ const SYNTHETIC_MODEL = "<synthetic>"
 const API_ERROR = /^API Error/
 /** Plain words for the failures the API's own text explains poorly, after T3 Code. */
 const CONTEXT_FULL = "The conversation no longer fits in the model's context window. Run /compact or start a new thread."
+const SIGNED_OUT = "Claude Code is signed out. Run `claude` in a terminal to sign in, then send the message again."
+/** The status of an account the API refuses. Claude Code names it a failed sign-in too, but signing in again cannot grant access. */
+const FORBIDDEN = 403
 const API_STATUS_ERRORS: Readonly<Record<number, string>> = {
   429: "Claude's API rate limit was reached. Try again later.",
   529: "Claude's API is overloaded. Try again shortly.",
@@ -95,6 +98,8 @@ export class ThreadMapper {
   private pluginErrors?: string
   /** Set from a retry notice until the next response starts, which ends it. */
   private retrying = false
+  /** Set when Claude Code could not authenticate, until the turn's result says it failed. */
+  private signedOut = false
 
   constructor(private readonly dir: string) {}
 
@@ -135,6 +140,7 @@ export class ThreadMapper {
         // A subagent's own steps stay inside its tool call.
         if (message.parent_tool_use_id) return []
         this.lastReply = undefined
+        if (signsOut(message)) this.signedOut = true
         // The turn's result says why the request failed, and the turn fails with it.
         if (isApiError(message)) return this.remove(message.supersedes)
         return [...this.remove(message.supersedes), ...this.made(message.uuid, this.mapAssistant(message.message.content, message.uuid, at)).map(item)]
@@ -145,7 +151,8 @@ export class ThreadMapper {
       case "result": {
         this.lastReply = undefined
         this.retrying = false
-        const failure = turnFailure(message)
+        const failure = turnFailure(message, this.signedOut)
+        this.signedOut = false
         return [...(failure ? [item(errorItem(new Error(failure)))] : []), item({ type: "result", id: message.uuid, durationMs: message.duration_ms, isError: message.is_error, ...(message.subtype === "success" && message.structured_output !== undefined ? { output: message.structured_output } : {}) })]
       }
       default:
@@ -455,6 +462,9 @@ function pluginText(text: string): string {
   return plain.length > PLUGIN_ERROR_LIMIT ? `${textStart(plain, PLUGIN_ERROR_LIMIT)}...` : plain
 }
 
+/** Whether a message says Claude Code could not authenticate, after T3 Code, so the account is signed out. */
+export const signsOut = (message: SDKMessage) => message.type === "assistant" && !message.parent_tool_use_id && message.error === "authentication_failed"
+
 /** Whether a live message is the one Claude Code writes for a request that failed. The SDK does not type the flag. */
 const isApiError = (message: SDKAssistantMessage) => (message as { is_api_error_message?: unknown }).is_api_error_message === true
 
@@ -468,13 +478,14 @@ function storedApiError(message: SDKAssistantMessage["message"]): string | undef
 /**
  * Why a turn failed, in words for the user, or undefined when it did not, after T3 Code. Claude Code ends a
  * turn an API error stopped with a `success` result marked as an error, and lists what went wrong on others.
- * A stopped turn is not a failure.
+ * A stopped turn is not a failure. `signedOut` says Claude Code could not authenticate during the turn.
  */
-function turnFailure(result: SDKResultMessage): string | undefined {
+function turnFailure(result: SDKResultMessage, signedOut: boolean): string | undefined {
   if (result.terminal_reason === "aborted_streaming" || result.terminal_reason === "aborted_tools") return undefined
   if (result.terminal_reason === "prompt_too_long") return CONTEXT_FULL
   if (result.subtype !== "success") return (result.errors ?? []).filter((error) => !error.startsWith(DIAGNOSTIC) && !error.startsWith(CONVERSATION_NOT_FOUND)).join("\n") || undefined
   if (!result.is_error) return undefined
+  if (signedOut && result.api_error_status !== FORBIDDEN) return SIGNED_OUT
   return API_STATUS_ERRORS[result.api_error_status ?? 0] ?? (result.result.trim() || undefined)
 }
 

@@ -540,3 +540,17 @@ test("restores an API error as an error, and its turn as failed", () => {
     { type: "result", id: "result:u2", durationMs: 1000, isError: false },
   ])
 })
+
+test("fails a turn Claude Code could not authenticate with a sign-in message, unless the API refused the account", () => {
+  const mapper = new ThreadMapper(DIR)
+  mapper.map(apiError("Invalid API key · Please run /login", { error: "authentication_failed" }))
+  expect(shown(mapper.map(failedResult({ api_error_status: 401, result: "Invalid API key · Please run /login" })))[0]).toEqual({
+    type: "error",
+    message: "Claude Code is signed out. Run `claude` in a terminal to sign in, then send the message again.",
+  })
+  // The next turn's failure is its own.
+  expect(shown(mapper.map(failedResult({ result: "API Error: 500" })))[0]).toEqual({ type: "error", message: "API Error: 500" })
+  // Claude Code also names a 403 so, but signing in again cannot grant access, so its own words show, after T3 Code.
+  mapper.map(apiError("API Error: 403 Your organization does not allow this", { error: "authentication_failed" }))
+  expect(shown(mapper.map(failedResult({ api_error_status: 403, result: "API Error: 403 Your organization does not allow this" })))[0]).toEqual({ type: "error", message: "API Error: 403 Your organization does not allow this" })
+})
