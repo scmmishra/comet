@@ -1,6 +1,6 @@
 import { afterAll } from "bun:test"
 import type { AgentFeature, AgentId, ContextReading, QueuedMessage, ThreadEvent, ThreadItem } from "@comet/protocol"
-import type { Agent, AgentHost, AgentSession, Rewound, SessionOptions } from "./agents/agent"
+import type { Agent, AgentHost, AgentSession, Rewound, SessionOptions } from "./engine/driver"
 import type { Transport } from "./platform/json-rpc"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"

@@ -1,4 +1,4 @@
-import { Silence } from "../silence"
+import { Silence } from "../../engine/silence"
 import type { SessionUpdate, ToolCall } from "./protocol"
 
 /**

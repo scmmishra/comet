@@ -1,5 +1,5 @@
 import { version as coreVersion } from "../../../package.json"
-import type { AgentHost } from "../agent"
+import type { AgentHost } from "../../engine/driver"
 import type { AcpFlavor, BackgroundWork } from "../acp/flavor"
 import type { InitializeResult, ToolCall } from "../acp/protocol"
 import type { Process } from "../../platform/process"

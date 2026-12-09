@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { PermissionMode } from "@comet/protocol"
 import { tempFolder, useTempHome } from "../../test-support"
-import type { AgentReading } from "../agent"
+import type { AgentReading } from "../../engine/driver"
 import { RpcError } from "../../platform/json-rpc"
 import type { PermissionRequest, ToolCall } from "../acp/protocol"
 import { FAKE_OPTIONS } from "../acp/test-agent"
@@ -14,7 +14,7 @@ import { ModelCache } from "./models"
 useTempHome()
 
 const published: AgentReading[] = []
-const flavor = antigravityFlavor({ publish: (reading) => published.push(reading), compactIdle: () => false }, new ModelCache(modelsPath))
+const flavor = antigravityFlavor({ coreVersion: "0.0.0", presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => `${t} ${s}`.trim() }, publish: (reading) => published.push(reading), compactIdle: () => false }, new ModelCache(modelsPath))
 
 test("names itself Comet, and runs each of Comet's modes the CLI has, asking in the one it lacks", () => {
   expect(flavor.connect).toEqual({ clientInfo: { name: "comet", version: expect.any(String) }, authMethod: "oauth-personal" })

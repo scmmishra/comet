@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { ThreadEvent } from "@comet/protocol"
-import { forcedStop } from "./agents/turn-items"
+import { forcedStop } from "./engine/turn-items"
 import { TurnWatch } from "./turn"
 
 const result = (fields: { isError?: boolean; stopped?: boolean } = {}): ThreadEvent => ({ kind: "item", item: { type: "result", id: "r", durationMs: 1, isError: false, ...fields } })

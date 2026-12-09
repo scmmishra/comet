@@ -1,5 +1,5 @@
 import type { StepKind, TextEdit, ThreadItem } from "@comet/protocol"
-import { commandLabel, cutOutput, editStep, PLAN_UPDATED, relativeTo, tool } from "../steps"
+import { commandLabel, cutOutput, editStep, PLAN_UPDATED, relativeTo, tool } from "../../engine/steps"
 import type { ToolCall, ToolKind } from "./protocol"
 
 type ToolItem = Extract<ThreadItem, { type: "tool" }>

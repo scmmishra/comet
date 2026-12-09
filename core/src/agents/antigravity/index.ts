@@ -1,7 +1,7 @@
 import type { AgentVersion } from "@comet/protocol"
 import { mkdirSync } from "node:fs"
 import { spawn } from "../../environment"
-import type { Agent, AgentHost } from "../agent"
+import type { Agent, AgentHost } from "../../engine/driver"
 import { AcpSession } from "../acp/session"
 import { AcpThreadStore } from "../acp/thread-record"
 import type { Process } from "../../platform/process"

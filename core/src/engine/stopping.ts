@@ -1,4 +1,4 @@
-import type { Emit } from "./agent"
+import type { Emit } from "./driver"
 
 /** How long a stop may take before the tab offers Force stop, as in T3 Code. */
 const UNRESPONSIVE_AFTER_MS = 15_000

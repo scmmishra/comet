@@ -1,4 +1,4 @@
-import type { PlanItem } from "../steps"
+import type { PlanItem } from "../../engine/steps"
 
 /** Claude Code's statuses of a todo or a task, as a plan's. */
 const STATUSES: Readonly<Record<string, PlanItem["status"]>> = { pending: "pending", in_progress: "inProgress", completed: "completed" }

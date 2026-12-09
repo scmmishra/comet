@@ -1,5 +1,6 @@
-import type { ToolServer } from "../agents/agent"
-import type { ToolSet } from "./mcp"
+import type { ToolServer } from "../engine/driver"
+import { SERVER_NAME, TOOL_TIMEOUT_MS, type ToolSet } from "./mcp"
+import { AUTO_APPROVED_COMET_TOOLS } from "./rows"
 import type { ToolGroup } from "./tool"
 
 /** Comet's tools for one session, and how to take them back once it closes. */
@@ -29,7 +30,14 @@ export class ToolSessions {
       },
     })
     return {
-      server: { url: this.endpoint(), authorization: `Bearer ${token}`, instructions: groups.map((group) => group.instructions).join("\n") },
+      server: {
+        name: SERVER_NAME,
+        url: this.endpoint(),
+        authorization: `Bearer ${token}`,
+        timeoutMs: TOOL_TIMEOUT_MS,
+        autoApprovedTools: [...AUTO_APPROVED_COMET_TOOLS],
+        instructions: groups.map((group) => group.instructions).join("\n"),
+      },
       close: () => void this.sessions.delete(token),
     }
   }

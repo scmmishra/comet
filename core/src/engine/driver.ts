@@ -1,0 +1,156 @@
+import type {
+  AgentFeature,
+  AgentId,
+  AgentInfo,
+  ContextReading,
+  ImageAttachment,
+  PermissionAnswer,
+  PermissionMode,
+  QueuedMessage,
+  RunSettings,
+  ThreadEvent,
+  ThreadItem,
+  ThreadSummary,
+} from "@comet/protocol"
+
+/** How many threads a driver lists for a project. Enough for thread search to reach back months. */
+export const THREAD_LIMIT = 200
+
+export type Emit = (event: ThreadEvent) => void
+
+/** How a driver renders Comet's own `show` visuals and tool rows without importing `tools/` or `visuals/`. */
+export interface CometToolPresenter {
+  readonly serverName: string
+  visual(id: string, tool: string, input: unknown): Extract<ThreadItem, { type: "visual" }> | undefined
+  summary(tool: string, input: unknown): string | undefined
+  label(tool: string, summary: string, done: boolean): string
+}
+
+/** Fallback presenter when a driver is instantiated directly in isolation tests. */
+export const NULL_PRESENTER: CometToolPresenter = {
+  serverName: "comet",
+  visual: () => undefined,
+  summary: () => undefined,
+  label: (tool, summary) => `${tool} ${summary}`.trim(),
+}
+
+/** Tools Comet offers a session over MCP, served from Engine's single `/mcp` endpoint. */
+export interface McpEndpoint {
+  readonly name: string
+  readonly url: string
+  /** The Authorization header that names the session to Comet. */
+  readonly authorization: string
+  readonly timeoutMs: number
+  /** Built-in and read-only Comet tools auto-approved across permission modes. */
+  readonly autoApprovedTools: readonly string[]
+  /** What to tell the model about Comet's tools and available skills, added to its instructions. */
+  readonly instructions: string
+}
+
+export type ToolServer = McpEndpoint
+
+/** What a driver learned about itself. Each field replaces what Comet knew, and absent fields stay. */
+export type DriverReading = Partial<
+  Pick<AgentInfo, "state" | "problem" | "version" | "account" | "models" | "usage" | "usageProblem" | "signInLink">
+>
+export type AgentReading = DriverReading
+
+/** What Engine gives every driver: metadata, host settings, tool presentation, and reading sink. */
+export interface DriverHost {
+  readonly coreVersion: string
+  readonly publish: (reading: DriverReading) => void
+  /** Whether to compact a large thread that sat idle, read at each ask. */
+  readonly compactIdle: () => boolean
+  readonly presenter: CometToolPresenter
+}
+export type AgentHost = DriverHost
+
+export interface DriverSessionConfig {
+  /** A session to continue, from an earlier run of Comet. */
+  readonly resume?: string
+  /**
+   * Where a rewound thread resumes, as `threads.rewind` named it. The driver drops what follows
+   * once the next turn runs, and `onResumedAt` says when that turn has ended.
+   */
+  readonly resumeAt?: string
+  readonly onResumedAt?: () => void
+  readonly settings: RunSettings
+  /** Called when the driver names the session, so it can be resumed later. */
+  readonly onSessionId: (id: string) => void
+  /** Called when the driver lost the session, such as one it could not find to resume. */
+  readonly onSessionLost?: () => void
+  /** Called when the driver renames the session itself, such as from a `/rename` in a message. */
+  readonly onRenamed?: (title: string) => void
+  /** Called when the driver switched the session to another permission mode by itself. */
+  readonly onModeChanged?: (mode: PermissionMode) => void
+  /** Called when the driver moved its session into another folder with a tool of its own. */
+  readonly onMoved?: (dir: string) => void
+  /** Called when messages sent into a turn were not read so the queue keeps them first. */
+  readonly onUnsent?: (messages: readonly QueuedMessage[]) => void
+  readonly tools?: McpEndpoint
+  /** Whether the session leaves no saved thread, such as work one agent hands another. */
+  readonly ephemeral?: boolean
+  /** A JSON schema each turn's final output follows. Only an agent with `structured-output` takes it. */
+  readonly outputSchema?: Readonly<Record<string, unknown>>
+}
+export type SessionOptions = DriverSessionConfig
+
+export interface DriverSession {
+  readonly busy: boolean
+  send(text: string, images?: readonly ImageAttachment[]): void
+  steer?(text: string, images?: readonly ImageAttachment[]): void
+  readonly refusesSteers?: boolean
+  owedTurn?(): Promise<void> | undefined
+  interrupt(): Promise<void>
+  forceStop(): boolean
+  configure(settings: RunSettings): Promise<void>
+  answerPermission(requestId: string, answer: PermissionAnswer): void
+  answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined): void
+  stopTasks?(ids: readonly string[]): Promise<void>
+  rewind?(messageId: string): Promise<Rewound>
+  restoreFiles?(messageId: string): Promise<void>
+  close(): void
+}
+export type AgentSession = DriverSession
+
+/** Where a thread stands after a rewind. */
+export type Rewound =
+  | { readonly empty: true }
+  | { readonly empty: false; readonly resumeAt?: string }
+
+/** A thread as a driver lists it. `dir` is the folder it started in, when the driver records one. */
+export type ListedThread = Omit<ThreadSummary, "agent" | "project"> & { readonly dir?: string }
+
+export interface DriverThreads {
+  list(dir: string): Promise<ListedThread[]>
+  history(dir: string, threadId: string): Promise<ThreadItem[]>
+  context(dir: string, threadId: string): Promise<ContextReading | undefined>
+  rename?(dir: string, threadId: string, title: string): Promise<void>
+  fork?(dir: string, threadId: string, copy: { readonly title: string; readonly messageId?: string }): Promise<string>
+  delete?(dir: string, threadId: string): Promise<void>
+  rewind?(dir: string, threadId: string, messageId: string): Promise<Rewound>
+}
+export type AgentThreads = DriverThreads
+
+/** Narrow Driver SPI implemented by each coding harness (`claude`, `codex`, `antigravity`). */
+export interface Driver {
+  readonly id: AgentId
+  readonly name: string
+  readonly features: readonly AgentFeature[]
+  readonly movesThreads?: boolean
+  readonly drawsVisuals?: boolean
+  inspect(): Promise<void>
+  refreshUsage(): Promise<void>
+  open(dir: string, emit: Emit, options: DriverSessionConfig): DriverSession
+  readonly threads: DriverThreads
+  update?(): Promise<void>
+  install?(signal: AbortSignal): Promise<void>
+  signIn?(signal: AbortSignal): Promise<void>
+  close(): void
+}
+export type Agent = Driver
+
+/** Fails with a sentence the user reads when a driver lacks what was asked of it. */
+export function requireFeature(agent: Pick<Driver, "name" | "features">, feature: AgentFeature, action: string) {
+  if (!agent.features.includes(feature)) throw new Error(`${agent.name} cannot ${action}.`)
+}

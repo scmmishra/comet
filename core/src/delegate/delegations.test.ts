@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import type { AgentId, AgentInfo, PermissionMode, Subagent, ThreadEvent } from "@comet/protocol"
-import type { AgentHost } from "../agents/agent"
-import { Agents } from "../agents/registry"
+import type { AgentHost } from "../engine/driver"
+import { Agents } from "../engine/registry"
 import { fakeAgent } from "../test-support"
 import { Delegations, narrowed } from "./delegations"
 

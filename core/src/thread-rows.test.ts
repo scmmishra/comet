@@ -1,7 +1,7 @@
 import type { ThreadItem, ThreadRow } from "@comet/protocol"
 import { describe, expect, test } from "bun:test"
 import type { StepKind } from "@comet/protocol"
-import { thought as thoughtStep, tool as toolStep } from "./agents/steps"
+import { thought as thoughtStep, tool as toolStep } from "./engine/steps"
 import { ThreadRows, threadRows } from "./thread-rows"
 
 const user = (id: string, at?: number): ThreadItem => ({ type: "user", id, text: id, ...(at ? { at } : {}) })

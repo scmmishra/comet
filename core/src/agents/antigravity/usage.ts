@@ -1,7 +1,7 @@
 import type { PlanUsage, UsageWindow } from "@comet/protocol"
 import { homedir } from "node:os"
 import { spawn } from "../../environment"
-import type { AgentReading } from "../agent"
+import type { AgentReading } from "../../engine/driver"
 import { isNewer } from "../../platform/versions"
 import { environment, resolveRuntime } from "./runtime"
 

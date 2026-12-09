@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import type { AgentInfo, ModelOption, TabInfo } from "@comet/protocol"
-import type { AgentHost } from "../agents/agent"
-import { Agents } from "../agents/registry"
+import type { AgentHost } from "../engine/driver"
+import { Agents } from "../engine/registry"
 import { fakeAgent } from "../test-support"
 import { runForPlugin } from "./runs"
 

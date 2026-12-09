@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, expect, setSystemTime, test } from "bun:test"
 import type { PlanUsage } from "@comet/protocol"
-import type { AgentReading } from "../agent"
+import type { AgentReading } from "../../engine/driver"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, useTempHome } from "../../test-support"

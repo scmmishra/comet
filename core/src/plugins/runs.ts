@@ -1,7 +1,7 @@
 import { AGENTS, type AgentId, type RunSettings, type TabInfo } from "@comet/protocol"
-import { requireFeature } from "../agents/agent"
-import type { Agents } from "../agents/registry"
-import { chosenEffort, chosenModel, notReady, startTask, type TaskOutcome } from "../agents/tasks"
+import { requireFeature } from "../engine/driver"
+import type { Agents } from "../engine/registry"
+import { chosenEffort, chosenModel, notReady, startTask, type TaskOutcome } from "../engine/tasks"
 
 /** What a plugin may choose for a run. Each is unchecked until `runForPlugin` reads it. */
 export interface RunOptions {

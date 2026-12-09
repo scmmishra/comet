@@ -1,9 +1,12 @@
 import { AGENTS, type AgentId, type AgentInfo, type CoreMessage } from "@comet/protocol"
+import { version as coreVersion } from "../../package.json"
 import { errorMessage } from "../errors"
-import { type Agent, type AgentHost, type AgentReading } from "./agent"
-import { antigravityAgent } from "./antigravity"
-import { claudeAgent } from "./claude"
-import { codexAgent } from "./codex"
+import { cometToolPresenter } from "./comet-items"
+import { type Agent, type AgentHost, type AgentReading } from "./driver"
+import { SessionRunner } from "./session"
+import { antigravityAgent } from "../agents/antigravity"
+import { claudeAgent } from "../agents/claude"
+import { codexAgent } from "../agents/codex"
 
 type Send = (message: CoreMessage) => void
 
@@ -27,8 +30,8 @@ const ACTIONS: Record<AgentAction, { readonly name: string; readonly state: Agen
   signIn: { name: "sign-in", state: "signing-in", stoppable: true, run: (agent, signal) => agent.signIn?.(signal) },
 }
 
-/** What the core lends every agent, less where each reports what it learns. */
-export type AgentSettings = Omit<AgentHost, "publish">
+/** What the core lends every agent, less where each reports what it learns and core-provided host metadata. */
+export type AgentSettings = Omit<AgentHost, "publish" | "coreVersion" | "presenter">
 
 /**
  * The agents Comet runs, and what Comet knows about each: whether it is installed and signed in, its
@@ -47,7 +50,17 @@ export class Agents {
     settings: AgentSettings,
     makers: Partial<Record<AgentId, (host: AgentHost) => Agent>> = MAKERS,
   ) {
-    const made = AGENTS.flatMap((id) => (makers[id] ? [makers[id]({ ...settings, publish: (reading) => this.learn(id, reading) })] : []))
+    const made = AGENTS.flatMap((id): Agent[] => {
+      const make = makers[id]
+      if (!make) return []
+      const driver = make({
+        ...settings,
+        coreVersion,
+        presenter: cometToolPresenter,
+        publish: (reading) => this.learn(id, reading),
+      })
+      return [{ ...driver, open: (dir, emit, options) => new SessionRunner((e, o) => driver.open(dir, e, o), emit, options) }]
+    })
     this.agents = new Map(made.map((agent) => [agent.id, agent]))
     this.known = new Map(made.map((agent) => [agent.id, { id: agent.id, name: agent.name, state: "checking", models: [], features: agent.features }]))
   }

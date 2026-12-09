@@ -1,5 +1,5 @@
 import type { AgentId, CoreMessage, HandoffEnd, ThreadItem } from "@comet/protocol"
-import type { Agents } from "../agents/registry"
+import type { Agents } from "../engine/registry"
 import { withoutSkill } from "../engine/skills/expand"
 import { errorMessage } from "../errors"
 import type { Send } from "../handlers"

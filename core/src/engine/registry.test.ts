@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import type { AgentInfo, CoreMessage } from "@comet/protocol"
 import { fakeAgent, until } from "../test-support"
-import { requireFeature } from "./agent"
+import { requireFeature } from "./driver"
 import { Agents } from "./registry"
 
 const settings = { compactIdle: () => false }

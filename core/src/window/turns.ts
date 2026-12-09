@@ -1,5 +1,5 @@
 import { REVIEW_SCOPES, type ChangedFile, type FileChange, type ReviewScope, type ThreadItem } from "@comet/protocol"
-import { resultMessage } from "../agents/turn-items"
+import { resultMessage } from "../engine/turn-items"
 import { branchBase, capture, captureWithin, changesSince, checkpointChanges, checkpointSummary, headTree, releaseCheckpoints } from "../checkpoints"
 import { errorMessage } from "../errors"
 import type { Handlers, Send } from "../handlers"

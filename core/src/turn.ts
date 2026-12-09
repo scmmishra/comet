@@ -1,6 +1,6 @@
 import type { TurnOutcome } from "@comet/plugin"
 import type { ThreadEvent } from "@comet/protocol"
-import { namesMessage, resultMessage } from "./agents/turn-items"
+import { namesMessage, resultMessage } from "./engine/turn-items"
 
 /** How a turn ended: for the plugin that owns its thread, and whether the messages that wait should hold. */
 interface TurnEnding {

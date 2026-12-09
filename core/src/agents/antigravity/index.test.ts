@@ -4,8 +4,15 @@ import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { AcpSession } from "../acp/session"
 import { tempFolder, until, useTempHome } from "../../test-support"
-import type { AgentReading } from "../agent"
+import type { AgentHost, AgentReading } from "../../engine/driver"
 import { FAKE_OPTIONS } from "../acp/test-agent"
+
+const makeHost = (publish: AgentHost["publish"] = () => {}): AgentHost => ({
+  coreVersion: "0.0.0",
+  presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => `${t} ${s}`.trim() },
+  publish,
+  compactIdle: () => false,
+})
 import { antigravityHome, EXECUTABLE, markInstalled, modelsPath, runtimeFolder } from "./home"
 import { antigravityAgent } from "."
 import { ModelCache } from "./models"
@@ -30,7 +37,7 @@ test("reads where Antigravity stands from its files and the keychain, then offer
   const readings: AgentReading[] = []
   const checked: AgentVersion = { installed: "1.5.8", latest: "1.5.9", updateAvailable: true, updatable: true }
   let signedIn = false
-  const agent = antigravityAgent({ publish: (reading) => void readings.push(reading), compactIdle: () => false }, { checkForUpdate: async () => checked, hasSignIn: async () => signedIn })
+  const agent = antigravityAgent(makeHost((reading) => void readings.push(reading)), { checkForUpdate: async () => checked, hasSignIn: async () => signedIn })
   await agent.inspect()
   expect(readings.at(-1)).toEqual({ state: "missing", problem: "Install it to use the models of your Google account." })
 
@@ -60,7 +67,7 @@ test("offers no update for an agy that COMET_ANTIGRAVITY names, since Comet did 
   chmodSync(program, 0o755)
   const readings: AgentReading[] = []
   const checked: string[] = []
-  const agent = antigravityAgent({ publish: (reading) => void readings.push(reading), compactIdle: () => false }, { checkForUpdate: async (installed) => (checked.push(installed), { installed, updateAvailable: true, updatable: true }), hasSignIn: async () => true })
+  const agent = antigravityAgent(makeHost((reading) => void readings.push(reading)), { checkForUpdate: async (installed) => (checked.push(installed), { installed, updateAvailable: true, updatable: true }), hasSignIn: async () => true })
   process.env.COMET_ANTIGRAVITY = program
   try {
     await agent.inspect()
@@ -77,7 +84,7 @@ test("offers no update for the user's agy on the PATH, and says when Google has 
   const readings: AgentReading[] = []
   const checked: [string, boolean][] = []
   const newer: AgentVersion = { installed: "1.5.20", latest: "1.5.21", updateAvailable: true, updatable: false }
-  const agent = antigravityAgent({ publish: (reading) => void readings.push(reading), compactIdle: () => false }, { checkForUpdate: async (installed, updatable) => (checked.push([installed, updatable]), newer), hasSignIn: async () => true })
+  const agent = antigravityAgent(makeHost((reading) => void readings.push(reading)), { checkForUpdate: async (installed, updatable) => (checked.push([installed, updatable]), newer), hasSignIn: async () => true })
   process.env.PATH = join(program, "..")
   try {
     await agent.inspect()
@@ -94,7 +101,7 @@ test("reports the plan usage agy reads", async () => {
   const bucket = { id: "gemini-5h", window: "5h", remaining_fraction: 0.5, reset_time: "1970-01-01T00:00:00Z" }
   writeFileSync(program, `#!/bin/sh\necho '${JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups: [{ name: "Gemini Models", buckets: [bucket] }] } } })}'\n`, { mode: 0o755 })
   const readings: AgentReading[] = []
-  const agent = antigravityAgent({ publish: (reading) => void readings.push(reading), compactIdle: () => false })
+  const agent = antigravityAgent(makeHost((reading) => void readings.push(reading)))
   process.env.COMET_ANTIGRAVITY = program
   try {
     await agent.refreshUsage()
@@ -109,7 +116,7 @@ test("says the user's agy on the PATH is too old when Comet has no install of it
   const program = join(tempFolder("antigravity-old"), "agy")
   writeFileSync(program, "#!/bin/sh\necho 1.4.0\n", { mode: 0o755 })
   const readings: AgentReading[] = []
-  const agent = antigravityAgent({ publish: (reading) => void readings.push(reading), compactIdle: () => false }, { hasSignIn: async () => true })
+  const agent = antigravityAgent(makeHost((reading) => void readings.push(reading)), { hasSignIn: async () => true })
   process.env.PATH = join(program, "..")
   try {
     await agent.inspect()

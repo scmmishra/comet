@@ -1,8 +1,8 @@
 import { expect, jest, setSystemTime, test } from "bun:test"
 import type { RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
 import { tempFolder, until } from "../../test-support"
-import type { SessionOptions } from "../agent"
-import { unfinishedResult } from "../steps"
+import type { SessionOptions } from "../../engine/driver"
+import { unfinishedResult } from "../../engine/steps"
 import { FAKE_OPTIONS, fakeAcpAgent } from "./test-agent"
 import { START_TIMEOUT_MS } from "./connection"
 import { CHILD_POLL_MS, HOLD_LIMIT_MS, REPLY_LIMIT_MS, SETTLE_MS } from "./after-prompt"
@@ -13,7 +13,7 @@ import { AcpThreadStore } from "./thread-record"
 import { acpToolReader } from "./tools"
 
 const SETTINGS: RunSettings = { agent: "antigravity", model: "claude-sonnet", effort: "low", permissionMode: "bypassPermissions" }
-const TOOLS = { url: "http://127.0.0.1:9/mcp", authorization: "Bearer t", instructions: "Hand work to other agents." }
+const TOOLS = { name: "comet", url: "http://127.0.0.1:9/mcp", authorization: "Bearer t", timeoutMs: 60_000, autoApprovedTools: ["list_agents", "delegate", "show", "move_to_worktree", "open_file", "open_diff", "mcp_search", "mcp_describe", "load_skill"], instructions: "Hand work to other agents." }
 const SIGN_IN_LINE = "SIGN IN https://example.com/sign-in"
 const SIGN_IN_TO_SEND = "Sign in, then send again."
 

@@ -1,5 +1,5 @@
 import { homedir } from "node:os"
-import type { Agent, AgentHost, Emit, SessionOptions } from "../agent"
+import type { Agent, AgentHost, Emit, SessionOptions } from "../../engine/driver"
 import { claudeCodePath, NO_CLAUDE_CODE } from "./executable"
 import { claudeAccount, defaultEfforts, modelOptions } from "./models"
 import { probe } from "./probe"
@@ -15,7 +15,7 @@ const NO_ANSWER = "Claude Code did not answer. Run `claude` in a terminal to see
  * Claude Code, run through the Claude Agent SDK. Comet runs the `claude` installed on this Mac, so it
  * uses the account, the plan and the settings Claude Code already has.
  */
-export function claudeAgent(host: AgentHost): Agent {
+export function claudeAgent(host: AgentHost, options: { readonly probe?: typeof probe } = {}): Agent {
   const usage = new Usage((reading) => host.publish({ usage: reading }))
   return {
     id: "claude",
@@ -31,7 +31,7 @@ export function claudeAgent(host: AgentHost): Agent {
       if (!(await claudeCodePath().catch(() => undefined))) return host.publish({ state: "missing", problem: NO_CLAUDE_CODE })
       void claudeCodeVersion().then((version) => host.publish({ version }))
       // The account and the models read the same from any folder, so they are read from the home folder.
-      const answered = await probe(homedir(), async (running) => {
+      const answered = await (options.probe ?? probe)(homedir(), async (running) => {
         const { models, account } = await running.initializationResult()
         const found = claudeAccount(account)
         host.publish({ state: found ? "ready" : "signed-out", problem: found ? undefined : SIGN_IN, account: found, models: modelOptions(models) })

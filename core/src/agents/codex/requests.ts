@@ -3,7 +3,7 @@ import { SERVER_NAME } from "../../tools/mcp"
 import { isAutoApprovedCometTool } from "../../tools/rows"
 import { textStart } from "../../text"
 import type { RequestId } from "../../platform/json-rpc"
-import { relativeTo } from "../steps"
+import { relativeTo } from "../../engine/steps"
 import { changedPaths } from "./items"
 import { scriptOfWords, shellScript } from "./shell"
 

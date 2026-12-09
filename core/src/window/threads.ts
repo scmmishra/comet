@@ -1,5 +1,5 @@
 import type { AgentId, ThreadSummary } from "@comet/protocol"
-import { requireFeature } from "../agents/agent"
+import { requireFeature } from "../engine/driver"
 import type { Handlers, Send } from "../handlers"
 import { capture } from "../checkpoints"
 import { errorMessage } from "../errors"

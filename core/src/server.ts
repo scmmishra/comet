@@ -1,5 +1,5 @@
 import { type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
-import { Agents } from "./agents/registry"
+import { Agents } from "./engine/registry"
 import { discoverCommands } from "./command-sources"
 import { CommandsByFolder } from "./commands"
 import { Delegations } from "./delegate/delegations"

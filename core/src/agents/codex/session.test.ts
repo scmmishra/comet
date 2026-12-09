@@ -1,7 +1,7 @@
 import { expect, jest, test } from "bun:test"
 import type { PermissionAnswer, RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
 import { until } from "../../test-support"
-import type { SessionOptions } from "../agent"
+import type { SessionOptions } from "../../engine/driver"
 import { RpcError } from "../../platform/json-rpc"
 import { ENCRYPTED_HISTORY, REQUEST_TOO_LARGE } from "./history"
 import { fakeAppServer, MODELS } from "./test-app-server"
@@ -48,7 +48,7 @@ async function started(s: ReturnType<typeof setup>) {
 const item = (method: "item/started" | "item/completed", found: object) => [method, { threadId: THREAD, turnId: TURN, item: found }] as const
 
 test("runs a whole turn: the thread, the message with its settings, and every item Codex reports", async () => {
-  const tools = { url: "http://127.0.0.1:4000/mcp", authorization: "Bearer t", instructions: "Hand work to other agents." }
+  const tools = { name: "comet", url: "http://127.0.0.1:4000/mcp", authorization: "Bearer t", timeoutMs: 3_900_000, autoApprovedTools: [], instructions: "Hand work to other agents." }
   const s = setup({ settings: { agent: "codex", model: "gpt-6-luna", effort: "high", fast: true, permissionMode: "acceptEdits" }, tools })
   s.session.send("Fix the bug", [{ mediaType: "image/png", data: "iVBOR" }])
   const message = s.items()[0]!
@@ -142,7 +142,7 @@ test("gives a thread without Comet's tools the same config, and a resume too", a
 })
 
 test("joins the developer instructions in Codex's config with Comet's, so Comet's do not replace them", async () => {
-  const tools = { url: "http://127.0.0.1:4000/mcp", authorization: "Bearer t", instructions: "Hand work to other agents." }
+  const tools = { name: "comet", url: "http://127.0.0.1:4000/mcp", authorization: "Bearer t", timeoutMs: 3_900_000, autoApprovedTools: [], instructions: "Hand work to other agents." }
   for (const resume of [undefined, THREAD]) {
     const s = setup({ tools, resume })
     s.codex.answer("config/read", { config: { developer_instructions: "  Write tests first.\n" }, layers: null })
@@ -244,7 +244,8 @@ test("resumes a saved thread", async () => {
 
 test("suppresses pre-existing Codex MCP servers on thread/start and thread/resume while attaching comet", async () => {
   const existing = { mcp_servers: { github: { command: "npx" }, "bad.name": { command: "bad" }, comet: { url: "http://old" } } }
-  const startSession = setup({ tools: { url: "http://127.0.0.1:4000/mcp", authorization: "Bearer t", instructions: "Use comet." } })
+  const tools = { name: "comet", url: "http://127.0.0.1:4000/mcp", authorization: "Bearer t", timeoutMs: 3_900_000, autoApprovedTools: [], instructions: "Use comet." }
+  const startSession = setup({ tools })
   startSession.codex.answer("config/read", { config: existing, layers: null })
   await started(startSession)
   expect(startSession.codex.sent("thread/start")[0]?.config).toMatchObject({

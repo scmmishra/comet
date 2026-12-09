@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { unfinishedResult } from "../steps"
+import { unfinishedResult } from "../../engine/steps"
 import { acpToolReader, toolItem } from "./tools"
 
 test("shows an edit its turn stopped as stopped, not failed, with the diff it may have applied", () => {

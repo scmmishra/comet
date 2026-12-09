@@ -1,5 +1,5 @@
 import { DEFAULT_MODEL, type AgentInfo, type ModelOption, type ThreadEvent, type ThreadItem } from "@comet/protocol"
-import type { Agent, AgentSession, SessionOptions } from "./agent"
+import type { Agent, AgentSession, SessionOptions } from "./driver"
 
 /** A request a task's agent makes that only the user can answer: a permission request or a question. */
 export type TaskRequest = Extract<ThreadItem, { readonly type: "permission" | "question" }>

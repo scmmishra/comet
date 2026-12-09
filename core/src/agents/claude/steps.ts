@@ -1,7 +1,7 @@
 import type { Step, StepKind } from "@comet/protocol"
 import { SERVER_NAME } from "../../tools/mcp"
 import { cometToolLabel } from "../../tools/rows"
-import { commandLabel, editStep, type FileChange, PLAN_UPDATED, tool, type BareStep } from "../steps"
+import { commandLabel, editStep, type FileChange, PLAN_UPDATED, tool, type BareStep } from "../../engine/steps"
 import { ASK_USER_QUESTION, EXIT_PLAN_MODE } from "./requests"
 
 type Tool = Extract<Step, { type: "tool" }>

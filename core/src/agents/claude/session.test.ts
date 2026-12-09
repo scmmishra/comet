@@ -1,11 +1,11 @@
 import { expect, jest, test } from "bun:test"
 import type { CanUseTool, McpSetServersResult, Options, Query, SDKMessage, SDKUserMessage, SessionCronSummary } from "@anthropic-ai/claude-agent-sdk"
 import type { RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
-import type { SessionOptions } from "../agent"
+import type { SessionOptions } from "../../engine/driver"
 import { AUTO_APPROVED_COMET_TOOLS } from "../../tools/rows"
 import { until } from "../../test-support"
 import { mcpOptions } from "./probe"
-import { startTask } from "../tasks"
+import { startTask } from "../../engine/tasks"
 import { WAKE_LIMIT_MS } from "./owed-turn"
 import { ClaudeSession } from "./session"
 
@@ -214,7 +214,7 @@ test("asks Claude Code for output that follows a schema, and puts it on the turn
 })
 
 test("connects Claude Code to Comet's tools, with time for a handed-off task, before it reads the first message", async () => {
-  const tools = { url: "http://127.0.0.1:4000/mcp", authorization: "Bearer t", instructions: "Hand work to other agents." }
+  const tools = { name: "comet", url: "http://127.0.0.1:4000/mcp", authorization: "Bearer t", timeoutMs: 3_900_000, autoApprovedTools: [...AUTO_APPROVED_COMET_TOOLS], instructions: "Hand work to other agents." }
   const running = await started(setup(undefined, undefined, { tools }))
   // Strict Comet MCP Gateway leaves native MCPs suppressed on launch and passes Comet's token over stdin, off argv.
   expect(running.options.mcpServers).toEqual(mcpOptions({}).mcpServers)

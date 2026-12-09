@@ -1,5 +1,5 @@
 import type { ThreadItem } from "@comet/protocol"
-import { resultId } from "../turn-items"
+import { resultId } from "../../engine/turn-items"
 import { imageAttachment } from "./input"
 import { threadItems } from "./items"
 import type { CodexItem, CodexTurn } from "./protocol"
