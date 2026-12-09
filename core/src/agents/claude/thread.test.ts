@@ -486,3 +486,57 @@ test("restores a transcript that opens mid-turn, and times only the turns it can
   expect(items.map((found) => `${found.type}:${found.id}`)).toEqual(["text:a0:0", "user:u1", "text:a1:0", "user:u2", "text:a2:0", "text:a3:0", "result:result:u2"])
   expect(items.at(-1)).toEqual({ type: "result", id: "result:u2", durationMs: 3000, isError: false })
 })
+
+/** The items a mapper's events add, without the time-based id an error gets. */
+const shown = (events: ReturnType<ThreadMapper["map"]>): object[] => events.flatMap((event): object[] => (event.kind !== "item" ? [] : event.item.type === "error" ? [{ type: "error", message: event.item.message }] : [event.item]))
+const apiError = (text: string, extra: object = {}) => sdk({ type: "assistant", uuid: "a1", parent_tool_use_id: null, is_api_error_message: true, error: "server_error", message: { model: "<synthetic>", content: [{ type: "text", text }] }, ...extra })
+const failedResult = (extra: object) => sdk({ type: "result", subtype: "success", uuid: "r1", duration_ms: 10, is_error: true, terminal_reason: "api_error", result: "", ...extra })
+
+test("fails a turn an API error ended, instead of showing the error as Claude's reply", () => {
+  const mapper = new ThreadMapper(DIR)
+  // What Claude Code sends once its retries run out, after T3 Code's recording.
+  expect(mapper.map(apiError("API Error: Connection refused (ECONNREFUSED)"))).toEqual([])
+  expect(shown(mapper.map(failedResult({ result: "API Error: Connection refused (ECONNREFUSED)" })))).toEqual([
+    { type: "error", message: "API Error: Connection refused (ECONNREFUSED)" },
+    { type: "result", id: "r1", durationMs: 10, isError: true },
+  ])
+  // No reply is left for a steer to finish.
+  expect(mapper.interruptedReply(1)).toBeUndefined()
+})
+
+test("names a full context window, an overloaded API and a rate limit in plain words", () => {
+  const mapper = new ThreadMapper(DIR)
+  const failure = (extra: object) => shown(mapper.map(failedResult(extra)))[0]
+  expect(failure({ terminal_reason: "prompt_too_long", result: "Prompt is too long" })).toEqual({ type: "error", message: "The conversation no longer fits in the model's context window. Run /compact or start a new thread." })
+  expect(failure({ api_error_status: 529, result: "API Error: 529 Overloaded" })).toEqual({ type: "error", message: "Claude's API is overloaded. Try again shortly." })
+  expect(failure({ api_error_status: 429, result: "API Error: Request rejected (429)" })).toEqual({ type: "error", message: "Claude's API rate limit was reached. Try again later." })
+})
+
+test("shows the errors a turn that failed lists, but none for a stop or a lost conversation", () => {
+  const mapper = new ThreadMapper(DIR)
+  const failure = (extra: object) => shown(mapper.map(sdk({ type: "result", subtype: "error_during_execution", uuid: "r1", duration_ms: 10, is_error: true, ...extra }))).filter((found) => (found as { type: string }).type === "error")
+  // Claude Code's own diagnostics are not for the user, after T3 Code.
+  expect(failure({ errors: ["[ede_diagnostic] loop=3", "The tool loop failed"] })).toEqual([{ type: "error", message: "The tool loop failed" }])
+  expect(failure({ errors: ["Request was aborted."], terminal_reason: "aborted_tools" })).toEqual([])
+  // The session says the conversation is gone in words of its own.
+  expect(failure({ errors: ["No conversation found with session ID: gone"] })).toEqual([])
+  // A turn that finished adds no error.
+  expect(shown(mapper.map(sdk({ type: "result", subtype: "success", uuid: "r2", duration_ms: 1, is_error: false, result: "Done" })))).toEqual([{ type: "result", id: "r2", durationMs: 1, isError: false }])
+})
+
+test("restores an API error as an error, and its turn as failed", () => {
+  const items = new ThreadMapper(DIR).history([
+    { type: "user", uuid: "u1", session_id: "s", parent_tool_use_id: null, timestamp: "2026-11-09T10:00:00.000Z", message: { role: "user", content: "Go" } },
+    // The SDK drops the flag that marks the message, so only its model and its words say what it is.
+    { type: "assistant", uuid: "a1", session_id: "s", parent_tool_use_id: null, timestamp: "2026-11-09T10:00:04.000Z", message: { model: "<synthetic>", content: [{ type: "text", text: "API Error: Connection lost mid-response." }] } },
+    { type: "user", uuid: "u2", session_id: "s", parent_tool_use_id: null, timestamp: "2026-11-09T10:01:00.000Z", message: { role: "user", content: "Again" } },
+    // Claude Code writes other notes of its own under the same model. They stay as they are.
+    { type: "assistant", uuid: "a2", session_id: "s", parent_tool_use_id: null, timestamp: "2026-11-09T10:01:01.000Z", message: { model: "<synthetic>", content: [{ type: "text", text: "No response requested." }] } },
+  ] as never)
+  expect(items.filter((found) => found.type !== "user")).toEqual([
+    { type: "error", id: "a1", message: "API Error: Connection lost mid-response." },
+    { type: "result", id: "result:u1", durationMs: 4000, isError: true },
+    { type: "text", id: "a2:0", text: "No response requested.", done: true, at: Date.parse("2026-11-09T10:01:01.000Z") },
+    { type: "result", id: "result:u2", durationMs: 1000, isError: false },
+  ])
+})

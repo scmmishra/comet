@@ -1,10 +1,10 @@
-import type { SDKAPIRetryMessage, SDKAssistantMessage, SDKMessage, SDKMessageOrigin, SDKPartialAssistantMessage, SessionMessage } from "@anthropic-ai/claude-agent-sdk"
+import type { SDKAPIRetryMessage, SDKAssistantMessage, SDKMessage, SDKMessageOrigin, SDKPartialAssistantMessage, SDKResultMessage, SessionMessage } from "@anthropic-ai/claude-agent-sdk"
 import { IMAGE_TYPES, type ImageAttachment, type TextEdit, type ThreadEvent, type ThreadItem } from "@comet/protocol"
 import { cutOutput, relativeTo, thought, unfinishedResult } from "../steps"
 import { cometToolSummary } from "../../tools/rows"
 import { visualItem } from "../../visuals/show"
 import { textStart } from "../../text"
-import { resultId, selfStartedItem } from "../turn-items"
+import { errorItem, resultId, selfStartedItem } from "../turn-items"
 import { modelLabel } from "./models"
 import { cometTool, toolStep } from "./steps"
 
@@ -49,6 +49,27 @@ const RETRY_REASONS: Partial<Record<SDKAPIRetryMessage["error"], string>> = {
   server_error: "The API had an error",
   authentication_failed: "Authentication failed",
   billing_error: "A billing problem",
+}
+
+/**
+ * How Claude Code answers a resume whose conversation is gone, in a result's errors or in its exit error,
+ * after T3 Code. The session says so in words of its own, so the thread leaves this error out.
+ */
+export const CONVERSATION_NOT_FOUND = "No conversation found with session ID:"
+/** Claude Code lists its own diagnostics among a result's errors, after T3 Code. They are not for the user. */
+const DIAGNOSTIC = "[ede_diagnostic]"
+/** The model Claude Code names on the messages it writes itself, such as an API error. */
+const SYNTHETIC_MODEL = "<synthetic>"
+/**
+ * How Claude Code opens the message it writes for a request that failed. The SDK drops the flag that marks
+ * that message in a stored transcript, so a restored one is known by its model and these words.
+ */
+const API_ERROR = /^API Error/
+/** Plain words for the failures the API's own text explains poorly, after T3 Code. */
+const CONTEXT_FULL = "The conversation no longer fits in the model's context window. Run /compact or start a new thread."
+const API_STATUS_ERRORS: Readonly<Record<number, string>> = {
+  429: "Claude's API rate limit was reached. Try again later.",
+  529: "Claude's API is overloaded. Try again shortly.",
 }
 
 type ToolItem = Extract<ThreadItem, { type: "tool" }>
@@ -114,15 +135,19 @@ export class ThreadMapper {
         // A subagent's own steps stay inside its tool call.
         if (message.parent_tool_use_id) return []
         this.lastReply = undefined
+        // The turn's result says why the request failed, and the turn fails with it.
+        if (isApiError(message)) return this.remove(message.supersedes)
         return [...this.remove(message.supersedes), ...this.made(message.uuid, this.mapAssistant(message.message.content, message.uuid, at)).map(item)]
       case "user": {
         if (message.parent_tool_use_id) return []
         return this.made(message.uuid, this.mapToolResults(message.message.content)).map(item)
       }
-      case "result":
+      case "result": {
         this.lastReply = undefined
         this.retrying = false
-        return [item({ type: "result", id: message.uuid, durationMs: message.duration_ms, isError: message.is_error, ...(message.subtype === "success" && message.structured_output !== undefined ? { output: message.structured_output } : {}) })]
+        const failure = turnFailure(message)
+        return [...(failure ? [item(errorItem(new Error(failure)))] : []), item({ type: "result", id: message.uuid, durationMs: message.duration_ms, isError: message.is_error, ...(message.subtype === "success" && message.structured_output !== undefined ? { output: message.structured_output } : {}) })]
+      }
       default:
         return []
     }
@@ -295,9 +320,9 @@ export class ThreadMapper {
     // A tool's result replaces its call in place, so the items keep their order.
     const items = new Map<string, ThreadItem>()
     const add = (found: ThreadItem) => items.set(found.id, found)
-    let turn: { id: string; start: number; end?: number; stopped?: boolean } | undefined
+    let turn: { id: string; start: number; end?: number; stopped?: boolean; failed?: boolean } | undefined
     const closeTurn = () => {
-      if (turn?.end !== undefined) add({ type: "result", id: resultId(turn.id), durationMs: turn.end - turn.start, isError: false, ...(turn.stopped ? { stopped: true } : {}) })
+      if (turn?.end !== undefined) add({ type: "result", id: resultId(turn.id), durationMs: turn.end - turn.start, isError: !!turn.failed, ...(turn.stopped ? { stopped: true } : {}) })
       turn = undefined
     }
     // A stored compaction is a bare system message, followed by Claude Code's summary as a user message.
@@ -311,6 +336,12 @@ export class ThreadMapper {
       }
       if (stored.type === "assistant") {
         if (turn && at !== undefined) turn.end = at
+        const failed = storedApiError(stored.message as SDKAssistantMessage["message"])
+        if (failed !== undefined) {
+          if (turn) turn.failed = true
+          add({ type: "error", id: stored.uuid, message: failed })
+          continue
+        }
         this.mapAssistant((stored.message as SDKAssistantMessage["message"]).content, stored.uuid, at).forEach(add)
       } else if (stored.type === "user") {
         const content = (stored.message as { content?: unknown }).content
@@ -422,6 +453,29 @@ function taskSummary(content: unknown): string | undefined {
 function pluginText(text: string): string {
   const plain = text.replace(UNSAFE_CHARACTERS, " ").trim()
   return plain.length > PLUGIN_ERROR_LIMIT ? `${textStart(plain, PLUGIN_ERROR_LIMIT)}...` : plain
+}
+
+/** Whether a live message is the one Claude Code writes for a request that failed. The SDK does not type the flag. */
+const isApiError = (message: SDKAssistantMessage) => (message as { is_api_error_message?: unknown }).is_api_error_message === true
+
+/** What a stored message for a failed request says, or undefined for any other message. */
+function storedApiError(message: SDKAssistantMessage["message"]): string | undefined {
+  if (message.model !== SYNTHETIC_MODEL) return undefined
+  const text = message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n")
+  return API_ERROR.test(text) ? text : undefined
+}
+
+/**
+ * Why a turn failed, in words for the user, or undefined when it did not, after T3 Code. Claude Code ends a
+ * turn an API error stopped with a `success` result marked as an error, and lists what went wrong on others.
+ * A stopped turn is not a failure.
+ */
+function turnFailure(result: SDKResultMessage): string | undefined {
+  if (result.terminal_reason === "aborted_streaming" || result.terminal_reason === "aborted_tools") return undefined
+  if (result.terminal_reason === "prompt_too_long") return CONTEXT_FULL
+  if (result.subtype !== "success") return (result.errors ?? []).filter((error) => !error.startsWith(DIAGNOSTIC) && !error.startsWith(CONVERSATION_NOT_FOUND)).join("\n") || undefined
+  if (!result.is_error) return undefined
+  return API_STATUS_ERRORS[result.api_error_status ?? 0] ?? (result.result.trim() || undefined)
 }
 
 function retryReason(error: SDKAPIRetryMessage["error"], status: number | null): string {
