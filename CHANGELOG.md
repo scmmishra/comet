@@ -33,6 +33,24 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - A skill with an argument hint Comet cannot read no longer hides the `/` list.
 - Codex hooks' warnings show in the thread.
 - Codex subagents unload once their work ends after the tab closes.
+- Claude Code no longer receives Comet's tool token on its command line.
+- A Claude tab on standard speed stays on standard speed, even if `/fast` is on in Claude Code's own settings.
+- A message sent into a running Claude turn no longer cancels the command or tool that is running.
+- An API error fails a Claude turn with a plain message, instead of showing as Claude's reply.
+- When Claude Code is signed out, the turn fails and says how to sign in, and Settings shows it signed out.
+- A signed-out Claude Code shows as signed out, and one signed in with an auth token shows as ready.
+- A Claude turn whose request gets no answer for 10 minutes fails, instead of staying busy.
+- When Claude Code cannot start in Auto, the tab shows the mode it really runs in and says why it may have fallen back.
+- Claude Code is asked for thinking summaries, so thoughts no longer show up empty.
+- A plan Claude proposes shows in full in its approval and its step.
+- Claude's todo list and task list show in the thread, as Codex's plan does.
+- A forked skill shows as a subagent with its steps.
+- A Stop hook's feedback no longer shows as your message when a thread is reopened.
+- After Claude Code updates, picking another model in an idle thread starts the new version.
+- The context meter updates after each Claude response, not only at the end of a turn.
+- Plan usage shows each model's weekly limit and the month's extra usage for Claude Code.
+- Claude Code's account and usage reads work on a Mac whose administrator manages MCP servers, and no longer load claude.ai connectors.
+- Comet stops waiting for `claude --version` after 20 seconds.
 - An Antigravity job whose background commands end one after another stays in one turn.
 - An Antigravity turn stays open while the subagents it started still work. It no longer waits on subagents that agy stopped on a forced stop or a restart.
 - Antigravity subagent and swarm calls show readable titles, such as "Started a subagent: Researcher" and "Add 3 swarm workers".
@@ -78,6 +96,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - The rewind dialog lists the background commands and subagents a rewind stops.
 - The Subagents card stays after Stop, until you start the next turn.
 - A Claude rewind to a message sent mid-turn no longer resumes at another message sent mid-turn.
+- A rewind no longer restores files when another tab in the same checkout is working, or changed those files since the message.
 - Forking or rewinding a long Codex thread reads only its recent turns.
 - Sending in a tab whose folder was moved or deleted says which folder is gone, and gives the message back.
 - A worktree's Commands card shows and edits the saved commands of the checkout it came from. Each folder runs its commands on its own.
