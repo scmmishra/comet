@@ -59,3 +59,51 @@ test("publishes a rate-limit event that arrives before any reading", () => {
   new Usage((usage) => published.push(usage)).rateLimit({ status: "allowed", rateLimitType: "five_hour", utilization: 0.3 })
   expect(published).toEqual([{ windows: [{ id: "five_hour", label: "Session", percent: 30 }] }])
 })
+
+test("reads each model's weekly window and the month's extra usage, after the plan's windows", () => {
+  const usage = usageFromResponse({
+    rate_limits_available: true,
+    rate_limits: {
+      five_hour: { utilization: 42, resets_at: null },
+      seven_day: { utilization: 61, resets_at: null },
+      model_scoped: [
+        { display_name: "Opus", utilization: 80, resets_at: "2026-12-14T00:00:00Z" },
+        { display_name: "Sonnet", utilization: null, resets_at: null },
+      ],
+      extra_usage: { is_enabled: true, monthly_limit: 5000, used_credits: 1000, utilization: 90 },
+    },
+  } as never)
+  expect(usage?.windows).toEqual([
+    { id: "five_hour", label: "Session", percent: 42 },
+    { id: "seven_day", label: "This week", percent: 61 },
+    { id: "seven_day_opus", label: "This week · Opus", percent: 80, resetsAt: "2026-12-14T00:00:00Z" },
+    { id: "extra_usage", label: "Extra usage", percent: 20 },
+  ])
+})
+
+test("reads extra usage from its utilization without amounts, and leaves it out when it is off", () => {
+  const read = (extra_usage: unknown) => usageFromResponse({ rate_limits_available: true, rate_limits: { extra_usage } } as never)?.windows
+  expect(read({ is_enabled: true, monthly_limit: null, used_credits: null, utilization: 35 })).toEqual([{ id: "extra_usage", label: "Extra usage", percent: 35 }])
+  expect(read({ is_enabled: false, monthly_limit: 5000, used_credits: 1000, utilization: 20 })).toBeUndefined()
+})
+
+test("updates the model's weekly window from a rate-limit event for the limit that includes overage", () => {
+  const before: PlanUsage = {
+    windows: [
+      { id: "five_hour", label: "Session", percent: 40 },
+      { id: "seven_day_opus", label: "This week · Opus", percent: 70 },
+      { id: "extra_usage", label: "Extra usage", percent: 5 },
+    ],
+  }
+  const event = { status: "allowed", rateLimitType: "seven_day_overage_included", utilization: 0.75 } as const
+  expect(applyRateLimit(before, event)?.windows.map((window) => [window.id, window.percent])).toEqual([
+    ["five_hour", 40],
+    ["seven_day_opus", 75],
+    ["extra_usage", 5],
+  ])
+  // Without a model window, the event names no window Comet knows.
+  const plain: PlanUsage = { windows: [{ id: "five_hour", label: "Session", percent: 40 }] }
+  expect(applyRateLimit(plain, event)).toBe(plain)
+  // A plan window the reading lacked goes before the model's.
+  expect(applyRateLimit(before, { status: "allowed", rateLimitType: "seven_day", utilization: 0.5 })?.windows.map((window) => window.id)).toEqual(["five_hour", "seven_day", "seven_day_opus", "extra_usage"])
+})
