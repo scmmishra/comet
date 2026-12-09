@@ -173,9 +173,9 @@ export class ClaudeSession implements AgentSession {
   }
 
   /**
-   * Sends a message into the running turn. Claude Code cuts the turn's current step short, reports that
-   * step's end as an aborted result, and goes on with the message. A turn that ends before the message
-   * lands takes it as its next turn instead.
+   * Sends a message into the running turn. Claude Code reads it once the tool calls in flight end, and goes
+   * on with it in the same turn. Priority "now" would cancel those calls and report them as refused by the
+   * user, after T3 Code. A turn that ends before the message lands takes it as its next turn instead.
    */
   steer(text: string, images: readonly ImageAttachment[] = []) {
     if (!this.running) return this.send(text, images)
@@ -184,7 +184,7 @@ export class ClaudeSession implements AgentSession {
     this.waitingSteers.set(uuid, item)
     this.emit({ kind: "item", item })
     this.steering = true
-    this.inbox!.push({ ...userMessage(uuid, text, images), priority: "now" })
+    this.inbox!.push({ ...userMessage(uuid, text, images), priority: "next" })
   }
 
   /** Claude Code reports each command as stopped once it ends. */

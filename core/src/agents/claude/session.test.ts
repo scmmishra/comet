@@ -536,6 +536,14 @@ test("a failure and a close stop the subagents still running and empty the backg
   }
 })
 
+test("a steer reaches Claude Code after the tool calls in flight, so it cuts none of them short", async () => {
+  const s = setup()
+  const running = await started(s)
+  s.session.steer("Also check the tests")
+  const steer = s.items().at(-1)!
+  expect((await inbox(running, 2))[1]).toEqual({ uuid: steer.id, content: "Also check the tests", priority: "next" })
+})
+
 test("a steered message waits until Claude Code takes it in", async () => {
   const s = setup()
   const running = await started(s)
