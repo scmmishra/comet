@@ -611,3 +611,15 @@ test("shows Claude's task list as its task tools change it", () => {
   call(mapper, "t8", "TaskUpdate", { taskId: "1", status: "pending" })
   expect(answer(mapper, "t8", "Updated task #1 status")?.output).toBe("[ ] Read the parser\n[>] Ship")
 })
+
+test("restores a turn a Stop hook sent back to Claude as one turn, without the hook's words as the user's", () => {
+  const items = new ThreadMapper(DIR).history([
+    { type: "user", uuid: "u1", session_id: "s", parent_tool_use_id: null, timestamp: "2026-11-09T10:00:00.000Z", message: { role: "user", content: "Go" } },
+    { type: "assistant", uuid: "a1", session_id: "s", parent_tool_use_id: null, timestamp: "2026-11-09T10:00:01.000Z", message: { content: [{ type: "text", text: "Done." }] } },
+    // What Claude Code stores when a blocking Stop hook sends the turn on, after T3 Code.
+    { type: "user", uuid: "h1", session_id: "s", parent_tool_use_id: null, is_meta: true, timestamp: "2026-11-09T10:00:02.000Z", message: { role: "user", content: "Stop hook feedback:\n[npm test]: 2 tests fail" } },
+    { type: "assistant", uuid: "a2", session_id: "s", parent_tool_use_id: null, timestamp: "2026-11-09T10:00:05.000Z", message: { content: [{ type: "text", text: "Fixed them." }] } },
+  ] as never)
+  expect(items.map((found) => `${found.type}:${found.id}`)).toEqual(["user:u1", "text:a1:0", "text:a2:0", "result:result:u1"])
+  expect(items.at(-1)).toMatchObject({ durationMs: 5000 })
+})

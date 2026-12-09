@@ -17,6 +17,11 @@ const INTERRUPTED = /^\[Request interrupted by user/
  * summary as a user message, and the SDK drops the flag that marks it, so its opening tells it apart.
  */
 const COMPACT_SUMMARY = /^This session is being continued from a previous conversation/
+/**
+ * How Claude Code opens the message it sends Claude when a blocking Stop hook sends the turn on, after T3 Code.
+ * It is the hook's words, not the user's, and the turn goes on.
+ */
+const STOP_HOOK_FEEDBACK = "Stop hook feedback:\n"
 /** The opener of a turn Claude Code starts itself when no finished background task says why. */
 const SELF_STARTED = "Claude Code started a turn on its own."
 
@@ -394,6 +399,8 @@ export class ThreadMapper {
           boundary = undefined
           continue
         }
+        // A live thread hides the hook's words too.
+        if (text.startsWith(STOP_HOOK_FEEDBACK)) continue
         // Claude Code records a stopped turn as a message of its own. The turn shows as stopped instead.
         if (INTERRUPTED.test(text)) {
           if (turn) turn.stopped = true
