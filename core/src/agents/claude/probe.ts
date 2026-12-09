@@ -1,7 +1,10 @@
-import { query, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
+import { query, type Options, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
+import { existsSync } from "node:fs"
 import { claudeCodePath } from "./executable"
 
 const PROBE_TIMEOUT_MS = 20_000
+/** An administrator's MCP servers. Claude Code refuses --strict-mcp-config while this file exists, as T3 Code found. */
+const MANAGED_MCP = "/Library/Application Support/ClaudeCode/managed-mcp.json"
 
 interface ProbeOptions {
   /** A thread to load first, to read about it. */
@@ -32,7 +35,7 @@ export async function probe<T>(dir: string, read: (running: Query) => Promise<T>
         abortController: abort,
         persistSession: false,
         settings: { disableAllHooks: true },
-        ...(options.loadMcp ? {} : { mcpServers: {}, strictMcpConfig: true }),
+        ...mcpOptions(options),
         ...(options.thread ? { resume: options.thread } : {}),
       },
     })
@@ -44,4 +47,10 @@ export async function probe<T>(dir: string, read: (running: Query) => Promise<T>
     clearTimeout(timer)
     abort.abort()
   }
+}
+
+/** Keeps MCP servers out of a probe unless it asks for them. An administrator's servers start all the same. */
+export function mcpOptions(options: ProbeOptions, managedMcp = MANAGED_MCP): Pick<Options, "mcpServers" | "strictMcpConfig"> {
+  if (options.loadMcp) return {}
+  return existsSync(managedMcp) ? { mcpServers: {} } : { mcpServers: {}, strictMcpConfig: true }
 }
