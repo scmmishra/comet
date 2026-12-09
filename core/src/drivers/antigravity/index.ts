@@ -2,17 +2,16 @@ import type { AgentVersion } from "@comet/protocol"
 import { mkdirSync } from "node:fs"
 import { spawn } from "../../environment"
 import type { Agent, AgentHost } from "../../engine/driver"
-import { AcpSession } from "../acp/session"
-import { AcpThreadStore } from "../acp/thread-record"
+import { AntigravitySession, antigravityHooks } from "./session"
+import { AcpThreadStore } from "./thread-record"
 import type { Process } from "../../platform/process"
-import { antigravityFlavor, launchAntigravity, missingProblem, SIGN_IN_PROBLEM } from "./flavor"
 import { modelsPath, signInFolder, threadsFolder } from "./home"
 import { installRuntime } from "./install"
 import { hasSignIn } from "./keychain"
 import { ModelCache } from "./models"
 import { checkForUpdate } from "./release"
 import { removeSessionFiles } from "./session-files"
-import { askPathRuntime, resolveRuntime } from "./runtime"
+import { askPathRuntime, launchAntigravity, missingProblem, resolveRuntime, SIGN_IN_PROBLEM } from "./runtime"
 import { signInWithGoogle } from "./sign-in"
 import { Usage } from "./usage"
 
@@ -30,7 +29,7 @@ interface AntigravityOptions {
  */
 export function antigravityAgent(host: AgentHost, options: AntigravityOptions = {}): Agent {
   const models = new ModelCache(modelsPath)
-  const flavor = antigravityFlavor(host, models)
+  const hooks = antigravityHooks(host, models)
   const threads = new AcpThreadStore(threadsFolder, removeSessionFiles)
   const check = options.checkForUpdate ?? ((installed: string, updatable: boolean) => checkForUpdate(installed, updatable))
   const signedIn = options.hasSignIn ?? hasSignIn
@@ -60,7 +59,7 @@ export function antigravityAgent(host: AgentHost, options: AntigravityOptions = 
 
     refreshUsage: () => usage.refresh(),
 
-    open: (dir, emit, options) => new AcpSession(dir, emit, options, flavor, threads),
+    open: (dir, emit, options) => new AntigravitySession(dir, emit, options, hooks, threads, host.presenter),
 
     install: (signal) => installRuntime({ signal }),
 
@@ -75,8 +74,8 @@ export function antigravityAgent(host: AgentHost, options: AntigravityOptions = 
           void spawn(["open", link])
           host.publish({ signInLink: link })
         }
-        const learnModes = (modes: readonly string[]) => flavor.learnModes?.(modes)
-        await signInWithGoogle(signingIn, { connect: flavor.connect, cwd: signInFolder(), open, learn: flavor.learn, learnModes, hint: (problem) => host.publish({ problem }), signal })
+        const learnModes = (modes: readonly string[]) => hooks.learnModes?.(modes)
+        await signInWithGoogle(signingIn, { connect: hooks.connect, cwd: signInFolder(), open, learn: hooks.learn, learnModes, hint: (problem) => host.publish({ problem }), signal })
       } finally {
         signingIn = undefined
       }

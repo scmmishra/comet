@@ -1,7 +1,7 @@
 import { readdirSync } from "node:fs"
 import { join } from "node:path"
-import type { ToolCall } from "../acp/protocol"
-import { stringField } from "../acp/tools"
+import type { ToolCall } from "./protocol"
+import { stringField } from "./tools"
 import { inbox, isSessionId, present, record, recordsOf, type InboxMessage } from "./brain"
 
 /** The titles of the calls that start a subagent, as T3 Code found them. agy 1.5 runs one it approved itself as "Run invoke_subagent". */

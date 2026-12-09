@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { tempFolder, useTempHome } from "../../test-support"
-import type { ToolCall } from "../acp/protocol"
+import type { ToolCall } from "./protocol"
 import { childCallTitle, childrenAtWork, startsChildren } from "./children"
 import { brainFolder } from "./home"
 

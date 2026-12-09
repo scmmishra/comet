@@ -1,7 +1,19 @@
 import { Database } from "bun:sqlite"
 import { existsSync } from "node:fs"
-import type { PromptCheck, PromptFailure } from "../acp/flavor"
+import type { StopReason } from "./protocol"
 import { sessionLog } from "./home"
+
+/** What went wrong in a prompt that ended, and optionally what reply it repeated plus a resume prompt. */
+export interface PromptFailure {
+  readonly message: string
+  /** Whether the agent's reply only repeated this error, so it leaves the thread. */
+  readonly repeats?: (text: string) => boolean
+  /** Sent once in a turn to let the agent go on after an error that may pass. */
+  readonly resumeWith?: string
+}
+
+/** Reads whether a completed turn failed. */
+export type PromptCheck = (stopReason?: StopReason) => PromptFailure | undefined
 
 /** What a turn says when Claude rejects a thinking block the session saved. Every later prompt fails the same way. */
 export const SIGNATURE_REJECTED = "This Antigravity thread can no longer go on. The model rejects a thinking block saved in it. Start a new thread."

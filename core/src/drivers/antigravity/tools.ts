@@ -1,8 +1,11 @@
 import type { StepKind, TextEdit, ThreadItem } from "@comet/protocol"
+import { NULL_PRESENTER, type CometToolPresenter } from "../../engine/driver"
 import { commandLabel, cutOutput, editStep, PLAN_UPDATED, relativeTo, tool } from "../../engine/steps"
 import type { ToolCall, ToolKind } from "./protocol"
 
 type ToolItem = Extract<ThreadItem, { type: "tool" }>
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
 /**
  * Where an agent keeps what a tool call ran and printed, and which of its calls update its plan. ACP has no
@@ -43,7 +46,13 @@ export function stringField(raw: unknown, key: string): string | undefined {
  * picks the tool's name and step kind, after the names Claude Code's tools show under. A call its turn
  * ended without shows `unfinished` as its result.
  */
-export function toolItem(dir: string, call: ToolCall, reader: ToolReader, unfinished?: ToolItem["result"]): ToolItem {
+export function toolItem(
+  dir: string,
+  call: ToolCall,
+  reader: ToolReader,
+  unfinished?: ToolItem["result"],
+  presenter: CometToolPresenter = NULL_PRESENTER,
+): ThreadItem {
   const command = reader.command(call)
   const kind: ToolKind = call.kind ?? (command ? "execute" : "other")
   const title = reader.title?.(call) ?? (call.title?.trim() || kind)
@@ -51,6 +60,18 @@ export function toolItem(dir: string, call: ToolCall, reader: ToolReader, unfini
   const target = path ? relativeTo(dir, path) : title
   const failed = call.status === "failed" || (call.status === "completed" && kind === "execute" && (reader.exitCode?.(call) ?? 0) !== 0)
   const result = unfinished ?? (call.status === "completed" || call.status === "failed" ? { output: cutOutput(reader.output(call) ?? ""), isError: failed } : undefined)
+  if (kind !== "execute" && !command) {
+    const match = new RegExp(`^Run mcp_${escapeRegExp(presenter.serverName)}_(\\w+)\\??$`).exec(call.title?.trim() ?? "")
+    if (match) {
+      const cometTool = match[1]!
+      const visual = presenter.visual(call.toolCallId, cometTool, call.rawInput)
+      if (visual) return visual
+      const cometSummary = presenter.summary(cometTool, call.rawInput)
+      if (cometSummary !== undefined) {
+        return tool({ type: "tool", id: call.toolCallId, name: `${presenter.serverName}.${cometTool}`, summary: cometSummary, ...(result ? { result } : {}) }, "other", presenter.label(cometTool, cometSummary, !!result))
+      }
+    }
+  }
   const step = (name: string, stepKind: StepKind, summary: string, label: string) => tool({ type: "tool", id: call.toolCallId, name, summary, ...(result ? { result } : {}) }, stepKind, label)
   if (reader.updatesPlan?.(call)) return step(title, "other", title, PLAN_UPDATED)
   switch (kind) {

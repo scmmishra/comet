@@ -1,4 +1,5 @@
 import type { ThreadEvent, ThreadItem } from "@comet/protocol"
+import { NULL_PRESENTER, type CometToolPresenter } from "../../engine/driver"
 import { thought, unfinishedResult } from "../../engine/steps"
 import type { SessionUpdate, ToolCall } from "./protocol"
 import { toolItem, type ToolReader } from "./tools"
@@ -18,6 +19,7 @@ export class UpdateMapper {
   constructor(
     private readonly dir: string,
     private readonly reader: ToolReader,
+    private readonly presenter: CometToolPresenter = NULL_PRESENTER,
   ) {}
 
   /** `at` stamps text that finishes. */
@@ -77,7 +79,7 @@ export class UpdateMapper {
     return open.map((known) => {
       const call: ToolCall = { ...known, status: "failed" }
       this.tools.set(call.toolCallId, call)
-      return item(toolItem(this.dir, call, this.reader, unfinishedResult(end)))
+      return item(toolItem(this.dir, call, this.reader, unfinishedResult(end), this.presenter))
     })
   }
 
@@ -109,7 +111,7 @@ export class UpdateMapper {
     const changed = Object.fromEntries(Object.entries(update).filter(([, value]) => value !== null && value !== undefined))
     const call: ToolCall = { ...known, ...changed, toolCallId: update.toolCallId }
     this.tools.set(call.toolCallId, call)
-    return toolItem(this.dir, call, this.reader)
+    return toolItem(this.dir, call, this.reader, undefined, this.presenter)
   }
 }
 

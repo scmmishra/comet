@@ -1,6 +1,11 @@
 import type { Question } from "@comet/protocol"
-import type { FormQuestions } from "../acp/flavor"
-import type { ElicitationRequest, ElicitationResponse, ElicitationValue } from "../acp/protocol"
+import type { ElicitationRequest, ElicitationResponse, ElicitationValue } from "./protocol"
+
+/** A form's questions, and what the user's answers to them, by question, send back. */
+export interface FormQuestions {
+  readonly questions: readonly Question[]
+  respond(answers: Readonly<Record<string, string>>): ElicitationResponse
+}
 
 /** How agy names a question's field, by its number. */
 const QUESTION_ID = /^q(\d+)$/

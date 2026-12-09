@@ -6,9 +6,11 @@ import { unfinishedResult } from "../../engine/steps"
 import { FAKE_OPTIONS, fakeAcpAgent } from "./test-agent"
 import { START_TIMEOUT_MS } from "./connection"
 import { CHILD_POLL_MS, HOLD_LIMIT_MS, REPLY_LIMIT_MS, SETTLE_MS } from "./after-prompt"
-import type { AcpFlavor, BackgroundWork, PromptCheck, PromptSilence } from "./flavor"
+import type { BackgroundWork } from "./after-prompt"
+import type { PromptCheck } from "./prompt-outcome"
+import type { SilenceWatch } from "./silence"
 import type { ConfigOption, SessionUpdate } from "./protocol"
-import { AcpSession, CANCEL_EXIT_GRACE_MS } from "./session"
+import { AntigravitySession, CANCEL_EXIT_GRACE_MS, type AntigravityHooks } from "./session"
 import { AcpThreadStore } from "./thread-record"
 import { acpToolReader } from "./tools"
 
@@ -17,8 +19,8 @@ const TOOLS = { name: "comet", url: "http://127.0.0.1:9/mcp", authorization: "Be
 const SIGN_IN_LINE = "SIGN IN https://example.com/sign-in"
 const SIGN_IN_TO_SEND = "Sign in, then send again."
 
-/** A session on a fake agent, with what it emitted, the session ids it reported and what its flavor heard. */
-function start(options: Partial<SessionOptions> = {}, handlers: Parameters<typeof fakeAcpAgent>[0] = {}, check?: PromptCheck, background?: BackgroundWork, silence?: PromptSilence, parts: Partial<AcpFlavor> = {}) {
+/** A session on a fake agent, with what it emitted, the session ids it reported and what its hooks heard. */
+function start(options: Partial<SessionOptions> = {}, handlers: Parameters<typeof fakeAcpAgent>[0] = {}, check?: PromptCheck, background?: BackgroundWork, silence?: SilenceWatch, parts: Partial<AntigravityHooks> = {}) {
   const agents = [fakeAcpAgent(handlers)]
   const events: ThreadEvent[] = []
   const ids: string[] = []
@@ -26,7 +28,7 @@ function start(options: Partial<SessionOptions> = {}, handlers: Parameters<typeo
   const folder = tempFolder("acp-session")
   const threads = new AcpThreadStore(() => folder)
   let signedOut = 0
-  const flavor: AcpFlavor = {
+  const hooks: AntigravityHooks = {
     // Each start takes the newest fake, so a test can replace one that died.
     launch: () => agents.at(-1)!.process,
     connect: { clientInfo: { name: "fake-client", version: "1.0.0" }, authMethod: "fake-auth" },
@@ -46,7 +48,7 @@ function start(options: Partial<SessionOptions> = {}, handlers: Parameters<typeo
     ...(silence ? { silence } : {}),
     ...parts,
   }
-  const session = new AcpSession("/repo", (event) => void events.push(event), { settings: SETTINGS, onSessionId: (id) => void ids.push(id), ...options }, flavor, threads)
+  const session = new AntigravitySession("/repo", (event) => void events.push(event), { settings: SETTINGS, onSessionId: (id) => void ids.push(id), ...options }, hooks, threads)
   const items = () => events.flatMap((event) => (event.kind === "item" ? [event.item] : []))
   const last = <T extends ThreadItem["type"]>(type: T) => items().findLast((item): item is Extract<ThreadItem, { type: T }> => item.type === type)
   return { session, agents, agent: () => agents.at(-1)!, events, items, last, ids, learned, threads, signedOut: () => signedOut }
@@ -118,7 +120,7 @@ test("tells the flavor the modes a session lists before it sets the tab's mode",
 
 test("gives the tools' instructions in the session's setup when the flavor can, not with the first message", async () => {
   const agentCapabilities = { _meta: { fake: { instructions: true } } }
-  const instructionsMeta: AcpFlavor["instructionsMeta"] = (agent, instructions) => (agent.agentCapabilities?._meta?.fake ? { fake: { instructions } } : undefined)
+  const instructionsMeta: AntigravityHooks["instructionsMeta"] = (agent, instructions) => (agent.agentCapabilities?._meta?.fake ? { fake: { instructions } } : undefined)
   const run = start({ tools: TOOLS }, { initialize: () => ({ protocolVersion: 1, agentCapabilities }) }, undefined, undefined, undefined, { instructionsMeta })
   run.session.send("Fix the build")
   await until(() => run.agent().sent("session/prompt").length === 1)
@@ -326,7 +328,7 @@ test("asks for permission, answers with the chosen option, and cancels open requ
 })
 
 test("asks a form's questions, answers with what the flavor makes of the answers, and declines a form it cannot read", async () => {
-  const readForm: AcpFlavor["readForm"] = (request) =>
+  const readForm: AntigravityHooks["readForm"] = (request) =>
     request.message === "unreadable"
       ? undefined
       : { questions: [{ header: "Q", question: "Which?", options: [{ label: "A" }], multiSelect: false }], respond: (answers) => ({ action: "accept", content: { q1: answers["Which?"] ?? "" } }) }
@@ -1240,7 +1242,7 @@ const land = async () => {
   for (let i = 0; i < 20; i++) await flush()
 }
 /** Checks that a prompt's log is read from where the prompt started, and says what it finds. */
-const silence = (replied: boolean): PromptSilence => ({ limitMs: SILENCE_MS, watchReply: () => () => replied })
+const silence = (replied: boolean): SilenceWatch => ({ limitMs: SILENCE_MS, watchReply: () => () => replied })
 
 /** Runs `body` on fake timers, on a session whose prompt has written some text and then nothing more. */
 async function silentPrompt(replied: boolean, body: (run: ReturnType<typeof start>, wait: (ms: number) => Promise<void>) => Promise<void>, check?: PromptCheck) {

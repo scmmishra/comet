@@ -1,5 +1,18 @@
-import type { BackgroundWork } from "./flavor"
 import type { SessionUpdate, ToolCall } from "./protocol"
+
+/** What an agent that works past its prompt says about that work. */
+export interface BackgroundWork {
+  /** Whether a running call goes on after the prompt answers, so that the turn waits for it to end. */
+  outlivesPrompt(call: ToolCall): boolean
+  /** Whether an update ends a reply. A reply the agent starts by itself has no prompt to answer, so this ends it. */
+  endsReply(update: SessionUpdate): boolean
+  /** Whether the agent has a reply queued that it has not started. It may not throw, and says no when it cannot tell. */
+  pendingReply?(sessionId: string): boolean
+  /** Whether a call starts subagents of the agent's own, which work on after the call ends. */
+  startsChildren?(call: ToolCall): boolean
+  /** Whether a session has subagents of its own still working. It may not throw, and says no when it cannot tell. */
+  childrenAtWork?(sessionId: string): boolean
+}
 
 /**
  * How long the agent stays quiet after a reply ends before its turn ends, as T3 Code waits. An agent may

@@ -4,7 +4,7 @@ import { errorMessage } from "../errors"
 import { cometToolPresenter } from "./comet-items"
 import { type Agent, type AgentHost, type AgentReading } from "./driver"
 import { SessionRunner } from "./session"
-import { antigravityAgent } from "../agents/antigravity"
+import { antigravityAgent } from "../drivers/antigravity"
 import { claudeAgent } from "../agents/claude"
 import { codexAgent } from "../agents/codex"
 

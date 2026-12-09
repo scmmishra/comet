@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import type { ElicitationRequest } from "../acp/protocol"
+import type { ElicitationRequest } from "./protocol"
 import { readForm } from "./questions"
 
 const OTHER = { type: "string", title: "Other" }

@@ -1,6 +1,5 @@
 import { afterEach, expect, jest, test } from "bun:test"
-import { AfterPrompt, CHILD_POLL_MS, REPLY_LIMIT_MS, SETTLE_MS } from "./after-prompt"
-import type { BackgroundWork } from "./flavor"
+import { AfterPrompt, CHILD_POLL_MS, REPLY_LIMIT_MS, SETTLE_MS, type BackgroundWork } from "./after-prompt"
 import type { ToolCall } from "./protocol"
 
 afterEach(() => {

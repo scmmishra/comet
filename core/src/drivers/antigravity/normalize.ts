@@ -1,7 +1,5 @@
-import { SERVER_NAME } from "../../tools/mcp"
-import { isAutoApprovedCometTool } from "../../tools/rows"
-import { acpToolReader, stringField, type ToolReader } from "../acp/tools"
-import type { ToolCall } from "../acp/protocol"
+import { acpToolReader, stringField, type ToolReader } from "./tools"
+import type { ToolCall } from "./protocol"
 import { childCallTitle } from "./children"
 
 /** Where Antigravity's tools put the command they run, by the names T3 Code found, in the order it reads them. */
@@ -10,11 +8,6 @@ const COMMAND_INPUTS = ["CommandLine", "command_line", "commandLine", "command"]
 const COMMAND_OUTPUTS = ["commandLine", "command_line"]
 /** Where a finished command keeps what it printed. */
 const OUTPUT_FIELDS = ["combinedOutput", "combined_output"]
-/**
- * The title of a call of one of Comet's tools, such as `Run mcp_comet_delegate`. Antigravity names an MCP
- * tool `mcp_<server>_<tool>`, and its call's input holds only the tool's arguments.
- */
-const COMET_TOOL_TITLE = new RegExp(`^Run mcp_${SERVER_NAME}_(\\w+)\\??$`)
 /** The title of the call that updates Antigravity's plan, a checklist of steps, as T3 Code found it. */
 const UPDATE_STEPS_TITLE = "Run update_steps"
 
@@ -23,7 +16,16 @@ const EXIT_CODE_FIELDS = ["exitCode", "exit_code"]
 /** The line agy 1.5 starts a command's text output with, after its timestamps. */
 const EXIT_LINE = /^Command exited with code (-?\d+)\.$/m
 
-const firstField =(raw: unknown, keys: readonly string[]) => keys.map((key) => stringField(raw, key)).find((value) => value !== undefined)
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+/** The Comet MCP tool name when a call runs an MCP tool on `serverName`, excluding shell commands. */
+export function cometToolName(call: ToolCall, serverName: string): string | undefined {
+  if (call.kind === "execute" || antigravityTools.command(call) !== undefined) return undefined
+  const match = new RegExp(`^Run mcp_${escapeRegExp(serverName)}_(\\w+)\\??$`).exec(call.title?.trim() ?? "")
+  return match?.[1]
+}
+
+const firstField = (raw: unknown, keys: readonly string[]) => keys.map((key) => stringField(raw, key)).find((value) => value !== undefined)
 
 /**
  * A finished command's exit code. agy reports a command that exits non-zero as completed, so its exit code
@@ -51,8 +53,7 @@ export const antigravityTools: ToolReader = {
 }
 
 /** Whether a call runs an auto-approved Comet built-in or read-only gateway tool (never `mcp_call`, `mcp_read_resource`, or a shell command). */
-export function isCometTool(call: ToolCall): boolean {
-  if (call.kind === "execute" || antigravityTools.command(call) !== undefined) return false
-  const match = COMET_TOOL_TITLE.exec(call.title?.trim() ?? "")
-  return !!match && isAutoApprovedCometTool(match[1]!)
+export function isCometTool(call: ToolCall, serverName: string, autoApproved: ReadonlySet<string>): boolean {
+  const name = cometToolName(call, serverName)
+  return name !== undefined && autoApproved.has(name)
 }

@@ -2,10 +2,10 @@ import { afterAll, expect, test } from "bun:test"
 import type { AgentVersion } from "@comet/protocol"
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { AcpSession } from "../acp/session"
+import { AntigravitySession } from "./session"
 import { tempFolder, until, useTempHome } from "../../test-support"
 import type { AgentHost, AgentReading } from "../../engine/driver"
-import { FAKE_OPTIONS } from "../acp/test-agent"
+import { FAKE_OPTIONS } from "./test-agent"
 
 const makeHost = (publish: AgentHost["publish"] = () => {}): AgentHost => ({
   coreVersion: "0.0.0",
@@ -58,7 +58,7 @@ test("reads where Antigravity stands from its files and the keychain, then offer
   await agent.inspect()
   expect(readings).toContainEqual({ state: "ready", problem: undefined, version, models })
   expect(agent.features).toEqual(["steer", "delete", "install", "sign-in", "mcp", "slash-commands"])
-  expect(agent.open("/repo", () => {}, { settings: { agent: "antigravity", model: "default", permissionMode: "default" }, onSessionId: () => {}, ephemeral: true })).toBeInstanceOf(AcpSession)
+  expect(agent.open("/repo", () => {}, { settings: { agent: "antigravity", model: "default", permissionMode: "default" }, onSessionId: () => {}, ephemeral: true })).toBeInstanceOf(AntigravitySession)
 })
 
 test("offers no update for an agy that COMET_ANTIGRAVITY names, since Comet did not install it", async () => {

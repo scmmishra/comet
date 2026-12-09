@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { UpdateMapper } from "../acp/updates"
+import { cometToolPresenter } from "../../engine/comet-items"
+import { UpdateMapper } from "./updates"
 import { antigravityTools, isCometTool } from "./normalize"
 
 test("reads a command and its output from Antigravity's own field names", () => {
@@ -44,10 +45,11 @@ test("names agy's update_steps call as Claude's plan updates are named, through 
 })
 
 test("auto-approves only built-in/read-only Comet tools by title, never mcp_call or shell commands", () => {
-  expect(isCometTool({ toolCallId: "c1", title: "Run mcp_comet_delegate ", kind: "other", rawInput: { agent: "codex" } })).toBe(true)
-  expect(isCometTool({ toolCallId: "c2", title: "Run mcp_comet_show?" })).toBe(true)
-  expect(isCometTool({ toolCallId: "c2b", title: "Run mcp_comet_mcp_search" })).toBe(true)
-  expect(isCometTool({ toolCallId: "c2c", title: "Run mcp_comet_load_skill" })).toBe(true)
+  const autoApproved = new Set(["list_agents", "delegate", "show", "move_to_worktree", "open_file", "open_diff", "mcp_search", "mcp_describe", "load_skill"])
+  expect(isCometTool({ toolCallId: "c1", title: "Run mcp_comet_delegate ", kind: "other", rawInput: { agent: "codex" } }, "comet", autoApproved)).toBe(true)
+  expect(isCometTool({ toolCallId: "c2", title: "Run mcp_comet_show?" }, "comet", autoApproved)).toBe(true)
+  expect(isCometTool({ toolCallId: "c2b", title: "Run mcp_comet_mcp_search" }, "comet", autoApproved)).toBe(true)
+  expect(isCometTool({ toolCallId: "c2c", title: "Run mcp_comet_load_skill" }, "comet", autoApproved)).toBe(true)
   const refused = [
     { toolCallId: "c2d", title: "Run mcp_comet_mcp_call", kind: "other" as const },
     { toolCallId: "c2e", title: "Run mcp_comet_mcp_read_resource", kind: "other" as const },
@@ -56,5 +58,11 @@ test("auto-approves only built-in/read-only Comet tools by title, never mcp_call
     { toolCallId: "c5", title: "Run mcp_github_search" },
     { toolCallId: "c6", kind: "other" as const },
   ]
-  expect(refused.map(isCometTool)).toEqual(refused.map(() => false))
+  expect(refused.map((call) => isCometTool(call, "comet", autoApproved))).toEqual(refused.map(() => false))
+})
+
+test("renders Comet tool calls through CometToolPresenter when provided", () => {
+  const mapper = new UpdateMapper("/repo", antigravityTools, cometToolPresenter)
+  const [delegate] = mapper.map({ sessionUpdate: "tool_call", toolCallId: "d1", title: "Run mcp_comet_delegate", kind: "other", status: "in_progress", rawInput: { agent: "codex", task: "Check bugs" } }, 1)
+  expect(delegate).toMatchObject({ kind: "item", item: { type: "tool", name: "comet.delegate", label: "Handing a task to codex: Check bugs" } })
 })

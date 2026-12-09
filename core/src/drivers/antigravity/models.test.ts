@@ -2,7 +2,7 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import * as fs from "node:fs"
 import { join } from "node:path"
 import { tempFolder } from "../../test-support"
-import { FAKE_OPTIONS } from "../acp/test-agent"
+import { FAKE_OPTIONS } from "./test-agent"
 import { ModelCache } from "./models"
 
 afterEach(() => mock.restore())

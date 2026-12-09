@@ -2,6 +2,7 @@ import type { PlanUsage, UsageWindow } from "@comet/protocol"
 import { homedir } from "node:os"
 import { spawn } from "../../environment"
 import type { AgentReading } from "../../engine/driver"
+import { clampPercent, makePlanUsage, UsagePoller } from "../../engine/usage"
 import { isNewer } from "../../platform/versions"
 import { environment, resolveRuntime } from "./runtime"
 
@@ -54,19 +55,24 @@ interface Reading {
  */
 export class Usage {
   private reading: Reading = { usage: undefined }
-  private readAt = 0
+  private readonly poller: UsagePoller<Reading>
 
-  constructor(private readonly publish: (reading: AgentReading) => void) {}
+  constructor(private readonly publish: (reading: AgentReading) => void) {
+    this.poller = new UsagePoller(
+      async () => {
+        const read = await readUsage()
+        if (read) this.reading = read
+        else if (!this.reading.usage) this.reading = { usage: undefined, problem: READ_FAILED }
+        return this.reading
+      },
+      (reading) => this.publish({ usage: reading.usage, usageProblem: reading.problem }),
+      READ_INTERVAL_MS,
+    )
+  }
 
   /** Reads again unless a read started in the last minute, then reports the reading. */
   async refresh() {
-    if (Date.now() - this.readAt >= READ_INTERVAL_MS) {
-      this.readAt = Date.now()
-      const read = await readUsage()
-      if (read) this.reading = read
-      else if (!this.reading.usage) this.reading = { usage: undefined, problem: READ_FAILED }
-    }
-    this.publish({ usage: this.reading.usage, usageProblem: this.reading.problem })
+    await this.poller.refresh()
   }
 }
 
@@ -105,7 +111,7 @@ export function usageFromOutput(output: string): Reading | undefined {
   const groups = parsed.command?.data?.groups
   if (parsed.status !== "SUCCESS" || parsed.command?.name !== "usage" || !Array.isArray(groups)) return undefined
   const windows = groups.flatMap((group) => [...(group.buckets ?? [])].sort(byWindow).flatMap((bucket) => usageWindow(group, bucket)))
-  return { usage: windows.length ? { windows: windows as [UsageWindow, ...UsageWindow[]] } : undefined }
+  return { usage: makePlanUsage(windows) }
 }
 
 function usageWindow(group: UsageGroup, bucket: UsageBucket): UsageWindow[] {
@@ -117,7 +123,7 @@ function usageWindow(group: UsageGroup, bucket: UsageBucket): UsageWindow[] {
     {
       id: bucket.id,
       label: group.name?.trim() ? `${group.name.trim()} · ${window}` : window,
-      percent: Math.min(100, Math.max(0, (1 - remaining) * 100)),
+      percent: clampPercent((1 - remaining) * 100),
       // A window no request has started reports the Unix epoch as its reset.
       ...(resetsAt > 0 ? { resetsAt: new Date(resetsAt).toISOString() } : {}),
     },

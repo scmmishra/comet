@@ -1,33 +1,114 @@
-import { isSlashCommand, DEFAULT_MODEL, PERMISSION_MODES, type ImageAttachment, type PermissionAnswer, type RunSettings, type ThreadItem } from "@comet/protocol"
-import { SERVER_NAME } from "../../tools/mcp"
-import type { AgentSession, Emit, SessionOptions, ToolServer } from "../../engine/driver"
+import { isSlashCommand, DEFAULT_MODEL, PERMISSION_MODES, type ImageAttachment, type PermissionAnswer, type PermissionMode, type RunSettings, type ThreadItem } from "@comet/protocol"
+import { NULL_PRESENTER, type AgentSession, type CometToolPresenter, type DriverHost, type Emit, type McpEndpoint, type SessionOptions } from "../../engine/driver"
 import { RpcError } from "../../platform/json-rpc"
 import type { Process } from "../../platform/process"
 import { Requests, type OpenRequest } from "../../engine/requests"
+import { SteerBuffer } from "../../engine/steers"
 import { Stop } from "../../engine/stopping"
 import { conversationLost, errorItem, resultId, selfStartedItem, userItem } from "../../engine/turn-items"
-import { AfterPrompt, isOutput, opensTurn } from "./after-prompt"
+import { AfterPrompt, isOutput, opensTurn, type BackgroundWork } from "./after-prompt"
+import { childrenAtWork, startsChildren } from "./children"
 import { choices, currentName, modelOption, thoughtOption } from "./config-options"
-import { AcpConnection, StartTimeout, type SessionParams } from "./connection"
-import type { AcpFlavor, PromptCheck, PromptFailure } from "./flavor"
+import { AcpConnection, StartTimeout, type ConnectOptions, type SessionParams } from "./connection"
+import type { ModelCache } from "./models"
+import { modeId } from "./modes"
+import { antigravityTools, isCometTool } from "./normalize"
+import { pendingReply } from "./pending-reply"
 import { CANCELLED, permissionItem, permissionResponse, questionItem, questionResponse } from "./permissions"
 import { promptContent } from "./prompt"
+import { watchPrompt, watchReply, type PromptCheck, type PromptFailure } from "./prompt-outcome"
 import {
   AUTH_REQUIRED,
   type ConfigOption,
   type ElicitationRequest,
   type ElicitationResponse,
+  type InitializeResult,
   type McpServer,
   type PermissionRequest,
   type PermissionResponse,
   type SessionNotification,
   type StopReason,
+  type ToolCall,
 } from "./protocol"
+import { readForm, type FormQuestions } from "./questions"
+import { launchAntigravity, SIGN_IN_PROBLEM } from "./runtime"
+import { signInLink } from "./sign-in-link"
 import type { AcpThreadStore, ThreadRecord } from "./thread-record"
-import { PromptSilence } from "./silence"
+import { PromptSilence, type SilenceWatch } from "./silence"
+import type { ToolReader } from "./tools"
 import { UpdateMapper } from "./updates"
 
-/** Stop reasons that mean the turn did not finish its work, with the sentence that tells the user why. A flavor's check may word one for its agent. */
+/** How an Antigravity (ACP) session behaves, with optional test overrides for process launch, checks, and silence limits. */
+export interface AntigravityHooks {
+  launch(dir: string): Process
+  readonly connect: ConnectOptions
+  loaded?(process: Process): Promise<void>
+  modeId(mode: PermissionMode): string
+  readonly tools: ToolReader
+  instructionsMeta?(agent: InitializeResult, instructions: string): Readonly<Record<string, unknown>> | undefined
+  isQuestion?(request: PermissionRequest): boolean
+  readForm?(request: ElicitationRequest): FormQuestions | undefined
+  isCometTool?(request: PermissionRequest, tools?: McpEndpoint): boolean
+  sessionGone?(error: RpcError, sessionId: string): boolean
+  needsSignIn?(line: string): boolean
+  watchPrompt?(sessionId: string, turn?: PromptCheck): PromptCheck | undefined
+  readonly silence?: SilenceWatch
+  readonly background?: BackgroundWork
+  signedOut(): string
+  learn(options: readonly ConfigOption[], opened: boolean): void
+  learnModes?(modes: readonly string[]): void
+}
+
+const SIGN_IN_TO_SEND = "Sign in to Antigravity in Settings, then send again."
+const PERSONAL_GOOGLE_AUTH = "oauth-personal"
+const QUESTION_PREFIX = "interaction_"
+const SCHEDULE_TITLES = new Set(["Run schedule", "Running schedule"])
+const SILENCE_LIMIT_MS = 15 * 60_000
+const SESSION_NOT_FOUND = -32002
+
+const runsDaemon = (call: ToolCall) => !!call.rawInput && typeof call.rawInput === "object" && (call.rawInput as Record<string, unknown>).IsDaemon === true
+
+/** What Antigravity does after its prompt answers: background commands, scheduled wakes, queued replies, and subagents. */
+export const antigravityBackground: BackgroundWork = {
+  outlivesPrompt: (call) => SCHEDULE_TITLES.has(call.title ?? "") || (call.kind === "execute" && !runsDaemon(call)),
+  endsReply: (update) => update.sessionUpdate === "usage_update",
+  pendingReply,
+  startsChildren,
+  childrenAtWork,
+}
+
+function appendsSystemPrompt(agent: InitializeResult): boolean {
+  const own = agent.agentCapabilities?._meta?.antigravity as { systemPrompt?: { append?: unknown } } | undefined
+  return own?.systemPrompt?.append === true
+}
+
+/** Antigravity's production hooks wired against Engine's DriverHost and cached models. */
+export function antigravityHooks(host: DriverHost, models: ModelCache): AntigravityHooks {
+  return {
+    launch: (dir) => launchAntigravity(dir),
+    connect: { clientInfo: { name: "comet", version: host.coreVersion }, authMethod: PERSONAL_GOOGLE_AUTH },
+    modeId: (mode) => modeId(mode, models.modes()),
+    tools: antigravityTools,
+    instructionsMeta: (agent, append) => (appendsSystemPrompt(agent) ? { antigravity: { systemPrompt: { append } } } : undefined),
+    isQuestion: (request) => request.toolCall.toolCallId.startsWith(QUESTION_PREFIX),
+    readForm,
+    isCometTool: (request, tools) => !!tools && isCometTool(request.toolCall, tools.name, new Set(tools.autoApprovedTools)),
+    // agy 1.5.20 answers a load this way. Its answer to a resume reads the same for a log it cannot read.
+    sessionGone: (error, sessionId) => error.code === SESSION_NOT_FOUND && error.reason === `Session not found: ${sessionId}`,
+    needsSignIn: (line) => signInLink(line) !== undefined,
+    watchPrompt,
+    silence: { limitMs: SILENCE_LIMIT_MS, watchReply },
+    background: antigravityBackground,
+    signedOut() {
+      host.publish({ state: "signed-out", problem: SIGN_IN_PROBLEM })
+      return SIGN_IN_TO_SEND
+    },
+    learn: (options, opened) => host.publish({ models: models.learn(options, opened) }),
+    learnModes: (modes) => host.publish({ models: models.learnModes(modes) }),
+  }
+}
+
+/** Stop reasons that mean the turn did not finish its work, with the sentence that tells the user why. A hook's check may word one. */
 const UNFINISHED_STOPS: Partial<Record<StopReason, string>> = {
   refusal: "The agent refused this request. Its next turn won't include this message or its reply.",
   max_tokens: "The agent stopped because its reply reached the output token limit.",
@@ -61,7 +142,7 @@ interface Turn {
   /** How many prompts the turn sent. Each steer sends one, and only the latest prompt's answer ends the turn. */
   prompts: number
   /** The steered messages the agent has not taken yet. */
-  readonly steers: UserItem[]
+  readonly steers: SteerBuffer
   /** Set once the reply that ran when the waiting steers were sent has ended. The agent's next output answers them. */
   steersDue: boolean
   /** Set once the turn went on after an error that may pass. A second one fails it. */
@@ -95,7 +176,7 @@ const FORM_DECLINED: ElicitationResponse = { action: "decline" }
  * session starts its own process on its first message and ends it on close. A process that ends between
  * turns is started again by the next message, which resumes the session.
  */
-export class AcpSession implements AgentSession {
+export class AntigravitySession implements AgentSession {
   private readonly emit: Emit
   private readonly mapper: UpdateMapper
   /** Absent for an ephemeral session, which leaves no saved thread. */
@@ -122,8 +203,9 @@ export class AcpSession implements AgentSession {
     private readonly dir: string,
     emit: Emit,
     private readonly options: SessionOptions,
-    private readonly flavor: AcpFlavor,
+    private readonly hooks: AntigravityHooks,
     threads: AcpThreadStore,
+    presenter: CometToolPresenter = NULL_PRESENTER,
   ) {
     if (!options.ephemeral) this.record = threads.record(dir, options.resume)
     // Every item the tab sees is kept, so the thread can be read back later.
@@ -132,7 +214,7 @@ export class AcpSession implements AgentSession {
       if (event.kind === "items.remove") this.record?.remove(event.ids)
       emit(event)
     }
-    this.mapper = new UpdateMapper(dir, flavor.tools)
+    this.mapper = new UpdateMapper(dir, hooks.tools, presenter)
     this.stop = new Stop(this.emit)
     this.requests = new Requests(this.emit)
     this.sessionId = options.resume
@@ -173,8 +255,7 @@ export class AcpSession implements AgentSession {
     const live = this.live
     if (!turn || !live) return this.send(text, images)
     const item: UserItem = { ...userItem(crypto.randomUUID(), text, images, true), waiting: true }
-    this.emit({ kind: "item", item })
-    turn.steers.push(item)
+    turn.steers.add(item)
     // With no reply under way, what the agent writes next answers the steer, so it starts below the steer.
     if (!(turn.after?.replying ?? true)) this.steersDue(turn)
     void this.prompt(turn, live, text, images)
@@ -236,8 +317,16 @@ export class AcpSession implements AgentSession {
 
   /** A new turn. For an agent that works past its prompt, the turn follows that work. */
   private open(id: string, prompting: boolean): Turn {
-    const work = this.flavor.background
-    return { id, start: Date.now(), prompting, prompts: 0, steers: [], steersDue: false, ...(work ? { after: new AfterPrompt(work, (callId) => this.mapper.call(callId), () => this.live?.sessionId) } : {}) }
+    const work = this.hooks.background
+    return {
+      id,
+      start: Date.now(),
+      prompting,
+      prompts: 0,
+      steers: new SteerBuffer(this.emit, this.options.onUnsent),
+      steersDue: false,
+      ...(work ? { after: new AfterPrompt(work, (callId) => this.mapper.call(callId), () => this.live?.sessionId) } : {}),
+    }
   }
 
   /** Opens a turn the agent started itself, such as when a command it ran past its prompt ended. */
@@ -272,7 +361,7 @@ export class AcpSession implements AgentSession {
     const prompt = ++turn.prompts
     turn.prompting = true
     turn.after?.clear()
-    turn.check ??= this.flavor.watchPrompt?.(live.sessionId)
+    turn.check ??= this.hooks.watchPrompt?.(live.sessionId)
     this.watchSilence(turn, live)
     try {
       this.finish(turn, await live.connection.prompt(live.sessionId, this.content(text, images)), prompt)
@@ -283,7 +372,7 @@ export class AcpSession implements AgentSession {
 
   /** A prompt that goes silent for too long ends its turn, for an agent that may never answer one. */
   private watchSilence(turn: Turn, live: Live) {
-    const { silence } = this.flavor
+    const { silence } = this.hooks
     if (!silence) return
     turn.silence?.clear()
     const replied = silence.watchReply(live.sessionId)
@@ -324,7 +413,7 @@ export class AcpSession implements AgentSession {
   }
 
   private async start(): Promise<Live> {
-    const process = this.flavor.launch(this.dir)
+    const process = this.hooks.launch(this.dir)
     this.process = process
     let replaying = false
     /** Set once the process ended, so a start that outlived it fails as it did. */
@@ -335,23 +424,23 @@ export class AcpSession implements AgentSession {
         // What a load replays is in the thread already.
         update: (notification) => void (replaying || this.update(notification)),
         permission: this.ask,
-        ...(this.flavor.readForm ? { elicit: this.elicit } : {}),
+        ...(this.hooks.readForm ? { elicit: this.elicit } : {}),
         closed: (error) => {
           gone = error
           this.ended(process, error)
         },
         stray: (line) => {
           // The agent waits for a browser sign-in it cannot finish in a session, so the turn fails instead.
-          if (!this.flavor.needsSignIn?.(line)) return
+          if (!this.hooks.needsSignIn?.(line)) return
           this.signInNeeded = true
           process.close()
         },
       },
-      this.flavor.connect,
+      this.hooks.connect,
     )
     try {
       const tools = this.options.tools
-      const meta = tools && this.flavor.instructionsMeta?.(connection.agent, tools.instructions)
+      const meta = tools && this.hooks.instructionsMeta?.(connection.agent, tools.instructions)
       const params: SessionParams = { cwd: this.dir, mcpServers: toolServers(tools), ...(meta ? { _meta: meta } : {}) }
       const opened = !this.sessionId
       const resume = this.sessionId
@@ -370,9 +459,9 @@ export class AcpSession implements AgentSession {
       const live: Live = { connection, sessionId: this.sessionId, ...(setup.modes ? { mode: setup.modes.currentModeId } : {}) }
       this.take(setup.configOptions ?? [], opened)
       const modes = setup.modes?.availableModes
-      if (modes) this.flavor.learnModes?.(modes.map((mode) => mode.id))
+      if (modes) this.hooks.learnModes?.(modes.map((mode) => mode.id))
       await this.apply(live)
-      await this.flavor.loaded?.(process)
+      await this.hooks.loaded?.(process)
       if (gone) throw gone
       this.live = live
       return live
@@ -387,8 +476,8 @@ export class AcpSession implements AgentSession {
    * failed. A load does, and the connection closes either way, so what the load opened goes with it.
    */
   private async sessionGone(connection: AcpConnection, sessionId: string, params: SessionParams, refused: unknown): Promise<boolean> {
-    const gone = (error: unknown) => error instanceof RpcError && !!this.flavor.sessionGone?.(error, sessionId)
-    if (!this.flavor.sessionGone || !(refused instanceof RpcError) || refused.code === AUTH_REQUIRED) return false
+    const gone = (error: unknown) => error instanceof RpcError && !!this.hooks.sessionGone?.(error, sessionId)
+    if (!this.hooks.sessionGone || !(refused instanceof RpcError) || refused.code === AUTH_REQUIRED) return false
     return gone(refused) || connection.loadSession(sessionId, params).then(() => false, gone)
   }
 
@@ -414,7 +503,7 @@ export class AcpSession implements AgentSession {
 
   /** Puts the session in the tab's mode, model and thinking level, where they differ from what it runs. */
   private async apply(live: Live) {
-    const mode = this.flavor.modeId(this.settings.permissionMode)
+    const mode = this.hooks.modeId(this.settings.permissionMode)
     if (mode !== live.mode) {
       await live.connection.setMode(live.sessionId, mode)
       live.mode = mode
@@ -437,7 +526,7 @@ export class AcpSession implements AgentSession {
   /** Keeps the session's settings as the agent reports them, and names the model that runs. */
   private take(options: readonly ConfigOption[], opened = false) {
     this.configOptions = options
-    this.flavor.learn(options, opened)
+    this.hooks.learn(options, opened)
     const model = modelOption(options)
     const name = model && currentName(model)
     if (name) this.emit({ kind: "init", model: name })
@@ -450,8 +539,8 @@ export class AcpSession implements AgentSession {
   private modeChanged(modeId: string) {
     if (!this.live) return
     this.live.mode = modeId
-    if (this.flavor.modeId(this.settings.permissionMode) === modeId) return
-    const mode = PERMISSION_MODES.find((mode) => this.flavor.modeId(mode) === modeId)
+    if (this.hooks.modeId(this.settings.permissionMode) === modeId) return
+    const mode = PERMISSION_MODES.find((mode) => this.hooks.modeId(mode) === modeId)
     if (mode) this.options.onModeChanged?.(mode)
   }
 
@@ -460,16 +549,16 @@ export class AcpSession implements AgentSession {
     if (update.sessionUpdate === "current_mode_update") return this.modeChanged(update.currentModeId)
     // Comet serves skills from its unified SkillsRegistry instead of harness-specific ACP command updates.
     if (update.sessionUpdate === "available_commands_update") return
-    if (!this.turn && this.flavor.background && opensTurn(update)) this.selfStart()
+    if (!this.turn && this.hooks.background && opensTurn(update)) this.selfStart()
     const events = this.mapper.map(update, Date.now())
     for (const event of events) this.emit(event)
     const turn = this.turn
     // A call that ends with no turn open, such as one a stop ended, is saved with the thread.
     if (!turn) return void (events.some((event) => event.kind === "item") && this.record?.save())
     turn.after?.take(update)
-    const endsReply = this.flavor.background?.endsReply(update)
+    const endsReply = this.hooks.background?.endsReply(update)
     if (endsReply && !turn.prompting) this.mapper.endReply()
-    if (turn.steers.length) {
+    if (!turn.steers.empty) {
       if (endsReply && !turn.steersDue) this.lowerSteers(turn)
       if (endsReply) this.steersDue(turn)
       else if (isOutput(update) && turn.steersDue) this.takeSteers(turn)
@@ -490,13 +579,12 @@ export class AcpSession implements AgentSession {
    * item where it first came, so each steer leaves it and comes back at its end.
    */
   private lowerSteers(turn: Turn) {
-    this.emit({ kind: "items.remove", ids: turn.steers.map((item) => item.id) })
-    for (const item of turn.steers) this.emit({ kind: "item", item })
+    turn.steers.lower()
   }
 
   /** The agent took the waiting steers, so they no longer show as waiting. */
   private takeSteers(turn: Turn) {
-    for (const { waiting: _, ...item } of turn.steers.splice(0)) this.emit({ kind: "item", item })
+    turn.steers.takeAll()
     turn.steersDue = false
   }
 
@@ -505,10 +593,7 @@ export class AcpSession implements AgentSession {
    * The turn ended without it: a stop, a failure or the session's close cut it off. It leaves the thread.
    */
   private giveBackSteers(turn: Turn) {
-    const unread = turn.steers.splice(0)
-    if (!unread.length) return
-    this.emit({ kind: "items.remove", ids: unread.map((item) => item.id) })
-    this.options.onUnsent?.(unread.map(({ id, text, images }) => ({ id, text, ...(images?.length ? { images } : {}) })))
+    turn.steers.returnToQueue()
   }
 
   /**
@@ -518,15 +603,15 @@ export class AcpSession implements AgentSession {
    * way to allow it once waits for the user.
    */
   private ask = (request: PermissionRequest): Promise<PermissionResponse> => {
-    const own = this.flavor.isCometTool?.(request) ? permissionResponse(request, "allow") : undefined
+    const own = this.hooks.isCometTool?.(request, this.options.tools) ? permissionResponse(request, "allow") : undefined
     if (own && own !== CANCELLED) return Promise.resolve(own)
-    if (this.flavor.isQuestion?.(request)) return this.hold({ item: questionItem(request), reply: (answers) => questionResponse(request, answers), cancelled: CANCELLED })
-    return this.hold({ item: permissionItem(request, this.flavor.tools), permit: (answer) => permissionResponse(request, answer), cancelled: CANCELLED })
+    if (this.hooks.isQuestion?.(request)) return this.hold({ item: questionItem(request), reply: (answers) => questionResponse(request, answers), cancelled: CANCELLED })
+    return this.hold({ item: permissionItem(request, this.hooks.tools), permit: (answer) => permissionResponse(request, answer), cancelled: CANCELLED })
   }
 
-  /** A form shows as a question item, with its call's id when a call asks it. A form the flavor cannot read is declined. */
+  /** A form shows as a question item, with its call's id when a call asks it. A form the hooks cannot read is declined. */
   private elicit = (request: ElicitationRequest): Promise<ElicitationResponse> => {
-    const form = this.flavor.readForm?.(request)
+    const form = this.hooks.readForm?.(request)
     if (!form) return Promise.resolve(FORM_DECLINED)
     const id = request.toolCallId || crypto.randomUUID()
     const item: Extract<ThreadItem, { type: "question" }> = { type: "question", id: `question:${id}`, requestId: id, questions: form.questions }
@@ -536,7 +621,7 @@ export class AcpSession implements AgentSession {
   /** Shows a request until the user answers it. One with no turn open starts one, for an agent that works on its own. */
   private hold<Reply>(request: Omit<AcpRequest, "resolve">): Promise<Reply> {
     return new Promise<Reply>((resolve) => {
-      if (!this.turn && this.flavor.background) this.selfStart()
+      if (!this.turn && this.hooks.background) this.selfStart()
       // A request is output of the reply under way, as T3 Code counts it.
       if (this.turn?.steersDue) this.takeSteers(this.turn)
       this.requests.add({ ...request, resolve: resolve as (reply: unknown) => void })
@@ -631,7 +716,7 @@ export class AcpSession implements AgentSession {
 
   /** What the flavor reads now, to check the work the agent does from here on. `turn` is the check of the turn so far, if any. */
   private watch(turn?: PromptCheck): PromptCheck | undefined {
-    return this.live ? this.flavor.watchPrompt?.(this.live.sessionId, turn) : undefined
+    return this.live ? this.hooks.watchPrompt?.(this.live.sessionId, turn) : undefined
   }
 
   /**
@@ -643,7 +728,7 @@ export class AcpSession implements AgentSession {
     if (this.turn !== turn) return
     const signIn = this.signInNeeded || (error instanceof RpcError && error.code === AUTH_REQUIRED)
     this.signInNeeded = false
-    const shown = signIn ? this.flavor.signedOut() : error
+    const shown = signIn ? this.hooks.signedOut() : error
     if (signIn) this.process?.close()
     for (const event of this.mapper.endTools("failed", error instanceof RpcError && !signIn)) this.emit(event)
     this.emit({ kind: "item", item: errorItem(shown) })
@@ -672,6 +757,6 @@ export class AcpSession implements AgentSession {
 }
 
 /** Comet's tools as an MCP server the agent connects to over HTTP. */
-const toolServers = (tools: ToolServer | undefined): McpServer[] =>
-  tools ? [{ type: "http", name: SERVER_NAME, url: tools.url, headers: [{ name: "Authorization", value: tools.authorization }] }] : []
+const toolServers = (tools: McpEndpoint | undefined): McpServer[] =>
+  tools ? [{ type: "http", name: tools.name, url: tools.url, headers: [{ name: "Authorization", value: tools.authorization }] }] : []
 

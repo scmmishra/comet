@@ -8,6 +8,29 @@ import { MIN_VERSION } from "./release"
 import { BROWSER_COMMAND } from "./sign-in-link"
 import { linkUserConfig } from "./user-config"
 
+/** What to do when Antigravity is not installed, as the app shows it after its own "Antigravity is not installed". */
+export const INSTALL_PROBLEM = "Install it to use the models of your Google account."
+/** What to do when only the ACP server an earlier Comet installed is there. */
+const SERVER_PROBLEM = "Comet now runs Google's Antigravity CLI, not the server it installed before. Install the CLI to go on."
+/** What to do when the only `agy` is the user's own on the PATH, at a version older than Comet runs. */
+const tooOldProblem = (version: string) => `The agy on your PATH is version ${version}, and Comet runs ${MIN_VERSION} or newer. Update it, or install Comet's own.`
+/** What to do when Antigravity is not signed in, as the app shows it after its own "Antigravity is not signed in". */
+export const SIGN_IN_PROBLEM = "Sign in with your Google account to use its models."
+
+/** What to do when Comet finds no `agy` it runs, as the app shows it after its own "Antigravity is not installed". */
+export function missingProblem(): string {
+  const old = tooOldOnPath()
+  if (old) return tooOldProblem(old)
+  return onlyServerInstalled() ? SERVER_PROBLEM : INSTALL_PROBLEM
+}
+
+/** Starts Antigravity in a folder, with its log in `log` if given. It throws a sentence the user reads when Antigravity is not installed. */
+export function launchAntigravity(dir: string, log?: string): Process {
+  const runtime = resolveRuntime()
+  if (!runtime) throw new Error(`Antigravity is not installed. ${missingProblem()}`)
+  return launch(runtime, dir, log)
+}
+
 /**
  * Variables that would sign the agent in some other way than the user's Google account, or move its
  * files or its sign-in, as T3 Code removes them. AGY_ACP_FORCE_FILE_STORAGE would keep the sign-in in a
