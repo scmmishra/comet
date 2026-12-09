@@ -1,4 +1,7 @@
 import { expect, jest, test } from "bun:test"
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import type { CanUseTool, McpSetServersResult, Options, Query, SDKMessage, SDKUserMessage, SessionCronSummary } from "@anthropic-ai/claude-agent-sdk"
 import type { RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
 import type { SessionOptions } from "../agent"
@@ -7,8 +10,11 @@ import { startTask } from "../tasks"
 import { WAKE_LIMIT_MS } from "./owed-turn"
 import { ClaudeSession } from "./session"
 
-// The session looks for Claude Code before it starts a query. The fake query never runs it.
-process.env.COMET_CLAUDE ||= "/usr/bin/true"
+// The session looks for Claude Code before it starts a query. The fake query never runs it. It is a link,
+// as the native install's is, so a test can point it at another version.
+const CLAUDE_LINK = join(mkdtempSync(join(tmpdir(), "comet-claude-")), "claude")
+symlinkSync("/usr/bin/true", CLAUDE_LINK)
+process.env.COMET_CLAUDE = CLAUDE_LINK
 
 const DIR = "/work/app"
 const SETTINGS: RunSettings = { agent: "claude", model: "default", permissionMode: "default" }
@@ -262,6 +268,48 @@ test("a change of settings reaches a running Claude Code, a cleared effort goes 
     ["applyFlagSettings", { effortLevel: null, fastMode: false }],
     ["setPermissionMode", "default"],
   ])
+})
+
+test("after an update replaced Claude Code, a new model closes the idle process, and the next message starts the new one with it", async () => {
+  const s = setup()
+  const running = await started(s)
+  running.push(result("r1"))
+  await until(() => s.statuses().length === 2)
+  // An update points the link at a new version. The settings stay the old process's until the model changes.
+  rmSync(CLAUDE_LINK)
+  symlinkSync("/bin/cat", CLAUDE_LINK)
+  try {
+    await s.session.configure({ ...SETTINGS, permissionMode: "acceptEdits" })
+    expect(running.closed).toBe(false)
+    await s.session.configure({ ...SETTINGS, model: "opus" })
+    expect(running.closed).toBe(true)
+    expect(running.calls).toEqual([
+      ["setModel", undefined],
+      ["applyFlagSettings", { effortLevel: null, fastMode: false }],
+      ["setPermissionMode", "acceptEdits"],
+    ])
+    s.session.send("Again")
+    await until(() => s.queries.length === 2)
+    expect(s.queries[1]!.options.model).toBe("opus")
+  } finally {
+    rmSync(CLAUDE_LINK)
+    symlinkSync("/usr/bin/true", CLAUDE_LINK)
+  }
+})
+
+test("after an update, a new model goes to a busy process, whose turn would end with it", async () => {
+  const s = setup()
+  const running = await started(s)
+  rmSync(CLAUDE_LINK)
+  symlinkSync("/bin/cat", CLAUDE_LINK)
+  try {
+    await s.session.configure({ ...SETTINGS, model: "opus" })
+    expect(running.closed).toBe(false)
+    expect(running.calls[0]).toEqual(["setModel", "opus"])
+  } finally {
+    rmSync(CLAUDE_LINK)
+    symlinkSync("/usr/bin/true", CLAUDE_LINK)
+  }
 })
 
 test("resumes at a rewound message for the next turn only, and says when that turn has ended", async () => {

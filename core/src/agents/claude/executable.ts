@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs"
 import { which } from "../../environment"
 
 /** What to tell the user when Comet finds no Claude Code to run. */
@@ -15,4 +16,16 @@ export async function claudeCodePath(): Promise<string> {
   found ??= process.env.COMET_CLAUDE || which("claude") || undefined
   if (!found) throw new Error(NO_CLAUDE_CODE)
   return found
+}
+
+/**
+ * The file Claude Code runs from, after T3 Code. An update points the installed link at a new version's file, so
+ * a process started from another file runs an older version. Undefined when it cannot be read.
+ */
+export async function claudeCodeFile(): Promise<string | undefined> {
+  try {
+    return realpathSync(await claudeCodePath())
+  } catch {
+    return undefined
+  }
 }

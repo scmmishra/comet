@@ -12,7 +12,7 @@ import { readContext } from "./context"
 import { sdkEffort, sdkModel } from "./models"
 import { BackgroundTasks } from "./background-tasks"
 import { OwedTurn, REPORT_STATE } from "./owed-turn"
-import { claudeCodePath } from "./executable"
+import { claudeCodeFile, claudeCodePath } from "./executable"
 import { Subagents } from "./subagents"
 import { ASK_USER_QUESTION, keptApprovals, permissionItem, permissionResult, questionItem, questionResult } from "./requests"
 import { COMET_TOOL, toolStep } from "./steps"
@@ -135,6 +135,8 @@ export class ClaudeSession implements AgentSession {
   private approvals: PermissionUpdate[] = []
   /** Whether Claude Code has jobs that will wake the session later, such as a `/loop`. They live only in its process. */
   private scheduled = false
+  /** The file the running Claude Code started from. */
+  private startedFrom?: string
   /** Counts from a request to the API until a frame follows it. */
   private readonly unanswered: Silence
 
@@ -160,7 +162,12 @@ export class ClaudeSession implements AgentSession {
   }
 
   async configure(settings: RunSettings) {
+    const newModel = settings.model !== this.settings.model
     this.settings = settings
+    if (!this.query) return
+    // A model newer than the running Claude Code may need the version an update installed, after T3 Code. An idle
+    // process closes, and the next message starts the new version with these settings. Closing a busy one would end its work.
+    if (newModel && this.idle && (await this.replaced())) this.closeIdle()
     if (!this.query) return
     await this.query.setModel(sdkModel(settings.model))
     // null drops a flag, so the model's default effort applies again. Speed is always set, as at start.
@@ -292,6 +299,7 @@ export class ClaudeSession implements AgentSession {
     } catch (error) {
       return this.fail(error)
     }
+    this.startedFrom = await claudeCodeFile()
     // The session closed meanwhile, and its inbox still holds the message.
     if (this.closed) return
     this.reportedMode = this.settings.permissionMode
@@ -442,6 +450,12 @@ export class ClaudeSession implements AgentSession {
     this.resumeAt = undefined
     this.options.onSessionLost?.()
     this.emit({ kind: "item", item: errorItem(conversationLost("Claude Code")) })
+  }
+
+  /** Whether an update replaced the Claude Code that runs. A file that cannot be read counts as no update. */
+  private async replaced() {
+    const now = await claudeCodeFile()
+    return !!this.startedFrom && !!now && now !== this.startedFrom
   }
 
   /** Counts from each request to the API, and stops at any frame after it but a report of background work. */
