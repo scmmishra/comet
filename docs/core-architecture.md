@@ -298,10 +298,11 @@ Rather than spreading thread state across synchronous `window.json` rewrites, `a
 
 | Table | Purpose | Key Columns |
 |---|---|---|
-| `threads` | Thread identity, pointer, checkpoints | `id`, `project`, `driver`, `native_session_id`, `title`, `branch`, `forked_from`, `handoff_from`, `moved_at_msg_id`, `thread_start_sha`, `turn_from_sha`, `turn_to_sha`, `context_json`, `updated_at` |
+| `threads` | Thread identity, pointer, checkpoints | `id`, `project`, `driver`, `native_session_id`, `title`, `branch`, `forked_from`, `handoff_from`, `moved_at_msg_id`, `thread_start_sha`, `turn_from_sha`, `turn_to_sha`, `context_json`, `replay_reason`, `updated_at` |
 | `items` | Canonical thread items | `(thread_id, seq, id, turn_id, kind, payload_json)` — append on start, update in place on completion |
 | `turn_changes` | Per-turn changed file summaries | `(thread_id, message_id, ended_at, files_json)` |
-| `queue` | Persisted queued messages | `(thread_id, seq, id, text, blobs_json, new_worktree)` |
+| `turn_checkpoints` | Per-turn Git checkpoint SHAs | `(thread_id, message_id, project, pre_sha, post_sha)` |
+| `queue` | Persisted queued messages | `(owner_id, seq, id, text, blobs_json, new_worktree)` |
 
 ### Content-Addressed Image Blobs (`~/.comet/blobs/`)
 
@@ -415,7 +416,7 @@ Updating `protocol/src/index.ts` and `native/src/protocol.rs` eliminates the mai
 | **Subagents & Delegation** | Drivers emit incremental `subagent.*`; `delegate` opens another Engine `SessionRunner` inside `SubagentTracker` | Eliminates O(M²) full `Subagent.items` re-broadcasts; `Task.close()` settles `done` cleanly |
 | **Background Tasks** | Drivers emit `background.set`; Engine splits `tasks.stop` between delegated tasks and `driver.stopTasks` | Antigravity post-prompt/self-started turns stay inside `drivers/antigravity` with cached async `children.ts` |
 | **Cross-Driver Handoff** | One `threadId` swaps `driver` in SQLite; Engine builds `handoffPrompt()` straight from mirrored `items` (<1 ms) | Switching back before the first turn on the new driver cleanly restores `nativeSessionId` |
-| **Rewind & Fork** | Engine checks `movedAt` and conflicting checkout `turn_changes` via SQLite (<1 ms), invokes `driver.rewind`/`restoreFiles`/`fork` | Zero 3–4× transcript re-parses per rewind; live rewind stays in-place when supported |
+| **Rewind & Fork** | Engine checks `movedAt` and conflicting checkout `turn_changes` via SQLite (<1 ms), invokes native `driver.rewind`/`restoreFiles`/`fork` when supported or falls back to `LoopStore` (`replay_reason`, `<comet-context>` continuation replay, atomic `rekeyThread`) and per-turn `turn_checkpoints` Git restore (`restoreCheckpoint`) | Full feature parity (`rename`, `rewind`, `fork`, `restore-files`) across Claude, Codex, and Antigravity; zero 3–4× transcript re-parses; live rewind stays in-place when supported |
 | **Worktrees & Review** | Engine owns `git/checkpoints`, `worktrees`, `space`; `Turns` stores summary only; Review serves tree-SHA `summary` + lazy `patch` | `readSpace()` never blocks on `gh pr view`; background tabs refresh Space lazily |
 | **Comet.app Desktop** | `desktop/` maps `tabId <-> threadId`, persists slim tab/layout JSON, hosts SolidJS plugins, emits tail `session.rows.patch` | Native remains a thin Rust UI client with binary PTYs and `reqId` RPCs |
 | **TUI / Headless CLI** | Connects directly to `engine/` WS (or embeds `Engine` in-process), keyed by `threadId` and `project` | Zero dependency on `tabId`, `TabInfo`, `PaneWidths`, SolidJS/Babel plugins, or `ThreadRows` |
