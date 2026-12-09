@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs"
 import { requireFeature, type Rewound } from "../engine/driver"
 import type { LoopStore } from "../engine/store"
 import type { Handlers, Send } from "../platform/handlers"
-import { capture, restoreCheckpoint } from "../engine/git/checkpoints"
+import { capture, captureRestoreBackup, restoreCheckpoint } from "../engine/git/checkpoints"
 import { errorMessage } from "../platform/errors"
 import { CHECKOUT_TIMEOUT_MS, git } from "../engine/git/git"
 import { isProjectFolder } from "../engine/project/project-path"
@@ -161,8 +161,11 @@ export class Threads {
       } else {
         const checkpoint = this.turns.checkpointBefore(tabId, messageId)
         if (!checkpoint) throw new Error("Comet has no Git checkpoint from before that message, so it cannot restore files. Rewind without restoring files instead.")
+        const backup = await captureRestoreBackup(project)
+        requireStill()
         await restoreCheckpoint(project, checkpoint)
         this.hooks.stale(project, "space")
+        if (backup) this.hooks.broadcast({ type: "notice", message: `Saved pre-restore snapshot ${backup.slice(0, 8)} before restoring files.` })
       }
     }
     requireStill()

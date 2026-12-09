@@ -22,6 +22,11 @@ const CHECKPOINT_AUTHOR = { GIT_AUTHOR_NAME: "Comet", GIT_AUTHOR_EMAIL: "comet@l
 /** The first line of a checkpoint commit's message. */
 const CHECKPOINT_TITLE = "Comet checkpoint"
 
+/** The first line of a pre-restore safety snapshot commit's message. */
+const RESTORE_BACKUP_TITLE = "Comet pre-restore backup"
+const MAX_RESTORE_BACKUPS = 20
+let lastBackupStamp = 0
+
 /** The most Comet reads of one diff, after T3 Code. A longer file list fails, and a longer patch is cut. */
 const MAX_DIFF_BYTES = 10_000_000
 
@@ -205,13 +210,10 @@ export async function branchBase(dir: string): Promise<string | undefined> {
 /** Where Comet's checkpoint refs live. Each Comet instance keeps its own, so one never removes another's. */
 const refPrefix = () => `refs/comet/${instanceName()}/checkpoints/`
 
-/**
- * Takes a checkpoint of the project and returns its commit, or undefined outside a Git repo. The commit
- * holds a snapshot, its parent is HEAD at the time and its date is when it was taken, so it records
- * where history stood. Its message lists the paths the snapshot skipped. A ref keeps it from `git gc`. It throws when Git fails in a repo, after T3 Code:
- * a failure is not a sign that the project has no repo.
- */
-export async function capture(dir: string): Promise<string | undefined> {
+/** Separate ref namespace for pre-restore backups so startup checkpoint pruning preserves undo snapshots. */
+const backupRefPrefix = () => `refs/comet/${instanceName()}/restore-backups/`
+
+async function createCheckpointCommit(dir: string, title: string): Promise<string | undefined> {
   // Both run at once. A repo with no commits has no HEAD and fails the second, so HEAD needs a call of its own.
   const [index, head] = await Promise.all([
     userIndex(dir),
@@ -219,10 +221,56 @@ export async function capture(dir: string): Promise<string | undefined> {
   ])
   if (index === undefined) return undefined
   const { tree, skipped } = await takeSnapshot(dir, index)
-  const message = skipped.length ? `${CHECKPOINT_TITLE}\n\n${JSON.stringify(skipped)}` : CHECKPOINT_TITLE
-  const commit = (await git(dir, ["commit-tree", tree, ...(head ? ["-p", head] : []), "-F", "-"], { env: CHECKPOINT_AUTHOR, input: message })).trim()
+  const message = skipped.length ? `${title}\n\n${JSON.stringify(skipped)}` : title
+  return (await git(dir, ["commit-tree", tree, ...(head ? ["-p", head] : []), "-F", "-"], { env: CHECKPOINT_AUTHOR, input: message })).trim()
+}
+
+/**
+ * Takes a checkpoint of the project and returns its commit, or undefined outside a Git repo. The commit
+ * holds a snapshot, its parent is HEAD at the time and its date is when it was taken, so it records
+ * where history stood. Its message lists the paths the snapshot skipped. A ref keeps it from `git gc`. It throws when Git fails in a repo, after T3 Code:
+ * a failure is not a sign that the project has no repo.
+ */
+export async function capture(dir: string): Promise<string | undefined> {
+  const commit = await createCheckpointCommit(dir, CHECKPOINT_TITLE)
+  if (!commit) return undefined
   await git(dir, ["update-ref", `${refPrefix()}${commit}`, commit])
   return commit
+}
+
+/**
+ * Captures a pre-restore safety snapshot under a separate ref namespace that survives `releaseCheckpoints()`,
+ * keeping up to `maxBackups` most recent snapshots per repo so users can undo destructive folder resets.
+ */
+export async function captureRestoreBackup(dir: string, maxBackups = MAX_RESTORE_BACKUPS): Promise<string | undefined> {
+  const commit = await createCheckpointCommit(dir, RESTORE_BACKUP_TITLE)
+  if (!commit) return undefined
+  const stamp = Math.max(Date.now(), lastBackupStamp + 1)
+  lastBackupStamp = stamp
+  const prefix = backupRefPrefix()
+  await git(dir, ["update-ref", `${prefix}${String(stamp).padStart(15, "0")}-${commit}`, commit])
+  if (maxBackups >= 0) {
+    const refs = (await git(dir, ["for-each-ref", "--sort=refname", "--format=%(refname)", prefix]).catch(() => ""))
+      .split("\n")
+      .filter(Boolean)
+    const excess = refs.slice(0, Math.max(0, refs.length - maxBackups))
+    if (excess.length) {
+      await git(dir, ["update-ref", "--stdin"], { input: excess.map((ref) => `delete ${ref}\n`).join("") }).catch(() => undefined)
+    }
+  }
+  return commit
+}
+
+/** Lists persistent pre-restore safety snapshots stored in `dir`'s repo in chronological order. */
+export async function listRestoreBackups(dir: string): Promise<{ readonly ref: string; readonly commit: string }[]> {
+  const out = await git(dir, ["for-each-ref", "--sort=refname", "--format=%(refname)\t%(objectname)", backupRefPrefix()]).catch(() => "")
+  return out
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const [ref = "", commit = ""] = line.split("\t")
+      return { ref, commit }
+    })
 }
 
 /** How many `git clean` passes may uncover newly un-ignored files after restoring `.gitignore`. */

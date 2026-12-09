@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { branchBase, capture, captureWithin, changesSince, checkpointChanges, checkpointSummary, headTree, releaseCheckpoints, restoreCheckpoint, snapshot, uncommittedCounts, uncommittedWork } from "./checkpoints"
+import { branchBase, capture, captureRestoreBackup, captureWithin, changesSince, checkpointChanges, checkpointSummary, headTree, listRestoreBackups, releaseCheckpoints, restoreCheckpoint, snapshot, uncommittedCounts, uncommittedWork } from "./checkpoints"
 import { gitRepo, tempFolder } from "../../test-support"
 
 test("reports what changed since a snapshot, new and deleted files included", async () => {
@@ -691,4 +691,35 @@ test("restoreCheckpoint leaves unreadable paths and nested repos untouched, and 
   // Errors outside Git repo or for missing commit
   await expect(restoreCheckpoint(tempFolder("plain-restore"), emptyCheckpoint)).rejects.toThrow("inside a Git repository")
   await expect(restoreCheckpoint(dir, "0".repeat(40))).rejects.toThrow("could not find the Git checkpoint")
+})
+
+test("captureRestoreBackup saves tracked edits and untracked files, survives releaseCheckpoints, restores cleanly, and bounds retention", async () => {
+  const repo = gitRepo({ "tracked.txt": "base\n" })
+  const initial = (await capture(repo.dir))!
+
+  // Capture 3 backups with hand edits + untracked files, capped at 2 retained backups.
+  repo.write("tracked.txt", "edit-1\n")
+  const b1 = (await captureRestoreBackup(repo.dir, 2))!
+  repo.write("tracked.txt", "edit-2\n")
+  const b2 = (await captureRestoreBackup(repo.dir, 2))!
+  repo.write("tracked.txt", "hand-edit-before-restore\n")
+  repo.write("untracked-notes.md", "keep me recoverable\n")
+  const b3 = (await captureRestoreBackup(repo.dir, 2))!
+
+  // Pruning kept only the 2 newest backups (b2, b3).
+  const listed = await listRestoreBackups(repo.dir)
+  expect(listed.map((entry) => entry.commit)).toEqual([b2, b3])
+  expect(listed.some((entry) => entry.commit === b1)).toBe(false)
+
+  // Resetting working tree and running releaseCheckpoints must NOT prune restore backups.
+  await restoreCheckpoint(repo.dir, initial)
+  await releaseCheckpoints([])
+  expect(readFileSync(join(repo.dir, "tracked.txt"), "utf8")).toBe("base\n")
+  expect(existsSync(join(repo.dir, "untracked-notes.md"))).toBe(false)
+  expect((await listRestoreBackups(repo.dir)).map((entry) => entry.commit)).toEqual([b2, b3])
+
+  // Restoring from the backup recovers both hand edits and untracked files verbatim.
+  await restoreCheckpoint(repo.dir, b3)
+  expect(readFileSync(join(repo.dir, "tracked.txt"), "utf8")).toBe("hand-edit-before-restore\n")
+  expect(readFileSync(join(repo.dir, "untracked-notes.md"), "utf8")).toBe("keep me recoverable\n")
 })

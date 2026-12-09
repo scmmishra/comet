@@ -3466,9 +3466,9 @@ test("Git-checkpoint restore-files enforces whole-checkout safety on non-native 
   expect(readFileSync(join(repo.dir, "a.txt"), "utf8")).toBe("v1\n")
 })
 
-test("Git-checkpoint restore-files restores across turns (even after no-op turn), keeps live-rewind on Codex, and survives releaseCheckpoints", async () => {
+test("Git-checkpoint restore-files restores across turns (even after no-op turn), captures a pre-restore backup, and survives releaseCheckpoints", async () => {
   const repo = gitRepo({ "a.txt": "v0\n", ".gitignore": "*.log\n" })
-  const { window, stale, antigravity } = openWithMirrorAgents({ tabs: [agyTab("a", repo.dir)], threads: {}, recent: [] })
+  const { window, sent, stale, antigravity } = openWithMirrorAgents({ tabs: [agyTab("a", repo.dir)], threads: {}, recent: [] })
 
   // Turn 1 changes nothing (verifies saveTurnCheckpoint runs before early return on 0 changed files).
   await send(window, "a", "No-op turn 1")
@@ -3478,6 +3478,7 @@ test("Git-checkpoint restore-files restores across turns (even after no-op turn)
   await send(window, "a", "Edit a in turn 2")
   repo.write("a.txt", "v2\n")
   repo.write("extra.txt", "extra\n")
+  repo.write("hand.txt", "manual edit\n")
   repo.write("debug.log", "keep ignored\n")
   antigravity.sessions[0]!.finish()
   await settled(window, "a")
@@ -3486,8 +3487,23 @@ test("Git-checkpoint restore-files restores across turns (even after no-op turn)
   await ask(window, { type: "thread.rewind", tabId: "a", messageId: "u1", restoreFiles: true })
   expect(readFileSync(join(repo.dir, "a.txt"), "utf8")).toBe("v0\n")
   expect(existsSync(join(repo.dir, "extra.txt"))).toBe(false)
+  expect(existsSync(join(repo.dir, "hand.txt"))).toBe(false)
   expect(readFileSync(join(repo.dir, "debug.log"), "utf8")).toBe("keep ignored\n")
   expect(stale).toContain(`space ${repo.dir}`)
+
+  // Pre-restore state was saved under restore-backups, announced via notice, survives releaseCheckpoints, and restores cleanly.
+  const backups = await checkpoints.listRestoreBackups(repo.dir)
+  expect(backups).toHaveLength(1)
+  const backup = backups[0]!
+  expect(sent).toContainEqual({ type: "notice", message: `Saved pre-restore snapshot ${backup.commit.slice(0, 8)} before restoring files.` })
+
+  await checkpoints.releaseCheckpoints([])
+  expect((await checkpoints.listRestoreBackups(repo.dir)).map((entry) => entry.commit)).toEqual([backup.commit])
+
+  await checkpoints.restoreCheckpoint(repo.dir, backup.commit)
+  expect(readFileSync(join(repo.dir, "a.txt"), "utf8")).toBe("v2\n")
+  expect(readFileSync(join(repo.dir, "extra.txt"), "utf8")).toBe("extra\n")
+  expect(readFileSync(join(repo.dir, "hand.txt"), "utf8")).toBe("manual edit\n")
 })
 
 test("Codex live-rewind with Git-checkpoint restore-files keeps live session alive and outside Git fails cleanly", async () => {
