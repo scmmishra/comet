@@ -196,7 +196,7 @@ export class Turns {
       }
     }
     const selfThreadKey = sessionId ? threadKey(this.store.agentOf(tabId), sessionId) : undefined
-    for (const path of this.loopStore.changedByOthers([...folders], selfThreadKey, since, wholeCheckout ? undefined : ours)) theirs.add(path)
+    for (const path of this.loopStore.changedByOthers([...folders], selfThreadKey, since, wholeCheckout ? undefined : ours, new Set(messages))) theirs.add(path)
     return [...theirs]
   }
 

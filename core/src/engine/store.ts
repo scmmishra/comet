@@ -418,14 +418,15 @@ export class LoopStore implements ThreadMirror {
         )
       }
       for (const row of this.db
-        .query<{ message_id: string; result_id: string | null; project: string; ended_at: number; files_json: string }, [string]>(
-          "SELECT message_id, result_id, project, ended_at, files_json FROM turn_changes WHERE thread_id = ?",
+        .query<{ message_id: string; result_id: string | null; project: string; files_json: string }, [string]>(
+          "SELECT message_id, result_id, project, files_json FROM turn_changes WHERE thread_id = ?",
         )
         .all(fromId)) {
         if (!keptMessages.has(row.message_id)) continue
+        // Inherited fork summaries are display-only and represent no independent checkout edit by the fork.
         this.db
-          .query("INSERT OR REPLACE INTO turn_changes (thread_id, message_id, result_id, project, ended_at, files_json) VALUES (?, ?, ?, ?, ?, ?)")
-          .run(toId, row.message_id, row.result_id, row.project, row.ended_at, row.files_json)
+          .query("INSERT OR REPLACE INTO turn_changes (thread_id, message_id, result_id, project, ended_at, files_json) VALUES (?, ?, ?, ?, 0, ?)")
+          .run(toId, row.message_id, row.result_id, row.project, row.files_json)
       }
       for (const row of this.db
         .query<{ message_id: string; project: string; pre_sha: string; post_sha: string | null }, [string]>(
@@ -695,17 +696,24 @@ export class LoopStore implements ThreadMirror {
     return { byMessage, byResult }
   }
 
-  changedByOthers(folders: readonly string[], excludeThreadId: string | undefined, since: number, ownFiles?: ReadonlySet<string>): string[] {
+  changedByOthers(
+    folders: readonly string[],
+    excludeThreadId: string | undefined,
+    since: number,
+    ownFiles?: ReadonlySet<string>,
+    excludeMessageIds?: ReadonlySet<string>,
+  ): string[] {
     if (this.closed || !folders.length || (ownFiles !== undefined && !ownFiles.size)) return []
     const placeholders = folders.map(() => "?").join(", ")
     const rows = this.db
-      .query<{ thread_id: string; files_json: string }, (string | number)[]>(
-        `SELECT thread_id, files_json FROM turn_changes WHERE project IN (${placeholders}) AND ended_at > ?`,
+      .query<{ thread_id: string; message_id: string; files_json: string }, (string | number)[]>(
+        `SELECT thread_id, message_id, files_json FROM turn_changes WHERE project IN (${placeholders}) AND ended_at > ?`,
       )
       .all(...folders, since)
     const theirs = new Set<string>()
     for (const row of rows) {
       if (excludeThreadId && row.thread_id === excludeThreadId) continue
+      if (excludeMessageIds?.has(row.message_id)) continue
       const files = JSON.parse(row.files_json) as readonly ChangedFile[]
       for (const file of files) if (!ownFiles || ownFiles.has(file.path)) theirs.add(file.path)
     }

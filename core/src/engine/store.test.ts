@@ -103,6 +103,16 @@ test("supports truncateFrom, turn_changes, changedByOthers, copyItems, checkpoin
 
   store.copyItems("claude", "c1", "claude", "c1-fork", "/repo")
   expect(store.getItems("claude", "c1-fork").map((item) => item.id)).toEqual(["m1", "r1", "m2", "r2"])
+  expect(store.getTurnChanges("claude", "c1-fork").byMessage["m2"]).toEqual([{ path: "b.ts", status: "modified", additions: 2, deletions: 0 }])
+
+  // Inherited fork summaries must not block parent or fork from restoring shared pre-fork files.
+  const withoutThirdParty = store.changedByOthers(["/repo"], threadKey("claude", "c1"), 100, new Set(["b.ts"]))
+  expect(withoutThirdParty).toEqual([])
+  expect(store.changedByOthers(["/repo"], threadKey("claude", "c1-fork"), 100, new Set(["b.ts"]), new Set(["m2"]))).toEqual([])
+
+  // A new turn run independently on the fork still blocks parent file restore on overlapping files.
+  store.saveTurnChanges("claude", "c1-fork", "/repo", "m3-fork", [{ path: "b.ts", status: "modified", additions: 1, deletions: 0 }], 400, "res3")
+  expect(store.changedByOthers(["/repo"], threadKey("claude", "c1"), 100, new Set(["b.ts"]))).toEqual(["b.ts"])
 
   store.truncateFrom("claude", "c1", "m2")
   expect(store.getItems("claude", "c1").map((item) => item.id)).toEqual(["m1", "r1"])
