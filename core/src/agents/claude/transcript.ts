@@ -30,8 +30,11 @@ export class Transcript {
 
   /** The last message of the turn `messageId` starts, where a fork ends. Undefined when that turn is the last one. */
   turnEnd(messageId: string): string | undefined {
-    const next = this.messages.findIndex((message, index) => index > this.indexOf(messageId) && this.prompts.has(message.uuid))
-    return next < 0 ? undefined : this.messages[next - 1]!.uuid
+    const start = this.indexOf(messageId)
+    for (let index = start + 1; index < this.messages.length; index++) {
+      if (this.prompts.has(this.messages[index]!.uuid)) return this.messages[index - 1]!.uuid
+    }
+    return undefined
   }
 
   private indexOf(messageId: string) {

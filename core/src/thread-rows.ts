@@ -123,31 +123,49 @@ export function threadRows(items: readonly ThreadItem[], busy: boolean): ThreadR
   return out
 }
 
+interface TabState {
+  items: ThreadItem[]
+  indexById: Map<string, number>
+  busy: boolean
+  rows: string
+}
+
+function indexItems(items: readonly ThreadItem[]): Map<string, number> {
+  const indexById = new Map<string, number>()
+  for (let index = 0; index < items.length; index++) indexById.set(items[index]!.id, index)
+  return indexById
+}
+
 /**
  * Keeps each tab's items and busy state as the core sends them, so it can lay their rows out. It reads
  * every message the core sends, and answers with the rows message that should follow it, if any.
  */
 export class ThreadRows {
-  private threads = new Map<string, { items: ThreadItem[]; busy: boolean; rows: string }>()
+  private threads = new Map<string, TabState>()
 
   /** The rows to send after `message`: always after a thread's history, and after an event only when the rows change. */
   after(message: CoreMessage): CoreMessage | undefined {
     if (message.type === "session.history") {
-      const thread = { items: [...message.items], busy: false, rows: "" }
+      const items = [...message.items]
+      const thread: TabState = { items, indexById: indexItems(items), busy: false, rows: "" }
       this.threads.set(message.tabId, thread)
       return this.rows(message.tabId, thread)
     }
     if (message.type !== "session.event") return undefined
     const { tabId, event } = message
-    const thread = this.threads.get(tabId) ?? { items: [], busy: false, rows: "" }
+    const thread: TabState = this.threads.get(tabId) ?? { items: [], indexById: new Map(), busy: false, rows: "" }
     this.threads.set(tabId, thread)
     if (event.kind === "item") {
-      const index = thread.items.findIndex((item) => item.id === event.item.id)
-      if (index < 0) thread.items.push(event.item)
-      else thread.items[index] = event.item
+      const index = thread.indexById.get(event.item.id)
+      if (index === undefined) {
+        thread.indexById.set(event.item.id, thread.items.length)
+        thread.items.push(event.item)
+      } else thread.items[index] = event.item
     } else if (event.kind === "items.remove") {
+      if (!event.ids.some((id) => thread.indexById.has(id))) return undefined
       const ids = new Set(event.ids)
       thread.items = thread.items.filter((item) => !ids.has(item.id))
+      thread.indexById = indexItems(thread.items)
     } else if (event.kind === "status") thread.busy = event.busy
     else return undefined
     return this.rows(tabId, thread)
@@ -158,7 +176,7 @@ export class ThreadRows {
   }
 
   /** A thread's rows, unless they are the rows sent last. A history's thread has none sent yet. */
-  private rows(tabId: string, thread: { items: ThreadItem[]; busy: boolean; rows: string }): CoreMessage | undefined {
+  private rows(tabId: string, thread: TabState): CoreMessage | undefined {
     const rows = threadRows(thread.items, thread.busy)
     const key = JSON.stringify(rows)
     if (key === thread.rows) return undefined
@@ -194,7 +212,11 @@ function groupSummary(steps: readonly Step[]): string {
   const tools = steps.filter((step): step is Tool => step.type === "tool")
   if (!tools.length) return steps.length > 1 ? `Thought (×${steps.length})` : "Thought"
   const byKind = new Map<StepKind, Tool[]>()
-  for (const tool of tools) byKind.set(tool.kind, [...(byKind.get(tool.kind) ?? []), tool])
+  for (const tool of tools) {
+    const group = byKind.get(tool.kind)
+    if (group) group.push(tool)
+    else byKind.set(tool.kind, [tool])
+  }
   const count = (kind: StepKind, found: Tool[]) => (kind === "read" || kind === "edit" ? new Set(found.map((tool) => tool.file ?? tool.summary)).size : found.length)
   const named = [...byKind.keys()].sort((a, b) => PRIORITY.indexOf(a) - PRIORITY.indexOf(b)).slice(0, NAMED_KINDS)
   const parts = [...byKind.entries()].filter(([kind]) => named.includes(kind)).map(([kind, found]) => phrase(kind, count(kind, found)))

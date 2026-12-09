@@ -252,8 +252,13 @@ export class Threads {
     if (!folders.length) folders.push(project)
     const ours = (dir: string | undefined) => (dir ? folders.find((folder) => samePath(folder, dir)) : undefined)
     const found = new Map<string, ThreadSummary>()
-    for (const agent of this.hooks.agents.all()) {
-      const lists = await Promise.all(folders.map(async (folder) => ({ folder, threads: await agent.threads.list(folder).catch(() => []) })))
+    const byAgent = await Promise.all(
+      this.hooks.agents.all().map(async (agent) => ({
+        agent,
+        lists: await Promise.all(folders.map(async (folder) => ({ folder, threads: await agent.threads.list(folder).catch(() => []) }))),
+      })),
+    )
+    for (const { agent, lists } of byAgent) {
       for (const { folder, threads } of lists) {
         for (const { dir, ...thread } of threads) {
           const ref = threadRef(agent.id, thread.id)

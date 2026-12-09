@@ -132,3 +132,20 @@ test("drops a write that fails with EPIPE, and reports any other write that fail
 test("a program that exits with nothing on stderr gives only how it exited", async () => {
   expect(await failureOf(["/bin/sh", "-c", "exit 0"])).toBe("Codex exited with code 0.")
 })
+
+test("flushes a trailing incomplete UTF-8 sequence and handles many lines in one chunk", async () => {
+  const stream = (async function* () {
+    yield new Uint8Array([0x61, 0x0a, 0xe2, 0x82])
+  })()
+  const found: string[] = []
+  for await (const line of lines(stream)) found.push(line)
+  expect(found).toEqual(["a", "\uFFFD"])
+
+  const batch = Array.from({ length: 1000 }, (_, i) => `line-${i}`).join("\n")
+  const encoded = new TextEncoder().encode(batch)
+  const many: string[] = []
+  for await (const line of lines((async function* () { yield encoded })())) many.push(line)
+  expect(many).toHaveLength(1000)
+  expect(many[0]).toBe("line-0")
+  expect(many[999]).toBe("line-999")
+})

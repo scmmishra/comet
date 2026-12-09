@@ -121,11 +121,14 @@ export async function* lines(stream: AsyncIterable<Uint8Array>): AsyncGenerator<
   let buffer = ""
   for await (const chunk of stream) {
     buffer += decoder.decode(chunk, { stream: true })
+    let start = 0
     let end: number
-    while ((end = buffer.indexOf("\n")) >= 0) {
-      yield buffer.slice(0, end)
-      buffer = buffer.slice(end + 1)
+    while ((end = buffer.indexOf("\n", start)) >= 0) {
+      yield buffer.slice(start, end)
+      start = end + 1
     }
+    if (start > 0) buffer = buffer.slice(start)
   }
+  buffer += decoder.decode()
   if (buffer) yield buffer
 }
