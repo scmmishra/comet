@@ -16,7 +16,7 @@ import { claudeCodeFile, claudeCodePath } from "./executable"
 import { Subagents } from "./subagents"
 import { ASK_USER_QUESTION, keptApprovals, permissionItem, permissionResult, questionItem, questionResult } from "./requests"
 import { COMET_TOOL, toolStep } from "./steps"
-import { ThreadMapper } from "./thread"
+import { CONVERSATION_NOT_FOUND, ThreadMapper } from "./thread"
 
 /** A queue the SDK reads user messages from. A session stays open between turns while it waits. */
 class Inbox implements AsyncIterable<SDKUserMessage> {
@@ -61,11 +61,6 @@ export interface ClaudeSessionOptions extends SessionOptions, Pick<AgentHost, "c
 type RequestSuggestions = Parameters<CanUseTool>[2]["suggestions"]
 type UserItem = Extract<ThreadItem, { type: "user" }>
 
-/**
- * How Claude Code answers a resume whose conversation is gone, in a result's errors or in its exit error,
- * after T3 Code. The session cannot come back, so the next message starts a new one.
- */
-const CONVERSATION_NOT_FOUND = "No conversation found with session ID:"
 const SUBAGENTS_LOST = "Claude Code exited before its subagents finished."
 const AUTO_REFUSED = "Claude Code did not start in Auto, so it asks before more of its actions. A setting may turn auto mode off, or the model may have none."
 /** Claude Code's tools that move a session into a worktree and back out. */
@@ -444,7 +439,7 @@ export class ClaudeSession implements AgentSession {
   }
 
   /**
-   * Drops a session Claude Code could not find to resume, after T3 Code. Resuming it again would fail every
+   * Drops a session Claude Code could not find to resume (`CONVERSATION_NOT_FOUND`), after T3 Code. Resuming it again would fail every
    * message, so the next message starts a new Claude session in this tab, and the tab forgets the old one.
    */
   private forget() {
