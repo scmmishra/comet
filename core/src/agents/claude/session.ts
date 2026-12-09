@@ -23,6 +23,9 @@ class Inbox implements AsyncIterable<SDKUserMessage> {
   private waiting?: (result: IteratorResult<SDKUserMessage>) => void
   private closed = false
 
+  /** `ready` holds every message until it settles, such as until Claude Code has Comet's tools. */
+  constructor(private readonly ready: Promise<void> = Promise.resolve()) {}
+
   push(item: SDKUserMessage) {
     if (this.waiting) {
       this.waiting({ value: item, done: false })
@@ -37,12 +40,13 @@ class Inbox implements AsyncIterable<SDKUserMessage> {
 
   [Symbol.asyncIterator](): AsyncIterator<SDKUserMessage> {
     return {
-      next: () => {
-        const item = this.items.shift()
-        if (item) return Promise.resolve({ value: item, done: false })
-        if (this.closed) return Promise.resolve({ value: undefined, done: true })
-        return new Promise((resolve) => (this.waiting = resolve))
-      },
+      next: () =>
+        this.ready.then(() => {
+          const item = this.items.shift()
+          if (item) return { value: item, done: false }
+          if (this.closed) return { value: undefined, done: true }
+          return new Promise((resolve) => (this.waiting = resolve))
+        }),
     }
   }
 }
@@ -260,7 +264,9 @@ export class ClaudeSession implements AgentSession {
   private async start() {
     this.started = true
     this.lost = false
-    const inbox = (this.inbox = new Inbox())
+    const tools = this.options.tools
+    const connected = Promise.withResolvers<void>()
+    const inbox = (this.inbox = new Inbox(tools ? connected.promise : undefined))
     const approved = keptApprovals(this.approvals)
     const allowedTools = [...(this.options.tools ? [`${COMET_TOOL}*`] : []), ...approved.allowedTools]
     let executable: string
@@ -282,7 +288,6 @@ export class ClaudeSession implements AgentSession {
         forwardSubagentText: true,
         agentProgressSummaries: true,
         systemPrompt: { type: "preset", preset: "claude_code", ...(this.options.tools ? { append: this.options.tools.instructions } : {}) },
-        ...(this.options.tools ? { mcpServers: toolServers(this.options.tools) } : {}),
         ...(allowedTools.length ? { allowedTools } : {}),
         ...(approved.additionalDirectories.length ? { additionalDirectories: approved.additionalDirectories } : {}),
         canUseTool: this.askPermission,
@@ -308,6 +313,7 @@ export class ClaudeSession implements AgentSession {
         hooks: { Stop: [{ hooks: [this.readSchedule(inbox)] }] },
       },
     })
+    if (tools) void connectTools(this.query, tools).finally(connected.resolve)
     void this.pump(this.query)
   }
 
@@ -626,8 +632,21 @@ function echoedUuids(message: SDKMessage): readonly string[] {
   return typeof uuid === "string" ? [uuid] : []
 }
 
-/** Comet's tools as an MCP server Claude Code connects to over HTTP. With no timeout set, Claude Code ends a call after 60 seconds. */
-const toolServers = (tools: ToolServer) => ({ [SERVER_NAME]: { type: "http" as const, url: tools.url, headers: { Authorization: tools.authorization }, timeout: TOOL_TIMEOUT_MS } })
+/**
+ * Connects Claude Code to Comet's tools, as an MCP server over HTTP, once it has started, after T3 Code. The SDK
+ * writes the `mcpServers` option on Claude Code's command line, where any process could read the token. This
+ * request goes over stdin. A start that fails shows in the stream, and a server that fails to connect leaves
+ * the session without Comet's tools, so neither stops the first message. With no timeout set, Claude Code ends
+ * a call after 60 seconds.
+ */
+async function connectTools(running: Query, tools: ToolServer) {
+  try {
+    await running.initializationResult()
+    await running.setMcpServers({ [SERVER_NAME]: { type: "http", url: tools.url, headers: { Authorization: tools.authorization }, timeout: TOOL_TIMEOUT_MS } })
+  } catch {
+    // Either way the first message goes on, as said above.
+  }
+}
 
 /** A message for Claude Code. Claude Code keeps its uuid in the transcript. */
 const userMessage = (uuid: UUID, text: string, images: readonly ImageAttachment[]): SDKUserMessage => ({ type: "user", message: { role: "user", content: userContent(text, images) }, parent_tool_use_id: null, uuid })

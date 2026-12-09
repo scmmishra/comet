@@ -1,5 +1,5 @@
 import { expect, jest, test } from "bun:test"
-import type { CanUseTool, Options, Query, SDKMessage, SDKUserMessage, SessionCronSummary } from "@anthropic-ai/claude-agent-sdk"
+import type { CanUseTool, McpSetServersResult, Options, Query, SDKMessage, SDKUserMessage, SessionCronSummary } from "@anthropic-ai/claude-agent-sdk"
 import type { RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
 import type { SessionOptions } from "../agent"
 import { until } from "../../test-support"
@@ -82,6 +82,15 @@ class FakeQuery implements AsyncIterable<SDKMessage> {
   }
   async stopTask(id: string) {
     this.calls.push(["stopTask", id])
+  }
+  /** What Claude Code answers when Comet registers its tools. A test answers it. */
+  readonly mcpReply = Promise.withResolvers<McpSetServersResult>()
+  async initializationResult() {
+    return {}
+  }
+  async setMcpServers(servers: object) {
+    this.calls.push(["setMcpServers", servers])
+    return this.mcpReply.promise
   }
   async rewindFiles(messageId: string) {
     this.calls.push(["rewindFiles", messageId])
@@ -186,10 +195,22 @@ test("asks Claude Code for output that follows a schema, and puts it on the turn
   expect(plain.options.outputFormat).toBeUndefined()
 })
 
-test("connects Claude Code to Comet's tools, with time for a handed-off task", async () => {
+test("connects Claude Code to Comet's tools, with time for a handed-off task, before it reads the first message", async () => {
   const tools = { url: "http://127.0.0.1:4000/mcp", authorization: "Bearer t", instructions: "Hand work to other agents." }
   const running = await started(setup(undefined, undefined, { tools }))
-  expect(running.options.mcpServers).toEqual({ comet: { type: "http", url: tools.url, headers: { Authorization: "Bearer t" }, timeout: 3_900_000 } })
+  // The SDK writes `mcpServers` on Claude Code's command line, where any process can read the token.
+  expect(running.options.mcpServers).toBeUndefined()
+  expect(JSON.stringify(running.options)).not.toContain("Bearer t")
+  await until(() => running.calls.length > 0)
+  expect(running.calls).toEqual([["setMcpServers", { comet: { type: "http", url: tools.url, headers: { Authorization: "Bearer t" }, timeout: 3_900_000 } }]])
+  // The first message waits for the tools, so its turn can use them.
+  const first = inbox(running, 1)
+  let read = false
+  void first.then(() => (read = true))
+  await Bun.sleep(5)
+  expect(read).toBe(false)
+  running.mcpReply.resolve({ added: ["comet"], removed: [], errors: {} })
+  expect(await first).toHaveLength(1)
   expect(running.options.allowedTools).toEqual(["mcp__comet__*"])
   expect(running.options.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: "Hand work to other agents." })
 })
