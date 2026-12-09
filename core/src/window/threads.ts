@@ -5,11 +5,15 @@ import { capture } from "../checkpoints"
 import { errorMessage } from "../errors"
 import { CHECKOUT_TIMEOUT_MS, git } from "../git"
 import { isProjectFolder } from "../project-path"
-import { checkoutRoot, listWorktrees, mainCheckout, samePath } from "../worktrees"
+import { listWorktrees, mainCheckout, samePath } from "../worktrees"
 import type { SessionHooks, Sessions } from "./sessions"
 import { handOffAgain, refAgent, refSession, startedOver, threadRef } from "./state"
 import type { Store } from "./store"
 import type { Transcripts } from "./transcripts"
+import type { Turns } from "./turns"
+
+/** How many files a refused restore names. */
+const LISTED_FILES = 3
 
 type ThreadMessage = "thread.resume" | "thread.clear" | "thread.rename" | "thread.fork" | "thread.rewind" | "thread.delete" | "branch.restore"
 
@@ -31,6 +35,7 @@ export class Threads {
   constructor(
     private readonly store: Store,
     private readonly sessions: Sessions,
+    private readonly turns: Turns,
     private readonly transcripts: Transcripts,
     private readonly hooks: Pick<SessionHooks, "broadcast" | "agents" | "stale">,
   ) {}
@@ -98,8 +103,9 @@ export class Threads {
   /**
    * Takes a tab's thread back to before one of the user's messages, so the user can send it again,
    * changed. The agent forgets that message and what followed. With `restoreFiles`, the files the agent's
-   * tools changed since go back as they were. An agent whose transcript keeps the old messages until the
-   * next turn runs names where the thread resumes, and the thread hides them until then.
+   * tools changed since go back as they were, unless another tab in the checkout could lose its work. An
+   * agent whose transcript keeps the old messages until the next turn runs names where the thread resumes,
+   * and the thread hides them until then.
    */
   private async rewind(tabId: string, messageId: string, restoreFiles: boolean, reply: Send) {
     const { agent } = this.started(tabId)
@@ -117,6 +123,7 @@ export class Threads {
     }
     await this.requireSinceHandoff(tabId, messageId, "rewind")
     await this.requireAfterMove(tabId, messageId)
+    if (restoreFiles) await this.requireOwnFiles(tabId, messageId)
     requireStill()
     // The files go back first, while the transcript still holds the messages that changed them.
     if (restoreFiles) await this.sessions.restoreFiles(tabId, messageId)
@@ -153,6 +160,25 @@ export class Threads {
     const { agent, project, sessionId } = this.started(tabId)
     const ids = (await agent.threads.history(project, sessionId)).map((item) => item.id)
     if (!ids.includes(messageId)) throw new Error(`That message went to ${this.hooks.agents.get(refAgent(handoff.from)).name} before the thread was handed to ${agent.name}, so the thread can ${action} only from a message sent since.`)
+  }
+
+  /**
+   * Refuses to restore files from `messageId` on when that could undo another thread's work. T3 Code restores
+   * files only in a worktree of the thread's own. Comet's tabs share checkouts, so it refuses only when another tab
+   * in the checkout works now, or when a thread there changed a file since the message that the restore would take back.
+   */
+  private async requireOwnFiles(tabId: string, messageId: string) {
+    const others = this.store.threadsIn(this.store.projectOf(tabId)).filter((kept) => kept.tabId && kept.tabId !== tabId)
+    if (others.some((kept) => this.sessions.working(kept.tabId!))) throw new Error("Another tab in this checkout is working. Restoring files could undo its work. Wait for it to finish, or rewind without restoring files.")
+    const { agent, project, sessionId } = this.started(tabId)
+    const items = await agent.threads.history(project, sessionId)
+    const from = items.findIndex((item) => item.id === messageId)
+    if (from < 0) return
+    const sent = items[from]!
+    const messages = items.slice(from).flatMap((item) => (item.type === "user" ? [item.id] : []))
+    // With no time on the message, every turn another thread ran counts.
+    const files = this.turns.changedByOthers(tabId, messages, (sent.type === "user" && sent.at) || 0)
+    if (files.length) throw new Error(`Another tab in this checkout changed ${listed(files)} since this message. Restoring files would undo its work. Rewind without restoring files instead.`)
   }
 
   /** Refuses a rewind to the message whose turn moved the thread into its folder, or to one before it. Those turns ran in another folder. */
@@ -197,10 +223,7 @@ export class Threads {
     const { branch } = this.store.thread(tabId)
     try {
       if (!branch) throw new Error("This thread has no branch to go back to.")
-      const root = checkoutRoot(project) ?? project
-      for (const tab of this.store.saved.tabs) {
-        if (samePath(checkoutRoot(tab.project) ?? tab.project, root)) this.sessions.requireIdle(tab.id, "switch the branch")
-      }
+      for (const { tabId: other } of this.store.threadsIn(project)) if (other) this.sessions.requireIdle(other, "switch the branch")
       await git(project, ["switch", branch], { timeoutMs: CHECKOUT_TIMEOUT_MS })
     } finally {
       this.hooks.stale(project, "space")
@@ -244,4 +267,12 @@ export class Threads {
     }
     return [...found.values()].sort((a, b) => b.updatedAt - a.updatedAt)
   }
+}
+
+/** Names up to three files, and counts the rest. */
+function listed(files: readonly string[]) {
+  const named = files.slice(0, LISTED_FILES)
+  const rest = files.length - named.length
+  if (rest) return `${named.join(", ")} and ${rest} more ${rest === 1 ? "file" : "files"}`
+  return named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named.at(-1)}` : named[0]!
 }

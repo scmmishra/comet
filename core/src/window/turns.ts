@@ -4,7 +4,7 @@ import { branchBase, capture, captureWithin, changesSince, checkpointChanges, he
 import { errorMessage } from "../errors"
 import type { Handlers, Send } from "../handlers"
 import { currentBranch } from "../space"
-import { checkpointsOf, keyedProject, type TabThread } from "./state"
+import { checkpointsOf, type TabThread } from "./state"
 import type { Store } from "./store"
 
 /** How long a thread's first prompt waits for the checkpoint its turns are measured from. */
@@ -37,13 +37,7 @@ export class Turns {
    * runs once at start, so it never races a checkpoint being taken.
    */
   private releaseCheckpoints() {
-    const { tabs, threads, closed, keyed } = this.store.saved
-    const named = [
-      ...tabs.map((tab) => ({ project: tab.project, thread: threads[tab.id] })),
-      ...closed.map(({ tab, thread }) => ({ project: tab.project, thread })),
-      ...Object.entries(keyed).map(([id, thread]) => ({ project: keyedProject(id), thread })),
-    ]
-    return releaseCheckpoints(named.map(({ project, thread }) => ({ project, commits: thread ? checkpointsOf(thread) : [] })))
+    return releaseCheckpoints(this.store.allThreads().map(({ project, thread }) => ({ project, commits: checkpointsOf(thread) })))
   }
 
   /**
@@ -92,8 +86,29 @@ export class Turns {
     if (!from) return
     const files = (await checkpointChanges(tab.project, from, to).catch(() => [])).map(({ patch: _patch, ...file }) => file)
     if (!files.length || !current()) return
-    this.store.updateThread(tabId, { turnChanges: { ...this.store.thread(tabId).turnChanges, [message]: files } })
+    const { turnChanges, turnEnded } = this.store.thread(tabId)
+    this.store.updateThread(tabId, { turnChanges: { ...turnChanges, [message]: files }, turnEnded: { ...turnEnded, [message]: Date.now() } })
     this.broadcast({ type: "session.event", tabId, event: { kind: "item", item: changesItem(message, files) } })
+  }
+
+  /**
+   * The files a tab's turns from `messages` on changed that another thread in its checkout also changed, in a
+   * turn that ended after `since`. A restore of the tab's files would undo that thread's change. A turn lists
+   * every change in the checkout while it ran, so a turn that ran beside the tab's lists the tab's changes too.
+   * Turns that ended before Comet kept when they ended are left out.
+   */
+  changedByOthers(tabId: string, messages: readonly string[], since: number): string[] {
+    const own = this.store.thread(tabId).turnChanges ?? {}
+    const ours = new Set(messages.flatMap((message) => (own[message] ?? []).map((file) => file.path)))
+    const theirs = new Set<string>()
+    for (const { tabId: other, thread } of this.store.threadsIn(this.store.projectOf(tabId))) {
+      if (other === tabId) continue
+      for (const [message, ended] of Object.entries(thread.turnEnded ?? {})) {
+        if (ended <= since) continue
+        for (const { path } of thread.turnChanges?.[message] ?? []) if (ours.has(path)) theirs.add(path)
+      }
+    }
+    return [...theirs]
   }
 
   /** A thread read back, with each turn's saved summary after its result. */

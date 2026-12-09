@@ -17,7 +17,7 @@ export function openWindow(hooks: WindowHooks) {
   const turns = new Turns(store, hooks.broadcast)
   const transcripts = new Transcripts(store, hooks.agents, turns, hooks.broadcast)
   const sessions = new Sessions(store, new Queue(store), turns, transcripts, hooks)
-  const threads = new Threads(store, sessions, transcripts, hooks)
+  const threads = new Threads(store, sessions, turns, transcripts, hooks)
   const terminals = new WindowTerminals(store, hooks.broadcast)
   const tabs = new Tabs(store, sessions, turns, transcripts, terminals, hooks)
   return {

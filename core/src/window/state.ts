@@ -30,6 +30,8 @@ export interface TabThread {
    * record them, so a restored thread reads its turns' summaries from here.
    */
   readonly turnChanges?: Readonly<Record<string, readonly ChangedFile[]>>
+  /** When each turn in `turnChanges` ended, in milliseconds since the epoch, so a rewind in another tab can tell what changed since its message. */
+  readonly turnEnded?: Readonly<Record<string, number>>
   /** The last context reading. A restored session is not live until its next message, so it cannot be asked. */
   readonly context?: ContextReading
   /** The branch the thread last ran on, so the tab can say when the checkout moved off it. */

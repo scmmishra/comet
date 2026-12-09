@@ -349,8 +349,13 @@ export class Sessions {
     if (live && !live.handoffs.answerQuestion(requestId, answers)) live.session.answerQuestion(requestId, answers)
   }
 
+  /** Whether a tab's agent runs a turn, or its session is starting. */
+  working(tabId: string): boolean {
+    return !!this.sessions.get(tabId)?.session.busy || this.starting.has(tabId)
+  }
+
   requireIdle(tabId: string, action: string) {
-    if (this.sessions.get(tabId)?.session.busy || this.starting.has(tabId)) throw new Error(`Stop ${this.agent(tabId).name} before you ${action}.`)
+    if (this.working(tabId)) throw new Error(`Stop ${this.agent(tabId).name} before you ${action}.`)
   }
 
   /** Restores the files a tab's agent changed with its tools from a message on. */

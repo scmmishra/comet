@@ -2494,6 +2494,48 @@ test("a rewind that restores files leaves alone what the checkpoints left out", 
   expect(index()).toBe(before)
 })
 
+/** Two tabs in one repo. Tab a's turn changes a.txt, then tab b's turn changes `bChanges`. Tab a's message u1 was sent at `sentAt`. */
+async function twoTabsChanged(bChanges: string, sentAt: number) {
+  const repo = gitRepo({ "a.txt": "one\n", "b.txt": "one\n" })
+  const opened = openWithAgents({ tabs: [tab("a", repo.dir), tab("b", repo.dir)], threads: {}, recent: [] })
+  const { window, claude } = opened
+  await send(window, "a", "Change a")
+  repo.write("a.txt", "two\n")
+  claude.sessions[0]!.finish()
+  await settled(window, "a")
+  await send(window, "b", "Change it too")
+  repo.write(bChanges, "three\n")
+  claude.sessions[1]!.finish()
+  await settled(window, "b")
+  claude.history = [{ type: "user", id: "u1", text: "Change a", at: sentAt }]
+  return opened
+}
+
+test("refuses to restore files that another tab in the checkout changed since the message, and still rewinds without them", async () => {
+  const { window, claude } = await twoTabsChanged("a.txt", 1)
+  const why = "Another tab in this checkout changed a.txt since this message. Restoring files would undo its work. Rewind without restoring files instead."
+  await expect(ask(window, { type: "thread.rewind", tabId: "a", messageId: "u1", restoreFiles: true })).rejects.toThrow(why)
+  expect(claude.calls).not.toContain("restore u1")
+  await ask(window, { type: "thread.rewind", tabId: "a", messageId: "u1", restoreFiles: false })
+  expect(claude.calls).toContain("rewind claude-session u1")
+})
+
+test("restores files when another tab in the checkout changed other files, or changed them before the message", async () => {
+  for (const [bChanges, sentAt] of [["b.txt", 1], ["a.txt", Date.now() + 60_000]] as const) {
+    const { window, claude } = await twoTabsChanged(bChanges, sentAt)
+    await ask(window, { type: "thread.rewind", tabId: "a", messageId: "u1", restoreFiles: true })
+    expect(claude.calls).toContain("restore u1")
+  }
+})
+
+test("refuses to restore files while another tab in the checkout works", async () => {
+  const { window, claude } = await twoTabsChanged("b.txt", 1)
+  await send(window, "b", "Keep going")
+  const why = "Another tab in this checkout is working. Restoring files could undo its work. Wait for it to finish, or rewind without restoring files."
+  await expect(ask(window, { type: "thread.rewind", tabId: "a", messageId: "u1", restoreFiles: true })).rejects.toThrow(why)
+  expect(claude.calls).not.toContain("restore u1")
+})
+
 test("Review says why the last turn has no changes to show when Git could not record it", async () => {
   const repo = gitRepo({ "a.txt": "one\n" })
   const { window, claude } = openWithAgents({ tabs: [tab("a", repo.dir)], threads: {}, recent: [] })

@@ -1,8 +1,8 @@
 import type { AgentId, CoreMessage, PluginLayout, TabInfo } from "@comet/protocol"
 import type { Send } from "../handlers"
 import { isProjectFolder, requireProjectFolder } from "../project-path"
-import { mainCheckout } from "../worktrees"
-import { keyedId, loadWindowState, saveWindowState, threadRef, windowStatePath, type Handoff, type TabThread, type WindowState } from "./state"
+import { checkoutRoot, mainCheckout, samePath } from "../worktrees"
+import { keyedId, keyedProject, loadWindowState, saveWindowState, threadRef, windowStatePath, type Handoff, type TabThread, type WindowState } from "./state"
 
 /** Enough recent folders to pick from. */
 const MAX_RECENT = 20
@@ -124,6 +124,22 @@ export class Store {
     if (!tab) return undefined
     const { sessionId, agent, handoff } = this.thread(tab.id)
     return { key, sessionId, agent, handoff }
+  }
+
+  /** Every thread the window keeps, with the folder it works in: each tab's, by the tab's id, then those of closed tabs and of plugins' keys that no tab shows. */
+  allThreads(): { readonly project: string; readonly tabId?: string; readonly thread: TabThread }[] {
+    const { tabs, closed, keyed } = this.state
+    return [
+      ...tabs.map((tab) => ({ project: tab.project, tabId: tab.id, thread: this.thread(tab.id) })),
+      ...closed.map(({ tab, thread }) => ({ project: tab.project, thread: thread ?? {} })),
+      ...Object.entries(keyed).map(([id, thread]) => ({ project: keyedProject(id), thread })),
+    ]
+  }
+
+  /** The threads of `allThreads` that work in the checkout `project` is in, in any folder of it. */
+  threadsIn(project: string) {
+    const root = checkoutRoot(project) ?? project
+    return this.allThreads().filter((kept) => samePath(checkoutRoot(kept.project) ?? kept.project, root))
   }
 
   /** Changes the thread a tab shows. */
