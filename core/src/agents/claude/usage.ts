@@ -40,7 +40,7 @@ export class Usage {
  * means no reading. skipBehaviors avoids a scan of local transcripts that only the /usage screen needs.
  */
 function probeUsage(dir: string): Promise<PlanUsage | undefined> {
-  return probe(dir, async (running) => usageFromResponse(await running.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true })))
+  return probe(dir, async (running) => usageFromResponse(await running.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true })), { skipConnectors: true })
 }
 
 /** The usage response's percentages are already 0–100. */

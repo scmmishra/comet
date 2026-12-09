@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { mcpOptions } from "./probe"
+import { connectorOptions, mcpOptions } from "./probe"
 import { tempFolder } from "../../test-support"
 
 test("keeps MCP servers out of a probe with strict MCP config, unless an administrator manages them", () => {
@@ -12,4 +12,9 @@ test("keeps MCP servers out of a probe with strict MCP config, unless an adminis
   writeFileSync(managed, "{}")
   expect(mcpOptions({}, managed)).toEqual({ mcpServers: {} })
   expect(mcpOptions({ loadMcp: true }, managed)).toEqual({})
+})
+
+test("turns off claude.ai's connectors only for a probe that skips them", () => {
+  expect(connectorOptions({ skipConnectors: true }).env?.ENABLE_CLAUDEAI_MCP_SERVERS).toBe("false")
+  expect(connectorOptions({})).toEqual({})
 })

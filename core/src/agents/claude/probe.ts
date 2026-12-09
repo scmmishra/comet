@@ -11,6 +11,8 @@ interface ProbeOptions {
   readonly thread?: string
   /** Starts the project's MCP servers, as a session would, to read or change them. Probes skip them otherwise. */
   readonly loadMcp?: boolean
+  /** Leaves out claude.ai's connectors, which load even with strict MCP config, for a probe that has no use for them. */
+  readonly skipConnectors?: boolean
 }
 
 /**
@@ -36,6 +38,7 @@ export async function probe<T>(dir: string, read: (running: Query) => Promise<T>
         persistSession: false,
         settings: { disableAllHooks: true },
         ...mcpOptions(options),
+        ...connectorOptions(options),
         ...(options.thread ? { resume: options.thread } : {}),
       },
     })
@@ -53,4 +56,9 @@ export async function probe<T>(dir: string, read: (running: Query) => Promise<T>
 export function mcpOptions(options: ProbeOptions, managedMcp = MANAGED_MCP): Pick<Options, "mcpServers" | "strictMcpConfig"> {
   if (options.loadMcp) return {}
   return existsSync(managedMcp) ? { mcpServers: {} } : { mcpServers: {}, strictMcpConfig: true }
+}
+
+/** Claude Code reads this variable at start, so it goes in the process's environment. After T3 Code. */
+export function connectorOptions(options: ProbeOptions): Pick<Options, "env"> {
+  return options.skipConnectors ? { env: { ...process.env, ENABLE_CLAUDEAI_MCP_SERVERS: "false" } } : {}
 }
