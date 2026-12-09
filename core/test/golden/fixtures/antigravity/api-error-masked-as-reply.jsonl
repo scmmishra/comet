@@ -1,0 +1,3 @@
+{"watchPrompt":{"message":"Antigravity quota exceeded.","repeatsText":"Quota reached (429)"}}
+{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Quota reached (429)"}}}
+{"action":"endTurn","stopReason":"end_turn"}

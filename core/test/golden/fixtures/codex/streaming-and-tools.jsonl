@@ -1,0 +1,13 @@
+{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"turn-1","items":[],"itemsView":"full","status":"inProgress","error":null,"startedAt":100,"completedAt":null,"durationMs":null}}}
+{"method":"item/started","params":{"threadId":"t1","turnId":"turn-1","item":{"type":"reasoning","id":"rsn-1","summary":["Plan the fix"],"content":[]}}}
+{"method":"item/completed","params":{"threadId":"t1","turnId":"turn-1","item":{"type":"reasoning","id":"rsn-1","summary":["Plan the fix"],"content":[]}}}
+{"method":"item/started","params":{"threadId":"t1","turnId":"turn-1","item":{"type":"commandExecution","id":"cmd-1","command":"git status","cwd":"/repo","processId":null,"status":"inProgress","aggregatedOutput":null,"exitCode":null}}}
+{"method":"item/completed","params":{"threadId":"t1","turnId":"turn-1","item":{"type":"commandExecution","id":"cmd-1","command":"git status","cwd":"/repo","processId":null,"status":"completed","aggregatedOutput":"nothing to commit","exitCode":0}}}
+{"method":"item/started","params":{"threadId":"t1","turnId":"turn-1","item":{"type":"fileChange","id":"fc-1","changes":[{"path":"/repo/src/app.ts","kind":{"type":"update"},"diff":"--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1 @@\n-old\n+new\n"}],"status":"completed"}}}
+{"method":"item/completed","params":{"threadId":"t1","turnId":"turn-1","item":{"type":"fileChange","id":"fc-1","changes":[{"path":"/repo/src/app.ts","kind":{"type":"update"},"diff":"--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1 @@\n-old\n+new\n"}],"status":"completed"}}}
+{"method":"item/started","params":{"threadId":"t1","turnId":"turn-1","item":{"type":"agentMessage","id":"msg-1","text":"","phase":"final_answer"}}}
+{"method":"item/agentMessage/delta","params":{"threadId":"t1","turnId":"turn-1","itemId":"msg-1","delta":"Done "}}
+{"method":"item/agentMessage/delta","params":{"threadId":"t1","turnId":"turn-1","itemId":"msg-1","delta":"updating."}}
+{"method":"item/completed","params":{"threadId":"t1","turnId":"turn-1","item":{"type":"agentMessage","id":"msg-1","text":"Done updating.","phase":"final_answer","completedAtMs":1700000001000}}}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"t1","turnId":"turn-1","tokenUsage":{"total":{"totalTokens":2000,"inputTokens":1200,"cachedInputTokens":0,"outputTokens":800,"reasoningOutputTokens":100},"last":{"totalTokens":2000,"inputTokens":1200,"cachedInputTokens":0,"outputTokens":800,"reasoningOutputTokens":100},"modelContextWindow":200000}}}
+{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"turn-1","items":[],"itemsView":"full","status":"completed","error":null,"startedAt":100,"completedAt":101,"durationMs":35}}}
