@@ -9,8 +9,11 @@ import { cometHome } from "../data-files"
 import { bundlePlugin } from "./bundle"
 import { checkPlugin, readManifest } from "./manifest"
 import { pluginSettingValues } from "./settings"
-import { pluginProjects, pluginsOn } from "./config"
+import { enabledPlugins, pluginProjects, pluginsOn } from "./config"
 import type { PluginRun, RunOptions } from "./runs"
+
+export const WORKER_START_TIMEOUT_MS = 15_000
+export const WORKER_SHOW_TIMEOUT_MS = 10_000
 
 type Send = (message: CoreMessage) => void
 
@@ -36,15 +39,19 @@ interface PluginHooks {
   readonly closePanel: (tabId: string, id: string) => void
   /** A running plugin stopped. The tabs that showed its views lay out again without it. */
   readonly stopped: (plugin: string) => void
+  readonly startTimeoutMs?: number
+  readonly showTimeoutMs?: number
 }
 
 interface Running {
   readonly worker: Worker
   readonly offers: Offers
   /** `show` asks waiting for the plugin's answer, by sequence number. */
-  readonly showing: Map<number, { readonly resolve: (views: readonly ViewResult[]) => void; readonly reject: (error: Error) => void }>
+  readonly showing: Map<number, { readonly resolve: (views: readonly ViewResult[]) => void; readonly reject: (error: Error) => void; readonly timer: ReturnType<typeof setTimeout> }>
   /** The runs the plugin started that have not ended, by the id the plugin gave each. */
   readonly runs: Map<number, { readonly tabId: string; readonly run: PluginRun }>
+  /** Set before Comet terminates the worker intentionally, so a close event is not treated as an unexpected crash. */
+  stopped: boolean
 }
 
 /** What the plugins on in a project offer, by kind, each under its full id, `<plugin>.<name>`. */
@@ -73,6 +80,8 @@ export class Plugins {
   private seq = 0
   /** Counts reloads. A worker from before the last reload is ignored while it shuts down. */
   private generation = 0
+  /** Counts per-plugin disable transitions so disabled in-flight boots never outlive `plugins.json` updates. */
+  private readonly pluginGeneration = new Map<string, number>()
 
   constructor(private readonly hooks: PluginHooks) {}
 
@@ -112,13 +121,17 @@ export class Plugins {
       const { plugin } = splitContributionId(view.key)
       byPlugin.set(plugin, [...(byPlugin.get(plugin) ?? []), view])
     }
+    const timeoutMs = this.hooks.showTimeoutMs ?? WORKER_SHOW_TIMEOUT_MS
     const answers = await Promise.all(
       [...this.running.keys()].map(async (plugin) => {
         const running = await this.running.get(plugin)!.catch(() => undefined)
         if (!running) return []
         const seq = ++this.seq
         const { promise, resolve, reject } = Promise.withResolvers<readonly ViewResult[]>()
-        running.showing.set(seq, { resolve, reject })
+        const timer = setTimeout(() => {
+          if (running.showing.delete(seq)) reject(new Error(`The ${plugin} plugin took too long to draw its views.`))
+        }, timeoutMs)
+        running.showing.set(seq, { resolve, reject, timer })
         const thread = ownKey(plugin, threadKey)
         this.post(running, { type: "show", seq, tabId, project, views: byPlugin.get(plugin) ?? [], open, ...(thread ? { thread } : {}) })
         return promise.catch((error: Error) => (byPlugin.get(plugin) ?? []).map((view) => ({ key: view.key, error: error.message })))
@@ -213,10 +226,21 @@ export class Plugins {
   }
 
   stop() {
-    this.each((found) => {
-      closeRuns(found)
-      found.worker.terminate()
-    })
+    this.each((found) => stopRunning(found, "resolve-empty"))
+  }
+
+  /** Stops workers for plugins no longer enabled in `plugins.json`, leaving enabled workers running. */
+  configChanged() {
+    const active = enabledPlugins()
+    this.failed.clear()
+    for (const [plugin, running] of [...this.running]) {
+      if (active.has(plugin)) continue
+      this.pluginGeneration.set(plugin, (this.pluginGeneration.get(plugin) ?? 0) + 1)
+      this.running.delete(plugin)
+      this.visibleSent.delete(plugin)
+      this.hooks.broadcast({ type: "plugin.ops", plugin, ops: [], reset: true })
+      void running.then((found) => stopRunning(found, "resolve-empty"), () => undefined)
+    }
   }
 
   /** Does something with every plugin that runs. One that failed to start has nothing to hear. */
@@ -236,12 +260,8 @@ export class Plugins {
     this.visibleSent.clear()
     for (const [plugin, running] of stopping) {
       this.hooks.broadcast({ type: "plugin.ops", plugin, ops: [], reset: true })
-      void running.then((found) => {
-        // The tabs lay out again with the new worker, so what waited on the old one draws nothing.
-        for (const waiting of found.showing.values()) waiting.resolve([])
-        closeRuns(found)
-        found.worker.terminate()
-      }, () => undefined)
+      // The tabs lay out again with the new worker, so what waited on the old one draws nothing.
+      void running.then((found) => stopRunning(found, "resolve-empty"), () => undefined)
     }
   }
 
@@ -285,35 +305,56 @@ export class Plugins {
     // a CLI in ~/.local/bin. A copy, not a shared one, keeps a plugin's changes out of the agents' sessions.
     const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined))
     const generation = this.generation
+    const pluginGen = this.pluginGeneration.get(plugin) ?? 0
+    const startTimeoutMs = this.hooks.startTimeoutMs ?? WORKER_START_TIMEOUT_MS
     const worker = new Worker(await bundlePlugin(plugin, entry), { env })
-    // Setup waits for this, so it can read the plugin's settings.
-    worker.postMessage({ type: "init", settings: pluginSettingValues(plugin, settings) } satisfies ToPlugin)
-    const stale = () => generation !== this.generation
+    const stale = () => generation !== this.generation || pluginGen !== (this.pluginGeneration.get(plugin) ?? 0)
     return new Promise<Running>((resolve, reject) => {
+      let settled = false
       let running: Running | undefined
-      worker.onmessage = (event: MessageEvent<FromPlugin>) => {
-        const message = event.data
-        if (stale() && message.type !== "ready" && message.type !== "failed") return
-        if (message.type === "ready") {
-          running = { worker, offers: message.offers, showing: new Map(), runs: new Map() }
-          resolve(running)
-        } else if (message.type === "failed") {
-          worker.terminate()
-          reject(new Error(message.message))
-        } else if (running) this.receive(plugin, running, message)
-      }
-      worker.onerror = (event) => {
+      const startTimer = setTimeout(() => failStart(new Error(`The ${plugin} plugin took too long to start.`)), startTimeoutMs)
+      const failStart = (error: Error) => {
+        if (settled) return
+        settled = true
+        clearTimeout(startTimer)
         worker.terminate()
-        if (!running) return reject(new Error(event.message))
-        if (stale()) return
-        const error = new Error(event.message)
-        for (const waiting of running.showing.values()) waiting.reject(error)
-        closeRuns(running)
+        reject(error)
+      }
+      const crash = (error: Error) => {
+        if (!running || running.stopped || stale()) return
+        stopRunning(running, error)
         this.fail(plugin, error, "stopped")
         // The app's copy of a stopped plugin's nodes draws nothing anyone can use.
         this.hooks.broadcast({ type: "plugin.ops", plugin, ops: [], reset: true })
         this.hooks.stopped(plugin)
       }
+      worker.onmessage = (event: MessageEvent<FromPlugin>) => {
+        const message = event.data
+        if (stale()) {
+          if (!settled) failStart(new Error("The plugin was reloaded before it started."))
+          return
+        }
+        if (message.type === "ready") {
+          if (settled) return
+          settled = true
+          clearTimeout(startTimer)
+          running = { worker, offers: message.offers, showing: new Map(), runs: new Map(), stopped: false }
+          resolve(running)
+        } else if (message.type === "failed") {
+          failStart(new Error(message.message))
+        } else if (running) this.receive(plugin, running, message)
+      }
+      worker.onerror = (event) => {
+        const error = new Error(event.message)
+        if (!settled) return failStart(error)
+        crash(error)
+      }
+      worker.addEventListener("close", () => {
+        if (!settled) return failStart(new Error(`The ${plugin} plugin exited before it was ready.`))
+        crash(new Error(`The ${plugin} plugin exited unexpectedly.`))
+      })
+      // Setup waits for this, so it can read the plugin's settings.
+      worker.postMessage({ type: "init", settings: pluginSettingValues(plugin, settings) } satisfies ToPlugin)
     })
   }
 
@@ -321,8 +362,12 @@ export class Plugins {
     if (message.type === "ops") this.hooks.broadcast({ type: "plugin.ops", plugin, ops: message.ops })
     else if (message.type === "snapshot") this.hooks.broadcast({ type: "plugin.ops", plugin, ops: message.ops, reset: true })
     else if (message.type === "shown") {
-      running.showing.get(message.seq)?.resolve(message.views)
-      running.showing.delete(message.seq)
+      const waiting = running.showing.get(message.seq)
+      if (waiting) {
+        clearTimeout(waiting.timer)
+        running.showing.delete(message.seq)
+        waiting.resolve(message.views)
+      }
     } else if (message.type === "thread") {
       const { tabId, key, title, prompt } = message
       // A thread key belongs to its plugin, so two plugins in one project never share a thread.
@@ -356,6 +401,19 @@ export class Plugins {
   private post(running: Running, message: ToPlugin) {
     running.worker.postMessage(message)
   }
+}
+
+function stopRunning(running: Running, resolution: "resolve-empty" | Error) {
+  if (running.stopped) return
+  running.stopped = true
+  for (const waiting of running.showing.values()) {
+    clearTimeout(waiting.timer)
+    if (resolution === "resolve-empty") waiting.resolve([])
+    else waiting.reject(resolution)
+  }
+  running.showing.clear()
+  closeRuns(running)
+  running.worker.terminate()
 }
 
 /** Ends a stopping plugin's runs at once. */

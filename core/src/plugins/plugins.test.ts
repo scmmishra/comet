@@ -452,3 +452,71 @@ export default definePlugin((comet) => {
   expect(errors().find((error) => error.includes("loose plugin"))).toContain("Plugin views are named <plugin>.<name>, not notes.")
   plugins.stop()
 }, 20_000)
+
+test("fails a plugin worker that exceeds startup timeout", async () => {
+  installPlugin("slowboot", `
+setInterval(() => {}, 1000)
+await new Promise(() => {})
+export default {}
+`)
+  turnOn({ everywhere: ["slowboot"] })
+  const { plugins, project, errors } = harness({ startTimeoutMs: 100 })
+  expect((await plugins.offers(project)).panels).toEqual([])
+  await until(() => errors().some((error) => error.includes("took too long to start")))
+  plugins.stop()
+}, 20_000)
+
+test("times out a slow plugin show call without hanging the layout", async () => {
+  installPlugin("slowshow", `
+import { definePlugin } from "@comet/plugin"
+export default definePlugin((comet) => {
+  comet.card("slow", { title: "Slow", view: () => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 350); return null } })
+})
+`)
+  turnOn({ everywhere: ["slowshow"] })
+  const { plugins, layouts, layout, errors } = harness({ showTimeoutMs: 80 })
+  await layouts.send("tab-1")
+  expect(layout("tab-1")!.cards).toEqual([])
+  expect(errors().some((error) => error.includes("took too long to draw its views"))).toBe(true)
+  plugins.stop()
+}, 20_000)
+
+test("cleans up when a plugin worker exits silently", async () => {
+  installPlugin("silentexit", `
+import { definePlugin, Button } from "@comet/plugin"
+export default definePlugin((comet) => {
+  comet.card("status", { title: "Status", view: () => <Button label="Bye" onClick={() => setTimeout(() => self.close(), 10)} /> })
+})
+`)
+  turnOn({ everywhere: ["silentexit"] })
+  const { plugins, layouts, layout, nodes, handler, errors } = harness()
+  await layouts.send("tab-1")
+  expect(layout("tab-1")!.cards.map((card) => card.id)).toEqual(["silentexit.status"])
+  await until(() => handler("silentexit", "button", "onClick") !== undefined)
+
+  await plugins.event("silentexit", handler("silentexit", "button", "onClick")!, [])
+  await until(() => layout("tab-1")!.cards.length === 0)
+  expect(Object.keys(nodes.silentexit ?? {})).toEqual([])
+  expect(errors().some((error) => error.includes("silentexit plugin stopped"))).toBe(true)
+  plugins.stop()
+}, 20_000)
+
+test("configChanged stops only disabled plugins and keeps enabled workers alive", async () => {
+  installPlugin("counter", COUNTER)
+  installPlugin("inbox", INBOX)
+  turnOn({ everywhere: ["counter", "inbox"] })
+  const { plugins, layouts, layout, textOf, handler, configChanged } = harness()
+  await layouts.openPanel("tab-1", "counter.main")
+  const view = layout("tab-1")!.panels[0]!
+  await until(() => textOf("counter", view.root).startsWith("Count 0"))
+
+  await plugins.event("counter", handler("counter", "button", "onClick")!, [])
+  await until(() => textOf("counter", view.root).startsWith("Count 1"))
+
+  // Turn off inbox only; counter must keep its live in-memory Count 1 without restarting its worker.
+  turnOn({ everywhere: ["counter"] })
+  await configChanged()
+  expect(layout("tab-1")!.cards).toEqual([])
+  expect(textOf("counter", layout("tab-1")!.panels[0]!.root)).toBe("Count 1")
+  plugins.stop()
+}, 20_000)

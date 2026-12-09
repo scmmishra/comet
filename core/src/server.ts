@@ -73,7 +73,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
   const { plugins, layouts } = ui
   const manager = pluginManager(broadcast)
   // A plugin installed or removed while Comet runs, such as with `comet plugin`, takes effect at once.
-  const stopWatching = watchInstalls(() => void ui.reload().catch(report))
+  const stopWatching = watchInstalls((reason) => void (reason === "config" ? ui.configChanged() : ui.reload()).catch(report))
   // A changed setting reaches the running plugin, which redraws what depends on it, without a reload.
   const stopWatchingSettings = watchSettings((plugin) => void plugins.settingsChanged(plugin).catch(report))
   const commands = new CommandsByFolder((dir, list) => broadcast(project(dir, "commands", list)))
