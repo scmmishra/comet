@@ -1,6 +1,8 @@
 # Changelog
 
-All notable changes to Comet are listed here. Changes go under `## Unreleased
+All notable changes to Comet are listed here. Changes go under `## Unreleased` until they ship. The release workflow publishes the section for the version in `native/Cargo.toml` as that release's notes.
+
+## 0.5.0
 
 ### New
 
