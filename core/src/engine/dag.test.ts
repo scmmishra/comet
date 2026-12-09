@@ -50,8 +50,9 @@ test("leaf utilities have no relative imports", () => {
   expect(violations).toEqual([])
 })
 
-test("legacy core/src/agents directory has been completely removed", () => {
+test("legacy core/src/agents and core/src/window directories have been removed", () => {
   expect(existsSync(join(CORE_SRC, "agents"))).toBe(false)
+  expect(existsSync(join(CORE_SRC, "window"))).toBe(false)
 })
 
 test("core/src/platform imports only sibling modules and leaf utilities", () => {
@@ -91,15 +92,36 @@ test("core/src/drivers depend strictly on platform, Engine SPI/primitives, and o
   expect(violations).toEqual([])
 })
 
-test("core/src/engine never depends on window, plugins, server, or cli", () => {
+test("core/src/engine never depends on desktop, window, plugins, server, cli, or clients", () => {
   const engineDir = join(CORE_SRC, "engine")
-  const forbidden = new Set(["window", "plugins", "server", "cli"])
+  const forbidden = new Set(["desktop", "window", "plugins", "server", "cli", "clients"])
   const violations: string[] = []
   for (const file of walkTs(engineDir)) {
     for (const spec of relativeImports(file)) {
       const rel = relative(CORE_SRC, resolve(dirname(file), spec)).replace(/\.ts$/, "")
       const top = rel.split(sep)[0] ?? ""
       if (forbidden.has(top)) violations.push(`${relative(CORE_SRC, file)} -> ${spec} (${rel})`)
+    }
+  }
+  expect(violations).toEqual([])
+})
+
+test("core/src/desktop non-test modules never import drivers directly, and clients.ts stays UI-agnostic", () => {
+  const desktopDir = join(CORE_SRC, "desktop")
+  const violations: string[] = []
+  for (const file of walkTs(desktopDir)) {
+    if (isTestFile(file)) continue
+    for (const spec of relativeImports(file)) {
+      const rel = relative(CORE_SRC, resolve(dirname(file), spec)).replace(/\.ts$/, "")
+      if (rel.startsWith(`drivers${sep}`) || rel === "drivers") {
+        violations.push(`${relative(CORE_SRC, file)} -> ${spec} (${rel})`)
+      }
+    }
+  }
+  for (const spec of relativeImports(join(CORE_SRC, "clients.ts"))) {
+    const rel = relative(CORE_SRC, resolve(CORE_SRC, spec)).replace(/\.ts$/, "")
+    if (rel === "desktop" || rel.startsWith(`desktop${sep}`) || rel === "thread-rows") {
+      violations.push(`clients.ts -> ${spec} (${rel})`)
     }
   }
   expect(violations).toEqual([])

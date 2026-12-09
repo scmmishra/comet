@@ -41,10 +41,10 @@ export class Layouts {
   ) {}
 
   /**
-   * Has the plugins draw what a tab shows, and sends it. A sidebar or panel that cannot be drawn is
-   * closed, and a card is left out of the tab. The user is told why.
+   * Has the plugins draw what a tab shows, and sends the layout to `target` (defaults to broadcast).
+   * A sidebar or panel that cannot be drawn is closed, and a card is left out of the tab. The user is told why.
    */
-  async send(tabId: string) {
+  async send(tabId: string, target: (message: CoreMessage) => void = this.broadcast) {
     const project = this.store.projectOf(tabId)
     const send = (this.sends.get(tabId) ?? 0) + 1
     this.sends.set(tabId, send)
@@ -94,7 +94,7 @@ export class Layouts {
       })
     }
     this.shown.set(tabId, layout)
-    this.broadcast({ type: "layout", tabId, layout })
+    target({ type: "layout", tabId, layout })
     this.sendVisible()
   }
 

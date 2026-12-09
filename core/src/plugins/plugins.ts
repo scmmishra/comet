@@ -50,6 +50,8 @@ interface Running {
   readonly showing: Map<number, { readonly resolve: (views: readonly ViewResult[]) => void; readonly reject: (error: Error) => void; readonly timer: ReturnType<typeof setTimeout> }>
   /** The runs the plugin started that have not ended, by the id the plugin gave each. */
   readonly runs: Map<number, { readonly tabId: string; readonly run: PluginRun }>
+  /** Unicast reply targets queued in FIFO order for `snapshot` requests on this worker. */
+  readonly snapshotReplies: Send[]
   /** Set before Comet terminates the worker intentionally, so a close event is not treated as an unexpected crash. */
   stopped: boolean
 }
@@ -220,9 +222,12 @@ export class Plugins {
     })
   }
 
-  /** Sends every running plugin's whole UI again, for a client that just connected. */
-  resend() {
-    this.each((found) => this.post(found, { type: "snapshot" }))
+  /** Sends every running plugin's whole UI snapshot again (unicast to `target` when supplied). */
+  resend(target: Send = this.hooks.broadcast) {
+    this.each((found) => {
+      found.snapshotReplies.push(target)
+      this.post(found, { type: "snapshot" })
+    })
   }
 
   stop() {
@@ -338,7 +343,7 @@ export class Plugins {
           if (settled) return
           settled = true
           clearTimeout(startTimer)
-          running = { worker, offers: message.offers, showing: new Map(), runs: new Map(), stopped: false }
+          running = { worker, offers: message.offers, showing: new Map(), runs: new Map(), snapshotReplies: [], stopped: false }
           resolve(running)
         } else if (message.type === "failed") {
           failStart(new Error(message.message))
@@ -360,7 +365,7 @@ export class Plugins {
 
   private receive(plugin: string, running: Running, message: FromPlugin) {
     if (message.type === "ops") this.hooks.broadcast({ type: "plugin.ops", plugin, ops: message.ops })
-    else if (message.type === "snapshot") this.hooks.broadcast({ type: "plugin.ops", plugin, ops: message.ops, reset: true })
+    else if (message.type === "snapshot") (running.snapshotReplies.shift() ?? this.hooks.broadcast)({ type: "plugin.ops", plugin, ops: message.ops, reset: true })
     else if (message.type === "shown") {
       const waiting = running.showing.get(message.seq)
       if (waiting) {

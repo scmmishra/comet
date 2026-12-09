@@ -14,10 +14,11 @@ type WindowHooks = StoreHooks &
     readonly loopStore?: LoopStore
   }
 
-export type Window = ReturnType<typeof openWindow>
+export type Window = ReturnType<typeof openDesktop>
+export type Desktop = Window
 
-/** The window: its tabs, the thread and the terminals of each, and the messages about them. */
-export function openWindow(hooks: WindowHooks) {
+/** The desktop window: its tabs, the thread and the terminals of each, and the messages about them. */
+export function openDesktop(hooks: WindowHooks) {
   const loopStore = hooks.loopStore ?? hooks.agents.store ?? new LoopStore(":memory:")
   const ownsLoopStore = !hooks.loopStore && !hooks.agents.store
   const store = new Store({ ...hooks, blobs: loopStore.blobs })
@@ -42,3 +43,5 @@ export function openWindow(hooks: WindowHooks) {
     },
   }
 }
+
+export const openWindow = openDesktop

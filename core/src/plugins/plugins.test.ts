@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { panelInstanceId } from "@comet/protocol"
+import { panelInstanceId, type CoreMessage } from "@comet/protocol"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, until, useTempHome } from "../test-support"
@@ -150,6 +150,10 @@ test("keeps text in order when the values inside it change, in the app's copy an
   await until(() => textOf("label", root) !== "")
   expect(nodes.label[9999]).toBeUndefined()
   expect(textOf("label", root)).toBe("#1002 · pending · sample")
+  const unicast: CoreMessage[] = []
+  plugins.resend((message) => void unicast.push(message))
+  await until(() => unicast.some((message) => message.type === "plugin.ops" && message.reset))
+  expect(unicast.every((message) => message.type === "plugin.ops" && message.reset)).toBe(true)
   plugins.stop()
 }, 20_000)
 

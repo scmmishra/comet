@@ -1,13 +1,10 @@
 import { type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
-import { Agents } from "./engine/registry"
-import { LoopStore } from "./engine/store"
+import { createEngine } from "./engine"
 import { discoverCommands } from "./command-sources"
 import { CommandsByFolder } from "./commands"
-import { Delegations } from "./delegate/delegations"
-import { Clients } from "./clients"
+import { DesktopClients } from "./desktop/clients"
+import { openDesktop } from "./desktop"
 import { errorMessage } from "./errors"
-import { McpGateway } from "./engine/mcp/gateway"
-import { SkillsRegistry } from "./engine/skills/registry"
 import { findNamedFile, openableFile, openInEditor, readForView } from "./files"
 import { dispatch, type Handlers, type Send } from "./handlers"
 import { startPlugins } from "./plugins"
@@ -21,8 +18,6 @@ import { isProjectFolder, requireProjectFolder } from "./project-path"
 import { loadSettings, saveSettings, updateSettings } from "./settings"
 import { sendSpace } from "./space"
 import { serveMcp } from "./tools/mcp"
-import { ToolSessions } from "./tools/sessions"
-import { openWindow } from "./window"
 import { listWorktrees } from "./worktrees"
 
 /** Where agents reach Comet's own tools, over MCP. */
@@ -45,49 +40,51 @@ export interface CoreServer {
  * tabs work in.
  */
 export function startCore({ token }: { readonly token: string }): CoreServer {
-  const clients = new Clients()
+  const clients = new DesktopClients()
   const broadcast = clients.broadcast
   const project = <K extends ProjectPart>(dir: string, part: K, value: ProjectParts[K]) => ({ type: "project", project: dir, part, value }) as CoreMessage
 
   let settings = loadSettings()
-  const loopStore = new LoopStore()
-  loopStore.importLegacyAntigravityThreads()
-  void loopStore.sweepBlobs().catch(() => undefined)
-  const agents = new Agents(broadcast, { compactIdle: () => settings.threads.compactIdle }, undefined, { store: loopStore })
-  const mcpGateway = new McpGateway({ autoImport: !process.env.COMET_HOME })
-  const skills = new SkillsRegistry({ discoverLegacy: !process.env.COMET_HOME })
   const report = (error: unknown) => broadcast({ type: "error", message: errorMessage(error) })
-  // An agent reaches Comet's tools at the server's own port, which is known once it listens.
-  let toolsUrl = ""
-  const tools = new ToolSessions(() => toolsUrl)
-  const window = openWindow({
+  const engine = createEngine(broadcast, { compactIdle: () => settings.threads.compactIdle })
+  const { agents, mcp: mcpGateway, skills, delegations, tools, store: loopStore } = engine
+  const commands = new CommandsByFolder((dir, list) => broadcast(project(dir, "commands", list)))
+  let ui: ReturnType<typeof startPlugins> | undefined
+  let readProject: <K extends ProjectPart>(dir: string, part: K, reply: Send) => unknown = () => undefined
+
+  const desktop = openDesktop({
     broadcast,
     agents,
     loopStore,
-    delegations: new Delegations(agents),
+    delegations,
     tools,
     mcpGateway,
     skills,
     tabClosed: (tabId) => {
       clients.forget(tabId)
-      ui.dropTab(tabId)
+      ui?.dropTab(tabId)
     },
     worktreeGoing: (root) => {
       commands.stopInside(root)
     },
-    turnEnded: (tabId, threadKey, outcome) => plugins.turnEnded(tabId, threadKey, outcome),
-    tabsChanged: () => layouts.sendVisible(),
-    stale: (dir, part) => void Promise.resolve(read(dir, part, broadcast)).catch(report),
-    threadShown: (tabId, threadKey) => plugins.threadShown(tabId, threadKey),
+    turnEnded: (tabId, threadKey, outcome) => ui?.plugins.turnEnded(tabId, threadKey, outcome),
+    tabsChanged: () => ui?.layouts.sendVisible(),
+    stale: (dir, part) => void Promise.resolve(readProject(dir, part, broadcast)).catch(report),
+    threadShown: (tabId, threadKey) => ui?.plugins.threadShown(tabId, threadKey),
   })
-  const ui = startPlugins({ broadcast, openThread: (tabId, thread) => void window.sessions.openKey(tabId, thread).catch(report), run: (tabId, prompt, options) => runForPlugin(agents, window.store.tab(tabId), prompt, options), store: window.store, report })
+  ui = startPlugins({
+    broadcast,
+    openThread: (tabId, thread) => void desktop.sessions.openKey(tabId, thread).catch(report),
+    run: (tabId, prompt, options) => runForPlugin(agents, desktop.store.tab(tabId), prompt, options),
+    store: desktop.store,
+    report,
+  })
   const { plugins, layouts } = ui
   const manager = pluginManager(broadcast)
   // A plugin installed or removed while Comet runs, such as with `comet plugin`, takes effect at once.
   const stopWatching = watchInstalls((reason) => void (reason === "config" ? ui.configChanged() : ui.reload()).catch(report))
   // A changed setting reaches the running plugin, which redraws what depends on it, without a reload.
   const stopWatchingSettings = watchSettings((plugin) => void plugins.settingsChanged(plugin).catch(report))
-  const commands = new CommandsByFolder((dir, list) => broadcast(project(dir, "commands", list)))
 
   const requireFile = (dir: string, path: string) => {
     const file = openableFile(dir, path)
@@ -99,16 +96,17 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     space: (dir, reply) => sendSpace(dir, reply),
     commands: (dir, reply) => reply(commands.of(dir).list()),
     commandSources: (dir, reply) => discoverCommands(dir, new Set(commands.of(dir).list().map((command) => command.command))).then(reply),
-    threads: (dir, reply) => sendThreads(dir, () => window.threads.list(dir), reply),
+    threads: (dir, reply) => sendThreads(dir, () => desktop.threads.list(dir), reply),
     worktrees: (dir, reply) => listWorktrees(dir).then(reply),
     icons: (dir, reply) => findIconFiles(dir).then(reply),
     skills: (dir, reply) => skills.listByAgent(dir, agents.all().map((agent) => agent.id)).then(reply),
     plugins: (dir, reply) => plugins.contributions(dir).then(reply),
   }
   const read = <K extends ProjectPart>(dir: string, part: K, reply: Send) => readers[part](dir, (value) => reply(project(dir, part, value)))
+  readProject = read
 
   const handlers: Handlers<ClientMessage["type"]> = {
-    ...window.handlers,
+    ...desktop.handlers,
     "settings.update": (message) => {
       settings = updateSettings(settings, message.change)
       saveSettings(settings)
@@ -133,11 +131,11 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     "window.focus": (message) => layouts.windowFocus(message.focused),
     "files.search": async (message, reply) => reply({ type: "files.found", project: message.project, query: message.query, paths: await searchFiles(message.project, message.query) }),
     "setups.get": async (message, reply) => reply({ type: "setups", setups: await plugins.setups(message.project) }),
-    "layout.get": (message) => layouts.send(message.tabId),
+    "layout.get": (message, reply) => layouts.send(message.tabId, reply),
     "panel.open": (message) => layouts.openPanel(message.tabId, message.panel, message.params),
     "panel.close": (message) => layouts.closePanel(message.tabId, message.id),
     "setup.open": (message) => layouts.openSetup(message.tabId, message.setup),
-    "plugin.command": (message) => plugins.command(message.tabId, window.store.projectOf(message.tabId), message.command, message.input),
+    "plugin.command": (message) => plugins.command(message.tabId, desktop.store.projectOf(message.tabId), message.command, message.input),
     "plugin.event": (message) => plugins.event(message.plugin, message.handler, message.args),
     "plugins.reload": () => ui.reload(),
     "plugins.get": (_, reply) => manager.list(reply),
@@ -186,8 +184,8 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
         clients.add(ws)
         const reply = clients.replyTo(ws)
         reply({ type: "settings", settings })
-        plugins.resend()
-        void window.tabs.greet(reply)
+        plugins.resend(reply)
+        void desktop.tabs.greet(reply)
       },
       close(ws) {
         clients.remove(ws)
@@ -205,16 +203,13 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     },
   })
 
-  toolsUrl = `http://127.0.0.1:${server.port}${MCP_PATH}`
+  engine.setToolsUrl(`http://127.0.0.1:${server.port}${MCP_PATH}`)
 
   return {
     port: server.port!,
     stop() {
-      window.stop()
-      agents.close()
-      loopStore.close()
-      mcpGateway.close()
-      skills.close()
+      desktop.stop()
+      engine.close()
       stopWatching()
       stopWatchingSettings()
       plugins.stop()
