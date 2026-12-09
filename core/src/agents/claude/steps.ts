@@ -47,7 +47,11 @@ function label(step: BareTool): string {
     case "WebFetch":
       return `Fetched ${target}`
     case "TodoWrite":
+    case "TaskCreate":
+    case "TaskUpdate":
       return PLAN_UPDATED
+    case "TaskList":
+      return "Read the plan"
     case EXIT_PLAN_MODE:
       return "Proposed a plan"
     case ASK_USER_QUESTION:

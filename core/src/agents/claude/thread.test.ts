@@ -566,3 +566,48 @@ test("shows a proposed plan as its step's output, whatever Claude Code answered"
   mapper.map(sdk({ type: "assistant", uuid: "a2", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id: "t2", name: "ExitPlanMode", input: { plan } }] } }))
   expect(result("t2", "The user declined this tool call.", true)[0]).toMatchObject({ item: { label: "Proposed a plan", result: { output: plan, isError: true } } })
 })
+
+const call = (mapper: ThreadMapper, id: string, name: string, input: object) => mapper.map(sdk({ type: "assistant", uuid: `a-${id}`, parent_tool_use_id: null, message: { content: [{ type: "tool_use", id, name, input }] } }))
+/** A tool's result, with the structured result Claude Code adds to a live message when there is one. */
+const answer = (mapper: ThreadMapper, id: string, content: string, structured?: object, isError = false) => {
+  const events = mapper.map(sdk({ type: "user", uuid: `u-${id}`, parent_tool_use_id: null, ...(structured ? { tool_use_result: structured } : {}), message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error: isError }] } }))
+  return events[0]?.kind === "item" && events[0].item.type === "tool" ? { label: events[0].item.label, summary: events[0].item.summary, output: events[0].item.result?.output } : undefined
+}
+
+test("shows Claude's todo list with each item's status, as Codex's plan reads", () => {
+  const mapper = new ThreadMapper(DIR)
+  const todos = [
+    { content: "Read the parser", status: "completed", activeForm: "Reading the parser" },
+    { content: "Fix it", status: "in_progress", activeForm: "Fixing it" },
+    { content: "Test it", status: "pending", activeForm: "Testing it" },
+  ]
+  call(mapper, "t1", "TodoWrite", { todos })
+  expect(answer(mapper, "t1", "Todos have been modified successfully.")).toEqual({ label: "Updated the plan", summary: "Fix it", output: "[x] Read the parser\n[>] Fix it\n[ ] Test it" })
+  // A call that failed shows why.
+  call(mapper, "t2", "TodoWrite", { todos })
+  expect(answer(mapper, "t2", "InputValidationError", undefined, true)).toMatchObject({ label: "Updated the plan", output: "InputValidationError" })
+})
+
+test("shows Claude's task list as its task tools change it", () => {
+  const mapper = new ThreadMapper(DIR)
+  call(mapper, "t1", "TaskCreate", { subject: "Read the parser", description: "All of it" })
+  expect(answer(mapper, "t1", "Task #1 created successfully: Read the parser", { task: { id: "1", subject: "Read the parser" } })).toEqual({ label: "Updated the plan", summary: "Read the parser", output: "[ ] Read the parser" })
+  // A stored transcript keeps only the text, after T3 Code.
+  call(mapper, "t2", "TaskCreate", { subject: "Fix it" })
+  expect(answer(mapper, "t2", "Task #2 created successfully: Fix it")?.output).toBe("[ ] Read the parser\n[ ] Fix it")
+  call(mapper, "t3", "TaskUpdate", { taskId: "1", status: "in_progress" })
+  expect(answer(mapper, "t3", "Updated task #1 status")).toEqual({ label: "Updated the plan", summary: "Read the parser", output: "[>] Read the parser\n[ ] Fix it" })
+  call(mapper, "t4", "TaskUpdate", { taskId: "2", status: "deleted" })
+  expect(answer(mapper, "t4", "Updated task #2 deleted")?.output).toBe("[>] Read the parser")
+  call(mapper, "t5", "TaskList", {})
+  const listed = { tasks: [{ id: "1", subject: "Read the parser", status: "completed" }, { id: "3", subject: "Ship", status: "in_progress" }] }
+  expect(answer(mapper, "t5", "#1 [completed] Read the parser\n#3 [in_progress] Ship", listed)).toEqual({ label: "Read the plan", summary: "Ship", output: "[x] Read the parser\n[>] Ship" })
+  // A task Comet never saw made, such as one from before Comet opened the session, changes nothing it can show.
+  call(mapper, "t6", "TaskUpdate", { taskId: "9", status: "completed" })
+  expect(answer(mapper, "t6", "Updated task #9 status")).toMatchObject({ label: "Updated the plan", output: "Updated task #9 status" })
+  // A failed update changes nothing.
+  call(mapper, "t7", "TaskUpdate", { taskId: "3", status: "completed" })
+  expect(answer(mapper, "t7", "Task not found", undefined, true)?.output).toBe("Task not found")
+  call(mapper, "t8", "TaskUpdate", { taskId: "1", status: "pending" })
+  expect(answer(mapper, "t8", "Updated task #1 status")?.output).toBe("[ ] Read the parser\n[>] Ship")
+})

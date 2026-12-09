@@ -29,6 +29,22 @@ const ASIDE = /^\s*#.*$|\[\[\s.*?\s\]\]|(?<![^\s;&|(])[A-Za-z_]\w*=(?:'[^']*'|"[
 /** How a call that updates the agent's plan reads, in every agent's thread. */
 export const PLAN_UPDATED = "Updated the plan"
 
+/** How each status of an item of a plan reads in the plan's step. */
+const PLAN_MARKS = { completed: "[x]", inProgress: "[>]", pending: "[ ]" } as const
+
+/** One item of an agent's plan, such as a todo, and how far it got. */
+export type PlanItem = { readonly step: string; readonly status: keyof typeof PLAN_MARKS }
+
+/**
+ * An agent's plan as its step shows it, the same in every agent's thread. The output lists each item with its
+ * status, after the agent's note if it has one. The summary names the item in progress, else the next one.
+ */
+export function planText(items: readonly PlanItem[], note?: string): { readonly summary: string; readonly output: string } {
+  const list = items.map(({ step, status }) => `${PLAN_MARKS[status] ?? PLAN_MARKS.pending} ${step}`).join("\n")
+  const current = items.find((item) => item.status === "inProgress") ?? items.find((item) => item.status === "pending")
+  return { summary: current?.step ?? "", output: [note?.trim(), list].filter(Boolean).join("\n\n") }
+}
+
 /** Tool output beyond this many characters is cut. The thread shows a summary, not a log. */
 const MAX_TOOL_OUTPUT = 4000
 

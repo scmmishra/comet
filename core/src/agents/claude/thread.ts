@@ -1,11 +1,12 @@
 import type { SDKAPIRetryMessage, SDKAssistantMessage, SDKMessage, SDKMessageOrigin, SDKPartialAssistantMessage, SDKResultMessage, SessionMessage } from "@anthropic-ai/claude-agent-sdk"
 import { IMAGE_TYPES, type ImageAttachment, type TextEdit, type ThreadEvent, type ThreadItem } from "@comet/protocol"
-import { cutOutput, relativeTo, thought, unfinishedResult } from "../steps"
+import { cutOutput, planText, relativeTo, thought, unfinishedResult } from "../steps"
 import { cometToolSummary } from "../../tools/rows"
 import { visualItem } from "../../visuals/show"
 import { textStart } from "../../text"
 import { errorItem, resultId, selfStartedItem } from "../turn-items"
 import { modelLabel } from "./models"
+import { ClaudePlan, isPlanTool } from "./plans"
 import { proposedPlan } from "./requests"
 import { cometTool, toolStep } from "./steps"
 
@@ -89,6 +90,10 @@ export class ThreadMapper {
   private lastReply?: { readonly id: string; text: string; readonly at?: number }
   /** The tool calls that have no result yet, by id. */
   private tools = new Map<string, ToolItem>()
+  /** The input of each call of the plan's tools that has no result yet, by id, which the call's result shows the plan from. */
+  private planInputs = new Map<string, Record<string, unknown>>()
+  /** Claude's todo list and task list. */
+  private plan = new ClaudePlan()
   /** The ids of the items each top-level message made, by the message's uuid, so a message that replaces it can take them out. */
   private madeBy = new Map<string, string[]>()
   /** The id of the compaction running now, which its result and its boundary update. */
@@ -147,7 +152,7 @@ export class ThreadMapper {
         return [...this.remove(message.supersedes), ...this.made(message.uuid, this.mapAssistant(message.message.content, message.uuid, at)).map(item)]
       case "user": {
         if (message.parent_tool_use_id) return []
-        return this.made(message.uuid, this.mapToolResults(message.message.content)).map(item)
+        return this.made(message.uuid, this.mapToolResults(message.message.content, (message as { tool_use_result?: unknown }).tool_use_result)).map(item)
       }
       case "result": {
         this.lastReply = undefined
@@ -176,7 +181,10 @@ export class ThreadMapper {
     const ids = new Set((uuids ?? []).flatMap((uuid) => this.madeBy.get(uuid) ?? []))
     for (const uuid of uuids ?? []) this.madeBy.delete(uuid)
     if (!ids.size) return []
-    for (const id of ids) this.tools.delete(id)
+    for (const id of ids) {
+      this.tools.delete(id)
+      this.planInputs.delete(id)
+    }
     if (this.lastReply && ids.has(this.lastReply.id)) this.lastReply = undefined
     return [{ kind: "items.remove", ids: [...ids] }]
   }
@@ -295,20 +303,34 @@ export class ThreadMapper {
         if (visual) return [visual]
         const tool = toolItem(this.dir, block.id, block.name, block.input as Record<string, unknown>)
         this.tools.set(tool.id, tool)
+        if (isPlanTool(block.name)) this.planInputs.set(tool.id, block.input as Record<string, unknown>)
         return [tool]
       }
       return []
     })
   }
 
-  /** Each result completes the tool call it answers, which is then no longer open. */
-  private mapToolResults(content: unknown): ThreadItem[] {
+  /**
+   * Each result completes the tool call it answers, which is then no longer open. A call of the plan's tools
+   * shows the plan it left. `structured` is the result a live message adds to its one tool result.
+   */
+  private mapToolResults(content: unknown, structured?: unknown): ThreadItem[] {
     if (!Array.isArray(content)) return []
-    return content.flatMap((block): ThreadItem[] => {
-      const tool = block.type === "tool_result" ? this.tools.get(String(block.tool_use_id)) : undefined
+    const results = content.filter((block) => block.type === "tool_result")
+    return results.flatMap((block): ThreadItem[] => {
+      const tool = this.tools.get(String(block.tool_use_id))
       if (!tool) return []
       this.tools.delete(tool.id)
-      return [toolStep({ ...tool, result: { output: cutOutput(toolOutputText(block.content)), isError: Boolean(block.is_error) } })]
+      const input = this.planInputs.get(tool.id)
+      this.planInputs.delete(tool.id)
+      const text = toolOutputText(block.content)
+      const isError = Boolean(block.is_error)
+      const plan = input && this.plan.after(tool.name, input, { text, isError, ...(results.length === 1 ? { structured } : {}) })
+      if (plan) {
+        const { summary, output } = planText(plan)
+        return [toolStep({ ...tool, summary, result: { output, isError } })]
+      }
+      return [toolStep({ ...tool, result: { output: cutOutput(text), isError } })]
     })
   }
 
@@ -316,6 +338,7 @@ export class ThreadMapper {
   settleOpen(end: "failed" | "stopped"): ThreadItem[] {
     const settled = [...this.tools.values()].map((tool) => toolStep({ ...tool, result: unfinishedResult(end) }))
     this.tools.clear()
+    this.planInputs.clear()
     return settled
   }
 
