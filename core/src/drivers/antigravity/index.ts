@@ -37,8 +37,8 @@ export function antigravityAgent(host: AgentHost, options: AntigravityOptions = 
   return {
     id: "antigravity",
     name: "Antigravity",
-    // agy reads a prompt sent mid-turn as a steer from 1.5.0, as T3 Code found, and Comet runs none older.
-    features: ["steer", "delete", "install", "sign-in", "mcp", "slash-commands"],
+    // agy reads a prompt sent mid-turn as a steer from 1.5.0, and Engine + LoopStore provide rename, rewind, Git-checkpoint restore-files, and fork.
+    features: ["steer", "rewind", "restore-files", "fork", "rename", "delete", "install", "sign-in", "mcp", "slash-commands"],
     threads: {
       list: async (dir) => host.mirror?.list("antigravity", dir) ?? [],
       history: async (_dir, threadId) => host.mirror?.history("antigravity", threadId) ?? [],

@@ -215,6 +215,45 @@ export class Store {
     this.writeThread(tabId, { ...this.thread(tabId), ...change })
   }
 
+  /** Remaps saved window references when a pending fork or rewound replay thread binds to a new native session ID. */
+  rekeyThread(agent: AgentId, oldSessionId: string, newSessionId: string) {
+    if (oldSessionId === newSessionId) return
+    const oldRef = threadRef(agent, oldSessionId)
+    const newRef = threadRef(agent, newSessionId)
+    const remapRef = (ref: string) => (ref === oldRef ? newRef : ref)
+    const remapRecord = (record: Readonly<Record<string, string>>) =>
+      Object.fromEntries(Object.entries(record).map(([key, value]) => [remapRef(key), remapRef(value)]))
+    const remapHandoffs = (handoffs: Readonly<Record<string, Handoff>>) =>
+      Object.fromEntries(
+        Object.entries(handoffs).map(([key, value]) => [remapRef(key), value.from === oldRef ? { ...value, from: newRef } : value]),
+      )
+    const changedTabs: string[] = []
+    const remapThread = (thread: TabThread, fallbackAgent?: AgentId, openTabId?: string): TabThread => {
+      const owns = thread.sessionId === oldSessionId && (thread.agent ?? fallbackAgent) === agent
+      if (owns && openTabId) changedTabs.push(openTabId)
+      const handoff = thread.handoff?.from === oldRef ? { ...thread.handoff, from: newRef } : thread.handoff
+      if (!owns && handoff === thread.handoff) return thread
+      return { ...thread, ...(owns ? { sessionId: newSessionId } : {}), ...(handoff ? { handoff } : {}) }
+    }
+    const tabAgent = new Map(this.state.tabs.map((tab) => [tab.id, tab.agent] as const))
+    this.update({
+      forks: remapRecord(this.state.forks),
+      handoffs: remapHandoffs(this.state.handoffs),
+      moved: remapRecord(this.state.moved),
+      threads: Object.fromEntries(
+        Object.entries(this.state.threads).map(([id, thread]) => {
+          const fallback = tabAgent.get(id)
+          return [id, remapThread(thread, fallback, fallback ? id : undefined)]
+        }),
+      ),
+      keyed: Object.fromEntries(Object.entries(this.state.keyed).map(([id, thread]) => [id, remapThread(thread)])),
+      closed: this.state.closed.map((entry) => (entry.thread ? { ...entry, thread: remapThread(entry.thread, entry.tab.agent) } : entry)),
+    })
+    for (const tabId of changedTabs) {
+      this.hooks.broadcast({ type: "thread.session", tabId, sessionId: newSessionId, agent })
+    }
+  }
+
   /** Shows another thread in a tab. */
   setThread(tabId: string, thread: TabThread) {
     this.shown.set(tabId, Symbol())

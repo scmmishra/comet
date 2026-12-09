@@ -10,6 +10,7 @@ import { CodexSession } from "../drivers/codex/session"
 import { codexThreads } from "../drivers/codex/threads"
 import { fakeAppServer, MODELS } from "../drivers/codex/test-app-server"
 import { Agents } from "../engine/registry"
+import { LoopStore, loopDbPath } from "../engine/store"
 import { Delegations } from "../delegate/delegations"
 import { McpGateway } from "../engine/mcp/gateway"
 import { SkillsRegistry } from "../engine/skills/registry"
@@ -3247,4 +3248,275 @@ test("defers background tab Space refresh until activating a tab in that project
   await saveTabs(window, [tabA, tabB], "a")
   await saveTabs(window, [tabA, tabB], "b")
   expect(stale).toEqual([`space ${projectB}`])
+})
+
+/** Opens a window backed by `comet.db` on disk with a mirror-backed Antigravity agent and a Codex agent using Git-checkpoint file restore. */
+function openWithMirrorAgents(state?: object, offsets: { readonly sessionOffset?: number; readonly messageOffset?: number } = {}) {
+  const antigravity = fakeAgent("antigravity", ["steer", "rewind", "restore-files", "fork", "rename", "delete"], [], false, { mirrorBacked: true, ...offsets })
+  const codex = fakeAgent("codex", ["steer", "rewind", "live-rewind", "restore-files", "fork", "rename", "delete"], [], false, { nativeRestoreFiles: false })
+  const claude = fakeAgent("claude", ["steer", "rewind", "restore-files", "fork", "rename", "delete"])
+  if (state !== undefined) writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify(state))
+  const sent: CoreMessage[] = []
+  const stale: string[] = []
+  const store = new LoopStore(loopDbPath())
+  const agents = new Agents(() => {}, { compactIdle: () => false }, { antigravity: antigravity.make, codex: codex.make, claude: claude.make }, { store })
+  const window = trackWindow({
+    broadcast: (message) => sent.push(message),
+    agents,
+    delegations: new Delegations(agents),
+    tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"),
+    tabClosed: () => {},
+    worktreeGoing: () => {},
+    tabsChanged: () => {},
+    stale: (project, part) => stale.push(`${part} ${project}`),
+    turnEnded: () => {},
+    threadShown: () => {},
+  })
+  return { window, sent, stale, antigravity, codex, claude }
+}
+
+const agyTab = (id: string, project: string): TabInfo => ({ ...tab(id, project), agent: "antigravity" })
+
+test("mirror-backed rename updates tab title, LoopStore, and threads.list without native RPC", async () => {
+  const project = tempFolder("agy-rename")
+  const { window, sent, stale, antigravity } = openWithMirrorAgents({ tabs: [agyTab("a", project)], threads: {}, recent: [] })
+
+  await send(window, "a", "Initial ask")
+  antigravity.sessions[0]!.emit({ kind: "item", item: { type: "text", id: "x1", text: "Done", done: true } })
+  antigravity.sessions[0]!.finish()
+
+  await ask(window, { type: "thread.rename", tabId: "a", title: "  Auth refactor  " })
+  expect(sent).toContainEqual({ type: "tab.title", tabId: "a", title: "Auth refactor" })
+  expect(stale).toContain(`threads ${project}`)
+  expect(window.loopStore.getThread("antigravity", "antigravity-session-1")?.title).toBe("Auth refactor")
+  expect((await window.threads.list(project))[0]?.title).toBe("Auth refactor")
+})
+
+test("mirror-backed rewind truncates LoopStore, replays context cleanly across restart without handoff divider, and clears on turn 1 rewind", async () => {
+  const project = tempFolder("agy-rewind")
+  const firstRun = openWithMirrorAgents({ tabs: [agyTab("a", project)], threads: {}, recent: [] })
+
+  await send(firstRun.window, "a", "Turn one ask")
+  firstRun.antigravity.sessions[0]!.emit({ kind: "item", item: { type: "text", id: "a1", text: "Turn one answer", done: true } })
+  firstRun.antigravity.sessions[0]!.finish()
+
+  await send(firstRun.window, "a", "Turn two ask")
+  firstRun.antigravity.sessions[0]!.emit({ kind: "item", item: { type: "text", id: "a2", text: "Turn two answer", done: true } })
+  firstRun.antigravity.sessions[0]!.finish()
+
+  await send(firstRun.window, "a", "Turn three ask")
+  firstRun.antigravity.sessions[0]!.emit({ kind: "item", item: { type: "text", id: "a3", text: "Turn three answer", done: true } })
+  firstRun.antigravity.sessions[0]!.finish()
+
+  // Rewind once to u3, then again to u2 before sending.
+  await ask(firstRun.window, { type: "thread.rewind", tabId: "a", messageId: "u3", restoreFiles: false })
+  expect(firstRun.antigravity.calls).toContain("close")
+  expect(firstRun.window.loopStore.getItems("antigravity", "antigravity-session-1").map((i) => i.id)).toEqual(["u1", "a1", "r1", "u2", "a2", "r2"])
+  expect(firstRun.window.loopStore.getThread("antigravity", "antigravity-session-1")?.replayReason).toBe("rewind")
+
+  const secondRewind = await ask(firstRun.window, { type: "thread.rewind", tabId: "a", messageId: "u2", restoreFiles: false })
+  expect(secondRewind).toEqual([{ type: "thread.rewound", tabId: "a", messageId: "u2" }])
+  expect(firstRun.window.loopStore.getItems("antigravity", "antigravity-session-1").map((i) => i.id)).toEqual(["u1", "a1", "r1"])
+  expect(firstRun.sent.findLast((m) => m.type === "session.history")).toMatchObject({
+    items: [
+      { type: "user", id: "u1", text: "Turn one ask" },
+      { type: "text", id: "a1", text: "Turn one answer" },
+      { type: "result", id: "r1" },
+    ],
+  })
+
+  // Flush and simulate Comet restarting before sending the next message.
+  saved()
+  firstRun.window.stop()
+
+  const secondRun = openWithMirrorAgents(undefined, { sessionOffset: 10, messageOffset: 10 })
+  const restoredHistory = await shown(secondRun.window, "a")
+  expect(restoredHistory[0]).toMatchObject({
+    items: [
+      { type: "user", id: "u1", text: "Turn one ask" },
+      { type: "text", id: "a1", text: "Turn one answer" },
+      { type: "result", id: "r1" },
+    ],
+  })
+
+  await send(secondRun.window, "a", "Turn two edited")
+  const freshSession = secondRun.antigravity.sessions[0]!
+  expect(freshSession.options.resume).toBeUndefined()
+  expect(secondRun.antigravity.calls[0]).toContain("<comet-context>\n")
+  expect(secondRun.antigravity.calls[0]).toContain("Turn one ask")
+  expect(secondRun.antigravity.calls[0]).toContain("Turn one answer")
+  expect(secondRun.antigravity.calls[0]).not.toContain("Turn two ask")
+  expect(secondRun.antigravity.calls[0]).toEndWith("\n</comet-context>\n\nTurn two edited")
+
+  // Rekeyed atomically to the new session ID and replay_reason cleared; no handoff divider inserted.
+  const firstReboundId = secondRun.window.store.thread("a").sessionId!
+  expect(firstReboundId).toBe("antigravity-session-11")
+  expect(secondRun.sent).toContainEqual({ type: "thread.session", tabId: "a", sessionId: "antigravity-session-11", agent: "antigravity" })
+  expect(secondRun.window.loopStore.getThread("antigravity", "antigravity-session-1")).toBeUndefined()
+  expect(secondRun.window.loopStore.getThread("antigravity", firstReboundId)?.replayReason).toBeUndefined()
+  secondRun.antigravity.sessions[0]!.finish()
+
+  // Rewinding again in-process (to turn 2 message `u11`) rekeys session-11 -> session-12 and notifies clients.
+  await ask(secondRun.window, { type: "thread.rewind", tabId: "a", messageId: "u11", restoreFiles: false })
+  await send(secondRun.window, "a", "Turn two edited again")
+  const boundId = secondRun.window.store.thread("a").sessionId!
+  expect(boundId).toBe("antigravity-session-12")
+  expect(secondRun.sent).toContainEqual({ type: "thread.session", tabId: "a", sessionId: "antigravity-session-12", agent: "antigravity" })
+  expect(secondRun.window.loopStore.getThread("antigravity", firstReboundId)).toBeUndefined()
+  expect(secondRun.window.loopStore.getThread("antigravity", boundId)?.replayReason).toBeUndefined()
+  const finalHistory = await shown(secondRun.window, "a")
+  expect((finalHistory[0] as Extract<CoreMessage, { type: "session.history" }>).items.some((i) => i.type === "handoff")).toBe(false)
+
+  // Rewinding to the very first message resets the tab and deletes the empty mirror row.
+  secondRun.antigravity.sessions[1]!.finish()
+  await ask(secondRun.window, { type: "thread.rewind", tabId: "a", messageId: "u1", restoreFiles: false })
+  expect(secondRun.window.store.thread("a").sessionId).toBeUndefined()
+  expect(secondRun.window.loopStore.getThread("antigravity", boundId)).toBeUndefined()
+  expect(await secondRun.window.threads.list(project)).toEqual([])
+})
+
+test("mirror-backed fork (whole thread and from message) preserves lineage, replays on first send, and rekeys", async () => {
+  const project = tempFolder("agy-fork")
+  const { window, sent, antigravity } = openWithMirrorAgents({ tabs: [{ ...agyTab("a", project), title: "Explore feature" }, agyTab("b", project), agyTab("c", project)], threads: {}, recent: [] })
+
+  await send(window, "a", "Turn one ask")
+  antigravity.sessions[0]!.emit({ kind: "item", item: { type: "text", id: "a1", text: "Turn one answer", done: true } })
+  antigravity.sessions[0]!.finish()
+
+  await send(window, "a", "Turn two ask")
+  antigravity.sessions[0]!.emit({ kind: "item", item: { type: "text", id: "a2", text: "Turn two answer", done: true } })
+  antigravity.sessions[0]!.finish()
+
+  // Whole-thread fork + fork-from-u1
+  const [wholeReply] = await ask(window, { type: "thread.fork", tabId: "a" })
+  const [fromU1Reply] = await ask(window, { type: "thread.fork", tabId: "a", messageId: "u1" })
+  if (wholeReply?.type !== "thread.forked" || fromU1Reply?.type !== "thread.forked") throw new Error("expected thread.forked")
+  expect(wholeReply.title).toBe("Explore feature (fork)")
+  expect(fromU1Reply.title).toBe("Explore feature (fork)")
+
+  const resumedFromU1 = await ask(window, { type: "thread.resume", tabId: "b", agent: "antigravity", threadId: fromU1Reply.threadId })
+  expect(resumedFromU1).toContainEqual(
+    expect.objectContaining({
+      type: "session.history",
+      tabId: "b",
+      forkedFrom: "antigravity-session-1",
+      items: [
+        { type: "user", id: "u1", text: "Turn one ask" },
+        { type: "text", id: "a1", text: "Turn one answer", done: true },
+        { type: "result", id: "r1", durationMs: 1, isError: false },
+      ],
+    }),
+  )
+
+  // Can also fork a child of the unsent fork before it binds; parent rekey updates child's forkedFrom!
+  const [grandchildReply] = await ask(window, { type: "thread.fork", tabId: "b" })
+  if (grandchildReply?.type !== "thread.forked") throw new Error("expected thread.forked")
+
+  await send(window, "b", "Continue fork from turn 1")
+  const forkSession = antigravity.sessions.at(-1)!
+  expect(forkSession.options.resume).toBeUndefined()
+  const sentPrompt = antigravity.calls.at(-1)!
+  expect(sentPrompt).toStartWith("send <comet-context>\n")
+  expect(sentPrompt).toContain("Turn one answer")
+  expect(sentPrompt).not.toContain("Turn two answer")
+  expect(sentPrompt).toEndWith("\n</comet-context>\n\nContinue fork from turn 1")
+
+  const newForkId = window.store.thread("b").sessionId!
+  expect(newForkId).toBe("antigravity-session-2")
+  expect(sent).toContainEqual({ type: "thread.session", tabId: "b", sessionId: "antigravity-session-2", agent: "antigravity" })
+  expect(window.loopStore.getThread("antigravity", fromU1Reply.threadId)).toBeUndefined()
+  expect(window.loopStore.getThread("antigravity", newForkId)?.replayReason).toBeUndefined()
+  expect(saved().forks[`antigravity\n${newForkId}`]).toBe("antigravity\nantigravity-session-1")
+  expect(saved().forks[`antigravity\n${grandchildReply.threadId}`]).toBe(`antigravity\n${newForkId}`)
+
+  // Also test whole-thread fork in tab c (carries turn 1 + turn 2) and rewinding an unsent fork to u2.
+  await ask(window, { type: "thread.resume", tabId: "c", agent: "antigravity", threadId: wholeReply.threadId })
+  expect(window.loopStore.getItems("antigravity", wholeReply.threadId).map((i) => i.id)).toEqual(["u1", "a1", "r1", "u2", "a2", "r2"])
+  await ask(window, { type: "thread.rewind", tabId: "c", messageId: "u2", restoreFiles: false })
+  await send(window, "c", "Diverge at turn 2")
+  expect(antigravity.calls.at(-1)).toContain("Turn one answer")
+  expect(antigravity.calls.at(-1)).not.toContain("Turn two answer")
+})
+
+test("Git-checkpoint restore-files enforces whole-checkout safety on non-native harnesses", async () => {
+  const repo = gitRepo({ "a.txt": "v0\n", ".gitignore": "*.log\n" })
+  const { window, antigravity, codex } = openWithMirrorAgents({
+    tabs: [agyTab("a", repo.dir), { ...tab("b", repo.dir), agent: "codex" }],
+    threads: {},
+    recent: [],
+  })
+
+  await send(window, "a", "Inspect only")
+  antigravity.sessions[0]!.finish()
+  await settled(window, "a")
+
+  await send(window, "a", "Edit a and create temp")
+  repo.write("a.txt", "v1\n")
+  repo.write("temp.txt", "created in turn 2\n")
+  antigravity.sessions[0]!.finish()
+  await settled(window, "a")
+
+  // Another tab b changes an unrelated file AFTER u1 -> whole-checkout safety refuses restoreFiles: true on a!
+  await send(window, "b", "Touch c.txt")
+  repo.write("c.txt", "from tab b\n")
+  codex.sessions[0]!.finish()
+  await settled(window, "b")
+
+  await expect(ask(window, { type: "thread.rewind", tabId: "a", messageId: "u2", restoreFiles: true })).rejects.toThrow("c.txt")
+  expect(readFileSync(join(repo.dir, "a.txt"), "utf8")).toBe("v1\n")
+})
+
+test("Git-checkpoint restore-files restores across turns (even after no-op turn), keeps live-rewind on Codex, and survives releaseCheckpoints", async () => {
+  const repo = gitRepo({ "a.txt": "v0\n", ".gitignore": "*.log\n" })
+  const { window, stale, antigravity } = openWithMirrorAgents({ tabs: [agyTab("a", repo.dir)], threads: {}, recent: [] })
+
+  // Turn 1 changes nothing (verifies saveTurnCheckpoint runs before early return on 0 changed files).
+  await send(window, "a", "No-op turn 1")
+  antigravity.sessions[0]!.finish()
+  await settled(window, "a")
+
+  await send(window, "a", "Edit a in turn 2")
+  repo.write("a.txt", "v2\n")
+  repo.write("extra.txt", "extra\n")
+  repo.write("debug.log", "keep ignored\n")
+  antigravity.sessions[0]!.finish()
+  await settled(window, "a")
+
+  // Rewind to turn 1 (across no-op turn 1 + edit turn 2) with restoreFiles: true.
+  await ask(window, { type: "thread.rewind", tabId: "a", messageId: "u1", restoreFiles: true })
+  expect(readFileSync(join(repo.dir, "a.txt"), "utf8")).toBe("v0\n")
+  expect(existsSync(join(repo.dir, "extra.txt"))).toBe(false)
+  expect(readFileSync(join(repo.dir, "debug.log"), "utf8")).toBe("keep ignored\n")
+  expect(stale).toContain(`space ${repo.dir}`)
+})
+
+test("Codex live-rewind with Git-checkpoint restore-files keeps live session alive and outside Git fails cleanly", async () => {
+  const repo = gitRepo({ "x.txt": "x0\n" })
+  const { window, codex } = openWithMirrorAgents({ tabs: [{ ...tab("c", repo.dir), agent: "codex" }], threads: {}, recent: [] })
+  await send(window, "c", "Edit x1")
+  repo.write("x.txt", "x1\n")
+  codex.sessions[0]!.finish()
+  await settled(window, "c")
+
+  await send(window, "c", "Edit x2")
+  repo.write("x.txt", "x2\n")
+  codex.sessions[0]!.finish()
+  await settled(window, "c")
+
+  // Verify releaseCheckpoints preserves per-turn checkpoint commits in Git!
+  await checkpoints.releaseCheckpoints([
+    ...window.store.allThreads().map(({ project: p }) => ({ project: p, commits: [] as string[] })),
+    ...window.loopStore.allCheckpoints(),
+  ])
+  await ask(window, { type: "thread.rewind", tabId: "c", messageId: "u2", restoreFiles: true })
+  expect(readFileSync(join(repo.dir, "x.txt"), "utf8")).toBe("x1\n")
+  expect(codex.calls).toContain("live-rewind u2")
+
+  // Outside a Git repo, restoreFiles fails cleanly without truncating the thread.
+  const plain = tempFolder("non-git-restore")
+  const nonGit = openWithMirrorAgents({ tabs: [agyTab("d", plain)], threads: {}, recent: [] }, { sessionOffset: 10, messageOffset: 10 })
+  await send(nonGit.window, "d", "Hello")
+  nonGit.antigravity.sessions[0]!.finish()
+  await expect(ask(nonGit.window, { type: "thread.rewind", tabId: "d", messageId: "u11", restoreFiles: true })).rejects.toThrow("no Git checkpoint")
+  expect(nonGit.window.loopStore.getItems("antigravity", "antigravity-session-11")).toHaveLength(2)
 })

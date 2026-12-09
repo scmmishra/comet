@@ -1,9 +1,9 @@
 import type { AgentId, ThreadSummary } from "@comet/protocol"
 import { realpathSync } from "node:fs"
-import { requireFeature } from "../engine/driver"
+import { requireFeature, type Rewound } from "../engine/driver"
 import type { LoopStore } from "../engine/store"
 import type { Handlers, Send } from "../handlers"
-import { capture } from "../checkpoints"
+import { capture, restoreCheckpoint } from "../checkpoints"
 import { errorMessage } from "../errors"
 import { CHECKOUT_TIMEOUT_MS, git } from "../git"
 import { isProjectFolder } from "../project-path"
@@ -49,6 +49,7 @@ export class Threads {
     // An agent Comet does not run is refused before the tab's own session closes.
     this.hooks.agents.get(agent)
     this.sessions.close(tabId)
+    this.turns.forget(tabId)
     const { key: _, ...waits } = startedOver(this.store.thread(tabId))
     this.store.setThread(tabId, { ...waits, sessionId: threadId, agent })
     await this.transcripts.show(tabId, reply)
@@ -57,26 +58,29 @@ export class Threads {
   /** Starts a fresh session in a tab, as /clear asks. The tab keeps its plugin key and its queue, and its thread starts empty. */
   private clear(tabId: string) {
     this.sessions.close(tabId)
+    this.turns.forget(tabId)
     this.store.setThread(tabId, startedOver(this.store.thread(tabId)))
     this.hooks.broadcast({ type: "session.history", tabId, items: [] })
   }
 
-  /** Names a tab and its session. The agent keeps the name with the thread, so the thread list shows it. */
+  /** Names a tab and its session, updating LoopStore for all agents and native drivers when supported. */
   private async rename(tabId: string, title: string) {
     const name = title.trim()
     if (!name) throw new Error("A thread needs a name.")
     const { agent, project, sessionId } = this.started(tabId)
     requireFeature(agent, "rename", "rename a thread")
-    await agent.threads.rename!(project, sessionId, name)
+    if (agent.threads.rename) await agent.threads.rename(project, sessionId, name)
     this.loopStore.renameThread(agent.id, sessionId, name, project)
     this.store.renameTab(tabId, name)
     this.hooks.broadcast({ type: "tab.title", tabId, title: name })
+    this.listsStale(project)
   }
 
   /**
    * Copies a tab's session into a new one, under the tab's name, for the app to open beside it. Given
    * one of the user's messages, the copy ends with that message's turn. A copy of a handed-off thread continues
-   * what the thread does.
+   * what the thread does. Drivers without native fork clone the mirrored thread in `LoopStore` and replay
+   * prior turns on first send.
    */
   private async fork(tabId: string, reply: Send, messageId?: string) {
     const { agent, project, sessionId } = this.started(tabId)
@@ -84,12 +88,21 @@ export class Threads {
     if (messageId) await this.requireSinceHandoff(tabId, messageId, "fork")
     const title = `${this.store.tab(tabId).title} (fork)`
     const upTo = messageId ?? (await this.lastKept(tabId))
-    const threadId = await agent.threads.fork!(project, sessionId, { title, ...(upTo ? { messageId: upTo } : {}) })
-    const copy = threadRef(agent.id, threadId)
     const handoff = this.store.handoffOf(tabId)
+    let threadId: string
+    if (agent.threads.fork) {
+      threadId = await agent.threads.fork(project, sessionId, { title, ...(upTo ? { messageId: upTo } : {}) })
+      if (!upTo) this.loopStore.copyItems(agent.id, sessionId, agent.id, threadId, project)
+    } else {
+      await this.transcripts.readSession(agent.id, project, sessionId)
+      threadId = `fork-${crypto.randomUUID()}`
+      this.loopStore.copyItems(agent.id, sessionId, agent.id, threadId, project, upTo)
+      this.loopStore.renameThread(agent.id, threadId, title, project)
+      this.loopStore.setReplayReason(agent.id, threadId, "fork")
+    }
+    const copy = threadRef(agent.id, threadId)
     this.store.update({ forks: { ...this.store.saved.forks, [copy]: threadRef(agent.id, sessionId) }, ...(handoff ? { handoffs: { ...this.store.saved.handoffs, [copy]: handoff } } : {}) })
     this.loopStore.setFork(agent.id, threadId, project, threadRef(agent.id, sessionId), handoff?.from)
-    if (!upTo) this.loopStore.copyItems(agent.id, sessionId, agent.id, threadId, project)
     this.listsStale(project)
     reply({ type: "thread.forked", tabId, agent: agent.id, threadId, title })
   }
@@ -130,15 +143,38 @@ export class Threads {
     }
     await this.requireSinceHandoff(tabId, messageId, "rewind")
     await this.requireAfterMove(tabId, messageId)
-    if (restoreFiles) await this.requireOwnFiles(tabId, messageId)
-    requireStill()
-    // The files go back first, while the transcript still holds the messages that changed them.
-    if (restoreFiles) await this.sessions.restoreFiles(tabId, messageId)
+    const nativeRewind = !!agent.threads.rewind || agent.features.includes("live-rewind")
+    let mirrorItems: readonly Awaited<ReturnType<Transcripts["readSession"]>>[number][] | undefined
+    let cutIndex = -1
+    if (!nativeRewind) {
+      mirrorItems = await this.transcripts.readSession(agent.id, project, sessionId)
+      cutIndex = mirrorItems.findIndex((item) => item.id === messageId && item.type === "user")
+      if (cutIndex < 0) throw new Error("Comet could not find that message in the thread's transcript.")
+    }
+    const nativeRestore = !!agent.nativeRestoreFiles
+    if (restoreFiles) {
+      await this.requireOwnFiles(tabId, messageId, !nativeRestore)
+      requireStill()
+      // The files go back first, while the transcript still holds the messages that changed them.
+      if (nativeRestore) {
+        await this.sessions.restoreFiles(tabId, messageId)
+      } else {
+        const checkpoint = this.turns.checkpointBefore(tabId, messageId)
+        if (!checkpoint) throw new Error("Comet has no Git checkpoint from before that message, so it cannot restore files. Rewind without restoring files instead.")
+        await restoreCheckpoint(project, checkpoint)
+        this.hooks.stale(project, "space")
+      }
+    }
     requireStill()
     // A session that rewinds in place keeps the commands and agents it runs. A rewind to the first message starts a new one.
     const inPlace = await this.sessions.rewindLive(tabId, messageId)
     if (!inPlace || inPlace.empty) this.sessions.closeSession(tabId)
-    const rewound = inPlace ?? (await agent.threads.rewind!(project, sessionId, messageId))
+    const mirrorRewind = !inPlace && !agent.threads.rewind
+    const rewound: Rewound =
+      inPlace ??
+      (agent.threads.rewind
+        ? await agent.threads.rewind(project, sessionId, messageId)
+        : { empty: !mirrorItems!.slice(0, cutIndex).some((item) => item.type === "user") })
     // The last turn's checkpoints describe work the rewind took back. The next turn starts from the files as they are now.
     const turnTo = await capture(project).catch((error) => {
       this.hooks.broadcast({ type: "error", message: "Comet could not record the files the thread was rewound to, so Review starts again from the next message", detail: errorMessage(error) })
@@ -146,6 +182,14 @@ export class Threads {
     })
     requireStill()
     this.loopStore.truncateFrom(agent.id, sessionId, messageId)
+    if (mirrorRewind) {
+      if (rewound.empty) {
+        this.loopStore.delete(agent.id, sessionId)
+        this.listsStale(project)
+      } else {
+        this.loopStore.setReplayReason(agent.id, sessionId, "rewind")
+      }
+    }
     const thread = this.store.thread(tabId)
     // With no checkpoint of the files as they are now, the thread keeps none, and takes its first again before the
     // next turn. A turn measured from an older one would list what the rewind put back as its own changes.
@@ -178,7 +222,7 @@ export class Threads {
    * files only in a worktree of the thread's own. Comet's tabs share checkouts, so it refuses only when another tab
    * in the checkout works now, or when a thread there changed a file since the message that the restore would take back.
    */
-  private async requireOwnFiles(tabId: string, messageId: string) {
+  private async requireOwnFiles(tabId: string, messageId: string, wholeCheckout = false) {
     const others = this.store.threadsIn(this.store.projectOf(tabId)).filter((kept) => kept.tabId && kept.tabId !== tabId)
     if (others.some((kept) => this.sessions.working(kept.tabId!))) throw new Error("Another tab in this checkout is working. Restoring files could undo its work. Wait for it to finish, or rewind without restoring files.")
     const { agent, project, sessionId } = this.started(tabId)
@@ -188,7 +232,7 @@ export class Threads {
     const sent = items[from]!
     const messages = items.slice(from).flatMap((item) => (item.type === "user" ? [item.id] : []))
     // With no time on the message, every turn another thread ran counts.
-    const files = this.turns.changedByOthers(tabId, messages, (sent.type === "user" && sent.at) || 0)
+    const files = this.turns.changedByOthers(tabId, messages, (sent.type === "user" && sent.at) || 0, wholeCheckout)
     if (files.length) throw new Error(`Another tab in this checkout changed ${listed(files)} since this message. Restoring files would undo its work. Rewind without restoring files instead.`)
   }
 

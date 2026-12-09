@@ -149,7 +149,7 @@ test("reads plan usage by window, and keeps it current from Codex's updates", as
 
 test("offers Codex capabilities cleanly without per-harness skill lists", () => {
   const { agent: codexComet } = agent()
-  expect(codexComet).toMatchObject({ features: ["steer", "rewind", "live-rewind", "fork", "rename", "delete", "mcp", "slash-commands", "structured-output", "sign-in"], movesThreads: true, drawsVisuals: true })
+  expect(codexComet).toMatchObject({ features: ["steer", "rewind", "live-rewind", "restore-files", "fork", "rename", "delete", "mcp", "slash-commands", "structured-output", "sign-in"], movesThreads: true, drawsVisuals: true })
 })
 
 test("opens each session on the one app-server, and ends it when Comet closes", async () => {

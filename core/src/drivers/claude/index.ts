@@ -24,6 +24,7 @@ export function claudeAgent(host: AgentHost, options: { readonly probe?: typeof 
     // Claude Code finds a thread's transcript from any worktree of its repo. Its EnterWorktree tool also moves a thread.
     movesThreads: true,
     drawsVisuals: true,
+    nativeRestoreFiles: true,
     threads: claudeThreads(host.presenter),
 
     /** The models come as soon as the probe starts, then again with each model's default effort, which takes seconds to read. */

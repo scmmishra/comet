@@ -21,6 +21,9 @@ export class Turns {
   /** Why the last turn of a tab's thread has no checkpoint, so Review never shows an earlier turn in its place. */
   private readonly failures = new Map<string, { readonly why: string; readonly current: () => boolean }>()
 
+  /** Pre-turn checkpoints captured before `onSessionId` binds the session. */
+  private readonly pendingStarts = new Map<string, { readonly messageId: string; readonly preSha: string }>()
+
   readonly handlers: Handlers<"review.get"> = {
     "review.get": async ({ tabId, scope, rev }, reply) => {
       if (!REVIEW_SCOPES.includes(scope)) throw new Error(`Review has no scope called “${scope}”.`)
@@ -49,7 +52,10 @@ export class Turns {
    * runs once at start, so it never races a checkpoint being taken.
    */
   private releaseCheckpoints() {
-    return releaseCheckpoints(this.store.allThreads().map(({ project, thread }) => ({ project, commits: checkpointsOf(thread) })))
+    return releaseCheckpoints([
+      ...this.store.allThreads().map(({ project, thread }) => ({ project, commits: checkpointsOf(thread) })),
+      ...this.loopStore.allCheckpoints(),
+    ])
   }
 
   /**
@@ -67,6 +73,42 @@ export class Turns {
       const { sessionId } = this.store.thread(tabId)
       if (sessionId) this.loopStore.setCheckpoints(agent, sessionId, project, { threadStart })
     })
+  }
+
+  /** Records the pre-turn checkpoint for `messageId` so file restore can revert to before the turn. */
+  noteTurnStart(tabId: string, messageId: string) {
+    const tab = this.store.findTab(tabId)
+    if (!tab) return
+    const thread = this.store.thread(tabId)
+    const preSha = thread.turnTo ?? thread.threadStart
+    if (!preSha) return
+    if (thread.sessionId) this.loopStore.saveTurnCheckpoint(this.store.agentOf(tabId), thread.sessionId, tab.project, messageId, preSha)
+    else this.pendingStarts.set(tabId, { messageId, preSha })
+  }
+
+  /** Syncs existing thread checkpoints and any pending turn-start checkpoint once a session binds its ID. */
+  onSessionBound(tabId: string, agent: AgentId, sessionId: string) {
+    const tab = this.store.findTab(tabId)
+    if (!tab) return
+    const thread = this.store.thread(tabId)
+    if (thread.threadStart || thread.turnTo) {
+      this.loopStore.setCheckpoints(agent, sessionId, tab.project, {
+        threadStart: thread.threadStart,
+        turnFrom: thread.turnFrom,
+        turnTo: thread.turnTo,
+        branch: thread.branch,
+      })
+    }
+    const pending = this.pendingStarts.get(tabId)
+    if (pending) {
+      this.pendingStarts.delete(tabId)
+      this.loopStore.saveTurnCheckpoint(agent, sessionId, tab.project, pending.messageId, pending.preSha)
+    }
+  }
+
+  checkpointBefore(tabId: string, messageId: string): string | undefined {
+    const { sessionId } = this.store.thread(tabId)
+    return sessionId ? this.loopStore.getTurnCheckpoint(this.store.agentOf(tabId), sessionId, messageId) : undefined
   }
 
   /** A turn's result came. Ends it, and resolves once the next turn may start. `current` says whether its session still runs the tab's thread. */
@@ -108,7 +150,9 @@ export class Turns {
         turnTo: afterBranch.turnTo,
         branch: afterBranch.branch,
       })
+      if (from) this.loopStore.saveTurnCheckpoint(this.store.agentOf(tabId), afterBranch.sessionId, tab.project, message, from, to)
     }
+    this.pendingStarts.delete(tabId)
     if (!from) return
     const files = await checkpointSummary(tab.project, from, to).catch(() => [])
     if (!files.length || !current()) return
@@ -125,7 +169,7 @@ export class Turns {
    * every change in the checkout while it ran, so a turn that ran beside the tab's lists the tab's changes too.
    * Turns that ended before Comet kept when they ended are left out.
    */
-  changedByOthers(tabId: string, messages: readonly string[], since: number): string[] {
+  changedByOthers(tabId: string, messages: readonly string[], since: number, wholeCheckout = false): string[] {
     const project = this.store.projectOf(tabId)
     const { turnChanges = {}, sessionId } = this.store.thread(tabId)
     const sqlOwn = sessionId ? this.loopStore.getTurnChanges(this.store.agentOf(tabId), sessionId).byMessage : {}
@@ -148,11 +192,11 @@ export class Turns {
       if (other === tabId) continue
       for (const [message, ended] of Object.entries(thread.turnEnded ?? {})) {
         if (ended <= since) continue
-        for (const { path } of thread.turnChanges?.[message] ?? []) if (ours.has(path)) theirs.add(path)
+        for (const { path } of thread.turnChanges?.[message] ?? []) if (wholeCheckout || ours.has(path)) theirs.add(path)
       }
     }
     const selfThreadKey = sessionId ? threadKey(this.store.agentOf(tabId), sessionId) : undefined
-    for (const path of this.loopStore.changedByOthers([...folders], selfThreadKey, since, ours)) theirs.add(path)
+    for (const path of this.loopStore.changedByOthers([...folders], selfThreadKey, since, wholeCheckout ? undefined : ours)) theirs.add(path)
     return [...theirs]
   }
 
@@ -220,6 +264,7 @@ export class Turns {
   forget(tabId: string) {
     this.ends.delete(tabId)
     this.failures.delete(tabId)
+    this.pendingStarts.delete(tabId)
   }
 }
 

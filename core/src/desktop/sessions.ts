@@ -21,7 +21,7 @@ import { viewPaneTools } from "../tools/view-pane"
 import { TurnWatch } from "../turn"
 import { SHOW_TOOLS } from "../visuals/show"
 import { createWorktree, matchingFolder, samePath } from "../worktrees"
-import { handoffPrompt, withoutHandoff } from "../engine/handoff"
+import { continuationPrompt, handoffPrompt, withoutHandoff } from "../engine/handoff"
 import { DeltaCoalescer } from "./coalescer"
 import type { Queue } from "./queue"
 import { handOffAgain, keyedId, refAgent, refSession, threadRef, type Handoff, type TabThread } from "./state"
@@ -214,7 +214,7 @@ export class Sessions {
         await this.hooks.skills.catalog(projectDir)
         if (current()) withSkill = await expandSkill(this.hooks.skills, projectDir, starting.text)
       }
-      const sending = current() ? await this.withHandoff(tabId, withSkill) : withSkill
+      const sending = current() ? await this.withContext(tabId, withSkill) : withSkill
       if (!current()) throw new ThreadGone()
       const { id, text, images = [] } = starting
       // The user took the message off the queue meanwhile, so what waits behind it goes out.
@@ -240,11 +240,13 @@ export class Sessions {
     void this.turns.recordBranch(tabId)
   }
 
-  /** A message as its agent gets it. The first on the agent a thread was handed to carries a transcript of the turns before. */
-  private async withHandoff(tabId: string, text: string) {
-    const { handoff } = this.store.thread(tabId)
-    if (!handoff) return text
-    return handoffPrompt(await this.transcripts.handedOver(tabId), this.hooks.agents.get(refAgent(handoff.from)).name, text)
+  /** Prepends either cross-agent handoff history or same-agent mirror-backed continuation context for the session's first turn. */
+  private async withContext(tabId: string, text: string) {
+    const { handoff, sessionId } = this.store.thread(tabId)
+    if (handoff) return handoffPrompt(await this.transcripts.handedOver(tabId), this.hooks.agents.get(refAgent(handoff.from)).name, text)
+    if (!sessionId) return text
+    const replay = this.loopStore.getThread(this.store.agentOf(tabId), sessionId)?.replayReason
+    return replay ? continuationPrompt(await this.transcripts.read(tabId), replay, text) : text
   }
 
   /** Does something to a tab's thread that no message may go out during. What is sent meanwhile waits, then goes out. */
@@ -614,16 +616,24 @@ export class Sessions {
       const { keyed } = this.store.saved
       if (id && keyed[id]) this.store.update({ keyed: { ...keyed, [id]: { ...keyed[id], ...change } } })
     }
-    // The session the agent names last, and the handoff its first turn takes.
+    // The session the agent names last, the handoff its first turn takes, and any pending mirror replay ID to rekey on bind.
     let named = sessionId
     let handing = handoff
+    const replay = sessionId ? this.loopStore.getThread(agent.id, sessionId)?.replayReason : undefined
+    let replayingFrom = replay ? sessionId : undefined
     const session = agent.open(tab.project, emit, {
-      resume: sessionId,
+      resume: replay ? undefined : sessionId,
+      ...(replayingFrom ? { replayFrom: replayingFrom } : {}),
       ...(rewind ? { resumeAt: rewind.at, onResumedAt: () => current() && this.store.updateThread(tab.id, { rewind: undefined }) } : {}),
       settings: tab,
       tools: tools.server,
       // The thread belongs to the agent that started it from here on. A handed-off thread's session keeps what it continues.
       onSessionId: (id) => {
+        if (replayingFrom) {
+          this.store.rekeyThread(agent.id, replayingFrom, id)
+          replayingFrom = undefined
+          this.hooks.stale(tab.project, "threads")
+        }
         if (handing) {
           this.store.update({ handoffs: { ...this.store.saved.handoffs, [threadRef(agent.id, id)]: { ...handing, toModel: tab.model } } })
           this.loopStore.setHandoff(agent.id, id, tab.project, handing.from)
@@ -631,6 +641,7 @@ export class Sessions {
         handing = undefined
         named = id
         saveSession({ sessionId: id, agent: agent.id, handoff: undefined })
+        if (current()) this.turns.onSessionBound(tab.id, agent.id, id)
       },
       // A lost session is dropped with the rewind that waited on it, so neither comes back after a restart. The thread keeps its
       // agent. A handed-off thread waits to be handed over again, so its next message carries the turns before.
@@ -689,6 +700,9 @@ export class Sessions {
         return
       }
       if (event.kind === "context") this.store.updateThread(tab.id, { context: event.reading })
+      if (event.kind === "item" && event.item.type === "user" && !event.item.steered && !event.item.selfStarted) {
+        this.turns.noteTurnStart(tab.id, event.item.id)
+      }
       // The thread shows the user's message without any handoff transcript or expanded skill prefix.
       this.coalescer.push(tab.id, event.kind === "item" ? { ...event, item: withoutSkill(withoutHandoff(event.item)) } : event)
       if (event.kind === "item" && event.item.type === "result" && turn.message) summary = this.turns.end(tab.id, turn.message, current, event.item.id)
