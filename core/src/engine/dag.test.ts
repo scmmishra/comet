@@ -90,3 +90,18 @@ test("core/src/drivers depend strictly on platform, Engine SPI/primitives, and o
   }
   expect(violations).toEqual([])
 })
+
+test("core/src/engine never depends on window, plugins, server, or cli", () => {
+  const engineDir = join(CORE_SRC, "engine")
+  const forbidden = new Set(["window", "plugins", "server", "cli"])
+  const violations: string[] = []
+  for (const file of walkTs(engineDir)) {
+    for (const spec of relativeImports(file)) {
+      const rel = relative(CORE_SRC, resolve(dirname(file), spec)).replace(/\.ts$/, "")
+      const top = rel.split(sep)[0] ?? ""
+      if (forbidden.has(top)) violations.push(`${relative(CORE_SRC, file)} -> ${spec} (${rel})`)
+    }
+  }
+  expect(violations).toEqual([])
+})
+

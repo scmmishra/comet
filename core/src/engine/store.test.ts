@@ -1,0 +1,171 @@
+import { afterEach, expect, test } from "bun:test"
+import type { ImageAttachment, ThreadItem } from "@comet/protocol"
+import { existsSync, mkdirSync, utimesSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { tempFolder, useTempHome } from "../test-support"
+import { blobsDir } from "./blobs"
+import { handoffPrompt } from "./handoff"
+import { LoopStore, threadKey } from "./store"
+
+useTempHome()
+
+const PNG_BASE64 = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 5, 6, 7, 8]).toString("base64")
+const PNG: ImageAttachment = { mediaType: "image/png", data: PNG_BASE64 }
+
+const stores: LoopStore[] = []
+function openStore(path?: string): LoopStore {
+  const store = new LoopStore(path)
+  stores.push(store)
+  return store
+}
+
+afterEach(() => {
+  for (const store of stores.splice(0)) store.close()
+})
+
+test("enables WAL mode, upserts items preserving order, strips handoff/skill wrappers, and externalizes blobs", () => {
+  const store = openStore()
+  const mode = store.db.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()?.journal_mode
+  expect(mode?.toLowerCase()).toBe("wal")
+
+  const project = "/work/app"
+  const wrapped = handoffPrompt(
+    [
+      { type: "user", id: "u0", text: "Earlier" },
+      { type: "text", id: "a0", text: "Done", done: true },
+    ],
+    "Codex",
+    "<comet-skill>\nSkill: review\nInstructions here\n</comet-skill>\n\nContinue work",
+  )
+
+  store.upsertItem("claude", "s1", project, { type: "user", id: "u1", text: wrapped, images: [PNG], at: 1000 })
+  store.upsertItem("claude", "s1", project, { type: "tool", id: "t1", name: "Bash", summary: "ls", kind: "command", label: "Running ls" })
+  // Update existing tool item in place without reordering it after a later text item.
+  store.upsertItem("claude", "s1", project, { type: "text", id: "a1", text: "Checking", done: true, at: 1500 })
+  store.upsertItem("claude", "s1", project, { type: "tool", id: "t1", name: "Bash", summary: "ls", kind: "command", label: "Ran ls", result: { output: "ok", isError: false } })
+  // Ephemeral permission item must never be persisted.
+  store.upsertItem("claude", "s1", project, { type: "permission", id: "p1", requestId: "p1", tool: "Bash", kind: "command", detail: "rm", allowSession: false })
+
+  // Verify raw SQLite payload never embeds base64 PNG data.
+  const rawPayloads = store.db.query<{ payload_json: string }, [string]>("SELECT payload_json FROM items WHERE thread_id = ?").all(threadKey("claude", "s1"))
+  expect(rawPayloads.map((row) => row.payload_json).join("\n")).not.toContain(PNG_BASE64)
+
+  expect(store.getItems("claude", "s1")).toEqual([
+    { type: "user", id: "u1", text: "Continue work", images: [PNG], at: 1000 },
+    { type: "tool", id: "t1", name: "Bash", summary: "ls", kind: "command", label: "Ran ls", result: { output: "ok", isError: false } },
+    { type: "text", id: "a1", text: "Checking", done: true, at: 1500 },
+  ])
+  expect(store.list("claude", project)).toMatchObject([{ id: "s1", title: "Continue work" }])
+})
+
+test("buffers pre-bind recorder events and accumulates text.delta without per-token SQLite writes", () => {
+  const store = openStore(":memory:")
+  const rec = store.recorder("antigravity", "/repo", {
+    settings: { agent: "antigravity", model: "default", permissionMode: "default" },
+    onSessionId: () => {},
+  })!
+  expect(store.recorder("antigravity", "/repo", { settings: { agent: "antigravity", model: "default", permissionMode: "default" }, onSessionId: () => {}, ephemeral: true })).toBeUndefined()
+
+  rec.take({ kind: "item", item: { type: "user", id: "u1", text: "Hello", at: 1 } })
+  rec.take({ kind: "item", item: { type: "text", id: "a1", text: "Hi", done: false } })
+  rec.take({ kind: "text.delta", id: "a1", delta: " there" })
+  expect(store.hasItems("antigravity", "s-live")).toBe(false)
+
+  rec.bind("s-live")
+  rec.take({ kind: "text.delta", id: "a1", delta: "!" })
+  // Before done/flush, SQLite has the initial row (no extra writes per delta).
+  const beforeEnd = store.getItems("antigravity", "s-live")
+  expect(beforeEnd.find((item) => item.id === "a1")).toEqual({ type: "text", id: "a1", text: "Hi", done: false })
+
+  rec.take({ kind: "status", busy: false })
+  const afterEnd = store.getItems("antigravity", "s-live")
+  expect(afterEnd).toEqual([
+    { type: "user", id: "u1", text: "Hello", at: 1 },
+    { type: "text", id: "a1", text: "Hi there!", done: true },
+  ])
+})
+
+test("supports truncateFrom, turn_changes, changedByOthers, copyItems, checkpoints, and moveThread", () => {
+  const store = openStore(":memory:")
+  store.importItems("claude", "c1", "/repo", [
+    { type: "user", id: "m1", text: "First", at: 100 },
+    { type: "text", id: "r1", text: "One", done: true },
+    { type: "user", id: "m2", text: "Second", at: 200 },
+    { type: "text", id: "r2", text: "Two", done: true },
+  ])
+  store.saveTurnChanges("claude", "c1", "/repo", "m1", [{ path: "a.ts", status: "modified", additions: 1, deletions: 0 }], 150, "res1")
+  store.saveTurnChanges("claude", "c1", "/repo", "m2", [{ path: "b.ts", status: "modified", additions: 2, deletions: 0 }], 250, "res2")
+  store.saveTurnChanges("codex", "x2", "/repo", "xm1", [{ path: "a.ts", status: "modified", additions: 3, deletions: 1 }], 300, "xres1")
+
+  expect(store.changedByOthers(["/repo"], threadKey("claude", "c1"), 100, new Set(["a.ts", "b.ts"]))).toEqual(["a.ts"])
+  expect(store.getTurnChanges("claude", "c1").byResult["res1"]?.messageId).toBe("m1")
+
+  store.copyItems("claude", "c1", "claude", "c1-fork", "/repo")
+  expect(store.getItems("claude", "c1-fork").map((item) => item.id)).toEqual(["m1", "r1", "m2", "r2"])
+
+  store.truncateFrom("claude", "c1", "m2")
+  expect(store.getItems("claude", "c1").map((item) => item.id)).toEqual(["m1", "r1"])
+  expect(Object.keys(store.getTurnChanges("claude", "c1").byMessage)).toEqual(["m1"])
+
+  store.setCheckpoints("claude", "c1", "/repo", { threadStart: "sha0", turnFrom: "sha0", turnTo: "sha1", branch: "feat" })
+  store.moveThread("claude", "c1", "/repo-wt", "m1")
+  expect(store.getThread("claude", "c1")).toMatchObject({
+    project: "/repo-wt",
+    originProject: "/repo",
+    movedAtMsgId: "m1",
+    threadStartSha: "sha0",
+    turnFromSha: "sha0",
+    turnToSha: "sha1",
+    branch: "feat",
+  })
+  expect(store.listInFolders(["/repo-wt"]).map((t) => t.nativeSessionId)).toEqual(["c1"])
+})
+
+test("persists queues with externalized blobs, holds queues, deletes threads, and sweeps orphan blobs", async () => {
+  const orphanBase64 = Buffer.from([137, 80, 78, 71, 9, 8, 7, 6]).toString("base64")
+  const orphanPng: ImageAttachment = { mediaType: "image/png", data: orphanBase64 }
+  const store = openStore()
+  store.setQueue("tab-1", [{ id: "q1", text: "Look", images: [orphanPng], newWorktree: true }], false)
+  const rawQueue = store.db.query<{ blobs_json: string }, [string]>("SELECT blobs_json FROM queue WHERE owner_id = ?").get("tab-1")
+  expect(rawQueue?.blobs_json).not.toContain(orphanBase64)
+  expect(store.getQueue("tab-1")).toEqual({ messages: [{ id: "q1", text: "Look", images: [orphanPng], newWorktree: true }], held: false })
+
+  store.holdAllQueues()
+  expect(store.getQueue("tab-1").held).toBe(true)
+
+  const [blobName] = store.blobs.externalize([orphanPng]).map((b) => b.id)
+  const blobPath = join(blobsDir(), blobName!)
+  store.deleteQueue("tab-1")
+  expect(existsSync(blobPath)).toBe(true)
+
+  const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60_000)
+  utimesSync(blobPath, twoHoursAgo, twoHoursAgo)
+  expect(await store.sweepBlobs(60 * 60_000)).toBe(1)
+  expect(existsSync(blobPath)).toBe(false)
+
+  store.upsertItem("codex", "x-del", "/repo", { type: "user", id: "u1", text: "Delete me" })
+  store.delete("codex", "x-del")
+  expect(store.isDeleted("codex", "x-del")).toBe(true)
+  expect(store.list("codex", "/repo")).toEqual([])
+})
+
+test("imports legacy antigravity JSON thread records once idempotently", () => {
+  const folder = tempFolder("legacy-agy")
+  const items: ThreadItem[] = [
+    { type: "user", id: "u1", text: "Explain dag.test.ts" },
+    { type: "text", id: "a1", text: "It enforces DAG rules.", done: true },
+  ]
+  writeFileSync(join(folder, "s-legacy.json"), JSON.stringify({ dir: "/repo/a", title: "Explain dag.test.ts", updatedAt: 12345, items }))
+  mkdirSync(join(folder, "nested"), { recursive: true })
+  writeFileSync(join(folder, "broken.json"), "{bad")
+
+  const store = openStore(":memory:")
+  expect(store.importLegacyAntigravityThreads(folder)).toBe(1)
+  expect(store.getItems("antigravity", "s-legacy")).toEqual(items)
+  expect(store.list("antigravity", "/repo/a")).toMatchObject([{ id: "s-legacy", title: "Explain dag.test.ts", updatedAt: 12345 }])
+
+  // Second call is a no-op via meta key even if new JSON is added.
+  writeFileSync(join(folder, "s-ignored.json"), JSON.stringify({ dir: "/repo/a", title: "Late", updatedAt: 99999, items }))
+  expect(store.importLegacyAntigravityThreads(folder)).toBe(0)
+  expect(store.hasItems("antigravity", "s-ignored")).toBe(false)
+})

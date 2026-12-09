@@ -3,7 +3,7 @@ import type { ThreadItem } from "@comet/protocol"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, useTempHome } from "../../test-support"
-import { handoffPrompt, withoutHandoff } from "../../window/handoff"
+import { handoffPrompt, withoutHandoff } from "../handoff"
 import { expandSkill, withoutSkill } from "./expand"
 import { SkillsRegistry } from "./registry"
 

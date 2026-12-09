@@ -55,13 +55,31 @@ export type DriverReading = Partial<
 >
 export type AgentReading = DriverReading
 
-/** What Engine gives every driver: metadata, host settings, tool presentation, and reading sink. */
+/** Thread list/history store mirror exposed to drivers that rely on Comet's canonical mirror. */
+export interface ThreadMirror {
+  list(driver: AgentId, dir: string): ListedThread[]
+  history(driver: AgentId, sessionId: string): ThreadItem[]
+  delete(driver: AgentId, sessionId: string): void
+}
+
+/** Per-session live event recorder driven by `SessionRunner`. */
+export interface SessionMirror {
+  take(event: ThreadEvent): void
+  bind(sessionId: string): void
+  lost(): void
+  renamed(title: string): void
+  moved(dir: string): void
+  flush(): void
+}
+
+/** What Engine gives every driver: metadata, host settings, tool presentation, reading sink, and optional thread mirror. */
 export interface DriverHost {
   readonly coreVersion: string
   readonly publish: (reading: DriverReading) => void
   /** Whether to compact a large thread that sat idle, read at each ask. */
   readonly compactIdle: () => boolean
   readonly presenter: CometToolPresenter
+  readonly mirror?: ThreadMirror
 }
 export type AgentHost = DriverHost
 
