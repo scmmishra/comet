@@ -3,7 +3,7 @@ import { existsSync, watch, type FSWatcher } from "node:fs"
 import { readdir, readFile, realpath, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
-import { cometHome } from "../../data-files"
+import { cometHome } from "../../platform/data-files"
 
 const DEFAULT_CACHE_TTL_MS = 5_000
 const MAX_SCAN_DEPTH = 4

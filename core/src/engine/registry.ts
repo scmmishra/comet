@@ -1,6 +1,6 @@
 import { AGENTS, type AgentId, type AgentInfo, type AgentPatch, type CoreMessage } from "@comet/protocol"
 import { version as coreVersion } from "../../package.json"
-import { errorMessage } from "../errors"
+import { errorMessage } from "../platform/errors"
 import { NULL_PRESENTER, type Agent, type AgentHost, type AgentReading, type CometToolPresenter } from "./driver"
 import { SessionRunner } from "./session"
 import { LoopStore } from "./store"

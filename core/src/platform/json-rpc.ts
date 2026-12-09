@@ -1,4 +1,4 @@
-import { errorMessage } from "../errors"
+import { errorMessage } from "./errors"
 
 /** Where a peer's messages come from and go to, one JSON message per line. A test passes its own. */
 export interface Transport {

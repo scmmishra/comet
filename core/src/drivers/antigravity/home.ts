@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { cometHome, instanceHome } from "../../data-files"
+import { cometHome, instanceHome } from "../../platform/data-files"
 import { isNewer } from "../../platform/versions"
 
 /** The file an install writes last. A folder without it is never run. */

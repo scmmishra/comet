@@ -1,4 +1,4 @@
-import { spawn } from "../../environment"
+import { spawn } from "../../platform/environment"
 
 /** The program that reads the Mac's keychain. */
 const SECURITY = "/usr/bin/security"

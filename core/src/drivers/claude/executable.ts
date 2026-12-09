@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs"
-import { which } from "../../environment"
+import { which } from "../../platform/environment"
 
 /** What to tell the user when Comet finds no Claude Code to run. */
 export const NO_CLAUDE_CODE = "Comet runs the Claude Code installed on this Mac, and found no `claude` on your PATH. Install Claude Code, then send again."

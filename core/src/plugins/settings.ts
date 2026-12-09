@@ -1,7 +1,7 @@
 import type { PluginSetting, PluginSettingValue } from "@comet/protocol"
 import { existsSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
-import { cometHome, writeJsonFile } from "../data-files"
+import { cometHome, writeJsonFile } from "../platform/data-files"
 import { settingFault } from "./manifest"
 
 /**

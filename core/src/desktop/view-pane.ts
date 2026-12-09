@@ -1,7 +1,7 @@
 import { basename, relative, resolve } from "node:path"
 import { REVIEW_SCOPES, type FileChange, type ReviewScope } from "@comet/protocol"
-import { openableFile } from "../files"
-import { checkoutRoot } from "../worktrees"
+import { openableFile } from "../engine/project/files"
+import { checkoutRoot } from "../engine/git/worktrees"
 import type { CometTool, ToolGroup } from "../engine/mcp/tool"
 
 /** The scope `open_diff` shows when the agent names none: the changes as they are now, which a turn that runs has not finished yet. */

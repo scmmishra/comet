@@ -1,7 +1,7 @@
 import { DEFAULT_AGENT, type AgentId, type ChangedFile, type ContextReading, type ImageAttachment, type PaneWidths, type PluginLayout, type QueuedMessage, type TabInfo } from "@comet/protocol"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { instanceHome, writeJsonFile, writeJsonFileAsync } from "../data-files"
+import { instanceHome, writeJsonFile, writeJsonFileAsync } from "../platform/data-files"
 import { BlobStore, type BlobRef } from "../engine/blobs"
 
 /** A message in a thread's queue, as the core keeps it. */

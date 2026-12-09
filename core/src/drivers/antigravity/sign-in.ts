@@ -1,4 +1,4 @@
-import { errorMessage } from "../../errors"
+import { errorMessage } from "../../platform/errors"
 import { RpcError } from "../../platform/json-rpc"
 import { AcpConnection, StartTimeout, type ConnectOptions } from "./connection"
 import { choices, modelOption } from "./config-options"

@@ -1,5 +1,5 @@
 import type { BackgroundTask, ImageAttachment, PermissionAnswer, RunSettings, ThreadItem } from "@comet/protocol"
-import { firstLine } from "../../text"
+import { firstLine } from "../../platform/text"
 import { NULL_PRESENTER, type AgentSession, type CometToolPresenter, type Emit, type McpEndpoint, type SessionOptions } from "../../engine/driver"
 import { RpcError, type RequestId } from "../../platform/json-rpc"
 import { Requests } from "../../engine/requests"

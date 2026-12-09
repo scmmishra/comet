@@ -1,6 +1,6 @@
 import { encodePtyOutput } from "@comet/protocol"
-import type { Handlers, Send } from "../handlers"
-import { Terminals } from "../terminals"
+import type { Handlers, Send } from "../platform/handlers"
+import { Terminals } from "../engine/terminal/terminals"
 import type { Store } from "./store"
 
 /** The shells in the tabs' panels. A shell lives as long as a tab lists its terminal. */

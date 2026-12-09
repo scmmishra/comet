@@ -3,7 +3,7 @@ import type { AgentId, ClientMessage, CoreMessage, TabInfo, ThreadEvent, ThreadI
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type { Socket } from "../../src/clients"
+import type { Socket } from "../../src/platform/clients"
 import { DesktopClients } from "../../src/desktop/clients"
 import { openDesktop, type Desktop } from "../../src/desktop"
 import { threadRows } from "../../src/desktop/thread-rows"
@@ -11,7 +11,7 @@ import type { Agent, AgentHost, AgentSession, Rewound, SessionOptions } from "..
 import { Agents } from "../../src/engine/registry"
 import { LoopStore, loopDbPath } from "../../src/engine/store"
 import { Delegations } from "../../src/delegate/delegations"
-import { dispatch } from "../../src/handlers"
+import { dispatch } from "../../src/platform/handlers"
 import { ToolSessions } from "../../src/engine/mcp/sessions"
 import { createRng } from "./prng"
 

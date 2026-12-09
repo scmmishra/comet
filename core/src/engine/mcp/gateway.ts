@@ -1,6 +1,6 @@
 import type { McpServer } from "@comet/protocol"
 import { existsSync } from "node:fs"
-import { errorMessage } from "../../errors"
+import { errorMessage } from "../../platform/errors"
 import type { ToolResult } from "./server"
 import { connectUpstream, McpAuthError, type ClientOptions, type UpstreamClient } from "./client"
 import { importHarnessMcpConfigs, isHttpServer, loadMcpServers, mcpConfigPath, toggleMcpServer, type ResolvedMcpServer } from "./config"

@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto"
 import type { CoreReady } from "@comet/protocol"
 import { startCore } from "./server"
-import { takeLoginEnvironment } from "./login-environment"
-import { bundledCommand, linkCommand } from "./command-line-tool"
+import { takeLoginEnvironment } from "./platform/login-environment"
+import { bundledCommand, linkCommand } from "./platform/command-line-tool"
 
 // The environment is read while the server starts. The app connects only after the line below, so
 // nothing the core starts runs before the environment is in place. From the cache, it is in place at once.

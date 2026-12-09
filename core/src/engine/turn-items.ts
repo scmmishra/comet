@@ -1,5 +1,5 @@
 import type { ImageAttachment, ThreadItem } from "@comet/protocol"
-import { errorMessage } from "../errors"
+import { errorMessage } from "../platform/errors"
 
 /**
  * The items every agent's session adds to a thread the same way: the user's message, a turn's result and

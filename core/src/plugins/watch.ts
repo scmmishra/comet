@@ -1,7 +1,7 @@
 import { PLUGIN_NAME } from "@comet/protocol"
 import { mkdirSync, watch } from "node:fs"
 import { join } from "node:path"
-import { cometHome } from "../data-files"
+import { cometHome } from "../platform/data-files"
 import { packagesFolder } from "./install"
 import { pluginSettingsFolder } from "./settings"
 

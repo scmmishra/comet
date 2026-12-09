@@ -1,5 +1,5 @@
 import type { Step, StepKind } from "@comet/protocol"
-import { textStart } from "../text"
+import { textStart } from "../platform/text"
 
 /** A step as the mapper makes it, before it is named. */
 export type BareStep = Step extends infer T ? (T extends Step ? Omit<T, "kind" | "label"> : never) : never

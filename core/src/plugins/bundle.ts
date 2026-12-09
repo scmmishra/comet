@@ -1,7 +1,7 @@
 import type { BunPlugin } from "bun"
 import { access, mkdir, readFile, stat } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
-import { instanceHome, writeJsonFileAsync } from "../data-files"
+import { instanceHome, writeJsonFileAsync } from "../platform/data-files"
 
 let packagesPromise: Promise<Record<string, string>> | undefined
 

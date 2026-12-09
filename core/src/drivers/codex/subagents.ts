@@ -1,7 +1,7 @@
 import type { Subagent, ThreadEvent } from "@comet/protocol"
 import { NULL_PRESENTER, type CometToolPresenter } from "../../engine/driver"
 import { SubagentTracker } from "../../engine/subagents"
-import { firstLine } from "../../text"
+import { firstLine } from "../../platform/text"
 import { agentName, SPAWN_AGENT, threadItems } from "./items"
 import type { AgentState, CodexItem, CodexTurn } from "./protocol"
 

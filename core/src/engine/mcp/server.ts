@@ -1,4 +1,4 @@
-import { errorMessage } from "../../errors"
+import { errorMessage } from "../../platform/errors"
 
 /**
  * A Model Context Protocol server over HTTP, as much of it as serving tools takes. Every agent Comet runs

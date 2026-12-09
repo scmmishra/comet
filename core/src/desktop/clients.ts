@@ -1,5 +1,5 @@
 import type { CoreMessage } from "@comet/protocol"
-import { Clients, wireJson, type Socket } from "../clients"
+import { Clients, wireJson, type Socket } from "../platform/clients"
 import { ThreadRows } from "./thread-rows"
 
 /**

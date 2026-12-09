@@ -1,4 +1,4 @@
-import { firstLine, textStart } from "../text"
+import { firstLine, textStart } from "../platform/text"
 import { SERVER_NAME } from "../engine/mcp/server"
 import type { CometTool } from "../engine/mcp/tool"
 

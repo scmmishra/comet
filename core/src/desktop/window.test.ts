@@ -15,11 +15,11 @@ import { Delegations } from "../delegate/delegations"
 import { McpGateway } from "../engine/mcp/gateway"
 import { SkillsRegistry } from "../engine/skills/registry"
 import { ToolSessions } from "../engine/mcp/sessions"
-import { dispatch } from "../handlers"
+import { dispatch } from "../platform/handlers"
 import { openWindow, type Window } from "."
-import * as checkpoints from "../checkpoints"
-import * as space from "../space"
-import { samePath } from "../worktrees"
+import * as checkpoints from "../engine/git/checkpoints"
+import * as space from "../engine/git/space"
+import { samePath } from "../engine/git/worktrees"
 
 const windows: Window[] = []
 const trackWindow = (hooks: Parameters<typeof openWindow>[0]): Window => {

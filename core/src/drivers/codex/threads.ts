@@ -1,4 +1,4 @@
-import { firstLine } from "../../text"
+import { firstLine } from "../../platform/text"
 import { NULL_PRESENTER, THREAD_LIMIT, type AgentThreads, type CometToolPresenter, type Rewound } from "../../engine/driver"
 import { historyItems, messageId } from "./history"
 import type { CodexThread, CodexTurn } from "./protocol"

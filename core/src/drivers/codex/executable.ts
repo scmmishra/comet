@@ -1,5 +1,5 @@
 import { realpathSync, statSync } from "node:fs"
-import { which } from "../../environment"
+import { which } from "../../platform/environment"
 
 /** What to tell the user when Comet finds no Codex to run. */
 const NO_CODEX = "Install the Codex CLI so `codex` is on your PATH."

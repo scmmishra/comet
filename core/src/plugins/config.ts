@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { PLUGIN_NAME } from "@comet/protocol"
-import { cometHome, writeJsonFile } from "../data-files"
+import { cometHome, writeJsonFile } from "../platform/data-files"
 
 /**
  * The plugins on in a project, from `~/.comet/plugins.json`:

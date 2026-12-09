@@ -1,6 +1,6 @@
 import type { PermissionAnswer, PermissionKind, Question, ThreadItem } from "@comet/protocol"
 import type { McpEndpoint } from "../../engine/driver"
-import { textStart } from "../../text"
+import { textStart } from "../../platform/text"
 import type { RequestId } from "../../platform/json-rpc"
 import { relativeTo } from "../../engine/steps"
 import { changedPaths } from "./items"

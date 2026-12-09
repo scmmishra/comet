@@ -1,8 +1,8 @@
 import type { AgentId, CoreMessage, PermissionMode, PluginLayout, TabInfo } from "@comet/protocol"
 import { BlobStore } from "../engine/blobs"
-import type { Send } from "../handlers"
-import { isProjectFolder, requireProjectFolder } from "../project-path"
-import { checkoutRoot, mainCheckout, samePath } from "../worktrees"
+import type { Send } from "../platform/handlers"
+import { isProjectFolder, requireProjectFolder } from "../engine/project/project-path"
+import { checkoutRoot, mainCheckout, samePath } from "../engine/git/worktrees"
 import { keyedId, keyedProject, loadWindowState, saveWindowState, saveWindowStateAsync, threadRef, windowStatePath, type Handoff, type TabThread, type WindowState } from "./state"
 
 /** Enough recent folders to pick from. */

@@ -3,7 +3,7 @@ import { readFileSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { configDir } from "./config-dir"
 import { claudeCodePath } from "./executable"
-import { spawn } from "../../environment"
+import { spawn } from "../../platform/environment"
 import { isNewer } from "../../platform/versions"
 
 /** Where Anthropic publishes the newest Claude Code version of each update channel, as T3 Code reads it. */

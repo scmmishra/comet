@@ -1,6 +1,6 @@
 import type { AgentVersion } from "@comet/protocol"
 import { mkdirSync } from "node:fs"
-import { spawn } from "../../environment"
+import { spawn } from "../../platform/environment"
 import type { Agent, AgentHost } from "../../engine/driver"
 import { AntigravitySession, antigravityHooks } from "./session"
 import type { Process } from "../../platform/process"

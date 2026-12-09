@@ -2,7 +2,7 @@ import type { SDKAPIRetryMessage, SDKAssistantMessage, SDKMessage, SDKMessageOri
 import { IMAGE_TYPES, type ImageAttachment, type TextEdit, type ThreadEvent, type ThreadItem } from "@comet/protocol"
 import { NULL_PRESENTER, type CometToolPresenter } from "../../engine/driver"
 import { cutOutput, planText, relativeTo, thought, unfinishedResult } from "../../engine/steps"
-import { textStart } from "../../text"
+import { textStart } from "../../platform/text"
 import { errorItem, resultId, selfStartedItem } from "../../engine/turn-items"
 import { modelLabel } from "./models"
 import { ClaudePlan, isPlanTool } from "./plans"

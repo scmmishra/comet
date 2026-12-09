@@ -1,5 +1,5 @@
-import { spawn } from "../environment"
-import { textEnd } from "../text"
+import { spawn } from "./environment"
+import { textEnd } from "./text"
 import type { Transport } from "./json-rpc"
 
 /** How much of a process's stderr is kept, to say why it ended. */

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { readdir, rm, stat } from "node:fs/promises"
 import { join } from "node:path"
-import { cometHome } from "../data-files"
+import { cometHome } from "../platform/data-files"
 
 export interface BlobRef {
   readonly id: string

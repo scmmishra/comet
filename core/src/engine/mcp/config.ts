@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { cometHome, writeJsonFile } from "../../data-files"
+import { cometHome, writeJsonFile } from "../../platform/data-files"
 import { SERVER_NAME } from "./server"
 
 /** A stdio-launched external MCP server configured in Comet. */

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import * as dataFiles from "../data-files"
+import * as dataFiles from "../platform/data-files"
 import { tempFolder, until } from "../test-support"
 import { SAVE_DEBOUNCE_MS, Store } from "./store"
 

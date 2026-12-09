@@ -57,9 +57,9 @@ jobs:
         run: |
           bun test \
             core/src/main.test.ts \
-            core/src/login-environment.test.ts \
-            core/src/terminals.test.ts \
-            core/src/terminal-flow.test.ts \
+            core/src/platform/login-environment.test.ts \
+            core/src/engine/terminal/terminals.test.ts \
+            core/src/engine/terminal/terminal-flow.test.ts \
             core/src/drivers/antigravity/install.test.ts
 
       - run: cargo clippy --manifest-path native/Cargo.toml --all-targets -- -D warnings

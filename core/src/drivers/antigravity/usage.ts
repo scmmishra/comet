@@ -1,6 +1,6 @@
 import type { PlanUsage, UsageWindow } from "@comet/protocol"
 import { homedir } from "node:os"
-import { spawn } from "../../environment"
+import { spawn } from "../../platform/environment"
 import type { AgentReading } from "../../engine/driver"
 import { clampPercent, makePlanUsage, UsagePoller } from "../../engine/usage"
 import { isNewer } from "../../platform/versions"

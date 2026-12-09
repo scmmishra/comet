@@ -1,6 +1,6 @@
 import { accessSync, constants, mkdirSync, realpathSync, statSync } from "node:fs"
 import { join, sep } from "node:path"
-import { spawn, which } from "../../environment"
+import { spawn, which } from "../../platform/environment"
 import { explainEnd, run, type Process } from "../../platform/process"
 import { isNewer } from "../../platform/versions"
 import { antigravityHome, APP_DATA, EXECUTABLE, geminiHome, installedVersions, runtimeFolder } from "./home"

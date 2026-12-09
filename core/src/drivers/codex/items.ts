@@ -1,6 +1,6 @@
 import type { ThreadItem } from "@comet/protocol"
 import { NULL_PRESENTER, type CometToolPresenter } from "../../engine/driver"
-import { firstLine, textStart } from "../../text"
+import { firstLine, textStart } from "../../platform/text"
 import { commandLabel, cutOutput, editStep, PLAN_UPDATED, planText, relativeTo, thought, tool, unfinishedResult } from "../../engine/steps"
 import { fileEdits } from "./diff"
 import type { CodexItem, CodexTurn, FileUpdate, PlanUpdate } from "./protocol"

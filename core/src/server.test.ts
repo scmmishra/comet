@@ -237,7 +237,7 @@ test("answers what the app asks about a project and its files", async () => {
   client.send({ type: "setups.get", project, reqId: "req-setups-1" })
   expect(await client.next("setups")).toMatchObject({ reqId: "req-setups-1" })
   // Cancelling an in-flight correlated request suppresses its response.
-  const search = await import("./project-files")
+  const search = await import("./engine/project/project-files")
   const spy = (await import("bun:test")).spyOn(search, "searchFiles").mockImplementation(async () => {
     await Bun.sleep(40)
     return ["src/app.ts"]

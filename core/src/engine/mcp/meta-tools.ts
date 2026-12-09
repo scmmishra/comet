@@ -1,4 +1,4 @@
-import { firstLine, textStart } from "../../text"
+import { firstLine, textStart } from "../../platform/text"
 import type { CometTool, ToolGroup } from "./tool"
 import type { McpGateway } from "./gateway"
 

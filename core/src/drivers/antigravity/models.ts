@@ -1,6 +1,6 @@
 import { DEFAULT_MODEL, type Effort, type ModelOption } from "@comet/protocol"
 import { existsSync, readFileSync } from "node:fs"
-import { writeJsonFile } from "../../data-files"
+import { writeJsonFile } from "../../platform/data-files"
 import { choices, modelOption, thoughtOption } from "./config-options"
 import type { ConfigOption, SelectChoice } from "./protocol"
 import { offeredModes } from "./modes"

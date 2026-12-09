@@ -1,5 +1,5 @@
 import type { AgentVersion } from "@comet/protocol"
-import { spawn } from "../../environment"
+import { spawn } from "../../platform/environment"
 import type { Agent, AgentHost, Emit, SessionOptions } from "../../engine/driver"
 import { codexAccount, signInWithChatGpt } from "./account"
 import { CodexMissing } from "./executable"

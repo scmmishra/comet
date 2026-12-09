@@ -1,4 +1,4 @@
-import { errorMessage } from "../../errors"
+import { errorMessage } from "../../platform/errors"
 import { JsonRpc, METHOD_NOT_FOUND, RpcError } from "../../platform/json-rpc"
 import { explainEnd, run, type Process } from "../../platform/process"
 import type { ToolResult } from "./server"
