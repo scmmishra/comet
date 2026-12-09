@@ -41,7 +41,7 @@ export function claudeAgent(host: AgentHost): Agent {
         host.publish({ state: found ? "ready" : "signed-out", problem: found ? undefined : SIGN_IN, account: found, models: modelOptions(models) })
         host.publish({ models: modelOptions(models, await defaultEfforts(running, models)) })
         return true
-      })
+      }, { skipConnectors: true })
       if (!answered) host.publish({ state: "signed-out", problem: NO_ANSWER })
     },
 
