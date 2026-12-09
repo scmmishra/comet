@@ -1,6 +1,6 @@
 import { REVIEW_SCOPES, type ChangedFile, type FileChange, type ReviewScope, type ThreadItem } from "@comet/protocol"
 import { resultMessage } from "../agents/turn-items"
-import { branchBase, capture, captureWithin, changesSince, checkpointChanges, headTree, releaseCheckpoints } from "../checkpoints"
+import { branchBase, capture, captureWithin, changesSince, checkpointChanges, checkpointSummary, headTree, releaseCheckpoints } from "../checkpoints"
 import { errorMessage } from "../errors"
 import type { Handlers, Send } from "../handlers"
 import { currentBranch } from "../space"
@@ -84,7 +84,7 @@ export class Turns {
     this.store.updateThread(tabId, { turnTo: to, ...(from ? { turnFrom: from } : { threadStart: to }) })
     await this.recordBranch(tabId)
     if (!from) return
-    const files = (await checkpointChanges(tab.project, from, to).catch(() => [])).map(({ patch: _patch, ...file }) => file)
+    const files = await checkpointSummary(tab.project, from, to).catch(() => [])
     if (!files.length || !current()) return
     const { turnChanges, turnEnded } = this.store.thread(tabId)
     this.store.updateThread(tabId, { turnChanges: { ...turnChanges, [message]: files }, turnEnded: { ...turnEnded, [message]: Date.now() } })

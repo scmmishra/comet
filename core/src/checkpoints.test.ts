@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { chmodSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { branchBase, capture, captureWithin, changesSince, checkpointChanges, headTree, releaseCheckpoints, snapshot, uncommittedCounts, uncommittedWork } from "./checkpoints"
+import { branchBase, capture, captureWithin, changesSince, checkpointChanges, checkpointSummary, headTree, releaseCheckpoints, snapshot, uncommittedCounts, uncommittedWork } from "./checkpoints"
 import { gitRepo, tempFolder } from "./test-support"
 
 test("reports what changed since a snapshot, new and deleted files included", async () => {
@@ -584,4 +584,24 @@ test("a file Git cannot read, in a folder whose name holds a newline, leaves out
   write("c/new.ts", "new\n")
   expect(paths(await checkpointChanges(dir, from, (await capture(dir))!))).toEqual(["b/a.ts", "c/new.ts"])
   expect(paths(await changesSince(dir, headTree))).toEqual(["b/a.ts", "c/new.ts"])
+})
+
+test("checkpointSummary matches checkpointChanges without patches, including when HEAD moves", async () => {
+  const { dir, git, write } = gitRepo({ "a.ts": "one\n" })
+  git("checkout", "-q", "-b", "other")
+  write("theirs.ts", "theirs\n")
+  commitEarlier(dir, "theirs")
+  git("checkout", "-q", "main")
+  const from = (await capture(dir))!
+  write("dirty.ts", "uncommitted\n")
+  git("checkout", "-q", "other")
+  write("a.ts", "one\ntwo\n")
+  git("add", "a.ts")
+  git("commit", "-q", "-m", "edit a")
+  const to = (await capture(dir))!
+
+  const full = await checkpointChanges(dir, from, to)
+  const stripped = full.map(({ patch: _patch, ...file }) => file)
+  expect(await checkpointSummary(dir, from, to)).toEqual(stripped)
+  expect(stripped.map((file) => file.path).sort()).toEqual(["a.ts", "dirty.ts"])
 })

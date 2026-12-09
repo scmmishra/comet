@@ -1,12 +1,16 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { chmodSync, writeFileSync } from "node:fs"
+import { chmodSync, readFileSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
-import { currentBranch, readSpace } from "./space"
-import { gitRepo, tempFolder } from "./test-support"
+import type { Space } from "@comet/protocol"
+import { currentBranch, forgetSpacePullRequests, readSpace, sendSpace } from "./space"
+import { gitRepo, tempFolder, until } from "./test-support"
 
 const path = process.env.PATH
 // No test runs the real gh, which could ask GitHub.
-beforeEach(() => fakeGh())
+beforeEach(() => {
+  forgetSpacePullRequests()
+  fakeGh()
+})
 afterEach(() => {
   process.env.PATH = path
 })
@@ -126,4 +130,40 @@ test("has no pull request when gh finds none", async () => {
   const space = await readSpace(repo.dir)
   expect(space?.branch).toBe("main")
   expect(space?.pr).toBeUndefined()
+})
+
+test("sendSpace replies immediately without waiting on gh, enriches asynchronously, and caches the PR", async () => {
+  const repo = gitRepo({ "a.txt": "one\n" })
+  const bin = tempFolder("gh-slow")
+  const callsFile = join(bin, "calls")
+  writeFileSync(callsFile, "")
+  writeFileSync(
+    join(bin, "answer.json"),
+    JSON.stringify({ number: 12, title: "Fast Space", url: "https://github.com/me/web/pull/12", state: "OPEN", isDraft: false }),
+  )
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\necho 1 >> "${callsFile}"\nsleep 0.15\ncat "${join(bin, "answer.json")}"\n`)
+  chmodSync(join(bin, "gh"), 0o755)
+  process.env.PATH = `${bin}:${path}`
+
+  const replies: (Space | null)[] = []
+  let done = false
+  const pending = sendSpace(repo.dir, (space) => void replies.push(space)).then(() => {
+    done = true
+  })
+
+  await until(() => replies.length === 1)
+  expect(done).toBe(false)
+  expect(replies[0]).toMatchObject({ branch: "main" })
+  expect(replies[0]!.pr).toBeUndefined()
+
+  await pending
+  expect(replies).toHaveLength(2)
+  expect(replies[1]!.pr).toEqual({ number: 12, title: "Fast Space", url: "https://github.com/me/web/pull/12", state: "OPEN", draft: false, checks: { passed: 0, failed: 0, pending: 0 } })
+
+  // A subsequent read reuses the cached PR immediately and does not spawn gh again.
+  const cachedReplies: (Space | null)[] = []
+  await sendSpace(repo.dir, (space) => void cachedReplies.push(space))
+  expect(cachedReplies).toHaveLength(1)
+  expect(cachedReplies[0]!.pr?.number).toBe(12)
+  expect(readFileSync(callsFile, "utf8").trim().split("\n")).toHaveLength(1)
 })

@@ -16,7 +16,7 @@ import { sendThreads } from "./pull-requests"
 import { findIconFiles, iconFile } from "./project-icons"
 import { isProjectFolder, requireProjectFolder } from "./project-path"
 import { loadSettings, saveSettings, updateSettings } from "./settings"
-import { readSpace } from "./space"
+import { sendSpace } from "./space"
 import { serveMcp } from "./tools/mcp"
 import { ToolSessions } from "./tools/sessions"
 import { openWindow } from "./window"
@@ -85,7 +85,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
   }
 
   const readers: { [K in ProjectPart]: (dir: string, reply: (value: ProjectParts[K]) => void) => unknown } = {
-    space: (dir, reply) => readSpace(dir).then(reply),
+    space: (dir, reply) => sendSpace(dir, reply),
     commands: (dir, reply) => reply(commands.of(dir).list()),
     commandSources: (dir, reply) => discoverCommands(dir, new Set(commands.of(dir).list().map((command) => command.command))).then(reply),
     threads: (dir, reply) => sendThreads(dir, () => window.threads.list(dir), reply),

@@ -1,4 +1,4 @@
-import type { FileChange } from "@comet/protocol"
+import type { ChangedFile, FileChange } from "@comet/protocol"
 import { accessSync, constants, copyFileSync, existsSync, mkdtempSync, rmSync, statSync, utimesSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, isAbsolute, join } from "node:path"
@@ -263,7 +263,12 @@ async function keepCheckpoints(dir: string, keep: ReadonlySet<string>): Promise<
  * as after a branch switch, a pull or a rebase, the two snapshots also differ in every file the new
  * commits touch. Only the files the work in between could have written stay, after T3 Code.
  */
-export async function checkpointChanges(dir: string, from: string, to: string): Promise<FileChange[]> {
+async function checkpointEntries<T extends { readonly path: string; readonly previousPath?: string }>(
+  dir: string,
+  from: string,
+  to: string,
+  readFiles: (fromTree: string, toTree: string, skipped: readonly string[]) => Promise<readonly T[]>,
+): Promise<Omit<T, "previousPath">[]> {
   const log = await git(dir, ["log", "--no-walk=unsorted", "-z", "--format=%P %ct%n%b", from, to])
   const [first, last] = log.split("\0").map((entry) => {
     const [info = "", body = ""] = entry.split("\n")
@@ -271,11 +276,21 @@ export async function checkpointChanges(dir: string, from: string, to: string): 
     return { head, at, skipped: body ? (JSON.parse(body) as string[]) : [] }
   })
   const [startHead, startedAt, endHead] = [first?.head ?? "", first?.at ?? "", last?.head ?? ""]
-  const files = await treeChanges(dir, `${from}^{tree}`, `${to}^{tree}`, [...(first?.skipped ?? []), ...(last?.skipped ?? [])])
+  const files = await readFiles(`${from}^{tree}`, `${to}^{tree}`, [...(first?.skipped ?? []), ...(last?.skipped ?? [])])
   if (!startHead || !endHead || startHead === endHead) return files.map(withoutPreviousPath)
   // A failed read keeps no file: an empty summary is better than one listing a whole branch.
   const written = await writtenPaths(dir, { from, startHead, startedAt, to, endHead }).catch(() => new Set<string>())
   return files.filter((file) => written.has(file.path) || (file.previousPath !== undefined && written.has(file.previousPath))).map(withoutPreviousPath)
+}
+
+/** What changed between two checkpoints, with unified patches for Review. */
+export function checkpointChanges(dir: string, from: string, to: string): Promise<FileChange[]> {
+  return checkpointEntries(dir, from, to, (fromTree, toTree, skipped) => treeChanges(dir, fromTree, toTree, skipped))
+}
+
+/** What changed between two checkpoints without reading unified patches, for per-turn summaries. */
+export function checkpointSummary(dir: string, from: string, to: string): Promise<ChangedFile[]> {
+  return checkpointEntries(dir, from, to, async (fromTree, toTree, skipped) => (await diffEntries(dir, fromTree, toTree, skipped)).map(withoutPatches))
 }
 
 /**
@@ -303,7 +318,9 @@ async function pathsOf(dir: string, args: readonly string[]): Promise<string[]> 
   return output.split("\0").filter(Boolean)
 }
 
-const withoutPreviousPath = ({ previousPath: _previous, ...file }: TreeChange): FileChange => file
+const withoutPreviousPath = <T extends { readonly previousPath?: string }>({ previousPath: _previous, ...file }: T): Omit<T, "previousPath"> => file
+
+const withoutPatches = ({ patches: _patches, ...entry }: DiffEntry): Omit<DiffEntry, "patches"> => entry
 
 /**
  * What changed between the tree `readBase` gives and the working tree now. The base and the snapshot are
