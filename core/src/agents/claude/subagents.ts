@@ -9,8 +9,11 @@ export const isSubagentTask = (taskType: string | undefined) => taskType === AGE
 /** How Claude Code tags the messages of a `context: fork` skill's subagent, after the skill's name, after T3 Code. */
 const FORKED_SKILL = "forked-command-"
 
-/** `runId` is Claude Code's id for the subagent's latest run. A resumed subagent gets a new one. */
-type Tracked = { subagent: Subagent; runId?: string; mapper: ThreadMapper; items: Map<string, ThreadItem> }
+/**
+ * `runId` is Claude Code's id for the subagent's latest run. A resumed subagent gets a new one. `call` is the tool call
+ * that started that run, which a forked skill has none of. `nested` marks a subagent that another subagent started.
+ */
+type Tracked = { subagent: Subagent; runId?: string; call?: string; nested: boolean; mapper: ThreadMapper; items: Map<string, ThreadItem> }
 
 /**
  * The subagents a session's turns start. Claude Code reports each one as a task, and forwards its
@@ -58,12 +61,14 @@ export class Subagents {
       // The subagent keeps its steps, its prompt, its start and its last summary, and runs again.
       if (known) {
         known.runId = message.run_id
+        known.call = message.tool_use_id
         const { endedAt: _, ...open } = known.subagent
         known.subagent = open
         return this.update(known, run)
       }
       const subagent: Subagent = { id: message.task_id, ...run, startedAt: now, ...(message.prompt ? { prompt: message.prompt } : {}), toolUses: 0, items: [] }
-      this.byTask.set(message.task_id, { subagent, runId: message.run_id, mapper: new ThreadMapper(this.dir), items: new Map() })
+      const nested = (message.spawn_depth ?? 1) > 1
+      this.byTask.set(message.task_id, { subagent, runId: message.run_id, call: message.tool_use_id, nested, mapper: new ThreadMapper(this.dir), items: new Map() })
       return this.emit({ kind: "subagent", subagent })
     }
     const tracked = "task_id" in message ? this.byTask.get(message.task_id as string) : undefined
@@ -93,6 +98,14 @@ export class Subagents {
   /** Whether a subagent still runs, such as one in the background after its turn ended. */
   get running() {
     return [...this.byTask.values()].some((tracked) => tracked.subagent.status === "running")
+  }
+
+  /**
+   * The tool calls of the running subagents the turn itself started in the foreground, after T3 Code. Each holds
+   * a steer back until it ends, unless Claude Code moves it to the background. A nested one blocks its parent, not the turn.
+   */
+  get foregroundCalls() {
+    return [...this.byTask.values()].flatMap(({ subagent, call, nested }) => (subagent.status === "running" && !subagent.background && !nested && call ? [call] : []))
   }
 
   /**

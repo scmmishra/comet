@@ -83,6 +83,12 @@ class FakeQuery implements AsyncIterable<SDKMessage> {
   async stopTask(id: string) {
     this.calls.push(["stopTask", id])
   }
+  /** What Claude Code answers when Comet moves a subagent to the background. A test answers it. */
+  readonly backgroundReply = Promise.withResolvers<boolean>()
+  async backgroundTasks(toolUseId?: string) {
+    this.calls.push(["backgroundTasks", toolUseId])
+    return this.backgroundReply.promise
+  }
   /** What Claude Code answers when Comet registers its tools. A test answers it. */
   readonly mcpReply = Promise.withResolvers<McpSetServersResult>()
   async initializationResult() {
@@ -115,11 +121,13 @@ interface SetupOptions {
   resumeAt?: string
   compactIdle?: boolean
   requestLimitMs?: number
+  /** How long a steer waits for its subagents to move to the background. */
+  backgroundMoveMs?: number
   /** The file Claude Code runs from, which an update changes. */
   codeFile?: () => Promise<string | undefined>
 }
 
-function setup(resume?: string, onUnsent?: SessionOptions["onUnsent"], { idleMs, ephemeral, outputSchema, tools, settings = SETTINGS, resumeAt, compactIdle = false, requestLimitMs, codeFile = async () => "/versions/1" }: SetupOptions = {}) {
+function setup(resume?: string, onUnsent?: SessionOptions["onUnsent"], { idleMs, ephemeral, outputSchema, tools, settings = SETTINGS, resumeAt, compactIdle = false, requestLimitMs, backgroundMoveMs, codeFile = async () => "/versions/1" }: SetupOptions = {}) {
   const events: ThreadEvent[] = []
   const queries: FakeQuery[] = []
   const run = ({ prompt, options }: { prompt?: AsyncIterable<SDKUserMessage>; options?: Options }) => {
@@ -158,6 +166,7 @@ function setup(resume?: string, onUnsent?: SessionOptions["onUnsent"], { idleMs,
     idleMs,
     requestLimitMs,
     codeFile,
+    backgroundMoveMs,
   )
   const items = () => events.flatMap((event) => (event.kind === "item" ? [event.item] : []))
   const results = () => items().filter((item): item is Extract<ThreadItem, { type: "result" }> => item.type === "result")
@@ -612,6 +621,39 @@ test("a steer reaches Claude Code after the tool calls in flight, so it cuts non
   const steer = s.items().at(-1)!
   expect((await inbox(running, 2))[1]).toEqual({ uuid: steer.id, content: "Also check the tests", priority: "next" })
 })
+
+/** Starts a foreground subagent from the turn's tool call `call1`. */
+async function foregroundSubagent(s: ReturnType<typeof setup>, running: FakeQuery) {
+  running.push({ type: "system", subtype: "task_started", task_id: "t1", tool_use_id: "call1", task_type: "local_agent", description: "Find tests", is_backgrounded: false, session_id: "s1", uuid: "ts1" })
+  await until(() => s.events.some((event) => event.kind === "subagent"))
+}
+
+test("a steer moves a foreground subagent to the background first, so it does not wait for the subagent to end", async () => {
+  const s = setup()
+  const running = await started(s)
+  await foregroundSubagent(s, running)
+  s.session.steer("Also check the tests")
+  expect(running.calls).toContainEqual(["backgroundTasks", "call1"])
+  let read: unknown[] | undefined
+  void inbox(running, 2).then((messages) => (read = messages))
+  // Nothing reaches Claude Code until the move is answered.
+  await Bun.sleep(0)
+  expect(read).toBeUndefined()
+  running.backgroundReply.resolve(true)
+  await until(() => read !== undefined)
+  expect(read![1]).toMatchObject({ content: "Also check the tests", priority: "next" })
+})
+
+for (const answer of ["fails", "never answers"] as const) {
+  test(`a steer still reaches Claude Code when moving its subagents to the background ${answer}`, async () => {
+    const s = setup(undefined, undefined, { backgroundMoveMs: 10 })
+    const running = await started(s)
+    await foregroundSubagent(s, running)
+    s.session.steer("Also check the tests")
+    if (answer === "fails") running.backgroundReply.reject(new Error("background tasks are disabled"))
+    expect((await inbox(running, 2))[1]).toMatchObject({ content: "Also check the tests", priority: "next" })
+  })
+}
 
 test("a steered message waits until Claude Code takes it in", async () => {
   const s = setup()

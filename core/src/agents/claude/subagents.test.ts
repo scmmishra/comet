@@ -171,3 +171,20 @@ test("leaves out an ambient task that is not a forked skill", () => {
   subagents.handle({ type: "system", subtype: "task_started", task_id: "t2", description: "/fork-probe", task_type: "local_agent", spawn_depth: 2, ambient: true } as never, 1)
   expect(events).toEqual([])
 })
+
+test("lists the tool calls of the running top-level subagents in the foreground, which a steer moves to the background", () => {
+  const subagents = new Subagents(DIR, () => {})
+  const start = (id: string, extra: object = {}) =>
+    subagents.handle({ type: "system", subtype: "task_started", task_id: id, tool_use_id: `call-${id}`, task_type: "local_agent", description: "Find tests", is_backgrounded: false, ...extra } as never, 1)
+  start("t1")
+  start("t2", { is_backgrounded: true })
+  // A subagent another subagent started is not the turn's own tool call.
+  start("t3", { spawn_depth: 2 })
+  start("t4")
+  subagents.handle({ type: "system", subtype: "task_updated", task_id: "t4", patch: { is_backgrounded: true } } as never, 2)
+  start("t5")
+  subagents.handle({ type: "system", subtype: "task_notification", task_id: "t5", status: "completed", output_file: "" } as never, 2)
+  // A forked skill names no tool call of its own.
+  subagents.handle({ type: "system", subtype: "task_started", task_id: "t6", description: "/fork-probe", task_type: "local_agent", ambient: true } as never, 1)
+  expect(subagents.foregroundCalls).toEqual(["call-t1"])
+})

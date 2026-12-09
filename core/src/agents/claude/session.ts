@@ -78,6 +78,8 @@ const IDLE_CLOSE_MS = 20 * 60_000
  * within seconds. A gateway can hold one open without Claude Code timing out and trying again.
  */
 const REQUEST_LIMIT_MS = 10 * 60_000
+/** How long a steer waits for Claude Code to move its foreground subagents to the background, after T3 Code. */
+const BACKGROUND_MOVE_MS = 5_000
 const REQUEST_UNANSWERED = `Claude sent nothing for ${REQUEST_LIMIT_MS / 60_000} minutes. The API or a gateway in front of it is not responding.`
 /** Reports of background work, which an earlier turn's subagent or command may send while a request hangs. */
 const TASK_FRAMES = new Set(["task_started", "task_progress", "task_updated", "task_notification", "background_tasks_changed"])
@@ -115,6 +117,8 @@ export class ClaudeSession implements AgentSession {
    * and one that missed its turn until the next turn names it.
    */
   private waitingSteers = new Map<string, UserItem>()
+  /** Settles once the last steer has gone to Claude Code, so each steer waits for the one before it. */
+  private lastSteer: Promise<void> = Promise.resolve()
   private settings: RunSettings
   /** Where the next query resumes, until a turn has run there. Later queries resume at the end, as usual. */
   private resumeAt?: string
@@ -146,6 +150,7 @@ export class ClaudeSession implements AgentSession {
     requestLimitMs = REQUEST_LIMIT_MS,
     /** Reads the file Claude Code runs from. */
     private readonly codeFile = claudeCodeFile,
+    private readonly backgroundMoveMs = BACKGROUND_MOVE_MS,
   ) {
     this.sessionId = options.resume
     this.resumeAt = options.resumeAt
@@ -197,6 +202,7 @@ export class ClaudeSession implements AgentSession {
    * Sends a message into the running turn. Claude Code reads it once the tool calls in flight end, and goes
    * on with it in the same turn. Priority "now" would cancel those calls and report them as refused by the
    * user, after T3 Code. A turn that ends before the message lands takes it as its next turn instead.
+   * A foreground subagent would hold the message until it ends, so the subagents move to the background first.
    */
   steer(text: string, images: readonly ImageAttachment[] = []) {
     if (!this.running) return this.send(text, images)
@@ -205,7 +211,26 @@ export class ClaudeSession implements AgentSession {
     this.waitingSteers.set(uuid, item)
     this.emit({ kind: "item", item })
     this.steering = true
-    this.inbox!.push({ ...userMessage(uuid, text, images), priority: "next" })
+    const inbox = this.inbox!
+    const message: SDKUserMessage = { ...userMessage(uuid, text, images), priority: "next" }
+    this.lastSteer = Promise.all([this.lastSteer, this.moveSubagentsToBackground()]).then(() => {
+      // A stop, a failure or a close meanwhile handed the message to the queue, and its inbox may be gone.
+      if (this.waitingSteers.has(uuid) && this.inbox === inbox) inbox.push(message)
+    })
+  }
+
+  /**
+   * Asks Claude Code to move each foreground subagent of the turn to the background, after T3 Code. It settles
+   * once every move is answered, or after `backgroundMoveMs`. A move that fails or never answers leaves that subagent as it was.
+   */
+  private moveSubagentsToBackground(): Promise<unknown> {
+    const query = this.query
+    const calls = this.subagents.foregroundCalls
+    if (!query || !calls.length) return Promise.resolve()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const limit = new Promise((resolve) => (timer = setTimeout(resolve, this.backgroundMoveMs)))
+    const moves = Promise.allSettled(calls.map((call) => query.backgroundTasks(call)))
+    return Promise.race([moves, limit]).finally(() => clearTimeout(timer))
   }
 
   /** Claude Code reports each command as stopped once it ends. */
