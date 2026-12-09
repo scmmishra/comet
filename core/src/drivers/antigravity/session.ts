@@ -33,7 +33,6 @@ import {
 import { readForm, type FormQuestions } from "./questions"
 import { launchAntigravity, SIGN_IN_PROBLEM } from "./runtime"
 import { signInLink } from "./sign-in-link"
-import type { AcpThreadStore, ThreadRecord } from "./thread-record"
 import { PromptSilence, type SilenceWatch } from "./silence"
 import type { ToolReader } from "./tools"
 import { UpdateMapper } from "./updates"
@@ -179,8 +178,6 @@ const FORM_DECLINED: ElicitationResponse = { action: "decline" }
 export class AntigravitySession implements AgentSession {
   private readonly emit: Emit
   private readonly mapper: UpdateMapper
-  /** Absent for an ephemeral session, which leaves no saved thread. */
-  private readonly record?: ThreadRecord
   private readonly stop: Stop
   private readonly requests: Requests<unknown, AcpRequest>
   private settings: RunSettings
@@ -204,16 +201,9 @@ export class AntigravitySession implements AgentSession {
     emit: Emit,
     private readonly options: SessionOptions,
     private readonly hooks: AntigravityHooks,
-    threads: AcpThreadStore,
     presenter: CometToolPresenter = NULL_PRESENTER,
   ) {
-    if (!options.ephemeral) this.record = threads.record(dir, options.resume)
-    // Every item the tab sees is kept, so the thread can be read back later.
-    this.emit = (event) => {
-      if (event.kind === "item") this.record?.add(event.item)
-      if (event.kind === "items.remove") this.record?.remove(event.ids)
-      emit(event)
-    }
+    this.emit = emit
     this.mapper = new UpdateMapper(dir, hooks.tools, presenter)
     this.stop = new Stop(this.emit)
     this.requests = new Requests(this.emit)
@@ -451,7 +441,6 @@ export class AntigravitySession implements AgentSession {
       if (!this.sessionId) {
         if (!setup.sessionId) throw new Error("The agent opened a session without an id.")
         this.sessionId = setup.sessionId
-        this.record?.name(setup.sessionId)
         this.options.onSessionId(setup.sessionId)
       }
       // The setup gave the instructions, so no message carries them.
@@ -553,8 +542,7 @@ export class AntigravitySession implements AgentSession {
     const events = this.mapper.map(update, Date.now())
     for (const event of events) this.emit(event)
     const turn = this.turn
-    // A call that ends with no turn open, such as one a stop ended, is saved with the thread.
-    if (!turn) return void (events.some((event) => event.kind === "item") && this.record?.save())
+    if (!turn) return
     turn.after?.take(update)
     const endsReply = this.hooks.background?.endsReply(update)
     if (endsReply && !turn.prompting) this.mapper.endReply()
@@ -752,7 +740,6 @@ export class AntigravitySession implements AgentSession {
     this.turn = undefined
     if (turn.after) this.nextCheck = this.watch()
     this.emit({ kind: "status", busy: false })
-    this.record?.save()
   }
 }
 

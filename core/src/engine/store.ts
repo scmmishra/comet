@@ -319,32 +319,34 @@ export class LoopStore implements ThreadMirror {
 
   importItems(driver: AgentId, sessionId: string, project: string, items: readonly ThreadItem[], title?: string, updatedAt?: number) {
     if (this.closed || this.hasItems(driver, sessionId)) return
-    this.db.transaction(() => {
-      const firstUser = items.find((item): item is Extract<ThreadItem, { type: "user" }> => item.type === "user")
-      const cleanedFirst = firstUser ? cleanItem(firstUser) : undefined
-      const resolvedTitle = title ?? (cleanedFirst?.type === "user" ? firstLine(cleanedFirst.text) : "")
-      const threadId = this.ensureThread(driver, sessionId, project, {
-        title: resolvedTitle,
-        ...(updatedAt !== undefined ? { updatedAt } : {}),
-      })
-      let seq = 1
-      for (const raw of items) {
-        if (UNSAVED.has(raw.type)) continue
-        const clean = cleanItem(raw)
-        const { item: stored, blobIds } = this.blobs.externalizeItem(clean)
-        this.db
-          .query(
-            `INSERT INTO items (thread_id, seq, id, turn_id, kind, payload_json)
-             VALUES (?, ?, ?, NULL, ?, ?)
-             ON CONFLICT(thread_id, id) DO UPDATE SET
-               seq = excluded.seq,
-               kind = excluded.kind,
-               payload_json = excluded.payload_json`,
-          )
-          .run(threadId, seq++, clean.id, clean.type, JSON.stringify(stored))
-        this.replaceBlobRefs(`item:${threadId}:${clean.id}`, blobIds)
-      }
-    })()
+    this.db.transaction(() => this.insertImportedItems(driver, sessionId, project, items, title, updatedAt))()
+  }
+
+  private insertImportedItems(driver: AgentId, sessionId: string, project: string, items: readonly ThreadItem[], title?: string, updatedAt?: number) {
+    const firstUser = items.find((item): item is Extract<ThreadItem, { type: "user" }> => item.type === "user")
+    const cleanedFirst = firstUser ? cleanItem(firstUser) : undefined
+    const resolvedTitle = title ?? (cleanedFirst?.type === "user" ? firstLine(cleanedFirst.text) : "")
+    const threadId = this.ensureThread(driver, sessionId, project, {
+      title: resolvedTitle,
+      ...(updatedAt !== undefined ? { updatedAt } : {}),
+    })
+    let seq = 1
+    for (const raw of items) {
+      if (UNSAVED.has(raw.type)) continue
+      const clean = cleanItem(raw)
+      const { item: stored, blobIds } = this.blobs.externalizeItem(clean)
+      this.db
+        .query(
+          `INSERT INTO items (thread_id, seq, id, turn_id, kind, payload_json)
+           VALUES (?, ?, ?, NULL, ?, ?)
+           ON CONFLICT(thread_id, id) DO UPDATE SET
+             seq = excluded.seq,
+             kind = excluded.kind,
+             payload_json = excluded.payload_json`,
+        )
+        .run(threadId, seq++, clean.id, clean.type, JSON.stringify(stored))
+      this.replaceBlobRefs(`item:${threadId}:${clean.id}`, blobIds)
+    }
   }
 
   copyItems(fromDriver: AgentId, fromSessionId: string, toDriver: AgentId, toSessionId: string, project: string) {
@@ -468,8 +470,12 @@ export class LoopStore implements ThreadMirror {
       this.db.query("DELETE FROM items WHERE thread_id = ?").run(threadId)
       this.db.query("DELETE FROM turn_changes WHERE thread_id = ?").run(threadId)
       this.db
-        .query("UPDATE threads SET deleted = 1, updated_at = ? WHERE id = ?")
-        .run(Date.now(), threadId)
+        .query(
+          `INSERT INTO threads (id, project, origin_project, driver, native_session_id, title, updated_at, deleted)
+           VALUES (?, '', '', ?, ?, '', ?, 1)
+           ON CONFLICT(id) DO UPDATE SET deleted = 1, updated_at = excluded.updated_at`,
+        )
+        .run(threadId, driver, sessionId, Date.now())
     })()
   }
 
@@ -717,11 +723,7 @@ export class LoopStore implements ThreadMirror {
           const parsed = JSON.parse(readFileSync(join(folder, name), "utf8")) as { dir?: string; title?: string; updatedAt?: number; items?: ThreadItem[] }
           if (!parsed?.dir || !Array.isArray(parsed.items)) continue
           const updatedAt = typeof parsed.updatedAt === "number" ? parsed.updatedAt : Date.now()
-          this.ensureThread("antigravity", sessionId, parsed.dir, {
-            title: parsed.title ?? "",
-            updatedAt,
-          })
-          this.importItems("antigravity", sessionId, parsed.dir, parsed.items, parsed.title, updatedAt)
+          this.insertImportedItems("antigravity", sessionId, parsed.dir, parsed.items, parsed.title, updatedAt)
           imported++
         } catch {
           // Skip malformed legacy files cleanly without failing startup.

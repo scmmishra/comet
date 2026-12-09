@@ -3,9 +3,8 @@ import { mkdirSync } from "node:fs"
 import { spawn } from "../../environment"
 import type { Agent, AgentHost } from "../../engine/driver"
 import { AntigravitySession, antigravityHooks } from "./session"
-import { AcpThreadStore } from "./thread-record"
 import type { Process } from "../../platform/process"
-import { modelsPath, signInFolder, threadsFolder } from "./home"
+import { modelsPath, signInFolder } from "./home"
 import { installRuntime } from "./install"
 import { hasSignIn } from "./keychain"
 import { ModelCache } from "./models"
@@ -30,7 +29,6 @@ interface AntigravityOptions {
 export function antigravityAgent(host: AgentHost, options: AntigravityOptions = {}): Agent {
   const models = new ModelCache(modelsPath)
   const hooks = antigravityHooks(host, models)
-  const threads = new AcpThreadStore(threadsFolder, removeSessionFiles)
   const check = options.checkForUpdate ?? ((installed: string, updatable: boolean) => checkForUpdate(installed, updatable))
   const signedIn = options.hasSignIn ?? hasSignIn
   const usage = new Usage(host.publish)
@@ -41,7 +39,15 @@ export function antigravityAgent(host: AgentHost, options: AntigravityOptions = 
     name: "Antigravity",
     // agy reads a prompt sent mid-turn as a steer from 1.5.0, as T3 Code found, and Comet runs none older.
     features: ["steer", "delete", "install", "sign-in", "mcp", "slash-commands"],
-    threads,
+    threads: {
+      list: async (dir) => host.mirror?.list("antigravity", dir) ?? [],
+      history: async (_dir, threadId) => host.mirror?.history("antigravity", threadId) ?? [],
+      context: async () => undefined,
+      delete: async (_dir, threadId) => {
+        host.mirror?.delete("antigravity", threadId)
+        await removeSessionFiles(threadId)
+      },
+    },
 
     /** Reads the install and whether the keychain holds the agent's sign-in, then asks Google for a newer release of the CLI that runs. */
     async inspect() {
@@ -59,7 +65,7 @@ export function antigravityAgent(host: AgentHost, options: AntigravityOptions = 
 
     refreshUsage: () => usage.refresh(),
 
-    open: (dir, emit, options) => new AntigravitySession(dir, emit, options, hooks, threads, host.presenter),
+    open: (dir, emit, options) => new AntigravitySession(dir, emit, options, hooks, host.presenter),
 
     install: (signal) => installRuntime({ signal }),
 

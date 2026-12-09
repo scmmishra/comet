@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { ThreadEvent } from "@comet/protocol"
-import type { DriverSession, DriverSessionConfig, Emit } from "./driver"
+import type { DriverSession, DriverSessionConfig, Emit, SessionMirror } from "./driver"
 import { sanitizeText, SessionRunner } from "./session"
 
 test("sanitizes lone UTF-16 surrogates, allows synchronous onUnsent during close, and suppresses late callbacks", () => {
@@ -62,4 +62,37 @@ test("sanitizes lone UTF-16 surrogates, allows synchronous onUnsent during close
   innerOptions.onUnsent?.([{ id: "m2", text: "late" }])
   expect(events).toHaveLength(2)
   expect(callbacks).toEqual(["id:s1", "unsent:m1"])
+})
+
+test("forwards sanitized events and lifecycle hooks to optional SessionMirror and flushes on close", () => {
+  const mirrorCalls: string[] = []
+  let innerEmit!: Emit
+  let innerOptions!: DriverSessionConfig
+  const mirror: SessionMirror = {
+    take: (event) => mirrorCalls.push(`take:${event.kind}:${event.kind === "text.delta" ? event.delta : ""}`),
+    bind: (id) => mirrorCalls.push(`bind:${id}`),
+    lost: () => mirrorCalls.push("lost"),
+    renamed: (title) => mirrorCalls.push(`renamed:${title}`),
+    moved: (dir) => mirrorCalls.push(`moved:${dir}`),
+    flush: () => mirrorCalls.push("flush"),
+  }
+  const runner = new SessionRunner(
+    (emit, options) => {
+      innerEmit = emit
+      innerOptions = options
+      return { busy: false, send() {}, interrupt: async () => {}, forceStop: () => false, configure: async () => {}, answerPermission() {}, answerQuestion() {}, close() {} }
+    },
+    () => {},
+    { settings: { agent: "antigravity", model: "default", permissionMode: "default" }, onSessionId: () => {}, onSessionLost: () => {}, onRenamed: () => {}, onMoved: () => {} },
+    mirror,
+  )
+
+  innerEmit({ kind: "text.delta", id: "x", delta: "ok\uD800" })
+  innerOptions.onSessionId("s1")
+  innerOptions.onRenamed?.("New title")
+  innerOptions.onMoved?.("/wt")
+  innerOptions.onSessionLost?.()
+  runner.close()
+  innerEmit({ kind: "status", busy: true })
+  expect(mirrorCalls).toEqual(["take:text.delta:ok\uFFFD", "bind:s1", "renamed:New title", "moved:/wt", "lost", "flush"])
 })

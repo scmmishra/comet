@@ -4,6 +4,7 @@ import { errorMessage } from "../errors"
 import { cometToolPresenter } from "./comet-items"
 import { type Agent, type AgentHost, type AgentReading } from "./driver"
 import { SessionRunner } from "./session"
+import { LoopStore } from "./store"
 import { antigravityAgent } from "../drivers/antigravity"
 import { claudeAgent } from "../drivers/claude"
 import { codexAgent } from "../drivers/codex"
@@ -31,7 +32,11 @@ const ACTIONS: Record<AgentAction, { readonly name: string; readonly state: Agen
 }
 
 /** What the core lends every agent, less where each reports what it learns and core-provided host metadata. */
-export type AgentSettings = Omit<AgentHost, "publish" | "coreVersion" | "presenter">
+export type AgentSettings = Omit<AgentHost, "publish" | "coreVersion" | "presenter" | "mirror">
+
+export interface AgentsOptions {
+  readonly store?: LoopStore
+}
 
 /**
  * The agents Comet runs, and what Comet knows about each: whether it is installed and signed in, its
@@ -39,6 +44,8 @@ export type AgentSettings = Omit<AgentHost, "publish" | "coreVersion" | "present
  * again. Agents rarely change, so they are read once, on the first ask.
  */
 export class Agents {
+  readonly store: LoopStore
+  private readonly ownsStore: boolean
   private readonly agents: ReadonlyMap<AgentId, Agent>
   private readonly known: Map<AgentId, AgentInfo>
   /** What each agent does to itself now, with the way to stop it. */
@@ -49,7 +56,10 @@ export class Agents {
     private readonly broadcast: Send,
     settings: AgentSettings,
     makers: Partial<Record<AgentId, (host: AgentHost) => Agent>> = MAKERS,
+    options: AgentsOptions = {},
   ) {
+    this.store = options.store ?? new LoopStore(":memory:")
+    this.ownsStore = !options.store
     const made = AGENTS.flatMap((id): Agent[] => {
       const make = makers[id]
       if (!make) return []
@@ -57,9 +67,21 @@ export class Agents {
         ...settings,
         coreVersion,
         presenter: cometToolPresenter,
+        mirror: this.store,
         publish: (reading) => this.learn(id, reading),
       })
-      return [{ ...driver, open: (dir, emit, options) => new SessionRunner((e, o) => driver.open(dir, e, o), emit, options) }]
+      return [
+        {
+          ...driver,
+          open: (dir, emit, sessionOptions) =>
+            new SessionRunner(
+              (e, o) => driver.open(dir, e, o),
+              emit,
+              sessionOptions,
+              this.store.recorder(id, dir, sessionOptions),
+            ),
+        },
+      ]
     })
     this.agents = new Map(made.map((agent) => [agent.id, agent]))
     this.known = new Map(made.map((agent) => [agent.id, { id: agent.id, name: agent.name, state: "checking", models: [], features: agent.features }]))
@@ -126,6 +148,7 @@ export class Agents {
 
   close() {
     for (const agent of this.agents.values()) agent.close()
+    if (this.ownsStore) this.store.close()
   }
 
   /** An agent that throws while it is read says so in its own row, and the others still show. */

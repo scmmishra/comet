@@ -1,5 +1,5 @@
 import type { ImageAttachment, PermissionAnswer, RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
-import type { DriverSession, DriverSessionConfig, Emit, Rewound } from "./driver"
+import type { DriverSession, DriverSessionConfig, Emit, Rewound, SessionMirror } from "./driver"
 
 /** Replaces lone UTF-16 surrogates with U+FFFD once at driver ingress. */
 export const sanitizeText = (text: string): string => (text.isWellFormed() ? text : text.toWellFormed())
@@ -67,19 +67,51 @@ export class SessionRunner implements DriverSession {
     openInner: (emit: Emit, config: DriverSessionConfig) => DriverSession,
     emit: Emit,
     config: DriverSessionConfig,
+    private readonly mirror?: SessionMirror,
   ) {
     const active = () => !this.closing && !this.closed
     const guardedEmit: Emit = (event) => {
-      if (active()) emit(sanitizeEvent(event))
+      if (!active()) return
+      const clean = sanitizeEvent(event)
+      this.mirror?.take(clean)
+      emit(clean)
     }
     const guardedConfig: DriverSessionConfig = {
       ...config,
       ...(config.onResumedAt ? { onResumedAt: () => void (active() && config.onResumedAt!()) } : {}),
-      onSessionId: (id) => void (active() && config.onSessionId(id)),
-      ...(config.onSessionLost ? { onSessionLost: () => void (active() && config.onSessionLost!()) } : {}),
-      ...(config.onRenamed ? { onRenamed: (title) => void (active() && config.onRenamed!(title)) } : {}),
+      onSessionId: (id) => {
+        if (!active()) return
+        this.mirror?.bind(id)
+        config.onSessionId(id)
+      },
+      ...(config.onSessionLost || this.mirror
+        ? {
+            onSessionLost: () => {
+              if (!active()) return
+              this.mirror?.lost()
+              config.onSessionLost?.()
+            },
+          }
+        : {}),
+      ...(config.onRenamed || this.mirror
+        ? {
+            onRenamed: (title) => {
+              if (!active()) return
+              this.mirror?.renamed(title)
+              config.onRenamed?.(title)
+            },
+          }
+        : {}),
       ...(config.onModeChanged ? { onModeChanged: (mode) => void (active() && config.onModeChanged!(mode)) } : {}),
-      ...(config.onMoved ? { onMoved: (dir) => void (active() && config.onMoved!(dir)) } : {}),
+      ...(config.onMoved
+        ? {
+            onMoved: (dir) => {
+              if (!active()) return
+              this.mirror?.moved(dir)
+              config.onMoved!(dir)
+            },
+          }
+        : {}),
       // Drivers hand unread steers back synchronously inside `close()`; allow while `!closed`, drop late async calls after.
       ...(config.onUnsent ? { onUnsent: (messages) => void (!this.closed && config.onUnsent!(messages)) } : {}),
     }
@@ -133,6 +165,7 @@ export class SessionRunner implements DriverSession {
     if (this.closing || this.closed) return
     this.closing = true
     try {
+      this.mirror?.flush()
       this.inner.close()
     } finally {
       this.closed = true

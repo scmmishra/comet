@@ -1,8 +1,10 @@
-import { expect, jest, setSystemTime, test } from "bun:test"
+import { afterEach, expect, jest, setSystemTime, test } from "bun:test"
 import type { RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
-import { tempFolder, until } from "../../test-support"
+import { until } from "../../test-support"
 import type { SessionOptions } from "../../engine/driver"
+import { SessionRunner } from "../../engine/session"
 import { unfinishedResult } from "../../engine/steps"
+import { LoopStore } from "../../engine/store"
 import { FAKE_OPTIONS, fakeAcpAgent } from "./test-agent"
 import { START_TIMEOUT_MS } from "./connection"
 import { CHILD_POLL_MS, HOLD_LIMIT_MS, REPLY_LIMIT_MS, SETTLE_MS } from "./after-prompt"
@@ -11,7 +13,6 @@ import type { PromptCheck } from "./prompt-outcome"
 import type { SilenceWatch } from "./silence"
 import type { ConfigOption, SessionUpdate } from "./protocol"
 import { AntigravitySession, CANCEL_EXIT_GRACE_MS, type AntigravityHooks } from "./session"
-import { AcpThreadStore } from "./thread-record"
 import { acpToolReader } from "./tools"
 
 const SETTINGS: RunSettings = { agent: "antigravity", model: "claude-sonnet", effort: "low", permissionMode: "bypassPermissions" }
@@ -19,14 +20,19 @@ const TOOLS = { name: "comet", url: "http://127.0.0.1:9/mcp", authorization: "Be
 const SIGN_IN_LINE = "SIGN IN https://example.com/sign-in"
 const SIGN_IN_TO_SEND = "Sign in, then send again."
 
+const stores: LoopStore[] = []
+afterEach(() => {
+  for (const store of stores.splice(0)) store.close()
+})
+
 /** A session on a fake agent, with what it emitted, the session ids it reported and what its hooks heard. */
 function start(options: Partial<SessionOptions> = {}, handlers: Parameters<typeof fakeAcpAgent>[0] = {}, check?: PromptCheck, background?: BackgroundWork, silence?: SilenceWatch, parts: Partial<AntigravityHooks> = {}) {
   const agents = [fakeAcpAgent(handlers)]
   const events: ThreadEvent[] = []
   const ids: string[] = []
   const learned: { readonly options: readonly ConfigOption[]; readonly opened: boolean }[] = []
-  const folder = tempFolder("acp-session")
-  const threads = new AcpThreadStore(() => folder)
+  const store = new LoopStore(":memory:")
+  stores.push(store)
   let signedOut = 0
   const hooks: AntigravityHooks = {
     // Each start takes the newest fake, so a test can replace one that died.
@@ -48,7 +54,17 @@ function start(options: Partial<SessionOptions> = {}, handlers: Parameters<typeo
     ...(silence ? { silence } : {}),
     ...parts,
   }
-  const session = new AntigravitySession("/repo", (event) => void events.push(event), { settings: SETTINGS, onSessionId: (id) => void ids.push(id), ...options }, hooks, threads)
+  const config: SessionOptions = { settings: SETTINGS, onSessionId: (id) => void ids.push(id), ...options }
+  const recorder = store.recorder("antigravity", "/repo", config)
+  const session = new SessionRunner((emit, cfg) => new AntigravitySession("/repo", emit, cfg, hooks), (event) => void events.push(event), config, recorder)
+  const threads = {
+    list: async (dir: string) => store.list("antigravity", dir),
+    history: async (_dir: string, id: string) => {
+      recorder?.flush()
+      return store.history("antigravity", id)
+    },
+    delete: async (_dir: string, id: string) => store.delete("antigravity", id),
+  }
   const items = () => events.flatMap((event) => (event.kind === "item" ? [event.item] : []))
   const last = <T extends ThreadItem["type"]>(type: T) => items().findLast((item): item is Extract<ThreadItem, { type: T }> => item.type === type)
   return { session, agents, agent: () => agents.at(-1)!, events, items, last, ids, learned, threads, signedOut: () => signedOut }

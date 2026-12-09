@@ -58,8 +58,6 @@ export const sessionLog = (sessionId: string) => join(geminiHome(), APP_DATA, "c
 /** The CLI's folder of one session's own records, such as its inbox and transcript. */
 export const brainFolder = (sessionId: string) => join(geminiHome(), APP_DATA, "brain", sessionId)
 
-export const threadsFolder = () => join(antigravityHome(), "threads")
-
 /** The models a session last reported, so the picker has them before a session runs. */
 export const modelsPath = () => join(antigravityHome(), "models.json")
 
