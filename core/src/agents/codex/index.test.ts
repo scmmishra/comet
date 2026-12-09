@@ -147,11 +147,9 @@ test("reads plan usage by window, and keeps it current from Codex's updates", as
   expect(readings.at(-1)).toEqual({ usage: undefined })
 })
 
-test("offers what Codex can do, and reads its skills for a folder", async () => {
-  const { codex, agent: codexComet } = agent()
-  expect(codexComet).toMatchObject({ features: ["steer", "rewind", "live-rewind", "fork", "rename", "delete", "mcp", "structured-output", "sign-in"], movesThreads: true, drawsVisuals: true })
-  codex.answer("skills/list", { data: [{ cwd: "/code/web", skills: [{ name: "review", description: "Review", scope: "user", enabled: true, pluginId: null, path: "/skills/review/SKILL.md" }], errors: [] }] })
-  expect((await codexComet.commands!("/code/web"))!.map((one) => one.name)).toEqual(["review"])
+test("offers Codex capabilities cleanly without per-harness skill lists", () => {
+  const { agent: codexComet } = agent()
+  expect(codexComet).toMatchObject({ features: ["steer", "rewind", "live-rewind", "fork", "rename", "delete", "mcp", "slash-commands", "structured-output", "sign-in"], movesThreads: true, drawsVisuals: true })
 })
 
 test("opens each session on the one app-server, and ends it when Comet closes", async () => {
@@ -167,7 +165,7 @@ test("opens each session on the one app-server, and ends it when Comet closes", 
   expect(codex.launches).toBe(1)
   codexComet.close()
   // The next need starts a new app-server.
-  codex.answer("skills/list", { data: [] })
-  await codexComet.commands!("/code/web")
+  codex.answer("thread/list", { data: [], nextCursor: null })
+  await codexComet.threads.list("/code/web")
   expect(codex.launches).toBe(2)
 })

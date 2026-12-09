@@ -3,12 +3,10 @@ import { mkdirSync } from "node:fs"
 import { spawn } from "../../environment"
 import type { Agent, AgentHost } from "../agent"
 import { AcpSession } from "../acp/session"
-import type { AvailableCommand } from "../acp/protocol"
 import { AcpThreadStore } from "../acp/thread-record"
 import type { Process } from "../process"
-import { CommandCache } from "./commands"
 import { antigravityFlavor, launchAntigravity, missingProblem, SIGN_IN_PROBLEM } from "./flavor"
-import { commandsPath, modelsPath, signInFolder, threadsFolder } from "./home"
+import { modelsPath, signInFolder, threadsFolder } from "./home"
 import { installRuntime } from "./install"
 import { hasSignIn } from "./keychain"
 import { ModelCache } from "./models"
@@ -32,8 +30,7 @@ interface AntigravityOptions {
  */
 export function antigravityAgent(host: AgentHost, options: AntigravityOptions = {}): Agent {
   const models = new ModelCache(modelsPath)
-  const commands = new CommandCache(commandsPath)
-  const flavor = antigravityFlavor(host, models, commands)
+  const flavor = antigravityFlavor(host, models)
   const threads = new AcpThreadStore(threadsFolder, removeSessionFiles)
   const check = options.checkForUpdate ?? ((installed: string, updatable: boolean) => checkForUpdate(installed, updatable))
   const signedIn = options.hasSignIn ?? hasSignIn
@@ -44,10 +41,8 @@ export function antigravityAgent(host: AgentHost, options: AntigravityOptions = 
     id: "antigravity",
     name: "Antigravity",
     // agy reads a prompt sent mid-turn as a steer from 1.5.0, as T3 Code found, and Comet runs none older.
-    features: ["steer", "delete", "install", "sign-in", "slash-commands"],
+    features: ["steer", "delete", "install", "sign-in", "mcp", "slash-commands"],
     threads,
-
-    commands: async (dir) => commands.of(dir),
 
     /** Reads the install and whether the keychain holds the agent's sign-in, then asks Google for a newer release of the CLI that runs. */
     async inspect() {
@@ -81,8 +76,7 @@ export function antigravityAgent(host: AgentHost, options: AntigravityOptions = 
           host.publish({ signInLink: link })
         }
         const learnModes = (modes: readonly string[]) => flavor.learnModes?.(modes)
-        const learnCommands = (dir: string, offered: readonly AvailableCommand[]) => flavor.learnCommands?.(dir, offered)
-        await signInWithGoogle(signingIn, { connect: flavor.connect, cwd: signInFolder(), open, learn: flavor.learn, learnModes, learnCommands, hint: (problem) => host.publish({ problem }), signal })
+        await signInWithGoogle(signingIn, { connect: flavor.connect, cwd: signInFolder(), open, learn: flavor.learn, learnModes, hint: (problem) => host.publish({ problem }), signal })
       } finally {
         signingIn = undefined
       }

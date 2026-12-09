@@ -5,6 +5,8 @@ import { CommandsByFolder } from "./commands"
 import { Delegations } from "./delegate/delegations"
 import { Clients } from "./clients"
 import { errorMessage } from "./errors"
+import { McpGateway } from "./engine/mcp/gateway"
+import { SkillsRegistry } from "./engine/skills/registry"
 import { findNamedFile, openableFile, openInEditor, readForView } from "./files"
 import { dispatch, type Handlers, type Send } from "./handlers"
 import { startPlugins } from "./plugins"
@@ -48,6 +50,8 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
 
   let settings = loadSettings()
   const agents = new Agents(broadcast, { compactIdle: () => settings.threads.compactIdle })
+  const mcpGateway = new McpGateway({ autoImport: !process.env.COMET_HOME })
+  const skills = new SkillsRegistry({ discoverLegacy: !process.env.COMET_HOME })
   const report = (error: unknown) => broadcast({ type: "error", message: errorMessage(error) })
   // An agent reaches Comet's tools at the server's own port, which is known once it listens.
   let toolsUrl = ""
@@ -57,6 +61,8 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     agents,
     delegations: new Delegations(agents),
     tools,
+    mcpGateway,
+    skills,
     tabClosed: (tabId) => {
       clients.forget(tabId)
       ui.dropTab(tabId)
@@ -91,7 +97,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     threads: (dir, reply) => sendThreads(dir, () => window.threads.list(dir), reply),
     worktrees: (dir, reply) => listWorktrees(dir).then(reply),
     icons: (dir, reply) => findIconFiles(dir).then(reply),
-    skills: (dir, reply) => agents.commands(dir).then(reply),
+    skills: (dir, reply) => skills.listByAgent(dir, agents.all().map((agent) => agent.id)).then(reply),
     plugins: (dir, reply) => plugins.contributions(dir).then(reply),
   }
   const read = <K extends ProjectPart>(dir: string, part: K, reply: Send) => readers[part](dir, (value) => reply(project(dir, part, value)))
@@ -104,8 +110,8 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
       return broadcast({ type: "settings", settings })
     },
     "project.get": (message, reply) => read(message.project, message.part, reply),
-    "mcp.get": (message, reply) => agents.mcp(message.agent).read(message.project, (servers) => reply({ type: "mcp", project: message.project, agent: message.agent, servers })),
-    "mcp.toggle": (message, reply) => agents.mcp(message.agent).toggle(message.project, message.name, message.enabled, (servers) => reply({ type: "mcp", project: message.project, agent: message.agent, servers })),
+    "mcp.get": (message, reply) => mcpGateway.read(message.project, (servers) => reply({ type: "mcp", project: message.project, agent: message.agent, servers })),
+    "mcp.toggle": (message, reply) => mcpGateway.toggle(message.project, message.name, message.enabled, (servers) => reply({ type: "mcp", project: message.project, agent: message.agent, servers })),
     "file.open": (message) => openInEditor(requireFile(message.project, message.path), message.line),
     "file.find": async (message, reply) => reply({ type: "file.found", project: message.project, path: message.path, file: await findNamedFile(message.project, message.path) }),
     "file.read": (message, reply) => reply({ type: "file", project: message.project, path: message.path, file: readForView(message.project, message.path) }),
@@ -201,6 +207,8 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     stop() {
       window.stop()
       agents.close()
+      mcpGateway.close()
+      skills.close()
       stopWatching()
       stopWatchingSettings()
       plugins.stop()

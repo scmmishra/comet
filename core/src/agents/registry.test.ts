@@ -1,7 +1,7 @@
-import { expect, test, spyOn } from "bun:test"
+import { expect, test } from "bun:test"
 import type { AgentInfo, CoreMessage } from "@comet/protocol"
 import { fakeAgent, until } from "../test-support"
-import { requireFeature, type AgentMcp } from "./agent"
+import { requireFeature } from "./agent"
 import { Agents } from "./registry"
 
 const settings = { compactIdle: () => false }
@@ -108,63 +108,6 @@ test("a cancel stops an install, and leaves an update running, so an update that
   expect(row(last(sent), "claude").state).toBe("updating")
   fail(new Error("npm failed"))
   await expect(updating).rejects.toThrow("npm failed")
-})
-
-test("reads each agent's slash commands, and none from an agent that has none", async () => {
-  const claude = fakeAgent("claude")
-  const skill = { name: "pdf", description: "Reads a PDF", ownProject: false, group: "User" }
-  const agents = new Agents(() => {}, settings, { claude: (host) => ({ ...claude.make(host), commands: async () => [skill] }), codex: fakeAgent("codex").make })
-  expect(await agents.commands("/work/app")).toEqual({ claude: [skill], codex: [] })
-})
-
-test("reads a folder's commands once at a time, and not again for 30 seconds unless the read failed", async () => {
-  const reads: { dir: string; answer: PromiseWithResolvers<[] | null> }[] = []
-  const claude = fakeAgent("claude")
-  const commands = (dir: string) => {
-    const answer = Promise.withResolvers<[] | null>()
-    reads.push({ dir, answer })
-    return answer.promise
-  }
-  const agents = new Agents(() => {}, settings, { claude: (host) => ({ ...claude.make(host), commands }), codex: fakeAgent("codex").make })
-  const ask = (dir = "/work/app") => agents.commands(dir)
-  const both = [ask(), ask()]
-  expect(reads).toHaveLength(1)
-  reads[0]!.answer.resolve(null)
-  expect(await Promise.all(both)).toEqual([{ claude: null, codex: [] }, { claude: null, codex: [] }])
-  const broken = ask()
-  reads[1]!.answer.reject(new Error("Broken"))
-  await expect(broken).rejects.toThrow("Broken")
-  const read = ask()
-  const other = ask("/work/api")
-  expect(reads.map(({ dir }) => dir)).toEqual(["/work/app", "/work/app", "/work/app", "/work/api"])
-  reads[2]!.answer.resolve([])
-  reads[3]!.answer.resolve([])
-  expect(await read).toEqual({ claude: [], codex: [] })
-  await other
-  const now = Date.now()
-  const clock = spyOn(Date, "now").mockImplementation(() => now + 29_000)
-  try {
-    await ask()
-    expect(reads).toHaveLength(4)
-    clock.mockImplementation(() => now + 31_000)
-    void ask()
-    expect(reads).toHaveLength(5)
-  } finally {
-    clock.mockRestore()
-  }
-})
-
-test("gives an agent's MCP reader, and refuses an agent without one", () => {
-  const claude = fakeAgent("claude", ["mcp"])
-  const reader: AgentMcp = { read: async () => {}, toggle: async () => {} }
-  const agents = new Agents(() => {}, settings, {
-    claude: (host) => ({ ...claude.make(host), mcp: reader }),
-    codex: fakeAgent("codex", ["mcp"]).make,
-    antigravity: fakeAgent("antigravity").make,
-  })
-  expect(agents.mcp("claude")).toBe(reader)
-  expect(() => agents.mcp("codex")).toThrow("Fake codex lists the mcp feature but has no MCP reader.")
-  expect(() => agents.mcp("antigravity")).toThrow("Fake antigravity cannot list its MCP servers.")
 })
 
 test("closes every agent", () => {

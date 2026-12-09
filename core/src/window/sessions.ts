@@ -3,6 +3,11 @@ import { followUpFor, type AgentId, type CoreMessage, type FollowUp, type ImageA
 import type { Agent, AgentSession, Rewound } from "../agents/agent"
 import type { Agents } from "../agents/registry"
 import type { Delegations, Handoffs } from "../delegate/delegations"
+import type { McpGateway } from "../engine/mcp/gateway"
+import { mcpGatewayTools } from "../engine/mcp/meta-tools"
+import { expandSkill, withoutSkill } from "../engine/skills/expand"
+import type { SkillsRegistry } from "../engine/skills/registry"
+import { skillTools } from "../engine/skills/tool"
 import { errorMessage } from "../errors"
 import type { Handlers, Send } from "../handlers"
 import { checkImages } from "../images"
@@ -90,6 +95,9 @@ export interface SessionHooks {
   readonly delegations: Pick<Delegations, "open">
   /** Gives each session Comet's tools over MCP. */
   readonly tools: Pick<ToolSessions, "open">
+  /** Single warm external MCP pool and registry of `SKILL.md` skills. */
+  readonly mcpGateway?: McpGateway
+  readonly skills?: SkillsRegistry
   /** What was read about a project has changed, such as its branch and counts as a turn ends, so every client needs it again. */
   readonly stale: (project: string, part: ProjectPart) => void
   /** A turn ended in a plugin's thread, named by its full key, even while the thread was away from its tab. */
@@ -193,7 +201,13 @@ export class Sessions {
       if (starting.newWorktree) await this.moveIntoWorktree(tabId, starting, current)
       const checkpoint = current() ? this.turns.begin(tabId) : undefined
       if (checkpoint) await checkpoint
-      const sending = current() ? await this.withHandoff(tabId, starting.text) : starting.text
+      let withSkill = starting.text
+      if (current() && this.hooks.skills) {
+        const projectDir = this.store.projectOf(tabId)
+        await this.hooks.skills.catalog(projectDir)
+        if (current()) withSkill = await expandSkill(this.hooks.skills, projectDir, starting.text)
+      }
+      const sending = current() ? await this.withHandoff(tabId, withSkill) : withSkill
       if (!current()) throw new ThreadGone()
       const { id, text, images = [] } = starting
       // The user took the message off the queue meanwhile, so what waits behind it goes out.
@@ -290,7 +304,9 @@ export class Sessions {
     // An agent or a turn that takes no message mid-turn keeps it queued until the turn ends.
     if (!this.steers(tabId, running)) return
     // Send now is asked for outright, so even a slash command goes into the running turn.
-    running.steer!(queued.text, queued.images)
+    const text = this.hooks.skills ? await expandSkill(this.hooks.skills, this.store.projectOf(tabId), queued.text) : queued.text
+    if (this.sessions.get(tabId)?.session !== running || !running.busy || !this.steers(tabId, running)) return
+    running.steer!(text, queued.images)
     this.queue.remove(tabId, id)
   }
 
@@ -642,8 +658,8 @@ export class Sessions {
         return
       }
       if (event.kind === "context") this.store.updateThread(tab.id, { context: event.reading })
-      // The thread shows the user's message without the transcript a handoff put before it.
-      this.hooks.broadcast({ type: "session.event", tabId: tab.id, event: event.kind === "item" ? { ...event, item: withoutHandoff(event.item) } : event })
+      // The thread shows the user's message without any handoff transcript or expanded skill prefix.
+      this.hooks.broadcast({ type: "session.event", tabId: tab.id, event: event.kind === "item" ? { ...event, item: withoutSkill(withoutHandoff(event.item)) } : event })
       if (event.kind === "item" && event.item.type === "result" && turn.message) summary = this.turns.end(tab.id, turn.message, current)
       if (!ended) return
       // A stop or a failure holds the queue at once. A Force stop closes the session right after, before the summary below is made.
@@ -666,6 +682,8 @@ export class Sessions {
       this.hooks.broadcast(message)
     }
     return [
+      ...(this.hooks.mcpGateway ? [mcpGatewayTools(this.hooks.mcpGateway, tab.project)] : []),
+      ...(this.hooks.skills ? [skillTools(this.hooks.skills, tab.project, this.hooks.skills.cachedCatalog(tab.project))] : []),
       ...(movable(agent, key) ? [moveTools((dir) => this.askMove(tab.id, live(), dir))] : []),
       // A thread that would show the call as a step never hears of the tool, so its agent writes the data out.
       ...(agent.drawsVisuals ? [SHOW_TOOLS] : []),

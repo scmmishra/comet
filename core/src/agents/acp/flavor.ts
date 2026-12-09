@@ -2,7 +2,7 @@ import type { PermissionMode, Question } from "@comet/protocol"
 import type { RpcError } from "../json-rpc"
 import type { Process } from "../process"
 import type { ConnectOptions } from "./connection"
-import type { AvailableCommand, ConfigOption, ElicitationRequest, ElicitationResponse, InitializeResult, PermissionRequest, SessionUpdate, StopReason, ToolCall } from "./protocol"
+import type { ConfigOption, ElicitationRequest, ElicitationResponse, InitializeResult, PermissionRequest, SessionUpdate, StopReason, ToolCall } from "./protocol"
 import type { ToolReader } from "./tools"
 
 /**
@@ -68,8 +68,6 @@ export interface AcpFlavor {
   learn(options: readonly ConfigOption[], opened: boolean): void
   /** The modes a session listed, by the agent's ids, which the agent may offer only to some accounts. Read before `modeId`. */
   learnModes?(modes: readonly string[]): void
-  /** The commands a session offers in its folder, which the agent sends once the session opens and again when they change. */
-  learnCommands?(dir: string, commands: readonly AvailableCommand[]): void
 }
 
 /** A form's questions, and what the user's answers to them, by question, send back. */

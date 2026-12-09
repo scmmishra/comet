@@ -147,15 +147,13 @@ test("a stop while the agent loads ends its process, and the turn as stopped", a
   expect(run.agent().sent("session/prompt")).toEqual([])
 })
 
-test("tells the flavor the commands the agent offers in the session's folder", async () => {
-  const learned: unknown[] = []
-  const run = start({}, {}, undefined, undefined, undefined, { learnCommands: (dir, commands) => void learned.push([dir, commands]) })
+test("ignores available_commands_update without emitting thread items", async () => {
+  const run = start({}, {}, undefined, undefined, undefined, {})
   run.session.send("Hello")
   await until(() => run.agent().sent("session/prompt").length === 1)
   const commands = [{ name: "goal", description: "Set a goal", input: { hint: "<goal>" } }]
   run.agent().update({ sessionUpdate: "available_commands_update", availableCommands: commands })
-  await until(() => learned.length === 1)
-  expect(learned).toEqual([["/repo", commands]])
+  await Bun.sleep(10)
   expect(run.items().map((item) => item.type)).toEqual(["user"])
 })
 

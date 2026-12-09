@@ -6,9 +6,7 @@ import { CodexMissing } from "./executable"
 import { ModelCatalog, modelOptions } from "./models"
 import type { AccountRead, CodexConfigRead, CodexModel } from "./protocol"
 import { AppServer, launchCodex, type Launch } from "./server"
-import { codexMcp } from "./mcp"
 import { CodexSession } from "./session"
-import { readSkills } from "./skills"
 import { codexThreads } from "./threads"
 import { Usage } from "./usage"
 import { checkForUpdate } from "./version"
@@ -58,13 +56,11 @@ export function codexAgent(host: AgentHost, launch: Launch = launchCodex, option
   return {
     id: "codex",
     name: "Codex",
-    features: ["steer", "rewind", "live-rewind", "fork", "rename", "delete", "mcp", "structured-output", "sign-in"],
+    features: ["steer", "rewind", "live-rewind", "fork", "rename", "delete", "mcp", "slash-commands", "structured-output", "sign-in"],
     // Codex resumes a thread in whatever folder it is given.
     movesThreads: true,
     drawsVisuals: true,
     threads: codexThreads(server),
-    commands: (dir) => readSkills(server, dir),
-    mcp: codexMcp(server),
 
     async inspect() {
       let installed: string | undefined

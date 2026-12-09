@@ -1,4 +1,4 @@
-import type { AgentFeature, AgentId, AgentInfo, ContextReading, ImageAttachment, McpServer, PermissionAnswer, PermissionMode, QueuedMessage, RunSettings, Skill, ThreadEvent, ThreadItem, ThreadSummary } from "@comet/protocol"
+import type { AgentFeature, AgentId, AgentInfo, ContextReading, ImageAttachment, PermissionAnswer, PermissionMode, QueuedMessage, RunSettings, ThreadEvent, ThreadItem, ThreadSummary } from "@comet/protocol"
 
 /**
  * What Comet needs from a coding agent, such as Claude Code or Codex. An agent runs conversations, keeps
@@ -36,13 +36,6 @@ export interface Agent {
   open(dir: string, emit: Emit, options: SessionOptions): AgentSession
   /** The conversations the agent saved. */
   readonly threads: AgentThreads
-  /**
-   * The skills and commands the agent offers in a folder, grouped. Null when the agent could not be asked.
-   * An agent that has `slash-commands` runs them from a `/` in a message. An agent that offers none has no such method.
-   */
-  commands?(dir: string): Promise<Skill[] | null>
-  /** The MCP servers the agent loads in a folder, for an agent that has `mcp`. */
-  readonly mcp?: AgentMcp
   /** Updates the agent to its newest version. It runs to its end, since stopping an updater midway can leave the agent broken. */
   update?(): Promise<void>
   /** Installs the agent on this Mac. It stops, and leaves the install as it was, once `signal` aborts. */
@@ -67,16 +60,6 @@ export interface AgentHost {
 }
 
 export type Emit = (event: ThreadEvent) => void
-
-/**
- * The MCP servers an agent loads in a folder. Each call publishes the list as soon as there is one, and
- * again each time it changes while servers connect. Null means the agent could not be asked.
- */
-export interface AgentMcp {
-  read(dir: string, publish: (servers: McpServer[] | null) => void): Promise<void>
-  /** Turns a server on or off, then publishes the servers as they change. */
-  toggle(dir: string, name: string, enabled: boolean, publish: (servers: McpServer[] | null) => void): Promise<void>
-}
 
 /** Tools Comet offers a session over MCP, such as handing work to another agent. The agent adds the server to the session under `SERVER_NAME`. */
 export interface ToolServer {

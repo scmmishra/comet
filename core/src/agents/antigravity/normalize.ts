@@ -1,4 +1,5 @@
 import { SERVER_NAME } from "../../tools/mcp"
+import { isAutoApprovedCometTool } from "../../tools/rows"
 import { acpToolReader, stringField, type ToolReader } from "../acp/tools"
 import type { ToolCall } from "../acp/protocol"
 import { childCallTitle } from "./children"
@@ -13,7 +14,7 @@ const OUTPUT_FIELDS = ["combinedOutput", "combined_output"]
  * The title of a call of one of Comet's tools, such as `Run mcp_comet_delegate`. Antigravity names an MCP
  * tool `mcp_<server>_<tool>`, and its call's input holds only the tool's arguments.
  */
-const COMET_TOOL_TITLE = new RegExp(`^Run mcp_${SERVER_NAME}_\\w+\\??$`)
+const COMET_TOOL_TITLE = new RegExp(`^Run mcp_${SERVER_NAME}_(\\w+)\\??$`)
 /** The title of the call that updates Antigravity's plan, a checklist of steps, as T3 Code found it. */
 const UPDATE_STEPS_TITLE = "Run update_steps"
 
@@ -49,5 +50,9 @@ export const antigravityTools: ToolReader = {
   title: childCallTitle,
 }
 
-/** Whether a call runs one of Comet's tools. A command whose title looks like one is not. */
-export const isCometTool = (call: ToolCall) => call.kind !== "execute" && antigravityTools.command(call) === undefined && COMET_TOOL_TITLE.test(call.title?.trim() ?? "")
+/** Whether a call runs an auto-approved Comet built-in or read-only gateway tool (never `mcp_call`, `mcp_read_resource`, or a shell command). */
+export function isCometTool(call: ToolCall): boolean {
+  if (call.kind === "execute" || antigravityTools.command(call) !== undefined) return false
+  const match = COMET_TOOL_TITLE.exec(call.title?.trim() ?? "")
+  return !!match && isAutoApprovedCometTool(match[1]!)
+}

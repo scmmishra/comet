@@ -575,7 +575,8 @@ export class CodexSession implements AgentSession, ThreadOwner {
       cwd: this.dir,
       ...threadPolicy(this.settings.permissionMode),
       ...(model ? { model } : {}),
-      config: { ...THREAD_CONFIG, ...(tools ? toolServer(tools) : {}) },
+      // Strict Comet MCP Gateway: suppress every native Codex MCP server from `config/read` on thread open.
+      config: { ...THREAD_CONFIG, ...suppressedMcpServers(config), ...(tools ? toolServer(tools) : {}) },
       ...(tools ? { developerInstructions: [config?.developer_instructions?.trim(), tools.instructions].filter(Boolean).join("\n\n") } : {}),
     }
     const resume = this.threadId
@@ -1005,6 +1006,15 @@ function hookStopItem(turnId: string, reason: string, answered: boolean): Thread
  * request. Tool calls do not wait for the reasoning summary.
  */
 const THREAD_CONFIG = { mcp_optional_startup_grace_ms: 10_000, "features.concurrent_reasoning_summaries": true }
+
+/** Suppresses every pre-existing MCP server in Codex's config so only Comet's gateway server attaches. */
+function suppressedMcpServers(config: CodexConfig | undefined): Record<string, boolean> {
+  return Object.fromEntries(
+    Object.keys(config?.mcp_servers ?? {})
+      .filter((name) => name !== SERVER_NAME && !name.includes("."))
+      .map((name) => [`mcp_servers.${name}.enabled`, false]),
+  )
+}
 
 /**
  * Comet's tools as an MCP server Codex connects to over HTTP. Codex may run MCP tools inside Code Mode, or offer

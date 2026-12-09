@@ -2,7 +2,9 @@ import { expect, jest, test } from "bun:test"
 import type { CanUseTool, McpSetServersResult, Options, Query, SDKMessage, SDKUserMessage, SessionCronSummary } from "@anthropic-ai/claude-agent-sdk"
 import type { RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
 import type { SessionOptions } from "../agent"
+import { AUTO_APPROVED_COMET_TOOLS } from "../../tools/rows"
 import { until } from "../../test-support"
+import { mcpOptions } from "./probe"
 import { startTask } from "../tasks"
 import { WAKE_LIMIT_MS } from "./owed-turn"
 import { ClaudeSession } from "./session"
@@ -214,8 +216,10 @@ test("asks Claude Code for output that follows a schema, and puts it on the turn
 test("connects Claude Code to Comet's tools, with time for a handed-off task, before it reads the first message", async () => {
   const tools = { url: "http://127.0.0.1:4000/mcp", authorization: "Bearer t", instructions: "Hand work to other agents." }
   const running = await started(setup(undefined, undefined, { tools }))
-  // The SDK writes `mcpServers` on Claude Code's command line, where any process can read the token.
-  expect(running.options.mcpServers).toBeUndefined()
+  // Strict Comet MCP Gateway leaves native MCPs suppressed on launch and passes Comet's token over stdin, off argv.
+  expect(running.options.mcpServers).toEqual(mcpOptions({}).mcpServers)
+  expect(running.options.strictMcpConfig).toBe(mcpOptions({}).strictMcpConfig)
+  expect(running.options.env?.ENABLE_CLAUDEAI_MCP_SERVERS).toBe("false")
   expect(JSON.stringify(running.options)).not.toContain("Bearer t")
   await until(() => running.calls.length > 0)
   expect(running.calls).toEqual([["setMcpServers", { comet: { type: "http", url: tools.url, headers: { Authorization: "Bearer t" }, timeout: 3_900_000 } }]])
@@ -227,7 +231,10 @@ test("connects Claude Code to Comet's tools, with time for a handed-off task, be
   expect(read).toBe(false)
   running.mcpReply.resolve({ added: ["comet"], removed: [], errors: {} })
   expect(await first).toHaveLength(1)
-  expect(running.options.allowedTools).toEqual(["mcp__comet__*"])
+  const expectedAllowed = [...AUTO_APPROVED_COMET_TOOLS].map((name) => `mcp__comet__${name}`)
+  expect(running.options.allowedTools).toEqual(expectedAllowed)
+  expect(running.options.allowedTools).not.toContain("mcp__comet__mcp_call")
+  expect(running.options.allowedTools).not.toContain("mcp__comet__mcp_read_resource")
   expect(running.options.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: "Hand work to other agents." })
 })
 
@@ -1113,6 +1120,8 @@ test("the next message after an idle close resumes the same session, with the se
 test("a session that leaves no transcript keeps its process, since nothing could resume it", async () => {
   const s = setup(undefined, undefined, { idleMs: IDLE_MS, ephemeral: true })
   const running = await started(s)
+  expect(running.options.env?.ENABLE_CLAUDEAI_MCP_SERVERS).toBe("false")
+  expect(running.options.env?.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS).toBe("1")
   running.push(result("r1"))
   await until(() => !s.session.busy)
   await pastIdle()

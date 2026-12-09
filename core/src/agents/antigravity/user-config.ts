@@ -4,13 +4,17 @@ import { dirname, join } from "node:path"
 import { APP_DATA, geminiHome } from "./home"
 
 /**
- * What Comet's Gemini folder takes from the user's own `~/.gemini`, as T3 Code links it: the global rules,
- * the skills and the MCP servers. Each is a path below either folder. The CLI keeps its own skills below
- * its app data folder, which is `antigravity-cli` in `~/.gemini` and `APP_DATA` in Comet's.
+ * What Comet's Gemini folder still shares with the user's own `~/.gemini`: only global rules files.
+ * Skills and external MCP configs live in Comet's unified SkillsRegistry and McpGateway instead, so
+ * linking them here would leak harness-native MCP servers/skills outside Comet's strict gateway.
  */
 const LINKS: readonly (readonly [link: string, target: string])[] = [
   ["AGENTS.md", "AGENTS.md"],
   ["GEMINI.md", "GEMINI.md"],
+]
+
+/** Legacy symlinks created by earlier versions of Comet that must be cleaned up when pointing into `userGemini`. */
+const REMOVED_LINKS: readonly (readonly [link: string, target: string])[] = [
   ["config/skills.json", "config/skills.json"],
   ["config/mcp_config.json", "config/mcp_config.json"],
   ["config/skills", "config/skills"],
@@ -18,10 +22,9 @@ const LINKS: readonly (readonly [link: string, target: string])[] = [
 ]
 
 /**
- * Links the user's global Antigravity setup into Comet's Gemini folder, so a session in Comet reads it as
- * the user's own `agy` does. Comet's folder stays apart for the rest, such as conversations and hooks. A
- * link whose target is gone is removed. An empty file or folder the CLI made in a link's place is replaced,
- * and anything else there is kept. A link that fails is skipped, since the agent runs without it.
+ * Links the user's global Antigravity rules files into Comet's Gemini folder and unlinks any legacy
+ * MCP/skill symlinks previously created pointing into `userGemini`. Non-symlink files in Comet's folder
+ * are preserved untouched.
  */
 export function linkUserConfig(userGemini = join(homedir(), ".gemini"), home = geminiHome()) {
   for (const [link, target] of LINKS) {
@@ -29,6 +32,13 @@ export function linkUserConfig(userGemini = join(homedir(), ".gemini"), home = g
       linkOne(join(home, link), join(userGemini, target))
     } catch {
       // The session runs without this part of the user's setup.
+    }
+  }
+  for (const [link, target] of REMOVED_LINKS) {
+    try {
+      unlinkTarget(join(home, link), join(userGemini, target))
+    } catch {
+      // Best-effort cleanup.
     }
   }
 }
@@ -45,6 +55,13 @@ function linkOne(link: string, target: string) {
   if (!existsSync(target)) return
   mkdirSync(dirname(link), { recursive: true })
   symlinkSync(target, link)
+}
+
+function unlinkTarget(link: string, expectedTarget: string) {
+  const present = lstatOrUndefined(link)
+  if (present?.isSymbolicLink() && readlinkSync(link) === expectedTarget) {
+    unlinkSync(link)
+  }
 }
 
 function lstatOrUndefined(path: string) {

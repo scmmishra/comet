@@ -1,6 +1,7 @@
 import type { PermissionAnswer, PermissionKind, Question, ThreadItem } from "@comet/protocol"
 import type { CanUseTool, PermissionResult, PermissionUpdate } from "@anthropic-ai/claude-agent-sdk"
 import { stripVTControlCharacters } from "node:util"
+import { SERVER_NAME } from "../../tools/mcp"
 import { textStart } from "../../text"
 
 /**
@@ -64,8 +65,17 @@ export function permissionItem(tool: string, input: Record<string, unknown>, opt
   }
 }
 
-/** A request with no command or Claude Code sentence: the tool and its path, else its input as JSON. */
+/** A request with no command or Claude Code sentence: external MCP server/tool or its path, else JSON input. */
 function summary(tool: string, input: Record<string, unknown>): string {
+  if (tool === `mcp__${SERVER_NAME}__mcp_call` && typeof input.server === "string" && typeof input.tool === "string") {
+    const text = `${input.server}/${input.tool}: ${JSON.stringify(input.arguments ?? {})}`
+    return text.length > SUMMARY_LENGTH ? `${textStart(text, SUMMARY_LENGTH - 3)}...` : text
+  }
+  if (tool === `mcp__${SERVER_NAME}__mcp_read_resource` && typeof input.server === "string") {
+    const target = typeof input.uri === "string" && input.uri ? `${input.server} ${input.uri}` : input.server
+    const text = `${tool}: ${target}`
+    return text.length > SUMMARY_LENGTH ? `${textStart(text, SUMMARY_LENGTH - 3)}...` : text
+  }
   const path = ["file_path", "path", "filename"].map((key) => input[key]).find((value) => typeof value === "string")
   const text = typeof path === "string" ? path : JSON.stringify(input)
   return `${tool}: ${text.length > SUMMARY_LENGTH ? `${textStart(text, SUMMARY_LENGTH - 3)}...` : text}`

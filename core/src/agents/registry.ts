@@ -1,7 +1,6 @@
-import { AGENTS, type AgentId, type AgentInfo, type CoreMessage, type Skill } from "@comet/protocol"
+import { AGENTS, type AgentId, type AgentInfo, type CoreMessage } from "@comet/protocol"
 import { errorMessage } from "../errors"
-import { requireFeature, type Agent, type AgentHost, type AgentMcp, type AgentReading } from "./agent"
-import { CommandLists } from "./command-lists"
+import { type Agent, type AgentHost, type AgentReading } from "./agent"
 import { antigravityAgent } from "./antigravity"
 import { claudeAgent } from "./claude"
 import { codexAgent } from "./codex"
@@ -42,7 +41,6 @@ export class Agents {
   /** What each agent does to itself now, with the way to stop it. */
   private readonly running = new Map<AgentId, { readonly action: AgentAction; readonly abort: AbortController }>()
   private inspected = false
-  private readonly commandLists = new CommandLists()
 
   constructor(
     private readonly broadcast: Send,
@@ -76,20 +74,6 @@ export class Agents {
     if (this.inspected) return
     this.inspected = true
     for (const agent of this.agents.values()) void this.inspect(agent)
-  }
-
-  /** Each agent's skills and commands in a folder, by agent. An agent without any lists none. */
-  async commands(dir: string): Promise<Partial<Record<AgentId, Skill[] | null>>> {
-    const read = await Promise.all(this.all().map(async (agent) => [agent.id, await this.commandLists.of(agent, dir)] as const))
-    return Object.fromEntries(read)
-  }
-
-  /** An agent's MCP servers, for an agent that has `mcp`. */
-  mcp(id: AgentId): AgentMcp {
-    const agent = this.get(id)
-    requireFeature(agent, "mcp", "list its MCP servers")
-    if (!agent.mcp) throw new Error(`${agent.name} lists the mcp feature but has no MCP reader.`)
-    return agent.mcp
   }
 
   /** Reads every agent's plan usage again. Usage is extra information, so a failed read keeps the last one. */

@@ -1,5 +1,6 @@
 import type { AgentId, CoreMessage, HandoffEnd, ThreadItem } from "@comet/protocol"
 import type { Agents } from "../agents/registry"
+import { withoutSkill } from "../engine/skills/expand"
 import { errorMessage } from "../errors"
 import type { Send } from "../handlers"
 import { withoutHandoff } from "./handoff"
@@ -96,10 +97,10 @@ export class Transcripts {
   }
 }
 
-/** A session's items as its thread shows them: up to a rewind that waits, and each message without the transcript a handoff put before it. */
+/** A session's items as its thread shows them: up to a rewind that waits, and without handoff or skill wrappers. */
 function kept(items: readonly ThreadItem[], rewind: Handoff["rewind"]): ThreadItem[] {
   const cut = rewind ? items.findIndex((item) => item.id === rewind.from) : -1
-  return (cut < 0 ? items : items.slice(0, cut)).map(withoutHandoff)
+  return (cut < 0 ? items : items.slice(0, cut)).map((item) => withoutSkill(withoutHandoff(item)))
 }
 
 /** The line between a handoff's two agents. It is named after the thread before, which holds one handoff only. */

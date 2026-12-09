@@ -242,6 +242,24 @@ test("resumes a saved thread", async () => {
   expect(s.sessionIds).toEqual([])
 })
 
+test("suppresses pre-existing Codex MCP servers on thread/start and thread/resume while attaching comet", async () => {
+  const existing = { mcp_servers: { github: { command: "npx" }, "bad.name": { command: "bad" }, comet: { url: "http://old" } } }
+  const startSession = setup({ tools: { url: "http://127.0.0.1:4000/mcp", authorization: "Bearer t", instructions: "Use comet." } })
+  startSession.codex.answer("config/read", { config: existing, layers: null })
+  await started(startSession)
+  expect(startSession.codex.sent("thread/start")[0]?.config).toMatchObject({
+    "mcp_servers.github.enabled": false,
+    "mcp_servers.comet": { url: "http://127.0.0.1:4000/mcp" },
+  })
+  expect(startSession.codex.sent("thread/start")[0]?.config).not.toHaveProperty("mcp_servers.bad.name.enabled")
+  expect((startSession.codex.sent("thread/start")[0]?.config as Record<string, unknown>)?.["mcp_servers.comet"]).not.toBe(false)
+
+  const resumeSession = setup({ resume: THREAD })
+  resumeSession.codex.answer("config/read", { config: existing, layers: null })
+  await started(resumeSession)
+  expect(resumeSession.codex.sent("thread/resume")[0]?.config).toMatchObject({ "mcp_servers.github.enabled": false })
+})
+
 const refuse = (message: string, code?: number, detail?: string) => () => {
   throw new RpcError(message, code, detail)
 }
@@ -810,6 +828,19 @@ test("approves a call of Comet's own tools itself, and asks the user about anoth
   s.session.answerPermission(s.last("permission")!.requestId, "decline")
   await until(() => s.codex.reply(2) !== undefined)
   expect(s.codex.reply(2)).toEqual({ id: 2, result: { action: "decline", content: null, _meta: null } })
+
+  s.codex.ask(3, "mcpServer/elicitation/request", { threadId: THREAD, turnId: TURN, serverName: "comet", mode: "form", _meta: { tool_name: "mcp_call" }, message: "Allow comet to run mcp_call?", requestedSchema: form })
+  await until(() => s.last("permission")?.detail === "Allow comet to run mcp_call?")
+  s.session.answerPermission(s.last("permission")!.requestId, "allow")
+  await until(() => s.codex.reply(3) !== undefined)
+  expect(s.codex.reply(3)).toEqual({ id: 3, result: { action: "accept", content: { remember: false }, _meta: null } })
+
+  const full = setup({ settings: { ...SETTINGS, permissionMode: "bypassPermissions" } })
+  await started(full)
+  full.codex.ask(0, "mcpServer/elicitation/request", { threadId: THREAD, turnId: TURN, serverName: "comet", mode: "form", _meta: { tool_name: "mcp_call" }, message: "Allow comet to run mcp_call?", requestedSchema: form })
+  await until(() => full.codex.reply(0) !== undefined)
+  expect(full.codex.reply(0)).toEqual({ id: 0, result: { action: "accept", content: { remember: false }, _meta: null } })
+  expect(full.last("permission")).toBeUndefined()
 })
 
 test("answers an MCP prompt by picking the option that allows once or for the session, and offers the session only when the server keeps one", async () => {

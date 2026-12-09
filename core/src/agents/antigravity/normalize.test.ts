@@ -43,10 +43,14 @@ test("names agy's update_steps call as Claude's plan updates are named, through 
   expect(antigravityTools.updatesPlan?.({ toolCallId: "u4", kind: "other" })).toBe(false)
 })
 
-test("knows a call of Comet's own tools by its title, and never a command", () => {
+test("auto-approves only built-in/read-only Comet tools by title, never mcp_call or shell commands", () => {
   expect(isCometTool({ toolCallId: "c1", title: "Run mcp_comet_delegate ", kind: "other", rawInput: { agent: "codex" } })).toBe(true)
   expect(isCometTool({ toolCallId: "c2", title: "Run mcp_comet_show?" })).toBe(true)
+  expect(isCometTool({ toolCallId: "c2b", title: "Run mcp_comet_mcp_search" })).toBe(true)
+  expect(isCometTool({ toolCallId: "c2c", title: "Run mcp_comet_load_skill" })).toBe(true)
   const refused = [
+    { toolCallId: "c2d", title: "Run mcp_comet_mcp_call", kind: "other" as const },
+    { toolCallId: "c2e", title: "Run mcp_comet_mcp_read_resource", kind: "other" as const },
     { toolCallId: "c3", title: "Run mcp_comet_delegate", kind: "execute" as const },
     { toolCallId: "c4", title: "Run mcp_comet_delegate", rawInput: { CommandLine: "mcp_comet_delegate" } },
     { toolCallId: "c5", title: "Run mcp_github_search" },

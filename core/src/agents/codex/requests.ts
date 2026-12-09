@@ -1,5 +1,6 @@
 import type { PermissionAnswer, PermissionKind, Question, ThreadItem } from "@comet/protocol"
 import { SERVER_NAME } from "../../tools/mcp"
+import { isAutoApprovedCometTool } from "../../tools/rows"
 import { textStart } from "../../text"
 import type { RequestId } from "../json-rpc"
 import { relativeTo } from "../steps"
@@ -226,7 +227,7 @@ interface Elicitation {
   readonly mode: string
   readonly message?: string
   /** Such as `persist`, which lists how long the server may keep an approval: "session", "always" or both. */
-  readonly _meta?: { readonly persist?: string | readonly string[] | null } | null
+  readonly _meta?: { readonly persist?: string | readonly string[] | null; readonly tool_name?: string | null } | null
   readonly requestedSchema?: { readonly properties?: Readonly<Record<string, FormField>>; readonly required?: readonly string[] | null }
 }
 
@@ -243,16 +244,27 @@ interface FormField {
 /** A value that names allowing once, such as "allow_once" or "approve this time", as T3 Code matches it. */
 const ONCE = /^(?:once|accept|approve|allow)(?:[_\s-]*(?:once(?:[_\s-]*only)?|this[_\s-]*time))?$/i
 
+function elicitedCometTool(asked: Elicitation): string | undefined {
+  const metaTool = asked._meta?.tool_name?.trim()
+  if (metaTool) return metaTool
+  const match = /\b(?:run(?:\s+tool)?)\s+"?([a-z0-9_]+)"?/i.exec(asked.message ?? "")
+  return match?.[1]
+}
+
 /**
- * An MCP server's question. Codex asks before it calls an MCP tool. Comet approves a call of its own tools
- * itself: the user chose the thread's permission mode, and work handed to another agent runs no broader
- * than it. With `accept`, it approves every question. A question that sends the user to a page is
+ * An MCP server's question. Codex asks before it calls an MCP tool. Comet auto-approves its own built-ins
+ * and read-only gateway tools itself, while routing `mcp_call` and `mcp_read_resource` through the thread's
+ * permission mode. With `accept`, it approves every question. A question that sends the user to a page is
  * cancelled, since Comet opens none. An MCP server's question has no item of its own, so the request's own id names it.
  * Allowing for the session is offered only when the server keeps such an approval, after T3 Code.
  */
 function elicitationRequest(asked: Elicitation, rpcId: RequestId, accept: boolean): CodexRequest | AnsweredRequest {
   if (asked.mode === "url") return { answer: elicitationReply(asked, "cancel") }
-  if (accept || asked.serverName === SERVER_NAME) return { answer: elicitationReply(asked, "allow") }
+  if (accept) return { answer: elicitationReply(asked, "allow") }
+  if (asked.serverName === SERVER_NAME) {
+    const toolName = elicitedCometTool(asked)
+    if (!toolName || isAutoApprovedCometTool(toolName)) return { answer: elicitationReply(asked, "allow") }
+  }
   const message = asked.message?.trim() || `Allow ${asked.serverName} to run a tool`
   const allowSession = keepsForSession(asked) && elicitationReply(asked, "allow-session").action === "accept"
   return asking({ ...permission(`elicitation:${rpcId}`, asked.serverName, "permission", textStart(message, MAX_DETAIL), undefined), allowSession }, (answer) => elicitationReply(asked, answer))

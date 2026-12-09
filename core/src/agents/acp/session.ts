@@ -458,7 +458,8 @@ export class AcpSession implements AgentSession {
   private update = ({ update }: SessionNotification) => {
     if (update.sessionUpdate === "config_option_update") return this.take(update.configOptions)
     if (update.sessionUpdate === "current_mode_update") return this.modeChanged(update.currentModeId)
-    if (update.sessionUpdate === "available_commands_update") return this.flavor.learnCommands?.(this.dir, update.availableCommands)
+    // Comet serves skills from its unified SkillsRegistry instead of harness-specific ACP command updates.
+    if (update.sessionUpdate === "available_commands_update") return
     if (!this.turn && this.flavor.background && opensTurn(update)) this.selfStart()
     const events = this.mapper.map(update, Date.now())
     for (const event of events) this.emit(event)

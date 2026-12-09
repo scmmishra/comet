@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { createConnection } from "node:net"
 import { tmpdir } from "node:os"
 import { basename, join, relative } from "node:path"
@@ -279,5 +279,61 @@ test("removing a worktree stops the commands that run in it, and no others", asy
     client.close()
   } finally {
     process.env.HOME = home
+  }
+})
+
+test("serves unified MCP gateway (including antigravity) and unified SKILL.md skills over WebSocket", async () => {
+  const project = tempFolder("ws-ext")
+  mkdirSync(join(project, ".comet", "skills", "deploy"), { recursive: true })
+  writeFileSync(join(project, ".comet", "skills", "deploy", "SKILL.md"), "---\nname: deploy\ndescription: Deploy service\n---\nDeploy now.")
+  mkdirSync(join(process.env.COMET_HOME!, "skills", "notes"), { recursive: true })
+  writeFileSync(join(process.env.COMET_HOME!, "skills", "notes", "SKILL.md"), "---\nname: notes\ndescription: Write notes\n---\nNote body.")
+
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const msg = (await request.json()) as { id?: number; method: string }
+      if (msg.method === "notifications/initialized") return new Response(null, { status: 202 })
+      if (msg.method === "initialize") return Response.json({ jsonrpc: "2.0", id: msg.id, result: { capabilities: { tools: {} } } })
+      if (msg.method === "tools/list") {
+        return Response.json({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "ping", description: "Ping", inputSchema: { type: "object" } }, { name: "pong", description: "Pong", inputSchema: { type: "object" } }] } })
+      }
+      if (msg.method === "resources/list") return Response.json({ jsonrpc: "2.0", id: msg.id, result: { resources: [] } })
+      return new Response(null, { status: 404 })
+    },
+  })
+
+  try {
+    writeFileSync(join(process.env.COMET_HOME!, "mcp.json"), JSON.stringify({ mcpServers: { docs: { url: `http://127.0.0.1:${upstream.port}/mcp` } } }))
+    const client = await connect()
+    client.send({ type: "mcp.get", project, agent: "antigravity" })
+    let mcpMsg = await client.next("mcp")
+    while (mcpMsg.servers?.[0]?.status === "pending") mcpMsg = await client.next("mcp")
+    expect(mcpMsg).toEqual({
+      type: "mcp",
+      project,
+      agent: "antigravity",
+      servers: [{ name: "docs", status: "connected", scope: "user", ownProject: false, target: `http://127.0.0.1:${upstream.port}/mcp`, tools: 2, toggleable: true }],
+    })
+
+    client.send({ type: "mcp.toggle", project, agent: "antigravity", name: "docs", enabled: false })
+    expect((await client.next("mcp")).servers).toMatchObject([{ name: "docs", status: "disabled", tools: 0 }])
+
+    client.send({ type: "mcp.toggle", project, agent: "antigravity", name: "docs", enabled: true })
+    let reenabled = await client.next("mcp")
+    while (reenabled.servers?.[0]?.status === "pending") reenabled = await client.next("mcp")
+    expect(reenabled.servers).toMatchObject([{ name: "docs", status: "connected", tools: 2 }])
+
+    client.send({ type: "project.get", project, part: "skills" })
+    const skillsMsg = await client.next("project")
+    expect(skillsMsg.part).toBe("skills")
+    const value = skillsMsg.value as Record<string, { name: string }[]>
+    expect(value.claude?.map((s) => s.name)).toEqual(["compact", "rename", "deploy", "notes"])
+    expect(value.codex?.map((s) => s.name)).toEqual(["deploy", "notes"])
+    expect(value.antigravity?.map((s) => s.name)).toEqual(["compact", "deploy", "notes"])
+    client.close()
+  } finally {
+    upstream.stop(true)
   }
 })

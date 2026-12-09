@@ -2,6 +2,7 @@ import { query, type CanUseTool, type HookCallback, type PermissionResult, type 
 import type { UUID } from "node:crypto"
 import { PERMISSION_MODES, type ImageAttachment, type PermissionAnswer, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
 import { SERVER_NAME, TOOL_TIMEOUT_MS } from "../../tools/mcp"
+import { AUTO_APPROVED_COMET_TOOLS } from "../../tools/rows"
 import type { AgentHost, AgentSession, Emit, SessionOptions, ToolServer } from "../agent"
 import { Requests, type OpenRequest } from "../requests"
 import { Stop } from "../stopping"
@@ -15,6 +16,7 @@ import { OwedTurn, REPORT_STATE } from "./owed-turn"
 import { claudeCodeFile, claudeCodePath } from "./executable"
 import { Subagents } from "./subagents"
 import { ASK_USER_QUESTION, keptApprovals, permissionItem, permissionResult, questionItem, questionResult } from "./requests"
+import { mcpOptions } from "./probe"
 import { COMET_TOOL, toolStep } from "./steps"
 import { CONVERSATION_NOT_FOUND, signsOut, ThreadMapper } from "./thread"
 
@@ -316,7 +318,9 @@ export class ClaudeSession implements AgentSession {
     const connected = Promise.withResolvers<void>()
     const inbox = (this.inbox = new Inbox(tools ? connected.promise : undefined))
     const approved = keptApprovals(this.approvals)
-    const allowedTools = [...(this.options.tools ? [`${COMET_TOOL}*`] : []), ...approved.allowedTools]
+    // Auto-approve only Comet built-ins and read-only meta-tools; `mcp_call` and `mcp_read_resource` follow the permission mode.
+    const allowedTools = [...(this.options.tools ? [...AUTO_APPROVED_COMET_TOOLS].map((name) => `${COMET_TOOL}${name}`) : []), ...approved.allowedTools]
+    const env: Record<string, string | undefined> = { ...process.env, ENABLE_CLAUDEAI_MCP_SERVERS: "false", ...(this.options.ephemeral ? REPORT_STATE : {}) }
     let executable: string
     try {
       executable = await claudeCodePath()
@@ -350,7 +354,10 @@ export class ClaudeSession implements AgentSession {
         // Full access needs this at start. Passing it always lets a thread switch to Full access later.
         // It allows the mode and does not set it.
         allowDangerouslySkipPermissions: true,
-        ...(this.options.ephemeral ? { persistSession: false, env: { ...process.env, ...REPORT_STATE } } : {}),
+        // Enforce Comet's Strict MCP Gateway: ignore Claude user/project MCP files and claude.ai connectors; `comet` joins via `setMcpServers`.
+        ...mcpOptions({}),
+        env,
+        ...(this.options.ephemeral ? { persistSession: false } : {}),
         ...(this.options.outputSchema ? { outputFormat: { type: "json_schema", schema: { ...this.options.outputSchema } } } : {}),
         ...(this.sessionId ? { resume: this.sessionId } : {}),
         ...(this.sessionId && this.resumeAt ? { resumeSessionAt: this.resumeAt } : {}),

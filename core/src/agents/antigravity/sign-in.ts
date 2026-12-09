@@ -3,7 +3,7 @@ import { RpcError } from "../json-rpc"
 import { AcpConnection, StartTimeout, type ConnectOptions } from "../acp/connection"
 import { choices, modelOption } from "../acp/config-options"
 import { CANCELLED } from "../acp/permissions"
-import type { AvailableCommand, ConfigOption } from "../acp/protocol"
+import type { ConfigOption } from "../acp/protocol"
 import type { Process } from "../process"
 import { whenAborted } from "../abort"
 import { removeSessionFiles } from "./session-files"
@@ -36,8 +36,6 @@ export interface SignInOptions {
   readonly learn: (options: readonly ConfigOption[], opened: boolean) => void
   /** The modes the signed-in session listed, by the agent's ids. */
   readonly learnModes: (modes: readonly string[]) => void
-  /** The commands the signed-in session offers in its folder. */
-  readonly learnCommands: (dir: string, commands: readonly AvailableCommand[]) => void
   /** Says what the user may do while the sign-in still waits for Google. */
   readonly hint: (message: string) => void
   /** Aborts when the user stops the sign-in. */
@@ -64,8 +62,6 @@ export async function signInWithGoogle(process: Process, options: SignInOptions)
         update: ({ update }) => {
           // An agent may report the settings a model change brings as an update, not in its answer.
           if (update.sessionUpdate === "config_option_update") options.learn(update.configOptions, false)
-          // agy tells its commands only to a session, and this may be the first one since an install.
-          if (update.sessionUpdate === "available_commands_update") options.learnCommands(options.cwd, update.availableCommands)
         },
         permission: async () => CANCELLED,
         closed: () => {},
