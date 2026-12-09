@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
-import { cometToolPresenter } from "../../engine/comet-items"
+import { testToolPresenter } from "../../test-support"
 import { ThreadMapper, toolItem } from "./thread"
 
 // Hand-built SDK messages carry only the fields the mapper reads.
@@ -84,13 +84,13 @@ test("ends each tool call that has no result as unfinished, failed or stopped", 
 })
 
 test("draws a show call as its visual, which its result leaves as it is", () => {
-  const mapper = new ThreadMapper(DIR, cometToolPresenter)
+  const mapper = new ThreadMapper(DIR, testToolPresenter)
   const input = { title: "Next", parts: [{ type: "actions", options: ["Go on"] }] }
   const called = mapper.map(sdk({ type: "assistant", uuid: "a1", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id: "t1", name: "mcp__comet__show", input }] } }))
   expect(called).toEqual([{ kind: "item", item: { type: "visual", id: "t1", title: "Next", parts: [{ type: "actions", options: ["Go on"] }] } }])
   expect(mapper.map(sdk({ type: "user", uuid: "u1", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "Shown" }] } }))).toEqual([])
   expect(mapper.settleOpen("stopped")).toEqual([])
-  expect(toolItem(DIR, "t2", "mcp__comet__show", { parts: [] }, cometToolPresenter)).toMatchObject({ summary: "", label: "Showing a visual" })
+  expect(toolItem(DIR, "t2", "mcp__comet__show", { parts: [] }, testToolPresenter)).toMatchObject({ summary: "", label: "Showing a visual" })
 })
 
 test("shows Claude Code's notices and warnings, but not transcript notes or a Stop hook's passive summary", () => {
@@ -125,11 +125,11 @@ test("shapes an edit with its file relative to the project, and other calls by t
 })
 
 test("describes a call of Comet's own tools by what it does, and another server's tool by its name and input", () => {
-  expect(toolItem(DIR, "t1", "mcp__comet__delegate", { agent: "antigravity", task: "Check the build." }, cometToolPresenter)).toMatchObject({
+  expect(toolItem(DIR, "t1", "mcp__comet__delegate", { agent: "antigravity", task: "Check the build." }, testToolPresenter)).toMatchObject({
     summary: "antigravity: Check the build.",
     label: "Handing a task to antigravity: Check the build.",
   })
-  expect(toolItem(DIR, "t2", "mcp__comet__list_agents", {}, cometToolPresenter)).toMatchObject({ summary: "", label: "Listing the agents" })
+  expect(toolItem(DIR, "t2", "mcp__comet__list_agents", {}, testToolPresenter)).toMatchObject({ summary: "", label: "Listing the agents" })
   expect(toolItem(DIR, "t3", "mcp__github__search", { q: "x" }).label).toBe('mcp__github__search {"q":"x"}')
 })
 
@@ -152,7 +152,7 @@ test("rebuilds a thread from a stored transcript, timing each turn and hiding Cl
 
 test("rebuilds a visual from the show call in a stored transcript", () => {
   const input = { title: "Next", parts: [{ type: "actions", options: ["Go on"] }] }
-  const items = new ThreadMapper(DIR, cometToolPresenter).history([
+  const items = new ThreadMapper(DIR, testToolPresenter).history([
     { type: "user", uuid: "u1", session_id: "s", parent_tool_use_id: null, timestamp: "2026-11-09T10:00:00.000Z", message: { role: "user", content: "What next?" } },
     { type: "assistant", uuid: "a1", session_id: "s", parent_tool_use_id: null, timestamp: "2026-11-09T10:00:02.000Z", message: { content: [{ type: "tool_use", id: "t1", name: "mcp__comet__show", input }] } },
     { type: "user", uuid: "u2", session_id: "s", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "Shown to the user, above your reply." }] } },

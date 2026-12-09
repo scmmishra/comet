@@ -1,10 +1,18 @@
 import { afterAll } from "bun:test"
 import type { AgentFeature, AgentId, ContextReading, QueuedMessage, ThreadEvent, ThreadItem } from "@comet/protocol"
+import { DELEGATE, LIST_AGENTS } from "./delegate/tools"
+import { OPEN_DIFF, OPEN_FILE } from "./desktop/view-pane"
+import { ENGINE_TOOLS } from "./engine"
 import type { Agent, AgentHost, AgentSession, Rewound, SessionOptions } from "./engine/driver"
+import { ToolRegistry } from "./engine/mcp/registry"
 import type { Transport } from "./platform/json-rpc"
+import { SHOW } from "./visuals/show"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+
+/** Full Desktop tool presenter for driver tests exercising Comet tool labels and visuals. */
+export const testToolPresenter = new ToolRegistry([...ENGINE_TOOLS, LIST_AGENTS, DELEGATE, SHOW, OPEN_FILE, OPEN_DIFF])
 
 /** Waits until `check` passes. It fails after `ms`, which is below the time a test may take, so the failure names the wait. */
 export async function until(check: () => boolean, ms = 4500) {

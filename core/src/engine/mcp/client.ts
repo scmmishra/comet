@@ -1,7 +1,7 @@
 import { errorMessage } from "../../errors"
 import { JsonRpc, METHOD_NOT_FOUND, RpcError } from "../../platform/json-rpc"
 import { explainEnd, run, type Process } from "../../platform/process"
-import type { ToolResult } from "../../tools/mcp"
+import type { ToolResult } from "./server"
 import { isHttpServer, type HttpServerConfig, type McpServerEntry, type StdioServerConfig } from "./config"
 
 export const CONNECT_TIMEOUT_MS = 15_000

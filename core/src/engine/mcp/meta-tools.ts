@@ -1,9 +1,10 @@
 import { firstLine, textStart } from "../../text"
-import type { CometTool, ToolGroup } from "../../tools/tool"
+import type { CometTool, ToolGroup } from "./tool"
 import type { McpGateway } from "./gateway"
 
 export const MCP_SEARCH: CometTool = {
   name: "mcp_search",
+  autoApproved: true,
   description: "Lists enabled external MCP servers and searches their tools and resources. Call this before `mcp_describe` or `mcp_call`.",
   inputSchema: {
     type: "object",
@@ -23,6 +24,7 @@ export const MCP_SEARCH: CometTool = {
 
 export const MCP_DESCRIBE: CometTool = {
   name: "mcp_describe",
+  autoApproved: true,
   description: "Returns the full description and input schema of one tool on an enabled external MCP server.",
   inputSchema: {
     type: "object",

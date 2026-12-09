@@ -2,8 +2,8 @@ import { isSlashCommand, PERMISSION_MODES, type AgentId, type AgentInfo, type Pe
 import type { AgentSession } from "../engine/driver"
 import type { Agents } from "../engine/registry"
 import { chosenEffort, chosenModel, notReady, startTask, type TaskOutcome } from "../engine/tasks"
-import type { ToolResult } from "../tools/mcp"
-import type { ToolGroup } from "../tools/tool"
+import type { ToolResult } from "../engine/mcp/server"
+import type { ToolGroup } from "../engine/mcp/tool"
 import { DELEGATE, INSTRUCTIONS, LIST_AGENTS, taskWords } from "./tools"
 
 /** A `/` that starts a word that may name a command, after T3 Code. A word that holds a second `/` is a path. */

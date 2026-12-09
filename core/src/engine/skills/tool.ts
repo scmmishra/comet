@@ -1,8 +1,9 @@
-import type { CometTool, ToolGroup } from "../../tools/tool"
+import type { CometTool, ToolGroup } from "../mcp/tool"
 import type { SkillsRegistry } from "./registry"
 
 export const LOAD_SKILL: CometTool = {
   name: "load_skill",
+  autoApproved: true,
   description: "Loads the full `SKILL.md` instructions and directory path for one of the available skills.",
   inputSchema: {
     type: "object",

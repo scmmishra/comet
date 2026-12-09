@@ -1,8 +1,7 @@
 import { AGENTS, type AgentId, type AgentInfo, type AgentPatch, type CoreMessage } from "@comet/protocol"
 import { version as coreVersion } from "../../package.json"
 import { errorMessage } from "../errors"
-import { cometToolPresenter } from "./comet-items"
-import { type Agent, type AgentHost, type AgentReading } from "./driver"
+import { NULL_PRESENTER, type Agent, type AgentHost, type AgentReading, type CometToolPresenter } from "./driver"
 import { SessionRunner } from "./session"
 import { LoopStore } from "./store"
 import { antigravityAgent } from "../drivers/antigravity"
@@ -36,6 +35,7 @@ export type AgentSettings = Omit<AgentHost, "publish" | "coreVersion" | "present
 
 export interface AgentsOptions {
   readonly store?: LoopStore
+  readonly presenter?: CometToolPresenter
 }
 
 /**
@@ -66,7 +66,7 @@ export class Agents {
       const driver = make({
         ...settings,
         coreVersion,
-        presenter: cometToolPresenter,
+        presenter: options.presenter ?? NULL_PRESENTER,
         mirror: this.store,
         publish: (reading) => this.learn(id, reading),
       })

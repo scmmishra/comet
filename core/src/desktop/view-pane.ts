@@ -2,7 +2,7 @@ import { basename, relative, resolve } from "node:path"
 import { REVIEW_SCOPES, type FileChange, type ReviewScope } from "@comet/protocol"
 import { openableFile } from "../files"
 import { checkoutRoot } from "../worktrees"
-import type { CometTool, ToolGroup } from "./tool"
+import type { CometTool, ToolGroup } from "../engine/mcp/tool"
 
 /** The scope `open_diff` shows when the agent names none: the changes as they are now, which a turn that runs has not finished yet. */
 const DEFAULT_SCOPE: ReviewScope = "git"
@@ -37,6 +37,7 @@ const lineOf = (input: Record<string, unknown>) => (typeof input.line === "numbe
 
 export const OPEN_FILE: CometTool = {
   name: "open_file",
+  autoApproved: true,
   description: "Opens a file in the view pane beside this thread, scrolled to `line` when given. A file already open there comes to the front.",
   inputSchema: {
     type: "object",
@@ -53,6 +54,7 @@ export const OPEN_FILE: CometTool = {
 
 export const OPEN_DIFF: CometTool = {
   name: "open_diff",
+  autoApproved: true,
   description: `Opens Review in the view pane beside this thread, on the changes over \`scope\`, scrolled to \`path\` when given. The scopes:\n${REVIEW_SCOPES.map((scope) => `- \`${scope}\`: ${SCOPE_WORDS[scope]}.`).join("\n")}`,
   inputSchema: {
     type: "object",

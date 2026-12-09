@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { cometToolPresenter } from "../../engine/comet-items"
+import { testToolPresenter } from "../../test-support"
 import { UpdateMapper } from "./updates"
 import { antigravityTools, isCometTool } from "./normalize"
 
@@ -62,7 +62,7 @@ test("auto-approves only built-in/read-only Comet tools by title, never mcp_call
 })
 
 test("renders Comet tool calls through CometToolPresenter when provided", () => {
-  const mapper = new UpdateMapper("/repo", antigravityTools, cometToolPresenter)
+  const mapper = new UpdateMapper("/repo", antigravityTools, testToolPresenter)
   const [delegate] = mapper.map({ sessionUpdate: "tool_call", toolCallId: "d1", title: "Run mcp_comet_delegate", kind: "other", status: "in_progress", rawInput: { agent: "codex", task: "Check bugs" } }, 1)
   expect(delegate).toMatchObject({ kind: "item", item: { type: "tool", name: "comet.delegate", label: "Handing a task to codex: Check bugs" } })
 })

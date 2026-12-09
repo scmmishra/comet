@@ -12,7 +12,7 @@ import { Agents } from "../../src/engine/registry"
 import { LoopStore, loopDbPath } from "../../src/engine/store"
 import { Delegations } from "../../src/delegate/delegations"
 import { dispatch } from "../../src/handlers"
-import { ToolSessions } from "../../src/tools/sessions"
+import { ToolSessions } from "../../src/engine/mcp/sessions"
 import { createRng } from "./prng"
 
 interface ClientShadowTab {

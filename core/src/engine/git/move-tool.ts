@@ -1,5 +1,5 @@
 import { basename } from "node:path"
-import type { CometTool, ToolGroup } from "./tool"
+import type { CometTool, ToolGroup } from "../mcp/tool"
 
 /** What a session whose thread can move into a worktree is told. */
 const MOVE_INSTRUCTIONS =
@@ -7,6 +7,7 @@ const MOVE_INSTRUCTIONS =
 
 export const MOVE_TO_WORKTREE: CometTool = {
   name: "move_to_worktree",
+  autoApproved: true,
   description:
     "Moves this thread into another checkout of this repo, such as a git worktree. Comet moves it when this turn ends, and the next turn runs there. Until then, run commands in the worktree by its path. Give the main checkout's path to move back.",
   inputSchema: {

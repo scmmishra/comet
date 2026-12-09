@@ -1,9 +1,12 @@
 import { decodePtyFrame, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
+import { Delegations } from "./delegate/delegations"
+import { DELEGATE, LIST_AGENTS } from "./delegate/tools"
 import { createEngine } from "./engine"
 import { discoverCommands } from "./command-sources"
 import { CommandsByFolder } from "./commands"
 import { DesktopClients } from "./desktop/clients"
 import { openDesktop } from "./desktop"
+import { OPEN_DIFF, OPEN_FILE } from "./desktop/view-pane"
 import { errorMessage } from "./errors"
 import { findNamedFile, openableFile, openInEditor, readForView } from "./files"
 import { dispatch, type Handlers, type Send } from "./handlers"
@@ -17,7 +20,8 @@ import { findIconFiles, iconFile } from "./project-icons"
 import { isProjectFolder, requireProjectFolder } from "./project-path"
 import { loadSettings, saveSettings, updateSettings } from "./settings"
 import { sendSpace } from "./space"
-import { serveMcp } from "./tools/mcp"
+import { serveMcp } from "./engine/mcp/server"
+import { SHOW } from "./visuals/show"
 import { listWorktrees } from "./worktrees"
 
 /** Where agents reach Comet's own tools, over MCP. */
@@ -46,8 +50,13 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
 
   let settings = loadSettings()
   const report = (error: unknown) => broadcast({ type: "error", message: errorMessage(error) })
-  const engine = createEngine(broadcast, { compactIdle: () => settings.threads.compactIdle })
-  const { agents, mcp: mcpGateway, skills, delegations, tools, store: loopStore } = engine
+  const engine = createEngine(
+    broadcast,
+    { compactIdle: () => settings.threads.compactIdle },
+    { tools: [LIST_AGENTS, DELEGATE, SHOW, OPEN_FILE, OPEN_DIFF] },
+  )
+  const { agents, mcp: mcpGateway, skills, tools, store: loopStore } = engine
+  const delegations = new Delegations(agents)
   const commands = new CommandsByFolder((dir, list) => broadcast(project(dir, "commands", list)))
   let ui: ReturnType<typeof startPlugins> | undefined
   let readProject: <K extends ProjectPart>(dir: string, part: K, reply: Send) => unknown = () => undefined

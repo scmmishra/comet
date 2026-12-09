@@ -1,5 +1,5 @@
 import type { ThreadItem, VisualPart } from "@comet/protocol"
-import type { CometTool, ToolGroup } from "../tools/tool"
+import type { CometTool, ToolGroup } from "../engine/mcp/tool"
 import { CATALOG, list, optionalText, record } from "./catalog"
 
 /**
@@ -28,6 +28,7 @@ const optional = (component: (typeof CATALOG)[string]) => {
 
 export const SHOW: CometTool = {
   name: "show",
+  autoApproved: true,
   description: `Shows the user a visual above your reply. Its parts draw in order, top to bottom. The kinds of part:\n${Object.entries(CATALOG)
     .map(([name, component]) => `- \`${name}\`, with ${component.required.map((prop) => `\`${prop}\``).join(" and ")}${optional(component)}: ${component.description}`)
     .join("\n")}`,
@@ -53,6 +54,7 @@ export const SHOW: CometTool = {
   // A visual draws in place of its call. Only a call Comet could not draw shows as a row.
   summary: (input) => (typeof input.title === "string" ? input.title : ""),
   label: (summary, done) => `${done ? "Tried to show" : "Showing"} ${summary || "a visual"}`,
+  visual: (id, input) => visualItem(id, SHOW.name, input),
 }
 
 /** The visual a `show` call carries. Throws, in words for the model, on input Comet cannot draw. */

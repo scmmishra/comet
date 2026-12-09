@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { serveMcp, type ToolSet } from "./mcp"
+import { serveMcp, type ToolSet } from "./server"
 
 const tools: ToolSet = {
   tools: [{ name: "echo", description: "Says it back.", inputSchema: { type: "object", properties: { text: { type: "string" } } } }],
