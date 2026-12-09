@@ -228,9 +228,9 @@ test("starts Claude Code with streamed replies, subagent text, file copies and e
     permissionMode: "default",
   })
   expect(running.options.systemPrompt).toEqual({ type: "preset", preset: "claude_code" })
-  // A plain session keeps its transcript, runs at the model's own speed, and has nothing approved yet.
+  // A plain session keeps its transcript, runs at standard speed whatever Claude Code's settings say, and has nothing approved yet.
   expect(running.options.persistSession).toBeUndefined()
-  expect(running.options.settings).toBeUndefined()
+  expect(running.options.settings).toEqual({ fastMode: false })
   expect(running.options.allowedTools).toBeUndefined()
   expect(running.options.additionalDirectories).toBeUndefined()
 })
@@ -240,7 +240,7 @@ test("starts Claude Code at the tab's model, effort and speed", async () => {
   expect(running.options).toMatchObject({ model: "opus", effort: "high", settings: { fastMode: true } })
 })
 
-test("a change of settings reaches a running Claude Code, and a cleared effort or speed goes back to the model's own", async () => {
+test("a change of settings reaches a running Claude Code, a cleared effort goes back to the model's own, and a cleared speed to standard", async () => {
   const s = setup()
   // Before Claude Code starts, the settings wait for its start.
   await s.session.configure({ ...SETTINGS, model: "opus" })
@@ -255,7 +255,7 @@ test("a change of settings reaches a running Claude Code, and a cleared effort o
     ["applyFlagSettings", { effortLevel: "high", fastMode: true }],
     ["setPermissionMode", "acceptEdits"],
     ["setModel", undefined],
-    ["applyFlagSettings", { effortLevel: null, fastMode: null }],
+    ["applyFlagSettings", { effortLevel: null, fastMode: false }],
     ["setPermissionMode", "default"],
   ])
 })

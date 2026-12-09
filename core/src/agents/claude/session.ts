@@ -148,8 +148,8 @@ export class ClaudeSession implements AgentSession {
     this.settings = settings
     if (!this.query) return
     await this.query.setModel(sdkModel(settings.model))
-    // null drops a flag, so the model's default effort, or standard speed, applies again.
-    await this.query.applyFlagSettings({ effortLevel: settings.effort ? sdkEffort(settings.effort) : null, fastMode: settings.fast || null })
+    // null drops a flag, so the model's default effort applies again. Speed is always set, as at start.
+    await this.query.applyFlagSettings({ effortLevel: settings.effort ? sdkEffort(settings.effort) : null, fastMode: !!settings.fast })
     await this.query.setPermissionMode(settings.permissionMode)
   }
 
@@ -293,7 +293,8 @@ export class ClaudeSession implements AgentSession {
         canUseTool: this.askPermission,
         model: sdkModel(this.settings.model),
         ...(this.settings.effort ? { effort: sdkEffort(this.settings.effort) } : {}),
-        ...(this.settings.fast ? { settings: { fastMode: true } } : {}),
+        // Without a flag, the fastMode the user's settings.json keeps from `/fast` would apply, unseen in the tab.
+        settings: { fastMode: !!this.settings.fast },
         permissionMode: this.settings.permissionMode,
         // Full access needs this at start. Passing it always lets a thread switch to Full access later.
         // It allows the mode and does not set it.
