@@ -132,6 +132,7 @@ function setup(resume?: string, onUnsent?: SessionOptions["onUnsent"], { idleMs,
   const modes: string[] = []
   const sessionIds: (string | undefined)[] = []
   const rateLimits: unknown[] = []
+  let signedOut = 0
   let resumedAt = 0
   const session = new ClaudeSession(
     DIR,
@@ -150,6 +151,7 @@ function setup(resume?: string, onUnsent?: SessionOptions["onUnsent"], { idleMs,
       ...(outputSchema ? { outputSchema } : {}),
       ...(tools ? { tools } : {}),
       onRateLimit: (info) => void rateLimits.push(info),
+      onSignedOut: () => void signedOut++,
       compactIdle: () => compactIdle,
     },
     run as never,
@@ -161,7 +163,7 @@ function setup(resume?: string, onUnsent?: SessionOptions["onUnsent"], { idleMs,
   const results = () => items().filter((item): item is Extract<ThreadItem, { type: "result" }> => item.type === "result")
   const statuses = () => events.flatMap((event) => (event.kind === "status" ? [event.busy] : []))
   const contexts = () => events.filter((event) => event.kind === "context")
-  return { session, events, queries, items, results, statuses, contexts, renames, moves, modes, sessionIds, rateLimits, resumedAt: () => resumedAt }
+  return { session, events, queries, items, results, statuses, contexts, renames, moves, modes, sessionIds, rateLimits, resumedAt: () => resumedAt, signedOut: () => signedOut }
 }
 
 /** Sends a message and waits for the session to start its query. */
@@ -340,6 +342,17 @@ test("passes on each plan rate-limit update, and nothing from other frames", asy
   running.push(result("r1"))
   await until(() => s.statuses().length === 2)
   expect(s.rateLimits).toStrictEqual([info])
+})
+
+test("says the account is signed out when Claude Code could not authenticate the thread's request, and not a subagent's", async () => {
+  const s = setup()
+  const running = await started(s)
+  const failed = (parent: string | null) => ({ type: "assistant", uuid: crypto.randomUUID(), session_id: "s1", parent_tool_use_id: parent, error: "authentication_failed", message: { model: "<synthetic>", content: [{ type: "text", text: "Not logged in" }] } })
+  running.push(failed("call1"))
+  running.push(failed(null))
+  running.push(result("r1"))
+  await until(() => s.statuses().length === 2)
+  expect(s.signedOut()).toBe(1)
 })
 
 test("stops the background commands it names in Claude Code, and none before Claude Code runs", async () => {

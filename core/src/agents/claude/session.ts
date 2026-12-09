@@ -16,7 +16,7 @@ import { claudeCodeFile, claudeCodePath } from "./executable"
 import { Subagents } from "./subagents"
 import { ASK_USER_QUESTION, keptApprovals, permissionItem, permissionResult, questionItem, questionResult } from "./requests"
 import { COMET_TOOL, toolStep } from "./steps"
-import { CONVERSATION_NOT_FOUND, ThreadMapper } from "./thread"
+import { CONVERSATION_NOT_FOUND, signsOut, ThreadMapper } from "./thread"
 
 /** A queue the SDK reads user messages from. A session stays open between turns while it waits. */
 class Inbox implements AsyncIterable<SDKUserMessage> {
@@ -56,6 +56,8 @@ class Inbox implements AsyncIterable<SDKUserMessage> {
 export interface ClaudeSessionOptions extends SessionOptions, Pick<AgentHost, "compactIdle"> {
   /** Called with each plan rate-limit update Claude sends during a turn. */
   readonly onRateLimit: (info: SDKRateLimitInfo) => void
+  /** Called when Claude Code could not authenticate a request, so the account reads as signed out. */
+  readonly onSignedOut?: () => void
 }
 
 type RequestSuggestions = Parameters<CanUseTool>[2]["suggestions"]
@@ -358,6 +360,7 @@ export class ClaudeSession implements AgentSession {
           this.options.onSessionId(message.session_id)
         }
         if (message.type === "rate_limit_event") this.options.onRateLimit(message.rate_limit_info)
+        if (signsOut(message)) this.options.onSignedOut?.()
         if (message.type === "result" && message.subtype !== "success" && message.errors.some((error) => error.startsWith(CONVERSATION_NOT_FOUND))) this.forget()
         this.markSteersTaken(message)
         this.followRename(message)

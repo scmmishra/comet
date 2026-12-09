@@ -47,7 +47,13 @@ export function claudeAgent(host: AgentHost): Agent {
 
     refreshUsage: () => usage.refresh(),
 
-    open: (dir: string, emit: Emit, options: SessionOptions) => new ClaudeSession(dir, emit, { ...options, onRateLimit: (info) => usage.rateLimit(info), compactIdle: host.compactIdle }),
+    open: (dir: string, emit: Emit, options: SessionOptions) =>
+      new ClaudeSession(dir, emit, {
+        ...options,
+        onRateLimit: (info) => usage.rateLimit(info),
+        onSignedOut: () => host.publish({ state: "signed-out", problem: SIGN_IN }),
+        compactIdle: host.compactIdle,
+      }),
 
     async update() {
       await updateClaudeCode()
