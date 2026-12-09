@@ -35,7 +35,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Codex subagents unload once their work ends after the tab closes.
 - Claude Code no longer receives Comet's tool token on its command line.
 - A Claude tab on standard speed stays on standard speed, even if `/fast` is on in Claude Code's own settings.
-- A message sent into a running Claude turn no longer cancels the command or tool that is running.
+- A message sent into a running Claude turn no longer cancels the command or tool that is running. If a Claude subagent runs, it moves to the background and the message goes in at once.
 - An API error fails a Claude turn with a plain message, instead of showing as Claude's reply.
 - When Claude Code is signed out, the turn fails and says how to sign in, and Settings shows it signed out.
 - A signed-out Claude Code shows as signed out, and one signed in with an auth token shows as ready.
