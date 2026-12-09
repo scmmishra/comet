@@ -34,10 +34,17 @@ export async function defaultEfforts(running: Query, models: readonly ModelInfo[
   return efforts
 }
 
-/** The account as Comet shows it. Claude Code reports an empty account when no one is signed in. */
-export function claudeAccount(account: AccountInfo | undefined): AgentAccount | undefined {
-  if (!account || (!account.email && !account.apiKeySource && (!account.apiProvider || account.apiProvider === "firstParty"))) return undefined
-  const method = account.email ? undefined : account.apiKeySource ? `an API key from ${account.apiKeySource}` : account.apiProvider
+/** Claude Code names an absent API key "none". */
+const hasApiKey = (source: string | undefined) => !!source && source !== "none"
+
+/**
+ * The account as Comet shows it, or undefined when no one is signed in. Only a first-party account
+ * whose token source is "none", with no key, email or plan, is signed out, as T3 Code reads it.
+ */
+export function claudeAccount(account: AccountInfo = {}): AgentAccount | undefined {
+  const firstParty = !account.apiProvider || account.apiProvider === "firstParty"
+  if (firstParty && account.tokenSource === "none" && !hasApiKey(account.apiKeySource) && !account.email && !account.subscriptionType) return undefined
+  const method = account.email ? undefined : hasApiKey(account.apiKeySource) ? `an API key from ${account.apiKeySource}` : firstParty ? undefined : account.apiProvider
   return {
     ...(account.email ? { email: account.email } : {}),
     ...(account.organization ? { organization: account.organization } : {}),

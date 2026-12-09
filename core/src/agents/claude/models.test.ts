@@ -21,9 +21,17 @@ test("names a model that runs, and leaves an id of another shape as it is", () =
 test("reads the signed-in account, and none when Claude Code is not signed in", () => {
   expect(claudeAccount({ email: "ada@example.com", subscriptionType: "max", apiProvider: "firstParty" })).toEqual({ email: "ada@example.com", plan: "max" })
   expect(claudeAccount({ apiKeySource: "ANTHROPIC_API_KEY" })).toEqual({ method: "an API key from ANTHROPIC_API_KEY" })
+  expect(claudeAccount({ tokenSource: "none", apiKeySource: "ANTHROPIC_API_KEY", apiProvider: "firstParty" })).toEqual({ method: "an API key from ANTHROPIC_API_KEY" })
   expect(claudeAccount({ apiProvider: "bedrock" })).toEqual({ method: "bedrock" })
-  expect(claudeAccount({ apiProvider: "firstParty" })).toBeUndefined()
-  expect(claudeAccount(undefined)).toBeUndefined()
+  // A signed-out Claude Code reports "none" for both sources.
+  expect(claudeAccount({ tokenSource: "none", apiKeySource: "none", apiProvider: "firstParty" })).toBeUndefined()
+  expect(claudeAccount({ tokenSource: "none", apiKeySource: "none" })).toBeUndefined()
+})
+
+test("reads an account signed in with a token, or one that says nothing, as signed in", () => {
+  expect(claudeAccount({ tokenSource: "ANTHROPIC_AUTH_TOKEN", apiKeySource: "none", apiProvider: "firstParty" })).toEqual({})
+  expect(claudeAccount({ apiProvider: "firstParty" })).toEqual({})
+  expect(claudeAccount(undefined)).toEqual({})
 })
 
 test("reads each effort model's default effort, and skips a model whose reading fails", async () => {
