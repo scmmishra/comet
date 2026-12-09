@@ -67,6 +67,7 @@ type UserItem = Extract<ThreadItem, { type: "user" }>
  */
 const CONVERSATION_NOT_FOUND = "No conversation found with session ID:"
 const SUBAGENTS_LOST = "Claude Code exited before its subagents finished."
+const AUTO_REFUSED = "Claude Code did not start in Auto, so it asks before more of its actions. A setting may turn auto mode off, or the model may have none."
 /** Claude Code's tools that move a session into a worktree and back out. */
 const WORKTREE_TOOLS = new Set(["EnterWorktree", "ExitWorktree"])
 /**
@@ -547,12 +548,16 @@ export class ClaudeSession implements AgentSession {
    * Tells the tab a mode Claude Code switched to by itself, such as one the user picked as plan mode ended.
    * A report Claude Code sent before it took the tab's new mode only repeats the old one, so it changes nothing.
    * A mode Comet does not offer, such as plan, leaves the tab's, which the next change of settings puts back.
+   * Claude Code that cannot start in Auto starts lower and says so only in its init, after T3 Code. It does not
+   * say why, so the notice names the likely causes.
    */
   private followMode(message: SDKMessage) {
-    if (message.type !== "system" || message.subtype !== "status" || !message.permissionMode || message.permissionMode === this.reportedMode) return
+    if (message.type !== "system" || (message.subtype !== "status" && message.subtype !== "init") || !message.permissionMode || message.permissionMode === this.reportedMode) return
     this.reportedMode = message.permissionMode
     const mode = PERMISSION_MODES.find((found) => found === message.permissionMode)
-    if (mode && mode !== this.settings.permissionMode) this.options.onModeChanged?.(mode)
+    if (!mode || mode === this.settings.permissionMode) return
+    if (message.subtype === "init" && this.settings.permissionMode === "auto") this.emit({ kind: "item", item: { type: "notice", id: `${message.uuid}:mode`, text: AUTO_REFUSED, warning: true } })
+    this.options.onModeChanged?.(mode)
   }
 
   /**

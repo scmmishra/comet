@@ -473,6 +473,23 @@ test("tells the tab a mode Claude Code switches to by itself, and no mode it onl
   expect(s.modes).toEqual(["acceptEdits"])
 })
 
+test("a Claude Code that starts below the Auto the tab asked for switches the tab to its mode, and says so once", async () => {
+  const s = setup(undefined, undefined, { settings: { ...SETTINGS, permissionMode: "auto" } })
+  const running = await started(s)
+  // What Claude Code sent with disableAutoMode set, recorded by T3 Code: only init names the mode.
+  const init = (uuid: string) => running.push({ type: "system", subtype: "init", uuid, session_id: "s1", model: "claude-opus-5-5", permissionMode: "default" })
+  init("i1")
+  running.push(result("r1"))
+  await until(() => s.statuses().length === 2)
+  s.session.send("Again")
+  init("i2")
+  running.push(result("r2"))
+  await until(() => s.statuses().length === 4)
+  expect(s.modes).toEqual(["default"])
+  const notices = s.items().filter((item) => item.type === "notice")
+  expect(notices).toEqual([{ type: "notice", id: "i1:mode", text: "Claude Code did not start in Auto, so it asks before more of its actions. A setting may turn auto mode off, or the model may have none.", warning: true }])
+})
+
 test("reports the folder Claude Code's worktree tools moved the session to, and no subagent's worktree", async () => {
   const s = setup()
   const running = await started(s)
