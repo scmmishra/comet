@@ -1,0 +1,317 @@
+import { afterEach, describe, expect, test } from "bun:test"
+import { encodePtyInput, encodePtyTaken, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
+import { startWireWorld, type WireTestWorld } from "./harness"
+
+let world: WireTestWorld | undefined
+
+afterEach(async () => {
+  await world?.stop()
+  world = undefined
+})
+
+const tab = (overrides: Partial<TabInfo> & Pick<TabInfo, "id" | "project">): TabInfo => ({
+  title: "New session",
+  terminals: [],
+  agent: "codex",
+  model: "default",
+  permissionMode: "default",
+  ...overrides,
+})
+
+const userMessages = (items: readonly ThreadItem[]) => items.filter((item): item is Extract<ThreadItem, { type: "user" }> => item.type === "user")
+const textMessages = (items: readonly ThreadItem[]) => items.filter((item): item is Extract<ThreadItem, { type: "text" }> => item.type === "text")
+const changeItems = (items: readonly ThreadItem[]) => items.filter((item): item is Extract<ThreadItem, { type: "changes" }> => item.type === "changes")
+
+describe("Wire Protocol v2 black-box suite", () => {
+  test("Journey 1: enforces token & MCP auth, correlates reqId replies, and supports cancel", async () => {
+    world = await startWireWorld()
+    const unauthHttp = await fetch(`http://127.0.0.1:${world.port}/`)
+    expect(unauthHttp.status).toBe(403)
+    const wrongHttp = await fetch(`http://127.0.0.1:${world.port}/?token=wrong`)
+    expect(wrongHttp.status).toBe(403)
+    const unauthMcp = await fetch(`http://127.0.0.1:${world.port}/mcp`, { method: "POST", body: "{}" })
+    expect(unauthMcp.status).toBe(401)
+    const badAuthMcp = await fetch(`http://127.0.0.1:${world.port}/mcp`, {
+      method: "POST",
+      headers: { authorization: "Bearer invalid-token" },
+      body: "{}",
+    })
+    expect(badAuthMcp.status).toBe(401)
+
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "settings handshake")
+
+    const found = await client.request<Extract<CoreMessage, { type: "files.found" }>>({
+      type: "files.search",
+      project: world.repoDir,
+      query: "README",
+    })
+    expect(found.type).toBe("files.found")
+    expect(found.paths).toContain("README.md")
+
+    client.send({ type: "files.search", project: world.repoDir, query: "README", reqId: "to-cancel" })
+    client.send({ type: "cancel", reqId: "to-cancel" })
+    await Bun.sleep(50)
+    expect(client.errors).toEqual([])
+  }, 15_000)
+
+  test("Journey 2: streams Codex turns with incremental row patches and hydrates after core restart", async () => {
+    world = await startWireWorld()
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+
+    const t1 = tab({ id: "t1", project: world.repoDir, agent: "codex" })
+    client.send({ type: "tabs.save", tabs: [t1], active: "t1" })
+    client.send({ type: "session.send", tabId: "t1", text: "Hello Codex" })
+
+    await client.waitFor(() => {
+      const view = client.tab("t1")
+      return !view.busy && textMessages(view.items).some((m) => m.done && m.text.includes("Reply: Hello Codex"))
+    }, 8000, "Codex turn completion")
+
+    const view = client.tab("t1")
+    expect(view.sessionId).toBeTruthy()
+    expect(view.rowPatches).toBeGreaterThan(0)
+    client.assertConsistent("t1")
+    const sessionBeforeRestart = view.sessionId!
+
+    await world.restart()
+    const reconnected = await world.connect()
+    await reconnected.waitFor(() => {
+      const restored = reconnected.tab("t1")
+      return restored.items.some((i) => i.type === "user" && i.text === "Hello Codex") && restored.rows.length > 0
+    }, 8000, "restarted hydration")
+
+    const restoredView = reconnected.tab("t1")
+    expect(userMessages(restoredView.items).map((u) => u.text)).toEqual(["Hello Codex"])
+    expect(textMessages(restoredView.items).some((t) => t.text.includes("Reply: Hello Codex"))).toBe(true)
+    expect(reconnected.tabs.some((t) => t.id === "t1")).toBe(true)
+    reconnected.assertConsistent("t1")
+    expect(reconnected.tab("t1").sessionId ?? sessionBeforeRestart).toBe(sessionBeforeRestart)
+  }, 15_000)
+
+  test("Journey 3: delivers mid-turn Codex steer and handles interrupt cleanly", async () => {
+    world = await startWireWorld()
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir, agent: "codex" })], active: "t1" })
+    client.send({ type: "session.send", tabId: "t1", text: "[slow]" })
+    await client.waitFor(() => {
+      const view = client.tab("t1")
+      return view.busy && textMessages(view.items).some((t) => t.text.includes("Working..."))
+    }, 8000, "slow turn streaming")
+
+    client.send({ type: "session.send", tabId: "t1", text: "steer-now", followUp: "steer" })
+    await client.waitFor(() => {
+      const view = client.tab("t1")
+      return !view.busy && textMessages(view.items).some((t) => t.done && t.text.includes("steered: steer-now"))
+    }, 8000, "steered completion")
+
+    client.send({ type: "session.send", tabId: "t1", text: "[slow]" })
+    await client.waitFor(() => {
+      const view = client.tab("t1")
+      return view.busy && textMessages(view.items).filter((t) => !t.done).some((t) => t.text.includes("Working..."))
+    }, 8000, "second slow turn")
+
+    client.send({ type: "session.interrupt", tabId: "t1" })
+    await client.waitFor(() => {
+      const view = client.tab("t1")
+      return !view.busy && view.items.filter((i) => i.type === "result").some((r) => r.type === "result" && r.stopped === true)
+    }, 8000, "interrupted result")
+    client.assertConsistent("t1")
+  }, 15_000)
+
+  test("Journey 4: completes permission request/answer round-trip on Codex", async () => {
+    world = await startWireWorld()
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+
+    client.send({
+      type: "tabs.save",
+      tabs: [tab({ id: "t1", project: world.repoDir, agent: "codex", permissionMode: "default" })],
+      active: "t1",
+    })
+    client.send({ type: "session.send", tabId: "t1", text: "[ask-permission]" })
+
+    const perm = await client.waitFor(() => {
+      return client.tab("t1").items.find((i): i is Extract<ThreadItem, { type: "permission" }> => i.type === "permission" && !i.answered)
+    }, 8000, "permission prompt")
+
+    client.send({ type: "permission.answer", tabId: "t1", requestId: perm.requestId, answer: "allow" })
+
+    await client.waitFor(() => {
+      const view = client.tab("t1")
+      return !view.busy && textMessages(view.items).some((t) => t.done && t.text.includes("Decision: accept"))
+    }, 8000, "post-permission completion")
+
+    client.assertConsistent("t1")
+    const answered = client.tab("t1").items.find((i) => i.id === perm.id)
+    expect(answered?.type === "permission" && answered.answered).toBe(true)
+  }, 15_000)
+
+  test("Journey 5: caches review by rev and restores files via Git checkpoints on Codex rewind", async () => {
+    world = await startWireWorld({ "app.txt": "v0\n" })
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir, agent: "codex" })], active: "t1" })
+
+    client.send({ type: "session.send", tabId: "t1", text: "[edit app.txt=v1]" })
+    await client.waitFor(() => !client.tab("t1").busy && changeItems(client.tab("t1").items).length >= 1, 8000, "turn 1 changes")
+    expect(world.readRepoFile("app.txt")).toBe("v1")
+
+    client.send({ type: "session.send", tabId: "t1", text: "[edit app.txt=v2]" })
+    await client.waitFor(() => !client.tab("t1").busy && changeItems(client.tab("t1").items).length >= 2, 8000, "turn 2 changes")
+    expect(world.readRepoFile("app.txt")).toBe("v2")
+
+    const review1 = await client.request<Extract<CoreMessage, { type: "review" }>>({
+      type: "review.get",
+      tabId: "t1",
+      scope: "git",
+    })
+    expect(review1.files.some((f) => f.path === "app.txt")).toBe(true)
+    expect(review1.rev).toBeTruthy()
+
+    const review2 = await client.request<Extract<CoreMessage, { type: "review" }>>({
+      type: "review.get",
+      tabId: "t1",
+      scope: "git",
+      rev: review1.rev,
+    })
+    expect(review2.unchanged).toBe(true)
+
+    const turn2User = userMessages(client.tab("t1").items)[1]!
+    client.send({ type: "thread.rewind", tabId: "t1", messageId: turn2User.id, restoreFiles: true })
+    await client.waitFor(
+      () => client.rewound.length >= 1 && userMessages(client.tab("t1").items).length === 1,
+      8000,
+      "Codex rewind completion",
+    )
+    expect(world.readRepoFile("app.txt")).toBe("v1")
+    client.assertConsistent("t1")
+
+    await world.restart()
+    const afterRestart = await world.connect()
+    await afterRestart.waitFor(() => userMessages(afterRestart.tab("t1").items).length === 1, 8000, "rewound hydration")
+    expect(userMessages(afterRestart.tab("t1").items).map((u) => u.text)).toEqual(["[edit app.txt=v1]"])
+  }, 15_000)
+
+  test("Journey 6: Antigravity mirror-backed rename, fork, rewind+restore, continuation rekey, and restart", async () => {
+    world = await startWireWorld({ "agy.txt": "zero\n" })
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir, agent: "antigravity" })], active: "t1" })
+
+    client.send({ type: "session.send", tabId: "t1", text: "[edit agy.txt=one]" })
+    await client.waitFor(() => !client.tab("t1").busy && changeItems(client.tab("t1").items).length >= 1, 8000, "agy turn 1")
+    expect(world.readRepoFile("agy.txt")).toBe("one")
+    const firstSessionId = client.tab("t1").sessionId!
+    expect(firstSessionId).toBeTruthy()
+
+    client.send({ type: "session.send", tabId: "t1", text: "[edit agy.txt=two]" })
+    await client.waitFor(() => !client.tab("t1").busy && changeItems(client.tab("t1").items).length >= 2, 8000, "agy turn 2")
+    expect(world.readRepoFile("agy.txt")).toBe("two")
+
+    client.send({ type: "thread.rename", tabId: "t1", title: "Renamed Agy" })
+    await client.waitFor(() => client.tab("t1").title === "Renamed Agy", 5000, "rename broadcast")
+
+    client.send({ type: "thread.fork", tabId: "t1" })
+    const forked = await client.waitFor(() => client.forked[0], 5000, "fork event")
+    expect(forked.agent).toBe("antigravity")
+
+    const t2 = tab({ id: "t2", project: world.repoDir, agent: "antigravity", title: forked.title })
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir, agent: "antigravity", title: "Renamed Agy" }), t2], active: "t1" })
+    client.send({ type: "thread.resume", tabId: "t2", agent: "antigravity", threadId: forked.threadId })
+    await client.waitFor(() => userMessages(client.tab("t2").items).length === 2, 8000, "forked history load")
+
+    const turn2User = userMessages(client.tab("t1").items)[1]!
+    client.send({ type: "thread.rewind", tabId: "t1", messageId: turn2User.id, restoreFiles: true })
+    await client.waitFor(
+      () => client.rewound.length >= 1 && userMessages(client.tab("t1").items).length === 1,
+      8000,
+      "Antigravity rewind",
+    )
+    expect(world.readRepoFile("agy.txt")).toBe("one")
+
+    client.send({ type: "session.send", tabId: "t1", text: "Continue after rewind" })
+    await client.waitFor(() => {
+      const view = client.tab("t1")
+      return !view.busy && textMessages(view.items).some((t) => t.done && t.text.includes("Context Agy: Continue after rewind"))
+    }, 8000, "continuation turn")
+
+    const view = client.tab("t1")
+    expect(view.sessionId).toBeTruthy()
+    expect(view.sessionId).not.toBe(firstSessionId)
+    client.assertConsistent("t1")
+
+    await world.restart()
+    const reconnected = await world.connect()
+    await reconnected.waitFor(() => userMessages(reconnected.tab("t1").items).length === 2, 8000, "restarted agy hydration")
+    expect(reconnected.tab("t1").title).toBe("Renamed Agy")
+    expect(userMessages(reconnected.tab("t1").items).map((u) => u.text)).toEqual(["[edit agy.txt=one]", "Continue after rewind"])
+    reconnected.assertConsistent("t1")
+  }, 15_000)
+
+  test("Journey 7: handles cross-agent handoff, /mcp skill loading, and open_file over HTTP", async () => {
+    world = await startWireWorld({
+      "README.md": "# Hello\n",
+      ".comet/skills/demo-skill/SKILL.md": "---\nname: demo-skill\ndescription: Demo skill\n---\nDemo Skill Instructions\n",
+    })
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir, agent: "antigravity" })], active: "t1" })
+    client.send({ type: "session.send", tabId: "t1", text: "Start on Antigravity" })
+    await client.waitFor(() => {
+      const view = client.tab("t1")
+      return !view.busy && textMessages(view.items).some((t) => t.done && t.text.includes("Agy: Start on Antigravity"))
+    }, 8000, "initial Antigravity turn")
+
+    // Switching agent to Codex triggers handoff on the next message.
+    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir, agent: "codex" })], active: "t1" })
+    client.send({ type: "session.send", tabId: "t1", text: '[call-mcp load_skill {"name":"demo-skill"}]' })
+
+    await client.waitFor(() => {
+      const view = client.tab("t1")
+      return !view.busy && textMessages(view.items).some((t) => t.done && t.text.includes("Demo Skill Instructions"))
+    }, 8000, "handoff + load_skill MCP call")
+
+    const view = client.tab("t1")
+    const handoff = view.items.find((i): i is Extract<ThreadItem, { type: "handoff" }> => i.type === "handoff")
+    expect(handoff).toBeDefined()
+    expect(handoff?.from.agent).toBe("antigravity")
+    expect(handoff?.to.agent).toBe("codex")
+    const mcpReply = textMessages(view.items).find((t) => t.text.includes("Demo Skill Instructions"))
+    expect(mcpReply?.text).toContain("HANDOFF:MCP:load_skill:")
+
+    client.send({ type: "session.send", tabId: "t1", text: '[call-mcp open_file {"path":"README.md","line":1}]' })
+    const shown = await client.waitFor(() => client.fileShows[0], 8000, "open_file file.show")
+    expect(shown.path.endsWith("README.md")).toBe(true)
+    expect(shown.line).toBe(1)
+    await client.waitFor(() => !client.tab("t1").busy, 5000, "open_file turn idle")
+    client.assertConsistent("t1")
+  }, 15_000)
+
+  test("Journey 8: exchanges binary PTY frames with a live terminal session", async () => {
+    world = await startWireWorld()
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
+
+    client.send({
+      type: "tabs.save",
+      tabs: [tab({ id: "t1", project: world.repoDir, terminals: [{ id: "term-1", title: "sh" }] })],
+      active: "t1",
+    })
+    await client.waitFor(() => client.recent.includes(world!.repoDir), 5000, "saved tab recent broadcast")
+
+    client.send({ type: "terminal.open", id: "term-1", cols: 80, rows: 24 })
+    await Bun.sleep(100)
+    client.sendBinary(encodePtyInput("term-1", "echo comet-wire-pty\r"))
+    await client.waitFor(() => (client.ptyOutput.get("term-1") ?? "").includes("comet-wire-pty"), 8000, "binary pty output")
+
+    client.sendBinary(encodePtyTaken("term-1", 64))
+    expect(client.ptyOutput.get("term-1")).toContain("comet-wire-pty")
+  }, 15_000)
+})
