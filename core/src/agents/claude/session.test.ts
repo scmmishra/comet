@@ -1196,11 +1196,17 @@ test("a request still open is denied when the session closes or fails, or when C
   }
 })
 
-test("reports how full the context is after a compaction and after each turn, and not for other frames", async () => {
+test("reports how full the context is after a compaction, each response of the thread's own and each turn, and not for other frames", async () => {
   const s = setup()
   const running = await started(s)
   running.push({ type: "system", subtype: "compact_boundary", uuid: "cb1", session_id: "s1", compact_metadata: { trigger: "auto", pre_tokens: 150_000 } })
   await until(() => s.contexts().length === 1)
+
+  // A subagent's response fills the subagent's own context.
+  const responded = (parent: string | null) => ({ type: "stream_event", uuid: "e1", session_id: "s1", parent_tool_use_id: parent, event: { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 5 } } })
+  running.push(responded("call1"))
+  running.push(responded(null))
+  await until(() => s.contexts().length === 2)
 
   running.push({ type: "system", subtype: "init", uuid: "i1", session_id: "s1", model: "claude-opus-5-5" })
   running.push(result("r1"))
@@ -1208,10 +1214,8 @@ test("reports how full the context is after a compaction and after each turn, an
   // A later frame lets each reading that was asked for arrive.
   running.push({ type: "system", subtype: "informational", level: "warning", content: "A hook says hello.", uuid: "n1", session_id: "s1" })
   await until(() => s.items().some((item) => item.type === "notice"))
-  expect(s.contexts()).toEqual([
-    { kind: "context", reading: { percent: 10, tokens: 20_000, maxTokens: 200_000 } },
-    { kind: "context", reading: { percent: 10, tokens: 20_000, maxTokens: 200_000 } },
-  ])
+  expect(s.contexts()).toHaveLength(3)
+  expect(new Set(s.contexts().map((event) => JSON.stringify(event)))).toEqual(new Set([JSON.stringify({ kind: "context", reading: { percent: 10, tokens: 20_000, maxTokens: 200_000 } })]))
 })
 
 test("a notice between turns leaves the tab idle", async () => {

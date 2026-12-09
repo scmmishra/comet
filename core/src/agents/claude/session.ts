@@ -380,8 +380,10 @@ export class ClaudeSession implements AgentSession {
           if (event.kind === "status" && event.busy) this.running = true
           this.emit(this.stop.pending ? stoppedEvent(event) : event)
         }
-        // A compaction changes how much of the context is used.
+        // A compaction changes how much of the context is used, and so does each response of the thread's own, so the
+        // meter moves during a long turn. A reading costs Claude Code no request to the API.
         if (message.type === "system" && message.subtype === "compact_boundary") void this.reportContext(running)
+        if (message.type === "stream_event" && !message.parent_tool_use_id && message.event.type === "message_delta") void this.reportContext(running)
         if (message.type === "result") {
           if (steer === "missed") {
             this.stop.clear()
