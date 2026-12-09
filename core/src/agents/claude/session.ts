@@ -5,6 +5,7 @@ import { SERVER_NAME, TOOL_TIMEOUT_MS } from "../../tools/mcp"
 import type { AgentHost, AgentSession, Emit, SessionOptions, ToolServer } from "../agent"
 import { Requests, type OpenRequest } from "../requests"
 import { Stop } from "../stopping"
+import { Silence } from "../acp/silence"
 import { errorMessage } from "../../errors"
 import { conversationLost, errorItem, forcedStop, userItem } from "../turn-items"
 import { readContext } from "./context"
@@ -74,6 +75,14 @@ const WORKTREE_TOOLS = new Set(["EnterWorktree", "ExitWorktree"])
  * wait is long. By then the prompt cache has expired, so resuming costs no extra tokens.
  */
 const IDLE_CLOSE_MS = 20 * 60_000
+/**
+ * How long a request to the API may go without a frame, after T3 Code. Replies stream, so a request answers
+ * within seconds. A gateway can hold one open without Claude Code timing out and trying again.
+ */
+const REQUEST_LIMIT_MS = 10 * 60_000
+const REQUEST_UNANSWERED = `Claude sent nothing for ${REQUEST_LIMIT_MS / 60_000} minutes. The API or a gateway in front of it is not responding.`
+/** Reports of background work, which an earlier turn's subagent or command may send while a request hangs. */
+const TASK_FRAMES = new Set(["task_started", "task_progress", "task_updated", "task_notification", "background_tasks_changed"])
 
 /** A request waiting for the user, with what Claude asked. */
 interface ClaudeRequest extends OpenRequest<PermissionResult> {
@@ -125,6 +134,8 @@ export class ClaudeSession implements AgentSession {
   private approvals: PermissionUpdate[] = []
   /** Whether Claude Code has jobs that will wake the session later, such as a `/loop`. They live only in its process. */
   private scheduled = false
+  /** Counts from a request to the API until a frame follows it. */
+  private readonly unanswered: Silence
 
   constructor(
     private readonly dir: string,
@@ -132,6 +143,7 @@ export class ClaudeSession implements AgentSession {
     private readonly options: ClaudeSessionOptions,
     private readonly runQuery: typeof query = query,
     private readonly idleMs = IDLE_CLOSE_MS,
+    requestLimitMs = REQUEST_LIMIT_MS,
   ) {
     this.sessionId = options.resume
     this.resumeAt = options.resumeAt
@@ -142,6 +154,8 @@ export class ClaudeSession implements AgentSession {
     this.subagents = new Subagents(dir, emit)
     this.backgroundTasks = new BackgroundTasks(emit)
     this.owed = new OwedTurn(!!options.outputSchema)
+    // Claude Code reports no tool calls to this count, and a request that waits for the user sends nothing.
+    this.unanswered = new Silence(requestLimitMs, () => undefined, () => this.requests.waiting, () => this.failUnanswered())
   }
 
   async configure(settings: RunSettings) {
@@ -208,6 +222,7 @@ export class ClaudeSession implements AgentSession {
   }
 
   private endTurn() {
+    this.unanswered.clear()
     this.stop.clear()
     this.running = false
     this.emit({ kind: "status", busy: false })
@@ -219,6 +234,7 @@ export class ClaudeSession implements AgentSession {
     this.queueUnreadSteers()
     this.closed = true
     clearTimeout(this.idleTimer)
+    this.unanswered.clear()
     this.stop.clear()
     this.requests.settleAll(() => ({ behavior: "deny", message: "The session was closed." }))
     this.endWork()
@@ -326,6 +342,7 @@ export class ClaudeSession implements AgentSession {
       for await (const message of running) {
         // A query the session let go, such as one closed while idle, no longer speaks for it.
         if (this.query !== running) return
+        this.watchRequest(message)
         if (message.type === "system" && message.subtype === "init") initialized = true
         // A session Claude Code could not find stays dropped, whatever id the rest of its frames carry.
         if (initialized && message.session_id && message.session_id !== this.sessionId && !this.lost) {
@@ -424,9 +441,24 @@ export class ClaudeSession implements AgentSession {
     this.emit({ kind: "item", item: errorItem(conversationLost("Claude Code")) })
   }
 
+  /** Counts from each request to the API, and stops at any frame after it but a report of background work. */
+  private watchRequest(message: SDKMessage) {
+    if (message.type === "system" && message.subtype === "status" && message.status === "requesting") return this.unanswered.restart()
+    if (message.type !== "system" || !TASK_FRAMES.has(message.subtype)) this.unanswered.clear()
+  }
+
+  /** Fails the turn whose request went unanswered, and ends Claude Code, which still waits on it. */
+  private failUnanswered() {
+    const running = this.query
+    if (!running) return
+    this.fail(new Error(REQUEST_UNANSWERED))
+    running.close()
+  }
+
   /** Lets the query go, so the next message starts Claude Code again. */
   private release() {
     clearTimeout(this.idleTimer)
+    this.unanswered.clear()
     this.endWork()
     this.inbox?.close()
     this.query = undefined

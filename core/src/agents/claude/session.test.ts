@@ -114,9 +114,10 @@ interface SetupOptions {
   settings?: RunSettings
   resumeAt?: string
   compactIdle?: boolean
+  requestLimitMs?: number
 }
 
-function setup(resume?: string, onUnsent?: SessionOptions["onUnsent"], { idleMs, ephemeral, outputSchema, tools, settings = SETTINGS, resumeAt, compactIdle = false }: SetupOptions = {}) {
+function setup(resume?: string, onUnsent?: SessionOptions["onUnsent"], { idleMs, ephemeral, outputSchema, tools, settings = SETTINGS, resumeAt, compactIdle = false, requestLimitMs }: SetupOptions = {}) {
   const events: ThreadEvent[] = []
   const queries: FakeQuery[] = []
   const run = ({ prompt, options }: { prompt?: AsyncIterable<SDKUserMessage>; options?: Options }) => {
@@ -151,6 +152,7 @@ function setup(resume?: string, onUnsent?: SessionOptions["onUnsent"], { idleMs,
     },
     run as never,
     idleMs,
+    requestLimitMs,
   )
   const items = () => events.flatMap((event) => (event.kind === "item" ? [event.item] : []))
   const results = () => items().filter((item): item is Extract<ThreadItem, { type: "result" }> => item.type === "result")
@@ -666,6 +668,34 @@ for (const end of ["end", "fail"] as const) {
     await until(() => !s.session.busy)
   })
 }
+
+const REQUEST_LIMIT_MS = 20
+const requesting = { type: "system", subtype: "status", status: "requesting", uuid: "rq", session_id: "s1" }
+
+test("a request Claude Code hears nothing back for fails the turn and ends Claude Code, and the next message starts it again", async () => {
+  const s = setup(undefined, undefined, { requestLimitMs: REQUEST_LIMIT_MS })
+  const running = await started(s)
+  running.push(requesting)
+  await until(() => !s.session.busy)
+  expect(s.items().at(-1)).toMatchObject({ type: "error", message: "Claude sent nothing for 10 minutes. The API or a gateway in front of it is not responding." })
+  expect(running.closed).toBe(true)
+
+  s.session.send("Again")
+  await until(() => s.queries.length === 2)
+})
+
+test("any frame after a request clears its wait, and a turn's end does too", async () => {
+  const s = setup(undefined, undefined, { requestLimitMs: REQUEST_LIMIT_MS })
+  const running = await started(s)
+  running.push(requesting)
+  running.push({ type: "stream_event", uuid: "a1", session_id: "s1", parent_tool_use_id: null, event: { type: "message_start", message: {} } })
+  running.push(requesting)
+  running.push(result("r1"))
+  await until(() => s.statuses().length === 2)
+  await Bun.sleep(REQUEST_LIMIT_MS * 4)
+  expect(s.items().some((item) => item.type === "error")).toBe(false)
+  expect(running.closed).toBe(false)
+})
 
 test("a stream that ends between turns shows nothing, and the next message starts Claude Code again", async () => {
   const s = setup()
