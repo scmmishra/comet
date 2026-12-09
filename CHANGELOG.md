@@ -1,105 +1,80 @@
 # Changelog
 
-All notable changes to Comet are listed here. Changes go under `## Unreleased` until they ship. The release workflow publishes the section for the version in `native/Cargo.toml` as that release's notes.
+All notable changes to Comet are listed here. Changes go under `## Unreleased
 
-## Unreleased
+### New
 
-### Agents
-
-- An Antigravity command that exits with an error code reads as failed.
-- An Antigravity tab whose model Google has retired runs the default model instead of failing.
-- Antigravity reads your global rules, skills and MCP servers from `~/.gemini`, as your own `agy` does.
-- Comet runs the `agy` on your PATH when it is new enough, and its own install otherwise.
-- An Antigravity quota error shows when its quota resets, however Google words the error.
-- Stopping an Antigravity turn ends its open tool calls as stopped. An Antigravity that cancels a turn as it shuts down fails the turn with its error.
-- An Antigravity error shows the reason it gives beyond its first line.
-- A tab shows the mode Antigravity switches to by itself, and keeps it.
-- A message sent while Antigravity works goes into its turn, as with Claude and Codex. Its background commands keep running.
-- Antigravity's own slash commands show in the `/` list.
-- Antigravity's questions with several parts, multi-select and typed answers show as Comet's questions.
-- Antigravity gets Comet's tool instructions in its system prompt, when agy offers that.
-- The first Antigravity prompt waits up to 5 seconds for your MCP servers to load.
-- An Antigravity "refusal" shows as the used-up quota it means. A rate limit says when to try again.
-- After an Antigravity reply, a passing 404 lets the turn go on instead of failing it.
-- Auto shows for Antigravity only when your account offers it.
-- Every Antigravity model shows its thinking levels, and two models with one name show their ids.
-- An `agy` on your PATH that is too old says so, and names its version.
-- Deleting an Antigravity thread removes agy's files for it.
-- An Antigravity sign-in says why it failed, and hints when Google is slow to answer.
-- Settings says why an agent shows no plan usage.
-- A Claude `/loop` or scheduled job keeps Claude Code running past 20 idle minutes.
-- A Claude Code that fails before it starts no longer leaves the thread on a conversation that does not exist.
-- A subagent's own notices no longer name the next turn Claude starts by itself.
-- A skill with an argument hint Comet cannot read no longer hides the `/` list.
-- Codex hooks' warnings show in the thread.
-- Codex subagents unload once their work ends after the tab closes.
-- Claude Code no longer receives Comet's tool token on its command line.
-- A Claude tab on standard speed stays on standard speed, even if `/fast` is on in Claude Code's own settings.
-- A message sent into a running Claude turn no longer cancels the command or tool that is running. If a Claude subagent runs, it moves to the background and the message goes in at once.
-- An API error fails a Claude turn with a plain message, instead of showing as Claude's reply.
-- When Claude Code is signed out, the turn fails and says how to sign in, and Settings shows it signed out.
-- A signed-out Claude Code shows as signed out, and one signed in with an auth token shows as ready.
-- A Claude turn whose request gets no answer for 10 minutes fails, instead of staying busy.
-- When Claude Code cannot start in Auto, the tab shows the mode it really runs in and says why it may have fallen back.
-- Claude Code is asked for thinking summaries, so thoughts no longer show up empty.
-- A plan Claude proposes shows in full in its approval and its step.
-- Claude's todo list and task list show in the thread, as Codex's plan does.
-- A forked skill shows as a subagent with its steps.
-- A Stop hook's feedback no longer shows as your message when a thread is reopened.
-- After Claude Code updates, picking another model in an idle thread starts the new version.
-- The context meter updates after each Claude response, not only at the end of a turn.
-- Plan usage shows each model's weekly limit and the month's extra usage for Claude Code.
-- Claude Code's account and usage reads work on a Mac whose administrator manages MCP servers, and no longer load claude.ai connectors.
-- Comet stops waiting for `claude --version` after 20 seconds.
-- An Antigravity job whose background commands end one after another stays in one turn.
-- An Antigravity turn stays open while the subagents it started still work. It no longer waits on subagents that agy stopped on a forced stop or a restart.
-- Antigravity subagent and swarm calls show readable titles, such as "Started a subagent: Researcher" and "Add 3 swarm workers".
-- A message steered into an Antigravity reply shows below that reply's tool calls.
-- Antigravity goes on after a passing 404 on work that ran after its prompt answered.
-- Antigravity's slash commands show in the `/` list right after sign-in.
-- A delegated task no longer runs a slash command named inside its text on Antigravity.
-- When Claude Code switches its own mode, such as when plan mode ends, the tab shows and saves the new mode.
-- A failed edit reads as failed, without its diff, for every agent. A stopped edit reads as stopped.
-- Codex can sign in to ChatGPT from Settings. The sign-in ends at once if Codex quits.
-- Codex set up with another model provider shows as ready, with its models.
-- Codex runs Default on the model, effort and speed set in your Codex config, and Settings names that model.
-- Codex plan usage shows only the plan's limit, names a Free or Go plan's monthly window, and is not read for API keys or other providers.
-- Settings says when a newer Codex is on npm. After an upgrade, Comet starts the new Codex once no Codex thread is open.
-- Comet restarts Codex when it does not answer the start of a thread or turn within 2 minutes.
-- A Codex turn that keeps retrying a failed request fails after 10 minutes.
-- When the model is at capacity, a Codex turn tries again up to 5 times.
-- A failed Codex turn shows the full reason Codex gives. When Codex cannot read a thread's encrypted history, Comet says to start a new thread.
-- A message that a Stop cut off before Codex took it goes back to the queue.
-- Stopping a Codex turn also stops the agents it started and the commands it left running in terminals.
-- Comet resumes or forks a Codex thread that was archived elsewhere, and waits for Codex to unload a thread before it resumes it.
-- Codex waits longer for slow MCP servers, and calls Comet's tools directly.
-- Codex threads keep the developer instructions from your Codex config.
-- A Codex plan shows in the thread as Updated the plan, with each step and its status.
-- The agents Codex starts show in the Subagents card, with their steps, status and result.
-- The Background card lists the commands Codex left running, and can stop them.
-- A command that Codex's Auto-review denied shows the reviewer's reason.
-- `/compact` compacts a Codex thread instead of going to the model as text.
-- Comet answers an MCP server's approval form for Codex with the option you chose.
-- Codex web steps say whether they searched, opened a page or searched within one. An image Codex looked at shows as a Read step. A file Codex moved reads Moved.
-- Codex approvals name the folder a command runs in, files it moves, and folders it asks to write to.
-- Two Codex questions with the same words each get their own answer.
+- Hand a started thread to another agent: pick its model, and your next message gives the new agent a transcript of the earlier turns. The tab keeps its turns, with a line that names both agents.
+- Comet sends a macOS notification when a thread finishes, fails or needs your input while its window is in the background. Clicking it opens that tab.
+- ⌘F finds words in the thread and steps through the matches.
+- ↑ and ↓ in an empty composer bring back the prompts you sent in the tab.
+- Comment on lines in Review, or select terminal output and choose Add to Message. Either goes to the agent with your next message, naming the file and lines or the terminal.
+- A forked thread names the thread it came from and opens it. A Lineage menu in the header lists the thread's source, forks and subagents, and stops any that run.
 
 ### Threads and Git
 
-- A fork made right after a rewind leaves out the messages the rewind removed.
-- A rewind clears the context ring until the next turn.
-- Restore branch waits until no tab in the checkout is working.
-- Pick another agent's model in a started thread to hand the thread over. The tab keeps its turns and shows a line naming both agents. Your next message gives the new agent a transcript of them.
-- A forked thread names the thread it came from, at its top and in the header. Stop and rewind keep the link.
-- A Lineage menu in the thread header lists the thread's source, its forks and its subagents. Each running one can be stopped.
-- Rewinding a Codex thread keeps the agents and background commands it runs.
-- The rewind dialog lists the background commands and subagents a rewind stops.
+- Rewind is safer:
+  - The dialog lists the background commands and subagents a rewind stops.
+  - A Codex rewind keeps the agents and commands it runs.
+  - Files are not restored when another tab in the checkout is working, or changed those files since the message.
+  - A Claude rewind to a message sent mid-turn resumes at the right place, and a fork right after a rewind leaves out what the rewind removed.
 - The Subagents card stays after Stop, until you start the next turn.
-- A Claude rewind to a message sent mid-turn no longer resumes at another message sent mid-turn.
-- A rewind no longer restores files when another tab in the same checkout is working, or changed those files since the message.
-- Forking or rewinding a long Codex thread reads only its recent turns.
-- Sending in a tab whose folder was moved or deleted says which folder is gone, and gives the message back.
-- A worktree's Commands card shows and edits the saved commands of the checkout it came from. Each folder runs its commands on its own.
+- A rewind clears the context ring until the next turn. Restore branch waits until no tab in the checkout is working.
+- Sending in a tab whose folder is gone says which folder, and gives the message back.
+- A worktree shares the saved commands of the checkout it came from. Each folder runs its commands on its own.
+
+### Claude Code
+
+- Comet's tool token is no longer on Claude Code's command line.
+- A message sent into a running turn no longer cancels the tool that runs. A running subagent moves to the background, and the message goes in at once.
+- An API error or an expired sign-in fails the turn with a plain message, instead of showing as Claude's reply. Settings then shows Claude Code signed out.
+- A turn whose request gets no answer for 10 minutes fails.
+- A tab on standard speed stays on it, even if `/fast` is on in Claude Code's own settings.
+- The tab follows the mode Claude Code switches to, such as when plan mode ends, or when it cannot start in Auto.
+- Plans show in full, and the todo list shows as a plan. Thinking summaries are on, and a forked skill shows as a subagent.
+- The context meter updates after each response. Plan usage shows each model's weekly limit and extra usage.
+- After an update, picking another model in an idle thread starts the new version.
+- Sign-in state is read correctly for logged-out CLIs and auth tokens, and on Macs with managed MCP servers.
+- A `/loop` or scheduled job keeps Claude Code running past 20 idle minutes.
+- Smaller fixes: a Claude Code that fails before it starts, subagent notices, unreadable skill hints, Stop hook feedback on reopen, and a `claude --version` that hangs.
+
+### Codex
+
+- Codex can sign in to ChatGPT from Settings, and shows as ready with another model provider.
+- Default runs the model, effort and speed in your Codex config. Threads keep its developer instructions.
+- Plans, the agents Codex starts, and the commands it leaves running show in the thread and its cards. Background commands can be stopped.
+- `/compact` compacts the thread.
+- Stop also stops Codex's agents and its terminal commands. A message a Stop cut off goes back to the queue.
+- Codex recovers on its own:
+  - A turn retries when the model is at capacity.
+  - A turn that keeps retrying fails after 10 minutes.
+  - Comet restarts a Codex that does not answer within 2 minutes.
+  - An archived thread is unarchived.
+  - Comet waits for a thread to unload before it resumes it.
+- Errors show Codex's full reason, and say to start a new thread when its history cannot be read.
+- Plan usage shows only the plan's limit, and the monthly window for Free and Go.
+- Settings says when a newer Codex is out. After an upgrade, Comet starts it once no thread is open.
+- Clearer steps: web searches, images, moved files, Auto-review denials, approvals that name folders, MCP approval forms, and questions with the same words.
+- Codex waits longer for slow MCP servers, and calls Comet's tools directly. Hooks' warnings show, and subagents unload after the tab closes.
+- Forking or rewinding a long thread reads only its recent turns.
+
+### Antigravity
+
+- Comet runs the `agy` on your PATH when it is 1.5.1 or newer, and says so when it is older.
+- Antigravity reads your rules, skills and MCP servers from `~/.gemini`. Its first prompt waits up to 5 seconds for your MCP servers.
+- A message sent while Antigravity works goes into its turn, and shows below the reply's tool calls.
+- A turn stays open while agy's background commands, queued replies and own subagents work. It stops waiting for subagents agy stopped.
+- Slash commands show in the `/` list from sign-in. Forms with several questions, multi-select and typed answers show as Comet's questions.
+- Errors read better: quota and rate limits say when to try again, a refusal reads as quota, a passing 404 no longer fails the turn, and errors keep their full reason.
+- The tab follows the mode agy switches to. Auto shows only when your account offers it, and each model shows its thinking levels.
+- Subagent and swarm calls show readable titles. A command that fails reads as failed, and Stop ends open tool calls.
+- A delegated task no longer runs a slash command named inside its text.
+- A retired model falls back to the default. Deleting a thread removes agy's files. Sign-in says why it failed.
+- Settings says why an agent shows no plan usage.
+
+### Every agent
+
+- A failed edit reads as failed, without its diff. A stopped edit reads as stopped.
 
 ### The app
 
@@ -111,13 +86,8 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
   - Frames recover after sleep, and Comet reserves less GPU memory.
   - Spinners draw at the display's full rate, up to 120 times a second.
 - The terminal's find bar is rune-kit's. Its buttons keep the field focused, and "No matches" shows in red.
+- An attached image is sent with the type its contents have.
 - Inline code in a reply has more room on each side.
-- Comet sends a macOS notification when a thread finishes, fails or needs your input while its window is in the background. Clicking it opens that tab.
-- ⌘F finds words in the thread, marks each match, and steps through them.
-- ↑ and ↓ in an empty composer bring back the prompts you sent in the tab.
-- Comment on lines in Review. The comments go to the agent with your next message, naming the file and the lines.
-- Select terminal output and choose Add to Message. It goes to the agent with your next message, in a block that names the terminal.
-- An attached image is sent with the type its contents have, not the one its file name says.
 
 ## 0.4.0
 
