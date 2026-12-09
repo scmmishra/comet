@@ -22,6 +22,8 @@ interface CachedModels {
  * learns each model's levels as the sign-in and sessions select it.
  */
 export class ModelCache {
+  private cached?: { readonly path: string; readonly data: CachedModels }
+
   constructor(private readonly path: () => string) {}
 
   /**
@@ -35,13 +37,13 @@ export class ModelCache {
     const cached = this.read()
     const efforts = { ...cached.efforts, [model.currentValue]: thought ? choices(thought).map((choice) => choice.value) : [] }
     const current = opened ? model.currentValue : cached.current
-    writeJsonFile(this.path(), { ...cached, ...(current ? { current } : {}), models: choices(model), efforts } satisfies CachedModels)
+    this.write({ ...cached, ...(current ? { current } : {}), models: choices(model), efforts })
     return this.options()
   }
 
   /** Takes the modes a session listed, by the agent's ids, and answers the models as Comet lists them. */
   learnModes(modes: readonly string[]): ModelOption[] {
-    writeJsonFile(this.path(), { ...this.read(), modes } satisfies CachedModels)
+    this.write({ ...this.read(), modes })
     return this.options()
   }
 
@@ -56,7 +58,22 @@ export class ModelCache {
   }
 
   private read(): CachedModels {
-    return existsSync(this.path()) ? (JSON.parse(readFileSync(this.path(), "utf8")) as CachedModels) : { models: [], efforts: {} }
+    const file = this.path()
+    if (this.cached?.path === file) return this.cached.data
+    let data: CachedModels = { models: [], efforts: {} }
+    try {
+      if (existsSync(file)) data = JSON.parse(readFileSync(file, "utf8")) as CachedModels
+    } catch {
+      // Ignore corrupt cache files and fall back to an empty catalog.
+    }
+    this.cached = { path: file, data }
+    return data
+  }
+
+  private write(data: CachedModels) {
+    const file = this.path()
+    this.cached = { path: file, data }
+    writeJsonFile(file, data)
   }
 }
 

@@ -16,6 +16,18 @@ const MAX_FILE_BYTES = 1024 * 1024
 const MAX_MESSAGES = 256
 /** How much of a transcript's end is read for its last step. */
 const TAIL_BYTES = 256 * 1024
+/** Bound the stat-keyed record cache so inactive sessions cannot accumulate without limit. */
+const MAX_RECORD_CACHE = 512
+
+interface CachedRecord {
+  readonly ino: bigint
+  readonly size: bigint
+  readonly mtimeNs: bigint
+  readonly ctimeNs: bigint
+  readonly value: object | undefined
+}
+
+const recordCache = new Map<string, CachedRecord>()
 /** agy's file of the messages it has read, which is no message. */
 export const READ_RECEIPTS = "read.json"
 
@@ -60,10 +72,27 @@ export function inbox(records: string): InboxMessage[] | undefined {
 
 /** A JSON object in a plain file of a size Comet reads. Undefined when the file is missing, or holds anything else. */
 export function record(path: string): object | undefined {
-  const stat = lstatSync(path, { throwIfNoEntry: false })
-  if (!stat?.isFile() || stat.size > MAX_FILE_BYTES) return undefined
+  const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false })
+  if (!stat?.isFile() || stat.size > BigInt(MAX_FILE_BYTES)) {
+    recordCache.delete(path)
+    return undefined
+  }
+  const cached = recordCache.get(path)
+  if (cached && cached.ino === stat.ino && cached.size === stat.size && cached.mtimeNs === stat.mtimeNs && cached.ctimeNs === stat.ctimeNs) {
+    // Refresh insertion order for LRU eviction on repeated polls.
+    recordCache.delete(path)
+    recordCache.set(path, cached)
+    return cached.value
+  }
   const value = parsed(readFileSync(path, "utf8"))
-  return value && typeof value === "object" && !Array.isArray(value) ? value : undefined
+  const objectValue = value && typeof value === "object" && !Array.isArray(value) ? value : undefined
+  recordCache.delete(path)
+  if (recordCache.size >= MAX_RECORD_CACHE) {
+    const oldest = recordCache.keys().next().value
+    if (oldest !== undefined) recordCache.delete(oldest)
+  }
+  recordCache.set(path, { ino: stat.ino, size: stat.size, mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs, value: objectValue })
+  return objectValue
 }
 
 /** Whether a path is there at all, as anything. */

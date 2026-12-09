@@ -1,8 +1,11 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, mock, spyOn, test } from "bun:test"
+import * as fs from "node:fs"
 import { join } from "node:path"
 import { tempFolder } from "../../test-support"
 import { FAKE_OPTIONS } from "../acp/test-agent"
 import { ModelCache } from "./models"
+
+afterEach(() => mock.restore())
 
 /** The modes the CLI has, as Comet names them. */
 const MODES = ["default", "acceptEdits", "auto"] as const
@@ -64,4 +67,24 @@ test("offers Auto only once a session listed agy's auto mode, and keeps the mode
   // Models a later session reports keep the modes.
   expect(new ModelCache(() => path).learn(FAKE_OPTIONS, false)[0]?.permissionModes).toEqual(["default", "acceptEdits"])
   expect(cache.learnModes(["default", "accept-edits", "auto"])[0]?.permissionModes).toEqual(MODES)
+})
+
+test("reuses its in-memory cache across repeated reads and reloads when path changes", () => {
+  const dir = tempFolder("antigravity-models-cache")
+  let current = join(dir, "one.json")
+  const first = new ModelCache(() => current)
+  first.learn(FAKE_OPTIONS, true)
+
+  const second = new ModelCache(() => current)
+  const readSpy = spyOn(fs, "readFileSync")
+  expect(second.options().length).toBeGreaterThan(1)
+  expect(second.modes()).toBeUndefined()
+  expect(second.options().length).toBeGreaterThan(1)
+  expect(readSpy).toHaveBeenCalledTimes(1)
+
+  const alt = join(dir, "two.json")
+  new ModelCache(() => alt).learnModes(["default"])
+  current = alt
+  expect(second.modes()).toEqual(["default"])
+  expect(readSpy).toHaveBeenCalledTimes(2)
 })

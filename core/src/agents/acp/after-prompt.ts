@@ -110,18 +110,27 @@ export class AfterPrompt {
    */
   wait(stopping: boolean, end: () => void, quietMs = 0) {
     this.clear()
-    if (!stopping && !this.callsRun() && this.childrenWork()) {
-      if (quietMs >= HOLD_LIMIT_MS) return end()
-      this.timer = setTimeout(() => this.wait(stopping, end, quietMs + CHILD_POLL_MS), CHILD_POLL_MS)
-      return
+    const callsRunning = !stopping && this.callsRun()
+    if (!stopping && !callsRunning && !this.replyOpen && this.childrenWork()) {
+      return this.pollChildren(stopping, end, quietMs)
     }
-    const settling = !stopping && !this.callsRun() && !this.replyOpen
-    const quiet = stopping ? SETTLE_MS : this.callsRun() ? HOLD_LIMIT_MS : this.replyOpen ? REPLY_LIMIT_MS : SETTLE_MS
+    const settling = !stopping && !callsRunning && !this.replyOpen
+    const quiet = stopping ? SETTLE_MS : callsRunning ? HOLD_LIMIT_MS : this.replyOpen ? REPLY_LIMIT_MS : SETTLE_MS
     this.timer = setTimeout(() => {
+      if (stopping || callsRunning) return end()
+      if (this.replyOpen) {
+        this.replyOpen = false
+        return this.childrenWork() ? this.pollChildren(stopping, end, REPLY_LIMIT_MS) : end()
+      }
       if (!settling || !this.pending()) return end()
       this.replyOpen = true
       this.wait(stopping, end)
     }, quiet)
+  }
+
+  private pollChildren(stopping: boolean, end: () => void, quietMs: number) {
+    if (quietMs >= HOLD_LIMIT_MS) return end()
+    this.timer = setTimeout(() => this.wait(stopping, end, quietMs + CHILD_POLL_MS), CHILD_POLL_MS)
   }
 
   clear() {
