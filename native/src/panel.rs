@@ -38,6 +38,7 @@ fn scope_words(scope: &str) -> (&'static str, &'static str) {
 /// A tab's Review: the scope it shows and that scope's changes, drawn by rune-kit's diff view.
 pub struct Review {
     scope: String,
+    rev: Option<String>,
     files: Vec<FileChange>,
     diff: DiffState,
 }
@@ -183,16 +184,16 @@ impl Comet {
         tab.review_scope.as_deref().unwrap_or("thread")
     }
 
-    pub fn take_review_req(&mut self, tab: String, scope: String, files: Vec<FileChange>, req_id: Option<String>) {
+    pub fn take_review_req(&mut self, tab: String, scope: String, rev: Option<String>, unchanged: bool, files: Vec<FileChange>, req_id: Option<String>) {
         if let Some(id) = req_id.as_deref()
             && self.panel.review_reqs.get(&tab).map(String::as_str) != Some(id)
         {
             return;
         }
-        self.take_review(tab, scope, files);
+        self.take_review(tab, scope, rev, unchanged, files);
     }
 
-    pub fn take_review(&mut self, tab: String, scope: String, files: Vec<FileChange>) {
+    pub fn take_review(&mut self, tab: String, scope: String, rev: Option<String>, unchanged: bool, files: Vec<FileChange>) {
         let Some(info) = self.workspace.tab(&tab) else { return };
         // An answer for a scope the tab has since left is stale.
         if Comet::scope(info) != scope {
@@ -201,19 +202,28 @@ impl Comet {
         if let Some(revealing) = self.panel.revealing.as_mut().filter(|r| r.tab == tab && r.scope == scope) {
             revealing.read = true;
         }
+        if unchanged && let Some(review) = self.panel.reviews.get_mut(&tab).filter(|r| r.scope == scope) {
+            if rev.is_some() {
+                review.rev = rev;
+            }
+            return;
+        }
         let diffs = |files: &[FileChange]| files.iter().flat_map(|f| parse(&f.patch)).collect::<Vec<_>>();
         match self.panel.reviews.get_mut(&tab).filter(|r| r.scope == scope) {
-            Some(review) if review.files == files => {}
+            Some(review) if review.files == files => {
+                review.rev = rev;
+            }
             Some(review) => {
                 let diffs = diffs(&files);
                 let collapsed = starts_folded(&diffs);
                 review.diff.update_files(diffs, collapsed);
                 review.files = files;
+                review.rev = rev;
                 self.show_comments(&tab);
             }
             None => {
                 let diff = self.panel.diff_state(diffs(&files));
-                self.panel.reviews.insert(tab.clone(), Review { scope, files, diff });
+                self.panel.reviews.insert(tab.clone(), Review { scope, rev, files, diff });
                 self.show_comments(&tab);
             }
         }
@@ -276,7 +286,8 @@ impl Comet {
             (View::Review { scope, .. }, _) => {
                 let req_id = self.next_req_id();
                 self.panel.review_reqs.insert(tab.id.clone(), req_id.clone());
-                self.tell(ClientMessage::ReviewGet { tab_id: tab.id.clone(), scope: scope.clone(), req_id: Some(req_id) });
+                let rev = self.panel.reviews.get(&tab.id).filter(|r| r.scope == *scope).and_then(|r| r.rev.clone());
+                self.tell(ClientMessage::ReviewGet { tab_id: tab.id.clone(), scope: scope.clone(), rev, req_id: Some(req_id) });
             }
             (View::File(_), Some(file)) => {
                 if !same {
@@ -1504,5 +1515,41 @@ mod tests {
         assert_eq!(selected.as_deref(), Some("two"));
         get(&mut rt, changes(&["a"], 2));
         assert_eq!(rt.state.panel.reviews["t"].diff.selected_text(), selected);
+    }
+
+    #[test]
+    fn review_caches_rev_sends_it_on_resync_and_keeps_files_when_unchanged() {
+        use crate::keyboard::tests::{get, message, sent, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_review("t", "git"));
+        let _ = rt.state.sent();
+        let patch = "--- a/a.rs\n+++ b/a.rs\n@@ -1 +1,2 @@\n one\n+two\n";
+        get(&mut rt, message(serde_json::json!({
+            "type": "review",
+            "tabId": "t",
+            "scope": "git",
+            "rev": "base1:tree1",
+            "files": [{ "path": "a.rs", "status": "modified", "additions": 1, "deletions": 0, "patch": patch }]
+        })));
+        assert_eq!(rt.state.panel.reviews["t"].files.len(), 1);
+        assert_eq!(rt.state.panel.reviews["t"].rev.as_deref(), Some("base1:tree1"));
+
+        rt.update(|s, _| s.refresh_outside());
+        let asked = sent(&rt, "review.get");
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0]["rev"].as_str(), Some("base1:tree1"));
+
+        // An `unchanged: true` reply preserves the cached files and fulfills any pending `review.show`.
+        get(&mut rt, review_show("t", "git", "a.rs"));
+        get(&mut rt, message(serde_json::json!({
+            "type": "review",
+            "tabId": "t",
+            "scope": "git",
+            "rev": "base1:tree1",
+            "unchanged": true,
+            "files": []
+        })));
+        assert_eq!(rt.state.panel.reviews["t"].files.len(), 1);
+        assert!(rt.state.panel.revealing.is_none(), "revealing completes even when review is unchanged");
     }
 }

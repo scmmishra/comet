@@ -1,4 +1,4 @@
-import type { RunSettings, TabInfo } from "@comet/protocol"
+import type { ProjectPart, RunSettings, TabInfo } from "@comet/protocol"
 import type { Handlers, Send } from "../handlers"
 import { isProjectFolder, notAFolder } from "../project-path"
 import { isInside, removeWorktree, requireRemovable, worktreeLosses } from "../worktrees"
@@ -19,6 +19,8 @@ export interface TabHooks {
   readonly tabClosed: (tabId: string) => void
   /** A worktree is about to be deleted, so what runs in its folders stops. */
   readonly worktreeGoing: (root: string) => void
+  /** Refreshes a project's Space card when an inactive project tab becomes active after a turn ended. */
+  readonly stale?: (project: string, part: ProjectPart) => void
 }
 
 interface ClientHydration {
@@ -51,6 +53,7 @@ export class Tabs {
     private readonly transcripts: Transcripts,
     private readonly terminals: WindowTerminals,
     private readonly hooks: TabHooks,
+    private readonly staleSpace = new Set<string>(),
   ) {}
 
   /**
@@ -203,9 +206,14 @@ export class Tabs {
         state.hydrated.delete(tab.id)
         state.pending = state.pending.filter((id) => id !== tab.id)
       }
+      if (!tabs.some((remaining) => remaining.project === tab.project)) {
+        this.staleSpace.delete(tab.project)
+      }
       this.turns.forget(tab.id)
       this.hooks.tabClosed(tab.id)
     }
+    const frontProject = (this.store.activeTab() ?? tabs[0])?.project
+    if (frontProject && this.staleSpace.delete(frontProject)) this.hooks.stale?.(frontProject, "space")
     const opened = tabs.filter((tab) => !before.has(tab.id)).map((tab) => tab.project)
     if (opened.length) this.store.remember(opened)
     this.terminals.retain()

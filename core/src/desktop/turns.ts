@@ -2,7 +2,7 @@ import { REVIEW_SCOPES, type AgentId, type ChangedFile, type FileChange, type Re
 import { realpathSync } from "node:fs"
 import { threadKey, type LoopStore } from "../engine/store"
 import { resultMessage } from "../engine/turn-items"
-import { branchBase, capture, captureWithin, changesSince, checkpointChanges, checkpointSummary, headTree, releaseCheckpoints } from "../checkpoints"
+import { branchBase, capture, captureWithin, changesSinceWithRev, checkpointChanges, checkpointSummary, headTree, releaseCheckpoints, type ChangesWithRev } from "../checkpoints"
 import { errorMessage } from "../errors"
 import type { Handlers, Send } from "../handlers"
 import { currentBranch } from "../space"
@@ -22,9 +22,17 @@ export class Turns {
   private readonly failures = new Map<string, { readonly why: string; readonly current: () => boolean }>()
 
   readonly handlers: Handlers<"review.get"> = {
-    "review.get": async ({ tabId, scope }, reply) => {
+    "review.get": async ({ tabId, scope, rev }, reply) => {
       if (!REVIEW_SCOPES.includes(scope)) throw new Error(`Review has no scope called “${scope}”.`)
-      return reply({ type: "review", tabId, scope, files: await this.review(tabId, scope) })
+      const result = await this.reviewWithRev(tabId, scope, rev)
+      return reply({
+        type: "review",
+        tabId,
+        scope,
+        ...(result.rev !== undefined ? { rev: result.rev } : {}),
+        ...(result.unchanged ? { unchanged: true } : {}),
+        files: result.files,
+      })
     },
   }
 
@@ -186,8 +194,13 @@ export class Turns {
    * the user, so it never reads as no changes.
    */
   async review(tabId: string, scope: ReviewScope): Promise<FileChange[]> {
+    return (await this.reviewWithRev(tabId, scope)).files
+  }
+
+  /** Like `review`, but checks `knownRev` and skips computing file diffs when unchanged. */
+  async reviewWithRev(tabId: string, scope: ReviewScope, knownRev?: string): Promise<ChangesWithRev> {
     const project = this.store.projectOf(tabId)
-    const read = (changes: Promise<FileChange[]>) =>
+    const read = <T>(changes: Promise<T>) =>
       changes.catch((error) => {
         throw new Error(`Review could not read the changes. ${errorMessage(error)}`)
       })
@@ -197,9 +210,11 @@ export class Turns {
       if (failure?.current()) throw new Error(`Review could not read the changes. ${failure.why}`)
       const thread = this.store.thread(tabId)
       const from = scope === "thread" ? thread.threadStart : thread.turnFrom
-      return from && thread.turnTo ? read(checkpointChanges(project, from, thread.turnTo)) : []
+      const rev = from && thread.turnTo ? `${from}:${thread.turnTo}` : "empty"
+      if (knownRev && knownRev === rev) return { rev, unchanged: true, files: [] }
+      return { rev, unchanged: false, files: from && thread.turnTo ? await read(checkpointChanges(project, from, thread.turnTo)) : [] }
     }
-    return read(changesSince(project, scope === "git" ? headTree : branchBase))
+    return read(changesSinceWithRev(project, scope === "git" ? headTree : branchBase, knownRev))
   }
 
   forget(tabId: string) {

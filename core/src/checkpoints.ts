@@ -322,14 +322,33 @@ const withoutPreviousPath = <T extends { readonly previousPath?: string }>({ pre
 
 const withoutPatches = ({ patches: _patches, ...entry }: DiffEntry): Omit<DiffEntry, "patches"> => entry
 
+/** Result of diffing a Git base against the current working snapshot, with a `rev` key for cache validation. */
+export interface ChangesWithRev {
+  readonly rev?: string
+  readonly unchanged: boolean
+  readonly files: FileChange[]
+}
+
+/**
+ * Like `changesSince`, plus an opaque `rev` token (`base:tree[:skipped]`). When `knownRev` matches the
+ * current snapshot token, skips running `git diff` / patch generation and returns `{ rev, unchanged: true, files: [] }`.
+ */
+export async function changesSinceWithRev(dir: string, readBase: (dir: string) => Promise<string | undefined>, knownRev?: string): Promise<ChangesWithRev> {
+  const [base, current] = await Promise.all([readBase(dir), snapshot(dir)])
+  if (!base || !current) return { rev: "empty", unchanged: knownRev === "empty", files: [] }
+  const skipped = current.skipped.length ? `:${current.skipped.join(",")}` : ""
+  const rev = `${base}:${current.tree}${skipped}`
+  if (knownRev && knownRev === rev) return { rev, unchanged: true, files: [] }
+  if (current.tree === base) return { rev, unchanged: false, files: [] }
+  return { rev, unchanged: false, files: (await treeChanges(dir, base, current.tree, current.skipped)).map(withoutPreviousPath) }
+}
+
 /**
  * What changed between the tree `readBase` gives and the working tree now. The base and the snapshot are
  * read at once. No base, as outside a Git repo, gives no changes. It throws when Git fails in a repo.
  */
 export async function changesSince(dir: string, readBase: (dir: string) => Promise<string | undefined>): Promise<FileChange[]> {
-  const [base, current] = await Promise.all([readBase(dir), snapshot(dir)])
-  if (!base || !current || current.tree === base) return []
-  return (await treeChanges(dir, base, current.tree, current.skipped)).map(withoutPreviousPath)
+  return (await changesSinceWithRev(dir, readBase)).files
 }
 
 /**

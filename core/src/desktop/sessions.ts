@@ -146,6 +146,7 @@ export class Sessions {
     private readonly transcripts: Transcripts,
     private readonly hooks: SessionHooks,
     private readonly loopStore: LoopStore,
+    private readonly staleSpace = new Set<string>(),
   ) {
     this.coalescer = new DeltaCoalescer((tabId, event) => this.hooks.broadcast({ type: "session.event", tabId, event }))
   }
@@ -673,7 +674,15 @@ export class Sessions {
     return (event: ThreadEvent) => {
       const ended = turn.take(event)
       if (ended && key) this.hooks.turnEnded(tab.id, key, ended.outcome)
-      if (ended) this.hooks.stale(tab.project, "space")
+      if (ended) {
+        const front = this.store.activeTab() ?? this.store.saved.tabs[0]
+        if (front?.project === tab.project) {
+          this.staleSpace.delete(tab.project)
+          this.hooks.stale(tab.project, "space")
+        } else {
+          this.staleSpace.add(tab.project)
+        }
+      }
       if (!current()) {
         // A parked session's turn ended while its thread was away. Nothing shows it, so it closes. Its transcript keeps the turn.
         if (ended) this.closeParked(live())

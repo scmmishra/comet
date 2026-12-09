@@ -23,12 +23,13 @@ export function openDesktop(hooks: WindowHooks) {
   const loopStore = hooks.loopStore ?? hooks.agents.store ?? new LoopStore(":memory:")
   const ownsLoopStore = !hooks.loopStore && !hooks.agents.store
   const store = new Store({ ...hooks, blobs: loopStore.blobs })
+  const staleSpace = new Set<string>()
   const turns = new Turns(store, hooks.broadcast, loopStore)
   const transcripts = new Transcripts(store, hooks.agents, turns, hooks.broadcast, loopStore)
-  const sessions = new Sessions(store, new Queue(store, loopStore), turns, transcripts, hooks, loopStore)
+  const sessions = new Sessions(store, new Queue(store, loopStore), turns, transcripts, hooks, loopStore, staleSpace)
   const threads = new Threads(store, sessions, turns, transcripts, hooks, loopStore)
   const terminals = new WindowTerminals(store, hooks.broadcast, hooks.broadcastBinary)
-  const tabs = new Tabs(store, sessions, turns, transcripts, terminals, hooks)
+  const tabs = new Tabs(store, sessions, turns, transcripts, terminals, hooks, staleSpace)
   return {
     store,
     loopStore,

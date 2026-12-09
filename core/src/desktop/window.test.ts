@@ -3194,3 +3194,57 @@ test("queuing an image externalizes payload to blobs/ in window.json and SQLite,
   expect(reloaded.window.store.thread("a").queueHeld).toBe(true)
   expect(codex.calls).toEqual(["send Start turn"])
 })
+
+test("review.get caches changes by rev and returns unchanged when the snapshot rev matches", async () => {
+  const repo = gitRepo({ "a.txt": "v0\n" })
+  const { window, claude } = openWithAgents({ tabs: [tab("a", repo.dir)], threads: {}, recent: [] })
+
+  await send(window, "a", "Edit a.txt")
+  repo.write("a.txt", "v1\n")
+  claude.sessions[0]!.finish()
+
+  const [firstThread] = await ask(window, { type: "review.get", tabId: "a", scope: "thread" })
+  expect(firstThread).toMatchObject({ type: "review", scope: "thread" })
+  if (firstThread?.type !== "review") throw new Error("expected review")
+  expect(firstThread.unchanged).toBeUndefined()
+  expect(firstThread.files.map((f) => f.path)).toEqual(["a.txt"])
+  expect(firstThread.rev).toBeTruthy()
+
+  const [cachedThread] = await ask(window, { type: "review.get", tabId: "a", scope: "thread", rev: firstThread.rev })
+  expect(cachedThread).toEqual({ type: "review", tabId: "a", scope: "thread", rev: firstThread.rev, unchanged: true, files: [] })
+
+  const [firstGit] = await ask(window, { type: "review.get", tabId: "a", scope: "git" })
+  if (firstGit?.type !== "review") throw new Error("expected review")
+  expect(firstGit.files.map((f) => f.path)).toEqual(["a.txt"])
+  expect(firstGit.rev).toBeTruthy()
+
+  const [cachedGit] = await ask(window, { type: "review.get", tabId: "a", scope: "git", rev: firstGit.rev })
+  expect(cachedGit).toEqual({ type: "review", tabId: "a", scope: "git", rev: firstGit.rev, unchanged: true, files: [] })
+
+  repo.write("b.txt", "new\n")
+  const [updatedGit] = await ask(window, { type: "review.get", tabId: "a", scope: "git", rev: firstGit.rev })
+  if (updatedGit?.type !== "review") throw new Error("expected review")
+  expect(updatedGit.unchanged).toBeUndefined()
+  expect(updatedGit.rev).not.toBe(firstGit.rev)
+  expect(updatedGit.files.map((f) => f.path)).toEqual(["a.txt", "b.txt"])
+})
+
+test("defers background tab Space refresh until activating a tab in that project", async () => {
+  const projectA = tempFolder("space-a")
+  const projectB = tempFolder("space-b")
+  const tabA = codexTab("a", projectA)
+  const tabB = codexTab("b", projectB)
+  const { window, stale, codex } = openWithAgents({ tabs: [tabA, tabB], active: "a", threads: {}, recent: [] })
+
+  await send(window, "b", "Background turn")
+  codex.sessions[0]!.finish()
+  expect(stale).toEqual([])
+
+  await saveTabs(window, [tabA, tabB], "b")
+  expect(stale).toEqual([`space ${projectB}`])
+
+  // Switching away and back without another turn does not re-fire stale.
+  await saveTabs(window, [tabA, tabB], "a")
+  await saveTabs(window, [tabA, tabB], "b")
+  expect(stale).toEqual([`space ${projectB}`])
+})

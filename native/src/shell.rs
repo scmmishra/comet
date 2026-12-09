@@ -391,7 +391,7 @@ impl Comet {
             }
             CoreMessage::Mcp { project, agent, servers } => self.projects.read_mcp(project, agent, servers),
             CoreMessage::FilesFound { project, query, paths, req_id } => self.found_files_req(project, query, paths, req_id),
-            CoreMessage::Review { tab_id, scope, files, req_id } => self.take_review_req(tab_id, scope, files, req_id),
+            CoreMessage::Review { tab_id, scope, rev, unchanged, files, req_id } => self.take_review_req(tab_id, scope, rev, unchanged, files, req_id),
             CoreMessage::TerminalOutput { id, data } => match tx {
                 Some(tx) => changed = self.take_output_bytes(&id, data.as_bytes(), tx),
                 None => self.terminal_output_bytes(&id, data.as_bytes()),

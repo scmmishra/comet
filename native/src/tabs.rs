@@ -415,7 +415,7 @@ mod tests {
         s.edit(|w| w.show_tab("b"));
         let tab = s.workspace.tab("b").unwrap().clone();
         s.pick_checkout("b", None);
-        s.take_review("b".into(), "thread".into(), vec![]);
+        s.take_review("b".into(), "thread".into(), None, false, vec![]);
         s.close_tab("b").unwrap();
         assert!(!s.has_review("b"));
         assert!(s.worktrees.take_new("b"), "the draft comes back with the choice made for it");

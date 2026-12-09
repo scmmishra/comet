@@ -304,6 +304,7 @@ export const CORE_MESSAGES = [
   { type: "session.rows.patch", tabId: "tab-1", from: 1, rows: [{ type: "working", id: "working:u2", since: 1_700_000_000_000 }] },
   { type: "files.found", project: "/Users/me/code/web", query: "login", paths: ["src/login.ts"], reqId: "req-1" },
   { type: "error", message: "The folder does not exist.", reqId: "req-2" },
+  { type: "review", tabId: "tab-1", scope: "git", rev: "a:b", unchanged: true, files: [], reqId: "req-4" },
 ] satisfies CoreMessage[]
 
 /** In the order the native tests build them. */
@@ -388,4 +389,5 @@ export const CLIENT_MESSAGES = [
   { type: "worktree.check", tabId: "tab-2", reqId: "req-5" },
   { type: "setups.get", project: "/Users/me/code/web", reqId: "req-6" },
   { type: "cancel", reqId: "req-1" },
+  { type: "review.get", tabId: "tab-1", scope: "git", rev: "a:b", reqId: "req-4" },
 ] satisfies ClientMessage[]

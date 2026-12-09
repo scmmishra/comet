@@ -1032,7 +1032,7 @@ export type ClientMessage =
   | { readonly type: "commands.run"; readonly project: string; readonly ids: readonly string[] }
   | { readonly type: "commands.stop"; readonly project: string; readonly ids: readonly string[] }
   /** The files that changed in a tab's project over the span `scope` names. The core answers with `review`. */
-  | { readonly type: "review.get"; readonly tabId: string; readonly scope: ReviewScope; readonly reqId?: string }
+  | { readonly type: "review.get"; readonly tabId: string; readonly scope: ReviewScope; readonly rev?: string; readonly reqId?: string }
   /** Reopens the tab closed last, as ⌘⇧T asks. The core answers with `tab.reopened`. */
   | { readonly type: "tab.reopen" }
   /** The window's tabs, in order, sent whenever they change. */
@@ -1182,7 +1182,7 @@ export type CoreMessage =
   | ({ readonly type: "agent.patch" } & AgentPatch)
   /** An agent's MCP servers in a project, to the client that asked. Null when the agent could not be asked. */
   | { readonly type: "mcp"; readonly project: string; readonly agent: AgentId; readonly servers: readonly McpServer[] | null }
-  | { readonly type: "review"; readonly tabId: string; readonly scope: ReviewScope; readonly files: readonly FileChange[]; readonly reqId?: string }
+  | { readonly type: "review"; readonly tabId: string; readonly scope: ReviewScope; readonly files: readonly FileChange[]; readonly rev?: string; readonly unchanged?: boolean; readonly reqId?: string }
   /** Setups across projects, each with the project it opens in. A setup on in every project shows once, for the active one. */
   | { readonly type: "setups"; readonly setups: readonly ProjectSetup[]; readonly reqId?: string }
   /** A closed tab to add back at `index`, its place before it closed. Its thread follows the save that lists the tab. */

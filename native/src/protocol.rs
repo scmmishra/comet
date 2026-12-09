@@ -1139,6 +1139,10 @@ pub enum CoreMessage {
         #[serde(rename = "tabId")]
         tab_id: String,
         scope: String,
+        #[serde(default)]
+        rev: Option<String>,
+        #[serde(default)]
+        unchanged: bool,
         files: Vec<FileChange>,
         #[serde(default, rename = "reqId")]
         req_id: Option<String>,
@@ -1433,6 +1437,8 @@ pub enum ClientMessage {
         tab_id: String,
         scope: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         req_id: Option<String>,
     },
     /// Finds the file a reply names, as the reply wrote it. The core answers with `file.found`.
@@ -1685,7 +1691,7 @@ mod tests {
             ClientMessage::TerminalInput { id: "term-1".into(), data: "ls\r".into() },
             ClientMessage::TerminalTaken { id: "term-1".into(), bytes: 32768 },
             ClientMessage::TerminalResize { id: "term-1".into(), cols: 100, rows: 30 },
-            ClientMessage::ReviewGet { tab_id: "tab-1".into(), scope: "git".into(), req_id: None },
+            ClientMessage::ReviewGet { tab_id: "tab-1".into(), scope: "git".into(), rev: None, req_id: None },
             ClientMessage::FileFind { project: "/Users/me/code/web".into(), path: "login.ts".into(), req_id: None },
             ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "src/login.ts".into(), req_id: None },
             ClientMessage::FileOpen { project: "/Users/me/code/web".into(), path: "src/login.ts".into(), line: Some(12) },
@@ -1699,10 +1705,11 @@ mod tests {
             ClientMessage::FilesSearch { project: "/Users/me/code/web".into(), query: "login".into(), req_id: Some("req-1".into()) },
             ClientMessage::FileFind { project: "/Users/me/code/web".into(), path: "login.ts".into(), req_id: Some("req-2".into()) },
             ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "src/login.ts".into(), req_id: Some("req-3".into()) },
-            ClientMessage::ReviewGet { tab_id: "tab-1".into(), scope: "git".into(), req_id: Some("req-4".into()) },
+            ClientMessage::ReviewGet { tab_id: "tab-1".into(), scope: "git".into(), rev: None, req_id: Some("req-4".into()) },
             ClientMessage::WorktreeCheck { tab_id: "tab-2".into(), req_id: Some("req-5".into()) },
             ClientMessage::SetupsGet { project: "/Users/me/code/web".into(), req_id: Some("req-6".into()) },
             ClientMessage::Cancel { req_id: "req-1".into() },
+            ClientMessage::ReviewGet { tab_id: "tab-1".into(), scope: "git".into(), rev: Some("a:b".into()), req_id: Some("req-4".into()) },
         ];
         let encoded: Vec<Value> = ours.iter().map(|m| serde_json::to_value(m).unwrap()).collect();
         assert_eq!(encoded, fixtures("CLIENT_MESSAGES"));
