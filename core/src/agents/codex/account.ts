@@ -1,5 +1,5 @@
 import type { AgentAccount } from "@comet/protocol"
-import { whenAborted } from "../abort"
+import { whenAborted } from "../../platform/abort"
 import type { CodexAccount } from "./protocol"
 import type { AppServer } from "./server"
 

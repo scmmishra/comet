@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import type { Process } from "../../agents/process"
+import type { Process } from "../../platform/process"
 import { memoryTransport, until } from "../../test-support"
 import { connectHttpMcp, connectStdioMcp, McpAuthError } from "./client"
 

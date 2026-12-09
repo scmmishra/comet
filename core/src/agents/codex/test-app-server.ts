@@ -1,5 +1,5 @@
 import { memoryTransport } from "../../test-support"
-import type { Transport } from "../json-rpc"
+import type { Transport } from "../../platform/json-rpc"
 import type { CodexModel } from "./protocol"
 
 type Message = { readonly id?: number | string; readonly method?: string; readonly params?: any; readonly result?: any; readonly error?: { readonly code?: number; readonly message: string; readonly data?: unknown } }

@@ -1,6 +1,6 @@
 import { expect, jest, test } from "bun:test"
 import { until } from "../../test-support"
-import { RpcError } from "../json-rpc"
+import { RpcError } from "../../platform/json-rpc"
 import { fakeAppServer } from "./test-app-server"
 import { AppServer } from "./server"
 

@@ -1,6 +1,6 @@
 import { version as coreVersion } from "../../../package.json"
-import { JsonRpc, METHOD_NOT_FOUND, RpcError, type RequestId, type Transport } from "../json-rpc"
-import { explainEnd, run } from "../process"
+import { JsonRpc, METHOD_NOT_FOUND, RpcError, type RequestId, type Transport } from "../../platform/json-rpc"
+import { explainEnd, run } from "../../platform/process"
 import { codexBinary, codexPath, CodexMissing } from "./executable"
 
 /**

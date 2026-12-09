@@ -2,7 +2,7 @@ import type { PermissionAnswer, PermissionKind, Question, ThreadItem } from "@co
 import { SERVER_NAME } from "../../tools/mcp"
 import { isAutoApprovedCometTool } from "../../tools/rows"
 import { textStart } from "../../text"
-import type { RequestId } from "../json-rpc"
+import type { RequestId } from "../../platform/json-rpc"
 import { relativeTo } from "../steps"
 import { changedPaths } from "./items"
 import { scriptOfWords, shellScript } from "./shell"

@@ -2,7 +2,7 @@ import type { BackgroundTask, ImageAttachment, PermissionAnswer, RunSettings, Th
 import { firstLine } from "../../text"
 import { SERVER_NAME, TOOL_TIMEOUT_MS } from "../../tools/mcp"
 import type { AgentSession, Emit, SessionOptions, ToolServer } from "../agent"
-import { RpcError, type RequestId } from "../json-rpc"
+import { RpcError, type RequestId } from "../../platform/json-rpc"
 import { Requests } from "../requests"
 import { Stop } from "../stopping"
 import { conversationLost, errorItem, forcedStop, userItem } from "../turn-items"

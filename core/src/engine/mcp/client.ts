@@ -1,6 +1,6 @@
 import { errorMessage } from "../../errors"
-import { JsonRpc, METHOD_NOT_FOUND, RpcError } from "../../agents/json-rpc"
-import { explainEnd, run, type Process } from "../../agents/process"
+import { JsonRpc, METHOD_NOT_FOUND, RpcError } from "../../platform/json-rpc"
+import { explainEnd, run, type Process } from "../../platform/process"
 import type { ToolResult } from "../../tools/mcp"
 import { isHttpServer, type HttpServerConfig, type McpServerEntry, type StdioServerConfig } from "./config"
 

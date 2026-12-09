@@ -1,5 +1,5 @@
-import { JsonRpc, METHOD_NOT_FOUND, RpcError } from "../json-rpc"
-import type { Process } from "../process"
+import { JsonRpc, METHOD_NOT_FOUND, RpcError } from "../../platform/json-rpc"
+import type { Process } from "../../platform/process"
 import {
   PROTOCOL_VERSION,
   type ClientInfo,

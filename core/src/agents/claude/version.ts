@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { configDir } from "./config-dir"
 import { claudeCodePath } from "./executable"
 import { spawn } from "../../environment"
-import { isNewer } from "../versions"
+import { isNewer } from "../../platform/versions"
 
 /** Where Anthropic publishes the newest Claude Code version of each update channel, as T3 Code reads it. */
 const RELEASES = "https://downloads.claude.ai/claude-code-releases"

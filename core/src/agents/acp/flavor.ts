@@ -1,6 +1,6 @@
 import type { PermissionMode, Question } from "@comet/protocol"
-import type { RpcError } from "../json-rpc"
-import type { Process } from "../process"
+import type { RpcError } from "../../platform/json-rpc"
+import type { Process } from "../../platform/process"
 import type { ConnectOptions } from "./connection"
 import type { ConfigOption, ElicitationRequest, ElicitationResponse, InitializeResult, PermissionRequest, SessionUpdate, StopReason, ToolCall } from "./protocol"
 import type { ToolReader } from "./tools"

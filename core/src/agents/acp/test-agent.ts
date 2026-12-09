@@ -1,5 +1,5 @@
 import { memoryTransport } from "../../test-support"
-import { explainEnd, type Process, type Spawned } from "../process"
+import { explainEnd, type Process, type Spawned } from "../../platform/process"
 import type { ConfigOption, SessionUpdate } from "./protocol"
 
 type Message = { readonly jsonrpc?: string; readonly id?: number | string; readonly method?: string; readonly params?: any; readonly result?: any; readonly error?: any }

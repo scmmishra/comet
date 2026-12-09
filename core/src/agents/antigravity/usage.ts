@@ -2,7 +2,7 @@ import type { PlanUsage, UsageWindow } from "@comet/protocol"
 import { homedir } from "node:os"
 import { spawn } from "../../environment"
 import type { AgentReading } from "../agent"
-import { isNewer } from "../versions"
+import { isNewer } from "../../platform/versions"
 import { environment, resolveRuntime } from "./runtime"
 
 /** The first `agy` with the `usage` command. */

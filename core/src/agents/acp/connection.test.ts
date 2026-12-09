@@ -1,6 +1,6 @@
 import { expect, jest, test } from "bun:test"
 import { until } from "../../test-support"
-import { RpcError } from "../json-rpc"
+import { RpcError } from "../../platform/json-rpc"
 import { AcpConnection, START_TIMEOUT_MS, type AcpClient } from "./connection"
 import { fakeAcpAgent } from "./test-agent"
 

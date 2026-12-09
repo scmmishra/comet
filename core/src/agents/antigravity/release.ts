@@ -1,5 +1,5 @@
 import type { AgentVersion } from "@comet/protocol"
-import { isNewer } from "../versions"
+import { isNewer } from "../../platform/versions"
 
 /** A release of Google's `agy` CLI: its version, where its archive is, and the archive's SHA-512. */
 export interface Release {

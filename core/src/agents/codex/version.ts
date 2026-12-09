@@ -1,5 +1,5 @@
 import type { AgentVersion } from "@comet/protocol"
-import { isNewer } from "../versions"
+import { isNewer } from "../../platform/versions"
 
 /** Where npm names the newest Codex CLI, the package T3 Code checks. */
 const LATEST = "https://registry.npmjs.org/@openai/codex/latest"
