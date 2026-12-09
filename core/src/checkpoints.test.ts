@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
-import { chmodSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { branchBase, capture, captureWithin, changesSince, checkpointChanges, checkpointSummary, headTree, releaseCheckpoints, snapshot, uncommittedCounts, uncommittedWork } from "./checkpoints"
+import { branchBase, capture, captureWithin, changesSince, checkpointChanges, checkpointSummary, headTree, releaseCheckpoints, restoreCheckpoint, snapshot, uncommittedCounts, uncommittedWork } from "./checkpoints"
 import { gitRepo, tempFolder } from "./test-support"
 
 test("reports what changed since a snapshot, new and deleted files included", async () => {
@@ -604,4 +604,91 @@ test("checkpointSummary matches checkpointChanges without patches, including whe
   const stripped = full.map(({ patch: _patch, ...file }) => file)
   expect(await checkpointSummary(dir, from, to)).toEqual(stripped)
   expect(stripped.map((file) => file.path).sort()).toEqual(["a.ts", "dirty.ts"])
+})
+
+test("restoreCheckpoint restores tracked and pre-existing untracked files, removes turn additions, and leaves index clean", async () => {
+  const { dir, git, write } = gitRepo({ "tracked.txt": "v0\n", "deleted.txt": "keep me\n", ".gitignore": "*.log\n" })
+  write("preexisting.txt", "before\n")
+  write("debug.log", "ignored\n")
+  const checkpoint = (await capture(dir))!
+
+  // Simulate a turn modifying tracked files, deleting a file, editing a pre-existing untracked file, adding new files (including staged), and removing/re-adding .gitignore.
+  write("tracked.txt", "v1\n")
+  rmSync(join(dir, "deleted.txt"))
+  write("preexisting.txt", "after\n")
+  write("created/new.txt", "created\n")
+  write("staged-new.txt", "staged\n")
+  git("add", "staged-new.txt")
+  write("debug.log", "still ignored\n")
+
+  await restoreCheckpoint(dir, checkpoint)
+
+  expect(readFileSync(join(dir, "tracked.txt"), "utf8")).toBe("v0\n")
+  expect(readFileSync(join(dir, "deleted.txt"), "utf8")).toBe("keep me\n")
+  expect(readFileSync(join(dir, "preexisting.txt"), "utf8")).toBe("before\n")
+  expect(readFileSync(join(dir, "debug.log"), "utf8")).toBe("still ignored\n")
+  expect(existsSync(join(dir, "created"))).toBe(false)
+  expect(existsSync(join(dir, "staged-new.txt"))).toBe(false)
+  // User's staging area stays clean at HEAD.
+  expect(git("diff", "--cached", "--name-only")).toBe("")
+  expect(git("status", "--porcelain")).toBe("?? preexisting.txt")
+})
+
+test("restoreCheckpoint leaves unreadable paths and nested repos untouched, and handles unborn repos, case-only renames, and monorepo subfolders", async () => {
+  // Unreadable file + nested repo + monorepo subfolder isolation
+  const { dir, git, write } = gitRepo({ "app/a.txt": "one\n", "other/b.txt": "other-v0\n" })
+  write("app/secret.txt", "secret\n")
+  chmodSync(join(dir, "app", "secret.txt"), 0)
+  emptyRepo(join(dir, "app", "nested"))
+  write("app/nested/inner.txt", "nested\n")
+  const project = join(dir, "app")
+  const appCheckpoint = (await capture(project))!
+
+  write("app/a.txt", "two\n")
+  write("app/extra.txt", "extra\n")
+  write("other/b.txt", "other-v1\n")
+  try {
+    await restoreCheckpoint(project, appCheckpoint)
+    expect(readFileSync(join(dir, "app", "a.txt"), "utf8")).toBe("one\n")
+    expect(existsSync(join(dir, "app", "extra.txt"))).toBe(false)
+    expect(readFileSync(join(dir, "other", "b.txt"), "utf8")).toBe("other-v1\n")
+    expect(readFileSync(join(dir, "app", "nested", "inner.txt"), "utf8")).toBe("nested\n")
+    expect(existsSync(join(dir, "app", "secret.txt"))).toBe(true)
+  } finally {
+    chmodSync(join(dir, "app", "secret.txt"), 0o644)
+  }
+
+  // Case-only rename on case-insensitive volumes
+  write("app/CaseFile.txt", "case-v0\n")
+  git("add", "app/CaseFile.txt")
+  git("commit", "-q", "-m", "casefile")
+  const caseCheckpoint = (await capture(dir))!
+  git("mv", "app/CaseFile.txt", "app/casefile.txt")
+  await restoreCheckpoint(dir, caseCheckpoint)
+  expect(existsSync(join(dir, "app", "CaseFile.txt"))).toBe(true)
+  expect(readFileSync(join(dir, "app", "CaseFile.txt"), "utf8")).toBe("case-v0\n")
+
+  // Unborn repo (no HEAD commit yet), starting empty then creating + staging files
+  const unborn = tempFolder("unborn-restore")
+  Bun.spawnSync(["git", "init", "-q", unborn])
+  const emptyCheckpoint = (await capture(unborn))!
+  writeFileSync(join(unborn, "late.txt"), "late\n")
+  Bun.spawnSync(["git", "add", "late.txt"], { cwd: unborn })
+  await restoreCheckpoint(unborn, emptyCheckpoint)
+  expect(existsSync(join(unborn, "late.txt"))).toBe(false)
+  expect(Bun.spawnSync(["git", "ls-files", "--cached"], { cwd: unborn }).stdout.toString().trim()).toBe("")
+
+  // Restoring away a subfolder's only file keeps the working directory alive
+  mkdirSync(join(unborn, "sub"), { recursive: true })
+  const sub = join(unborn, "sub")
+  const subEmpty = (await capture(sub))!
+  writeFileSync(join(sub, "only.txt"), "only\n")
+  Bun.spawnSync(["git", "add", "sub/only.txt"], { cwd: unborn })
+  await restoreCheckpoint(sub, subEmpty)
+  expect(existsSync(sub)).toBe(true)
+  expect(existsSync(join(sub, "only.txt"))).toBe(false)
+
+  // Errors outside Git repo or for missing commit
+  await expect(restoreCheckpoint(tempFolder("plain-restore"), emptyCheckpoint)).rejects.toThrow("inside a Git repository")
+  await expect(restoreCheckpoint(dir, "0".repeat(40))).rejects.toThrow("could not find the Git checkpoint")
 })

@@ -1,5 +1,5 @@
 import type { ChangedFile, FileChange } from "@comet/protocol"
-import { accessSync, constants, copyFileSync, existsSync, mkdtempSync, rmSync, statSync, utimesSync } from "node:fs"
+import { accessSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, isAbsolute, join } from "node:path"
 import { instanceName } from "./data-files"
@@ -223,6 +223,48 @@ export async function capture(dir: string): Promise<string | undefined> {
   const commit = (await git(dir, ["commit-tree", tree, ...(head ? ["-p", head] : []), "-F", "-"], { env: CHECKPOINT_AUTHOR, input: message })).trim()
   await git(dir, ["update-ref", `${refPrefix()}${commit}`, commit])
   return commit
+}
+
+/** How many `git clean` passes may uncover newly un-ignored files after restoring `.gitignore`. */
+const MAX_CLEAN_PASSES = 5
+
+/**
+ * Restores `dir` to the snapshot in `commit`, leaving ignored files, unreadable paths, nested repos
+ * that `capture` left out, and sibling folders outside `dir` untouched. Keeps the user's index at HEAD.
+ */
+export async function restoreCheckpoint(dir: string, commit: string): Promise<void> {
+  if ((await userIndex(dir)) === undefined) throw new Error("Comet can restore files only inside a Git repository.")
+  try {
+    await git(dir, ["cat-file", "-e", `${commit}^{commit}`])
+  } catch {
+    throw new Error("Comet could not find the Git checkpoint to restore.")
+  }
+  const body = await git(dir, ["log", "--no-walk", "--format=%b", commit])
+  const skipped = body.trim() ? (JSON.parse(body) as string[]) : []
+  const scope = comparable(skipped)
+  const [tracked, ignoreCase, sparseCheckout] = await Promise.all([
+    git(dir, [...GIT_DEFAULTS, "ls-files", "--cached", `--with-tree=${commit}`, "-z", "--", ...scope]),
+    git(dir, ["config", "--bool", "--get", "core.ignorecase"]).then((out) => out.trim() === "true", () => false),
+    git(dir, ["config", "--bool", "--get", "core.sparsecheckout"]).then((out) => out.trim() === "true", () => false),
+  ])
+  if (tracked.length > 0) {
+    const restore = [...GIT_DEFAULTS, "restore", "--source", commit, "--worktree", "--staged", ...(sparseCheckout ? [] : ["--ignore-skip-worktree-bits"]), "--", ...scope]
+    await git(dir, restore)
+    // On a case-insensitive volume, removing one case can delete a file written under another in the same pass.
+    if (ignoreCase) {
+      const missing = await git(dir, [...GIT_DEFAULTS, "ls-files", "--deleted", "-z", "--", ...scope])
+      if (missing.length > 0) await git(dir, restore)
+    }
+  }
+  mkdirSync(dir, { recursive: true })
+  for (let pass = 0; pass < MAX_CLEAN_PASSES; pass++) {
+    const cleaned = await git(dir, [...GIT_DEFAULTS, "clean", "-fd", "--", ...scope], { env: PLAIN_WORDS })
+    if (!cleaned.trim()) break
+  }
+  const hasHead = await git(dir, ["rev-parse", "--verify", "--quiet", "HEAD"]).then(() => true, () => false)
+  if (hasHead) await git(dir, [...GIT_DEFAULTS, "reset", "--quiet", "--", ...scope])
+  else await git(dir, [...GIT_DEFAULTS, "rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", ...scope])
+  mkdirSync(dir, { recursive: true })
 }
 
 /**
