@@ -10,6 +10,8 @@ import { isNewer } from "../versions"
 const RELEASES = "https://downloads.claude.ai/claude-code-releases"
 const CHANNELS = ["latest", "stable"] as const
 const LOOKUP_TIMEOUT_MS = 4000
+/** A slow start of Claude Code can take seconds, so T3 Code waits this long for its version. */
+const VERSION_TIMEOUT_MS = 20_000
 const VERSION = /\d+\.\d+\.\d+/
 /** The native installer keeps each version here, and `claude update` swaps them. */
 const NATIVE_VERSIONS = "/.local/share/claude/versions/"
@@ -57,8 +59,9 @@ const isNativeInstall = (path: string) => {
   }
 }
 
-async function installedVersion(path: string) {
-  const child = spawn([path, "--version"], { stdout: "pipe", stderr: "ignore" })
+/** Reads the installed version. A Claude Code that does not answer in time has none, so an update never waits on it. */
+export async function installedVersion(path: string, timeoutMs = VERSION_TIMEOUT_MS) {
+  const child = spawn([path, "--version"], { stdout: "pipe", stderr: "ignore", timeout: timeoutMs })
   return VERSION.exec(await new Response(child.stdout).text())?.[0]
 }
 
