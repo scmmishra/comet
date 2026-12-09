@@ -147,6 +147,8 @@ export class ClaudeSession implements AgentSession {
     private readonly runQuery: typeof query = query,
     private readonly idleMs = IDLE_CLOSE_MS,
     requestLimitMs = REQUEST_LIMIT_MS,
+    /** Reads the file Claude Code runs from. */
+    private readonly codeFile = claudeCodeFile,
   ) {
     this.sessionId = options.resume
     this.resumeAt = options.resumeAt
@@ -299,7 +301,7 @@ export class ClaudeSession implements AgentSession {
     } catch (error) {
       return this.fail(error)
     }
-    this.startedFrom = await claudeCodeFile()
+    this.startedFrom = await this.codeFile()
     // The session closed meanwhile, and its inbox still holds the message.
     if (this.closed) return
     this.reportedMode = this.settings.permissionMode
@@ -456,7 +458,7 @@ export class ClaudeSession implements AgentSession {
 
   /** Whether an update replaced the Claude Code that runs. A file that cannot be read counts as no update. */
   private async replaced() {
-    const now = await claudeCodeFile()
+    const now = await this.codeFile()
     return !!this.startedFrom && !!now && now !== this.startedFrom
   }
 
