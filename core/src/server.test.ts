@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { createConnection } from "node:net"
 import { tmpdir } from "node:os"
 import { basename, join, relative } from "node:path"
@@ -282,23 +282,40 @@ test("removing a worktree stops the commands that run in it, and no others", asy
   const home = process.env.HOME
   process.env.HOME = tempFolder("user")
   try {
-    const [repo, pids] = [tempFolder("repo"), tempFolder("pids")]
+    // Git records worktree main checkouts by real path, so resolve /tmp or /var links here too.
+    const [repo, pids] = [realpathSync(tempFolder("repo")), realpathSync(tempFolder("pids"))]
     const git = (...args: string[]) => expect(Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo }).exitCode).toBe(0)
     git("init", "-q")
     git("commit", "-q", "--allow-empty", "-m", "one")
-    const worktree = join(tempFolder("worktrees"), "side")
+    const worktree = join(realpathSync(tempFolder("worktrees")), "side")
     git("worktree", "add", "-q", worktree)
     const client = await connect()
     client.send({ type: "tabs.save", tabs: [tab(worktree)] })
-    for (const project of [repo, worktree]) {
-      client.send({ type: "commands.save", project, name: "wait", processes: [{ name: "wait", command: `echo $$ > ${join(pids, basename(project))}; exec sleep 20` }], replacing: [] })
-      let listed = await client.next("project")
-      while (listed.part !== "commands" || listed.project !== project) listed = await client.next("project")
-      client.send({ type: "commands.run", project, ids: (listed.value as readonly { id: string }[]).map((command) => command.id) })
-    }
+    client.send({
+      type: "commands.save",
+      project: repo,
+      name: "wait",
+      processes: [{ name: "wait", command: `echo $$ > "${pids}/\${COMET_SPACE_ROOT##*/}"; exec sleep 20` }],
+      replacing: [],
+    })
+    let listed = await client.next("project")
+    while (listed.part !== "commands" || listed.project !== repo) listed = await client.next("project")
+    const ids = (listed.value as readonly { id: string }[]).map((command) => command.id)
+    expect(ids).toHaveLength(1)
+    for (const project of [repo, worktree]) client.send({ type: "commands.run", project, ids })
     const pid = (project: string) => (existsSync(join(pids, basename(project))) ? readFileSync(join(pids, basename(project)), "utf8").trim() : "")
-    const runs = (project: string) => Bun.spawnSync(["kill", "-0", pid(project)]).exitCode === 0
+    const runs = (project: string) => {
+      const value = Number(pid(project))
+      if (!Number.isInteger(value) || value <= 0) return false
+      try {
+        process.kill(value, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
     await until(() => pid(repo) !== "" && pid(worktree) !== "")
+    expect(pid(repo)).not.toBe(pid(worktree))
     client.send({ type: "worktree.remove", tabId: "t1" })
     await client.next("worktree.removed")
     await until(() => !runs(worktree))
