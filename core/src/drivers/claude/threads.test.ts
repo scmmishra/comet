@@ -3,7 +3,9 @@ import { expect, test } from "bun:test"
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder } from "../../test-support"
-import { claudeThreads } from "./threads"
+import { claudeThreads as createClaudeThreads } from "./threads"
+
+const claudeThreads = createClaudeThreads()
 
 /** One entry of a Claude transcript: a message the user sent, Claude's text reply, or the boundary of a compaction. */
 type TranscriptEntry = { readonly user: string } | { readonly assistant: string } | { readonly compacted: true }

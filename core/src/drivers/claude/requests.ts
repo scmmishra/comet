@@ -1,7 +1,6 @@
 import type { PermissionAnswer, PermissionKind, Question, ThreadItem } from "@comet/protocol"
 import type { CanUseTool, PermissionResult, PermissionUpdate } from "@anthropic-ai/claude-agent-sdk"
 import { stripVTControlCharacters } from "node:util"
-import { SERVER_NAME } from "../../tools/mcp"
 import { textStart } from "../../text"
 
 /**
@@ -47,10 +46,10 @@ const KINDS: Record<string, PermissionKind> = {
 /** The longest a request's summary of its input runs, as in T3 Code. */
 const SUMMARY_LENGTH = 400
 
-export function permissionItem(tool: string, input: Record<string, unknown>, options: RequestOptions): PermissionItem {
+export function permissionItem(tool: string, input: Record<string, unknown>, options: RequestOptions, serverName = "comet"): PermissionItem {
   const command = typeof input.command === "string" && input.command.trim() ? input.command : undefined
   // The user approves the command or the plan itself. Claude Code's sentences only describe it.
-  const detail = command ?? proposedPlan(tool, input) ?? options.title ?? options.description ?? options.decisionReason ?? summary(tool, input)
+  const detail = command ?? proposedPlan(tool, input) ?? options.title ?? options.description ?? options.decisionReason ?? summary(tool, input, serverName)
   // Claude Code's reason may carry the terminal escapes of its own prompt.
   const reason = stripVTControlCharacters(options.decisionReason ?? "").trim()
   return {
@@ -66,12 +65,12 @@ export function permissionItem(tool: string, input: Record<string, unknown>, opt
 }
 
 /** A request with no command or Claude Code sentence: external MCP server/tool or its path, else JSON input. */
-function summary(tool: string, input: Record<string, unknown>): string {
-  if (tool === `mcp__${SERVER_NAME}__mcp_call` && typeof input.server === "string" && typeof input.tool === "string") {
+function summary(tool: string, input: Record<string, unknown>, serverName: string): string {
+  if (tool === `mcp__${serverName}__mcp_call` && typeof input.server === "string" && typeof input.tool === "string") {
     const text = `${input.server}/${input.tool}: ${JSON.stringify(input.arguments ?? {})}`
     return text.length > SUMMARY_LENGTH ? `${textStart(text, SUMMARY_LENGTH - 3)}...` : text
   }
-  if (tool === `mcp__${SERVER_NAME}__mcp_read_resource` && typeof input.server === "string") {
+  if (tool === `mcp__${serverName}__mcp_read_resource` && typeof input.server === "string") {
     const target = typeof input.uri === "string" && input.uri ? `${input.server} ${input.uri}` : input.server
     const text = `${tool}: ${target}`
     return text.length > SUMMARY_LENGTH ? `${textStart(text, SUMMARY_LENGTH - 3)}...` : text

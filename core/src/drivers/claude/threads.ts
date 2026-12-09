@@ -1,12 +1,12 @@
 import { deleteSession, forkSession, getSessionMessages, listSessions, renameSession } from "@anthropic-ai/claude-agent-sdk"
-import { THREAD_LIMIT, type AgentThreads, type Rewound } from "../../engine/driver"
+import { NULL_PRESENTER, THREAD_LIMIT, type AgentThreads, type CometToolPresenter, type Rewound } from "../../engine/driver"
 import { readContext } from "./context"
 import { probe } from "./probe"
 import { ThreadMapper } from "./thread"
 import { Transcript } from "./transcript"
 
 /** The conversations Claude Code saved, which it keeps as one transcript per session under the project. */
-export const claudeThreads: AgentThreads = {
+export const claudeThreads = (presenter: CometToolPresenter = NULL_PRESENTER): AgentThreads => ({
   /** Claude Code lists the threads of every worktree of the folder's repo, each with the folder it started in. */
   async list(dir) {
     // Listing reads only each transcript's head and tail.
@@ -22,7 +22,7 @@ export const claudeThreads: AgentThreads = {
 
   // System messages mark where Claude Code compacted the thread.
   async history(dir, threadId) {
-    return new ThreadMapper(dir).history(await getSessionMessages(threadId, { dir, includeSystemMessages: true }))
+    return new ThreadMapper(dir, presenter).history(await getSessionMessages(threadId, { dir, includeSystemMessages: true }))
   },
 
   /**
@@ -46,4 +46,4 @@ export const claudeThreads: AgentThreads = {
     const resumeAt = (await Transcript.read(dir, threadId)).before(messageId)
     return resumeAt ? { empty: false, resumeAt } : { empty: true }
   },
-}
+})

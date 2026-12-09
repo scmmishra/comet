@@ -5,7 +5,7 @@ import { cometToolPresenter } from "./comet-items"
 import { type Agent, type AgentHost, type AgentReading } from "./driver"
 import { SessionRunner } from "./session"
 import { antigravityAgent } from "../drivers/antigravity"
-import { claudeAgent } from "../agents/claude"
+import { claudeAgent } from "../drivers/claude"
 import { codexAgent } from "../agents/codex"
 
 type Send = (message: CoreMessage) => void

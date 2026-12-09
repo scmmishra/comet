@@ -24,7 +24,7 @@ export function claudeAgent(host: AgentHost, options: { readonly probe?: typeof 
     // Claude Code finds a thread's transcript from any worktree of its repo. Its EnterWorktree tool also moves a thread.
     movesThreads: true,
     drawsVisuals: true,
-    threads: claudeThreads,
+    threads: claudeThreads(host.presenter),
 
     /** The models come as soon as the probe starts, then again with each model's default effort, which takes seconds to read. */
     async inspect() {
@@ -44,12 +44,22 @@ export function claudeAgent(host: AgentHost, options: { readonly probe?: typeof 
     refreshUsage: () => usage.refresh(),
 
     open: (dir: string, emit: Emit, options: SessionOptions) =>
-      new ClaudeSession(dir, emit, {
-        ...options,
-        onRateLimit: (info) => usage.rateLimit(info),
-        onSignedOut: () => host.publish({ state: "signed-out", problem: SIGN_IN }),
-        compactIdle: host.compactIdle,
-      }),
+      new ClaudeSession(
+        dir,
+        emit,
+        {
+          ...options,
+          onRateLimit: (info) => usage.rateLimit(info),
+          onSignedOut: () => host.publish({ state: "signed-out", problem: SIGN_IN }),
+          compactIdle: host.compactIdle,
+        },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        host.presenter,
+      ),
 
     async update() {
       await updateClaudeCode()

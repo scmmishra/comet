@@ -1,10 +1,9 @@
 import { query, type CanUseTool, type HookCallback, type PermissionResult, type PermissionUpdate, type Query, type SDKMessage, type SDKRateLimitInfo, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 import type { UUID } from "node:crypto"
 import { PERMISSION_MODES, type ImageAttachment, type PermissionAnswer, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
-import { SERVER_NAME, TOOL_TIMEOUT_MS } from "../../tools/mcp"
-import { AUTO_APPROVED_COMET_TOOLS } from "../../tools/rows"
-import type { AgentHost, AgentSession, Emit, SessionOptions, ToolServer } from "../../engine/driver"
+import { NULL_PRESENTER, type AgentHost, type AgentSession, type CometToolPresenter, type Emit, type McpEndpoint, type SessionOptions } from "../../engine/driver"
 import { Requests, type OpenRequest } from "../../engine/requests"
+import { SteerBuffer } from "../../engine/steers"
 import { Stop } from "../../engine/stopping"
 import { Silence } from "../../engine/silence"
 import { errorMessage } from "../../errors"
@@ -17,7 +16,7 @@ import { claudeCodeFile, claudeCodePath } from "./executable"
 import { Subagents } from "./subagents"
 import { ASK_USER_QUESTION, keptApprovals, permissionItem, permissionResult, questionItem, questionResult } from "./requests"
 import { mcpOptions } from "./probe"
-import { COMET_TOOL, toolStep } from "./steps"
+import { cometToolPrefix, toolStep } from "./steps"
 import { CONVERSATION_NOT_FOUND, signsOut, ThreadMapper } from "./thread"
 
 /** A queue the SDK reads user messages from. A session stays open between turns while it waits. */
@@ -118,7 +117,7 @@ export class ClaudeSession implements AgentSession {
    * The steered messages Claude Code has not taken in yet, by uuid. It holds one behind a running foreground tool,
    * and one that missed its turn until the next turn names it.
    */
-  private waitingSteers = new Map<string, UserItem>()
+  private waitingSteers: SteerBuffer
   /** Settles once the last steer has gone to Claude Code, so each steer waits for the one before it. */
   private lastSteer: Promise<void> = Promise.resolve()
   private settings: RunSettings
@@ -153,14 +152,16 @@ export class ClaudeSession implements AgentSession {
     /** Reads the file Claude Code runs from. */
     private readonly codeFile = claudeCodeFile,
     private readonly backgroundMoveMs = BACKGROUND_MOVE_MS,
+    private readonly presenter: CometToolPresenter = NULL_PRESENTER,
   ) {
     this.sessionId = options.resume
     this.resumeAt = options.resumeAt
     this.settings = options.settings
-    this.mapper = new ThreadMapper(dir)
+    this.mapper = new ThreadMapper(dir, presenter)
     this.stop = new Stop(emit)
     this.requests = new Requests(emit)
-    this.subagents = new Subagents(dir, emit)
+    this.waitingSteers = new SteerBuffer(emit, options.onUnsent)
+    this.subagents = new Subagents(dir, emit, presenter)
     this.backgroundTasks = new BackgroundTasks(emit)
     this.owed = new OwedTurn(!!options.outputSchema)
     // Claude Code reports no tool calls to this count, and a request that waits for the user sends nothing.
@@ -209,9 +210,8 @@ export class ClaudeSession implements AgentSession {
   steer(text: string, images: readonly ImageAttachment[] = []) {
     if (!this.running) return this.send(text, images)
     const uuid = crypto.randomUUID()
-    const item = { ...userItem(uuid, text, images, true), waiting: true }
-    this.waitingSteers.set(uuid, item)
-    this.emit({ kind: "item", item })
+    const item: UserItem = { ...userItem(uuid, text, images, true), waiting: true }
+    this.waitingSteers.add(item)
     this.steering = true
     const inbox = this.inbox!
     const message: SDKUserMessage = { ...userMessage(uuid, text, images), priority: "next" }
@@ -319,7 +319,7 @@ export class ClaudeSession implements AgentSession {
     const inbox = (this.inbox = new Inbox(tools ? connected.promise : undefined))
     const approved = keptApprovals(this.approvals)
     // Auto-approve only Comet built-ins and read-only meta-tools; `mcp_call` and `mcp_read_resource` follow the permission mode.
-    const allowedTools = [...(this.options.tools ? [...AUTO_APPROVED_COMET_TOOLS].map((name) => `${COMET_TOOL}${name}`) : []), ...approved.allowedTools]
+    const allowedTools = [...(tools ? tools.autoApprovedTools.map((name) => `${cometToolPrefix(tools.name)}${name}`) : []), ...approved.allowedTools]
     const env: Record<string, string | undefined> = { ...process.env, ENABLE_CLAUDEAI_MCP_SERVERS: "false", ...(this.options.ephemeral ? REPORT_STATE : {}) }
     let executable: string
     try {
@@ -410,7 +410,7 @@ export class ClaudeSession implements AgentSession {
         for (const event of this.mapper.map(message, Date.now(), !this.running)) {
           // A turn Claude Code starts itself, after a background task, makes the tab busy again.
           if (event.kind === "status" && event.busy) this.running = true
-          this.emit(this.stop.pending ? stoppedEvent(event) : event)
+          this.emit(this.stop.pending ? stoppedEvent(event, this.presenter) : event)
         }
         // A compaction changes how much of the context is used, and so does each response of the thread's own, so the
         // meter moves during a long turn. A reading costs Claude Code no request to the API.
@@ -533,16 +533,8 @@ export class ClaudeSession implements AgentSession {
    * names the messages the turn has read so far, so the first frame that names a steer shows it was taken.
    */
   private markSteersTaken(message: SDKMessage) {
-    if (!this.waitingSteers.size) return
-    for (const uuid of echoedUuids(message)) {
-      const item = this.waitingSteers.get(uuid)
-      if (!item) continue
-      this.waitingSteers.delete(uuid)
-      // A steer that missed its turn already shows as no longer waiting.
-      if (!item.waiting) continue
-      const { waiting: _, ...taken } = item
-      this.emit({ kind: "item", item: taken })
-    }
+    if (this.waitingSteers.empty) return
+    for (const uuid of echoedUuids(message)) this.waitingSteers.take(uuid)
   }
 
   /**
@@ -550,11 +542,12 @@ export class ClaudeSession implements AgentSession {
    * Code starts the next turn with it, so it shows as that turn's first message, and not as a steer.
    */
   private moveMissedSteers() {
-    for (const { waiting: _, ...item } of this.moveWaitingSteers()) {
-      // It stays unread until the next turn names it, so Claude Code exiting before then queues it.
-      this.waitingSteers.set(item.id, item)
-      this.emit({ kind: "item", item })
-    }
+    const moved = this.waitingSteers.values().map(({ waiting: _, steered: __, ...item }) => item)
+    if (!moved.length) return
+    this.waitingSteers.clear()
+    this.emit({ kind: "items.remove", ids: moved.map((item) => item.id) })
+    // It stays unread until the next turn names it, so Claude Code exiting before then queues it.
+    for (const item of moved) this.waitingSteers.add(item)
   }
 
   /**
@@ -564,16 +557,7 @@ export class ClaudeSession implements AgentSession {
    * any stop or error, so nothing sends it by itself. It goes before the turn ends, since an empty queue is not held.
    */
   private queueUnreadSteers() {
-    const unread = this.moveWaitingSteers()
-    if (unread.length) this.options.onUnsent?.(unread.map(({ id, text, images }) => ({ id, text, ...(images?.length ? { images } : {}) })))
-  }
-
-  /** Takes the waiting steers out of the thread, each to show again at its end as a message of its own and not a steer, or to queue. */
-  private moveWaitingSteers(): UserItem[] {
-    const moved = [...this.waitingSteers.values()].map(({ steered: _, ...item }) => item)
-    this.waitingSteers.clear()
-    if (moved.length) this.emit({ kind: "items.remove", ids: moved.map((item) => item.id) })
-    return moved
+    this.waitingSteers.returnToQueue()
   }
 
   /**
@@ -684,7 +668,7 @@ export class ClaudeSession implements AgentSession {
    */
   private askPermission: CanUseTool = (tool, input, options) =>
     new Promise((resolve) => {
-      const item = tool === ASK_USER_QUESTION ? questionItem(input, options.toolUseID) : permissionItem(tool, input, options)
+      const item = tool === ASK_USER_QUESTION ? questionItem(input, options.toolUseID) : permissionItem(tool, input, options, this.presenter.serverName)
       let request!: ClaudeRequest
       const onAbort = () => {
         this.requests.settle(request, { behavior: "deny", message: "The request was cancelled." })
@@ -708,12 +692,12 @@ export class ClaudeSession implements AgentSession {
  * Claude Code marks a tool call that a stop cut off as rejected by the user, as it marks one the user
  * declined, so only the stop tells them apart.
  */
-function stoppedEvent(event: ThreadEvent): ThreadEvent {
+function stoppedEvent(event: ThreadEvent, presenter: CometToolPresenter): ThreadEvent {
   if (event.kind !== "item") return event
   const item = event.item
   if (item.type === "result") return { ...event, item: { ...item, stopped: true } }
   if (item.type === "compaction" && item.status === "failed") return { ...event, item: { type: "compaction", id: item.id, status: "stopped" } }
-  if (item.type === "tool" && item.result?.isError) return { ...event, item: toolStep({ ...item, result: { ...item.result, stopped: true } }) }
+  if (item.type === "tool" && item.result?.isError) return { ...event, item: toolStep({ ...item, result: { ...item.result, stopped: true } }, presenter) }
   return event
 }
 
@@ -734,10 +718,10 @@ function echoedUuids(message: SDKMessage): readonly string[] {
  * the session without Comet's tools, so neither stops the first message. With no timeout set, Claude Code ends
  * a call after 60 seconds.
  */
-async function connectTools(running: Query, tools: ToolServer) {
+async function connectTools(running: Query, tools: McpEndpoint) {
   try {
     await running.initializationResult()
-    await running.setMcpServers({ [SERVER_NAME]: { type: "http", url: tools.url, headers: { Authorization: tools.authorization }, timeout: TOOL_TIMEOUT_MS } })
+    await running.setMcpServers({ [tools.name]: { type: "http", url: tools.url, headers: { Authorization: tools.authorization }, timeout: tools.timeoutMs } })
   } catch {
     // Either way the first message goes on, as said above.
   }

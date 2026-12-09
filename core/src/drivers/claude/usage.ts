@@ -1,6 +1,7 @@
 import type { SDKControlGetUsageResponse, SDKRateLimitInfo } from "@anthropic-ai/claude-agent-sdk"
 import type { PlanUsage, UsageWindow } from "@comet/protocol"
 import { homedir } from "node:os"
+import { clampPercent, makePlanUsage, resetIsoFromSeconds, UsagePoller } from "../../engine/usage"
 import { probe } from "./probe"
 
 /** Plan usage is probed at most this often. Sessions' rate-limit events keep it current in between. */
@@ -23,23 +24,28 @@ type RateLimits = NonNullable<SDKControlGetUsageResponse["rate_limits"]>
 /** The account's plan usage. It reads the same from any folder, so it is read from the home folder. */
 export class Usage {
   private usage?: PlanUsage
-  private probedAt = 0
+  private readonly poller: UsagePoller<PlanUsage | undefined>
 
-  constructor(private readonly publish: (usage: PlanUsage | undefined) => void) {}
+  constructor(private readonly publish: (usage: PlanUsage | undefined) => void) {
+    this.poller = new UsagePoller(
+      async () => (await probeUsage(homedir())) ?? this.usage,
+      (usage) => {
+        this.usage = usage
+        this.publish(usage)
+      },
+      PROBE_INTERVAL_MS,
+    )
+  }
 
   /** Probes again unless a probe ran in the last minute, then reports the reading. */
   async refresh() {
-    if (Date.now() - this.probedAt >= PROBE_INTERVAL_MS) {
-      this.probedAt = Date.now()
-      this.usage = (await probeUsage(homedir())) ?? this.usage
-    }
-    this.publish(this.usage)
+    await this.poller.refresh()
   }
 
   /** Takes a rate-limit event, which a session receives during a turn. */
   rateLimit(info: SDKRateLimitInfo) {
     this.usage = applyRateLimit(this.usage, info)
-    this.publish(this.usage)
+    this.poller.set(this.usage)
   }
 }
 
@@ -63,7 +69,7 @@ export function usageFromResponse(response: Pick<SDKControlGetUsageResponse, "ra
     typeof window.utilization === "number" ? [usageWindow(modelWindowId(window.display_name), `This week · ${window.display_name}`, window.utilization, window.resets_at)] : [],
   )
   const extra = extraUsagePercent(limits.extra_usage)
-  return planUsage([...plan, ...models, ...(extra === undefined ? [] : [{ ...EXTRA_USAGE, percent: clamp(extra) }])])
+  return makePlanUsage([...plan, ...models, ...(extra === undefined ? [] : [{ ...EXTRA_USAGE, percent: clampPercent(extra) }])])
 }
 
 /** Updates a reading from a rate-limit event. Its utilization is 0–1. Other limit types are not shown. */
@@ -71,12 +77,12 @@ export function applyRateLimit(current: PlanUsage | undefined, info: SDKRateLimi
   const windows = current?.windows ?? []
   const shown = info.rateLimitType === OVERAGE_INCLUDED ? windows.find((window) => window.id.startsWith(MODEL_WINDOW)) : WINDOWS.find((window) => window.id === info.rateLimitType)
   if (!shown || typeof info.utilization !== "number") return current
-  const window = usageWindow(shown.id, shown.label, info.utilization * 100, info.resetsAt ? new Date(info.resetsAt * 1000).toISOString() : undefined)
-  if (windows.some((found) => found.id === window.id)) return planUsage(windows.map((found) => (found.id === window.id ? window : found)))
-  return planUsage([...windows, window].sort((a, b) => rank(a.id) - rank(b.id)))
+  const window = usageWindow(shown.id, shown.label, info.utilization * 100, resetIsoFromSeconds(info.resetsAt))
+  if (windows.some((found) => found.id === window.id)) return makePlanUsage(windows.map((found) => (found.id === window.id ? window : found)))
+  return makePlanUsage([...windows, window].sort((a, b) => rank(a.id) - rank(b.id)))
 }
 
-const usageWindow = (id: string, label: string, percent: number, resetsAt?: string | null): UsageWindow => ({ id, label, percent: clamp(percent), ...(resetsAt ? { resetsAt } : {}) })
+const usageWindow = (id: string, label: string, percent: number, resetsAt?: string | null): UsageWindow => ({ id, label, percent: clampPercent(percent), ...(resetsAt ? { resetsAt } : {}) })
 
 const modelWindowId = (model: string) => `${MODEL_WINDOW}${model.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`
 
@@ -94,8 +100,3 @@ function extraUsagePercent(extra: RateLimits["extra_usage"]): number | undefined
   if (typeof used === "number" && typeof limit === "number" && used >= 0 && limit > 0) return (used / limit) * 100
   return typeof extra.utilization === "number" ? extra.utilization : undefined
 }
-
-/** Usage with no window has nothing to show. */
-const planUsage = (windows: UsageWindow[]): PlanUsage | undefined => (windows.length ? { windows: windows as [UsageWindow, ...UsageWindow[]] } : undefined)
-
-const clamp = (percent: number) => Math.min(100, Math.max(0, percent))

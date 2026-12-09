@@ -1,5 +1,7 @@
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
-import type { Subagent, ThreadEvent, ThreadItem } from "@comet/protocol"
+import type { ThreadEvent, ThreadItem } from "@comet/protocol"
+import { NULL_PRESENTER, type CometToolPresenter } from "../../engine/driver"
+import { SubagentTracker } from "../../engine/subagents"
 import { ThreadMapper } from "./thread"
 
 /** Claude Code's task type for a subagent. Its other tasks, such as background shells, are not agents. */
@@ -13,33 +15,40 @@ const FORKED_SKILL = "forked-command-"
  * `runId` is Claude Code's id for the subagent's latest run. A resumed subagent gets a new one. `call` is the tool call
  * that started that run, which a forked skill has none of. `nested` marks a subagent that another subagent started.
  */
-type Tracked = { subagent: Subagent; runId?: string; call?: string; nested: boolean; mapper: ThreadMapper; items: Map<string, ThreadItem> }
+type TaskMeta = { runId?: string; call?: string; nested: boolean; mapper: ThreadMapper }
 
 /**
  * The subagents a session's turns start. Claude Code reports each one as a task, and forwards its
- * messages tagged with the tool call that started or resumed it. Both become one Subagent, which this sends whole
- * on each change. The thread itself never shows a subagent's steps.
+ * messages tagged with the tool call that started or resumed it. Both become one Subagent via Engine's SubagentTracker.
  */
 export class Subagents {
-  private readonly byTask = new Map<string, Tracked>()
+  private readonly tracker: SubagentTracker
+  private readonly meta = new Map<string, TaskMeta>()
   private readonly taskByTool = new Map<string, string>()
 
   constructor(
     private readonly dir: string,
-    private readonly emit: (event: ThreadEvent) => void,
-  ) {}
+    emit: (event: ThreadEvent) => void,
+    private readonly presenter: CometToolPresenter = NULL_PRESENTER,
+  ) {
+    this.tracker = new SubagentTracker(emit)
+  }
 
   handle(message: SDKMessage, now = Date.now()) {
     if (message.type === "system") return this.handleTask(message, now)
     if ((message.type === "assistant" || message.type === "user") && message.parent_tool_use_id) {
-      const tracked = this.byTask.get(this.taskByTool.get(message.parent_tool_use_id) ?? "")
-      if (!tracked) return
+      const taskId = this.taskByTool.get(message.parent_tool_use_id)
+      const tracked = taskId ? this.meta.get(taskId) : undefined
+      if (!taskId || !tracked) return
+      const added: ThreadItem[] = []
+      const removed: string[] = []
       // The subagent's own mapper reads its messages as a thread of their own.
       for (const event of tracked.mapper.map({ ...message, parent_tool_use_id: null } as SDKMessage, now)) {
-        if (event.kind === "item") tracked.items.set(event.item.id, event.item)
-        if (event.kind === "items.remove") for (const id of event.ids) tracked.items.delete(id)
+        if (event.kind === "item") added.push(event.item)
+        if (event.kind === "items.remove") removed.push(...event.ids)
       }
-      this.update(tracked, { items: [...tracked.items.values()] })
+      if (removed.length) this.tracker.removeItems(taskId, removed)
+      if (added.length) this.tracker.addItems(taskId, added)
     }
   }
 
@@ -50,45 +59,54 @@ export class Subagents {
       if (!isSubagentTask(message.task_type) || (message.ambient && !forked)) return
       const tool = message.tool_use_id ?? forked
       if (tool) this.taskByTool.set(tool, message.task_id)
-      const known = this.byTask.get(message.task_id)
-      const run = {
-        description: message.description,
-        ...(message.subagent_type ? { type: message.subagent_type } : {}),
-        status: "running",
-        background: !!message.is_backgrounded,
-      } as const
+      const known = this.meta.get(message.task_id)
       // Claude Code resumes a subagent with a new task_started under the same task id, from a new tool call.
       // The subagent keeps its steps, its prompt, its start and its last summary, and runs again.
       if (known) {
         known.runId = message.run_id
         known.call = message.tool_use_id
-        const { endedAt: _, ...open } = known.subagent
-        known.subagent = open
-        return this.update(known, run)
+        this.tracker.reopen(message.task_id, {
+          description: message.description,
+          ...(message.subagent_type ? { type: message.subagent_type } : {}),
+          background: !!message.is_backgrounded,
+        })
+        return
       }
-      const subagent: Subagent = { id: message.task_id, ...run, startedAt: now, ...(message.prompt ? { prompt: message.prompt } : {}), toolUses: 0, items: [] }
       const nested = (message.spawn_depth ?? 1) > 1
-      this.byTask.set(message.task_id, { subagent, runId: message.run_id, call: message.tool_use_id, nested, mapper: new ThreadMapper(this.dir), items: new Map() })
-      return this.emit({ kind: "subagent", subagent })
+      this.meta.set(message.task_id, { runId: message.run_id, call: message.tool_use_id, nested, mapper: new ThreadMapper(this.dir, this.presenter) })
+      this.tracker.open(message.task_id, {
+        description: message.description,
+        ...(message.subagent_type ? { type: message.subagent_type } : {}),
+        background: !!message.is_backgrounded,
+        startedAt: now,
+        ...(message.prompt ? { prompt: message.prompt } : {}),
+      })
+      return
     }
-    const tracked = "task_id" in message ? this.byTask.get(message.task_id as string) : undefined
+    const tracked = "task_id" in message ? this.meta.get(message.task_id as string) : undefined
     if (!tracked || isLate(tracked, message)) return
     if (message.subtype === "task_progress") {
-      return this.update(tracked, { toolUses: message.usage.tool_uses, ...(message.summary ? { summary: message.summary } : {}) })
+      return this.tracker.update(message.task_id, { toolUses: message.usage.tool_uses, ...(message.summary ? { summary: message.summary } : {}) })
     }
     if (message.subtype === "task_updated") {
       const status = message.patch.status
       const ended = status === "completed" || status === "failed" || status === "killed"
-      return this.update(tracked, {
-        ...(ended ? { status: status === "killed" ? "stopped" : status, endedAt: message.patch.end_time ?? now } : {}),
+      const patch = {
         ...(message.patch.description ? { description: message.patch.description } : {}),
         ...(message.patch.is_backgrounded !== undefined ? { background: message.patch.is_backgrounded } : {}),
-      })
+      }
+      if (status === "running") return this.tracker.reopen(message.task_id, patch)
+      if (ended) {
+        return this.tracker.update(message.task_id, {
+          status: status === "killed" ? "stopped" : status,
+          endedAt: message.patch.end_time ?? now,
+          ...patch,
+        })
+      }
+      return this.tracker.update(message.task_id, patch)
     }
     if (message.subtype === "task_notification") {
-      return this.update(tracked, {
-        status: message.status,
-        endedAt: tracked.subagent.endedAt ?? now,
+      return this.tracker.end(message.task_id, message.status, now, {
         ...(message.summary ? { summary: message.summary } : {}),
         ...(message.usage ? { toolUses: message.usage.tool_uses } : {}),
       })
@@ -97,7 +115,7 @@ export class Subagents {
 
   /** Whether a subagent still runs, such as one in the background after its turn ended. */
   get running() {
-    return [...this.byTask.values()].some((tracked) => tracked.subagent.status === "running")
+    return this.tracker.running
   }
 
   /**
@@ -105,7 +123,10 @@ export class Subagents {
    * a steer back until it ends, unless Claude Code moves it to the background. A nested one blocks its parent, not the turn.
    */
   get foregroundCalls() {
-    return [...this.byTask.values()].flatMap(({ subagent, call, nested }) => (subagent.status === "running" && !subagent.background && !nested && call ? [call] : []))
+    return [...this.meta.entries()].flatMap(([id, { call, nested }]) => {
+      const subagent = this.tracker.get(id)
+      return subagent?.status === "running" && !subagent.background && !nested && call ? [call] : []
+    })
   }
 
   /**
@@ -113,16 +134,9 @@ export class Subagents {
    * end with it and never report it. The next process starts subagents of its own.
    */
   stopRunning(now = Date.now()) {
-    for (const tracked of this.byTask.values()) {
-      if (tracked.subagent.status === "running") this.update(tracked, { status: "stopped", endedAt: now })
-    }
-    this.byTask.clear()
+    this.tracker.stopRunning(now)
+    this.meta.clear()
     this.taskByTool.clear()
-  }
-
-  private update(tracked: Tracked, change: Partial<Subagent>) {
-    tracked.subagent = { ...tracked.subagent, ...change }
-    this.emit({ kind: "subagent", subagent: tracked.subagent })
   }
 }
 
@@ -140,7 +154,7 @@ function forkedSkillTool(message: Extract<SDKMessage, { type: "system"; subtype:
  * Whether a task frame comes from a run before the latest. Claude Code's run ids of one task sort in the
  * order the runs opened. So a late end of the first run does not end the resumed one.
  */
-function isLate(tracked: Tracked, message: object) {
+function isLate(tracked: TaskMeta, message: object) {
   const runId = "run_id" in message ? (message.run_id as string | undefined) : undefined
   return !!runId && !!tracked.runId && runId < tracked.runId
 }

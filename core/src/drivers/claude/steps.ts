@@ -1,14 +1,13 @@
 import type { Step, StepKind } from "@comet/protocol"
-import { SERVER_NAME } from "../../tools/mcp"
-import { cometToolLabel } from "../../tools/rows"
+import { NULL_PRESENTER, type CometToolPresenter } from "../../engine/driver"
 import { commandLabel, editStep, type FileChange, PLAN_UPDATED, tool, type BareStep } from "../../engine/steps"
 import { ASK_USER_QUESTION, EXIT_PLAN_MODE } from "./requests"
 
 type Tool = Extract<Step, { type: "tool" }>
 type BareTool = Extract<BareStep, { type: "tool" }>
 
-/** How Claude Code names a tool of Comet's own MCP server, such as `mcp__comet__delegate`. */
-export const COMET_TOOL = `mcp__${SERVER_NAME}__`
+/** Prefix Claude Code uses for an MCP server's tools, such as `mcp__comet__delegate`. */
+export const cometToolPrefix = (serverName = "comet") => `mcp__${serverName}__`
 
 /** The change each of Claude Code's tools that change a file makes. */
 const CHANGE_BY_TOOL: Record<string, FileChange> = {
@@ -31,7 +30,7 @@ const KIND_BY_TOOL: Record<string, StepKind> = {
 }
 
 /** A call of one of Claude Code's tools in a few words, after T3 Code: "Ran npm test", "Read core/src/main.ts". */
-function label(step: BareTool): string {
+function label(step: BareTool, presenter: CometToolPresenter): string {
   const target = step.file ?? step.summary
   switch (step.name) {
     case "Bash":
@@ -60,21 +59,24 @@ function label(step: BareTool): string {
     case "Agent":
       return `Started an agent: ${target}`
     default: {
-      const comet = cometTool(step.name)
-      return comet ? cometToolLabel(comet, step.summary, !!step.result) : `${step.name} ${target}`.trim()
+      const comet = cometTool(step.name, presenter.serverName)
+      return comet ? presenter.label(comet, step.summary, !!step.result) : `${step.name} ${target}`.trim()
     }
   }
 }
 
-/** The tool of Comet's that a tool name stands for, or undefined for any other tool. */
-export const cometTool = (name: string) => (name.startsWith(COMET_TOOL) ? name.slice(COMET_TOOL.length) : undefined)
+/** The tool of `serverName`'s MCP server that a tool name stands for, or undefined for any other tool. */
+export const cometTool = (name: string, serverName = "comet") => {
+  const prefix = cometToolPrefix(serverName)
+  return name.startsWith(prefix) ? name.slice(prefix.length) : undefined
+}
 
 /**
  * A call of one of Claude Code's tools as a step, with its kind and label. A proposed plan shows the plan,
  * which its summary holds, in place of Claude Code's answer to it, so the user can read it again.
  */
-export function toolStep(found: BareTool): Tool {
+export function toolStep(found: BareTool, presenter: CometToolPresenter = NULL_PRESENTER): Tool {
   const step = found.name === EXIT_PLAN_MODE && found.result ? { ...found, result: { ...found.result, output: found.summary } } : found
   const change = Object.hasOwn(CHANGE_BY_TOOL, step.name) ? CHANGE_BY_TOOL[step.name]! : undefined
-  return change ? editStep(step, change, step.file ?? step.summary) : tool(step, KIND_BY_TOOL[step.name] ?? "other", label(step))
+  return change ? editStep(step, change, step.file ?? step.summary) : tool(step, KIND_BY_TOOL[step.name] ?? "other", label(step, presenter))
 }

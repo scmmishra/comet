@@ -2,7 +2,6 @@ import { expect, jest, test } from "bun:test"
 import type { CanUseTool, McpSetServersResult, Options, Query, SDKMessage, SDKUserMessage, SessionCronSummary } from "@anthropic-ai/claude-agent-sdk"
 import type { RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
 import type { SessionOptions } from "../../engine/driver"
-import { AUTO_APPROVED_COMET_TOOLS } from "../../tools/rows"
 import { until } from "../../test-support"
 import { mcpOptions } from "./probe"
 import { startTask } from "../../engine/tasks"
@@ -214,7 +213,8 @@ test("asks Claude Code for output that follows a schema, and puts it on the turn
 })
 
 test("connects Claude Code to Comet's tools, with time for a handed-off task, before it reads the first message", async () => {
-  const tools = { name: "comet", url: "http://127.0.0.1:4000/mcp", authorization: "Bearer t", timeoutMs: 3_900_000, autoApprovedTools: [...AUTO_APPROVED_COMET_TOOLS], instructions: "Hand work to other agents." }
+  const autoApprovedTools = ["list_agents", "delegate", "show", "move_to_worktree", "open_file", "open_diff", "mcp_search", "mcp_describe", "load_skill"]
+  const tools = { name: "comet", url: "http://127.0.0.1:4000/mcp", authorization: "Bearer t", timeoutMs: 3_900_000, autoApprovedTools, instructions: "Hand work to other agents." }
   const running = await started(setup(undefined, undefined, { tools }))
   // Strict Comet MCP Gateway leaves native MCPs suppressed on launch and passes Comet's token over stdin, off argv.
   expect(running.options.mcpServers).toEqual(mcpOptions({}).mcpServers)
@@ -231,7 +231,7 @@ test("connects Claude Code to Comet's tools, with time for a handed-off task, be
   expect(read).toBe(false)
   running.mcpReply.resolve({ added: ["comet"], removed: [], errors: {} })
   expect(await first).toHaveLength(1)
-  const expectedAllowed = [...AUTO_APPROVED_COMET_TOOLS].map((name) => `mcp__comet__${name}`)
+  const expectedAllowed = autoApprovedTools.map((name) => `mcp__comet__${name}`)
   expect(running.options.allowedTools).toEqual(expectedAllowed)
   expect(running.options.allowedTools).not.toContain("mcp__comet__mcp_call")
   expect(running.options.allowedTools).not.toContain("mcp__comet__mcp_read_resource")

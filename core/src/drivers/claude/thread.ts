@@ -1,8 +1,7 @@
 import type { SDKAPIRetryMessage, SDKAssistantMessage, SDKMessage, SDKMessageOrigin, SDKPartialAssistantMessage, SDKResultMessage, SessionMessage } from "@anthropic-ai/claude-agent-sdk"
 import { IMAGE_TYPES, type ImageAttachment, type TextEdit, type ThreadEvent, type ThreadItem } from "@comet/protocol"
+import { NULL_PRESENTER, type CometToolPresenter } from "../../engine/driver"
 import { cutOutput, planText, relativeTo, thought, unfinishedResult } from "../../engine/steps"
-import { cometToolSummary } from "../../tools/rows"
-import { visualItem } from "../../visuals/show"
 import { textStart } from "../../text"
 import { errorItem, resultId, selfStartedItem } from "../../engine/turn-items"
 import { modelLabel } from "./models"
@@ -112,7 +111,10 @@ export class ThreadMapper {
   /** Set when Claude Code could not authenticate, until the turn's result says it failed. */
   private signedOut = false
 
-  constructor(private readonly dir: string) {}
+  constructor(
+    private readonly dir: string,
+    private readonly presenter: CometToolPresenter = NULL_PRESENTER,
+  ) {}
 
   /**
    * `at` stamps finished text: now for a live message, its own time for a stored one. `idle` says that no
@@ -303,10 +305,10 @@ export class ThreadMapper {
       }
       if (block.type === "tool_use") {
         // A visual draws in place of its call, and its result adds nothing to it.
-        const comet = cometTool(block.name)
-        const visual = comet && visualItem(block.id, comet, block.input)
+        const comet = cometTool(block.name, this.presenter.serverName)
+        const visual = comet && this.presenter.visual(block.id, comet, block.input)
         if (visual) return [visual]
-        const tool = toolItem(this.dir, block.id, block.name, block.input as Record<string, unknown>)
+        const tool = toolItem(this.dir, block.id, block.name, block.input as Record<string, unknown>, this.presenter)
         this.tools.set(tool.id, tool)
         if (isPlanTool(block.name)) this.planInputs.set(tool.id, block.input as Record<string, unknown>)
         return [tool]
@@ -333,15 +335,15 @@ export class ThreadMapper {
       const plan = input && this.plan.after(tool.name, input, { text, isError, ...(results.length === 1 ? { structured } : {}) })
       if (plan) {
         const { summary, output } = planText(plan)
-        return [toolStep({ ...tool, summary, result: { output, isError } })]
+        return [toolStep({ ...tool, summary, result: { output, isError } }, this.presenter)]
       }
-      return [toolStep({ ...tool, result: { output: cutOutput(text), isError } })]
+      return [toolStep({ ...tool, result: { output: cutOutput(text), isError } }, this.presenter)]
     })
   }
 
   /** Ends each tool call that has no result yet, for a turn that ended without them. */
   settleOpen(end: "failed" | "stopped"): ThreadItem[] {
-    const settled = [...this.tools.values()].map((tool) => toolStep({ ...tool, result: unfinishedResult(end) }))
+    const settled = [...this.tools.values()].map((tool) => toolStep({ ...tool, result: unfinishedResult(end) }, this.presenter))
     this.tools.clear()
     this.planInputs.clear()
     return settled
@@ -426,18 +428,24 @@ const item = (found: ThreadItem): ThreadEvent => ({ kind: "item", item: found })
 export const ownedBySubagent = (message: SDKMessage) => (message as { owned_by_subagent?: unknown }).owned_by_subagent === true
 
 /** A tool call as the thread draws it. A call that edits a file carries the file and its edits, and a proposed plan carries the plan as its summary. */
-export function toolItem(dir: string, id: string, name: string, input: Record<string, unknown>): ToolItem {
+export function toolItem(
+  dir: string,
+  id: string,
+  name: string,
+  input: Record<string, unknown>,
+  presenter: CometToolPresenter = NULL_PRESENTER,
+): ToolItem {
   const edits = toolEdits(name, input)
   const field = SUMMARY_FIELDS.find((found) => typeof input[found] === "string")
-  const comet = cometTool(name)
-  const summary = (comet && cometToolSummary(comet, input)) ?? proposedPlan(name, input) ?? (field ? relativeTo(dir, String(input[field])) : JSON.stringify(input))
+  const comet = cometTool(name, presenter.serverName)
+  const summary = (comet && presenter.summary(comet, input)) ?? proposedPlan(name, input) ?? (field ? relativeTo(dir, String(input[field])) : JSON.stringify(input))
   return toolStep({
     type: "tool",
     id,
     name,
     summary,
     ...(edits ? { file: relativeTo(dir, String(input.file_path ?? "")), edits } : {}),
-  })
+  }, presenter)
 }
 
 /** The edits of an Edit, MultiEdit or Write call, as Claude Code names their inputs. Other tools make none. */

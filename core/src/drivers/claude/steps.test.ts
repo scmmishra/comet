@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test"
+import { cometToolPresenter } from "../../engine/comet-items"
 import { toolStep } from "./steps"
 
 const label = (name: string, summary: string, extra: { file?: string; result?: { output: string; isError: boolean; stopped?: boolean } } = { result: { output: "", isError: false } }) =>
-  toolStep({ type: "tool", id: `${name}:${summary}`, name, summary, ...extra }).label
+  toolStep({ type: "tool", id: `${name}:${summary}`, name, summary, ...extra }, cometToolPresenter).label
 
 test("labels each of Claude Code's tools by what it did", () => {
   expect(label("Read", "core/src/main.ts")).toBe("Read core/src/main.ts")
