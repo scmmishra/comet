@@ -6,6 +6,9 @@ import { ThreadMapper } from "./thread"
 const AGENT_TASK = "local_agent"
 export const isSubagentTask = (taskType: string | undefined) => taskType === AGENT_TASK
 
+/** How Claude Code tags the messages of a `context: fork` skill's subagent, after the skill's name, after T3 Code. */
+const FORKED_SKILL = "forked-command-"
+
 /** `runId` is Claude Code's id for the subagent's latest run. A resumed subagent gets a new one. */
 type Tracked = { subagent: Subagent; runId?: string; mapper: ThreadMapper; items: Map<string, ThreadItem> }
 
@@ -39,8 +42,11 @@ export class Subagents {
 
   private handleTask(message: Extract<SDKMessage, { type: "system" }>, now: number) {
     if (message.subtype === "task_started") {
-      if (!isSubagentTask(message.task_type) || message.ambient) return
-      if (message.tool_use_id) this.taskByTool.set(message.tool_use_id, message.task_id)
+      const forked = forkedSkillTool(message)
+      // Claude Code marks a forked skill as housekeeping, but it does the work the user asked the skill for.
+      if (!isSubagentTask(message.task_type) || (message.ambient && !forked)) return
+      const tool = message.tool_use_id ?? forked
+      if (tool) this.taskByTool.set(tool, message.task_id)
       const known = this.byTask.get(message.task_id)
       const run = {
         description: message.description,
@@ -105,6 +111,16 @@ export class Subagents {
     tracked.subagent = { ...tracked.subagent, ...change }
     this.emit({ kind: "subagent", subagent: tracked.subagent })
   }
+}
+
+/**
+ * The tool call id a `context: fork` skill's messages carry, after T3 Code. Its task names no tool call, and
+ * is described by the skill's command, such as `/review`. A skill a subagent forks belongs to that subagent.
+ */
+function forkedSkillTool(message: Extract<SDKMessage, { type: "system"; subtype: "task_started" }>): string | undefined {
+  const skill = message.description.trim()
+  const forked = !message.tool_use_id && isSubagentTask(message.task_type) && (message.spawn_depth ?? 1) <= 1 && skill.length > 1 && skill.startsWith("/")
+  return forked ? `${FORKED_SKILL}${skill.slice(1)}` : undefined
 }
 
 /**

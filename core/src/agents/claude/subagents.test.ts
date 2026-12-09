@@ -147,3 +147,27 @@ test("a resumed subagent keeps its steps and summary, and its new tool call reac
   expect(last()).toMatchObject({ status: "completed", endedAt: 5200, summary: "BETA" })
   expect(events.filter((event) => event.kind === "subagent").every((event) => (event as { subagent: Subagent }).subagent.id === "t1")).toBe(true)
 })
+
+test("shows a forked skill as a subagent with its steps, though its frames name no tool call and come after its end", () => {
+  const events: ThreadEvent[] = []
+  const subagents = new Subagents(DIR, (event) => events.push(event))
+  const last = () => (events.findLast((event) => event.kind === "subagent") as { subagent: Subagent }).subagent
+  // Frames in the order Claude Code 2.1.332 sends them for a `context: fork` skill, after T3 Code's recording.
+  const fork = "forked-command-fork-probe"
+  subagents.handle({ type: "system", subtype: "task_started", task_id: "t1", description: "/fork-probe", prompt: "go", subagent_type: "general-purpose", task_type: "local_agent", skip_transcript: true, ambient: true } as never, 1)
+  expect(last()).toMatchObject({ id: "t1", description: "/fork-probe", status: "running" })
+  subagents.handle({ type: "system", subtype: "task_notification", task_id: "t1", status: "completed", summary: "/fork-probe", output_file: "" } as never, 2)
+  subagents.handle({ type: "user", uuid: "u1", parent_tool_use_id: fork, message: { role: "user", content: [{ type: "text", text: "go" }] } } as never, 3)
+  subagents.handle({ type: "assistant", uuid: "a1", parent_tool_use_id: fork, message: { content: [{ type: "tool_use", id: "x1", name: "Bash", input: { command: "cat hello.txt" } }] } } as never, 4)
+  subagents.handle({ type: "user", uuid: "u2", parent_tool_use_id: fork, message: { content: [{ type: "tool_result", tool_use_id: "x1", content: "greetings" }] } } as never, 5)
+  expect(last()).toMatchObject({ status: "completed", items: [{ id: "x1", label: "Ran cat", result: { output: "greetings" } }] })
+})
+
+test("leaves out an ambient task that is not a forked skill", () => {
+  const events: ThreadEvent[] = []
+  const subagents = new Subagents(DIR, (event) => events.push(event))
+  subagents.handle({ type: "system", subtype: "task_started", task_id: "t1", tool_use_id: "call1", description: "Watch the logs", task_type: "local_agent", ambient: true } as never, 1)
+  // A skill a subagent forks belongs to that subagent, after T3 Code.
+  subagents.handle({ type: "system", subtype: "task_started", task_id: "t2", description: "/fork-probe", task_type: "local_agent", spawn_depth: 2, ambient: true } as never, 1)
+  expect(events).toEqual([])
+})
