@@ -21,8 +21,8 @@ export class TerminalFlow {
 
   constructor(private readonly tty: Tty) {}
 
-  came(data: string) {
-    this.waiting += Buffer.byteLength(data)
+  came(data: Uint8Array | string) {
+    this.waiting += typeof data === "string" ? Buffer.byteLength(data) : data.byteLength
     if (this.waiting <= LIMIT) return
     // Again for all that comes after a stop: the kernel starts the output of a terminal that hears Ctrl+C.
     this.stopped = true

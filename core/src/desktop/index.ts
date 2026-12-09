@@ -12,6 +12,7 @@ type WindowHooks = StoreHooks &
   SessionHooks &
   TabHooks & {
     readonly loopStore?: LoopStore
+    readonly broadcastBinary?: (data: Uint8Array) => void
   }
 
 export type Window = ReturnType<typeof openDesktop>
@@ -26,7 +27,7 @@ export function openDesktop(hooks: WindowHooks) {
   const transcripts = new Transcripts(store, hooks.agents, turns, hooks.broadcast, loopStore)
   const sessions = new Sessions(store, new Queue(store, loopStore), turns, transcripts, hooks, loopStore)
   const threads = new Threads(store, sessions, turns, transcripts, hooks, loopStore)
-  const terminals = new WindowTerminals(store, hooks.broadcast)
+  const terminals = new WindowTerminals(store, hooks.broadcast, hooks.broadcastBinary)
   const tabs = new Tabs(store, sessions, turns, transcripts, terminals, hooks)
   return {
     store,
@@ -34,8 +35,10 @@ export function openDesktop(hooks: WindowHooks) {
     sessions,
     threads,
     tabs,
+    terminals,
     handlers: { ...tabs.handlers, ...sessions.handlers, ...threads.handlers, ...turns.handlers, ...terminals.handlers },
     stop() {
+      tabs.close()
       sessions.closeAll()
       terminals.closeAll()
       store.flush()

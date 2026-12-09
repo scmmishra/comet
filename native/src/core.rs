@@ -2,6 +2,7 @@
 //! for every tab of the window.
 
 mod link;
+mod pty_frame;
 
 use crate::protocol::{ClientMessage, CoreMessage, CoreReady};
 use link::{Inbox, Outbox};
@@ -54,6 +55,7 @@ fn setup_for(exe: &Path, bun: Option<std::ffi::OsString>) -> Setup {
 pub enum Event {
     Ready,
     Message(CoreMessage),
+    Batch(Vec<CoreMessage>),
     Failed(String),
 }
 
@@ -89,11 +91,27 @@ impl Core {
         self.outgoing.send(data);
     }
 
+    pub fn send_terminal_input(&self, id: &str, data: &[u8]) {
+        self.outgoing.send_binary(pty_frame::encode_input(id, data));
+    }
+
+    pub fn send_terminal_taken(&self, id: &str, bytes: u32) {
+        self.outgoing.send_binary(pty_frame::encode_taken(id, bytes));
+    }
+
     /// What the app sent and the core has not taken, as JSON. Only for a core that never started.
     #[cfg(test)]
     pub fn sent(&self) -> Vec<serde_json::Value> {
         let queued = self.queued.lock().unwrap();
-        queued.as_ref().expect("the core never started").take().map(|data| serde_json::from_str(&data).unwrap()).collect()
+        queued
+            .as_ref()
+            .expect("the core never started")
+            .take()
+            .map(|outgoing| match outgoing {
+                link::Outgoing::Text(data) => serde_json::from_str(&data).unwrap(),
+                link::Outgoing::Binary(frame) => pty_frame::decode_client_for_test(&frame),
+            })
+            .collect()
     }
 
     /// Starts the core on a thread and reports each event through `on_event`, from that thread.
@@ -183,7 +201,13 @@ fn run(mut command: Command, process: &Mutex<Option<(Child, ChildStdin)>>, queue
     let ready = ready(stdout)?;
     let socket = link::connect(&ready).map_err(|e| format!("Could not connect to the core: {e}"))?;
     on_event(Event::Ready);
-    Err(link::run(socket, queued, &|message| on_event(Event::Message(message))))
+    Err(link::run(socket, queued, &|mut batch| {
+        if batch.len() == 1 {
+            on_event(Event::Message(batch.pop().unwrap()));
+        } else {
+            on_event(Event::Batch(batch));
+        }
+    }))
 }
 
 /// The command that starts the core. A Comet opened from another Comet's terminal inherits that core's environment.
@@ -277,6 +301,15 @@ mod tests {
         home
     }
 
+    fn messages_of(event: Event) -> Result<(bool, Vec<CoreMessage>), String> {
+        match event {
+            Event::Ready => Ok((true, Vec::new())),
+            Event::Message(message) => Ok((false, vec![message])),
+            Event::Batch(messages) => Ok((false, messages)),
+            Event::Failed(reason) => Err(reason),
+        }
+    }
+
     /// Runs one short turn with the Claude Code on this Mac, on the user's account. Run it by hand:
     /// `cargo test real_turn -- --ignored`.
     #[test]
@@ -290,19 +323,24 @@ mod tests {
         });
         core.send(&ClientMessage::SessionSend { tab_id: "a".into(), text: "Reply with the single word: pong".into(), images: vec![], follow_up: None, new_worktree: false });
         let deadline = Instant::now() + Duration::from_secs(120);
-        let (mut busy_seen, mut text, mut rows) = (false, String::new(), 0);
-        loop {
-            match receive.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the turn ends in time") {
-                Event::Failed(reason) => panic!("{reason}"),
-                Event::Message(CoreMessage::SessionRows { tab_id, .. } | CoreMessage::SessionRowsPatch { tab_id, .. }) if tab_id == "a" => rows += 1,
-                Event::Message(CoreMessage::SessionEvent { tab_id, event }) if tab_id == "a" => match event {
-                    crate::protocol::ThreadEvent::Status { busy: true } => busy_seen = true,
-                    crate::protocol::ThreadEvent::Status { busy: false } if busy_seen => break,
-                    crate::protocol::ThreadEvent::Item { item: crate::protocol::ThreadItem::Text { text: t, .. } } => text = t,
-                    crate::protocol::ThreadEvent::TextDelta { delta, .. } => text.push_str(&delta),
+        let (mut busy_seen, mut text, mut rows, mut done) = (false, String::new(), 0, false);
+        while !done {
+            let event = receive.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the turn ends in time");
+            for message in messages_of(event).unwrap_or_else(|reason| panic!("{reason}")).1 {
+                match message {
+                    CoreMessage::SessionRows { tab_id, .. } | CoreMessage::SessionRowsPatch { tab_id, .. } if tab_id == "a" => rows += 1,
+                    CoreMessage::SessionEvent { tab_id, event } if tab_id == "a" => match event {
+                        crate::protocol::ThreadEvent::Status { busy: true } => busy_seen = true,
+                        crate::protocol::ThreadEvent::Status { busy: false } if busy_seen => {
+                            done = true;
+                            break;
+                        }
+                        crate::protocol::ThreadEvent::Item { item: crate::protocol::ThreadItem::Text { text: t, .. } } => text = t,
+                        crate::protocol::ThreadEvent::TextDelta { delta, .. } => text.push_str(&delta),
+                        _ => {}
+                    },
                     _ => {}
-                },
-                _ => {}
+                }
             }
         }
         core.stop();
@@ -324,7 +362,7 @@ mod tests {
         let tab: crate::protocol::TabInfo = serde_json::from_value(serde_json::json!({ "id": "a", "title": "First", "project": project, "terminals": [{ "id": "term", "title": "Terminal" }], "agent": "claude", "model": "default", "permissionMode": "auto" })).unwrap();
         core.send(&ClientMessage::TabsSave { tabs: vec![tab], active: Some("a".into()) });
         core.send(&ClientMessage::TerminalOpen { id: "term".into(), cols: 60, rows: 10 });
-        core.send(&ClientMessage::TerminalInput { id: "term".into(), data: "echo comet-$((40+2))\r".into() });
+        core.send_terminal_input("term", b"echo comet-$((40+2))\r");
         let mut screen = crate::terminal::Screen::new(crate::terminal::Size { cols: 60, rows: 10 });
         let deadline = Instant::now() + Duration::from_secs(20);
         let shown = loop {
@@ -332,10 +370,14 @@ mod tests {
             if shown || Instant::now() > deadline {
                 break shown;
             }
-            if let Ok(Event::Message(CoreMessage::TerminalOutput { id, data })) = receive.recv_timeout(Duration::from_millis(200))
-                && id == "term"
-            {
-                screen.feed(data.as_bytes());
+            if let Ok(event) = receive.recv_timeout(Duration::from_millis(200)) {
+                for message in messages_of(event).unwrap_or_else(|reason| panic!("{reason}")).1 {
+                    match message {
+                        CoreMessage::TerminalBytes { id, data } if id == "term" => drop(screen.feed(&data)),
+                        CoreMessage::TerminalOutput { id, data } if id == "term" => drop(screen.feed(data.as_bytes())),
+                        _ => {}
+                    }
+                }
             }
         };
         core.stop();
@@ -360,11 +402,14 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(30);
         let (mut sidebar, mut nodes) = (None, 0);
         while (sidebar.is_none() || nodes == 0) && Instant::now() < deadline {
-            match receive.recv_timeout(Duration::from_millis(200)) {
-                Ok(Event::Message(CoreMessage::Layout { tab_id, layout })) if tab_id == "a" => sidebar = layout.sidebar,
-                Ok(Event::Message(CoreMessage::PluginOps { plugin, ops, .. })) if plugin == "support" => nodes += ops.len(),
-                Ok(Event::Failed(reason)) => panic!("{reason}"),
-                _ => {}
+            if let Ok(event) = receive.recv_timeout(Duration::from_millis(200)) {
+                for message in messages_of(event).unwrap_or_else(|reason| panic!("{reason}")).1 {
+                    match message {
+                        CoreMessage::Layout { tab_id, layout } if tab_id == "a" => sidebar = layout.sidebar,
+                        CoreMessage::PluginOps { plugin, ops, .. } if plugin == "support" => nodes += ops.len(),
+                        _ => {}
+                    }
+                }
             }
         }
         core.stop();
@@ -384,12 +429,14 @@ mod tests {
         let project = home.join("project").to_string_lossy().into_owned();
         core.send(&ClientMessage::SettingsUpdate { change: serde_json::json!({ "project": { "dir": project, "settings": { "name": "Web", "color": "blue" } }, "appearance": { "uiFont": "Inter" } }) });
         let deadline = Instant::now() + START_TIMEOUT;
-        let settings = loop {
-            match receive.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the core sends the new settings in time") {
-                Event::Failed(reason) => panic!("{reason}"),
-                Event::Message(CoreMessage::Settings { settings }) if settings.projects.contains_key(&project) => break settings,
-                Event::Message(CoreMessage::Error { message, detail, .. }) => panic!("{message}: {detail:?}"),
-                _ => {}
+        let settings = 'outer: loop {
+            let event = receive.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the core sends the new settings in time");
+            for message in messages_of(event).unwrap_or_else(|reason| panic!("{reason}")).1 {
+                match message {
+                    CoreMessage::Settings { settings } if settings.projects.contains_key(&project) => break 'outer settings,
+                    CoreMessage::Error { message, detail, .. } => panic!("{message}: {detail:?}"),
+                    _ => {}
+                }
             }
         };
         core.stop();
@@ -413,11 +460,12 @@ mod tests {
             let _ = send.send(event);
         });
         let deadline = Instant::now() + START_TIMEOUT;
-        let next = |wanted: &dyn Fn(CoreMessage) -> Option<Vec<crate::protocol::TabInfo>>| loop {
-            match receive.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the core answers in time") {
-                Event::Failed(reason) => panic!("{reason}"),
-                Event::Message(message) => if let Some(tabs) = wanted(message) { break tabs },
-                Event::Ready => {}
+        let next = |wanted: &dyn Fn(CoreMessage) -> Option<Vec<crate::protocol::TabInfo>>| 'wait: loop {
+            let event = receive.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the core answers in time");
+            for message in messages_of(event).unwrap_or_else(|reason| panic!("{reason}")).1 {
+                if let Some(tabs) = wanted(message) {
+                    break 'wait tabs;
+                }
             }
         };
         let older = next(&|m| match m { CoreMessage::Tabs { tabs, .. } => Some(tabs), _ => None });
@@ -448,12 +496,14 @@ mod tests {
         });
         let deadline = Instant::now() + START_TIMEOUT;
         let mut ready = false;
-        let tabs = loop {
-            match receive.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the core sends its tabs in time") {
-                Event::Ready => ready = true,
-                Event::Failed(reason) => panic!("{reason}"),
-                Event::Message(CoreMessage::Tabs { tabs, active }) => break (tabs, active),
-                Event::Message(_) => {}
+        let tabs = 'outer: loop {
+            let event = receive.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the core sends its tabs in time");
+            let (is_ready, messages) = messages_of(event).unwrap_or_else(|reason| panic!("{reason}"));
+            ready |= is_ready;
+            for message in messages {
+                if let CoreMessage::Tabs { tabs, active } = message {
+                    break 'outer (tabs, active);
+                }
             }
         };
         assert!(ready, "Ready comes before any message");

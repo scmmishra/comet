@@ -77,6 +77,14 @@ impl Tabs {
         *saved = (tabs.clone(), active.clone());
         Some(ClientMessage::TabsSave { tabs: tabs.clone(), active: active.clone() })
     }
+
+    /// Applies a tab field change the core already persisted, keeping `saved` in lockstep so no `tabs.save` bounces back.
+    fn take_from_core(&mut self, change: impl FnOnce(&mut Workspace)) {
+        change(&mut self.list);
+        if let Some(saved) = &mut self.saved {
+            *saved = (self.list.tabs.clone(), self.list.active.clone());
+        }
+    }
 }
 
 impl std::ops::Deref for Tabs {
@@ -143,42 +151,44 @@ impl Comet {
         match event {
             Event::Ready => self.status = CoreState::Ready,
             Event::Failed(reason) => self.status = CoreState::Failed(reason),
-            Event::Message(message) => return self.read(message),
+            Event::Message(message) => return self.apply_batch(vec![message], None).1,
+            Event::Batch(messages) => return self.apply_batch(messages, None).1,
         }
         Ok(())
     }
 
     /// Takes what the core said. False when nothing that shows changed, so no frame is drawn for it.
     pub fn receive_if(&mut self, event: Event, tx: &mut Tx) -> bool {
-        // Output comes far more often than anything else, and changes nothing but its terminal.
-        if let Event::Message(CoreMessage::TerminalOutput { id, data }) = &event {
-            return self.take_output(id, data, tx);
+        match event {
+            Event::Ready => {
+                self.status = CoreState::Ready;
+                true
+            }
+            Event::Failed(reason) => {
+                self.status = CoreState::Failed(reason);
+                true
+            }
+            Event::Message(message) => self.apply_batch(vec![message], Some(tx)).0,
+            Event::Batch(messages) => self.apply_batch(messages, Some(tx)).0,
         }
-        self.receive_in(event, tx);
-        true
     }
 
     /// Takes what the core said, as the event loop runs it, asking for a folder when one is needed.
+    #[cfg(test)]
     pub fn receive_in(&mut self, event: Event, tx: &mut Tx) {
-        let settings = matches!(event, Event::Message(CoreMessage::Settings { .. }));
-        let files = matches!(event, Event::Message(CoreMessage::FilesFound { .. }));
-        if self.receive(event).is_err() {
-            open_folder(tx);
-        }
-        if files {
-            self.pick_waiting_file(tx);
-        }
-        self.reveal_review_file(tx);
-        // Rune does nothing when the families or the scheme have not changed.
-        if settings {
-            let (sans, mono) = self.account.font_families();
-            tx.set_font_families(sans, mono);
-            tx.set_color_scheme(self.account.color_scheme());
-        }
+        let _ = self.receive_if(event, tx);
     }
 
     pub fn tell(&self, message: ClientMessage) {
         self.core.send(&message);
+    }
+
+    pub fn send_terminal_input(&self, id: &str, data: &[u8]) {
+        self.core.send_terminal_input(id, data);
+    }
+
+    pub fn send_terminal_taken(&self, id: &str, bytes: u32) {
+        self.core.send_terminal_taken(id, bytes);
     }
 
     pub fn next_req_id(&mut self) -> String {
@@ -246,8 +256,51 @@ impl Comet {
         self.core.sent()
     }
 
-    fn read(&mut self, message: CoreMessage) -> Result<(), NeedsFolder> {
+    fn apply_batch(&mut self, messages: Vec<CoreMessage>, mut tx: Option<&mut Tx>) -> (bool, Result<(), NeedsFolder>) {
+        let mut changed = false;
+        let mut needs_folder = Ok(());
+        let mut saw_non_terminal = false;
+        let mut saw_settings = false;
+        let mut saw_files = false;
+        for message in messages {
+            let is_terminal = matches!(message, CoreMessage::TerminalOutput { .. } | CoreMessage::TerminalBytes { .. });
+            saw_settings |= matches!(message, CoreMessage::Settings { .. });
+            saw_files |= matches!(message, CoreMessage::FilesFound { .. });
+            saw_non_terminal |= !is_terminal;
+            let (msg_changed, res) = self.apply_message(message, tx.as_deref_mut());
+            changed |= msg_changed;
+            if res.is_err() {
+                needs_folder = res;
+            }
+        }
+        // A message about a tab that just closed may still come, and makes it a thread again. Run once per batch.
+        if saw_non_terminal {
+            self.keep_threads();
+            self.settle();
+        }
+        if let Some(tx) = tx {
+            if needs_folder.is_err() {
+                open_folder(tx);
+            }
+            if saw_files {
+                self.pick_waiting_file(tx);
+            }
+            if saw_non_terminal {
+                self.reveal_review_file(tx);
+            }
+            // Rune does nothing when the families or the scheme have not changed.
+            if saw_settings {
+                let (sans, mono) = self.account.font_families();
+                tx.set_font_families(sans, mono);
+                tx.set_color_scheme(self.account.color_scheme());
+            }
+        }
+        (changed, needs_folder)
+    }
+
+    fn apply_message(&mut self, message: CoreMessage, tx: Option<&mut Tx>) -> (bool, Result<(), NeedsFolder>) {
         let mut result = Ok(());
+        let mut changed = true;
         match message {
             CoreMessage::Settings { settings } => self.account.take_settings(settings),
             CoreMessage::Agents { agents } => self.account.agents = agents,
@@ -256,9 +309,9 @@ impl Comet {
             CoreMessage::Widths { widths } => self.panes.restore(widths),
             CoreMessage::Tabs { tabs, active } => result = self.restore_tabs(tabs, active),
             CoreMessage::TabReopened { tab, index } => self.edit(|w| w.reopened(tab, index)),
-            CoreMessage::TabTitle { tab_id, title } => self.edit(|w| w.name_tab(&tab_id, &title)),
-            // The tab takes the mode as if the user had picked it. The core finds the session in it already.
-            CoreMessage::TabMode { tab_id, permission_mode } => self.edit(|w| w.change_tab(&tab_id, |t| t.permission_mode = permission_mode)),
+            CoreMessage::TabTitle { tab_id, title } => self.workspace.take_from_core(|w| w.name_tab(&tab_id, &title)),
+            // The core already persisted the mode change; keep `saved` synced so no `tabs.save` bounces back.
+            CoreMessage::TabMode { tab_id, permission_mode } => self.workspace.take_from_core(|w| w.change_tab(&tab_id, |t| t.permission_mode = permission_mode)),
             CoreMessage::ThreadSession { tab_id, session_id, agent } => {
                 if session_id.is_some() {
                     self.worktrees.settled(&tab_id);
@@ -271,13 +324,18 @@ impl Comet {
             }
             CoreMessage::ThreadForked { tab_id, agent, thread_id, title } => self.open_fork(&tab_id, &agent, &thread_id, &title),
             CoreMessage::ThreadRewound { tab_id, message_id } => self.rewound(&tab_id, &message_id),
-            CoreMessage::ThreadBranch { tab_id, branch } => self.threads.get_mut(&tab_id).branch = branch,
+            CoreMessage::ThreadBranch { tab_id, branch } => {
+                changed = self.workspace.active.as_deref() == Some(tab_id.as_str());
+                self.threads.get_mut(&tab_id).branch = branch;
+            }
             CoreMessage::SessionUnsent { tab_id, text, images, new_worktree } => self.unsent(&tab_id, text, images, new_worktree),
             CoreMessage::WorktreeWaitEnded { tab_id, again } => self.worktree_wait_ended(&tab_id, again),
             CoreMessage::WorktreeLosses { tab_id, losses, req_id } => self.worktree_checked_req(tab_id, losses, req_id),
             CoreMessage::WorktreeRemoved { tab_id } => result = self.close_tab(&tab_id),
             CoreMessage::TabMoved { tab_id, project } => self.tab_moved(&tab_id, project),
             CoreMessage::SessionHistory { tab_id, items, context, forked_from, rows } => {
+                let active = self.workspace.active.as_deref() == Some(tab_id.as_str());
+                let before_state = self.threads.get(&tab_id).and_then(crate::threads::Thread::state);
                 self.changing_field(&tab_id, |s| {
                     s.threads.history(&tab_id, items, context);
                     if let Some(rows) = rows {
@@ -285,10 +343,20 @@ impl Comet {
                     }
                 });
                 self.threads.get_mut(&tab_id).forked_from = forked_from;
+                let after_state = self.threads.get(&tab_id).and_then(crate::threads::Thread::state);
+                changed = active || before_state != after_state;
             }
-            CoreMessage::SessionRows { tab_id, rows } => self.threads.rows(&tab_id, rows),
-            CoreMessage::SessionRowsPatch { tab_id, from, rows } => self.threads.patch_rows(&tab_id, from, rows),
+            CoreMessage::SessionRows { tab_id, rows } => {
+                changed = self.workspace.active.as_deref() == Some(tab_id.as_str());
+                self.threads.rows(&tab_id, rows);
+            }
+            CoreMessage::SessionRowsPatch { tab_id, from, rows } => {
+                changed = self.workspace.active.as_deref() == Some(tab_id.as_str());
+                self.threads.patch_rows(&tab_id, from, rows);
+            }
             CoreMessage::SessionEvent { tab_id, event } => {
+                let active = self.workspace.active.as_deref() == Some(tab_id.as_str());
+                let before_state = self.threads.get(&tab_id).and_then(crate::threads::Thread::state);
                 if let crate::protocol::ThreadEvent::Item { item } = &event {
                     // A finished turn may have changed files, so the pane reads what it shows again.
                     if matches!(item, crate::protocol::ThreadItem::Result { .. }) {
@@ -298,9 +366,23 @@ impl Comet {
                 if let Some(tab) = self.workspace.tab(&tab_id) {
                     self.notifier.event(tab, self.threads.get(&tab_id), &event);
                 }
-                self.changing_field(&tab_id, |s| s.threads.apply(&tab_id, event));
+                let may_change_question = matches!(
+                    event,
+                    crate::protocol::ThreadEvent::Item { item: crate::protocol::ThreadItem::Question { .. } }
+                        | crate::protocol::ThreadEvent::ItemsRemove { .. }
+                );
+                if may_change_question {
+                    self.changing_field(&tab_id, |s| s.threads.apply(&tab_id, event));
+                } else {
+                    self.threads.apply(&tab_id, event);
+                }
+                let after_state = self.threads.get(&tab_id).and_then(crate::threads::Thread::state);
+                changed = active || before_state != after_state;
             }
-            CoreMessage::Queue { tab_id, messages, held } => self.threads.queue(&tab_id, messages, held),
+            CoreMessage::Queue { tab_id, messages, held } => {
+                changed = self.workspace.active.as_deref() == Some(tab_id.as_str());
+                self.threads.queue(&tab_id, messages, held);
+            }
             CoreMessage::Project { project, data } => {
                 if matches!(data, crate::protocol::ProjectData::Space(_)) {
                     self.branch_notices.space_read(&project);
@@ -310,7 +392,14 @@ impl Comet {
             CoreMessage::Mcp { project, agent, servers } => self.projects.read_mcp(project, agent, servers),
             CoreMessage::FilesFound { project, query, paths, req_id } => self.found_files_req(project, query, paths, req_id),
             CoreMessage::Review { tab_id, scope, files, req_id } => self.take_review_req(tab_id, scope, files, req_id),
-            CoreMessage::TerminalOutput { id, data } => self.terminal_output(&id, &data),
+            CoreMessage::TerminalOutput { id, data } => match tx {
+                Some(tx) => changed = self.take_output_bytes(&id, data.as_bytes(), tx),
+                None => self.terminal_output_bytes(&id, data.as_bytes()),
+            },
+            CoreMessage::TerminalBytes { id, data } => match tx {
+                Some(tx) => changed = self.take_output_bytes(&id, &data, tx),
+                None => self.terminal_output_bytes(&id, &data),
+            },
             CoreMessage::TerminalExit { id, code, killed } => self.terminal_exit(&id, code, killed),
             CoreMessage::File { project, path, file, req_id } => self.take_file_req(project, path, file, req_id),
             CoreMessage::FileFound { project, path, file, req_id } => self.file_found_req(&project, &path, &file, req_id.as_deref()),
@@ -336,11 +425,7 @@ impl Comet {
             CoreMessage::Plugins { plugins } => self.take_plugins(plugins),
             CoreMessage::Other => {}
         }
-        // A message about a tab that just closed may still come, and makes it a thread again.
-        self.keep_threads();
-        // What the message changed besides the tabs, such as a plugin's panels, may need a read too.
-        self.settle();
-        result
+        (changed, result)
     }
 
     pub fn cmd_held(&self) -> bool {
@@ -899,13 +984,69 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_takes_the_mode_its_agent_switched_to_and_saves_it() {
+    fn a_tab_takes_the_mode_and_title_its_core_set_without_bouncing_tabs_save() {
         let mut rt = runtime(vec![tab("a", "First")], "a");
         let _ = rt.state.sent();
         rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::TabMode { tab_id: "a".into(), permission_mode: "acceptEdits".into() }), tx));
+        rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::TabTitle { tab_id: "a".into(), title: "Renamed".into() }), tx));
         assert_eq!(rt.state.workspace.tabs[0].permission_mode, "acceptEdits");
-        let saved = rt.state.sent().into_iter().find(|m| m["type"] == "tabs.save").expect("the tab is saved");
-        assert_eq!(saved["tabs"][0]["permissionMode"], "acceptEdits");
+        assert_eq!(rt.state.workspace.tabs[0].title, "Renamed");
+        assert!(rt.state.sent().iter().all(|m| m["type"] != "tabs.save"), "core-persisted tab updates do not bounce tabs.save");
+    }
+
+    #[test]
+    fn inactive_tab_deltas_update_state_without_redraw_unless_thread_state_changes() {
+        let mut rt = runtime(vec![tab("a", "First"), tab("b", "Second")], "a");
+        let seed_item: CoreMessage = serde_json::from_value(serde_json::json!({
+            "type": "session.event",
+            "tabId": "b",
+            "event": { "kind": "item", "item": { "type": "text", "id": "m1", "text": "hi", "done": false } }
+        })).unwrap();
+        rt.update(|s, tx| s.receive_in(Event::Message(seed_item), tx));
+
+        let delta: CoreMessage = serde_json::from_value(serde_json::json!({
+            "type": "session.event",
+            "tabId": "b",
+            "event": { "kind": "text.delta", "id": "m1", "delta": "!" }
+        })).unwrap();
+        let mut drawn = true;
+        rt.update(|s, tx| drawn = s.receive_if(Event::Message(delta), tx));
+        assert!(!drawn, "text.delta on an inactive tab skips redraw");
+        assert!(matches!(rt.state.threads.get("b").and_then(|t| t.item("m1")), Some(crate::protocol::ThreadItem::Text { text, .. }) if text == "hi!"));
+
+        let patch: CoreMessage = serde_json::from_value(serde_json::json!({
+            "type": "session.rows.patch",
+            "tabId": "b",
+            "from": 0,
+            "rows": [{ "type": "item", "id": "m1" }]
+        })).unwrap();
+        rt.update(|s, tx| drawn = s.receive_if(Event::Message(patch), tx));
+        assert!(!drawn, "rows patch on an inactive tab skips redraw");
+        assert_eq!(rt.state.threads.get("b").unwrap().rows.len(), 1);
+
+        let busy: CoreMessage = serde_json::from_value(serde_json::json!({
+            "type": "session.event",
+            "tabId": "b",
+            "event": { "kind": "status", "busy": true }
+        })).unwrap();
+        rt.update(|s, tx| drawn = s.receive_if(Event::Message(busy), tx));
+        assert!(drawn, "status change alters inactive tab indicator so redraw runs");
+    }
+
+    #[test]
+    fn a_batch_processes_mixed_messages_in_one_pass() {
+        let mut rt = runtime(vec![tab("a", "First")], "a");
+        rt.update(|s, _| s.edit(|w| { w.new_terminal("a"); }));
+        let term_id = rt.state.workspace.tabs[0].terminals[0].id.clone();
+        let session: CoreMessage = serde_json::from_value(serde_json::json!({ "type": "thread.session", "tabId": "a", "sessionId": "s-batch", "agent": "claude" })).unwrap();
+        let bytes = CoreMessage::TerminalBytes { id: term_id.clone(), data: b"batch-ok\r\n".to_vec() };
+        let event: CoreMessage = serde_json::from_value(serde_json::json!({ "type": "session.event", "tabId": "a", "event": { "kind": "item", "item": { "type": "text", "id": "m1", "text": "hello", "done": false } } })).unwrap();
+        let mut drawn = false;
+        rt.update(|s, tx| drawn = s.receive_if(Event::Batch(vec![session, bytes, event]), tx));
+        assert!(drawn);
+        assert_eq!(rt.state.threads.get("a").unwrap().session_id.as_deref(), Some("s-batch"));
+        assert!(rt.state.terminals.row_text(&term_id, 0).is_some_and(|r| r.contains("batch-ok")));
+        assert!(matches!(rt.state.threads.get("a").and_then(|t| t.item("m1")), Some(crate::protocol::ThreadItem::Text { text, .. }) if text == "hello"));
     }
 
     #[test]

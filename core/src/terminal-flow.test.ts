@@ -37,41 +37,44 @@ test("starts a stopped terminal once no more than half the limit waits", () => {
 })
 
 test("a terminal the app falls behind on prints nothing more until the app takes its output", async () => {
-  let output = ""
-  const terminals = new Terminals({ output: (_, data) => (output += data), exit: () => {} })
+  let byteCount = 0
+  const terminals = new Terminals({ output: (_, data) => (byteCount += data.byteLength), exit: () => {} })
   terminals.open("t1", tmpdir(), 80, 24)
   terminals.input("t1", "yes\r")
   // Stopped output stays the same over several reads in a row. A terminal that runs on grows between any two.
   let seen = -1
   let still = 0
   await until(() => {
-    still = output.length > LIMIT && output.length === seen ? still + 1 : 0
-    seen = output.length
+    still = byteCount > LIMIT && byteCount === seen ? still + 1 : 0
+    seen = byteCount
     return still >= 10
   })
-  terminals.taken("t1", Buffer.byteLength(output))
-  const taken = output.length
-  await until(() => output.length > taken)
+  terminals.taken("t1", byteCount)
+  const taken = byteCount
+  await until(() => byteCount > taken)
   terminals.input("t1", "\x03")
   terminals.closeAll()
 })
 
 test("a stopped terminal hears Ctrl+C, and the next command loses nothing", async () => {
   let output = ""
+  let byteCount = 0
+  const dec = new TextDecoder()
   let taking = false
   const terminals = new Terminals({
     output: (id, data) => {
-      output += data
-      if (taking) terminals.taken(id, Buffer.byteLength(data))
+      byteCount += data.byteLength
+      output += dec.decode(data, { stream: true })
+      if (taking) terminals.taken(id, data.byteLength)
     },
     exit: () => {},
   })
   terminals.open("t1", tmpdir(), 80, 24)
   terminals.input("t1", "yes\r")
-  await until(() => output.length > LIMIT)
+  await until(() => byteCount > LIMIT)
   terminals.input("t1", "\x03")
   taking = true
-  terminals.taken("t1", Buffer.byteLength(output))
+  terminals.taken("t1", byteCount)
   // `sed` shows each line once, so the count says that none was lost. The kernel may send a line's carriage
   // return twice when the write waits on a full terminal, so the count ignores carriage returns.
   terminals.input("t1", `seq 200000 | sed 's/$/;/'; echo "=$((40+2))="\r`)

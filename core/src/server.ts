@@ -1,4 +1,4 @@
-import { type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
+import { decodePtyFrame, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
 import { createEngine } from "./engine"
 import { discoverCommands } from "./command-sources"
 import { CommandsByFolder } from "./commands"
@@ -54,6 +54,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
 
   const desktop = openDesktop({
     broadcast,
+    broadcastBinary: clients.broadcastBinary,
     agents,
     loopStore,
     delegations,
@@ -150,6 +151,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
   /** Reply message types that carry the originating request's `reqId`. */
   const correlated = new Set<CoreMessage["type"]>(["review", "file", "file.found", "files.found", "worktree.losses", "setups", "error"])
   const inFlight = new Map<unknown, Map<string, AbortController>>()
+  const replies = new Map<unknown, Send>()
 
   /** Runs one message. A failure, sync or async, reaches the client as an error. */
   const handle = async (message: ClientMessage, reply: Send, signal?: AbortSignal) => {
@@ -189,11 +191,17 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
         clients.add(ws)
         inFlight.set(ws, new Map())
         const reply = clients.replyTo(ws)
+        replies.set(ws, reply)
         reply({ type: "settings", settings })
         plugins.resend(reply)
         void desktop.tabs.greet(reply)
       },
       close(ws) {
+        const reply = replies.get(ws)
+        if (reply) {
+          desktop.tabs.forgetClient(reply)
+          replies.delete(ws)
+        }
         const requests = inFlight.get(ws)
         if (requests) {
           for (const controller of requests.values()) controller.abort()
@@ -202,7 +210,17 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
         clients.remove(ws)
       },
       message(ws, raw) {
-        const reply = clients.replyTo(ws)
+        const reply = replies.get(ws) ?? clients.replyTo(ws)
+        if (typeof raw !== "string") {
+          try {
+            const frame = decodePtyFrame(raw)
+            if (frame.type === "pty.input") desktop.terminals.inputBytes(frame.id, frame.data)
+            else if (frame.type === "pty.taken") desktop.terminals.taken(frame.id, frame.bytes)
+          } catch (error) {
+            reply({ type: "error", message: errorMessage(error) })
+          }
+          return
+        }
         let message: ClientMessage
         try {
           message = JSON.parse(String(raw))

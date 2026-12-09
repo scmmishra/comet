@@ -46,7 +46,7 @@ export class Terminals {
 
   constructor(
     private readonly events: {
-      output(id: string, data: string): void
+      output(id: string, data: Uint8Array): void
       exit(id: string, exit: Exit): void
     },
   ) {}
@@ -54,7 +54,6 @@ export class Terminals {
   /** Starts a terminal in `dir`, unless one runs under this id. The app opens each once, and keeps what it showed. */
   open(id: string, dir: string, cols: number, rows: number) {
     if (this.running.has(id)) return
-    const decoder = new TextDecoder()
     const output = new TerminalOutput((data) => this.events.output(id, data))
     const shell = spawn(loginShell(), {
       cwd: dir,
@@ -62,8 +61,8 @@ export class Terminals {
       terminal: {
         cols,
         rows,
-        // `stream` keeps a character split across two reads whole.
-        data: (_, bytes) => this.receive(id, decoder.decode(bytes, { stream: true })),
+        // Copy incoming bytes because Bun may reuse the underlying PTY read buffer across `data` callbacks.
+        data: (_, bytes) => this.receive(id, new Uint8Array(bytes)),
         // The PTY closes before Bun has the exit code.
         exit: () => void shell.exited.then(() => this.ended(id, entry)),
       },
@@ -73,7 +72,7 @@ export class Terminals {
     this.running.set(id, entry)
   }
 
-  input(id: string, data: string) {
+  input(id: string, data: string | Uint8Array) {
     this.pty(id)?.write(data)
   }
 
@@ -107,9 +106,9 @@ export class Terminals {
     return pty?.closed ? undefined : pty
   }
 
-  private receive(id: string, data: string) {
+  private receive(id: string, data: Uint8Array) {
     const entry = this.running.get(id)
-    if (!entry || !data) return
+    if (!entry || !data.byteLength) return
     entry.flow.came(data)
     entry.output.push(data)
   }

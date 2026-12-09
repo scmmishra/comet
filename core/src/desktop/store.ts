@@ -1,4 +1,4 @@
-import type { AgentId, CoreMessage, PluginLayout, TabInfo } from "@comet/protocol"
+import type { AgentId, CoreMessage, PermissionMode, PluginLayout, TabInfo } from "@comet/protocol"
 import { BlobStore } from "../engine/blobs"
 import type { Send } from "../handlers"
 import { isProjectFolder, requireProjectFolder } from "../project-path"
@@ -120,6 +120,18 @@ export class Store {
     this.update({ tabs: this.state.tabs.map((tab) => (tab.id === tabId ? { ...tab, project } : tab)) })
     this.hooks.broadcast({ type: "tab.moved", tabId, project })
     this.remember([project])
+  }
+
+  /** Persists a core-originated tab rename locally without waiting for an app `tabs.save` round-trip. */
+  renameTab(tabId: string, title: string) {
+    if (!this.findTab(tabId)) return
+    this.update({ tabs: this.state.tabs.map((tab) => (tab.id === tabId ? { ...tab, title } : tab)) })
+  }
+
+  /** Persists a core-originated permission mode change locally without waiting for an app `tabs.save` round-trip. */
+  setTabMode(tabId: string, permissionMode: PermissionMode) {
+    if (!this.findTab(tabId)) return
+    this.update({ tabs: this.state.tabs.map((tab) => (tab.id === tabId ? { ...tab, permissionMode } : tab)) })
   }
 
   /** Folders tabs have opened, most recent first, a worktree's by its main checkout. A folder that no longer exists is left out. */

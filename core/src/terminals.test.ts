@@ -9,8 +9,9 @@ const second = realpathSync(tempFolder("second"))
 
 test("runs a shell on a PTY, and takes input", async () => {
   let output = ""
+  const dec = new TextDecoder()
   let exited = false
-  const terminals = new Terminals({ output: (_, data) => (output += data), exit: () => (exited = true) })
+  const terminals = new Terminals({ output: (_, data) => (output += dec.decode(data, { stream: true })), exit: () => (exited = true) })
   terminals.open("t1", tmpdir(), 80, 24)
   terminals.input("t1", "echo comet-$((40+2))\r")
   await until(() => output.includes("comet-42"))
@@ -40,7 +41,8 @@ test("retain closes the terminals it is not given", async () => {
 
 test("opening a running terminal again keeps its shell", async () => {
   let output = ""
-  const terminals = new Terminals({ output: (_, data) => (output += data), exit: () => {} })
+  const dec = new TextDecoder()
+  const terminals = new Terminals({ output: (_, data) => (output += dec.decode(data, { stream: true })), exit: () => {} })
   terminals.open("t1", first, 80, 24)
   terminals.open("t1", second, 80, 24)
   terminals.input("t1", 'echo "<$(pwd -P)>"\r')
@@ -51,8 +53,9 @@ test("opening a running terminal again keeps its shell", async () => {
 
 test("a dropped shell that ends late leaves the new terminal under its id running", async () => {
   let output = ""
+  const dec = new TextDecoder()
   const exited: string[] = []
-  const terminals = new Terminals({ output: (_, data) => (output += data), exit: (id) => exited.push(id) })
+  const terminals = new Terminals({ output: (_, data) => (output += dec.decode(data, { stream: true })), exit: (id) => exited.push(id) })
   terminals.open("t1", tmpdir(), 80, 24)
   terminals.retain(new Set())
   terminals.open("t1", tmpdir(), 80, 24)
@@ -64,7 +67,8 @@ test("a dropped shell that ends late leaves the new terminal under its id runnin
 
 test("resizes a terminal, and leaves out a size of 0, which a hidden terminal measures", async () => {
   let output = ""
-  const terminals = new Terminals({ output: (_, data) => (output += data), exit: () => {} })
+  const dec = new TextDecoder()
+  const terminals = new Terminals({ output: (_, data) => (output += dec.decode(data, { stream: true })), exit: () => {} })
   terminals.open("t1", tmpdir(), 80, 24)
   terminals.resize("t1", 0, 40)
   terminals.resize("t1", 120, 0)
@@ -77,8 +81,15 @@ test("resizes a terminal, and leaves out a size of 0, which a hidden terminal me
 test("a shell's exit comes after all it printed, with its code", async () => {
   for (const [command, code, killed] of [["exit 3", 3, false], ["exit", 0, false], ["kill -9 $$", 137, true]] as const) {
     let output = ""
+    const dec = new TextDecoder()
     let ended: (Exit & { after: string }) | undefined
-    const terminals = new Terminals({ output: (_, data) => (output += data), exit: (_, exit) => (ended = { ...exit, after: output }) })
+    const terminals = new Terminals({
+      output: (_, data) => (output += dec.decode(data, { stream: true })),
+      exit: (_, exit) => {
+        output += dec.decode()
+        ended = { ...exit, after: output }
+      },
+    })
     terminals.open("t1", tmpdir(), 80, 24)
     // One write, enough to come in many reads, each of whose ends falls in some character.
     terminals.input("t1", `printf '日本語%.0s' {1..2000}; echo "=$((40+2))="; ${command}\r`)

@@ -12,17 +12,23 @@ use tungstenite::error::ProtocolError;
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Error, Message, WebSocket};
 
+/// An outgoing WebSocket payload queued for the core socket thread.
+pub enum Outgoing {
+    Text(String),
+    Binary(Vec<u8>),
+}
+
 /// What the app sends. It never waits for the core.
 #[derive(Clone)]
 pub struct Outbox {
-    messages: Sender<String>,
+    messages: Sender<Outgoing>,
     /// A byte here wakes the socket thread.
     wake: Arc<UnixStream>,
 }
 
 /// The other end of an `Outbox`, for the socket thread.
 pub struct Inbox {
-    messages: Receiver<String>,
+    messages: Receiver<Outgoing>,
     woken: UnixStream,
 }
 
@@ -36,8 +42,16 @@ pub fn queue() -> (Outbox, Inbox) {
 
 impl Outbox {
     pub fn send(&self, data: String) {
+        self.push(Outgoing::Text(data));
+    }
+
+    pub fn send_binary(&self, data: Vec<u8>) {
+        self.push(Outgoing::Binary(data));
+    }
+
+    fn push(&self, item: Outgoing) {
         // The socket thread is gone only once the core stopped, and then nothing can be sent.
-        if self.messages.send(data).is_ok() {
+        if self.messages.send(item).is_ok() {
             let _ = (&*self.wake).write(&[0]);
         }
     }
@@ -45,7 +59,7 @@ impl Outbox {
 
 impl Inbox {
     /// What the app sent since the last call. It clears the wakes first, so one for a later message stays.
-    pub fn take(&self) -> mpsc::TryIter<'_, String> {
+    pub fn take(&self) -> mpsc::TryIter<'_, Outgoing> {
         let mut wakes = [0; 64];
         while matches!((&self.woken).read(&mut wakes), Ok(n) if n == wakes.len()) {}
         self.messages.try_iter()
@@ -66,15 +80,22 @@ pub fn connect(ready: &CoreReady) -> Result<WebSocket<TcpStream>, String> {
     Ok(socket)
 }
 
+/// Maximum frames coalesced into one `on_batch` callback so outgoing messages still flush under a read flood.
+const MAX_BATCH: usize = 64;
+
 /// Carries messages both ways until the link ends, and says why it did.
-pub fn run(mut socket: WebSocket<TcpStream>, inbox: &Inbox, on_message: &dyn Fn(CoreMessage)) -> String {
+pub fn run(mut socket: WebSocket<TcpStream>, inbox: &Inbox, on_batch: &dyn Fn(Vec<CoreMessage>)) -> String {
     // Whether some of what was sent waits in tungstenite's buffer, as the core has not read enough to take it.
     let mut unsent = false;
     loop {
-        // Between any two messages read, so a core that never pauses holds nothing back.
+        // Between any two batches read, so a core that never pauses holds nothing back.
         for data in inbox.take() {
             unsent = true;
-            match socket.write(Message::text(data)) {
+            let frame = match data {
+                Outgoing::Text(text) => Message::text(text),
+                Outgoing::Binary(bytes) => Message::binary(bytes),
+            };
+            match socket.write(frame) {
                 Ok(()) => {}
                 // tungstenite keeps the message for the next flush.
                 Err(e) if blocked(&e) => {}
@@ -88,18 +109,48 @@ pub fn run(mut socket: WebSocket<TcpStream>, inbox: &Inbox, on_message: &dyn Fn(
                 Err(e) => return stopped(last_words(&mut socket, e)),
             }
         }
-        match socket.read() {
-            Ok(Message::Text(text)) => match serde_json::from_str(&text) {
-                Ok(message) => on_message(message),
-                Err(e) => eprintln!("comet: a core message did not decode: {e}"),
-            },
-            // tungstenite queued the answer to a ping.
-            Ok(Message::Ping(_)) => unsent = true,
-            Ok(Message::Close(frame)) => return stopped(frame.map(|f| f.reason.to_string())),
-            Ok(_) => {}
-            // Only now is nothing left in tungstenite's own buffer, so only now may the thread sleep.
-            Err(e) if blocked(&e) => wait(socket.get_ref(), &inbox.woken, unsent),
-            Err(e) => return stopped(cause(e)),
+        let mut batch = Vec::new();
+        let mut should_wait = false;
+        while batch.len() < MAX_BATCH {
+            match socket.read() {
+                Ok(Message::Text(text)) => match serde_json::from_str(&text) {
+                    Ok(message) => batch.push(message),
+                    Err(e) => eprintln!("comet: a core message did not decode: {e}"),
+                },
+                Ok(Message::Binary(bytes)) => match crate::core::pty_frame::decode_output(&bytes) {
+                    Ok((id, data)) => batch.push(CoreMessage::TerminalBytes { id, data }),
+                    Err(e) => eprintln!("comet: a binary core message did not decode: {e}"),
+                },
+                // tungstenite queued the answer to a ping.
+                Ok(Message::Ping(_)) => {
+                    unsent = true;
+                    break;
+                }
+                Ok(Message::Close(frame)) => {
+                    if !batch.is_empty() {
+                        on_batch(batch);
+                    }
+                    return stopped(frame.map(|f| f.reason.to_string()));
+                }
+                Ok(_) => {}
+                // Only now is nothing left in tungstenite's own buffer, so only now may the thread sleep.
+                Err(e) if blocked(&e) => {
+                    should_wait = true;
+                    break;
+                }
+                Err(e) => {
+                    if !batch.is_empty() {
+                        on_batch(batch);
+                    }
+                    return stopped(cause(e));
+                }
+            }
+        }
+        if !batch.is_empty() {
+            on_batch(batch);
+        }
+        if should_wait {
+            wait(socket.get_ref(), &inbox.woken, unsent);
         }
     }
 }
@@ -188,7 +239,11 @@ mod tests {
         let (on_end, ended) = mpsc::channel();
         thread::spawn(move || {
             let socket = connect(&ready).unwrap();
-            let _ = on_end.send(run(socket, &inbox, &|m| drop(on_message.send(m))));
+            let _ = on_end.send(run(socket, &inbox, &|batch| {
+                for m in batch {
+                    let _ = on_message.send(m);
+                }
+            }));
         });
         let core = tungstenite::accept(listener.accept().unwrap().0).unwrap();
         core.get_ref().set_read_timeout(Some(LATE)).unwrap();
@@ -328,5 +383,44 @@ mod tests {
         socket.get_ref().shutdown(std::net::Shutdown::Write).unwrap();
         let error = socket.send(Message::text("x")).unwrap_err();
         assert_eq!(stopped(last_words(&mut socket, error)), "The core stopped. gone");
+    }
+
+    #[test]
+    fn binary_pty_frames_round_trip_in_both_directions() {
+        let mut l = linked();
+        let mut bin = vec![crate::core::pty_frame::PTY_OUTPUT, 4];
+        bin.extend_from_slice(b"t-99");
+        bin.extend_from_slice(b"\x1b[32mok");
+        l.core.send(Message::binary(bin)).unwrap();
+        let decoded = l.messages.recv_timeout(LATE).unwrap();
+        assert!(matches!(decoded, CoreMessage::TerminalBytes { ref id, ref data } if id == "t-99" && data == b"\x1b[32mok"));
+
+        let input = crate::core::pty_frame::encode_input("t-99", b"pwd\r");
+        l.outbox.send_binary(input.clone());
+        assert_eq!(l.core.read().unwrap(), Message::binary(input));
+    }
+
+    #[test]
+    fn ready_frames_arrive_in_batches() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ready = CoreReady { port: listener.local_addr().unwrap().port(), token: "test".into() };
+        let (_outbox, inbox) = queue();
+        let (on_batch, batches) = mpsc::channel();
+        thread::spawn(move || {
+            let socket = connect(&ready).unwrap();
+            let _ = run(socket, &inbox, &|batch| {
+                let _ = on_batch.send(batch.len());
+            });
+        });
+        let core = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+        core.get_ref().write_all(&frame(MESSAGE).repeat(50)).unwrap();
+        let mut total = 0;
+        let mut calls = 0;
+        while total < 50 {
+            total += batches.recv_timeout(LATE).unwrap();
+            calls += 1;
+        }
+        assert_eq!(total, 50);
+        assert!(calls < 50, "expected fewer batched callbacks than 50, got {calls}");
     }
 }

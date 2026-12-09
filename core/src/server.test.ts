@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { createConnection } from "node:net"
 import { tmpdir } from "node:os"
 import { basename, join, relative } from "node:path"
-import type { ClientMessage, CoreMessage, ProjectPart, ProjectParts } from "@comet/protocol"
+import { decodePtyFrame, encodePtyInput, encodePtyTaken, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts, type PtyFrame } from "@comet/protocol"
 import { Layouts } from "./plugins/layouts"
 import { startCore, type CoreServer } from "./server"
 import { gitRepo, tempFolder, until } from "./test-support"
@@ -21,8 +21,14 @@ afterEach(() => {
 async function connect() {
   core = startCore({ token: "secret" })
   const ws = new WebSocket(`ws://127.0.0.1:${core.port}/?token=secret`)
+  ws.binaryType = "arraybuffer"
   const messages: CoreMessage[] = []
-  ws.onmessage = (event) => messages.push(JSON.parse(String(event.data)))
+  const binary: PtyFrame[] = []
+  ws.onmessage = (event) => {
+    if (event.data instanceof ArrayBuffer) binary.push(decodePtyFrame(new Uint8Array(event.data)))
+    else if (event.data instanceof Uint8Array) binary.push(decodePtyFrame(event.data))
+    else messages.push(JSON.parse(String(event.data)))
+  }
   let closed = false
   ws.onclose = () => (closed = true)
   await new Promise((resolve) => (ws.onopen = resolve))
@@ -35,7 +41,14 @@ async function connect() {
       }
       take()
     })
-  return { next, send: (message: ClientMessage) => ws.send(JSON.stringify(message)), close: () => ws.close(), closed: () => closed }
+  return {
+    next,
+    binary,
+    send: (message: ClientMessage) => ws.send(JSON.stringify(message)),
+    sendBinary: (frame: Uint8Array) => ws.send(Buffer.from(frame)),
+    close: () => ws.close(),
+    closed: () => closed,
+  }
 }
 
 const tab = (project: string) => ({ id: "t1", title: "New session", project, terminals: [], agent: "claude" as const, model: "default", permissionMode: "default" as const })
@@ -351,4 +364,28 @@ test("serves unified MCP gateway (including antigravity) and unified SKILL.md sk
   } finally {
     upstream.stop(true)
   }
+})
+
+test("streams terminal input, output, and taken over binary WebSocket frames", async () => {
+  const project = tempFolder("pty-bin")
+  const client = await connect()
+  await client.next("recent")
+  client.send({
+    type: "tabs.save",
+    tabs: [{ ...tab(project), terminals: [{ id: "term-bin", title: "Terminal" }] }],
+    active: "t1",
+  })
+  await client.next("recent")
+  client.send({ type: "terminal.open", id: "term-bin", cols: 80, rows: 24 })
+  client.sendBinary(encodePtyInput("term-bin", "echo comet-bin-$((40+2))\r"))
+  const dec = new TextDecoder()
+  let output = ""
+  await until(() => {
+    for (const frame of client.binary.splice(0)) {
+      if (frame.type === "pty.output" && frame.id === "term-bin") output += dec.decode(frame.data, { stream: true })
+    }
+    return output.includes("comet-bin-42")
+  })
+  client.sendBinary(encodePtyTaken("term-bin", output.length))
+  client.close()
 })

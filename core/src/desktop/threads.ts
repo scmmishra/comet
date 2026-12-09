@@ -69,6 +69,7 @@ export class Threads {
     requireFeature(agent, "rename", "rename a thread")
     await agent.threads.rename!(project, sessionId, name)
     this.loopStore.renameThread(agent.id, sessionId, name, project)
+    this.store.renameTab(tabId, name)
     this.hooks.broadcast({ type: "tab.title", tabId, title: name })
   }
 

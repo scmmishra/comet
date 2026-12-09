@@ -147,6 +147,11 @@ impl Terminals {
         [self.screens.len(), self.shells.len(), self.built.borrow().len()]
     }
 
+    #[cfg(test)]
+    pub fn row_text(&self, id: &str, row: usize) -> Option<String> {
+        self.screens.get(id).and_then(|s| s.shown().rows.get(row).map(|r| r.text.clone()))
+    }
+
     /// Frees the terminals no tab lists, whose shells the core ends.
     pub fn keep(&mut self, tabs: &[TabInfo]) {
         let listed = |id: &String| tabs.iter().any(|t| t.terminals.iter().any(|x| x.id == *id));
@@ -224,15 +229,15 @@ impl Comet {
             Some(shell) if data.contains(['\r', '\n', '\x04']) => *shell = Shell::Used,
             _ => {}
         }
-        self.tell(ClientMessage::TerminalInput { id: id.to_owned(), data });
+        self.send_terminal_input(id, data.as_bytes());
     }
 
-    /// Takes a shell's output. True when it changed what shows: a terminal out of sight reads it, answers its program
-    /// and draws nothing.
-    pub fn take_output(&mut self, id: &str, data: &str, tx: &mut Tx) -> bool {
+    /// Takes raw shell output bytes. True when it changed what shows: a terminal out of sight reads it, answers its
+    /// program and draws nothing.
+    pub fn take_output_bytes(&mut self, id: &str, data: &[u8], tx: &mut Tx) -> bool {
         let title = |s: &Comet| s.terminals.screens.get(id).and_then(|screen| screen.title.clone());
         let before = title(self);
-        self.terminal_output(id, data);
+        self.terminal_output_bytes(id, data);
         // The title shows in the pane's tabs. No frame may come to end an update the output left open.
         self.terminal_shows(id) | (title(self) != before) | self.end_updates(tx)
     }
@@ -242,23 +247,27 @@ impl Comet {
     }
 
     pub fn terminal_output(&mut self, id: &str, data: &str) {
+        self.terminal_output_bytes(id, data.as_bytes());
+    }
+
+    pub fn terminal_output_bytes(&mut self, id: &str, data: &[u8]) {
         let host = self.terminals.host(self.account.theme() != ThemeChoice::Light);
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
         screen.set_host(host);
-        let reply = screen.feed(data.as_bytes());
+        let reply = screen.feed(data);
         // Told here, where it is taken in, and not where it is drawn, or a hidden terminal would wait forever.
         let taken = self.terminals.taken.entry(id.to_owned()).or_default();
         *taken += data.len();
         if *taken >= TAKEN_STEP {
             let bytes = std::mem::take(taken);
-            self.tell(ClientMessage::TerminalTaken { id: id.to_owned(), bytes });
+            self.send_terminal_taken(id, bytes.min(u32::MAX as usize) as u32);
         }
         self.reply_to_program(id, reply);
     }
 
     fn reply_to_program(&mut self, id: &str, data: String) {
         if !data.is_empty() {
-            self.tell(ClientMessage::TerminalInput { id: id.to_owned(), data });
+            self.send_terminal_input(id, data.as_bytes());
         }
     }
 

@@ -1,3 +1,4 @@
+import { encodePtyOutput } from "@comet/protocol"
 import type { Handlers, Send } from "../handlers"
 import { Terminals } from "../terminals"
 import type { Store } from "./store"
@@ -20,11 +21,23 @@ export class WindowTerminals {
   constructor(
     private readonly store: Store,
     broadcast: Send,
+    broadcastBinary?: (data: Uint8Array) => void,
   ) {
     this.terminals = new Terminals({
-      output: (id, data) => broadcast({ type: "terminal.output", id, data }),
+      output: (id, data) => {
+        if (broadcastBinary) broadcastBinary(encodePtyOutput(id, data))
+        else broadcast({ type: "terminal.output", id, data: Buffer.from(data).toString("utf8") })
+      },
       exit: (id, exit) => broadcast({ type: "terminal.exit", id, ...exit }),
     })
+  }
+
+  inputBytes(id: string, data: Uint8Array) {
+    this.terminals.input(id, data)
+  }
+
+  taken(id: string, bytes: number) {
+    this.terminals.taken(id, bytes)
   }
 
   /** Ends the shells no tab lists any more, and those of the tab `leaving`. */

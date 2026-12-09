@@ -1127,6 +1127,9 @@ pub enum CoreMessage {
     Mcp { project: String, agent: String, servers: Option<Vec<McpServer>> },
     #[serde(rename = "terminal.output")]
     TerminalOutput { id: String, data: String },
+    /// Binary PTY output decoded from a WebSocket binary frame (`[1][id_len][id][bytes]`).
+    #[serde(skip)]
+    TerminalBytes { id: String, data: Vec<u8> },
     /// The shell ended, by itself or killed by a signal.
     #[serde(rename = "terminal.exit")]
     TerminalExit { id: String, code: i32, killed: bool },
@@ -1415,9 +1418,11 @@ pub enum ClientMessage {
     /// Starts a terminal's shell, unless one runs under this id.
     #[serde(rename = "terminal.open")]
     TerminalOpen { id: String, cols: usize, rows: usize },
+    #[cfg_attr(not(test), allow(dead_code))]
     #[serde(rename = "terminal.input")]
     TerminalInput { id: String, data: String },
     /// The app took in this many more bytes of a terminal's output.
+    #[cfg_attr(not(test), allow(dead_code))]
     #[serde(rename = "terminal.taken")]
     TerminalTaken { id: String, bytes: usize },
     #[serde(rename = "terminal.resize")]

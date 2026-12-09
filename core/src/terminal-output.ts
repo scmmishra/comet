@@ -2,15 +2,15 @@
 export const GATHER_MS = 4
 
 /**
- * What a terminal prints, in fewer messages. A PTY gives about a kilobyte at a time, so a busy program would fill
+ * What a terminal prints, in fewer binary frames. A PTY gives about a kilobyte at a time, so a busy program would fill
  * thousands of messages a second. The first output after a quiet moment goes out at once, as a typed key's echo must.
  */
 export class TerminalOutput {
-  private gathered: string[] = []
+  private gathered: Uint8Array[] = []
   private stopWaiting: (() => void) | undefined
 
   constructor(
-    private readonly send: (data: string) => void,
+    private readonly send: (data: Uint8Array) => void,
     /** Runs `then` after a time, and gives what cancels it. */
     private readonly after: (ms: number, then: () => void) => () => void = (ms, then) => {
       const timer = setTimeout(then, ms)
@@ -18,8 +18,8 @@ export class TerminalOutput {
     },
   ) {}
 
-  push(data: string) {
-    if (!data) return
+  push(data: Uint8Array) {
+    if (!data.byteLength) return
     this.gathered.push(data)
     if (!this.stopWaiting) this.sendGathered()
   }
@@ -41,7 +41,7 @@ export class TerminalOutput {
   private sendGathered() {
     this.stopWaiting = undefined
     if (!this.gathered.length) return
-    const data = this.gathered.join("")
+    const data = this.gathered.length === 1 ? this.gathered[0]! : new Uint8Array(Buffer.concat(this.gathered))
     this.gathered = []
     this.stopWaiting = this.after(GATHER_MS, () => this.sendGathered())
     this.send(data)

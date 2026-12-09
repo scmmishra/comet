@@ -1264,3 +1264,5 @@ export type CoreMessage =
   | { readonly type: "notice"; readonly message: string }
   /** The plugins in `~/.comet/plugins`, sent whole after each change to them. */
   | { readonly type: "plugins"; readonly plugins: readonly PluginListing[] }
+
+export { PTY_INPUT, PTY_OUTPUT, PTY_TAKEN, decodePtyFrame, encodePtyInput, encodePtyOutput, encodePtyTaken, type PtyFrame } from "./pty-frame"
