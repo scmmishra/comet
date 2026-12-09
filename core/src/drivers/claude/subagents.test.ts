@@ -1,13 +1,42 @@
-import type { Subagent, ThreadEvent } from "@comet/protocol"
+import type { Subagent, ThreadEvent, ThreadItem } from "@comet/protocol"
 import { expect, test } from "bun:test"
 import { Subagents } from "./subagents"
 
 const DIR = "/work/comet"
 
+function foldSubagents(events: readonly ThreadEvent[]): Map<string, Subagent> {
+  const byId = new Map<string, Subagent>()
+  for (const event of events) {
+    if (event.kind === "subagent") {
+      byId.set(event.subagent.id, event.subagent)
+    } else if (event.kind === "subagent.meta") {
+      const prev = byId.get(event.subagent.id)
+      byId.set(event.subagent.id, { ...event.subagent, items: prev?.items ?? [] })
+    } else if (event.kind === "subagent.items") {
+      const prev = byId.get(event.id)
+      if (!prev) continue
+      const items = new Map<string, ThreadItem>(prev.items.map((i) => [i.id, i]))
+      for (const i of event.items) items.set(i.id, i)
+      byId.set(event.id, { ...prev, items: [...items.values()], ...(event.toolUses !== undefined ? { toolUses: event.toolUses } : {}) })
+    } else if (event.kind === "subagent.items.remove") {
+      const prev = byId.get(event.id)
+      if (!prev) continue
+      const gone = new Set(event.ids)
+      byId.set(event.id, { ...prev, items: prev.items.filter((i) => !gone.has(i.id)) })
+    }
+  }
+  return byId
+}
+
+const latestSubagent = (events: readonly ThreadEvent[], id?: string) => {
+  const byId = foldSubagents(events)
+  return id ? byId.get(id)! : [...byId.values()].at(-1)!
+}
+
 test("tracks a subagent from its start, through its forwarded steps and progress, to its end", () => {
   const events: ThreadEvent[] = []
   const subagents = new Subagents(DIR, (event) => events.push(event))
-  const last = () => (events.findLast((event) => event.kind === "subagent") as { subagent: Subagent }).subagent
+  const last = () => latestSubagent(events)
   const message = (value: object) => value as never
 
   subagents.handle(message({ type: "system", subtype: "task_started", task_id: "t1", tool_use_id: "call1", task_type: "local_agent", description: "Find tests", subagent_type: "Explore", prompt: "Find the tests" }), 1000)
@@ -43,7 +72,7 @@ test("a subagent's streamed parts do not reach its card", () => {
 test("keeps a subagent's summary until a later frame brings a new one, and takes its tool uses from the end", () => {
   const events: ThreadEvent[] = []
   const subagents = new Subagents(DIR, (event) => events.push(event))
-  const last = () => (events.findLast((event) => event.kind === "subagent") as { subagent: Subagent }).subagent
+  const last = () => latestSubagent(events)
   subagents.handle({ type: "system", subtype: "task_started", task_id: "t1", tool_use_id: "call1", task_type: "local_agent", description: "Find tests" } as never, 1)
   subagents.handle({ type: "system", subtype: "task_progress", task_id: "t1", description: "Find tests", usage: { total_tokens: 10, tool_uses: 1, duration_ms: 200 }, summary: "Listing folders" } as never, 2)
   subagents.handle({ type: "system", subtype: "task_progress", task_id: "t1", description: "Find tests", usage: { total_tokens: 20, tool_uses: 2, duration_ms: 300 } } as never, 3)
@@ -56,7 +85,7 @@ test("keeps a subagent's summary until a later frame brings a new one, and takes
 test("follows a subagent's updates: a move to the background, a new description and its end", () => {
   const events: ThreadEvent[] = []
   const subagents = new Subagents(DIR, (event) => events.push(event))
-  const latest = (id: string) => (events.findLast((event) => event.kind === "subagent" && event.subagent.id === id) as { subagent: Subagent }).subagent
+  const latest = (id: string) => latestSubagent(events, id)
   const start = (id: string) => subagents.handle({ type: "system", subtype: "task_started", task_id: id, tool_use_id: `call-${id}`, task_type: "local_agent", description: "Find tests" } as never, 1)
   const updated = (id: string, patch: object, now: number) => subagents.handle({ type: "system", subtype: "task_updated", task_id: id, patch } as never, now)
 
@@ -92,14 +121,14 @@ test("runs while a subagent runs, and stops the running ones once the process is
   const before = events.length
   subagents.stopRunning(9000)
   // Only the subagent that still ran ends, and the finished one keeps its status.
-  expect(events.slice(before)).toEqual([{ kind: "subagent", subagent: expect.objectContaining({ id: "t1", status: "stopped", endedAt: 9000 }) }])
+  expect(events.slice(before)).toEqual([{ kind: "subagent.meta", subagent: expect.objectContaining({ id: "t1", status: "stopped", endedAt: 9000 }) }])
   expect(subagents.running).toBe(false)
 })
 
 test("a resumed subagent keeps its type when the new start does not name one", () => {
   const events: ThreadEvent[] = []
   const subagents = new Subagents(DIR, (event) => events.push(event))
-  const last = () => (events.findLast((event) => event.kind === "subagent") as { subagent: Subagent }).subagent
+  const last = () => latestSubagent(events)
   subagents.handle({ type: "system", subtype: "task_started", task_id: "t1", run_id: "r1", tool_use_id: "callA", task_type: "local_agent", description: "Reply", subagent_type: "Explore" } as never, 1)
   subagents.handle({ type: "system", subtype: "task_started", task_id: "t1", run_id: "r2", tool_use_id: "callB", task_type: "local_agent", description: "Reply" } as never, 2)
   expect(last()).toMatchObject({ status: "running", type: "Explore" })
@@ -108,7 +137,7 @@ test("a resumed subagent keeps its type when the new start does not name one", (
 test("drops a subagent's step once a later message of its own replaces it", () => {
   const events: ThreadEvent[] = []
   const subagents = new Subagents(DIR, (event) => events.push(event))
-  const last = () => (events.findLast((event) => event.kind === "subagent") as { subagent: Subagent }).subagent
+  const last = () => latestSubagent(events)
   subagents.handle({ type: "system", subtype: "task_started", task_id: "t1", tool_use_id: "call1", task_type: "local_agent", description: "Find tests" } as never, 1)
   subagents.handle({ type: "assistant", uuid: "a1", parent_tool_use_id: "call1", message: { content: [{ type: "text", text: "Refused" }] } } as never, 2)
   subagents.handle({ type: "assistant", uuid: "a2", parent_tool_use_id: "call1", supersedes: ["a1"], message: { content: [{ type: "text", text: "Found them" }] } } as never, 3)
@@ -118,7 +147,7 @@ test("drops a subagent's step once a later message of its own replaces it", () =
 test("a resumed subagent keeps its steps and summary, and its new tool call reaches it", () => {
   const events: ThreadEvent[] = []
   const subagents = new Subagents(DIR, (event) => events.push(event))
-  const last = () => (events.findLast((event) => event.kind === "subagent") as { subagent: Subagent }).subagent
+  const last = () => latestSubagent(events)
   const message = (value: object) => value as never
   const started = (tool: string, run: string, prompt: string) =>
     message({ type: "system", subtype: "task_started", task_id: "t1", run_id: run, tool_use_id: tool, task_type: "local_agent", description: "Reply", subagent_type: "general-purpose", is_backgrounded: true, prompt })
@@ -145,13 +174,17 @@ test("a resumed subagent keeps its steps and summary, and its new tool call reac
 
   subagents.handle(notified("r2", "BETA"), 5200)
   expect(last()).toMatchObject({ status: "completed", endedAt: 5200, summary: "BETA" })
-  expect(events.filter((event) => event.kind === "subagent").every((event) => (event as { subagent: Subagent }).subagent.id === "t1")).toBe(true)
+  expect(
+    events.every((event) =>
+      event.kind === "subagent.meta" ? event.subagent.id === "t1" : event.kind === "subagent.items" || event.kind === "subagent.items.remove" ? event.id === "t1" : true,
+    ),
+  ).toBe(true)
 })
 
 test("shows a forked skill as a subagent with its steps, though its frames name no tool call and come after its end", () => {
   const events: ThreadEvent[] = []
   const subagents = new Subagents(DIR, (event) => events.push(event))
-  const last = () => (events.findLast((event) => event.kind === "subagent") as { subagent: Subagent }).subagent
+  const last = () => latestSubagent(events)
   // Frames in the order Claude Code 2.1.332 sends them for a `context: fork` skill, after T3 Code's recording.
   const fork = "forked-command-fork-probe"
   subagents.handle({ type: "system", subtype: "task_started", task_id: "t1", description: "/fork-probe", prompt: "go", subagent_type: "general-purpose", task_type: "local_agent", skip_transcript: true, ambient: true } as never, 1)

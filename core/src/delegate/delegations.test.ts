@@ -29,7 +29,37 @@ async function delegations(mode: PermissionMode = "acceptEdits", codexReading: P
   const host = { project: "/work/app", settings: () => ({ agent: "claude" as const, model: "default", permissionMode: mode }), emit: (event: ThreadEvent) => void events.push(event) }
   const handoffs = service.open(host)
   const tools = handoffs.tools
-  const subagents = () => events.flatMap((event) => (event.kind === "subagent" ? [event.subagent] : []))
+  const subagents = () => {
+    const byId = new Map<string, Subagent>()
+    const snapshots: Subagent[] = []
+    for (const event of events) {
+      if (event.kind === "subagent") {
+        byId.set(event.subagent.id, event.subagent)
+        snapshots.push(event.subagent)
+      } else if (event.kind === "subagent.meta") {
+        const prev = byId.get(event.subagent.id)
+        const next = { ...event.subagent, items: prev?.items ?? [] }
+        byId.set(event.subagent.id, next)
+        snapshots.push(next)
+      } else if (event.kind === "subagent.items") {
+        const prev = byId.get(event.id)
+        if (!prev) continue
+        const itemsMap = new Map(prev.items.map((i) => [i.id, i]))
+        for (const i of event.items) itemsMap.set(i.id, i)
+        const next = { ...prev, items: [...itemsMap.values()], ...(event.toolUses !== undefined ? { toolUses: event.toolUses } : {}) }
+        byId.set(event.id, next)
+        snapshots.push(next)
+      } else if (event.kind === "subagent.items.remove") {
+        const prev = byId.get(event.id)
+        if (!prev) continue
+        const gone = new Set(event.ids)
+        const next = { ...prev, items: prev.items.filter((i) => !gone.has(i.id)) }
+        byId.set(event.id, next)
+        snapshots.push(next)
+      }
+    }
+    return snapshots
+  }
   const call = (input: Record<string, unknown>, signal = new AbortController().signal) => tools.call("delegate", input, signal)
   return { service, host, handoffs, tools, codex, claude, events, call, last: (): Subagent => subagents().at(-1)! }
 }
@@ -193,7 +223,7 @@ test("stops one task by its subagent's id, and says whether the id was a task's"
   const first = call({ agent: "codex", task: "Long task.", title: "First" })
   call({ agent: "codex", task: "Other task.", title: "Second" })
   await Bun.sleep(0)
-  const id = events.flatMap((event) => (event.kind === "subagent" && event.subagent.description === "First" ? [event.subagent.id] : []))[0]!
+  const id = events.flatMap((event) => ((event.kind === "subagent" || event.kind === "subagent.meta") && event.subagent.description === "First" ? [event.subagent.id] : []))[0]!
   expect(handoffs.stopTask("a1")).toBe(false)
   expect(handoffs.stopTask(id)).toBe(true)
   expect(await first).toEqual({ text: "The task was stopped before it finished.", isError: true })

@@ -8,6 +8,7 @@ import { BlobStore, type BlobRef, type StoredThreadItem } from "./blobs"
 import type { DriverSessionConfig, ListedThread, SessionMirror, ThreadMirror } from "./driver"
 import { withoutHandoff } from "./handoff"
 import { withoutSkill } from "./skills/expand"
+import { thoughtLine } from "./steps"
 
 export const loopDbPath = () => join(cometHome(), "comet.db")
 
@@ -602,23 +603,29 @@ export class LoopStore implements ThreadMirror {
     this.db.query("INSERT OR REPLACE INTO queue_state (owner_id, held) SELECT DISTINCT owner_id, 1 FROM queue").run()
   }
 
-  /** Creates a `SessionMirror` for `SessionRunner` that buffers pre-bind events and `text.delta` tokens without per-token SQLite writes. */
+  /** Creates a `SessionMirror` for `SessionRunner` that buffers pre-bind events and text/thought deltas without per-token SQLite writes. */
   recorder(driver: AgentId, dir: string, options: DriverSessionConfig): SessionMirror | undefined {
     if (options.ephemeral) return undefined
     let sessionId = options.resume
     let project = dir
     const buffered: ThreadEvent[] = []
     const streaming = new Map<string, { text: string }>()
+    const streamingThoughts = new Map<string, { text: string; label: string }>()
     let turnId: string | undefined
 
-    const flushStreamingText = () => {
-      if (!sessionId || !streaming.size) return
+    const flushStreaming = () => {
+      if (!sessionId || (!streaming.size && !streamingThoughts.size)) return
       const entries = [...streaming.entries()]
+      const thoughtEntries = [...streamingThoughts.entries()]
       streaming.clear()
+      streamingThoughts.clear()
       this.db.transaction(() => {
         const threadId = this.ensureThread(driver, sessionId!, project)
         for (const [id, entry] of entries) {
           this.writeItemRow(threadId, { type: "text", id, text: entry.text, done: true }, turnId)
+        }
+        for (const [id, entry] of thoughtEntries) {
+          this.writeItemRow(threadId, { type: "thinking", id, text: entry.text, kind: "thought", label: entry.label }, turnId)
         }
       })()
     }
@@ -630,24 +637,38 @@ export class LoopStore implements ThreadMirror {
         else streaming.set(event.id, { text: event.delta })
         return
       }
+      if (event.kind === "thought.delta") {
+        const entry = streamingThoughts.get(event.id)
+        if (entry) {
+          entry.text += event.delta
+          entry.label = event.label ?? thoughtLine(entry.text)
+        } else {
+          streamingThoughts.set(event.id, { text: event.delta, label: event.label ?? thoughtLine(event.delta) })
+        }
+        return
+      }
       if (event.kind === "context") {
         this.setContext(driver, sessionId!, project, event.reading)
         return
       }
       if (event.kind === "status") {
         if (!event.busy) {
-          flushStreamingText()
+          flushStreaming()
           turnId = undefined
         }
         return
       }
       if (event.kind === "items.remove") {
-        for (const id of event.ids) streaming.delete(id)
+        for (const id of event.ids) {
+          streaming.delete(id)
+          streamingThoughts.delete(id)
+        }
         this.removeItems(driver, sessionId!, event.ids)
         return
       }
       if (event.kind !== "item") return
       const item = event.item
+      if (item.type !== "thinking" && streamingThoughts.size) flushStreaming()
       if (item.type === "user" && !item.steered && !item.selfStarted) turnId = item.id
       if (item.type === "text") {
         if (!item.done) {
@@ -656,6 +677,9 @@ export class LoopStore implements ThreadMirror {
           return
         }
         streaming.delete(item.id)
+      }
+      if (item.type === "thinking") {
+        streamingThoughts.set(item.id, { text: item.text ?? "", label: item.label })
       }
       this.upsertItem(driver, sessionId!, project, item, turnId)
     }
@@ -678,7 +702,7 @@ export class LoopStore implements ThreadMirror {
           if (buffered.length) {
             for (const event of buffered.splice(0)) applyEvent(event)
           } else if (firstBind) {
-            flushStreamingText()
+            flushStreaming()
           }
         })()
       },
@@ -686,6 +710,7 @@ export class LoopStore implements ThreadMirror {
         sessionId = undefined
         buffered.length = 0
         streaming.clear()
+        streamingThoughts.clear()
         turnId = undefined
       },
       renamed: (title) => {
@@ -697,7 +722,7 @@ export class LoopStore implements ThreadMirror {
       },
       flush: () => {
         if (this.closed || !sessionId) return
-        flushStreamingText()
+        flushStreaming()
       },
     }
   }

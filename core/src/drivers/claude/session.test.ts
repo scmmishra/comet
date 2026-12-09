@@ -585,7 +585,7 @@ async function backgroundWork(s: ReturnType<typeof setup>, running: FakeQuery) {
   await until(() => s.statuses().length === 2)
 }
 
-const lastSubagent = (s: ReturnType<typeof setup>) => s.events.findLast((event) => event.kind === "subagent")
+const lastSubagent = (s: ReturnType<typeof setup>) => s.events.findLast((event) => event.kind === "subagent.meta" || event.kind === "subagent")
 const lastBackground = (s: ReturnType<typeof setup>) => s.events.findLast((event) => event.kind === "background")
 
 test("a stream that ends stops the subagents still running and empties the background commands", async () => {
@@ -616,7 +616,10 @@ test("a failure and a close stop the subagents still running and empty the backg
     await backgroundWork(s, running)
     if (end === "fail") running.fail(new Error("Claude Code exited"))
     else s.session.close()
-    await until(() => lastSubagent(s)?.kind === "subagent" && lastSubagent(s)!.subagent.status === "stopped")
+    await until(() => {
+      const last = lastSubagent(s)
+      return (last?.kind === "subagent.meta" || last?.kind === "subagent") && last.subagent.status === "stopped"
+    })
     expect(lastBackground(s)).toEqual({ kind: "background", tasks: [] })
   }
 })
@@ -632,7 +635,7 @@ test("a steer reaches Claude Code after the tool calls in flight, so it cuts non
 /** Starts a foreground subagent from the turn's tool call `call1`. */
 async function foregroundSubagent(s: ReturnType<typeof setup>, running: FakeQuery) {
   running.push({ type: "system", subtype: "task_started", task_id: "t1", tool_use_id: "call1", task_type: "local_agent", description: "Find tests", is_backgrounded: false, session_id: "s1", uuid: "ts1" })
-  await until(() => s.events.some((event) => event.kind === "subagent"))
+  await until(() => s.events.some((event) => event.kind === "subagent.meta" || event.kind === "subagent"))
 }
 
 test("a steer moves a foreground subagent to the background first, so it does not wait for the subagent to end", async () => {

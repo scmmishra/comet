@@ -12,6 +12,7 @@ export class DesktopClients {
 
   constructor() {
     this.inner = new Clients({
+      prepare: (socket, message) => this.rows.get(socket)?.prepare(message) ?? message,
       onMessage: (socket, message, sendRaw) => {
         const rows = this.rows.get(socket)
         const after = rows?.after(message)

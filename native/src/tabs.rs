@@ -274,7 +274,7 @@ mod tests {
     #[test]
     fn a_new_session_starts_in_the_main_checkout_when_the_tab_in_front_works_in_a_worktree() {
         let mut s = comet(&[("a", "/w/side")]);
-        hear(&mut s, CoreMessage::Project { project: "/w/side".into(), part: "space".into(), value: json!({ "name": "side", "root": "/w/side", "branch": "side", "worktree": { "main": "/code/web" }, "changes": {} }) });
+        hear(&mut s, CoreMessage::Project { project: "/w/side".into(), data: serde_json::from_value(json!({ "part": "space", "value": { "name": "side", "root": "/w/side", "branch": "side", "worktree": { "main": "/code/web" }, "changes": {} } })).unwrap() });
         s.new_session(Place::End, &mut Tx::default());
         s.open_tab(Place::End, "/w/side".into());
         assert_eq!(projects(&s), ["/w/side", "/code/web", "/w/side"], "a folder the user names opens as it is");

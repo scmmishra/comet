@@ -123,11 +123,23 @@ export function threadRows(items: readonly ThreadItem[], busy: boolean): ThreadR
   return out
 }
 
+const isBoundary = (item: ThreadItem) => item.type === "user" || item.type === "handoff"
+
+function lastBoundary(items: readonly ThreadItem[]): number {
+  for (let index = items.length - 1; index >= 0; index--) {
+    if (isBoundary(items[index]!)) return index
+  }
+  return 0
+}
+
 interface TabState {
   items: ThreadItem[]
   indexById: Map<string, number>
   busy: boolean
-  rows: string
+  tailStart: number
+  prefixRows: ThreadRow[]
+  prefixKeys: string[]
+  rowKeys: string[]
 }
 
 function indexItems(items: readonly ThreadItem[]): Map<string, number> {
@@ -137,51 +149,100 @@ function indexItems(items: readonly ThreadItem[]): Map<string, number> {
 }
 
 /**
- * Keeps each tab's items and busy state as the core sends them, so it can lay their rows out. It reads
- * every message the core sends, and answers with the rows message that should follow it, if any.
+ * Keeps each tab's items and busy state as the core sends them, so it can lay their rows out incrementally.
+ * Closed turns stay cached in `prefixRows`, `prepare()` embeds initial `rows` into `session.history`,
+ * and `after()` emits tail suffix `session.rows.patch` updates (or full `session.rows` when index 0 changed).
  */
 export class ThreadRows {
   private threads = new Map<string, TabState>()
 
-  /** The rows to send after `message`: always after a thread's history, and after an event only when the rows change. */
+  /** Attaches computed `rows` onto `session.history` and seeds per-tab prefix state before delivery. */
+  prepare(message: CoreMessage): CoreMessage {
+    if (message.type !== "session.history") return message
+    const { thread, rows } = this.seed(message.tabId, message.items)
+    thread.rowKeys = rows.map((row) => JSON.stringify(row))
+    return { ...message, rows }
+  }
+
+  /** The rows update to send after `message`: `session.rows` if unprepared history or `from === 0`, `session.rows.patch` on tail diffs. */
   after(message: CoreMessage): CoreMessage | undefined {
     if (message.type === "session.history") {
-      const items = [...message.items]
-      const thread: TabState = { items, indexById: indexItems(items), busy: false, rows: "" }
-      this.threads.set(message.tabId, thread)
-      return this.rows(message.tabId, thread)
+      if (message.rows !== undefined) return undefined
+      const { thread, rows } = this.seed(message.tabId, message.items)
+      thread.rowKeys = rows.map((row) => JSON.stringify(row))
+      return { type: "session.rows", tabId: message.tabId, rows }
     }
     if (message.type !== "session.event") return undefined
     const { tabId, event } = message
-    const thread: TabState = this.threads.get(tabId) ?? { items: [], indexById: new Map(), busy: false, rows: "" }
-    this.threads.set(tabId, thread)
+    const thread = this.threads.get(tabId) ?? this.seed(tabId, []).thread
     if (event.kind === "item") {
       const index = thread.indexById.get(event.item.id)
       if (index === undefined) {
         thread.indexById.set(event.item.id, thread.items.length)
         thread.items.push(event.item)
-      } else thread.items[index] = event.item
+      } else {
+        if (index < thread.tailStart || (index === thread.tailStart && !isBoundary(event.item))) {
+          thread.tailStart = 0
+          thread.prefixRows = []
+          thread.prefixKeys = []
+        }
+        thread.items[index] = event.item
+      }
     } else if (event.kind === "items.remove") {
-      if (!event.ids.some((id) => thread.indexById.has(id))) return undefined
+      let minIndex = Infinity
+      for (const id of event.ids) {
+        const index = thread.indexById.get(id)
+        if (index !== undefined && index < minIndex) minIndex = index
+      }
+      if (minIndex === Infinity) return undefined
+      if (minIndex <= thread.tailStart) {
+        thread.tailStart = 0
+        thread.prefixRows = []
+        thread.prefixKeys = []
+      }
       const ids = new Set(event.ids)
       thread.items = thread.items.filter((item) => !ids.has(item.id))
       thread.indexById = indexItems(thread.items)
-    } else if (event.kind === "status") thread.busy = event.busy
-    else return undefined
-    return this.rows(tabId, thread)
+    } else if (event.kind === "status") {
+      thread.busy = event.busy
+    } else {
+      return undefined
+    }
+    return this.diff(tabId, thread)
   }
 
   forget(tabId: string) {
     this.threads.delete(tabId)
   }
 
-  /** A thread's rows, unless they are the rows sent last. A history's thread has none sent yet. */
-  private rows(tabId: string, thread: TabState): CoreMessage | undefined {
-    const rows = threadRows(thread.items, thread.busy)
-    const key = JSON.stringify(rows)
-    if (key === thread.rows) return undefined
-    thread.rows = key
-    return { type: "session.rows", tabId, rows }
+  private seed(tabId: string, source: readonly ThreadItem[]) {
+    const items = [...source]
+    const tailStart = lastBoundary(items)
+    const prefixRows = tailStart > 0 ? threadRows(items.slice(0, tailStart), false) : []
+    const prefixKeys = prefixRows.map((row) => JSON.stringify(row))
+    const tailRows = threadRows(items.slice(tailStart), false)
+    const thread: TabState = { items, indexById: indexItems(items), busy: false, tailStart, prefixRows, prefixKeys, rowKeys: [] }
+    this.threads.set(tabId, thread)
+    return { thread, rows: [...prefixRows, ...tailRows] }
+  }
+
+  private diff(tabId: string, thread: TabState): CoreMessage | undefined {
+    const nextTail = lastBoundary(thread.items)
+    if (nextTail > thread.tailStart) {
+      const closed = threadRows(thread.items.slice(thread.tailStart, nextTail), false)
+      thread.prefixRows.push(...closed)
+      for (const row of closed) thread.prefixKeys.push(JSON.stringify(row))
+      thread.tailStart = nextTail
+    }
+    const tailRows = threadRows(thread.items.slice(thread.tailStart), thread.busy)
+    const rows = [...thread.prefixRows, ...tailRows]
+    const nextKeys = [...thread.prefixKeys, ...tailRows.map((row) => JSON.stringify(row))]
+    const prevKeys = thread.rowKeys
+    let from = 0
+    while (from < prevKeys.length && from < nextKeys.length && prevKeys[from] === nextKeys[from]) from++
+    if (from === prevKeys.length && from === nextKeys.length) return undefined
+    thread.rowKeys = nextKeys
+    return from > 0 ? { type: "session.rows.patch", tabId, from, rows: rows.slice(from) } : { type: "session.rows", tabId, rows }
   }
 }
 

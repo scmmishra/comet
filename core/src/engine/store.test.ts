@@ -169,3 +169,18 @@ test("imports legacy antigravity JSON thread records once idempotently", () => {
   expect(store.importLegacyAntigravityThreads(folder)).toBe(0)
   expect(store.hasItems("antigravity", "s-ignored")).toBe(false)
 })
+
+test("buffers thought.delta tokens in recorder and flushes on status idle", () => {
+  const store = openStore(":memory:")
+  const rec = store.recorder("antigravity", "/repo", {
+    settings: { agent: "antigravity", model: "default", permissionMode: "default" },
+    onSessionId: () => {},
+  })!
+  rec.bind("s-thought")
+  rec.take({ kind: "item", item: { type: "user", id: "u1", text: "Think", at: 1 } })
+  rec.take({ kind: "item", item: { type: "thinking", id: "th1", text: "First", kind: "thought", label: "First" } })
+  rec.take({ kind: "thought.delta", id: "th1", delta: " step.", label: "First step." })
+  expect(store.getItems("antigravity", "s-thought")[1]).toEqual({ type: "thinking", id: "th1", text: "First", kind: "thought", label: "First" })
+  rec.take({ kind: "status", busy: false })
+  expect(store.getItems("antigravity", "s-thought")[1]).toEqual({ type: "thinking", id: "th1", text: "First step.", kind: "thought", label: "First step." })
+})

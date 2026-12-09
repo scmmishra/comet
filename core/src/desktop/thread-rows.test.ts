@@ -134,22 +134,68 @@ test("shows a /compact turn as its compaction alone, running or done", () => {
   expect(laidOut([{ type: "user", id: "u4", text: "/compactor docs" }, text("ok")], false)).toEqual(["user", "text"])
 })
 
-test("sends rows after every history, and after an event only when they change", () => {
+test("embeds rows into session.history in prepare(), emits incremental session.rows.patch, and matches full layout", () => {
   const rows = new ThreadRows()
+  const prepared = rows.prepare({ type: "session.history", tabId: "t", items: [user("u1"), text("hi")] })
+  expect(prepared).toEqual({ type: "session.history", tabId: "t", items: [user("u1"), text("hi")], rows: [{ type: "item", id: "u1" }, { type: "item", id: "hi" }] })
+  // No follow-up message is needed after a prepared session.history.
+  expect(rows.after(prepared)).toBeUndefined()
+  // Unprepared history still answers with full session.rows for direct callers.
   expect(rows.after({ type: "session.history", tabId: "t", items: [user("u1"), text("hi")] })).toEqual({ type: "session.rows", tabId: "t", rows: [{ type: "item", id: "u1" }, { type: "item", id: "hi" }] })
-  // The same items again still answer, for a client that connects later.
-  expect(rows.after({ type: "session.history", tabId: "t", items: [user("u1"), text("hi")] })).toBeDefined()
   expect(rows.after({ type: "session.event", tabId: "t", event: { kind: "text.delta", id: "hi", delta: "!" } })).toBeUndefined()
   expect(rows.after({ type: "session.event", tabId: "t", event: { kind: "item", item: { type: "text", id: "hi", text: "hi!", done: true } } })).toBeUndefined()
-  expect(rows.after({ type: "session.event", tabId: "t", event: { kind: "item", item: user("u2", 5) } })).toMatchObject({ rows: [{ id: "u1" }, { id: "hi" }, { id: "u2" }] })
-  expect(rows.after({ type: "session.event", tabId: "t", event: { kind: "status", busy: true } })).toMatchObject({ rows: [{}, {}, {}, { type: "working", id: "working:u2", since: 5 }] })
+  expect(rows.after({ type: "session.event", tabId: "t", event: { kind: "item", item: user("u2", 5) } })).toEqual({ type: "session.rows.patch", tabId: "t", from: 2, rows: [{ type: "item", id: "u2" }] })
+  expect(rows.after({ type: "session.event", tabId: "t", event: { kind: "status", busy: true } })).toEqual({ type: "session.rows.patch", tabId: "t", from: 3, rows: [{ type: "working", id: "working:u2", since: 5 }] })
   expect(rows.after({ type: "settings", settings: undefined as never })).toBeUndefined()
+})
+
+test("prefix cache across multi-turn live events, /compact, and removals matches uncached threadRows", () => {
+  const apply = (items: ThreadItem[], busy: boolean, msg: ReturnType<ThreadRows["after"]>, current: readonly ThreadRow[]): readonly ThreadRow[] => {
+    if (!msg) return current
+    if (msg.type === "session.rows") return msg.rows
+    if (msg.type === "session.rows.patch") return [...current.slice(0, msg.from), ...msg.rows]
+    return current
+  }
+  const incremental = new ThreadRows()
+  let tracked: ThreadItem[] = []
+  let busy = false
+  let laid: readonly ThreadRow[] = []
+
+  const step = (event: { kind: "item"; item: ThreadItem } | { kind: "items.remove"; ids: readonly string[] } | { kind: "status"; busy: boolean }) => {
+    if (event.kind === "item") {
+      const i = tracked.findIndex((x) => x.id === event.item.id)
+      if (i === -1) tracked = [...tracked, event.item]
+      else tracked = tracked.map((x, idx) => (idx === i ? event.item : x))
+    } else if (event.kind === "items.remove") {
+      const gone = new Set(event.ids)
+      tracked = tracked.filter((x) => !gone.has(x.id))
+    } else {
+      busy = event.busy
+    }
+    laid = apply(tracked, busy, incremental.after({ type: "session.event", tabId: "t", event }), laid)
+    expect(laid).toEqual(threadRows(tracked, busy))
+  }
+
+  step({ kind: "status", busy: true })
+  step({ kind: "item", item: user("u1", 10) })
+  step({ kind: "item", item: tool("a") })
+  step({ kind: "item", item: text("r1") })
+  step({ kind: "status", busy: false })
+  step({ kind: "item", item: { type: "user", id: "u2", text: "/compact", at: 20 } })
+  step({ kind: "status", busy: true })
+  step({ kind: "item", item: { type: "compaction", id: "c1", status: "done" } })
+  step({ kind: "status", busy: false })
+  step({ kind: "item", item: user("u3", 30) })
+  step({ kind: "item", item: tool("b", false) })
+  step({ kind: "item", item: tool("b", true) })
+  step({ kind: "items.remove", ids: ["c1"] })
+  step({ kind: "item", item: { type: "user", id: "u1", text: "edited u1" } })
 })
 
 test("lays the rows out again without the items an agent took back", () => {
   const rows = new ThreadRows()
   rows.after({ type: "session.history", tabId: "t", items: [user("u1"), text("refused"), text("answer")] })
-  expect(rows.after({ type: "session.event", tabId: "t", event: { kind: "items.remove", ids: ["refused"] } })).toEqual({ type: "session.rows", tabId: "t", rows: [{ type: "item", id: "u1" }, { type: "item", id: "answer" }] })
+  expect(rows.after({ type: "session.event", tabId: "t", event: { kind: "items.remove", ids: ["refused"] } })).toEqual({ type: "session.rows.patch", tabId: "t", from: 1, rows: [{ type: "item", id: "answer" }] })
   expect(rows.after({ type: "session.event", tabId: "t", event: { kind: "items.remove", ids: ["unknown"] } })).toBeUndefined()
 })
 

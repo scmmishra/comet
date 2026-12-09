@@ -969,7 +969,30 @@ test("takes requests from the threads of agents Codex starts", async () => {
 test("shows each agent Codex starts as a subagent, with what it does, how it ends and what it reports", async () => {
   const s = setup()
   await started(s)
-  const subagents = () => s.events.flatMap((event) => (event.kind === "subagent" ? [event.subagent] : []))
+  const subagents = () => {
+    const byId = new Map<string, import("@comet/protocol").Subagent>()
+    const snapshots: import("@comet/protocol").Subagent[] = []
+    for (const event of s.events) {
+      if (event.kind === "subagent") {
+        byId.set(event.subagent.id, event.subagent)
+        snapshots.push(event.subagent)
+      } else if (event.kind === "subagent.meta") {
+        const prev = byId.get(event.subagent.id)
+        const next = { ...event.subagent, items: prev?.items ?? [] }
+        byId.set(event.subagent.id, next)
+        snapshots.push(next)
+      } else if (event.kind === "subagent.items") {
+        const prev = byId.get(event.id)
+        if (!prev) continue
+        const itemsMap = new Map(prev.items.map((i) => [i.id, i]))
+        for (const i of event.items) itemsMap.set(i.id, i)
+        const next = { ...prev, items: [...itemsMap.values()], ...(event.toolUses !== undefined ? { toolUses: event.toolUses } : {}) }
+        byId.set(event.id, next)
+        snapshots.push(next)
+      }
+    }
+    return snapshots
+  }
   const spawn = { type: "collabAgentToolCall", id: "call_spawn", tool: "spawnAgent", status: "completed", senderThreadId: THREAD, receiverThreadIds: ["child"], prompt: "Find the bugs\nin src.", model: null, reasoningEffort: null, agentsStates: { child: { status: "pendingInit", message: null } } }
   s.codex.notify(...item("item/completed", spawn))
   await until(() => subagents().length > 0)

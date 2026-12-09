@@ -161,7 +161,7 @@ function segmentProgram(words: string[]): string | undefined {
 }
 
 /** A thought in one line: its leading **heading** if it has one, else its first sentence. */
-function thoughtLine(text: string): string {
+export function thoughtLine(text: string): string {
   const heading = /^\s*\*\*(.+?)\*\*/.exec(text)
   if (heading) return heading[1]!.trim()
   const sentence = /^[\s\S]*?[.!?](?=\s|$)/.exec(text.trim())

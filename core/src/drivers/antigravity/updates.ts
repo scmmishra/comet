@@ -1,6 +1,6 @@
 import type { ThreadEvent, ThreadItem } from "@comet/protocol"
 import { NULL_PRESENTER, type CometToolPresenter } from "../../engine/driver"
-import { thought, unfinishedResult } from "../../engine/steps"
+import { thought, thoughtLine, unfinishedResult } from "../../engine/steps"
 import type { SessionUpdate, ToolCall } from "./protocol"
 import { toolItem, type ToolReader } from "./tools"
 
@@ -11,7 +11,7 @@ import { toolItem, type ToolReader } from "./tools"
  */
 export class UpdateMapper {
   private text?: { readonly id: string; text: string }
-  private thinking?: { readonly id: string; text: string }
+  private thinking?: { readonly id: string; text: string; label: string }
   /** Set once the reply being written has ended, though its turn goes on. */
   private replyEnded = false
   private tools = new Map<string, ToolCall>()
@@ -99,11 +99,18 @@ export class UpdateMapper {
     return [item({ type: "text", id: this.text.id, text: chunk, done: false })]
   }
 
-  /** A thought is sent whole each time it grows, so its label follows its first line. */
+  /** A thought starts as an item and streams deltas thereafter, updating its label when its summary line changes. */
   private addThought(chunk: string): ThreadEvent {
-    this.thinking ??= { id: crypto.randomUUID(), text: "" }
+    if (!this.thinking) {
+      const created = thought(crypto.randomUUID(), chunk)
+      this.thinking = { id: created.id, text: chunk, label: created.label }
+      return item(created)
+    }
     this.thinking.text += chunk
-    return item(thought(this.thinking.id, this.thinking.text))
+    const nextLabel = thoughtLine(this.thinking.text)
+    const labelChanged = nextLabel !== this.thinking.label
+    this.thinking.label = nextLabel
+    return { kind: "thought.delta", id: this.thinking.id, delta: chunk, ...(labelChanged ? { label: nextLabel } : {}) }
   }
 
   private updateTool({ sessionUpdate: _, ...update }: Extract<SessionUpdate, { sessionUpdate: "tool_call" | "tool_call_update" }>): ThreadItem {

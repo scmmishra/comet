@@ -141,6 +141,8 @@ pub struct Palette {
     /// core's answer to it.
     pick_waiting: Option<String>,
     files: FileSearch,
+    /// Latest setups.get request id, so stale answers are ignored.
+    setups_req: Option<String>,
     /// Whether this opening asked for every recent project's threads, which a search from the root finds.
     read_threads: bool,
 }
@@ -169,11 +171,15 @@ impl Comet {
         }
         // Reading what the plugins offer starts them, so it waits for the palette. A search from the root finds
         // setups too, so they are read now, not only when their list opens.
-        if let Some(project) = self.workspace.project() {
+        let setups_req = if let Some(project) = self.workspace.project() {
+            let req_id = self.next_req_id();
             self.tell(ClientMessage::ProjectGet { project: project.clone(), part: "plugins".into() });
-            self.tell(ClientMessage::SetupsGet { project });
-        }
-        self.palette = Palette { open: true, start: pages.len(), pages, ..Palette::default() };
+            self.tell(ClientMessage::SetupsGet { project, req_id: Some(req_id.clone()) });
+            Some(req_id)
+        } else {
+            None
+        };
+        self.palette = Palette { open: true, start: pages.len(), pages, setups_req, ..Palette::default() };
     }
 
     /// The projects whose threads a search from the root finds: the active one first, then the recent ones.
@@ -196,9 +202,25 @@ impl Comet {
         self.projects.get(&self.workspace.project()?)?.plugins.as_ref()
     }
 
-    /// Takes the paths the core found, for the query the palette asked about.
-    pub fn palette_files(&mut self, project: &str, query: &str, paths: &[String]) {
-        self.palette.files.take(project, query, paths);
+    pub fn palette_files_req(&mut self, project: &str, query: &str, paths: &[String], req_id: Option<&str>) {
+        self.palette.files.take_req(project, query, paths, req_id);
+    }
+
+    pub fn fail_palette_files(&mut self, req_id: &str) -> bool {
+        self.palette.files.fail(req_id)
+    }
+
+    pub fn take_setups_req(&mut self, setups: Vec<crate::protocol::ProjectSetup>, req_id: Option<String>) {
+        if let Some(id) = req_id.as_deref()
+            && self.palette.setups_req.as_deref() != Some(id)
+        {
+            return;
+        }
+        self.plugins.setups = setups;
+    }
+
+    pub fn fail_setups_req(&mut self, req_id: &str) -> bool {
+        self.palette.setups_req.take_if(|id| id == req_id).is_some()
     }
 
     /// Whether the files listed were found for the query as it stands. Until the core answers, the list
@@ -803,7 +825,7 @@ mod tests {
     }
 
     fn found(query: &str, paths: &[&str]) -> Event {
-        Event::Message(CoreMessage::FilesFound { project: "/code/web".into(), query: query.into(), paths: paths.iter().map(|p| p.to_string()).collect() })
+        Event::Message(CoreMessage::FilesFound { project: "/code/web".into(), query: query.into(), paths: paths.iter().map(|p| p.to_string()).collect(), req_id: None })
     }
 
     fn open_files(s: &Comet) -> Vec<String> {

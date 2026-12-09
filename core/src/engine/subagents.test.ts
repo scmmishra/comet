@@ -23,9 +23,11 @@ test("tracks subagent lifecycle, item counting, removals, reopen, and stopRunnin
   tracker.addItems("sa-1", [toolItem("t1"), { type: "text", id: "txt1", text: "hi", done: true }], true)
   expect(tracker.get("sa-1")).toMatchObject({ toolUses: 1 })
   expect(tracker.get("sa-1")?.items).toHaveLength(2)
+  expect(events.at(-1)).toMatchObject({ kind: "subagent.items", id: "sa-1", toolUses: 1 })
 
   tracker.removeItems("sa-1", ["txt1"])
   expect(tracker.get("sa-1")?.items.map((i) => i.id)).toEqual(["t1"])
+  expect(events.at(-1)).toEqual({ kind: "subagent.items.remove", id: "sa-1", ids: ["txt1"] })
 
   tracker.end("sa-1", "completed", 500, { summary: "Done" })
   tracker.end("sa-1", "failed", 900)
@@ -39,5 +41,5 @@ test("tracks subagent lifecycle, item counting, removals, reopen, and stopRunnin
 
   tracker.stopRunning(800)
   expect(tracker.running).toBe(false)
-  expect(events.at(-1)).toMatchObject({ kind: "subagent", subagent: { id: "sa-1", status: "stopped", endedAt: 800 } })
+  expect(events.at(-1)).toMatchObject({ kind: "subagent.meta", subagent: { id: "sa-1", status: "stopped", endedAt: 800 } })
 })

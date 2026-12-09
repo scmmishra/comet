@@ -42,11 +42,15 @@ test("sanitizes lone UTF-16 surrogates, allows synchronous onUnsent during close
   const dirty = `hi\uD800world`
   expect(sanitizeText(dirty)).toBe("hi\uFFFDworld")
   innerEmit({ kind: "text.delta", id: "t1", delta: dirty })
+  innerEmit({ kind: "thought.delta", id: "th1", delta: dirty, label: `plan\uD800` })
+  innerEmit({ kind: "subagent.items", id: "sa1", items: [{ type: "text", id: "st1", text: dirty, done: false }] })
   innerEmit({ kind: "item", item: { type: "text", id: "t2", text: dirty, done: true } })
   innerOptions.onSessionId("s1")
 
   expect(events).toEqual([
     { kind: "text.delta", id: "t1", delta: "hi\uFFFDworld" },
+    { kind: "thought.delta", id: "th1", delta: "hi\uFFFDworld", label: "plan\uFFFD" },
+    { kind: "subagent.items", id: "sa1", items: [{ type: "text", id: "st1", text: "hi\uFFFDworld", done: false }] },
     { kind: "item", item: { type: "text", id: "t2", text: "hi\uFFFDworld", done: true } },
   ])
   expect(callbacks).toEqual(["id:s1"])
@@ -60,7 +64,7 @@ test("sanitizes lone UTF-16 surrogates, allows synchronous onUnsent during close
   innerEmit({ kind: "status", busy: true })
   innerOptions.onSessionId("s2")
   innerOptions.onUnsent?.([{ id: "m2", text: "late" }])
-  expect(events).toHaveLength(2)
+  expect(events).toHaveLength(4)
   expect(callbacks).toEqual(["id:s1", "unsent:m1"])
 })
 

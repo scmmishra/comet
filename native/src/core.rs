@@ -294,7 +294,7 @@ mod tests {
         loop {
             match receive.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the turn ends in time") {
                 Event::Failed(reason) => panic!("{reason}"),
-                Event::Message(CoreMessage::SessionRows { tab_id, .. }) if tab_id == "a" => rows += 1,
+                Event::Message(CoreMessage::SessionRows { tab_id, .. } | CoreMessage::SessionRowsPatch { tab_id, .. }) if tab_id == "a" => rows += 1,
                 Event::Message(CoreMessage::SessionEvent { tab_id, event }) if tab_id == "a" => match event {
                     crate::protocol::ThreadEvent::Status { busy: true } => busy_seen = true,
                     crate::protocol::ThreadEvent::Status { busy: false } if busy_seen => break,
@@ -388,7 +388,7 @@ mod tests {
             match receive.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the core sends the new settings in time") {
                 Event::Failed(reason) => panic!("{reason}"),
                 Event::Message(CoreMessage::Settings { settings }) if settings.projects.contains_key(&project) => break settings,
-                Event::Message(CoreMessage::Error { message, detail }) => panic!("{message}: {detail:?}"),
+                Event::Message(CoreMessage::Error { message, detail, .. }) => panic!("{message}: {detail:?}"),
                 _ => {}
             }
         };

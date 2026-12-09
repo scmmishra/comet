@@ -130,6 +130,7 @@ pub struct Comet {
     pub panes: crate::panes::Panes,
     pub keyboard: crate::keyboard::Keyboard,
     pub window_frame: crate::window_frame::WindowFrame,
+    req_seq: u64,
 }
 
 impl Comet {
@@ -178,6 +179,11 @@ impl Comet {
 
     pub fn tell(&self, message: ClientMessage) {
         self.core.send(&message);
+    }
+
+    pub fn next_req_id(&mut self) -> String {
+        self.req_seq += 1;
+        format!("r-{}", self.req_seq)
     }
 
     /// Changes the tabs, then saves them and reads what the tab in front shows now. The core hears of a tab
@@ -245,6 +251,7 @@ impl Comet {
         match message {
             CoreMessage::Settings { settings } => self.account.take_settings(settings),
             CoreMessage::Agents { agents } => self.account.agents = agents,
+            CoreMessage::AgentPatch { patch } => self.account.patch_agent(patch),
             CoreMessage::Recent { projects } => self.workspace.list.recent = projects,
             CoreMessage::Widths { widths } => self.panes.restore(widths),
             CoreMessage::Tabs { tabs, active } => result = self.restore_tabs(tabs, active),
@@ -267,14 +274,20 @@ impl Comet {
             CoreMessage::ThreadBranch { tab_id, branch } => self.threads.get_mut(&tab_id).branch = branch,
             CoreMessage::SessionUnsent { tab_id, text, images, new_worktree } => self.unsent(&tab_id, text, images, new_worktree),
             CoreMessage::WorktreeWaitEnded { tab_id, again } => self.worktree_wait_ended(&tab_id, again),
-            CoreMessage::WorktreeLosses { tab_id, losses } => self.worktree_checked(tab_id, losses),
+            CoreMessage::WorktreeLosses { tab_id, losses, req_id } => self.worktree_checked_req(tab_id, losses, req_id),
             CoreMessage::WorktreeRemoved { tab_id } => result = self.close_tab(&tab_id),
             CoreMessage::TabMoved { tab_id, project } => self.tab_moved(&tab_id, project),
-            CoreMessage::SessionHistory { tab_id, items, context, forked_from } => {
-                self.changing_field(&tab_id, |s| s.threads.history(&tab_id, items, context));
+            CoreMessage::SessionHistory { tab_id, items, context, forked_from, rows } => {
+                self.changing_field(&tab_id, |s| {
+                    s.threads.history(&tab_id, items, context);
+                    if let Some(rows) = rows {
+                        s.threads.rows(&tab_id, rows);
+                    }
+                });
                 self.threads.get_mut(&tab_id).forked_from = forked_from;
             }
             CoreMessage::SessionRows { tab_id, rows } => self.threads.rows(&tab_id, rows),
+            CoreMessage::SessionRowsPatch { tab_id, from, rows } => self.threads.patch_rows(&tab_id, from, rows),
             CoreMessage::SessionEvent { tab_id, event } => {
                 if let crate::protocol::ThreadEvent::Item { item } = &event {
                     // A finished turn may have changed files, so the pane reads what it shows again.
@@ -288,19 +301,19 @@ impl Comet {
                 self.changing_field(&tab_id, |s| s.threads.apply(&tab_id, event));
             }
             CoreMessage::Queue { tab_id, messages, held } => self.threads.queue(&tab_id, messages, held),
-            CoreMessage::Project { project, part, value } => {
-                if part == "space" {
+            CoreMessage::Project { project, data } => {
+                if matches!(data, crate::protocol::ProjectData::Space(_)) {
                     self.branch_notices.space_read(&project);
                 }
-                self.keeping_row(|s| s.projects.read(project, &part, value));
+                self.keeping_row(|s| s.projects.read(project, data));
             }
             CoreMessage::Mcp { project, agent, servers } => self.projects.read_mcp(project, agent, servers),
-            CoreMessage::FilesFound { project, query, paths } => self.found_files(project, query, paths),
-            CoreMessage::Review { tab_id, scope, files } => self.take_review(tab_id, scope, files),
+            CoreMessage::FilesFound { project, query, paths, req_id } => self.found_files_req(project, query, paths, req_id),
+            CoreMessage::Review { tab_id, scope, files, req_id } => self.take_review_req(tab_id, scope, files, req_id),
             CoreMessage::TerminalOutput { id, data } => self.terminal_output(&id, &data),
             CoreMessage::TerminalExit { id, code, killed } => self.terminal_exit(&id, code, killed),
-            CoreMessage::File { project, path, file } => self.take_file(project, path, file),
-            CoreMessage::FileFound { project, path, file } => self.file_found(&project, &path, &file),
+            CoreMessage::File { project, path, file, req_id } => self.take_file_req(project, path, file, req_id),
+            CoreMessage::FileFound { project, path, file, req_id } => self.file_found_req(&project, &path, &file, req_id.as_deref()),
             CoreMessage::PluginOps { plugin, ops, reset } => self.take_plugin_ops(&plugin, &ops, reset),
             CoreMessage::Layout { tab_id, layout } => {
                 self.plugins.layouts.insert(tab_id, layout);
@@ -308,8 +321,17 @@ impl Comet {
             CoreMessage::PanelShow { tab_id, id } => self.panel_shown(&tab_id, &id),
             CoreMessage::FileShow { tab_id, path, line } => self.show_file(&tab_id, &path, line),
             CoreMessage::ReviewShow { tab_id, scope, path } => self.show_review(&tab_id, &scope, path),
-            CoreMessage::Setups { setups } => self.plugins.setups = setups,
-            CoreMessage::Error { message, detail } => self.toasts.error(message, detail),
+            CoreMessage::Setups { setups, req_id } => self.take_setups_req(setups, req_id),
+            CoreMessage::Error { message, detail, req_id } => {
+                if let Some(id) = req_id.as_deref() {
+                    self.drafts.fail_file_search(id);
+                    self.fail_palette_files(id);
+                    self.fail_panel_req(id);
+                    self.fail_worktree_check(id);
+                    self.fail_setups_req(id);
+                }
+                self.toasts.error(message, detail);
+            }
             CoreMessage::Notice { message } => self.toasts.show(message, false),
             CoreMessage::Plugins { plugins } => self.take_plugins(plugins),
             CoreMessage::Other => {}
@@ -871,7 +893,7 @@ mod tests {
         let mut rt = runtime(vec![tab("a", "/mcp")], "a");
         assert!(rt.find("project-switcher").is_some(), "a new tab can change its project");
         rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::ThreadSession { tab_id: "a".into(), session_id: Some("s1".into()), agent: Some("claude".into()) }), tx));
-        rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::SessionHistory { tab_id: "a".into(), items: vec![], context: None, forked_from: None }), tx));
+        rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::SessionHistory { tab_id: "a".into(), items: vec![], context: None, forked_from: None, rows: None }), tx));
         rt.frame(1.0);
         assert!(rt.find("project-switcher").is_none(), "a started thread keeps its project");
     }
@@ -921,8 +943,8 @@ mod tests {
     #[test]
     fn recent_threads_leave_out_the_ones_a_tab_has_open() {
         let mut rt = runtime(vec![tab("a", "New session"), tab("b", "Fix login")], "a");
-        let threads = serde_json::json!([{ "id": "s1", "agent": "claude", "title": "Fix login", "updatedAt": 0.0, "project": "/code/a" }]);
-        rt.update(move |s, tx| s.receive_in(Event::Message(CoreMessage::Project { project: "/code/a".into(), part: "threads".into(), value: threads }), tx));
+        let threads = serde_json::from_value(serde_json::json!({ "part": "threads", "value": [{ "id": "s1", "agent": "claude", "title": "Fix login", "updatedAt": 0.0, "project": "/code/a" }] })).unwrap();
+        rt.update(move |s, tx| s.receive_in(Event::Message(CoreMessage::Project { project: "/code/a".into(), data: threads }), tx));
         rt.frame(1.0);
         assert!(rt.find("thread-s1").is_some());
         rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::ThreadSession { tab_id: "b".into(), session_id: Some("s1".into()), agent: Some("claude".into()) }), tx));

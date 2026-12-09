@@ -1,4 +1,4 @@
-import { AGENTS, type AgentId, type AgentInfo, type CoreMessage } from "@comet/protocol"
+import { AGENTS, type AgentId, type AgentInfo, type AgentPatch, type CoreMessage } from "@comet/protocol"
 import { version as coreVersion } from "../../package.json"
 import { errorMessage } from "../errors"
 import { cometToolPresenter } from "./comet-items"
@@ -158,10 +158,21 @@ export class Agents {
 
   private learn(id: AgentId, reading: AgentReading) {
     this.known.set(id, { ...this.known.get(id)!, ...reading })
-    this.broadcast(this.message())
+    this.broadcast({ type: "agent.patch", ...toAgentPatch(id, reading) })
   }
 
   private message(): CoreMessage {
     return { type: "agents", agents: [...this.known.values()] }
   }
+}
+
+const CLEARABLE: ReadonlySet<keyof AgentReading> = new Set(["problem", "version", "account", "usage", "usageProblem", "signInLink"])
+
+function toAgentPatch(id: AgentId, reading: AgentReading): AgentPatch {
+  const patch: Record<string, unknown> = { id }
+  for (const [key, value] of Object.entries(reading)) {
+    if (value !== undefined) patch[key] = value
+    else if (CLEARABLE.has(key as keyof AgentReading)) patch[key] = null
+  }
+  return patch as unknown as AgentPatch
 }

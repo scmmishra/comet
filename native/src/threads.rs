@@ -1,7 +1,7 @@
 //! Each tab's thread as the core sends it.
 
 use crate::images::Pictures;
-use crate::protocol::{ContextReading, Question, QueuedMessage, Retry, Subagent, ThreadEvent, ThreadItem, ThreadRow};
+use crate::protocol::{ContextReading, Question, QueuedMessage, Retry, Subagent, SubagentMeta, ThreadEvent, ThreadItem, ThreadRow};
 use rune::Live;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -318,9 +318,23 @@ impl Threads {
     }
 
     pub fn rows(&mut self, tab: &str, rows: Vec<ThreadRow>) {
-        let keeps = self.get(tab).is_some_and(|thread| keeps_ids(&thread.rows, &rows));
-        // The counter moves for rows that only grow too, so `changes` sees them.
         let revision = self.next();
+        self.set_rows(tab, rows, revision);
+    }
+
+    /// Replaces the tail suffix of `tab`'s rows starting at `from`.
+    pub fn patch_rows(&mut self, tab: &str, from: usize, tail: Vec<ThreadRow>) {
+        let revision = self.next();
+        let mut next = self.by_tab.get(tab).map_or_else(Vec::new, |t| {
+            let keep = from.min(t.rows.len());
+            t.rows[..keep].to_vec()
+        });
+        next.extend(tail);
+        self.set_rows(tab, next, revision);
+    }
+
+    fn set_rows(&mut self, tab: &str, rows: Vec<ThreadRow>, revision: u64) {
+        let keeps = self.get(tab).is_some_and(|thread| keeps_ids(&thread.rows, &rows));
         let thread = self.get_mut(tab);
         thread.rows = rows;
         if !keeps {
@@ -354,6 +368,17 @@ impl Threads {
                     thread.revisions[i] = revision;
                 }
             }
+            ThreadEvent::ThoughtDelta { id, delta, label } => {
+                if let Some(&i) = thread.index.get(&id)
+                    && let ThreadItem::Thinking { text, label: current_label, .. } = &mut thread.items[i]
+                {
+                    text.get_or_insert_with(String::new).push_str(&delta);
+                    if let Some(next_label) = label {
+                        *current_label = next_label;
+                    }
+                    thread.revisions[i] = revision;
+                }
+            }
             // A status also says the agent got past a retry, such as when its next response starts.
             ThreadEvent::Status { busy } => {
                 thread.unseen |= thread.busy && !busy;
@@ -369,6 +394,25 @@ impl Threads {
                 Some(known) => *known = subagent,
                 None => thread.subagents.push(subagent),
             },
+            ThreadEvent::SubagentMeta { subagent } => apply_subagent_meta(&mut thread.subagents, subagent),
+            ThreadEvent::SubagentItems { id, items, tool_uses } => {
+                if let Some(known) = thread.subagents.iter_mut().find(|x| x.id == id) {
+                    for item in items {
+                        match known.items.iter().position(|existing| existing.id() == item.id()) {
+                            Some(pos) => known.items[pos] = item,
+                            None => known.items.push(item),
+                        }
+                    }
+                    if let Some(uses) = tool_uses {
+                        known.tool_uses = uses;
+                    }
+                }
+            }
+            ThreadEvent::SubagentItemsRemove { id, ids } => {
+                if let Some(known) = thread.subagents.iter_mut().find(|x| x.id == id) {
+                    known.items.retain(|item| !ids.iter().any(|x| x == item.id()));
+                }
+            }
             ThreadEvent::Background { tasks } => thread.background = tasks,
             // Force stop, once pressed, stays pressed while the same stop waits.
             ThreadEvent::Stopping { since, unresponsive } => {
@@ -420,6 +464,37 @@ impl Threads {
 
     pub fn keep(&mut self, open: impl Fn(&str) -> bool) {
         self.by_tab.retain(|id, _| open(id));
+    }
+}
+
+fn apply_subagent_meta(list: &mut Vec<Subagent>, meta: SubagentMeta) {
+    match list.iter_mut().find(|x| x.id == meta.id) {
+        Some(known) => {
+            known.description = meta.description;
+            known.kind = meta.kind;
+            known.agent = meta.agent;
+            known.model = meta.model;
+            known.status = meta.status;
+            known.started_at = meta.started_at;
+            known.ended_at = meta.ended_at;
+            known.summary = meta.summary;
+            known.tool_uses = meta.tool_uses;
+            known.prompt = meta.prompt;
+        }
+        None => list.push(Subagent {
+            id: meta.id,
+            description: meta.description,
+            kind: meta.kind,
+            agent: meta.agent,
+            model: meta.model,
+            status: meta.status,
+            started_at: meta.started_at,
+            ended_at: meta.ended_at,
+            summary: meta.summary,
+            tool_uses: meta.tool_uses,
+            prompt: meta.prompt,
+            items: Vec::new(),
+        }),
     }
 }
 
@@ -664,5 +739,57 @@ mod tests {
         let thread = threads.get("t").unwrap();
         assert_eq!(thread.rows.len(), 1);
         assert!(!thread.busy);
+    }
+
+    #[test]
+    fn thought_deltas_incremental_subagents_and_row_patches_apply_cleanly() {
+        use crate::protocol::{StepKind, SubagentMeta};
+
+        let mut threads = Threads::default();
+        threads.apply(
+            "t",
+            ThreadEvent::Item { item: ThreadItem::Thinking { id: "th1".into(), text: Some("Read".into()), kind: StepKind::Thought, label: "Read".into() } },
+        );
+        let before = threads.get("t").unwrap().revision("th1");
+        threads.apply("t", ThreadEvent::ThoughtDelta { id: "th1".into(), delta: " file.".into(), label: Some("Read file.".into()) });
+        assert_eq!(
+            threads.get("t").unwrap().item("th1"),
+            Some(&ThreadItem::Thinking { id: "th1".into(), text: Some("Read file.".into()), kind: StepKind::Thought, label: "Read file.".into() })
+        );
+        assert!(threads.get("t").unwrap().revision("th1") > before);
+
+        threads.apply(
+            "t",
+            ThreadEvent::SubagentMeta {
+                subagent: SubagentMeta {
+                    id: "sa1".into(),
+                    description: "Explore".into(),
+                    kind: None,
+                    agent: None,
+                    model: None,
+                    status: "running".into(),
+                    started_at: 1.0,
+                    ended_at: None,
+                    summary: None,
+                    tool_uses: 0,
+                    prompt: None,
+                },
+            },
+        );
+        threads.apply("t", ThreadEvent::SubagentItems { id: "sa1".into(), items: vec![text("s1", "hi", false)], tool_uses: Some(1) });
+        threads.apply("t", ThreadEvent::SubagentItems { id: "sa1".into(), items: vec![text("s1", "hi!", true), text("s2", "drop", true)], tool_uses: Some(2) });
+        threads.apply("t", ThreadEvent::SubagentItemsRemove { id: "sa1".into(), ids: vec!["s2".into()] });
+        let sa = &threads.get("t").unwrap().subagents[0];
+        assert_eq!(sa.tool_uses, 2);
+        assert_eq!(sa.items, vec![text("s1", "hi!", true)]);
+
+        threads.rows("t", vec![item("a"), item("b")]);
+        let v_before = threads.get("t").unwrap().rows_version;
+        threads.patch_rows("t", 1, vec![item("b"), item("c")]);
+        assert_eq!(threads.get("t").unwrap().rows, vec![item("a"), item("b"), item("c")]);
+        assert_eq!(threads.get("t").unwrap().rows_version, v_before, "tail-only patch preserves rows_version");
+        threads.patch_rows("t", 0, vec![item("z")]);
+        assert_eq!(threads.get("t").unwrap().rows, vec![item("z")]);
+        assert!(threads.get("t").unwrap().rows_version > v_before);
     }
 }

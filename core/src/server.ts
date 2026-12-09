@@ -144,15 +144,20 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     "plugins.update": (message) => manager.update(message.names),
     "plugin.toggle": (message) => manager.toggle(message.name, message.on, message.project),
     "plugin.setting": (message) => manager.setting(message.name, message.key, message.value),
+    cancel: () => undefined,
   }
 
+  /** Reply message types that carry the originating request's `reqId`. */
+  const correlated = new Set<CoreMessage["type"]>(["review", "file", "file.found", "files.found", "worktree.losses", "setups", "error"])
+  const inFlight = new Map<unknown, Map<string, AbortController>>()
+
   /** Runs one message. A failure, sync or async, reaches the client as an error. */
-  const handle = async (message: ClientMessage, reply: Send) => {
+  const handle = async (message: ClientMessage, reply: Send, signal?: AbortSignal) => {
     // Every message about a project's data names its folder. It is checked here, once. Turning a plugin
     // on or off names a project only when it is not everywhere, and the plugin manager checks it, so a
     // failure still sends Settings the plugins.
     if ("project" in message && message.type !== "plugin.toggle") requireProjectFolder(message.project)
-    return dispatch(handlers, message, reply)
+    return dispatch(handlers, message, reply, signal)
   }
 
   const server = Bun.serve({
@@ -182,12 +187,18 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
       backpressureLimit: 0,
       open(ws) {
         clients.add(ws)
+        inFlight.set(ws, new Map())
         const reply = clients.replyTo(ws)
         reply({ type: "settings", settings })
         plugins.resend(reply)
         void desktop.tabs.greet(reply)
       },
       close(ws) {
+        const requests = inFlight.get(ws)
+        if (requests) {
+          for (const controller of requests.values()) controller.abort()
+          inFlight.delete(ws)
+        }
         clients.remove(ws)
       },
       message(ws, raw) {
@@ -198,7 +209,34 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
         } catch {
           return reply({ type: "error", message: "The message is not valid JSON." })
         }
-        handle(message, reply).catch((error) => reply({ type: "error", message: errorMessage(error) }))
+        const requests = inFlight.get(ws)
+        if (message.type === "cancel") {
+          const controller = requests?.get(message.reqId)
+          if (controller) {
+            requests!.delete(message.reqId)
+            controller.abort()
+          }
+          return
+        }
+        const reqId = "reqId" in message && typeof message.reqId === "string" ? message.reqId : undefined
+        if (!reqId) {
+          handle(message, reply).catch((error) => reply({ type: "error", message: errorMessage(error) }))
+          return
+        }
+        const controller = new AbortController()
+        requests?.set(reqId, controller)
+        const scopedReply: Send = (msg) => {
+          if (controller.signal.aborted) return
+          if (correlated.has(msg.type) && !("reqId" in msg && msg.reqId !== undefined)) reply({ ...msg, reqId } as CoreMessage)
+          else reply(msg)
+        }
+        handle(message, scopedReply, controller.signal)
+          .catch((error) => {
+            if (!controller.signal.aborted) reply({ type: "error", message: errorMessage(error), reqId })
+          })
+          .finally(() => {
+            if (requests?.get(reqId) === controller) requests.delete(reqId)
+          })
       },
     },
   })

@@ -1,4 +1,4 @@
-import { isSlashCommand, PERMISSION_MODES, type AgentId, type AgentInfo, type PermissionAnswer, type PermissionMode, type RunSettings, type Subagent, type ThreadEvent, type ThreadItem } from "@comet/protocol"
+import { isSlashCommand, PERMISSION_MODES, type AgentId, type AgentInfo, type PermissionAnswer, type PermissionMode, type RunSettings, type SubagentMeta, type ThreadEvent, type ThreadItem } from "@comet/protocol"
 import type { AgentSession } from "../engine/driver"
 import type { Agents } from "../engine/registry"
 import { chosenEffort, chosenModel, notReady, startTask, type TaskOutcome } from "../engine/tasks"
@@ -106,7 +106,7 @@ export class Delegations {
     const effort = chosenEffort(info, model, input.effort)
     const settings: RunSettings = { agent: info.id, model: model.value, ...(effort ? { effort } : {}), permissionMode: narrowed(host.settings().permissionMode, model.permissionModes) }
 
-    let subagent: Subagent = {
+    let subagent: SubagentMeta = {
       id: `delegated:${crypto.randomUUID()}`,
       description: typeof input.title === "string" && input.title.trim() ? input.title.trim() : taskWords(task),
       agent: info.id,
@@ -116,15 +116,25 @@ export class Delegations {
       startedAt: Date.now(),
       toolUses: 0,
       prompt: task,
-      items: [],
     }
-    const show = (change: Partial<Subagent>) => {
+    const show = (change: Partial<SubagentMeta>) => {
       subagent = { ...subagent, ...change }
-      host.emit({ kind: "subagent", subagent })
+      host.emit({ kind: "subagent.meta", subagent })
     }
+    const seen = new Map<string, ThreadItem>()
     const requests = new Map<string, ThreadItem>()
     const running = startTask(this.agents.get(info.id), host.project, { settings }, inertCommands(task), {
-      items: (items) => show({ items: [...items], toolUses: items.filter((item) => item.type === "tool").length }),
+      items: (items) => {
+        const nextIds = new Set(items.map((item) => item.id))
+        const removed = [...seen.keys()].filter((id) => !nextIds.has(id))
+        for (const id of removed) seen.delete(id)
+        if (removed.length) host.emit({ kind: "subagent.items.remove", id: subagent.id, ids: removed })
+        const changed = items.filter((item) => seen.get(item.id) !== item)
+        for (const item of changed) seen.set(item.id, item)
+        const toolUses = items.filter((item) => item.type === "tool").length
+        subagent = { ...subagent, toolUses }
+        if (changed.length) host.emit({ kind: "subagent.items", id: subagent.id, items: changed, toolUses })
+      },
       // Only the user can answer a request, so it shows in the caller's thread, and its answer comes back here.
       request: (item) => {
         if (item.answered) requests.delete(item.requestId)

@@ -125,14 +125,13 @@ test("refuses a message about a folder that is not there, and tells plugins what
   client.close()
 })
 
-test("follows a thread's history with its rows", async () => {
+test("follows a thread's history with its embedded rows", async () => {
   const client = await connect()
   await client.next("recent")
   client.send({ type: "tabs.save", tabs: [tab(tempFolder("rows"))] })
   await client.next("recent")
   client.send({ type: "thread.clear", tabId: "t1" })
-  expect(await client.next("session.history")).toMatchObject({ tabId: "t1", items: [] })
-  expect(await client.next("session.rows")).toEqual({ type: "session.rows", tabId: "t1", rows: [] })
+  expect(await client.next("session.history")).toMatchObject({ tabId: "t1", items: [], rows: [] })
   client.close()
 })
 
@@ -216,12 +215,28 @@ test("answers what the app asks about a project and its files", async () => {
   expect(await client.next("file.found")).toEqual({ type: "file.found", project, path: "app.ts", file: join(project, "src", "app.ts") })
   client.send({ type: "file.read", project, path: "src/app.ts" })
   expect(await client.next("file")).toMatchObject({ project, path: "src/app.ts", file: { text: "one\n" } })
-  client.send({ type: "files.search", project, query: "app" })
-  expect(await client.next("files.found")).toMatchObject({ project, query: "app", paths: ["src/app.ts"] })
+  client.send({ type: "files.search", project, query: "app", reqId: "req-search-1" })
+  expect(await client.next("files.found")).toMatchObject({ project, query: "app", paths: ["src/app.ts"], reqId: "req-search-1" })
+  client.send({ type: "files.search", project: "/no/such/folder", query: "app", reqId: "req-search-err" })
+  expect(await client.next("error")).toMatchObject({ message: expect.stringContaining("not a folder"), reqId: "req-search-err" })
   client.send({ type: "file.open", project, path: "gone.ts" })
   expect((await client.next("error")).message).toContain("can only open a file that exists")
-  client.send({ type: "setups.get", project })
-  expect((await client.next("setups")).setups).toBeArray()
+  client.send({ type: "setups.get", project, reqId: "req-setups-1" })
+  expect(await client.next("setups")).toMatchObject({ reqId: "req-setups-1" })
+  // Cancelling an in-flight correlated request suppresses its response.
+  const search = await import("./project-files")
+  const spy = (await import("bun:test")).spyOn(search, "searchFiles").mockImplementation(async () => {
+    await Bun.sleep(40)
+    return ["src/app.ts"]
+  })
+  try {
+    client.send({ type: "files.search", project, query: "slow", reqId: "req-cancel" })
+    client.send({ type: "cancel", reqId: "req-cancel" })
+    client.send({ type: "file.find", project, path: "app.ts", reqId: "req-after-cancel" })
+    expect(await client.next("file.found")).toMatchObject({ reqId: "req-after-cancel" })
+  } finally {
+    spy.mockRestore()
+  }
   client.send({ type: "plugins.get" })
   expect((await client.next("plugins")).plugins).toEqual([])
   client.close()

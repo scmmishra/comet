@@ -102,6 +102,7 @@ struct Finding {
     project: String,
     path: String,
     line: Option<u32>,
+    req_id: String,
 }
 
 /// A file of Review that an agent asked to see, while Review reads the changes it is in.
@@ -156,6 +157,10 @@ pub struct Panel {
     scope_open: bool,
     /// The tab the pane's strip last scrolled to: the session's tab, then the pane's own. None while the pane is closed.
     followed: Option<(String, String)>,
+    /// Latest in-flight `review.get` request id by tab, so stale replies are ignored.
+    review_reqs: HashMap<String, String>,
+    /// Latest in-flight `file.read` request id by `(project, path)`, so stale replies are ignored.
+    file_reqs: HashMap<(String, String), String>,
     /// The comments on lines of each tab's Review.
     comments: comments::Comments,
 }
@@ -176,6 +181,15 @@ impl Comet {
     /// The scope Review shows in `tab`: its own choice, else the thread's changes.
     fn scope(tab: &TabInfo) -> &str {
         tab.review_scope.as_deref().unwrap_or("thread")
+    }
+
+    pub fn take_review_req(&mut self, tab: String, scope: String, files: Vec<FileChange>, req_id: Option<String>) {
+        if let Some(id) = req_id.as_deref()
+            && self.panel.review_reqs.get(&tab).map(String::as_str) != Some(id)
+        {
+            return;
+        }
+        self.take_review(tab, scope, files);
     }
 
     pub fn take_review(&mut self, tab: String, scope: String, files: Vec<FileChange>) {
@@ -203,6 +217,15 @@ impl Comet {
                 self.show_comments(&tab);
             }
         }
+    }
+
+    pub fn take_file_req(&mut self, project: String, path: String, file: FileView, req_id: Option<String>) {
+        if let Some(id) = req_id.as_deref()
+            && self.panel.file_reqs.get(&(project.clone(), path.clone())).map(String::as_str) != Some(id)
+        {
+            return;
+        }
+        self.take_file(project, path, file);
     }
 
     pub fn take_file(&mut self, project: String, path: String, file: FileView) {
@@ -250,12 +273,18 @@ impl Comet {
             return;
         }
         match (&shown.view, file) {
-            (View::Review { scope, .. }, _) => self.tell(ClientMessage::ReviewGet { tab_id: tab.id.clone(), scope: scope.clone() }),
+            (View::Review { scope, .. }, _) => {
+                let req_id = self.next_req_id();
+                self.panel.review_reqs.insert(tab.id.clone(), req_id.clone());
+                self.tell(ClientMessage::ReviewGet { tab_id: tab.id.clone(), scope: scope.clone(), req_id: Some(req_id) });
+            }
             (View::File(_), Some(file)) => {
                 if !same {
                     self.panel.stage = rune_kit::StageZoom::default();
                 }
-                self.tell(ClientMessage::FileRead { project: tab.project.clone(), path: file.path.clone() });
+                let req_id = self.next_req_id();
+                self.panel.file_reqs.insert((tab.project.clone(), file.path.clone()), req_id.clone());
+                self.tell(ClientMessage::FileRead { project: tab.project.clone(), path: file.path.clone(), req_id: Some(req_id) });
             }
             _ => {}
         }
@@ -325,8 +354,21 @@ impl Comet {
     /// path, so the core looks it up. Only the link pressed last opens.
     pub fn open_named_file(&mut self, tab: &str, path: &str, line: Option<u32>) {
         let Some(project) = self.workspace.tab(tab).map(|t| t.project.clone()) else { return };
-        self.tell(ClientMessage::FileFind { project: project.clone(), path: path.to_owned() });
-        self.panel.finding = Some(Finding { tab: tab.to_owned(), project, path: path.to_owned(), line });
+        if let Some(prev) = self.panel.finding.take() {
+            self.tell(ClientMessage::Cancel { req_id: prev.req_id });
+        }
+        let req_id = self.next_req_id();
+        self.tell(ClientMessage::FileFind { project: project.clone(), path: path.to_owned(), req_id: Some(req_id.clone()) });
+        self.panel.finding = Some(Finding { tab: tab.to_owned(), project, path: path.to_owned(), line, req_id });
+    }
+
+    pub fn file_found_req(&mut self, project: &str, path: &str, file: &str, req_id: Option<&str>) {
+        if let Some(id) = req_id
+            && self.panel.finding.as_ref().map(|f| f.req_id.as_str()) != Some(id)
+        {
+            return;
+        }
+        self.file_found(project, path, file);
     }
 
     /// The core found the file a link named. It opens if that link was the last pressed.
@@ -336,6 +378,16 @@ impl Comet {
         // A press reads the file again, so a file made since its tab said it was missing shows.
         self.panel.stale = true;
         self.open_file(&finding.tab, file, finding.line);
+    }
+
+    pub fn fail_panel_req(&mut self, req_id: &str) -> bool {
+        let mut matched = self.panel.finding.take_if(|f| f.req_id == req_id).is_some();
+        let before_rev = self.panel.review_reqs.len();
+        self.panel.review_reqs.retain(|_, id| id != req_id);
+        matched |= self.panel.review_reqs.len() != before_rev;
+        let before_files = self.panel.file_reqs.len();
+        self.panel.file_reqs.retain(|_, id| id != req_id);
+        matched | (self.panel.file_reqs.len() != before_files)
     }
 
     /// Shows a tab of the pane, as the user asks, at once, with no fade of its parts, as a tab bar switches. A
@@ -861,7 +913,7 @@ mod tests {
     }
 
     fn found(path: &str, file: &str) -> Event {
-        Event::Message(CoreMessage::FileFound { project: "/code/web".into(), path: path.into(), file: file.into() })
+        Event::Message(CoreMessage::FileFound { project: "/code/web".into(), path: path.into(), file: file.into(), req_id: None })
     }
 
     fn open_files(s: &Comet) -> Vec<(String, Option<u32>)> {
@@ -874,7 +926,10 @@ mod tests {
         s.open_named_file("t", "login.ts", Some(4));
         s.open_named_file("t", "models/user.rb", None);
         let sent = serde_json::to_value(s.sent()).unwrap();
-        assert_eq!(sent[1], serde_json::json!({ "type": "file.find", "project": "/code/web", "path": "models/user.rb" }));
+        assert_eq!(sent[1]["type"].as_str(), Some("cancel"));
+        assert_eq!(sent[1]["reqId"], sent[0]["reqId"]);
+        assert_eq!((sent[2]["type"].as_str(), sent[2]["project"].as_str(), sent[2]["path"].as_str()), (Some("file.find"), Some("/code/web"), Some("models/user.rb")));
+        assert!(sent[2]["reqId"].is_string());
         s.receive(found("login.ts", "/code/web/src/login.ts")).unwrap();
         assert!(open_files(&s).is_empty(), "a later link was pressed, so login.ts does not open");
         s.receive(found("models/user.rb", "/code/web/app/models/user.rb")).unwrap();
@@ -896,7 +951,7 @@ mod tests {
         s.receive(message(serde_json::json!({ "type": "file.show", "tabId": "t", "path": "/code/web/src/login.ts", "line": 3 }))).unwrap();
         assert_eq!(open_files(&s), [("/code/web/src/login.ts".to_owned(), Some(3))]);
 
-        let asked = |s: &mut Comet| serde_json::to_value(s.sent()).unwrap().as_array().unwrap().iter().any(|m| m == &serde_json::json!({ "type": "review.get", "tabId": "t", "scope": "git" }));
+        let asked = |s: &mut Comet| serde_json::to_value(s.sent()).unwrap().as_array().unwrap().iter().any(|m| m["type"] == "review.get" && m["tabId"] == "t" && m["scope"] == "git");
         let _ = s.sent();
         s.receive(message(serde_json::json!({ "type": "review.show", "tabId": "t", "scope": "git", "path": "src/login.ts" }))).unwrap();
         let tab = s.workspace.active_tab().unwrap();

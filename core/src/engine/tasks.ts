@@ -73,7 +73,7 @@ export function startTask(agent: Pick<Agent, "open">, dir: string, run: Pick<Ses
       if (!event.busy) turnEnded()
       return
     }
-    if (event.kind === "subagent") {
+    if (event.kind === "subagent" || event.kind === "subagent.meta") {
       if (event.subagent.status === "running") runningSubagents.add(event.subagent.id)
       else runningSubagents.delete(event.subagent.id)
       return

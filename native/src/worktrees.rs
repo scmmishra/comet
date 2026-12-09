@@ -28,8 +28,8 @@ pub struct Worktrees {
     new: HashMap<String, NewWorktree>,
     /// Whether the start screen's checkout menu is open.
     menu: bool,
-    /// The tab whose Remove worktree was pressed, until the core says what a removal would lose.
-    checking: Option<String>,
+    /// The tab whose Remove worktree was pressed and its request id, until the core answers.
+    checking: Option<(String, String)>,
     /// The removal that waits for the user to confirm it.
     removing: Option<Removal>,
 }
@@ -150,15 +150,25 @@ impl Comet {
 
     /// Remove worktree was pressed. The core counts what would be lost now, and its answer opens the confirmation.
     fn check_worktree(&mut self, tab: String) {
-        self.worktrees.checking = Some(tab.clone());
-        self.tell(ClientMessage::WorktreeCheck { tab_id: tab });
+        let req_id = self.next_req_id();
+        self.worktrees.checking = Some((tab.clone(), req_id.clone()));
+        self.tell(ClientMessage::WorktreeCheck { tab_id: tab, req_id: Some(req_id) });
     }
 
-    /// The core said what a removal would lose. A tab the user has left asks nothing: its count would be old once they are back.
-    pub fn worktree_checked(&mut self, tab: String, losses: WorktreeLosses) {
-        if self.worktrees.checking.take_if(|checking| *checking == tab).is_some() && self.workspace.active_tab().is_some_and(|t| t.id == tab) {
+    pub fn worktree_checked_req(&mut self, tab: String, losses: WorktreeLosses, req_id: Option<String>) {
+        if self
+            .worktrees
+            .checking
+            .take_if(|(checking, id)| *checking == tab && req_id.as_deref().is_none_or(|r| r == id))
+            .is_some()
+            && self.workspace.active_tab().is_some_and(|t| t.id == tab)
+        {
             self.worktrees.removing = Some(Removal { tab, losses });
         }
+    }
+
+    pub fn fail_worktree_check(&mut self, req_id: &str) -> bool {
+        self.worktrees.checking.take_if(|(_, id)| id == req_id).is_some()
     }
 }
 
@@ -313,7 +323,7 @@ mod tests {
         s.pick_checkout("t", None);
         s.send_message("t", "Add tests".into(), vec![], false);
         s.drafts.put_after("t", "And docs", &[]);
-        s.receive(Event::Message(CoreMessage::Error { message: "Something else failed".into(), detail: None })).unwrap();
+        s.receive(Event::Message(CoreMessage::Error { message: "Something else failed".into(), detail: None, req_id: None })).unwrap();
         assert!(s.worktrees.making("t"));
         s.receive(Event::Message(CoreMessage::SessionUnsent { tab_id: "t".into(), text: "Add tests".into(), images: vec![], new_worktree: true })).unwrap();
         assert_eq!(s.drafts.text("t"), "Add tests\n\nAnd docs", "what the user typed meanwhile stays after it");
@@ -398,9 +408,14 @@ mod tests {
     fn a_removed_worktree_closes_its_tab_once_confirmed() {
         let mut s = comet();
         s.check_worktree("t".into());
-        assert_eq!(s.sent(), [serde_json::json!({ "type": "worktree.check", "tabId": "t" })]);
+        let sent = s.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!((sent[0]["type"].as_str(), sent[0]["tabId"].as_str()), (Some("worktree.check"), Some("t")));
+        let req_id = sent[0]["reqId"].as_str().expect("worktree.check includes reqId").to_owned();
         assert!(s.worktrees.removing.is_none(), "the core has not said what would be lost");
-        s.receive(Event::Message(CoreMessage::WorktreeLosses { tab_id: "t".into(), losses: WorktreeLosses { uncommitted: Some(2), ignored: false, branch: Some("side".into()), commits: None, repos: Vec::new() } })).unwrap();
+        s.receive(Event::Message(CoreMessage::WorktreeLosses { tab_id: "t".into(), losses: WorktreeLosses { uncommitted: Some(2), ignored: false, branch: Some("side".into()), commits: None, repos: Vec::new() }, req_id: Some("stale".into()) })).unwrap();
+        assert!(s.worktrees.removing.is_none(), "mismatched reqId is discarded");
+        s.receive(Event::Message(CoreMessage::WorktreeLosses { tab_id: "t".into(), losses: WorktreeLosses { uncommitted: Some(2), ignored: false, branch: Some("side".into()), commits: None, repos: Vec::new() }, req_id: Some(req_id) })).unwrap();
         s.remove_worktree();
         assert_eq!(s.sent(), [serde_json::json!({ "type": "worktree.remove", "tabId": "t" })]);
         s.receive(Event::Message(CoreMessage::WorktreeRemoved { tab_id: "t".into() })).unwrap();
@@ -410,7 +425,7 @@ mod tests {
     #[test]
     fn an_answer_opens_the_confirmation_only_for_the_tab_that_asked_while_it_is_in_front() {
         let mut s = comet();
-        let answer = |tab: &str| Event::Message(CoreMessage::WorktreeLosses { tab_id: tab.into(), losses: WorktreeLosses { uncommitted: None, ignored: false, branch: None, commits: None, repos: Vec::new() } });
+        let answer = |tab: &str| Event::Message(CoreMessage::WorktreeLosses { tab_id: tab.into(), losses: WorktreeLosses { uncommitted: None, ignored: false, branch: None, commits: None, repos: Vec::new() }, req_id: None });
         s.receive(answer("t")).unwrap();
         assert!(s.worktrees.removing.is_none(), "nothing asked");
         s.check_worktree("t".into());

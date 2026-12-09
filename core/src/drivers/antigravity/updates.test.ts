@@ -16,11 +16,12 @@ test("streams a message, and finishes it when a thought comes between", () => {
   expect(thinking).toMatchObject({ kind: "item", item: { type: "thinking", text: "**Plan** the work.", label: "Plan" } })
 })
 
-test("grows one thought from its chunks, and a usage update reads as context", () => {
+test("grows one thought via deltas, and a usage update reads as context", () => {
   const mapper = new UpdateMapper("/repo", acpToolReader)
   const first = items(mapper.map({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Read the" } }, 1))[0]!
-  const second = items(mapper.map({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: " file." } }, 2))[0]!
-  expect(second).toMatchObject({ id: first.id, text: "Read the file." })
+  expect(first).toMatchObject({ type: "thinking", text: "Read the", label: "Read the" })
+  const second = mapper.map({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: " file." } }, 2)
+  expect(second).toEqual([{ kind: "thought.delta", id: first.id, delta: " file.", label: "Read the file." }])
   expect(mapper.map({ sessionUpdate: "usage_update", used: 50_000, size: 200_000 }, 3)).toEqual([{ kind: "context", reading: { percent: 25, tokens: 50_000, maxTokens: 200_000 } }])
   expect(mapper.finish(4)).toEqual([])
   // An agent that does not know its window reports a size of zero.
@@ -119,7 +120,7 @@ function thread(...updates: Parameters<UpdateMapper["map"]>[0][]) {
   const mapper = new UpdateMapper("/repo", acpToolReader)
   const shown = new Map<string, string>()
   for (const event of [...updates.flatMap((update) => mapper.map(update, 1)), ...mapper.finish(2)]) {
-    if (event.kind === "text.delta") shown.set(event.id, shown.get(event.id) + event.delta)
+    if (event.kind === "text.delta" || event.kind === "thought.delta") shown.set(event.id, shown.get(event.id) + event.delta)
     if (event.kind === "item") shown.set(event.item.id, event.item.type === "tool" ? event.item.label : event.item.type === "text" || event.item.type === "thinking" ? (event.item.text ?? "") : event.item.type)
   }
   return [...shown.values()]

@@ -1,5 +1,7 @@
-import type { Subagent, ThreadItem } from "@comet/protocol"
+import type { Subagent, SubagentMeta, ThreadItem } from "@comet/protocol"
 import type { Emit } from "./driver"
+
+const toMeta = ({ items: _, ...meta }: Subagent): SubagentMeta => meta
 
 interface TrackedSubagent {
   subagent: Subagent
@@ -55,7 +57,7 @@ export class SubagentTracker {
       items: [],
     }
     this.tracked.set(id, { subagent, items: new Map(), tools: new Set() })
-    this.emit({ kind: "subagent", subagent })
+    this.emit({ kind: "subagent.meta", subagent: toMeta(subagent) })
     return subagent
   }
 
@@ -65,20 +67,20 @@ export class SubagentTracker {
     if (!entry) return false
     const { endedAt: _, ...open } = entry.subagent
     entry.subagent = { ...open, status: "running", ...change }
-    this.emit({ kind: "subagent", subagent: entry.subagent })
+    this.emit({ kind: "subagent.meta", subagent: toMeta(entry.subagent) })
     return true
   }
 
-  /** Applies metadata/progress changes and emits the updated subagent. */
+  /** Applies metadata/progress changes and emits the updated subagent metadata. */
   update(id: string, change: Partial<Omit<Subagent, "id">>): boolean {
     const entry = this.tracked.get(id)
     if (!entry) return false
     entry.subagent = { ...entry.subagent, ...change }
-    this.emit({ kind: "subagent", subagent: entry.subagent })
+    this.emit({ kind: "subagent.meta", subagent: toMeta(entry.subagent) })
     return true
   }
 
-  /** Upserts items for a subagent, optionally counting distinct completed/open tool items toward `toolUses`. */
+  /** Upserts items for a subagent incrementally, optionally counting distinct tool items toward `toolUses`. */
   addItems(id: string, items: readonly ThreadItem[], countTools = false): boolean {
     const entry = this.tracked.get(id)
     if (!entry || !items.length) return false
@@ -86,22 +88,28 @@ export class SubagentTracker {
       entry.items.set(item.id, item)
       if (countTools && item.type === "tool") entry.tools.add(item.id)
     }
-    return this.update(id, {
+    const toolUses = countTools ? entry.tools.size : undefined
+    entry.subagent = {
+      ...entry.subagent,
       items: [...entry.items.values()],
-      ...(countTools ? { toolUses: entry.tools.size } : {}),
-    })
+      ...(toolUses !== undefined ? { toolUses } : {}),
+    }
+    this.emit({ kind: "subagent.items", id, items: [...items], ...(toolUses !== undefined ? { toolUses } : {}) })
+    return true
   }
 
-  /** Removes items by id from a subagent and emits the updated snapshot if any existed. */
+  /** Removes items by id from a subagent incrementally if any existed. */
   removeItems(id: string, ids: readonly string[]): boolean {
     const entry = this.tracked.get(id)
     if (!entry || !ids.length) return false
-    let removed = false
+    const removed: string[] = []
     for (const itemId of ids) {
-      if (entry.items.delete(itemId)) removed = true
+      if (entry.items.delete(itemId)) removed.push(itemId)
     }
-    if (!removed) return false
-    return this.update(id, { items: [...entry.items.values()] })
+    if (!removed.length) return false
+    entry.subagent = { ...entry.subagent, items: [...entry.items.values()] }
+    this.emit({ kind: "subagent.items.remove", id, ids: removed })
+    return true
   }
 
   /** Marks a subagent ended (`completed`, `failed`, or `stopped`), preserving its first `endedAt`. */
@@ -126,7 +134,7 @@ export class SubagentTracker {
     for (const entry of this.tracked.values()) {
       if (entry.subagent.status === "running") {
         entry.subagent = { ...entry.subagent, status: "stopped", endedAt: now }
-        this.emit({ kind: "subagent", subagent: entry.subagent })
+        this.emit({ kind: "subagent.meta", subagent: toMeta(entry.subagent) })
       }
     }
     this.tracked.clear()

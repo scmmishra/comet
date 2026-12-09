@@ -10,6 +10,15 @@ export function sanitizeEvent(event: ThreadEvent): ThreadEvent {
     const delta = sanitizeText(event.delta)
     return delta === event.delta ? event : { ...event, delta }
   }
+  if (event.kind === "thought.delta") {
+    const delta = sanitizeText(event.delta)
+    const label = event.label === undefined ? undefined : sanitizeText(event.label)
+    return delta === event.delta && label === event.label ? event : { ...event, delta, ...(label !== undefined ? { label } : {}) }
+  }
+  if (event.kind === "subagent.items") {
+    const items = event.items.map(sanitizeItem)
+    return items.every((next, index) => next === event.items[index]) ? event : { ...event, items }
+  }
   if (event.kind !== "item") return event
   const item = sanitizeItem(event.item)
   return item === event.item ? event : { ...event, item }

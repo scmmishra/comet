@@ -22,6 +22,7 @@ import { TurnWatch } from "../turn"
 import { SHOW_TOOLS } from "../visuals/show"
 import { createWorktree, matchingFolder, samePath } from "../worktrees"
 import { handoffPrompt, withoutHandoff } from "../engine/handoff"
+import { DeltaCoalescer } from "./coalescer"
 import type { Queue } from "./queue"
 import { handOffAgain, keyedId, refAgent, refSession, threadRef, type Handoff, type TabThread } from "./state"
 import type { Store } from "./store"
@@ -120,6 +121,7 @@ export class Sessions {
    * away, and the message then does not go out.
    */
   private readonly starting = new Map<string, Starting>()
+  private readonly coalescer: DeltaCoalescer
 
   readonly handlers: Handlers<SessionMessage> = {
     "tab.move": ({ tabId, project }) => this.move(tabId, project),
@@ -144,7 +146,9 @@ export class Sessions {
     private readonly transcripts: Transcripts,
     private readonly hooks: SessionHooks,
     private readonly loopStore: LoopStore,
-  ) {}
+  ) {
+    this.coalescer = new DeltaCoalescer((tabId, event) => this.hooks.broadcast({ type: "session.event", tabId, event }))
+  }
 
   /** Sends what the user typed. A message that does not reach the agent comes back. */
   private async sendTyped(tabId: string, message: Message, { followUp, newWorktree }: { followUp?: FollowUp; newWorktree: boolean }, reply: Send) {
@@ -444,6 +448,7 @@ export class Sessions {
   /** Ends what runs for a tab's thread, and a message about to go out in it with it. What waits, and what the agent has not read, stays for the user to send. */
   close(tabId: string) {
     this.closeSession(tabId)
+    this.coalescer.drop(tabId)
     this.starting.delete(tabId)
     this.queue.hold(tabId)
   }
@@ -453,12 +458,14 @@ export class Sessions {
    * message about to go out opens another, on the agent and in the folder the tab has then.
    */
   closeSession(tabId: string) {
+    this.coalescer.flush(tabId)
     const live = this.sessions.get(tabId)
     if (live) end(live)
     this.sessions.delete(tabId)
   }
 
   closeAll() {
+    this.coalescer.close()
     this.starting.clear()
     for (const live of [...this.sessions.values(), ...[...this.parked.values()].map((parked) => parked.live)]) end(live)
   }
@@ -596,7 +603,7 @@ export class Sessions {
       project: tab.project,
       settings: () => this.store.findTab(tab.id) ?? tab,
       // A task's events show only while its session's thread does.
-      emit: (event) => current() && this.hooks.broadcast({ type: "session.event", tabId: tab.id, event }),
+      emit: (event) => current() && this.coalescer.push(tab.id, event),
     })
     const tools = this.hooks.tools.open([handoffs.tools, ...this.tools(tab, agent, key, () => created)])
     const saveSession = (change: Partial<TabThread>) => {
@@ -666,7 +673,7 @@ export class Sessions {
       }
       if (event.kind === "context") this.store.updateThread(tab.id, { context: event.reading })
       // The thread shows the user's message without any handoff transcript or expanded skill prefix.
-      this.hooks.broadcast({ type: "session.event", tabId: tab.id, event: event.kind === "item" ? { ...event, item: withoutSkill(withoutHandoff(event.item)) } : event })
+      this.coalescer.push(tab.id, event.kind === "item" ? { ...event, item: withoutSkill(withoutHandoff(event.item)) } : event)
       if (event.kind === "item" && event.item.type === "result" && turn.message) summary = this.turns.end(tab.id, turn.message, current, event.item.id)
       if (!ended) return
       // A stop or a failure holds the queue at once. A Force stop closes the session right after, before the summary below is made.

@@ -13,6 +13,8 @@ export interface Socket {
 }
 
 export interface ClientHooks {
+  /** Transforms an outbound message per socket before JSON encoding; returning `message` unchanged shares serialization across sockets. */
+  prepare?(socket: Socket, message: CoreMessage): CoreMessage
   /** Called immediately after delivering `message` to `socket`, allowing UI-specific adapters to append derived frames. */
   onMessage?(socket: Socket, message: CoreMessage, sendRaw: (data: string) => boolean): void
 }
@@ -36,8 +38,12 @@ export class Clients {
 
   /** Sends a formatted CoreMessage to every client. */
   readonly broadcast: Send = (message) => {
-    const data = wireJson(message)
-    for (const socket of [...this.sockets]) this.deliver(socket, message, data)
+    let shared: string | undefined
+    for (const socket of [...this.sockets]) {
+      const prepared = this.hooks.prepare ? this.hooks.prepare(socket, message) : message
+      const data = prepared === message ? (shared ??= wireJson(message)) : wireJson(prepared)
+      this.deliver(socket, prepared, data)
+    }
   }
 
   /** Sends raw binary bytes to every connected client. */
@@ -51,7 +57,8 @@ export class Clients {
   replyTo(socket: Socket): Send {
     return (message) => {
       if (!this.sockets.has(socket)) return
-      this.deliver(socket, message, wireJson(message))
+      const prepared = this.hooks.prepare ? this.hooks.prepare(socket, message) : message
+      this.deliver(socket, prepared, wireJson(prepared))
     }
   }
 

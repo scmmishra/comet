@@ -242,6 +242,8 @@ export type ThreadEvent =
   | { readonly kind: "item"; readonly item: ThreadItem }
   /** More text for a text item still streaming. */
   | { readonly kind: "text.delta"; readonly id: string; readonly delta: string }
+  /** More text for a thinking item still streaming, optionally updating its heading label. */
+  | { readonly kind: "thought.delta"; readonly id: string; readonly delta: string; readonly label?: string }
   /** Items the agent took back, such as a reply it replaced with another. An id the thread does not hold is skipped. */
   | { readonly kind: "items.remove"; readonly ids: readonly string[] }
   | { readonly kind: "status"; readonly busy: boolean }
@@ -251,6 +253,12 @@ export type ThreadEvent =
   | { readonly kind: "context"; readonly reading: ContextReading }
   /** A subagent the agent started, sent whole each time it changes. */
   | { readonly kind: "subagent"; readonly subagent: Subagent }
+  /** Metadata update for a subagent without repeating its items. */
+  | { readonly kind: "subagent.meta"; readonly subagent: SubagentMeta }
+  /** Items added or updated inside a subagent. */
+  | { readonly kind: "subagent.items"; readonly id: string; readonly items: readonly ThreadItem[]; readonly toolUses?: number }
+  /** Items removed from inside a subagent. */
+  | { readonly kind: "subagent.items.remove"; readonly id: string; readonly ids: readonly string[] }
   /** The commands running in the background now, sent whole each time the set changes. */
   | { readonly kind: "background"; readonly tasks: readonly BackgroundTask[] }
   /**
@@ -300,6 +308,9 @@ export interface Subagent {
   readonly prompt?: string
   readonly items: readonly ThreadItem[]
 }
+
+/** A subagent's metadata without its item list, for incremental `subagent.meta` events. */
+export type SubagentMeta = Omit<Subagent, "items">
 
 /** The repo and branch a project is on, for the Space card. */
 export interface Space {
@@ -466,6 +477,21 @@ export interface AgentInfo {
   readonly usageProblem?: string
   /** The page a sign-in that runs waits on, so the user can open it again after closing it. */
   readonly signInLink?: string
+}
+
+/** Incremental update to one agent in the client's agent list. Null clears optional fields. */
+export interface AgentPatch {
+  readonly id: AgentId
+  readonly name?: string
+  readonly state?: AgentInfo["state"]
+  readonly problem?: string | null
+  readonly version?: AgentVersion | null
+  readonly account?: AgentAccount | null
+  readonly models?: readonly ModelOption[]
+  readonly features?: readonly AgentFeature[]
+  readonly usage?: PlanUsage | null
+  readonly usageProblem?: string | null
+  readonly signInLink?: string | null
 }
 
 /** A pull request a thread search can match. */
@@ -1006,7 +1032,7 @@ export type ClientMessage =
   | { readonly type: "commands.run"; readonly project: string; readonly ids: readonly string[] }
   | { readonly type: "commands.stop"; readonly project: string; readonly ids: readonly string[] }
   /** The files that changed in a tab's project over the span `scope` names. The core answers with `review`. */
-  | { readonly type: "review.get"; readonly tabId: string; readonly scope: ReviewScope }
+  | { readonly type: "review.get"; readonly tabId: string; readonly scope: ReviewScope; readonly reqId?: string }
   /** Reopens the tab closed last, as ⌘⇧T asks. The core answers with `tab.reopened`. */
   | { readonly type: "tab.reopen" }
   /** The window's tabs, in order, sent whenever they change. */
@@ -1021,9 +1047,9 @@ export type ClientMessage =
    * Finds the file a reply names, which may be a shortened path or a name alone. `path` is as the reply
    * wrote it. The core answers with `file.found`.
    */
-  | { readonly type: "file.find"; readonly project: string; readonly path: string }
+  | { readonly type: "file.find"; readonly project: string; readonly path: string; readonly reqId?: string }
   /** Reads a file to show in the panel. `path` is relative to the project, absolute, or from ~/. The core answers with `file`. */
-  | { readonly type: "file.read"; readonly project: string; readonly path: string }
+  | { readonly type: "file.read"; readonly project: string; readonly path: string; readonly reqId?: string }
   /**
    * Sends a message. While the agent works, `followUp` says whether it steers the turn or waits in the queue.
    * With `newWorktree`, a thread that has not started first gets a worktree of its own, made from what its
@@ -1036,7 +1062,7 @@ export type ClientMessage =
   /** Sends a paused queue again. */
   | { readonly type: "queue.resume"; readonly tabId: string }
   /** Finds files in the project whose path matches `query`, for an @ mention or the file search. The core answers with `files.found`. */
-  | { readonly type: "files.search"; readonly project: string; readonly query: string }
+  | { readonly type: "files.search"; readonly project: string; readonly query: string; readonly reqId?: string }
   | { readonly type: "session.interrupt"; readonly tabId: string }
   /** Ends a turn that did not stop when asked, by closing its agent's session. */
   | { readonly type: "session.forceStop"; readonly tabId: string }
@@ -1048,13 +1074,15 @@ export type ClientMessage =
    */
   | { readonly type: "tab.move"; readonly tabId: string; readonly project: string }
   /** Asks what removing the worktree a tab works in would lose. The core answers with `worktree.losses`, or an error when the worktree cannot be removed. */
-  | { readonly type: "worktree.check"; readonly tabId: string }
+  | { readonly type: "worktree.check"; readonly tabId: string; readonly reqId?: string }
   /** Removes the worktree a tab works in, with what is uncommitted in it. Its branch stays. The core answers with `worktree.removed`. */
   | { readonly type: "worktree.remove"; readonly tabId: string }
   /** Stops work in a tab by the ids it shows under: commands the agent left running in the background, and running subagents and delegated tasks. */
   | { readonly type: "tasks.stop"; readonly tabId: string; readonly ids: readonly string[] }
   /** Lists the setups of every project with plugins on, the active `project`'s first. The core answers with `setups`. */
-  | { readonly type: "setups.get"; readonly project: string }
+  | { readonly type: "setups.get"; readonly project: string; readonly reqId?: string }
+  /** Cancels an in-flight correlated request identified by `reqId`. */
+  | { readonly type: "cancel"; readonly reqId: string }
   /** Starts a fresh session in a tab, as /clear asks. */
   | { readonly type: "thread.clear"; readonly tabId: string }
   /** Names a tab and its session, as an agent's /rename does. It runs no turn, so a running one goes on. */
@@ -1150,19 +1178,21 @@ export type CoreMessage =
   | { [K in ProjectPart]: { readonly type: "project"; readonly project: string; readonly part: K; readonly value: ProjectParts[K] } }[ProjectPart]
   /** Every agent as Comet knows it now, in Comet's order, sent whole each time one changes. */
   | { readonly type: "agents"; readonly agents: readonly AgentInfo[] }
+  /** Incremental update to one agent's state, account, models, or plan usage. */
+  | ({ readonly type: "agent.patch" } & AgentPatch)
   /** An agent's MCP servers in a project, to the client that asked. Null when the agent could not be asked. */
   | { readonly type: "mcp"; readonly project: string; readonly agent: AgentId; readonly servers: readonly McpServer[] | null }
-  | { readonly type: "review"; readonly tabId: string; readonly scope: ReviewScope; readonly files: readonly FileChange[] }
+  | { readonly type: "review"; readonly tabId: string; readonly scope: ReviewScope; readonly files: readonly FileChange[]; readonly reqId?: string }
   /** Setups across projects, each with the project it opens in. A setup on in every project shows once, for the active one. */
-  | { readonly type: "setups"; readonly setups: readonly ProjectSetup[] }
+  | { readonly type: "setups"; readonly setups: readonly ProjectSetup[]; readonly reqId?: string }
   /** A closed tab to add back at `index`, its place before it closed. Its thread follows the save that lists the tab. */
   | { readonly type: "tab.reopened"; readonly tab: TabInfo; readonly index: number }
   /** A tab's queued messages, sent whole on each change. `held` means they wait until the user resumes them, as after a stop, an error, a closed tab or a quit. */
   | { readonly type: "queue"; readonly tabId: string; readonly messages: readonly QueuedMessage[]; readonly held: boolean }
   /** A file read for the panel, for the `path` that was asked for. */
-  | { readonly type: "file"; readonly project: string; readonly path: string; readonly file: FileView }
+  | { readonly type: "file"; readonly project: string; readonly path: string; readonly file: FileView; readonly reqId?: string }
   /** The absolute path of the file a reply named, for the `path` that `file.find` asked for. It is the path as written when no file matches. */
-  | { readonly type: "file.found"; readonly project: string; readonly path: string; readonly file: string }
+  | { readonly type: "file.found"; readonly project: string; readonly path: string; readonly file: string; readonly reqId?: string }
   /** The branch a tab's thread last ran on. Absent outside a Git repo or on a detached HEAD. */
   | { readonly type: "thread.branch"; readonly tabId: string; readonly branch?: string }
   /** A message that did not go out. The app puts it back in the composer. With `newWorktree`, sending it again asks for a worktree again. */
@@ -1179,24 +1209,26 @@ export type CoreMessage =
    * `branch` is the branch checked out, which stays with its commits. Without one, HEAD is on no branch that has a commit, and
    * `commits` is how many commits no branch, tag or remote branch has. No `commits` then means Git could not say.
    */
-  | { readonly type: "worktree.losses"; readonly tabId: string; readonly uncommitted?: number; readonly ignored: boolean; readonly branch?: string; readonly commits?: number; readonly repos?: readonly string[] }
+  | { readonly type: "worktree.losses"; readonly tabId: string; readonly uncommitted?: number; readonly ignored: boolean; readonly branch?: string; readonly commits?: number; readonly repos?: readonly string[]; readonly reqId?: string }
   /** The worktree a tab worked in is gone, so the tab closes. */
   | { readonly type: "worktree.removed"; readonly tabId: string }
   /** A tab moved to the folder `project`: as `tab.move` asked, into its new worktree, or with its thread into another checkout. */
   | { readonly type: "tab.moved"; readonly tabId: string; readonly project: string }
   /** The answer to `files.search`, with the query it answers: paths relative to the project, best match first. */
-  | { readonly type: "files.found"; readonly project: string; readonly query: string; readonly paths: readonly string[] }
+  | { readonly type: "files.found"; readonly project: string; readonly query: string; readonly paths: readonly string[]; readonly reqId?: string }
   | { readonly type: "terminal.output"; readonly id: string; readonly data: string }
   /** A terminal's shell ended. One that a signal killed has 128 and the signal's number as its code, as shells say it. */
   | { readonly type: "terminal.exit"; readonly id: string; readonly code: number; readonly killed: boolean }
   | { readonly type: "session.event"; readonly tabId: string; readonly event: ThreadEvent }
   /** A tab's thread as rows, sent after its history and whenever an event changes them. */
   | { readonly type: "session.rows"; readonly tabId: string; readonly rows: readonly ThreadRow[] }
+  /** Tail suffix patch for a tab's thread rows from index `from` onward. */
+  | { readonly type: "session.rows.patch"; readonly tabId: string; readonly from: number; readonly rows: readonly ThreadRow[] }
   /**
    * A restored thread, read back from its agent's transcript in one message, so the app can tell it from live events.
    * `forkedFrom` is the id of the thread it was forked from, on the same agent.
    */
-  | { readonly type: "session.history"; readonly tabId: string; readonly items: readonly ThreadItem[]; readonly context?: ContextReading; readonly forkedFrom?: string }
+  | { readonly type: "session.history"; readonly tabId: string; readonly items: readonly ThreadItem[]; readonly context?: ContextReading; readonly forkedFrom?: string; readonly rows?: readonly ThreadRow[] }
   /** Changes to a plugin's UI. With `reset`, they replace every node the app holds for the plugin. */
   | { readonly type: "plugin.ops"; readonly plugin: string; readonly ops: readonly UiOp[]; readonly reset?: boolean }
   /** What plugins show in a tab, sent whole on every change. */
@@ -1227,7 +1259,7 @@ export type CoreMessage =
    * Something failed. `message` says what failed, in one line. `detail` holds the cause, such as the
    * error a plugin threw, which can run to several lines. The app shows both.
    */
-  | { readonly type: "error"; readonly message: string; readonly detail?: string }
+  | { readonly type: "error"; readonly message: string; readonly detail?: string; readonly reqId?: string }
   /** A short message for the user, such as a plugin's toast. */
   | { readonly type: "notice"; readonly message: string }
   /** The plugins in `~/.comet/plugins`, sent whole after each change to them. */

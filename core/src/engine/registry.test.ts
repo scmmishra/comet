@@ -1,28 +1,62 @@
 import { expect, test } from "bun:test"
-import type { AgentInfo, CoreMessage } from "@comet/protocol"
+import type { AgentId, AgentInfo, AgentPatch, CoreMessage } from "@comet/protocol"
 import { fakeAgent, until } from "../test-support"
-import { requireFeature } from "./driver"
-import { Agents } from "./registry"
+import { requireFeature, type Agent, type AgentHost } from "./driver"
+import { Agents, type AgentSettings } from "./registry"
 
 const settings = { compactIdle: () => false }
-/** The agents of the last `agents` message sent. */
-const last = (sent: CoreMessage[]) => (sent.findLast((message) => message.type === "agents") as Extract<CoreMessage, { type: "agents" }>).agents
+
+function applyPatch(agent: AgentInfo, patch: AgentPatch): AgentInfo {
+  const next: Record<string, unknown> = { ...agent }
+  for (const [key, value] of Object.entries(patch)) {
+    if (key === "id") continue
+    if (value === null) delete next[key]
+    else if (value !== undefined) next[key] = value
+  }
+  return next as unknown as AgentInfo
+}
+
+function openRegistry(makers?: Partial<Record<AgentId, (host: AgentHost) => Agent>>, options?: { readonly inspect?: boolean }) {
+  const sent: CoreMessage[] = []
+  let view: AgentInfo[] = []
+  const take = (message: CoreMessage) => {
+    sent.push(message)
+    if (message.type === "agents") view = [...message.agents]
+    else if (message.type === "agent.patch") view = view.map((a) => (a.id === message.id ? applyPatch(a, message) : a))
+  }
+  const agents = new Agents(take, settings, makers)
+  if (options?.inspect !== false) agents.send(take)
+  return { agents, sent, view: () => view, row: (id: AgentId) => view.find((a) => a.id === id)! }
+}
+
 const row = (agents: readonly AgentInfo[], id: string) => agents.find((agent) => agent.id === id)!
 
-test("sends every agent as unread, reads each once on the first ask, and sends the list again as each reports", async () => {
-  const sent: CoreMessage[] = []
-  const agents = new Agents((message) => sent.push(message), settings, { claude: fakeAgent("claude").make, codex: fakeAgent("codex", ["steer"]).make })
+test("sends every agent as unread, reads each once on the first ask, and broadcasts incremental patches as each reports", async () => {
+  const { agents, sent, view } = openRegistry({ claude: fakeAgent("claude").make, codex: fakeAgent("codex", ["steer"]).make }, { inspect: false })
   const replies: CoreMessage[] = []
-  agents.send((message) => replies.push(message))
-  expect(last(replies).map((agent) => [agent.id, agent.state, agent.features])).toEqual([
-    ["claude", "checking", []],
-    ["codex", "checking", ["steer"]],
-  ])
+  agents.send((message) => {
+    replies.push(message)
+    if (message.type === "agents") {
+      // Seed view before broadcasts inspect returns.
+      expect(message.agents.map((agent) => [agent.id, agent.state, agent.features])).toEqual([
+        ["claude", "checking", []],
+        ["codex", "checking", ["steer"]],
+      ])
+    }
+  })
+  expect(replies).toHaveLength(1)
+  const initial = (replies[0] as Extract<CoreMessage, { type: "agents" }>).agents
   await Bun.sleep(0)
-  expect(last(sent).map((agent) => [agent.id, agent.state, agent.models.length])).toEqual([
+  const patched = sent.reduce(
+    (acc, message) => (message.type === "agent.patch" ? acc.map((a) => (a.id === message.id ? applyPatch(a, message) : a)) : acc),
+    [...initial],
+  )
+  expect(patched.map((agent) => [agent.id, agent.state, agent.models.length])).toEqual([
     ["claude", "ready", 1],
     ["codex", "ready", 1],
   ])
+  expect(sent.every((m) => m.type === "agent.patch")).toBe(true)
+  expect(view()).toEqual([])
   const before = sent.length
   agents.send(() => {})
   await Bun.sleep(0)
@@ -30,34 +64,29 @@ test("sends every agent as unread, reads each once on the first ask, and sends t
 })
 
 test("keeps what an agent reported when it reports something else", async () => {
-  const sent: CoreMessage[] = []
-  const agents = new Agents((message) => sent.push(message), settings, { codex: fakeAgent("codex").make })
-  agents.send(() => {})
+  const { agents, row: findRow } = openRegistry({ codex: fakeAgent("codex").make })
   await Bun.sleep(0)
   agents.refreshUsage()
   await Bun.sleep(0)
-  expect(row(last(sent), "codex")).toMatchObject({ state: "ready", usage: { windows: [{ percent: 10 }] } })
+  expect(findRow("codex")).toMatchObject({ state: "ready", usage: { windows: [{ percent: 10 }] } })
   expect(agents.info("codex")?.models).toHaveLength(1)
 })
 
 test("an agent that cannot be read says why in its own row, and the others still show", async () => {
-  const sent: CoreMessage[] = []
   const broken = fakeAgent("codex")
-  const agents = new Agents((message) => sent.push(message), settings, {
+  const { row: findRow } = openRegistry({
     claude: fakeAgent("claude").make,
     codex: (host) => ({ ...broken.make(host), inspect: () => Promise.reject(new Error("codex exited with code 1")) }),
   })
-  agents.send(() => {})
   await Bun.sleep(0)
-  expect(row(last(sent), "codex")).toMatchObject({ state: "signed-out", problem: "codex exited with code 1" })
-  expect(row(last(sent), "claude").state).toBe("ready")
+  expect(findRow("codex")).toMatchObject({ state: "signed-out", problem: "codex exited with code 1" })
+  expect(findRow("claude").state).toBe("ready")
 })
 
 test("stops a sign-in the user cancels, reports no error, and reads the agent again", async () => {
-  const sent: CoreMessage[] = []
   const codex = fakeAgent("codex", ["sign-in"])
   let started = false
-  const agents = new Agents((message) => sent.push(message), settings, {
+  const { agents, row: findRow, sent } = openRegistry({
     codex: (host) => ({
       ...codex.make(host),
       signIn: (signal) => {
@@ -69,21 +98,21 @@ test("stops a sign-in the user cancels, reports no error, and reads the agent ag
   })
   const signingIn = agents.run("codex", "signIn")
   await until(() => started)
-  expect(row(last(sent), "codex")).toMatchObject({ state: "signing-in", signInLink: "https://auth.openai.com/x" })
+  expect(findRow("codex")).toMatchObject({ state: "signing-in", signInLink: "https://auth.openai.com/x" })
   // A second ask while one runs does nothing.
   await agents.run("codex", "signIn")
   agents.cancel("codex")
   await signingIn
-  expect(row(last(sent), "codex").state).toBe("ready")
-  expect(row(last(sent), "codex").signInLink).toBeUndefined()
+  expect(findRow("codex").state).toBe("ready")
+  expect(findRow("codex").signInLink).toBeUndefined()
+  expect(sent.some((m) => m.type === "agent.patch" && m.id === "codex" && m.signInLink === null)).toBe(true)
 })
 
 test("a cancel stops an install, and leaves an update running, so an update that then fails still reports its error", async () => {
-  const sent: CoreMessage[] = []
   const claude = fakeAgent("claude")
   let fail = (_error: Error) => {}
   let stopped = false
-  const agents = new Agents((message) => sent.push(message), settings, {
+  const { agents, row: findRow } = openRegistry({
     claude: (host) => ({
       ...claude.make(host),
       update: () => new Promise<void>((_, reject) => (fail = reject)),
@@ -100,12 +129,12 @@ test("a cancel stops an install, and leaves an update running, so an update that
   agents.cancel("claude")
   await installing
   expect(stopped).toBe(true)
-  expect(row(last(sent), "claude").state).toBe("ready")
+  expect(findRow("claude").state).toBe("ready")
 
   const updating = agents.run("claude", "update")
   agents.cancel("claude")
   await Bun.sleep(0)
-  expect(row(last(sent), "claude").state).toBe("updating")
+  expect(findRow("claude").state).toBe("updating")
   fail(new Error("npm failed"))
   await expect(updating).rejects.toThrow("npm failed")
 })
@@ -119,13 +148,13 @@ test("closes every agent", () => {
 
 test("runs what an agent can do to itself, reads it again, and refuses what it cannot do", async () => {
   const codex = fakeAgent("codex", ["sign-in"])
-  const sent: CoreMessage[] = []
-  const agents = new Agents((message) => sent.push(message), settings, { codex: codex.make })
+  const { agents, sent } = openRegistry({ codex: codex.make }, { inspect: false })
   await agents.run("codex", "signIn")
   expect(codex.calls).toEqual(["signIn"])
-  const states = sent.flatMap((message) => (message.type === "agents" ? [row(message.agents, "codex").state] : []))
+  const states = sent.flatMap((message) => (message.type === "agent.patch" && message.id === "codex" && message.state ? [message.state] : []))
   expect(states).toEqual(["signing-in", "ready"])
   await expect(agents.run("codex", "update")).rejects.toThrow("Fake codex has no updater Comet can run.")
   expect(() => agents.get("antigravity")).toThrow("Comet does not run an agent called antigravity.")
   expect(() => requireFeature(agents.get("codex"), "fork", "fork a thread")).toThrow("Fake codex cannot fork a thread.")
+  expect(row(agents.info("codex") ? [agents.info("codex")!] : [], "codex").state).toBe("ready")
 })

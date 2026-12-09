@@ -155,6 +155,11 @@ impl Drafts {
         Drafts { by_tab: saved.into_iter().map(|(tab, text)| (tab, TextEdit::new(text))).collect(), kept, file: Some(file), ..Drafts::default() }
     }
 
+    /// Marks the active composer file search failed when `req_id` matches.
+    pub fn fail_file_search(&mut self, req_id: &str) -> bool {
+        self.files.fail(req_id)
+    }
+
     /// Writes the drafts of open tabs and of those that closed last. Drafts are a convenience: if the disk refuses them, they last until the app quits.
     fn save(&self, open: &[String]) {
         let Some(path) = &self.file else { return };
@@ -828,10 +833,16 @@ impl Comet {
     }
 
     /// Takes the paths the core found, for the query the list asked about, and picks the top one if Enter waited for them.
+    #[cfg(test)]
     pub fn found_files(&mut self, project: String, query: String, paths: Vec<String>) {
-        self.palette_files(&project, &query, &paths);
+        self.found_files_req(project, query, paths, None);
+    }
+
+    /// Takes `files.found` with optional `req_id` correlation.
+    pub fn found_files_req(&mut self, project: String, query: String, paths: Vec<String>, req_id: Option<String>) {
+        self.palette_files_req(&project, &query, &paths, req_id.as_deref());
         let tab = self.workspace.active.clone().unwrap_or_default();
-        self.keeping_row(|s| s.drafts.files.take(&project, &query, &paths));
+        self.keeping_row(|s| s.drafts.files.take_req(&project, &query, &paths, req_id.as_deref()));
         let listing = self.listing(&tab);
         if listing.is_some() && self.drafts.pick_waiting == listing && self.files_in(&tab).is_none() {
             self.drafts.pick_waiting = None;
