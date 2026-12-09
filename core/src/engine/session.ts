@@ -85,8 +85,9 @@ export class SessionRunner implements DriverSession {
       this.mirror?.take(clean)
       emit(clean)
     }
+    const { replayFrom: _replayFrom, ...driverConfig } = config
     const guardedConfig: DriverSessionConfig = {
-      ...config,
+      ...driverConfig,
       ...(config.onResumedAt ? { onResumedAt: () => void (active() && config.onResumedAt!()) } : {}),
       onSessionId: (id) => {
         if (!active()) return

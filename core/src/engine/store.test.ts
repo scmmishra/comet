@@ -1,5 +1,6 @@
-import { afterEach, expect, test } from "bun:test"
+import { expect, test, afterEach } from "bun:test"
 import type { ImageAttachment, ThreadItem } from "@comet/protocol"
+import { Database } from "bun:sqlite"
 import { existsSync, mkdirSync, utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, useTempHome } from "../test-support"
@@ -183,4 +184,114 @@ test("buffers thought.delta tokens in recorder and flushes on status idle", () =
   expect(store.getItems("antigravity", "s-thought")[1]).toEqual({ type: "thinking", id: "th1", text: "First", kind: "thought", label: "First" })
   rec.take({ kind: "status", busy: false })
   expect(store.getItems("antigravity", "s-thought")[1]).toEqual({ type: "thinking", id: "th1", text: "First step.", kind: "thought", label: "First step." })
+})
+
+test("migrates older DBs without replay_reason or turn_checkpoints", () => {
+  const dbPath = join(tempFolder("migrate"), "legacy.db")
+  const raw = new Database(dbPath, { create: true })
+  raw.exec(`
+    CREATE TABLE threads (
+      id TEXT PRIMARY KEY,
+      project TEXT NOT NULL,
+      origin_project TEXT NOT NULL,
+      driver TEXT NOT NULL,
+      native_session_id TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT '',
+      branch TEXT,
+      forked_from TEXT,
+      handoff_from TEXT,
+      moved_at_msg_id TEXT,
+      thread_start_sha TEXT,
+      turn_from_sha TEXT,
+      turn_to_sha TEXT,
+      context_json TEXT,
+      updated_at INTEGER NOT NULL,
+      deleted INTEGER NOT NULL DEFAULT 0,
+      UNIQUE(driver, native_session_id)
+    );
+  `)
+  raw.close()
+
+  const store = openStore(dbPath)
+  store.upsertItem("antigravity", "s1", "/repo", { type: "user", id: "u1", text: "Hi" })
+  store.setReplayReason("antigravity", "s1", "rewind")
+  store.saveTurnCheckpoint("antigravity", "s1", "/repo", "u1", "pre-sha", "post-sha")
+  expect(store.getThread("antigravity", "s1")?.replayReason).toBe("rewind")
+  expect(store.getTurnCheckpoint("antigravity", "s1", "u1")).toBe("pre-sha")
+})
+
+test("supports rekeyThread, recorder replayFrom, sliced copyItems, turn_checkpoints, allCheckpoints, and whole-checkout changedByOthers", () => {
+  const store = openStore(":memory:")
+  store.importItems("antigravity", "s-orig", "/repo", [
+    { type: "user", id: "u1", text: "Turn 1", images: [PNG], at: 10 },
+    { type: "user", id: "u1-steer", text: "Steer 1", steered: true, at: 15 },
+    { type: "text", id: "a1", text: "Answer 1", done: true },
+    { type: "result", id: "r1", durationMs: 1, isError: false },
+    { type: "user", id: "u2", text: "Turn 2", at: 20 },
+    { type: "text", id: "a2", text: "Answer 2", done: true },
+  ])
+  store.saveTurnChanges("antigravity", "s-orig", "/repo", "u1", [{ path: "a.ts", status: "modified", additions: 1, deletions: 0 }], 18, "r1")
+  store.saveTurnChanges("antigravity", "s-orig", "/repo", "u2", [{ path: "b.ts", status: "modified", additions: 1, deletions: 0 }], 25)
+  store.saveTurnCheckpoint("antigravity", "s-orig", "/repo", "u1", "sha-pre-1", "sha-post-1")
+  store.saveTurnCheckpoint("antigravity", "s-orig", "/repo", "u2", "sha-pre-2", "sha-post-2")
+  store.setCheckpoints("antigravity", "s-orig", "/repo", { threadStart: "sha-pre-1", turnFrom: "sha-pre-2", turnTo: "sha-post-2", branch: "feat" })
+
+  // Whole-checkout changedByOthers matches regardless of ownFiles when ownFiles is omitted.
+  store.saveTurnChanges("codex", "other-s", "/repo", "ou1", [{ path: "unrelated.ts", status: "modified", additions: 1, deletions: 0 }], 50)
+  expect(store.changedByOthers(["/repo"], threadKey("antigravity", "s-orig"), 20, new Set(["a.ts"]))).toEqual([])
+  expect(store.changedByOthers(["/repo"], threadKey("antigravity", "s-orig"), 20)).toEqual(["unrelated.ts"])
+
+  // Sliced fork copy up through turn 1 (including steer) excludes turn 2 items/changes/checkpoints and inherits branch.
+  store.copyItems("antigravity", "s-orig", "antigravity", "fork-1", "/repo", "u1")
+  store.renameThread("antigravity", "fork-1", "Turn 1 (fork)", "/repo")
+  store.setFork("antigravity", "fork-1", "/repo", threadKey("antigravity", "s-orig"))
+  store.setReplayReason("antigravity", "fork-1", "fork")
+  store.setFork("antigravity", "child-of-fork", "/repo", threadKey("antigravity", "fork-1"))
+  store.setHandoff("claude", "handed", "/repo", threadKey("antigravity", "fork-1"))
+
+  expect(store.getItems("antigravity", "fork-1").map((i) => i.id)).toEqual(["u1", "u1-steer", "a1", "r1"])
+  expect(Object.keys(store.getTurnChanges("antigravity", "fork-1").byMessage)).toEqual(["u1"])
+  expect(store.getTurnCheckpoint("antigravity", "fork-1", "u1")).toBe("sha-pre-1")
+  expect(store.getTurnCheckpoint("antigravity", "fork-1", "u2")).toBeUndefined()
+  expect(store.getThread("antigravity", "fork-1")).toMatchObject({ branch: "feat", replayReason: "fork", title: "Turn 1 (fork)" })
+
+  //Tombstone at target session ID is cleanly replaced on rekey, and same-ID rekey clears replayReason.
+  store.delete("antigravity", "s-bound")
+  const rec = store.recorder("antigravity", "/repo", {
+    replayFrom: "fork-1",
+    settings: { agent: "antigravity", model: "default", permissionMode: "default" },
+    onSessionId: () => {},
+  })!
+  rec.take({ kind: "item", item: { type: "user", id: "u3", text: "Continue fork", at: 30 } })
+  rec.bind("s-bound")
+  rec.take({ kind: "status", busy: false })
+
+  expect(store.getThread("antigravity", "fork-1")).toBeUndefined()
+  expect(store.getThread("antigravity", "s-bound")).toMatchObject({
+    title: "Turn 1 (fork)",
+    branch: "feat",
+    forkedFrom: threadKey("antigravity", "s-orig"),
+  })
+  expect(store.getThread("antigravity", "s-bound")?.replayReason).toBeUndefined()
+  expect(store.getItems("antigravity", "s-bound").map((i) => i.id)).toEqual(["u1", "u1-steer", "a1", "r1", "u3"])
+  expect(store.getItems("antigravity", "s-bound")[0]).toEqual({ type: "user", id: "u1", text: "Turn 1", images: [PNG], at: 10 })
+  expect(store.getTurnCheckpoint("antigravity", "s-bound", "u1")).toBe("sha-pre-1")
+  expect(store.getThread("antigravity", "child-of-fork")?.forkedFrom).toBe(threadKey("antigravity", "s-bound"))
+  expect(store.getThread("claude", "handed")?.handoffFrom).toBe(threadKey("antigravity", "s-bound"))
+
+  // Rekeying with the same session ID clears replayReason without dropping items.
+  store.setReplayReason("antigravity", "s-bound", "rewind")
+  store.rekeyThread("antigravity", "s-bound", "s-bound", "/repo")
+  expect(store.getThread("antigravity", "s-bound")?.replayReason).toBeUndefined()
+  expect(store.getItems("antigravity", "s-bound").map((i) => i.id)).toEqual(["u1", "u1-steer", "a1", "r1", "u3"])
+
+  // allCheckpoints gathers both thread and per-turn checkpoints for non-deleted threads.
+  const all = store.allCheckpoints()
+  expect(all).toHaveLength(1)
+  expect(new Set(all[0]!.commits)).toEqual(new Set(["sha-pre-1", "sha-post-1", "sha-pre-2", "sha-post-2"]))
+
+  // truncateFrom cleans turn_checkpoints too.
+  store.truncateFrom("antigravity", "s-orig", "u2")
+  expect(store.getTurnCheckpoint("antigravity", "s-orig", "u2")).toBeUndefined()
+  expect(store.getTurnCheckpoint("antigravity", "s-orig", "u1")).toBe("sha-pre-1")
 })

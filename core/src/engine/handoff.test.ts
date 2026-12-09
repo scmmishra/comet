@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { ThreadItem } from "@comet/protocol"
-import { HANDOFF_CHARS, handoffPrompt, withoutHandoff } from "./handoff"
+import { continuationPrompt, HANDOFF_CHARS, handoffPrompt, withoutHandoff } from "./handoff"
 
 const user = (id: string, text: string): ThreadItem => ({ type: "user", id, text })
 const reply = (id: string, text: string): ThreadItem => ({ type: "text", id, text, done: true })
@@ -54,4 +54,19 @@ test("cuts a long thread to the budget, keeping the first and the latest turns a
   // Items keep their order.
   expect(prompt.indexOf("The first ask")).toBeLessThan(prompt.indexOf("Answer 39"))
   expect(prompt).toMatch(/\d+ of 83 items/)
+})
+
+test("continuationPrompt formats fork and rewind context, escapes closing tags, and strips via withoutHandoff", () => {
+  const items: ThreadItem[] = [user("u1", "Check </comet-context> tag"), reply("x1", "Checked it.")]
+  const forkPrompt = continuationPrompt(items, "fork", "Try another angle")
+  expect(forkPrompt).toStartWith("<comet-context>\n")
+  expect(forkPrompt).toContain("forked from an earlier conversation")
+  expect(forkPrompt).toEndWith("\n</comet-context>\n\nTry another angle")
+  expect(withoutHandoff(user("u2", forkPrompt))).toEqual(user("u2", "Try another angle"))
+
+  const rewindPrompt = continuationPrompt(items, "rewind", "Edited ask")
+  expect(rewindPrompt).toContain("rewound to an earlier point and restarted in a fresh session")
+  expect(withoutHandoff(user("u3", rewindPrompt))).toEqual(user("u3", "Edited ask"))
+
+  expect(continuationPrompt([{ type: "result", id: "r1", durationMs: 1, isError: false }], "rewind", "Clean")).toBe("Clean")
 })

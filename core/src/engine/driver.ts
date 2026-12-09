@@ -86,6 +86,8 @@ export type AgentHost = DriverHost
 export interface DriverSessionConfig {
   /** A session to continue, from an earlier run of Comet. */
   readonly resume?: string
+  /** Existing mirrored thread ID whose history this fresh native session continues after mirror-backed rewind/fork. Stripped by `SessionRunner`. */
+  readonly replayFrom?: string
   /**
    * Where a rewound thread resumes, as `threads.rewind` named it. The driver drops what follows
    * once the next turn runs, and `onResumedAt` says when that turn has ended.
@@ -157,6 +159,8 @@ export interface Driver {
   readonly features: readonly AgentFeature[]
   readonly movesThreads?: boolean
   readonly drawsVisuals?: boolean
+  /** Whether sessions restore files natively via `session.restoreFiles` instead of Comet's Git checkpoints. */
+  readonly nativeRestoreFiles?: boolean
   inspect(): Promise<void>
   refreshUsage(): Promise<void>
   open(dir: string, emit: Emit, options: DriverSessionConfig): DriverSession
