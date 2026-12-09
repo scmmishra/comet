@@ -15,6 +15,11 @@ type RequestOptions = Parameters<CanUseTool>[2]
 
 /** The tool that asks the user questions, whose request is answered with answers instead of an approval. */
 export const ASK_USER_QUESTION = "AskUserQuestion"
+/** The tool with which Claude proposes a plan, to leave plan mode once the user approves it. */
+export const EXIT_PLAN_MODE = "ExitPlanMode"
+
+/** The plan, in Markdown, that an ExitPlanMode call proposes, or undefined for any other call. */
+export const proposedPlan = (tool: string, input: Record<string, unknown>) => (tool === EXIT_PLAN_MODE && typeof input.plan === "string" && input.plan.trim() ? input.plan : undefined)
 
 /** Claude Code's tools by what approving them lets Claude do, as T3 Code sorts them. Others are plain permissions. */
 const KINDS: Record<string, PermissionKind> = {
@@ -43,8 +48,8 @@ const SUMMARY_LENGTH = 400
 
 export function permissionItem(tool: string, input: Record<string, unknown>, options: RequestOptions): PermissionItem {
   const command = typeof input.command === "string" && input.command.trim() ? input.command : undefined
-  // The user approves the command itself. Claude Code's sentences only describe it.
-  const detail = command ?? options.title ?? options.description ?? options.decisionReason ?? summary(tool, input)
+  // The user approves the command or the plan itself. Claude Code's sentences only describe it.
+  const detail = command ?? proposedPlan(tool, input) ?? options.title ?? options.description ?? options.decisionReason ?? summary(tool, input)
   // Claude Code's reason may carry the terminal escapes of its own prompt.
   const reason = stripVTControlCharacters(options.decisionReason ?? "").trim()
   return {

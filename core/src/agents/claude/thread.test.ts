@@ -554,3 +554,15 @@ test("fails a turn Claude Code could not authenticate with a sign-in message, un
   mapper.map(apiError("API Error: 403 Your organization does not allow this", { error: "authentication_failed" }))
   expect(shown(mapper.map(failedResult({ api_error_status: 403, result: "API Error: 403 Your organization does not allow this" })))[0]).toEqual({ type: "error", message: "API Error: 403 Your organization does not allow this" })
 })
+
+test("shows a proposed plan as its step's output, whatever Claude Code answered", () => {
+  const mapper = new ThreadMapper(DIR)
+  const plan = "# Plan\n\n1. Read the parser\n2. Fix it"
+  const call = mapper.map(sdk({ type: "assistant", uuid: "a1", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id: "t1", name: "ExitPlanMode", input: { plan } }] } }))
+  expect(call[0]).toMatchObject({ item: { label: "Proposed a plan" } })
+  const result = (id: string, content: string, isError: boolean) => mapper.map(sdk({ type: "user", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error: isError }] } }))
+  expect(result("t1", "User has approved your plan. You can now start coding.", false)[0]).toMatchObject({ item: { label: "Proposed a plan", result: { output: plan, isError: false } } })
+  // A declined plan still shows, and the step says it was declined.
+  mapper.map(sdk({ type: "assistant", uuid: "a2", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id: "t2", name: "ExitPlanMode", input: { plan } }] } }))
+  expect(result("t2", "The user declined this tool call.", true)[0]).toMatchObject({ item: { label: "Proposed a plan", result: { output: plan, isError: true } } })
+})

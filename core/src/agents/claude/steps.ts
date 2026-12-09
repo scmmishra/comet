@@ -2,7 +2,7 @@ import type { Step, StepKind } from "@comet/protocol"
 import { SERVER_NAME } from "../../tools/mcp"
 import { cometToolLabel } from "../../tools/rows"
 import { commandLabel, editStep, type FileChange, PLAN_UPDATED, tool, type BareStep } from "../steps"
-import { ASK_USER_QUESTION } from "./requests"
+import { ASK_USER_QUESTION, EXIT_PLAN_MODE } from "./requests"
 
 type Tool = Extract<Step, { type: "tool" }>
 type BareTool = Extract<BareStep, { type: "tool" }>
@@ -48,6 +48,8 @@ function label(step: BareTool): string {
       return `Fetched ${target}`
     case "TodoWrite":
       return PLAN_UPDATED
+    case EXIT_PLAN_MODE:
+      return "Proposed a plan"
     case ASK_USER_QUESTION:
       return step.result ? "Asked a question" : "Asking a question"
     case "Task":
@@ -63,8 +65,12 @@ function label(step: BareTool): string {
 /** The tool of Comet's that a tool name stands for, or undefined for any other tool. */
 export const cometTool = (name: string) => (name.startsWith(COMET_TOOL) ? name.slice(COMET_TOOL.length) : undefined)
 
-/** A call of one of Claude Code's tools as a step, with its kind and label. */
-export function toolStep(step: BareTool): Tool {
+/**
+ * A call of one of Claude Code's tools as a step, with its kind and label. A proposed plan shows the plan,
+ * which its summary holds, in place of Claude Code's answer to it, so the user can read it again.
+ */
+export function toolStep(found: BareTool): Tool {
+  const step = found.name === EXIT_PLAN_MODE && found.result ? { ...found, result: { ...found.result, output: found.summary } } : found
   const change = Object.hasOwn(CHANGE_BY_TOOL, step.name) ? CHANGE_BY_TOOL[step.name]! : undefined
   return change ? editStep(step, change, step.file ?? step.summary) : tool(step, KIND_BY_TOOL[step.name] ?? "other", label(step))
 }

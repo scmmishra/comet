@@ -6,6 +6,7 @@ import { visualItem } from "../../visuals/show"
 import { textStart } from "../../text"
 import { errorItem, resultId, selfStartedItem } from "../turn-items"
 import { modelLabel } from "./models"
+import { proposedPlan } from "./requests"
 import { cometTool, toolStep } from "./steps"
 
 /** What Claude Code writes into a transcript when the user stops a turn, with or without "for tool use". */
@@ -394,12 +395,12 @@ const item = (found: ThreadItem): ThreadEvent => ({ kind: "item", item: found })
  */
 export const ownedBySubagent = (message: SDKMessage) => (message as { owned_by_subagent?: unknown }).owned_by_subagent === true
 
-/** A tool call as the thread draws it. A call that edits a file carries the file and its edits. */
+/** A tool call as the thread draws it. A call that edits a file carries the file and its edits, and a proposed plan carries the plan as its summary. */
 export function toolItem(dir: string, id: string, name: string, input: Record<string, unknown>): ToolItem {
   const edits = toolEdits(name, input)
   const field = SUMMARY_FIELDS.find((found) => typeof input[found] === "string")
   const comet = cometTool(name)
-  const summary = (comet && cometToolSummary(comet, input)) ?? (field ? relativeTo(dir, String(input[field])) : JSON.stringify(input))
+  const summary = (comet && cometToolSummary(comet, input)) ?? proposedPlan(name, input) ?? (field ? relativeTo(dir, String(input[field])) : JSON.stringify(input))
   return toolStep({
     type: "tool",
     id,

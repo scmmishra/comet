@@ -90,3 +90,8 @@ test("answers go back as AskUserQuestion's input, and a dismissal declines it", 
   expect(questionResult(input, { "Which?": "A, B" })).toEqual({ behavior: "allow", updatedInput: { ...input, answers: { "Which?": "A, B" } } })
   expect(questionResult(input, undefined)).toMatchObject({ behavior: "deny" })
 })
+
+test("asks to approve a plan with the plan itself, whatever its length", () => {
+  const plan = `# Plan\n\n1. Read the parser\n2. ${"Fix it. ".repeat(100)}`
+  expect(permissionItem("ExitPlanMode", { plan }, options({ title: "Claude wants to exit plan mode" })).detail).toBe(plan)
+})
