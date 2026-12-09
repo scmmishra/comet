@@ -1,3 +1,4 @@
+import { LoopStore } from "../engine/store"
 import { Queue } from "./queue"
 import { Sessions, type SessionHooks } from "./sessions"
 import { Store, type StoreHooks } from "./store"
@@ -7,21 +8,28 @@ import { Threads } from "./threads"
 import { Transcripts } from "./transcripts"
 import { Turns } from "./turns"
 
-type WindowHooks = StoreHooks & SessionHooks & TabHooks
+type WindowHooks = StoreHooks &
+  SessionHooks &
+  TabHooks & {
+    readonly loopStore?: LoopStore
+  }
 
 export type Window = ReturnType<typeof openWindow>
 
 /** The window: its tabs, the thread and the terminals of each, and the messages about them. */
 export function openWindow(hooks: WindowHooks) {
-  const store = new Store(hooks)
-  const turns = new Turns(store, hooks.broadcast)
-  const transcripts = new Transcripts(store, hooks.agents, turns, hooks.broadcast)
-  const sessions = new Sessions(store, new Queue(store), turns, transcripts, hooks)
-  const threads = new Threads(store, sessions, turns, transcripts, hooks)
+  const loopStore = hooks.loopStore ?? hooks.agents.store ?? new LoopStore(":memory:")
+  const ownsLoopStore = !hooks.loopStore && !hooks.agents.store
+  const store = new Store({ ...hooks, blobs: loopStore.blobs })
+  const turns = new Turns(store, hooks.broadcast, loopStore)
+  const transcripts = new Transcripts(store, hooks.agents, turns, hooks.broadcast, loopStore)
+  const sessions = new Sessions(store, new Queue(store, loopStore), turns, transcripts, hooks, loopStore)
+  const threads = new Threads(store, sessions, turns, transcripts, hooks, loopStore)
   const terminals = new WindowTerminals(store, hooks.broadcast)
   const tabs = new Tabs(store, sessions, turns, transcripts, terminals, hooks)
   return {
     store,
+    loopStore,
     sessions,
     threads,
     tabs,
@@ -30,6 +38,7 @@ export function openWindow(hooks: WindowHooks) {
       sessions.closeAll()
       terminals.closeAll()
       store.flush()
+      if (ownsLoopStore) loopStore.close()
     },
   }
 }

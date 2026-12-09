@@ -1,5 +1,6 @@
 import { type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
 import { Agents } from "./engine/registry"
+import { LoopStore } from "./engine/store"
 import { discoverCommands } from "./command-sources"
 import { CommandsByFolder } from "./commands"
 import { Delegations } from "./delegate/delegations"
@@ -49,7 +50,10 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
   const project = <K extends ProjectPart>(dir: string, part: K, value: ProjectParts[K]) => ({ type: "project", project: dir, part, value }) as CoreMessage
 
   let settings = loadSettings()
-  const agents = new Agents(broadcast, { compactIdle: () => settings.threads.compactIdle })
+  const loopStore = new LoopStore()
+  loopStore.importLegacyAntigravityThreads()
+  void loopStore.sweepBlobs().catch(() => undefined)
+  const agents = new Agents(broadcast, { compactIdle: () => settings.threads.compactIdle }, undefined, { store: loopStore })
   const mcpGateway = new McpGateway({ autoImport: !process.env.COMET_HOME })
   const skills = new SkillsRegistry({ discoverLegacy: !process.env.COMET_HOME })
   const report = (error: unknown) => broadcast({ type: "error", message: errorMessage(error) })
@@ -59,6 +63,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
   const window = openWindow({
     broadcast,
     agents,
+    loopStore,
     delegations: new Delegations(agents),
     tools,
     mcpGateway,
@@ -207,6 +212,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     stop() {
       window.stop()
       agents.close()
+      loopStore.close()
       mcpGateway.close()
       skills.close()
       stopWatching()

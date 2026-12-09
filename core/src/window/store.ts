@@ -1,4 +1,5 @@
 import type { AgentId, CoreMessage, PluginLayout, TabInfo } from "@comet/protocol"
+import { BlobStore } from "../engine/blobs"
 import type { Send } from "../handlers"
 import { isProjectFolder, requireProjectFolder } from "../project-path"
 import { checkoutRoot, mainCheckout, samePath } from "../worktrees"
@@ -11,6 +12,7 @@ export const SAVE_DEBOUNCE_MS = 100
 
 export interface StoreHooks {
   readonly broadcast: Send
+  readonly blobs?: BlobStore
   /** The tabs, the one in front or a tab's folder changed, so what is on screen may have. */
   readonly tabsChanged: () => void
   /** A tab moved to another thread. `threadKey` is the full key of a plugin's thread, or undefined for the tab's own. */
@@ -27,13 +29,17 @@ export class Store {
   /** What tells each tab's thread from the one before it. It changes when another thread takes the tab. */
   private readonly shown = new Map<string, symbol>()
   private readonly path = windowStatePath()
-  private state: WindowState = loadWindowState(this.path)
+  private readonly blobs: BlobStore
+  private state: WindowState
   private saveTimer?: ReturnType<typeof setTimeout>
   private dirty = false
   private saving = false
   private generation = 0
 
-  constructor(private readonly hooks: StoreHooks) {}
+  constructor(private readonly hooks: StoreHooks) {
+    this.blobs = hooks.blobs ?? new BlobStore()
+    this.state = loadWindowState(this.path, this.blobs)
+  }
 
   get saved(): WindowState {
     return this.state
@@ -59,7 +65,7 @@ export class Store {
     this.generation++
     if (!this.dirty && !this.saving) return
     this.dirty = false
-    saveWindowState(this.path, this.state)
+    saveWindowState(this.path, this.state, this.blobs)
   }
 
   private scheduleSave() {
@@ -78,7 +84,7 @@ export class Store {
         const snapshot = this.state
         const gen = this.generation
         try {
-          await saveWindowStateAsync(this.path, snapshot)
+          await saveWindowStateAsync(this.path, snapshot, this.blobs)
         } catch {
           // Next update or shutdown flush will persist the latest state.
         }

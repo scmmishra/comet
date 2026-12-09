@@ -1,6 +1,7 @@
 import type { AgentId, CoreMessage, HandoffEnd, ThreadItem } from "@comet/protocol"
 import type { Agents } from "../engine/registry"
 import { withoutSkill } from "../engine/skills/expand"
+import type { LoopStore } from "../engine/store"
 import { errorMessage } from "../errors"
 import type { Send } from "../handlers"
 import { withoutHandoff } from "../engine/handoff"
@@ -15,7 +16,16 @@ export class Transcripts {
     private readonly agents: Pick<Agents, "get">,
     private readonly turns: Turns,
     private readonly broadcast: Send,
+    private readonly loopStore: LoopStore,
   ) {}
+
+  /** Reads one session's transcript from `LoopStore` if mirrored, else imports once from the driver. */
+  async readSession(agentId: AgentId, project: string, sessionId: string): Promise<ThreadItem[]> {
+    if (this.loopStore.hasItems(agentId, sessionId)) return this.loopStore.getItems(agentId, sessionId)
+    const items = await this.agents.get(agentId).threads.history(project, sessionId)
+    if (items.length) this.loopStore.importItems(agentId, sessionId, project, items)
+    return items
+  }
 
   /** Sends a tab's thread, then its context reading when the core holds none. A thread that has not started, on this agent or one before, shows nothing. */
   async show(tabId: string, send: Send) {
@@ -34,20 +44,21 @@ export class Transcripts {
    */
   async read(tabId: string): Promise<ThreadItem[]> {
     const tab = this.store.tab(tabId)
-    const { sessionId, rewind } = this.store.thread(tabId)
+    const thread = this.store.thread(tabId)
+    const { sessionId, rewind } = thread
     const handoff = this.store.handoffOf(tabId)
     if (!sessionId && !handoff) return []
     let items: ThreadItem[] = []
     try {
       const agent = this.store.agentOf(tabId)
-      // A thread may have run on an agent this Comet does not have.
-      const own = sessionId ? kept(await this.agents.get(agent).threads.history(tab.project, sessionId), rewind) : []
+      const rawOwn = sessionId ? kept(await this.readSession(agent, tab.project, sessionId), rewind) : []
+      const own = sessionId ? this.turns.withSummaries(thread, rawOwn, { agent, sessionId }) : []
       // Until its first turn, a thread goes to the model its tab names.
-      items = handoff ? [...(await this.before(tab.project, handoff)), handoffItem(handoff, end(agent, sessionId ? handoff.toModel : tab.model)), ...own] : own
+      return handoff ? [...(await this.before(tab.project, handoff, thread)), handoffItem(handoff, end(agent, sessionId ? handoff.toModel : tab.model)), ...own] : own
     } catch (error) {
       this.broadcast({ type: "error", message: `Comet could not read the thread in “${tab.title}”`, detail: errorMessage(error) })
+      return this.turns.withSummaries(thread, items)
     }
-    return this.turns.withSummaries(this.store.thread(tabId), items)
   }
 
   /**
@@ -56,15 +67,17 @@ export class Transcripts {
    */
   async handedOver(tabId: string): Promise<ThreadItem[]> {
     const handoff = this.store.handoffOf(tabId)
-    return handoff ? this.turns.withSummaries(this.store.thread(tabId), await this.before(this.store.projectOf(tabId), handoff)) : []
+    return handoff ? this.before(this.store.projectOf(tabId), handoff, this.store.thread(tabId)) : []
   }
 
   /** The thread a handoff continues, after the threads it continues in turn. */
-  private async before(project: string, { from, rewind }: Handoff): Promise<ThreadItem[]> {
+  private async before(project: string, { from, rewind }: Handoff, thread: ReturnType<Store["thread"]>): Promise<ThreadItem[]> {
     const agent = refAgent(from)
-    const items = kept(await this.agents.get(agent).threads.history(project, refSession(from)), rewind)
+    const sessionId = refSession(from)
+    const raw = kept(await this.readSession(agent, project, sessionId), rewind)
+    const items = this.turns.withSummaries(thread, raw, { agent, sessionId })
     const earlier = this.store.saved.handoffs[from]
-    return earlier ? [...(await this.before(project, earlier)), handoffItem(earlier, end(agent, earlier.toModel)), ...items] : items
+    return earlier ? [...(await this.before(project, earlier, thread)), handoffItem(earlier, end(agent, earlier.toModel)), ...items] : items
   }
 
   /**

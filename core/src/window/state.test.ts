@@ -1,5 +1,5 @@
 import { beforeEach, expect, test } from "bun:test"
-import { existsSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder } from "../test-support"
 import { loadWindowState, paneWidths, saveWindowState, windowStatePath } from "./state"
@@ -89,4 +89,25 @@ test("a dev Comet keeps its window apart from the installed Comet's", () => {
 test("reads a window saved when keys kept only their session, as threads that resume it", () => {
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [], threads: {}, recent: [], keys: { "/work/comet\nconv-1": "s1", "/work/comet\nconv-2": 2 } }))
   expect(loadWindowState(windowStatePath()).keyed).toEqual({ "/work/comet\nconv-1": { key: "conv-1", sessionId: "s1" } })
+})
+
+test("externalizes queued message images to blobs/ on save and hydrates them back on load", () => {
+  const image = { mediaType: "image/png" as const, data: Buffer.from([137, 80, 78, 71, 1, 2, 3, 4]).toString("base64") }
+  const queued = { id: "q1", text: "Look", images: [image] }
+  saveWindowState(windowStatePath(), {
+    tabs: [],
+    threads: { t1: { queue: [queued], queueHeld: true } },
+    recent: [],
+    keyed: {},
+    layouts: {},
+    closed: [],
+    moved: {},
+    forks: {},
+    handoffs: {},
+    widths: {},
+  })
+  const raw = readFileSync(windowStatePath(), "utf8")
+  expect(raw).not.toContain(image.data)
+  expect(raw).toContain("blobs")
+  expect(loadWindowState(windowStatePath()).threads.t1).toEqual({ queue: [queued], queueHeld: true })
 })

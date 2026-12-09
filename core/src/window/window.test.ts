@@ -8,7 +8,6 @@ import { ModelCatalog } from "../drivers/codex/models"
 import { AppServer } from "../drivers/codex/server"
 import { CodexSession } from "../drivers/codex/session"
 import { codexThreads } from "../drivers/codex/threads"
-import { ThreadMapper } from "../drivers/claude/thread"
 import { fakeAppServer, MODELS } from "../drivers/codex/test-app-server"
 import { Agents } from "../engine/registry"
 import { Delegations } from "../delegate/delegations"
@@ -413,9 +412,10 @@ test("a started thread handed to another agent shows its earlier turns, and its 
   expect(saved().handoffs).toEqual(HANDED)
 
   // Read back, the thread shows the turns on both agents with the divider between them.
-  claude.history = [{ type: "user", id: "c-u1", text: handed!.slice("send ".length) }, { type: "text", id: "c-x1", text: "Tests pass.", done: true }]
+  const reply: ThreadItem = { type: "text", id: "c-x1", text: "Tests pass.", done: true }
+  claude.sessions[0]!.emit({ kind: "item", item: reply })
   const [history] = await shown(window, "a")
-  expect(history).toMatchObject({ items: [...codex.history, expect.objectContaining({ type: "changes" }), { ...divider, id: "handoff:codex:x1" }, { type: "user", id: "c-u1", text: "Now the tests" }, claude.history[1]] })
+  expect(history).toMatchObject({ items: [...codex.history, expect.objectContaining({ type: "changes" }), { ...divider, id: "handoff:codex:x1" }, { type: "user", id: "u1", text: "Now the tests" }, reply] })
 })
 
 test("a thread handed to another agent and back before its next message goes on in the session it had", async () => {
@@ -676,7 +676,7 @@ test("a fork and a delete send the repo's threads again, to every folder that li
   await deleted
   listed.push((await window.threads.list(side)).map((thread) => thread.id))
   expect(stale.filter((entry) => entry.startsWith("threads "))).toEqual([...lists, ...lists])
-  expect(listed).toEqual([["x1"], ["x1", "c1"]])
+  expect(listed).toEqual([["c1-fork", "x1"], ["c1-fork", "x1", "c1"]])
 })
 
 test("a tab that follows its thread back to another agent keeps the turn that runs there", async () => {
@@ -911,10 +911,9 @@ test("a thread that comes back mid-turn shows as running, on the session that ke
   await window.sessions.openKey("a", { key: "inbox.conv-1", prompt: "Draft a reply" })
   await window.sessions.openKey("a", { key: "inbox.conv-2" })
   sent.length = 0
-  // The agent has written nothing of the turn yet.
-  codex.history = []
+  // The live turn's prompt is already mirrored in SQLite while the turn runs.
   await window.sessions.openKey("a", { key: "inbox.conv-1" })
-  expect(sent).toContainEqual({ type: "session.history", tabId: "a", items: [] })
+  expect(sent).toContainEqual({ type: "session.history", tabId: "a", items: [{ type: "user", id: "u1", text: "Draft a reply" }] })
   expect(sent).toContainEqual({ type: "session.event", tabId: "a", event: { kind: "status", busy: true } })
   codex.sessions[0]!.finish()
   expect(codex.calls).toEqual(["send Draft a reply"])
@@ -933,9 +932,8 @@ test("lists the files a turn changed under its answer, and again when the thread
   expect(await review(window, "a", "turn")).toMatchObject([{ path: "a.txt" }])
   expect(saved().threads.a.turnChanges.u1).toMatchObject([{ path: "a.txt" }])
 
-  codex.history = [{ type: "user", id: "u1", text: "Change it" }, { type: "result", id: "result:u1", durationMs: 1, isError: false }]
   const [back] = await ask(window, { type: "tabs.save", tabs: [], active: "" }).then(() => saveTabs(window, [codexTab("a", repo.dir)], "a")).then(() => shown(window, "a"))
-  expect(back).toMatchObject({ items: [{ id: "u1" }, { id: "result:u1" }, { id: "changes:u1", files: [{ path: "a.txt" }] }] })
+  expect(back).toMatchObject({ items: [{ id: "u1" }, { id: "r1" }, { id: "changes:u1", files: [{ path: "a.txt" }] }] })
 })
 
 test("stopping the window closes the sessions that run while their thread is away", async () => {
@@ -1220,7 +1218,9 @@ test("a first message shows in the queue and is saved while its worktree is made
   const { agent, window, sent } = openInRepo()
   const asked = askWorktree(window, "Add tests")
   expect(sent).toContainEqual({ type: "queue", tabId: "a", messages: [{ id: expect.any(String), text: "Add tests", images: [image] }], held: false })
-  expect(saved().threads.a.queue).toMatchObject([{ text: "Add tests", images: [image], newWorktree: true }])
+  expect(window.store.thread("a").queue).toMatchObject([{ text: "Add tests", images: [image], newWorktree: true }])
+  expect(saved().threads.a.queue).toMatchObject([{ text: "Add tests", blobs: [{ mediaType: "image/png" }], newWorktree: true }])
+  expect(JSON.stringify(saved().threads.a.queue)).not.toContain(image.data)
   // Send now does nothing while the message is on its way.
   await ask(window, { type: "queue.send", tabId: "a", id: saved().threads.a.queue[0].id })
   expect(await asked).toBeUndefined()
@@ -1658,7 +1658,6 @@ test("a thread that comes back mid-turn leaves its turn's result to the turn", a
   const { window, sent, codex } = openWithAgents({ tabs: [codexTab("a", project)], threads: {}, recent: [] })
   await window.sessions.openKey("a", { key: "x.one", prompt: "Go" })
   await window.sessions.openKey("a", { key: "x.two" })
-  codex.history = [{ type: "user", id: "u1", text: "Go" }, { type: "result", id: "result:u1", durationMs: 1, isError: false }]
   await window.sessions.openKey("a", { key: "x.one" })
   const history = () => sent.findLast((message): message is Extract<CoreMessage, { type: "session.history" }> => message.type === "session.history")!.items.map((item) => item.id)
   expect(history()).toEqual(["u1"])
@@ -1667,7 +1666,7 @@ test("a thread that comes back mid-turn leaves its turn's result to the turn", a
   codex.sessions[0]!.finish()
   await window.sessions.openKey("a", { key: "x.two" })
   await window.sessions.openKey("a", { key: "x.one" })
-  expect(history()).toEqual(["u1", "result:u1"])
+  expect(history()).toEqual(["u1", "r1"])
 })
 
 test("a thread with no context reading gets one, unless it took another thread or a reading meanwhile", async () => {
@@ -2361,7 +2360,7 @@ test("a message sent while a plugin's thread is read back joins the turn that ru
   expect(codex.calls).toEqual(["send Go"])
   expect(window.store.thread("a").queue).toMatchObject([{ text: "More" }])
   // The turn runs on, so its last message stays in the thread read back.
-  expect(sent.findLast((message) => message.type === "session.history")).toEqual({ type: "session.history", tabId: "a", items: [{ type: "user", id: "codex-session-u1", text: "From codex" }] })
+  expect(sent.findLast((message) => message.type === "session.history")).toEqual({ type: "session.history", tabId: "a", items: [{ type: "user", id: "u1", text: "Go" }] })
 })
 
 test("a plugin thread whose turn ended while it was away sends what waits in its queue once it comes back", async () => {
@@ -2512,17 +2511,17 @@ test("a rewind that restores files leaves alone what the checkpoints left out", 
 /** Two tabs in one repo. Tab a's turn changes a.txt, then tab b's turn changes `bChanges`. Tab a's message u1 was sent at `sentAt`. */
 async function twoTabsChanged(bChanges: string, sentAt: number) {
   const repo = gitRepo({ "a.txt": "one\n", "b.txt": "one\n" })
-  const opened = openWithAgents({ tabs: [tab("a", repo.dir), tab("b", repo.dir)], threads: {}, recent: [] })
-  const { window, claude } = opened
+  const opened = openWithAgents({ tabs: [tab("a", repo.dir), codexTab("b", repo.dir)], threads: {}, recent: [] })
+  const { window, claude, codex } = opened
   await send(window, "a", "Change a")
+  claude.sessions[0]!.emit({ kind: "item", item: { type: "user", id: "u1", text: "Change a", at: sentAt } })
   repo.write("a.txt", "two\n")
   claude.sessions[0]!.finish()
   await settled(window, "a")
   await send(window, "b", "Change it too")
   repo.write(bChanges, "three\n")
-  claude.sessions[1]!.finish()
+  codex.sessions[0]!.finish()
   await settled(window, "b")
-  claude.history = [{ type: "user", id: "u1", text: "Change a", at: sentAt }]
   return opened
 }
 
@@ -2766,13 +2765,10 @@ test("a steered Claude turn still keeps its changed files in the thread read bac
   await result(2)
   emit({ kind: "status", busy: false })
 
-  const prompt = (uuid: string, n: number) => ({ type: "user", uuid, session_id: "s", parent_tool_use_id: null, timestamp: `2026-11-30T10:00:0${n}.000Z`, message: { role: "user", content: uuid } })
-  const reply = (n: number) => ({ type: "assistant", uuid: `a${n}`, session_id: "s", parent_tool_use_id: null, timestamp: `2026-11-30T10:00:0${n}.000Z`, message: { role: "assistant", content: [{ type: "text", text: `${n}` }] } })
-  claude.history = new ThreadMapper(project).history([prompt("u1", 1), reply(2), prompt("taken", 3), reply(4), prompt("missed", 5), reply(6)] as never)
   const items = (await shown(window, "a")).flatMap((found) => (found.type === "session.history" ? found.items : []))
   const after = (path: string) => items[items.findIndex((item) => item.type === "changes" && item.files.some((file) => file.path === path)) - 1]
-  expect(after("1.txt")).toMatchObject({ type: "result", id: "result:taken" })
-  expect(after("2.txt")).toMatchObject({ type: "result", id: "result:missed" })
+  expect(after("1.txt")).toMatchObject({ type: "result", id: "sdk-1" })
+  expect(after("2.txt")).toMatchObject({ type: "result", id: "sdk-2" })
 })
 
 /** A window whose agent hands back, as each session closes, the messages the test says it never read. */
@@ -3061,9 +3057,122 @@ test("injects gateway and skill tools, expands /skill prompts with handoffs, and
     await settled(window, "a")
     const historyMsgs = await shown(window, "a")
     const historyItems = (historyMsgs[0] as Extract<CoreMessage, { type: "session.history" }>).items
-    expect(historyItems.at(-1)).toEqual({ type: "user", id: "u-hand", text: "/review second.ts" })
+    expect(historyItems.filter((item) => item.type === "user").at(-1)).toEqual({ type: "user", id: "u1", text: "/review second.ts" })
   } finally {
     mcpGateway.close()
     skills.close()
   }
+})
+
+test("serves mirrored live sessions from LoopStore without calling driver threads.history", async () => {
+  const project = tempFolder("mirror-hit")
+  const codex = fakeAgent("codex")
+  let historyCalls = 0
+  const make = (host: AgentHost): Agent => {
+    const built = codex.make(host)
+    return {
+      ...built,
+      threads: {
+        ...built.threads,
+        history: async (dir, threadId) => {
+          historyCalls++
+          return built.threads.history(dir, threadId)
+        },
+      },
+    }
+  }
+  writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [codexTab("a", project)], threads: {}, recent: [] }))
+  const agents = new Agents(() => {}, { compactIdle: () => false }, { codex: make })
+  const window = trackWindow({ broadcast: () => {}, agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
+
+  await send(window, "a", "First question")
+  codex.sessions[0]!.emit({ kind: "item", item: { type: "text", id: "a1", text: "First answer", done: true } })
+  codex.sessions[0]!.finish()
+
+  const [history] = await shown(window, "a")
+  expect(history).toMatchObject({
+    type: "session.history",
+    tabId: "a",
+    items: [
+      { type: "user", id: "u1", text: "First question" },
+      { type: "text", id: "a1", text: "First answer", done: true },
+      { type: "result", id: "r1" },
+    ],
+  })
+  expect(historyCalls).toBe(0)
+})
+
+test("imports external thread once via agent.threads.history then serves subsequent reads from LoopStore", async () => {
+  const project = tempFolder("mirror-import")
+  const claude = fakeAgent("claude", ["rename", "delete"])
+  let historyCalls = 0
+  const make = (host: AgentHost): Agent => {
+    const built = claude.make(host)
+    return {
+      ...built,
+      threads: {
+        ...built.threads,
+        history: async (dir, threadId) => {
+          historyCalls++
+          return built.threads.history(dir, threadId)
+        },
+      },
+    }
+  }
+  writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a", project)], threads: { a: { sessionId: "ext-1", agent: "claude" } }, recent: [] }))
+  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: make })
+  const window = trackWindow({ broadcast: () => {}, agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
+
+  const first = await shown(window, "a")
+  expect(historyCalls).toBe(1)
+  expect(window.loopStore.hasItems("claude", "ext-1")).toBe(true)
+
+  const second = await shown(window, "a")
+  expect(historyCalls).toBe(1)
+  expect(second).toEqual(first)
+})
+
+test("rewind truncates mirrored items and turn_changes in LoopStore", async () => {
+  const repo = gitRepo({ "a.txt": "v0\n" })
+  const { window, claude } = openWithAgents({ tabs: [tab("a", repo.dir)], threads: {}, recent: [] })
+
+  await send(window, "a", "Turn one")
+  repo.write("a.txt", "v1\n")
+  claude.sessions[0]!.finish()
+  await settled(window, "a")
+
+  await send(window, "a", "Turn two")
+  repo.write("a.txt", "v2\n")
+  claude.sessions[0]!.finish()
+  await settled(window, "a")
+
+  expect(window.loopStore.getItems("claude", "claude-session").map((item) => item.id)).toEqual(["u1", "r1", "u2", "r2"])
+  expect(Object.keys(window.loopStore.getTurnChanges("claude", "claude-session").byMessage)).toEqual(["u1", "u2"])
+
+  await ask(window, { type: "thread.rewind", tabId: "a", messageId: "u2", restoreFiles: false })
+  expect(window.loopStore.getItems("claude", "claude-session").map((item) => item.id)).toEqual(["u1", "r1"])
+  expect(Object.keys(window.loopStore.getTurnChanges("claude", "claude-session").byMessage)).toEqual(["u1"])
+})
+
+test("queuing an image externalizes payload to blobs/ in window.json and SQLite, and hydrates losslessly on reload", async () => {
+  const project = tempFolder("queue-blobs")
+  const bigPng = { mediaType: "image/png" as const, data: Buffer.from("fake-png-payload-for-blob-store").toString("base64") }
+  const { window, codex } = openWithAgents({ tabs: [codexTab("a", project)], threads: {}, recent: [] })
+
+  await send(window, "a", "Start turn")
+  await ask(window, { type: "session.send", tabId: "a", text: "Queued with image", images: [bigPng], followUp: "queue" })
+
+  const rawQueueRow = window.loopStore.db.query<{ blobs_json: string }, [string]>("SELECT blobs_json FROM queue WHERE owner_id = ?").get("tab:a")
+  expect(rawQueueRow?.blobs_json).toContain(".png")
+  expect(rawQueueRow?.blobs_json).not.toContain(bigPng.data)
+
+  const diskState = saved()
+  expect(diskState.threads.a.queue[0].blobs).toHaveLength(1)
+  expect(diskState.threads.a.queue[0].images).toBeUndefined()
+  expect(JSON.stringify(diskState)).not.toContain(bigPng.data)
+
+  const reloaded = openWithAgents(diskState)
+  expect(reloaded.window.store.thread("a").queue).toMatchObject([{ text: "Queued with image", images: [bigPng] }])
+  expect(reloaded.window.store.thread("a").queueHeld).toBe(true)
+  expect(codex.calls).toEqual(["send Start turn"])
 })

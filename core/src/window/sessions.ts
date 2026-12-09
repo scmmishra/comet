@@ -2,6 +2,7 @@ import type { TurnOutcome } from "@comet/plugin"
 import { followUpFor, type AgentId, type CoreMessage, type FollowUp, type ImageAttachment, type PermissionAnswer, type ProjectPart, type TabInfo, type ThreadEvent } from "@comet/protocol"
 import type { Agent, AgentSession, Rewound } from "../engine/driver"
 import type { Agents } from "../engine/registry"
+import type { LoopStore } from "../engine/store"
 import type { Delegations, Handoffs } from "../delegate/delegations"
 import type { McpGateway } from "../engine/mcp/gateway"
 import { mcpGatewayTools } from "../engine/mcp/meta-tools"
@@ -90,7 +91,7 @@ class ThreadGone extends Error {
 
 export interface SessionHooks {
   readonly broadcast: Send
-  readonly agents: Pick<Agents, "get" | "all">
+  readonly agents: Pick<Agents, "get" | "all"> & { readonly store?: LoopStore }
   /** Lets each session hand work to another agent. */
   readonly delegations: Pick<Delegations, "open">
   /** Gives each session Comet's tools over MCP. */
@@ -142,6 +143,7 @@ export class Sessions {
     private readonly turns: Turns,
     private readonly transcripts: Transcripts,
     private readonly hooks: SessionHooks,
+    private readonly loopStore: LoopStore,
   ) {}
 
   /** Sends what the user typed. A message that does not reach the agent comes back. */
@@ -569,6 +571,8 @@ export class Sessions {
     this.store.update({ moved: { ...this.store.saved.moved, [threadRef(this.store.agentOf(tabId), sessionId)]: to } })
     const movedAt = lastMessage()
     this.store.updateThread(tabId, { ...startsOver, ...(movedAt ? { movedAt } : {}) })
+    this.loopStore.moveThread(this.store.agentOf(tabId), sessionId, to, movedAt)
+    this.loopStore.setCheckpoints(this.store.agentOf(tabId), sessionId, to, startsOver)
     this.closeSession(tabId)
   }
 
@@ -612,7 +616,10 @@ export class Sessions {
       tools: tools.server,
       // The thread belongs to the agent that started it from here on. A handed-off thread's session keeps what it continues.
       onSessionId: (id) => {
-        if (handing) this.store.update({ handoffs: { ...this.store.saved.handoffs, [threadRef(agent.id, id)]: { ...handing, toModel: tab.model } } })
+        if (handing) {
+          this.store.update({ handoffs: { ...this.store.saved.handoffs, [threadRef(agent.id, id)]: { ...handing, toModel: tab.model } } })
+          this.loopStore.setHandoff(agent.id, id, tab.project, handing.from)
+        }
         handing = undefined
         named = id
         saveSession({ sessionId: id, agent: agent.id, handoff: undefined })
@@ -660,7 +667,7 @@ export class Sessions {
       if (event.kind === "context") this.store.updateThread(tab.id, { context: event.reading })
       // The thread shows the user's message without any handoff transcript or expanded skill prefix.
       this.hooks.broadcast({ type: "session.event", tabId: tab.id, event: event.kind === "item" ? { ...event, item: withoutSkill(withoutHandoff(event.item)) } : event })
-      if (event.kind === "item" && event.item.type === "result" && turn.message) summary = this.turns.end(tab.id, turn.message, current)
+      if (event.kind === "item" && event.item.type === "result" && turn.message) summary = this.turns.end(tab.id, turn.message, current, event.item.id)
       if (!ended) return
       // A stop or a failure holds the queue at once. A Force stop closes the session right after, before the summary below is made.
       if (ended.held) this.queue.hold(tab.id)

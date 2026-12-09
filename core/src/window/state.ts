@@ -1,7 +1,8 @@
-import { DEFAULT_AGENT, type AgentId, type ChangedFile, type ContextReading, type PaneWidths, type PluginLayout, type QueuedMessage, type TabInfo } from "@comet/protocol"
+import { DEFAULT_AGENT, type AgentId, type ChangedFile, type ContextReading, type ImageAttachment, type PaneWidths, type PluginLayout, type QueuedMessage, type TabInfo } from "@comet/protocol"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { instanceHome, writeJsonFile, writeJsonFileAsync } from "../data-files"
+import { BlobStore, type BlobRef } from "../engine/blobs"
 
 /** A message in a thread's queue, as the core keeps it. */
 export interface WaitingMessage extends QueuedMessage {
@@ -149,7 +150,7 @@ export const windowStatePath = () => join(instanceHome(), "window.json")
  * The saved window. A missing or broken file gives an empty window, and a tab that is not whole is dropped.
  * No turn outlives a quit, so what waited for one is held.
  */
-export function loadWindowState(path: string): WindowState {
+export function loadWindowState(path: string, blobs: BlobStore = new BlobStore()): WindowState {
   let saved: Partial<WindowState>
   try {
     saved = JSON.parse(readFileSync(path, "utf8")) as Partial<WindowState>
@@ -159,11 +160,11 @@ export function loadWindowState(path: string): WindowState {
   return {
     tabs: Array.isArray(saved.tabs) ? saved.tabs.filter(isTab).map(withAgent) : [],
     ...(typeof saved.active === "string" ? { active: saved.active } : {}),
-    threads: typeof saved.threads === "object" && saved.threads ? Object.fromEntries(Object.entries(saved.threads).map(([id, thread]) => [id, held(upgradeThread(thread))])) : {},
+    threads: typeof saved.threads === "object" && saved.threads ? Object.fromEntries(Object.entries(saved.threads).map(([id, thread]) => [id, hydrateThreadQueue(held(upgradeThread(thread)), blobs)])) : {},
     recent: Array.isArray(saved.recent) ? saved.recent.filter((dir) => typeof dir === "string") : [],
-    keyed: typeof saved.keyed === "object" && saved.keyed ? Object.fromEntries(Object.entries(saved.keyed).map(([id, thread]) => [id, held(thread)])) : keyedFromSessions(saved as { keys?: unknown }),
+    keyed: typeof saved.keyed === "object" && saved.keyed ? Object.fromEntries(Object.entries(saved.keyed).map(([id, thread]) => [id, hydrateThreadQueue(held(thread), blobs)])) : keyedFromSessions(saved as { keys?: unknown }),
     layouts: typeof saved.layouts === "object" && saved.layouts ? saved.layouts : {},
-    closed: Array.isArray(saved.closed) ? saved.closed.filter((closed) => isTab(closed?.tab) && Number.isInteger(closed.index)).map((closed) => ({ ...closed, tab: withAgent(closed.tab), ...(closed.thread ? { thread: held(closed.thread) } : {}) })) : [],
+    closed: Array.isArray(saved.closed) ? saved.closed.filter((closed) => isTab(closed?.tab) && Number.isInteger(closed.index)).map((closed) => ({ ...closed, tab: withAgent(closed.tab), ...(closed.thread ? { thread: hydrateThreadQueue(held(closed.thread), blobs) } : {}) })) : [],
     moved: typeof saved.moved === "object" && saved.moved ? saved.moved : {},
     forks: typeof saved.forks === "object" && saved.forks ? saved.forks : {},
     handoffs: typeof saved.handoffs === "object" && saved.handoffs ? saved.handoffs : {},
@@ -171,12 +172,54 @@ export function loadWindowState(path: string): WindowState {
   }
 }
 
-export function saveWindowState(path: string, state: WindowState) {
-  writeJsonFile(path, state)
+export function saveWindowState(path: string, state: WindowState, blobs: BlobStore = new BlobStore()) {
+  writeJsonFile(path, externalizeStateQueues(state, blobs))
 }
 
-export function saveWindowStateAsync(path: string, state: WindowState): Promise<void> {
-  return writeJsonFileAsync(path, state)
+export function saveWindowStateAsync(path: string, state: WindowState, blobs: BlobStore = new BlobStore()): Promise<void> {
+  return writeJsonFileAsync(path, externalizeStateQueues(state, blobs))
+}
+
+interface SerializedWaitingMessage extends Omit<WaitingMessage, "images"> {
+  readonly images?: readonly ImageAttachment[]
+  readonly blobs?: readonly BlobRef[]
+}
+
+function externalizeThreadQueue(thread: TabThread, blobs: BlobStore): TabThread {
+  if (!thread.queue?.some((message) => message.images?.length)) return thread
+  const queue = thread.queue.map((message) => {
+    if (!message.images?.length) return message
+    const { images, ...rest } = message
+    return { ...rest, blobs: blobs.externalize(images) } as unknown as WaitingMessage
+  })
+  return { ...thread, queue }
+}
+
+function hydrateThreadQueue(thread: TabThread, blobs: BlobStore): TabThread {
+  if (!thread.queue?.some((message) => "blobs" in (message as SerializedWaitingMessage))) return thread
+  const queue = thread.queue.map((message) => {
+    const raw = message as SerializedWaitingMessage
+    if (!raw.blobs?.length) {
+      if (!("blobs" in raw)) return message
+      const { blobs: _, ...rest } = raw
+      return rest
+    }
+    const { blobs: refs, ...rest } = raw
+    const images = blobs.hydrate(refs)
+    return images.length ? { ...rest, images } : rest
+  })
+  return { ...thread, queue }
+}
+
+function externalizeStateQueues(state: WindowState, blobs: BlobStore): WindowState {
+  const mapThreads = (record: Readonly<Record<string, TabThread>>) =>
+    Object.fromEntries(Object.entries(record).map(([id, thread]) => [id, externalizeThreadQueue(thread, blobs)]))
+  return {
+    ...state,
+    threads: mapThreads(state.threads),
+    keyed: mapThreads(state.keyed),
+    closed: state.closed.map((entry) => (entry.thread ? { ...entry, thread: externalizeThreadQueue(entry.thread, blobs) } : entry)),
+  }
 }
 
 /**

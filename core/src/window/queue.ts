@@ -1,10 +1,14 @@
 import type { ImageAttachment, QueuedMessage } from "@comet/protocol"
-import type { WaitingMessage } from "./state"
+import type { LoopStore } from "../engine/store"
+import { keyedId, type WaitingMessage } from "./state"
 import type { Store } from "./store"
 
 /** The messages that wait in each tab for its turn to end, or for its worktree to be made. A stop, an error, a closed tab or a quit holds them until the user resumes. */
 export class Queue {
-  constructor(private readonly store: Store) {}
+  constructor(
+    private readonly store: Store,
+    private readonly loopStore: LoopStore,
+  ) {}
 
   get(tabId: string): readonly WaitingMessage[] {
     return this.store.thread(tabId).queue ?? []
@@ -59,7 +63,14 @@ export class Queue {
   }
 
   private set(tabId: string, queue: readonly QueuedMessage[], held = this.store.thread(tabId).queueHeld ?? false) {
-    this.store.updateThread(tabId, { queue, queueHeld: held && queue.length > 0 })
+    const queueHeld = held && queue.length > 0
+    this.store.updateThread(tabId, { queue, queueHeld })
+    const tab = this.store.findTab(tabId)
+    if (!tab) return
+    const key = this.store.threadKeyOf(tabId)
+    const ownerId = key ? keyedId(tab.project, key) : `tab:${tabId}`
+    if (queue.length) this.loopStore.setQueue(ownerId, queue, queueHeld)
+    else this.loopStore.deleteQueue(ownerId)
   }
 }
 
