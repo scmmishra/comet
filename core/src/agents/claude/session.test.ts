@@ -231,15 +231,17 @@ test("starts Claude Code with streamed replies, subagent text, file copies and e
   })
   expect(running.options.systemPrompt).toEqual({ type: "preset", preset: "claude_code" })
   // A plain session keeps its transcript, runs at standard speed whatever Claude Code's settings say, and has nothing approved yet.
+  // It asks for thinking summaries, so a thought does not arrive empty, and leaves whether to think to the user's settings.
   expect(running.options.persistSession).toBeUndefined()
-  expect(running.options.settings).toEqual({ fastMode: false })
+  expect(running.options.settings).toEqual({ fastMode: false, showThinkingSummaries: true })
+  expect(running.options.thinking).toBeUndefined()
   expect(running.options.allowedTools).toBeUndefined()
   expect(running.options.additionalDirectories).toBeUndefined()
 })
 
 test("starts Claude Code at the tab's model, effort and speed", async () => {
   const running = await started(setup(undefined, undefined, { settings: { ...SETTINGS, model: "opus", effort: "high", fast: true } }))
-  expect(running.options).toMatchObject({ model: "opus", effort: "high", settings: { fastMode: true } })
+  expect(running.options).toMatchObject({ model: "opus", effort: "high", settings: { fastMode: true, showThinkingSummaries: true } })
 })
 
 test("a change of settings reaches a running Claude Code, a cleared effort goes back to the model's own, and a cleared speed to standard", async () => {

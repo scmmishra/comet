@@ -310,7 +310,9 @@ export class ClaudeSession implements AgentSession {
         model: sdkModel(this.settings.model),
         ...(this.settings.effort ? { effort: sdkEffort(this.settings.effort) } : {}),
         // Without a flag, the fastMode the user's settings.json keeps from `/fast` would apply, unseen in the tab.
-        settings: { fastMode: !!this.settings.fast },
+        // Thinking summaries keep a thought from arriving empty, after T3 Code. The `thinking` option would ask for
+        // them too, but it also turns thinking on when the user's settings turn it off.
+        settings: { fastMode: !!this.settings.fast, showThinkingSummaries: true },
         permissionMode: this.settings.permissionMode,
         // Full access needs this at start. Passing it always lets a thread switch to Full access later.
         // It allows the mode and does not set it.
