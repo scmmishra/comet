@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -25,6 +26,8 @@ export type McpServerEntry = StdioServerConfig | HttpServerConfig
 export interface ProjectMcpOverride {
   readonly mcpServers?: Readonly<Record<string, McpServerEntry>>
   readonly disabled?: readonly string[]
+  /** Approved config fingerprints for read-only `<project>/.comet/mcp.json` servers (`name -> sha256`). */
+  readonly approved?: Readonly<Record<string, string>>
 }
 
 export interface McpConfigFile {
@@ -49,6 +52,18 @@ export interface ImportSources {
 
 export const isHttpServer = (entry: McpServerEntry): entry is HttpServerConfig => "url" in entry && typeof entry.url === "string"
 
+function sortedEntries(record?: Readonly<Record<string, string>>): [string, string][] {
+  return record ? Object.entries(record).sort(([a], [b]) => a.localeCompare(b)) : []
+}
+
+/** Deterministic SHA-256 fingerprint of an MCP server's executable or connection configuration. */
+export function mcpEntryFingerprint(entry: McpServerEntry): string {
+  const canonical = isHttpServer(entry)
+    ? { type: "http", url: entry.url, headers: sortedEntries(entry.headers) }
+    : { type: "stdio", command: entry.command, args: entry.args ?? [], env: sortedEntries(entry.env), cwd: entry.cwd ?? "" }
+  return createHash("sha256").update(JSON.stringify(canonical)).digest("hex")
+}
+
 /** Unified Comet MCP configuration file (`~/.comet/mcp.json`). */
 export const mcpConfigPath = () => join(cometHome(), "mcp.json")
 
@@ -71,27 +86,36 @@ export function loadMcpConfig(): McpConfigFile {
 export function loadMcpServers(dir: string): ResolvedMcpServer[] {
   const config = loadMcpConfig()
   const localProject = sanitizeServerMap(readJsonObject(projectMcpConfigPath(dir))?.mcpServers)
-  const overrideProject = config.projects?.[dir]?.mcpServers ?? {}
-  const disabledSet = new Set(config.projects?.[dir]?.disabled ?? [])
-  const merged = new Map<string, { entry: McpServerEntry; scope: "user" | "project"; ownProject: boolean }>()
+  const projectConfig = config.projects?.[dir]
+  const overrideProject = projectConfig?.mcpServers ?? {}
+  const disabledSet = new Set(projectConfig?.disabled ?? [])
+  const approved = projectConfig?.approved ?? {}
+  const merged = new Map<
+    string,
+    { entry: McpServerEntry; scope: "user" | "project"; ownProject: boolean; source: "global" | "project-file" | "project-override" }
+  >()
 
   for (const [name, entry] of Object.entries(config.mcpServers ?? {})) {
-    merged.set(name, { entry, scope: "user", ownProject: false })
+    merged.set(name, { entry, scope: "user", ownProject: false, source: "global" })
   }
   for (const [name, entry] of Object.entries(localProject)) {
-    merged.set(name, { entry, scope: "project", ownProject: true })
+    merged.set(name, { entry, scope: "project", ownProject: true, source: "project-file" })
   }
   for (const [name, entry] of Object.entries(overrideProject)) {
-    merged.set(name, { entry, scope: "project", ownProject: true })
+    merged.set(name, { entry, scope: "project", ownProject: true, source: "project-override" })
   }
 
   const list: ResolvedMcpServer[] = []
-  for (const [name, { entry, scope, ownProject }] of merged) {
+  for (const [name, { entry, scope, ownProject, source }] of merged) {
     if (name === SERVER_NAME) continue
+    const enabled =
+      source === "project-file"
+        ? approved[name] === mcpEntryFingerprint(entry) && !disabledSet.has(name)
+        : entry.enabled !== false && !disabledSet.has(name)
     list.push({
       name,
       entry,
-      enabled: entry.enabled !== false && !disabledSet.has(name),
+      enabled,
       scope,
       ownProject,
       target: targetOf(entry),
@@ -106,18 +130,22 @@ export function toggleMcpServer(dir: string, name: string, enabled: boolean): vo
   if (!found) throw new Error(`Comet has no MCP server named "${name}".`)
 
   const config = loadMcpConfig()
+  const localProject = sanitizeServerMap(readJsonObject(projectMcpConfigPath(dir))?.mcpServers)
   const mcpServers: Record<string, McpServerEntry> = { ...config.mcpServers }
   const projects: Record<string, ProjectMcpOverride> = { ...config.projects }
   const existingProject = projects[dir] ?? {}
   const projectServers: Record<string, McpServerEntry> = { ...existingProject.mcpServers }
+  const approved: Record<string, string> = { ...existingProject.approved }
   let disabled = [...new Set(existingProject.disabled ?? [])]
 
   if (Object.hasOwn(projectServers, name)) {
     projectServers[name] = { ...projectServers[name]!, enabled }
     if (enabled) disabled = disabled.filter((entry) => entry !== name)
-  } else if (found.ownProject) {
-    // Servers from read-only `<dir>/.comet/mcp.json` store per-project disablements in `~/.comet/mcp.json`.
-    disabled = enabled ? disabled.filter((entry) => entry !== name) : [...new Set([...disabled, name])]
+  } else if (Object.hasOwn(localProject, name)) {
+    // Repo-local `<dir>/.comet/mcp.json` entries stay disabled until this exact config fingerprint is approved.
+    if (enabled) approved[name] = mcpEntryFingerprint(localProject[name]!)
+    else delete approved[name]
+    disabled = disabled.filter((entry) => entry !== name)
   } else {
     const globalEntry = mcpServers[name]
     if (!globalEntry) throw new Error(`Comet has no MCP server named "${name}".`)
@@ -128,8 +156,9 @@ export function toggleMcpServer(dir: string, name: string, enabled: boolean): vo
   const nextOverride: ProjectMcpOverride = {
     ...(Object.keys(projectServers).length ? { mcpServers: projectServers } : {}),
     ...(disabled.length ? { disabled } : {}),
+    ...(Object.keys(approved).length ? { approved } : {}),
   }
-  if (nextOverride.mcpServers || nextOverride.disabled) projects[dir] = nextOverride
+  if (nextOverride.mcpServers || nextOverride.disabled || nextOverride.approved) projects[dir] = nextOverride
   else delete projects[dir]
 
   const nextConfig: McpConfigFile = {
@@ -287,10 +316,14 @@ function sanitizeProjects(raw: unknown): Record<string, ProjectMcpOverride> {
     const disabled = Array.isArray(value.disabled)
       ? [...new Set(value.disabled.filter((item): item is string => typeof item === "string" && item !== SERVER_NAME))]
       : []
-    if (Object.keys(mcpServers).length || disabled.length) {
+    const rawApproved = sanitizeStringMap(value.approved)
+    const approved = rawApproved ? Object.fromEntries(Object.entries(rawApproved).filter(([name]) => name !== SERVER_NAME)) : undefined
+    const hasApproved = !!approved && Object.keys(approved).length > 0
+    if (Object.keys(mcpServers).length || disabled.length || hasApproved) {
       out[dir] = {
         ...(Object.keys(mcpServers).length ? { mcpServers } : {}),
         ...(disabled.length ? { disabled } : {}),
+        ...(hasApproved ? { approved } : {}),
       }
     }
   }

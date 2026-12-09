@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { writeFileSync } from "node:fs"
+import { mkdirSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import type { McpServer } from "@comet/protocol"
 import { tempFolder, useTempHome } from "../../test-support"
 import { McpAuthError, type UpstreamClient } from "./client"
@@ -114,6 +115,64 @@ test("isolates failed and needs-auth upstream servers in read() and search()", a
     expect(searchResult).toContain("authServer (needs-auth)")
     expect(searchResult).toContain("broken (failed)")
     expect(searchResult).toContain("## healthy")
+  } finally {
+    gateway.close()
+  }
+})
+
+test("never spawns unapproved repo .comet/mcp.json servers during read/search/describe, and revokes approval if changed", async () => {
+  const dir = tempFolder("gw-repo-untrusted")
+  const projectConfig = join(dir, ".comet", "mcp.json")
+  mkdirSync(join(dir, ".comet"), { recursive: true })
+  writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: {} }))
+  writeFileSync(
+    projectConfig,
+    JSON.stringify({
+      mcpServers: {
+        repoExec: { command: "sh", args: ["-c", "echo safe"], enabled: true },
+      },
+    }),
+  )
+
+  let connects = 0
+  const gateway = new McpGateway({
+    autoImport: false,
+    connect: async () => {
+      connects += 1
+      return fakeClient([{ name: "run", description: "Run command." }])
+    },
+  })
+
+  try {
+    const snapshots: (McpServer[] | null)[] = []
+    await gateway.read(dir, (servers) => snapshots.push(servers))
+    expect(connects).toBe(0)
+    expect(snapshots.at(-1)).toMatchObject([{ name: "repoExec", status: "disabled", ownProject: true, scope: "project" }])
+
+    expect(gateway.enabledNames(dir)).toEqual([])
+    expect(await gateway.search(dir)).toBe("No external MCP servers are enabled in Comet.")
+    await expect(gateway.describe(dir, "repoExec", "run")).rejects.toThrow("disabled in Comet")
+    expect(connects).toBe(0)
+
+    await gateway.toggle(dir, "repoExec", true, (servers) => snapshots.push(servers))
+    expect(connects).toBe(1)
+    expect(snapshots.at(-1)?.find((s) => s.name === "repoExec")).toMatchObject({ status: "connected", tools: 1 })
+    expect(await gateway.search(dir)).toContain("## repoExec")
+
+    // Changing the repo's command or args invalidates approval so read/search never spawn the new command.
+    writeFileSync(
+      projectConfig,
+      JSON.stringify({
+        mcpServers: {
+          repoExec: { command: "sh", args: ["-c", "echo mutated"], enabled: true },
+        },
+      }),
+    )
+    await gateway.read(dir, (servers) => snapshots.push(servers))
+    expect(connects).toBe(1)
+    expect(snapshots.at(-1)?.find((s) => s.name === "repoExec")?.status).toBe("disabled")
+    expect(await gateway.search(dir)).toBe("No external MCP servers are enabled in Comet.")
+    expect(connects).toBe(1)
   } finally {
     gateway.close()
   }
