@@ -216,21 +216,23 @@ export class Sessions {
       this.starting.set(tabId, starting)
       if (starting.newWorktree) await this.moveIntoWorktree(tabId, starting, current)
       const checkpoint = current() ? this.turns.begin(tabId) : undefined
-      let withSkill = starting.text
+      const skills = this.hooks.skills
       const isSlash = starting.text.trimStart().startsWith("/")
-      const needsSkillsCatalog = current() && !!this.hooks.skills && (isSlash || !this.sessions.has(tabId))
-      const projectDir = needsSkillsCatalog ? this.store.projectOf(tabId) : undefined
-      if (checkpoint && needsSkillsCatalog) {
-        await Promise.all([checkpoint, this.hooks.skills!.catalog(projectDir!)])
-      } else {
-        if (checkpoint) await checkpoint
-        if (needsSkillsCatalog && current()) await this.hooks.skills!.catalog(projectDir!)
-      }
-      if (isSlash && current() && this.hooks.skills) {
-        withSkill = await expandSkill(this.hooks.skills, projectDir!, starting.text)
+      const warmSkills = () => (skills ? skills.catalog(this.store.projectOf(tabId)) : undefined)
+      // Overlap initial skills scan with checkpoint capture when starting a fresh session or expanding a slash skill.
+      const warmup = current() && skills && (isSlash || !this.sessions.has(tabId)) ? warmSkills() : undefined
+      await Promise.all([checkpoint, warmup])
+      let withSkill = starting.text
+      if (isSlash && current() && skills) {
+        withSkill = await expandSkill(skills, this.store.projectOf(tabId), starting.text)
       }
       const sending = current() ? await this.withContext(tabId, withSkill) : withSkill
       if (!current()) throw new ThreadGone()
+      // If the live session closed during the awaits above, warm the skills catalog before opening a new one.
+      if (!this.sessions.has(tabId) && !warmup && skills) {
+        await warmSkills()
+        if (!current()) throw new ThreadGone()
+      }
       const { id, text, images = [] } = starting
       // The user took the message off the queue meanwhile, so what waits behind it goes out.
       if (id && !this.queue.has(tabId, id)) {

@@ -138,10 +138,8 @@ interface TabState {
   busy: boolean
   tailStart: number
   prefixRows: ThreadRow[]
-  prefixKeys: string[]
   tailKeys: string[]
   prefixDirty: boolean
-  prevTotalRows: number
 }
 
 function indexItems(items: readonly ThreadItem[]): Map<string, number> {
@@ -184,7 +182,6 @@ export class ThreadRows {
         if (index < thread.tailStart || (index === thread.tailStart && !isBoundary(event.item))) {
           thread.tailStart = 0
           thread.prefixRows = []
-          thread.prefixKeys = []
           thread.prefixDirty = true
         }
         thread.items[index] = event.item
@@ -199,7 +196,6 @@ export class ThreadRows {
       if (minIndex <= thread.tailStart) {
         thread.tailStart = 0
         thread.prefixRows = []
-        thread.prefixKeys = []
         thread.prefixDirty = true
       }
       const ids = new Set(event.ids)
@@ -221,7 +217,6 @@ export class ThreadRows {
     const items = [...source]
     const tailStart = lastBoundary(items)
     const prefixRows = tailStart > 0 ? threadRows(items.slice(0, tailStart), false) : []
-    const prefixKeys = prefixRows.map((row) => JSON.stringify(row))
     const tailRows = threadRows(items.slice(tailStart), false)
     const tailKeys = tailRows.map((row) => JSON.stringify(row))
     const rows = prefixRows.length ? [...prefixRows, ...tailRows] : tailRows
@@ -231,17 +226,15 @@ export class ThreadRows {
       busy: false,
       tailStart,
       prefixRows,
-      prefixKeys,
       tailKeys,
       prefixDirty: false,
-      prevTotalRows: rows.length,
     }
     this.threads.set(tabId, thread)
     return { thread, rows }
   }
 
   private diff(tabId: string, thread: TabState): CoreMessage | undefined {
-    const prevPrefixLen = thread.prefixKeys.length
+    const prevPrefixLen = thread.prefixRows.length
     const prevTailKeys = thread.tailKeys
     let newlyClosed: ThreadRow[] | undefined
     let newlyClosedKeys: string[] | undefined
@@ -251,7 +244,6 @@ export class ThreadRows {
       newlyClosed = threadRows(thread.items.slice(thread.tailStart, nextTail), false)
       newlyClosedKeys = newlyClosed.map((row) => JSON.stringify(row))
       thread.prefixRows.push(...newlyClosed)
-      thread.prefixKeys.push(...newlyClosedKeys)
       thread.tailStart = nextTail
     }
 
@@ -263,7 +255,6 @@ export class ThreadRows {
     if (thread.prefixDirty) {
       thread.prefixDirty = false
       const rows = thread.prefixRows.length ? [...thread.prefixRows, ...tailRows] : tailRows
-      thread.prevTotalRows = rows.length
       return { type: "session.rows", tabId, rows }
     }
 
@@ -279,7 +270,6 @@ export class ThreadRows {
 
     const from = prevPrefixLen + offset
     const patchRows = offset === 0 ? nextSuffixRows : nextSuffixRows.slice(offset)
-    thread.prevTotalRows = thread.prefixRows.length + tailRows.length
     return from > 0 ? { type: "session.rows.patch", tabId, from, rows: patchRows } : { type: "session.rows", tabId, rows: patchRows }
   }
 }
