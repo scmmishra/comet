@@ -1,130 +1,72 @@
 import type { VisualPart } from "@comet/protocol"
+import { isRecord, trimString } from "../platform/text"
 
-export interface Component {
-  readonly description: string
-  readonly props: Readonly<Record<string, unknown>>
-  readonly required: readonly string[]
-  draw(props: Record<string, unknown>): VisualPart
-}
+export interface Component { readonly description: string; readonly props: Readonly<Record<string, unknown>>; readonly required: readonly string[]; draw(props: Record<string, unknown>): VisualPart }
 
 const CHART_FORMS = ["bar", "line"] as const
-
-const MAX_CHART_ITEMS = 400
-
-const MAX_OPTION_LENGTH = 80
-
-const table: Component = {
-  description: "Rows of data under named columns. Every row has one cell for each column. A column of numbers lines up on the right. A text cell takes inline Markdown, such as `code` or a link.",
-  props: {
-    columns: { type: "array", minItems: 1, items: { type: "string" } },
-    rows: { type: "array", items: { type: "array", items: { type: ["string", "number", "null"] } } },
-  },
-  required: ["columns", "rows"],
-  draw(props) {
-    const columns = list(props.columns, "A table's `columns`").map((column, index) => text(column, `Column ${index + 1}`))
-    if (!columns.length) throw new Error("A table needs at least one column.")
-    const rows = list(props.rows, "A table's `rows`").map((row, index) => {
-      const cells = list(row, `Row ${index + 1}`)
-      if (cells.length !== columns.length) throw new Error(`Row ${index + 1} has ${cells.length} cells for ${columns.length} columns. Give one cell for each column, or null for an empty one.`)
-      return cells.map((cell) => (cell === null || typeof cell === "string" || isNumber(cell) ? cell : fail(`Row ${index + 1}'s cells are text, numbers or null.`)))
-    })
-    const numeric = columns.map((_, at) => rows.some((row) => typeof row[at] === "number") && rows.every((row) => typeof row[at] !== "string"))
-    const line = (cells: readonly string[]) => `| ${cells.join(" | ")} |`
-    const lines = [line(columns.map(tableCell)), line(numeric.map((right) => (right ? "--:" : ":--"))), ...rows.map((row) => line(row.map((cell) => (cell === null ? "" : tableCell(String(cell))))))]
-    return { type: "markdown", text: lines.join("\n") }
-  },
-}
-
-const chart: Component = {
-  description:
-    "Amounts across labels. `bar` compares amounts. `line` shows change along ordered labels, such as days. Every series has one value for each label. All series share one axis, so measures on different scales go in separate charts.",
-  props: {
-    form: { type: "string", enum: CHART_FORMS },
-    labels: { type: "array", minItems: 1, items: { type: "string" }, description: "The categories or points along the chart, in order." },
-    series: {
-      type: "array",
-      minItems: 1,
-      items: { type: "object", properties: { name: { type: "string" }, values: { type: "array", items: { type: "number" } } }, required: ["name", "values"], additionalProperties: false },
-    },
-    unit: { type: "string", description: "What the values measure, such as `ms` or `Replies`. It names the value axis." },
-  },
-  required: ["form", "labels", "series"],
-  draw(props) {
-    const form = CHART_FORMS.find((known) => known === props.form) ?? fail(`A chart's \`form\` is one of: ${CHART_FORMS.join(", ")}.`)
-    const labels = list(props.labels, "A chart's `labels`").map((label, index) => (isNumber(label) ? String(label) : text(label, `Label ${index + 1}`)))
-    if (!labels.length) throw new Error("A chart needs at least one label.")
-    const series = list(props.series, "A chart's `series`").map((entry, index) => {
-      const fields = record(entry, `Series ${index + 1}`)
-      const name = text(fields.name, `Series ${index + 1}'s \`name\``)
-      const values = list(fields.values, `${name}'s \`values\``).map((value) => (isNumber(value) ? value : fail(`${name}'s values are numbers.`)))
-      if (values.length !== labels.length) throw new Error(`${name} has ${values.length} values for ${labels.length} labels. Give one value for each label.`)
-      return { name, values }
-    })
-    if (!series.length) throw new Error("A chart needs at least one series.")
-    if (labels.length * (series.length + 1) > MAX_CHART_ITEMS) throw new Error(`A chart holds at most ${MAX_CHART_ITEMS} labels and values together. Use fewer labels or fewer series, or show the data as a table.`)
-    const unit = optionalText(props.unit)
-    const lines = [
-      "xychart-beta",
-      `    x-axis [${labels.map(quoted).join(", ")}]`,
-      ...(unit ? [`    y-axis ${quoted(unit)}`] : []),
-      ...series.map(({ name, values }) => `    ${form} ${quoted(name)} [${values.join(", ")}]`),
-    ]
-    return { type: "markdown", text: mermaid(lines.join("\n")) }
-  },
-}
-
-const diagram: Component = {
-  description: "A Mermaid diagram, such as a flowchart, a sequence diagram, a state diagram or an ER diagram. Use it for structure and flow, not for amounts.",
-  props: { mermaid: { type: "string", description: "The diagram's Mermaid source, starting with its type, such as `flowchart TD`." } },
-  required: ["mermaid"],
-  draw: (props) => ({ type: "markdown", text: mermaid(text(props.mermaid, "A diagram's `mermaid`")) }),
-}
-
-const actions: Component = {
-  description: `Buttons for what the user may want next. A press sends the option's text to you as the user's next message, so write each option as the user would say it, in a few words. At most ${MAX_OPTION_LENGTH} characters each.`,
-  props: { options: { type: "array", minItems: 1, items: { type: "string" } } },
-  required: ["options"],
-  draw(props) {
-    const options = list(props.options, "The actions' `options`").map((option, index) => {
-      const words = text(option, `Option ${index + 1}`).replace(/\s+/g, " ")
-      if (words.length > MAX_OPTION_LENGTH) throw new Error(`Option ${index + 1} has ${words.length} characters. An option fits a button: at most ${MAX_OPTION_LENGTH}, in a few words.`)
-      return words
-    })
-    if (!options.length) throw new Error("Actions need at least one option.")
-    return { type: "actions", options }
-  },
-}
-
-export const CATALOG: Readonly<Record<string, Component>> = { table, chart, diagram, actions }
-
-const fail = (message: string): never => {
-  throw new Error(message)
-}
-
-const isNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value)
-
-export function list(value: unknown, what: string): unknown[] {
-  return Array.isArray(value) ? value : fail(`${what} is a list.`)
-}
-
-export function record(value: unknown, what: string): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : fail(`${what} is an object.`)
-}
-
-function text(value: unknown, what: string): string {
-  return typeof value === "string" && value.trim() ? value.trim() : fail(`${what} is text that is not empty.`)
-}
-
-export function optionalText(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() ? value.trim() : undefined
-}
-
+const fail = (message: string): never => { throw new Error(message) }
+const isNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v)
+const text = (v: unknown, what: string) => trimString(v) ?? fail(`${what} is text that is not empty.`)
+export const list = (v: unknown, what: string, empty?: string): unknown[] => (!Array.isArray(v) ? fail(`${what} is a list.`) : empty && !v.length ? fail(empty) : v)
+export const record = (v: unknown, what: string): Record<string, unknown> => (isRecord(v) ? v : fail(`${what} is an object.`))
+const str = (description?: string) => ({ type: "string", ...(description ? { description } : {}) })
+const arr = (items: unknown, extra?: Record<string, unknown>) => ({ type: "array", ...extra, items })
 const tableCell = (cell: string) => cell.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ")
-
 const quoted = (label: string) => `"${label.replace(/"/g, "'").replace(/\[/g, "(").replace(/\]/g, ")").replace(/\s*\n\s*/g, " ")}"`
+const mermaid = (src: string) => { const f = "`".repeat(Math.max(2, ...(src.match(/`+/g) ?? []).map((r) => r.length)) + 1); return `${f}mermaid\n${src}\n${f}` }
 
-function mermaid(source: string): string {
-  const longest = Math.max(2, ...(source.match(/`+/g) ?? []).map((run) => run.length))
-  const fence = "`".repeat(longest + 1)
-  return `${fence}mermaid\n${source}\n${fence}`
+export const CATALOG: Readonly<Record<string, Component>> = {
+  table: {
+    description: "Rows of data under named columns. Every row has one cell for each column. A column of numbers lines up on the right. A text cell takes inline Markdown, such as `code` or a link.",
+    props: { columns: arr(str(), { minItems: 1 }), rows: arr(arr({ type: ["string", "number", "null"] })) }, required: ["columns", "rows"],
+    draw(props) {
+      const columns = list(props.columns, "A table's `columns`", "A table needs at least one column.").map((c, i) => text(c, `Column ${i + 1}`))
+      const rows = list(props.rows, "A table's `rows`").map((row, i) => {
+        const cells = list(row, `Row ${i + 1}`)
+        if (cells.length !== columns.length) fail(`Row ${i + 1} has ${cells.length} cells for ${columns.length} columns. Give one cell for each column, or null for an empty one.`)
+        return cells.map((c) => (c === null || typeof c === "string" || isNumber(c) ? c : fail(`Row ${i + 1}'s cells are text, numbers or null.`)))
+      })
+      const numeric = columns.map((_, at) => rows.some((r) => typeof r[at] === "number") && rows.every((r) => typeof r[at] !== "string"))
+      const line = (cells: readonly string[]) => `| ${cells.join(" | ")} |`
+      return { type: "markdown", text: [line(columns.map(tableCell)), line(numeric.map((r) => (r ? "--:" : ":--"))), ...rows.map((r) => line(r.map((c) => (c === null ? "" : tableCell(String(c))))))].join("\n") }
+    },
+  },
+  chart: {
+    description: "Amounts across labels. `bar` compares amounts. `line` shows change along ordered labels, such as days. Every series has one value for each label. All series share one axis, so measures on different scales go in separate charts.",
+    props: {
+      form: { type: "string", enum: CHART_FORMS }, labels: arr(str(), { minItems: 1, description: "The categories or points along the chart, in order." }),
+      series: arr({ type: "object", properties: { name: str(), values: arr({ type: "number" }) }, required: ["name", "values"], additionalProperties: false }, { minItems: 1 }),
+      unit: str("What the values measure, such as `ms` or `Replies`. It names the value axis."),
+    },
+    required: ["form", "labels", "series"],
+    draw(props) {
+      const form = CHART_FORMS.find((k) => k === props.form) ?? fail(`A chart's \`form\` is one of: ${CHART_FORMS.join(", ")}.`)
+      const labels = list(props.labels, "A chart's `labels`", "A chart needs at least one label.").map((l, i) => (isNumber(l) ? String(l) : text(l, `Label ${i + 1}`)))
+      const series = list(props.series, "A chart's `series`", "A chart needs at least one series.").map((entry, i) => {
+        const fields = record(entry, `Series ${i + 1}`), name = text(fields.name, `Series ${i + 1}'s \`name\``)
+        const values = list(fields.values, `${name}'s \`values\``).map((v) => (isNumber(v) ? v : fail(`${name}'s values are numbers.`)))
+        if (values.length !== labels.length) fail(`${name} has ${values.length} values for ${labels.length} labels. Give one value for each label.`)
+        return { name, values }
+      })
+      if (labels.length * (series.length + 1) > 400) fail("A chart holds at most 400 labels and values together. Use fewer labels or fewer series, or show the data as a table.")
+      const unit = trimString(props.unit)
+      return { type: "markdown", text: mermaid(["xychart-beta", `    x-axis [${labels.map(quoted).join(", ")}]`, ...(unit ? [`    y-axis ${quoted(unit)}`] : []), ...series.map(({ name, values }) => `    ${form} ${quoted(name)} [${values.join(", ")}]`)].join("\n")) }
+    },
+  },
+  diagram: {
+    description: "A Mermaid diagram, such as a flowchart, a sequence diagram, a state diagram or an ER diagram. Use it for structure and flow, not for amounts.",
+    props: { mermaid: str("The diagram's Mermaid source, starting with its type, such as `flowchart TD`.") }, required: ["mermaid"],
+    draw: (props) => ({ type: "markdown", text: mermaid(text(props.mermaid, "A diagram's `mermaid`")) }),
+  },
+  actions: {
+    description: "Buttons for what the user may want next. A press sends the option's text to you as the user's next message, so write each option as the user would say it, in a few words. At most 80 characters each.",
+    props: { options: arr(str(), { minItems: 1 }) }, required: ["options"],
+    draw: (props) => ({
+      type: "actions",
+      options: list(props.options, "The actions' `options`", "Actions need at least one option.").map((option, i) => {
+        const words = text(option, `Option ${i + 1}`).replace(/\s+/g, " ")
+        return words.length > 80 ? fail(`Option ${i + 1} has ${words.length} characters. An option fits a button: at most 80, in a few words.`) : words
+      }),
+    }),
+  },
 }

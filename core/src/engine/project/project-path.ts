@@ -1,20 +1,9 @@
 import { statSync } from "node:fs"
 import { isAbsolute, relative, resolve, sep } from "node:path"
 
-export function isProjectFolder(dir: string) {
-  if (!isAbsolute(dir)) return false
-  try {
-    return statSync(dir, { throwIfNoEntry: false })?.isDirectory() === true
-  } catch {
-    return false
-  }
-}
-
+export const isProjectFolder = (dir: string) => isAbsolute(dir) && statSync(dir, { throwIfNoEntry: false })?.isDirectory() === true
 export const notAFolder = (dir: string) => new Error(`Comet cannot open ${dir}: it is not a folder.`)
-
-export function requireProjectFolder(dir: string) {
-  if (!isProjectFolder(dir)) throw notAFolder(dir)
-}
+export function requireProjectFolder(dir: string) { if (!isProjectFolder(dir)) throw notAFolder(dir) }
 
 export function insideProject(dir: string, path: string): string | undefined {
   const absolute = resolve(dir, path)

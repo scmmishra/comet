@@ -5,49 +5,35 @@ import { cometHome } from "../platform/data-files"
 import { packagesFolder } from "./install"
 import { pluginSettingsFolder } from "./settings"
 
-const SETTLE_MS = 300
-
 export type InstallChange = "install" | "config"
+function watchDir(dir: string, onFile: (file: string | null) => void) {
+  mkdirSync(dir, { recursive: true })
+  const watcher = watch(dir, (_, file) => onFile(file ? String(file) : null))
+  return watcher.on("error", () => {})
+}
 
 export function watchInstalls(changed: (reason: InstallChange) => void): () => void {
-  const plugins = join(cometHome(), "plugins")
-  for (const folder of [plugins, packagesFolder()]) mkdirSync(folder, { recursive: true })
-  let timer: ReturnType<typeof setTimeout> | undefined
-  let pendingReason: InstallChange | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined, pending: InstallChange | undefined
   const settle = (reason: InstallChange) => {
-    pendingReason = pendingReason === "install" || reason === "install" ? "install" : "config"
+    pending = pending === "install" || reason === "install" ? "install" : "config"
     clearTimeout(timer)
-    timer = setTimeout(() => {
-      const nextReason = pendingReason ?? "install"
-      pendingReason = undefined
-      changed(nextReason)
-    }, SETTLE_MS)
+    timer = setTimeout(() => { const next = pending ?? "install"; pending = undefined; changed(next) }, 300)
   }
   const watchers = [
-    watch(plugins, (_, file) => (!file || PLUGIN_NAME.test(String(file))) && settle("install")),
-    watch(packagesFolder(), (_, file) => file === "bun.lock" && settle("install")),
-    watch(cometHome(), (_, file) => file === "plugins.json" && settle("config")),
+    watchDir(join(cometHome(), "plugins"), (f) => (!f || PLUGIN_NAME.test(f)) && settle("install")),
+    watchDir(packagesFolder(), (f) => f === "bun.lock" && settle("install")),
+    watchDir(cometHome(), (f) => f === "plugins.json" && settle("config")),
   ]
-  for (const watcher of watchers) watcher.on("error", () => {})
-  return () => {
-    clearTimeout(timer)
-    for (const watcher of watchers) watcher.close()
-  }
+  return () => { clearTimeout(timer); watchers.forEach((w) => w.close()) }
 }
 
 export function watchSettings(changed: (plugin: string) => void): () => void {
-  mkdirSync(pluginSettingsFolder(), { recursive: true })
   const pending = new Map<string, ReturnType<typeof setTimeout>>()
-  const watcher = watch(pluginSettingsFolder(), (_, file) => {
-    const name = file ? String(file) : undefined
-    const plugin = name?.endsWith(".json") ? name.slice(0, -".json".length) : undefined
+  const watcher = watchDir(pluginSettingsFolder(), (file) => {
+    const plugin = file?.endsWith(".json") ? file.slice(0, -5) : undefined
     if (!plugin || !PLUGIN_NAME.test(plugin)) return
     clearTimeout(pending.get(plugin))
-    pending.set(plugin, setTimeout(() => changed(plugin), SETTLE_MS))
+    pending.set(plugin, setTimeout(() => changed(plugin), 300))
   })
-  watcher.on("error", () => {})
-  return () => {
-    for (const timer of pending.values()) clearTimeout(timer)
-    watcher.close()
-  }
+  return () => { pending.forEach(clearTimeout); watcher.close() }
 }
