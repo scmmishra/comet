@@ -1,8 +1,8 @@
 import type { AgentId, ChangedFile, ContextReading, ImageAttachment, ThreadEvent, ThreadItem } from "@comet/protocol"
 import { Database, type Statement } from "bun:sqlite"
-import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { cometHome, parseJson } from "../platform/data-files"
+import { cometHome, parseJson, readJsonFile } from "../platform/data-files"
 import { firstLine } from "../platform/text"
 import { BlobStore, type BlobRef, type StoredThreadItem } from "./blobs"
 import type { DriverSessionConfig, ListedThread, SessionMirror, ThreadMirror } from "./driver"
@@ -34,69 +34,39 @@ export interface CreateThreadOptions {
 
 type NullablePatchKeys = "driver" | "nativeSessionId" | "branch" | "pluginKey" | "forkedFrom" | "handoff" | "rewind" | "movedAtMsgId" | "threadStart" | "turnFrom" | "turnTo" | "context" | "replayReason"
 export type UpdateThreadPatch = Partial<Pick<CreateThreadOptions, "project" | "originProject" | "title" | "updatedAt">> & { readonly [K in NullablePatchKeys]?: CreateThreadOptions[K] | null }
-
-interface ThreadRow {
-  readonly id: string; readonly project: string; readonly origin_project: string; readonly driver: string | null; readonly native_session_id: string | null
-  readonly title: string; readonly branch: string | null; readonly plugin_key: string | null; readonly forked_from: string | null; readonly handoff_from: string | null
-  readonly handoff_json: string | null; readonly rewind_json: string | null; readonly moved_at_msg_id: string | null; readonly thread_start_sha: string | null
-  readonly turn_from_sha: string | null; readonly turn_to_sha: string | null; readonly context_json: string | null; readonly replay_reason: string | null; readonly updated_at: number
-}
+type ThreadRow = Record<string, string | number | null>
 
 const UNSAVED = new Set<ThreadItem["type"]>(["permission", "question"])
 // Bump whenever DDL or indexes change so existing DBs upgrade.
 const CURRENT_SCHEMA_VERSION = 3
+const THREAD_COLS = "id, project, origin_project, driver, native_session_id, title, branch, plugin_key, forked_from, handoff_from, handoff_json, rewind_json, moved_at_msg_id, thread_start_sha, turn_from_sha, turn_to_sha, context_json, replay_reason, updated_at, deleted"
+const THREADS_DDL = `CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, project TEXT NOT NULL DEFAULT '', origin_project TEXT NOT NULL DEFAULT '', driver TEXT, native_session_id TEXT, title TEXT NOT NULL DEFAULT '', branch TEXT, plugin_key TEXT, forked_from TEXT, handoff_from TEXT, handoff_json TEXT, rewind_json TEXT, moved_at_msg_id TEXT, thread_start_sha TEXT, turn_from_sha TEXT, turn_to_sha TEXT, context_json TEXT, replay_reason TEXT, updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);`
 
-const THREADS_DDL = `
-  CREATE TABLE IF NOT EXISTS threads (
-    id TEXT PRIMARY KEY, project TEXT NOT NULL DEFAULT '', origin_project TEXT NOT NULL DEFAULT '',
-    driver TEXT, native_session_id TEXT, title TEXT NOT NULL DEFAULT '', branch TEXT, plugin_key TEXT,
-    forked_from TEXT, handoff_from TEXT, handoff_json TEXT, rewind_json TEXT, moved_at_msg_id TEXT,
-    thread_start_sha TEXT, turn_from_sha TEXT, turn_to_sha TEXT, context_json TEXT, replay_reason TEXT,
-    updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0
-  );`
-
-const PATCH_COLS: readonly [key: keyof UpdateThreadPatch, col: string, opts?: { json?: boolean; nonNull?: boolean; touches?: boolean }][] = [
-  ["project", "project", { nonNull: true, touches: true }],
-  ["originProject", "origin_project", { nonNull: true }],
-  ["driver", "driver"],
-  ["nativeSessionId", "native_session_id", { touches: true }],
-  ["title", "title", { nonNull: true, touches: true }],
-  ["branch", "branch"],
-  ["pluginKey", "plugin_key"],
-  ["forkedFrom", "forked_from", { touches: true }],
-  ["handoff", "handoff_json", { json: true, touches: true }],
-  ["rewind", "rewind_json", { json: true }],
-  ["movedAtMsgId", "moved_at_msg_id", { touches: true }],
-  ["threadStart", "thread_start_sha"],
-  ["turnFrom", "turn_from_sha"],
-  ["turnTo", "turn_to_sha"],
-  ["context", "context_json", { json: true }],
-  ["replayReason", "replay_reason", { touches: true }],
+const STR_FIELDS: readonly [keyof MirroredThreadMeta, string][] = [
+  ["driver", "driver"], ["nativeSessionId", "native_session_id"], ["branch", "branch"], ["pluginKey", "plugin_key"],
+  ["forkedFrom", "forked_from"], ["movedAtMsgId", "moved_at_msg_id"], ["threadStartSha", "thread_start_sha"], ["turnFromSha", "turn_from_sha"], ["turnToSha", "turn_to_sha"],
+]
+const PATCH_COLS: readonly [key: keyof UpdateThreadPatch, col: string, flags?: number][] = [
+  // bit 1 = nonNull, bit 2 = json, bit 4 = touchesUpdatedAt
+  ["project", "project", 5], ["originProject", "origin_project", 1], ["driver", "driver"], ["nativeSessionId", "native_session_id", 4],
+  ["title", "title", 5], ["branch", "branch"], ["pluginKey", "plugin_key"], ["forkedFrom", "forked_from", 4],
+  ["handoff", "handoff_json", 6], ["rewind", "rewind_json", 2], ["movedAtMsgId", "moved_at_msg_id", 4],
+  ["threadStart", "thread_start_sha"], ["turnFrom", "turn_from_sha"], ["turnTo", "turn_to_sha"], ["context", "context_json", 2], ["replayReason", "replay_reason", 4],
 ]
 
 function mapThreadRow(row: ThreadRow): MirroredThreadMeta {
-  const context = parseJson<ContextReading>(row.context_json)
-  const handoff = parseJson<StoredHandoff>(row.handoff_json) ?? (row.handoff_from ? { from: row.handoff_from } : undefined)
-  const rewind = parseJson<StoredRewind>(row.rewind_json)
-  const replayReason = row.replay_reason === "fork" || row.replay_reason === "rewind" ? row.replay_reason : undefined
-  const handoffFrom = handoff?.from ?? row.handoff_from ?? undefined
-  return {
-    id: row.id, project: row.project, originProject: row.origin_project, title: row.title, updatedAt: row.updated_at,
-    ...(row.driver ? { driver: row.driver as AgentId } : {}),
-    ...(row.native_session_id ? { nativeSessionId: row.native_session_id } : {}),
-    ...(row.branch ? { branch: row.branch } : {}),
-    ...(row.plugin_key ? { pluginKey: row.plugin_key } : {}),
-    ...(row.forked_from ? { forkedFrom: row.forked_from } : {}),
-    ...(handoff ? { handoff } : {}),
-    ...(handoffFrom ? { handoffFrom } : {}),
-    ...(rewind ? { rewind } : {}),
-    ...(row.moved_at_msg_id ? { movedAtMsgId: row.moved_at_msg_id } : {}),
-    ...(row.thread_start_sha ? { threadStartSha: row.thread_start_sha } : {}),
-    ...(row.turn_from_sha ? { turnFromSha: row.turn_from_sha } : {}),
-    ...(row.turn_to_sha ? { turnToSha: row.turn_to_sha } : {}),
-    ...(context ? { context } : {}),
-    ...(replayReason ? { replayReason } : {}),
-  }
+  const out: Record<string, unknown> = { id: row.id, project: row.project, originProject: row.origin_project, title: row.title, updatedAt: row.updated_at }
+  for (const [k, c] of STR_FIELDS) if (row[c]) out[k] = row[c]
+  const handoff = parseJson<StoredHandoff>(row.handoff_json as string | null) ?? (row.handoff_from ? { from: row.handoff_from as string } : undefined)
+  const handoffFrom = handoff?.from ?? (row.handoff_from as string | null) ?? undefined
+  const rewind = parseJson<StoredRewind>(row.rewind_json as string | null)
+  const context = parseJson<ContextReading>(row.context_json as string | null)
+  if (handoff) out.handoff = handoff
+  if (handoffFrom) out.handoffFrom = handoffFrom
+  if (rewind) out.rewind = rewind
+  if (context) out.context = context
+  if (row.replay_reason === "fork" || row.replay_reason === "rewind") out.replayReason = row.replay_reason
+  return out as unknown as MirroredThreadMeta
 }
 
 export class LoopStore implements ThreadMirror {
@@ -109,11 +79,11 @@ export class LoopStore implements ThreadMirror {
     this.db = new Database(path, { create: true })
     this.writeItemTx = this.db.transaction((threadId: string, item: ThreadItem, turnId?: string) => this.writeItemRow(threadId, item, turnId))
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000; PRAGMA mmap_size = 67108864;")
-    const hasMeta = this.q<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get()
+    const hasMeta = this.q("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get()
     const version = hasMeta ? Number(this.q<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value ?? "0") : 0
     if (version === CURRENT_SCHEMA_VERSION) { this.db.exec("PRAGMA foreign_keys = ON;"); return }
     this.db.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
-    if (version < 2 && this.q<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'threads'").get()) this.migrateV1ToV2()
+    if (version < 2 && this.q("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'threads'").get()) this.migrateV1ToV2()
     this.db.exec(`
       PRAGMA foreign_keys = ON;
       ${THREADS_DDL}
@@ -148,6 +118,11 @@ export class LoopStore implements ThreadMirror {
   }
   private assertOpen() { if (this.closed) throw new Error("LoopStore is closed.") }
   get isClosed() { return this.closed }
+  private rowMeta(sql: string, ...args: (string | number | null)[]): MirroredThreadMeta | undefined {
+    if (this.closed) return undefined
+    const row = this.q<ThreadRow>(sql).get(...args)
+    return row ? mapThreadRow(row) : undefined
+  }
   private resolveThreadId(driver: AgentId, idOrNative: string) { return this.resolveThread(driver, idOrNative)?.id ?? threadKey(driver, idOrNative) }
   private clearNativeConflicts(driver: AgentId, nativeSessionId: string, excludeId: string) {
     this.q("DELETE FROM threads WHERE driver = ? AND native_session_id = ? AND deleted = 1 AND id != ?").run(driver, nativeSessionId, excludeId)
@@ -161,15 +136,12 @@ export class LoopStore implements ThreadMirror {
     this.db.exec("PRAGMA foreign_keys = OFF;")
     try {
       this.tx(() => this.db.exec(`
-        ALTER TABLE threads RENAME TO threads_v1;
-        ${THREADS_DDL}
-        INSERT INTO threads (id, project, origin_project, driver, native_session_id, title, branch, plugin_key, forked_from, handoff_from, handoff_json, rewind_json, moved_at_msg_id, thread_start_sha, turn_from_sha, turn_to_sha, context_json, replay_reason, updated_at, deleted)
+        ALTER TABLE threads RENAME TO threads_v1; ${THREADS_DDL}
+        INSERT INTO threads (${THREAD_COLS})
         SELECT id, project, origin_project, driver, native_session_id, title, branch, ${col("plugin_key")}, forked_from, handoff_from, ${handoffExpr}, ${col("rewind_json")}, moved_at_msg_id, thread_start_sha, turn_from_sha, turn_to_sha, context_json, ${col("replay_reason")}, updated_at, deleted FROM threads_v1;
         DROP TABLE threads_v1;
       `))
-    } finally {
-      this.db.exec("PRAGMA foreign_keys = ON;")
-    }
+    } finally { this.db.exec("PRAGMA foreign_keys = ON;") }
   }
 
   createThread(opts: CreateThreadOptions): string {
@@ -177,10 +149,7 @@ export class LoopStore implements ThreadMirror {
     const id = opts.id ?? newThreadId()
     this.tx(() => {
       if (opts.driver && opts.nativeSessionId) this.clearNativeConflicts(opts.driver, opts.nativeSessionId, id)
-      this.q(
-        `INSERT INTO threads (id, project, origin_project, driver, native_session_id, title, branch, plugin_key, forked_from, handoff_from, handoff_json, rewind_json, moved_at_msg_id, thread_start_sha, turn_from_sha, turn_to_sha, context_json, replay_reason, updated_at, deleted)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
-      ).run(
+      this.q(`INSERT INTO threads (${THREAD_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`).run(
         id, opts.project, opts.originProject ?? opts.project, opts.driver ?? null, opts.nativeSessionId ?? null, opts.title ?? "", opts.branch ?? null,
         opts.pluginKey ?? null, opts.forkedFrom ?? null, opts.handoff?.from ?? null, opts.handoff ? JSON.stringify(opts.handoff) : null,
         opts.rewind ? JSON.stringify(opts.rewind) : null, opts.movedAtMsgId ?? null, opts.threadStart ?? null, opts.turnFrom ?? null,
@@ -190,56 +159,38 @@ export class LoopStore implements ThreadMirror {
     return id
   }
 
-  getThreadById(threadId: string): MirroredThreadMeta | undefined {
-    if (this.closed) return undefined
-    const row = this.q<ThreadRow>("SELECT * FROM threads WHERE id = ? AND deleted = 0").get(threadId)
-    return row ? mapThreadRow(row) : undefined
-  }
+  getThreadById = (threadId: string) => this.rowMeta("SELECT * FROM threads WHERE id = ? AND deleted = 0", threadId)
+  findByNative = (driver: AgentId, nativeSessionId: string) => this.rowMeta("SELECT * FROM threads WHERE driver = ? AND native_session_id = ? AND deleted = 0", driver, nativeSessionId)
+  resolveThread = (driver: AgentId, idOrNative: string) => this.getThreadById(idOrNative) ?? this.findByNative(driver, idOrNative)
 
-  findByNative(driver: AgentId, nativeSessionId: string): MirroredThreadMeta | undefined {
-    if (this.closed) return undefined
-    const row = this.q<ThreadRow>("SELECT * FROM threads WHERE driver = ? AND native_session_id = ? AND deleted = 0").get(driver, nativeSessionId)
-    return row ? mapThreadRow(row) : undefined
-  }
-
-  resolveThread(driver: AgentId, idOrNative: string): MirroredThreadMeta | undefined {
-    return this.closed ? undefined : this.getThreadById(idOrNative) ?? this.findByNative(driver, idOrNative)
+  private touchExisting(id: string, project: string, origin: string, title: string, updatedAt: number) {
+    this.q(`UPDATE threads SET project = CASE WHEN project = '' THEN ? ELSE project END, origin_project = CASE WHEN origin_project = '' THEN ? ELSE origin_project END, title = CASE WHEN title = '' AND ? != '' THEN ? ELSE title END, updated_at = MAX(updated_at, ?) WHERE id = ?`).run(project, origin, title, title, updatedAt, id)
   }
 
   ensureByNative(driver: AgentId, nativeSessionId: string, project: string, extra: { readonly title?: string; readonly updatedAt?: number; readonly originProject?: string } = {}): string {
     this.assertOpen()
-    const existing = this.findByNative(driver, nativeSessionId)
-    if (existing) {
-      this.touchExisting(existing.id, project, extra.originProject ?? project, extra.title ?? "", extra.updatedAt ?? Date.now())
-      return existing.id
-    }
-    return this.createThread({ project, originProject: extra.originProject ?? project, driver, nativeSessionId, title: extra.title, updatedAt: extra.updatedAt })
-  }
-
-  private touchExisting(id: string, project: string, origin: string, title: string, updatedAt: number) {
-    this.q(`UPDATE threads SET project = CASE WHEN project = '' THEN ? ELSE project END, origin_project = CASE WHEN origin_project = '' THEN ? ELSE origin_project END, title = CASE WHEN title = '' AND ? != '' THEN ? ELSE title END, updated_at = MAX(updated_at, ?) WHERE id = ?`).run(project, origin, title, title, updatedAt, id)
+    const existing = this.findByNative(driver, nativeSessionId), origin = extra.originProject ?? project
+    if (existing) { this.touchExisting(existing.id, project, origin, extra.title ?? "", extra.updatedAt ?? Date.now()); return existing.id }
+    return this.createThread({ project, originProject: origin, driver, nativeSessionId, title: extra.title, updatedAt: extra.updatedAt })
   }
 
   updateThreadById(threadId: string, patch: UpdateThreadPatch) {
     if (this.closed) return
     const sets: string[] = [], params: (string | number | null)[] = []
     let touch = false
-    for (const [key, col, opts] of PATCH_COLS) {
+    for (const [key, col, flags = 0] of PATCH_COLS) {
       if (!(key in patch)) continue
       const val = patch[key]
-      if (opts?.nonNull && val === undefined) continue
+      if ((flags & 1) && val === undefined) continue
       sets.push(`${col} = ?`)
-      params.push(opts?.json ? (val ? JSON.stringify(val) : null) : ((val as string | null | undefined) ?? null))
+      params.push(flags & 2 ? (val ? JSON.stringify(val) : null) : ((val as string | null | undefined) ?? null))
       if (key === "handoff") { sets.push("handoff_from = ?"); params.push((val as StoredHandoff | null | undefined)?.from ?? null) }
-      if (opts?.touches) touch = true
+      if (flags & 4) touch = true
     }
     if (patch.updatedAt !== undefined) { sets.push("updated_at = ?"); params.push(patch.updatedAt) }
     else if (touch) { sets.push("updated_at = ?"); params.push(Date.now()) }
     if (!sets.length) return
-    if (sets.length === 1 && sets[0] === "context_json = ?") {
-      this.q("UPDATE threads SET context_json = ? WHERE id = ? AND deleted = 0").run(params[0]!, threadId)
-      return
-    }
+    if (sets.length === 1 && sets[0] === "context_json = ?") return void this.q("UPDATE threads SET context_json = ? WHERE id = ? AND deleted = 0").run(params[0]!, threadId)
     this.withStmt(`UPDATE threads SET ${sets.join(", ")} WHERE id = ? AND deleted = 0`, (stmt) => stmt.run(...params, threadId))
   }
 
@@ -253,8 +204,7 @@ export class LoopStore implements ThreadMirror {
 
   ensureThread(driver: AgentId, sessionId: string, project: string, extra: { readonly title?: string; readonly updatedAt?: number; readonly originProject?: string } = {}): string {
     this.assertOpen()
-    const existing = this.resolveThread(driver, sessionId)
-    const now = extra.updatedAt ?? Date.now(), title = extra.title ?? "", origin = extra.originProject ?? project
+    const existing = this.resolveThread(driver, sessionId), now = extra.updatedAt ?? Date.now(), title = extra.title ?? "", origin = extra.originProject ?? project
     if (existing) { this.touchExisting(existing.id, project, origin, title, now); return existing.id }
     const id = threadKey(driver, sessionId)
     this.q("DELETE FROM threads WHERE driver = ? AND native_session_id = ? AND deleted = 1 AND id != ?").run(driver, sessionId, id)
@@ -262,9 +212,8 @@ export class LoopStore implements ThreadMirror {
     return id
   }
 
-  isDeleted(driver: AgentId, sessionId: string): boolean {
-    return !this.closed && this.q<{ deleted: number }>("SELECT deleted FROM threads WHERE (id = ? OR (driver = ? AND native_session_id = ?)) AND deleted = 1 LIMIT 1").get(threadKey(driver, sessionId), driver, sessionId)?.deleted === 1
-  }
+  isDeleted = (driver: AgentId, sessionId: string) =>
+    !this.closed && this.q<{ deleted: number }>("SELECT deleted FROM threads WHERE (id = ? OR (driver = ? AND native_session_id = ?)) AND deleted = 1 LIMIT 1").get(threadKey(driver, sessionId), driver, sessionId)?.deleted === 1
 
   list(driver: AgentId, dir: string): ListedThread[] {
     if (this.closed) return []
@@ -282,15 +231,11 @@ export class LoopStore implements ThreadMirror {
     )
   }
 
-  hasItemsById(threadId: string): boolean { return !this.closed && this.q("SELECT 1 FROM items WHERE thread_id = ? LIMIT 1").get(threadId) !== null }
-  hasMessageById(threadId: string, messageId: string): boolean { return !this.closed && this.q("SELECT 1 FROM items WHERE thread_id = ? AND id = ? AND kind = 'user' LIMIT 1").get(threadId, messageId) !== null }
-
-  getItemsById(threadId: string): ThreadItem[] {
-    if (this.closed) return []
-    return this.q<{ payload_json: string }>("SELECT payload_json FROM items WHERE thread_id = ? ORDER BY seq ASC").all(threadId).map((r) => this.blobs.hydrateItem(JSON.parse(r.payload_json) as StoredThreadItem))
-  }
-
-  upsertItemById(threadId: string, item: ThreadItem, turnId?: string) { if (!this.closed && !UNSAVED.has(item.type)) this.writeItemTx(threadId, item, turnId) }
+  hasItemsById = (threadId: string) => !this.closed && this.q("SELECT 1 FROM items WHERE thread_id = ? LIMIT 1").get(threadId) !== null
+  hasMessageById = (threadId: string, messageId: string) => !this.closed && this.q("SELECT 1 FROM items WHERE thread_id = ? AND id = ? AND kind = 'user' LIMIT 1").get(threadId, messageId) !== null
+  getItemsById = (threadId: string): ThreadItem[] =>
+    this.closed ? [] : this.q<{ payload_json: string }>("SELECT payload_json FROM items WHERE thread_id = ? ORDER BY seq ASC").all(threadId).map((r) => this.blobs.hydrateItem(JSON.parse(r.payload_json) as StoredThreadItem))
+  upsertItemById = (threadId: string, item: ThreadItem, turnId?: string) => { if (!this.closed && !UNSAVED.has(item.type)) this.writeItemTx(threadId, item, turnId) }
 
   removeItemsById(threadId: string, ids: readonly string[]) {
     if (this.closed || !ids.length) return
@@ -305,17 +250,13 @@ export class LoopStore implements ThreadMirror {
   }
 
   private insertImportedItemsForId(threadId: string, items: readonly ThreadItem[], title?: string, updatedAt?: number) {
-    const firstUser = items.find((i): i is Extract<ThreadItem, { type: "user" }> => i.type === "user")
-    const cleanedFirst = firstUser ? unwrapUserItem(firstUser) : undefined
-    const resolvedTitle = title ?? (cleanedFirst?.type === "user" ? firstLine(cleanedFirst.text) : "")
-    if (resolvedTitle || updatedAt !== undefined) {
-      this.q("UPDATE threads SET title = CASE WHEN title = '' AND ? != '' THEN ? ELSE title END, updated_at = MAX(updated_at, ?) WHERE id = ?").run(resolvedTitle, resolvedTitle, updatedAt ?? 0, threadId)
-    }
+    const firstUser = items.find((i): i is Extract<ThreadItem, { type: "user" }> => i.type === "user"), cleaned = firstUser ? unwrapUserItem(firstUser) : undefined
+    const resolvedTitle = title ?? (cleaned?.type === "user" ? firstLine(cleaned.text) : "")
+    if (resolvedTitle || updatedAt !== undefined) this.q("UPDATE threads SET title = CASE WHEN title = '' AND ? != '' THEN ? ELSE title END, updated_at = MAX(updated_at, ?) WHERE id = ?").run(resolvedTitle, resolvedTitle, updatedAt ?? 0, threadId)
     let seq = 1
     for (const raw of items) {
       if (UNSAVED.has(raw.type)) continue
-      const clean = unwrapUserItem(raw)
-      const { item: stored } = this.blobs.externalizeItem(clean)
+      const clean = unwrapUserItem(raw), { item: stored } = this.blobs.externalizeItem(clean)
       this.q("INSERT INTO items (thread_id, seq, id, turn_id, kind, payload_json) VALUES (?, ?, ?, NULL, ?, ?) ON CONFLICT(thread_id, id) DO UPDATE SET seq = excluded.seq, kind = excluded.kind, payload_json = excluded.payload_json").run(threadId, seq++, clean.id, clean.type, JSON.stringify(stored))
     }
   }
@@ -341,16 +282,11 @@ export class LoopStore implements ThreadMirror {
     if (upToMessageId !== undefined) {
       const start = rows.findIndex((r) => r.id === upToMessageId && r.kind === "user")
       if (start < 0) throw new Error("Comet could not find that message in the thread's transcript.")
-      let end = rows.length
-      for (let i = start + 1; i < rows.length; i++) {
-        if (rows[i]!.kind !== "user") continue
-        const p = JSON.parse(rows[i]!.payload_json) as StoredThreadItem
-        if (p.type === "user" && !p.steered && !p.selfStarted) { end = i; break }
-      }
-      rows = rows.slice(0, end)
+      const end = rows.findIndex((r, i) => i > start && r.kind === "user" && (() => { const p = JSON.parse(r.payload_json) as StoredThreadItem; return p.type === "user" && !p.steered && !p.selfStarted })())
+      rows = rows.slice(0, end < 0 ? rows.length : end)
     }
-    const branch = this.q<{ branch: string | null }>("SELECT branch FROM threads WHERE id = ?").get(fromId)?.branch
     if (!rows.length && upToMessageId === undefined) return
+    const branch = this.q<{ branch: string | null }>("SELECT branch FROM threads WHERE id = ?").get(fromId)?.branch
     this.tx(() => {
       if (branch) this.q("UPDATE threads SET branch = COALESCE(branch, ?) WHERE id = ?").run(branch, toId)
       const kept = new Set<string>()
@@ -359,12 +295,10 @@ export class LoopStore implements ThreadMirror {
         if (r.kind === "user") kept.add(r.id)
         this.q("INSERT OR REPLACE INTO items (thread_id, seq, id, turn_id, kind, payload_json) VALUES (?, ?, ?, ?, ?, ?)").run(toId, seq++, r.id, r.turn_id, r.kind, r.payload_json)
       }
-      for (const r of this.q<{ message_id: string; result_id: string | null; project: string; files_json: string }>("SELECT message_id, result_id, project, files_json FROM turn_changes WHERE thread_id = ?").all(fromId)) {
+      for (const r of this.q<{ message_id: string; result_id: string | null; project: string; files_json: string }>("SELECT message_id, result_id, project, files_json FROM turn_changes WHERE thread_id = ?").all(fromId))
         if (kept.has(r.message_id)) this.q("INSERT OR REPLACE INTO turn_changes (thread_id, message_id, result_id, project, ended_at, files_json) VALUES (?, ?, ?, ?, 0, ?)").run(toId, r.message_id, r.result_id, r.project, r.files_json)
-      }
-      for (const r of this.q<{ message_id: string; project: string; pre_sha: string; post_sha: string | null }>("SELECT message_id, project, pre_sha, post_sha FROM turn_checkpoints WHERE thread_id = ?").all(fromId)) {
+      for (const r of this.q<{ message_id: string; project: string; pre_sha: string; post_sha: string | null }>("SELECT message_id, project, pre_sha, post_sha FROM turn_checkpoints WHERE thread_id = ?").all(fromId))
         if (kept.has(r.message_id)) this.q("INSERT OR REPLACE INTO turn_checkpoints (thread_id, message_id, project, pre_sha, post_sha) VALUES (?, ?, ?, ?, ?)").run(toId, r.message_id, r.project, r.pre_sha, r.post_sha)
-      }
     })
   }
 
@@ -386,11 +320,8 @@ export class LoopStore implements ThreadMirror {
     this.tx(() => {
       const existing = this.q<{ driver: string | null; native_session_id: string | null }>("SELECT driver, native_session_id FROM threads WHERE id = ?").get(threadId)
       for (const table of ["keyed_threads", "items", "turn_changes", "turn_checkpoints"]) this.q(`DELETE FROM ${table} WHERE thread_id = ?`).run(threadId)
-      if (existing?.driver && existing.native_session_id) {
-        this.q("UPDATE threads SET deleted = 1, plugin_key = NULL, forked_from = NULL, handoff_from = NULL, handoff_json = NULL, rewind_json = NULL, replay_reason = NULL, updated_at = ? WHERE id = ?").run(Date.now(), threadId)
-      } else {
-        this.q("DELETE FROM threads WHERE id = ?").run(threadId)
-      }
+      if (existing?.driver && existing.native_session_id) this.q("UPDATE threads SET deleted = 1, plugin_key = NULL, forked_from = NULL, handoff_from = NULL, handoff_json = NULL, rewind_json = NULL, replay_reason = NULL, updated_at = ? WHERE id = ?").run(Date.now(), threadId)
+      else this.q("DELETE FROM threads WHERE id = ?").run(threadId)
     })
   }
 
@@ -401,26 +332,22 @@ export class LoopStore implements ThreadMirror {
     this.q("INSERT INTO threads (id, project, origin_project, driver, native_session_id, title, updated_at, deleted) VALUES (?, '', '', ?, ?, '', ?, 1) ON CONFLICT(id) DO UPDATE SET deleted = 1, replay_reason = NULL, updated_at = excluded.updated_at").run(threadKey(driver, sessionId), driver, sessionId, Date.now())
   }
 
-  saveTurnCheckpointById(threadId: string, project: string, messageId: string, preSha: string, postSha?: string) {
+  saveTurnCheckpointById = (threadId: string, project: string, messageId: string, preSha: string, postSha?: string) => {
     if (!this.closed) this.q("INSERT INTO turn_checkpoints (thread_id, message_id, project, pre_sha, post_sha) VALUES (?, ?, ?, ?, ?) ON CONFLICT(thread_id, message_id) DO UPDATE SET pre_sha = COALESCE(turn_checkpoints.pre_sha, excluded.pre_sha), post_sha = COALESCE(excluded.post_sha, turn_checkpoints.post_sha)").run(threadId, messageId, project, preSha, postSha ?? null)
   }
-
-  getTurnCheckpointById(threadId: string, messageId: string): string | undefined {
-    return this.closed ? undefined : this.q<{ pre_sha: string }>("SELECT pre_sha FROM turn_checkpoints WHERE thread_id = ? AND message_id = ?").get(threadId, messageId)?.pre_sha
-  }
+  getTurnCheckpointById = (threadId: string, messageId: string) =>
+    this.closed ? undefined : this.q<{ pre_sha: string }>("SELECT pre_sha FROM turn_checkpoints WHERE thread_id = ? AND message_id = ?").get(threadId, messageId)?.pre_sha
 
   allCheckpoints(): { readonly project: string; readonly commits: readonly string[] }[] {
     if (this.closed) return []
     const byProject = new Map<string, Set<string>>()
-    const add = (project: string, ...shas: (string | null)[]) => {
-      for (const sha of shas) if (project && sha) (byProject.get(project) ?? byProject.set(project, new Set()).get(project)!).add(sha)
-    }
+    const add = (project: string, ...shas: (string | null)[]) => { for (const sha of shas) if (project && sha) (byProject.get(project) ?? byProject.set(project, new Set()).get(project)!).add(sha) }
     for (const r of this.q<{ project: string; thread_start_sha: string | null; turn_from_sha: string | null; turn_to_sha: string | null }>("SELECT project, thread_start_sha, turn_from_sha, turn_to_sha FROM threads WHERE deleted = 0").all()) add(r.project, r.thread_start_sha, r.turn_from_sha, r.turn_to_sha)
     for (const r of this.q<{ project: string; pre_sha: string; post_sha: string | null }>("SELECT tc.project, tc.pre_sha, tc.post_sha FROM turn_checkpoints tc JOIN threads t ON t.id = tc.thread_id WHERE t.deleted = 0").all()) add(r.project, r.pre_sha, r.post_sha)
     return [...byProject].map(([project, commits]) => ({ project, commits: [...commits] }))
   }
 
-  saveTurnChangesById(threadId: string, project: string, messageId: string, files: readonly ChangedFile[], endedAt: number, resultId?: string) {
+  saveTurnChangesById = (threadId: string, project: string, messageId: string, files: readonly ChangedFile[], endedAt: number, resultId?: string) => {
     if (!this.closed && files.length) this.q("INSERT INTO turn_changes (thread_id, message_id, result_id, project, ended_at, files_json) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(thread_id, message_id) DO UPDATE SET result_id = COALESCE(excluded.result_id, turn_changes.result_id), project = excluded.project, ended_at = excluded.ended_at, files_json = excluded.files_json").run(threadId, messageId, resultId ?? null, project, endedAt, JSON.stringify(files))
   }
 
@@ -440,8 +367,7 @@ export class LoopStore implements ThreadMirror {
   changedByOthers(folders: readonly string[], excludeThreadId: string | undefined, since: number, ownFiles?: ReadonlySet<string>, excludeMessageIds?: ReadonlySet<string>): string[] {
     if (this.closed || !folders.length || (ownFiles !== undefined && !ownFiles.size)) return []
     const rows = this.withStmt<{ thread_id: string; message_id: string; files_json: string }, { thread_id: string; message_id: string; files_json: string }[]>(
-      `SELECT thread_id, message_id, files_json FROM turn_changes WHERE project IN (${folders.map(() => "?").join(", ")}) AND ended_at > ?`,
-      (stmt) => stmt.all(...folders, since),
+      `SELECT thread_id, message_id, files_json FROM turn_changes WHERE project IN (${folders.map(() => "?").join(", ")}) AND ended_at > ?`, (stmt) => stmt.all(...folders, since),
     )
     const theirs = new Set<string>()
     for (const r of rows) {
@@ -451,15 +377,11 @@ export class LoopStore implements ThreadMirror {
     return [...theirs]
   }
 
-  private hasQueueRows(ownerId: string) { return this.q("SELECT 1 FROM queue WHERE owner_id = ? LIMIT 1").get(ownerId) !== null }
+  private hasQueueRows = (ownerId: string) => this.q("SELECT 1 FROM queue WHERE owner_id = ? LIMIT 1").get(ownerId) !== null
 
   private writeQueueState(ownerId: string, held: boolean): boolean {
     const existing = this.q<{ held: number }>("SELECT held FROM queue_state WHERE owner_id = ?").get(ownerId)
-    if (!this.hasQueueRows(ownerId)) {
-      if (!existing) return false
-      this.q("DELETE FROM queue_state WHERE owner_id = ?").run(ownerId)
-      return true
-    }
+    if (!this.hasQueueRows(ownerId)) { if (!existing) return false; this.q("DELETE FROM queue_state WHERE owner_id = ?").run(ownerId); return true }
     const next = held ? 1 : 0
     if (existing?.held === next) return false
     this.q("INSERT INTO queue_state (owner_id, held) VALUES (?, ?) ON CONFLICT(owner_id) DO UPDATE SET held = excluded.held").run(ownerId, next)
@@ -469,7 +391,7 @@ export class LoopStore implements ThreadMirror {
   getQueue(ownerId: string): { readonly messages: StoredQueueMessage[]; readonly held: boolean } {
     if (this.closed) return { messages: [], held: false }
     const rows = this.q<{ id: string; text: string; blobs_json: string; new_worktree: number }>("SELECT id, text, blobs_json, new_worktree FROM queue WHERE owner_id = ? ORDER BY seq ASC").all(ownerId)
-    const held = (this.q<{ held: number }>("SELECT held FROM queue_state WHERE owner_id = ?").get(ownerId)?.held ?? 0) === 1
+    const held = this.q<{ held: number }>("SELECT held FROM queue_state WHERE owner_id = ?").get(ownerId)?.held === 1
     const messages = rows.map((r): StoredQueueMessage => {
       const refs = JSON.parse(r.blobs_json) as readonly BlobRef[], images = refs.length ? this.blobs.hydrate(refs) : []
       return { id: r.id, text: r.text, ...(images.length ? { images } : {}), ...(r.new_worktree ? { newWorktree: true } : {}) }
@@ -482,16 +404,16 @@ export class LoopStore implements ThreadMirror {
     this.tx(() => {
       this.q("DELETE FROM queue WHERE owner_id = ?").run(ownerId)
       let seq = 1
-      for (const m of messages) {
-        this.q("INSERT INTO queue (owner_id, seq, id, text, blobs_json, new_worktree) VALUES (?, ?, ?, ?, ?, ?)").run(ownerId, seq++, m.id, m.text, JSON.stringify(m.images?.length ? this.blobs.externalize(m.images) : []), m.newWorktree ? 1 : 0)
-      }
+      for (const m of messages) this.q("INSERT INTO queue (owner_id, seq, id, text, blobs_json, new_worktree) VALUES (?, ?, ?, ?, ?, ?)").run(ownerId, seq++, m.id, m.text, JSON.stringify(m.images?.length ? this.blobs.externalize(m.images) : []), m.newWorktree ? 1 : 0)
       this.writeQueueState(ownerId, held)
     })
   }
 
-  isQueueHeld(ownerId: string): boolean { return !this.closed && this.q("SELECT 1 FROM queue_state s WHERE s.owner_id = ? AND s.held = 1 AND EXISTS(SELECT 1 FROM queue q WHERE q.owner_id = s.owner_id)").get(ownerId) !== null }
-  hasQueueItem(ownerId: string, id: string): boolean { return !this.closed && this.q("SELECT 1 FROM queue WHERE owner_id = ? AND id = ? LIMIT 1").get(ownerId, id) !== null }
-  setQueueHeld(ownerId: string, held: boolean): boolean { return this.closed ? false : this.tx(() => this.writeQueueState(ownerId, held)) }
+  isQueueHeld = (ownerId: string) => !this.closed && this.q("SELECT 1 FROM queue_state s WHERE s.owner_id = ? AND s.held = 1 AND EXISTS(SELECT 1 FROM queue q WHERE q.owner_id = s.owner_id)").get(ownerId) !== null
+  hasQueueItem = (ownerId: string, id: string) => !this.closed && this.q("SELECT 1 FROM queue WHERE owner_id = ? AND id = ? LIMIT 1").get(ownerId, id) !== null
+  setQueueHeld = (ownerId: string, held: boolean) => (this.closed ? false : this.tx(() => this.writeQueueState(ownerId, held)))
+  clearQueueWorktreeFlag = (ownerId: string) => { if (!this.closed) this.q("UPDATE queue SET new_worktree = 0 WHERE owner_id = ? AND new_worktree != 0").run(ownerId) }
+  deleteQueue = (ownerId: string) => (this.closed ? false : this.tx(() => this.q("DELETE FROM queue WHERE owner_id = ?").run(ownerId).changes > 0 || this.q("DELETE FROM queue_state WHERE owner_id = ?").run(ownerId).changes > 0))
 
   removeQueueItem(ownerId: string, id: string): "missing" | "empty" | "updated" {
     if (this.closed) return "missing"
@@ -503,16 +425,12 @@ export class LoopStore implements ThreadMirror {
     })
   }
 
-  clearQueueWorktreeFlag(ownerId: string) { if (!this.closed) this.q("UPDATE queue SET new_worktree = 0 WHERE owner_id = ? AND new_worktree != 0").run(ownerId) }
-  deleteQueue(ownerId: string): boolean { return this.closed ? false : this.tx(() => this.q("DELETE FROM queue WHERE owner_id = ?").run(ownerId).changes > 0 || this.q("DELETE FROM queue_state WHERE owner_id = ?").run(ownerId).changes > 0) }
-
   moveQueue(fromOwnerId: string, toOwnerId: string, hold?: boolean) {
     if (this.closed || fromOwnerId === toOwnerId) return
     this.tx(() => {
-      this.q("DELETE FROM queue WHERE owner_id = ?").run(toOwnerId)
-      this.q("DELETE FROM queue_state WHERE owner_id = ?").run(toOwnerId)
       const fromHeld = this.q<{ held: number }>("SELECT held FROM queue_state WHERE owner_id = ?").get(fromOwnerId)?.held === 1
-      this.q("DELETE FROM queue_state WHERE owner_id = ?").run(fromOwnerId)
+      this.q("DELETE FROM queue WHERE owner_id = ?").run(toOwnerId)
+      this.q("DELETE FROM queue_state WHERE owner_id IN (?, ?)").run(toOwnerId, fromOwnerId)
       this.q("UPDATE queue SET owner_id = ? WHERE owner_id = ?").run(toOwnerId, fromOwnerId)
       this.writeQueueState(toOwnerId, hold ?? fromHeld)
     })
@@ -524,31 +442,16 @@ export class LoopStore implements ThreadMirror {
   }
 
   setKeyedThread(project: string, pluginKey: string, threadId: string) {
-    if (this.closed) return
-    this.tx(() => {
-      this.q("UPDATE threads SET plugin_key = ? WHERE id = ?").run(pluginKey, threadId)
-      this.q("INSERT OR REPLACE INTO keyed_threads (project, plugin_key, thread_id) VALUES (?, ?, ?)").run(project, pluginKey, threadId)
-    })
+    if (!this.closed) this.tx(() => { this.q("UPDATE threads SET plugin_key = ? WHERE id = ?").run(pluginKey, threadId); this.q("INSERT OR REPLACE INTO keyed_threads (project, plugin_key, thread_id) VALUES (?, ?, ?)").run(project, pluginKey, threadId) })
   }
-
-  getKeyedThread(project: string, pluginKey: string): MirroredThreadMeta | undefined {
-    if (this.closed) return undefined
-    const row = this.q<ThreadRow>("SELECT t.* FROM keyed_threads k JOIN threads t ON t.id = k.thread_id WHERE k.project = ? AND k.plugin_key = ? AND t.deleted = 0").get(project, pluginKey)
-    return row ? mapThreadRow(row) : undefined
-  }
-
-  takeKeyedThread(project: string, pluginKey: string): MirroredThreadMeta | undefined {
+  getKeyedThread = (project: string, pluginKey: string) => this.rowMeta("SELECT t.* FROM keyed_threads k JOIN threads t ON t.id = k.thread_id WHERE k.project = ? AND k.plugin_key = ? AND t.deleted = 0", project, pluginKey)
+  takeKeyedThread(project: string, pluginKey: string) {
     const found = this.getKeyedThread(project, pluginKey)
     if (found) this.q("DELETE FROM keyed_threads WHERE project = ? AND plugin_key = ?").run(project, pluginKey)
     return found
   }
-
-  listKeyedThreads() {
-    if (this.closed) return []
-    return this.q<ThreadRow & { readonly k_project: string; readonly k_plugin_key: string }>(
-      "SELECT t.*, k.project AS k_project, k.plugin_key AS k_plugin_key FROM keyed_threads k JOIN threads t ON t.id = k.thread_id WHERE t.deleted = 0",
-    ).all().map((row) => ({ project: row.k_project, pluginKey: row.k_plugin_key, thread: mapThreadRow(row) }))
-  }
+  listKeyedThreads = () =>
+    this.closed ? [] : this.q<ThreadRow>("SELECT t.*, k.project AS k_project, k.plugin_key AS k_plugin_key FROM keyed_threads k JOIN threads t ON t.id = k.thread_id WHERE t.deleted = 0").all().map((row) => ({ project: row.k_project as string, pluginKey: row.k_plugin_key as string, thread: mapThreadRow(row) }))
 
   // Legacy (driver, sessionId) compatibility shims used by ThreadMirror and unit tests.
   history = (driver: AgentId, sessionId: string) => this.getItemsById(this.resolveThreadId(driver, sessionId))
@@ -578,63 +481,46 @@ export class LoopStore implements ThreadMirror {
 
   recorder(driver: AgentId, dir: string, options: DriverSessionConfig): SessionMirror | undefined {
     if (options.ephemeral) return undefined
-    const fixedThreadId = options.threadId
+    const fixedThreadId = options.threadId, buffered: ThreadEvent[] = []
+    const streaming = new Map<string, { text: string }>(), streamingThoughts = new Map<string, { text: string; label?: string; dirty: boolean }>()
     let sessionId = options.resume, lost = false, turnId: string | undefined
-    const buffered: ThreadEvent[] = []
-    const streaming = new Map<string, { text: string }>()
-    const streamingThoughts = new Map<string, { text: string; label?: string; dirty: boolean }>()
     const activeThreadId = () => fixedThreadId ?? (sessionId ? this.ensureThread(driver, sessionId, dir) : undefined)
-
     const flushStreaming = () => {
       const threadId = activeThreadId()
       if (!threadId || (!streaming.size && !streamingThoughts.size)) return
       const entries = [...streaming], thoughts = [...streamingThoughts].filter(([, e]) => e.dirty)
-      streaming.clear()
-      streamingThoughts.clear()
+      streaming.clear(); streamingThoughts.clear()
       if (!entries.length && !thoughts.length) return
       this.tx(() => {
         for (const [id, e] of entries) this.writeItemRow(threadId, { type: "text", id, text: e.text, done: true }, turnId)
         for (const [id, e] of thoughts) this.writeItemRow(threadId, { type: "thinking", id, text: e.text, kind: "thought", label: e.label ?? thoughtLine(e.text) }, turnId)
       })
     }
-
     const applyEvent = (event: ThreadEvent) => {
       const threadId = activeThreadId()
       if (!threadId) return
-      if (event.kind === "text.delta") {
-        const e = streaming.get(event.id)
-        if (e) e.text += event.delta; else streaming.set(event.id, { text: event.delta })
-      } else if (event.kind === "thought.delta") {
+      if (event.kind === "text.delta") { const e = streaming.get(event.id); if (e) e.text += event.delta; else streaming.set(event.id, { text: event.delta }) }
+      else if (event.kind === "thought.delta") {
         const e = streamingThoughts.get(event.id)
         if (e) { e.text += event.delta; if (event.label !== undefined) e.label = event.label; e.dirty = true }
         else streamingThoughts.set(event.id, { text: event.delta, ...(event.label !== undefined ? { label: event.label } : {}), dirty: true })
-      } else if (event.kind === "context") {
-        this.updateThreadById(threadId, { context: event.reading })
-      } else if (event.kind === "status") {
-        if (!event.busy) { flushStreaming(); turnId = undefined }
-      } else if (event.kind === "items.remove") {
-        for (const id of event.ids) { streaming.delete(id); streamingThoughts.delete(id) }
-        this.removeItemsById(threadId, event.ids)
-      } else if (event.kind === "item") {
+      } else if (event.kind === "context") this.updateThreadById(threadId, { context: event.reading })
+      else if (event.kind === "status") { if (!event.busy) { flushStreaming(); turnId = undefined } }
+      else if (event.kind === "items.remove") { for (const id of event.ids) { streaming.delete(id); streamingThoughts.delete(id) }; this.removeItemsById(threadId, event.ids) }
+      else if (event.kind === "item") {
         const item = event.item
         if (item.type !== "thinking" && streamingThoughts.size) flushStreaming()
         if (item.type === "user" && !item.steered && !item.selfStarted) turnId = item.id
-        if (item.type === "text") {
-          if (!item.done) { streaming.set(item.id, { text: item.text }); return this.upsertItemById(threadId, item, turnId) }
-          streaming.delete(item.id)
-        }
+        if (item.type === "text") { if (!item.done) { streaming.set(item.id, { text: item.text }); return this.upsertItemById(threadId, item, turnId) } streaming.delete(item.id) }
         if (item.type === "thinking") streamingThoughts.set(item.id, { text: item.text ?? "", label: item.label, dirty: false })
         this.upsertItemById(threadId, item, turnId)
       }
     }
-
     return {
       take: (event) => { if (!this.closed && !lost) { if (!sessionId) buffered.push(event); else applyEvent(event) } },
       bind: (id) => {
         if (this.closed) return
-        lost = false
-        const firstBind = sessionId !== id
-        sessionId = id
+        lost = false; const firstBind = sessionId !== id; sessionId = id
         this.tx(() => {
           if (fixedThreadId) this.bindNativeSession(fixedThreadId, driver, id, dir)
           else this.ensureThread(driver, id, dir)
@@ -659,13 +545,11 @@ export class LoopStore implements ThreadMirror {
       for (const name of names) {
         const sessionId = name.slice(0, -5)
         if (!sessionId || this.isDeleted("antigravity", sessionId) || this.hasItems("antigravity", sessionId)) continue
-        try {
-          const parsed = JSON.parse(readFileSync(join(folder, name), "utf8")) as { dir?: string; title?: string; updatedAt?: number; items?: ThreadItem[] }
-          if (!parsed?.dir || !Array.isArray(parsed.items)) continue
-          const updatedAt = typeof parsed.updatedAt === "number" ? parsed.updatedAt : Date.now()
-          this.insertImportedItemsForId(this.ensureThread("antigravity", sessionId, parsed.dir, { ...(parsed.title ? { title: parsed.title } : {}), updatedAt }), parsed.items, parsed.title, updatedAt)
-          imported++
-        } catch {}
+        const parsed = readJsonFile<{ dir?: string; title?: string; updatedAt?: number; items?: ThreadItem[] }>(join(folder, name))
+        if (!parsed?.dir || !Array.isArray(parsed.items)) continue
+        const updatedAt = typeof parsed.updatedAt === "number" ? parsed.updatedAt : Date.now()
+        this.insertImportedItemsForId(this.ensureThread("antigravity", sessionId, parsed.dir, { ...(parsed.title ? { title: parsed.title } : {}), updatedAt }), parsed.items, parsed.title, updatedAt)
+        imported++
       }
       this.q("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')").run(metaKey)
     })

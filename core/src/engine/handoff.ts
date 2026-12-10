@@ -90,14 +90,11 @@ export function stripPromptWrappers(text: string): string {
   }
 }
 
-export const withoutHandoff = (item: ThreadItem): ThreadItem => {
+const mapUserText = (strip: (text: string) => string) => (item: ThreadItem): ThreadItem => {
   if (item.type !== "user") return item
-  const text = stripHandoffWrapper(item.text)
+  const text = strip(item.text)
   return text === item.text ? item : { ...item, text }
 }
 
-export const unwrapUserItem = (item: ThreadItem): ThreadItem => {
-  if (item.type !== "user") return item
-  const text = stripPromptWrappers(item.text)
-  return text === item.text ? item : { ...item, text }
-}
+export const withoutHandoff = mapUserText(stripHandoffWrapper)
+export const unwrapUserItem = mapUserText(stripPromptWrappers)
