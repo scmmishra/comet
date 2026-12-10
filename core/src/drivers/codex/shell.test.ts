@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { scriptOfWords, shellScript } from "./shell"
+import { scriptOfWords, shellScript } from "./items"
 
 test("shows the script inside Codex's login shell, however Codex quoted it", () => {
   expect(shellScript(`/bin/zsh -lc 'npm test'`)).toBe("npm test")

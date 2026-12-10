@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import type { DriverReading } from "../../engine/driver"
 import { until } from "../../test-support"
-import { CodexMissing } from "./executable"
+import { CodexMissing } from "./runtime"
 import { codexAgent, type CodexOptions } from "./index"
 import type { Launch } from "./server"
 import { fakeAppServer, MODELS } from "./test-app-server"
