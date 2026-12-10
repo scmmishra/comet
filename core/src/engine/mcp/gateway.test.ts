@@ -4,7 +4,7 @@ import { join } from "node:path"
 import type { McpServer } from "@comet/protocol"
 import { tempFolder, useTempHome } from "../../test-support"
 import { McpAuthError, type UpstreamClient } from "./client"
-import { mcpConfigPath } from "./config"
+import { McpConfigError, mcpConfigPath } from "./config"
 import { McpGateway } from "./gateway"
 
 useTempHome()
@@ -64,12 +64,16 @@ test("reuses warm upstream clients across search/describe/call and projects, and
     expect(await gateway.readResource(dirA, "linear", "memo://guide", new AbortController().signal)).toBe("content:memo://guide")
     await expect(gateway.call(dirA, "disabledOne", "anything", {}, new AbortController().signal)).rejects.toThrow("disabled in Comet")
 
-    // Toggling off closes the warm upstream immediately and blocks calls without restarting the session.
+    // Toggling off blocks calls without restarting the session. The shared client stays open while dirB still uses it.
     const updates: (McpServer[] | null)[] = []
     await gateway.toggle(dirA, "linear", false, (servers) => updates.push(servers))
-    expect(linear.closedCount).toBe(1)
+    expect(linear.closedCount).toBe(0)
     expect(updates.at(-1)?.find((s) => s.name === "linear")?.status).toBe("disabled")
     await expect(gateway.call(dirA, "linear", "search_issues", {}, new AbortController().signal)).rejects.toThrow("disabled in Comet")
+
+    // Once no project uses the shared client, toggling off closes it.
+    await gateway.toggle(dirB, "linear", false, () => {})
+    expect(linear.closedCount).toBe(1)
 
     // Toggling back on reconnects seamlessly.
     await gateway.toggle(dirA, "linear", true, (servers) => updates.push(servers))
@@ -199,6 +203,67 @@ test("toggling a global server off in one project keeps it active in other proje
 
     await gateway.toggle(dirA, "docs", true, () => {})
     expect(await gateway.call(dirA, "docs", "ping", {}, new AbortController().signal)).toEqual({ text: "pong" })
+  } finally {
+    gateway.close()
+  }
+})
+
+test("disabling a shared HTTP server in project A does not abort an in-flight call in project B", async () => {
+  const dirA = tempFolder("gw-inflight-a")
+  const dirB = tempFolder("gw-inflight-b")
+  writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: { docs: { url: "https://docs.example/mcp" } } }))
+
+  let closedCount = 0
+  const lifecycle = new AbortController()
+  let finishCall!: () => void
+  let callStarted!: () => void
+  const inFlight = new Promise<void>((resolve) => (callStarted = resolve))
+  const gateway = new McpGateway({
+    autoImport: false,
+    connect: async () => ({
+      tools: [{ name: "ping", description: "Ping.", inputSchema: {} }],
+      resources: [],
+      // Mirrors client.ts: close() aborts the client's lifecycle, which rejects every in-flight call.
+      callTool: () =>
+        new Promise((resolve, reject) => {
+          lifecycle.signal.addEventListener("abort", () => reject(new Error("MCP client closed")))
+          finishCall = () => resolve({ text: "pong" })
+          callStarted()
+        }),
+      readResource: async () => "",
+      close() {
+        closedCount += 1
+        lifecycle.abort()
+      },
+    }),
+  })
+  try {
+    const callB = gateway.call(dirB, "docs", "ping", {}, new AbortController().signal)
+    await inFlight
+    await gateway.search(dirA)
+
+    await gateway.toggle(dirA, "docs", false, () => {})
+    expect(closedCount).toBe(0)
+    await expect(gateway.call(dirA, "docs", "ping", {}, new AbortController().signal)).rejects.toThrow("disabled in Comet")
+
+    finishCall()
+    expect(await callB).toEqual({ text: "pong" })
+
+    await gateway.toggle(dirB, "docs", false, () => {})
+    expect(closedCount).toBe(1)
+  } finally {
+    gateway.close()
+  }
+})
+
+test("surfaces a corrupt ~/.comet/mcp.json from read() and search(), but enabledNames() stays empty", async () => {
+  const dir = tempFolder("gw-corrupt")
+  writeFileSync(mcpConfigPath(), "{ not valid json")
+  const gateway = new McpGateway({ autoImport: false, connect: async () => fakeClient([]) })
+  try {
+    await expect(gateway.read(dir, () => {})).rejects.toThrow(McpConfigError)
+    await expect(gateway.search(dir)).rejects.toThrow(/invalid JSON/)
+    expect(gateway.enabledNames(dir)).toEqual([])
   } finally {
     gateway.close()
   }

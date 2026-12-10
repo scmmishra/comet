@@ -17,6 +17,8 @@ type PoolEntry =
       readonly key: string
       readonly name: string
       readonly dir?: string
+      /** Projects that reached this entry through `ensureConnected`. A shared entry stays open while any of them still use it. */
+      readonly dirs: Set<string>
       readonly abort: AbortController
       readonly promise: Promise<UpstreamClient>
     }
@@ -25,6 +27,8 @@ type PoolEntry =
       readonly key: string
       readonly name: string
       readonly dir?: string
+      /** Projects that reached this entry through `ensureConnected`. A shared entry stays open while any of them still use it. */
+      readonly dirs: Set<string>
       readonly client: UpstreamClient
     }
   | {
@@ -32,6 +36,8 @@ type PoolEntry =
       readonly key: string
       readonly name: string
       readonly dir?: string
+      /** Projects that reached this entry through `ensureConnected`. A shared entry stays open while any of them still use it. */
+      readonly dirs: Set<string>
       readonly status: "failed" | "needs-auth"
       readonly error: string
     }
@@ -90,9 +96,15 @@ export class McpGateway {
 
   /** Names of currently enabled external MCP servers for `dir`. */
   enabledNames(dir: string): string[] {
-    return loadMcpServers(dir)
-      .filter((server) => server.enabled)
-      .map((server) => server.name)
+    // Session instructions read this. A corrupt `~/.comet/mcp.json` must not stop a session from opening.
+    // `read()` and the `mcp_*` tools still surface the error.
+    try {
+      return loadMcpServers(dir)
+        .filter((server) => server.enabled)
+        .map((server) => server.name)
+    } catch {
+      return []
+    }
   }
 
   /** Progressive-disclosure discovery across enabled external MCP servers (names + concise descriptions, no full schemas). */
@@ -215,19 +227,18 @@ export class McpGateway {
     if (this.closed) throw new Error("Comet's MCP gateway is closed.")
     const key = poolKey(dir, server)
     const existing = this.pool.get(key)
+    existing?.dirs.add(dir)
     if (existing?.kind === "connected") return existing.client
     if (existing?.kind === "pending") return existing.promise
     if (existing?.kind === "failed" && !options.retryFailed) throw new Error(existing.error)
 
-    // Evict any superseded entry for the same `(dir, name)` whose config changed on disk.
+    // Release this project's hold on any superseded entry for the same name whose config changed on disk.
     for (const [otherKey, other] of this.pool) {
-      if (otherKey !== key && matchesTarget(other, dir, server.name)) {
-        closePoolEntry(other)
-        this.pool.delete(otherKey)
-      }
+      if (otherKey !== key && other.name === server.name) this.release(otherKey, other, dir)
     }
 
     const scopeDir = isHttpServer(server.entry) || server.entry.cwd ? undefined : dir
+    const dirs = existing ? existing.dirs : new Set([dir])
     const abort = new AbortController()
     let pending!: Extract<PoolEntry, { kind: "pending" }>
     const promise = this.connectUpstreamFn(server.entry, dir, {
@@ -235,7 +246,7 @@ export class McpGateway {
       onClosed: (error) => {
         const current = this.pool.get(key)
         if (!this.closed && current?.kind === "connected") {
-          this.pool.set(key, { kind: "failed", key, name: server.name, dir: scopeDir, status: "failed", error: errorMessage(error) })
+          this.pool.set(key, { kind: "failed", key, name: server.name, dir: scopeDir, dirs: current.dirs, status: "failed", error: errorMessage(error) })
         }
       },
     }).then(
@@ -244,28 +255,38 @@ export class McpGateway {
           client.close()
           throw new Error(`MCP server "${server.name}" was closed before finishing startup.`)
         }
-        this.pool.set(key, { kind: "connected", key, name: server.name, dir: scopeDir, client })
+        this.pool.set(key, { kind: "connected", key, name: server.name, dir: scopeDir, dirs: pending.dirs, client })
         return client
       },
       (error) => {
         if (!this.closed && this.pool.get(key) === pending) {
           const status = error instanceof McpAuthError ? "needs-auth" : "failed"
-          this.pool.set(key, { kind: "failed", key, name: server.name, dir: scopeDir, status, error: errorMessage(error) })
+          this.pool.set(key, { kind: "failed", key, name: server.name, dir: scopeDir, dirs: pending.dirs, status, error: errorMessage(error) })
         }
         throw error
       },
     )
-    pending = { kind: "pending", key, name: server.name, dir: scopeDir, abort, promise }
+    pending = { kind: "pending", key, name: server.name, dir: scopeDir, dirs, abort, promise }
     this.pool.set(key, pending)
     return promise
   }
 
   private dropMatching(dir: string, name: string) {
     for (const [key, entry] of this.pool) {
-      if (!matchesTarget(entry, dir, name)) continue
-      closePoolEntry(entry)
-      this.pool.delete(key)
+      if (entry.name === name) this.release(key, entry, dir)
     }
+  }
+
+  /**
+   * Drops `dir`'s hold on `entry`. A project-scoped entry belongs only to its own project, so it closes at once.
+   * A shared entry closes only once no project holds it, so another project's in-flight call is not aborted.
+   */
+  private release(key: string, entry: PoolEntry, dir: string) {
+    if (entry.dir ? entry.dir !== dir : !entry.dirs.has(dir)) return
+    entry.dirs.delete(dir)
+    if (!entry.dir && entry.dirs.size) return
+    closePoolEntry(entry)
+    this.pool.delete(key)
   }
 }
 
@@ -275,8 +296,6 @@ function poolKey(dir: string, server: ResolvedMcpServer): string {
   if (isHttpServer(server.entry) || server.entry.cwd) return `shared:${server.name}\0${configKey}`
   return `dir:${dir}\0${server.name}\0${configKey}`
 }
-
-const matchesTarget = (entry: PoolEntry, dir: string, name: string) => entry.name === name && (!entry.dir || entry.dir === dir)
 
 function closePoolEntry(entry: PoolEntry) {
   if (entry.kind === "pending") entry.abort.abort()

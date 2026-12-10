@@ -26,7 +26,9 @@ export type McpServerEntry = StdioServerConfig | HttpServerConfig
 export interface ProjectMcpOverride {
   readonly mcpServers?: Readonly<Record<string, McpServerEntry>>
   readonly disabled?: readonly string[]
-  /** Approved config fingerprints for read-only `<project>/.comet/mcp.json` servers (`name -> sha256`). */
+  /** Off-by-default global servers turned on for this project only. */
+  readonly enabled?: readonly string[]
+  /** Approved config fingerprints for read-only `<project>/.mcp.json` and `<project>/.comet/mcp.json` servers (`name -> sha256`). */
   readonly approved?: Readonly<Record<string, string>>
 }
 
@@ -50,6 +52,14 @@ export interface ImportSources {
   readonly geminiConfigs?: readonly string[]
 }
 
+/** A malformed `~/.comet/mcp.json`, named by path so the UI and the model can show what to fix. */
+export class McpConfigError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "McpConfigError"
+  }
+}
+
 export const isHttpServer = (entry: McpServerEntry): entry is HttpServerConfig => "url" in entry && typeof entry.url === "string"
 
 function sortedEntries(record?: Readonly<Record<string, string>>): [string, string][] {
@@ -70,12 +80,40 @@ export const mcpConfigPath = () => join(cometHome(), "mcp.json")
 /** Optional project-local MCP configuration (`<project>/.comet/mcp.json`), read-only to Comet. */
 export const projectMcpConfigPath = (dir: string) => join(dir, ".comet", "mcp.json")
 
-/** Reads `~/.comet/mcp.json`. Returns `{}` when absent or corrupt. */
+/** Claude Code's repo MCP configuration (`<project>/.mcp.json`), read-only to Comet. */
+export const repoMcpConfigPath = (dir: string) => join(dir, ".mcp.json")
+
+/** Reads the repo's read-only MCP servers. `<dir>/.comet/mcp.json` overrides `<dir>/.mcp.json` by server name. */
+function loadProjectFileServers(dir: string): Record<string, McpServerEntry> {
+  return {
+    ...sanitizeServerMap(readJsonObject(repoMcpConfigPath(dir))?.mcpServers, { allowDisabled: true }),
+    ...sanitizeServerMap(readJsonObject(projectMcpConfigPath(dir))?.mcpServers),
+  }
+}
+
+/** Reads `~/.comet/mcp.json`. Returns `undefined` when absent, and throws `McpConfigError` when it is not a JSON object. */
+function readStrictMcpConfigFile(): Record<string, unknown> | undefined {
+  const path = mcpConfigPath()
+  if (!existsSync(path)) return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8"))
+  } catch (error) {
+    throw new McpConfigError(`${path} contains invalid JSON (${error instanceof Error ? error.message : String(error)}).`)
+  }
+  if (!isRecord(parsed)) throw new McpConfigError(`${path} must hold a JSON object.`)
+  return parsed
+}
+
+/** Reads `~/.comet/mcp.json`. Returns `{}` when absent, and throws `McpConfigError` when it is malformed. */
 export function loadMcpConfig(): McpConfigFile {
-  const parsed = readJsonObject(mcpConfigPath())
+  const parsed = readStrictMcpConfigFile()
   if (!parsed) return {}
-  const mcpServers = sanitizeServerMap(parsed.mcpServers)
-  const projects = sanitizeProjects(parsed.projects)
+  const path = mcpConfigPath()
+  if (parsed.mcpServers !== undefined && !isRecord(parsed.mcpServers)) throw new McpConfigError(`${path}: "mcpServers" must be a JSON object.`)
+  if (parsed.projects !== undefined && !isRecord(parsed.projects)) throw new McpConfigError(`${path}: "projects" must be a JSON object.`)
+  const mcpServers = sanitizeServerMap(parsed.mcpServers, { strictPath: path })
+  const projects = sanitizeProjects(parsed.projects, path)
   return {
     ...(Object.keys(mcpServers).length ? { mcpServers } : {}),
     ...(Object.keys(projects).length ? { projects } : {}),
@@ -85,10 +123,11 @@ export function loadMcpConfig(): McpConfigFile {
 /** Resolves all configured external MCP servers visible in `dir` with effective enablement and scope. */
 export function loadMcpServers(dir: string): ResolvedMcpServer[] {
   const config = loadMcpConfig()
-  const localProject = sanitizeServerMap(readJsonObject(projectMcpConfigPath(dir))?.mcpServers)
+  const localProject = loadProjectFileServers(dir)
   const projectConfig = config.projects?.[dir]
   const overrideProject = projectConfig?.mcpServers ?? {}
   const disabledSet = new Set(projectConfig?.disabled ?? [])
+  const enabledSet = new Set(projectConfig?.enabled ?? [])
   const approved = projectConfig?.approved ?? {}
   const merged = new Map<
     string,
@@ -111,7 +150,9 @@ export function loadMcpServers(dir: string): ResolvedMcpServer[] {
     const enabled =
       source === "project-file"
         ? approved[name] === mcpEntryFingerprint(entry) && !disabledSet.has(name)
-        : entry.enabled !== false && !disabledSet.has(name)
+        : source === "global"
+          ? !disabledSet.has(name) && (entry.enabled !== false || enabledSet.has(name))
+          : entry.enabled !== false && !disabledSet.has(name)
     list.push({
       name,
       entry,
@@ -124,18 +165,10 @@ export function loadMcpServers(dir: string): ResolvedMcpServer[] {
   return list.sort((a, b) => Number(b.ownProject) - Number(a.ownProject) || a.name.localeCompare(b.name))
 }
 
-/** Toggles an external MCP server on or off for `dir` in `~/.comet/mcp.json`. */
+/** Reads the raw `~/.comet/mcp.json` to rewrite it, keeping unknown fields. */
 function readRawMcpConfigForWrite(): Record<string, unknown> {
-  const path = mcpConfigPath()
-  if (!existsSync(path)) return {}
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(readFileSync(path, "utf8"))
-  } catch (error) {
-    throw new Error(`Cannot update ${path}: file contains invalid JSON (${error instanceof Error ? error.message : String(error)}).`)
-  }
-  if (!isRecord(parsed)) throw new Error(`Cannot update ${path}: top-level value must be a JSON object.`)
-  return { ...parsed }
+  const parsed = readStrictMcpConfigFile()
+  return parsed ? { ...parsed } : {}
 }
 
 /** Enables or disables a configured MCP server for `dir`, failing closed on corrupt `~/.comet/mcp.json` and preserving unknown fields. */
@@ -145,13 +178,13 @@ export function toggleMcpServer(dir: string, name: string, enabled: boolean): vo
   if (!found) throw new Error(`Comet has no MCP server named "${name}".`)
 
   const config = loadMcpConfig()
-  const localProject = sanitizeServerMap(readJsonObject(projectMcpConfigPath(dir))?.mcpServers)
+  const localProject = loadProjectFileServers(dir)
   if (nextRoot.projects !== undefined && !isRecord(nextRoot.projects)) {
-    throw new Error(`Cannot update ${mcpConfigPath()}: "projects" must be a JSON object.`)
+    throw new McpConfigError(`Cannot update ${mcpConfigPath()}: "projects" must be a JSON object.`)
   }
   const rawProjects: Record<string, unknown> = isRecord(nextRoot.projects) ? { ...nextRoot.projects } : {}
   if (rawProjects[dir] !== undefined && !isRecord(rawProjects[dir])) {
-    throw new Error(`Cannot update ${mcpConfigPath()}: project entry for "${dir}" must be a JSON object.`)
+    throw new McpConfigError(`Cannot update ${mcpConfigPath()}: project entry for "${dir}" must be a JSON object.`)
   }
   const nextProject: Record<string, unknown> = isRecord(rawProjects[dir]) ? { ...rawProjects[dir] } : {}
   const rawProjectServers: Record<string, unknown> = isRecord(nextProject.mcpServers) ? { ...nextProject.mcpServers } : {}
@@ -159,36 +192,39 @@ export function toggleMcpServer(dir: string, name: string, enabled: boolean): vo
   let disabled = [
     ...new Set((Array.isArray(nextProject.disabled) ? nextProject.disabled : []).filter((entry): entry is string => typeof entry === "string")),
   ]
+  let enabledList = [
+    ...new Set((Array.isArray(nextProject.enabled) ? nextProject.enabled : []).filter((entry): entry is string => typeof entry === "string")),
+  ]
 
   if (Object.hasOwn(config.projects?.[dir]?.mcpServers ?? {}, name)) {
     rawProjectServers[name] = { ...(isRecord(rawProjectServers[name]) ? rawProjectServers[name] : {}), enabled }
     nextProject.mcpServers = rawProjectServers
     if (enabled) disabled = disabled.filter((entry) => entry !== name)
+    enabledList = enabledList.filter((entry) => entry !== name)
   } else if (Object.hasOwn(localProject, name)) {
-    // Repo-local `<dir>/.comet/mcp.json` entries stay disabled until this exact config fingerprint is approved.
+    // Repo-local `<dir>/.mcp.json` and `<dir>/.comet/mcp.json` entries stay disabled until this exact config fingerprint is approved.
     if (enabled) nextApproved[name] = mcpEntryFingerprint(localProject[name]!)
     else delete nextApproved[name]
     disabled = disabled.filter((entry) => entry !== name)
+    enabledList = enabledList.filter((entry) => entry !== name)
   } else {
     const globalEntry = config.mcpServers?.[name]
     if (!globalEntry) throw new Error(`Comet has no MCP server named "${name}".`)
+    // A global server's on/off state is set per project. The global entry itself is never changed here.
     if (!enabled) {
-      if (!disabled.includes(name)) disabled.push(name)
+      enabledList = enabledList.filter((entry) => entry !== name)
+      if (globalEntry.enabled !== false && !disabled.includes(name)) disabled.push(name)
     } else {
       disabled = disabled.filter((entry) => entry !== name)
-      if (globalEntry.enabled === false) {
-        if (nextRoot.mcpServers !== undefined && !isRecord(nextRoot.mcpServers)) {
-          throw new Error(`Cannot update ${mcpConfigPath()}: "mcpServers" must be a JSON object.`)
-        }
-        const rawServers: Record<string, unknown> = isRecord(nextRoot.mcpServers) ? { ...nextRoot.mcpServers } : {}
-        rawServers[name] = { ...(isRecord(rawServers[name]) ? rawServers[name] : {}), enabled: true }
-        nextRoot.mcpServers = rawServers
-      }
+      if (globalEntry.enabled === false && !enabledList.includes(name)) enabledList.push(name)
     }
   }
 
   if (disabled.length) nextProject.disabled = disabled
   else delete nextProject.disabled
+
+  if (enabledList.length) nextProject.enabled = enabledList
+  else delete nextProject.enabled
 
   if (Object.keys(nextApproved).length) nextProject.approved = nextApproved
   else delete nextProject.approved
@@ -289,6 +325,9 @@ interface SanitizeOptions {
   readonly allowServerUrl?: boolean
   readonly allowHttpHeaders?: boolean
   readonly allowDisabled?: boolean
+  /** Set for `~/.comet/mcp.json`: a malformed entry throws `McpConfigError` naming this path instead of being dropped. */
+  readonly strictPath?: string
+  readonly serverName?: string
 }
 
 function sanitizeServerMap(raw: unknown, options: SanitizeOptions = {}): Record<string, McpServerEntry> {
@@ -296,7 +335,7 @@ function sanitizeServerMap(raw: unknown, options: SanitizeOptions = {}): Record<
   const out: Record<string, McpServerEntry> = {}
   for (const [name, value] of Object.entries(raw)) {
     if (name === SERVER_NAME) continue
-    const entry = sanitizeEntry(value, options)
+    const entry = sanitizeEntry(value, options.strictPath ? { ...options, serverName: name } : options)
     if (entry) out[name] = entry
   }
   return out
@@ -326,7 +365,14 @@ function sanitizeEntry(raw: unknown, options: SanitizeOptions): McpServerEntry |
   }
 
   if (typeof raw.command === "string" && raw.command.trim()) {
-    const args = Array.isArray(raw.args) && raw.args.every((item) => typeof item === "string") ? raw.args : undefined
+    const args = raw.args === undefined ? undefined : Array.isArray(raw.args) && raw.args.every((item) => typeof item === "string") ? raw.args : null
+    if (args === null) {
+      // Running the command without its args would start a different server than the one configured.
+      if (options.strictPath) {
+        throw new McpConfigError(`${options.strictPath}: server "${options.serverName ?? ""}" has invalid "args" (expected an array of strings).`)
+      }
+      return undefined
+    }
     const env = sanitizeStringMap(raw.env)
     const cwd = typeof raw.cwd === "string" && raw.cwd.trim() ? raw.cwd.trim() : undefined
     return {
@@ -341,22 +387,26 @@ function sanitizeEntry(raw: unknown, options: SanitizeOptions): McpServerEntry |
   return undefined
 }
 
-function sanitizeProjects(raw: unknown): Record<string, ProjectMcpOverride> {
+function sanitizeProjects(raw: unknown, strictPath?: string): Record<string, ProjectMcpOverride> {
   if (!isRecord(raw)) return {}
   const out: Record<string, ProjectMcpOverride> = {}
   for (const [dir, value] of Object.entries(raw)) {
     if (!isRecord(value)) continue
-    const mcpServers = sanitizeServerMap(value.mcpServers)
+    const mcpServers = sanitizeServerMap(value.mcpServers, { strictPath })
     const disabled = Array.isArray(value.disabled)
       ? [...new Set(value.disabled.filter((item): item is string => typeof item === "string" && item !== SERVER_NAME))]
+      : []
+    const enabled = Array.isArray(value.enabled)
+      ? [...new Set(value.enabled.filter((item): item is string => typeof item === "string" && item !== SERVER_NAME))]
       : []
     const rawApproved = sanitizeStringMap(value.approved)
     const approved = rawApproved ? Object.fromEntries(Object.entries(rawApproved).filter(([name]) => name !== SERVER_NAME)) : undefined
     const hasApproved = !!approved && Object.keys(approved).length > 0
-    if (Object.keys(mcpServers).length || disabled.length || hasApproved) {
+    if (Object.keys(mcpServers).length || disabled.length || enabled.length || hasApproved) {
       out[dir] = {
         ...(Object.keys(mcpServers).length ? { mcpServers } : {}),
         ...(disabled.length ? { disabled } : {}),
+        ...(enabled.length ? { enabled } : {}),
         ...(hasApproved ? { approved } : {}),
       }
     }

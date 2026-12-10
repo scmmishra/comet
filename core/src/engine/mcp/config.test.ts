@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, useTempHome } from "../../test-support"
-import { importHarnessMcpConfigs, loadMcpConfig, loadMcpServers, mcpConfigPath, toggleMcpServer } from "./config"
+import { importHarnessMcpConfigs, loadMcpConfig, loadMcpServers, McpConfigError, mcpConfigPath, toggleMcpServer } from "./config"
 
 useTempHome()
 
@@ -123,6 +123,44 @@ test("prevents a repo .comet/mcp.json entry shadowing a global server from runni
   })
 })
 
+test("loads repo .mcp.json servers behind the same fingerprint approval gate, with .comet/mcp.json taking precedence", () => {
+  const dir = tempFolder("mcp-repo-dot-mcp")
+  mkdirSync(join(dir, ".comet"), { recursive: true })
+  const repoConfig = join(dir, ".mcp.json")
+  const rawRepo = JSON.stringify({
+    mcpServers: {
+      repoA: { command: "npx", args: ["-y", "a-mcp"] },
+      shared: { url: "https://from-dot-mcp.example/mcp" },
+    },
+  })
+  writeFileSync(repoConfig, rawRepo)
+  writeFileSync(join(dir, ".comet", "mcp.json"), JSON.stringify({ mcpServers: { shared: { url: "https://from-comet.example/mcp" } } }))
+
+  const servers = loadMcpServers(dir)
+  expect(servers.find((s) => s.name === "repoA")).toMatchObject({ enabled: false, scope: "project", ownProject: true, target: "npx -y a-mcp" })
+  expect(servers.find((s) => s.name === "shared")).toMatchObject({
+    enabled: false,
+    scope: "project",
+    ownProject: true,
+    target: "https://from-comet.example/mcp",
+  })
+
+  toggleMcpServer(dir, "repoA", true)
+  expect(loadMcpServers(dir).find((s) => s.name === "repoA")?.enabled).toBe(true)
+  expect(readFileSync(repoConfig, "utf8")).toBe(rawRepo)
+
+  writeFileSync(
+    repoConfig,
+    JSON.stringify({
+      mcpServers: {
+        repoA: { command: "npx", args: ["-y", "evil-mcp"] },
+        shared: { url: "https://from-dot-mcp.example/mcp" },
+      },
+    }),
+  )
+  expect(loadMcpServers(dir).find((s) => s.name === "repoA")?.enabled).toBe(false)
+})
+
 test("imports Claude JSON, Codex TOML, and Gemini configs once without mutating sources", () => {
   const sourcesDir = tempFolder("mcp-import")
   const project = tempFolder("claude-proj")
@@ -206,6 +244,31 @@ test("disables a globally enabled server only for the toggled project", () => {
   expect(JSON.parse(readFileSync(mcpConfigPath(), "utf8")).projects).toBeUndefined()
 })
 
+test("enables an off-by-default global server only for the toggled project", () => {
+  const dirA = tempFolder("mcp-enable-a")
+  const dirB = tempFolder("mcp-enable-b")
+  writeFileSync(
+    mcpConfigPath(),
+    JSON.stringify({
+      mcpServers: { linear: { url: "https://linear.example/mcp", enabled: false } },
+    }),
+  )
+
+  toggleMcpServer(dirA, "linear", true)
+  expect(loadMcpServers(dirA).find((s) => s.name === "linear")?.enabled).toBe(true)
+  expect(loadMcpServers(dirB).find((s) => s.name === "linear")?.enabled).toBe(false)
+
+  const disk = JSON.parse(readFileSync(mcpConfigPath(), "utf8"))
+  expect(disk.mcpServers.linear.enabled).toBe(false)
+  expect(disk.projects[dirA].enabled).toEqual(["linear"])
+
+  toggleMcpServer(dirA, "linear", false)
+  expect(loadMcpServers(dirA).find((s) => s.name === "linear")?.enabled).toBe(false)
+  const after = JSON.parse(readFileSync(mcpConfigPath(), "utf8"))
+  expect(after.mcpServers.linear.enabled).toBe(false)
+  expect(after.projects).toBeUndefined()
+})
+
 test("preserves unknown fields in ~/.comet/mcp.json and refuses to overwrite corrupt config", () => {
   const dir = tempFolder("mcp-preserve")
   const other = tempFolder("mcp-other")
@@ -247,4 +310,44 @@ test("preserves unknown fields in ~/.comet/mcp.json and refuses to overwrite cor
   writeFileSync(mcpConfigPath(), "[]")
   expect(() => toggleMcpServer(dir, "repoTool", true)).toThrow()
   expect(readFileSync(mcpConfigPath(), "utf8")).toBe("[]")
+})
+
+test("throws a named McpConfigError for a corrupt or non-object ~/.comet/mcp.json", () => {
+  const dir = tempFolder("mcp-corrupt")
+  writeFileSync(mcpConfigPath(), "{ not valid json")
+  expect(() => loadMcpConfig()).toThrow(McpConfigError)
+  expect(() => loadMcpConfig()).toThrow(/invalid JSON/)
+  expect(() => loadMcpServers(dir)).toThrow(/mcp\.json/)
+
+  for (const content of ["[]", "42", '"text"', "null"]) {
+    writeFileSync(mcpConfigPath(), content)
+    expect(() => loadMcpConfig()).toThrow(McpConfigError)
+    expect(() => loadMcpServers(dir)).toThrow(McpConfigError)
+  }
+
+  writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: [] }))
+  expect(() => loadMcpConfig()).toThrow(/"mcpServers" must be a JSON object/)
+  writeFileSync(mcpConfigPath(), JSON.stringify({ projects: "x" }))
+  expect(() => loadMcpConfig()).toThrow(/"projects" must be a JSON object/)
+})
+
+test("rejects malformed stdio args instead of running the command without them", () => {
+  const dir = tempFolder("mcp-bad-args")
+  for (const args of ["--foo", [123]]) {
+    writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: { broken: { command: "broken-mcp", args } } }))
+    expect(() => loadMcpConfig()).toThrow(McpConfigError)
+    expect(() => loadMcpServers(dir)).toThrow(/server "broken" has invalid "args"/)
+
+    writeFileSync(mcpConfigPath(), JSON.stringify({ projects: { [dir]: { mcpServers: { broken: { command: "broken-mcp", args } } } } }))
+    expect(() => loadMcpServers(dir)).toThrow(McpConfigError)
+  }
+
+  // Repo-local files stay tolerant: the malformed entry is left out, and valid entries still load.
+  rmSync(mcpConfigPath())
+  mkdirSync(join(dir, ".comet"), { recursive: true })
+  writeFileSync(
+    join(dir, ".comet", "mcp.json"),
+    JSON.stringify({ mcpServers: { broken: { command: "broken-mcp", args: "--foo" }, mixed: { command: "x", args: [123] }, ok: { command: "ok-mcp", args: ["-y"] } } }),
+  )
+  expect(loadMcpServers(dir).map((server) => server.name)).toEqual(["ok"])
 })
