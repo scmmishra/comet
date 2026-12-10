@@ -113,9 +113,9 @@ export async function sendSpace(dir: string, reply: (space: Space | null) => voi
   // The lookup may be shared with other callers, so an abort only stops this one from waiting on it.
   const pr = await promise
   if (signal?.aborted || samePr(pr, initialPr)) return
-  const fresh = await readLocalSpace(dir, signal)
+  const branchNow = await gitOutput(root, ["branch", "--show-current"], signal)
   if (signal?.aborted) return
-  if (fresh && fresh.branch === local.branch) reply({ ...fresh.space, ...(pr ? { pr } : {}) })
+  if (branchNow === local.branch) reply({ ...local.space, ...(pr ? { pr } : {}) })
 }
 
 function samePr(a: Space["pr"], b: Space["pr"]): boolean {

@@ -10,12 +10,16 @@ const RETRY_MS = 60_000
 const BRANCHES_PER_QUERY = 50
 /** Pull requests read per branch, to find one from the repo itself among forks' pull requests from a branch of the same name. */
 const PULL_REQUESTS_PER_BRANCH = 5
+/** How long one `gh api graphql` batch may run before Comet stops it. */
+const GH_TIMEOUT_MS = 10_000
 
 /** What is known of each branch, by repo and branch. A branch with no pull request is known too, so it is not asked about again. */
 const known = new Map<string, { readonly pr?: ThreadPullRequest; readonly at: number }>()
 const keyOf = (repo: string, branch: string) => `${repo}\0${branch}`
 /** When `gh` last failed, by repo. */
 const failed = new Map<string, number>()
+/** Deduplicates concurrent identical GraphQL batch requests. */
+const inFlight = new Map<string, Promise<Map<string, ThreadPullRequest>>>()
 
 /**
  * Sends a project's threads at once, with the pull requests already known, and again once `gh` finds one
@@ -71,6 +75,7 @@ async function readPullRequests(project: string, threads: readonly ThreadSummary
 export function forgetPullRequests() {
   known.clear()
   failed.clear()
+  inFlight.clear()
 }
 
 interface Connection {
@@ -83,14 +88,41 @@ interface Connection {
  * the repo itself wins over a fork's from a branch of the same name.
  */
 async function queryBranches(repo: string, branches: string[]): Promise<Map<string, ThreadPullRequest>> {
+  const inflightKey = `${repo}\0${branches.join("\0")}`
+  const existing = inFlight.get(inflightKey)
+  if (existing) return existing
+  const promise = runQueryBranches(repo, branches).finally(() => {
+    if (inFlight.get(inflightKey) === promise) inFlight.delete(inflightKey)
+  })
+  inFlight.set(inflightKey, promise)
+  return promise
+}
+
+async function runQueryBranches(repo: string, branches: string[]): Promise<Map<string, ThreadPullRequest>> {
   const fields = branches.map(
     (branch, index) => `b${index}: pullRequests(headRefName: ${JSON.stringify(branch)}, first: ${PULL_REQUESTS_PER_BRANCH}, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { number title url isCrossRepository } }`,
   )
   const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { defaultBranchRef { name } ${fields.join(" ")} } }`
   // gh fills in {owner} and {repo} from the repo of the folder it runs in.
   const child = spawn(["gh", "api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-f", `query=${query}`], { cwd: repo, stdout: "pipe", stderr: "ignore" })
-  const [json, code] = await Promise.all([new Response(child.stdout).text(), child.exited])
-  if (code !== 0) throw new Error("gh could not read the pull requests")
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    try {
+      child.kill()
+    } catch {
+      // Child already exited.
+    }
+  }, GH_TIMEOUT_MS)
+  timer.unref()
+  let json: string
+  let code: number
+  try {
+    ;[json, code] = await Promise.all([new Response(child.stdout).text(), child.exited])
+  } finally {
+    clearTimeout(timer)
+  }
+  if (timedOut || code !== 0) throw new Error("gh could not read the pull requests")
   const repository = (JSON.parse(json) as { data: { repository: Record<string, Connection> & { defaultBranchRef: { name: string } | null } } }).data.repository
   const found = new Map<string, ThreadPullRequest>()
   branches.forEach((branch, index) => {

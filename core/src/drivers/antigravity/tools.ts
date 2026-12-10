@@ -5,6 +5,16 @@ import type { ToolCall, ToolKind } from "./protocol"
 
 type ToolItem = Extract<ThreadItem, { type: "tool" }>
 
+const mcpPatterns = new Map<string, RegExp>()
+function mcpToolPattern(serverName: string): RegExp {
+  let pattern = mcpPatterns.get(serverName)
+  if (!pattern) {
+    pattern = new RegExp(`^Run mcp_${escapeRegExp(serverName)}_(\\w+)\\??$`)
+    mcpPatterns.set(serverName, pattern)
+  }
+  return pattern
+}
+
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
 /**
@@ -61,7 +71,7 @@ export function toolItem(
   const failed = call.status === "failed" || (call.status === "completed" && kind === "execute" && (reader.exitCode?.(call) ?? 0) !== 0)
   const result = unfinished ?? (call.status === "completed" || call.status === "failed" ? { output: cutOutput(reader.output(call) ?? ""), isError: failed } : undefined)
   if (kind !== "execute" && !command) {
-    const match = new RegExp(`^Run mcp_${escapeRegExp(presenter.serverName)}_(\\w+)\\??$`).exec(call.title?.trim() ?? "")
+    const match = mcpToolPattern(presenter.serverName).exec(call.title?.trim() ?? "")
     if (match) {
       const cometTool = match[1]!
       const visual = presenter.visual(call.toolCallId, cometTool, call.rawInput)
