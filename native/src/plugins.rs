@@ -406,7 +406,7 @@ fn node_view(s: &Comet, plugin: &str, id: u64, project: &str, frame: Frame, k: &
             let text_size = s.account.text_size();
             let landed = kept.borrow().values().filter(|img| img.is_ready()).count();
             let mut h = DefaultHasher::new();
-            (text_str, k.dark, s.account.color_theme() as u8, text_size.to_bits(), landed).hash(&mut h);
+            (text_str, theme::look_key(k, s.account.color_theme(), text_size), landed).hash(&mut h);
             let built = memo(format!("plugin-md-{plugin}-{id}"), h.finish(), || {
                 let markdown = crate::reply::outside(text_str).images(s.images.file_loader(kept));
                 markdown.style(theme::markdown(k, text_size)).build(k)
@@ -556,7 +556,7 @@ fn section_heading(heading: &SectionHeading, k: &Kit) -> El {
 fn messages_view(s: &Comet, plugin: &str, id: u64, props: &Map<String, Value>, k: &Kit) -> El {
     let items = props.get("items").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
     let now = format::now_ms();
-    let theme_id = s.account.color_theme() as u8;
+    let look = theme::look_key(k, s.account.color_theme(), 13.0);
     let rows = items.iter().enumerate().map(|(index, m)| {
         let get = |name: &str| m.get(name).and_then(Value::as_str);
         let at = m.get("at").and_then(Value::as_f64).map(|at| format!(" · {}", format::message_time(at, now))).unwrap_or_default();
@@ -577,7 +577,7 @@ fn messages_view(s: &Comet, plugin: &str, id: u64, props: &Map<String, Value>, k
         let column = col().w_full().gap(4.0);
         let column = if incoming { column.items_start() } else { column.items_end() };
         let mut h = DefaultHasher::new();
-        (words, k.dark, theme_id).hash(&mut h);
+        (words, look).hash(&mut h);
         let body = memo(format!("plugin-msg-{plugin}-{id}-{index}"), h.finish(), || {
             crate::reply::outside(words).style(theme::markdown(k, 13.0)).build(k).shrink().min_w(0.0)
         });

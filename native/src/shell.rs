@@ -458,7 +458,7 @@ impl Comet {
         thread.is_some_and(|t| {
             !t.background.is_empty()
                 || t.stopping.is_some()
-                || t.has_working_row
+                || t.has_working_row()
                 || t.subagents.iter().any(|x| x.status == "running")
         })
     }

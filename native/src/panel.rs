@@ -876,11 +876,11 @@ fn image_view(s: &Comet, path: &str, shown: &ShownFile, k: &Kit) -> El {
 /// the file's text as written: a single newline joins lines, as Markdown means it to.
 fn preview(s: &Comet, tab: &TabInfo, path: &str, shown: &ShownFile, k: &Kit) -> El {
     let id = format!("preview-{}-{path}", tab.id);
-    let copied = s.copied.key().filter(|c| c.strip_prefix(&id).is_some_and(|rest| rest.is_empty() || rest.starts_with('#')));
+    let copied = crate::reply::copied_for(s.copied.key(), &id);
     let text_str = shown.file.text.as_deref().unwrap_or("");
     let text_size = s.account.text_size();
     let mut h = DefaultHasher::new();
-    (text_str, k.dark, s.account.color_theme() as u8, text_size.to_bits(), copied).hash(&mut h);
+    (text_str, crate::theme::look_key(k, s.account.color_theme(), text_size), copied).hash(&mut h);
     let document = memo(format!("{id}-md"), h.finish(), || {
         let document = rune_kit::Markdown::new(text_str).scroll_wide(true);
         // A link's path starts from the file's own folder.

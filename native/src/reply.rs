@@ -204,6 +204,9 @@ struct Linked {
     arriving: bool,
     /// Where the last top-level block starts, in `text` and in `out`.
     last_block: (usize, usize),
+    /// Whether any block seen so far contained a Markdown link reference definition (`[label]: ...`).
+    /// Once true, later blocks can reference earlier definitions, so streaming re-parses from 0.
+    has_defs: bool,
 }
 
 thread_local! {
@@ -215,7 +218,7 @@ thread_local! {
 /// The text with each inline code span that names a file turned into a link to it, labelled with its name
 /// and line. Code in a code block or in a link stays as written. `arriving` says the text still grows.
 fn link_file_names(text: &str, arriving: bool) -> String {
-    let fresh = || Linked { text: String::new(), out: String::new(), arriving, last_block: (0, 0) };
+    let fresh = || Linked { text: String::new(), out: String::new(), arriving, last_block: (0, 0), has_defs: false };
     if !arriving {
         return link_from(text, fresh()).out;
     }
@@ -231,10 +234,11 @@ fn link_file_names(text: &str, arriving: bool) -> String {
 
 /// Links `text` from the last block of `known`, which `text` starts with.
 fn link_from(text: &str, known: Linked) -> Linked {
-    let Linked { text: mut known_text, mut out, arriving, last_block: (mut start, mut start_out) } = known;
-    // A link reference definition (`[label]: url` at the start of a line) in the newly arrived tail
-    // can turn an earlier block into a link, so re-parse from 0 when one appears.
-    if start > 0 && has_link_ref_def(&text[start..]) {
+    let Linked { text: mut known_text, mut out, arriving, last_block: (mut start, mut start_out), has_defs } = known;
+    // A link reference definition (`[label]: url` at the start of a line) in any earlier block or the
+    // newly arrived tail can link code spans in another block, so re-parse from 0 whenever one exists.
+    let has_defs = has_defs || has_link_ref_def(&text[start..]);
+    if start > 0 && has_defs {
         start = 0;
         start_out = 0;
     }
@@ -273,10 +277,10 @@ fn link_from(text: &str, known: Linked) -> Linked {
     }
     out.push_str(&text[copied..]);
     known_text.push_str(&text[known_text.len()..]);
-    if has_link_ref_def(&text[last_block.0..]) {
+    if has_defs {
         last_block = (0, 0);
     }
-    Linked { text: known_text, out, arriving, last_block }
+    Linked { text: known_text, out, arriving, last_block, has_defs }
 }
 
 /// True when `text` has a line that looks like a Markdown link reference definition (`[label]: ...`).
@@ -324,6 +328,11 @@ fn prose(text: String) -> Markdown {
 /// a reply, and a link opens in the browser. Inline code stays code, since it names no file of the tab's.
 pub fn outside(text: &str) -> Markdown {
     prose(text.to_owned()).on_link_tx(open_link)
+}
+
+/// Allocation-free check for whether `copied` is `id` or one of its code blocks (`id#...`).
+pub fn copied_for<'a>(copied: Option<&'a str>, id: &str) -> Option<&'a str> {
+    copied.filter(|k| k.strip_prefix(id).is_some_and(|rest| rest.is_empty() || rest.starts_with('#')))
 }
 
 /// Opens a link in the browser, and says so in a toast if it cannot.
@@ -684,6 +693,19 @@ mod tests {
         assert_eq!(linked("````md\n```ruby\n`src/a.ts`\n```\n`src/b.ts`\n````\n`src/c.ts`"), 1);
         assert_eq!(linked("```\n```ruby\n`src/a.ts`\n```\n`src/b.ts`"), 1);
         assert_eq!(linked("~~~\n```\n`src/a.ts`\n~~~\n`src/b.ts`"), 1);
+    }
+
+    #[test]
+    fn a_growing_reply_keeps_references_to_earlier_link_definitions() {
+        LINKED.take();
+        let first = "[1]: https://example.com\n\nIntro paragraph.\n\n";
+        let full = "[1]: https://example.com\n\nIntro paragraph.\n\nSee [`src/a.ts`][1] now.";
+        let _ = link_file_names(first, true);
+        let streamed = link_file_names(full, true);
+        LINKED.take();
+        assert_eq!(streamed, link_file_names(full, false));
+        assert!(streamed.contains("[`src/a.ts`][1]"));
+        assert!(!streamed.contains(FILE_SCHEME));
     }
 
     #[test]

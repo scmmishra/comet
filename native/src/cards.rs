@@ -352,12 +352,12 @@ fn subagent_detail(s: &Comet, subagent: &Subagent, thread_agent: &str, now: f64,
         .child(row().gap(8.0).items_center().child(status_mark(subagent, thread_agent, k)).child(text(format::one_line(&subagent.description)).font(crate::theme::medium(13.0)).color(k.c.text_base).truncate().help_when_truncated(subagent.description.clone())))
         .child(text(facts.join(" · ")).font(crate::theme::text(12.0)).color(k.c.text_faint).mt(4.0))
         .children(subagent.summary.clone().map(|summary| text(summary).font(crate::theme::text(13.0)).color(k.c.text_muted).wrap().mt(6.0)));
-    let theme_id = s.account.color_theme() as u8;
+    let look = theme::look_key(k, s.account.color_theme(), 13.0);
     let steps = subagent.items.iter().map(|item| match item {
         ThreadItem::Tool { label, .. } | ThreadItem::Thinking { label, .. } => text(label.clone()).font(crate::theme::text(13.0)).color(k.c.text_muted).truncate().h(24.0),
         ThreadItem::Text { id, text: words, .. } => {
             let mut h = DefaultHasher::new();
-            (words.as_str(), k.dark, theme_id).hash(&mut h);
+            (words.as_str(), look).hash(&mut h);
             memo(format!("subagent-md-{}-{id}", subagent.id), h.finish(), || crate::reply::document(words).style(theme::markdown(k, 13.0)).build(k).my(4.0))
         }
         _ => el(),

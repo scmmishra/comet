@@ -1005,7 +1005,7 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
         });
         let text_size = s.account.text_size();
         let mut h = DefaultHasher::new();
-        (current.question.as_str(), k.dark, s.account.color_theme() as u8, text_size.to_bits()).hash(&mut h);
+        (current.question.as_str(), theme::look_key(k, s.account.color_theme(), text_size)).hash(&mut h);
         let question_md = memo(format!("question-md-{request}"), h.finish(), || {
             crate::reply::document(&current.question).style(theme::markdown(k, text_size)).build(k)
         });

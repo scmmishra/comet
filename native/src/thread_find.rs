@@ -160,7 +160,7 @@ impl Comet {
         let Some(find) = &mut self.threads.find else { return };
         let (tab, query) = (find.tab.clone(), find.edit.text.clone());
         let mut cache = if find.cached_query == query { std::mem::take(&mut find.item_cache) } else { HashMap::new() };
-        let of = self.threads.get(&tab).map_or(0, |t| t.revision);
+        let of = self.threads.get(&tab).map_or(0, |t| t.version());
         let (matches, by_item) = search(self, &tab, &query, &mut cache);
         let Some(find) = &mut self.threads.find else { return };
         let was = find.current.and_then(|at| find.matches.get(at)).map(|m| (m.item.clone(), m.ranges.clone()));
@@ -189,7 +189,7 @@ impl Comet {
     /// Finds the matches again once the target thread changed, such as while a reply streams. True when it did.
     pub fn thread_find_on(&mut self) -> bool {
         let moved = self.threads.find.as_ref().is_some_and(|find| {
-            let rev = self.threads.get(&find.tab).map_or(0, |t| t.revision);
+            let rev = self.threads.get(&find.tab).map_or(0, |t| t.version());
             find.of != rev
         });
         if moved {

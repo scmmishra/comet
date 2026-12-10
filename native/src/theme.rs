@@ -470,6 +470,19 @@ pub fn composer_text(k: &Kit, size: f32) -> TextStyle {
 /// Comet's `leading-[1.625]` for messages and replies.
 const THREAD_LINE_HEIGHT: f32 = 1.625;
 
+/// Cache key for Comet's look (`theme::kit` and `theme::markdown` at `text_size`).
+/// Centralizes every theme input so memoized views stay in sync whenever theme styling reads a new setting.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LookKey {
+    dark: bool,
+    color_theme: u8,
+    text_size_bits: u32,
+}
+
+pub fn look_key(k: &Kit, color_theme: ColorTheme, text_size: f32) -> LookKey {
+    LookKey { dark: k.dark, color_theme: color_theme as u8, text_size_bits: text_size.to_bits() }
+}
+
 /// Replies in the thread: the thread's text, and code a step darker than the panel.
 /// Comet's prose: list indents, faint markers, headings, inline code and quotes.
 pub fn markdown(k: &Kit, size: f32) -> MarkdownStyle {
