@@ -7,18 +7,12 @@ export interface Transport {
 }
 
 export type RequestId = number | string
-
 export const METHOD_NOT_FOUND = -32601
 const INTERNAL_ERROR = -32603
 
 export class RpcError extends Error {
   readonly reason: string
-
-  constructor(
-    message: string,
-    readonly code?: number,
-    readonly detail?: string,
-  ) {
+  constructor(message: string, readonly code?: number, readonly detail?: string) {
     super(detail && !message.includes(detail) ? `${message}\n\n${detail}` : message)
     this.reason = message
   }
@@ -30,28 +24,15 @@ function errorDetail(data: unknown): string | undefined {
 }
 
 type Message = { readonly id?: RequestId; readonly method?: string; readonly params?: unknown; readonly result?: unknown; readonly error?: { readonly code?: number; readonly message?: string; readonly data?: unknown } }
-
-interface Handlers {
-  readonly notification: (method: string, params: unknown) => void
-  readonly request: (method: string, params: unknown, id: RequestId) => unknown
-  readonly closed: (error: Error) => void
-}
-
-interface Options {
-  readonly versioned: boolean
-  readonly stray?: (line: string) => void
-}
+interface Handlers { readonly notification: (method: string, params: unknown) => void; readonly request: (method: string, params: unknown, id: RequestId) => unknown; readonly closed: (error: Error) => void }
+interface Options { readonly versioned: boolean; readonly stray?: (line: string) => void }
 
 export class JsonRpc {
   private nextId = 1
   private readonly waiting = new Map<RequestId, { resolve(value: unknown): void; reject(error: Error): void }>()
   private ended?: Error
 
-  constructor(
-    private readonly transport: Transport,
-    private readonly handlers: Handlers,
-    private readonly options: Options,
-  ) {
+  constructor(private readonly transport: Transport, private readonly handlers: Handlers, private readonly options: Options) {
     void this.read()
   }
 
@@ -82,12 +63,7 @@ export class JsonRpc {
       for await (const line of this.transport.lines) {
         if (!line.trim()) continue
         let message: Message
-        try {
-          message = JSON.parse(line)
-        } catch {
-          this.options.stray?.(line)
-          continue
-        }
+        try { message = JSON.parse(line) } catch { this.options.stray?.(line); continue }
         this.take(message)
       }
       this.end(new Error("The agent's process ended."))
