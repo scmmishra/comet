@@ -315,10 +315,47 @@ pub struct ModelOption {
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct ContextCategory {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    pub tokens: f64,
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextTokenBreakdown {
+    pub input_tokens: f64,
+    #[serde(default)]
+    pub cached_input_tokens: Option<f64>,
+    #[serde(default)]
+    pub cache_write_tokens: Option<f64>,
+    pub output_tokens: f64,
+    #[serde(default)]
+    pub reasoning_tokens: Option<f64>,
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct ContextReading {
     pub percent: f64,
     pub tokens: f64,
     pub max_tokens: f64,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub categories: Vec<ContextCategory>,
+    #[serde(default)]
+    pub auto_compact_threshold: Option<f64>,
+    #[serde(default)]
+    pub auto_compact_enabled: Option<bool>,
+    #[serde(default)]
+    pub last: Option<ContextTokenBreakdown>,
+    #[serde(default)]
+    pub total: Option<ContextTokenBreakdown>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
