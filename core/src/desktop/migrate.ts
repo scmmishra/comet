@@ -1,49 +1,30 @@
-import { DEFAULT_AGENT, type AgentId, type ChangedFile, type ContextReading, type ImageAttachment, type PaneWidths, type PluginLayout, type TabInfo } from "@comet/protocol"
+import { DEFAULT_AGENT, type AgentId, type ChangedFile, type ContextReading, type ImageAttachment, type PluginLayout, type TabInfo } from "@comet/protocol"
 import { readFileSync } from "node:fs"
 import type { BlobRef } from "../engine/blobs"
 import type { LoopStore, StoredHandoff, StoredQueueMessage, StoredRewind } from "../engine/store"
 import { writeJsonFile } from "../platform/data-files"
-import { paneWidths, refAgent, refSession, type Handoff, type TabThread, type WaitingMessage } from "./state"
+import {
+  closedQueueOwner,
+  emptyWindowState,
+  instanceQueuePrefix,
+  isTab,
+  keyedQueueOwner,
+  paneWidths,
+  refAgent,
+  refSession,
+  tabQueueOwner,
+  withAgent,
+  type ClosedTab,
+  type Handoff,
+  type TabThread,
+  type WaitingMessage,
+  type WindowState,
+} from "./state"
 
-/** A closed tab as persisted in slim `window.json` (UI chrome + `threadId` pointer into `comet.db`). */
-export interface SlimClosedTab {
-  readonly tab: TabInfo
-  readonly index: number
-  readonly threadId?: string
-  readonly layout?: PluginLayout
-}
-
-/** Slim per-instance window chrome persisted in `window.json` (zero thread state). */
-export interface SlimWindowState {
-  readonly tabs: readonly TabInfo[]
-  readonly active?: string
-  /** Open `tabId` -> immutable Comet `threadId` in `comet.db`. Absent for blank unstarted tabs. */
-  readonly tabThreads: Readonly<Record<string, string>>
-  /** Most recent first. */
-  readonly recent: readonly string[]
-  /** Each tab's plugin layout. */
-  readonly layouts: Readonly<Record<string, PluginLayout>>
-  /** Tabs closed lately, newest last, for ⌘⇧T. */
-  readonly closed: readonly SlimClosedTab[]
-  /** Pane widths dragged by the user. */
-  readonly widths: PaneWidths
-}
-
-/** Per-instance prefix so `dev` (`COMET_INSTANCE=native`) and installed Comet tab queues never collide in shared `comet.db`. */
-export const instanceQueuePrefix = () => (process.env.COMET_INSTANCE ? `${process.env.COMET_INSTANCE}:` : "")
-
-export const tabQueueOwner = (tabId: string) => `tab:${instanceQueuePrefix()}${tabId}`
-export const closedQueueOwner = (tabId: string) => `closed:${instanceQueuePrefix()}${tabId}`
-export const keyedQueueOwner = (project: string, key: string) => `key:${project}\n${key}`
-
-export const emptySlimWindowState = (): SlimWindowState => ({
-  tabs: [],
-  tabThreads: {},
-  recent: [],
-  layouts: {},
-  closed: [],
-  widths: {},
-})
+export type SlimClosedTab = ClosedTab
+export type SlimWindowState = WindowState
+export const emptySlimWindowState = emptyWindowState
+export { closedQueueOwner, instanceQueuePrefix, keyedQueueOwner, tabQueueOwner }
 
 interface LegacyClosedTab {
   readonly tab?: unknown
@@ -59,6 +40,10 @@ interface SerializedLegacyMessage extends Omit<WaitingMessage, "images"> {
 }
 
 type LegacyTabThread = TabThread & {
+  readonly queue?: readonly WaitingMessage[]
+  readonly queueHeld?: boolean
+  readonly turnChanges?: Readonly<Record<string, readonly ChangedFile[]>>
+  readonly turnEnded?: Readonly<Record<string, number>>
   readonly baseline?: unknown
   readonly turnBaseline?: unknown
   readonly turnHead?: unknown
@@ -83,21 +68,7 @@ interface RawWindowFile {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
 
-const withAgent = (tab: TabInfo): TabInfo => (tab.agent ? tab : { ...tab, agent: DEFAULT_AGENT })
-
-function isTab(value: unknown): value is TabInfo {
-  const tab = value as Partial<TabInfo> | null
-  return (
-    typeof tab?.id === "string" &&
-    typeof tab.title === "string" &&
-    typeof tab.project === "string" &&
-    Array.isArray(tab.terminals) &&
-    typeof tab.model === "string" &&
-    typeof tab.permissionMode === "string"
-  )
-}
-
-function upgradeLegacyThread(raw: LegacyTabThread): TabThread {
+function upgradeLegacyThread(raw: LegacyTabThread): LegacyTabThread {
   const { baseline: _b, turnBaseline: _tb, turnHead: _th, turnStart: _ts, threadStart, ...rest } = raw
   return { ...rest, ...(typeof threadStart === "string" ? { threadStart } : {}) }
 }
@@ -125,7 +96,7 @@ function hydrateLegacyQueue(rawQueue: readonly WaitingMessage[] | undefined, loo
   return out
 }
 
-function hasThreadState(thread: TabThread, queue: readonly StoredQueueMessage[]): boolean {
+function hasThreadState(thread: LegacyTabThread, queue: readonly StoredQueueMessage[]): boolean {
   return Boolean(
     thread.sessionId ||
       thread.agent ||
@@ -143,9 +114,9 @@ function hasThreadState(thread: TabThread, queue: readonly StoredQueueMessage[])
   )
 }
 
-function parseLegacyKeys(raw: unknown): Record<string, TabThread> {
+function parseLegacyKeys(raw: unknown): Record<string, LegacyTabThread> {
   if (!isRecord(raw)) return {}
-  const out: Record<string, TabThread> = {}
+  const out: Record<string, LegacyTabThread> = {}
   for (const [id, sessionId] of Object.entries(raw)) {
     const sep = id.indexOf("\n")
     if (sep <= 0 || typeof sessionId !== "string" || !sessionId) continue
@@ -237,7 +208,7 @@ export function loadAndMigrateWindowState(
   const ensureRefThread = (ref: string, fallbackProject = ""): string | undefined => {
     const parsed = parseRef(ref)
     if (!parsed) return loopStore.getThreadById(ref)?.id
-    return loopStore.ensureByNative(parsed.agent, parsed.sessionId, fallbackProject)
+    return loopStore.ensureByNative(parsed.agent, parsed.sessionId, fallbackProject, { updatedAt: 0 })
   }
 
   const resolveHandoff = (handoff: Handoff | undefined, fallbackProject: string): StoredHandoff | undefined => {
@@ -266,12 +237,13 @@ export function loadAndMigrateWindowState(
     const effectiveDriver = thread.agent ?? (thread.sessionId ? fallbackAgent : undefined)
     let id: string
     if (thread.sessionId && effectiveDriver) {
-      id = loopStore.ensureByNative(effectiveDriver, thread.sessionId, fallbackProject)
+      id = loopStore.ensureByNative(effectiveDriver, thread.sessionId, fallbackProject, { updatedAt: 0 })
     } else if (existingId && loopStore.getThreadById(existingId)) {
       id = existingId
     } else {
       id = loopStore.createThread({
         project: fallbackProject,
+        updatedAt: 0,
         ...(thread.agent ? { driver: thread.agent } : {}),
         ...(thread.sessionId ? { nativeSessionId: thread.sessionId } : {}),
         ...(thread.key ? { pluginKey: thread.key } : {}),
@@ -297,6 +269,7 @@ export function loadAndMigrateWindowState(
       ...(thread.turnFrom ? { turnFrom: thread.turnFrom } : {}),
       ...(thread.turnTo ? { turnTo: thread.turnTo } : {}),
       ...(context ? { context } : {}),
+      updatedAt: existing?.updatedAt ?? 0,
     })
 
     if (isRecord(thread.turnChanges)) {
@@ -320,7 +293,7 @@ export function loadAndMigrateWindowState(
       for (const [ref, dir] of Object.entries(raw.moved)) {
         if (typeof dir !== "string" || !dir) continue
         const id = ensureRefThread(ref, dir)
-        if (id) loopStore.updateThreadById(id, { project: dir })
+        if (id) loopStore.updateThreadById(id, { project: dir, updatedAt: loopStore.getThreadById(id)?.updatedAt ?? 0 })
       }
     }
 
@@ -330,7 +303,7 @@ export function loadAndMigrateWindowState(
         if (typeof parentRef !== "string" || !parentRef) continue
         const parentId = ensureRefThread(parentRef)
         const childId = ensureRefThread(childRef)
-        if (childId && parentId) loopStore.updateThreadById(childId, { forkedFrom: parentId })
+        if (childId && parentId) loopStore.updateThreadById(childId, { forkedFrom: parentId, updatedAt: loopStore.getThreadById(childId)?.updatedAt ?? 0 })
       }
     }
 
@@ -340,7 +313,7 @@ export function loadAndMigrateWindowState(
         if (!isRecord(rawHandoff) || typeof rawHandoff.from !== "string") continue
         const targetId = ensureRefThread(targetRef)
         const resolved = resolveHandoff(rawHandoff as unknown as Handoff, "")
-        if (targetId && resolved) loopStore.updateThreadById(targetId, { handoff: resolved })
+        if (targetId && resolved) loopStore.updateThreadById(targetId, { handoff: resolved, updatedAt: loopStore.getThreadById(targetId)?.updatedAt ?? 0 })
       }
     }
 

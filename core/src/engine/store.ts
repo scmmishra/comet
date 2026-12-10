@@ -352,6 +352,10 @@ export class LoopStore implements ThreadMirror {
     if (this.closed) throw new Error("LoopStore is closed.")
   }
 
+  get isClosed(): boolean {
+    return this.closed
+  }
+
   private resolveThreadId(driver: AgentId, idOrNative: string): string {
     return this.resolveThread(driver, idOrNative)?.id ?? threadKey(driver, idOrNative)
   }
@@ -485,7 +489,20 @@ export class LoopStore implements ThreadMirror {
     if ("turnTo" in patch) set("turn_to_sha", patch.turnTo ?? null)
     if ("context" in patch) set("context_json", patch.context ? JSON.stringify(patch.context) : null)
     if ("replayReason" in patch) set("replay_reason", patch.replayReason ?? null)
-    set("updated_at", patch.updatedAt ?? Date.now())
+    if (patch.updatedAt !== undefined) {
+      set("updated_at", patch.updatedAt)
+    } else if (
+      "project" in patch ||
+      "title" in patch ||
+      "nativeSessionId" in patch ||
+      "movedAtMsgId" in patch ||
+      "replayReason" in patch ||
+      "forkedFrom" in patch ||
+      "handoff" in patch
+    ) {
+      set("updated_at", Date.now())
+    }
+    if (!sets.length) return
     params.push(threadId)
     this.db.query(`UPDATE threads SET ${sets.join(", ")} WHERE id = ? AND deleted = 0`).run(...params)
   }
@@ -867,62 +884,6 @@ export class LoopStore implements ThreadMirror {
   setReplayReason(driver: AgentId, sessionId: string, reason: ReplayReason | undefined) {
     if (this.closed) return
     this.db.query("UPDATE threads SET replay_reason = ?, updated_at = ? WHERE id = ?").run(reason ?? null, Date.now(), this.resolveThreadId(driver, sessionId))
-  }
-
-  /** Atomically promotes a pending fork or rewound replay thread to a newly bound native session ID. */
-  rekeyThread(driver: AgentId, oldSessionId: string, newSessionId: string, project: string) {
-    if (this.closed) return
-    this.db.transaction(() => this.moveKey(driver, oldSessionId, newSessionId, project))()
-  }
-
-  private moveKey(driver: AgentId, oldSessionId: string, newSessionId: string, project: string) {
-    const now = Date.now()
-    const oldKey = threadKey(driver, oldSessionId)
-    const newKey = threadKey(driver, newSessionId)
-    if (oldSessionId === newSessionId) {
-      this.ensureThread(driver, newSessionId, project)
-      this.db.query("UPDATE threads SET replay_reason = NULL, updated_at = ? WHERE id = ?").run(now, newKey)
-      return
-    }
-    const oldRow = this.db.query<ThreadRow, [string]>("SELECT * FROM threads WHERE id = ? AND deleted = 0").get(oldKey)
-    if (!oldRow) {
-      this.ensureThread(driver, newSessionId, project)
-      return
-    }
-    // Remove any deleted tombstone at `newKey` before inserting the re-keyed row.
-    this.db.query("DELETE FROM threads WHERE id = ?").run(newKey)
-    this.db
-      .query(
-        `INSERT INTO threads (id, project, origin_project, driver, native_session_id, title, branch, forked_from, handoff_from, moved_at_msg_id, thread_start_sha, turn_from_sha, turn_to_sha, context_json, replay_reason, updated_at, deleted)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0)`,
-      )
-      .run(
-        newKey,
-        oldRow.project || project,
-        oldRow.origin_project || project,
-        driver,
-        newSessionId,
-        oldRow.title,
-        oldRow.branch,
-        oldRow.forked_from,
-        oldRow.handoff_from,
-        oldRow.moved_at_msg_id,
-        oldRow.thread_start_sha,
-        oldRow.turn_from_sha,
-        oldRow.turn_to_sha,
-        oldRow.context_json,
-        Math.max(oldRow.updated_at, now),
-      )
-    const itemRows = this.db.query<{ id: string }, [string]>("SELECT id FROM items WHERE thread_id = ?").all(oldKey)
-    this.db.query("UPDATE items SET thread_id = ? WHERE thread_id = ?").run(newKey, oldKey)
-    this.db.query("UPDATE turn_changes SET thread_id = ? WHERE thread_id = ?").run(newKey, oldKey)
-    this.db.query("UPDATE turn_checkpoints SET thread_id = ? WHERE thread_id = ?").run(newKey, oldKey)
-    for (const row of itemRows) {
-      this.db.query("UPDATE blob_refs SET owner_id = ? WHERE owner_id = ?").run(`item:${newKey}:${row.id}`, `item:${oldKey}:${row.id}`)
-    }
-    this.db.query("UPDATE threads SET forked_from = ? WHERE forked_from = ?").run(newKey, oldKey)
-    this.db.query("UPDATE threads SET handoff_from = ? WHERE handoff_from = ?").run(newKey, oldKey)
-    this.db.query("DELETE FROM threads WHERE id = ?").run(oldKey)
   }
 
   renameThread(driver: AgentId, sessionId: string, title: string, project?: string) {
@@ -1312,9 +1273,8 @@ export class LoopStore implements ThreadMirror {
   /** Creates a `SessionMirror` for `SessionRunner` that buffers pre-bind events and text/thought deltas without per-token SQLite writes. */
   recorder(driver: AgentId, dir: string, options: DriverSessionConfig): SessionMirror | undefined {
     if (options.ephemeral) return undefined
-    let fixedThreadId = options.threadId
+    const fixedThreadId = options.threadId
     let sessionId = options.resume
-    let pendingRekeyFrom = options.replayFrom
     let project = dir
     let lost = false
     const buffered: ThreadEvent[] = []
@@ -1400,7 +1360,7 @@ export class LoopStore implements ThreadMirror {
     return {
       take: (event) => {
         if (this.closed || lost) return
-        if (!fixedThreadId && !sessionId) {
+        if (!sessionId) {
           buffered.push(event)
           return
         }
@@ -1410,16 +1370,17 @@ export class LoopStore implements ThreadMirror {
         if (this.closed) return
         lost = false
         const firstBind = sessionId !== id
-        const rekeyFrom = pendingRekeyFrom
-        pendingRekeyFrom = undefined
         sessionId = id
         this.db.transaction(() => {
           if (fixedThreadId) {
             this.bindNativeSession(fixedThreadId, driver, id, project)
-            if (firstBind) flushStreaming()
+            if (buffered.length) {
+              for (const event of buffered.splice(0)) applyEvent(event)
+            } else if (firstBind) {
+              flushStreaming()
+            }
             return
           }
-          if (rekeyFrom) this.moveKey(driver, rekeyFrom, id, project)
           this.ensureThread(driver, id, project)
           if (buffered.length) {
             for (const event of buffered.splice(0)) applyEvent(event)
@@ -1431,7 +1392,6 @@ export class LoopStore implements ThreadMirror {
       lost: () => {
         lost = true
         sessionId = undefined
-        pendingRekeyFrom = undefined
         buffered.length = 0
         streaming.clear()
         streamingThoughts.clear()

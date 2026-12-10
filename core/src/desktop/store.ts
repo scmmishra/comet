@@ -1,35 +1,60 @@
 import type { AgentId, CoreMessage, PermissionMode, PluginLayout, TabInfo } from "@comet/protocol"
-import { BlobStore } from "../engine/blobs"
-import type { Send } from "../platform/handlers"
-import { isProjectFolder, requireProjectFolder } from "../engine/project/project-path"
+import { LoopStore, type MirroredThreadMeta, type UpdateThreadPatch } from "../engine/store"
 import { checkoutRoot, mainCheckout, samePath } from "../engine/git/worktrees"
-import { keyedId, keyedProject, loadWindowState, saveWindowState, saveWindowStateAsync, threadRef, windowStatePath, type Handoff, type TabThread, type WindowState } from "./state"
+import { isProjectFolder, requireProjectFolder } from "../engine/project/project-path"
+import type { Send } from "../platform/handlers"
+import { loadAndMigrateWindowState } from "./migrate"
+import { saveWindowState, saveWindowStateAsync, tabQueueOwner, windowStatePath, type Handoff, type TabThread, type WindowState } from "./state"
 
 /** Enough recent folders to pick from. */
 const MAX_RECENT = 20
-/** Coalesces rapid in-turn window state updates (such as mid-turn context ticks) into one async write. */
+/** Coalesces rapid window-chrome updates into one async write. */
 export const SAVE_DEBOUNCE_MS = 100
 
 export interface StoreHooks {
   readonly broadcast: Send
-  readonly blobs?: BlobStore
+  readonly loopStore?: LoopStore
   /** The tabs, the one in front or a tab's folder changed, so what is on screen may have. */
   readonly tabsChanged: () => void
   /** A tab moved to another thread. `threadKey` is the full key of a plugin's thread, or undefined for the tab's own. */
   readonly threadShown: (tabId: string, threadKey: string | undefined) => void
 }
 
+/** Public session identifier exposed on Wire Protocol v2 (`nativeSessionId`, or Comet `threadId` while a mirror fork/rewind awaits turn 1). */
+export const publicSessionId = (row: Pick<MirroredThreadMeta, "id" | "nativeSessionId" | "replayReason">): string | undefined =>
+  row.nativeSessionId ?? (row.replayReason ? row.id : undefined)
+
+/** Projects a `LoopStore` thread row into the in-memory `TabThread` view. */
+export function rowToTabThread(row: MirroredThreadMeta | undefined): TabThread {
+  if (!row) return {}
+  const sessionId = publicSessionId(row)
+  return {
+    id: row.id,
+    ...(sessionId ? { sessionId } : {}),
+    ...(row.driver ? { agent: row.driver } : {}),
+    ...(row.threadStartSha ? { threadStart: row.threadStartSha } : {}),
+    ...(row.turnFromSha ? { turnFrom: row.turnFromSha } : {}),
+    ...(row.turnToSha ? { turnTo: row.turnToSha } : {}),
+    ...(row.context ? { context: row.context } : {}),
+    ...(row.branch ? { branch: row.branch } : {}),
+    ...(row.pluginKey ? { key: row.pluginKey } : {}),
+    ...(row.rewind ? { rewind: row.rewind } : {}),
+    ...(row.movedAtMsgId ? { movedAt: row.movedAtMsgId } : {}),
+    ...(row.handoff ? { handoff: row.handoff } : {}),
+  }
+}
+
 /**
- * The window as it is saved: its tabs, each tab's thread and layout, and the recent folders. State writes
- * are coalesced and flushed asynchronously so rapid turn events never stall the event loop; `flush()` writes
- * pending changes synchronously on shutdown. A change of a thread, a tab's folder or the recent folders is
- * also told to the app. The app owns the tabs, except the folder each is in.
+ * The window chrome persisted in `window.json` (tabs, active tab, `tabThreads` pointers, layouts,
+ * closed tabs, recent folders, pane widths) backed by `LoopStore` (`comet.db`) as the single source
+ * of truth for all thread state. Chrome writes are coalesced and flushed asynchronously; `flush()`
+ * writes pending chrome synchronously on shutdown.
  */
 export class Store {
   /** What tells each tab's thread from the one before it. It changes when another thread takes the tab. */
   private readonly shown = new Map<string, symbol>()
   private readonly path = windowStatePath()
-  private readonly blobs: BlobStore
+  readonly loopStore: LoopStore
   private state: WindowState
   private saveTimer?: ReturnType<typeof setTimeout>
   private dirty = false
@@ -37,8 +62,8 @@ export class Store {
   private generation = 0
 
   constructor(private readonly hooks: StoreHooks) {
-    this.blobs = hooks.blobs ?? new BlobStore()
-    this.state = loadWindowState(this.path, this.blobs)
+    this.loopStore = hooks.loopStore ?? new LoopStore(":memory:")
+    this.state = loadAndMigrateWindowState(this.path, this.loopStore).state
   }
 
   get saved(): WindowState {
@@ -56,7 +81,7 @@ export class Store {
     this.hooks.tabsChanged()
   }
 
-  /** Cancels any pending debounce timer and writes pending window state synchronously. */
+  /** Cancels any pending debounce timer and writes pending window chrome synchronously. */
   flush() {
     if (this.saveTimer) {
       clearTimeout(this.saveTimer)
@@ -65,7 +90,7 @@ export class Store {
     this.generation++
     if (!this.dirty && !this.saving) return
     this.dirty = false
-    saveWindowState(this.path, this.state, this.blobs)
+    saveWindowState(this.path, this.state)
   }
 
   private scheduleSave() {
@@ -84,7 +109,7 @@ export class Store {
         const snapshot = this.state
         const gen = this.generation
         try {
-          await saveWindowStateAsync(this.path, snapshot, this.blobs)
+          await saveWindowStateAsync(this.path, snapshot)
         } catch {
           // Next update or shutdown flush will persist the latest state.
         }
@@ -154,18 +179,42 @@ export class Store {
     this.update({ layouts: { ...this.state.layouts, [tabId]: layout } })
   }
 
+  /** Immutable Comet thread ID bound to `tabId`, or undefined for a blank tab. */
+  threadIdOf(tabId: string): string | undefined {
+    const id = this.state.tabThreads[tabId]
+    if (!id) return undefined
+    return this.loopStore.getThreadById(id) ? id : undefined
+  }
+
+  /** Ensures `tabId` has a row in `LoopStore` and a pointer in `tabThreads`, returning its immutable `threadId`. */
+  ensureThreadId(tabId: string): string {
+    const existing = this.threadIdOf(tabId)
+    if (existing) return existing
+    const tab = this.tab(tabId)
+    const id = this.loopStore.createThread({ project: tab.project })
+    this.update({ tabThreads: { ...this.state.tabThreads, [tabId]: id } })
+    return id
+  }
+
+  /** In-memory thread view for `tabId`, read directly from `LoopStore`. */
   thread(tabId: string): TabThread {
-    return this.state.threads[tabId] ?? {}
+    const id = this.state.tabThreads[tabId]
+    return id ? rowToTabThread(this.loopStore.getThreadById(id)) : {}
+  }
+
+  /** Raw `LoopStore` row for `tabId`, if bound. */
+  threadRow(tabId: string): MirroredThreadMeta | undefined {
+    const id = this.state.tabThreads[tabId]
+    return id ? this.loopStore.getThreadById(id) : undefined
   }
 
   agentOf(tabId: string): AgentId {
     return this.thread(tabId).agent ?? this.tab(tabId).agent
   }
 
-  /** What a tab's thread continues, when it was handed from another agent: the handoff its session took, else the one that waits for its first turn. */
+  /** What a tab's thread continues, when it was handed from another agent. */
   handoffOf(tabId: string): Handoff | undefined {
-    const { sessionId, handoff } = this.thread(tabId)
-    return sessionId ? this.state.handoffs[threadRef(this.agentOf(tabId), sessionId)] : handoff
+    return this.thread(tabId).handoff
   }
 
   /** The full key of the plugin thread a tab shows, or undefined while it shows its own thread. */
@@ -180,27 +229,29 @@ export class Store {
     return () => !!this.findTab(tabId) && this.shown.get(tabId) === shown
   }
 
-  /**
-   * The thread for a plugin's key that is away from every tab. Else a new one on the session, the agent and the handoff of the
-   * tab that shows the key, with none of that tab's queue, so a message waits in one tab only. Undefined for a key no thread has.
-   */
-  keyedThread(project: string, key: string): TabThread | undefined {
-    const { keyed, tabs } = this.state
-    const away = keyed[keyedId(project, key)]
-    if (away) return away
-    const tab = tabs.find((found) => found.project === project && this.threadKeyOf(found.id) === key)
-    if (!tab) return undefined
-    const { sessionId, agent, handoff } = this.thread(tab.id)
-    return { key, sessionId, agent, handoff }
+  /** Finds an open tab in `project` currently displaying plugin key `key`. */
+  findTabShowingKey(project: string, key: string): TabInfo | undefined {
+    return this.state.tabs.find((found) => found.project === project && this.threadKeyOf(found.id) === key)
   }
 
-  /** Every thread the window keeps, with the folder it works in: each tab's, by the tab's id, then those of closed tabs and of plugins' keys that no tab shows. */
-  allThreads(): { readonly project: string; readonly tabId?: string; readonly thread: TabThread }[] {
-    const { tabs, closed, keyed } = this.state
+  /** Every thread the window tracks: open tabs, closed tabs, and parked plugin keys. */
+  allThreads(): { readonly project: string; readonly tabId?: string; readonly threadId?: string; readonly thread: TabThread }[] {
+    const { tabs, closed } = this.state
     return [
-      ...tabs.map((tab) => ({ project: tab.project, tabId: tab.id, thread: this.thread(tab.id) })),
-      ...closed.map(({ tab, thread }) => ({ project: tab.project, thread: thread ?? {} })),
-      ...Object.entries(keyed).map(([id, thread]) => ({ project: keyedProject(id), thread })),
+      ...tabs.map((tab) => {
+        const threadId = this.threadIdOf(tab.id)
+        return { project: tab.project, tabId: tab.id, threadId, thread: this.thread(tab.id) }
+      }),
+      ...closed.map(({ tab, threadId }) => ({
+        project: tab.project,
+        threadId,
+        thread: threadId ? rowToTabThread(this.loopStore.getThreadById(threadId)) : {},
+      })),
+      ...this.loopStore.listKeyedThreads().map(({ project, thread }) => ({
+        project,
+        threadId: thread.id,
+        thread: rowToTabThread(thread),
+      })),
     ]
   }
 
@@ -210,76 +261,110 @@ export class Store {
     return this.allThreads().filter((kept) => samePath(checkoutRoot(kept.project) ?? kept.project, root))
   }
 
-  /** Changes the thread a tab shows. */
-  updateThread(tabId: string, change: Partial<TabThread>) {
-    this.writeThread(tabId, { ...this.thread(tabId), ...change })
-  }
-
-  /** Remaps saved window references when a pending fork or rewound replay thread binds to a new native session ID. */
-  rekeyThread(agent: AgentId, oldSessionId: string, newSessionId: string) {
-    if (oldSessionId === newSessionId) return
-    const oldRef = threadRef(agent, oldSessionId)
-    const newRef = threadRef(agent, newSessionId)
-    const remapRef = (ref: string) => (ref === oldRef ? newRef : ref)
-    const remapRecord = (record: Readonly<Record<string, string>>) =>
-      Object.fromEntries(Object.entries(record).map(([key, value]) => [remapRef(key), remapRef(value)]))
-    const remapHandoffs = (handoffs: Readonly<Record<string, Handoff>>) =>
-      Object.fromEntries(
-        Object.entries(handoffs).map(([key, value]) => [remapRef(key), value.from === oldRef ? { ...value, from: newRef } : value]),
-      )
-    const changedTabs: string[] = []
-    const remapThread = (thread: TabThread, fallbackAgent?: AgentId, openTabId?: string): TabThread => {
-      const owns = thread.sessionId === oldSessionId && (thread.agent ?? fallbackAgent) === agent
-      if (owns && openTabId) changedTabs.push(openTabId)
-      const handoff = thread.handoff?.from === oldRef ? { ...thread.handoff, from: newRef } : thread.handoff
-      if (!owns && handoff === thread.handoff) return thread
-      return { ...thread, ...(owns ? { sessionId: newSessionId } : {}), ...(handoff ? { handoff } : {}) }
-    }
-    const tabAgent = new Map(this.state.tabs.map((tab) => [tab.id, tab.agent] as const))
-    this.update({
-      forks: remapRecord(this.state.forks),
-      handoffs: remapHandoffs(this.state.handoffs),
-      moved: remapRecord(this.state.moved),
-      threads: Object.fromEntries(
-        Object.entries(this.state.threads).map(([id, thread]) => {
-          const fallback = tabAgent.get(id)
-          return [id, remapThread(thread, fallback, fallback ? id : undefined)]
-        }),
-      ),
-      keyed: Object.fromEntries(Object.entries(this.state.keyed).map(([id, thread]) => [id, remapThread(thread)])),
-      closed: this.state.closed.map((entry) => (entry.thread ? { ...entry, thread: remapThread(entry.thread, entry.tab.agent) } : entry)),
-    })
-    for (const tabId of changedTabs) {
-      this.hooks.broadcast({ type: "thread.session", tabId, sessionId: newSessionId, agent })
-    }
-  }
-
-  /** Shows another thread in a tab. */
-  setThread(tabId: string, thread: TabThread) {
-    this.shown.set(tabId, Symbol())
-    this.writeThread(tabId, thread)
-  }
-
-  /** A tab may close while what changes its thread is read. Its thread went with it. */
-  private writeThread(tabId: string, thread: TabThread) {
-    if (!this.findTab(tabId)) return
+  /** Updates mutable metadata on a tab's thread directly in `LoopStore` without rewriting `window.json` once bound. */
+  updateThread(tabId: string, change: Partial<Omit<TabThread, "id">>) {
+    if (!this.findTab(tabId) || this.loopStore.isClosed) return
     const before = this.thread(tabId)
-    this.update({ threads: { ...this.state.threads, [tabId]: thread } })
-    for (const message of threadNews(tabId, before, thread)) this.hooks.broadcast(message)
-    if (thread.key !== before.key) this.hooks.threadShown(tabId, thread.key)
+    const id = this.ensureThreadId(tabId)
+    const patch = toUpdatePatch(change)
+    this.loopStore.updateThreadById(id, patch)
+    const after = this.thread(tabId)
+    for (const message of threadNews(tabId, before, after)) this.hooks.broadcast(message)
+    if (after.key !== before.key) this.hooks.threadShown(tabId, after.key)
+  }
+
+  /** Binds a native harness session ID onto `threadId` in place and broadcasts any `thread.session` update for open tabs showing it. */
+  bindNativeSession(
+    threadId: string,
+    driver: AgentId,
+    nativeSessionId: string,
+    project: string,
+    extra?: UpdateThreadPatch,
+    forceBroadcast = false,
+  ) {
+    if (this.loopStore.isClosed) return
+    const openTabs = this.state.tabs.filter((tab) => this.state.tabThreads[tab.id] === threadId)
+    const beforeByTab = new Map(openTabs.map((tab) => [tab.id, this.thread(tab.id)] as const))
+    this.loopStore.bindNativeSession(threadId, driver, nativeSessionId, project)
+    if (extra) this.loopStore.updateThreadById(threadId, extra)
+    for (const tab of openTabs) {
+      const before = beforeByTab.get(tab.id)!
+      const after = this.thread(tab.id)
+      const news = threadNews(tab.id, before, after)
+      if (forceBroadcast && !news.some((message) => message.type === "thread.session")) {
+        news.push({ type: "thread.session", tabId: tab.id, sessionId: nativeSessionId, agent: driver })
+      }
+      for (const message of news) this.hooks.broadcast(message)
+    }
+  }
+
+  /** Switches a tab to show a different `LoopStore` thread (or `undefined` for a blank tab). */
+  bindThread(tabId: string, threadId: string | undefined) {
+    if (!this.findTab(tabId)) return
+    this.shown.set(tabId, Symbol())
+    const before = this.thread(tabId)
+    const nextTabThreads = { ...this.state.tabThreads }
+    if (threadId) nextTabThreads[tabId] = threadId
+    else delete nextTabThreads[tabId]
+    this.update({ tabThreads: nextTabThreads })
+    const after = this.thread(tabId)
+    for (const message of threadNews(tabId, before, after)) this.hooks.broadcast(message)
+    if (after.key !== before.key) this.hooks.threadShown(tabId, after.key)
+  }
+
+  /** Broadcasts the tab's current queue snapshot from `LoopStore`. */
+  broadcastQueue(tabId: string) {
+    const { messages, held } = this.loopStore.getQueue(tabQueueOwner(tabId))
+    this.hooks.broadcast({
+      type: "queue",
+      tabId,
+      messages: messages.map(({ newWorktree: _, ...message }) => message),
+      held,
+    })
   }
 
   /** What a client that knows nothing of a tab's thread hears of it. */
   threadFacts(tabId: string): CoreMessage[] {
-    return threadNews(tabId, {}, this.thread(tabId))
+    const news = threadNews(tabId, {}, this.thread(tabId))
+    const { messages, held } = this.loopStore.getQueue(tabQueueOwner(tabId))
+    if (messages.length || held) {
+      news.push({
+        type: "queue",
+        tabId,
+        messages: messages.map(({ newWorktree: _, ...message }) => message),
+        held,
+      })
+    }
+    return news
   }
 }
 
-/** What the app hears when a tab's thread changes: its branch, its queue, and the session it runs in. */
+function toUpdatePatch(change: Partial<Omit<TabThread, "id">>): UpdateThreadPatch {
+  return {
+    ...("sessionId" in change ? { nativeSessionId: change.sessionId ?? null } : {}),
+    ...("agent" in change ? { driver: change.agent ?? null } : {}),
+    ...("threadStart" in change ? { threadStart: change.threadStart ?? null } : {}),
+    ...("turnFrom" in change ? { turnFrom: change.turnFrom ?? null } : {}),
+    ...("turnTo" in change ? { turnTo: change.turnTo ?? null } : {}),
+    ...("context" in change ? { context: change.context ?? null } : {}),
+    ...("branch" in change ? { branch: change.branch ?? null } : {}),
+    ...("key" in change ? { pluginKey: change.key ?? null } : {}),
+    ...("rewind" in change ? { rewind: change.rewind ?? null } : {}),
+    ...("movedAt" in change ? { movedAtMsgId: change.movedAt ?? null } : {}),
+    ...("handoff" in change ? { handoff: change.handoff ?? null } : {}),
+  }
+}
+
+/** What the app hears when a tab's thread metadata changes: its branch and the session it runs in. */
 function threadNews(tabId: string, before: TabThread, thread: TabThread): CoreMessage[] {
   const news: CoreMessage[] = []
   if (thread.branch !== before.branch) news.push({ type: "thread.branch", tabId, ...(thread.branch ? { branch: thread.branch } : {}) })
-  if (thread.queue !== before.queue || !!thread.queueHeld !== !!before.queueHeld) news.push({ type: "queue", tabId, messages: (thread.queue ?? []).map(({ newWorktree: _, ...message }) => message), held: !!thread.queueHeld })
-  if (thread.sessionId !== before.sessionId || thread.agent !== before.agent) news.push({ type: "thread.session", tabId, ...(thread.sessionId ? { sessionId: thread.sessionId, ...(thread.agent ? { agent: thread.agent } : {}) } : {}) })
+  if (thread.sessionId !== before.sessionId || thread.agent !== before.agent) {
+    news.push({
+      type: "thread.session",
+      tabId,
+      ...(thread.sessionId ? { sessionId: thread.sessionId, ...(thread.agent ? { agent: thread.agent } : {}) } : {}),
+    })
+  }
   return news
 }

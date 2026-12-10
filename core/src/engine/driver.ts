@@ -88,8 +88,6 @@ export interface DriverSessionConfig {
   readonly threadId?: string
   /** A session to continue, from an earlier run of Comet. */
   readonly resume?: string
-  /** Existing mirrored thread ID whose history this fresh native session continues after mirror-backed rewind/fork. Stripped by `SessionRunner`. */
-  readonly replayFrom?: string
   /**
    * Where a rewound thread resumes, as `threads.rewind` named it. The driver drops what follows
    * once the next turn runs, and `onResumedAt` says when that turn has ended.

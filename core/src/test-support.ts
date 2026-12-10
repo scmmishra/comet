@@ -23,10 +23,15 @@ export async function until(check: () => boolean, ms = 4500) {
   }
 }
 
+const tempDirs: string[] = []
+afterAll(() => {
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
 /** A temporary folder, removed after the file's tests. */
 export function tempFolder(prefix: string) {
   const dir = mkdtempSync(join(tmpdir(), `comet-${prefix}-`))
-  afterAll(() => rmSync(dir, { recursive: true, force: true }))
+  tempDirs.push(dir)
   return dir
 }
 

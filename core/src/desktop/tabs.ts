@@ -1,9 +1,11 @@
 import type { ProjectPart, RunSettings, TabInfo } from "@comet/protocol"
+import type { LoopStore } from "../engine/store"
 import type { Handlers, Send } from "../platform/handlers"
 import { isProjectFolder, notAFolder } from "../engine/project/project-path"
 import { isInside, removeWorktree, requireRemovable, worktreeLosses } from "../engine/git/worktrees"
+import type { Queue } from "./queue"
 import type { Sessions } from "./sessions"
-import { keyedId, paneWidths, type ClosedTab } from "./state"
+import { paneWidths, type ClosedTab } from "./state"
 import type { Store } from "./store"
 import type { WindowTerminals } from "./terminals"
 import type { Transcripts } from "./transcripts"
@@ -51,6 +53,8 @@ export class Tabs {
     private readonly transcripts: Transcripts,
     private readonly terminals: WindowTerminals,
     private readonly hooks: TabHooks,
+    private readonly loopStore: LoopStore,
+    private readonly queue: Queue,
     private readonly staleSpace = new Set<string>(),
   ) {}
 
@@ -154,23 +158,59 @@ export class Tabs {
     const tabs = placed.filter((tab) => !refused.includes(tab))
     const active = refused.some((tab) => tab.id === front) ? saved.active : front
     const now = new Set(tabs.map((tab) => tab.id))
-    const closing = saved.tabs.flatMap((tab, index): ClosedTab[] => (now.has(tab.id) ? [] : [{ tab, index, thread: saved.threads[tab.id], layout: saved.layouts[tab.id] }]))
+    const closing = saved.tabs.flatMap((tab, index): ClosedTab[] =>
+      now.has(tab.id)
+        ? []
+        : [
+            {
+              tab,
+              index,
+              ...(saved.tabThreads[tab.id] ? { threadId: saved.tabThreads[tab.id] } : {}),
+              ...(saved.layouts[tab.id] ? { layout: saved.layouts[tab.id] } : {}),
+            },
+          ],
+    )
     const back = saved.closed.filter(({ tab }) => now.has(tab.id) && !before.has(tab.id))
     const listedOf = <T>(byTab: Readonly<Record<string, T>>) => Object.fromEntries(Object.entries(byTab).filter(([id]) => now.has(id)))
-    const threads = listedOf(saved.threads)
+    const tabThreads = listedOf(saved.tabThreads)
     const layouts = listedOf(saved.layouts)
-    // A plugin thread outlives its tab under its key, so opening the key again resumes it. A tab that comes back shows it again.
-    const keyed = { ...saved.keyed }
-    for (const { tab, thread } of closing) if (thread?.key) keyed[keyedId(tab.project, thread.key)] = thread
-    for (const { tab, thread, layout } of back) {
-      // Another tab may have run a plugin's thread on since this one closed.
-      const newest = thread?.key ? (this.store.keyedThread(tab.project, thread.key) ?? thread) : thread
-      if (newest) threads[tab.id] = newest
-      if (layout) layouts[tab.id] = layout
-      if (thread?.key) delete keyed[keyedId(tab.project, thread.key)]
+
+    // A plugin thread outlives its tab under its key in LoopStore, so opening the key again resumes it.
+    for (const { tab, threadId } of closing) {
+      const row = threadId ? this.loopStore.getThreadById(threadId) : undefined
+      if (row?.pluginKey) {
+        this.loopStore.setKeyedThread(tab.project, row.pluginKey, row.id)
+        this.queue.moveToKey(tab.id, tab.project, row.pluginKey, true)
+      } else {
+        this.queue.moveToClosed(tab.id)
+      }
     }
-    const closed = [...saved.closed.filter((found) => !back.includes(found)), ...closing].slice(-CLOSED_TABS)
-    this.store.update({ tabs, active, threads, layouts, closed, keyed })
+
+    for (const { tab, threadId, layout } of back) {
+      const oldRow = threadId ? this.loopStore.getThreadById(threadId) : undefined
+      if (oldRow?.pluginKey) {
+        // Another tab may have run a plugin's thread on since this one closed.
+        const parked = this.loopStore.takeKeyedThread(tab.project, oldRow.pluginKey)
+        if (parked) {
+          tabThreads[tab.id] = parked.id
+          this.queue.restoreFromKey(tab.project, oldRow.pluginKey, tab.id)
+        } else {
+          const shownElsewhere = tabs.find((other) => other.id !== tab.id && other.project === tab.project && tabThreads[other.id] && this.loopStore.getThreadById(tabThreads[other.id]!)?.pluginKey === oldRow.pluginKey)
+          tabThreads[tab.id] = (shownElsewhere && tabThreads[shownElsewhere.id]) ?? oldRow.id
+        }
+      } else {
+        if (threadId) tabThreads[tab.id] = threadId
+        this.queue.restoreFromClosed(tab.id)
+      }
+      if (layout) layouts[tab.id] = layout
+    }
+
+    const allClosed = [...saved.closed.filter((found) => !back.includes(found)), ...closing]
+    const evicted = allClosed.length > CLOSED_TABS ? allClosed.slice(0, allClosed.length - CLOSED_TABS) : []
+    for (const entry of evicted) this.queue.deleteClosed(entry.tab.id)
+    const closed = allClosed.slice(-CLOSED_TABS)
+
+    this.store.update({ tabs, active, tabThreads, layouts, closed })
 
     for (const tab of tabs) {
       const old = before.get(tab.id)

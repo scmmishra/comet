@@ -87,10 +87,10 @@ test("forwards sanitized events and lifecycle hooks to optional SessionMirror an
       return { busy: false, send() {}, interrupt: async () => {}, forceStop: () => false, configure: async () => {}, answerPermission() {}, answerQuestion() {}, close() {} }
     },
     () => {},
-    { settings: { agent: "antigravity", model: "default", permissionMode: "default" }, replayFrom: "fork-1", onSessionId: () => {}, onSessionLost: () => {}, onRenamed: () => {}, onMoved: () => {} },
+    { settings: { agent: "antigravity", model: "default", permissionMode: "default" }, threadId: "thr_1", onSessionId: () => {}, onSessionLost: () => {}, onRenamed: () => {}, onMoved: () => {} },
     mirror,
   )
-  expect(innerOptions.replayFrom).toBeUndefined()
+  expect(innerOptions.threadId).toBeUndefined()
 
   innerEmit({ kind: "text.delta", id: "x", delta: "ok\uD800" })
   innerOptions.onSessionId("s1")
