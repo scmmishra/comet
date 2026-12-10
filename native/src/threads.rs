@@ -81,6 +81,14 @@ pub struct Thread {
     /// Moves when a row's id changes, so the list reads every row's key again. It stays when rows only
     /// add to the end, so the list reads only the new keys.
     pub rows_version: u64,
+    /// Per-thread revision counter, moved only when this thread's own items or rows change.
+    pub revision: u64,
+    /// Cached index of the last `ThreadItem::Handoff` in `items` for O(1) `before_handoff`.
+    last_handoff: Option<usize>,
+    /// Cached index of the last `ThreadItem::Changes` in `items` for O(1) `latest_changes`.
+    latest_changes_idx: Option<usize>,
+    /// Cached flag for whether `rows` currently holds any `ThreadRow::Working` row (O(1) `ticking`).
+    pub has_working_row: bool,
     pub busy: bool,
     /// The permission requests and questions that wait for the user, by item id, a delegated task's too.
     requests: HashSet<String>,
@@ -125,8 +133,7 @@ pub struct Thread {
 impl Thread {
     /// Whether an item came before the thread's last handoff, so it belongs to a session on another agent.
     pub fn before_handoff(&self, id: &str) -> bool {
-        let handoff = self.items.iter().rposition(|item| matches!(item, ThreadItem::Handoff { .. }));
-        handoff.is_some_and(|at| self.items[..at].iter().any(|item| item.id() == id))
+        self.last_handoff.is_some_and(|at| self.index.get(id).is_some_and(|&i| i < at))
     }
 
     pub fn item(&self, id: &str) -> Option<&ThreadItem> {
@@ -146,6 +153,9 @@ impl Thread {
     /// The questions the agent has waited on longest, if any: their request id and the questions. Later ones
     /// wait, so none shows over the one the user is answering.
     pub fn pending_question(&self) -> Option<(&str, &[Question])> {
+        if self.requests.is_empty() {
+            return None;
+        }
         self.items.iter().find_map(|item| match item {
             ThreadItem::Question { request_id, questions, answered: false, .. } => Some((request_id.as_str(), questions.as_slice())),
             _ => None,
@@ -154,8 +164,8 @@ impl Thread {
 
     /// The latest turn's changed files, whose box opens Review on the turn.
     pub fn latest_changes(&self) -> Option<&str> {
-        self.items.iter().rev().find_map(|item| match item {
-            ThreadItem::Changes { id, .. } => Some(id.as_str()),
+        self.latest_changes_idx.and_then(|i| match self.items.get(i) {
+            Some(ThreadItem::Changes { id, .. }) => Some(id.as_str()),
             _ => None,
         })
     }
@@ -205,15 +215,36 @@ impl Thread {
         } else {
             self.requests.remove(item.id());
         }
+        let is_handoff = matches!(item, ThreadItem::Handoff { .. });
+        let is_changes = matches!(item, ThreadItem::Changes { .. });
         match self.index.get(item.id()) {
             Some(&i) => {
+                let was_handoff = matches!(self.items[i], ThreadItem::Handoff { .. });
+                let was_changes = matches!(self.items[i], ThreadItem::Changes { .. });
                 self.items[i] = item;
                 self.revisions[i] = revision;
+                if is_handoff {
+                    self.last_handoff = Some(self.last_handoff.map_or(i, |prev| prev.max(i)));
+                } else if was_handoff && self.last_handoff == Some(i) {
+                    self.last_handoff = self.items.iter().rposition(|x| matches!(x, ThreadItem::Handoff { .. }));
+                }
+                if is_changes {
+                    self.latest_changes_idx = Some(self.latest_changes_idx.map_or(i, |prev| prev.max(i)));
+                } else if was_changes && self.latest_changes_idx == Some(i) {
+                    self.latest_changes_idx = self.items.iter().rposition(|x| matches!(x, ThreadItem::Changes { .. }));
+                }
             }
             None => {
-                self.index.insert(item.id().to_owned(), self.items.len());
+                let i = self.items.len();
+                self.index.insert(item.id().to_owned(), i);
                 if is_message(&item) {
-                    self.messages.push(self.items.len());
+                    self.messages.push(i);
+                }
+                if is_handoff {
+                    self.last_handoff = Some(i);
+                }
+                if is_changes {
+                    self.latest_changes_idx = Some(i);
                 }
                 self.items.push(item);
                 self.revisions.push(revision);
@@ -240,6 +271,8 @@ impl Thread {
         self.revisions.truncate(kept);
         self.index = self.items.iter().enumerate().map(|(i, item)| (item.id().to_owned(), i)).collect();
         self.messages = self.items.iter().enumerate().filter(|(_, item)| is_message(item)).map(|(i, _)| i).collect();
+        self.last_handoff = self.items.iter().rposition(|item| matches!(item, ThreadItem::Handoff { .. }));
+        self.latest_changes_idx = self.items.iter().rposition(|item| matches!(item, ThreadItem::Changes { .. }));
     }
 }
 
@@ -286,11 +319,6 @@ impl Threads {
         self.by_tab.entry(tab.to_owned()).or_default()
     }
 
-    /// Moves on every change to any thread's items or rows.
-    pub fn changes(&self) -> u64 {
-        self.revision
-    }
-
     fn next(&mut self) -> u64 {
         self.revision += 1;
         self.revision
@@ -306,6 +334,9 @@ impl Threads {
         thread.messages.clear();
         thread.revisions.clear();
         thread.requests.clear();
+        thread.last_handoff = None;
+        thread.latest_changes_idx = None;
+        thread.revision = revision;
         for item in items {
             thread.put(item, revision);
         }
@@ -322,21 +353,31 @@ impl Threads {
         self.set_rows(tab, rows, revision);
     }
 
-    /// Replaces the tail suffix of `tab`'s rows starting at `from`.
+    /// Replaces the tail suffix of `tab`'s rows starting at `from` in place without cloning the prefix.
     pub fn patch_rows(&mut self, tab: &str, from: usize, tail: Vec<ThreadRow>) {
         let revision = self.next();
-        let mut next = self.by_tab.get(tab).map_or_else(Vec::new, |t| {
-            let keep = from.min(t.rows.len());
-            t.rows[..keep].to_vec()
-        });
-        next.extend(tail);
-        self.set_rows(tab, next, revision);
+        let thread = self.get_mut(tab);
+        let old_len = thread.rows.len();
+        let keep = from.min(old_len);
+        let keeps = !thread.rows.is_empty()
+            && keep + tail.len() >= old_len
+            && thread.rows[keep..].iter().zip(&tail).all(|(a, b)| a.id() == b.id());
+        thread.rows.truncate(keep);
+        thread.rows.extend(tail);
+        thread.has_working_row = thread.rows.iter().any(|r| matches!(r, ThreadRow::Working { .. }));
+        thread.revision = revision;
+        if !keeps {
+            thread.rows_version = revision;
+            thread.place.keep(&thread.rows);
+        }
     }
 
     fn set_rows(&mut self, tab: &str, rows: Vec<ThreadRow>, revision: u64) {
         let keeps = self.get(tab).is_some_and(|thread| keeps_ids(&thread.rows, &rows));
         let thread = self.get_mut(tab);
+        thread.has_working_row = rows.iter().any(|r| matches!(r, ThreadRow::Working { .. }));
         thread.rows = rows;
+        thread.revision = revision;
         if !keeps {
             thread.rows_version = revision;
             thread.place.keep(&thread.rows);
@@ -348,6 +389,7 @@ impl Threads {
         let thread = self.get_mut(tab);
         match event {
             ThreadEvent::Item { item } => {
+                thread.revision = revision;
                 if is_message(&item) && thread.item(item.id()).is_none() {
                     thread.sent += 1;
                     // The thread goes to its end, also when the message went while another tab showed.
@@ -360,6 +402,7 @@ impl Threads {
                 thread.put(item, revision);
             }
             ThreadEvent::TextDelta { id, delta } => {
+                thread.revision = revision;
                 thread.retry = None;
                 if let Some(&i) = thread.index.get(&id)
                     && let ThreadItem::Text { text, .. } = &mut thread.items[i]
@@ -369,6 +412,7 @@ impl Threads {
                 }
             }
             ThreadEvent::ThoughtDelta { id, delta, label } => {
+                thread.revision = revision;
                 if let Some(&i) = thread.index.get(&id)
                     && let ThreadItem::Thinking { text, label: current_label, .. } = &mut thread.items[i]
                 {
@@ -420,7 +464,10 @@ impl Threads {
                 thread.stopping = Some(Stopping { since, unresponsive, forcing });
             }
             ThreadEvent::Retry(retry) => thread.retry = Some(retry),
-            ThreadEvent::ItemsRemove { ids } => thread.remove(&ids),
+            ThreadEvent::ItemsRemove { ids } => {
+                thread.revision = revision;
+                thread.remove(&ids);
+            }
             ThreadEvent::Other => {}
         }
     }

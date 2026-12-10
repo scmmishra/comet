@@ -73,15 +73,36 @@ fn month_day(time_ms: f64) -> String {
     format!("{} {day}", MONTHS[(month - 1) as usize])
 }
 
-/// The system's offset from UTC, in seconds.
+/// Allocation-free cache key for `message_time(at_ms, now_ms)`: changes only when the formatted label changes.
+pub fn message_time_key(at_ms: f64, now_ms: f64) -> (i64, i64, bool) {
+    let offset = local_offset_s();
+    let at = (at_ms / 1000.0) as i64 + offset;
+    let now = (now_ms / 1000.0) as i64 + offset;
+    let day_diff = (now.div_euclid(86_400) - at.div_euclid(86_400)).clamp(0, 2);
+    let same_year = if day_diff >= 2 { civil_date(at).0 == civil_date(now).0 } else { true };
+    (at.div_euclid(60), day_diff, same_year)
+}
+
+/// The system's offset from UTC, in seconds (cached for 60s to avoid per-row `localtime_r` syscalls).
 fn local_offset_s() -> i64 {
+    use std::cell::Cell;
+    thread_local! {
+        static CACHED: Cell<(i64, i64)> = const { Cell::new((i64::MIN, 0)) };
+    }
+    // SAFETY: `libc::time` with null pointer only reads the current epoch second.
+    let now = unsafe { libc::time(std::ptr::null_mut()) };
+    let (checked, offset) = CACHED.get();
+    if now.saturating_sub(checked) < 60 && checked != i64::MIN {
+        return offset;
+    }
     // SAFETY: localtime_r writes into the struct it is given, and reads the time it is given.
-    unsafe {
-        let now = libc::time(std::ptr::null_mut());
+    let gmtoff = unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&now, &mut tm);
         tm.tm_gmtoff
-    }
+    };
+    CACHED.set((now, gmtoff));
+    gmtoff
 }
 
 /// Year, month and day of a count of seconds since the epoch, by Howard Hinnant's civil-from-days.
@@ -162,10 +183,16 @@ pub fn project_name(project: &str) -> &str {
     project.trim_end_matches('/').rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(project)
 }
 
+/// Cached `HOME` directory path so `short_path` avoids locking the process environment on every frame.
+pub fn home_dir() -> Option<&'static str> {
+    static HOME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| std::env::var("HOME").ok().filter(|h| !h.is_empty())).as_deref()
+}
+
 /// A path with the home folder written as ~.
 pub fn short_path(path: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && path.starts_with(&home) => format!("~{}", &path[home.len()..]),
+    match home_dir() {
+        Some(home) if path.starts_with(home) => format!("~{}", &path[home.len()..]),
         _ => path.to_owned(),
     }
 }

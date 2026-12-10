@@ -231,13 +231,21 @@ fn link_file_names(text: &str, arriving: bool) -> String {
 
 /// Links `text` from the last block of `known`, which `text` starts with.
 fn link_from(text: &str, known: Linked) -> Linked {
-    let Linked { text: mut known_text, mut out, arriving, last_block: (start, start_out) } = known;
+    let Linked { text: mut known_text, mut out, arriving, last_block: (mut start, mut start_out) } = known;
+    // A link reference definition (`[label]: url` at the start of a line) in the newly arrived tail
+    // can turn an earlier block into a link, so re-parse from 0 when one appears.
+    if start > 0 && has_link_ref_def(&text[start..]) {
+        start = 0;
+        start_out = 0;
+    }
     out.truncate(start_out);
     let mut last_block = (start, start_out);
     let mut copied = start;
     let mut depth = 0usize;
     // How many links and images the event is in.
     let mut links = 0usize;
+    let last_line_start = if arriving { text.rfind('\n').map_or(0, |at| at + 1) } else { text.len() };
+    let last_line_has_bracket = arriving && text[last_line_start..].contains('[');
     for (event, range) in Parser::new_ext(&text[start..], MARKDOWN).into_offset_iter() {
         let range = start + range.start..start + range.end;
         match event {
@@ -253,7 +261,7 @@ fn link_from(text: &str, known: Linked) -> Linked {
                 depth -= 1;
                 links -= usize::from(matches!(tag, TagEnd::Link | TagEnd::Image));
             }
-            Event::Code(code) if links == 0 && !(arriving && may_become_link(text, &range)) => {
+            Event::Code(code) if links == 0 && !(last_line_has_bracket && range.start >= last_line_start && may_become_link(text, &range)) => {
                 if let Some(reference) = file_reference(&code) {
                     out.push_str(&text[copied..range.start]);
                     out.push_str(&file_link(&reference));
@@ -265,11 +273,20 @@ fn link_from(text: &str, known: Linked) -> Linked {
     }
     out.push_str(&text[copied..]);
     known_text.push_str(&text[known_text.len()..]);
-    // A definition can make a link of text in an earlier block, so a text with one is parsed in full.
-    if text.contains("]:") {
+    if has_link_ref_def(&text[last_block.0..]) {
         last_block = (0, 0);
     }
     Linked { text: known_text, out, arriving, last_block }
+}
+
+/// True when `text` has a line that looks like a Markdown link reference definition (`[label]: ...`).
+/// Avoids false positives on `]:` inside Rust/TS/JSON code lines that don't start with `[`.
+fn has_link_ref_def(text: &str) -> bool {
+    text.contains("]:")
+        && text.lines().any(|line| {
+            let trimmed = line.trim_start_matches(' ');
+            line.len() - trimmed.len() <= 3 && trimmed.strip_prefix('[').and_then(|rest| rest.find("]:")).is_some_and(|end| end > 0)
+        })
 }
 
 /// Whether the code is in the text of a link that still arrives, as in "[`a/b.ts`](src". A link written there would show the outer link's brackets until it is whole.

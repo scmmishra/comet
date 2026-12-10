@@ -237,19 +237,36 @@ fn hash_row(c: &Ctx, r: &ThreadRow, h: &mut DefaultHasher) {
         ThreadRow::Item { id } => {
             c.thread.revision(id).hash(h);
             open(id, h);
-            message_time(c, id).hash(h);
-            // An image takes its shape once it decodes.
-            if let Some(ThreadItem::User { images, .. }) = c.thread.item(id) {
-                (0..images.len()).for_each(|index| c.thread.pictures.size(id, index).hash(h));
+            match c.thread.item(id) {
+                Some(ThreadItem::User { at, images, .. }) => {
+                    at.map(|at| format::message_time_key(at, c.now)).hash(h);
+                    // An image takes its shape once it decodes.
+                    for index in 0..images.len() {
+                        c.thread.pictures.size(id, index).hash(h);
+                    }
+                    (c.s.copied.key() == Some(id.as_str())).hash(h);
+                    // A message's Rewind and Fork follow the session, whether the agent works, and whether a handoff came after the message.
+                    (c.thread.busy, c.thread.session_id.is_some(), c.s.tab_can(c.tab, "rewind"), c.s.tab_can(c.tab, "fork"), c.thread.before_handoff(id)).hash(h);
+                    crate::thread_find::hash_marks(c.s, c.tab, id, h);
+                }
+                Some(ThreadItem::Text { at, .. }) => {
+                    at.map(|at| format::message_time_key(at, c.now)).hash(h);
+                    c.thread.pictures.files_landed(id).hash(h);
+                    copied_for(c.s.copied.key(), id).hash(h);
+                    crate::thread_find::hash_marks(c.s, c.tab, id, h);
+                }
+                Some(ThreadItem::Visual { .. }) => {
+                    c.thread.pictures.files_landed(id).hash(h);
+                    copied_for(c.s.copied.key(), id).hash(h);
+                }
+                Some(ThreadItem::Changes { .. }) => {
+                    (c.thread.latest_changes() == Some(id.as_str())).hash(h);
+                }
+                Some(ThreadItem::Permission { request_id, .. }) => {
+                    c.s.threads.approval_menu.as_ref().is_some_and(|(t, r)| t == c.tab && r == request_id).hash(h);
+                }
+                _ => {}
             }
-            c.thread.pictures.files_landed(id).hash(h);
-            // A copied message or one of its code blocks.
-            c.s.copied.key().filter(|copied| *copied == id || copied.starts_with(&format!("{id}#"))).hash(h);
-            (c.thread.latest_changes() == Some(id.as_str())).hash(h);
-            // A message's Rewind and Fork follow the session, whether the agent works, and whether a handoff came after the message.
-            (c.thread.busy, c.thread.session_id.is_some(), c.s.tab_can(c.tab, "rewind"), c.s.tab_can(c.tab, "fork"), c.thread.before_handoff(id)).hash(h);
-            c.s.threads.approval_menu.hash(h);
-            crate::thread_find::hash_marks(c.s, c.tab, id, h);
         }
         ThreadRow::Group { id, steps, live, summary } => {
             (live, summary).hash(h);
@@ -277,6 +294,11 @@ fn message_time(c: &Ctx, id: &str) -> Option<String> {
         Some(ThreadItem::User { at, .. } | ThreadItem::Text { at, .. }) => at.map(|at| format::message_time(at, c.now)),
         _ => None,
     }
+}
+
+/// Allocation-free check for whether `copied` is `id` or one of its code blocks (`id#...`).
+fn copied_for<'a>(copied: Option<&'a str>, id: &str) -> Option<&'a str> {
+    copied.filter(|k| k.strip_prefix(id).is_some_and(|rest| rest.is_empty() || rest.starts_with('#')))
 }
 
 fn working_seconds(now: f64, since: f64) -> u64 {

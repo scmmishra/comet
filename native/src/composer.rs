@@ -12,11 +12,12 @@ use crate::triggers::{self, Trigger, TriggerKind};
 use crate::shell::Comet;
 use crate::theme;
 use crate::thread_view::COLUMN;
-use rune::{El, Key, KeyEvent, TextEdit, auto_grow, col, el, icon, row, text, text_input};
+use rune::{El, Key, KeyEvent, TextEdit, auto_grow, col, el, icon, memo, row, text, text_input};
 use rune_kit::{ButtonVariant, ControlSize, IconButton, IconButtonVariant, Keybind, Kit, Placement, popover};
 use std::collections::HashSet;
 use rune_theme_opencode::icons as ic;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Instant;
 
 /// The card's corners, `rounded-3xl`.
@@ -762,20 +763,23 @@ pub fn poll(s: &mut Comet, tx: &mut rune::Tx) -> bool {
 /// What `poll` does, without the event loop. Returns how long until it has something to do: the drafts are due to
 /// be saved, or the list gives up on the core's answer.
 fn sync(s: &mut Comet) -> Option<std::time::Duration> {
-    let tab = s.workspace.active_tab().cloned()?;
-    if let Some((_, kind, start)) = s.drafts.dismissed.clone().filter(|(of, ..)| *of == tab.id)
-        && s.trigger_at_caret(&tab.id).is_none_or(|t| (t.kind, t.start) != (kind, start))
+    let (tab_id, tab_project) = {
+        let tab = s.workspace.active_tab()?;
+        (tab.id.clone(), tab.project.clone())
+    };
+    if let Some((_, kind, start)) = s.drafts.dismissed.clone().filter(|(of, ..)| *of == tab_id)
+        && s.trigger_at_caret(&tab_id).is_none_or(|t| (t.kind, t.start) != (kind, start))
     {
         s.drafts.dismissed = None;
     }
-    let trigger = s.trigger(&tab.id);
+    let trigger = s.trigger(&tab_id);
     if let Some(trigger) = trigger.as_ref().filter(|t| t.kind == TriggerKind::File)
-        && let Some(search) = s.drafts.files.ask(&tab.project, &trigger.query)
+        && let Some(search) = s.drafts.files.ask(&tab_project, &trigger.query)
     {
         s.tell(search);
     }
     // The agents' commands are read each time the list opens on them, since a skill may be new. The last ones show meanwhile.
-    let commands_of = trigger.filter(|t| t.kind == TriggerKind::Command).map(|_| tab.project.clone());
+    let commands_of = trigger.filter(|t| t.kind == TriggerKind::Command).map(|_| tab_project);
     if s.drafts.commands_of != commands_of {
         s.drafts.commands_of = commands_of;
         if let Some(project) = s.drafts.commands_of.clone() {
@@ -783,10 +787,10 @@ fn sync(s: &mut Comet) -> Option<std::time::Duration> {
         }
     }
     // A pick does not wait on for a trigger the caret has left.
-    if s.drafts.pick_waiting.is_some() && s.drafts.pick_waiting != s.listing(&tab.id) {
+    if s.drafts.pick_waiting.is_some() && s.drafts.pick_waiting != s.listing(&tab_id) {
         s.drafts.pick_waiting = None;
     }
-    let files = s.files_in(&tab.id);
+    let files = s.files_in(&tab_id);
     files.into_iter().chain(save_due(s)).min()
 }
 
@@ -999,6 +1003,12 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
                 .child(icon(&ic::EDIT, crate::icons::SIZE).color(k.c.text_faint))
                 .child(text("Type your own answer").font(crate::theme::medium(13.0)).color(k.c.text_muted))
         });
+        let text_size = s.account.text_size();
+        let mut h = DefaultHasher::new();
+        (current.question.as_str(), k.dark, s.account.color_theme() as u8, text_size.to_bits()).hash(&mut h);
+        let question_md = memo(format!("question-md-{request}"), h.finish(), || {
+            crate::reply::document(&current.question).style(theme::markdown(k, text_size)).build(k)
+        });
         // The options' hover fill reaches 6 points past the header's edge, so the scroll area widens by as much
         // and the question takes it back as padding.
         col()
@@ -1006,7 +1016,7 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
             .mx(-6.0)
             .max_h(QUESTION_MAX)
             .scroll(rune::ScrollSpec { stick_bottom: false })
-            .child(col().w_full().px(6.0).pt(6.0).child(crate::reply::document(&current.question).style(theme::markdown(k, s.account.text_size())).build(k)))
+            .child(col().w_full().px(6.0).pt(6.0).child(question_md))
             .child(col().w_full().mt(6.0).children(options).children(own))
     });
     // The bottom border takes a point of room in CSS, which Rune's does not.
