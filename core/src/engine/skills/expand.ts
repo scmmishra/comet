@@ -31,8 +31,14 @@ export async function expandSkill(registry: SkillsRegistry, dir: string, text: s
 }
 
 /** Strips the injected `<comet-skill>...</comet-skill>` prefix from user items mirrored to the UI. */
+export function stripSkillWrapper(text: string): string {
+  if (!text.startsWith(OPEN)) return text
+  const end = text.indexOf(CLOSE)
+  return end < 0 ? text : text.slice(end + CLOSE.length)
+}
+
 export function withoutSkill(item: ThreadItem): ThreadItem {
-  if (item.type !== "user" || !item.text.startsWith(OPEN)) return item
-  const end = item.text.indexOf(CLOSE)
-  return end < 0 ? item : { ...item, text: item.text.slice(end + CLOSE.length) }
+  if (item.type !== "user") return item
+  const text = stripSkillWrapper(item.text)
+  return text === item.text ? item : { ...item, text }
 }

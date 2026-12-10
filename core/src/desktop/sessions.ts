@@ -6,7 +6,7 @@ import type { LoopStore } from "../engine/store"
 import type { Delegations, Handoffs } from "../delegate/delegations"
 import type { McpGateway } from "../engine/mcp/gateway"
 import { mcpGatewayTools } from "../engine/mcp/meta-tools"
-import { expandSkill, withoutSkill } from "../engine/skills/expand"
+import { expandSkill, stripSkillWrapper, withoutSkill } from "../engine/skills/expand"
 import type { SkillsRegistry } from "../engine/skills/registry"
 import { skillTools } from "../engine/skills/tool"
 import { errorMessage } from "../platform/errors"
@@ -663,11 +663,12 @@ export class Sessions {
       },
       ...(movable(agent, key) ? { onMoved: (dir: string) => void (current() && this.askMove(tab.id, created, dir)) } : {}),
       onUnsent: (messages) => {
+        const restored = messages.map((message) => ({ ...message, text: stripSkillWrapper(message.text) }))
         // Another tab may show a thread that was parked here.
         const shows = current() ? tab.id : this.store.saved.tabs.find((found) => found.project === tab.project && key && this.store.threadKeyOf(found.id) === key)?.id
         // A parked thread keeps its queue under its key too.
-        if (!shows) return saveSession({ queue: [...messages, ...((key && this.store.keyedThread(tab.project, key)?.queue) || [])], ...(created.closing ? { queueHeld: true } : {}) })
-        this.queue.putFirst(shows, messages)
+        if (!shows) return saveSession({ queue: [...restored, ...((key && this.store.keyedThread(tab.project, key)?.queue) || [])], ...(created.closing ? { queueHeld: true } : {}) })
+        this.queue.putFirst(shows, restored)
         if (created.closing) this.queue.hold(shows)
       },
     })

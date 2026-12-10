@@ -3083,6 +3083,65 @@ test("injects gateway and skill tools, expands /skill prompts with handoffs, and
   }
 })
 
+test("strips expanded /skill wrappers when unread steers return to the queue and re-expands cleanly on resend", async () => {
+  const project = tempFolder("skill-unsent-steer")
+  mkdirSync(join(project, ".comet", "skills", "review"), { recursive: true })
+  writeFileSync(join(project, ".comet", "skills", "review", "SKILL.md"), "---\nname: review\ndescription: Review code\n---\nInspect $ARGUMENTS closely.")
+  writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [codexTab("a", project)], threads: {}, recent: [] }))
+
+  const sent: CoreMessage[] = []
+  const codex = fakeAgent("codex", ["steer"])
+  const agents = new Agents(() => {}, { compactIdle: () => false }, { codex: codex.make })
+  const skills = new SkillsRegistry({ discoverLegacy: false })
+  try {
+    const window = trackWindow({
+      broadcast: (message) => sent.push(message),
+      agents,
+      delegations: new Delegations(agents),
+      tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"),
+      skills,
+      tabClosed: () => {},
+      worktreeGoing: () => {},
+      tabsChanged: () => {},
+      stale: () => {},
+      turnEnded: () => {},
+      threadShown: () => {},
+    })
+
+    await send(window, "a", "Start turn")
+    await until(() => codex.calls.includes("send Start turn"))
+    const rawSteerArgs = "check $& and $'"
+    await send(window, "a", `/review ${rawSteerArgs}`)
+    const queuedId = saved().threads.a.queue[0].id
+    await ask(window, { type: "queue.send", tabId: "a", id: queuedId })
+    await until(() => codex.calls.some((call) => call.startsWith("steer ")))
+    const steeredWire = codex.calls.find((call) => call.startsWith("steer "))!.slice("steer ".length)
+    expect(steeredWire).toContain("<comet-skill>")
+
+    const session = codex.sessions[0]!
+    session.options.onUnsent!([{ id: "steer-1", text: steeredWire }])
+    session.finish()
+    await settled(window, "a")
+
+    // The returned steer in the queue must be clean user text so the user can edit it and resend cleanly.
+    const returnedText = `/review ${rawSteerArgs}`
+    expect(saved().threads.a.queue).toEqual([{ id: "steer-1", text: returnedText }])
+    expect(sent.findLast((message) => message.type === "queue")).toMatchObject({
+      type: "queue",
+      tabId: "a",
+      messages: [{ id: "steer-1", text: returnedText }],
+    })
+
+    await until(() => codex.calls.filter((call) => call.startsWith("send ")).length === 2)
+    const resentWire = codex.calls.findLast((call) => call.startsWith("send "))!.slice("send ".length)
+    expect(resentWire).toContain(`<comet-skill>\nSkill: review\n`)
+    expect(resentWire).toContain(`Inspect ${rawSteerArgs} closely.`)
+    expect(resentWire.endsWith(`\n</comet-skill>\n\n${returnedText}`)).toBe(true)
+  } finally {
+    skills.close()
+  }
+})
+
 test("serves mirrored live sessions from LoopStore without calling driver threads.history", async () => {
   const project = tempFolder("mirror-hit")
   const codex = fakeAgent("codex")

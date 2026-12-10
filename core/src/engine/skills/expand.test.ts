@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, useTempHome } from "../../test-support"
 import { handoffPrompt, withoutHandoff } from "../handoff"
-import { expandSkill, withoutSkill } from "./expand"
+import { expandSkill, stripSkillWrapper, withoutSkill } from "./expand"
 import { SkillsRegistry } from "./registry"
 
 useTempHome()
@@ -61,4 +61,12 @@ test("preserves literal $, $&, $', $`, $$ and $1 sequences inside /skill argumen
   expect(expanded).toBe(
     `<comet-skill>\nSkill: sedcheck\nDirectory: ${skillDir}\n\nBEFORE ${rawArgs} MIDDLE ${rawArgs} AFTER\n</comet-skill>\n\n/sedcheck ${rawArgs}`,
   )
+})
+
+test("strips the <comet-skill> wrapper back to the user's slash command text", () => {
+  expect(
+    stripSkillWrapper(`<comet-skill>\nSkill: review\nDirectory: /repo\n\nInspect $& closely.\n</comet-skill>\n\n/review $& $'`),
+  ).toBe("/review $& $'")
+  expect(stripSkillWrapper("plain message")).toBe("plain message")
+  expect(stripSkillWrapper("<comet-skill>\nunclosed")).toBe("<comet-skill>\nunclosed")
 })
