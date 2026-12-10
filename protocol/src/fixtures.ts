@@ -404,7 +404,7 @@ export const CLIENT_MESSAGES = [
   { type: "plugin.setting", name: "reviews", key: "repo", value: "chatwoot/chatwoot" },
   { type: "skills.get" },
   { type: "skill.add", source: "emilkowalski/skills@animate" },
-  { type: "skill.remove", name: "animate" },
+  { type: "skill.remove", names: ["animate"] },
   { type: "skills.update", source: "emilkowalski/skills" },
   { type: "skills.update" },
   { type: "files.search", project: "/Users/me/code/web", query: "login", reqId: "req-1" },

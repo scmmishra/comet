@@ -1,6 +1,6 @@
 import type { CoreMessage } from "@comet/protocol"
 import { errorMessage } from "../../platform/errors"
-import { addSkills, listSkills, removeSkill, updateSkills, type SkillsCli } from "./library"
+import { addSkills, listSkills, removeSkills, skillsNamed, updateSkills, type SkillsCli } from "./library"
 
 type Send = (message: CoreMessage) => void
 
@@ -29,7 +29,7 @@ export function skillManager(broadcast: Send, changed: () => void = () => undefi
   return {
     list: async (reply: Send) => reply(await listing()),
     add: (source: string) => run(`Comet could not install ${source}`, () => addSkills(source, cli)),
-    remove: (name: string) => run(`Comet could not remove ${name}`, () => removeSkill(name, cli)),
+    remove: (names: readonly string[]) => run(`Comet could not remove ${skillsNamed(names)}`, () => removeSkills(names, cli)),
     update: (source?: string) => run(source ? `Comet could not update the skills from ${source}` : "Comet could not update the skills", () => updateSkills(source, cli)),
   }
 }

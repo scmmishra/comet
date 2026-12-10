@@ -43,9 +43,13 @@ export async function addSkills(source: string, cli: SkillsCli = skillsCli) {
   return skill ? `Installed ${skill} from ${from}.` : `Installed the skills in ${from}.`
 }
 
-export async function removeSkill(name: string, cli: SkillsCli = skillsCli) {
-  await cli(["remove", name, "-g", "-y"])
-  return `Removed ${name}.`
+export async function removeSkills(names: readonly string[], cli: SkillsCli = skillsCli) {
+  await cli(["remove", ...names, "-g", "-y"])
+  return `Removed ${skillsNamed(names)}.`
+}
+
+export function skillsNamed(names: readonly string[]) {
+  return names.length === 1 ? names[0] : `${names.length} skills`
 }
 
 export async function updateSkills(source: string | undefined, cli: SkillsCli = skillsCli) {

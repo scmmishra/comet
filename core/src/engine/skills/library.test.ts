@@ -3,7 +3,7 @@ import type { CoreMessage } from "@comet/protocol"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder } from "../../test-support"
-import { addSkills, listSkills, removeSkill, splitSkill, updateSkills, type SkillsCli } from "./library"
+import { addSkills, listSkills, removeSkills, splitSkill, updateSkills, type SkillsCli } from "./library"
 import { skillManager } from "./manage"
 
 function recording(output = "[]") {
@@ -51,13 +51,15 @@ test("splits a skill off a source only after the repo's path", () => {
   expect(splitSkill("notion")).toEqual({ from: "notion" })
 })
 
-test("removes a skill from every agent, and updates one source or all", async () => {
+test("removes skills from every agent, and updates one source or all", async () => {
   const { calls, cli } = recording()
-  await removeSkill("animate", cli)
+  expect(await removeSkills(["animate"], cli)).toBe("Removed animate.")
+  expect(await removeSkills(["pdf", "docx"], cli)).toBe("Removed 2 skills.")
   await updateSkills("emilkowalski/skills", cli)
   await updateSkills(undefined, cli)
   expect(calls).toEqual([
     ["remove", "animate", "-g", "-y"],
+    ["remove", "pdf", "docx", "-g", "-y"],
     ["update", "-g", "-y", "--source", "emilkowalski/skills"],
     ["update", "-g", "-y"],
   ])
@@ -73,7 +75,7 @@ test("the manager says what a change did or why it failed, drops the agents' cac
   let changes = 0
   const manager = skillManager((message) => sent.push(message), () => changes++, cli)
 
-  await manager.remove("animate")
+  await manager.remove(["animate"])
   failing = true
   await manager.add("owner/repo")
 

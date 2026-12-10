@@ -1217,7 +1217,7 @@ pub enum ClientMessage {
     #[serde(rename = "skill.add")]
     SkillAdd { source: String },
     #[serde(rename = "skill.remove")]
-    SkillRemove { name: String },
+    SkillRemove { names: Vec<String> },
     #[serde(rename = "skills.update")]
     SkillsUpdate {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -1477,7 +1477,7 @@ mod tests {
             ClientMessage::PluginSetting { name: "reviews".into(), key: "repo".into(), value: "chatwoot/chatwoot".into() },
             ClientMessage::SkillsGet,
             ClientMessage::SkillAdd { source: "emilkowalski/skills@animate".into() },
-            ClientMessage::SkillRemove { name: "animate".into() },
+            ClientMessage::SkillRemove { names: vec!["animate".into()] },
             ClientMessage::SkillsUpdate { source: Some("emilkowalski/skills".into()) },
             ClientMessage::SkillsUpdate { source: None },
             ClientMessage::FilesSearch { project: "/Users/me/code/web".into(), query: "login".into(), req_id: Some("req-1".into()) },
