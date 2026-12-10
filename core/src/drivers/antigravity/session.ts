@@ -33,6 +33,7 @@ import {
 import { readForm, type FormQuestions } from "./questions"
 import { launchAntigravity, SIGN_IN_PROBLEM } from "./runtime"
 import { removeSessionFiles } from "./session-files"
+import { TranscriptUsageReader, type TranscriptUsageSnapshot } from "./transcript-usage"
 import { signInLink } from "./sign-in-link"
 import { PromptSilence, type SilenceWatch } from "./silence"
 import type { ToolReader } from "./tools"
@@ -185,6 +186,7 @@ export class AntigravitySession implements DriverSession {
   private readonly defaultEfforts = new Map<string, string>()
   private applying?: Promise<void>
   private applyDirty = false
+  private transcriptUsage?: { readonly sessionId: string; readonly reader: TranscriptUsageReader }
 
   constructor(
     private readonly dir: string,
@@ -565,7 +567,19 @@ export class AntigravitySession implements DriverSession {
     }
     if (!this.turn && this.hooks.background && opensTurn(update)) this.selfStart()
     const events = this.mapper.map(update, Date.now())
-    for (const event of events) this.emit(event)
+    for (const event of events) {
+      if (event.kind === "context") {
+        if (event.reading) {
+          const extra = this.readTranscriptUsage()
+          this.emit(extra ? { kind: "context", reading: { ...event.reading, ...extra } } : event)
+        } else {
+          this.transcriptUsage?.reader.clearLast()
+          this.emit(event)
+        }
+      } else {
+        this.emit(event)
+      }
+    }
     if ((update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") && this.live) {
       const call = this.mapper.call(update.toolCallId)
       if (call) this.subagents.onToolCall(call, this.live.sessionId)
@@ -724,6 +738,7 @@ export class AntigravitySession implements DriverSession {
       const id = turn.compactionId ?? `compaction:${turn.id}`
       const preTokens = this.mapper.takeLastTokens(true) ?? turn.compactionPreTokens
       this.emit({ kind: "item", item: { type: "compaction", id, status: "done", ...(preTokens !== undefined ? { preTokens } : {}) } })
+      this.transcriptUsage?.reader.clearLast()
       this.emit({ kind: "context", reading: null })
       turn.compactionId = undefined
       turn.compactionPreTokens = undefined
@@ -745,6 +760,17 @@ export class AntigravitySession implements DriverSession {
     this.settleCompaction(turn, stopped, problem !== undefined)
     if (problem) this.emit({ kind: "item", item: errorItem(problem) })
     this.endTurn(turn, { isError: problem !== undefined, stopped })
+  }
+
+  private readTranscriptUsage(): TranscriptUsageSnapshot | undefined {
+    const sessionId = this.live?.sessionId
+    if (!sessionId) return undefined
+    if (this.transcriptUsage?.sessionId !== sessionId) {
+      const reader = TranscriptUsageReader.forSession(sessionId)
+      if (!reader) return undefined
+      this.transcriptUsage = { sessionId, reader }
+    }
+    return this.transcriptUsage.reader.read()
   }
 
   private watch(turn?: PromptCheck): PromptCheck | undefined {

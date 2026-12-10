@@ -1,6 +1,6 @@
 import { afterEach, expect, jest, setSystemTime, test } from "bun:test"
 import { existsSync, mkdirSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import type { RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
 import { until, useTempHome } from "../../test-support"
 import type { DriverSessionConfig } from "../../engine/driver"
@@ -1905,4 +1905,39 @@ test("notifies on unsupported permissionMode fallback, syncs settings across cur
   releaseNew({ sessionId: "race-1", configOptions: FAKE_OPTIONS, modes: { currentModeId: "default" } })
   await until(() => racing.agent().sent("session/prompt").length === 1)
   expect(racing.agent().sent("session/set_config_option")).toContainEqual({ sessionId: "race-1", configId: "model", value: "claude-sonnet" })
+})
+
+test("enriches usage_update context readings from transcript.jsonl when present", async () => {
+  const sid = "0b1f8d3e-aaaa-4a5b-8c7d-000000000002"
+  const transcriptPath = join(brainFolder(sid), ".system_generated", "logs", "transcript.jsonl")
+  mkdirSync(dirname(transcriptPath), { recursive: true })
+  writeFileSync(
+    transcriptPath,
+    JSON.stringify({
+      type: "PLANNER_RESPONSE",
+      model: "gemini-4-neon-high",
+      input_tokens: 4_000,
+      cache_read_tokens: 16_000,
+      output_tokens: 500,
+    }) + "\n",
+  )
+
+  const run = start({}, { "session/new": () => ({ sessionId: sid, configOptions: FAKE_OPTIONS, modes: { currentModeId: "default" } }) })
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update({ sessionUpdate: "usage_update", used: 20_500, size: 200_000 })
+  await until(() => run.events.some((event) => event.kind === "context"))
+  expect(run.events.findLast((event) => event.kind === "context")).toEqual({
+    kind: "context",
+    reading: {
+      percent: 10,
+      tokens: 20_500,
+      maxTokens: 200_000,
+      model: "gemini-4-neon-high",
+      last: { inputTokens: 20_000, cachedInputTokens: 16_000, outputTokens: 500 },
+      total: { inputTokens: 20_000, cachedInputTokens: 16_000, outputTokens: 500 },
+    },
+  })
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
 })

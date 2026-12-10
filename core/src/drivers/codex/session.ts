@@ -1,4 +1,4 @@
-import { isCompactCommand, type BackgroundTask, type ImageAttachment, type PermissionAnswer, type RunSettings, type ThreadItem } from "@comet/protocol"
+import { isCompactCommand, type BackgroundTask, type ContextTokenBreakdown, type ImageAttachment, type PermissionAnswer, type RunSettings, type ThreadItem } from "@comet/protocol"
 import { firstLine } from "../../platform/text"
 import { NULL_PRESENTER, type DriverSession, type CometToolPresenter, type Emit, type McpEndpoint, type DriverSessionConfig } from "../../engine/driver"
 import { RpcError, type RequestId } from "../../platform/json-rpc"
@@ -11,12 +11,13 @@ import { userInput } from "./input"
 import { changedPaths, mayStayOpen, planStep, threadItems, unfinishedItems } from "./items"
 import { modelName, turnModel, type ModelCatalog } from "./models"
 import { acceptsPrompts, runPolicy, threadPolicy } from "./permissions"
-import type { BackgroundTerminals, CodexConfig, CodexConfigRead, CodexItem, CodexModel, AutoReview, CodexTurn, HookCompleted, HookEntry, McpStartup, PlanUpdate, ReasoningSummary, ThreadStatus, TokenUsage, TurnError } from "./protocol"
+import type { BackgroundTerminals, CodexConfig, CodexConfigRead, CodexItem, CodexModel, AutoReview, CodexTurn, HookCompleted, HookEntry, McpStartup, PlanUpdate, ReasoningSummary, ThreadStatus, TokenUsage, TokenUsageBucket, TurnError } from "./protocol"
 import { asksApproval, readRequest, type CodexRequest } from "./requests"
 import { INVALID_REQUEST, type AppServer, type ThreadOwner, type ThreadParams } from "./server"
 import { shellScript } from "./shell"
 import { CodexSubagents } from "./subagents"
 import { revert } from "./threads"
+import { makeTokenBreakdown, nonNegative } from "../../engine/usage"
 
 const RETRY_PROGRESS = /\b(\d+)\s*\/\s*(\d+)\b/
 const DEFAULT_SUMMARY: ReasoningSummary = "auto"
@@ -581,7 +582,18 @@ export class CodexSession implements DriverSession, ThreadOwner {
     const maxTokens = usage.modelContextWindow
     if (!maxTokens) return
     const tokens = usage.last.totalTokens
-    this.emit({ kind: "context", reading: { percent: Math.min(100, (tokens / maxTokens) * 100), tokens, maxTokens } })
+    const last = tokenBreakdown(usage.last)
+    const total = tokenBreakdown(usage.total)
+    this.emit({
+      kind: "context",
+      reading: {
+        percent: Math.min(100, (tokens / maxTokens) * 100),
+        tokens,
+        maxTokens,
+        ...(last ? { last } : {}),
+        ...(total ? { total } : {}),
+      },
+    })
   }
 
   // A retry without "2/5" in its text has no limit: Codex drops the count while it waits for the network.
@@ -803,6 +815,17 @@ function suppressedMcpServers(config: CodexConfig | undefined, serverName: strin
 const toolServer = (tools: McpEndpoint) => ({
   [`mcp_servers.${tools.name}`]: { url: tools.url, http_headers: { Authorization: tools.authorization }, tool_timeout_sec: tools.timeoutMs / 1000, omit_tools_from: ["code_mode", "deferred"] },
 })
+
+function tokenBreakdown(bucket?: TokenUsageBucket): ContextTokenBreakdown | undefined {
+  if (!bucket || (typeof bucket.inputTokens !== "number" && typeof bucket.outputTokens !== "number")) return undefined
+  // Codex reports `inputTokens` inclusive of `cachedInputTokens`.
+  return makeTokenBreakdown({
+    inputTokens: nonNegative(bucket.inputTokens),
+    cachedInputTokens: nonNegative(bucket.cachedInputTokens),
+    outputTokens: nonNegative(bucket.outputTokens),
+    reasoningTokens: nonNegative(bucket.reasoningOutputTokens),
+  })
+}
 
 function parsedOutput(answer: string | undefined): unknown {
   if (answer === undefined) return undefined

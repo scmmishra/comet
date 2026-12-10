@@ -1,8 +1,36 @@
-import type { PlanUsage, UsageWindow } from "@comet/protocol"
+import type { ContextTokenBreakdown, PlanUsage, UsageWindow } from "@comet/protocol"
 
 export const DEFAULT_USAGE_INTERVAL_MS = 60_000
 
 export const clampPercent = (percent: number): number => Math.min(100, Math.max(0, percent))
+
+export const nonNegative = (value: unknown): number =>
+  typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0
+
+export function makeTokenBreakdown(fields: {
+  readonly inputTokens: number
+  readonly cachedInputTokens?: number
+  readonly cacheWriteTokens?: number
+  readonly outputTokens: number
+  readonly reasoningTokens?: number
+  readonly costUsd?: number
+}): ContextTokenBreakdown | undefined {
+  const inputTokens = nonNegative(fields.inputTokens)
+  const cachedInputTokens = Math.min(nonNegative(fields.cachedInputTokens), inputTokens)
+  const cacheWriteTokens = nonNegative(fields.cacheWriteTokens)
+  const outputTokens = nonNegative(fields.outputTokens)
+  const reasoningTokens = nonNegative(fields.reasoningTokens)
+  const costUsd = nonNegative(fields.costUsd)
+  if (inputTokens === 0 && outputTokens === 0 && costUsd === 0) return undefined
+  return {
+    inputTokens,
+    ...(cachedInputTokens > 0 ? { cachedInputTokens } : {}),
+    ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
+    outputTokens,
+    ...(reasoningTokens > 0 ? { reasoningTokens } : {}),
+    ...(costUsd > 0 ? { costUsd } : {}),
+  }
+}
 
 export const makePlanUsage = (windows: readonly UsageWindow[]): PlanUsage | undefined =>
   windows.length ? { windows: windows as [UsageWindow, ...UsageWindow[]] } : undefined
