@@ -1,4 +1,4 @@
-import type { CoreMessage, Worktree } from "@comet/protocol"
+import type { Worktree, WorktreeLosses } from "@comet/protocol"
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, statSync } from "node:fs"
 import { readdir, rm, rmdir, writeFile } from "node:fs/promises"
 import { basename, dirname, join, relative, resolve } from "node:path"
@@ -159,9 +159,6 @@ export function isInside(folder: string, dir: string): boolean {
     if (dirname(at) === at) return false
   }
 }
-
-/** What `worktree.losses` tells the app. */
-type WorktreeLosses = Omit<Extract<CoreMessage, { type: "worktree.losses" }>, "type" | "tabId">
 
 /**
  * What removing the worktree `dir` is in would delete for good: how many files in all of the worktree have
