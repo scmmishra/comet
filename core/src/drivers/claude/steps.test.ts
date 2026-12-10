@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { testToolPresenter } from "../../test-support"
-import { toolStep } from "./steps"
+import { toolStep } from "./thread"
 
 const label = (name: string, summary: string, extra: { file?: string; result?: { output: string; isError: boolean; stopped?: boolean } } = { result: { output: "", isError: false } }) =>
   toolStep({ type: "tool", id: `${name}:${summary}`, name, summary, ...extra }, testToolPresenter).label

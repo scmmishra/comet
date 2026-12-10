@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { connectorOptions, mcpOptions } from "./probe"
+import { connectorOptions, mcpOptions } from "./runtime"
 import { tempFolder } from "../../test-support"
 
 test("keeps MCP servers out of a probe with strict MCP config, unless an administrator manages them", () => {

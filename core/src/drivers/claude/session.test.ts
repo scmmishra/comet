@@ -3,9 +3,9 @@ import type { CanUseTool, McpSetServersResult, Options, Query, SDKMessage, SDKUs
 import type { RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
 import type { DriverSessionConfig } from "../../engine/driver"
 import { until } from "../../test-support"
-import { mcpOptions } from "./probe"
+import { mcpOptions } from "./runtime"
 import { startTask } from "../../engine/tasks"
-import { WAKE_LIMIT_MS } from "./owed-turn"
+import { WAKE_LIMIT_MS } from "./subagents"
 import { ClaudeSession } from "./session"
 
 process.env.COMET_CLAUDE ||= "/usr/bin/true"
@@ -152,11 +152,7 @@ function setup(resume?: string, onUnsent?: DriverSessionConfig["onUnsent"], { id
       onSignedOut: () => void signedOut++,
       compactIdle: () => compactIdle,
     },
-    run as never,
-    idleMs,
-    requestLimitMs,
-    codeFile,
-    backgroundMoveMs,
+    { runQuery: run as never, idleMs, requestLimitMs, codeFile, backgroundMoveMs },
   )
   const items = () => events.flatMap((event) => (event.kind === "item" ? [event.item] : []))
   const results = () => items().filter((item): item is Extract<ThreadItem, { type: "result" }> => item.type === "result")

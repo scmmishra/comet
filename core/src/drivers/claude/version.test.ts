@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { chmodSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { installedVersion, updateChannel } from "./version"
+import { installedVersion, updateChannel } from "./runtime"
 import { tempFolder } from "../../test-support"
 
 test("reads the update channel from Claude Code's settings, and falls back to latest", () => {

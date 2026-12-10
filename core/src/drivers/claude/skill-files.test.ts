@@ -3,7 +3,7 @@ import type { Skill } from "@comet/protocol"
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { withFiles } from "./skill-files"
+import { withFiles } from "./skills"
 
 function file(path: string, text = "x") {
   mkdirSync(dirname(path), { recursive: true })
