@@ -236,6 +236,7 @@ export class Tabs {
       void this.transcripts.show(tab.id, reply)
     }
     if (active) {
+      this.sessions.flush(active)
       for (const [clientReply, state] of this.clients) {
         if (state.pending.has(active)) void this.hydrateOne(clientReply, state, active)
       }

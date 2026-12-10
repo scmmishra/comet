@@ -8,6 +8,10 @@ export type TaskRequest = Extract<ThreadItem, { readonly type: "permission" | "q
 export interface TaskWatch {
   /** The task's thread items, as they are now, each time they change. The task's own prompt is left out. */
   readonly items?: (items: readonly ThreadItem[]) => void
+  /** Incremental item upsert callback, avoiding full-array snapshot copies on every step. */
+  readonly item?: (item: ThreadItem) => void
+  /** Incremental item removal callback. */
+  readonly removeItems?: (ids: readonly string[]) => void
   /** A request of the task's agent, when it asks and when it is answered. Its answer goes to `session`, the task's. */
   readonly request: (item: TaskRequest, session: DriverSession) => void
 }
@@ -80,12 +84,14 @@ export function startTask(agent: Pick<Driver, "open">, dir: string, run: Pick<Dr
     }
     if (event.kind === "items.remove") {
       event.ids.forEach((id) => items.delete(id))
+      watch.removeItems?.(event.ids)
       return showItems()
     }
     if (event.kind !== "item") return
     if (event.item.type === "permission" || event.item.type === "question") return watch.request(event.item, session)
     if (event.item.type === "user") return
     items.set(event.item.id, event.item)
+    watch.item?.(event.item)
     showItems()
     if (event.item.type !== "error") return
     failed = true

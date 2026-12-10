@@ -1,6 +1,6 @@
 import type { ThreadEvent, ThreadItem } from "@comet/protocol"
 import { NULL_PRESENTER, type CometToolPresenter } from "../../engine/driver"
-import { thought, thoughtLine, unfinishedResult } from "../../engine/steps"
+import { thought, thoughtLine, thoughtLineSettled, unfinishedResult } from "../../engine/steps"
 import type { SessionUpdate, ToolCall } from "./protocol"
 import { toolItem, type ToolReader } from "./tools"
 
@@ -11,7 +11,7 @@ import { toolItem, type ToolReader } from "./tools"
  */
 export class UpdateMapper {
   private text?: { readonly id: string; text: string }
-  private thinking?: { readonly id: string; text: string; label: string }
+  private thinking?: { readonly id: string; text: string; label: string; settled: boolean }
   /** Set once the reply being written has ended, though its turn goes on. */
   private replyEnded = false
   private tools = new Map<string, ToolCall>()
@@ -103,13 +103,17 @@ export class UpdateMapper {
   private addThought(chunk: string): ThreadEvent {
     if (!this.thinking) {
       const created = thought(crypto.randomUUID(), chunk)
-      this.thinking = { id: created.id, text: chunk, label: created.label }
+      this.thinking = { id: created.id, text: chunk, label: created.label, settled: thoughtLineSettled(chunk) }
       return item(created)
     }
     this.thinking.text += chunk
+    if (this.thinking.settled) {
+      return { kind: "thought.delta", id: this.thinking.id, delta: chunk }
+    }
     const nextLabel = thoughtLine(this.thinking.text)
     const labelChanged = nextLabel !== this.thinking.label
     this.thinking.label = nextLabel
+    this.thinking.settled = thoughtLineSettled(this.thinking.text)
     return { kind: "thought.delta", id: this.thinking.id, delta: chunk, ...(labelChanged ? { label: nextLabel } : {}) }
   }
 

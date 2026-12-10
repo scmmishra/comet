@@ -1,9 +1,14 @@
-import { existsSync, statSync } from "node:fs"
+import { statSync } from "node:fs"
 import { isAbsolute, relative, resolve, sep } from "node:path"
 
 /** Whether a folder can be a project: an absolute path to a directory that exists. */
 export function isProjectFolder(dir: string) {
-  return isAbsolute(dir) && existsSync(dir) && statSync(dir).isDirectory()
+  if (!isAbsolute(dir)) return false
+  try {
+    return statSync(dir, { throwIfNoEntry: false })?.isDirectory() === true
+  } catch {
+    return false
+  }
 }
 
 export const notAFolder = (dir: string) => new Error(`Comet cannot open ${dir}: it is not a folder.`)

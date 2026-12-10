@@ -148,7 +148,16 @@ export class Sessions {
     private readonly hooks: SessionHooks,
     private readonly loopStore: LoopStore,
   ) {
-    this.coalescer = new DeltaCoalescer((tabId, event) => this.hooks.broadcast({ type: "session.event", tabId, event }))
+    this.coalescer = new DeltaCoalescer(
+      (tabId, event) => this.hooks.broadcast({ type: "session.event", tabId, event }),
+      12,
+      (tabId) => this.store.frontTab()?.id === tabId,
+    )
+  }
+
+  /** Flushes any throttled streaming delta for `tabId` immediately (e.g., when switching focus to it). */
+  flush(tabId: string) {
+    this.coalescer.flush(tabId)
   }
 
   /** Sends what the user typed. A message that does not reach the agent comes back. */
@@ -207,12 +216,18 @@ export class Sessions {
       this.starting.set(tabId, starting)
       if (starting.newWorktree) await this.moveIntoWorktree(tabId, starting, current)
       const checkpoint = current() ? this.turns.begin(tabId) : undefined
-      if (checkpoint) await checkpoint
       let withSkill = starting.text
-      if (current() && this.hooks.skills) {
-        const projectDir = this.store.projectOf(tabId)
-        await this.hooks.skills.catalog(projectDir)
-        if (current()) withSkill = await expandSkill(this.hooks.skills, projectDir, starting.text)
+      const isSlash = starting.text.trimStart().startsWith("/")
+      const needsSkillsCatalog = current() && !!this.hooks.skills && (isSlash || !this.sessions.has(tabId))
+      const projectDir = needsSkillsCatalog ? this.store.projectOf(tabId) : undefined
+      if (checkpoint && needsSkillsCatalog) {
+        await Promise.all([checkpoint, this.hooks.skills!.catalog(projectDir!)])
+      } else {
+        if (checkpoint) await checkpoint
+        if (needsSkillsCatalog && current()) await this.hooks.skills!.catalog(projectDir!)
+      }
+      if (isSlash && current() && this.hooks.skills) {
+        withSkill = await expandSkill(this.hooks.skills, projectDir!, starting.text)
       }
       const sending = current() ? await this.withContext(tabId, withSkill) : withSkill
       if (!current()) throw new ThreadGone()

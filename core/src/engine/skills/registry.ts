@@ -175,11 +175,17 @@ export class SkillsRegistry {
       ...userDirs.map((root) => ({ root, ownProject: false, group: USER_GROUP })),
     ]
 
+    const perSource = await Promise.all(
+      sources.map(async (source) => {
+        const files = await collectSkillFiles(source.root)
+        const parsed = await Promise.all(files.map((filePath) => readSkillFile(filePath, source.ownProject, source.group)))
+        return parsed
+      }),
+    )
+
     const byName = new Map<string, LoadedSkill>()
-    for (const source of sources) {
-      const files = await collectSkillFiles(source.root)
-      for (const filePath of files) {
-        const parsed = await readSkillFile(filePath, source.ownProject, source.group)
+    for (const list of perSource) {
+      for (const parsed of list) {
         if (parsed && !byName.has(parsed.skill.name)) byName.set(parsed.skill.name, parsed)
       }
     }
@@ -350,53 +356,51 @@ function unquoteYaml(value: string): string {
 }
 
 async function collectSkillFiles(root: string): Promise<string[]> {
-  const results: string[] = []
   const visited = new Set<string>()
 
-  const walk = async (dir: string, depth: number): Promise<void> => {
-    if (depth > MAX_SCAN_DEPTH) return
+  const walk = async (dir: string, depth: number): Promise<string[]> => {
+    if (depth > MAX_SCAN_DEPTH) return []
     let real: string
     try {
       real = await realpath(dir)
     } catch {
-      return
+      return []
     }
-    if (visited.has(real)) return
+    if (visited.has(real)) return []
     visited.add(real)
 
     let entries
     try {
       entries = await readdir(dir, { withFileTypes: true })
     } catch {
-      return
+      return []
     }
     entries.sort((a, b) => a.name.localeCompare(b.name))
 
-    for (const entry of entries) {
+    const childTasks = entries.map(async (entry): Promise<string[]> => {
       const fullPath = join(dir, entry.name)
       if (entry.name === "SKILL.md") {
-        if (entry.isFile()) {
-          results.push(fullPath)
-          continue
-        }
+        if (entry.isFile()) return [fullPath]
         if (entry.isSymbolicLink()) {
           const info = await stat(fullPath).catch(() => undefined)
-          if (info?.isFile()) results.push(fullPath)
-          continue
+          if (info?.isFile()) return [fullPath]
         }
+        return []
       }
-      if (SKIP_DIRS.has(entry.name)) continue
-      if (entry.isDirectory()) {
-        await walk(fullPath, depth + 1)
-      } else if (entry.isSymbolicLink()) {
+      if (SKIP_DIRS.has(entry.name)) return []
+      if (entry.isDirectory()) return walk(fullPath, depth + 1)
+      if (entry.isSymbolicLink()) {
         const info = await stat(fullPath).catch(() => undefined)
-        if (info?.isDirectory()) await walk(fullPath, depth + 1)
+        if (info?.isDirectory()) return walk(fullPath, depth + 1)
       }
-    }
+      return []
+    })
+
+    const nested = await Promise.all(childTasks)
+    return nested.flat()
   }
 
-  await walk(root, 0)
-  return results
+  return walk(root, 0)
 }
 
 async function readSkillFile(filePath: string, ownProject: boolean, group: string): Promise<LoadedSkill | undefined> {

@@ -139,7 +139,9 @@ interface TabState {
   tailStart: number
   prefixRows: ThreadRow[]
   prefixKeys: string[]
-  rowKeys: string[]
+  tailKeys: string[]
+  prefixDirty: boolean
+  prevTotalRows: number
 }
 
 function indexItems(items: readonly ThreadItem[]): Map<string, number> {
@@ -159,8 +161,7 @@ export class ThreadRows {
   /** Attaches computed `rows` onto `session.history` and seeds per-tab prefix state before delivery. */
   prepare(message: CoreMessage): CoreMessage {
     if (message.type !== "session.history") return message
-    const { thread, rows } = this.seed(message.tabId, message.items)
-    thread.rowKeys = rows.map((row) => JSON.stringify(row))
+    const { rows } = this.seed(message.tabId, message.items)
     return { ...message, rows }
   }
 
@@ -168,8 +169,7 @@ export class ThreadRows {
   after(message: CoreMessage): CoreMessage | undefined {
     if (message.type === "session.history") {
       if (message.rows !== undefined) return undefined
-      const { thread, rows } = this.seed(message.tabId, message.items)
-      thread.rowKeys = rows.map((row) => JSON.stringify(row))
+      const { rows } = this.seed(message.tabId, message.items)
       return { type: "session.rows", tabId: message.tabId, rows }
     }
     if (message.type !== "session.event") return undefined
@@ -185,6 +185,7 @@ export class ThreadRows {
           thread.tailStart = 0
           thread.prefixRows = []
           thread.prefixKeys = []
+          thread.prefixDirty = true
         }
         thread.items[index] = event.item
       }
@@ -199,6 +200,7 @@ export class ThreadRows {
         thread.tailStart = 0
         thread.prefixRows = []
         thread.prefixKeys = []
+        thread.prefixDirty = true
       }
       const ids = new Set(event.ids)
       thread.items = thread.items.filter((item) => !ids.has(item.id))
@@ -221,28 +223,64 @@ export class ThreadRows {
     const prefixRows = tailStart > 0 ? threadRows(items.slice(0, tailStart), false) : []
     const prefixKeys = prefixRows.map((row) => JSON.stringify(row))
     const tailRows = threadRows(items.slice(tailStart), false)
-    const thread: TabState = { items, indexById: indexItems(items), busy: false, tailStart, prefixRows, prefixKeys, rowKeys: [] }
+    const tailKeys = tailRows.map((row) => JSON.stringify(row))
+    const rows = prefixRows.length ? [...prefixRows, ...tailRows] : tailRows
+    const thread: TabState = {
+      items,
+      indexById: indexItems(items),
+      busy: false,
+      tailStart,
+      prefixRows,
+      prefixKeys,
+      tailKeys,
+      prefixDirty: false,
+      prevTotalRows: rows.length,
+    }
     this.threads.set(tabId, thread)
-    return { thread, rows: [...prefixRows, ...tailRows] }
+    return { thread, rows }
   }
 
   private diff(tabId: string, thread: TabState): CoreMessage | undefined {
+    const prevPrefixLen = thread.prefixKeys.length
+    const prevTailKeys = thread.tailKeys
+    let newlyClosed: ThreadRow[] | undefined
+    let newlyClosedKeys: string[] | undefined
+
     const nextTail = lastBoundary(thread.items)
     if (nextTail > thread.tailStart) {
-      const closed = threadRows(thread.items.slice(thread.tailStart, nextTail), false)
-      thread.prefixRows.push(...closed)
-      for (const row of closed) thread.prefixKeys.push(JSON.stringify(row))
+      newlyClosed = threadRows(thread.items.slice(thread.tailStart, nextTail), false)
+      newlyClosedKeys = newlyClosed.map((row) => JSON.stringify(row))
+      thread.prefixRows.push(...newlyClosed)
+      thread.prefixKeys.push(...newlyClosedKeys)
       thread.tailStart = nextTail
     }
+
     const tailRows = threadRows(thread.items.slice(thread.tailStart), thread.busy)
-    const rows = [...thread.prefixRows, ...tailRows]
-    const nextKeys = [...thread.prefixKeys, ...tailRows.map((row) => JSON.stringify(row))]
-    const prevKeys = thread.rowKeys
-    let from = 0
-    while (from < prevKeys.length && from < nextKeys.length && prevKeys[from] === nextKeys[from]) from++
-    if (from === prevKeys.length && from === nextKeys.length) return undefined
-    thread.rowKeys = nextKeys
-    return from > 0 ? { type: "session.rows.patch", tabId, from, rows: rows.slice(from) } : { type: "session.rows", tabId, rows }
+    const nextTailKeys = tailRows.map((row) => JSON.stringify(row))
+    thread.tailKeys = nextTailKeys
+
+    // Rare path: an edit or removal touched a historical turn before `tailStart`, so rebuild full rows.
+    if (thread.prefixDirty) {
+      thread.prefixDirty = false
+      const rows = thread.prefixRows.length ? [...thread.prefixRows, ...tailRows] : tailRows
+      thread.prevTotalRows = rows.length
+      return { type: "session.rows", tabId, rows }
+    }
+
+    // Fast path: `prefixRows[0..prevPrefixLen)` is unchanged, so diff only from `prevPrefixLen` onward.
+    const nextSuffixRows = newlyClosed ? [...newlyClosed, ...tailRows] : tailRows
+    const nextSuffixKeys = newlyClosedKeys ? [...newlyClosedKeys, ...nextTailKeys] : nextTailKeys
+
+    let offset = 0
+    while (offset < prevTailKeys.length && offset < nextSuffixKeys.length && prevTailKeys[offset] === nextSuffixKeys[offset]) {
+      offset++
+    }
+    if (offset === prevTailKeys.length && offset === nextSuffixKeys.length) return undefined
+
+    const from = prevPrefixLen + offset
+    const patchRows = offset === 0 ? nextSuffixRows : nextSuffixRows.slice(offset)
+    thread.prevTotalRows = thread.prefixRows.length + tailRows.length
+    return from > 0 ? { type: "session.rows.patch", tabId, from, rows: patchRows } : { type: "session.rows", tabId, rows: patchRows }
   }
 }
 
@@ -270,18 +308,29 @@ const phrase = (kind: StepKind, count: number): string => {
  * came, and counts the rest as other actions. A group of thoughts alone reads "Thought".
  */
 function groupSummary(steps: readonly Step[]): string {
-  const tools = steps.filter((step): step is Tool => step.type === "tool")
-  if (!tools.length) return steps.length > 1 ? `Thought (×${steps.length})` : "Thought"
   const byKind = new Map<StepKind, Tool[]>()
-  for (const tool of tools) {
-    const group = byKind.get(tool.kind)
-    if (group) group.push(tool)
-    else byKind.set(tool.kind, [tool])
+  let hasTool = false
+  for (const step of steps) {
+    if (step.type !== "tool") continue
+    hasTool = true
+    const group = byKind.get(step.kind)
+    if (group) group.push(step)
+    else byKind.set(step.kind, [step])
   }
-  const count = (kind: StepKind, found: Tool[]) => (kind === "read" || kind === "edit" ? new Set(found.map((tool) => tool.file ?? tool.summary)).size : found.length)
-  const named = [...byKind.keys()].sort((a, b) => PRIORITY.indexOf(a) - PRIORITY.indexOf(b)).slice(0, NAMED_KINDS)
-  const parts = [...byKind.entries()].filter(([kind]) => named.includes(kind)).map(([kind, found]) => phrase(kind, count(kind, found)))
-  const others = [...byKind.entries()].filter(([kind]) => !named.includes(kind)).reduce((sum, [, found]) => sum + found.length, 0)
+  if (!hasTool) return steps.length > 1 ? `Thought (×${steps.length})` : "Thought"
+  const count = (kind: StepKind, found: Tool[]) => {
+    if (kind !== "read" && kind !== "edit") return found.length
+    const seen = new Set<string>()
+    for (const tool of found) seen.add(tool.file ?? tool.summary)
+    return seen.size
+  }
+  const named = new Set([...byKind.keys()].sort((a, b) => PRIORITY.indexOf(a) - PRIORITY.indexOf(b)).slice(0, NAMED_KINDS))
+  const parts: string[] = []
+  let others = 0
+  for (const [kind, found] of byKind) {
+    if (named.has(kind)) parts.push(phrase(kind, count(kind, found)))
+    else others += found.length
+  }
   if (others) parts.push(others === 1 ? "performed 1 other action" : `performed ${others} other actions`)
   const joined = parts.length < 3 ? parts.join(" and ") : `${parts.slice(0, -1).join(", ")}, and ${parts.at(-1)}`
   return joined.charAt(0).toUpperCase() + joined.slice(1)

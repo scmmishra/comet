@@ -161,9 +161,21 @@ function segmentProgram(words: string[]): string | undefined {
 }
 
 /** A thought in one line: its leading **heading** if it has one, else its first sentence. */
+const THOUGHT_HEADING = /^\s*\*\*(.+?)\*\*/
+const THOUGHT_SENTENCE = /^[\s\S]*?[.!?](?=\s|$)/
+const THOUGHT_SENTENCE_SETTLED = /^[\s\S]*?[.!?]\s/
+const THOUGHT_HEADING_PREFIX = /^\s*\*/
+
 export function thoughtLine(text: string): string {
-  const heading = /^\s*\*\*(.+?)\*\*/.exec(text)
+  const heading = THOUGHT_HEADING.exec(text)
   if (heading) return heading[1]!.trim()
-  const sentence = /^[\s\S]*?[.!?](?=\s|$)/.exec(text.trim())
+  const sentence = THOUGHT_SENTENCE.exec(text.trim())
   return (sentence ? sentence[0] : text).replace(/\s+/g, " ").trim()
+}
+
+/** True once appending more text cannot change `thoughtLine(text)`, avoiding O(L²) streaming rescans. */
+export function thoughtLineSettled(text: string): boolean {
+  if (THOUGHT_HEADING.test(text)) return true
+  if (THOUGHT_HEADING_PREFIX.test(text)) return false
+  return THOUGHT_SENTENCE_SETTLED.test(text.trimStart())
 }

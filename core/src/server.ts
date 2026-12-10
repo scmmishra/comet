@@ -14,7 +14,7 @@ import { DesktopClients } from "./desktop/clients"
 import { openDesktop } from "./desktop"
 import { OPEN_DIFF, OPEN_FILE } from "./desktop/view-pane"
 import { errorMessage } from "./platform/errors"
-import { findNamedFile, openableFile, openInEditor, readForView } from "./engine/project/files"
+import { findNamedFile, openableFile, openInEditor, readForViewAsync } from "./engine/project/files"
 import { dispatch, type Handlers, type Send } from "./platform/handlers"
 import { startPlugins } from "./plugins"
 import { runForPlugin } from "./plugins/runs"
@@ -142,7 +142,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     "mcp.toggle": (message, reply) => mcpGateway.toggle(message.project, message.name, message.enabled, (servers) => reply({ type: "mcp", project: message.project, agent: message.agent, servers })),
     "file.open": (message) => openInEditor(requireFile(message.project, message.path), message.line),
     "file.find": async (message, reply, signal) => reply({ type: "file.found", project: message.project, path: message.path, file: await findNamedFile(message.project, message.path, signal) }),
-    "file.read": (message, reply) => reply({ type: "file", project: message.project, path: message.path, file: readForView(message.project, message.path) }),
+    "file.read": async (message, reply) => reply({ type: "file", project: message.project, path: message.path, file: await readForViewAsync(message.project, message.path) }),
     "commands.save": (message) => commands.of(message.project).save(message.name, message.processes, message.replacing),
     "commands.remove": (message) => commands.of(message.project).remove(message.ids),
     "commands.run": (message) => commands.of(message.project).run(message.ids),

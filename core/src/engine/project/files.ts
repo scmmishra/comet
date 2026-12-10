@@ -1,5 +1,6 @@
 import type { FileView } from "@comet/protocol"
 import { closeSync, openSync, readSync, statSync } from "node:fs"
+import { open, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { extname, join, resolve, sep } from "node:path"
 import { spawn } from "../../platform/environment"
@@ -79,10 +80,11 @@ function withoutProjectFolders(dir: string, path: string): string | undefined {
  * is cut on a character.
  */
 export function readForView(dir: string, path: string): FileView {
-  const file = openableFile(dir, path)
-  if (!file) return { path: namedPath(dir, path), missing: true }
+  const file = namedPath(dir, path)
+  const info = statSync(file, { throwIfNoEntry: false })
+  if (!info?.isFile()) return { path: file, missing: true }
   if (IMAGE_EXTENSIONS.has(extname(file).toLowerCase())) return { path: file, image: true }
-  const size = statSync(file).size
+  const size = info.size
   const bytes = Buffer.alloc(Math.min(size, MAX_VIEW_BYTES))
   const handle = openSync(file, "r")
   try {
@@ -90,6 +92,27 @@ export function readForView(dir: string, path: string): FileView {
   } finally {
     closeSync(handle)
   }
+  return formatFileView(file, size, bytes)
+}
+
+/** Async version of `readForView` for WebSocket handlers so 1 MB reads never block the event loop. */
+export async function readForViewAsync(dir: string, path: string): Promise<FileView> {
+  const file = namedPath(dir, path)
+  const info = await stat(file).catch(() => undefined)
+  if (!info?.isFile()) return { path: file, missing: true }
+  if (IMAGE_EXTENSIONS.has(extname(file).toLowerCase())) return { path: file, image: true }
+  const size = info.size
+  const bytes = Buffer.alloc(Math.min(size, MAX_VIEW_BYTES))
+  const handle = await open(file, "r")
+  try {
+    await handle.read(bytes, 0, bytes.length, 0)
+  } finally {
+    await handle.close()
+  }
+  return formatFileView(file, size, bytes)
+}
+
+function formatFileView(file: string, size: number, bytes: Buffer): FileView {
   if (bytes.subarray(0, SNIFF_BYTES).includes(0)) return { path: file, binary: true }
   const text = bytes.toString("utf8")
   if (size <= MAX_VIEW_BYTES) return { path: file, text }
