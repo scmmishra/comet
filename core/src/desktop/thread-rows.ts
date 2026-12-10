@@ -1,4 +1,4 @@
-import { isStep, type CoreMessage, type ItemRow, type Step, type StepGroup, type StepKind, type ThreadItem, type ThreadRow } from "@comet/protocol"
+import { isCompactCommand, isStep, type CoreMessage, type ItemRow, type Step, type StepGroup, type StepKind, type ThreadItem, type ThreadRow } from "@comet/protocol"
 
 type Tool = Extract<Step, { type: "tool" }>
 
@@ -22,9 +22,6 @@ const ANSWER_RATIO = 1.5
 const TOOLS_BETWEEN = 4
 const STRUCTURE = /^#{1,6}\s+\S|^```|^\|.+\|\s*$/m
 const LIST_ITEM = /^\s*(?:[-*+]|\d+\.)\s+\S/gm
-
-/** A message that only asks the agent to compact, such as `/compact` or `/compact keep the plan`. */
-const COMPACT_COMMAND = /^\/compact(\s|$)/
 
 /**
  * Requests show only while they wait, after T3 Code: an answered one leaves, and its tool call shows what
@@ -94,7 +91,7 @@ export function threadRows(items: readonly ThreadItem[], busy: boolean): ThreadR
     const id = opener?.id ?? body[0]?.id ?? "start"
     turn = []
     // A /compact turn is the compaction itself, after T3 Code: its divider stands in for the message and the working head.
-    if (opener && COMPACT_COMMAND.test(opener.text) && body.some((item) => item.type === "compaction")) {
+    if (opener && isCompactCommand(opener.text) && body.some((item) => item.type === "compaction")) {
       // The opener's row is the last one: a turn's rows are added only when it closes.
       out.pop()
       out.push(...body.filter((item) => !isStep(item)).map(itemRow), ...summary)

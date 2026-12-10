@@ -133,6 +133,8 @@ test("shows a /compact turn as its compaction alone, running or done", () => {
   expect(laidOut([user("u1"), text("hi"), compact, { type: "error", id: "e", message: "boom" }], false)).toEqual(["user", "text", "user", "error"])
   const done: ThreadItem = { ...running, status: "done" } as ThreadItem
   expect(laidOut([user("u1"), text("hi"), compact, done, user("u3")], false)).toEqual(["user", "text", "compaction", "user"])
+  // Leading spaces and case match too, as Codex's /Compact does.
+  expect(laidOut([user("u1"), text("hi"), { type: "user", id: "u2b", text: " /Compact " }, done], false)).toEqual(["user", "text", "compaction"])
   // A message that only mentions compacting is an ordinary turn.
   expect(laidOut([{ type: "user", id: "u4", text: "/compactor docs" }, text("ok")], false)).toEqual(["user", "text"])
 })

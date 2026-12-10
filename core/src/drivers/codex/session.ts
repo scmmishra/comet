@@ -1,4 +1,4 @@
-import type { BackgroundTask, ImageAttachment, PermissionAnswer, RunSettings, ThreadItem } from "@comet/protocol"
+import { isCompactCommand, type BackgroundTask, type ImageAttachment, type PermissionAnswer, type RunSettings, type ThreadItem } from "@comet/protocol"
 import { firstLine } from "../../platform/text"
 import { NULL_PRESENTER, type DriverSession, type CometToolPresenter, type Emit, type McpEndpoint, type DriverSessionConfig } from "../../engine/driver"
 import { RpcError, type RequestId } from "../../platform/json-rpc"
@@ -43,8 +43,6 @@ const CAPACITY_FIRST_WAIT_MS = 2_000
 const CAPACITY_LONGEST_WAIT_MS = 30_000
 /** The code Codex gives a turn the model was at capacity for. */
 const SERVER_OVERLOADED = "serverOverloaded"
-/** The message that asks Codex to compact the thread, as in Codex's own CLI. */
-const COMPACT = "/compact"
 
 /**
  * A turn, from the message that opens it until it ends. Codex names it in its answer to `turn/start`.
@@ -106,7 +104,8 @@ class Turn {
     readonly images: readonly ImageAttachment[],
   ) {
     this.started = new Promise((resolve) => (this.resolve = resolve))
-    this.compacts = !images.length && text.trim().toLowerCase() === COMPACT
+    // Codex's thread/compact/start RPC takes no prompt text, so only a bare /compact compacts.
+    this.compacts = !images.length && isCompactCommand(text, true)
     // Codex records no message for a compaction, so a Stop does not drop one.
     this.recorded = this.compacts
   }

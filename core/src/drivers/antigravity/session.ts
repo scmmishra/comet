@@ -1,4 +1,4 @@
-import { isSlashCommand, DEFAULT_MODEL, PERMISSION_MODES, type ImageAttachment, type PermissionAnswer, type PermissionMode, type RunSettings, type ThreadItem } from "@comet/protocol"
+import { isCompactCommand, isSlashCommand, DEFAULT_MODEL, PERMISSION_MODES, type ImageAttachment, type PermissionAnswer, type PermissionMode, type RunSettings, type ThreadItem } from "@comet/protocol"
 import { NULL_PRESENTER, type DriverSession, type CometToolPresenter, type DriverHost, type Emit, type McpEndpoint, type DriverSessionConfig } from "../../engine/driver"
 import { RpcError } from "../../platform/json-rpc"
 import type { Process } from "../../platform/process"
@@ -124,9 +124,7 @@ export const CANCEL_EXIT_GRACE_MS = 3_000
 
 /** The opener of a turn the agent started itself. */
 const SELF_STARTED = "The agent started a turn on its own."
-/** A message that asks the agent to compact its context (`/compact` or `/compact <instructions>`). */
-const COMPACT_COMMAND = /^\/compact(?:\s|$)/i
-const isCompactPrompt = (text: string, images: readonly ImageAttachment[]) => !images.length && COMPACT_COMMAND.test(text.trim())
+const isCompactPrompt = (text: string, images: readonly ImageAttachment[]) => !images.length && isCompactCommand(text)
 
 /** A running agent process with its session open. */
 interface Live {

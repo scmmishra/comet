@@ -56,6 +56,13 @@ export const followUpFor = (text: string, chosen: FollowUp): FollowUp => (isSlas
 /** Whether a message is a slash command. A first word that holds another `/`, such as `/usr/bin`, is a path. */
 export const isSlashCommand = (text: string): boolean => /^\s*\/[^\s/]*(\s|$)/.test(text)
 
+/**
+ * Whether a message asks the agent to compact its context, such as `/compact` or `/compact keep the plan`.
+ * With `exact`, rejects trailing arguments (for agents whose compact RPC accepts none).
+ */
+export const isCompactCommand = (text: string, exact = false): boolean =>
+  exact ? /^\s*\/compact\s*$/i.test(text) : /^\s*\/compact(?:\s|$)/i.test(text)
+
 /** A message waiting for the running turn, or for what goes out before it, such as a first message whose worktree is made. The core sends queued messages in order, one turn each. */
 export interface QueuedMessage {
   readonly id: string
