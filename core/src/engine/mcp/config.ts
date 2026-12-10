@@ -246,6 +246,83 @@ export function toggleMcpServer(dir: string, name: string, enabled: boolean): vo
   writeJsonFile(mcpConfigPath(), nextRoot)
 }
 
+const STDIO_KEYS = ["command", "args", "env", "cwd"]
+const HTTP_KEYS = ["url", "headers"]
+
+// Each change keeps the fields Comet does not know, in the server and around it.
+export function saveUserMcpServer(previous: string | undefined, name: string, entry: McpServerEntry): void {
+  const root = readRawMcpConfigForWrite()
+  const servers = rawUserServers(root)
+  if (!name) throw new McpConfigError("Give the server a name.")
+  if (name === SERVER_NAME) throw new McpConfigError(`Comet keeps the name ${SERVER_NAME} for its own tools.`)
+  if (previous !== undefined && !Object.hasOwn(servers, previous)) throw new McpConfigError(`Comet has no MCP server named "${previous}".`)
+  if (name !== previous && Object.hasOwn(servers, name)) throw new McpConfigError(`A server named "${name}" exists already.`)
+  const kept = previous !== undefined && isRecord(servers[previous]) ? { ...servers[previous] } : {}
+  const http = isHttpServer(entry)
+  if (http !== ("url" in kept)) delete kept.type
+  for (const key of [...STDIO_KEYS, ...HTTP_KEYS]) delete kept[key]
+  const next = { ...kept, ...entry }
+  const renamed: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(servers)) {
+    if (key === previous) renamed[name] = next
+    else renamed[key] = value
+  }
+  if (previous === undefined) renamed[name] = next
+  root.mcpServers = renamed
+  if (previous !== undefined && previous !== name) renameInProjects(root, previous, name)
+  writeJsonFile(mcpConfigPath(), root)
+}
+
+export function removeUserMcpServer(name: string): void {
+  const root = readRawMcpConfigForWrite()
+  const servers = rawUserServers(root)
+  if (!Object.hasOwn(servers, name)) throw new McpConfigError(`Comet has no MCP server named "${name}".`)
+  delete servers[name]
+  root.mcpServers = servers
+  renameInProjects(root, name, undefined)
+  writeJsonFile(mcpConfigPath(), root)
+}
+
+export function enableUserMcpServer(name: string, enabled: boolean): void {
+  const root = readRawMcpConfigForWrite()
+  const servers = rawUserServers(root)
+  const server = servers[name]
+  if (!isRecord(server)) throw new McpConfigError(`Comet has no MCP server named "${name}".`)
+  const next = { ...server }
+  if (enabled) delete next.enabled
+  else next.enabled = false
+  servers[name] = next
+  root.mcpServers = servers
+  writeJsonFile(mcpConfigPath(), root)
+}
+
+function rawUserServers(root: Record<string, unknown>): Record<string, unknown> {
+  if (root.mcpServers !== undefined && !isRecord(root.mcpServers)) throw new McpConfigError(`Cannot update ${mcpConfigPath()}: "mcpServers" must be a JSON object.`)
+  return { ...(root.mcpServers ?? {}) }
+}
+
+// A project turns a user server on or off by its name, so the name moves with it or goes with it.
+function renameInProjects(root: Record<string, unknown>, from: string, to: string | undefined) {
+  if (!isRecord(root.projects)) return
+  const projects: Record<string, unknown> = {}
+  for (const [dir, project] of Object.entries(root.projects)) {
+    if (!isRecord(project)) {
+      projects[dir] = project
+      continue
+    }
+    const next = { ...project }
+    for (const list of ["disabled", "enabled"] as const) {
+      const names = next[list]
+      if (!Array.isArray(names) || !names.includes(from)) continue
+      const kept = names.flatMap((entry) => (entry === from ? (to === undefined ? [] : [to]) : [entry]))
+      if (kept.length) next[list] = [...new Set(kept)]
+      else delete next[list]
+    }
+    projects[dir] = next
+  }
+  root.projects = projects
+}
+
 export function importHarnessMcpConfigs(sources?: ImportSources): McpConfigFile {
   if (existsSync(mcpConfigPath())) return loadMcpConfig()
 
@@ -302,7 +379,7 @@ export function importHarnessMcpConfigs(sources?: ImportSources): McpConfigFile 
   return imported
 }
 
-function targetOf(entry: McpServerEntry): string {
+export function targetOf(entry: McpServerEntry): string {
   return isHttpServer(entry) ? entry.url : [entry.command, ...(entry.args ?? [])].join(" ")
 }
 

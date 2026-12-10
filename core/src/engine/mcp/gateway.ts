@@ -1,13 +1,23 @@
 import type { McpServer } from "@comet/protocol"
 import { existsSync } from "node:fs"
+import { homedir } from "node:os"
 import { errorMessage } from "../../platform/errors"
 import type { ToolResult } from "./server"
+import { storedAuth } from "./auth"
 import { connectUpstream, McpAuthError, type ClientOptions, type UpstreamClient } from "./client"
-import { importHarnessMcpConfigs, isHttpServer, loadMcpServers, mcpConfigPath, toggleMcpServer, type ResolvedMcpServer } from "./config"
+import { importHarnessMcpConfigs, isHttpServer, loadMcpServers, mcpConfigPath, targetOf, toggleMcpServer, type McpServerEntry, type ResolvedMcpServer } from "./config"
+import { memoryCredentials, type CredentialStore } from "./credentials"
 
 export interface GatewayOptions {
   readonly autoImport?: boolean
   readonly connect?: (entry: ResolvedMcpServer["entry"], cwd: string, options?: ClientOptions) => Promise<UpstreamClient>
+  readonly credentials?: CredentialStore
+}
+
+export interface McpServerState {
+  readonly status: McpServer["status"]
+  readonly tools: number
+  readonly error?: string
 }
 
 type PoolEntry =
@@ -42,9 +52,11 @@ export class McpGateway {
   private readonly pool = new Map<string, PoolEntry>()
   private readonly connectUpstreamFn: (entry: ResolvedMcpServer["entry"], cwd: string, options?: ClientOptions) => Promise<UpstreamClient>
   private closed = false
+  readonly credentials: CredentialStore
 
   constructor(options: GatewayOptions = {}) {
     this.connectUpstreamFn = options.connect ?? connectUpstream
+    this.credentials = options.credentials ?? memoryCredentials()
     const autoImport = options.autoImport ?? !process.env.COMET_HOME
     if (autoImport && !existsSync(mcpConfigPath())) importHarnessMcpConfigs()
   }
@@ -176,6 +188,35 @@ export class McpGateway {
     return client.readResource(uri, signal)
   }
 
+  // A user server runs once for every project when it has a URL, so its state does not depend on a project.
+  stateOf(name: string, enabled: boolean): McpServerState {
+    if (!enabled) return { status: "disabled", tools: 0 }
+    const entries = [...this.pool.values()].filter((entry) => entry.name === name)
+    const connected = entries.find((entry) => entry.kind === "connected")
+    if (connected) return { status: "connected", tools: connected.client.tools.length }
+    if (entries.some((entry) => entry.kind === "pending")) return { status: "pending", tools: 0 }
+    const failed = entries.find((entry) => entry.kind === "failed")
+    if (failed) return { status: failed.status, tools: 0, error: failed.error }
+    return { status: "not-started", tools: 0 }
+  }
+
+  // Settings starts a server at a URL to show whether it works. A command waits for a project, which gives it its folder.
+  async check(name: string, entry: McpServerEntry): Promise<boolean> {
+    if (!isHttpServer(entry) || entry.enabled === false) return false
+    const server: ResolvedMcpServer = { name, entry, enabled: true, scope: "user", ownProject: false, target: targetOf(entry) }
+    await this.ensureConnected(homedir(), server, { retryFailed: true }).catch(() => undefined)
+    return true
+  }
+
+  // Ends every connection to a server whose settings or sign-in changed, so the next use connects with the new ones.
+  forget(name: string) {
+    for (const [key, entry] of this.pool) {
+      if (entry.name !== name) continue
+      closePoolEntry(entry)
+      this.pool.delete(key)
+    }
+  }
+
   close() {
     this.closed = true
     for (const entry of this.pool.values()) closePoolEntry(entry)
@@ -225,6 +266,7 @@ export class McpGateway {
     let pending!: Extract<PoolEntry, { kind: "pending" }>
     const promise = this.connectUpstreamFn(server.entry, dir, {
       signal: abort.signal,
+      ...(isHttpServer(server.entry) ? { auth: storedAuth(server.entry.url, this.credentials) } : {}),
       onClosed: (error) => {
         const current = this.pool.get(key)
         if (!this.closed && current?.kind === "connected") {

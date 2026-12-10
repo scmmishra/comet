@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, useTempHome } from "../../test-support"
-import { importHarnessMcpConfigs, loadMcpConfig, loadMcpServers, McpConfigError, mcpConfigPath, toggleMcpServer } from "./config"
+import { enableUserMcpServer, importHarnessMcpConfigs, loadMcpConfig, loadMcpServers, McpConfigError, mcpConfigPath, removeUserMcpServer, saveUserMcpServer, toggleMcpServer } from "./config"
 
 useTempHome()
 
@@ -346,4 +346,52 @@ test("rejects malformed stdio args instead of running the command without them",
     JSON.stringify({ mcpServers: { broken: { command: "broken-mcp", args: "--foo" }, mixed: { command: "x", args: [123] }, ok: { command: "ok-mcp", args: ["-y"] } } }),
   )
   expect(loadMcpServers(dir).map((server) => server.name)).toEqual(["ok"])
+})
+
+test("saving a user server keeps the fields Comet does not know and moves the name in projects", () => {
+  writeFileSync(
+    mcpConfigPath(),
+    JSON.stringify({
+      note: "kept",
+      mcpServers: {
+        gh: { type: "stdio", command: "old", args: ["x"], cwd: "/tmp", timeout: 30, enabled: false },
+        other: { url: "https://other.example/mcp" },
+      },
+      projects: { "/p": { disabled: ["gh", "other"], enabled: ["gh"] }, "/q": { disabled: ["gh"] } },
+    }),
+  )
+  saveUserMcpServer("gh", "github", { command: "npx", args: ["-y", "server-github"] })
+  const saved = JSON.parse(readFileSync(mcpConfigPath(), "utf8"))
+  expect(saved.note).toBe("kept")
+  expect(Object.keys(saved.mcpServers)).toEqual(["github", "other"])
+  expect(saved.mcpServers.github).toEqual({ type: "stdio", timeout: 30, enabled: false, command: "npx", args: ["-y", "server-github"] })
+  expect(saved.projects).toEqual({ "/p": { disabled: ["github", "other"], enabled: ["github"] }, "/q": { disabled: ["github"] } })
+
+  saveUserMcpServer("github", "github", { url: "https://github.example/mcp" })
+  expect(JSON.parse(readFileSync(mcpConfigPath(), "utf8")).mcpServers.github).toEqual({ timeout: 30, enabled: false, url: "https://github.example/mcp" })
+
+  saveUserMcpServer(undefined, "linear", { url: "https://linear.example/mcp" })
+  expect(loadMcpConfig().mcpServers?.linear).toEqual({ url: "https://linear.example/mcp" })
+})
+
+test("a user server's name must be free and not Comet's own", () => {
+  writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: { a: { command: "a" }, b: { command: "b" } } }))
+  expect(() => saveUserMcpServer(undefined, "a", { command: "x" })).toThrow('A server named "a" exists already.')
+  expect(() => saveUserMcpServer("a", "b", { command: "x" })).toThrow('A server named "b" exists already.')
+  expect(() => saveUserMcpServer(undefined, "comet", { command: "x" })).toThrow("for its own tools")
+  expect(() => saveUserMcpServer(undefined, "", { command: "x" })).toThrow("Give the server a name.")
+  expect(() => saveUserMcpServer("gone", "c", { command: "x" })).toThrow('no MCP server named "gone"')
+})
+
+test("removing or turning off a user server changes only that server", () => {
+  writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: { a: { command: "a", enabled: false }, b: { command: "b" } }, projects: { "/p": { enabled: ["a"], disabled: ["b"] } } }))
+  enableUserMcpServer("a", true)
+  enableUserMcpServer("b", false)
+  expect(JSON.parse(readFileSync(mcpConfigPath(), "utf8")).mcpServers).toEqual({ a: { command: "a" }, b: { command: "b", enabled: false } })
+  removeUserMcpServer("a")
+  const saved = JSON.parse(readFileSync(mcpConfigPath(), "utf8"))
+  expect(saved.mcpServers).toEqual({ b: { command: "b", enabled: false } })
+  expect(saved.projects).toEqual({ "/p": { disabled: ["b"] } })
+  expect(() => removeUserMcpServer("a")).toThrow('no MCP server named "a"')
+  expect(() => enableUserMcpServer("a", true)).toThrow('no MCP server named "a"')
 })

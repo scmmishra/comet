@@ -394,6 +394,8 @@ impl Comet {
             CoreMessage::Notice { message } => self.toasts.show(message, false),
             CoreMessage::Plugins { plugins } => self.take_plugins(plugins),
             CoreMessage::Skills { skills, problem } => self.take_skills(skills, problem),
+            CoreMessage::McpServers { servers, problem } => self.take_mcp_servers(servers, problem),
+            CoreMessage::McpServerSaved { error } => self.mcp_saved(error),
             CoreMessage::Other => changed = false,
         }
         (changed, result)

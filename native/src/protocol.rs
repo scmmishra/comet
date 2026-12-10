@@ -239,6 +239,29 @@ pub struct SkillListing {
     pub agents: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum McpServerForm {
+    Command { command: String, env: String },
+    Url { url: String, headers: String },
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerListing {
+    pub name: String,
+    pub form: McpServerForm,
+    pub target: String,
+    pub enabled: bool,
+    pub status: String,
+    #[serde(default)]
+    pub tools: u32,
+    pub error: Option<String>,
+    pub signed_in: bool,
+    pub signing_in: bool,
+    pub sign_in_link: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct PluginSetting {
     pub key: String,
@@ -1061,6 +1084,10 @@ pub enum CoreMessage {
     Plugins { plugins: Vec<PluginListing> },
     #[serde(rename = "skills")]
     Skills { skills: Vec<SkillListing>, problem: Option<String> },
+    #[serde(rename = "mcp.servers")]
+    McpServers { servers: Vec<McpServerListing>, problem: Option<String> },
+    #[serde(rename = "mcp.server.saved")]
+    McpServerSaved { error: Option<String> },
     #[serde(other)]
     Other,
 }
@@ -1225,6 +1252,25 @@ pub enum ClientMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         source: Option<String>,
     },
+    #[serde(rename = "mcp.servers.get")]
+    McpServersGet,
+    #[serde(rename = "mcp.server.save")]
+    McpServerSave {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        previous: Option<String>,
+        name: String,
+        form: McpServerForm,
+    },
+    #[serde(rename = "mcp.server.remove")]
+    McpServerRemove { name: String },
+    #[serde(rename = "mcp.server.enable")]
+    McpServerEnable { name: String, enabled: bool },
+    #[serde(rename = "mcp.server.signIn")]
+    McpServerSignIn { name: String },
+    #[serde(rename = "mcp.server.signOut")]
+    McpServerSignOut { name: String },
+    #[serde(rename = "mcp.server.cancel")]
+    McpServerCancel { name: String },
     #[serde(rename = "terminal.open")]
     TerminalOpen { id: String, cols: usize, rows: usize },
     #[serde(rename = "terminal.resize")]
@@ -1483,6 +1529,18 @@ mod tests {
             ClientMessage::SkillRemove { names: vec!["animate".into()] },
             ClientMessage::SkillsUpdate { source: Some("emilkowalski/skills".into()) },
             ClientMessage::SkillsUpdate { source: None },
+            ClientMessage::McpServersGet,
+            ClientMessage::McpServerSave { previous: None, name: "linear".into(), form: McpServerForm::Url { url: "https://mcp.linear.app/mcp".into(), headers: String::new() } },
+            ClientMessage::McpServerSave {
+                previous: Some("gh".into()),
+                name: "github".into(),
+                form: McpServerForm::Command { command: "npx -y @modelcontextprotocol/server-github".into(), env: "GITHUB_TOKEN=ghp_example".into() },
+            },
+            ClientMessage::McpServerRemove { name: "github".into() },
+            ClientMessage::McpServerEnable { name: "github".into(), enabled: false },
+            ClientMessage::McpServerSignIn { name: "linear".into() },
+            ClientMessage::McpServerSignOut { name: "linear".into() },
+            ClientMessage::McpServerCancel { name: "linear".into() },
             ClientMessage::FilesSearch { project: "/Users/me/code/web".into(), query: "login".into(), req_id: Some("req-1".into()) },
             ClientMessage::FileFind { project: "/Users/me/code/web".into(), path: "login.ts".into(), req_id: Some("req-2".into()) },
             ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "src/login.ts".into(), req_id: Some("req-3".into()) },

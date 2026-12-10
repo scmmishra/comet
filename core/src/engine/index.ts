@@ -1,6 +1,7 @@
 import type { AgentId, CoreMessage } from "@comet/protocol"
 import type { Driver, DriverHost } from "./driver"
 import { MOVE_TO_WORKTREE } from "./git/move-tool"
+import { keychainCredentials, memoryCredentials } from "./mcp/credentials"
 import { McpGateway } from "./mcp/gateway"
 import { MCP_CALL, MCP_DESCRIBE, MCP_READ_RESOURCE, MCP_SEARCH } from "./mcp/meta-tools"
 import { ToolRegistry } from "./mcp/registry"
@@ -48,7 +49,8 @@ export class Engine {
     this.sweepTimer.unref()
     this.toolRegistry = new ToolRegistry([...ENGINE_TOOLS, ...(options.tools ?? [])])
     this.agents = new Agents(broadcast, settings, options.makers, { store: this.store, presenter: this.toolRegistry })
-    this.mcp = new McpGateway({ autoImport: !process.env.COMET_HOME })
+    // A Comet with its own COMET_HOME, as in tests, keeps sign-ins in memory and leaves the Keychain alone.
+    this.mcp = new McpGateway({ autoImport: !process.env.COMET_HOME, credentials: process.env.COMET_HOME ? memoryCredentials() : keychainCredentials() })
     this.tools = new ToolSessions(() => this.toolsUrl, this.toolRegistry)
   }
 

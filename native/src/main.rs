@@ -22,6 +22,7 @@ mod images;
 mod instance;
 mod keyboard;
 mod lineage;
+mod mcp_settings;
 mod meters;
 mod minimap;
 mod model_picker;

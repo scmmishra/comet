@@ -133,7 +133,7 @@ fn server_item(tab: &TabInfo, server: &McpServer, k: &Kit) -> PopupItem {
         "not-started" => "Starts with a thread".into(),
         _ => String::new(),
     };
-    let item = PopupItem::new(server.name.clone(), server.name.clone()).leading(dot(server, k)).description(why);
+    let item = PopupItem::new(server.name.clone(), server.name.clone()).leading(dot(&server.status, k)).description(why);
     if !server.toggleable {
         return item;
     }
@@ -148,9 +148,9 @@ fn server_item(tab: &TabInfo, server: &McpServer, k: &Kit) -> PopupItem {
     item.trailing(switch)
 }
 
-fn dot(server: &McpServer, k: &Kit) -> El {
+pub fn dot(status: &str, k: &Kit) -> El {
     let dot = el().size(6.0, 6.0).radius(3.0);
-    let dot = match server.status.as_str() {
+    let dot = match status {
         "connected" => dot.fill(k.c.success.fg),
         "failed" => dot.fill(k.c.danger.fg),
         "needs-auth" => dot.fill(k.c.warning.fg),

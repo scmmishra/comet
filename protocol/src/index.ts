@@ -730,6 +730,15 @@ export type ClientMessage =
   | { readonly type: "skill.remove"; readonly names: readonly string[] }
   /** Updates the skills from one source, or all without one. */
   | { readonly type: "skills.update"; readonly source?: string }
+  | { readonly type: "mcp.servers.get" }
+  /** Adds a server, or changes the one named `previous`. The core answers with `mcp.server.saved`. */
+  | { readonly type: "mcp.server.save"; readonly previous?: string; readonly name: string; readonly form: McpServerForm }
+  | { readonly type: "mcp.server.remove"; readonly name: string }
+  | { readonly type: "mcp.server.enable"; readonly name: string; readonly enabled: boolean }
+  | { readonly type: "mcp.server.signIn"; readonly name: string }
+  | { readonly type: "mcp.server.signOut"; readonly name: string }
+  /** Stops waiting for a sign-in to finish in the browser. */
+  | { readonly type: "mcp.server.cancel"; readonly name: string }
 
 export const PLUGIN_SETTING_TYPES = ["string", "text", "boolean", "select"] as const
 
@@ -749,6 +758,28 @@ export interface SkillListing {
   readonly source?: string
   readonly path: string
   readonly agents: readonly AgentId[]
+}
+
+/** One MCP server as Settings edits it. `command` is the whole command line. `env` holds one `KEY=value` a line, and `headers` one `Name: value` a line. */
+export type McpServerForm =
+  | { readonly kind: "command"; readonly command: string; readonly env: string }
+  | { readonly kind: "url"; readonly url: string; readonly headers: string }
+
+/** A server in `~/.comet/mcp.json`, as Settings lists it. */
+export interface McpServerListing {
+  readonly name: string
+  readonly form: McpServerForm
+  readonly target: string
+  readonly enabled: boolean
+  /** `not-started` is a command no agent has used yet. Settings starts only servers at a URL. */
+  readonly status: McpServer["status"]
+  readonly tools: number
+  readonly error?: string
+  /** Comet holds a sign-in for the server's URL. */
+  readonly signedIn: boolean
+  readonly signingIn: boolean
+  /** The page that finishes the sign-in, once Comet has it. */
+  readonly signInLink?: string
 }
 
 export interface PluginListing {
@@ -809,5 +840,9 @@ export type CoreMessage =
   | { readonly type: "plugins"; readonly plugins: readonly PluginListing[] }
   /** `problem` says why Comet could not list them. */
   | { readonly type: "skills"; readonly skills: readonly SkillListing[]; readonly problem?: string }
+  /** `problem` says why Comet could not read `~/.comet/mcp.json`. */
+  | { readonly type: "mcp.servers"; readonly servers: readonly McpServerListing[]; readonly problem?: string }
+  /** `error` says why Comet did not save the server. */
+  | { readonly type: "mcp.server.saved"; readonly error?: string }
 
 export { PTY_INPUT, PTY_OUTPUT, PTY_TAKEN, decodePtyFrame, encodePtyInput, encodePtyOutput, encodePtyTaken, type PtyFrame } from "./pty-frame"

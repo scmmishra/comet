@@ -9,11 +9,12 @@ use rune_kit::{Badge, BadgeVariant, ButtonVariant, IconButton, IconButtonVariant
 use rune_theme_opencode::icons as ic;
 use serde_json::json;
 
-pub const PAGES: [(&str, &str, &rune::Icon); 5] = [
+pub const PAGES: [(&str, &str, &rune::Icon); 6] = [
     ("providers", "Providers", &ic::PROVIDERS),
     ("appearance", "Appearance", &ic::APPEARANCE),
     ("projects", "Projects", &ic::FOLDER),
     ("skills", "Skills", &ic::GRADUATION_CAP),
+    ("mcp", "MCP servers", &ic::MCP),
     ("plugins", "Plugins", &ic::EXTENSIONS),
 ];
 const PLUGIN_SOURCE: &str = "plugin-source";
@@ -24,7 +25,7 @@ const REPO_MARK: f32 = 18.0;
 const AGENT_MARK: f32 = 14.0;
 const AGENT_SLOT: f32 = 22.0;
 const TRASH_SLOT: f32 = 24.0;
-const SPINNER: f32 = 14.0;
+pub(crate) const SPINNER: f32 = 14.0;
 const UNLOADED: f32 = 0.2;
 const LEAVING: f32 = 0.4;
 const FADE: rune::Anim = rune::Anim::new(rune::Curve::tween(0.18, rune::Easing::EASE_OUT));
@@ -37,7 +38,7 @@ pub struct SettingsUi {
     open_select: Option<String>,
     agent: Option<String>,
     icon_picker: Option<String>,
-    fields: std::collections::HashMap<String, TextEdit>,
+    pub(crate) fields: std::collections::HashMap<String, TextEdit>,
     plugins: Option<Vec<PluginListing>>,
     plugin_busy: Option<String>,
     install_link: Option<String>,
@@ -45,6 +46,7 @@ pub struct SettingsUi {
     skill_problem: Option<String>,
     skill_job: Option<ClientMessage>,
     skill_confirm: Option<String>,
+    pub(crate) mcp: crate::mcp_settings::McpPage,
 }
 
 impl Comet {
@@ -62,6 +64,9 @@ impl Comet {
         }
         if page == "skills" {
             self.tell(ClientMessage::SkillsGet);
+        }
+        if page == "mcp" {
+            self.tell(ClientMessage::McpServersGet);
         }
     }
 
@@ -200,6 +205,7 @@ pub fn screen(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
         "projects" => projects(s, k, layer),
         "plugins" => plugins(s, k, layer),
         "skills" => skills(s, k),
+        "mcp" => crate::mcp_settings::page(s, k),
         _ => providers(s, k, layer),
     };
     // `.settings-panel` keeps 4 points each side for the lists' shadows. Each page is its own element:
@@ -223,7 +229,7 @@ pub fn screen(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(row().w_full().max_w(1048.0).h_full().child(sidebar).child(content))
 }
 
-fn header(k: &Kit, title: &str, description: &str) -> El {
+pub(crate) fn header(k: &Kit, title: &str, description: &str) -> El {
     col()
         .w_full()
         .gap(4.0)
@@ -233,7 +239,7 @@ fn header(k: &Kit, title: &str, description: &str) -> El {
         .child(text(description.to_owned()).font(crate::theme::text(12.0)).color(k.c.text_muted).wrap())
 }
 
-fn body(children: Vec<El>) -> El {
+pub(crate) fn body(children: Vec<El>) -> El {
     col().w_full().gap(32.0).px(40.0).pt(24.0).pb(80.0).children(children)
 }
 
@@ -249,7 +255,7 @@ fn section_with(heading: El, child: El) -> El {
     col().w_full().gap(12.0).child(heading).child(child)
 }
 
-fn list(k: &Kit, rows: Vec<El>) -> El {
+pub(crate) fn list(k: &Kit, rows: Vec<El>) -> El {
     let count = rows.len();
     // The list's outline takes no room. A row's bottom border takes half a point in Comet's design, which
     // Rune's does not, so the row's padding adds it.
@@ -258,7 +264,7 @@ fn list(k: &Kit, rows: Vec<El>) -> El {
     }))
 }
 
-fn setting(k: &Kit, title: El, description: Option<String>, control: Option<El>) -> El {
+pub(crate) fn setting(k: &Kit, title: El, description: Option<String>, control: Option<El>) -> El {
     row()
         .w_full()
         .gap(16.0)
@@ -268,7 +274,7 @@ fn setting(k: &Kit, title: El, description: Option<String>, control: Option<El>)
         .children(control)
 }
 
-fn title(k: &Kit, words: &str) -> El {
+pub(crate) fn title(k: &Kit, words: &str) -> El {
     text(words.to_owned()).font(crate::theme::medium(13.0)).color(k.c.text_base)
 }
 
@@ -604,7 +610,7 @@ fn skills(s: &Comet, k: &Kit) -> El {
 }
 
 /// While its job runs, a button shows a spinner and says what it does. The others wait, since the core runs one change at a time.
-fn working_button(k: &Kit, label: &str, working_label: &str, working: bool, busy: bool, variant: ButtonVariant) -> rune_kit::Button {
+pub(crate) fn working_button(k: &Kit, label: &str, working_label: &str, working: bool, busy: bool, variant: ButtonVariant) -> rune_kit::Button {
     if working {
         crate::theme::small_button(working_label).variant(ButtonVariant::Loading).leading(Spinner::new().size(SPINNER).color(k.c.icon_muted).build(k))
     } else {
@@ -679,7 +685,7 @@ fn repo_color(source: &str) -> &'static str {
     PROJECT_COLORS[sum % PROJECT_COLORS.len()]
 }
 
-fn compact_list(k: &Kit, rows: Vec<El>) -> El {
+pub(crate) fn compact_list(k: &Kit, rows: Vec<El>) -> El {
     let count = rows.len();
     col().w_full().radius(8.0).clip_rounded(8.0).fill(k.c.layer_01).border(0.5, k.c.border_muted).children(rows.into_iter().enumerate().map(|(i, r)| {
         if i + 1 < count { r.border_sides([0.0, 0.0, 0.5, 0.0], k.c.border_base) } else { r }

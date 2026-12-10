@@ -21,6 +21,7 @@ import { runForPlugin } from "./plugins/runs"
 import { watchInstalls, watchSettings } from "./plugins/watch"
 import { pluginManager } from "./plugins/manage"
 import { skillManager } from "./engine/skills/manage"
+import { mcpSettings } from "./engine/mcp/settings"
 import { searchFiles } from "./engine/project/project-files"
 import { sendThreads } from "./engine/git/pull-requests"
 import { findIconFiles, iconFile } from "./engine/project/project-icons"
@@ -96,6 +97,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
   const { plugins, layouts } = ui
   const manager = pluginManager(broadcast)
   const skillLibrary = skillManager(broadcast, () => agents.forgetCommands())
+  const mcpServers = mcpSettings(mcpGateway, broadcast)
   const stopWatching = watchInstalls((reason) => void (reason === "config" ? ui.configChanged() : ui.reload()).catch(report))
   const stopWatchingSettings = watchSettings((plugin) => void plugins.settingsChanged(plugin).catch(report))
 
@@ -162,6 +164,13 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     "skill.link": (message) => skillLibrary.link(message.name, message.source, message.agent),
     "skill.remove": (message) => skillLibrary.remove(message.names),
     "skills.update": (message) => skillLibrary.update(message.source),
+    "mcp.servers.get": (_, reply) => mcpServers.list(reply),
+    "mcp.server.save": (message, reply) => mcpServers.save(message.previous, message.name, message.form, reply),
+    "mcp.server.remove": (message) => mcpServers.remove(message.name),
+    "mcp.server.enable": (message) => mcpServers.enable(message.name, message.enabled),
+    "mcp.server.signIn": (message) => mcpServers.signIn(message.name),
+    "mcp.server.signOut": (message) => mcpServers.signOut(message.name),
+    "mcp.server.cancel": (message) => mcpServers.cancel(message.name),
     cancel: () => undefined,
   }
 
@@ -274,6 +283,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     port: server.port!,
     stop() {
       desktop.stop()
+      mcpServers.close()
       engine.close()
       stopWatching()
       stopWatchingSettings()
