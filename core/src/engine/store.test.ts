@@ -305,3 +305,166 @@ test("supports rekeyThread, recorder replayFrom, sliced copyItems, turn_checkpoi
   expect(store.getTurnCheckpoint("antigravity", "s-orig", "u2")).toBeUndefined()
   expect(store.getTurnCheckpoint("antigravity", "s-orig", "u1")).toBe("sha-pre-1")
 })
+
+test("migrates a v1 comet.db schema to v2 preserving threads, items, checkpoints, changes, queues, and blobs", () => {
+  const dbPath = join(tempFolder("v1-db"), "comet.db")
+  const v1 = new Database(dbPath, { create: true })
+  v1.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    INSERT INTO meta (key, value) VALUES ('schema_version', '1');
+    CREATE TABLE threads (
+      id TEXT PRIMARY KEY,
+      project TEXT NOT NULL,
+      origin_project TEXT NOT NULL,
+      driver TEXT NOT NULL,
+      native_session_id TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT '',
+      branch TEXT,
+      forked_from TEXT,
+      handoff_from TEXT,
+      moved_at_msg_id TEXT,
+      thread_start_sha TEXT,
+      turn_from_sha TEXT,
+      turn_to_sha TEXT,
+      context_json TEXT,
+      replay_reason TEXT,
+      updated_at INTEGER NOT NULL,
+      deleted INTEGER NOT NULL DEFAULT 0,
+      UNIQUE(driver, native_session_id)
+    );
+    CREATE TABLE items (
+      thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+      seq INTEGER NOT NULL,
+      id TEXT NOT NULL,
+      turn_id TEXT,
+      kind TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      PRIMARY KEY (thread_id, id)
+    );
+    CREATE TABLE turn_changes (
+      thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+      message_id TEXT NOT NULL,
+      result_id TEXT,
+      project TEXT NOT NULL,
+      ended_at INTEGER NOT NULL,
+      files_json TEXT NOT NULL,
+      PRIMARY KEY (thread_id, message_id)
+    );
+    CREATE TABLE turn_checkpoints (
+      thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+      message_id TEXT NOT NULL,
+      project TEXT NOT NULL,
+      pre_sha TEXT NOT NULL,
+      post_sha TEXT,
+      PRIMARY KEY (thread_id, message_id)
+    );
+    CREATE TABLE queue (
+      owner_id TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      id TEXT NOT NULL,
+      text TEXT NOT NULL,
+      blobs_json TEXT NOT NULL DEFAULT '[]',
+      new_worktree INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (owner_id, id)
+    );
+    CREATE TABLE queue_state (owner_id TEXT PRIMARY KEY, held INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE blob_refs (owner_id TEXT NOT NULL, blob_id TEXT NOT NULL, PRIMARY KEY (owner_id, blob_id));
+  `)
+  const v1Id = threadKey("codex", "s-v1")
+  v1.query(
+    `INSERT INTO threads (id, project, origin_project, driver, native_session_id, title, branch, handoff_from, thread_start_sha, updated_at, deleted)
+     VALUES (?, '/repo', '/repo', 'codex', 's-v1', 'Legacy v1', 'main', 'claude\nc-prev', 'sha-0', 1000, 0)`,
+  ).run(v1Id)
+  v1.query(
+    `INSERT INTO items (thread_id, seq, id, turn_id, kind, payload_json)
+     VALUES (?, 1, 'u1', 'u1', 'user', ?)`,
+  ).run(v1Id, JSON.stringify({ type: "user", id: "u1", text: "Hello v1" }))
+  v1.query(
+    `INSERT INTO turn_checkpoints (thread_id, message_id, project, pre_sha, post_sha)
+     VALUES (?, 'u1', '/repo', 'sha-pre', 'sha-post')`,
+  ).run(v1Id)
+  v1.close()
+
+  const store = openStore(dbPath)
+  expect(store.db.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value).toBe("2")
+  const meta = store.getThreadById(v1Id)
+  expect(meta).toMatchObject({
+    id: v1Id,
+    driver: "codex",
+    nativeSessionId: "s-v1",
+    title: "Legacy v1",
+    branch: "main",
+    handoff: { from: "claude\nc-prev" },
+    threadStartSha: "sha-0",
+  })
+  expect(store.getItemsById(v1Id)).toEqual([{ type: "user", id: "u1", text: "Hello v1" }])
+  expect(store.getTurnCheckpointById(v1Id, "u1")).toBe("sha-pre")
+})
+
+test("supports first-class immutable threadId lifecycle, bindNativeSession, createFork, keyed_threads, and moveQueue", () => {
+  const store = openStore(":memory:")
+
+  // 1. Create an unstarted thread with no nativeSessionId yet, attach checkpoints and recorder before bind.
+  const id = store.createThread({ project: "/repo", driver: "antigravity", threadStart: "sha-start", branch: "main", pluginKey: "conv-1" })
+  expect(id.startsWith("thr_")).toBe(true)
+  expect(store.getThreadById(id)).toMatchObject({ id, project: "/repo", driver: "antigravity", threadStartSha: "sha-start", branch: "main", pluginKey: "conv-1" })
+  expect(store.getThreadById(id)?.nativeSessionId).toBeUndefined()
+
+  store.saveTurnCheckpointById(id, "/repo", "u1", "sha-start")
+  expect(store.getTurnCheckpointById(id, "u1")).toBe("sha-start")
+
+  const rec = store.recorder("antigravity", "/repo", {
+    threadId: id,
+    settings: { agent: "antigravity", model: "default", permissionMode: "default" },
+    onSessionId: () => {},
+  })!
+  rec.take({ kind: "item", item: { type: "user", id: "u1", text: "Start", at: 10 } })
+  rec.take({ kind: "item", item: { type: "text", id: "a1", text: "Reply", done: true } })
+  rec.bind("agy-1")
+  rec.take({ kind: "status", busy: false })
+
+  // Thread ID stays immutable after binding nativeSessionId.
+  expect(store.getThreadById(id)?.nativeSessionId).toBe("agy-1")
+  expect(store.findByNative("antigravity", "agy-1")?.id).toBe(id)
+  expect(store.resolveThread("antigravity", id)?.id).toBe(id)
+  expect(store.resolveThread("antigravity", "agy-1")?.id).toBe(id)
+  expect(store.getItemsById(id).map((i) => i.id)).toEqual(["u1", "a1"])
+
+  // 2. Mirror-backed fork gets its own immutable threadId with nativeSessionId = undefined and keeps ID on bind.
+  const forkId = store.createFork(id, {
+    driver: "antigravity",
+    project: "/repo",
+    title: "Start (fork)",
+    upToMessageId: "u1",
+    replayReason: "fork",
+  })
+  expect(forkId).not.toBe(id)
+  expect(store.getThreadById(forkId)).toMatchObject({
+    id: forkId,
+    forkedFrom: id,
+    replayReason: "fork",
+    branch: "main",
+    title: "Start (fork)",
+  })
+  expect(store.getThreadById(forkId)?.nativeSessionId).toBeUndefined()
+  expect(store.getItemsById(forkId).map((i) => i.id)).toEqual(["u1", "a1"])
+  expect(store.getTurnCheckpointById(forkId, "u1")).toBe("sha-start")
+
+  // Binding fork to a native session updates in place without rewriting forkId.
+  store.bindNativeSession(forkId, "antigravity", "agy-2", "/repo")
+  expect(store.getThreadById(forkId)).toMatchObject({ id: forkId, nativeSessionId: "agy-2", forkedFrom: id })
+  expect(store.getThreadById(forkId)?.replayReason).toBeUndefined()
+  expect(store.getItemsById(forkId).map((i) => i.id)).toEqual(["u1", "a1"])
+
+  // 3. Parked plugin keyed_threads and moveQueue work atomically.
+  store.setKeyedThread("/repo", "conv-1", id)
+  expect(store.getKeyedThread("/repo", "conv-1")?.id).toBe(id)
+  expect(store.takeKeyedThread("/repo", "conv-1")?.id).toBe(id)
+  expect(store.getKeyedThread("/repo", "conv-1")).toBeUndefined()
+
+  store.setQueue("tab:a", [{ id: "q1", text: "Wait", images: [PNG] }], false)
+  store.moveQueue("tab:a", "key:/repo\nconv-1", true)
+  expect(store.getQueue("tab:a")).toEqual({ messages: [], held: false })
+  expect(store.getQueue("key:/repo\nconv-1")).toEqual({ messages: [{ id: "q1", text: "Wait", images: [PNG] }], held: true })
+})

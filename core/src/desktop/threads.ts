@@ -339,8 +339,9 @@ export class Threads {
       }
     }
     for (const row of this.loopStore.listInFolders([...queryFolders])) {
-      if (!available.has(row.driver)) continue
-      const ref = threadRef(row.driver, row.nativeSessionId)
+      if (!row.driver || !available.has(row.driver)) continue
+      const publicId = row.nativeSessionId ?? row.id
+      const ref = threadRef(row.driver, publicId)
       if (this.deleting.has(ref)) continue
       const moved = this.store.saved.moved[ref]
       const source = this.store.saved.forks[ref] ?? row.forkedFrom
@@ -356,7 +357,7 @@ export class Threads {
         })
       } else {
         found.set(ref, {
-          id: row.nativeSessionId,
+          id: publicId,
           title: row.title,
           updatedAt: row.updatedAt,
           agent: row.driver,
