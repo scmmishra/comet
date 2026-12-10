@@ -489,6 +489,7 @@ pub fn palette(s: &Comet, window_height: f32, k: &Kit, layer: &mut Vec<El>) {
     let placeholder = s.palette.pages.last().map_or_else(|| "Search actions, tabs and threads".to_owned(), |p| format!("{}…", p.title(&s.account)));
     let input = text_input(&s.palette.query, rune::TextStyle::new(14.0, 440.0).lh(16.0))
         .key("palette-input")
+        .label(placeholder.trim_end_matches('…').to_owned())
         .single_line()
         .w_full()
         .color(k.c.text_base)

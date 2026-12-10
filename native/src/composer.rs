@@ -498,6 +498,7 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: 
     let empty = edit.text.trim().is_empty() && attached.is_empty() && chips.is_none();
     let field = text_input(&edit, theme::composer_text(k, s.account.text_size()))
         .key(COMPOSER)
+        .label(if answering { "Your answer" } else { "Message" })
         .w_full()
         .color(k.c.text_base)
         .placeholder(if answering { ANSWER_PLACEHOLDER } else { PLACEHOLDER }, k.c.text_faint)

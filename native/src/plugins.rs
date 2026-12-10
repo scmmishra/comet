@@ -435,10 +435,13 @@ fn input_view(s: &Comet, plugin: &str, id: u64, props: &Map<String, Value>, k: &
     let on_submit = handler(props, "onSubmit");
     let initial = prop(props, "value").unwrap_or("").to_owned();
     let (edit_key, submit_plugin) = (key.clone(), plugin.to_owned());
+    let placeholder = prop(props, "placeholder").unwrap_or("").to_owned();
+    // The plugin API names a field only by its placeholder.
     let field = text_input(&edit, crate::theme::text(13.0))
+        .label(if placeholder.is_empty() { "Text field".to_owned() } else { placeholder.clone() })
         .w_full()
         .color(k.c.text_base)
-        .placeholder(prop(props, "placeholder").unwrap_or("").to_owned(), k.c.text_faint)
+        .placeholder(placeholder, k.c.text_faint)
         .caret(k.c.text_base, k.selection())
         .on_edit(move |s: &mut Comet| &mut s.plugins.inputs.entry(edit_key.clone()).or_insert_with(|| Field::new(&initial)).edit)
         .on_submit(move |s: &mut Comet, _| {
