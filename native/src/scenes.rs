@@ -1,17 +1,12 @@
-//! Sample states for Rune's headless tooling, such as `cargo run -- --snap thread.png --scene thread`.
-//! They draw the app without a core, so its look can be checked without a window.
 
 use crate::core::Event;
 use crate::protocol::CoreMessage;
 use crate::shell::{CoreState, Comet};
 
-/// A scene: its name, and what it sets in a fresh window.
 type Scene = (&'static str, fn(&mut Comet));
 
 pub const SCENES: &[Scene] = &[("thread", thread), ("models", models), ("models-other-agent", models_other_agent), ("models-missing-agent", models_missing_agent), ("models-new-tab", models_new_tab), ("start", start), ("worktree", worktree), ("review", review), ("terminal", terminal), ("composer-chips", composer_chips), ("palette", palette), ("plugin", plugin), ("panes", panes), ("settings", settings), ("settings-codex", settings_codex), ("settings-antigravity", settings_antigravity), ("settings-signing-in", settings_signing_in), ("models-signing-in", models_signing_in), ("settings-projects", settings_projects), ("settings-plugins", settings_plugins), ("settings-appearance", settings_appearance), ("settings-verdigris", settings_verdigris), ("settings-dracula", settings_dracula), ("extensions", extensions), ("extensions-skills", extensions_skills), ("stop-notice", stop_notice), ("branch-notice", branch_notice), ("branch-confirm", branch_confirm), ("markdown", markdown), ("file", file)];
 
-/// The core messages in the JSON file `COMET_SCENE_FILE` names, with the thread rows in its `open` list
-/// opened, and the rewind to the message its `rewind` names asked.
 fn file(s: &mut Comet) {
     let path = std::env::var("COMET_SCENE_FILE").expect("COMET_SCENE_FILE names the scene's file");
     let scene: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("the scene's file reads")).expect("the scene's file is JSON");
@@ -37,7 +32,6 @@ fn file(s: &mut Comet) {
             let project = s.workspace.active_tab().map(|t| t.project.clone()).unwrap_or_default();
             s.show_palette(vec![crate::palette::Page::Files(project)]);
             s.sync_palette();
-            // Opening the palette clears found files, so the scene's arrive again, after it asks for them.
             for message in serde_json::from_value::<Vec<CoreMessage>>(scene["messages"].clone()).expect("the scene's messages decode") {
                 if matches!(message, CoreMessage::FilesFound { .. }) {
                     s.receive(Event::Message(message)).expect("files need no folder");
@@ -48,21 +42,18 @@ fn file(s: &mut Comet) {
     }
 }
 
-/// Settings on Providers: Claude Code with an update out and plan usage, Codex signed in, and Antigravity not installed.
 fn settings(s: &mut Comet) {
     models(s);
     s.picker = Default::default();
     s.open_settings("providers");
 }
 
-/// Settings on Projects, with a recent project that no tab has open.
 fn settings_projects(s: &mut Comet) {
     settings(s);
     s.receive(Event::Message(serde_json::from_value(serde_json::json!({ "type": "recent", "projects": ["/Users/me/code/web", "/Users/me/code/api"] })).expect("the recent folders decode"))).expect("recent folders need no tab");
     s.open_settings("projects");
 }
 
-/// Settings on Plugins, opened by an install link, with an installed plugin and one that cannot run.
 fn settings_plugins(s: &mut Comet) {
     settings(s);
     s.ask_install("github:someone/comet-plugin-linear".into());
@@ -81,23 +72,19 @@ fn settings_plugins(s: &mut Comet) {
     s.take_plugins(serde_json::from_value(plugins).expect("the scene's plugins decode"));
 }
 
-/// Settings on Appearance, in Comet's colours.
 fn settings_appearance(s: &mut Comet) {
     settings(s);
     s.open_settings("appearance");
 }
 
-/// Settings on Appearance in Verdigris.
 fn settings_verdigris(s: &mut Comet) {
     settings_in(s, crate::protocol::ColorTheme::Verdigris);
 }
 
-/// Settings on Appearance in Dracula.
 fn settings_dracula(s: &mut Comet) {
     settings_in(s, crate::protocol::ColorTheme::Dracula);
 }
 
-/// Settings on Appearance in `theme`.
 fn settings_in(s: &mut Comet, theme: crate::protocol::ColorTheme) {
     settings_appearance(s);
     if let Some(settings) = s.account.settings.as_mut() {
@@ -105,13 +92,11 @@ fn settings_in(s: &mut Comet, theme: crate::protocol::ColorTheme) {
     }
 }
 
-/// The session header's MCP servers and skills, open on a thread with its servers beside it, one of each kind.
 fn extensions(s: &mut Comet) {
     extensions_menu(s);
     s.show_extensions_list(crate::extensions::List::Mcp);
 }
 
-/// The same menu with its skills beside it, more than the list holds.
 fn extensions_skills(s: &mut Comet) {
     extensions_menu(s);
     s.show_extensions_list(crate::extensions::List::Skills);
@@ -145,7 +130,6 @@ fn extensions_menu(s: &mut Comet) {
     }
 }
 
-/// A tab laid out by a plugin's setup: a sidebar listing made-up conversations, and a card.
 fn plugin(s: &mut Comet) {
     start(s);
     let item = |id: u64, title: &str, subtitle: &str, badge: Option<(&str, &str)>, selected: bool| {
@@ -185,19 +169,16 @@ fn plugin(s: &mut Comet) {
     }
 }
 
-/// A plugin's sidebar, the session and the view pane in one row, for the handles between them.
 fn panes(s: &mut Comet) {
     plugin(s);
     s.toggle_panel();
 }
 
-/// A new tab with the command palette open.
 fn palette(s: &mut Comet) {
     start(s);
     s.show_palette(Vec::new());
 }
 
-/// The thread with a terminal open in the pane, showing coloured output, wide characters and a box.
 fn terminal(s: &mut Comet) {
     thread(s);
     s.new_terminal(&mut rune::Tx::default());
@@ -206,10 +187,8 @@ fn terminal(s: &mut Comet) {
     s.terminal_output(&id, output);
 }
 
-/// The terminal scene with two of its outputs added to the message, which has words typed.
 fn composer_chips(s: &mut Comet) {
     terminal(s);
-    // The question is answered, so the composer takes a message.
     let answered = serde_json::json!({ "type": "session.event", "tabId": "tab", "event": { "kind": "item", "item": { "type": "question", "id": "q1", "requestId": "rq", "questions": [], "answered": true } } });
     s.receive(Event::Message(serde_json::from_value(answered).expect("the event decodes"))).expect("events need no folder");
     let id = s.workspace.active_tab().and_then(|t| t.terminals.first()).map(|t| t.id.clone()).expect("a terminal");
@@ -219,7 +198,6 @@ fn composer_chips(s: &mut Comet) {
     s.drafts.put_after("tab", "Why does this fail?", &[]);
 }
 
-/// The thread with the view pane open on Review.
 fn review(s: &mut Comet) {
     thread(s);
     s.receive(Event::Message(serde_json::from_value(serde_json::json!({ "type": "review", "tabId": "tab", "scope": "thread", "files": [
@@ -229,7 +207,6 @@ fn review(s: &mut Comet) {
     s.toggle_panel();
 }
 
-/// The thread with a README open in the pane, on its preview.
 fn markdown(s: &mut Comet) {
     thread(s);
     s.open_file("tab", "README.md", None);
@@ -237,7 +214,6 @@ fn markdown(s: &mut Comet) {
     s.receive(Event::Message(serde_json::from_value(serde_json::json!({ "type": "file", "project": "/Users/me/code/web", "path": "/Users/me/code/web/README.md", "file": { "path": "/Users/me/code/web/README.md", "text": text, "binary": false, "truncated": false } })).expect("the file decodes"))).expect("a file needs no folder");
 }
 
-/// A new tab in a project with past threads.
 fn start(s: &mut Comet) {
     s.status = CoreState::Ready;
     let now = crate::format::now_ms();
@@ -260,7 +236,6 @@ fn start(s: &mut Comet) {
     }
 }
 
-/// A new tab in a worktree of a project, whose Space card names the worktree.
 fn worktree(s: &mut Comet) {
     s.status = CoreState::Ready;
     let dir = "/Users/me/.comet/worktrees/web/dark-theme";
@@ -278,19 +253,16 @@ fn worktree(s: &mut Comet) {
     }
 }
 
-/// Providers on Codex, which has no update and no idle compaction.
 fn settings_codex(s: &mut Comet) {
     settings(s);
     s.show_settings_agent("codex");
 }
 
-/// Providers on Antigravity, which is not installed.
 fn settings_antigravity(s: &mut Comet) {
     settings(s);
     s.show_settings_agent("antigravity");
 }
 
-/// Antigravity signing in, with the page it opened, in Providers and in the picker.
 fn signing_in(s: &mut Comet) {
     let agents: Vec<serde_json::Value> = s.account.agents.iter().map(|a| serde_json::json!({ "id": a.id, "name": a.name, "state": "ready", "features": a.features, "models": [] })).collect();
     let mut agents = agents;
@@ -308,8 +280,6 @@ fn models_signing_in(s: &mut Comet) {
     signing_in(s);
 }
 
-/// The settings and the agents every scene with a picker or a settings page starts from: Claude Code
-/// and Codex ready, each on a plan, and Antigravity not installed. The theme follows the system, so `--theme` picks it.
 fn agents(s: &mut Comet) {
     let modes = ["default", "acceptEdits", "auto", "bypassPermissions"];
     let codex_efforts = ["low", "medium", "high", "xhigh", "max", "ultra"];
@@ -325,7 +295,7 @@ fn agents(s: &mut Comet) {
                 "id": "claude", "name": "Claude Code", "state": "ready",
                 "version": { "installed": "2.5.1", "latest": "2.5.3", "updateAvailable": true, "updatable": true },
                 "account": { "email": "me@example.com", "organization": "Example", "plan": "max" },
-                "features": ["steer", "rewind", "restore-files", "fork", "rename", "delete", "compact-idle"],
+                "features": ["steer", "rewind", "restore-files", "native-restore-files", "fork", "rename", "delete", "compact-idle"],
                 "usage": { "windows": [{ "id": "five_hour", "label": "Session", "percent": 42, "resetsAt": "2030-01-01T10:00:00Z" }, { "id": "seven_day", "label": "This week", "percent": 18 }] },
                 "models": [
                     { "value": "default", "label": "Default", "description": "The recommended model", "runs": "Opus 5.5", "efforts": ["low", "medium", "high", "xhigh", "max"], "defaultEffort": "high", "fast": true, "permissionModes": modes },
@@ -355,14 +325,12 @@ fn agents(s: &mut Comet) {
     }
 }
 
-/// The thread with the model picker open, on the thread's own agent.
 fn models(s: &mut Comet) {
     thread(s);
     agents(s);
     s.toggle_picker();
 }
 
-/// The picker of a thread whose agent works, showing another agent: its models, which wait for the turn, and the way to a new tab on it.
 fn models_other_agent(s: &mut Comet) {
     models(s);
     let session = serde_json::json!({ "type": "thread.session", "tabId": "tab", "sessionId": "s1", "agent": "claude" });
@@ -372,13 +340,11 @@ fn models_other_agent(s: &mut Comet) {
     s.view_agent("codex");
 }
 
-/// The picker showing an agent that is not installed.
 fn models_missing_agent(s: &mut Comet) {
     models(s);
     s.view_agent("antigravity");
 }
 
-/// A new tab's picker, showing Codex, whose models the tab can take.
 fn models_new_tab(s: &mut Comet) {
     start(s);
     agents(s);
@@ -386,7 +352,6 @@ fn models_new_tab(s: &mut Comet) {
     s.view_agent("codex");
 }
 
-/// The thread with its stop unanswered for 20 seconds, and the agent retrying a failed request.
 fn stop_notice(s: &mut Comet) {
     thread(s);
     let since = s.now_ms - 20_000.0;
@@ -399,12 +364,10 @@ fn stop_notice(s: &mut Comet) {
     }
 }
 
-/// The thread, last run on `login` while the project is on `fix-login`, with a message typed.
 fn branch_notice(s: &mut Comet) {
     thread(s);
     let messages = serde_json::json!([
         { "type": "thread.branch", "tabId": "tab", "branch": "login" },
-        // The question is answered, so the composer takes a message.
         { "type": "session.event", "tabId": "tab", "event": { "kind": "item", "item": { "type": "question", "id": "q1", "requestId": "rq", "questions": [], "answered": true } } }
     ]);
     for message in serde_json::from_value::<Vec<CoreMessage>>(messages).expect("the scene's messages decode") {
@@ -413,16 +376,13 @@ fn branch_notice(s: &mut Comet) {
     s.drafts.put_after("tab", "Now update the changelog", &[]);
 }
 
-/// Restore branch pressed with uncommitted changes: the confirmation is open.
 fn branch_confirm(s: &mut Comet) {
     branch_notice(s);
     s.restore_branch("tab");
 }
 
-/// A tab with a finished turn, a steered message, and a running turn with a live group and a steer that waits.
 fn thread(s: &mut Comet) {
     s.status = CoreState::Ready;
-    // Times count back from now, as the working head reads the clock.
     let now = crate::format::now_ms();
     let at = |ago_s: f64| now - ago_s * 1000.0;
     s.now_ms = now;

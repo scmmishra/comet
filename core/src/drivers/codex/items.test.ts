@@ -53,7 +53,6 @@ test("shows each file of a patch by its path in the project, and whether it appl
     { type: "tool", id: "p1:1", name: "Edit", summary: "old.ts", file: "old.ts", edits: [{ before: "gone\n", after: "" }], result: { output: "", isError: false }, kind: "edit", label: "Deleted old.ts" },
     { type: "tool", id: "p1:2", name: "Edit", summary: "/elsewhere/a.ts", file: "/elsewhere/a.ts", edits: [{ before: "a", after: "b" }], result: { output: "", isError: false }, kind: "edit", label: "Edited /elsewhere/a.ts" },
   ])
-  // A declined patch was never applied, so its diff would only mislead.
   expect(threadItems(DIR, { ...patch, status: "declined" }, true)).toEqual([
     { type: "tool", id: "p1:0", name: "Edit", summary: "new.ts", file: "new.ts", result: { output: "", isError: true }, kind: "edit", label: "Failed to write new.ts" },
     { type: "tool", id: "p1:1", name: "Edit", summary: "old.ts", file: "old.ts", result: { output: "", isError: true }, kind: "edit", label: "Failed to delete old.ts" },
@@ -67,7 +66,6 @@ test("summarizes a call's arguments, cut when long, and shows a result's parts t
   const call = { type: "mcpToolCall", id: "m1", server: "github", tool: "search", status: "completed", arguments: null, result: { content: [] }, error: null } as const
   expect(threadItems(DIR, call, true)[0]).toMatchObject({ summary: "", label: "github.search" })
   expect(threadItems(DIR, { ...call, arguments: undefined }, true)[0]).toMatchObject({ summary: "" })
-  // Quotes and braces take 8 characters, so `q` is exactly 200 long.
   const fits = { q: "x".repeat(192) }
   expect(threadItems(DIR, { ...call, arguments: fits }, true)[0]).toMatchObject({ summary: JSON.stringify(fits) })
   const summary = threadItems(DIR, { ...call, arguments: { q: "x".repeat(193) } }, true)[0]
@@ -75,7 +73,6 @@ test("summarizes a call's arguments, cut when long, and shows a result's parts t
   expect(summary?.type === "tool" && summary.summary.length).toBe(200)
   const parts = [null, { text: "no type" }, { type: "text" }, { type: "text", text: 5 }]
   expect(threadItems(DIR, { ...call, result: { content: parts } }, true)[0]).toMatchObject({ result: { output: "[content]\n[content]\n[text]\n[text]", isError: false } })
-  // A failed call may come with neither a result nor an error.
   expect(threadItems(DIR, { ...call, status: "failed", result: null }, true)[0]).toMatchObject({ result: { output: "", isError: true } })
 })
 
@@ -190,4 +187,22 @@ test("shows an open compaction as stopped, or failed when the turn failed", () =
   expect(mayStayOpen(compaction)).toBe(true)
   expect(mayStayOpen({ type: "webSearch", id: "w1", query: "bun" })).toBe(true)
   expect(mayStayOpen({ type: "agentMessage", id: "a1", text: "" })).toBe(false)
+})
+
+test("treats all in-progress tools that may stay open as settleable unfinished items", () => {
+  const fileChange = { type: "fileChange", id: "fc1", status: "inProgress", changes: [{ path: "/p/a.ts", kind: { type: "update", move_path: null }, diff: "" }] } as const
+  const mcp = { type: "mcpToolCall", id: "m1", server: "github", tool: "search", status: "inProgress", arguments: {}, result: null, error: null } as const
+  const img = { type: "imageGeneration", id: "ig1", status: "generating", revisedPrompt: "Fox", failure: null } as const
+  const spawn = { type: "collabAgentToolCall", id: "ca1", tool: "spawnAgent", status: "inProgress", senderThreadId: "t", receiverThreadIds: [], prompt: "Check" } as const
+  const wait = { type: "collabAgentToolCall", id: "ca2", tool: "wait", status: "inProgress", senderThreadId: "t", receiverThreadIds: [], prompt: null } as const
+
+  for (const open of [fileChange, mcp, img, spawn]) expect(mayStayOpen(open)).toBe(true)
+  expect(mayStayOpen(wait)).toBe(false)
+  expect(mayStayOpen({ type: "commandExecution", id: "c1", command: "ls", status: "inProgress", aggregatedOutput: null, exitCode: null, processId: null })).toBe(false)
+
+  expect(unfinishedItems(DIR, fileChange, "interrupted")[0]).toMatchObject({ result: { output: "The tool call did not finish.", isError: true, stopped: true } })
+  expect(unfinishedItems(DIR, mcp, "failed")[0]).toMatchObject({ result: { output: "The tool call did not finish.", isError: true } })
+  expect(unfinishedItems(DIR, mcp, "failed")[0]).not.toHaveProperty("result.stopped")
+  expect(unfinishedItems(DIR, img, "interrupted")[0]).toMatchObject({ result: { output: "The tool call did not finish.", isError: true, stopped: true } })
+  expect(unfinishedItems(DIR, spawn, "failed")[0]).toMatchObject({ result: { output: "The tool call did not finish.", isError: true } })
 })

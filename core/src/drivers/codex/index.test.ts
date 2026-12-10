@@ -6,7 +6,6 @@ import { codexAgent, type CodexOptions } from "./index"
 import type { Launch } from "./server"
 import { fakeAppServer, MODELS } from "./test-app-server"
 
-/** A lookup of npm that never answers, so a test that is not about it sees only what Codex reports. */
 const UNANSWERED = () => new Promise<never>(() => {})
 
 function agent(launch?: Launch, options: CodexOptions = {}) {
@@ -25,10 +24,10 @@ test("reads the version, the ChatGPT account and the models", async () => {
   codex.answer("model/list", ({ cursor }: { cursor?: string }) => (cursor ? { data: MODELS.slice(1), nextCursor: null } : { data: MODELS.slice(0, 1), nextCursor: "2" }))
   await codexComet.inspect()
   expect(readings[0]).toEqual({ version: { installed: "0.167.0", updateAvailable: false, updatable: false } })
-  // A refresh would sign Codex in again on every look at Settings.
   expect(codex.sent("account/read")).toEqual([{ refreshToken: false }])
-  expect(readings[1]).toEqual({ state: "ready", problem: undefined, account: { email: "ada@example.com", plan: "plus", organization: "Analytical" } })
-  expect(readings[2]!.models!.map((model) => model.value)).toEqual(["default", "gpt-6.1-sol", "gpt-6-luna"])
+  expect(readings[1]).toMatchObject({ state: "ready", problem: undefined, account: { email: "ada@example.com", plan: "plus", organization: "Analytical" } })
+  expect(readings[1]!.models!.map((model) => model.value)).toEqual(["default", "gpt-6.1-sol", "gpt-6-luna"])
+  expect(readings.some((reading) => reading.state === "ready" && reading.models === undefined)).toBe(false)
 })
 
 test("says when npm has a newer Codex, once npm answers", async () => {
@@ -53,7 +52,6 @@ test("describes Default by the model the user's Codex config runs", async () => 
   codex.answer("model/list", { data: MODELS, nextCursor: null })
   codex.answer("config/read", { config: { model: "gpt-6-luna" }, layers: null })
   await codexComet.inspect()
-  // Settings lists the models for every project, so it reads the user's config, not a project's.
   expect(codex.sent("config/read")).toEqual([{ includeLayers: false }])
   expect(readings.at(-1)!.models![0]).toMatchObject({ value: "default", label: "Default", runs: "GPT-6-Luna", description: "GPT-6-Luna model" })
 })
@@ -66,7 +64,6 @@ test("reads the models once more after Codex has refreshed its catalog", async (
   codex.answer("model/list", { data: MODELS, nextCursor: null })
   await until(() => readings.filter((reading) => reading.models).length === 2)
   expect(readings.at(-1)!.models!.map((model) => model.value)).toEqual(["default", "gpt-6.1-sol", "gpt-6-luna"])
-  // Only the first look waits for the refresh.
   await codexComet.inspect()
   await Bun.sleep(5)
   expect(codex.sent("model/list")).toHaveLength(3)
@@ -96,10 +93,11 @@ test("says how to sign in when Codex has no account, and names other ways of sig
   codex.answer("account/read", { account: { type: "apiKey" }, requiresOpenaiAuth: true })
   codex.answer("model/list", { data: [], nextCursor: null })
   await codexComet.inspect()
-  expect(readings).toContainEqual({ state: "ready", problem: undefined, account: { method: "an API key" } })
+  expect(readings).toContainEqual(expect.objectContaining({ state: "ready", problem: undefined, account: { method: "an API key" }, models: expect.any(Array) }))
   codex.answer("account/read", { account: { type: "amazonBedrock", usesCodexManagedCredentials: true }, requiresOpenaiAuth: true })
   await codexComet.inspect()
-  expect(readings).toContainEqual({ state: "ready", problem: undefined, account: { method: "Amazon Bedrock" } })
+  expect(readings).toContainEqual(expect.objectContaining({ state: "ready", problem: undefined, account: { method: "Amazon Bedrock" }, models: expect.any(Array) }))
+  expect(readings.some((reading) => reading.state === "ready" && reading.models === undefined)).toBe(false)
 })
 
 test("counts Codex ready with no account when its config needs no OpenAI sign-in, such as a custom model provider", async () => {
@@ -107,8 +105,9 @@ test("counts Codex ready with no account when its config needs no OpenAI sign-in
   codex.answer("account/read", { account: null, requiresOpenaiAuth: false })
   codex.answer("model/list", { data: MODELS, nextCursor: null })
   await codexComet.inspect()
-  expect(readings[1]).toEqual({ state: "ready", problem: undefined, account: undefined })
-  expect(readings[2]!.models!.map((model) => model.value)).toEqual(["default", "gpt-6.1-sol", "gpt-6-luna"])
+  expect(readings[1]).toMatchObject({ state: "ready", problem: undefined, account: undefined })
+  expect(readings[1]!.models!.map((model) => model.value)).toEqual(["default", "gpt-6.1-sol", "gpt-6-luna"])
+  expect(readings.some((reading) => reading.state === "ready" && reading.models === undefined)).toBe(false)
 })
 
 test("signs in to ChatGPT in the browser, and keeps the page for the user to open again", async () => {
@@ -125,7 +124,7 @@ test("signs in to ChatGPT in the browser, and keeps the page for the user to ope
 })
 
 test("reads plan usage by window, and keeps it current from Codex's updates", async () => {
-  const { codex, readings, agent: codexComet } = agent()
+  const { codex, readings, agent: codexComet } = agent(undefined, { usageIntervalMs: 0 })
   codex.answer("account/read", { account: { type: "chatgpt", email: null, planType: "plus", workspaceName: null }, requiresOpenaiAuth: true })
   codex.answer("account/rateLimits/read", { rateLimits: LIMITS })
   await codexComet.refreshUsage()
@@ -137,7 +136,6 @@ test("reads plan usage by window, and keeps it current from Codex's updates", as
       ],
     },
   })
-  // An update for another limit is not shown. One for this limit keeps the windows it leaves out.
   codex.notify("account/rateLimits/updated", { rateLimits: { ...LIMITS, limitId: "gpt-6-sol", primary: { usedPercent: 90, windowDurationMins: 120, resetsAt: null } } })
   codex.notify("account/rateLimits/updated", { rateLimits: { limitId: null, primary: { usedPercent: 15, windowDurationMins: 360, resetsAt: null }, secondary: null } })
   await until(() => readings.length === 2)
@@ -147,9 +145,39 @@ test("reads plan usage by window, and keeps it current from Codex's updates", as
   expect(readings.at(-1)).toEqual({ usage: undefined })
 })
 
+test("skips refreshUsage after inspect finds missing or signed-out state and clears stale usage on sign-out", async () => {
+  const { readings, agent: missingAgent } = agent(() => {
+    throw new CodexMissing()
+  })
+  await missingAgent.inspect()
+  const countMissing = readings.length
+  await missingAgent.refreshUsage()
+  expect(readings).toHaveLength(countMissing)
+
+  const { codex, readings: signedReadings, agent: codexComet } = agent(undefined, { usageIntervalMs: 0 })
+  codex.answer("account/read", { account: { type: "chatgpt", email: null, planType: "plus", workspaceName: null }, requiresOpenaiAuth: true })
+  codex.answer("model/list", { data: MODELS, nextCursor: null })
+  codex.answer("account/rateLimits/read", { rateLimits: LIMITS })
+  await codexComet.inspect()
+  await codexComet.refreshUsage()
+  expect(signedReadings.at(-1)?.usage).toBeDefined()
+
+  codex.answer("account/read", { account: null, requiresOpenaiAuth: true })
+  await codexComet.inspect()
+  expect(signedReadings).toContainEqual({ usage: undefined })
+  const sentBefore = codex.sent("account/read").length
+  await codexComet.refreshUsage()
+  expect(codex.sent("account/read")).toHaveLength(sentBefore)
+})
+
 test("offers Codex capabilities cleanly without per-harness skill lists", () => {
   const { agent: codexComet } = agent()
-  expect(codexComet).toMatchObject({ features: ["steer", "rewind", "live-rewind", "restore-files", "fork", "rename", "delete", "mcp", "slash-commands", "structured-output", "sign-in"], movesThreads: true, drawsVisuals: true })
+  expect(codexComet).toMatchObject({
+    features: ["steer", "rewind", "live-rewind", "restore-files", "fork", "rename", "delete", "mcp", "slash-commands", "structured-output", "sign-in", "stop-subagents"],
+    builtinCommands: [{ name: "compact" }],
+    movesThreads: true,
+    drawsVisuals: true,
+  })
 })
 
 test("opens each session on the one app-server, and ends it when Comet closes", async () => {
@@ -164,7 +192,6 @@ test("opens each session on the one app-server, and ends it when Comet closes", 
   expect(codex.sent("thread/start")[0]).toMatchObject({ cwd: "/code/web" })
   expect(codex.launches).toBe(1)
   codexComet.close()
-  // The next need starts a new app-server.
   codex.answer("thread/list", { data: [], nextCursor: null })
   await codexComet.threads.list("/code/web")
   expect(codex.launches).toBe(2)

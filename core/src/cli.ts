@@ -5,13 +5,6 @@ import type { PluginSetting, PluginSettingValue } from "@comet/protocol"
 import { addPlugin, findPlugin, linkPlugin, listPlugins, removePlugin, updatePlugins, type PluginInfo } from "./plugins/install"
 import { hasPluginSettings, missingSettings, pluginSettingsFile, pluginSettingValues, savePluginSetting } from "./plugins/settings"
 
-/**
- * `comet plugin …`: installs and manages plugins from the terminal. `comet restore …`: lists the snapshots
- * Comet saves before it restores a thread's files, and puts one back. `bin/comet` runs it with the Bun in
- * Comet.app, and it never starts Comet. Plugin commands work on the files in `~/.comet`, and a running Comet
- * sees the change and reloads its plugins. Restore commands work on the project's Git repo.
- */
-
 const USAGE = `Usage: comet plugin <command>
 
   add <source> [--no-input]          Install a plugin: an npm name, github:owner/repo, a git URL, a tarball or a folder.
@@ -36,10 +29,8 @@ const USAGE_RESTORE = `Usage: comet restore <command>
 
   Both work on this folder's repo unless --project names another folder.`
 
-/** The options each command takes. Any other is refused, so a mistyped one does not do something else. */
 const OPTIONS: Record<string, readonly string[]> = { add: ["--no-input"], remove: ["--purge"], on: ["--everywhere", "--project"], off: ["--everywhere", "--project"] }
 
-/** One plugin as a line of `list`: its name, title and version, how it got there, and where it is on. */
 function describe(plugin: PluginInfo): string {
   const { manifest } = plugin
   const head = [plugin.name, manifest?.title && manifest.title !== plugin.name ? `(${manifest.title})` : undefined, manifest?.version].filter(Boolean).join(" ")
@@ -55,7 +46,6 @@ function describe(plugin: PluginInfo): string {
   ].join("\n")
 }
 
-/** A setting as typed in the terminal: true or false for a switch, as written for the rest. */
 function typedValue(setting: PluginSetting, typed: string): PluginSettingValue {
   if (setting.type !== "boolean" || typed === "") return typed
   if (/^(true|yes|y|on)$/i.test(typed)) return true
@@ -63,14 +53,8 @@ function typedValue(setting: PluginSetting, typed: string): PluginSettingValue {
   throw new Error(`${setting.title} is a switch: answer yes or no.`)
 }
 
-/** A setting's value as `set` lists it. */
 const shownValue = (value: PluginSettingValue | undefined) => (value === undefined ? "not set" : typeof value === "boolean" ? (value ? "yes" : "no") : JSON.stringify(value))
 
-/**
- * Asks for each of a plugin's settings in the terminal. Enter keeps what it has. A wrong answer asks again.
- * Ctrl-C stops the questions, not the command: the plugin is installed by then, and the user is told how to
- * set the rest.
- */
 function askSettings(name: string, settings: readonly PluginSetting[]) {
   if (settings.length === 0) return
   console.log(`${name} has settings. Press Enter to keep what is shown, or Ctrl-C to skip the rest.`)
@@ -85,12 +69,10 @@ function askSettings(name: string, settings: readonly PluginSetting[]) {
       }
     }
   } finally {
-    // The signal comes after prompt returns, so it is let go of on the next turn.
     setTimeout(() => process.off("SIGINT", ignore), 0)
   }
 }
 
-/** Asks for one setting until it has an answer. False when the user stopped the questions. */
 function askSetting(name: string, settings: readonly PluginSetting[], setting: PluginSetting): boolean {
   const now = pluginSettingValues(name, settings)[setting.key]
   const hint = [setting.description, setting.type === "select" ? `One of ${setting.options.join(", ")}.` : undefined, setting.type === "boolean" ? "Yes or no." : undefined].filter(Boolean).join(" ")
@@ -109,23 +91,17 @@ function askSetting(name: string, settings: readonly PluginSetting[], setting: P
   }
 }
 
-/** The project `on` and `off` name: `--project <folder>`, else the folder the command runs in, or none for `--everywhere`. */
 function projectOf(args: string[]): string | undefined {
   if (args.includes("--everywhere")) return undefined
   const at = args.indexOf("--project")
   return resolve(at >= 0 && args[at + 1] ? args[at + 1]! : here())
 }
 
-/**
- * The folder the command runs in, as the shell names it. `process.cwd()` resolves links, such as /tmp to
- * /private/tmp, and `comet .` opens the folder as the shell names it, so the two would not match.
- */
 const here = () => process.env.PWD ?? process.cwd()
 
 async function plugin([command, ...args]: string[]): Promise<string> {
   const unknown = args.filter((arg) => arg.startsWith("--") && !(OPTIONS[command ?? ""] ?? []).includes(arg))
   if (unknown.length) throw new Error(`${command} takes no ${unknown.join(" or ")}.\n\n${USAGE}`)
-  // The words that are not flags, and not the folder after --project.
   const names = args.filter((arg, i) => !arg.startsWith("--") && args[i - 1] !== "--project")
   const one = (what: string) => {
     if (!names[0]) throw new Error(`Name ${what}.\n\n${USAGE}`)
@@ -136,7 +112,6 @@ async function plugin([command, ...args]: string[]): Promise<string> {
       const added = await addPlugin(one("what to install"))
       console.log(`Installed ${added.name}${added.manifest?.version ? ` ${added.manifest.version}` : ""}.`)
       const settings = added.manifest?.settings ?? []
-      // Questions need someone to answer them, so a script or a pipe gets none.
       if (process.stdin.isTTY && !args.includes("--no-input")) askSettings(added.name, settings)
       else if (settings.length) console.log(`Set its settings with \`comet plugin set ${added.name}\`.`)
       return `Turn it on with \`comet plugin on ${added.name}\`.`
@@ -195,7 +170,6 @@ async function restore([command, ...args]: string[]): Promise<string> {
   const at = args.indexOf("--project")
   if (at >= 0 && !args[at + 1]) throw new Error(`Name the folder after --project.\n\n${USAGE_RESTORE}`)
   const dir = resolve(at >= 0 ? args[at + 1]! : here())
-  // The words that are not flags, and not the folder after --project.
   const words = args.filter((arg, i) => !arg.startsWith("--") && args[i - 1] !== "--project")
   switch (command) {
     case "list": {

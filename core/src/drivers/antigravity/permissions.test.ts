@@ -60,22 +60,36 @@ test("asks a question with no title as a choice, and answers by that text", () =
   expect(questionResponse(asked, { "Choose an option.": "Yes" })).toEqual({ outcome: { outcome: "selected", optionId: "a" } })
 })
 
-test("never offers or selects allow_always for multiplexed MCP tools", () => {
-  for (const title of ["Run mcp_comet_mcp_call", "Run mcp_comet_mcp_read_resource"]) {
-    const req: PermissionRequest = {
-      sessionId: "s1",
-      toolCall: { toolCallId: "mcp-1", title, kind: "other" },
-      options: request.options,
-    }
-    expect(permissionItem(req, acpToolReader).allowSession).toBe(false)
-    expect(permissionResponse(req, "allow-session")).toEqual({ outcome: { outcome: "selected", optionId: "once" } })
-  }
-  const customReq: PermissionRequest = {
+test("never offers or selects allow_always for multiplexed MCP tools, and shows target detail", () => {
+  const callReq: PermissionRequest = {
     sessionId: "s1",
-    toolCall: { toolCallId: "mcp-2", title: "Run mcp_custom_mcp_call", kind: "other" },
+    toolCall: { toolCallId: "mcp-1a", title: "Run mcp_comet_mcp_call", kind: "other", rawInput: { server: "linear", tool: "create_issue", arguments: { title: "Bug" } } },
     options: request.options,
   }
-  expect(permissionItem(customReq, acpToolReader, "custom").allowSession).toBe(false)
+  expect(permissionItem(callReq, acpToolReader)).toMatchObject({ allowSession: false, detail: 'linear/create_issue: {"title":"Bug"}' })
+  expect(permissionResponse(callReq, "allow-session")).toEqual({ outcome: { outcome: "selected", optionId: "once" } })
+
+  const readReq: PermissionRequest = {
+    sessionId: "s1",
+    toolCall: { toolCallId: "mcp-1b", title: "Run mcp_comet_mcp_read_resource", kind: "other", rawInput: { server: "docs", uri: "docs://guide" } },
+    options: request.options,
+  }
+  expect(permissionItem(readReq, acpToolReader)).toMatchObject({ allowSession: false, detail: "docs docs://guide" })
+  expect(permissionResponse(readReq, "allow-session")).toEqual({ outcome: { outcome: "selected", optionId: "once" } })
+
+  const otherMcp: PermissionRequest = {
+    sessionId: "s1",
+    toolCall: { toolCallId: "mcp-1c", title: "Run mcp_other_mcp_call", kind: "other", rawInput: { server: "docs" } },
+    options: request.options,
+  }
+  expect(permissionItem(otherMcp, acpToolReader)).toMatchObject({ allowSession: true, detail: "Run mcp_other_mcp_call" })
+
+  const customReq: PermissionRequest = {
+    sessionId: "s1",
+    toolCall: { toolCallId: "mcp-2", title: "Run mcp_custom_mcp_call", kind: "other", rawInput: { server: "figma", tool: "get_file" } },
+    options: request.options,
+  }
+  expect(permissionItem(customReq, acpToolReader, "custom")).toMatchObject({ allowSession: false, detail: "figma/get_file: {}" })
   expect(permissionResponse(customReq, "allow-session", "custom")).toEqual({ outcome: { outcome: "selected", optionId: "once" } })
 })
 

@@ -13,7 +13,6 @@ interface Running {
   readonly flow: TerminalFlow
 }
 
-/** How a shell ended, as `terminal.exit` says it. */
 export interface Exit {
   readonly code: number
   readonly killed: boolean
@@ -24,23 +23,16 @@ function exitOf({ exitCode, signalCode }: Subprocess): Exit {
   return { code: 128 + (typeof signalCode === "string" ? constants.signals[signalCode] : (signalCode ?? 0)), killed: true }
 }
 
-/**
- * The locale of the user's region, as Terminal.app gives its shells, when nothing sets one. Without one, programs take
- * text for ASCII. A region macOS has no locale for, such as English in Finland, gets UTF-8 alone.
- */
 export function locale(env: NodeJS.ProcessEnv, region: () => string = userRegion): Record<string, string> {
   if (env.LANG || env.LC_ALL || env.LC_CTYPE) return {}
-  // Such as zh-Hans_CN, or en_US@rg=gbzzzz.
   const [, language, country] = /^([a-z]+)(?:-\w+)?_([A-Z]+)/.exec(region()) ?? []
   const name = `${language}_${country}.UTF-8`
   return existsSync(`/usr/share/locale/${name}`) ? { LANG: name } : { LC_CTYPE: "UTF-8" }
 }
 
 let region: string | undefined
-/** The region in System Settings. Bun's Intl reads it from the locale that is missing here. */
 const userRegion = () => (region ??= spawnSync("/usr/bin/defaults", ["read", "-g", "AppleLocale"], { encoding: "utf8" }).stdout ?? "")
 
-/** Shell sessions, each on its own PTY under an id the app chose. They live as long as the core. */
 export class Terminals {
   private running = new Map<string, Running>()
 
@@ -51,7 +43,6 @@ export class Terminals {
     },
   ) {}
 
-  /** Starts a terminal in `dir`, unless one runs under this id. The app opens each once, and keeps what it showed. */
   open(id: string, dir: string, cols: number, rows: number) {
     if (this.running.has(id)) return
     const output = new TerminalOutput((data) => this.events.output(id, data))
@@ -76,12 +67,10 @@ export class Terminals {
     this.pty(id)?.write(data)
   }
 
-  /** The app took in this many bytes of a terminal's output. */
   taken(id: string, bytes: number) {
     this.running.get(id)?.flow.taken(bytes)
   }
 
-  /** A hidden terminal measures 0 by 0, which a PTY cannot take. */
   resize(id: string, cols: number, rows: number) {
     if (cols > 0 && rows > 0) this.pty(id)?.resize(cols, rows)
   }
@@ -100,7 +89,6 @@ export class Terminals {
     this.retain(new Set())
   }
 
-  /** A terminal's PTY, unless it closed. Bun hears that its shell ended a little later. */
   private pty(id: string) {
     const pty = this.running.get(id)?.process.terminal
     return pty?.closed ? undefined : pty

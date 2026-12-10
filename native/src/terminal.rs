@@ -1,6 +1,3 @@
-//! A terminal's screen, kept by `alacritty_terminal` until Rune has a terminal of its own. The shell runs
-//! in the core: output and keystrokes travel over binary PTY frames (`core/pty_frame.rs`).
-
 mod colors;
 mod find;
 mod keys;
@@ -31,16 +28,12 @@ pub use mouse::{Button, Mouse, mouse_bytes};
 pub use paste::{Paste, paste, paste_bytes, path_words, shown_lines};
 pub use rows::{Pin, Row, RowCell, Run, Style, Underline};
 
-/// A title keeps this many characters.
 const TITLE_LENGTH: usize = 40;
 
-/// Lines kept above the screen.
 const SCROLLBACK: usize = 10_000;
 
-/// The cursor until a program asks for another.
 const CURSOR: CursorStyle = CursorStyle { shape: CursorShape::Beam, blinking: false };
 
-/// The size of the screen, in cells.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Size {
     pub cols: usize,
@@ -59,15 +52,12 @@ impl Dimensions for Size {
     }
 }
 
-/// What a program can ask of the terminal that the engine does not know: the theme's colours, and a cell's size
-/// in device pixels.
 #[derive(Clone, Copy)]
 pub struct Host {
     pub colors: TerminalColors,
     pub cell: (u16, u16),
 }
 
-/// What the program asked of the terminal, in order.
 #[derive(Clone, Default)]
 struct Asked {
     has_events: Arc<AtomicBool>,
@@ -103,61 +93,42 @@ pub struct Screen {
     parser: Processor<sync::Sync>,
     asked: Asked,
     host: Host,
-    /// What was last read of the terminal, which is out of date while `stale`.
     shown: RefCell<Shown>,
     stale: Cell<bool>,
-    /// What is searched for, while the user finds something.
     find: RefCell<Option<find::Find>>,
-    /// Goes up as what a search read changes.
     pub changes: u64,
-    /// The link a double click selected, while its button is down.
     clicked: Option<selection::Clicked>,
-    /// The title the program gave its terminal, while it has one.
     pub title: Option<String>,
     pub size: Size,
 }
 
-/// What the view draws of a terminal.
 #[derive(Default)]
 pub struct Shown {
     pub rows: Vec<Row>,
-    /// Bumps when a row changes, by row, so the view redraws only those.
     pub versions: Vec<u64>,
-    /// The cursor, when it shows on screen.
     pub cursor: Option<Cursor>,
-    /// Where typed text goes, on screen, even while the program hides the cursor: the input method's
-    /// candidate window and the text it composes sit there.
     pub caret: (usize, usize),
-    /// The selected cells on screen, by row: the row, then its first and last selected column.
     pub selection: Vec<(usize, usize, usize)>,
-    /// The cells of the matches on screen, while the user finds something.
     pub matches: Vec<Cells>,
-    /// The ground, when the program set one of its own.
     pub background: Option<Rgb>,
 }
 
-/// The cursor as the program asks for it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cursor {
     pub col: usize,
     pub row: usize,
-    /// How many columns it covers: two on a wide character.
     pub cols: usize,
     pub shape: CursorShape,
     pub blinks: bool,
-    /// Its colour, when the program set one. Else it draws in the text's.
     pub color: Option<Rgb>,
 }
 
-/// The lines above the screen, and how many of them the view is scrolled back by.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct History {
     pub lines: usize,
     pub offset: usize,
 }
 
-/// A point on the screen: its cell, and which half of the cell it is in, which decides whether a
-/// selection takes that cell.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spot {
     pub col: usize,
@@ -172,8 +143,6 @@ impl Screen {
         Screen { term: Term::new(config, &size, asked.clone()), parser: Processor::new(), asked, host: Host { colors: crate::theme::terminal_colors(true), cell: (0, 0) }, shown: RefCell::default(), stale: Cell::new(true), find: RefCell::default(), changes: 0, clicked: None, title: None, size }
     }
 
-    /// What to draw. It is read from the terminal here, once however much came since the last time, so output costs
-    /// no more than its parse until a frame draws it.
     pub fn shown(&self) -> Ref<'_, Shown> {
         if self.stale.replace(false) {
             let mut shown = self.shown.borrow_mut();
@@ -192,11 +161,9 @@ impl Screen {
         self.host = host;
     }
 
-    /// Takes output from the shell. Returns the replies the program asked for, to send back as input.
     pub fn feed(&mut self, bytes: &[u8]) -> String {
         let mut replies = String::new();
         self.changes += 1;
-        // Output may move the link's cells.
         self.clicked = None;
         // A program may ask for a colour and then set it at once. Each OSC/DCS query ends in BEL (\x07)
         // or ST (\x1b\\), so split only on BEL or ST (never on plain backslashes in JSON/paths/logs).
@@ -221,14 +188,11 @@ impl Screen {
         replies
     }
 
-    /// The synchronized update a program has open: which one it is, and how long it may stay open.
     pub fn open_update(&self) -> Option<(u64, Duration)> {
         let sync = self.parser.sync_timeout();
         sync.allowed.map(|allowed| (sync.opened, allowed))
     }
 
-    /// Ends a synchronized update the program left open, and shows what it held back. Returns the replies, as `feed`
-    /// does.
     pub fn end_update(&mut self) -> String {
         self.changes += 1;
         self.parser.stop_sync(&mut self.term);
@@ -270,20 +234,16 @@ impl Screen {
         }
     }
 
-    /// Scrolls the view by `lines`, up when positive.
     pub fn scroll(&mut self, lines: i32) {
         self.term.scroll_display(Scroll::Delta(lines));
         self.stale.set(true);
     }
 
-    /// How much there is above the screen, and how far back the view is.
     pub fn history(&self) -> History {
         let grid = self.term.grid();
         History { lines: grid.history_size(), offset: grid.display_offset() }
     }
 
-    /// Drops the history and the screen above the line being typed, which moves to the top. The engine does it, not its
-    /// parser, which may be in the middle of a sequence.
     pub fn clear(&mut self) {
         self.changes += 1;
         let cursor = self.term.grid().cursor.point;
@@ -302,14 +262,12 @@ impl Screen {
         *self.term.mode()
     }
 
-    /// The grid point under a spot on screen, counting the lines scrolled back.
     fn point(&self, spot: Spot) -> (Point, Side) {
         let at = Point::new(spot.row.min(self.size.rows - 1), Column(spot.col.min(self.size.cols - 1)));
         (viewport_to_point(self.term.grid().display_offset(), at), if spot.right { Side::Right } else { Side::Left })
     }
 }
 
-/// The cursor, when it shows on screen, and the cell it is nearest.
 fn cursor(term: &Term<Asked>, size: Size) -> (Option<Cursor>, (usize, usize)) {
     let content = term.renderable_content();
     let (point, shape, color) = (content.cursor.point, content.cursor.shape, content.colors[NamedColor::Cursor]);
@@ -323,7 +281,6 @@ fn cursor(term: &Term<Asked>, size: Size) -> (Option<Cursor>, (usize, usize)) {
 }
 
 impl Shown {
-    /// Reads the screen, and bumps the version of each row that changed.
     fn read(&mut self, term: &Term<Asked>, size: Size) {
         let rows = rows::read(term, size);
         let content = term.renderable_content();
@@ -340,7 +297,6 @@ impl Shown {
     }
 }
 
-/// A title as one line of words, if it holds any.
 fn one_line(title: &str) -> Option<String> {
     let words: Vec<&str> = title.split(|c: char| c.is_whitespace() || c.is_control()).filter(|word| !word.is_empty()).collect();
     let line = words.join(" ");
@@ -458,7 +414,6 @@ mod tests {
         assert_eq!(rows(&screen), ["nextred", "", "", ""], "in the middle of a sequence too");
     }
 
-    /// alacritty_terminal panics at its limit of keyboard modes when the Kitty keyboard protocol is on, so it stays off.
     #[test]
     fn a_program_that_asks_for_many_keyboard_modes_goes_on_working() {
         let mut screen = Screen::new(Size { cols: 10, rows: 3 });

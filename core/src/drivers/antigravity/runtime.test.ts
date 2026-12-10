@@ -20,7 +20,6 @@ afterEach(() => {
   else process.env.COMET_ANTIGRAVITY = saved.COMET_ANTIGRAVITY
 })
 
-/** A program in a new folder, by name, that runs `script`. */
 function program(name: string, script = "") {
   const path = join(tempFolder("antigravity-bin"), name)
   writeFileSync(path, `#!/bin/sh\n${script}\n`)
@@ -28,7 +27,6 @@ function program(name: string, script = "") {
   return path
 }
 
-/** Installs a version as Comet would, finished or not. */
 function install(version: string, finished = true) {
   mkdirSync(runtimeFolder(version), { recursive: true })
   writeFileSync(join(runtimeFolder(version), EXECUTABLE), "")
@@ -59,7 +57,6 @@ test("runs COMET_ANTIGRAVITY first, by name on the PATH or by path, with no vers
   expect(resolveRuntime()).toBeUndefined()
 })
 
-/** An `agy` on the PATH that says it is `version`. */
 function agyOnPath(version: string) {
   const agy = program("agy", `[ "$1" = --version ] && echo ${version}`)
   process.env.PATH = join(agy, "..")
@@ -70,11 +67,9 @@ test("runs the user's agy on the PATH once it says it is a version Comet runs, b
   install("1.5.9")
   const own = { command: join(runtimeFolder("1.5.9"), EXECUTABLE), version: "1.5.9", own: true as const }
   const agy = agyOnPath("1.5.20")
-  // Until Comet has asked its version, an agy on the PATH gives way to Comet's install.
   expect(resolveRuntime()).toEqual(own)
   await askPathRuntime()
   expect(resolveRuntime()).toEqual({ command: agy, version: "1.5.20" })
-  // One older than Comet runs gives way to Comet's install.
   agyOnPath("1.5.0")
   await askPathRuntime()
   expect(resolveRuntime()).toEqual(own)
@@ -82,7 +77,6 @@ test("runs the user's agy on the PATH once it says it is a version Comet runs, b
 
 test("runs an agy on the PATH whose version is not known only when Comet has no install of its own", async () => {
   const agy = agyOnPath("1.5.20")
-  // Comet asks in the background, so the next start knows.
   expect(resolveRuntime()).toEqual({ command: agy })
   await askPathRuntime()
   expect(resolveRuntime()).toEqual({ command: agy, version: "1.5.20" })
@@ -92,7 +86,6 @@ test("runs an agy on the PATH whose version is not known only when Comet has no 
   expect(resolveRuntime()).toEqual({ command: silent })
   install("1.5.9")
   expect(resolveRuntime()).toMatchObject({ version: "1.5.9", own: true })
-  // An old one is never run.
   rmSync(runtimeFolder("1.5.9"), { recursive: true })
   agyOnPath("1.4.5")
   await askPathRuntime()
@@ -106,7 +99,6 @@ test("starts the CLI's ACP server in Comet's own Gemini folder, without the user
   await started.exited
   expect(readFileSync(args, "utf8").trim().split("\n")).toEqual(["acp", "--gemini-dir", geminiHome(), "--app-data-dir", "antigravity-acp"])
   const env = environment()
-  // A variable set to undefined is removed from what the CLI inherits.
   for (const name of ["GEMINI_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GEMINI_HOME", "AGY_ACP_FORCE_FILE_STORAGE", "AGY_ACP_ENABLE_OAUTH", "AGY_ACP_CCPA_PROJECT"]) expect(name in env && env[name] === undefined).toBe(true)
   expect(env.BROWSER).toBe(BROWSER_COMMAND)
   expect(env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true")

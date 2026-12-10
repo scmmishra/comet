@@ -1,6 +1,3 @@
-//! A tab's thread: rows down the thread's lane, each kept
-//! by `memo` while nothing it shows changes, and mounted only while on screen.
-
 use crate::diff::{LineKind, line_diff};
 use crate::format;
 use crate::protocol::{HandoffEnd, StepKind, ThreadItem, ThreadRow, VisualPart};
@@ -14,47 +11,26 @@ use rune_theme_opencode::icons as ic;
 use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-/// The thread's column, Comet's `--container-column`.
 pub const COLUMN: f32 = 720.0;
-/// The lane keeps this far from the session's sides, Comet's `--lane-edge`.
 pub const LANE_EDGE: f32 = 16.0;
-/// The lane's padding on each side, Comet's `px-6`.
 const LANE_PADDING: f32 = 24.0;
-/// The space between rows, Comet's `gap-3.5`.
 const ROW_GAP: f32 = 14.0;
-/// Above the first row, Comet's `pt-2.5`.
 const LANE_TOP: f32 = 10.0;
-/// A first guess at a row's height, before it is measured.
 const ROW_ESTIMATE: f32 = 64.0;
-/// A message's bubble takes at most this share of the row, `max-w-[80%]`.
 const BUBBLE_SHARE: f32 = 0.8;
-/// A message's bubble's padding on each side, `px-3.5`.
 const BUBBLE_PAD_X: f32 = 14.0;
-/// Rows of steps: `h-6`.
 const STEP_HEIGHT: f32 = 24.0;
-/// Icons beside steps, which ask for `size-[14px]` and draw at Comet's 15 points.
 const STEP_ICON: f32 = crate::icons::SIZE;
-/// The working head's spinner, `size-[14px]`. It is a Spinner, not an `<Icon>`, so its size class holds.
 const SPINNER: f32 = 14.0;
-/// A step's detail sits under its label, past the icon: `pl-[22px]`.
 const DETAIL_INDENT: f32 = 22.0;
-/// A step list scrolls past this height, `max-h-[min(18rem,50dvh)]`.
 const STEP_LIST_MAX: f32 = 288.0;
-/// Tool output scrolls past this height, `max-h-64`.
 const OUTPUT_MAX: f32 = 256.0;
-/// An edit's lines scroll past this height, `max-h-80`.
 const EDIT_MAX: f32 = 320.0;
-/// An image in a message fits this box, `max-w-[240px] max-h-48`.
 const MESSAGE_IMAGE: [f32; 2] = [crate::images::ATTACHED_POINTS, 192.0];
-/// The space between a visual's title and its parts.
 const VISUAL_GAP: f32 = 10.0;
-/// Boxes in the thread, `rounded-2xl`.
 const BOX_RADIUS: f32 = 10.0;
-/// A message's bubble, `rounded-3xl`.
 const BUBBLE_RADIUS: f32 = 12.0;
-/// The mark above a message sent into a running turn, once the agent took it in.
 const STEERED: &str = "Steered";
-/// The mark above a steered message the agent has not taken in yet, such as while a tool runs.
 const STEER_WAITING: &str = "Waiting to steer";
 
 const ICON_BY_KIND: [(StepKind, &Icon); 7] = [
@@ -71,18 +47,13 @@ fn kind_icon(kind: StepKind) -> &'static Icon {
     ICON_BY_KIND.iter().find(|(k, _)| *k == kind).map_or(&ic::CODE_SLASH, |(_, i)| i)
 }
 
-/// What a row draws from: the window's state, the tab's thread and the theme.
 struct Ctx<'a> {
     s: &'a Comet,
     tab: &'a str,
     thread: &'a Thread,
     k: &'a Kit,
-    /// The thread's text size, from Appearance.
     size: f32,
-    /// The widest a message's bubble grows: 80% of the row inside the lane, so a narrow session's bubble
-    /// stays in its lane.
     bubble_max: f32,
-    /// The wall clock, in milliseconds since the epoch, which says whether a message's time is today's.
     now: f64,
 }
 
@@ -101,7 +72,6 @@ impl Ctx<'_> {
     }
 }
 
-/// The thread of `tab`, scrolling, and staying at the end while it grows unless the user scrolled up.
 pub fn thread(s: &Comet, tab: &str, dark: bool, lane: Option<Lane>) -> El {
     let Some(thread) = s.threads.get(tab) else { return el().grow(1.0) };
     let list = col()
@@ -117,9 +87,7 @@ pub fn thread(s: &Comet, tab: &str, dark: bool, lane: Option<Lane>) -> El {
             move |s: &Comet, i| lane_row(s, i, dark, lane),
         )
         .virtual_rows_version(thread.rows_version)
-        // `rows_version` moves unless the rows only grow at the end, so a new row reads only its own key.
         .virtual_rows_append_only()
-        // The minimap darkens the marks of the turns on screen. The view runs again only when those change.
         .on_visible_rows(|s: &mut Comet, rows| {
             let Some(tab) = s.workspace.active.clone().filter(|tab| s.threads.get(tab).is_some()) else { return false };
             let thread = s.threads.get_mut(&tab);
@@ -130,7 +98,6 @@ pub fn thread(s: &Comet, tab: &str, dark: bool, lane: Option<Lane>) -> El {
     let at_tab = tab.to_owned();
     let mount_tab = tab.to_owned();
     let k = theme::kit(dark);
-    // The core makes the rows and knows no thread's name, so the line that names a fork's source sits above them.
     let forked = s.workspace.tab(tab).and_then(|info| crate::lineage::forked_line(s, info, k)).map(|line| in_lane(line.px(LANE_PADDING).pt(LANE_TOP), lane));
     let scroll = col().key(key.clone()).w_full().h_full().scroll(ScrollSpec { stick_bottom: true }).on_at_bottom(move |s: &mut Comet, at| s.threads.get_mut(&at_tab).away_from_end = !at)
         .drawn_rect_into(&thread.place.view)
@@ -140,7 +107,6 @@ pub fn thread(s: &Comet, tab: &str, dark: bool, lane: Option<Lane>) -> El {
     col().w_full().grow(1.0).min_h(0.0).child(scroll).children(thread.away_from_end.then(|| scroll_to_end(&key, k))).children(crate::thread_find::bar(s, tab, k).map(|bar| crate::thread_find::over_lane(bar, lane)))
 }
 
-/// Shows a thread where the user left it, as its tab comes to the front. It is drawn for the first time there.
 fn land(s: &Comet, tab: &str, tx: &mut Tx) {
     match s.threads.get(tab).and_then(Thread::left_at) {
         Some((row, at)) => tx.scroll_key_to(row_key(tab, row), at),
@@ -148,13 +114,10 @@ fn land(s: &Comet, tab: &str, tx: &mut Tx) {
     }
 }
 
-/// The key path of a row of `tab`'s thread, for a scroll to it.
 pub fn row_key(tab: &str, row: &str) -> String {
     format!("thread-{tab}/rows/{row}")
 }
 
-/// A message the user sends brings the active thread to its end, even from far
-/// up, and the thread follows the end again. True when it scrolled.
 pub fn poll(s: &mut Comet, tx: &mut Tx) -> bool {
     let Some(tab) = s.workspace.active.clone() else { return false };
     let sent = s.threads.get(&tab).is_some() && s.threads.get_mut(&tab).take_sent();
@@ -169,11 +132,9 @@ pub fn poll(s: &mut Comet, tx: &mut Tx) -> bool {
 /// gives up stays for the row a sent message becomes, as Rune keeps it.
 pub fn make_room(s: &mut Comet, tab: &str, height: f32, tx: &mut Tx) {
     let before = if s.threads.get(tab).is_some() { std::mem::replace(&mut s.threads.get_mut(tab).composer_height, height) } else { 0.0 };
-    // A composer that just appeared has no room to make.
     if before > 0.0 && height > before { tx.follow_edge() } else { tx.live_only() }
 }
 
-/// After T3 Code: a pill above the composer once the end of the thread is out of view.
 fn scroll_to_end(thread_key: &str, k: &Kit) -> El {
     let key = thread_key.to_owned();
     let pill = row()
@@ -192,7 +153,6 @@ fn scroll_to_end(thread_key: &str, k: &Kit) -> El {
     row().pin(Some(0.0), None, Some(0.0), Some(8.0)).justify_center().child(k.elevate(pill, &k.elevation.md))
 }
 
-/// Places `content` in the thread's lane: where the session's width puts it, or centred before the width is known.
 pub fn in_lane(content: El, lane: Option<Lane>) -> El {
     match lane {
         Some(lane) => row().w_full().child(content.w(lane.width).ml(lane.left)),
@@ -204,7 +164,6 @@ fn active_thread(s: &Comet) -> Option<&Thread> {
     s.workspace.active.as_deref().and_then(|tab| s.threads.get(tab))
 }
 
-/// One row in the lane, rebuilt only when what it shows changes.
 fn lane_row(s: &Comet, i: usize, dark: bool, lane: Option<Lane>) -> El {
     let (Some(tab), Some(thread)) = (s.workspace.active.as_deref(), active_thread(s)) else { return el() };
     let k = theme::kit(dark);
@@ -219,7 +178,6 @@ fn lane_row(s: &Comet, i: usize, dark: bool, lane: Option<Lane>) -> El {
     })
 }
 
-/// What a row shows, hashed: its items' revisions, what is open, the working head's seconds and the look.
 fn version(c: &Ctx, r: &ThreadRow) -> u64 {
     let mut h = DefaultHasher::new();
     theme::look_key(c.k, c.s.account.color_theme(), c.size).hash(&mut h);
@@ -261,7 +219,6 @@ fn hash_row(c: &Ctx, r: &ThreadRow, h: &mut DefaultHasher) {
     }
 }
 
-/// When a message was sent, in words, which move on as the day does.
 fn message_time(c: &Ctx, id: &str) -> Option<String> {
     match c.thread.item(id) {
         Some(ThreadItem::User { at, .. } | ThreadItem::Text { at, .. }) => at.map(|at| format::message_time(at, c.now)),
@@ -282,19 +239,15 @@ fn row_view(c: &Ctx, r: &ThreadRow) -> El {
     }
 }
 
-/// Hashes every piece of external state `item_view` reads beyond the item's own revision, `open(id)`, and `LookKey`.
-/// Exhaustive over `ThreadItem` so adding a new variant forces declaring its memo inputs alongside `item_view`.
 fn hash_item(c: &Ctx, item: &ThreadItem, h: &mut DefaultHasher) {
     match item {
         ThreadItem::User { self_started: true, .. } => {}
         ThreadItem::User { id, at, images, self_started: false, .. } => {
             at.map(|at| format::message_time_key(at, c.now)).hash(h);
-            // An image takes its shape once it decodes.
             for index in 0..images.len() {
                 c.thread.pictures.size(id, index).hash(h);
             }
             (c.s.copied.key() == Some(id.as_str())).hash(h);
-            // A message's Rewind and Fork follow the session, whether the agent works, and whether a handoff came after the message.
             (c.thread.busy, c.thread.session_id.is_some(), c.s.tab_can(c.tab, "rewind"), c.s.tab_can(c.tab, "fork"), c.thread.before_handoff(id)).hash(h);
             crate::thread_find::hash_marks(c.s, c.tab, id, h);
         }
@@ -329,19 +282,16 @@ fn hash_item(c: &Ctx, item: &ThreadItem, h: &mut DefaultHasher) {
 fn item_view(c: &Ctx, item: &ThreadItem) -> El {
     let k = c.k;
     match item {
-        // A turn the agent started itself opens with a line that says why, not a bubble.
         ThreadItem::User { text: words, self_started: true, .. } => row()
             .gap(8.0)
             .items_center()
             .child(icon(&ic::OUTLINE_CONSOLE, STEP_ICON).color(k.c.text_faint))
             .child(c.small(crate::format::one_line(words)).color(k.c.text_faint).truncate()),
         ThreadItem::User { text: words, steered, waiting, images, .. } => {
-            // A steered message the agent has not taken in yet says so, so it does not read as delivered.
             let mark = if *waiting { STEER_WAITING } else { STEERED };
             let steered = steered.then(|| {
                 row().gap(4.0).items_center().child(icon(&ic::ARROW_UP_RIGHT, crate::icons::SIZE).color(k.c.text_faint)).child(text(mark).font(crate::theme::text(12.0)).color(k.c.text_faint))
             });
-            // The text shrinks and wraps inside the bubble's cap, as `w-fit max-w-[80%]` lays it out.
             let bubble = el().max_w(c.bubble_max).min_w(0.0).fill(k.c.layer_02).radius(BUBBLE_RADIUS).px(BUBBLE_PAD_X).py(9.0).child(
                 with_links(
                     text(words.clone())
@@ -368,16 +318,13 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
                 .children((!words.is_empty()).then_some(bubble))
                 .child(message_meta(c, item.id(), words, message_actions(c, item.id(), words, images).into_iter().flatten()))
         }
-        // Markdown makes its own selection group. Leaving it joins its texts to the thread's, so a drag crosses messages.
         ThreadItem::Text { text: words, done, interrupted, .. } => {
             let copied = c.s.copied.key();
             let document = if *done { crate::reply::document(words) } else { crate::reply::arriving(words) };
             let document = document.images(reply_images(c, item.id()));
             let marks = find_marks(c, item.id()).into_iter().map(|(ranges, current)| (ranges, if current { Highlight::current().key(crate::thread_find::CURRENT) } else { Highlight::new() }));
             let reply = crate::reply::interactive(document, c.tab, item.id(), None, copied, k).highlights(marks).style(theme::markdown(k, c.size)).selectable(true).build(k).selection_group(false);
-            // A reply a steered message cut short says so, so it does not read as the whole answer.
             let cut = interrupted.then(|| text("Cut short by your message").font(crate::theme::text(12.0)).color(k.c.text_faint));
-            // A reply still streaming has nothing final to copy.
             col().w_full().gap(4.0).hover_group().child(reply).children(cut).children(done.then(|| message_meta(c, item.id(), words, [])))
         }
         ThreadItem::Compaction { status, pre_tokens, post_tokens, error, .. } => compaction_view(c, status, *pre_tokens, *post_tokens, error.as_deref()),
@@ -391,28 +338,22 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
         ThreadItem::Visual { id, title, parts } => visual_view(c, id, title.as_deref(), parts),
         ThreadItem::Permission { request_id, kind, detail, reason, .. } => permission_view(c, request_id, kind, detail, reason.as_deref()),
         ThreadItem::Thinking { .. } | ThreadItem::Tool { .. } => step_view(c, item),
-        // Results end turns and questions show in the composer. Neither draws in the thread.
         ThreadItem::Result { .. } | ThreadItem::Question { .. } => el(),
     }
 }
 
-/// The find bar's matches in an item, each with whether it is the current one.
 fn find_marks(c: &Ctx, id: &str) -> Vec<(Vec<std::ops::Range<usize>>, bool)> {
     crate::thread_find::marks(c.s, c.tab, id)
 }
 
-/// A match in a message, keyed when it is the current one, so a step scrolls to it.
 fn find_mark(mark: rune::TextHighlight, current: bool) -> rune::TextHighlight {
     if current { mark.key(crate::thread_find::CURRENT) } else { mark }
 }
 
-/// Loads the image files a reply shows, which the thread keeps.
 fn reply_images(c: &Ctx, id: &str) -> impl Fn(&str) -> Option<rune::Image> + 'static {
     c.s.images.reply_loader(c.thread.pictures.files(id))
 }
 
-/// An error, in the danger colours. It is plain text, since an error can hold a stack trace or a JSON
-/// body that Markdown would mangle.
 fn error_view(c: &Ctx, message: &str) -> El {
     let k = c.k;
     let ink = k.c.danger.fg;
@@ -420,16 +361,12 @@ fn error_view(c: &Ctx, message: &str) -> El {
     el().w_full().fill(k.c.danger.bg).radius(BOX_RADIUS).px(12.0).py(8.0).child(with_links(words, message, ink))
 }
 
-/// Plain text `words` that draws `message` with its bare links underlined in `ink`. A link opens in the
-/// browser, as a reply's does.
 fn with_links(words: El, message: &str, ink: Color) -> El {
     let links = format::bare_links(message);
     let words = words.spans(links.iter().map(|r| Span::new(r.start, r.end).underline(ink)).collect::<Vec<_>>());
     links.into_iter().fold(words, |words, r| words.link(Link::new(r.clone(), &message[r]))).on_link(crate::reply::open_link)
 }
 
-/// A message's copy button, its other `actions` and its time, after T3 Code. They stay hidden until the
-/// message is hovered, so the thread reads as text.
 fn message_meta(c: &Ctx, id: &str, words: &str, actions: impl IntoIterator<Item = El>) -> El {
     let k = c.k;
     let time = message_time(c, id).map(|time| text(time).font(crate::theme::text(12.0)).color(k.c.text_faint));
@@ -439,7 +376,6 @@ fn message_meta(c: &Ctx, id: &str, words: &str, actions: impl IntoIterator<Item 
         .label("Copy message")
         .help("Copy")
         .copied_help("Copied")
-        // OpenCode's check, in the button's own muted ink rather than the kit's green.
         .copied_icon(&ic::CHECK)
         .copied_color(k.c.icon_muted)
         .copied(copied)
@@ -448,9 +384,6 @@ fn message_meta(c: &Ctx, id: &str, words: &str, actions: impl IntoIterator<Item 
     row().h(24.0).gap(6.0).items_center().group_opacity(0.0, 1.0).child(copy).children(actions).children(time)
 }
 
-/// Rewind and Fork for a message the user sent, after T3 Code. Both need the session the agent keeps, and
-/// an agent that can do them. A thread can rewind only while the agent is not working. A message sent before a
-/// handoff went to the session of another agent, so it has neither.
 fn message_actions(c: &Ctx, id: &str, words: &str, images: &[crate::protocol::ImageAttachment]) -> Option<Vec<El>> {
     c.thread.session_id.as_ref()?;
     if c.thread.before_handoff(id) {
@@ -476,7 +409,6 @@ fn message_actions(c: &Ctx, id: &str, words: &str, images: &[crate::protocol::Im
     Some([can("rewind").then_some(rewind), can("fork").then_some(fork)].into_iter().flatten().collect())
 }
 
-/// An image sent with a message, at most `MESSAGE_IMAGE` wide and tall, in its own proportions.
 fn message_image(c: &Ctx, message: &str, index: usize, image: &crate::protocol::ImageAttachment) -> El {
     let k = c.k;
     let Some((decoded, [w, h])) = c.thread.pictures.load(&c.s.images, message, index, image).and_then(|picture| Some((picture.clone(), picture.size()?))) else {
@@ -487,7 +419,6 @@ fn message_image(c: &Ctx, message: &str, index: usize, image: &crate::protocol::
     el().key(format!("picture-{index}")).size(w, h).radius(BOX_RADIUS).clip_rounded(BOX_RADIUS).border(1.0, k.c.border_base).pixels(decoded.pixels())
 }
 
-/// The head of a running turn: how long the agent has worked on it, counted each second.
 fn working_view(c: &Ctx, since: Option<f64>) -> El {
     let label = match since {
         Some(since) => format!("Working for {}", format::duration(working_seconds(c.s.now_ms, since) as f64 * 1000.0)),
@@ -496,7 +427,6 @@ fn working_view(c: &Ctx, since: Option<f64>) -> El {
     row().gap(8.0).items_center().child(Spinner::new().size(SPINNER).build(c.k)).child(c.small(label).color(c.k.c.text_faint))
 }
 
-/// Where the agent compacted the context, as a line across the thread.
 fn compaction_view(c: &Ctx, status: &str, pre: Option<f64>, post: Option<f64>, error: Option<&str>) -> El {
     let k = c.k;
     let failed = status == "failed";
@@ -516,7 +446,6 @@ fn compaction_view(c: &Ctx, status: &str, pre: Option<f64>, post: Option<f64>, e
     row().w_full().gap(12.0).items_center().py(4.0).role("separator").label(label).child(line()).child(words).child(line())
 }
 
-/// Where the thread was handed to another agent, as a line across the thread that names both, after T3 Code's handoff row.
 fn handoff_view(c: &Ctx, from: &HandoffEnd, to: &HandoffEnd) -> El {
     let k = c.k;
     let ink = k.c.text_faint;
@@ -533,7 +462,6 @@ fn handoff_view(c: &Ctx, from: &HandoffEnd, to: &HandoffEnd) -> El {
     row().w_full().gap(12.0).items_center().py(4.0).role("separator").label(format!("Handed off from {} to {}", words(from), words(to))).child(line()).child(ends).child(line())
 }
 
-/// A finished turn's work, folded into one row. It opens to the turn's groups and the text between them.
 fn fold_view(c: &Ctx, id: &str, rows: &[ThreadRow], duration_ms: Option<f64>, stopped: bool) -> El {
     let k = c.k;
     let open = c.open(id);
@@ -556,7 +484,6 @@ fn fold_view(c: &Ctx, id: &str, rows: &[ThreadRow], duration_ms: Option<f64>, st
     col().w_full().gap(ROW_GAP).child(head).children(open.then(|| rows.iter().map(|inner| row_view(c, inner).key(inner.id().to_owned())).collect::<Vec<_>>()).into_iter().flatten())
 }
 
-/// The icon for a group: its kind's, or a general one when it mixes kinds.
 fn group_icon(c: &Ctx, steps: &[String]) -> &'static Icon {
     let mut kinds = steps.iter().filter_map(|id| match c.thread.item(id) {
         Some(ThreadItem::Tool { kind, .. }) => Some(*kind),
@@ -569,8 +496,6 @@ fn group_icon(c: &Ctx, steps: &[String]) -> &'static Icon {
     }
 }
 
-/// Steps in a row. A live group shows its latest step, with the latest thought above a tool call. A
-/// finished group shows its summary. A group of one finished step is that step.
 fn group_view(c: &Ctx, id: &str, steps: &[String], live: bool, summary: &str) -> El {
     let k = c.k;
     let items: Vec<&ThreadItem> = steps.iter().filter_map(|step| c.thread.item(step)).collect();
@@ -586,7 +511,6 @@ fn group_view(c: &Ctx, id: &str, steps: &[String], live: bool, summary: &str) ->
         row().gap(8.0).items_center().h(STEP_HEIGHT).child(icon(group_icon(c, steps), STEP_ICON).color(k.c.text_faint)).child(c.small(summary.to_owned()).color(k.c.text_muted).group_color(k.c.text_base).truncate())
     };
     let head = head.child(crate::icons::chevron(k, open)).key("group-head").role("button").expanded(open).hover_group().on_press_tx(c.toggle(id));
-    // `w-fit max-w-full`: as wide as its label, which a long one cuts short at the lane's edge.
     let head = row().w_full().child(head.shrink());
     let thought = (live && !open && matches!(latest, ThreadItem::Tool { .. }))
         .then(|| items.iter().rev().find_map(|i| match i {
@@ -595,7 +519,6 @@ fn group_view(c: &Ctx, id: &str, steps: &[String], live: bool, summary: &str) ->
         }))
         .flatten()
         .map(|label| {
-            // `line-clamp-4`: the thought wraps in the lane, up to four lines.
             let words = c.small(label).color(k.c.text_faint).wrap().max_lines(4).shrink().min_w(0.0);
             row().w_full().gap(8.0).child(icon(kind_icon(StepKind::Thought), STEP_ICON).color(k.c.text_faint).mt(3.0)).child(words)
         });
@@ -620,12 +543,10 @@ fn step_name(item: &ThreadItem) -> (StepKind, &str) {
     }
 }
 
-/// One step: its icon and label. It opens to the thought in full, the edit's lines or the call's output.
 fn step_view(c: &Ctx, item: &ThreadItem) -> El {
     let k = c.k;
     let id = item.id();
     let (kind, label) = step_name(item);
-    // A call the user stopped did not fail, so it keeps the plain ink.
     let failed = matches!(item, ThreadItem::Tool { result: Some(r), .. } if r.is_error && !r.stopped);
     let has_detail = match item {
         ThreadItem::Thinking { text, .. } => text.is_some(),
@@ -654,7 +575,6 @@ fn step_detail(c: &Ctx, item: &ThreadItem) -> El {
         ThreadItem::Thinking { text: Some(words), .. } => crate::reply::document(words).style(theme::markdown(k, 13.0).text(k.c.text_muted)).selectable(true).build(k).selection_group(false),
         ThreadItem::Tool { file, edits: Some(edits), .. } if !edits.is_empty() => edit_view(c, file.as_deref().unwrap_or(""), edits),
         ThreadItem::Tool { summary, kind, result, .. } => {
-            // The label names only the program, so a command's detail starts with the command in full.
             let command = (*kind == StepKind::Command).then(|| text(format!("$ {summary}")).font(crate::theme::mono(12.0)).color(k.c.text_base).wrap_anywhere().selectable(true));
             let output = match result {
                 Some(r) if r.output.is_empty() => "(no output)".to_owned(),
@@ -666,7 +586,6 @@ fn step_detail(c: &Ctx, item: &ThreadItem) -> El {
                 .max_h(OUTPUT_MAX)
                 .radius(BOX_RADIUS)
                 .fill(k.c.bg_deep)
-                // An outline that takes no room, as a border in Rune does.
                 .border(1.0, k.c.border_base)
                 .px(12.0)
                 .py(10.0)
@@ -678,7 +597,6 @@ fn step_detail(c: &Ctx, item: &ThreadItem) -> El {
     }
 }
 
-/// An edit's lines: removed and added against what stayed, under the file's path and its counts.
 fn edit_view(c: &Ctx, file: &str, edits: &[crate::protocol::TextEdit]) -> El {
     let k = c.k;
     let lines: Vec<(LineKind, &str)> = edits.iter().flat_map(|e| line_diff(&e.before, &e.after)).collect();
@@ -701,22 +619,16 @@ fn edit_view(c: &Ctx, file: &str, edits: &[crate::protocol::TextEdit]) -> El {
             LineKind::Del => ("−", Some(k.c.danger.bg), k.c.danger.fg),
             LineKind::Same => (" ", None, k.c.text_muted),
         };
-        // A long line wraps, and its row's fill covers all of it.
         let line_row = row().w_full().items_start().px(10.0).child(text(mark).font(line_font).color(ink).mr(8.0)).child(text((*line).to_owned()).font(line_font).color(k.c.text_base).wrap_anywhere().grow(1.0).shrink().min_w(0.0).selectable(true));
         match fill {
             Some(fill) => line_row.fill(fill),
             None => line_row,
         }
     }));
-    // An outline that takes no room, as a border in Rune does.
     col().w_full().radius(BOX_RADIUS).clip_rounded(BOX_RADIUS).fill(k.c.bg_deep).border(1.0, k.c.border_base).child(head).child(body)
 }
 
 
-/// The files a turn changed, under its answer: one quiet box with a count, the line totals and the files.
-/// What the agent showed with Comet's `show` tool: its title, then its parts in order. A table, a chart
-/// and a diagram arrive as Markdown, so they draw as a reply's do, with links that open. An action is a
-/// button, and a press sends its option as the user's next message.
 fn visual_view(c: &Ctx, id: &str, title: Option<&str>, parts: &[VisualPart]) -> El {
     let k = c.k;
     let title = title.map(|words| text(words.to_owned()).font(crate::theme::medium(c.size)).color(k.c.text_base).wrap());
@@ -745,7 +657,6 @@ fn changes_view(c: &Ctx, id: &str, files: &[crate::protocol::ChangedFile]) -> El
             let tab = c.tab.to_owned();
             row().grow(1.0).justify_end().child(crate::theme::small_button("Open diff").variant(ButtonVariant::GhostMuted).icon(&ic::REVIEW).on_press(move |s: &mut Comet| s.open_review(&tab, "turn")).build(k))
         }));
-    // A long list scrolls inside the box.
     let list = col().w_full().max_h(240.0).scroll(ScrollSpec { stick_bottom: false }).px(6.0).pb(6.0).children(files.iter().map(|f| {
         let (dir, name) = f.path.rsplit_once('/').map_or(("", f.path.as_str()), |(d, n)| (d, n));
         let (tab, path) = (c.tab.to_owned(), f.path.clone());
@@ -774,14 +685,12 @@ fn changes_view(c: &Ctx, id: &str, files: &[crate::protocol::ChangedFile]) -> El
     col().w_full().radius(BOX_RADIUS).fill(theme::well(k.dark)).child(head).child(list)
 }
 
-/// A tool call waiting for approval, as a work row after T3 Code: what the agent would run or touch, why,
-/// and the answers. The rarer answers sit in a More menu, which the session draws over the thread, since
+/// The rarer answers sit in a More menu, which the session draws over the thread, since
 /// rows built in `memo` have no overlay layer.
 fn approval_menu_key(request_id: &str) -> String {
     format!("approval-{request_id}")
 }
 
-/// The open More menu of an approval request in `tab`: always allowing the tool this session, if it can, or stopping the turn.
 pub fn approval_menu(s: &Comet, tab: &str, k: &Kit, layer: &mut Vec<El>) {
     let Some((menu_tab, request)) = &s.threads.approval_menu else { return };
     let Some(thread) = s.threads.get(tab).filter(|_| menu_tab == tab) else { return };
@@ -802,7 +711,6 @@ pub fn approval_menu(s: &Comet, tab: &str, k: &Kit, layer: &mut Vec<El>) {
     if allow_session {
         menu = menu.item(answer("Always allow this session", "allow-session"));
     }
-    // Only the menu draws here. Its trigger is the More button in the thread's row, which has the same key.
     let _ = menu.item(answer("Cancel and stop the turn", "cancel")).build(k, layer);
 }
 
@@ -818,7 +726,6 @@ fn permission_view(c: &Ctx, request_id: &str, kind: &str, detail: &str, reason: 
         let (tab, request) = (c.tab.to_owned(), request_id.to_owned());
         crate::theme::small_button(label).variant(variant).on_press(move |s: &mut Comet| s.answer_permission(&tab, &request, value)).build(k).key(value)
     };
-    // The rarer answers sit in a menu, which the session draws over the thread: rows built in `memo` have no overlay layer.
     let open = c.s.threads.approval_menu.as_ref().is_some_and(|(_, r)| r == request_id);
     let (tab, request) = (c.tab.to_owned(), request_id.to_owned());
     let more = crate::theme::small_button("More")
@@ -841,8 +748,6 @@ fn permission_view(c: &Ctx, request_id: &str, kind: &str, detail: &str, reason: 
         .w_full()
         .gap(4.0)
         .role("group")
-        // The command wraps in the lane: a row grows to its text unless it is held to the lane and the text may shrink.
-        // A long command scrolls in its own box. A height cap on the text alone does not clip it, so it drew over the answers.
         .child(
             row().w_full().gap(8.0).child(row().h(20.0).items_center().child(icon(mark, STEP_ICON).color(k.c.text_faint))).child(
                 col()
@@ -882,7 +787,6 @@ mod tests {
         json!({ "type": "text", "id": id, "text": format!("Reply {id}, long enough to wrap the lane once or twice so each row has some height to it."), "done": true })
     }
 
-    /// Sends text `id` and the rows `x0` to `x{count - 1}` that follow it.
     fn add(rt: &mut Runtime<Comet>, count: usize) {
         let id = format!("x{}", count - 1);
         send(rt, json!({ "type": "session.event", "tabId": "a", "event": { "kind": "item", "item": text(&id) } }));
@@ -949,14 +853,12 @@ mod tests {
         assert_eq!(elements.iter().filter(|e| e.label.as_deref() == Some("Rewind to this message")).count(), 1, "a message sent before the handoff went to Codex");
     }
 
-    /// The version of row `i` at a moment, which says whether the row is built again.
     fn version_at(s: &Comet, i: usize, now: f64) -> u64 {
         let thread = s.threads.get("a").unwrap();
         let c = super::Ctx { s, tab: "a", thread, k: crate::theme::kit(true), size: s.account.text_size(), bubble_max: 500.0, now };
         super::version(&c, &thread.rows[i])
     }
 
-    /// Two tabs, `a` with a long thread and `b` with a short one, and `a` in front.
     fn two_tabs() -> Runtime<Comet> {
         let mut rt = runtime(60);
         rt.poll = Some(crate::shell::poll);
@@ -994,7 +896,6 @@ mod tests {
         assert!(!shows(&mut rt, 4..14));
     }
 
-    /// Scrolls `a` up and gives the row at its top, with where it is.
     fn scroll_up(rt: &mut Runtime<Comet>) -> (String, [f32; 4]) {
         let (x, y) = rt.find(THREAD).unwrap();
         rt.wheel(x, y, 1503.0);
@@ -1004,7 +905,6 @@ mod tests {
         (row, rect)
     }
 
-    /// Shows `a` and checks every frame from the first: `row` is at `y`, with the pill showing.
     fn comes_back_to(rt: &mut Runtime<Comet>, row: &str, y: f32) {
         show(rt, "a");
         for frame in 0..20 {
@@ -1024,7 +924,6 @@ mod tests {
         show(&mut rt, "b");
         settle(&mut rt);
         comes_back_to(&mut rt, &row, at[1]);
-        // With no frame between the two, and output meanwhile.
         show(&mut rt, "b");
         add(&mut rt, 61);
         comes_back_to(&mut rt, &row, at[1]);
@@ -1052,7 +951,6 @@ mod tests {
         let (row, at) = scroll_up(&mut rt);
         show(&mut rt, "b");
         settle(&mut rt);
-        // Rows above go and come, and those below go.
         let index: usize = row[1..].parse().unwrap();
         let rows: Vec<Value> = std::iter::once("x59".to_owned()).chain((3..index + 12).map(|i| format!("x{i}"))).map(|id| json!({ "type": "item", "id": id })).collect();
         send(&mut rt, json!({ "type": "session.rows", "tabId": "a", "rows": rows }));
@@ -1069,7 +967,6 @@ mod tests {
         rt.update(|s, _| s.threads.toggle("a", "fold:x"));
         settle(&mut rt);
         let (x, y) = rt.find(THREAD).unwrap();
-        // The fold measures as it comes into view, so the way there is up to its head and back down.
         for by in [700.0, -700.0] {
             rt.wheel(x, y, by);
             settle(&mut rt);
@@ -1112,7 +1009,6 @@ mod tests {
         comes_back_to(&mut rt, &row, at[1]);
     }
 
-    /// The thread with one step in it, open.
     fn open_step(step: Value) -> Runtime<Comet> {
         let mut rt = runtime(1);
         rt.state.threads.toggle("a", "s1");
@@ -1144,7 +1040,6 @@ mod tests {
         assert!(rt.selected_text().is_some_and(|words| words.contains("ls -l")), "{:?}", rt.selected_text());
     }
 
-    /// The heights of the texts that start with these words.
     fn heights(rt: &Runtime<Comet>, words: &str) -> Vec<f32> {
         rt.elements().iter().filter(|e| e.text.as_deref().is_some_and(|text| text.trim_start_matches("· ").starts_with(words))).map(|e| e.rect[3]).collect()
     }
@@ -1166,7 +1061,6 @@ mod tests {
             rt.pointer_up(x, y);
             settle(&mut rt);
         }
-        // The subagent shows in its card's row and at the head of its detail.
         for (words, count) in [("Compaction broke", 1), ("Question one", 1), ("Request failed", 1), ("Look into", 2)] {
             let heights = heights(&rt, words);
             assert_eq!(heights.len(), count, "{words}");
@@ -1187,7 +1081,6 @@ mod tests {
         settle(&mut rt);
         let top = rt.presented(THREAD).unwrap().0[1];
         let ([x, y, _, height], _) = rt.presented("minimap-rail").unwrap();
-        // Up, then down, each to a message with a screen of the thread under it.
         for mark in [0usize, 3, 1] {
             let at = y + height * mark as f32 / 5.0;
             rt.pointer_move(x + 4.0, at);
@@ -1267,7 +1160,6 @@ mod tests {
         }
     }
 
-    /// A message with an image, as the core sends it, alone in the thread.
     fn message_with(image: &crate::protocol::ImageAttachment) -> [Value; 2] {
         let item = json!({ "type": "user", "id": "u1", "text": "Look", "images": [image] });
         [json!({ "type": "session.event", "tabId": "a", "event": { "kind": "item", "item": item } }), json!({ "type": "session.rows", "tabId": "a", "rows": [{ "type": "item", "id": "u1" }] })]
@@ -1294,7 +1186,6 @@ mod tests {
         assert_eq!(picture_size(&rt), [192.0, 192.0]);
     }
 
-    /// Sends an image from the composer, `queued` first or not, and checks the message's first frame.
     fn sent_image_shows_at_once(width: u32, queued: bool) {
         let mut rt = runtime(1);
         rt.poll = Some(crate::shell::poll);
@@ -1309,10 +1200,8 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: Default::default() });
-        // Long enough for anything that fades to be gone.
         (0..4).for_each(|_| settle(&mut rt));
         assert!(rt.state.drafts.attached("a").is_empty(), "the message went");
-        // It may wait in the queue before it runs.
         let waiting = [json!([{ "id": "q1", "text": "Look", "images": [&image] }]), json!([])];
         for messages in waiting.into_iter().filter(|_| queued) {
             send(&mut rt, json!({ "type": "queue", "tabId": "a", "held": false, "messages": messages }));
@@ -1381,7 +1270,6 @@ mod tests {
         assert_eq!(rt.find(&row), Some(before), "the rows in view stay put");
     }
 
-    /// Runs the frames of a change, and says whether the last row stayed clear of what `edge` names.
     fn stays_clear(rt: &mut Runtime<Comet>, last: &str, edge: &str) -> bool {
         (0..60).all(|_| {
             rt.frame(1.0 / 60.0);

@@ -64,7 +64,6 @@ test("supports agent/model metadata and incremental addItems/removeItems updates
   expect(tracker.get("delegated:1")?.toolUses).toBe(1)
   expect(events.at(-1)).toEqual({ kind: "subagent.items", id: "delegated:1", items: [readTool, msg1], toolUses: 1 })
 
-  // Removing a missing item emits nothing; removing an existing item and adding another updates toolUses.
   expect(tracker.removeItems("delegated:1", ["missing"])).toBe(false)
   const writeTool: ThreadItem = { ...toolItem("t2"), name: "Edit" }
   expect(tracker.removeItems("delegated:1", ["txt1"])).toBe(true)

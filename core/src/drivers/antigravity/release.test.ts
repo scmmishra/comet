@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test"
 import { checkForUpdate, latestRelease, parseRelease } from "./release"
 
-/** Google's manifest for Macs with Apple silicon, as its channel serves it. */
 const MANIFEST = {
   version: "1.5.9",
   url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.9-4515810895593472/darwin-arm/cli_mac_arm64.tar.gz",
@@ -20,7 +19,6 @@ test("reads Google's manifest, and refuses one that names an old release or an a
     { url: MANIFEST.url.replace("darwin-arm", "linux-arm") },
     { url: `${MANIFEST.url}?redirect=elsewhere` },
     { url: MANIFEST.url.replace("1.5.9-", "1.5.8-") },
-    // A list reads as the text it holds, so each field must be a string.
     { version: [MANIFEST.version] },
     { url: [MANIFEST.url] },
     { sha512: [MANIFEST.sha512] },
@@ -57,6 +55,5 @@ test("offers the update once Google names a newer release, and says only what is
   expect(await checkForUpdate("1.5.8", true, { fetcher: served })).toEqual({ installed: "1.5.8", latest: "1.5.9", updateAvailable: true, updatable: true })
   expect(await checkForUpdate("1.5.9", true, { fetcher: served })).toEqual({ installed: "1.5.9", latest: "1.5.9", updateAvailable: false, updatable: true })
   expect(await checkForUpdate("1.5.9", true, { fetcher: async () => new Response("", { status: 503 }) })).toEqual({ installed: "1.5.9", updateAvailable: false, updatable: true })
-  // The user's own agy is theirs to update.
   expect(await checkForUpdate("1.5.8", false, { fetcher: served })).toEqual({ installed: "1.5.8", latest: "1.5.9", updateAvailable: true, updatable: false })
 })

@@ -2,7 +2,6 @@ import { expect, test } from "bun:test"
 import type { DriverHost } from "../../engine/driver"
 import { claudeAgent } from "./index"
 
-// The agent looks for Claude Code before it reads the account. The fake probe never runs it.
 process.env.COMET_CLAUDE ||= "/usr/bin/true"
 
 test("reads the account without claude.ai's connectors, which it has no use for", async () => {
@@ -17,11 +16,32 @@ test("reads the account without claude.ai's connectors, which it has no use for"
   expect(probes).toEqual([{ skipConnectors: true }])
 })
 
-test("a session that finds the account signed out tells Settings so", () => {
+test("declares native-restore-files capability in features without driver flag duplication", () => {
+  const host = { publish: () => {}, compactIdle: () => false } as unknown as DriverHost
+  const agent = claudeAgent(host)
+  expect(agent.features).toContain("native-restore-files")
+  expect("nativeRestoreFiles" in agent).toBe(false)
+})
+
+test("a session that finds the account signed out tells Settings so", async () => {
   const published: unknown[] = []
   const host = { publish: (change: unknown) => void published.push(change), compactIdle: () => false } as unknown as DriverHost
-  const session = claudeAgent(host).open("/work/app", () => {}, { settings: { agent: "claude", model: "default", permissionMode: "default" }, onSessionId: () => {} })
-  // The session calls this when Claude Code could not authenticate a request. Its own test covers when.
+  const agent = claudeAgent(host)
+  const session = agent.open("/work/app", () => {}, { settings: { agent: "claude", model: "default", permissionMode: "default" }, onSessionId: () => {} })
   ;(session as unknown as { options: { onSignedOut: () => void } }).options.onSignedOut()
   expect(published).toEqual([{ state: "signed-out", problem: "Run `claude` in a terminal to sign in." }])
+
+  ;(session as unknown as { options: { onRateLimit: (info: unknown) => void } }).options.onRateLimit({ status: "allowed", rateLimitType: "five_hour", utilization: 0.4 })
+  const seeded = claudeAgent(host, {
+    probe: async (_dir, read) =>
+      read({
+        initializationResult: async () => ({ models: [], account: { email: "a@example.com" } }),
+        usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => ({ rate_limits_available: true, rate_limits: { five_hour: { utilization: 25, resets_at: null } } }),
+      } as never),
+  })
+  await seeded.refreshUsage()
+  expect(published.at(-1)).toEqual({ usage: { windows: [{ id: "five_hour", label: "Session", percent: 25 }] } })
+  const s2 = seeded.open("/work/app", () => {}, { settings: { agent: "claude", model: "default", permissionMode: "default" }, onSessionId: () => {} })
+  ;(s2 as unknown as { options: { onSignedOut: () => void } }).options.onSignedOut()
+  expect(published).toContainEqual({ usage: undefined })
 })

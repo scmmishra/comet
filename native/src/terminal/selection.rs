@@ -1,4 +1,3 @@
-//! What is selected in a terminal.
 
 use super::{Asked, Screen, Shown, Size, Spot};
 use alacritty_terminal::Term;
@@ -7,12 +6,9 @@ use alacritty_terminal::index::{Column, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::LineLength;
 
-/// The first and the last cell of a link that a double click selected.
 pub type Clicked = (Point, Point);
 
 impl Screen {
-    /// Starts a selection at `spot`: by characters, or by words on a double click and lines on a triple. A double
-    /// click on an address or a path takes all of it.
     pub fn select_from(&mut self, spot: Spot, clicks: u32) {
         let kind = match clicks {
             2 => SelectionType::Semantic,
@@ -28,7 +24,6 @@ impl Screen {
         }
     }
 
-    /// Starts a selection of a block of cells at `spot`.
     pub fn select_block_from(&mut self, spot: Spot) {
         self.start(spot, SelectionType::Block);
     }
@@ -47,7 +42,6 @@ impl Screen {
         self.stale.set(true);
     }
 
-    /// Selects all the text: the history and the screen, down to the last line that holds any.
     pub fn select_all(&mut self) {
         let grid = self.term.grid();
         let (top, mut last) = (grid.topmost_line(), grid.bottommost_line());
@@ -58,7 +52,6 @@ impl Screen {
         self.select_between((Point::new(top, Column(0)), Side::Left), (end, Side::Right));
     }
 
-    /// Moves the selection's end to `spot`. All of a link that a double click selected stays selected.
     pub fn select_to(&mut self, spot: Spot) {
         let (point, side) = self.point(spot);
         match self.clicked {
@@ -73,7 +66,6 @@ impl Screen {
         }
     }
 
-    /// Ends a drag. A selection that holds no text goes, as a click without a drag leaves.
     pub fn end_selecting(&mut self) {
         self.clicked = None;
         if self.term.selection.as_ref().is_some_and(Selection::is_empty) {
@@ -86,7 +78,6 @@ impl Screen {
         self.term.selection.is_some()
     }
 
-    /// The first and the last selected cell.
     pub(super) fn selected_range(&self) -> Option<(Point, Point)> {
         self.term.selection.as_ref()?.to_range(&self.term).map(|range| (range.start, range.end))
     }
@@ -97,7 +88,6 @@ impl Screen {
 }
 
 impl Shown {
-    /// Reads which cells on screen are selected. Output and resizes move or drop the selection in the terminal.
     pub(super) fn read_selection(&mut self, term: &Term<Asked>, size: Size) {
         self.selection.clear();
         let Some(range) = term.selection.as_ref().and_then(|s| s.to_range(term)) else { return };

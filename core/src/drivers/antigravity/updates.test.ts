@@ -24,8 +24,9 @@ test("grows one thought via deltas, and a usage update reads as context", () => 
   expect(second).toEqual([{ kind: "thought.delta", id: first.id, delta: " file.", label: "Read the file." }])
   expect(mapper.map({ sessionUpdate: "usage_update", used: 50_000, size: 200_000 }, 3)).toEqual([{ kind: "context", reading: { percent: 25, tokens: 50_000, maxTokens: 200_000 } }])
   expect(mapper.finish(4)).toEqual([])
-  // An agent that does not know its window reports a size of zero.
   expect(mapper.map({ sessionUpdate: "usage_update", used: 0, size: 0 }, 5)).toEqual([])
+  expect(mapper.map({ sessionUpdate: "usage_update", used: 250_000, size: 200_000 }, 6)).toEqual([{ kind: "context", reading: { percent: 100, tokens: 250_000, maxTokens: 200_000 } }])
+  expect(mapper.map({ sessionUpdate: "usage_update", used: -5, size: 200_000 }, 7)).toEqual([{ kind: "context", reading: { percent: 0, tokens: -5, maxTokens: 200_000 } }])
 })
 
 test("shows nothing for a chunk that is not text", () => {
@@ -85,7 +86,6 @@ test("shows an edit with its file relative to the project and its diff", () => {
 
 test("shows a failed edit as failed, with its error and without the diff it never applied", () => {
   const mapper = new UpdateMapper("/repo", acpToolReader)
-  // As agy sends an edit whose target is not in the file: the diff first, then the failure, with no content of its own.
   const call = { toolCallId: "e1", title: "Edit main.ts", kind: "edit" as const, locations: [{ path: "/repo/src/main.ts" }] }
   mapper.map({ sessionUpdate: "tool_call", ...call, status: "in_progress", content: [{ type: "diff", path: "/repo/src/main.ts", oldText: "a", newText: "b" }] }, 1)
   const error = "target content not found in the file"
@@ -115,7 +115,6 @@ const thoughtChunk = (text: string) => ({ sessionUpdate: "agent_thought_chunk", 
 const call = (toolCallId: string, status: "in_progress" | "completed" = "in_progress") => ({ sessionUpdate: "tool_call", toolCallId, title: "sleep 20", kind: "execute", status, rawInput: { command: "sleep 20" } }) as const
 const callUpdate = (toolCallId: string, status: "in_progress" | "completed") => ({ sessionUpdate: "tool_call_update", toolCallId, status }) as const
 
-/** The thread that `updates` make, each item in the place it first took. */
 function thread(...updates: Parameters<UpdateMapper["map"]>[0][]) {
   const mapper = new UpdateMapper("/repo", acpToolReader)
   const shown = new Map<string, string>()
@@ -147,7 +146,6 @@ test("text after a reply's end is a reply of its own, and the ended one can stil
   expect(shown).toMatchObject([{ id: first.id, text: "First.", done: true, at: 2 }, { type: "text", text: "Second.", done: false }])
   const second = shown[1]!
   mapper.endReply()
-  // Only what the agent writes starts a reply of its own. A usage update leaves the ended one open to be taken back.
   expect(mapper.map({ sessionUpdate: "usage_update", used: 1, size: 10 }, 3)).toHaveLength(1)
   expect(mapper.dropText((text) => text === "Other.")).toEqual([])
   expect(mapper.dropText((text) => text === "Second.")).toEqual([{ kind: "items.remove", ids: [second.id] }])
@@ -175,7 +173,6 @@ test("maps ACP compaction_update and compaction_summary_chunk into compaction it
   expect(items(mapper.map({ sessionUpdate: "compaction_update", compactionId: "c1", status: "completed" }, 4))).toEqual([
     { type: "compaction", id: "compaction:c1", status: "done", preTokens: 120_000 },
   ])
-  // Completed compaction clears cached pre-compaction tokens so a later compaction without a fresh usage_update has none.
   expect(mapper.takeLastTokens()).toBeUndefined()
   expect(items(mapper.map({ sessionUpdate: "compaction_summary_chunk", compactionId: "c2", content: { type: "text", text: "Summary..." } }, 5))).toEqual([
     { type: "compaction", id: "compaction:c2", status: "running" },

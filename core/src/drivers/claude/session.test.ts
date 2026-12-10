@@ -8,13 +8,11 @@ import { startTask } from "../../engine/tasks"
 import { WAKE_LIMIT_MS } from "./owed-turn"
 import { ClaudeSession } from "./session"
 
-// The session looks for Claude Code before it starts a query. The fake query never runs it.
 process.env.COMET_CLAUDE ||= "/usr/bin/true"
 
 const DIR = "/work/app"
 const SETTINGS: RunSettings = { agent: "claude", model: "default", permissionMode: "default" }
 
-/** A query that yields the SDK messages a test pushes, and records the calls the session makes. */
 class FakeQuery implements AsyncIterable<SDKMessage> {
   interrupts = 0
   closed = false
@@ -25,7 +23,6 @@ class FakeQuery implements AsyncIterable<SDKMessage> {
 
   constructor(
     readonly options: Options,
-    /** The inbox the session gave the query. */
     readonly prompt?: AsyncIterable<SDKUserMessage>,
   ) {}
 
@@ -36,7 +33,6 @@ class FakeQuery implements AsyncIterable<SDKMessage> {
     else this.messages.push(message as SDKMessage)
   }
 
-  /** Ends the stream without an error, as Claude Code's does when its process exits. */
   end() {
     this.ended = true
     const waiting = this.waiting
@@ -66,11 +62,8 @@ class FakeQuery implements AsyncIterable<SDKMessage> {
   async interrupt() {
     this.interrupts++
   }
-  /** The control calls the session made, in order, each with its name first. */
   readonly calls: unknown[][] = []
-  /** What a file rewind answers. */
   rewound: { canRewind: boolean; error?: string } = { canRewind: true }
-  /** Whether closing fails the stream rather than ending it. */
   failsOnClose = false
   async setModel(model?: string) {
     this.calls.push(["setModel", model])
@@ -84,13 +77,11 @@ class FakeQuery implements AsyncIterable<SDKMessage> {
   async stopTask(id: string) {
     this.calls.push(["stopTask", id])
   }
-  /** What Claude Code answers when Comet moves a subagent to the background. A test answers it. */
   readonly backgroundReply = Promise.withResolvers<boolean>()
   async backgroundTasks(toolUseId?: string) {
     this.calls.push(["backgroundTasks", toolUseId])
     return this.backgroundReply.promise
   }
-  /** What Claude Code answers when Comet registers its tools. A test answers it. */
   readonly mcpReply = Promise.withResolvers<McpSetServersResult>()
   async initializationResult() {
     return {}
@@ -122,9 +113,7 @@ interface SetupOptions {
   resumeAt?: string
   compactIdle?: boolean
   requestLimitMs?: number
-  /** How long a steer waits for its subagents to move to the background. */
   backgroundMoveMs?: number
-  /** The file Claude Code runs from, which an update changes. */
   codeFile?: () => Promise<string | undefined>
 }
 
@@ -176,7 +165,6 @@ function setup(resume?: string, onUnsent?: DriverSessionConfig["onUnsent"], { id
   return { session, events, queries, items, results, statuses, contexts, renames, moves, modes, sessionIds, rateLimits, resumedAt: () => resumedAt, signedOut: () => signedOut }
 }
 
-/** Sends a message and waits for the session to start its query. */
 async function started(s: ReturnType<typeof setup>) {
   s.session.send("Hello")
   await until(() => s.queries.length > 0)
@@ -216,14 +204,12 @@ test("connects Claude Code to Comet's tools, with time for a handed-off task, be
   const autoApprovedTools = ["list_agents", "delegate", "show", "move_to_worktree", "open_file", "open_diff", "mcp_search", "mcp_describe", "load_skill"]
   const tools = { name: "comet", url: "http://127.0.0.1:4000/mcp", authorization: "Bearer t", timeoutMs: 3_900_000, autoApprovedTools, instructions: "Hand work to other agents." }
   const running = await started(setup(undefined, undefined, { tools }))
-  // Strict Comet MCP Gateway leaves native MCPs suppressed on launch and passes Comet's token over stdin, off argv.
   expect(running.options.mcpServers).toEqual(mcpOptions({}).mcpServers)
   expect(running.options.strictMcpConfig).toBe(mcpOptions({}).strictMcpConfig)
   expect(running.options.env?.ENABLE_CLAUDEAI_MCP_SERVERS).toBe("false")
   expect(JSON.stringify(running.options)).not.toContain("Bearer t")
   await until(() => running.calls.length > 0)
   expect(running.calls).toEqual([["setMcpServers", { comet: { type: "http", url: tools.url, headers: { Authorization: "Bearer t" }, timeout: 3_900_000 } }]])
-  // The first message waits for the tools, so its turn can use them.
   const first = inbox(running, 1)
   let read = false
   void first.then(() => (read = true))
@@ -251,8 +237,6 @@ test("starts Claude Code with streamed replies, subagent text, file copies and e
     permissionMode: "default",
   })
   expect(running.options.systemPrompt).toEqual({ type: "preset", preset: "claude_code" })
-  // A plain session keeps its transcript, runs at standard speed whatever Claude Code's settings say, and has nothing approved yet.
-  // It asks for thinking summaries, so a thought does not arrive empty, and leaves whether to think to the user's settings.
   expect(running.options.persistSession).toBeUndefined()
   expect(running.options.settings).toEqual({ fastMode: false, showThinkingSummaries: true })
   expect(running.options.thinking).toBeUndefined()
@@ -267,7 +251,6 @@ test("starts Claude Code at the tab's model, effort and speed", async () => {
 
 test("a change of settings reaches a running Claude Code, a cleared effort goes back to the model's own, and a cleared speed to standard", async () => {
   const s = setup()
-  // Before Claude Code starts, the settings wait for its start.
   await s.session.configure({ ...SETTINGS, model: "opus" })
   const running = await started(s)
   expect(running.options.model).toBe("opus")
@@ -291,7 +274,6 @@ test("after an update replaced Claude Code, a new model closes the idle process,
   const running = await started(s)
   running.push(result("r1"))
   await until(() => s.statuses().length === 2)
-  // An update points the link at a new version. The settings stay the old process's until the model changes.
   version = "/versions/2"
   await s.session.configure({ ...SETTINGS, permissionMode: "acceptEdits" })
   expect(running.closed).toBe(false)
@@ -335,7 +317,6 @@ test("resumes at a rewound message for the next turn only, and says when that tu
   await until(() => s.statuses().length === 4)
   expect(s.resumedAt()).toBe(1)
 
-  // A rewound message means nothing without a conversation to resume.
   const fresh = await started(setup(undefined, undefined, { resumeAt: "m1" }))
   expect(fresh.options.resumeSessionAt).toBeUndefined()
 })
@@ -394,7 +375,6 @@ test("restoring files opens Claude Code without a message, and says why Claude C
   await expect(s.session.restoreFiles("m2")).rejects.toThrow("That message is too old.")
   running.rewound = { canRewind: false }
   await expect(s.session.restoreFiles("m3")).rejects.toThrow("Claude Code kept no copies of the files from that message.")
-  // Each restore uses the Claude Code already running.
   expect(s.queries).toHaveLength(1)
 })
 
@@ -409,7 +389,6 @@ test("a turn Claude Code starts after a background task makes the tab busy until
   const running = await started(s)
   running.push(result("r1"))
   await until(() => s.statuses().length === 2)
-  // The order Claude Code sends live, recorded from 2.1.322.
   running.push({ type: "system", subtype: "task_notification", uuid: "tn1", session_id: "s1", task_id: "b1", status: "completed", summary: "Background command completed" })
   running.push({ type: "system", subtype: "init", uuid: "i2", session_id: "s1", model: "claude-opus-5-5" })
   await until(() => s.statuses().length === 3)
@@ -428,7 +407,6 @@ for (const reason of ["aborted_streaming", "aborted_tools"]) {
     s.session.steer("Also check the tests")
     expect(s.items().at(-1)).toMatchObject({ type: "user", text: "Also check the tests", steered: true })
 
-    // A frame before the cut result leaves the steer waiting for it.
     const content = [
       { type: "text", text: "Running the tests." },
       { type: "tool_use", id: "call1", name: "Bash", input: { command: "npm test" } },
@@ -439,7 +417,6 @@ for (const reason of ["aborted_streaming", "aborted_tools"]) {
     await until(() => s.statuses().length === 2)
     expect(s.results().map((found) => found.id)).toEqual(["r2"])
     expect(s.statuses()).toEqual([true, false])
-    // Only a cut stream ends a reply short. A cut tool leaves the reply before it whole.
     expect(s.items().some((item) => item.type === "text" && !!item.interrupted)).toBe(reason === "aborted_streaming")
   })
 }
@@ -480,7 +457,6 @@ test("a steered message that missed its turn moves after that turn's result, as 
   const steer = s.items().at(-1)!
   expect(steer).toMatchObject({ steered: true, waiting: true })
 
-  // What Claude Code sent when a steer came 10 ms before the turn's result: the result, then a new turn that takes the steer.
   running.push(result("r1", { stop_reason: "end_turn", user_message_uuids: [s.items()[0]!.id] }))
   await until(() => s.results().length === 1)
   expect(s.events.slice(-3)).toEqual([
@@ -499,14 +475,12 @@ test("a steered message that missed its turn moves after that turn's result, as 
 test("a /rename names the tab once its result arrives", async () => {
   const s = setup()
   const running = await started(s)
-  // The frames Claude Code sent for "/rename Probe title".
   running.push({ type: "system", subtype: "session_title_changed", title: "Probe title", uuid: "t1", session_id: "s1" })
   expect(s.renames).toEqual([])
   running.push(result("r1", { result: "Session renamed to: Probe title", local_command: "rename", num_turns: 0 }))
   await until(() => s.statuses().length === 2)
   expect(s.renames).toEqual(["Probe title"])
 
-  // A later turn's result does not name it again.
   s.session.send("Hi")
   running.push(result("r2"))
   await until(() => s.statuses().length === 4)
@@ -518,16 +492,13 @@ test("tells the tab a mode Claude Code switches to by itself, and no mode it onl
   const running = await started(s)
   const status = (permissionMode: string) => running.push({ type: "system", subtype: "status", status: null, permissionMode, uuid: crypto.randomUUID(), session_id: "s1" })
   status("default")
-  // EnterPlanMode switches to a mode Comet does not offer, so the tab keeps its own.
   status("plan")
-  // Leaving plan mode can switch to auto-accepting edits.
   status("acceptEdits")
   status("acceptEdits")
   running.push(result("r1"))
   await until(() => s.statuses().length === 2)
   expect(s.modes).toEqual(["acceptEdits"])
 
-  // A report sent before Claude Code took the tab's new mode does not undo it.
   await s.session.configure({ ...SETTINGS, permissionMode: "bypassPermissions" })
   s.session.send("Hi")
   status("acceptEdits")
@@ -540,7 +511,6 @@ test("tells the tab a mode Claude Code switches to by itself, and no mode it onl
 test("a Claude Code that starts below the Auto the tab asked for switches the tab to its mode, and says so once", async () => {
   const s = setup(undefined, undefined, { settings: { ...SETTINGS, permissionMode: "auto" } })
   const running = await started(s)
-  // What Claude Code sent with disableAutoMode set, recorded by T3 Code: only init names the mode.
   const init = (uuid: string) => running.push({ type: "system", subtype: "init", uuid, session_id: "s1", model: "claude-opus-5-5", permissionMode: "default" })
   init("i1")
   running.push(result("r1"))
@@ -552,6 +522,18 @@ test("a Claude Code that starts below the Auto the tab asked for switches the ta
   expect(s.modes).toEqual(["default"])
   const notices = s.items().filter((item) => item.type === "notice")
   expect(notices).toEqual([{ type: "notice", id: "i1:mode", text: "Claude Code did not start in Auto, so it asks before more of its actions. A setting may turn auto mode off, or the model may have none.", warning: true }])
+
+  running.push({ type: "system", subtype: "status", status: null, permissionMode: "acceptEdits", uuid: "st-mode", session_id: "s1" })
+  await until(() => s.modes.length === 2)
+  await s.session.configure({ ...SETTINGS, model: "sonnet", permissionMode: "acceptEdits" })
+  expect(running.calls.some((call) => call[0] === "setPermissionMode" && call[1] === "acceptEdits")).toBe(true)
+  running.failsOnClose = true
+  s.session.send("Trigger disconnect")
+  running.close()
+  await until(() => !s.session.busy)
+  s.session.send("Reconnect")
+  await until(() => s.queries[1] !== undefined)
+  expect(s.queries[1]!.options.permissionMode).toBe("acceptEdits")
 })
 
 test("reports the folder Claude Code's worktree tools moved the session to, and no subagent's worktree", async () => {
@@ -577,7 +559,6 @@ test("an MCP elicitation Comet cannot show is cancelled, not declined", async ()
   expect(await elicit({ serverName: "linear", message: "Pick a team", mode: "form" } as never, { signal: new AbortController().signal, requestId: "e1" })).toEqual({ action: "cancel" })
 })
 
-/** Starts a background subagent and a background command in a turn that has ended. */
 async function backgroundWork(s: ReturnType<typeof setup>, running: FakeQuery) {
   running.push({ type: "system", subtype: "task_started", uuid: "ts1", session_id: "s1", task_id: "t1", tool_use_id: "call1", task_type: "local_agent", description: "Find tests", is_backgrounded: true })
   running.push({ type: "system", subtype: "background_tasks_changed", uuid: "bt1", session_id: "s1", tasks: [{ task_id: "b1", task_type: "local_bash", description: "npm run dev" }] })
@@ -632,7 +613,6 @@ test("a steer reaches Claude Code after the tool calls in flight, so it cuts non
   expect((await inbox(running, 2))[1]).toEqual({ uuid: steer.id, content: "Also check the tests", priority: "next" })
 })
 
-/** Starts a foreground subagent from the turn's tool call `call1`. */
 async function foregroundSubagent(s: ReturnType<typeof setup>, running: FakeQuery) {
   running.push({ type: "system", subtype: "task_started", task_id: "t1", tool_use_id: "call1", task_type: "local_agent", description: "Find tests", is_backgrounded: false, session_id: "s1", uuid: "ts1" })
   await until(() => s.events.some((event) => event.kind === "subagent.meta" || event.kind === "subagent"))
@@ -646,7 +626,6 @@ test("a steer moves a foreground subagent to the background first, so it does no
   expect(running.calls).toContainEqual(["backgroundTasks", "call1"])
   let read: unknown[] | undefined
   void inbox(running, 2).then((messages) => (read = messages))
-  // Nothing reaches Claude Code until the move is answered.
   await Bun.sleep(0)
   expect(read).toBeUndefined()
   running.backgroundReply.resolve(true)
@@ -672,7 +651,6 @@ test("a steered message waits until Claude Code takes it in", async () => {
   const steer = s.items().at(-1)!
   expect(steer).toMatchObject({ type: "user", steered: true, waiting: true })
 
-  // Claude Code holds a steer behind a running foreground tool. Frames that name other messages leave it waiting.
   running.push({ type: "assistant", uuid: "a1", session_id: "s1", parent_tool_use_id: null, user_message_uuids: ["other"], message: { content: [] } })
   running.push({ type: "system", subtype: "init", uuid: "i2", session_id: "s1", model: "claude-opus-5-5", user_message_uuids: [steer.id] })
   await until(() => s.items().filter((item) => item.id === steer.id).length === 2)
@@ -685,7 +663,6 @@ test("a tool call that a stop cuts off shows as stopped, not failed", async () =
   const running = await started(s)
   running.push({ type: "assistant", uuid: "a1", session_id: "s1", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id: "call1", name: "Bash", input: { command: "sleep 20" } }] } })
   await s.session.interrupt()
-  // What Claude Code 2.1.325 sends for a call a stop cut off: an error, marked as rejected by the user.
   const content = [{ type: "tool_result", tool_use_id: "call1", is_error: true, content: "The user doesn't want to proceed with this tool use." }]
   running.push({ type: "user", uuid: "u2", session_id: "s1", parent_tool_use_id: null, message: { role: "user", content }, tool_result_meta: [{ id: "call1", non_execution_kind: "user-rejected" }] })
   await until(() => s.items().some((item) => item.type === "tool" && !!item.result))
@@ -752,7 +729,6 @@ test("a stream that ends mid-turn fails the turn, and the next message starts Cl
   await until(() => s.queries.length === 2)
 })
 
-/** The messages a query's inbox holds, in order. */
 async function inbox(running: FakeQuery, count: number) {
   const read: unknown[] = []
   const messages = running.prompt![Symbol.asyncIterator]()
@@ -766,7 +742,6 @@ async function inbox(running: FakeQuery, count: number) {
 
 for (const end of ["end", "fail"] as const) {
   test(`a steer Claude Code exits without reading (${end}) goes to the queue before the turn ends, and not to the next query`, async () => {
-    // The window holds only a queue that has messages, so they must arrive while the turn still runs.
     const unsent: { text: string; busy: boolean }[] = []
     const s: ReturnType<typeof setup> = setup(undefined, (messages) => void unsent.push(...messages.map(({ text }) => ({ text, busy: s.session.busy }))))
     const running = await started(s)
@@ -782,7 +757,6 @@ for (const end of ["end", "fail"] as const) {
     await until(() => s.queries.length === 2)
     const next = s.items().findLast((item) => item.type === "user" && item.text === "Again")!
     expect(await inbox(s.queries[1]!, 1)).toEqual([{ uuid: next.id, content: "Again" }])
-    // The new query's result ends its turn, since the queued steer no longer waits on it.
     s.queries[1]!.push(result("r2"))
     await until(() => !s.session.busy)
   })
@@ -861,7 +835,6 @@ test("a failure shows an error and ends the turn, and the next message starts ag
 test("a new session that fails before Claude Code starts it keeps no id, so the next message starts a new one", async () => {
   const s = setup()
   const running = await started(s)
-  // Claude Code writes a new session only after init. One that exits before then may still name it on its result.
   running.push(result("r1", { subtype: "error_during_execution", is_error: true, session_id: "unwritten", errors: ["API Error: 500"] }))
   running.fail(new Error("Claude Code process exited with code 1"))
   await until(() => !s.session.busy)
@@ -896,7 +869,6 @@ test("a turn that a dead stream or a failure ends shows its open tool calls as u
   second.fail(new Error("Claude Code process exited with code 1"))
   await until(() => s.statuses().length === 4)
   expect(tools(s).at(-1)).toMatchObject({ id: "call2", label: "Failed npm", result: { isError: true } })
-  // The first turn's call was settled already, so it is not ended twice.
   expect(tools(s).filter((tool) => tool.id === "call1")).toHaveLength(2)
 })
 
@@ -915,7 +887,6 @@ test("a conversation Claude Code cannot find to resume is dropped, and the next 
   const s = setup("gone")
   const running = await started(s)
   expect(running.options.resume).toBe("gone")
-  // What Claude Code sends when the session behind --resume is gone, after T3 Code: an error result, then it exits.
   running.push(result("r1", { subtype: "error_during_execution", is_error: true, session_id: "gone", errors: ["No conversation found with session ID: gone"] }))
   running.fail(new Error("Claude Code process exited with code 1"))
   await until(() => s.queries.length === 1 && !s.session.busy && s.items().some((item) => item.type === "error"))
@@ -1015,10 +986,8 @@ test("closing hands back no steer of a turn that ended, from a Claude Code that 
   expect(unsent).toEqual([])
 })
 
-/** How long a test session waits idle before it closes Claude Code's process. */
 const IDLE_MS = 20
 
-/** Starts a session that closes its process when idle, and ends its first turn. */
 async function idleAfterTurn() {
   const s = setup(undefined, undefined, { idleMs: IDLE_MS })
   const running = await started(s)
@@ -1028,7 +997,6 @@ async function idleAfterTurn() {
   return { s, running }
 }
 
-/** Waits past the idle time. */
 const pastIdle = () => Bun.sleep(IDLE_MS * 4)
 
 test("an idle session closes Claude Code's process, and shows nothing for it", async () => {
@@ -1036,7 +1004,6 @@ test("an idle session closes Claude Code's process, and shows nothing for it", a
   const shown = s.events.length
   await until(() => running.closed)
   await pastIdle()
-  // The thread, the background card and the MCP list all stay as they were.
   expect(s.events).toHaveLength(shown)
   expect(s.session.busy).toBe(false)
 })
@@ -1044,7 +1011,6 @@ test("an idle session closes Claude Code's process, and shows nothing for it", a
 test("a busy session keeps its process", async () => {
   const s = setup(undefined, undefined, { idleMs: IDLE_MS })
   const running = await started(s)
-  // Each frame starts the idle wait again, which a running turn must still hold off.
   running.push({ type: "system", subtype: "init", uuid: "i1", session_id: "s1", model: "claude-opus-5-5" })
   await until(() => s.events.some((event) => event.kind === "init"))
   await pastIdle()
@@ -1067,7 +1033,6 @@ test("a session keeps its process while background work runs, and waits idle aga
   await until(() => running.closed)
 })
 
-/** Runs the Stop hooks the session gave Claude Code, as Claude Code does before a turn's result, with the jobs scheduled. */
 async function stopHook(running: FakeQuery, crons: SessionCronSummary[]) {
   const input = { hook_event_name: "Stop", session_id: "s1", transcript_path: "/tmp/s1.jsonl", cwd: DIR, stop_hook_active: false, session_crons: crons } as const
   for (const matcher of running.options.hooks?.Stop ?? []) for (const hook of matcher.hooks) await hook(input, undefined, { signal: new AbortController().signal })
@@ -1082,7 +1047,6 @@ test("a session keeps its process while Claude Code has jobs scheduled, and wait
   await pastIdle()
   expect(running.closed).toBe(false)
 
-  // The job fires a turn, and that turn's Stop reports the whole list again.
   await stopHook(running, [])
   running.push(result("r2"))
   await until(() => running.closed)
@@ -1134,7 +1098,6 @@ test("a session that leaves no transcript keeps its process, since nothing could
 test("an idle close that fails Claude Code's stream shows nothing", async () => {
   const s = setup(undefined, undefined, { idleMs: IDLE_MS })
   const running = await started(s)
-  // Claude Code's stream may end with an error when the session closes it.
   running.failsOnClose = true
   running.push(result("r1"))
   await until(() => s.statuses().length === 2)
@@ -1148,7 +1111,6 @@ test("an idle close that fails Claude Code's stream shows nothing", async () => 
 test("each message reaches Claude Code in order, with its images before its text", async () => {
   const s = setup()
   const running = await started(s)
-  // Claude Code reads the next message before it is sent.
   const read = inbox(running, 3)
   running.push(result("r1"))
   await until(() => s.statuses().length === 2)
@@ -1256,7 +1218,6 @@ test("reports how full the context is after a compaction, each response of the t
   running.push({ type: "system", subtype: "compact_boundary", uuid: "cb1", session_id: "s1", compact_metadata: { trigger: "auto", pre_tokens: 150_000 } })
   await until(() => s.contexts().length === 1)
 
-  // A subagent's response fills the subagent's own context.
   const responded = (parent: string | null) => ({ type: "stream_event", uuid: "e1", session_id: "s1", parent_tool_use_id: parent, event: { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 5 } } })
   running.push(responded("call1"))
   running.push(responded(null))
@@ -1265,7 +1226,6 @@ test("reports how full the context is after a compaction, each response of the t
   running.push({ type: "system", subtype: "init", uuid: "i1", session_id: "s1", model: "claude-opus-5-5" })
   running.push(result("r1"))
   await until(() => s.statuses().length === 2)
-  // A later frame lets each reading that was asked for arrive.
   running.push({ type: "system", subtype: "informational", level: "warning", content: "A hook says hello.", uuid: "n1", session_id: "s1" })
   await until(() => s.items().some((item) => item.type === "notice"))
   expect(s.contexts()).toHaveLength(3)
@@ -1296,7 +1256,6 @@ test("a new title waits for /rename's result, and another turn's result does not
   expect(s.renames).toEqual(["Probe title"])
 })
 
-/** A task handed to Claude, whose subagent runs in the background. What the task ends with, once it has. */
 async function taskWithSubagent(schema?: Record<string, unknown>) {
   let running!: FakeQuery
   const run = ({ options }: { options?: Options }) => (running = new FakeQuery(options ?? {})) as unknown as Query
@@ -1310,7 +1269,6 @@ async function taskWithSubagent(schema?: Record<string, unknown>) {
   return { task, running, push, ended: () => ended }
 }
 
-/** What Claude Code sent, recorded from 2.1.333. */
 const said = (uuid: string, text: string) => ({ type: "assistant", uuid, parent_tool_use_id: null, message: { content: [{ type: "text", text }] } })
 const toolResult = { type: "user", uuid: "tr", parent_tool_use_id: null, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "call", content: "ok" }] } }
 const reported = { type: "system", subtype: "task_notification", task_id: "t1", status: "completed", summary: "Found it", uuid: "tn" }
@@ -1326,7 +1284,6 @@ test("a task whose subagent reports while the last text is written waits for the
   expect(s.ended()).toBeUndefined()
   s.push(woken, said("a2", "It found three callers."), result("r2", { origin: { kind: "task-notification" } }))
   await Bun.sleep(30)
-  // Another report may have come as that turn ended, so it waits for Claude Code to say that it rests.
   expect(s.ended()).toBeUndefined()
   s.push(idle)
   await until(() => s.ended() !== undefined)
@@ -1352,7 +1309,6 @@ test("a task with a schema does not take its last tool result, which is its outp
 
 test("a task ends with its turn when only a subagent's own subagent reports after the last tool result", async () => {
   const s = await taskWithSubagent()
-  // Claude Code hands such a report to the subagent that started it, so no turn of the main thread follows.
   const nested = { task_id: "t2", owned_by_subagent: true }
   s.push({ type: "system", subtype: "task_started", task_type: "local_agent", description: "Look deeper", uuid: "ts2", ...nested })
   s.push(reported, toolResult, { ...reported, uuid: "tn2", ...nested }, said("a1", "Three callers."), result("r1"))
@@ -1400,4 +1356,76 @@ test("a task ends with its turn whatever a background command reports", async ()
   const s = await taskWithSubagent()
   s.push({ type: "system", subtype: "task_started", task_id: "b1", task_type: "local_bash", description: "sleep", uuid: "ts2" }, reported, toolResult, { ...reported, task_id: "b1" }, said("a1", "Done."), result("r1"))
   await until(() => s.ended() === "Done.")
+})
+
+test("forceStop settles open requests, running subagents, compaction, and streaming text", async () => {
+  const s = setup()
+  const running = await started(s)
+  const ask = running.options.canUseTool as CanUseTool
+  const pendingAsk = ask("Bash", { command: "sleep 10" }, { signal: new AbortController().signal, toolUseID: "perm-1" } as never)
+  running.push({ type: "system", subtype: "status", status: "compacting", uuid: "cmp-1", session_id: "s1" })
+  running.push({ type: "system", subtype: "task_started", task_id: "sub-1", task_type: "local_agent", description: "Explore", uuid: "ts-1", session_id: "s1" })
+  running.push({ type: "stream_event", uuid: "txt-1", session_id: "s1", parent_tool_use_id: null, event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } })
+  running.push({ type: "stream_event", uuid: "txt-1", session_id: "s1", parent_tool_use_id: null, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Halfway" } } })
+  await until(() => s.events.some((e) => e.kind === "text.delta") && s.events.some((e) => e.kind === "subagent.meta"))
+
+  await s.session.interrupt()
+  expect(s.session.forceStop()).toBe(true)
+  expect(await pendingAsk).toMatchObject({ behavior: "deny" })
+  expect(s.items().findLast((item) => item.id === "compaction:cmp-1")).toEqual({ type: "compaction", id: "compaction:cmp-1", status: "stopped" })
+  expect(s.items().findLast((item) => item.id === "txt-1")).toMatchObject({ type: "text", id: "txt-1", text: "Halfway", done: true, interrupted: true })
+  expect(s.events.findLast((e) => e.kind === "subagent.meta" && e.subagent.id === "sub-1")).toMatchObject({ subagent: { id: "sub-1", status: "stopped" } })
+  expect(s.results().at(-1)).toMatchObject({ stopped: true })
+  expect(s.session.busy).toBe(false)
+})
+
+test("interrupt during startup before query creation cancels launch and finishes turn cleanly", async () => {
+  let resolveFile!: (value: string | undefined) => void
+  const filePromise = new Promise<string | undefined>((resolve) => (resolveFile = resolve))
+  const s = setup(undefined, undefined, { codeFile: () => filePromise })
+  s.session.send("Hello")
+  expect(s.session.busy).toBe(true)
+  expect(s.queries).toHaveLength(0)
+
+  await s.session.interrupt()
+  resolveFile("/versions/1")
+  await until(() => !s.session.busy)
+  expect(s.queries).toHaveLength(0)
+  expect(s.results().at(-1)).toMatchObject({ stopped: true })
+  expect(s.statuses()).toEqual([true, false])
+})
+
+test("result frame settles any open compaction or streaming reply left open when turn finishes", async () => {
+  const s = setup()
+  const running = await started(s)
+  running.push({ type: "system", subtype: "status", status: "compacting", uuid: "cmp-2", session_id: "s1" })
+  running.push({ type: "stream_event", uuid: "txt-2", session_id: "s1", parent_tool_use_id: null, event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } })
+  running.push({ type: "stream_event", uuid: "txt-2", session_id: "s1", parent_tool_use_id: null, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Interrupted line" } } })
+  await until(() => s.events.some((e) => e.kind === "text.delta"))
+  running.push(result("r-end", { terminal_reason: "aborted_streaming" }))
+  await until(() => !s.session.busy)
+  expect(s.items().findLast((item) => item.id === "compaction:cmp-2")).toEqual({ type: "compaction", id: "compaction:cmp-2", status: "failed" })
+  expect(s.items().findLast((item) => item.id === "txt-2")).toMatchObject({ type: "text", id: "txt-2", text: "Interrupted line", done: true, interrupted: true })
+})
+
+test("a task whose background subagent finishes after result (while idle) still waits for Claude's owed wake turn", async () => {
+  const s = await taskWithSubagent()
+  s.push(said("a1", "Subagent still running."), result("r1"))
+  await until(() => !s.task.session.busy)
+  s.push(reported)
+  await Bun.sleep(20)
+  expect(s.ended()).toBeUndefined()
+  s.push(woken, said("a2", "Followed up after wake."), result("r2", { origin: { kind: "task-notification" } }), idle)
+  await until(() => s.ended() !== undefined)
+  expect(s.ended()).toBe("Followed up after wake.")
+
+  const noWake = await taskWithSubagent()
+  noWake.push(said("a1", "Already done."), result("r1"))
+  await until(() => !noWake.task.session.busy)
+  noWake.push(reported)
+  await Bun.sleep(20)
+  expect(noWake.ended()).toBeUndefined()
+  noWake.push(idle)
+  await until(() => noWake.ended() !== undefined)
+  expect(noWake.ended()).toBe("Already done.")
 })

@@ -1,4 +1,3 @@
-//! Random ids, from the system's random source.
 
 use std::io::Read;
 
@@ -8,7 +7,6 @@ fn random() -> [u8; 16] {
     bytes
 }
 
-/// A version 4 UUID, as `crypto.randomUUID()` makes them.
 pub fn uuid() -> String {
     let mut b = random();
     b[6] = (b[6] & 0x0f) | 0x40;

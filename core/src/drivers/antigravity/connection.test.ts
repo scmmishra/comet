@@ -31,14 +31,12 @@ test("closes the process when authentication fails", async () => {
   const error = await AcpConnection.open(agent.process, client, { clientInfo: CLIENT_INFO, authMethod: "fake-auth" }).catch((caught) => caught)
   expect(error).toBeInstanceOf(RpcError)
   expect(error.code).toBe(-32000)
-  // The fake's process exits only once the connection closes it, so the test hangs if it does not.
   await agent.process.exited
 })
 
 test("refuses the agent's requests for files Comet does not offer", async () => {
   const agent = fakeAcpAgent()
   await AcpConnection.open(agent.process, client, { clientInfo: CLIENT_INFO })
-  // Without an auth method, Comet relies on the agent's own sign-in.
   expect(agent.written.map((message) => message.method)).toEqual(["initialize"])
   agent.print(JSON.stringify({ jsonrpc: "2.0", id: 9, method: "fs/read_text_file", params: { path: "/etc/hosts" } }))
   await until(() => agent.written.some((message) => message.id === 9))
@@ -106,7 +104,6 @@ test("gives up on an agent that does not answer a call that starts a session, an
     ["session/resume", resuming, () => connection.resumeSession("s1", { cwd: "/repo", mcpServers: [] })],
   ] as const
   for (const [method, agent, call] of calls) {
-    // The bound starts with the call, so the clock is fake from before it.
     jest.useFakeTimers()
     let failure: Error | undefined
     try {

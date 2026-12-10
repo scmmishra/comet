@@ -1,7 +1,3 @@
-//! Images the app shows: those attached in the composer, those in the thread's messages, and image files
-//! such as projects' icons and the images the panel opens. Each loads when a view first draws it, decoding off
-//! the main thread in Rune's image cache, and frees once nothing holds its handle.
-
 use crate::base64;
 use crate::protocol::ImageAttachment;
 use rune::{Image, ImageCache, Waker};
@@ -10,36 +6,23 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-/// The pictures a view shows, by source, which it keeps while it holds them.
 pub type Kept = Rc<RefCell<HashMap<String, Image>>>;
 
 #[derive(Default)]
 pub struct Images {
-    /// None until the app's setup gives it a waker, and in tests. Shared, so a view can load images as it draws.
     cache: Option<Rc<ImageCache>>,
     waker: Option<Waker>,
-    /// Image files, such as projects' icons, by path. A handle must live to keep its decoded pixels, and views
-    /// read the app's state without changing it, so these are kept behind a cell.
     files: RefCell<HashMap<PathBuf, Image>>,
-    /// Images in messages, in Markdown and in the panel that still decode. A decode that ends wakes the app, but the view runs
-    /// only if `poll` says so.
     decoding: Rc<RefCell<Vec<Image>>>,
 }
 
-/// Icons are small, so files decode for 32 points at the Retina scale. SVG rasterizes at that size.
 const FILE_POINTS: f32 = 32.0;
 const FILE_SCALE: f32 = 2.0;
-/// An SVG in text, such as a diagram in a plugin's Markdown, rasterizes for the width of the thread's column.
 const PICTURE_POINTS: f32 = 720.0;
-/// The longest side an attached image draws at, in a message. The composer and the queue draw it smaller, from
-/// the same size, so an image keeps its decoded pixels as it moves from one to the next.
 pub const ATTACHED_POINTS: f32 = 240.0;
 
-/// What every GIF file starts with.
 const GIF_START: &[u8] = b"GIF8";
-/// What every PNG file starts with.
 const PNG_START: &[u8] = b"\x89PNG\r\n\x1a\n";
-/// The flag of an extended WebP's header that says it animates.
 const WEBP_ANIMATES: u8 = 0x02;
 
 impl Images {
@@ -48,9 +31,6 @@ impl Images {
         self.waker = Some(waker);
     }
 
-    /// An attached image, decoding off the main thread. The caller keeps the handle, since reading the image's
-    /// base64 takes milliseconds. A large one decodes to the size it draws at, and a small one to its own. An
-    /// animated one decodes at its own size, since Rune reads only the first frame of one it scales.
     fn attached(&self, image: &ImageAttachment) -> Option<Image> {
         let (cache, bytes) = (self.cache.as_ref()?, base64::decode(&image.data)?);
         let picture = if animates(&bytes) { cache.load(bytes) } else { cache.load_scaled(bytes, ATTACHED_POINTS, FILE_SCALE) };
@@ -60,7 +40,6 @@ impl Images {
         Some(picture)
     }
 
-    /// Whether one of those images ended decoding since the last call, so the views that show one run again.
     pub fn landed(&self) -> bool {
         let mut decoding = self.decoding.borrow_mut();
         let before = decoding.len();
@@ -68,7 +47,6 @@ impl Images {
         decoding.len() < before
     }
 
-    /// An image file, decoding off the main thread on first use. None before the cache is set up.
     pub fn file(&self, path: &std::path::Path) -> Option<Image> {
         if let Some(cached) = self.files.borrow().get(path) {
             return Some(cached.clone());
@@ -79,29 +57,20 @@ impl Images {
         Some(image)
     }
 
-    /// An image file at its own size, such as one open in the panel, decoding off the main thread. It is
-    /// not kept here: the caller's handle keeps it, so it frees when the caller lets it go. Each call reads the
-    /// file. None before the cache is set up.
     pub fn picture(&self, path: &std::path::Path) -> Option<Image> {
-        // A cache gives the handle it has for a path while anything holds it, so a changed file takes a cache of its
-        // own. A raster image ignores the size, which only an SVG uses.
         let picture = ImageCache::new(self.waker.clone()?).file(path, FILE_POINTS, FILE_SCALE);
         self.decoding.borrow_mut().push(picture.clone());
         Some(picture)
     }
 
-    /// Loads the image files a view shows, such as those a plugin's Markdown names, and keeps each in
-    /// `kept` while the view holds it. Only an absolute path loads: the app fetches nothing from the network.
     pub fn file_loader(&self, kept: Kept) -> impl Fn(&str) -> Option<Image> + 'static {
         self.loader(kept, |src| Some(PathBuf::from(src)).filter(|path| path.is_absolute()))
     }
 
-    /// `file_loader` for the images a reply names.
     pub fn reply_loader(&self, kept: Kept) -> impl Fn(&str) -> Option<Image> + 'static {
         self.loader(kept, crate::reply::image_file)
     }
 
-    /// Loads the images whose sources `file` finds a path for.
     fn loader(&self, kept: Kept, file: fn(&str) -> Option<PathBuf>) -> impl Fn(&str) -> Option<Image> + 'static {
         let (cache, decoding) = (self.cache.clone(), self.decoding.clone());
         move |src: &str| {
@@ -116,7 +85,6 @@ impl Images {
     }
 }
 
-/// Whether an image is a GIF, or a WebP or a PNG that animates.
 fn animates(bytes: &[u8]) -> bool {
     match bytes {
         [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', b'V', b'P', b'8', b'X', _, _, _, _, flags, ..] => flags & WEBP_ANIMATES != 0,
@@ -124,9 +92,7 @@ fn animates(bytes: &[u8]) -> bool {
     }
 }
 
-/// Whether a PNG's chunks have an `acTL` before the first `IDAT`, as an animated PNG's do.
 fn png_animates(mut chunks: &[u8]) -> bool {
-    // A chunk is its length, its kind, its data and a checksum of four bytes.
     while let [a, b, c, d, kind @ ..] = chunks {
         if kind.starts_with(b"acTL") || kind.starts_with(b"IDAT") {
             return kind.starts_with(b"acTL");
@@ -137,7 +103,6 @@ fn png_animates(mut chunks: &[u8]) -> bool {
     false
 }
 
-/// An image attached to a draft, and its picture once the composer has drawn it.
 pub struct Attached {
     pub image: ImageAttachment,
     picture: OnceCell<Image>,
@@ -158,19 +123,14 @@ impl From<ImageAttachment> for Attached {
     }
 }
 
-/// The pictures of a thread's messages and of its queue, each loaded as it first draws. They free with the thread.
 #[derive(Default)]
 pub struct Pictures {
-    /// By message, then by place in it.
     by_message: RefCell<HashMap<String, HashMap<usize, Image>>>,
-    /// Pictures of the messages sent from the composer, which stay decoded while the messages are on their way back.
     sent: Vec<Image>,
-    /// The image files each reply shows.
     files: RefCell<HashMap<String, Kept>>,
 }
 
 impl Pictures {
-    /// The picture of a message's image. None before the cache is set up, and for an image that is not base64.
     pub fn load(&self, images: &Images, message: &str, index: usize, image: &ImageAttachment) -> Option<Image> {
         if let Some(picture) = self.loaded(message, index) {
             return Some(picture);
@@ -180,7 +140,6 @@ impl Pictures {
         Some(picture)
     }
 
-    /// The size a message's image decoded to. None before it has.
     pub fn size(&self, message: &str, index: usize) -> Option<[u32; 2]> {
         self.loaded(message, index)?.size()
     }
@@ -189,24 +148,19 @@ impl Pictures {
         self.by_message.borrow().get(message)?.get(&index).cloned()
     }
 
-    /// The image files a reply shows, for its loader to keep them in.
     pub fn files(&self, reply: &str) -> Kept {
         self.files.borrow_mut().entry(reply.to_owned()).or_default().clone()
     }
 
-    /// How many of the image files a reply shows have decoded.
     pub fn files_landed(&self, reply: &str) -> usize {
         self.files.borrow().get(reply).map_or(0, |kept| kept.borrow().values().filter(|picture| picture.is_ready()).count())
     }
 
-    /// Frees the pictures of messages that are gone.
     pub fn keep(&mut self, message: impl Fn(&str) -> bool) {
         self.by_message.get_mut().retain(|id, _| message(id));
         self.files.get_mut().retain(|id, _| message(id));
     }
 
-    /// Takes the pictures of a message the composer sends, so it shows them at once.
-    /// Bounded so decoded handles from older echoed turns do not accumulate indefinitely.
     pub fn sent(&mut self, attached: &[Attached]) {
         const MAX_SENT_KEPT: usize = 16;
         self.sent.extend(attached.iter().filter_map(|a| a.picture.get().cloned()));
@@ -235,13 +189,10 @@ pub mod tests {
         assert!(load("https://example.com/picture.png").is_none(), "the app fetches nothing");
     }
 
-    /// Names a load's pixels, so a picture that was kept tells from the same one loaded again. Whether it has
-    /// decoded does not: a load may decode before the test looks.
     pub fn load_id(picture: &Image) -> u64 {
         picture.pixels().signature().0
     }
 
-    /// A bitmap of one colour, which takes the least to write.
     pub fn bitmap(width: u32, height: u32) -> ImageAttachment {
         let row = (width as usize * 3).next_multiple_of(4);
         let size = 54 + row * height as usize;
@@ -265,7 +216,6 @@ pub mod tests {
     fn an_attached_gif_animates() {
         let mut images = Images::default();
         images.setup(std::sync::Arc::new(|| {}));
-        // One pixel, black and then white, a tenth of a second each, over and over.
         let frame = |color: u8| [&[0x21, 0xf9, 4, 0, 10, 0, 0, 0, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2][..], &[0x44 + 8 * color, 1, 0]].concat();
         let start = [&b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff\x21\xff\x0bNETSCAPE2.0\x03\x01\0\0\0"[..]].concat();
         let gif = [start, frame(0), frame(1), vec![0x3b]].concat();
@@ -279,7 +229,6 @@ pub mod tests {
         let mut images = Images::default();
         images.setup(std::sync::Arc::new(|| {}));
         let attach = |data: &str| images.attached(&ImageAttachment { media_type: "image/png".into(), data: data.into() }).unwrap();
-        // One pixel, black and then white, a tenth of a second each, over and over.
         let webp = "UklGRoAAAABXRUJQVlA4WAoAAAACAAAAAAAAAAAAQU5JTQYAAAAAAAAAAABBTk1GJgAAAAAAAAAAAAAAAAAAAGQAAABWUDhMDQAAAC8AAAAAKEABCtD/AgAAQU5NRiYAAAAAAAAAAAAAAAAAAABkAAAAVlA4TA0AAAAvAAAAAOh///vf/wIAAA==";
         let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAABAAAAAQAAAAAAAAAAAAEACgAAWn8w0AAAAApJREFUeJxjYAAAAAIAAUivpHEAAAAaZmNUTAAAAAEAAAABAAAAAQAAAAAAAAAAAAEACgAAwQzaBAAAAA5mZEFUAAAAAnicY/gPAAEBAQDDJ73EAAAAAElFTkSuQmCC";
         for animated in [webp, png] {
@@ -287,7 +236,6 @@ pub mod tests {
             assert_eq!(image.wait(), Ok([1, 1]));
             assert!(image.is_animated(), "{animated}");
         }
-        // A black line of 1000 pixels, in the same extended format as the animated one.
         let webp = "UklGRiwAAABXRUJQVlA4WAoAAAAAAAAA5wMAAAAAVlA4TA0AAAAv5wMAAChAAQrQ/wIAAA==";
         assert_eq!(attach(webp).wait(), Ok([480, 1]));
         let png = include_bytes!("../assets/Comet.icon/Assets/logo.png");
@@ -315,7 +263,6 @@ pub mod tests {
         let picture = pictures.load(&images, "u1", 0, &image).unwrap();
         let waited_for = !images.decoding.borrow().is_empty();
         assert!(waited_for || picture.is_ready(), "a row that draws before it decoded draws again");
-        // The decoder wakes the app once it has let the picture go.
         wakes.recv().unwrap();
         assert_eq!(pictures.size("u1", 0), Some([300, 200]));
         assert_eq!(images.landed(), waited_for, "the view runs once it decoded");

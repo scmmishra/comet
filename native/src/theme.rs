@@ -1,6 +1,3 @@
-//! Comet's colour themes under rune-kit's tokens. Components start from the OpenCode theme, which matches `@opencode/ui`, and
-//! draw in the colour theme's colours. Those colours stay the source.
-
 use crate::protocol::ColorTheme;
 use rune::{Color, TextStyle};
 use rune_kit::syntax::Syntax as S;
@@ -10,17 +7,14 @@ use rune_kit::{Button, ButtonSize, DialogMetrics, Kit, MarkdownStyle};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-/// A colour theme's colours for one appearance.
 struct Colors {
     ground: &'static str,
     panel: &'static str,
-    /// Code in the thread: a step darker than the panel it sits on, short of the window's ground.
     code: &'static str,
     card: &'static str,
     raised: &'static str,
     hover: &'static str,
     line: &'static str,
-    /// Black or white, at `outline_alpha`.
     outline: (&'static str, f32),
     fg: &'static str,
     fg_2: &'static str,
@@ -29,28 +23,21 @@ struct Colors {
     add: (&'static str, f32),
     del: (&'static str, f32),
     ready: &'static str,
-    /// The active tab, a tab under the pointer, and a quiet box inside the thread.
     tab: &'static str,
     tab_hover: (&'static str, f32),
     well: &'static str,
-    /// Review's added and removed lines and their bars.
     added: &'static str,
     removed: &'static str,
-    /// Code's own colour where no token colours it.
     code_fg: &'static str,
-    /// Code's colours, by the kinds rune-kit's highlighter tells apart.
     syntax: [(S, &'static str); 15],
-    /// The terminal's black, red, green, yellow, blue, magenta, cyan and white, then the bright ones.
     terminal: [&'static str; 16],
 }
 
-/// A colour theme: its light and its dark flavour.
 struct Flavours {
     light: Colors,
     dark: Colors,
 }
 
-/// Comet's own colours. Review and code take @pierre/diffs' pierre-light and pierre-dark colours.
 const COMET: Flavours = Flavours {
     dark: Colors {
         ground: "#08090a",
@@ -104,9 +91,6 @@ const COMET: Flavours = Flavours {
     },
 };
 
-/// Verdigris by Karan Sharma, MIT, from github.com/mr-karan/verdigris at 0.1.0: Limestone is light and Slate is dark.
-/// Its notice is in `THIRD_PARTY_NOTICES.md`.
-/// Surfaces take its stone colours as its T3 Code port places them, and code takes its syntax roles.
 const VERDIGRIS: Flavours = Flavours {
     dark: Colors {
         ground: "#111615",
@@ -160,10 +144,6 @@ const VERDIGRIS: Flavours = Flavours {
     },
 };
 
-/// Inspired by Dracula. The dark flavour takes after Dracula Classic, and the light flavour after Alucard Classic.
-/// Both sit on Comet's own surfaces, darker and bluer than Dracula's, since Dracula's backgrounds looked faded and
-/// warm in Comet. Dark text is cooled to match. Selected fills take Dracula's functional purple, darker than its
-/// accent, so white text reads on them.
 const DRACULA: Flavours = Flavours {
     dark: Colors {
         ground: "#0f1018",
@@ -217,11 +197,8 @@ const DRACULA: Flavours = Flavours {
     },
 };
 
-/// The colour theme the window draws in. Comet has one window, and the shell sets this from the settings
-/// before it draws, so the helpers below that take only `dark` follow it.
 static ACTIVE: AtomicU8 = AtomicU8::new(0);
 
-/// Draws the window in `theme` from the next kit on.
 pub fn use_color_theme(theme: ColorTheme) {
     ACTIVE.store(index(theme) as u8, Ordering::Relaxed);
 }
@@ -247,7 +224,6 @@ fn colors(dark: bool) -> &'static Colors {
     flavour(active(), dark)
 }
 
-/// The colours a preview of a colour theme draws in, such as Appearance's theme cards.
 pub struct Swatch {
     pub ground: Color,
     pub panel: Color,
@@ -266,17 +242,12 @@ fn color(hex: &str) -> Color {
     rune::color::hex(hex).unwrap_or_else(|| panic!("{hex} is a colour"))
 }
 
-/// The kit for one appearance, built once.
 pub fn kit(dark: bool) -> &'static Kit {
     static KITS: [[OnceLock<Kit>; 2]; ColorTheme::ALL.len()] = [const { [const { OnceLock::new() }; 2] }; ColorTheme::ALL.len()];
     let theme = active();
     KITS[index(theme)][dark as usize].get_or_init(|| build(dark, flavour(theme, dark)))
 }
 
-/// The kit Review's DiffView draws with: Comet's kit, with the colours DiffView reads from it set as
-/// @pierre/diffs draws a diff. The theme's added and removed colours tint the changed lines and their
-/// bars, line numbers take code's foreground mixed 65% with the panel, and file headers sit on the panel
-/// under faint lines.
 pub fn review_kit(dark: bool) -> &'static Kit {
     static KITS: [[OnceLock<Kit>; 2]; ColorTheme::ALL.len()] = [const { [const { OnceLock::new() }; 2] }; ColorTheme::ALL.len()];
     KITS[index(active())][dark as usize].get_or_init(|| {
@@ -286,13 +257,11 @@ pub fn review_kit(dark: bool) -> &'static Kit {
         k.c.danger.icon = color(d.removed);
         k.c.text_muted = code_foreground(dark).mix(k.c.bg_base, 0.35);
         k.c.layer_01 = k.c.bg_base;
-        // The lines under file headers and between files, in Comet's faint outline colour.
         k.c.border_weak = outline(dark);
         k
     })
 }
 
-/// The corners of `@opencode/ui`'s dialog.
 const DIALOG_RADIUS: f32 = 12.0;
 
 fn build(dark: bool, d: &Colors) -> Kit {
@@ -332,7 +301,6 @@ fn build(dark: bool, d: &Colors) -> Kit {
     c.danger.fg = color(d.del.0);
     c.danger.bg = color(d.del.0).alpha(d.del.1);
 
-    // The older tokens a few components still read.
     c.surface_base = card;
     c.surface_hover = hover;
     c.surface_raised = raised;
@@ -342,19 +310,15 @@ fn build(dark: bool, d: &Colors) -> Kit {
     k
 }
 
-/// How things leave when they close, such as a popover or an open fold's steps: one quick fade, so
-/// closing feels as fast as opening. Rune's own exits fade over 0.25 to 0.32 springs.
 pub fn quick_exit() -> rune::Transition {
     const EXIT: rune::Spring = rune::Spring::new(0.12, 0.0);
     rune::Transition::opacity().springs(rune::SpringPair::new(EXIT, EXIT))
 }
 
-/// Code blocks' surface, Comet's `--color-code`.
 pub fn code_fill(dark: bool) -> Color {
     color(colors(dark).code)
 }
 
-/// Comet's `--color-tab`, `--color-tab-hover` and `--color-well`.
 pub fn tab(dark: bool) -> Color {
     color(colors(dark).tab)
 }
@@ -368,12 +332,10 @@ pub fn well(dark: bool) -> Color {
     color(colors(dark).well)
 }
 
-/// Comet's `--color-accent-soft`: the accent, faint, as the terminal's selection.
 pub fn accent_soft(dark: bool) -> Color {
     color(colors(dark).accent).alpha(if dark { 0.14 } else { 0.10 })
 }
 
-/// What a terminal draws in: its text and its ground, and the 16 colours a program names.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TerminalColors {
     pub fg: Color,
@@ -382,11 +344,8 @@ pub struct TerminalColors {
 }
 
 impl TerminalColors {
-    /// A contrast that reads. One of the 16 colours below it on a background takes the theme's text or ground.
     const READABLE: f32 = 3.0;
 
-    /// The text to draw for `text` on `on`, where one of the two is the theme's choice of a colour the program only
-    /// named: white on red must read in a theme whose white is a grey.
     pub fn readable(&self, text: Color, on: Color) -> Color {
         if contrast(text, on) >= TerminalColors::READABLE {
             return text;
@@ -395,13 +354,11 @@ impl TerminalColors {
     }
 }
 
-/// WCAG's contrast between two colours.
 fn contrast(a: Color, b: Color) -> f32 {
     let (a, b) = (a.luminance() + 0.05, b.luminance() + 0.05);
     if a > b { a / b } else { b / a }
 }
 
-/// The terminal's colours. The ground is the panel, which a terminal draws on.
 pub fn terminal_colors(dark: bool) -> TerminalColors {
     static COLORS: [[OnceLock<TerminalColors>; 2]; ColorTheme::ALL.len()] = [const { [const { OnceLock::new() }; 2] }; ColorTheme::ALL.len()];
     *COLORS[index(active())][dark as usize].get_or_init(|| terminal_colors_of(colors(dark)))
@@ -411,67 +368,52 @@ fn terminal_colors_of(d: &Colors) -> TerminalColors {
     TerminalColors { fg: color(d.fg), bg: color(d.panel), named: d.terminal.map(color) }
 }
 
-/// Comet's `--color-outline`.
 pub fn outline(dark: bool) -> Color {
     let (hex, alpha) = colors(dark).outline;
     color(hex).alpha(alpha)
 }
 
-/// Claude's mark, Comet's `--color-claude`.
 pub fn claude() -> Color {
     color("#d97757")
 }
 
-/// Fast mode's bolt, Comet's `--color-fast`.
 pub fn fast(dark: bool) -> Color {
     color(if dark { "#f5c542" } else { "#c98a00" })
 }
 
-/// `@opencode/ui`'s small Button: 24 points tall, padded 9, radius 4.
-/// rune-kit's `ControlSize` sizes follow AppKit's instead, so this keeps its `@opencode/ui` size, which
-/// it marks deprecated.
+/// rune-kit's `ControlSize` sizes follow AppKit's, so this keeps its `@opencode/ui` size.
 #[allow(deprecated)]
 pub fn small_button(label: impl Into<String>) -> Button {
     Button::new(label).size(ButtonSize::Small)
 }
 
-/// `@opencode/ui`'s Button at its default size: 28 points tall, padded 11.
 #[allow(deprecated)]
 pub fn button(label: impl Into<String>) -> Button {
     Button::new(label).size(ButtonSize::Normal)
 }
 
-/// Comet's own text: weight 400, line height 1.5, no tracking.
-/// `@opencode/ui`'s components, such as buttons and tags, keep the kit's styles.
 pub const fn text(size: f32) -> TextStyle {
     TextStyle::new(size, 400.0).lh(size * 1.5)
 }
 
-/// Comet's `font-medium`. `@opencode/ui`'s theme sets the weight to 530.
 pub const fn medium(size: f32) -> TextStyle {
     TextStyle::new(size, 530.0).lh(size * 1.5)
 }
 
-/// Comet's code text, at weight 400.
 pub const fn mono(size: f32) -> TextStyle {
     TextStyle::new(size, 400.0).mono().lh(size * 1.5)
 }
 
-/// The thread's text at `size` points, with Comet's line height.
 pub fn thread_text(k: &Kit, size: f32) -> TextStyle {
     TextStyle { size, line_height: (size * THREAD_LINE_HEIGHT).round(), ..k.ty.body }
 }
 
-/// The message box's text and queued messages: the thread's size on Comet's `leading-relaxed`, which is 1.5.
 pub fn composer_text(k: &Kit, size: f32) -> TextStyle {
     TextStyle { size, line_height: size * 1.5, ..k.ty.body }
 }
 
-/// Comet's `leading-[1.625]` for messages and replies.
 const THREAD_LINE_HEIGHT: f32 = 1.625;
 
-/// Cache key for Comet's look (`theme::kit` and `theme::markdown` at `text_size`).
-/// Centralizes every theme input so memoized views stay in sync whenever theme styling reads a new setting.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LookKey {
     dark: bool,
@@ -483,8 +425,6 @@ pub fn look_key(k: &Kit, color_theme: ColorTheme, text_size: f32) -> LookKey {
     LookKey { dark: k.dark, color_theme: color_theme as u8, text_size_bits: text_size.to_bits() }
 }
 
-/// Replies in the thread: the thread's text, and code a step darker than the panel.
-/// Comet's prose: list indents, faint markers, headings, inline code and quotes.
 pub fn markdown(k: &Kit, size: f32) -> MarkdownStyle {
     let d = colors(k.dark);
     let heading = |points: f32| TextStyle::new(points, 600.0).lh((points * 1.3).round());
@@ -497,7 +437,6 @@ pub fn markdown(k: &Kit, size: f32) -> MarkdownStyle {
         .heading_font(5, heading(size))
         .heading_font(6, heading(size))
         .strong_weight(600.0)
-        // A 20 point indent with the marker centred in it, in the faint text colour, as a disc marker draws there.
         .list(20.0, 4.0)
         // rune-kit's checkbox is 16 points, 8 in, which ends past Comet's 20 point indent and meets the text.
         // A 14 point box at the indent's start leaves a 6 point gap. Its colours are rune-kit's own.
@@ -509,28 +448,22 @@ pub fn markdown(k: &Kit, size: f32) -> MarkdownStyle {
         .quote(color(d.line), 2.0, 10.0, k.c.text_muted)
         .rule(color(d.line))
         .link(k.c.text_accent)
-        // Links, file links among them, draw in the accent without an underline.
         .link_underline(Color::TRANSPARENT)
-        // A code block is one flat surface, with no outline.
         .code_block(color(d.code), Color::TRANSPARENT)
         .syntax_theme(code_colors(k.dark))
 }
 
-/// Code's own colour where no token colours it.
 pub fn code_foreground(dark: bool) -> Color {
     color(colors(dark).code_fg)
 }
 
-/// Code highlighted in the colour theme's syntax colours.
 pub fn code_colors(dark: bool) -> SyntaxTheme {
     static THEMES: [[OnceLock<SyntaxTheme>; 2]; ColorTheme::ALL.len()] = [const { [const { OnceLock::new() }; 2] }; ColorTheme::ALL.len()];
     *THEMES[index(active())][dark as usize]
         .get_or_init(|| colors(dark).syntax.into_iter().fold(SyntaxTheme::from_kit(kit(dark)), |theme, (kind, hex)| theme.with(kind, color(hex))))
 }
 
-/// The fonts Comet draws in where Settings name none: macOS's interface font and its monospaced one, as Rune names
-/// them. `.SF NS` is the interface font's name before macOS called it System Font. Rune takes SF Mono for
-/// `ui-monospace`, else Menlo. The interface font and SF Mono are variable, so every weight the kit asks for draws.
+/// macOS's interface font and its monospaced one, as Rune names them. `.SF NS` is the interface font's name before macOS called it System Font.
 pub const FAMILIES: (&str, &str) = (r#""System Font", ".SF NS""#, "ui-monospace");
 
 #[cfg(test)]

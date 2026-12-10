@@ -4,20 +4,13 @@ import { openableFile } from "../engine/project/files"
 import { checkoutRoot } from "../engine/git/worktrees"
 import type { CometTool, ToolGroup } from "../engine/mcp/tool"
 
-/** The scope `open_diff` shows when the agent names none: the changes as they are now, which a turn that runs has not finished yet. */
 const DEFAULT_SCOPE: ReviewScope = "git"
-/** How many changed files a refusal lists, so the agent can pick one. */
 const LISTED_CHANGES = 20
 
-/** What the tools are told about a session's tab. */
 export interface ViewPaneHost {
-  /** The folder the session's tab works in. */
   project(): string
-  /** What changed in the tab's project over `scope`, as Review reads it. */
   changes(scope: ReviewScope): Promise<readonly FileChange[]>
-  /** Shows a file in the tab's view pane. `path` is absolute. Throws when the session no longer runs the tab's thread. */
   showFile(path: string, line: number | undefined): void
-  /** Shows Review in the tab's view pane, at the file `path` names as Review lists it. Throws as `showFile` does. */
   showReview(scope: ReviewScope, path: string | undefined): void
 }
 
@@ -68,7 +61,6 @@ export const OPEN_DIFF: CometTool = {
   label: (summary, done) => (summary ? `${done ? "Opened the diff of" : "Opening the diff of"} ${summary}` : done ? "Opened Review" : "Opening Review"),
 }
 
-/** The tools that show a file or a diff in the view pane of a session's tab. */
 export const viewPaneTools = (host: ViewPaneHost): ToolGroup => ({
   instructions: INSTRUCTIONS,
   tools: [OPEN_FILE, OPEN_DIFF],
@@ -97,8 +89,6 @@ async function openDiff(host: ViewPaneHost, input: Record<string, unknown>) {
     host.showReview(scope, undefined)
     return { text: "Opened Review in the view pane." }
   }
-  // Review lists a file by its path from the repo's root, which is above a project in a subfolder. The
-  // agent may name it from the project's folder, absolutely, or as a refusal below listed it.
   const project = host.project()
   const wanted = relative(checkoutRoot(project) ?? project, resolve(project, path))
   const change = changes.find((found) => found.path === wanted) ?? changes.find((found) => found.path === path)

@@ -30,11 +30,9 @@ test("saves settings checked against the manifest, and falls back to defaults", 
   expect(() => savePluginSetting("prs", SETTINGS, "nope", "x")).toThrow("prs has no setting named nope. It has repo, base, drafts, sort.")
   expect(() => savePluginSetting("bare", [], "nope", "x")).toThrow("bare has no setting named nope. It has none.")
 
-  // Empty text clears a setting, so its default applies again.
   savePluginSetting("prs", SETTINGS, "base", "main")
   savePluginSetting("prs", SETTINGS, "base", "")
   expect(pluginSettingValues("prs", SETTINGS).base).toBe("develop")
-  // It clears a choice too, which empty text is not one of.
   savePluginSetting("prs", SETTINGS, "sort", "created")
   savePluginSetting("prs", SETTINGS, "sort", "")
   expect(pluginSettingValues("prs", SETTINGS).sort).toBe("updated")
@@ -63,7 +61,6 @@ test("keeps what the user saved until it is forgotten", () => {
   forgetPluginSettings("kept")
   expect(hasPluginSettings("kept")).toBe(false)
   expect(pluginSettingValues("kept", SETTINGS).repo).toBeUndefined()
-  // Forgetting a plugin with nothing saved is not an error.
   forgetPluginSettings("kept")
 })
 

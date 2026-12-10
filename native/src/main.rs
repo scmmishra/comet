@@ -1,5 +1,3 @@
-//! Comet, drawn with Rune. The Bun core does the work. This app draws what it sends.
-
 mod account;
 mod agents;
 mod answers;
@@ -13,8 +11,6 @@ mod composer;
 mod context_chips;
 mod core;
 mod diff;
-// A copy of rune-kit's diff view, for what rune-kit's does not do. `diff_view/mod.rs` says what that is.
-// Its options Review does not use yet, such as annotations and comments, stay with it.
 #[allow(dead_code)]
 mod diff_view;
 mod extensions;
@@ -70,10 +66,8 @@ mod worktrees;
 use rune::{AppSpec, MenuItem, Titlebar, Tx};
 use shell::{Comet, commands};
 
-/// A menu item: its title and shortcut, if it has one, its menu and what it runs.
 type Command = (&'static str, &'static str, &'static str, fn(&mut Comet, &mut Tx));
 
-/// The app menu, Comet's first, which Rune fills when an item names no menu.
 const APP_MENU: &str = "";
 
 const NO_KEYS: &str = "";
@@ -120,7 +114,6 @@ fn main() {
     let color_scheme = account.color_scheme();
     let mut app = rune::App::new(AppSpec {
         min_size: Some((720.0, 480.0)),
-        // Rune keeps the names for as long as it runs.
         families: (sans.leak(), mono.leak()),
         poll: Some(shell::poll),
         on_key: Some(keyboard::on_key),
@@ -133,7 +126,6 @@ fn main() {
         comet.window_frame = frame;
         comet.account = account;
         comet.notifier = notifications::Notifier::new(!headless);
-        // A Comet run from the repo opens the folder `COMET_DIR` names, as `COMET_DIR=<folder> mise run dev` does.
         if let Some(dir) = opening::folder_from_env() {
             comet.open_asked(dir, None);
         }
@@ -166,8 +158,6 @@ fn main() {
         app = app.menu_item(item.menu("View"));
     }
 
-    // The core starts beside the window, not after it, so both take their time at once. What it sends
-    // before the loop runs waits in the handle. Headless runs start none.
     if !headless {
         let handle = app.handle();
         core.send(&protocol::ClientMessage::AgentsGet);

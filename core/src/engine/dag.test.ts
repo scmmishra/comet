@@ -10,6 +10,9 @@ const ALLOWED_ROOT_TEST = new Set(["main.test.ts", "server.test.ts", "cli.test.t
 const ALLOWED_TOP_DIRS = new Set(["platform", "drivers", "engine", "delegate", "visuals", "plugins", "desktop"])
 const ALLOWED_WIRE_PACKAGES = new Set(["@comet/protocol", "bun:test"])
 
+const DESKTOP_NAMES = ["tabId", "TabInfo", "PaneWidths", "PluginLayout", "ThreadRows"]
+const CLAUDE_SDK = "@anthropic-ai/claude-agent-sdk"
+
 const LEAF_PLATFORM = new Set(["errors", "text", "environment", "data-files", "shell", "handlers", "clients", "images"])
 const ALLOWED_ENGINE_PROD = new Set([
   "driver",
@@ -56,13 +59,11 @@ function isTestFile(file: string): boolean {
   return base.endsWith(".test.ts") || base.startsWith("test-")
 }
 
-/** Resolves a relative import to a path relative to `core/src` (without `.ts`). */
 function resolveSrcRel(fromFile: string, spec: string): string {
   const raw = resolve(dirname(fromFile), spec)
   return relative(CORE_SRC, raw).replaceAll(sep, "/").replace(/\.ts$/, "")
 }
 
-/** Resolves a relative import to a concrete `.ts` file inside `core/src` for cycle tracing. */
 function resolveSrcFile(fromFile: string, spec: string): string | undefined {
   const raw = resolve(dirname(fromFile), spec)
   const target = existsSync(`${raw}.ts`) ? `${raw}.ts` : existsSync(join(raw, "index.ts")) ? join(raw, "index.ts") : undefined
@@ -176,6 +177,34 @@ test("core/src/engine uses an exhaustive allowlist and sub-package DAG with zero
     }
     return true
   })
+  expect(violations).toEqual([])
+})
+
+test("core/src/engine production modules name nothing that only the desktop window has", () => {
+  const named = new RegExp(`\\b(?:${DESKTOP_NAMES.join("|")})\\b`)
+  const violations: string[] = []
+  for (const file of walkTs(join(CORE_SRC, "engine"))) {
+    if (isTestFile(file)) continue
+    const relFile = relative(CORE_SRC, file).replaceAll(sep, "/")
+    readFileSync(file, "utf8")
+      .split("\n")
+      .forEach((line, index) => {
+        const name = named.exec(line)?.[0]
+        if (name) violations.push(`${relFile}:${index + 1} names ${name}`)
+      })
+  }
+  expect(violations).toEqual([])
+})
+
+test("only core/src/drivers/claude imports the Claude Agent SDK", () => {
+  const violations: string[] = []
+  for (const file of walkTs(CORE_SRC)) {
+    const relFile = relative(CORE_SRC, file).replaceAll(sep, "/")
+    if (inLayer(relFile, "drivers/claude")) continue
+    for (const spec of moduleImports(file)) {
+      if (spec === CLAUDE_SDK || spec.startsWith(`${CLAUDE_SDK}/`)) violations.push(`${relFile} -> ${spec}`)
+    }
+  }
   expect(violations).toEqual([])
 })
 

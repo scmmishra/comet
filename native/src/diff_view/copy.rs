@@ -1,15 +1,8 @@
-//! The side a diff's text selection copies: the code the pointer is over, held to the side a
-//! press started on while the pointer drags across to the other.
 use super::model::Side;
 
-/// The side a text selection copies: the side of the code the pointer is over, held to the one
-/// it started on while cells on both sides are entered at once (a press keeps its cell entered
-/// as the pointer drags across). Leaving cells doesn't change the side; entering a cell on the
-/// other side once every entered cell is there does.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum CopySide {
     Idle(Side),
-    /// The cells whose code the pointer is over now (never empty), and the side they copy.
     Hovering { cells: Vec<(Side, String)>, side: Side },
 }
 
@@ -23,8 +16,6 @@ impl CopySide {
             CopySide::Idle(side) | CopySide::Hovering { side, .. } => *side,
         }
     }
-    /// The pointer entered (`inside`) the text of the line on `side`, named `cell`; returns
-    /// whether that changed the side a selection copies.
     pub(super) fn step(&mut self, side: Side, cell: &str, inside: bool) -> bool {
         let was = self.side();
         let current = std::mem::replace(&mut *self, CopySide::Idle(side));

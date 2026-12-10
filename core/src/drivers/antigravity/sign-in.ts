@@ -9,47 +9,26 @@ import { whenAborted } from "../../platform/abort"
 import { removeSessionFiles } from "./session-files"
 import { signInLink } from "./sign-in-link"
 
-/** How long the user has to finish signing in, as in T3 Code. */
 const SIGN_IN_TIMEOUT_MS = 5 * 60_000
-/** What Google answers for an account whose plan does not include Antigravity. */
 const SUBSCRIPTION_REQUIRED = "SUBSCRIPTION_REQUIRED"
-/** What Google answers when the user does not approve the sign-in, as T3 Code matches it. */
 const DENIED = /access_denied|denied access|cancelled/i
-/** JSON-RPC's code for an internal error, which agy answers when it signed in but could not open a session. */
 const INTERNAL_ERROR = -32603
-/**
- * How long the sign-in waits for Google's link before it hints at the network, as in T3 Code. A sign-in
- * that already holds an account opens its session sooner.
- */
 const HINT_MS = 30_000
 const STILL_WAITING = "Still waiting for Google after 30 seconds. Check this Mac's network connection."
 const NO_MODELS = "Antigravity signed you in, but could not load your account's models. Start sign-in again."
 
 export interface SignInOptions {
-  /** How to connect. Its auth method is the Google sign-in. */
   readonly connect: ConnectOptions
-  /** The folder the sign-in's session opens in. */
   readonly cwd: string
-  /** Opens the Google sign-in link in the browser. */
   readonly open: (link: string) => void
-  /** The settings the signed-in session reported, such as the account's models. */
   readonly learn: (options: readonly ConfigOption[], opened: boolean) => void
-  /** The modes the signed-in session listed, by the agent's ids. */
   readonly learnModes: (modes: readonly string[]) => void
-  /** Says what the user may do while the sign-in still waits for Google. */
   readonly hint: (message: string) => void
-  /** Aborts when the user stops the sign-in. */
   readonly signal: AbortSignal
   readonly timeoutMs?: number
   readonly hintMs?: number
 }
 
-/**
- * Signs the user in to Antigravity with their Google account, on a process started for it. The agent
- * announces Google's link once it authenticates, and Comet opens the link after it checks it. The sign-in
- * is done once the agent opens a session, which also reads the account's models, modes and commands, and
- * each model's thinking levels. It stops when the user stops it or after a timeout. The process ends either way, and the files agy kept for the session go.
- */
 export async function signInWithGoogle(process: Process, options: SignInOptions) {
   let opened = false
   let sessionId: string | undefined
@@ -60,7 +39,6 @@ export async function signInWithGoogle(process: Process, options: SignInOptions)
       process,
       {
         update: ({ update }) => {
-          // An agent may report the settings a model change brings as an update, not in its answer.
           if (update.sessionUpdate === "config_option_update") options.learn(update.configOptions, false)
         },
         permission: async () => CANCELLED,
@@ -85,7 +63,6 @@ export async function signInWithGoogle(process: Process, options: SignInOptions)
     if (modes) options.learnModes(modes.map((mode) => mode.id))
     if (setup.sessionId) await learnThinkingLevels(connection, setup.sessionId, setup.configOptions ?? [], options.learn)
   })()
-  // After a timeout, closing the process fails the sign-in too, and nothing waits for it any more.
   signedIn.catch(() => undefined)
   const timedOut = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("Google sign-in timed out. Start sign-in again.")), options.timeoutMs ?? SIGN_IN_TIMEOUT_MS)
@@ -101,17 +78,11 @@ export async function signInWithGoogle(process: Process, options: SignInOptions)
     clearTimeout(timer)
     clearTimeout(hint)
     process.close()
-    // The sign-in's session is no thread, so nothing of it is kept.
     const session = sessionId
     if (session) await process.exited.then(() => removeSessionFiles(session)).catch(() => undefined)
   }
 }
 
-/**
- * Selects each model the session did not, then the one it did, as T3 Code does. Antigravity lists a model's
- * thinking levels only while it is selected, so the picker then has every model's levels. A model that
- * fails to select is skipped, since the sign-in itself is done.
- */
 async function learnThinkingLevels(connection: AcpConnection, sessionId: string, opened: readonly ConfigOption[], learn: SignInOptions["learn"]) {
   const model = modelOption(opened)
   const current = model?.currentValue

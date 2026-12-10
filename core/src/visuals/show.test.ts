@@ -5,7 +5,6 @@ import { SHOW, SHOW_TOOLS, shownVisual, visualItem } from "./show"
 test("offers every part of the catalog in the tool's schema and its description", () => {
   const part = (SHOW.inputSchema.properties as { parts: { items: { properties: Record<string, { enum?: string[] }> } } }).parts.items.properties
   expect(part.type!.enum).toEqual(Object.keys(CATALOG))
-  // Parts share one flat schema, so no two kinds may name a prop alike.
   const props = Object.values(CATALOG).flatMap((component) => Object.keys(component.props))
   expect(Object.keys(part)).toEqual(["type", ...props])
   expect(new Set(props).size).toBe(props.length)

@@ -1,10 +1,3 @@
-//! The composer's model button. Its popover has a rail of the agents Comet runs, the chosen agent's models
-//! beside it, and the model's effort on the right, with speed and the permission mode under them. The
-//! button shows the agent's mark and names the model that runs, so "Default" reads as "Opus 5.5".
-//!
-//! A tab can move to any agent between turns. The core hands a started thread to the new agent. While the
-//! thread's agent works, the other agents still show their models, with a button that opens a new tab on that agent.
-
 use crate::agents::{self, mark, state_label};
 use crate::icons;
 use crate::models::{self, effort_label, option_label, permission, permission_for, permission_modes};
@@ -16,25 +9,18 @@ use rune::{El, col, el, icon, row, text};
 use rune_kit::{ButtonVariant, Keybind, KeybindVariant, Kit, Menu, MenuItem, Placement, popover};
 use rune_theme_opencode::icons as ic;
 
-/// The popover's width, its agent rail and its effort column.
 const WIDTH: f32 = 580.0;
 const RAIL_WIDTH: f32 = 52.0;
 const EFFORT_WIDTH: f32 = 168.0;
-/// Short enough to open above the composer of a new tab, which sits mid-window. Longer lists scroll.
 const HEIGHT: f32 = 340.0;
 const ROW_HEIGHT: f32 = 36.0;
-/// A rail button and the mark inside it.
 const RAIL_BUTTON: f32 = 36.0;
 const RAIL_MARK: f32 = 18.0;
-/// How faint an agent that is not ready draws.
 const NOT_READY: f32 = 0.45;
 
-/// Whether the picker is open, the agent whose models it shows, whether older models show, and whether
-/// its permission menu is open.
 #[derive(Default)]
 pub struct Picker {
     open: bool,
-    /// The agent on show in the rail. None shows the tab's own.
     viewing: Option<String>,
     show_older: bool,
     modes_open: bool,
@@ -45,14 +31,10 @@ impl Comet {
         self.account.model(&tab.agent, &tab.model)
     }
 
-    /// The agent whose models the picker shows for a tab.
     fn viewed_agent<'a>(&'a self, tab: &'a TabInfo) -> &'a str {
         self.picker.viewing.as_deref().unwrap_or(&tab.agent)
     }
 
-    /// Puts a tab on a model. A model of another agent moves the tab to that agent first, and the core hands a
-    /// started thread to it. A handoff waits for no turn, so a tab whose agent works stays on it. What the new
-    /// model does not take falls back: its default effort, standard speed, Supervised.
     fn pick_model(&mut self, tab: &str, agent: &str, value: &str) {
         let Some(option) = self.account.model(agent, value).cloned() else { return };
         let moving = self.tab_agent(tab) != agent;
@@ -68,12 +50,10 @@ impl Comet {
         self.edit(|w| w.change_tab(tab, |t| *t = info));
     }
 
-    /// Whether ⌘1 to ⌘9 pick models, not tabs: while the picker is open.
     pub fn digits_pick_models(&self) -> bool {
         self.picker.open
     }
 
-    /// ⌘1 to ⌘9, the tab shortcuts, pick one of the models on show while the picker is open. Whether the picker took the shortcut.
     pub fn pick_model_by_number(&mut self, index: usize) -> bool {
         if !self.digits_pick_models() {
             return false;
@@ -85,7 +65,6 @@ impl Comet {
         true
     }
 
-    /// Opens a tab beside the active one, in its project, on another agent.
     fn new_tab_on(&mut self, agent: &str) {
         if let Some(project) = self.workspace.active_tab().map(|t| t.project.clone()) {
             let tab = self.on_agent(self.new_tab(project), agent);
@@ -94,7 +73,6 @@ impl Comet {
         self.picker = Picker::default();
     }
 
-    /// Shows an agent's models in the open picker, as its mark in the rail does.
     pub fn view_agent(&mut self, agent: &str) {
         self.picker.viewing = Some(agent.to_owned());
         self.picker.show_older = false;
@@ -102,7 +80,6 @@ impl Comet {
 
     pub fn toggle_picker(&mut self) {
         let opening = !self.picker.open;
-        // An older model shows only in the full list, so a tab on one opens the list that way.
         let older = self.workspace.active_tab().and_then(|t| self.model_option(t)).is_some_and(|o| o.older);
         self.picker = Picker { open: opening, viewing: None, show_older: opening && older, modes_open: false };
     }
@@ -130,7 +107,6 @@ pub fn model_picker(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> E
         .child(agent_mark(&tab.agent, tab.fast == Some(true), k))
         .child(text(name).font(crate::theme::text(13.0)).color(k.c.text_base))
         .children(effort.map(|e| faint(effort_label(&e).to_owned())))
-        // Supervised is the plain case. Any other mode shows, so a thread never runs looser than you think.
         .children((tab.permission_mode != "default").then(|| row().gap(8.0).child(faint("·".into())).child(faint(permission(&tab.permission_mode).0.to_owned()))))
         .child(icon(&ic::CHEVRON_DOWN, crate::icons::SIZE).color(k.c.text_faint));
     if !s.picker.open {
@@ -146,7 +122,6 @@ pub fn model_picker(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> E
     trigger
 }
 
-/// An agent's mark, with a bolt in fast mode.
 fn agent_mark(agent: &str, fast: bool, k: &Kit) -> El {
     let bolt = fast.then(|| icon(&icons::BOLT_FILLED, 13.0).color(theme::fast(k.dark)).absolute(10.0, 5.0));
     el().size(16.0, 16.0).child(mark(agent, 16.0, k)).children(bolt)
@@ -154,11 +129,9 @@ fn agent_mark(agent: &str, fast: bool, k: &Kit) -> El {
 
 fn popover_body(s: &Comet, tab: &TabInfo, selected: Option<&ModelOption>, k: &Kit, layer: &mut Vec<El>) -> El {
     let viewed = s.viewed_agent(tab);
-    // The effort belongs to the tab's model, so it shows only beside the tab's own agent.
     let own = viewed == tab.agent;
     let columns = row().w_full().grow(1.0).min_h(0.0).child(rail(s, tab, viewed, k)).child(model_column(s, tab, viewed, k)).child(effort_column(tab, selected.filter(|_| own), own, k));
 
-    // Fast mode is only offered on a model that has it.
     let speed = selected.filter(|o| o.fast).map(|_| {
         let id = tab.id.clone();
         crate::ui::segmented(
@@ -184,8 +157,6 @@ fn popover_body(s: &Comet, tab: &TabInfo, selected: Option<&ModelOption>, k: &Ki
     col().w(WIDTH).h(HEIGHT).child(columns).child(footer)
 }
 
-/// The agents, one mark each. The agent on show is raised, and one that is not ready draws faint with a
-/// dot, so its state reads before it is picked.
 fn rail(s: &Comet, tab: &TabInfo, viewed: &str, k: &Kit) -> El {
     let button = |id: &str, name: &str, state: AgentState| {
         let on = id == viewed;
@@ -208,7 +179,6 @@ fn rail(s: &Comet, tab: &TabInfo, viewed: &str, k: &Kit) -> El {
             .child(mark(id, RAIL_MARK, k).opacity(if ready || on { 1.0 } else { NOT_READY }))
             .children(dot)
     };
-    // Before the core has sent the agents, the tab's own stands in, so the rail is never empty.
     let buttons: Vec<El> = if s.account.agents.is_empty() {
         vec![button(&tab.agent, agents::fallback_name(&tab.agent), AgentState::Checking)]
     } else {
@@ -248,7 +218,6 @@ fn heading(k: &Kit, words: String, aside: Option<String>) -> El {
     row().w_full().h(36.0).items_center().px(14.0).pt(6.0).gap(8.0).child(faint(words).grow(1.0)).children(aside.map(|a| faint(a).truncate()))
 }
 
-/// The models of the agent on show, or what stands between Comet and them.
 fn model_column(s: &Comet, tab: &TabInfo, viewed: &str, k: &Kit) -> El {
     let agent = s.account.agent(viewed);
     let name = s.agent_name(viewed).to_owned();
@@ -262,7 +231,6 @@ fn model_column(s: &Comet, tab: &TabInfo, viewed: &str, k: &Kit) -> El {
 }
 
 fn model_list(s: &Comet, tab: &TabInfo, agent: &AgentInfo, k: &Kit) -> El {
-    // A handoff waits for no turn, so another agent's models wait while the thread's agent works.
     let locked = agent.id != tab.agent && s.threads.get(&tab.id).is_some_and(|t| t.busy);
     let recent: Vec<&ModelOption> = agent.models.iter().filter(|o| !o.older).collect();
     let shown: Vec<&ModelOption> = if s.picker.show_older { agent.models.iter().collect() } else { recent.clone() };
@@ -283,7 +251,7 @@ fn model_list(s: &Comet, tab: &TabInfo, agent: &AgentInfo, k: &Kit) -> El {
             .role("button")
             .disabled(locked)
             .child(text(option.label.clone()).font(crate::theme::text(13.0)).color(ink))
-            .child(text(option.runs.as_ref().map_or_else(|| option.description.clone(), |runs| format!("{runs} · {}", option.description))).font(crate::theme::text(12.0)).color(k.c.text_faint).truncate().grow(1.0))
+            .child(text(subtitle(option)).font(crate::theme::text(12.0)).color(k.c.text_faint).truncate().grow(1.0))
             .children(picked.then(check))
             .children(shortcut.map(|n| Keybind::new(&["⌘", n.as_str()]).variant(KeybindVariant::Ghost).build(k)));
         if locked { line } else { line.hover(k.c.hover).on_press(move |s: &mut Comet| s.pick_model(&id, &on, &value)) }
@@ -301,7 +269,14 @@ fn model_list(s: &Comet, tab: &TabInfo, agent: &AgentInfo, k: &Kit) -> El {
         .child(col().w_full().shrink().min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: false }).child(list))
 }
 
-/// Says why another agent's models cannot be picked while the thread's agent works, and opens a new tab on that agent.
+pub fn subtitle(option: &ModelOption) -> String {
+    match (&option.runs, option.description.is_empty()) {
+        (Some(runs), true) => runs.clone(),
+        (Some(runs), false) => format!("{runs} · {}", option.description),
+        (None, _) => option.description.clone(),
+    }
+}
+
 fn other_agent_notice(s: &Comet, tab: &TabInfo, agent: &AgentInfo, k: &Kit) -> El {
     let on = agent.id.clone();
     let words = format!("{} is working on this thread. Stop it to hand the thread to {}.", s.agent_name(&tab.agent), agent.name);
@@ -321,7 +296,6 @@ fn other_agent_notice(s: &Comet, tab: &TabInfo, agent: &AgentInfo, k: &Kit) -> E
         )
 }
 
-/// An agent with no models to show yet: where it stands, what to do, and the button that does it.
 fn not_ready(agent: &AgentInfo, k: &Kit) -> El {
     let actions = agents::setup_actions(agent, format!("Install {}", agent.name), k);
     col()
@@ -336,7 +310,6 @@ fn not_ready(agent: &AgentInfo, k: &Kit) -> El {
         .children((!actions.is_empty()).then(|| row().gap(8.0).children(actions)))
 }
 
-/// The effort levels of the tab's model. Another agent's models have none to set until one is picked.
 fn effort_column(tab: &TabInfo, selected: Option<&ModelOption>, own: bool, k: &Kit) -> El {
     let note = |words: &str| col().px(14.0).py(8.0).child(text(words.to_owned()).font(crate::theme::text(12.0).lh(18.0)).color(k.c.text_faint).wrap());
     let check = || icon(&ic::CHECK, 15.0).color(k.c.text_base);
@@ -375,7 +348,6 @@ fn effort_column(tab: &TabInfo, selected: Option<&ModelOption>, own: bool, k: &K
         .child(col().w_full().shrink().min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: false }).child(efforts))
 }
 
-/// The permission mode: a menu that opens above its button, over the model list.
 fn permission_menu(s: &Comet, tab: &TabInfo, selected: Option<&ModelOption>, k: &Kit, layer: &mut Vec<El>) -> El {
     let (label, _, mark) = permission(&tab.permission_mode);
     let trigger = row()
@@ -409,7 +381,6 @@ mod tests {
     use crate::protocol::CoreMessage;
     use crate::shell::Comet;
 
-    /// A window with one Claude tab, and Claude and Codex both ready. Codex's defaults name a model and an effort.
     fn comet() -> Comet {
         let mut s = Comet::default();
         let model = |value: &str, older: bool| serde_json::json!({ "value": value, "label": value, "description": "", "efforts": ["low", "high"], "fast": value == "default", "permissionModes": ["default", "acceptEdits", "bypassPermissions"], "older": older });
@@ -443,7 +414,6 @@ mod tests {
         assert!(!s.pick_model_by_number(1), "a closed picker leaves ⌘2 to the tabs");
         s.toggle_picker();
         assert!(s.pick_model_by_number(1));
-        // The second model on show: the older one waits behind "Show older models".
         assert_eq!(s.workspace.active_tab().unwrap().model, "sonnet");
         assert!(!s.pick_model_by_number(5), "past the models, the tabs take it");
     }
@@ -456,7 +426,6 @@ mod tests {
         assert!(s.pick_model_by_number(1));
         let tab = s.workspace.active_tab().unwrap();
         assert_eq!((tab.agent.as_str(), tab.model.as_str()), ("codex", "gpt-6-astra"));
-        // The tab takes Codex's default effort and mode, and loses the speed its Claude model had.
         assert_eq!((tab.effort.as_deref(), tab.fast, tab.permission_mode.as_str()), (Some("high"), None, "acceptEdits"));
     }
 
@@ -486,5 +455,17 @@ mod tests {
         let tab = s.workspace.active_tab().unwrap();
         assert_eq!((tab.id != "t", tab.agent.as_str(), tab.model.as_str(), tab.project.as_str()), (true, "codex", "gpt-6-astra", "/code/web"));
         assert!(!s.picker.open);
+    }
+
+    #[test]
+    fn subtitle_omits_separator_when_description_is_empty() {
+        let make = |runs: Option<&str>, desc: &str| {
+            serde_json::from_value::<crate::protocol::ModelOption>(serde_json::json!({
+                "value": "default", "label": "Default", "description": desc, "runs": runs, "efforts": [], "fast": false, "permissionModes": []
+            })).unwrap()
+        };
+        assert_eq!(super::subtitle(&make(Some("Gemini 4"), "")), "Gemini 4");
+        assert_eq!(super::subtitle(&make(Some("GPT-6"), "General coding")), "GPT-6 · General coding");
+        assert_eq!(super::subtitle(&make(None, "Fast model")), "Fast model");
     }
 }

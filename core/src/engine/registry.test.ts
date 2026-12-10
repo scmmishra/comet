@@ -50,7 +50,6 @@ test("sends every agent as unread, reads each once on the first ask, and broadca
   agents.send((message) => {
     replies.push(message)
     if (message.type === "agents") {
-      // Seed view before broadcasts inspect returns.
       expect(message.agents.map((agent) => [agent.id, agent.state, agent.features])).toEqual([
         ["claude", "checking", []],
         ["codex", "checking", ["steer"]],
@@ -112,7 +111,6 @@ test("stops a sign-in the user cancels, reports no error, and reads the agent ag
   const signingIn = agents.run("codex", "signIn")
   await until(() => started)
   expect(findRow("codex")).toMatchObject({ state: "signing-in", signInLink: "https://auth.openai.com/x" })
-  // A second ask while one runs does nothing.
   await agents.run("codex", "signIn")
   agents.cancel("codex")
   await signingIn

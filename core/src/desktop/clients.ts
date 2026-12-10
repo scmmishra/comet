@@ -2,10 +2,6 @@ import type { CoreMessage } from "@comet/protocol"
 import { Clients, wireJson, type Socket } from "../platform/clients"
 import { ThreadRows } from "./thread-rows"
 
-/**
- * Desktop client wrapper adding per-socket `ThreadRows` state on top of the UI-agnostic `Clients` transport.
- * Each client keeps its own laid-out rows so a unicast transcript never mutates another client's row diff state.
- */
 export class DesktopClients {
   private readonly rows = new Map<Socket, ThreadRows>()
   private readonly inner: Clients
@@ -43,7 +39,6 @@ export class DesktopClients {
     return this.inner.replyTo(socket)
   }
 
-  /** Forgets a closed tab's thread rows across connected desktop clients. */
   forget(tabId: string) {
     for (const rows of this.rows.values()) rows.forget(tabId)
   }

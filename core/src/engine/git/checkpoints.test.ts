@@ -22,7 +22,6 @@ test("reports what changed since a snapshot, new and deleted files included", as
 
 test("reports a renamed file under its new path, and the next file its own counts", async () => {
   const repo = gitRepo({ "src/old-name.ts": "export const a = 1\n".repeat(20), "z.txt": "one\n" })
-  // A user who turned rename detection off still sees a move as one change.
   repo.git("config", "diff.renames", "false")
   const base = (await snapshot(repo.dir))?.tree
   repo.git("mv", "src/old-name.ts", "src/new-name.ts")
@@ -100,7 +99,6 @@ test("a repo with no commits compares its files with none", async () => {
 test("a bare repo and a repo's .git folder have no working tree, so no changes", async () => {
   const bare = tempFolder("bare")
   Bun.spawnSync(["git", "init", "-q", "--bare", bare])
-  // Git finds a .git folder's repo and its last commit, but no working tree to snapshot.
   for (const dir of [bare, join(gitRepo({ "a.txt": "one\n" }).dir, ".git")]) {
     expect(await snapshot(dir)).toBeUndefined()
     expect(await changesSince(dir, headTree)).toEqual([])
@@ -108,7 +106,6 @@ test("a bare repo and a repo's .git folder have no working tree, so no changes",
   }
 })
 
-/** Commits everything with a commit time an hour ago, as work done before a turn started. */
 function commitEarlier(dir: string, message: string) {
   const env = { ...process.env, GIT_COMMITTER_DATE: `@${Math.floor(Date.now() / 1000) - 3600}` }
   Bun.spawnSync(["git", "add", "-A"], { cwd: dir })
@@ -153,7 +150,6 @@ test("leaves out a branch's earlier work when the turn switches off it to a new 
   commitEarlier(dir, "pulled")
   git("checkout", "-q", "export")
   const from = (await capture(dir))!
-  // "Switch to main, pull, and start a new branch."
   git("checkout", "-q", "main")
   git("checkout", "-q", "-b", "new")
   expect(await checkpointChanges(dir, from, (await capture(dir))!)).toEqual([])
@@ -173,7 +169,6 @@ test("leaves out a branch merged in cleanly during the turn", async () => {
 })
 
 test("sees a same-size edit made in the second the user's index was written", async () => {
-  // Each round commits, which writes the index, then at once makes an edit of the same size.
   for (let round = 0; round < 5; round++) {
     const { dir, write } = gitRepo({ "a.ts": "one\n" })
     const base = (await snapshot(dir))?.tree
@@ -212,7 +207,6 @@ test("keeps checkpoints from git gc under this Comet's refs, and lets go of thos
 
   await releaseCheckpoints([{ project: dir, commits: [kept] }])
   expect(git("for-each-ref", "--format=%(refname)", "refs/comet/")).toBe([`refs/comet/dev/checkpoints/${dropped}`, `refs/comet/main/checkpoints/${kept}`].join("\n"))
-  // The user's branches and log are untouched.
   expect(git("branch", "--format=%(refname:short)")).toBe("main")
   expect(git("log", "--format=%s")).toBe("init")
 })
@@ -233,7 +227,6 @@ test("reads the same patch whatever the user's diff settings", async () => {
   repo.write("a.ts", "one\n\n3\n")
   const [change] = await changesSince(repo.dir, async () => base)
   expect(change).toMatchObject({ path: "a.ts", additions: 1, deletions: 1 })
-  // A blank context line stays a single space, so the patch still parses.
   expect(change!.patch).toContain("\n one\n \n-three\n+3")
 })
 
@@ -346,7 +339,6 @@ test("sees edits to files the user marked assume-unchanged or skip-worktree, and
   repo.write("skipped.txt", "two\n")
   rmSync(join(repo.dir, "sparse.txt"))
   expect(paths(await changesSince(repo.dir, async () => base))).toEqual(["assumed.txt", "skipped.txt"])
-  // The user's own index keeps its bits.
   expect(repo.git("ls-files", "-v")).toBe("h assumed.txt\nS skipped.txt\nS sparse.txt")
 })
 
@@ -377,7 +369,6 @@ test("keeps every file of a turn that made a repo's first commit", async () => {
 
 test("keeps a file a long turn committed, from any moment after the turn started", async () => {
   const { dir, git, write } = gitRepo({ "a.ts": "one\n" })
-  // The turn started an hour ago, and committed half an hour later.
   const started = Math.floor(Date.now() / 1000) - 3600
   process.env.GIT_COMMITTER_DATE = `@${started}`
   let from: string
@@ -421,7 +412,6 @@ test("a capture outside a repo gives none, and one that Git fails in a repo says
   expect(await capture(tempFolder("plain"))).toBeUndefined()
   const repo = gitRepo({ "a.txt": "one\n" })
   writeFileSync(join(repo.dir, "b.txt"), "new\n")
-  // Git cannot write the new file's object into a store it may not write to.
   const objects = join(repo.dir, ".git", "objects")
   chmodSync(objects, 0o555)
   try {
@@ -448,7 +438,6 @@ test("a capture in a repo with no commits has no parent, and one from a subfolde
   expect(repo.git("ls-tree", "-r", "--name-only", inApp)).toBe("app/a.ts\napp/new.ts\nother.ts")
 })
 
-/** Makes a repo in `dir` with no commit, which Git cannot add to another repo. */
 const emptyRepo = (dir: string) => Bun.spawnSync(["git", "init", "-q", dir])
 
 test("records a CRLF file that core.safecrlf refuses", async () => {
@@ -486,12 +475,10 @@ test("a file that could not be read in one of two checkpoints is in no list of w
   emptyRepo(join(dir, "became-repo"))
   rmSync(join(dir, "became-repo", "a.txt"))
   write("other.txt", "edited\n")
-  // A new file with the same text would read as the unreadable one, renamed.
   write("copy.txt", "new\n")
   const during = (await capture(dir))!
   expect(paths(await checkpointChanges(dir, before, during))).toEqual(["copy.txt", "other.txt"])
   expect(paths(await changesSince(dir, async () => `${before}^{tree}`))).toEqual(["copy.txt", "other.txt"])
-  // The list is the same once HEAD has moved.
   git("add", "other.txt")
   git("commit", "-qm", "other")
   expect(paths(await checkpointChanges(dir, before, (await capture(dir))!))).toEqual(["copy.txt", "other.txt"])
@@ -539,7 +526,6 @@ test("lists a checkout's uncommitted files, the repos Git does not track in it, 
   write("a.ts", "two\n")
   write("new/b.ts", "new\n")
   write("debug.log", "ignored\n")
-  // An ignored folder is listed as a folder, but is no repo.
   write("build/out.js", "ignored\n")
   emptyRepo(join(dir, "nested"))
   write("nested/c.ts", "in the nested repo\n")
@@ -551,7 +537,6 @@ test("sees edits to a skip-worktree file in a worktree, and keeps its sparse che
   const { git } = gitRepo({ "skipped.txt": "one\n", "sparse.txt": "one\n" })
   const worktree = join(tempFolder("worktree"), "tree")
   git("worktree", "add", "-q", "-b", "side", worktree)
-  // A worktree's index lives under the main repo's folder, where Git names it by its full path.
   Bun.spawnSync(["git", "update-index", "--skip-worktree", "skipped.txt", "sparse.txt"], { cwd: worktree })
   writeFileSync(join(worktree, "skipped.txt"), "two\n")
   rmSync(join(worktree, "sparse.txt"))
@@ -560,7 +545,6 @@ test("sees edits to a skip-worktree file in a worktree, and keeps its sparse che
 
 test("sees a same-size edit that keeps the time the user's index has for the file", async () => {
   const { dir, git, write } = gitRepo({ "a.ts": "one\n" })
-  // With trustctime off, Git takes a file whose size and time match the index's as unchanged, unless the index is no older.
   git("config", "core.trustctime", "false")
   const at = new Date((Math.floor(Date.now() / 1000) - 100) * 1000)
   utimesSync(join(dir, "a.ts"), at, at)
@@ -573,14 +557,12 @@ test("sees a same-size edit that keeps the time the user's index has for the fil
 
 test("a file Git cannot read, in a folder whose name holds a newline, leaves out no other folder", async () => {
   const { dir, write } = gitRepo({ "b/a.ts": "one\n" })
-  // Git's error for "x\nb/secret.txt" puts "b/secret.txt" on a line of its own, as if it named the folder b.
   for (const folder of ["x\nb", "x\nc"]) {
     write(`${folder}/secret.txt`, "secret\n")
     chmodSync(join(dir, folder, "secret.txt"), 0)
   }
   const from = (await capture(dir))!
   write("b/a.ts", "two\n")
-  // The folder c is made only after the first checkpoint.
   write("c/new.ts", "new\n")
   expect(paths(await checkpointChanges(dir, from, (await capture(dir))!))).toEqual(["b/a.ts", "c/new.ts"])
   expect(paths(await changesSince(dir, headTree))).toEqual(["b/a.ts", "c/new.ts"])
@@ -612,7 +594,6 @@ test("restoreCheckpoint restores tracked and pre-existing untracked files, remov
   write("debug.log", "ignored\n")
   const checkpoint = (await capture(dir))!
 
-  // Simulate a turn modifying tracked files, deleting a file, editing a pre-existing untracked file, adding new files (including staged), and removing/re-adding .gitignore.
   write("tracked.txt", "v1\n")
   rmSync(join(dir, "deleted.txt"))
   write("preexisting.txt", "after\n")
@@ -629,13 +610,11 @@ test("restoreCheckpoint restores tracked and pre-existing untracked files, remov
   expect(readFileSync(join(dir, "debug.log"), "utf8")).toBe("still ignored\n")
   expect(existsSync(join(dir, "created"))).toBe(false)
   expect(existsSync(join(dir, "staged-new.txt"))).toBe(false)
-  // User's staging area stays clean at HEAD.
   expect(git("diff", "--cached", "--name-only")).toBe("")
   expect(git("status", "--porcelain")).toBe("?? preexisting.txt")
 })
 
 test("restoreCheckpoint leaves unreadable paths and nested repos untouched, and handles unborn repos, case-only renames, and monorepo subfolders", async () => {
-  // Unreadable file + nested repo + monorepo subfolder isolation
   const { dir, git, write } = gitRepo({ "app/a.txt": "one\n", "other/b.txt": "other-v0\n" })
   write("app/secret.txt", "secret\n")
   chmodSync(join(dir, "app", "secret.txt"), 0)
@@ -658,7 +637,6 @@ test("restoreCheckpoint leaves unreadable paths and nested repos untouched, and 
     chmodSync(join(dir, "app", "secret.txt"), 0o644)
   }
 
-  // Case-only rename on case-insensitive volumes
   write("app/CaseFile.txt", "case-v0\n")
   git("add", "app/CaseFile.txt")
   git("commit", "-q", "-m", "casefile")
@@ -668,7 +646,6 @@ test("restoreCheckpoint leaves unreadable paths and nested repos untouched, and 
   expect(existsSync(join(dir, "app", "CaseFile.txt"))).toBe(true)
   expect(readFileSync(join(dir, "app", "CaseFile.txt"), "utf8")).toBe("case-v0\n")
 
-  // Unborn repo (no HEAD commit yet), starting empty then creating + staging files
   const unborn = tempFolder("unborn-restore")
   Bun.spawnSync(["git", "init", "-q", unborn])
   const emptyCheckpoint = (await capture(unborn))!
@@ -678,7 +655,6 @@ test("restoreCheckpoint leaves unreadable paths and nested repos untouched, and 
   expect(existsSync(join(unborn, "late.txt"))).toBe(false)
   expect(Bun.spawnSync(["git", "ls-files", "--cached"], { cwd: unborn }).stdout.toString().trim()).toBe("")
 
-  // Restoring away a subfolder's only file keeps the working directory alive
   mkdirSync(join(unborn, "sub"), { recursive: true })
   const sub = join(unborn, "sub")
   const subEmpty = (await capture(sub))!
@@ -688,7 +664,6 @@ test("restoreCheckpoint leaves unreadable paths and nested repos untouched, and 
   expect(existsSync(sub)).toBe(true)
   expect(existsSync(join(sub, "only.txt"))).toBe(false)
 
-  // Errors outside Git repo or for missing commit
   await expect(restoreCheckpoint(tempFolder("plain-restore"), emptyCheckpoint)).rejects.toThrow("inside a Git repository")
   await expect(restoreCheckpoint(dir, "0".repeat(40))).rejects.toThrow("could not find the Git checkpoint")
 })
@@ -697,7 +672,6 @@ test("captureRestoreBackup saves tracked edits and untracked files, survives rel
   const repo = gitRepo({ "tracked.txt": "base\n" })
   const initial = (await capture(repo.dir))!
 
-  // Capture 3 backups with hand edits + untracked files, capped at 2 retained backups.
   repo.write("tracked.txt", "edit-1\n")
   const b1 = (await captureRestoreBackup(repo.dir, 2))!
   repo.write("tracked.txt", "edit-2\n")
@@ -706,19 +680,16 @@ test("captureRestoreBackup saves tracked edits and untracked files, survives rel
   repo.write("untracked-notes.md", "keep me recoverable\n")
   const b3 = (await captureRestoreBackup(repo.dir, 2))!
 
-  // Pruning kept only the 2 newest backups (b2, b3).
   const listed = await listRestoreBackups(repo.dir)
   expect(listed.map((entry) => entry.commit)).toEqual([b2, b3])
   expect(listed.some((entry) => entry.commit === b1)).toBe(false)
 
-  // Resetting working tree and running releaseCheckpoints must NOT prune restore backups.
   await restoreCheckpoint(repo.dir, initial)
   await releaseCheckpoints([])
   expect(readFileSync(join(repo.dir, "tracked.txt"), "utf8")).toBe("base\n")
   expect(existsSync(join(repo.dir, "untracked-notes.md"))).toBe(false)
   expect((await listRestoreBackups(repo.dir)).map((entry) => entry.commit)).toEqual([b2, b3])
 
-  // Restoring from the backup recovers both hand edits and untracked files verbatim.
   await restoreCheckpoint(repo.dir, b3)
   expect(readFileSync(join(repo.dir, "tracked.txt"), "utf8")).toBe("hand-edit-before-restore\n")
   expect(readFileSync(join(repo.dir, "untracked-notes.md"), "utf8")).toBe("keep me recoverable\n")
@@ -745,7 +716,6 @@ test("restoreFromBackup restores the newest backup by default, or the one a pref
 
 test("capture takes a fresh snapshot even while an earlier read-only snapshot is still in flight", async () => {
   const repo = gitRepo({ "tracked.txt": "v0\n" })
-  // Seed enough files that an in-flight read-only snapshot overlaps with a subsequent write + capture.
   for (let i = 0; i < 40; i++) repo.write(`f${i}.txt`, `initial-${i}\n`)
   const readonlySnap = snapshot(repo.dir)
   repo.write("tracked.txt", "after-readonly-started\n")

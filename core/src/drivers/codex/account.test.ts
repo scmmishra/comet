@@ -24,7 +24,6 @@ test("opens ChatGPT's sign-in page, and ends once Codex says this sign-in worked
   await until(() => opened.length === 1)
   expect(codex.sent("account/login/start")).toEqual([{ type: "chatgpt" }])
   expect(opened).toEqual([PAGE])
-  // Another sign-in's end is not this one's.
   codex.notify("account/login/completed", { loginId: "login-0", success: true })
   await Bun.sleep(5)
   expect(done).toBe(false)

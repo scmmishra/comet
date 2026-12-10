@@ -12,18 +12,6 @@ const SKIP_DIRS = new Set([".git", "node_modules"])
 const PROJECT_GROUP = "Project"
 const USER_GROUP = "User"
 
-/** Control slash commands that harnesses still execute natively inside a session. */
-const BUILTIN_COMMANDS: Partial<Record<AgentId, readonly Skill[]>> = {
-  claude: [
-    { name: "compact", description: "Compact the conversation context", builtin: true, ownProject: false, group: "Claude Code" },
-    { name: "rename", description: "Rename this conversation", argumentHint: "<name>", builtin: true, ownProject: false, group: "Claude Code" },
-  ],
-  antigravity: [
-    { name: "compact", description: "Compact the conversation context", builtin: true, ownProject: false, group: "Antigravity" },
-  ],
-  codex: [],
-}
-
 export interface LoadedSkill {
   readonly skill: Skill
   readonly body: string
@@ -31,9 +19,7 @@ export interface LoadedSkill {
 }
 
 export interface SkillsRegistryOptions {
-  /** Whether to scan `~/.agents/skills`, `~/.claude/skills`, and `~/.gemini/skills`. Defaults to true outside `COMET_HOME` test sandboxes. */
   readonly discoverLegacy?: boolean
-  /** Additional user-scope skill directories (useful for tests or custom user locations). */
   readonly extraUserDirs?: readonly string[]
   readonly cacheTtlMs?: number
 }
@@ -43,10 +29,6 @@ interface CacheEntry {
   readonly loaded: readonly LoadedSkill[]
 }
 
-/**
- * Discovers `SKILL.md` files once across Comet, project, and legacy agent skill directories,
- * caches parsed metadata in memory, and serves all agents from one registry.
- */
 export class SkillsRegistry {
   private readonly discoverLegacy: boolean
   private readonly extraUserDirs: readonly string[]
@@ -65,22 +47,20 @@ export class SkillsRegistry {
     this.watchUserSkills()
   }
 
-  /** Lists all skills visible in `dir`, ordered Project first, then User, alphabetical by name. */
   async list(dir: string): Promise<Skill[]> {
     const loaded = await this.loadAll(dir)
     return loaded.map((entry) => entry.skill)
   }
 
-  /**
-   * Scans `dir` once and maps the unified skills list across each requested agent,
-   * prepending static harness control builtins where the harness handles them on `/`.
-   */
-  async listByAgent(dir: string, agents: readonly AgentId[]): Promise<Partial<Record<AgentId, Skill[]>>> {
+  async listByAgent(
+    dir: string,
+    agents: readonly AgentId[],
+    builtins: Readonly<Partial<Record<AgentId, readonly Skill[]>>> = {},
+  ): Promise<Partial<Record<AgentId, Skill[]>>> {
     const skills = await this.list(dir)
-    return Object.fromEntries(agents.map((agent) => [agent, [...(BUILTIN_COMMANDS[agent] ?? []), ...skills]]))
+    return Object.fromEntries(agents.map((agent) => [agent, [...(builtins[agent] ?? []), ...skills]]))
   }
 
-  /** Finds a skill by exact name first, then case-insensitive fallback. */
   async find(dir: string, name: string): Promise<LoadedSkill | undefined> {
     const needle = name.trim()
     if (!needle) return undefined
@@ -91,7 +71,6 @@ export class SkillsRegistry {
     return loaded.find((entry) => entry.skill.name.toLowerCase() === lower)
   }
 
-  /** Compact `<available_skills>` index for session instructions; empty string when none exist. */
   async catalog(dir: string): Promise<string> {
     const skills = await this.list(dir)
     const formatted = formatCatalog(skills)
@@ -99,7 +78,6 @@ export class SkillsRegistry {
     return formatted
   }
 
-  /** Last computed `<available_skills>` catalog for `dir`, read synchronously. */
   cachedCatalog(dir: string): string {
     return this.catalogs.get(dir) ?? ""
   }
@@ -123,7 +101,6 @@ export class SkillsRegistry {
     try {
       this.watcher?.close()
     } catch {
-      // Watcher may already be closed.
     }
     this.watcher = undefined
   }
@@ -207,13 +184,11 @@ export class SkillsRegistry {
         try {
           watcher.close()
         } catch {
-          // Ignore close errors after watcher failure.
         }
         if (this.watcher === watcher) this.watcher = undefined
       })
       this.watcher = watcher
     } catch {
-      // Missing/unwatchable dir falls back cleanly to TTL caching.
     }
   }
 }
@@ -225,7 +200,6 @@ export interface ParsedSkill {
   readonly body: string
 }
 
-/** Parses an optional YAML frontmatter block and Markdown body from a `SKILL.md` file. */
 export function parseSkillFile(raw: string, fallbackName: string): ParsedSkill {
   const clean = raw.startsWith("\uFEFF") ? raw.slice(1) : raw
   const openMatch = /^---\r?\n/.exec(clean)
@@ -235,7 +209,6 @@ export function parseSkillFile(raw: string, fallbackName: string): ParsedSkill {
 
   const afterOpen = clean.slice(openMatch[0].length)
   const closeMatch = /\r?\n---(?:\r?\n|$)/.exec(afterOpen)
-  // Handle an empty frontmatter block (`---\n---`).
   const emptyClose = afterOpen.startsWith("---") && (afterOpen.length === 3 || afterOpen[3] === "\n" || afterOpen[3] === "\r")
   if (!closeMatch && !emptyClose) {
     return { name: fallbackName, description: "", body: clean.trim() }

@@ -23,7 +23,6 @@ test("reads the signed-in account, and none when Claude Code is not signed in", 
   expect(claudeAccount({ apiKeySource: "ANTHROPIC_API_KEY" })).toEqual({ method: "an API key from ANTHROPIC_API_KEY" })
   expect(claudeAccount({ tokenSource: "none", apiKeySource: "ANTHROPIC_API_KEY", apiProvider: "firstParty" })).toEqual({ method: "an API key from ANTHROPIC_API_KEY" })
   expect(claudeAccount({ apiProvider: "bedrock" })).toEqual({ method: "bedrock" })
-  // A signed-out Claude Code reports "none" for both sources.
   expect(claudeAccount({ tokenSource: "none", apiKeySource: "none", apiProvider: "firstParty" })).toBeUndefined()
   expect(claudeAccount({ tokenSource: "none", apiKeySource: "none" })).toBeUndefined()
 })
@@ -38,7 +37,6 @@ test("reads each effort model's default effort, and skips a model whose reading 
   const set: (string | undefined)[] = []
   const efforts: Record<string, string | null> = { default: "high", "claude-opus-4-8": null }
   let current: string | undefined
-  // A fake of the probe's query: it reads the effort of the model it was last switched to.
   const running = {
     setModel: async (model?: string) => {
       set.push(model)
@@ -56,7 +54,6 @@ test("reads each effort model's default effort, and skips a model whose reading 
     { value: "claude-opus-4-8", displayName: "Opus 4.8", description: "", supportsEffort: true },
   ]
   expect(await defaultEfforts(running as never, models)).toEqual(new Map([["default", "high"]]))
-  // Claude Code's default model is the absence of a model, and a model without effort is never switched to.
   expect(set).toEqual([undefined, "claude-sonnet-5-5", "claude-opus-4-8"])
   expect(sdkEffort("high")).toBe("high")
 })

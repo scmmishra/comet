@@ -30,20 +30,14 @@ import { serveMcp } from "./engine/mcp/server"
 import { SHOW } from "./visuals/show"
 import { listWorktrees } from "./engine/git/worktrees"
 
-/** Where agents reach Comet's own tools, over MCP. */
 const MCP_PATH = "/mcp"
 
-/** Registered driver factories injected into `Engine` at startup (`AGENTS.md` lists how to add one). */
 const MAKERS: Record<AgentId, (host: DriverHost) => Driver> = {
   claude: claudeAgent,
   codex: codexAgent,
   antigravity: antigravityAgent,
 }
 
-/**
- * The largest message the core takes from the app. Bun's own limit, 16 MiB, is less than a message with images
- * comes to, and past it the link ends. The images have a limit of their own, so no message comes near this one.
- */
 const MAX_MESSAGE_BYTES = 256 * 1024 * 1024
 
 export interface CoreServer {
@@ -51,11 +45,7 @@ export interface CoreServer {
   stop(): void
 }
 
-/**
- * Starts the core's WebSocket server on loopback. Only a client that presents the token may connect,
- * because any local process can reach a loopback port. One core serves every project the window's
- * tabs work in.
- */
+/** Any local process can reach a loopback port, so only a client that presents the token may connect. */
 export function startCore({ token }: { readonly token: string }): CoreServer {
   const clients = new DesktopClients()
   const broadcast = clients.broadcast
@@ -105,9 +95,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
   })
   const { plugins, layouts } = ui
   const manager = pluginManager(broadcast)
-  // A plugin installed or removed while Comet runs, such as with `comet plugin`, takes effect at once.
   const stopWatching = watchInstalls((reason) => void (reason === "config" ? ui.configChanged() : ui.reload()).catch(report))
-  // A changed setting reaches the running plugin, which redraws what depends on it, without a reload.
   const stopWatchingSettings = watchSettings((plugin) => void plugins.settingsChanged(plugin).catch(report))
 
   const requireFile = (dir: string, path: string) => {
@@ -116,7 +104,6 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     return file
   }
 
-  // Only the Space read is costly enough to stop when the client cancels it.
   const readers: { [K in ProjectPart]: (dir: string, reply: (value: ProjectParts[K]) => void, signal?: AbortSignal) => unknown } = {
     space: (dir, reply, signal) => sendSpace(dir, reply, signal),
     commands: (dir, reply) => reply(commands.of(dir).list()),
@@ -124,7 +111,12 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     threads: (dir, reply) => sendThreads(dir, () => desktop.threads.list(dir), reply),
     worktrees: (dir, reply) => listWorktrees(dir).then(reply),
     icons: (dir, reply) => findIconFiles(dir).then(reply),
-    skills: (dir, reply) => skills.listByAgent(dir, agents.all().map((agent) => agent.id)).then(reply),
+    skills: (dir, reply) =>
+      skills.listByAgent(
+        dir,
+        agents.all().map((agent) => agent.id),
+        Object.fromEntries(agents.all().map((agent) => [agent.id, agent.builtinCommands ?? []])),
+      ).then(reply),
     plugins: (dir, reply) => plugins.contributions(dir).then(reply),
   }
   const read = <K extends ProjectPart>(dir: string, part: K, reply: Send, signal?: AbortSignal) => readers[part](dir, (value) => reply(project(dir, part, value)), signal)
@@ -172,16 +164,11 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     cancel: () => undefined,
   }
 
-  /** Reply message types that carry the originating request's `reqId`. */
   const correlated = new Set<CoreMessage["type"]>(["review", "file", "file.found", "files.found", "worktree.losses", "setups", "error"])
   const inFlight = new Map<unknown, Map<string, AbortController>>()
   const replies = new Map<unknown, Send>()
 
-  /** Runs one message. A failure, sync or async, reaches the client as an error. */
   const handle = async (message: ClientMessage, reply: Send, signal?: AbortSignal) => {
-    // Every message about a project's data names its folder. It is checked here, once. Turning a plugin
-    // on or off names a project only when it is not everywhere, and the plugin manager checks it, so a
-    // failure still sends Settings the plugins.
     if ("project" in message && message.type !== "plugin.toggle") requireProjectFolder(message.project)
     return dispatch(handlers, message, reply, signal)
   }
@@ -191,14 +178,12 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     port: 0,
     fetch(request, server) {
       const url = new URL(request.url)
-      // An agent's session calls Comet's tools here, under the token Comet gave that session. A call runs
-      // another agent's whole task, so it may stay open far longer than Bun lets an idle request.
+      // A tool call can run another agent's whole task, longer than Bun's idle request timeout.
       if (url.pathname === MCP_PATH) {
         server.timeout(request, 0)
         return serveMcp(request, (authorization) => tools.toolsFor(authorization))
       }
       if (url.searchParams.get("token") !== token) return new Response("Forbidden", { status: 403 })
-      // A project's icon, for its avatar. Only an image inside a project folder is served.
       if (url.pathname === "/project-icon") {
         const dir = url.searchParams.get("dir") ?? ""
         const icon = isProjectFolder(dir) ? iconFile(dir, url.searchParams.get("path") ?? "") : undefined
@@ -209,7 +194,6 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     },
     websocket: {
       maxPayloadLength: MAX_MESSAGE_BYTES,
-      // No limit. Bun's own, 16 MiB, drops a small message that follows a large one the app is still reading.
       backpressureLimit: 0,
       open(ws) {
         clients.add(ws)

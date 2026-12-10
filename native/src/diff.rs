@@ -1,4 +1,3 @@
-//! A line diff of a tool's edit.
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LineKind {
@@ -7,10 +6,8 @@ pub enum LineKind {
     Del,
 }
 
-/// Edits larger than this many lines on either side show as removed-then-added, without matching.
 const MAX_MATCHED_LINES: usize = 400;
 
-/// A line diff of two strings, by longest common subsequence. Tool edits are small, so this stays cheap.
 pub fn line_diff<'a>(before: &'a str, after: &'a str) -> Vec<(LineKind, &'a str)> {
     let split = |s: &'a str| if s.is_empty() { Vec::new() } else { s.split('\n').collect::<Vec<_>>() };
     let (a, b) = (split(before), split(after));

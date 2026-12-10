@@ -1,12 +1,4 @@
-/**
- * Recorded Golden Wire Replay ("VCR") harness for real Comet drivers.
- *
- * Capturing new real-world traces:
- * 1. Extract the raw sanitized JSON frames from `~/.comet` session logs or harness stdio
- *    (stripping local secrets/absolute paths, keeping cwd `/repo` and synthetic session IDs).
- * 2. Append one JSON object per line into `core/test/golden/fixtures/<driver>/<name>.jsonl`.
- * 3. Add a golden assertion in `core/test/golden/golden.test.ts` locking the canonical items and rows.
- */
+// Fixtures are sanitized JSON frames, one per line, in fixtures/<driver>/<name>.jsonl (cwd /repo, synthetic session ids).
 import type { Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 import type { CoreMessage, ThreadEvent, ThreadItem, ThreadRow } from "@comet/protocol"
 import { jest } from "bun:test"

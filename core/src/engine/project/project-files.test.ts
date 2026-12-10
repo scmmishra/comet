@@ -20,11 +20,9 @@ test("finds files by name before path, leaves ignored files out, and lists shall
   write("x/y.md", "")
 
   expect((await searchFiles(dir, "main.ts"))[0]).toBe("core/src/main.ts")
-  // All four names start with "main", so the shorter path wins.
   expect(await searchFiles(dir, "main")).toEqual(["core/src/main.ts", "docs/maintaining.md", "core/src/main.test.ts", "app/src/domain/main-menu.ts"])
   expect(await searchFiles(dir, "src/dom")).toEqual(["app/src/domain/main-menu.ts"])
   expect(await searchFiles(dir, "crmn")).toEqual(["core/src/main.ts", "core/src/main.test.ts"])
-  // A shallow file comes before a deeper one with a shorter path.
   expect((await searchFiles(dir, "")).slice(0, 4)).toEqual(["notes.md", "README.md", ".gitignore", "x/y.md"])
 })
 
@@ -43,7 +41,6 @@ test("lists names as they are, a conflicted file once, and no nested repo", asyn
 })
 
 test("ranks each kind of match above the next, whatever the length of the path", async () => {
-  // Each file is longer than the one that follows it, so only its rank puts it first.
   const { dir } = gitRepo({ "very/deep/folder/log": "", "a/deep/logger.ts": "", "x/catalog.ts": "", "log/a.ts": "", "lo/g.ts": "" })
   expect(await searchFiles(dir, "log")).toEqual(["very/deep/folder/log", "a/deep/logger.ts", "x/catalog.ts", "log/a.ts", "lo/g.ts"])
 })

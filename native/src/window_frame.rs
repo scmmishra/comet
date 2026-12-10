@@ -1,6 +1,3 @@
-//! Where the window is, so it opens there again: its frame and whether it is full screen. Each Comet keeps its own
-//! in a small file of its folder, since the core, which saves the tabs, starts too late to place the window.
-
 use crate::shell::Comet;
 use rune::{Tx, WindowPlacement};
 use serde::{Deserialize, Serialize};
@@ -11,12 +8,9 @@ const FRAME_FILE: &str = "frame.json";
 /// How long the window stays put before its frame is saved. Entering full screen takes less, so the frames it
 /// passes on the way are never taken for the window's own.
 const SAVE_DELAY: Duration = Duration::from_millis(1000);
-/// How much of the title bar a display must show for the window to be one the user can reach.
 const REACH: (f64, f64) = (100.0, 16.0);
-/// The most displays macOS is asked about.
 const MAX_DISPLAYS: usize = 16;
 
-/// A rectangle of the desktop in points, from the top left of the main display.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 struct Rect {
     x: f64,
@@ -26,14 +20,11 @@ struct Rect {
 }
 
 impl Rect {
-    /// How wide and tall the part of this in `other` is.
     fn overlap(&self, other: &Rect) -> (f64, f64) {
         let along = |a: f64, a_len: f64, b: f64, b_len: f64| ((a + a_len).min(b + b_len) - a.max(b)).max(0.0);
         (along(self.x, self.width, other.x, other.width), along(self.y, self.height, other.y, other.height))
     }
 
-    /// Where this opens on `displays`, the main one first. A frame larger than its display shrinks to it, and one
-    /// whose title bar no display shows moves to the middle of the main one.
     fn fitted(self, displays: &[Rect]) -> Rect {
         let Some(main) = displays.first() else { return self };
         let title = Rect { height: f64::from(crate::shell::TITLEBAR_HEIGHT), ..self };
@@ -47,25 +38,21 @@ impl Rect {
         if home.is_none() {
             return Rect { x: display.x + (display.width - width) / 2.0, y: display.y + (display.height - height) / 2.0, width, height };
         }
-        // A side that shrank now spans the display.
         let x = if width < self.width { display.x } else { self.x };
         let y = if height < self.height { display.y } else { self.y };
         Rect { x, y, width, height }
     }
 }
 
-/// What the file holds.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Frame {
-    /// The frame the window has when it is not full screen.
     #[serde(flatten)]
     rect: Rect,
     full_screen: bool,
 }
 
 impl Frame {
-    /// The frame after the window was found at `placement`.
     fn after(saved: Option<Frame>, placement: &WindowPlacement) -> Frame {
         let ((x, y), (width, height)) = (placement.logical_position(), placement.logical_content_size());
         let here = Rect { x, y, width: width.into(), height: height.into() };
@@ -75,10 +62,8 @@ impl Frame {
     }
 }
 
-/// The window's saved frame, and its place now until that is saved.
 #[derive(Default)]
 pub struct WindowFrame {
-    /// None in a headless run and in tests, which save nothing.
     file: Option<PathBuf>,
     saved: Option<Frame>,
     moved: Option<(WindowPlacement, Instant)>,
@@ -89,21 +74,17 @@ impl WindowFrame {
         WindowFrame::load_from(crate::instance::home().join(FRAME_FILE))
     }
 
-    /// A missing or broken file gives no frame, so the window opens as it does the first time.
     fn load_from(file: PathBuf) -> WindowFrame {
         let saved = std::fs::read_to_string(&file).ok().and_then(|text| serde_json::from_str(&text).ok());
         WindowFrame { file: Some(file), saved, moved: None }
     }
 
-    /// Where the window opens, if it was saved.
     pub fn placement(&self) -> Option<WindowPlacement> {
         let Frame { rect, full_screen } = self.saved?;
         let Rect { x, y, width, height } = rect.fitted(&displays());
-        // At a scale of 1, its pixels are points.
         Some(WindowPlacement { position: (x as i32, y as i32), content_size: (width as u32, height as u32), scale: 1.0, full_screen, ..Default::default() })
     }
 
-    /// Saves the frame if the window moved since it last did.
     fn save(&mut self) {
         let Some((placement, _)) = self.moved.take() else { return };
         let frame = Frame::after(self.saved, &placement);
@@ -117,9 +98,7 @@ impl WindowFrame {
     }
 }
 
-/// Hears that the window moved, resized, or entered or left full screen. The view reads none of it.
 pub fn moved(s: &mut Comet, placement: WindowPlacement, tx: &mut Tx) -> bool {
-    // A minimized window opens again as it was before.
     if !placement.minimized {
         s.window_frame.moved = Some((placement, Instant::now()));
         tx.wake_after(SAVE_DELAY);
@@ -127,7 +106,6 @@ pub fn moved(s: &mut Comet, placement: WindowPlacement, tx: &mut Tx) -> bool {
     false
 }
 
-/// Saves the frame once the window has stayed put.
 pub fn poll(s: &mut Comet, tx: &mut Tx) {
     let Some((_, at)) = &s.window_frame.moved else { return };
     match SAVE_DELAY.checked_sub(at.elapsed()) {
@@ -136,7 +114,6 @@ pub fn poll(s: &mut Comet, tx: &mut Tx) {
     }
 }
 
-/// Saves what the pause has not saved yet, as Comet quits.
 pub fn quitting(s: &mut Comet) {
     s.window_frame.save();
 }

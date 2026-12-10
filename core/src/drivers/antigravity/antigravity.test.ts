@@ -51,7 +51,6 @@ test("knows a session is gone by the agent's exact answer, for that session", ()
   expect(gone("Session not found: s10", -32002)).toBe(false)
   expect(gone("Session not found: s1", -32603)).toBe(false)
   expect(gone("Failed to read session s1; retry, or load it with session/load", -32603)).toBe(false)
-  // A reason the agent adds in the error's data does not hide its answer.
   expect(hooks.sessionGone?.(new RpcError("Session not found: s1", -32002, "No such file."), "s1")).toBe(true)
 })
 
@@ -68,12 +67,10 @@ test("asks the questions of agy's forms", () => {
 
 test("knows a permission request for one of Comet's own tools by the server its title names", () => {
   const request = (toolCall: Omit<ToolCall, "toolCallId">): PermissionRequest => ({ sessionId: "s1", toolCall: { toolCallId: "call_1", ...toolCall }, options: [] })
-  // As agy 1.5.15 asks for an MCP tool: the input holds only the tool's arguments.
   expect(hooks.isCometTool?.(request({ title: "Run mcp_comet_delegate", kind: "other", rawInput: { toolSummary: "Delegate", agent: "codex" } }), TOOLS)).toBe(true)
   expect(hooks.isCometTool?.(request({ title: "Run mcp_comet_list_agents?", kind: "other" }), TOOLS)).toBe(true)
   expect(hooks.isCometTool?.(request({ title: "Run mcp_github_create_issue", kind: "other" }), TOOLS)).toBe(false)
   expect(hooks.isCometTool?.(request({ title: "Running delegate", kind: "other" }), TOOLS)).toBe(false)
-  // A command whose title looks like one of Comet's tools.
   expect(hooks.isCometTool?.(request({ title: "Run mcp_comet_delegate", kind: "execute" }), TOOLS)).toBe(false)
   expect(hooks.isCometTool?.(request({ title: "Run mcp_comet_delegate", rawInput: { CommandLine: "Run mcp_comet_delegate" } }), TOOLS)).toBe(false)
 })
@@ -82,9 +79,7 @@ test("holds a turn for a command or a scheduled wake that runs past the prompt, 
   const background = hooks.background!
   const command = (rawInput: unknown): ToolCall => ({ toolCallId: "t1", kind: "execute", title: "sleep 20", status: "in_progress", rawInput })
   expect(background.outlivesPrompt(command({ CommandLine: "sleep 20", IsDaemon: false }))).toBe(true)
-  // A call may leave IsDaemon out.
   expect(background.outlivesPrompt(command({ CommandLine: "sleep 20" }))).toBe(true)
-  // A call may have no input at all.
   expect(background.outlivesPrompt(command(undefined))).toBe(true)
   expect(background.outlivesPrompt(command(null))).toBe(true)
   expect(background.outlivesPrompt(command({ CommandLine: "python3 -m http.server", IsDaemon: true }))).toBe(false)
@@ -121,7 +116,6 @@ test("holds a turn while subagents agy started in it still work", () => {
 
 test("says Antigravity is not installed when there is no CLI to start, and starts the one there is", async () => {
   const saved = { PATH: process.env.PATH, COMET_ANTIGRAVITY: process.env.COMET_ANTIGRAVITY }
-  // The user's own agy on the PATH must not answer for the test.
   process.env.PATH = ""
   delete process.env.COMET_ANTIGRAVITY
   try {

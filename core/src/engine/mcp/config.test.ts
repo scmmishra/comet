@@ -47,7 +47,6 @@ test("loads global, read-only project, and override MCP servers with fail-closed
     { name: "zeta", entry: { command: "zeta-mcp" }, enabled: false, scope: "user", ownProject: false, target: "zeta-mcp" },
   ])
 
-  // Explicit approval enables the exact repo-local server config; mutating it revokes approval automatically.
   toggleMcpServer(dir, "local", true)
   expect(loadMcpServers(dir).find((s) => s.name === "local")?.enabled).toBe(true)
 
@@ -214,7 +213,6 @@ enabled = true
     },
   })
 
-  // Calling again does not overwrite existing ~/.comet/mcp.json.
   writeFileSync(claudeJson, JSON.stringify({ mcpServers: { addedLater: { command: "nope" } } }))
   expect(importHarnessMcpConfigs({ claudeJson, codexToml, geminiConfigs: [geminiJson] })).toEqual(loadMcpConfig())
   expect(readFileSync(codexToml, "utf8")).toBe(rawCodex)
@@ -301,7 +299,6 @@ test("preserves unknown fields in ~/.comet/mcp.json and refuses to overwrite cor
   expect(saved.projects[dir].disabled).toEqual(["github"])
   expect(saved.projects[other]).toEqual({ customOtherKey: 99, disabled: ["github"] })
 
-  // Corrupt ~/.comet/mcp.json must throw and never be overwritten when approving a repo-local server.
   const corrupt = "{ not valid json"
   writeFileSync(mcpConfigPath(), corrupt)
   expect(() => toggleMcpServer(dir, "repoTool", true)).toThrow()
@@ -342,7 +339,6 @@ test("rejects malformed stdio args instead of running the command without them",
     expect(() => loadMcpServers(dir)).toThrow(McpConfigError)
   }
 
-  // Repo-local files stay tolerant: the malformed entry is left out, and valid entries still load.
   rmSync(mcpConfigPath())
   mkdirSync(join(dir, ".comet"), { recursive: true })
   writeFileSync(

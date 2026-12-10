@@ -6,7 +6,6 @@ import { currentBranch, forgetSpacePullRequests, readSpace, sendSpace } from "./
 import { gitRepo, tempFolder, until } from "../../test-support"
 
 const path = process.env.PATH
-// No test runs the real gh, which could ask GitHub.
 beforeEach(() => {
   forgetSpacePullRequests()
   fakeGh()
@@ -15,7 +14,6 @@ afterEach(() => {
   process.env.PATH = path
 })
 
-/** Puts a `gh` first on the PATH that prints `answer` for `gh pr view`, or fails, as it does for a branch with no pull request. */
 function fakeGh(answer?: object) {
   const bin = tempFolder("gh")
   writeFileSync(join(bin, "answer.json"), JSON.stringify(answer ?? {}))
@@ -109,7 +107,6 @@ test("reads the branch's pull request and sorts its checks into passed, failed a
     { conclusion: "SUCCESS" },
     { conclusion: "NEUTRAL" },
     { conclusion: "SKIPPED" },
-    // A commit status reports a state, in lower case.
     { state: "success" },
     { conclusion: "FAILURE" },
     { state: "ERROR" },
@@ -160,7 +157,6 @@ test("sendSpace replies immediately without waiting on gh, enriches asynchronous
   expect(replies).toHaveLength(2)
   expect(replies[1]!.pr).toEqual({ number: 12, title: "Fast Space", url: "https://github.com/me/web/pull/12", state: "OPEN", draft: false, checks: { passed: 0, failed: 0, pending: 0 } })
 
-  // A subsequent read reuses the cached PR immediately and does not spawn gh again.
   const cachedReplies: (Space | null)[] = []
   await sendSpace(repo.dir, (space) => void cachedReplies.push(space))
   expect(cachedReplies).toHaveLength(1)
@@ -186,17 +182,14 @@ test("sendSpace does not let a slow PR lookup overwrite newer local Space counts
   await until(() => replies.length === 1)
   expect(replies[0]!.changes).toEqual({ files: 0, additions: 0, deletions: 0 })
 
-  // Edit files while the first call's gh lookup is still in flight, then trigger a second refresh.
   repo.write("a.txt", "one\ntwo\nthree\n")
   repo.write("b.txt", "added\n")
   const second = sendSpace(repo.dir, broadcast)
   await Promise.all([first, second])
 
-  // Final reply must carry the PR AND the newer 2-file counts, never reverting to 0 files.
   const last = replies.at(-1)!
   expect(last.pr?.number).toBe(99)
   expect(last.changes).toEqual({ files: 2, additions: 3, deletions: 0 })
-  // After the 2-file local update landed, no later reply reverted to 0 files.
   const updatedIndex = replies.findIndex((space) => space?.changes?.files === 2)
   expect(updatedIndex).toBeGreaterThanOrEqual(1)
   for (const after of replies.slice(updatedIndex)) {

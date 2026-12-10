@@ -3,15 +3,12 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder } from "../test-support"
 
-/** The PATH launchd gives an app opened from the Dock or Finder. It holds none of the user's tools. */
 const LAUNCHD_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 
-/** A program that prints the path it ran from and the environment it got. */
 const REPORTER = `#!/bin/sh
 printf '%s\\n' "$0" "$PATH" "\${CLAUDECODE-unset}" "\${CLAUDE_CONFIG_DIR-unset}" "\${COMET_EXTRA-unset}"
 `
 
-/** The core's environment setup, run the way main.ts runs it, reporting what the core then sees. */
 const SCRIPT = `import { takeLoginEnvironment } from ${JSON.stringify(join(import.meta.dir, "login-environment"))}
 import { spawn, which } from ${JSON.stringify(join(import.meta.dir, "environment"))}
 const started = performance.now()
@@ -38,7 +35,6 @@ interface Report {
   extra: string[] | null
 }
 
-/** A home with no profile yet, and a way to make folders of fake claude and gh. */
 function makeHome() {
   const dir = tempFolder("login-environment")
   const home = join(dir, "home")
@@ -56,11 +52,7 @@ function makeHome() {
   return { dir, home, tools, profile, cache: join(dir, "comet", "shell-environment.json") }
 }
 
-/**
- * Starts the core's environment setup in a fresh Bun, as Comet opened from the Dock starts it: launchd's
- * PATH and Claude Code's session markers. It must run in its own process: Bun copies the environment
- * at start, and the test runner's environment already holds the user's tools.
- */
+/** Runs in its own process: Bun copies the environment at start. */
 async function startFromDock(home: ReturnType<typeof makeHome>, options: { shell?: string; timeoutMs?: number; path?: string } = {}): Promise<Report & { ms: number }> {
   const script = join(home.dir, "start.ts")
   writeFileSync(script, SCRIPT)
@@ -91,7 +83,6 @@ test("Comet opened from the Dock finds claude on the PATH .zprofile sets", async
   home.profile(".zprofile", `export PATH="${tools}:$PATH"\n`)
   const { claude, path } = await startFromDock(home)
   expect(claude).toBe(join(tools, "claude"))
-  // The folders the app was given stay, after the shell's own.
   expect(path.split(":").slice(0, 1)).toEqual([tools])
   expect(path.split(":")).toContain("/usr/sbin")
 })
@@ -149,7 +140,6 @@ test("what the core starts runs with the shell's PATH and without Claude Code's 
 test("a shell that cannot start leaves the core on the PATH it was given, with ~/.local/bin after it", async () => {
   const home = makeHome()
   const shell = join(home.dir, "missing-shell")
-  // No ~/.local/bin yet: a folder that is not there is not added.
   expect((await startFromDock(home, { shell })).path.split(":")).not.toContain(join(home.home, ".local", "bin"))
 
   const local = join(home.home, ".local", "bin")
@@ -162,7 +152,6 @@ test("a shell that cannot start leaves the core on the PATH it was given, with ~
   expect(folders.slice(0, 4)).toEqual(LAUNCHD_PATH.split(":"))
   expect(folders.indexOf(local)).toBeGreaterThan(3)
 
-  // A folder the core was given already keeps its place, once.
   const given = await startFromDock(home, { shell, path: `${local}:${LAUNCHD_PATH}` })
   expect(given.path.split(":").filter((folder) => folder === local)).toEqual([local])
   expect(given.path.split(":")[0]).toBe(local)

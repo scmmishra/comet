@@ -39,7 +39,6 @@ export interface ClientOptions {
   readonly onClosed?: (error: Error) => void
 }
 
-/** Raised when an HTTP MCP server rejects requests with 401/403 so Comet surfaces `needs-auth`. */
 export class McpAuthError extends Error {
   constructor(message: string) {
     super(message)
@@ -49,12 +48,10 @@ export class McpAuthError extends Error {
 
 type RpcCall = <T = unknown>(method: string, params?: unknown, signal?: AbortSignal, timeoutMs?: number) => Promise<T>
 
-/** Connects to either a stdio or HTTP external MCP server and completes initialization + discovery. */
 export function connectUpstream(entry: McpServerEntry, cwd: string, options: ClientOptions = {}): Promise<UpstreamClient> {
   return isHttpServer(entry) ? connectHttpMcp(entry, options) : connectStdioMcp(entry, cwd, options)
 }
 
-/** Connects to a stdio JSON-RPC MCP server reusing Comet's `run()` / `JsonRpc` transport. */
 export async function connectStdioMcp(config: StdioServerConfig, cwd: string, options: ClientOptions = {}): Promise<UpstreamClient> {
   const command = [config.command, ...(config.args ?? [])]
   const spawnOptions = { cwd: config.cwd ?? cwd, ...(config.env ? { env: config.env } : {}) }
@@ -111,7 +108,6 @@ export async function connectStdioMcp(config: StdioServerConfig, cwd: string, op
   }
 }
 
-/** Connects to a Streamable-HTTP MCP server (`application/json` and SSE `text/event-stream`). */
 export async function connectHttpMcp(config: HttpServerConfig, options: ClientOptions = {}): Promise<UpstreamClient> {
   const fetchImpl = options.fetch ?? globalThis.fetch
   const connectTimeout = options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS

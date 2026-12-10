@@ -1,4 +1,3 @@
-//! How each agent Comet runs looks and reads: its mark, its colour, and the words for where it stands.
 
 use crate::icons;
 use crate::protocol::{AgentAccount, AgentInfo, AgentState, ClientMessage};
@@ -9,23 +8,19 @@ use rune_kit::{ButtonVariant, Kit};
 use rune_theme_opencode::{icons as ic, provider_icons};
 
 impl Comet {
-    /// An agent's name, such as "Claude Code".
     pub fn agent_name<'a>(&'a self, agent: &'a str) -> &'a str {
         self.account.agent(agent).map_or_else(|| fallback_name(agent), |a| a.name.as_str())
     }
 
-    /// The agent a tab runs, by the tab's id.
     pub fn tab_agent(&self, tab: &str) -> &str {
         self.workspace.tab(tab).map_or(crate::account::DEFAULT_AGENT, |t| t.agent.as_str())
     }
 
-    /// Whether the agent a tab runs can do something beyond a conversation, such as "rewind".
     pub fn tab_can(&self, tab: &str, feature: &str) -> bool {
         self.account.can(self.tab_agent(tab), feature)
     }
 }
 
-/// An agent's mark from the OpenCode catalog, or Comet's own where the catalog has none.
 fn glyph(agent: &str) -> &'static Icon {
     match agent {
         "claude" => &icons::CLAUDE,
@@ -35,8 +30,6 @@ fn glyph(agent: &str) -> &'static Icon {
     }
 }
 
-/// The colour an agent's mark draws in. Codex's mark is black or white, as OpenAI draws it. Antigravity's
-/// mark carries its own colours, so this one does not reach it.
 fn tint(agent: &str, k: &Kit) -> Color {
     match agent {
         "claude" => theme::claude(),
@@ -44,12 +37,10 @@ fn tint(agent: &str, k: &Kit) -> Color {
     }
 }
 
-/// An agent's mark at `size`, in its colour.
 pub fn mark(agent: &str, size: f32, k: &Kit) -> El {
     icon(glyph(agent), size).color(tint(agent, k))
 }
 
-/// An agent's name before the core has sent it.
 pub fn fallback_name(agent: &str) -> &str {
     match agent {
         "claude" => "Claude Code",
@@ -59,7 +50,6 @@ pub fn fallback_name(agent: &str) -> &str {
     }
 }
 
-/// Where an agent stands, in a word or two, for its badge.
 pub fn state_label(state: AgentState) -> &'static str {
     match state {
         AgentState::Checking => "Checking…",
@@ -72,7 +62,6 @@ pub fn state_label(state: AgentState) -> &'static str {
     }
 }
 
-/// Where an agent stands, as a sentence that names it, for the picker's empty state.
 pub fn state_sentence(agent: &AgentInfo) -> String {
     let name = &agent.name;
     match agent.state {
@@ -86,7 +75,6 @@ pub fn state_sentence(agent: &AgentInfo) -> String {
     }
 }
 
-/// Who an agent is signed in as, in one line: the account, its organization and its plan.
 pub fn account_line(account: &AgentAccount) -> String {
     let who = match (&account.email, &account.method) {
         (Some(email), _) => format!("Signed in as {email}"),
@@ -97,7 +85,6 @@ pub fn account_line(account: &AgentAccount) -> String {
     [Some(who), account.organization.clone(), plan].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
-/// What to say under an agent's name: who is signed in, else what stands in the way.
 pub fn status_line(agent: &AgentInfo) -> String {
     match agent.state {
         AgentState::Checking => "Checking the install and the account…".to_owned(),
@@ -106,19 +93,15 @@ pub fn status_line(agent: &AgentInfo) -> String {
     }
 }
 
-/// What to do about an agent that is not ready, or what Comet is doing to get it ready, in a sentence.
 pub fn setup_hint(agent: &AgentInfo) -> Option<String> {
     match agent.state {
         AgentState::Installing => Some("Downloading and installing. This takes a minute or two.".to_owned()),
         AgentState::SigningIn if agent.sign_in_link.is_some() => Some("Finish signing in in your browser. If you closed the page, open it again.".to_owned()),
-        // The core may hint at what holds the sign-in up before the page opens.
         AgentState::SigningIn => Some(agent.problem.clone().unwrap_or_else(|| "Opening the sign-in page in your browser…".to_owned())),
         _ => agent.problem.clone(),
     }
 }
 
-/// The buttons that get an agent ready: its install or its sign-in, and a way to stop either while it
-/// runs. Empty when Comet can do nothing, or nothing is needed. `install` names the install button.
 pub fn setup_actions(agent: &AgentInfo, install: String, k: &Kit) -> Vec<El> {
     let can = |feature: &str| agent.features.iter().any(|f| f == feature);
     let send = |message: fn(String) -> ClientMessage| {
@@ -147,7 +130,6 @@ pub fn setup_actions(agent: &AgentInfo, install: String, k: &Kit) -> Vec<El> {
     }
 }
 
-/// A plan's name as a word: "max" reads "Max".
 pub fn capitalized(word: &str) -> String {
     let mut letters = word.chars();
     letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())

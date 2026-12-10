@@ -23,7 +23,6 @@ test("builds a plugin once, and again only when one of its files changes or its 
   expect(statSync(bundle).mtimeMs).toBe(built)
 
   writeFileSync(entry, plugin("second"))
-  // An edit within the same millisecond would keep the file's time, so the test moves it on.
   utimesSync(entry, new Date(), new Date(Date.now() + 1000))
   await bundlePlugin("note", entry)
   expect(await Bun.file(bundle).text()).toContain("second")
@@ -36,7 +35,6 @@ test("builds a plugin once, and again only when one of its files changes or its 
 test("builds again when a file changes only its size, or only its time", async () => {
   installPlugin("note", plugin("first"))
   const entry = join(process.env.COMET_HOME!, "plugins", "note", "index.tsx")
-  // Whole seconds, so a time set back matches the one the build saw.
   const at = new Date(2026, 0, 1)
   utimesSync(entry, at, at)
   const bundle = await bundlePlugin("note", entry)

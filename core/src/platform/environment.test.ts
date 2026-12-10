@@ -4,7 +4,6 @@ import { join, resolve } from "node:path"
 import { which } from "./environment"
 import { tempFolder } from "../test-support"
 
-/** Files that may call Bun's spawn and which directly. `test-support.ts` runs only in tests, under the terminal's environment. */
 const CORE_SRC = resolve(import.meta.dir, "..")
 const ALLOWED = new Set(["platform/environment.ts", "test-support.ts"])
 

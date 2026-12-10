@@ -6,15 +6,10 @@ import { loginShell } from "../../platform/shell"
 import { isInside, mainCheckout } from "../git/worktrees"
 
 const IDLE: CommandRun = { state: "idle" }
-/** The exit code a shell gives a command it cannot start. */
 const CANNOT_START = 127
 
 const commandsPath = (dir: string) => projectDataPath("commands", dir)
 
-/**
- * A checkout's saved commands, such as a dev server, which its worktrees share. They are kept in one
- * file, under the main checkout. Each folder that shows them watches for a change.
- */
 class SavedCommands {
   private saved: SpaceCommand[]
   private readonly watchers: (() => void)[] = []
@@ -31,11 +26,6 @@ class SavedCommands {
     this.watchers.push(changed)
   }
 
-  /**
-   * Replaces the commands in `replacing` with `processes`, in their place, after Rune's editor. One
-   * process saves as a plain command called `name`. Several save as a group called `name`, each under
-   * its own name. A process keeps its id, and so its runs, when it replaces a command with that id.
-   */
   save(name: string, processes: readonly CommandProcess[], replacing: readonly string[]) {
     const saved = draftCommands(name, processes, new Set(replacing))
     const at = this.saved.findIndex((command) => replacing.includes(command.id))
@@ -45,7 +35,6 @@ class SavedCommands {
     this.persist()
   }
 
-  /** Removes commands, such as every command in a group. */
   remove(ids: readonly string[]) {
     this.saved = this.saved.filter((command) => !ids.includes(command.id))
     this.persist()
@@ -57,10 +46,6 @@ class SavedCommands {
   }
 }
 
-/**
- * A folder's commands and their runs. The list is its checkout's, but a command runs in the background
- * in this folder, with its output discarded, so a worktree's runs are its own.
- */
 export class Commands {
   private runs = new Map<string, CommandRun>()
   private processes = new Map<string, ChildProcess>()
@@ -68,7 +53,6 @@ export class Commands {
   constructor(
     private readonly dir: string,
     private readonly saved: SavedCommands,
-    /** Called after any change to the list or to a run. */
     private readonly changed: (commands: readonly CommandInfo[]) => void,
   ) {
     saved.watch(() => this.savedChanged())
@@ -82,12 +66,10 @@ export class Commands {
     this.saved.save(name, processes, replacing)
   }
 
-  /** Removes commands, stopping those that run in any folder. */
   remove(ids: readonly string[]) {
     this.saved.remove(ids)
   }
 
-  /** Runs the commands that are not running. */
   run(ids: readonly string[]) {
     for (const id of ids) this.start(id)
   }
@@ -104,7 +86,6 @@ export class Commands {
     const command = this.saved.list.find((found) => found.id === id)
     if (!command || this.processes.has(id)) return
     const [shell, ...args] = loginShell(command.command)
-    // A process group of its own, so Stop also ends the processes the command starts, such as a dev server's workers.
     const child = spawn(shell!, args, {
       cwd: this.dir,
       env: { ...process.env, COMET_SPACE_ROOT: this.dir },
@@ -120,13 +101,11 @@ export class Commands {
   private end(id: string) {
     const child = this.processes.get(id)
     if (!child) return
-    // Dropped first, so the exit that follows reads as a stop, not a failure.
     this.processes.delete(id)
     this.killGroup(child)
     this.setRun(id, IDLE)
   }
 
-  /** Stops and forgets the runs of commands the list no longer has, whichever folder edited it. */
   private savedChanged() {
     const kept = new Set(this.saved.list.map((command) => command.id))
     for (const id of [...this.runs.keys()].filter((id) => !kept.has(id))) {
@@ -147,7 +126,6 @@ export class Commands {
     try {
       process.kill(-child.pid, "SIGTERM")
     } catch {
-      // The group is already gone.
     }
   }
 
@@ -157,16 +135,11 @@ export class Commands {
   }
 }
 
-/**
- * Each folder's commands, made the first time the folder is named. They run as long as the core. A
- * worktree, or a folder in one, shares the saved list of the matching folder in its main checkout.
- */
 export class CommandsByFolder {
   private readonly folders = new Map<string, Commands>()
   private readonly lists = new Map<string, SavedCommands>()
 
   constructor(
-    /** Called after any change to a folder's list or to one of its runs. */
     private readonly changed: (dir: string, commands: readonly CommandInfo[]) => void,
   ) {}
 
@@ -179,7 +152,6 @@ export class CommandsByFolder {
     return found
   }
 
-  /** Stops the commands that run in a folder inside `root`, such as a worktree about to go. */
   stopInside(root: string) {
     for (const [dir, found] of this.folders) if (isInside(root, dir)) found.stopAll()
   }
@@ -199,7 +171,6 @@ export class CommandsByFolder {
   }
 }
 
-/** The commands a draft saves as, trimmed and checked. A process keeps its id only if it replaces that command. */
 function draftCommands(name: string, processes: readonly CommandProcess[], replacing: ReadonlySet<string>): SpaceCommand[] {
   const title = name.trim()
   if (!title) throw new Error("Enter a name.")

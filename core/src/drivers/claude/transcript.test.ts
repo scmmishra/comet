@@ -4,10 +4,6 @@ import { join } from "node:path"
 import { tempFolder } from "../../test-support"
 import { Transcript } from "./transcript"
 
-/**
- * Writes a transcript of the given lines in a new project, in a temporary Claude config folder.
- * Each line follows the one before it. Answers the project, the session and each line's uuid.
- */
 function writeTranscript(lines: readonly Record<string, unknown>[]) {
   process.env.CLAUDE_CONFIG_DIR ??= tempFolder("claude")
   const project = realpathSync(tempFolder("sessions"))
@@ -24,10 +20,6 @@ function writeTranscript(lines: readonly Record<string, unknown>[]) {
 
 const user = (text: string) => ({ type: "user", message: { role: "user", content: text } })
 const assistant = (text: string) => ({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } })
-/**
- * A message the user sent while a turn ran. Claude Code stores it as an attachment, not as a message.
- * The SDK reads it back as the user's message only once a reply follows it.
- */
 const steer = (text: string) => ({ type: "attachment", attachment: { type: "queued_command", prompt: text } })
 
 test("a rewind to a steer that follows another steer resumes before both, as the CLI cannot resume at a steer", async () => {

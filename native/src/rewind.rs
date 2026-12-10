@@ -1,6 +1,3 @@
-//! Going back to one of the user's messages, after T3 Code. The pencil beside a message rewinds the
-//! thread to before it and puts the message back in the composer, after the user confirms. The fork
-//! beside it opens a copy of the thread, through that message's turn, in a new tab.
 
 use crate::protocol::{ClientMessage, ImageAttachment, ThreadItem};
 use crate::shell::Comet;
@@ -9,9 +6,7 @@ use rune_kit::{ButtonVariant, Checkbox, Dialog, Kit};
 
 #[derive(Default)]
 pub struct Rewind {
-    /// The rewind waiting for the user to confirm it.
     asking: Option<Ask>,
-    /// Rewinds the core was asked for, until it says one happened. It may refuse, and its error names no tab.
     asked: Vec<Ask>,
 }
 
@@ -20,17 +15,14 @@ struct Ask {
     message: String,
     text: String,
     images: Vec<ImageAttachment>,
-    /// Whether to restore the files the agent's tools changed since the message. Off by default, since it changes files.
     restore_files: bool,
 }
 
 impl Comet {
-    /// Asks before rewinding a tab's thread to before one of its messages.
     pub fn ask_rewind(&mut self, tab: &str, message: &str, text: &str, images: &[ImageAttachment]) {
         self.rewind.asking = Some(Ask { tab: tab.to_owned(), message: message.to_owned(), text: text.to_owned(), images: images.to_vec(), restore_files: false });
     }
 
-    /// Rewinds as the user confirmed.
     fn confirm_rewind(&mut self) {
         let Some(ask) = self.rewind.asking.take() else { return };
         self.tell(ClientMessage::ThreadRewind { tab_id: ask.tab.clone(), message_id: ask.message.clone(), restore_files: ask.restore_files });
@@ -38,8 +30,6 @@ impl Comet {
         self.rewind.asked.push(ask);
     }
 
-    /// The thread went back to before a message, which the composer takes to change and send again. The asks the
-    /// core refused before it go too.
     pub fn rewound(&mut self, tab: &str, message: &str) {
         for ask in self.rewind.asked.extract_if(.., |ask| ask.tab == tab) {
             if ask.message == message {
@@ -48,15 +38,11 @@ impl Comet {
         }
     }
 
-    /// Opens a copy of a tab's thread, through the turn one of its messages starts, in a new tab.
     pub fn fork_from(&self, tab: &str, message: &str) {
         self.tell(ClientMessage::ThreadFork { tab_id: tab.to_owned(), message_id: Some(message.to_owned()) });
     }
 }
 
-/// What a rewind to `message` ends in a tab: the commands the agent left running, then the subagents and delegated
-/// tasks that run. They run in the agent's session, which the rewind closes. An agent with `live-rewind` keeps it,
-/// unless the rewind goes into the thread's first turn and leaves nothing to keep.
 fn ending<'a>(s: &'a Comet, tab: &str, message: &str) -> Vec<&'a str> {
     let Some(thread) = s.threads.get(tab) else { return Vec::new() };
     if s.tab_can(tab, "live-rewind") && !in_first_turn(&thread.items, message) {
@@ -66,27 +52,33 @@ fn ending<'a>(s: &'a Comet, tab: &str, message: &str) -> Vec<&'a str> {
     commands.chain(thread.subagents.iter().filter(|subagent| subagent.status == "running").map(|subagent| subagent.description.as_str())).collect()
 }
 
-/// Whether a message comes before the thread's first result, so it is in the first turn.
 fn in_first_turn(items: &[ThreadItem], message: &str) -> bool {
     items.iter().take_while(|item| !matches!(item, ThreadItem::Result { .. })).any(|item| item.id() == message)
 }
 
-/// Copy shown next to the file-restore checkbox for `agent_id`.
-fn restore_copy(agent_id: &str, agent_name: &str) -> (String, &'static str) {
-    if agent_id == "claude" {
+fn restore_copy(native_restore: bool, agent_name: &str) -> (String, &'static str) {
+    if native_restore {
         (format!("Restore files {agent_name} changed since"), "Changes from commands it ran stay.")
     } else {
         ("Restore files to before this message".to_owned(), "Reverts uncommitted changes in this folder to its Git checkpoint.")
     }
 }
 
-/// The confirmation, for the tab it was asked in.
+fn can_restore_files(s: &Comet, tab: &str) -> bool {
+    if !s.tab_can(tab, "restore-files") {
+        return false;
+    }
+    if s.tab_can(tab, "native-restore-files") {
+        return true;
+    }
+    s.workspace.tab(tab).and_then(|t| s.projects.get(&t.project)).is_some_and(|p| p.space.is_some())
+}
+
 pub fn dialog(s: &Comet, tab: &str, k: &Kit, layer: &mut Vec<El>) {
     let Some(ask) = s.rewind.asking.as_ref().filter(|ask| ask.tab == tab) else { return };
     let agent = s.agent_name(s.tab_agent(tab));
-    // Claude Code restores its own file-edit backups natively; other harnesses revert via Comet's Git checkpoints.
-    let restore = s.tab_can(tab, "restore-files").then(|| {
-        let (label, description) = restore_copy(s.tab_agent(tab), agent);
+    let restore = can_restore_files(s, tab).then(|| {
+        let (label, description) = restore_copy(s.tab_can(tab, "native-restore-files"), agent);
         Checkbox::new(ask.restore_files)
             .label(label)
             .description(description)
@@ -120,7 +112,7 @@ pub fn dialog(s: &Comet, tab: &str, k: &Kit, layer: &mut Vec<El>) {
 #[cfg(test)]
 mod tests {
     use crate::core::Event;
-    use crate::protocol::{CoreMessage, ImageAttachment};
+    use crate::protocol::{CoreMessage, ImageAttachment, ProjectData};
     use crate::shell::Comet;
 
     fn comet() -> Comet {
@@ -196,7 +188,6 @@ mod tests {
             s.receive(Event::Message(serde_json::from_value::<CoreMessage>(message).unwrap())).unwrap();
         }
         assert!(super::ending(&s, "t", "u2").is_empty());
-        // A rewind into the first turn starts a new session, so what runs stops.
         assert_eq!(super::ending(&s, "t", "u1"), ["npm run dev"]);
         assert_eq!(super::ending(&s, "t", "s1"), ["npm run dev"]);
     }
@@ -209,16 +200,42 @@ mod tests {
     }
 
     #[test]
-    fn restore_checkbox_wording_distinguishes_claude_backups_from_git_checkpoints() {
+    fn restore_checkbox_wording_switches_on_native_restore_capability() {
         assert_eq!(
-            super::restore_copy("claude", "Claude Code"),
+            super::restore_copy(true, "Claude Code"),
             ("Restore files Claude Code changed since".to_owned(), "Changes from commands it ran stay."),
         );
-        for (id, name) in [("antigravity", "Antigravity"), ("codex", "Codex")] {
+        for name in ["Antigravity", "Codex"] {
             assert_eq!(
-                super::restore_copy(id, name),
+                super::restore_copy(false, name),
                 ("Restore files to before this message".to_owned(), "Reverts uncommitted changes in this folder to its Git checkpoint."),
             );
         }
+    }
+
+    #[test]
+    fn file_restore_visibility_follows_capabilities_and_git_repo_state() {
+        let mut s = comet();
+        let set_features = |s: &mut Comet, features: &[&str]| {
+            let agents = serde_json::json!({ "type": "agents", "agents": [{ "id": "claude", "name": "Agent", "state": "ready", "features": features, "models": [] }] });
+            s.receive(Event::Message(serde_json::from_value::<CoreMessage>(agents).unwrap())).unwrap();
+        };
+        let space = serde_json::from_value::<ProjectData>(serde_json::json!({
+            "part": "space",
+            "value": { "name": "web", "root": "/code/web", "branch": "main", "changes": {} }
+        }))
+        .unwrap();
+
+        set_features(&mut s, &["rewind", "restore-files", "native-restore-files"]);
+        assert!(super::can_restore_files(&s, "t"));
+
+        set_features(&mut s, &["rewind", "restore-files"]);
+        assert!(!super::can_restore_files(&s, "t"));
+        s.projects.read("/code/web".into(), space);
+        assert!(super::can_restore_files(&s, "t"));
+
+        set_features(&mut s, &["rewind"]);
+        assert!(!super::can_restore_files(&s, "t"));
+        assert!(!super::can_restore_files(&s, "missing"));
     }
 }

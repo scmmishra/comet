@@ -45,11 +45,9 @@ test("externalizes and hydrates user items while gracefully skipping missing blo
 
   expect(store.hydrateItem(stored)).toEqual(userItem)
 
-  // Deleting one blob from disk drops only that attachment instead of throwing.
   rmSync(stored.blobs![0]!.path)
   expect(store.hydrateItem(stored)).toEqual({ type: "user", id: "u1", text: "Check screenshots", images: [webp], at: 1000 })
 
-  // Non-user items pass through untouched.
   const textItem: ThreadItem = { type: "text", id: "t1", text: "Done", done: true }
   expect(store.externalizeItem(textItem)).toEqual({ item: textItem, blobIds: [] })
   expect(store.hydrateItem(textItem)).toEqual(textItem)

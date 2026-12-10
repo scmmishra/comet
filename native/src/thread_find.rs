@@ -1,7 +1,3 @@
-//! Find in thread, ⌘F: rune-kit's `FindBar` over the thread, as the terminal has. It finds words in the user's
-//! messages and the agent's replies, marks each match, and brings the current one into view, opening the
-//! turn it is folded in.
-
 use crate::protocol::{ThreadItem, ThreadRow};
 use crate::shell::Comet;
 use rune::{El, Key, KeyEvent, TextEdit, Tx};
@@ -10,34 +6,24 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
-/// The key of the bar's field.
 const FIELD: &str = "find-in-thread";
 const BAR: &str = "thread-find-bar";
-/// The key of the current match's mark, which a step scrolls to.
 pub const CURRENT: &str = "find-current";
-/// How far the bar is from the thread's top.
 const INSET: f32 = 8.0;
 
-/// Cached search matches for one item id: `(item_revision, match_ranges)`.
 type ItemMatchCache = HashMap<String, (u64, Vec<Vec<Range<usize>>>)>;
 
-/// The bar, over the thread of `tab`.
 pub struct ThreadFind {
     tab: String,
     edit: TextEdit,
     matches: Vec<Found>,
-    /// Match indices in `matches` grouped by item id for O(1) mark lookup & hashing.
     by_item: HashMap<String, Vec<usize>>,
-    /// Per-item cached search results keyed by item id -> (item_revision, matches) for `cached_query`.
     item_cache: ItemMatchCache,
     cached_query: String,
     current: Option<usize>,
-    /// The target thread's revision the matches were found in.
     of: u64,
 }
 
-/// One match: the item it is in, the row that holds the item, the fold that holds it if any, and the
-/// source ranges it covers.
 #[derive(Hash)]
 struct Found {
     item: String,
@@ -46,8 +32,6 @@ struct Found {
     ranges: Vec<Range<usize>>,
 }
 
-/// The matches of `query` in an item, by source range, in the text the thread draws for it. Only the
-/// user's messages and the agent's replies are searched.
 fn item_matches(item: &ThreadItem, query: &str) -> Vec<Vec<Range<usize>>> {
     match item {
         ThreadItem::User { text, self_started: false, .. } => rune_kit::search::Fold::default().find(text, query).into_iter().map(|r| vec![r]).collect(),
@@ -56,7 +40,6 @@ fn item_matches(item: &ThreadItem, query: &str) -> Vec<Vec<Range<usize>>> {
     }
 }
 
-/// Every match of `query` in the thread of `tab`, in thread order, reusing cached results for unchanged items.
 fn search(
     s: &Comet,
     tab: &str,
@@ -107,7 +90,6 @@ impl Comet {
         self.threads.find.as_ref().filter(|find| find.tab == tab)
     }
 
-    /// Opens the bar over the active thread, or gives it the keyboard with its words selected.
     pub fn open_thread_find(&mut self, tx: &mut Tx) {
         let Some(tab) = self.workspace.active.clone().filter(|tab| self.threads.shown(tab)) else { return };
         if self.thread_find(&tab).is_none() {
@@ -131,7 +113,6 @@ impl Comet {
         tx.focus(crate::keyboard::COMPOSER, false);
     }
 
-    /// The words changed. The newest match is current, since the end of the thread is where the user reads.
     fn thread_find_words(&mut self, tx: &mut Tx) {
         self.refind();
         let Some(find) = &mut self.threads.find else { return };
@@ -139,7 +120,6 @@ impl Comet {
         self.show_current(tx);
     }
 
-    /// Goes to the next match, or to the one before, around the ends.
     fn thread_find_step(&mut self, forward: bool, tx: &mut Tx) {
         let Some(find) = &mut self.threads.find else { return };
         let count = find.matches.len();
@@ -155,7 +135,6 @@ impl Comet {
         self.show_current(tx);
     }
 
-    /// Finds the matches again in the thread as it is, and keeps the current one where it can.
     fn refind(&mut self) {
         let Some(find) = &mut self.threads.find else { return };
         let (tab, query) = (find.tab.clone(), find.edit.text.clone());
@@ -175,7 +154,6 @@ impl Comet {
         find.of = of;
     }
 
-    /// Opens the turn that folds the current match, and scrolls the match to the middle of the thread.
     fn show_current(&mut self, tx: &mut Tx) {
         let Some(find) = &self.threads.find else { return };
         let Some(found) = find.current.and_then(|at| find.matches.get(at)) else { return };
@@ -186,7 +164,6 @@ impl Comet {
         tx.scroll_center(format!("{}/{CURRENT}", crate::thread_view::row_key(&tab, &row)));
     }
 
-    /// Finds the matches again once the target thread changed, such as while a reply streams. True when it did.
     pub fn thread_find_on(&mut self) -> bool {
         let moved = self.threads.find.as_ref().is_some_and(|find| {
             let rev = self.threads.get(&find.tab).map_or(0, |t| t.version());
@@ -198,7 +175,6 @@ impl Comet {
         moved
     }
 
-    /// ⌘F in the bar selects its words again, so the next ones replace them.
     fn thread_find_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         let opens = event.key == Key::Command('f') && event.mods.cmd && !(event.mods.shift || event.mods.alt || event.mods.ctrl);
         if opens {
@@ -208,14 +184,12 @@ impl Comet {
     }
 }
 
-/// The marks of the matches in item `id` of `tab`'s thread, each with whether it is the current one.
 pub fn marks(s: &Comet, tab: &str, id: &str) -> Vec<(Vec<Range<usize>>, bool)> {
     let Some(find) = s.thread_find(tab) else { return Vec::new() };
     let Some(indices) = find.by_item.get(id) else { return Vec::new() };
     indices.iter().map(|&at| (find.matches[at].ranges.clone(), find.current == Some(at))).collect()
 }
 
-/// Hashes what the marks of item `id` show, without allocating, so its row draws again only when they change.
 pub fn hash_marks(s: &Comet, tab: &str, id: &str, h: &mut impl Hasher) {
     let Some(find) = s.thread_find(tab) else {
         0usize.hash(h);
@@ -232,7 +206,6 @@ pub fn hash_marks(s: &Comet, tab: &str, id: &str, h: &mut impl Hasher) {
     }
 }
 
-/// The bar, while it is open over the thread of `tab`.
 pub fn bar(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
     let find = s.thread_find(tab)?;
     let total = find.matches.len();
@@ -250,8 +223,6 @@ pub fn bar(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
     Some(crate::keyboard::returning(bar.build(k)).key(BAR).hit())
 }
 
-/// The bar at the top right of the thread's lane, clear of the cards beside it. The key keeps the bar, and the
-/// keyboard in it, as the Scroll to end pill comes and goes beside it.
 pub fn over_lane(bar: El, lane: Option<crate::cards::Lane>) -> El {
     crate::thread_view::in_lane(rune::row().w_full().justify_end().child(bar), lane).key("thread-find").pin(Some(0.0), Some(INSET), Some(0.0), None)
 }
@@ -268,19 +239,16 @@ mod tests {
         settle(rt);
     }
 
-    /// What the bar says of the matches.
     fn found(rt: &Runtime<Comet>) -> String {
         rt.elements().into_iter().find(|e| e.role == "status" && e.path.contains(super::BAR)).and_then(|e| e.label).unwrap_or_default()
     }
 
-    /// Whether the current match shows inside the thread's viewport.
     fn in_view(rt: &Runtime<Comet>) -> bool {
         let Some((_, y)) = rt.find(super::CURRENT) else { return false };
         let ([_, top, _, height], _) = rt.presented("thread-t").expect("the thread shows");
         (top..top + height).contains(&y)
     }
 
-    /// A thread of 40 turns, each a message and a reply. The first turn's reply is folded away with its work.
     fn long_thread(rt: &mut Runtime<Comet>) {
         let mut items = Vec::new();
         let mut rows = Vec::new();

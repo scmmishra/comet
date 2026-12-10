@@ -1,7 +1,6 @@
 const encoder = new TextEncoder()
 const decoder = new TextDecoder("utf-8", { fatal: true })
 
-/** Binary WebSocket frame kinds for PTY traffic (`[kind: u8][id_len: u8][id][payload]`). */
 export const PTY_OUTPUT = 1
 export const PTY_INPUT = 2
 export const PTY_TAKEN = 3
@@ -9,7 +8,6 @@ export const PTY_TAKEN = 3
 export type PtyFrame =
   | { readonly type: "terminal.output"; readonly id: string; readonly data: Uint8Array }
   | { readonly type: "terminal.input"; readonly id: string; readonly data: Uint8Array }
-  /** The app took in this many more bytes of a terminal's output. A terminal it falls behind on waits. */
   | { readonly type: "terminal.taken"; readonly id: string; readonly bytes: number }
 
 function encodeFrame(kind: number, id: string, payload: Uint8Array): Uint8Array {

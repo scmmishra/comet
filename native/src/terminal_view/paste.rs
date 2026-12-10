@@ -1,6 +1,3 @@
-//! What goes into a terminal all at once: pasted text, a dictation of several lines and dropped files. It asks first
-//! when it would run commands.
-
 use crate::shell::Comet;
 use crate::terminal::{Paste, Screen, paste, paste_bytes, path_words, shown_lines};
 use alacritty_terminal::term::TermMode;
@@ -8,21 +5,16 @@ use rune::{El, ScrollSpec, Tx, col, row, text};
 use rune_kit::{ButtonVariant, Dialog, Kit};
 use std::path::PathBuf;
 
-/// The height the question's lines scroll in.
 const LINES_MAX: f32 = 220.0;
-/// Lines of a paste the question shows, and characters of each. Text past them is only counted.
 const LINES_SHOWN: usize = 200;
 const CHARS_SHOWN: usize = 2000;
 
-/// A paste that waits for the user's answer.
 pub struct Asked {
-    /// The terminal it goes into.
     pub id: String,
     text: String,
 }
 
 impl Comet {
-    /// Pastes `text` into a terminal, or asks first.
     pub fn paste_into_terminal(&mut self, id: &str, text: &str) {
         match paste(text, self.brackets_pastes(id)) {
             Paste::Send(bytes) => self.type_into(id, bytes),
@@ -30,7 +22,6 @@ impl Comet {
         }
     }
 
-    /// Types the paths of dropped files into a terminal, which takes the keyboard.
     pub(super) fn drop_into_terminal(&mut self, id: &str, files: &[PathBuf], tx: &mut Tx) {
         self.paste_into_terminal(id, &path_words(files));
         self.type_in_terminal(id, tx);
@@ -40,7 +31,6 @@ impl Comet {
         self.terminals.screens.get(id).is_some_and(|screen: &Screen| screen.mode().contains(TermMode::BRACKETED_PASTE))
     }
 
-    /// The user's answer to the question.
     fn answer_paste(&mut self, send: bool) {
         let Some(Asked { id, text }) = self.terminals.asked.take() else { return };
         if send {
@@ -50,7 +40,6 @@ impl Comet {
     }
 }
 
-/// The question before a paste that would run commands, while its terminal shows.
 pub fn paste_dialog(s: &Comet, k: &Kit, layer: &mut Vec<El>) {
     let Some(asked) = s.terminals.asked.as_ref().filter(|asked| s.workspace.settings_page.is_none() && s.workspace.pane_shows(&asked.id)) else { return };
     let lines = shown_lines(&asked.text);
@@ -69,7 +58,6 @@ pub fn paste_dialog(s: &Comet, k: &Kit, layer: &mut Vec<El>) {
         .w_full()
         .gap(8.0)
         .child(row().grow(1.0))
-        // Return after a paste is a habit, and here it must not run what was pasted.
         .child(cancel.key("paste-cancel").autofocus().default_button())
         .child(send.key("paste-send"));
     let several = lines.len() > 1;
@@ -105,7 +93,6 @@ mod tests {
         assert!(s.terminals.asked.is_none(), "a closed terminal is asked nothing");
     }
 
-    /// A window with the keyboard in a terminal, and a paste of two lines that waits for an answer.
     fn asked() -> (Runtime<Comet>, String) {
         let mut rt = window();
         run(&mut rt, crate::shell::commands::new_terminal);

@@ -15,7 +15,6 @@ type DesktopHooks = StoreHooks &
 
 export type Desktop = ReturnType<typeof openDesktop>
 
-/** The desktop window: its tabs, the thread and the terminals of each, and the messages about them. */
 export function openDesktop(hooks: DesktopHooks) {
   const loopStore = hooks.loopStore
   const store = new Store(hooks)

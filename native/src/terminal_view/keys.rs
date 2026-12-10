@@ -1,37 +1,27 @@
-//! What the user types into a terminal: keys and the input method.
-
 use crate::shell::Comet;
 use crate::terminal::{Screen, key_bytes};
 use alacritty_terminal::term::TermMode;
 use rune::{Ime, Key, KeyEvent, Mods, Tx};
 
-/// More lines than a history keeps.
 const ALL: i32 = i32::MAX / 2;
 
 impl Comet {
     pub(super) fn type_into(&mut self, id: &str, data: String) {
         self.typed_in_terminal();
         if let Some(screen) = self.terminals.screens.get_mut(id) {
-            // Typing shows the bottom of the screen again.
             screen.scroll(-ALL);
         }
         self.type_to_shell(id, data);
     }
 
-    /// The input method's text for the focused terminal: a composition to show at the caret, then the
-    /// text it settles on, typed into the shell. Plain keys arrive through `terminal_key` instead.
     pub fn terminal_ime(&mut self, event: &Ime) -> bool {
         let Some(id) = self.terminals.focused.clone() else { return false };
         match event {
-            // The clauses go unused: the terminal underlines the whole composition as one.
             Ime::Preedit(text, ..) => self.terminals.preedit = text.clone(),
             Ime::Commit(text) => {
                 self.terminals.preedit.clear();
-                // Dictation may give several lines, which must not run one by one.
                 if text.contains(['\n', '\r']) { self.paste_into_terminal(&id, text) } else { self.type_into(&id, text.clone()) }
             }
-            // Text typed into the shell is gone from the terminal's hands, so there is nothing to
-            // convert again. The terminal publishes no text, and ignores a reconversion.
             Ime::Select(_) | Ime::Enabled => {}
             Ime::Disabled => self.terminals.preedit.clear(),
         }
@@ -45,13 +35,11 @@ impl Comet {
         }
         if mods.cmd && !mods.ctrl {
             match &event.key {
-                // ⌘C copies the selection. Without one, the key goes on, as in Terminal.app.
                 Key::Command('c') => {
                     let Some(text) = self.terminals.screens.get(id).and_then(Screen::selected_text) else { return false };
                     tx.copy(text);
                     return true;
                 }
-                // ⌘V, which Edit > Paste presses.
                 Key::Command('v') => {
                     self.paste_clipboard(id, tx);
                     return true;
@@ -81,8 +69,6 @@ impl Comet {
     }
 }
 
-/// How far a key moves through the history, up when positive, as in iTerm: Shift with Page Up and Page Down, and ⌘
-/// with those, the arrows, Home and End. A full-screen program has no history, so it gets its keys.
 fn history_key(key: &Key, mods: Mods, screen: &Screen) -> Option<i32> {
     let Mods { shift, cmd, ctrl, alt, .. } = mods;
     if ctrl || alt || shift == cmd || screen.mode().contains(TermMode::ALT_SCREEN) {
@@ -124,13 +110,11 @@ mod tests {
         assert_eq!((s.terminals.focused.as_deref(), s.terminals.preedit.as_str()), (None, ""), "leaving the terminal ends the composition");
     }
 
-    /// A screen of five lines under a history of sixteen.
     fn long() -> Comet {
         let lines: String = (0..20).map(|n| format!("{n}\r\n")).collect();
         comet(lines.as_bytes())
     }
 
-    /// Presses a key in the terminal. Says whether it took the key, and the first line it then shows.
     fn press(s: &mut Comet, key: Key, mods: Mods) -> (bool, String) {
         let took = s.terminal_key("t", &KeyEvent { key, mods }, &mut Tx::default());
         (took, s.terminals.screens["t"].shown().rows[0].text.trim_end().to_owned())

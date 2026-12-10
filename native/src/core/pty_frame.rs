@@ -1,4 +1,3 @@
-//! Binary WebSocket framing for PTY streams: `[kind: u8][id_len: u8][id: utf8][payload]`.
 
 pub const PTY_OUTPUT: u8 = 1;
 pub const PTY_INPUT: u8 = 2;

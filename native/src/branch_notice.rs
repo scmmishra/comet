@@ -1,10 +1,3 @@
-//! The notice that the project left the branch a tab's thread last ran on, after T3 Code. It shows above
-//! the composer once the user types, and stays for that change of branch until the user dismisses it or
-//! the branches match again. Restore branch switches the project back, and asks first when uncommitted
-//! changes would come along, or may.
-//!
-//! rune-kit has no notice row for a composer, so this one is Comet's own, drawn as the queue's line is.
-
 use crate::protocol::{ClientMessage, TabInfo};
 use crate::shell::Comet;
 use rune::{El, icon, row, text};
@@ -14,24 +7,18 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub struct BranchNotices {
-    /// The changes of branch the user dismissed, by tab. They stay dismissed while Comet runs.
     dismissed: HashSet<(String, Mismatch)>,
-    /// The change of branch each tab's notice last showed for. The notice stays once the composer empties, as after a send.
     shown: HashMap<String, Mismatch>,
-    /// Projects switching back to a thread's branch, until the core sends their Space, which it does switched or not.
     restoring: HashSet<String>,
-    /// The tab whose restore waits for the user to confirm it.
     confirming: Option<String>,
 }
 
 impl BranchNotices {
-    /// The core read a project's Space again, so a restore in it has ended.
     pub fn space_read(&mut self, project: &str) {
         self.restoring.remove(project);
     }
 }
 
-/// The branch a thread last ran on, and the branch its project is on now.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct Mismatch {
     pub thread: String,
@@ -45,8 +32,6 @@ fn mismatch(thread: Option<&str>, current: Option<&str>) -> Option<Mismatch> {
     }
 }
 
-/// T3 Code's `shouldShowBranchMismatchBanner`. The composer takes focus on its own, so focus does not show
-/// that the user means to send. Text in it does.
 fn should_show(dismissed: bool, has_content: bool, shown_before: bool) -> bool {
     !dismissed && (has_content || shown_before)
 }
@@ -61,7 +46,6 @@ impl Comet {
         should_show(dismissed, self.drafts.has_content(&tab.id), notices.shown.get(&tab.id) == Some(&found)).then_some(found)
     }
 
-    /// Notes the change of branch the active tab's notice shows for, so the notice stays after a send.
     pub fn sync_branch_notice(&mut self) {
         let Some(tab) = self.workspace.active_tab() else { return };
         if let Some(found) = self.branch_notice(tab) {
@@ -74,8 +58,6 @@ impl Comet {
         self.branch_notices.dismissed.insert((tab.to_owned(), found));
     }
 
-    /// Switches the project back to the thread's branch. With uncommitted changes, or when Git could not count
-    /// them, the user confirms first.
     pub fn restore_branch(&mut self, tab: &str) {
         let Some(info) = self.workspace.tab(tab) else { return };
         let changed = self.projects.get(&info.project).and_then(|p| p.space.as_ref()).is_some_and(|space| space.changes.as_ref().is_none_or(|c| c.files > 0));
@@ -99,7 +81,6 @@ impl Comet {
     }
 }
 
-/// The notice above `tab`'s composer, while it shows.
 pub fn notice(s: &Comet, tab: &TabInfo, k: &Kit) -> Option<El> {
     let found = s.branch_notice(tab)?;
     let restoring = s.branch_notices.restoring.contains(&tab.project);
@@ -147,7 +128,6 @@ pub fn notice(s: &Comet, tab: &TabInfo, k: &Kit) -> Option<El> {
     )
 }
 
-/// The confirmation before a restore that carries, or may carry, uncommitted changes to the other branch, for the tab it was asked in.
 pub fn dialog(s: &Comet, tab: &str, k: &Kit, layer: &mut Vec<El>) {
     if s.branch_notices.confirming.as_deref() != Some(tab) {
         return;
@@ -179,7 +159,6 @@ mod tests {
     use crate::core::Event;
     use crate::protocol::CoreMessage;
 
-    /// A tab whose thread last ran on `login`, in a project now on `main` with `changed` uncommitted files.
     fn comet(changed: u32) -> Comet {
         let mut s = Comet::default();
         let messages = serde_json::json!([
@@ -217,7 +196,6 @@ mod tests {
         type_text(&mut s, "Go on");
         s.sync_branch_notice();
         assert!(shown(&s).is_some());
-        // A send empties the composer.
         s.drafts = Default::default();
         assert!(shown(&s).is_some(), "it stays for the same change of branch once the composer empties");
         s.receive(Event::Message(serde_json::from_value(serde_json::json!({ "type": "thread.branch", "tabId": "t", "branch": "main" })).unwrap())).unwrap();

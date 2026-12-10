@@ -6,7 +6,6 @@ const ELICITATION = "mcpServer/elicitation/request"
 const TOOLS: McpEndpoint = { name: "comet", url: "http://127.0.0.1:9/mcp", authorization: "Bearer t", timeoutMs: 60_000, autoApprovedTools: ["list_agents"], instructions: "" }
 const FORM = { type: "object", properties: { approve: { type: "boolean" } } }
 
-/** The request the user is asked to approve. Fails when Comet answered it itself. */
 const approval = (request: ReturnType<typeof readRequest>) => {
   if (!request || !("item" in request) || !asksApproval(request as CodexRequest)) throw new Error("expected a permission request")
   return request as Extract<CodexRequest, { item: { type: "permission" } }>
@@ -31,4 +30,14 @@ test("keeps session approval for another MCP server's tools", () => {
   const request = approval(elicit("github", "mcp_call"))
   expect(request.item.allowSession).toBe(true)
   expect(request.reply("allow-session")).toEqual({ action: "accept", content: {}, _meta: { persist: "session" } })
+  expect(request.interruptsOnCancel).toBe(true)
+})
+
+test("marks only permissions and elicitation requests as interrupting on cancel", () => {
+  const perm = approval(readRequest("item/permissions/requestApproval", { itemId: "p1", permissions: { network: { enabled: true } } }, "/repo", 2, () => undefined, false))
+  expect(perm.interruptsOnCancel).toBe(true)
+  const cmd = approval(readRequest("item/commandExecution/requestApproval", { itemId: "c1", command: "ls" }, "/repo", 3, () => undefined, false))
+  expect(cmd.interruptsOnCancel).toBeFalsy()
+  const file = approval(readRequest("item/fileChange/requestApproval", { itemId: "f1" }, "/repo", 4, () => undefined, false))
+  expect(file.interruptsOnCancel).toBeFalsy()
 })

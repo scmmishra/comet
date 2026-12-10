@@ -1,9 +1,7 @@
-//! What the pointer sends to a program that tracks the mouse.
 
 use alacritty_terminal::term::TermMode;
 use rune::{Mods, PointerButton};
 
-/// A button a program that tracks the mouse hears.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Button {
     Left,
@@ -14,7 +12,6 @@ pub enum Button {
 }
 
 impl Button {
-    /// The one xterm has a number for, if any.
     pub fn of(button: PointerButton) -> Option<Button> {
         Some(match button {
             PointerButton::Primary => Button::Left,
@@ -37,21 +34,16 @@ impl Button {
     }
 }
 
-/// A pointer event a program that tracks the mouse hears.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mouse {
     Press(Button),
     Release(Button),
-    /// The pointer moved with the button down.
     Drag(Button),
-    /// The pointer moved with no button down.
     Move,
     WheelUp,
     WheelDown,
 }
 
-/// The bytes xterm sends for a pointer event at a cell, in the encoding the program asked for: SGR,
-/// UTF-8 or the original. None when the program does not track that event.
 pub fn mouse_bytes(mode: TermMode, event: Mouse, col: usize, row: usize, mods: Mods) -> Option<String> {
     let tracked = match event {
         Mouse::Move => TermMode::MOUSE_MOTION,
@@ -64,7 +56,6 @@ pub fn mouse_bytes(mode: TermMode, event: Mouse, col: usize, row: usize, mods: M
     let sgr = mode.contains(TermMode::SGR_MOUSE);
     let button = match event {
         Mouse::Press(button) => button.code(),
-        // SGR names the released button. The original encoding has one code for any release.
         Mouse::Release(button) => if sgr { button.code() } else { 3 },
         Mouse::Drag(button) => button.code() + 32,
         Mouse::Move => 35,
@@ -76,8 +67,6 @@ pub fn mouse_bytes(mode: TermMode, event: Mouse, col: usize, row: usize, mods: M
     if sgr {
         return Some(format!("\x1b[<{code};{x};{y}{}", if matches!(event, Mouse::Release(_)) { 'm' } else { 'M' }));
     }
-    // Each value goes out as one character, 32 past it. Input reaches the core as text, so the original
-    // encoding stops at ASCII, where xterm's raw bytes would not survive as UTF-8.
     let limit = if mode.contains(TermMode::UTF8_MOUSE) { 2015 } else { 95 };
     if x > limit || y > limit || code > limit {
         return None;

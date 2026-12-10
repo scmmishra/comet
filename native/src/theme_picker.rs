@@ -1,5 +1,3 @@
-//! Appearance's mode tiles and theme cards, after T3 Code's theme settings. Each mode tile draws a small
-//! Comet window in the chosen theme, and each theme card shows its light and dark flavour as two circles.
 //! rune-kit has no picker of this kind, so these are Comet's own.
 
 use crate::Comet;
@@ -8,20 +6,15 @@ use crate::theme::{self, Swatch};
 use rune::{El, col, icon, row, text};
 use rune_kit::Kit;
 
-/// The mode tiles' order, as T3 Code lists them.
 const MODES: [ThemeChoice; 3] = [ThemeChoice::Auto, ThemeChoice::Light, ThemeChoice::Dark];
 
-/// A mode tile's window drawing, in points.
 const WINDOW: [f32; 2] = [168.0, 96.0];
 
-/// A flavour's circle and the room around it, in points.
 const CIRCLE: f32 = 56.0;
 const CIRCLE_ROOM: f32 = 68.0;
 
-/// The picked ring's width, in points.
 const RING: f32 = 2.0;
 
-/// System, Light and Dark, each drawn in the chosen theme.
 pub fn modes(s: &Comet, k: &Kit) -> El {
     let theme = s.account.color_theme();
     let mode = s.account.theme();
@@ -30,7 +23,6 @@ pub fn modes(s: &Comet, k: &Kit) -> El {
         let drawing = match choice {
             ThemeChoice::Light => window(&theme::swatch(theme, false)),
             ThemeChoice::Dark => window(&theme::swatch(theme, true)),
-            // The light window on the left half and the dark one on the right.
             ThemeChoice::Auto => {
                 let half = WINDOW[0] / 2.0;
                 let right = col().absolute(half, 0.0).size(half, WINDOW[1]).clip_rounded(0.0).child(window(&theme::swatch(theme, true)).absolute(-half, 0.0));
@@ -57,7 +49,6 @@ pub fn modes(s: &Comet, k: &Kit) -> El {
     }))
 }
 
-/// A Comet window in `c`: tabs on the ground, then the session's card with a message, a reply and the message box.
 fn window(c: &Swatch) -> El {
     let bar = |w: f32, color| col().size(w, 4.0).radius(2.0).fill(color);
     let tab = |left: f32, w: f32, color| col().absolute(left, 6.0).size(w, 8.0).radius(3.0).fill(color);
@@ -84,14 +75,12 @@ fn window(c: &Swatch) -> El {
     col().size(WINDOW[0], WINDOW[1]).radius(6.0).clip_rounded(6.0).fill(c.ground).child(tab(8.0, 30.0, c.raised)).child(tab(42.0, 24.0, c.line)).child(card)
 }
 
-/// A card for each theme. Pressing a card uses its theme. Pressing a flavour's circle also switches to its mode.
 pub fn themes(s: &Comet, k: &Kit) -> El {
     let current = s.account.color_theme();
     let mode = s.account.theme();
     row().key("appearance-themes").w_full().gap(12.0).children(ColorTheme::ALL.map(|theme| {
         let picked = theme == current;
         let circles = row().gap(10.0).justify_center().w_full().children([false, true].map(|dark| {
-            // The flavours the window can show: both under System, else the one the mode names.
             let shown = picked && (mode == ThemeChoice::Auto || (mode == ThemeChoice::Dark) == dark);
             flavour(k, theme, dark, shown)
         }));
@@ -116,11 +105,8 @@ pub fn themes(s: &Comet, k: &Kit) -> El {
     }))
 }
 
-/// One flavour of `theme` as a circle: its panel, lit by its raised surface from the top right and by its
-/// accent from the bottom left, as T3 Code draws a theme's preview. `shown` rings it and marks its mode.
 fn flavour(k: &Kit, theme: ColorTheme, dark: bool, shown: bool) -> El {
     let c = theme::swatch(theme, dark);
-    // CSS's farthest-corner radius from each glow's centre in a 56-point circle, which T3 Code's gradients use.
     let reach = CIRCLE * 1.06;
     let glow = |center: [f32; 2], stops: Vec<(f32, rune::Color)>| col().absolute(0.0, 0.0).size(CIRCLE, CIRCLE).radial_gradient(center, reach, stops);
     let edge = if dark { rune::Color::WHITE.alpha(0.14) } else { rune::Color::BLACK.alpha(0.10) };

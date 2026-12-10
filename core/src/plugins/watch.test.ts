@@ -22,20 +22,16 @@ test("watchInstalls ignores .DS_Store, distinguishes config vs install changes, 
   const stop = watchInstalls((reason) => void events.push(reason))
   try {
     expect(watchers).toHaveLength(3)
-    // Emitting an error on any watcher must not crash with an unhandled 'error' event.
     for (const watcher of watchers) watcher.emit("error", new Error("watch error"))
 
-    // Non-plugin filenames like .DS_Store in plugins/ must not reload plugins.
     writeFileSync(join(process.env.COMET_HOME!, "plugins", ".DS_Store"), "junk")
     await Bun.sleep(400)
     expect(events).toEqual([])
 
-    // Editing plugins.json emits a config-only change.
     turnOn({ everywhere: ["counter"] })
     await until(() => events.length === 1)
     expect(events).toEqual(["config"])
 
-    // Adding a plugin folder emits an install change.
     mkdirSync(join(process.env.COMET_HOME!, "plugins", "valid-plugin"), { recursive: true })
     await until(() => events.length === 2)
     expect(events).toEqual(["config", "install"])

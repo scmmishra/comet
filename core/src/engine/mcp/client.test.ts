@@ -46,7 +46,6 @@ test("stdio MCP client handshakes, paginates tools/resources, calls tools, handl
     if (msg.method === "tools/call") {
       if (msg.params?.name === "ping") return say({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "pong" }] } })
       if (msg.params?.name === "fail") return say({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "boom" }], isError: true } })
-      // `slow` stays pending so caller abort is exercised.
     }
     if (msg.method === "resources/read") {
       return say({ jsonrpc: "2.0", id: msg.id, result: { contents: [{ uri: "file:///a.txt", text: "hello" }] } })

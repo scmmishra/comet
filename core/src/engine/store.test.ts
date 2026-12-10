@@ -41,13 +41,10 @@ test("enables WAL mode, upserts items preserving order, strips handoff/skill wra
 
   store.upsertItem("claude", "s1", project, { type: "user", id: "u1", text: wrapped, images: [PNG], at: 1000 })
   store.upsertItem("claude", "s1", project, { type: "tool", id: "t1", name: "Bash", summary: "ls", kind: "command", label: "Running ls" })
-  // Update existing tool item in place without reordering it after a later text item.
   store.upsertItem("claude", "s1", project, { type: "text", id: "a1", text: "Checking", done: true, at: 1500 })
   store.upsertItem("claude", "s1", project, { type: "tool", id: "t1", name: "Bash", summary: "ls", kind: "command", label: "Ran ls", result: { output: "ok", isError: false } })
-  // Ephemeral permission item must never be persisted.
   store.upsertItem("claude", "s1", project, { type: "permission", id: "p1", requestId: "p1", tool: "Bash", kind: "command", detail: "rm", allowSession: false })
 
-  // Verify raw SQLite payload never embeds base64 PNG data.
   const rawPayloads = store.db.query<{ payload_json: string }, [string]>("SELECT payload_json FROM items WHERE thread_id = ?").all(threadKey("claude", "s1"))
   expect(rawPayloads.map((row) => row.payload_json).join("\n")).not.toContain(PNG_BASE64)
 
@@ -74,7 +71,6 @@ test("buffers pre-bind recorder events and accumulates text.delta without per-to
 
   rec.bind("s-live")
   rec.take({ kind: "text.delta", id: "a1", delta: "!" })
-  // Before done/flush, SQLite has the initial row (no extra writes per delta).
   const beforeEnd = store.getItems("antigravity", "s-live")
   expect(beforeEnd.find((item) => item.id === "a1")).toEqual({ type: "text", id: "a1", text: "Hi", done: false })
 
@@ -105,12 +101,10 @@ test("supports truncateFrom, turn_changes, changedByOthers, copyItems, checkpoin
   expect(store.getItems("claude", "c1-fork").map((item) => item.id)).toEqual(["m1", "r1", "m2", "r2"])
   expect(store.getTurnChanges("claude", "c1-fork").byMessage["m2"]).toEqual([{ path: "b.ts", status: "modified", additions: 2, deletions: 0 }])
 
-  // Inherited fork summaries must not block parent or fork from restoring shared pre-fork files.
   const withoutThirdParty = store.changedByOthers(["/repo"], threadKey("claude", "c1"), 100, new Set(["b.ts"]))
   expect(withoutThirdParty).toEqual([])
   expect(store.changedByOthers(["/repo"], threadKey("claude", "c1-fork"), 100, new Set(["b.ts"]), new Set(["m2"]))).toEqual([])
 
-  // A new turn run independently on the fork still blocks parent file restore on overlapping files.
   store.saveTurnChanges("claude", "c1-fork", "/repo", "m3-fork", [{ path: "b.ts", status: "modified", additions: 1, deletions: 0 }], 400, "res3")
   expect(store.changedByOthers(["/repo"], threadKey("claude", "c1"), 100, new Set(["b.ts"]))).toEqual(["b.ts"])
 
@@ -175,7 +169,6 @@ test("imports legacy antigravity JSON thread records once idempotently", () => {
   expect(store.getItems("antigravity", "s-legacy")).toEqual(items)
   expect(store.list("antigravity", "/repo/a")).toMatchObject([{ id: "s-legacy", title: "Explain dag.test.ts", updatedAt: 12345 }])
 
-  // Second call is a no-op via meta key even if new JSON is added.
   writeFileSync(join(folder, "s-ignored.json"), JSON.stringify({ dir: "/repo/a", title: "Late", updatedAt: 99999, items }))
   expect(store.importLegacyAntigravityThreads(folder)).toBe(0)
   expect(store.hasItems("antigravity", "s-ignored")).toBe(false)
@@ -247,13 +240,11 @@ test("supports createFork, in-place recorder threadId binding, sliced copyItems,
   store.saveTurnCheckpointById(origId, "/repo", "u2", "sha-pre-2", "sha-post-2")
   store.updateThreadById(origId, { threadStart: "sha-pre-1", turnFrom: "sha-pre-2", turnTo: "sha-post-2", branch: "feat" })
 
-  // Whole-checkout changedByOthers matches regardless of ownFiles when ownFiles is omitted.
   const otherId = store.ensureByNative("codex", "other-s", "/repo")
   store.saveTurnChangesById(otherId, "/repo", "ou1", [{ path: "unrelated.ts", status: "modified", additions: 1, deletions: 0 }], 50)
   expect(store.changedByOthers(["/repo"], origId, 20, new Set(["a.ts"]))).toEqual([])
   expect(store.changedByOthers(["/repo"], origId, 20)).toEqual(["unrelated.ts"])
 
-  // Sliced fork copy up through turn 1 (including steer) excludes turn 2 items/changes/checkpoints and inherits branch.
   const forkId = store.createFork(origId, {
     driver: "antigravity",
     project: "/repo",
@@ -270,7 +261,6 @@ test("supports createFork, in-place recorder threadId binding, sliced copyItems,
   expect(store.getTurnCheckpointById(forkId, "u2")).toBeUndefined()
   expect(store.getThreadById(forkId)).toMatchObject({ branch: "feat", replayReason: "fork", title: "Turn 1 (fork)", forkedFrom: origId })
 
-  // Tombstone at target native session ID is cleanly replaced on in-place bind; immutable forkId never changes.
   store.delete("antigravity", "s-bound")
   const rec = store.recorder("antigravity", "/repo", {
     threadId: forkId,
@@ -296,18 +286,15 @@ test("supports createFork, in-place recorder threadId binding, sliced copyItems,
   expect(store.getThreadById(childOfFork)?.forkedFrom).toBe(forkId)
   expect(store.getThreadById(handed)?.handoff?.from).toBe(forkId)
 
-  // Re-binding clears replayReason without dropping items.
   store.updateThreadById(forkId, { replayReason: "rewind" })
   store.bindNativeSession(forkId, "antigravity", "s-bound", "/repo")
   expect(store.getThreadById(forkId)?.replayReason).toBeUndefined()
   expect(store.getItemsById(forkId).map((i) => i.id)).toEqual(["u1", "u1-steer", "a1", "r1", "u3"])
 
-  // allCheckpoints gathers both thread and per-turn checkpoints for non-deleted threads.
   const all = store.allCheckpoints()
   expect(all).toHaveLength(1)
   expect(new Set(all[0]!.commits)).toEqual(new Set(["sha-pre-1", "sha-post-1", "sha-pre-2", "sha-post-2"]))
 
-  // truncateFromById cleans turn_checkpoints too.
   store.truncateFromById(origId, "u2")
   expect(store.getTurnCheckpointById(origId, "u2")).toBeUndefined()
   expect(store.getTurnCheckpointById(origId, "u1")).toBe("sha-pre-1")
@@ -413,7 +400,6 @@ test("migrates a v1 comet.db schema to v2 preserving threads, items, checkpoints
 test("supports first-class immutable threadId lifecycle, bindNativeSession, createFork, keyed_threads, and moveQueue", () => {
   const store = openStore(":memory:")
 
-  // 1. Create an unstarted thread with no nativeSessionId yet, attach checkpoints and recorder before bind.
   const id = store.createThread({ project: "/repo", driver: "antigravity", threadStart: "sha-start", branch: "main", pluginKey: "conv-1" })
   expect(id.startsWith("thr_")).toBe(true)
   expect(store.getThreadById(id)).toMatchObject({ id, project: "/repo", driver: "antigravity", threadStartSha: "sha-start", branch: "main", pluginKey: "conv-1" })
@@ -432,14 +418,12 @@ test("supports first-class immutable threadId lifecycle, bindNativeSession, crea
   rec.bind("agy-1")
   rec.take({ kind: "status", busy: false })
 
-  // Thread ID stays immutable after binding nativeSessionId.
   expect(store.getThreadById(id)?.nativeSessionId).toBe("agy-1")
   expect(store.findByNative("antigravity", "agy-1")?.id).toBe(id)
   expect(store.resolveThread("antigravity", id)?.id).toBe(id)
   expect(store.resolveThread("antigravity", "agy-1")?.id).toBe(id)
   expect(store.getItemsById(id).map((i) => i.id)).toEqual(["u1", "a1"])
 
-  // 2. Mirror-backed fork gets its own immutable threadId with nativeSessionId = undefined and keeps ID on bind.
   const forkId = store.createFork(id, {
     driver: "antigravity",
     project: "/repo",
@@ -459,13 +443,11 @@ test("supports first-class immutable threadId lifecycle, bindNativeSession, crea
   expect(store.getItemsById(forkId).map((i) => i.id)).toEqual(["u1", "a1"])
   expect(store.getTurnCheckpointById(forkId, "u1")).toBe("sha-start")
 
-  // Binding fork to a native session updates in place without rewriting forkId.
   store.bindNativeSession(forkId, "antigravity", "agy-2", "/repo")
   expect(store.getThreadById(forkId)).toMatchObject({ id: forkId, nativeSessionId: "agy-2", forkedFrom: id })
   expect(store.getThreadById(forkId)?.replayReason).toBeUndefined()
   expect(store.getItemsById(forkId).map((i) => i.id)).toEqual(["u1", "a1"])
 
-  // 3. Parked plugin keyed_threads and moveQueue work atomically.
   store.setKeyedThread("/repo", "conv-1", id)
   expect(store.getKeyedThread("/repo", "conv-1")?.id).toBe(id)
   expect(store.takeKeyedThread("/repo", "conv-1")?.id).toBe(id)
@@ -497,8 +479,22 @@ test("sweepBlobs derives live references from items and queues without blob_refs
   expect(existsSync(join(blobsDir(), queueRef!.id))).toBe(true)
   expect(existsSync(join(blobsDir(), orphanRef!.id))).toBe(false)
 
-  // Removing the queued item frees its blob too.
   expect(store.removeQueueItem("tab:2", "q1")).toBe("empty")
   expect(await store.sweepBlobs(60 * 60_000)).toBe(1)
   expect(existsSync(join(blobsDir(), queueRef!.id))).toBe(false)
+})
+
+test("hasMessageById distinguishes user turns from non-user items, unknown IDs, and closed stores", () => {
+  const store = openStore()
+  const id = store.createThread({ project: "/repo", driver: "codex" })
+  store.upsertItemById(id, { type: "user", id: "u1", text: "Hi" })
+  store.upsertItemById(id, { type: "text", id: "a1", text: "Hello", done: true })
+
+  expect(store.hasMessageById(id, "u1")).toBe(true)
+  expect(store.hasMessageById(id, "a1")).toBe(false)
+  expect(store.hasMessageById(id, "missing")).toBe(false)
+  expect(store.hasMessageById("unknown-thread", "u1")).toBe(false)
+
+  store.close()
+  expect(store.hasMessageById(id, "u1")).toBe(false)
 })

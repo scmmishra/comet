@@ -4,19 +4,15 @@ import { isAbsolute, join, relative } from "node:path"
 import { cometHome, writeJsonFile } from "../../platform/data-files"
 import { insideProject } from "./project-path"
 
-/** How to read one field: whether a value is valid, how to store it, and what to tell the user when it is not. */
 interface Rule {
   readonly valid: (value: unknown) => boolean
-  /** Turns a valid value into what is saved. Undefined drops the field. */
   readonly clean?: (value: never) => unknown
-  /** Whether null may clear the field. */
   readonly optional?: true
   readonly message: string
 }
 
 const trimmed = (value: string) => value.trim() || undefined
 
-// Each table has a rule for every field, so a new field cannot be dropped for want of one.
 const APPEARANCE: Record<keyof AppearanceSettings, Rule> = {
   theme: { valid: (value) => THEMES.includes(value as never), message: `The theme is one of ${THEMES.join(", ")}.` },
   colorTheme: { valid: (value) => COLOR_THEMES.includes(value as never), message: `The colour theme is one of ${COLOR_THEMES.join(", ")}.` },
@@ -36,14 +32,12 @@ const THREADS: Record<keyof ThreadSettings, Rule> = {
 
 const named = (value: unknown) => typeof value === "string" && !!value.trim()
 
-// Each agent names its own models and effort levels, so Comet only checks that one is named.
 const AGENT_DEFAULTS: Record<keyof AgentDefaults, Rule> = {
   model: { valid: named, clean: (value: string) => value.trim(), message: "A model is named by its value, such as opus." },
   effort: { valid: named, clean: (value: string) => value.trim(), optional: true, message: "An effort is named by its level, such as high." },
   permissionMode: { valid: (value) => PERMISSION_MODES.includes(value as never), message: `The permission mode is one of ${PERMISSION_MODES.join(", ")}.` },
 }
 
-/** A project's icon is checked against its folder, so its rules depend on the project. */
 const projectRules = (dir: string): Record<keyof ProjectSettings, Rule> => ({
   name: { valid: (value) => typeof value === "string", clean: trimmed, optional: true, message: "A project name is text." },
   color: { valid: (value) => PROJECT_COLORS.includes(value as never), optional: true, message: `A project color is one of ${PROJECT_COLORS.join(", ")}.` },
@@ -57,7 +51,6 @@ const projectRules = (dir: string): Record<keyof ProjectSettings, Rule> => ({
 
 const settingsPath = () => join(cometHome(), "settings.json")
 
-/** Comet's settings. A missing or broken file, or a broken value in it, falls back to the default. */
 export function loadSettings(): CometSettings {
   let saved: Record<string, unknown>
   try {
@@ -78,7 +71,6 @@ export function saveSettings(settings: CometSettings) {
   writeJsonFile(settingsPath(), settings)
 }
 
-/** Applies a change from the app. It refuses a value Comet cannot use, so a bad one never reaches the file. */
 export function updateSettings(current: CometSettings, change: SettingsChange): CometSettings {
   const projects = { ...current.projects }
   if (change.project) {
@@ -101,10 +93,6 @@ function agentId(id: unknown): AgentId {
   return id as AgentId
 }
 
-/**
- * Settings saved when Comet ran only Claude Code kept everything about a new tab in one `claude` section.
- * Its model, effort and permission mode become Claude's defaults, and the rest become thread settings.
- */
 function upgrade(saved: Record<string, unknown>): Record<string, unknown> {
   if (!("claude" in saved)) return saved
   const { claude: old, ...rest } = saved
@@ -112,10 +100,6 @@ function upgrade(saved: Record<string, unknown>): Record<string, unknown> {
   return { ...rest, threads: { followUp, compactIdle, ...section(saved.threads) }, agents: { claude: defaults, ...section(saved.agents) } }
 }
 
-/**
- * Applies each field `change` names to `base`. Null clears a field. A field that is not valid throws
- * when `strict`, and keeps `base`'s value otherwise.
- */
 function apply<T extends object>(base: T, change: Record<string, unknown>, rules: Record<string, Rule>, strict: boolean): T {
   const out: Record<string, unknown> = { ...(base as Record<string, unknown>) }
   for (const [field, rule] of Object.entries(rules)) {
@@ -131,7 +115,6 @@ function apply<T extends object>(base: T, change: Record<string, unknown>, rules
   return out as T
 }
 
-/** An object's fields, or none when the value is not an object. */
 function section(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
 }

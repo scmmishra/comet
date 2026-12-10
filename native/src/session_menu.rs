@@ -1,5 +1,3 @@
-//! The menu beside a session's title: rename the session, fork it, copy its id or delete it. Rename and
-//! Delete ask in a dialog first. Each action needs a session, so the menu shows once the thread has started.
 
 use crate::protocol::{ClientMessage, TabInfo};
 use crate::shell::Comet;
@@ -9,15 +7,11 @@ use rune_theme_opencode::icons as ic;
 
 #[derive(Default)]
 pub struct SessionMenu {
-    /// Whether the active tab's menu is open.
     open: bool,
-    /// The tab being renamed, and the name typed so far.
     renaming: Option<(String, TextEdit)>,
-    /// The tab whose session waits for the user to confirm its deletion.
     deleting: Option<String>,
 }
 
-/// The menu's button, with its menu and dialogs in `layer`. None until the tab's session has started.
 pub fn button(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
     let session = s.threads.get(&tab.id)?.session_id.clone()?;
     let trigger = IconButton::new(&ic::OUTLINE_DOTS)
@@ -100,7 +94,6 @@ fn delete_dialog(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) {
 }
 
 impl Comet {
-    /// Names the session as typed. An empty name keeps the dialog open.
     fn rename_session(&mut self) {
         let Some((tab, edit)) = self.session_menu.renaming.as_ref() else { return };
         let title = edit.text.trim().to_owned();
@@ -111,7 +104,6 @@ impl Comet {
         self.session_menu.renaming = None;
     }
 
-    /// Deletes the session the user confirmed. The tab starts afresh, so it takes a new tab's name until its next message.
     fn delete_session(&mut self) {
         let Some(tab) = self.session_menu.deleting.take() else { return };
         self.tell(ClientMessage::ThreadDelete { tab_id: tab.clone() });

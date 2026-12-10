@@ -63,7 +63,6 @@ test("scans project/user skills with project precedence, symlink safety, listByA
   writeSkill(userDir, "alpha", "---\nname: alpha\ndescription: Alpha helper\n---\nalpha body")
   writeSkill(join(project, ".comet", "skills"), "shared", "---\nname: shared\ndescription: Project version\n---\nproject body")
 
-  // Linked skill directory plus a deliberate symlink cycle that must terminate cleanly.
   const externalSkill = tempFolder("linked-skill")
   writeFileSync(join(externalSkill, "SKILL.md"), "---\nname: linked\ndescription: Linked tool\n---\nlinked body")
   symlinkSync(externalSkill, join(project, ".comet", "skills", "linked"))
@@ -81,20 +80,30 @@ test("scans project/user skills with project precedence, symlink safety, listByA
   expect(found?.body).toBe("project body")
   expect(found?.dir).toBe(join(project, ".comet", "skills", "shared"))
 
-  const byAgent = await registry.listByAgent(project, ["claude", "codex", "antigravity"])
+  const claudeBuiltins = [
+    { name: "compact", description: "Compact", builtin: true, ownProject: false, group: "Claude Code" },
+    { name: "rename", description: "Rename", builtin: true, ownProject: false, group: "Claude Code" },
+  ]
+  const codexBuiltins = [{ name: "compact", description: "Compact", builtin: true, ownProject: false, group: "Codex" }]
+  const byAgent = await registry.listByAgent(project, ["claude", "codex", "antigravity"], { claude: claudeBuiltins, codex: codexBuiltins })
   expect(byAgent.claude?.slice(0, 2).map((s) => [s.name, s.builtin])).toEqual([
     ["compact", true],
     ["rename", true],
   ])
-  expect(byAgent.codex?.map((s) => s.name)).toEqual(["linked", "shared", "alpha"])
-  expect(byAgent.antigravity?.[0]).toMatchObject({ name: "compact", builtin: true, group: "Antigravity" })
+  expect(byAgent.codex?.map((s) => [s.name, s.builtin])).toEqual([
+    ["compact", true],
+    ["linked", undefined],
+    ["shared", undefined],
+    ["alpha", undefined],
+  ])
+  expect(byAgent.antigravity?.map((s) => s.name)).toEqual(["linked", "shared", "alpha"])
+  expect((await registry.listByAgent(project, ["claude"])).claude?.map((s) => s.name)).toEqual(["linked", "shared", "alpha"])
 
   const cat = await registry.catalog(project)
   expect(cat).toContain("<available_skills>")
   expect(cat).toContain("- shared: Project version")
   expect(registry.cachedCatalog(project)).toBe(cat)
 
-  // Adding a skill is hidden until invalidated.
   writeSkill(join(project, ".comet", "skills"), "added", "---\nname: added\ndescription: Newly added\n---\nnew")
   expect((await registry.list(project)).some((s) => s.name === "added")).toBe(false)
   registry.invalidate(project)

@@ -5,7 +5,6 @@ import { join } from "node:path"
 import { tempFolder, until, useTempHome } from "../test-support"
 import { pluginManager } from "./manage"
 
-// Each test gets a home of its own, so one that fails leaves nothing installed for the next.
 beforeEach(() => useTempHome())
 
 test("tells every client what changed, or why it failed, and then sends the plugins whole", async () => {
@@ -31,7 +30,6 @@ test("tells every client what changed, or why it failed, and then sends the plug
     { type: "plugins", plugins: [expect.objectContaining({ name: "demo" })] },
     { type: "error", message: "Comet could not turn demo on", detail: expect.any(String) },
     { type: "plugins", plugins: [expect.objectContaining({ name: "demo", projects: [] })] },
-    // A project that is gone can still be turned off.
     { type: "notice", message: "demo is off in /no/such/folder." },
     { type: "plugins", plugins: [expect.objectContaining({ name: "demo", everywhere: true })] },
     { type: "error", message: "Comet could not install --global", detail: '"--global" is not a plugin source.' },
@@ -138,7 +136,6 @@ test("answers a list at once, then sends it again when a check finds an update",
   await until(() => broadcast.length > 0)
   expect((broadcast[0] as Extract<CoreMessage, { type: "plugins" }>).plugins[0]!.update).toMatch(/^[0-9a-f]{7}$/)
 
-  // Updating takes what was newer, so the next list checks again.
   writeFileSync(join(folder, "package.json"), JSON.stringify({ name: "comet-plugin-gitty", version: "1.1.0", comet: { name: "gitty", api: "^0.2.0" } }))
   git("commit", "-qam", "three")
   broadcast.length = 0

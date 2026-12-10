@@ -1,20 +1,13 @@
-//! Prompt history: ↑ in an empty composer puts back the last message the user sent in the tab, and ↑ and ↓ walk
-//! through the earlier ones. The prompts are the thread's own messages, so nothing new is kept. After T3 Code's
-//! `composerPromptHistory.ts` (MIT).
 
 use crate::protocol::ThreadItem;
 use crate::shell::Comet;
 
-/// The prompt the composer holds from the history, by its place among the tab's prompts. The walk ends once the
-/// composer holds other text, such as when the user types.
 pub struct Recalled {
     tab: String,
     entry: usize,
     text: String,
 }
 
-/// The prompts the user sent in the tab, oldest first. A prompt sent twice in a row is one entry, and a message of
-/// only images is none.
 fn prompts(s: &Comet, tab: &str) -> Vec<String> {
     let Some(thread) = s.threads.get(tab) else { return Vec::new() };
     let mut list: Vec<String> = Vec::new();
@@ -29,8 +22,6 @@ fn prompts(s: &Comet, tab: &str) -> Vec<String> {
 }
 
 impl Comet {
-    /// Steps the prompt history for ↑ (`back`) or ↓. Says whether the key acted. It acts only with the caret on the
-    /// field's first line for ↑ or its last for ↓, and only while the field is empty or holds what the walk put there.
     pub fn recall_prompt(&mut self, tab: &str, back: bool) -> bool {
         if self.answering(tab).is_some() || !self.drafts.attached(tab).is_empty() {
             return false;
@@ -51,7 +42,6 @@ impl Comet {
             (Some(at), false) => Some(at + 1).filter(|&next| next < prompts.len()),
             (None, false) => return false,
         };
-        // ↑ past the oldest prompt keeps it. ↓ past the newest empties the field, where the walk began.
         if back && entry.is_none() {
             return active.is_some();
         }

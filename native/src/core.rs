@@ -1,6 +1,3 @@
-//! The Bun core: starting it, reading its messages and stopping it. The core serves every project,
-//! for every tab of the window.
-
 mod link;
 mod pty_frame;
 
@@ -15,28 +12,20 @@ use std::time::Duration;
 
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const STOP_GRACE: Duration = Duration::from_secs(1);
-/// A Comet run from the repo keeps its window and plugin builds in `~/.comet/native`, apart from the
-/// installed Comet's `~/.comet`.
 const DEV_INSTANCE: &str = "native";
 
-/// Where the core runs from, and which Comet it serves.
 #[derive(Debug, PartialEq)]
 pub struct Setup {
     pub bun: PathBuf,
-    /// The folder holding `core/src/main.ts`.
     pub dir: PathBuf,
-    /// The instance's folder name under `~/.comet`. None is the installed Comet, which keeps `~/.comet` itself.
     pub instance: Option<&'static str>,
 }
 
-/// This Comet's setup: the core in its bundle when it runs as `Comet.app`, else in the repo it was built from.
 pub fn setup() -> Setup {
     let exe = std::env::current_exe().unwrap_or_default();
     setup_for(&exe, std::env::var_os("COMET_BUN"))
 }
 
-/// A bundled Comet carries the core's source, its packages and Bun in `Contents/Resources`, as
-/// `scripts/package.sh` lays them out. Run from the repo, Comet takes `bun` from PATH, or `COMET_BUN`.
 fn setup_for(exe: &Path, bun: Option<std::ffi::OsString>) -> Setup {
     let contents = exe.parent().filter(|dir| dir.ends_with("Contents/MacOS")).and_then(Path::parent);
     match contents {
@@ -48,8 +37,6 @@ fn setup_for(exe: &Path, bun: Option<std::ffi::OsString>) -> Setup {
     }
 }
 
-/// What the core tells the app, in order: one `Ready` or `Failed`, then messages until it stops.
-/// Each event moves once, from the socket thread to the app, so its size costs nothing worth boxing.
 #[expect(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum Event {
@@ -59,15 +46,11 @@ pub enum Event {
     Failed(String),
 }
 
-/// The app's one link to the core. Messages sent before the socket opens wait, as in `core.ts`.
-/// Dropping it leaves the process running, so call `stop`.
 #[derive(Clone)]
 pub struct Core {
     process: Arc<Mutex<Option<(Child, ChildStdin)>>>,
     outgoing: Outbox,
-    /// The other end of `outgoing`, until the socket thread takes it.
     queued: Arc<Mutex<Option<Inbox>>>,
-    /// Comet's folder for the core, in place of `~/.comet`, so a test never touches the user's.
     #[cfg(test)]
     home: Option<PathBuf>,
 }
@@ -99,7 +82,6 @@ impl Core {
         self.outgoing.send_binary(pty_frame::encode_taken(id, bytes));
     }
 
-    /// What the app sent and the core has not taken, as JSON. Only for a core that never started.
     #[cfg(test)]
     pub fn sent(&self) -> Vec<serde_json::Value> {
         let queued = self.queued.lock().unwrap();
@@ -114,13 +96,10 @@ impl Core {
             .collect()
     }
 
-    /// Starts the core on a thread and reports each event through `on_event`, from that thread.
     pub fn start(&self, on_event: impl Fn(Event) + Send + 'static) {
-        // Held by the thread, so the queue stays open while it waits on it.
         let core = self.clone();
         let Some(queued) = self.queued.lock().unwrap().take() else { return };
         let command = command(&setup());
-        // Only tests point the core at a Comet folder of their own.
         #[cfg(test)]
         let command = {
             let mut command = command;
@@ -137,16 +116,11 @@ impl Core {
             .expect("the core thread starts");
     }
 
-    /// Closing stdin tells the core to exit. The kill is a fallback for a core that hangs.
     pub fn stop(&self) {
         let Some((child, stdin)) = self.process.lock().unwrap().take() else { return };
         end(child, stdin, STOP_GRACE);
     }
 
-    /// Stops this core when the app quits. Rune ends the process fast at a quit, so nothing after
-    /// `App::run` runs. Its `fast_exit` hook runs once, after the window has hidden and every quit
-    /// hook has run, which suits a stop that may wait up to `STOP_GRACE`. The hook is a plain `fn`,
-    /// so it finds the core in `QUITTING`.
     pub fn stop_at_quit(&self) {
         if QUITTING.set(self.clone()).is_ok() {
             rune::fast_exit(stop_quitting);
@@ -154,7 +128,6 @@ impl Core {
     }
 }
 
-/// The core `stop_at_quit` registered, for Rune's `fast_exit` hook.
 static QUITTING: std::sync::OnceLock<Core> = std::sync::OnceLock::new();
 
 fn stop_quitting() {
@@ -163,8 +136,6 @@ fn stop_quitting() {
     }
 }
 
-/// Closes a process's stdin and waits until it exits, for at most `grace`, then kills it. A thread waits
-/// on the process, so this returns the moment it exits rather than at the next check of a timer.
 fn end(mut child: Child, stdin: ChildStdin, grace: Duration) {
     drop(stdin);
     let pid = child.id() as libc::pid_t;
@@ -181,7 +152,6 @@ fn end(mut child: Child, stdin: ChildStdin, grace: Duration) {
     let _ = exit.recv();
 }
 
-/// The repo this Comet was built from, which a Comet run from the repo starts the core in.
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
@@ -210,8 +180,6 @@ fn run(mut command: Command, process: &Mutex<Option<(Child, ChildStdin)>>, queue
     }))
 }
 
-/// The command that starts the core. A Comet opened from another Comet's terminal inherits that core's environment.
-/// It drops the other's instance, whose window it would write, and the token an older Comet put there.
 fn command(setup: &Setup) -> Command {
     let mut command = Command::new(&setup.bun);
     command.arg("core/src/main.ts").current_dir(&setup.dir).env_remove("COMET_TOKEN").env_remove("COMET_INSTANCE");
@@ -221,7 +189,6 @@ fn command(setup: &Setup) -> Command {
     command
 }
 
-/// Waits for the line the core prints once it listens. Nothing else may print before it.
 fn ready(stdout: impl Read + Send + 'static) -> Result<CoreReady, String> {
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || {
@@ -234,7 +201,6 @@ fn ready(stdout: impl Read + Send + 'static) -> Result<CoreReady, String> {
         Ok(_) => return Err("The core exited before it started.".into()),
         Err(_) => return Err("The core did not start in time.".into()),
     };
-    // The decoder's own error can quote the line, which holds the token.
     serde_json::from_str(&line).map_err(|_| "The core's first line is not where it listens.".into())
 }
 
@@ -244,7 +210,6 @@ mod tests {
     use crate::protocol::{ClientMessage, CoreMessage};
     use std::time::Instant;
 
-    /// A process to end, with its stdin piped.
     fn spawn_piped(program: &str, args: &[&str]) -> (Child, ChildStdin) {
         let mut child = Command::new(program).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
         let stdin = child.stdin.take().unwrap();
@@ -288,7 +253,6 @@ mod tests {
         assert_eq!(removed(Some(DEV_INSTANCE)), [Some(None), Some(Some(DEV_INSTANCE.into()))]);
     }
 
-    /// A Comet folder of the test's own, with a saved window of two tabs in the native instance.
     fn seeded_home(test: &str) -> PathBuf {
         let home = std::env::temp_dir().join(format!("comet-native-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
@@ -310,8 +274,6 @@ mod tests {
         }
     }
 
-    /// Runs one short turn with the Claude Code on this Mac, on the user's account. Run it by hand:
-    /// `cargo test real_turn -- --ignored`.
     #[test]
     #[ignore]
     fn a_real_turn_streams_its_answer_and_ends() {
@@ -357,7 +319,6 @@ mod tests {
         core.start(move |event| {
             let _ = send.send(event);
         });
-        // The core opens only a terminal a saved tab lists, as the app saves a new terminal before opening it.
         let project = home.join("project").to_string_lossy().into_owned();
         let tab: crate::protocol::TabInfo = serde_json::from_value(serde_json::json!({ "id": "a", "title": "First", "project": project, "terminals": [{ "id": "term", "title": "Terminal" }], "agent": "claude", "model": "default", "permissionMode": "auto" })).unwrap();
         core.send(&ClientMessage::TabsSave { tabs: vec![tab], active: Some("a".into()) });
@@ -384,7 +345,6 @@ mod tests {
         assert!(shown, "the shell's answer shows: {:?}", screen.shown().rows.iter().map(|r| r.text.trim_end()).collect::<Vec<_>>());
     }
 
-    /// Runs the example support plugin, which shows made-up conversations and calls no service.
     #[test]
     fn a_plugin_s_setup_lays_out_its_sidebar_and_sends_its_nodes() {
         let home = seeded_home("plugin");
@@ -445,8 +405,6 @@ mod tests {
         assert_eq!(settings.appearance.ui_font, "Inter");
     }
 
-    /// The app and the core agree on a move end to end: the app's own message moves the tab, the core's own
-    /// answer moves it in the app, and the app's next save does not move it back.
     #[test]
     fn a_tab_moves_through_a_real_core_and_an_older_save_does_not_move_it_back() {
         let home = seeded_home("tab-move");
@@ -509,7 +467,6 @@ mod tests {
         assert_eq!(tabs.0.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["First", "Second"]);
         assert_eq!(tabs.1.as_deref(), Some("b"));
 
-        // The app's saved order reaches the core's file.
         let mut reversed = tabs.0;
         reversed.reverse();
         core.send(&ClientMessage::TabsSave { tabs: reversed, active: Some("a".into()) });

@@ -8,7 +8,6 @@ import { refAgent, refSession, type Handoff } from "./state"
 import { publicSessionId, rowToTabThread, type Store } from "./store"
 import type { Turns } from "./turns"
 
-/** Reads each tab's thread back from `LoopStore` (importing once from its driver on first miss), as the tab shows it. */
 export class Transcripts {
   constructor(
     private readonly store: Store,
@@ -18,7 +17,6 @@ export class Transcripts {
     private readonly loopStore: LoopStore,
   ) {}
 
-  /** Reads one thread's transcript from `LoopStore` by `threadId`, importing once from its driver if not yet mirrored. */
   async readThread(threadId: string, agentId: AgentId, project: string, nativeSessionId?: string): Promise<ThreadItem[]> {
     const mirrored = this.loopStore.getItemsById(threadId)
     if (mirrored.length) return mirrored
@@ -28,7 +26,6 @@ export class Transcripts {
     return items
   }
 
-  /** Reads one session's transcript from `LoopStore` if mirrored, else imports once from the driver. */
   async readSession(agentId: AgentId, project: string, sessionId: string): Promise<ThreadItem[]> {
     const row = this.loopStore.resolveThread(agentId, sessionId)
     if (row) return this.readThread(row.id, agentId, project, row.nativeSessionId)
@@ -40,7 +37,6 @@ export class Transcripts {
     return items
   }
 
-  /** Resolves the source thread row for a `Handoff.from` (immutable `threadId`, or legacy `agent\nsessionId` ref). */
   resolveHandoffSource(from: string): MirroredThreadMeta | undefined {
     const byId = this.loopStore.getThreadById(from)
     if (byId) return byId
@@ -48,13 +44,11 @@ export class Transcripts {
     return undefined
   }
 
-  /** Resolves the agent ID that ran the source thread of a handoff. */
   handoffSourceAgent(handoff: Handoff): AgentId {
     const source = this.resolveHandoffSource(handoff.from)
     return source?.driver ?? refAgent(handoff.from)
   }
 
-  /** Sends a tab's thread, then its context reading when the core holds none. A thread that has not started, on this agent or one before, shows nothing. */
   async show(tabId: string, send: Send) {
     const { sessionId, handoff } = this.store.thread(tabId)
     if (!sessionId && !handoff) return
@@ -65,10 +59,6 @@ export class Transcripts {
     this.fillContext(tabId)
   }
 
-  /**
-   * A tab's thread, read back. A thread handed from another agent shows the turns it ran there first, then a
-   * handoff. A thread that cannot be read shows empty, and the user is told.
-   */
   async read(tabId: string): Promise<ThreadItem[]> {
     const tab = this.store.tab(tabId)
     const row = this.store.threadRow(tabId)
@@ -80,7 +70,6 @@ export class Transcripts {
           ? kept(await this.readThread(row.id, agent, tab.project, row.nativeSessionId), rewind)
           : []
       const own = sessionId ? this.turns.withSummaries(row?.id, rawOwn) : []
-      // Until its first turn, a thread goes to the model its tab names.
       return handoff
         ? [...(await this.before(tab.project, handoff)), this.handoffItem(handoff, end(agent, sessionId ? handoff.toModel : tab.model)), ...own]
         : own
@@ -90,16 +79,11 @@ export class Transcripts {
     }
   }
 
-  /**
-   * The turns a tab's thread ran before it was handed to its agent, which its first message there carries.
-   * It throws when they cannot be read, so that message does not go out without them.
-   */
   async handedOver(tabId: string): Promise<ThreadItem[]> {
     const handoff = this.store.handoffOf(tabId)
     return handoff ? this.before(this.store.projectOf(tabId), handoff) : []
   }
 
-  /** The thread a handoff continues, after the threads it continues in turn. */
   private async before(project: string, handoff: Handoff): Promise<ThreadItem[]> {
     const source = this.resolveHandoffSource(handoff.from)
     const agent = source?.driver ?? refAgent(handoff.from)
@@ -113,11 +97,6 @@ export class Transcripts {
       : items
   }
 
-  /**
-   * A tab's thread as the app takes it, with the context reading the core holds now and the thread it was forked from. The app takes the ring
-   * from this message, so a history without the reading would clear it. It is made after the transcript is
-   * read, since a reading may arrive while a long transcript is read.
-   */
   message(tabId: string, items: readonly ThreadItem[]): CoreMessage {
     const row = this.store.threadRow(tabId)
     const context = row?.context
@@ -125,10 +104,6 @@ export class Transcripts {
     return { type: "session.history", tabId, items, ...(context ? { context } : {}), ...(forkedFrom ? { forkedFrom } : {}) }
   }
 
-  /**
-   * A thread with no context reading gets one now, so its ring shows before its next reply. A thread with a
-   * rewind waiting gets none: the agent reads the whole transcript, which still holds the rewound turns.
-   */
   fillContext(tabId: string) {
     const tab = this.store.findTab(tabId)
     const row = this.store.threadRow(tabId)
@@ -139,7 +114,6 @@ export class Transcripts {
     void read()
       .catch(() => undefined)
       .then((context) => {
-        // The tab may have moved to another thread, or taken a live reading, while the probe ran.
         if (!context || !still() || this.store.thread(tabId).context) return
         this.store.updateThread(tabId, { context })
         this.broadcast({ type: "session.event", tabId, event: { kind: "context", reading: context } })
@@ -152,7 +126,6 @@ export class Transcripts {
     return parent ? (publicSessionId(parent) ?? parent.id) : ref
   }
 
-  /** The line between a handoff's two agents. It is named after the thread before, which holds one handoff only. */
   private handoffItem(handoff: Handoff, to: HandoffEnd): ThreadItem {
     const source = this.resolveHandoffSource(handoff.from)
     const fromAgent = source?.driver ?? refAgent(handoff.from)
@@ -166,7 +139,6 @@ export class Transcripts {
   }
 }
 
-/** A session's items as its thread shows them: up to a rewind that waits, and without handoff or skill wrappers. */
 function kept(items: readonly ThreadItem[], rewind: Handoff["rewind"]): ThreadItem[] {
   const cut = rewind ? items.findIndex((item) => item.id === rewind.from) : -1
   return (cut < 0 ? items : items.slice(0, cut)).map(unwrapUserItem)

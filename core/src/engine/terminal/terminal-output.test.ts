@@ -4,7 +4,6 @@ import { TerminalOutput } from "./terminal-output"
 const bytes = (s: string) => new TextEncoder().encode(s)
 const text = (b: Uint8Array) => new TextDecoder().decode(b)
 
-/** An output whose time passes only when the test says so. */
 function output() {
   const sent: string[] = []
   let due: (() => void) | undefined

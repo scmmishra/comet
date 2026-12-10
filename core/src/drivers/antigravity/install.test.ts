@@ -9,10 +9,8 @@ import type { Release } from "./release"
 
 useTempHome()
 
-/** A CLI that prints `printed` as its version. */
 const cli = (printed: string) => `#!/bin/sh\necho ${printed}\n`
 
-/** A tar.gz of files by name and text, and the release that names it. */
 function release(files: Record<string, string>, version: string): { release: Release; archive: string } {
   const folder = tempFolder("antigravity-tar")
   for (const [name, text] of Object.entries(files)) writeFileSync(join(folder, name), text, { mode: 0o755 })
@@ -21,7 +19,6 @@ function release(files: Record<string, string>, version: string): { release: Rel
   return { archive, release: named(archive, version) }
 }
 
-/** The release that names the file at `archive`, with its SHA-512. */
 function named(archive: string, version: string): Release {
   const sha512 = createHash("sha512").update(readFileSync(archive)).digest("hex")
   return { version, url: "https://example.invalid/cli.tar.gz", sha512 }
@@ -32,7 +29,6 @@ const noDownloadLeft = () => !readdirSync(antigravityHome()).some((name) => name
 
 describe.skipIf(process.platform !== "darwin")("macOS Antigravity runtime installer", () => {
 test("installs the CLI as a program and marks the install finished", async () => {
-  // The CLI prints its version only when told not to update itself, so the check runs it the way Comet always does.
   const built = release({ [EXECUTABLE]: `#!/bin/sh\n[ "$AGY_CLI_DISABLE_AUTO_UPDATE" = true ] && echo 9.0.0\n` }, "9.0.0")
   await installRuntime({ release: built.release, download: copyFrom(built.archive) })
   expect(statSync(join(runtimeFolder("9.0.0"), EXECUTABLE)).mode & 0o777).toBe(0o755)
@@ -41,7 +37,6 @@ test("installs the CLI as a program and marks the install finished", async () =>
 })
 
 test("removes the other installs only once the new one is in place, the ACP server's among them", async () => {
-  // What an earlier Comet left: the ACP server's install and the folder it unpacked itself into.
   mkdirSync(runtimeFolder("1.4.5"), { recursive: true })
   writeFileSync(join(runtimeFolder("1.4.5"), "agy_acp_server.par"), "server")
   markInstalled("1.4.5")
@@ -59,7 +54,6 @@ test("a stopped install keeps the install there was and leaves no download behin
   const before = release({ [EXECUTABLE]: cli("9.0.5") }, "9.0.5")
   await installRuntime({ release: before.release, download: copyFrom(before.archive) })
   const stop = new AbortController()
-  // The download finishes as the user stops, so the stop lands before the folder is replaced.
   const stopping = async (url: string, path: string, signal: AbortSignal) => {
     await copyFrom(before.archive)(url, path)
     stop.abort()
@@ -83,10 +77,8 @@ test("refuses an archive that holds other files than the CLI", async () => {
   const error = await installRuntime({ release: built.release, download: copyFrom(built.archive) }).catch((caught: Error) => caught.message)
   expect(error).toBe("The Antigravity download holds other files than the CLI. Nothing was installed.")
   expect(existsSync(runtimeFolder("9.0.2"))).toBe(false)
-  // One program under another name.
   const renamed = release({ agy: cli("9.0.2") }, "9.0.2")
   expect(await installRuntime({ release: renamed.release, download: copyFrom(renamed.archive) }).catch((caught: Error) => caught.message)).toBe(error)
-  // A link by the CLI's name, which would point outside the folder.
   const folder = tempFolder("antigravity-tar")
   const outside = join(tempFolder("antigravity-outside"), "target")
   writeFileSync(outside, cli("9.0.2"), { mode: 0o755 })
@@ -119,14 +111,12 @@ test("leaves no usable install when the CLI is another version than Google named
   const error = await installRuntime({ release: other.release, download: copyFrom(other.archive) }).catch((caught: Error) => caught.message)
   expect(error).toBe("The Antigravity download says it is version 9.0.4, not 9.0.3. Nothing was installed.")
   expect(existsSync(runtimeFolder("9.0.3"))).toBe(false)
-  // It prints the right version but fails.
   const failing = release({ [EXECUTABLE]: "#!/bin/sh\necho 9.0.3\nexit 1\n" }, "9.0.3")
   const failed = await installRuntime({ release: failing.release, download: copyFrom(failing.archive) }).catch((caught: Error) => caught.message)
   expect(failed).toBe("The downloaded Antigravity CLI did not start on this Mac. Nothing was installed.")
   expect(isInstalled("9.0.3")).toBe(false)
 })
 
-/** Downloads with `fetcher` in place of the network. */
 const fetchWith = (fetcher: (url: string, init: RequestInit) => Promise<Response>) => (url: string, path: string, signal: AbortSignal) => fetchTo(url, path, signal, fetcher)
 
 test("downloads the release with fetch", async () => {
@@ -154,7 +144,6 @@ test("says the HTTP status Google answered with, and that nothing was installed"
 
 test("fails a download that stops sending for 60 seconds, and removes what it saved", async () => {
   const built = release({ [EXECUTABLE]: cli("9.0.8") }, "9.0.8")
-  // One chunk, then nothing, as a connection that stalls does.
   const stalls = async () => new Response(new ReadableStream({ start: (controller) => controller.enqueue(new Uint8Array([1, 2, 3])) }))
   jest.useFakeTimers()
   let installing: Promise<string>

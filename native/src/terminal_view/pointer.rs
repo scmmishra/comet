@@ -1,28 +1,20 @@
-//! The pointer over a terminal: selecting, scrolling, and what a program that tracks the mouse hears.
 
 use crate::shell::Comet;
 use crate::terminal::{Button, Mouse, Screen, Spot, key_bytes, mouse_bytes};
 use alacritty_terminal::term::TermMode;
 use rune::{Key, Mods, Phase, PointerButton, Tx, WheelEvent};
 
-/// How often a drag past the edge scrolls, in seconds, and how many lines it scrolls at most.
 const EDGE_STEP: f64 = 0.05;
 const EDGE_LINES: f32 = 10.0;
 
-/// A drag that selects and is held past a terminal's top or bottom edge.
 pub struct Edge {
     pub id: String,
-    /// Where the pointer is, in the terminal's own points, and how far past the edge that is, up when negative.
     at: (f32, f32),
     past: f32,
-    /// When it scrolls next.
     due: Option<f64>,
 }
 
 impl Comet {
-    /// A press and drag selects text: by characters, by words and lines after a double or triple click, or a block
-    /// with Option. A press with Shift moves the selection's end there.
-    /// A program that tracks the mouse hears the press instead, with any button, unless Shift is held, as in xterm.
     pub(super) fn terminal_drag(&mut self, id: &str, phase: Phase, (x, y): (f32, f32), clicks: u32, button: PointerButton, mods: Mods) {
         let spot = self.terminals.spot(x, y);
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
@@ -54,7 +46,6 @@ impl Comet {
         self.report_mouse(id, event, spot, mods);
     }
 
-    /// Notes a drag that selects past the terminal's top or bottom, where the text scrolls on by itself.
     fn drag_past_edge(&mut self, id: &str, x: f32, y: f32) {
         let Some(screen) = self.terminals.screens.get(id) else { return };
         let height = screen.size.rows as f32 * self.terminals.cell.height;
@@ -65,7 +56,6 @@ impl Comet {
         }
     }
 
-    /// Scrolls under a drag that rests past the edge, faster the further out it is. True when it scrolled.
     pub(super) fn scroll_at_edge(&mut self, tx: &mut Tx) -> bool {
         let Some(edge) = &mut self.terminals.edge else { return false };
         let now = tx.clock();
@@ -86,7 +76,6 @@ impl Comet {
         true
     }
 
-    /// The pointer over the terminal, for a program that tracks every move.
     pub(super) fn terminal_hover(&mut self, id: &str, x: f32, y: f32) {
         let spot = self.terminals.spot(x, y);
         if self.terminals.pressed.is_none() {
@@ -94,7 +83,6 @@ impl Comet {
         }
     }
 
-    /// The wheel, a line at a time. What is left of one waits for more travel over the same terminal.
     pub(super) fn terminal_wheel(&mut self, id: &str, e: &WheelEvent) {
         let line = self.terminals.cell.height;
         // macOS turns a mouse's wheel sideways while Shift is held.
@@ -108,8 +96,6 @@ impl Comet {
         }
     }
 
-    /// The wheel scrolls back through the output. A program that tracks the mouse hears it instead, unless Shift is
-    /// held, and a full-screen program such as `less` gets arrow keys, as xterm's alternate scroll sends.
     fn wheel_lines(&mut self, id: &str, lines: i32, x: f32, y: f32, mods: Mods) {
         let spot = self.terminals.spot(x, y);
         let Some(mode) = self.terminals.screens.get(id).map(Screen::mode) else { return };
@@ -128,7 +114,6 @@ impl Comet {
         }
     }
 
-    /// Sends a pointer event to the program, when it tracks that kind. A move reports only a new cell.
     fn report_mouse(&mut self, id: &str, event: Mouse, spot: Spot, mods: Mods) {
         let Some(screen) = self.terminals.screens.get(id) else { return };
         let cell = (spot.col.min(screen.size.cols - 1), spot.row.min(screen.size.rows - 1));
@@ -148,7 +133,6 @@ mod tests {
     use super::super::tests::{comet, sent};
     use super::super::PAD;
 
-    /// The middle of a cell, in the terminal's own points.
     fn at(col: usize, row: usize) -> (f32, f32) {
         (PAD + col as f32 * 10.0 + 2.0, row as f32 * 20.0 + 10.0)
     }

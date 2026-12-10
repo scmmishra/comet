@@ -4,10 +4,8 @@ import { join } from "node:path"
 import { captureRestoreBackup, restoreCheckpoint } from "./engine/git/checkpoints"
 import { gitRepo, tempFolder, useTempHome } from "./test-support"
 
-// Each test gets a home of its own, so one that fails leaves nothing installed for the next.
 beforeEach(() => useTempHome())
 
-/** Runs `comet plugin …` in `cwd`, as `bin/comet` does, and answers its output and exit code. */
 function comet(cwd: string, ...args: string[]) {
   const run = Bun.spawnSync([process.execPath, join(import.meta.dir, "cli.ts"), ...args], { cwd, env: { ...process.env, PWD: cwd }, stdout: "pipe", stderr: "pipe" })
   return { out: `${run.stdout}${run.stderr}`.trim(), code: run.exitCode }

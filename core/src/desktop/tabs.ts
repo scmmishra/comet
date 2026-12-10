@@ -11,17 +11,13 @@ import type { WindowTerminals } from "./terminals"
 import type { Transcripts } from "./transcripts"
 import type { Turns } from "./turns"
 
-/** How many closed tabs ⌘⇧T can bring back. The app keeps the drafts of as many (`CLOSED_DRAFTS`). */
 const CLOSED_TABS = 10
 
 type TabMessage = "tabs.save" | "tab.reopen" | "widths.save" | "worktree.check" | "worktree.remove"
 
 export interface TabHooks {
-  /** A tab closed, so what runs for it can stop. */
   readonly tabClosed: (tabId: string) => void
-  /** A worktree is about to be deleted, so what runs in its folders stops. */
   readonly worktreeGoing: (root: string) => void
-  /** Refreshes a project's Space card when an inactive project tab becomes active after a turn ended. */
   readonly stale?: (project: string, part: ProjectPart) => void
 }
 
@@ -31,7 +27,6 @@ interface ClientHydration {
   readonly inFlight: Map<string, Promise<void>>
 }
 
-/** The window's tabs as the app lists them: what each client is sent, and what a save starts, ends and keeps. */
 export class Tabs {
   private readonly clients = new Map<Send, ClientHydration>()
 
@@ -57,15 +52,10 @@ export class Tabs {
     private readonly queue: Queue,
   ) {}
 
-  /**
-   * Sends a client the window: pane widths, recent folders and tabs, every tab's session facts, and the active
-   * tab's transcript immediately. Remaining background tabs stay unhydrated until activated or explicitly requested.
-   */
   async greet(reply: Send) {
     const { widths, tabs } = this.store.saved
     reply({ type: "widths", widths })
     this.send(reply)
-    // Every tab's session goes before the first transcript is read, so no started tab shows the start screen meanwhile.
     for (const tab of tabs) for (const fact of this.store.threadFacts(tab.id)) reply(fact)
     const front = this.store.frontTab()
     const rest = (front ? tabs.filter((other) => other.id !== front.id) : tabs).map((tab) => tab.id)
@@ -74,14 +64,12 @@ export class Tabs {
     if (front) await this.hydrateOne(reply, state, front.id)
   }
 
-  /** Resolves once any already-started hydrations (e.g. from activation or `greet`) have settled. */
   async whenSettled(reply: Send): Promise<void> {
     const state = this.clients.get(reply)
     if (!state || !state.inFlight.size) return
     await Promise.all([...state.inFlight.values()])
   }
 
-  /** Hydrates all remaining background tabs for `reply` on demand (used by tests and explicit bulk loads). */
   async hydrateAll(reply: Send): Promise<void> {
     const state = this.clients.get(reply)
     if (!state) return
@@ -117,20 +105,12 @@ export class Tabs {
     return running
   }
 
-  /**
-   * Sends a client the tabs as they are saved, after the recent folders. With no tab saved it opens one in a
-   * recent folder, so it needs the folders that are still there.
-   */
   private send(reply: Send) {
     const { tabs, active } = this.store.saved
     reply({ type: "recent", projects: this.store.recent() })
     reply({ type: "tabs", tabs, active })
   }
 
-  /**
-   * Offers the app the tab closed last whose folder is still there, as ⌘⇧T asks. Its terminals ended when it
-   * closed, so it comes back without them. The app adds it and saves, and the save gives it its thread back.
-   */
   private reopen(reply: Send) {
     const found = this.store.saved.closed.findLast(({ tab }) => isProjectFolder(tab.project))
     if (!found) return
@@ -138,14 +118,6 @@ export class Tabs {
     reply({ type: "tab.reopened", tab: { ...tab, terminals: [], ...(tab.terminals.some((terminal) => terminal.id === tab.panelActive) ? { panelActive: undefined } : {}) }, index })
   }
 
-  /**
-   * Takes the app's tabs. A tab it knows stays in the folder it is in. A new tab whose folder is not there
-   * is left out, and the app hears of it and goes back to the tabs that were saved. A tab that opened a
-   * folder makes it the most recent. A tab that changed its agent starts its session there, and hands its
-   * thread there once the thread has started. A tab that closed ends its shells and its session, which first
-   * hands its thread the messages it never read. A tab that was closed and is listed again takes its thread and
-   * layout back.
-   */
   private save(listed: readonly TabInfo[], front: string | undefined, reply: Send) {
     const kept = new Set(listed.map((tab) => tab.id))
     for (const tab of this.store.saved.tabs) if (!kept.has(tab.id)) this.sessions.close(tab.id)
@@ -174,7 +146,6 @@ export class Tabs {
     const tabThreads = listedOf(saved.tabThreads)
     const layouts = listedOf(saved.layouts)
 
-    // A plugin thread outlives its tab under its key in LoopStore, so opening the key again resumes it.
     for (const { tab, threadId } of closing) {
       const row = threadId ? this.loopStore.getThreadById(threadId) : undefined
       if (row?.pluginKey) {
@@ -188,7 +159,6 @@ export class Tabs {
     for (const { tab, threadId, layout } of back) {
       const oldRow = threadId ? this.loopStore.getThreadById(threadId) : undefined
       if (oldRow?.pluginKey) {
-        // Another tab may have run a plugin's thread on since this one closed.
         const parked = this.loopStore.takeKeyedThread(tab.project, oldRow.pluginKey)
         if (parked) {
           tabThreads[tab.id] = parked.id
@@ -246,10 +216,6 @@ export class Tabs {
     throw notAFolder(refused[0]!.project)
   }
 
-  /**
-   * Removes the worktree a tab works in, once no other tab works there. The tab's session, its shells and the
-   * folder's commands end first, so nothing of Comet's writes there. The app closes the tab after.
-   */
   private async removeWorktree(tabId: string) {
     const { project, root } = await this.requireRemovable(tabId)
     this.sessions.close(tabId)
@@ -258,7 +224,6 @@ export class Tabs {
     await removeWorktree(project)
   }
 
-  /** The folder of a tab whose worktree may go. It throws while another tab works in that worktree, or in a repo inside it. */
   private async requireRemovable(tabId: string): Promise<{ readonly project: string; readonly root: string }> {
     const project = this.store.projectOf(tabId)
     const { root } = await requireRemovable(project)
@@ -268,5 +233,4 @@ export class Tabs {
   }
 }
 
-/** Whether two tabs on one agent run the same way, so a save can skip reconfiguring a session. */
 const sameRunSettings = (a: RunSettings, b: RunSettings) => a.model === b.model && a.effort === b.effort && !!a.fast === !!b.fast && a.permissionMode === b.permissionMode

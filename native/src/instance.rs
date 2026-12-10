@@ -1,11 +1,6 @@
-//! One native Comet runs at a time: its core saves the window's tabs in one file, which a second
-//! Comet would overwrite. Rune's `single_instance` goes by the app's id,
-//! not by the folder a Comet keeps its data in, so the folder holds a file lock.
-
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-/// The folder in the home folder that Comet kept its data in when it was called Desk.
 const DESK_FOLDER: &str = ".desk";
 const LOCK_FILE: &str = "app.lock";
 
@@ -13,7 +8,6 @@ fn user_home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").expect("HOME is set"))
 }
 
-/// Comet's folder, as the core finds it (`cometHome` in `core/src/data-files.ts`).
 pub fn comet_home() -> PathBuf {
     match std::env::var_os("COMET_HOME") {
         Some(home) => home.into(),
@@ -21,7 +15,6 @@ pub fn comet_home() -> PathBuf {
     }
 }
 
-/// Where this Comet keeps what only it may write, as the core names it (`instanceHome`).
 pub fn home() -> PathBuf {
     match crate::core::setup().instance {
         Some(instance) => comet_home().join(instance),
@@ -29,7 +22,6 @@ pub fn home() -> PathBuf {
     }
 }
 
-/// Takes the lock, which holds while the file stays open. None when another Comet holds it.
 pub fn lock() -> Option<File> {
     let dir = home();
     std::fs::create_dir_all(&dir).ok()?;
@@ -38,8 +30,6 @@ pub fn lock() -> Option<File> {
     Some(file)
 }
 
-/// Writes a file of this Comet's, through a temporary one, so a crash never leaves it broken. Nothing depends on
-/// these files, so one the disk refuses stays as it was.
 pub fn write(file: &Path, value: &impl serde::Serialize) {
     let temporary = file.with_extension("json.tmp");
     if std::fs::write(&temporary, serde_json::to_string(value).unwrap_or_default()).is_ok() {
@@ -47,8 +37,6 @@ pub fn write(file: &Path, value: &impl serde::Serialize) {
     }
 }
 
-/// Moves Desk's folder, `~/.desk`, to `~/.comet` on Comet's first start. It runs before `lock`,
-/// which creates `~/.comet`. A `COMET_HOME` names a folder of its own, so nothing moves then.
 pub fn move_desk_home() -> Result<(), String> {
     if std::env::var_os("COMET_HOME").is_some() {
         return Ok(());
@@ -56,9 +44,6 @@ pub fn move_desk_home() -> Result<(), String> {
     move_home(&user_home().join(DESK_FOLDER), &comet_home())
 }
 
-/// Renames `old` to `new` when `old` exists and `new` does not. A Desk that still runs holds a lock
-/// in `old` or in one of its instance folders. Then nothing moves, and the caller does not start, so
-/// it never creates `new` and the move can run once Desk quits.
 fn move_home(old: &Path, new: &Path) -> Result<(), String> {
     if new.exists() || !old.is_dir() {
         return Ok(());
@@ -72,7 +57,6 @@ fn move_home(old: &Path, new: &Path) -> Result<(), String> {
 fn desk_running(old: &Path) -> bool {
     let instances = std::fs::read_dir(old).into_iter().flatten().flatten().map(|entry| entry.path().join(LOCK_FILE));
     std::iter::once(old.join(LOCK_FILE)).chain(instances).filter(|lock| lock.is_file()).any(|lock| {
-        // The lock is released when the file closes at the end of this closure.
         File::options().write(true).open(&lock).map_or(true, |file| file.try_lock().is_err())
     })
 }

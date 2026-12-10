@@ -1,26 +1,17 @@
-//! What pasted text and dropped files send to the shell, and when the user is asked first.
 
 use std::path::Path;
 
-/// What pasting a text does.
 #[derive(Debug, PartialEq)]
 pub enum Paste {
-    /// It goes to the program as these bytes.
     Send(String),
-    /// It would act as keys the user did not press, so they are asked first.
     Ask,
 }
 
-/// What pasting `text` does in a program that brackets pastes, or does not. Without brackets a program takes a line
-/// break as Return, so a shell runs each line, and takes a control character as its key.
 pub fn paste(text: &str, bracketed: bool) -> Paste {
     let acts = without_last_break(text).chars().any(|c| c.is_control() && c != '\t');
     if acts && !bracketed { Paste::Ask } else { Paste::Send(paste_bytes(text, bracketed)) }
 }
 
-/// Pasted text as the program gets it. In brackets only the characters of a text go: Escape or a C1 control could
-/// end the brackets, and the rest act as keys, such as Ctrl+C. Without brackets the last line break stays out, so
-/// the last line waits for Return.
 pub fn paste_bytes(text: &str, bracketed: bool) -> String {
     let returns = |text: &str| text.replace("\r\n", "\r").replace('\n', "\r");
     if !bracketed {
@@ -34,7 +25,6 @@ fn without_last_break(text: &str) -> &str {
     text.strip_suffix("\r\n").or_else(|| text.strip_suffix(['\n', '\r'])).unwrap_or(text)
 }
 
-/// The lines a paste would run, as the user reads them: a control character shows as its picture.
 pub fn shown_lines(text: &str) -> Vec<String> {
     let picture = |c: char| match c {
         '\t' => ' ',
@@ -47,14 +37,11 @@ pub fn shown_lines(text: &str) -> Vec<String> {
     text.split('\n').map(|line| line.chars().map(picture).collect()).collect()
 }
 
-/// Files' paths as words of a command line, with room for the next word after them.
 pub fn path_words<P: AsRef<Path>>(paths: &[P]) -> String {
     paths.iter().map(|path| quoted(&path.as_ref().to_string_lossy()) + " ").collect()
 }
 
-/// A word quoted for the shell, when it needs to be.
 fn quoted(word: &str) -> String {
-    // A character past ASCII means nothing to a shell.
     let plain = |c: char| c.is_ascii_alphanumeric() || !c.is_ascii() || "/._-+,:@%".contains(c);
     if word.chars().all(plain) { word.to_owned() } else { format!("'{}'", word.replace('\'', r"'\''")) }
 }

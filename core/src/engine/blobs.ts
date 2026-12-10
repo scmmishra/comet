@@ -30,12 +30,7 @@ const EXTENSIONS: Record<ImageAttachment["mediaType"], string> = {
 const MAX_CACHED_BLOBS = 64
 const MAX_CACHED_BYTES = 2 * 1024 * 1024
 
-/**
- * Content-addressed binary store for attached images under `~/.comet/blobs/`.
- * Keeps large base64 image payloads out of SQLite and window JSON while allowing lossless hydration.
- */
 export class BlobStore {
-  /** Small LRU cache of base64 payloads keyed by immutable content-addressed blob id. */
   private readonly base64Cache = new Map<string, string>()
 
   constructor(private readonly dir: () => string = blobsDir) {}
@@ -50,7 +45,6 @@ export class BlobStore {
     this.base64Cache.set(id, data)
   }
 
-  /** Stores `image` once by SHA-256 content hash and returns its lightweight metadata reference. */
   put(image: ImageAttachment): BlobRef {
     const ext = EXTENSIONS[image.mediaType]
     const bytes = Buffer.from(image.data, "base64")
@@ -73,7 +67,6 @@ export class BlobStore {
     return { id, mediaType: image.mediaType, path, bytes: bytes.byteLength }
   }
 
-  /** Safe filesystem path for a validated blob id, or `undefined` when malformed. */
   pathOf(id: string): string | undefined {
     return BLOB_ID.test(id) ? join(this.dir(), id) : undefined
   }
@@ -132,7 +125,6 @@ export class BlobStore {
     return { item: { ...rest, blobs }, blobIds: blobs.map((blob) => blob.id) }
   }
 
-  /** Returns the blob IDs referenced by a stored item, keeping item-to-blob ownership inside `BlobStore`. */
   storedItemBlobIds(item: StoredThreadItem): readonly string[] {
     if (item.type !== "user" || !("blobs" in item) || !item.blobs?.length) return []
     return item.blobs.map((blob) => blob.id)
@@ -151,10 +143,10 @@ export class BlobStore {
     return images.length ? { ...rest, images } : rest
   }
 
-  /** Deletes unreferenced blob files older than `minAgeMs` so active uploads never race cleanup. */
   async sweep(referencedIds: ReadonlySet<string>, minAgeMs = 60 * 60_000): Promise<number> {
     const folder = this.dir()
     const entries = await readdir(folder).catch(() => [])
+    // Skip files newer than minAgeMs, so active uploads never race cleanup.
     const cutoff = Date.now() - minAgeMs
     let deleted = 0
     for (const name of entries) {

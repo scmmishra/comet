@@ -134,12 +134,7 @@ function parseRef(ref: string): { readonly agent: AgentId; readonly sessionId: s
   return { agent, sessionId }
 }
 
-/**
- * Loads `window.json` into slim `SlimWindowState`. If legacy dual-storage thread fields
- * (`threads`, `keyed`, `keys`, `moved`, `forks`, `handoffs`, or `closed[].thread`) are present,
- * atomically migrates them into `loopStore` (`comet.db`) and rewrites `window.json` in slim format.
- * Holds any queues that survived a quit so messages never auto-send unexpectedly on launch.
- */
+// Holds queues that survived a quit, so their messages never send by themselves at launch.
 export function loadAndMigrateWindowState(
   path: string,
   loopStore: LoopStore,
@@ -288,7 +283,6 @@ export function loadAndMigrateWindowState(
   }
 
   loopStore.db.transaction(() => {
-    // 1. Moved worktree threads (`agent\nsessionId -> movedDir`).
     if (isRecord(raw.moved)) {
       for (const [ref, dir] of Object.entries(raw.moved)) {
         if (typeof dir !== "string" || !dir) continue
@@ -297,7 +291,6 @@ export function loadAndMigrateWindowState(
       }
     }
 
-    // 2. Fork lineage (`childRef -> parentRef`).
     if (isRecord(raw.forks)) {
       for (const [childRef, parentRef] of Object.entries(raw.forks)) {
         if (typeof parentRef !== "string" || !parentRef) continue
@@ -307,7 +300,6 @@ export function loadAndMigrateWindowState(
       }
     }
 
-    // 3. Completed handoffs (`targetRef -> Handoff`).
     if (isRecord(raw.handoffs)) {
       for (const [targetRef, rawHandoff] of Object.entries(raw.handoffs)) {
         if (!isRecord(rawHandoff) || typeof rawHandoff.from !== "string") continue
@@ -317,14 +309,12 @@ export function loadAndMigrateWindowState(
       }
     }
 
-    // 4. Open tabs' threads (`threads[tabId]`).
     const rawThreads = isRecord(raw.threads) ? raw.threads : {}
     for (const tab of tabs) {
       const migratedId = migrateThread(rawThreads[tab.id], tab.project, tab.agent, tabQueueOwner(tab.id), tabThreads[tab.id])
       if (migratedId) tabThreads[tab.id] = migratedId
     }
 
-    // 5. Parked plugin keyed threads (`keyed` or ancient `keys`).
     const rawKeyed = isRecord(raw.keyed) ? raw.keyed : parseLegacyKeys(raw.keys)
     for (const [id, rawThread] of Object.entries(rawKeyed)) {
       const sep = id.indexOf("\n")
@@ -335,7 +325,6 @@ export function loadAndMigrateWindowState(
       if (migratedId) loopStore.setKeyedThread(project, key, migratedId)
     }
 
-    // 6. Closed tabs (`closed[].thread`).
     for (const entry of rawClosed) {
       if (!isTab(entry?.tab) || !Number.isInteger(entry.index)) continue
       const closedTab = withAgent(entry.tab)

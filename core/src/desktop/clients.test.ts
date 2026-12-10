@@ -2,7 +2,6 @@ import { expect, test } from "bun:test"
 import type { CoreMessage, ThreadItem, ThreadRow } from "@comet/protocol"
 import { DesktopClients } from "./clients"
 
-/** A client that keeps what it was sent and maintains laid-out rows from history + patches. */
 const socket = () => {
   const got: CoreMessage[] = []
   let rows: ThreadRow[] = []
@@ -35,19 +34,16 @@ test("each desktop client gets rows embedded in session.history and incremental 
   expect(a.got[0]).toMatchObject({ type: "session.history", rows: [{ type: "item", id: "u1" }] })
   expect(b.got[0]).toMatchObject({ type: "session.history", rows: [{ type: "item", id: "u1" }] })
 
-  // A resumes another thread in the tab. Only A is sent its history.
   clients.replyTo(a)({ type: "session.history", tabId: "t", items: [user("u9"), text("x9")] })
   expect(a.currentRows().map((r) => r.id)).toEqual(["u9", "x9"])
   expect(b.currentRows().map((r) => r.id)).toEqual(["u1"])
 
-  // The next event emits a tail patch tailored to each client's state.
   clients.broadcast({ type: "session.event", tabId: "t", event: { kind: "item", item: text("x1") } })
   expect(b.got.at(-1)).toEqual({ type: "session.rows.patch", tabId: "t", from: 1, rows: [{ type: "item", id: "x1" }] })
   expect(a.got.at(-1)).toEqual({ type: "session.rows.patch", tabId: "t", from: 2, rows: [{ type: "item", id: "x1" }] })
   expect(b.currentRows().map((row) => row.id)).toEqual(["u1", "x1"])
   expect(a.currentRows().map((row) => row.id)).toEqual(["u9", "x9", "x1"])
 
-  // A message with no rows to follow is sent alone.
   clients.broadcast({ type: "recent", projects: [] })
   expect(a.got.at(-1)).toEqual({ type: "recent", projects: [] })
 })

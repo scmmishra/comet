@@ -38,7 +38,6 @@ test("wait skips childrenAtWork while replyOpen is true, checks outlivesPrompt o
     ended++
   }
 
-  // Simulate post-prompt open reply receiving streamed tokens: childrenAtWork must not run per token.
   after.wait(false, end)
   after.take({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hello" } })
   after.wait(false, end)
@@ -46,10 +45,8 @@ test("wait skips childrenAtWork while replyOpen is true, checks outlivesPrompt o
   after.wait(false, end)
 
   expect(childrenChecks).toBe(0)
-  // Once per wait() call (3 total) instead of 3x per wait() (9 total).
   expect(outlivesChecks).toBe(3)
 
-  // If the reply hits REPLY_LIMIT_MS without an explicit endsReply, childrenAtWork is checked and polling continues.
   jest.advanceTimersByTime(REPLY_LIMIT_MS)
   expect(ended).toBe(0)
   expect(childrenChecks).toBe(1)

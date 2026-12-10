@@ -6,9 +6,7 @@ import { runGh } from "./gh"
 import { git } from "./git"
 import { mainCheckout } from "./worktrees"
 
-/** How long a branch's pull request stays fresh in memory. */
 const PR_FRESH_MS = 60_000
-/** How long Comet waits to ask again about a repo whose `gh` lookup failed or timed out. */
 const PR_RETRY_MS = 60_000
 
 const prCache = new Map<string, { readonly pr?: NonNullable<Space["pr"]>; readonly at: number }>()
@@ -16,7 +14,7 @@ const prFailed = new Map<string, number>()
 const prInFlight = new InFlight<NonNullable<Space["pr"]> | undefined>()
 const keyOf = (root: string, branch: string) => `${root}\0${branch}`
 
-/** Tracks the latest local Space snapshot sent per directory so a slow `gh` PR lookup never overwrites newer counts. */
+// A slow `gh` PR lookup must never overwrite newer Space counts.
 interface LatestSpace {
   readonly gen: number
   readonly branch?: string
@@ -37,7 +35,6 @@ function recordLatestSpace(dir: string, entry: LatestSpace) {
   latestSpaces.set(dir, entry)
 }
 
-/** Forgets cached Space pull request lookups, for tests. */
 export function forgetSpacePullRequests() {
   prCache.clear()
   prFailed.clear()
@@ -45,14 +42,11 @@ export function forgetSpacePullRequests() {
   latestSpaces.clear()
 }
 
-/** A part that fails gives undefined, so each part of the card fails on its own. */
 const part = <T>(read: Promise<T>): Promise<T | undefined> => read.catch(() => undefined)
 const gitOutput = (dir: string, args: string[], signal?: AbortSignal) => part(git(dir, args, { signal }).then((output) => output.trim()))
 
-/** The branch checked out in `dir`, or undefined outside a Git repo or on a detached HEAD. */
 export const currentBranch = async (dir: string): Promise<string | undefined> => (await gitOutput(dir, ["branch", "--show-current"])) || undefined
 
-/** Reads local Git state without running `gh`. Null outside a Git repo, or once `signal` aborts. */
 async function readLocalSpace(dir: string, signal?: AbortSignal): Promise<{ readonly space: Space; readonly branch?: string } | null> {
   const root = await gitOutput(dir, ["rev-parse", "--show-toplevel"], signal)
   if (!root || signal?.aborted) return null
@@ -77,7 +71,6 @@ async function readLocalSpace(dir: string, signal?: AbortSignal): Promise<{ read
   }
 }
 
-/** Reads what the Space card shows, or null outside a Git repo. A missing `gh` only hides the PR. */
 export async function readSpace(dir: string, signal?: AbortSignal): Promise<Space | null> {
   const local = await readLocalSpace(dir, signal)
   if (!local) return null
@@ -86,10 +79,6 @@ export async function readSpace(dir: string, signal?: AbortSignal): Promise<Spac
   return { ...local.space, ...(pr ? { pr } : {}) }
 }
 
-/**
- * Sends local Git space state at once (with any cached PR), then refreshes GitHub PR status
- * asynchronously and sends an update if the PR changed. Once `signal` aborts, it sends nothing more.
- */
 export async function sendSpace(dir: string, reply: (space: Space | null) => void, signal?: AbortSignal): Promise<void> {
   const local = await readLocalSpace(dir, signal)
   if (signal?.aborted) return
@@ -138,7 +127,6 @@ export async function sendSpace(dir: string, reply: (space: Space | null) => voi
   }
   if (signal?.aborted || samePr(pr, initialPr)) return
   const latest = latestSpaces.get(dir)
-  // If a newer sendSpace for the same target already updated (or switched branch / left the repo), do not overwrite it.
   if (latest && latest.gen !== gen) {
     if (!latest.space || latest.branch !== local.branch || samePr(pr, latest.pr)) return
     if (latest.reply === reply) return
@@ -182,7 +170,6 @@ interface GhPullRequest {
 
 class GhLookupError extends Error {}
 
-/** The branch's pull request, from `gh`. Returns undefined when the branch has no PR, or throws `GhLookupError` when `gh` fails or times out. */
 async function fetchPullRequest(root: string, signal?: AbortSignal): Promise<NonNullable<Space["pr"]> | undefined> {
   try {
     const { stdout: json, code, stopped } = await runGh(root, ["pr", "view", "--json", "number,title,url,state,isDraft,statusCheckRollup"], signal)
@@ -191,7 +178,6 @@ async function fetchPullRequest(root: string, signal?: AbortSignal): Promise<Non
     const pr = JSON.parse(json) as GhPullRequest
     const checks = { passed: 0, failed: 0, pending: 0 }
     for (const check of pr.statusCheckRollup ?? []) {
-      // Check runs report a conclusion. Commit statuses report a state.
       const outcome = (check.conclusion || check.state || "").toUpperCase()
       if (outcome === "SUCCESS" || outcome === "NEUTRAL" || outcome === "SKIPPED") checks.passed++
       else if (outcome === "FAILURE" || outcome === "ERROR" || outcome === "TIMED_OUT" || outcome === "CANCELLED" || outcome === "ACTION_REQUIRED") checks.failed++

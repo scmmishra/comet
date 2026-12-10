@@ -1,5 +1,3 @@
-//! The address or the file that the text under the pointer names. `token` and `address` are adapted from OpenCode's
-//! terminal, `features/terminal-surface/src/links.rs` (MIT, see THIRD_PARTY_NOTICES.md).
 
 use super::{Screen, Spot};
 use crate::reply::{FileReference, file_reference, linked_file};
@@ -7,13 +5,9 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::Flags;
 
-/// How an address starts.
 const SCHEMES: [&str; 4] = ["https://", "http://", "file://", "mailto:"];
-/// The schemes of a target that opens in the browser. No other target of a program's own opens, but a file's.
 const BROWSED: [&str; 3] = ["http", "https", "mailto"];
-/// What ends a sentence and not the address or the path before it.
 const AFTER: [char; 6] = ['.', ',', ';', ':', '!', '?'];
-/// The brackets an address may have of its own.
 const PAIRS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -22,7 +16,6 @@ pub enum Target {
     File(FileReference),
 }
 
-/// Cells of one row on screen, from the first to the last.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cells {
     pub row: usize,
@@ -33,19 +26,16 @@ pub struct Cells {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Link {
     pub target: Target,
-    /// The target as the program gave it, beside the text it shows (OSC 8).
     pub named: Option<String>,
     pub cells: Vec<Cells>,
 }
 
-/// A character of a line, with the row and the columns it has on screen.
 struct Char {
     c: char,
     at: Cells,
 }
 
 impl Screen {
-    /// The link under a spot: the program's own, else what is written there.
     pub fn link_at(&self, spot: Spot) -> Option<Link> {
         match self.named_link(spot) {
             Some(link) => link,
@@ -53,7 +43,6 @@ impl Screen {
         }
     }
 
-    /// The program's own link under a spot, with all its cells on screen. `Some(None)` is one that does not open.
     fn named_link(&self, spot: Spot) -> Option<Option<Link>> {
         let (line, at) = self.line_at(spot)?;
         let grid = self.term.grid();
@@ -64,8 +53,6 @@ impl Screen {
         Some(opens(link.uri()).map(|target| Link { target, named: Some(link.uri().to_owned()), cells }))
     }
 
-    /// The address or the path written under a spot. A line that the terminal wrapped is read as one, as far as it is
-    /// on screen.
     pub fn written_link(&self, spot: Spot) -> Option<Link> {
         let (line, at) = self.line_at(spot)?;
         let (start, end) = token(&line, at)?;
@@ -81,7 +68,6 @@ impl Screen {
         (start..start + length).contains(&at).then(|| Link { target, named: None, cells: joined(line[start..start + length].iter().map(|x| x.at)) })
     }
 
-    /// The line under a spot, and which of its characters is there.
     fn line_at(&self, spot: Spot) -> Option<(Vec<Char>, usize)> {
         let grid = self.term.grid();
         let line = |row: usize| &grid[Line(row as i32 - grid.display_offset() as i32)];
@@ -109,20 +95,17 @@ impl Screen {
     }
 }
 
-/// What an address opens, when it may open anything.
 fn opens(address: &str) -> Option<Target> {
     let (scheme, rest) = address.split_once(':')?;
     let scheme = scheme.to_ascii_lowercase();
     if BROWSED.contains(&scheme.as_str()) {
         return Some(Target::Address(format!("{scheme}:{rest}")));
     }
-    // A program that names the host in a file's address names its own, as `ls --hyperlink` does.
     let path = rest.strip_prefix("//").filter(|_| scheme == "file")?;
     let path = path.strip_prefix(hostname().as_str()).filter(|path| path.starts_with('/')).unwrap_or(path);
     linked_file(&format!("file://{path}")).map(Target::File)
 }
 
-/// This Mac's name, as programs read it.
 fn hostname() -> String {
     let mut name = [0u8; 256];
     // SAFETY: the pointer and the length are the buffer's, and its last byte stays 0.
@@ -131,7 +114,6 @@ fn hostname() -> String {
     String::from_utf8_lossy(&name[..end]).into_owned()
 }
 
-/// Cells in order, as few runs.
 fn joined(cells: impl Iterator<Item = Cells>) -> Vec<Cells> {
     let mut runs: Vec<Cells> = Vec::new();
     for cell in cells {
@@ -143,7 +125,6 @@ fn joined(cells: impl Iterator<Item = Cells>) -> Vec<Cells> {
     runs
 }
 
-/// The run of characters around `at` without spaces and quotes, less the brackets that open it.
 fn token(line: &[Char], at: usize) -> Option<(usize, usize)> {
     let stop = |x: &Char| x.c.is_whitespace() || x.c.is_control() || "\"'`<>|│".contains(x.c);
     if stop(&line[at]) {
@@ -157,7 +138,6 @@ fn token(line: &[Char], at: usize) -> Option<(usize, usize)> {
     Some((start, end))
 }
 
-/// The address in a word, after the characters it skips. A closing bracket is part of it only when it opens there too.
 fn address(word: &str) -> Option<(usize, &str)> {
     let start = SCHEMES.iter().filter_map(|scheme| word.find(scheme)).min()?;
     let mut address = &word[start..];

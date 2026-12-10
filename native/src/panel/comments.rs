@@ -1,6 +1,3 @@
-//! Comments on lines of Review's diff, after T3 Code's diff comments (`DiffCommentAnnotation.tsx`,
-//! `reviewCommentFormat.ts`). The user picks lines and writes a comment under them. The comments wait
-//! under their lines, then go with the tab's next message, each naming its file and its lines.
 
 use std::collections::HashMap;
 
@@ -12,33 +9,25 @@ use crate::context_chips::fence;
 use crate::diff_view::{Annotation, DiffState, LineRange, LineRef, Side};
 use crate::shell::Comet;
 
-/// The id of the annotation that holds the comment being written.
 const DRAFT: &str = "draft";
-/// The key of the field a comment is written in, which takes the keyboard as it opens.
 const FIELD: &str = "review-comment";
 
-/// A comment on lines of a file in Review.
 #[derive(Clone, Debug)]
 struct Comment {
     id: String,
     path: String,
-    /// Its first line and its last, in the diff's order.
     lines: (LineRef, LineRef),
-    /// The lines as the diff shows them, each after its marker.
     excerpt: String,
     text: String,
 }
 
 impl Comment {
-    /// The comment as the agent reads it: the file, the lines and their diff, then what the user wrote.
     fn message(&self) -> String {
         let fence = fence(&self.excerpt);
         format!("Comment on `{}`, {}:\n{fence}diff\n{}\n{fence}\n{}", self.path, lines_words(self.lines), self.excerpt, self.text)
     }
 }
 
-/// The lines in words, such as "line 3", "lines 3-5" or "old line 2 to line 3". A line numbered on the
-/// old side, such as a removed one, says so. The new side's numbers are the file's as it is now.
 fn lines_words((start, end): (LineRef, LineRef)) -> String {
     let side = |at: LineRef| if at.side == Side::Old { "old " } else { "" };
     if start == end {
@@ -53,15 +42,12 @@ fn lines_words((start, end): (LineRef, LineRef)) -> String {
 #[derive(Default)]
 struct TabComments {
     comments: Vec<Comment>,
-    /// The comment being written, with its field.
     draft: Option<(Comment, TextEdit)>,
 }
 
-/// The comments of each tab's Review, by tab id. They outlive a read of the changes and a change of scope.
 #[derive(Default)]
 pub struct Comments {
     tabs: HashMap<String, TabComments>,
-    /// How many comments were made, to give each an id.
     made: u64,
 }
 
@@ -70,7 +56,6 @@ impl Comments {
         self.tabs.remove(tab);
     }
 
-    /// Whether a comment is being written in the tab's Review.
     pub fn writing(&self, tab: &str) -> bool {
         self.tabs.get(tab).is_some_and(|t| t.draft.is_some())
     }
@@ -79,13 +64,11 @@ impl Comments {
         self.tabs.get(tab).map_or(0, |t| t.comments.len())
     }
 
-    /// The tab's comments as the agent reads them, one after another. None without any.
     pub fn message(&self, tab: &str) -> Option<String> {
         let comments = &self.tabs.get(tab)?.comments;
         (!comments.is_empty()).then(|| comments.iter().map(Comment::message).collect::<Vec<_>>().join("\n\n"))
     }
 
-    /// Where the comments show in `diff`: each under its last line, in the file of its path.
     fn annotations(&self, tab: &str, diff: &DiffState) -> Vec<Annotation> {
         let Some(t) = self.tabs.get(tab) else { return Vec::new() };
         let all = t.comments.iter().chain(t.draft.as_ref().map(|(c, _)| c));
@@ -98,7 +81,6 @@ impl Comments {
 }
 
 impl Comet {
-    /// Opens a comment on `lines` of the tab's Review, under the last of them, and gives its field the keyboard.
     fn start_comment(&mut self, tab: &str, lines: LineRange, tx: &mut Tx) {
         let Some(diff) = self.panel.review_diff(tab) else { return };
         let lines = diff.ordered(lines);
@@ -109,7 +91,6 @@ impl Comet {
         tx.focus(FIELD, false);
     }
 
-    /// Keeps the comment being written, unless it is empty, and lets go of the lines it is on.
     fn save_comment(&mut self, tab: &str) {
         let comments = &mut self.panel.comments;
         let Some(t) = comments.tabs.get_mut(tab) else { return };
@@ -142,13 +123,10 @@ impl Comet {
         self.show_comments(tab);
     }
 
-    /// How many comments wait in the tab's Review to go with its next message.
     pub fn review_comments(&self, tab: &str) -> usize {
         self.panel.comments.count(tab)
     }
 
-    /// The tab's comments as the agent reads them, taken out of Review to go with the message being sent.
-    /// None without any.
     pub fn take_review_comments(&mut self, tab: &str) -> Option<String> {
         let message = self.panel.comments.message(tab)?;
         if let Some(t) = self.panel.comments.tabs.get_mut(tab) {
@@ -158,8 +136,6 @@ impl Comet {
         Some(message)
     }
 
-    /// Shows the tab's comments under their lines in its Review, as the comments change or Review reads new
-    /// changes. A comment on a file the changes leave out does not show, and still goes with the message.
     pub(super) fn show_comments(&mut self, tab: &str) {
         let Some(diff) = self.panel.review_diff(tab) else { return };
         let annotations = self.panel.comments.annotations(tab, diff);
@@ -169,15 +145,12 @@ impl Comet {
     }
 }
 
-/// Opens a comment on the lines the "+" beside a line of the tab's Review stands for. While one is being
-/// written, Review offers no other.
 pub fn on_comment(s: &Comet, tab: &str) -> Option<impl Fn(&mut Comet, LineRange, &mut Tx) + 'static> {
     let tab = tab.to_owned();
     let writing = s.panel.comments.writing(&tab);
     (!writing).then_some(move |s: &mut Comet, lines, tx: &mut Tx| s.start_comment(&tab, lines, tx))
 }
 
-/// Draws each comment under its line in the tab's Review, and the comment being written.
 pub fn annotation(tab: String, dark: bool) -> impl Fn(&Comet, &Annotation) -> El + 'static {
     move |s: &Comet, a: &Annotation| {
         let k = crate::theme::kit(dark);
@@ -189,7 +162,6 @@ pub fn annotation(tab: String, dark: bool) -> impl Fn(&Comet, &Annotation) -> El
     }
 }
 
-/// A comment kept under its lines, after T3 Code's: its words and its lines, and a button to delete it.
 fn comment(tab: &str, c: &Comment, k: &Kit) -> El {
     let (tab, id) = (tab.to_owned(), c.id.clone());
     let delete = IconButton::new(&ic::TRASH)
@@ -215,7 +187,6 @@ fn comment(tab: &str, c: &Comment, k: &Kit) -> El {
         .child(delete)
 }
 
-/// The comment being written: its field, where Return keeps it and Escape drops it, then its lines and buttons.
 fn draft(tab: &str, c: &Comment, edit: &TextEdit, k: &Kit) -> El {
     let (edit_tab, submit_tab, key_tab, cancel_tab, save_tab) = (tab.to_owned(), tab.to_owned(), tab.to_owned(), tab.to_owned(), tab.to_owned());
     let lines = lines_words(c.lines);
@@ -248,7 +219,6 @@ fn draft(tab: &str, c: &Comment, edit: &TextEdit, k: &Kit) -> El {
                 .on_press(move |s: &mut Comet| s.save_comment(&save_tab))
                 .build(k),
         );
-    // As the field goes, the keyboard goes back to the composer, where the comment goes with the next message.
     crate::keyboard::returning(col().key(FIELD).w_full().gap(8.0).px(12.0).py(8.0).fill(k.c.bg_base).child(field).child(footer))
 }
 
@@ -259,7 +229,6 @@ mod tests {
     use crate::shell::Comet;
     use crate::diff_view::{LineRange, LineRef, Side};
 
-    /// Review's changes to `src/a.rs`: line 2 replaced by two lines.
     fn changes() -> crate::core::Event {
         let patch = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,3 +1,4 @@\n one\n-old\n+two\n+three\n four\n";
         message(serde_json::json!({ "type": "review", "tabId": "t", "scope": "thread", "files": [{ "path": "src/a.rs", "status": "modified", "additions": 2, "deletions": 1, "patch": patch }] }))
@@ -272,7 +241,6 @@ mod tests {
         rt
     }
 
-    /// The middle of the element labelled `label` after the one labelled `after`.
     fn after(rt: &Runtime<Comet>, after: &str, label: &str) -> (f32, f32) {
         let elements = rt.elements();
         let from = elements.iter().position(|e| e.label.as_deref() == Some(after)).unwrap_or_else(|| panic!("{after} shows"));
@@ -286,7 +254,6 @@ mod tests {
         settle(rt);
     }
 
-    /// Presses the "+" beside the line labelled `line`.
     fn comment_on(rt: &mut Runtime<Comet>, line: &str) {
         let at = after(rt, line, "Comment on this line");
         tap(rt, at);
@@ -300,7 +267,6 @@ mod tests {
         rt.elements().iter().any(|e| e.label.as_deref() == Some(label))
     }
 
-    /// Presses the element labelled `label`.
     fn press_labelled(rt: &mut Runtime<Comet>, label: &str) {
         let r = rt.elements().into_iter().find(|e| e.label.as_deref() == Some(label)).unwrap_or_else(|| panic!("{label} shows")).rect;
         tap(rt, (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0));
@@ -345,7 +311,6 @@ mod tests {
         type_words(&mut rt, "Gone");
         press(&mut rt, Key::Escape);
         assert!(rt.state.panel.comments.count("t") == 0 && !rt.state.panel.comments.writing("t"), "Escape drops the comment being written");
-        // A drag up the line numbers, from line 3 to the removed line 2.
         rt.update(|s, _| {
             let (new, old) = (LineRef::new(Side::New, 3), LineRef::new(Side::Old, 2));
             s.panel.review_diff_mut("t").unwrap().set_selection(Some(LineRange { file: 0, start: new, end: old }));

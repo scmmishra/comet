@@ -1,5 +1,3 @@
-//! A screen's rows on Rune's grid.
-
 use super::Terminals;
 use super::cell::Cell;
 use super::lines::Cells;
@@ -11,10 +9,8 @@ use rune::{Color, GridRow, Shape, Span, TextStyle};
 use std::rc::Rc;
 
 const BOLD: f32 = 700.0;
-/// How much of its colour a match keeps, and the match that is selected.
 const FOUND: f32 = 0.25;
 const FOUND_HERE: f32 = 0.6;
-/// How much of its colour dim text keeps.
 const DIM: f32 = 0.55;
 
 pub fn rgb(c: Rgb) -> Color {
@@ -22,13 +18,10 @@ pub fn rgb(c: Rgb) -> Color {
     Color { r: part(c.r), g: part(c.g), b: part(c.b), a: 1.0 }
 }
 
-/// What a row draws in, beside its own text and styles.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Look {
     pub colors: TerminalColors,
-    /// The selection, over the cells' own backgrounds, faint enough to read the text through.
     pub tint: Color,
-    /// The matches of a search, before `FOUND`.
     pub found: Color,
     pub cell: Cell,
 }
@@ -49,19 +42,14 @@ impl Look {
 
     fn text(&self, style: &Style) -> Color {
         let (color, ground) = (self.color(style.fg), self.ground(style));
-        // A colour of the program's own stays as it is, and so does text in its ground's colour, which hides it.
         let color = if matches!(style.fg, Paint::Rgb(_)) || color == ground { color } else { self.colors.readable(color, ground) };
         self.dimmed(color, style)
     }
 
-    /// What a drawn character takes: the colour itself. It is no text to read, and a bar in two colours must keep
-    /// them apart.
     fn art(&self, style: &Style) -> Color {
         self.dimmed(self.color(style.fg), style)
     }
 
-    /// Dim is a mix with the ground, not a transparent colour, which would show where two strokes cross. The mix is
-    /// as the eye sees it, so dim text is as faint in light as in dark.
     fn dimmed(&self, color: Color, style: &Style) -> Color {
         if !style.dim {
             return color;
@@ -71,15 +59,12 @@ impl Look {
     }
 }
 
-/// What is marked in a row, by first and last column: the selection, and the matches of a search.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Marks {
     selected: Option<(usize, usize)>,
     found: Vec<(usize, usize)>,
 }
 
-/// A row as last given to the grid, with what it was built from. The grid shapes a row again only when
-/// it gets a new `GridRow`, so an unchanged row hands back the same one.
 pub struct BuiltRow {
     version: u64,
     marks: Marks,
@@ -95,7 +80,6 @@ impl BuiltRow {
 }
 
 impl Terminals {
-    /// Terminal `id`'s rows for the grid, built again only where a row, its selection or the theme changed.
     pub(super) fn grid_rows(&self, id: &str, shown: &Shown, look: Look) -> Vec<Rc<GridRow>> {
         let mut built = self.built.borrow_mut();
         let built = built.entry(id.to_owned()).or_default();
@@ -122,8 +106,6 @@ impl Terminals {
     }
 }
 
-/// One row for the grid: its text, the cells and the vectors over it, and its background runs with the selection
-/// over them.
 fn grid_row(row: &Row, marks: &Marks, look: Look) -> GridRow {
     let drawn = Drawn::of(row, look);
     let mut g = GridRow::new(drawn.text, drawn.spans, look.cell.font).wraps(row.wraps).shape(drawn.shape);
@@ -136,7 +118,6 @@ fn grid_row(row: &Row, marks: &Marks, look: Look) -> GridRow {
     g
 }
 
-/// What the cursor draws in: its own colour, unless that does not show on the cell it is in, as on reverse video.
 pub fn cursor_paint(row: &Row, at: Cursor, look: Look) -> Paint {
     let paint = at.color.map_or(Paint::Foreground, Paint::Rgb);
     let on = row.run_at(at.col).map_or(look.colors.bg, |run| look.ground(&run.style));
@@ -150,7 +131,6 @@ pub fn cursor_paint(row: &Row, at: Cursor, look: Look) -> Paint {
     }
 }
 
-/// The block cursor's cell as a row of its own: the cursor's colour, and the character under it over that.
 pub fn cursor_row(row: &Row, at: Cursor, look: Look) -> GridRow {
     grid_row(&under_cursor(row, at, look), &Marks::default(), look)
 }
@@ -164,8 +144,6 @@ fn under_cursor(row: &Row, at: Cursor, look: Look) -> Row {
     Row { text, runs: vec![Run { start: 0, end, col: 0, cols, style: Style { fg, bg: Some(bg), dim: false, underline_color: None, ..run.style } }], pins: vec![Pin { start: 0, end, cols }], wraps: false }
 }
 
-/// What a row draws: the text of the cells that are sure to fit, the cells pinned to their columns, and the lines
-/// under and through both.
 #[derive(Default)]
 struct Drawn<'a> {
     text: String,
@@ -213,12 +191,10 @@ impl<'a> Drawn<'a> {
     }
 }
 
-/// A pinned cell's font.
 fn cell_font(style: &Style, font: TextStyle) -> TextStyle {
     TextStyle { weight: if style.bold { BOLD } else { font.weight }, italic: style.italic, ..font }
 }
 
-/// The columns to fill under the text: each run's background, then the matches and the selection over them.
 fn fills(row: &Row, marks: &Marks, look: Look) -> Vec<(u16, u16, Color)> {
     let columns = |(from, to): (usize, usize), color| (from as u16, to as u16 + 1, color);
     let backgrounds = row.runs.iter().filter_map(|r| r.style.bg.map(|bg| (r.col as u16, (r.col + r.cols) as u16, look.color(bg))));

@@ -2,36 +2,20 @@ import type { ViewRequest } from "@comet/plugin/host"
 import { panelInstanceId, splitContributionId, type CoreMessage, type DrawnView, type PanelParams, type PluginLayout, type TabInfo, type TabLayout } from "@comet/protocol"
 import type { Plugins } from "./plugins"
 
-/** Where a tab's project and saved layout live. The window keeps them with the tab. */
 export interface LayoutStore {
   projectOf(tabId: string): string
-  /** Undefined for a tab no plugin has laid out. */
   layout(tabId: string): PluginLayout | undefined
   setLayout(tabId: string, layout: PluginLayout): void
-  /** The full key of the plugin thread the tab shows, if any. */
   threadKeyOf(tabId: string): string | undefined
-  /** The tab the window shows, if any. */
   activeTab(): TabInfo | undefined
 }
 
-/** A tab no plugin has laid out shows only cards. */
 const EMPTY: PluginLayout = { panels: [], hiddenCards: [] }
 
-/**
- * What plugins show in each tab: a sidebar, open panel instances and cards. The core owns it, so a
- * plugin and the app change it the same way, and the app draws what the core sends. Only views of
- * plugins on in the tab's project open.
- */
 export class Layouts {
   private sends = new Map<string, number>()
-  /** Cards that failed to draw in a tab. They stay out of it, so the user hears of each once. */
   private brokenCards = new Map<string, Set<string>>()
-  /** The layout last sent for each tab, which says what the tab draws. */
   private shown = new Map<string, TabLayout>()
-  /**
-   * Whether Comet's window has focus, as the app last said. It starts true, since Comet opens in front.
-   * After the core restarts behind an unfocused window, it stays true until the window's focus next changes.
-   */
   private focused = true
 
   constructor(
@@ -40,10 +24,6 @@ export class Layouts {
     private readonly broadcast: (message: CoreMessage) => void,
   ) {}
 
-  /**
-   * Has the plugins draw what a tab shows, and sends the layout to `target` (defaults to broadcast).
-   * A sidebar or panel that cannot be drawn is closed, and a card is left out of the tab. The user is told why.
-   */
   async send(tabId: string, target: (message: CoreMessage) => void = this.broadcast) {
     const project = this.store.projectOf(tabId)
     const send = (this.sends.get(tabId) ?? 0) + 1
@@ -103,11 +83,6 @@ export class Layouts {
     this.sendVisible()
   }
 
-  /**
-   * Tells plugins which of their views are on screen. Those are the active tab's sidebar and cards, and
-   * its panel in front when the view pane is open. Nothing is on screen while the window lacks focus.
-   * The core calls it when the tabs, a layout or the window's focus change.
-   */
   sendVisible() {
     const tab = this.focused ? this.store.activeTab() : undefined
     const layout = tab && this.shown.get(tab.id)
@@ -117,7 +92,6 @@ export class Layouts {
     this.plugins.visible(tab.id, views.map((view) => view.id))
   }
 
-  /** Opens a panel instance in a tab, or brings the open one to the front. */
   async openPanel(tabId: string, panel: string, params: PanelParams = {}) {
     const offered = await this.plugins.find(this.store.projectOf(tabId), "panels", panel)
     const missing = offered.params.filter((name) => params[name] === undefined)
@@ -140,19 +114,16 @@ export class Layouts {
     await this.send(tabId)
   }
 
-  /** Lays a new tab out as a setup says. */
   async openSetup(tabId: string, setup: string) {
     const { sidebar, panels, hiddenCards } = await this.plugins.find(this.store.projectOf(tabId), "setups", setup)
     this.store.setLayout(tabId, { ...(sidebar ? { sidebar } : {}), panels, hiddenCards })
     await this.send(tabId)
   }
 
-  /** Lays out again every tab sent before, such as after a plugin stopped. */
   async resendAll() {
     await Promise.all([...this.sends.keys()].map((tabId) => this.send(tabId)))
   }
 
-  /** Lays out every tab again after the plugins reloaded. A card that could not be drawn gets another try. */
   async redrawAll() {
     this.brokenCards.clear()
     await this.resendAll()

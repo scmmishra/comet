@@ -19,7 +19,6 @@ import { ModelCache } from "./models"
 
 useTempHome()
 const saved = { PATH: process.env.PATH, COMET_ANTIGRAVITY: process.env.COMET_ANTIGRAVITY }
-// The user's own agy on the PATH must not answer for the tests.
 process.env.PATH = ""
 delete process.env.COMET_ANTIGRAVITY
 afterAll(() => {
@@ -41,7 +40,6 @@ test("reads where Antigravity stands from its files and the keychain, then offer
   await agent.inspect()
   expect(readings.at(-1)).toEqual({ state: "missing", problem: "Install it to use the models of your Google account." })
 
-  // The ACP server an earlier Comet installed no longer runs.
   install("1.4.5")
   await agent.inspect()
   expect(readings.at(-1)).toEqual({ state: "missing", problem: "Comet now runs Google's Antigravity CLI, not the server it installed before. Install the CLI to go on." })
@@ -58,6 +56,10 @@ test("reads where Antigravity stands from its files and the keychain, then offer
   await agent.inspect()
   expect(readings).toContainEqual({ state: "ready", problem: undefined, version, models })
   expect(agent.features).toEqual(["steer", "rewind", "restore-files", "fork", "rename", "delete", "install", "sign-in", "mcp", "slash-commands"])
+  expect(agent.drawsVisuals).toBe(true)
+  expect(agent.escapesMidPromptSlashCommands).toBe(true)
+  expect(agent.features).not.toContain("native-restore-files")
+  expect(agent.builtinCommands?.map((c) => c.name)).toEqual(["compact"])
   expect(agent.open("/repo", () => {}, { settings: { agent: "antigravity", model: "default", permissionMode: "default" }, onSessionId: () => {}, ephemeral: true })).toBeInstanceOf(AntigravitySession)
 })
 

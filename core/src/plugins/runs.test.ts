@@ -19,7 +19,6 @@ const MODELS: ModelOption[] = [
   { value: "haiku", label: "Haiku", description: "", efforts: [], fast: false, permissionModes: ["default"] },
 ]
 
-/** Agents with a fake Codex that reports itself as `reading` says, and a fake Claude that follows a schema. */
 async function agents(reading: Partial<AgentInfo> = {}) {
   const codex = fakeAgent("codex")
   const claude = fakeAgent("claude", ["structured-output"])
@@ -67,7 +66,6 @@ test("declines every request, since no thread shows them", async () => {
   const [session] = codex.sessions
   session!.emit({ kind: "item", item: { type: "permission", id: "p1", requestId: "r1", tool: "Bash", kind: "command", detail: "git diff", allowSession: false } })
   session!.emit({ kind: "item", item: { type: "question", id: "q1", requestId: "r2", questions: [] } })
-  // A request already answered needs no answer.
   session!.emit({ kind: "item", item: { type: "permission", id: "p2", requestId: "r3", tool: "Bash", kind: "command", detail: "git diff", allowSession: false, answered: true } })
   expect(codex.calls).toEqual(["send Write a guide.", "permission r1 decline", "question r2"])
 })
@@ -109,7 +107,6 @@ test("refuses a model without its agent, and an agent, model or effort Comet doe
   const { agents: found, claude } = await agents()
   expect(() => runForPlugin(found, TAB, "Go.", { model: "haiku" })).toThrow("names a model only with its agent")
   expect(() => runForPlugin(found, TAB, "Go.", { agent: "gemini" })).toThrow('Comet runs no agent called "gemini". Its agents are: claude, codex, antigravity.')
-  // These agents leave out Antigravity, so nothing is known of it.
   expect(() => runForPlugin(found, TAB, "Go.", { agent: "antigravity" })).toThrow('Comet runs no agent called "antigravity".')
   expect(() => runForPlugin(found, TAB, "Go.", { agent: "claude", model: "opus" })).toThrow('has no model called "opus"')
   expect(() => runForPlugin(found, TAB, "Go.", { agent: "claude", model: "haiku", effort: "high" })).toThrow('has no effort level "high"')
@@ -122,7 +119,6 @@ test("asks for a reply that follows a schema and resolves with its JSON, on an a
   const run = runForPlugin(found, TAB, "Write a guide.", { agent: "claude", schema })
   const [session] = claude.sessions
   expect(session!.options.outputSchema).toEqual(schema)
-  // Claude Code gives the output through a tool of its own, with no text.
   session!.emit({ kind: "item", item: { type: "result", id: "r1", durationMs: 1, isError: false, output: { title: "Guide" } } })
   session!.emit({ kind: "status", busy: false })
   expect(await run.done).toEqual({ title: "Guide" })

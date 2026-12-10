@@ -28,14 +28,12 @@ test("lists Codex's default first, then every model Codex shows", () => {
     { value: "gpt-6.1-sol", label: "GPT-6.1-Sol", description: "GPT-6.1-Sol model", efforts: ["low", "high"], defaultEffort: "low", fast: true, permissionModes: PERMISSION_MODES },
     { value: "gpt-6-luna", label: "GPT-6-Luna", description: "GPT-6-Luna model", efforts: ["low", "high"], defaultEffort: "high", fast: false, permissionModes: PERMISSION_MODES },
   ])
-  // With no default, there is no Default to offer. A tier other than Fast does not make a model fast.
   const [, luna] = MODELS
   expect(modelOptions([{ ...luna!, serviceTiers: [{ id: "flex" }] }])).toEqual([expect.objectContaining({ value: "gpt-6-luna", fast: false })])
 })
 
 test("describes Default by the model in Codex's config, which it runs", () => {
   expect(modelOptions(MODELS, { model: "gpt-6-luna" })[0]).toEqual({ value: DEFAULT_MODEL, label: "Default", runs: "GPT-6-Luna", description: "GPT-6-Luna model", efforts: ["low", "high"], defaultEffort: "high", fast: false, permissionModes: PERMISSION_MODES })
-  // A model the catalog does not list runs as the config names it.
   expect(modelOptions(MODELS, { model: "gpt-7" })[0]).toMatchObject({ value: DEFAULT_MODEL, label: "Default", runs: "gpt-7", description: "The model set in Codex's config" })
 })
 
@@ -52,12 +50,9 @@ test("runs Default on the model and effort in Codex's config, and a tab with no 
   const settings = { agent: "codex" as const, permissionMode: "default" as const }
   const config = { model: "gpt-6-luna", model_reasoning_effort: "low", service_tier: "fast" }
   expect(turnModel(MODELS, { ...settings, model: DEFAULT_MODEL }, config)).toEqual({ model: "gpt-6-luna", effort: "low", serviceTier: "priority" })
-  // A model the tab chose keeps its own default effort. Fast set either way beats the config.
   expect(turnModel(MODELS, { ...settings, model: "gpt-6.1-sol", fast: false }, config)).toEqual({ model: "gpt-6.1-sol", effort: "low", serviceTier: null })
   expect(turnModel(MODELS, { ...settings, model: "gpt-6-luna", effort: "high" }, { service_tier: "flex" })).toEqual({ model: "gpt-6-luna", effort: "high", serviceTier: "flex" })
-  // A model the catalog does not list runs as the config names it.
   expect(turnModel(MODELS, { ...settings, model: DEFAULT_MODEL }, { model: "gpt-7", model_reasoning_effort: "high" })).toEqual({ model: "gpt-7", effort: "high", serviceTier: null })
-  // Without a tier in the config, the model's own default tier runs.
   const tiered = [{ ...MODELS[0]!, defaultServiceTier: "priority" }]
   expect(turnModel(tiered, { ...settings, model: DEFAULT_MODEL }, {})).toEqual({ model: "gpt-6.1-sol", effort: "low", serviceTier: "priority" })
   expect(turnModel(tiered, { ...settings, model: DEFAULT_MODEL, fast: false }, {})).toEqual({ model: "gpt-6.1-sol", effort: "low", serviceTier: null })

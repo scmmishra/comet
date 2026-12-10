@@ -15,10 +15,8 @@ afterAll(() => {
 })
 
 const folder = tempFolder("antigravity-usage")
-/** Each run of the fake agy appends its arguments here. */
 const runs = join(folder, "runs")
 
-/** Points COMET_ANTIGRAVITY at a fake agy that prints `stdout` and `stderr` and exits with `code`. */
 function fakeAgy(answer: { stdout?: string; stderr?: string; code?: number }) {
   const program = join(folder, "agy")
   const out = join(folder, "stdout")
@@ -37,7 +35,6 @@ const ranTimes = () => {
   }
 }
 
-/** What agy 1.5.22 prints, with two groups as it meters them, less the fields Comet does not read. */
 const output = (status = "SUCCESS") =>
   JSON.stringify({
     status,
@@ -75,7 +72,6 @@ const reading: PlanUsage = {
 beforeEach(() => writeFileSync(runs, ""))
 afterEach(() => setSystemTime())
 
-/** Moves the clock past the minute a read holds for. */
 const laterMinute = () => setSystemTime(new Date(Date.now() + 61_000))
 
 test("reads each group's windows, the session first, with no reset for a window that has not started", () => {
@@ -134,7 +130,6 @@ test("says an agy older than the usage command cannot show usage", async () => {
   await new Usage((reading) => void published.push(reading)).refresh()
   expect(published).toEqual([{ usage: undefined, usageProblem: "Plan usage needs agy 1.5.22 or newer." }])
 
-  // Comet knows the version of an agy it installed, so it does not run one that is too old.
   delete process.env.COMET_ANTIGRAVITY
   mkdirSync(runtimeFolder("1.5.21"), { recursive: true })
   writeFileSync(join(runtimeFolder("1.5.21"), EXECUTABLE), `#!/bin/sh\necho ran >> '${runs}'\n`, { mode: 0o755 })
@@ -143,4 +138,11 @@ test("says an agy older than the usage command cannot show usage", async () => {
   await new Usage((reading) => void published.push(reading)).refresh()
   expect(published.at(-1)).toEqual({ usage: undefined, usageProblem: "Plan usage needs agy 1.5.22 or newer, and this one is 1.5.21." })
   expect(ranTimes()).toBe(0)
+})
+
+test("reports no usageProblem when no Antigravity runtime is installed", async () => {
+  process.env.COMET_ANTIGRAVITY = "/nonexistent/agy"
+  const published: DriverReading[] = []
+  await new Usage((reading) => void published.push(reading)).refresh()
+  expect(published).toEqual([{ usage: undefined, usageProblem: undefined }])
 })

@@ -612,7 +612,6 @@ test("Desktop + Engine + LoopStore + DesktopClients uphold all state invariants 
         await assertAllInvariants(`step=${step}`)
       }
 
-      // Finish any in-flight turns cleanly and verify final quiescent invariants.
       for (const tab of desktop.store.saved.tabs) {
         const active = activeForTab(tab.id)
         if (active?.busy) active.finishTurn()

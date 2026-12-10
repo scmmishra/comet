@@ -2,42 +2,22 @@ import { isCompactCommand, isStep, type CoreMessage, type ItemRow, type Step, ty
 
 type Tool = Extract<Step, { type: "tool" }>
 
-/** Which kinds a group summary names first, when it has more than it can name. */
 const PRIORITY: StepKind[] = ["command", "edit", "read", "search", "web", "other"]
-/** A group summary names this many kinds, and counts the rest as other actions. */
 const NAMED_KINDS = 2
 
-/** What a folded turn keeps in view: errors, warnings, compactions, visuals, and permission requests still waiting for the user. */
 const staysOut = (item: ThreadItem) => item.type === "error" || (item.type === "notice" && item.warning) || item.type === "compaction" || item.type === "permission" || item.type === "visual"
 
-/**
- * A short last reply keeps an earlier, longer answer in view, after T3 Code. A sign-off is short when it
- * has at most this many characters, no heading, code or table, and fewer than two list items.
- */
 const SIGN_OFF_LENGTH = 260
-/** An answer the sign-off keeps has at least this many characters, and this many times the sign-off's. */
 const ANSWER_LENGTH = 180
 const ANSWER_RATIO = 1.5
-/** The sign-off keeps the answer only when at most this many tool calls ran between them. */
 const TOOLS_BETWEEN = 4
 const STRUCTURE = /^#{1,6}\s+\S|^```|^\|.+\|\s*$/m
 const LIST_ITEM = /^\s*(?:[-*+]|\d+\.)\s+\S/gm
 
-/**
- * Requests show only while they wait, after T3 Code: an answered one leaves, and its tool call shows what
- * happened. Questions show in the composer, never in the thread.
- */
 const shown = (item: ThreadItem) => !(item.type === "question" || (item.type === "permission" && item.answered))
 
 const itemRow = (item: ThreadItem): ItemRow => ({ type: "item", id: item.id })
 
-/**
- * The earlier answer a finished turn's short last reply keeps in view, if any: the turn's work in
- * `body`, which ends with that reply. Thoughts and short notes between them do not count, and only a few
- * tool calls may. T3 Code counts only its housekeeping tools. Comet counts any, since it has no such
- * tools, and an agent often runs a command such as a push after it answers. Anything else between them
- * means the sign-off is not what hid the answer.
- */
 function answerBefore(body: readonly ThreadItem[]): ThreadItem | undefined {
   let lastIndex = body.length - 1
   while (lastIndex >= 0 && body[lastIndex]!.type === "compaction") lastIndex--
@@ -58,7 +38,6 @@ function answerBefore(body: readonly ThreadItem[]): ThreadItem | undefined {
   return undefined
 }
 
-/** Items with each run of steps gathered into a group. Anything else, such as text or a request, ends a group. */
 function grouped(items: readonly ThreadItem[], live: boolean): (ItemRow | StepGroup)[] {
   const out: (ItemRow | Step[])[] = []
   for (const item of items) {
@@ -72,27 +51,17 @@ function grouped(items: readonly ThreadItem[], live: boolean): (ItemRow | StepGr
   )
 }
 
-/**
- * The thread as rows, after T3 Code. A running turn opens with a "Working for" head, and shows its work
- * as groups, with the last one live. A finished turn folds everything before its answer into one row.
- * Its answer is the text and the visuals it ends with, and an earlier answer a short sign-off follows.
- * Errors, visuals and open permission requests stay out of the fold. A turn is finished once another
- * message or a handoff follows it, or once the tab stops working, so restored threads, which carry no live events, fold the same way.
- */
 export function threadRows(items: readonly ThreadItem[], busy: boolean): ThreadRow[] {
   const out: ThreadRow[] = []
   let opener: Extract<ThreadItem, { type: "user" }> | undefined
   let turn: ThreadItem[] = []
   const close = (finished: boolean) => {
     const result = turn.find((item): item is Extract<ThreadItem, { type: "result" }> => item.type === "result")
-    // The turn's file summary arrives after its result, and shows under the answer.
     const summary = turn.filter((item) => item.type === "changes").map(itemRow)
     const body = turn.filter((item) => item.type !== "result" && item.type !== "changes")
     const id = opener?.id ?? body[0]?.id ?? "start"
     turn = []
-    // A /compact turn is the compaction itself, after T3 Code: its divider stands in for the message and the working head.
     if (opener && isCompactCommand(opener.text) && body.some((item) => item.type === "compaction")) {
-      // The opener's row is the last one: a turn's rows are added only when it closes.
       out.pop()
       out.push(...body.filter((item) => !isStep(item)).map(itemRow), ...summary)
       return
@@ -101,7 +70,6 @@ export function threadRows(items: readonly ThreadItem[], busy: boolean): ThreadR
       out.push({ type: "working", id: `working:${id}`, ...(opener?.at ? { since: opener.at } : {}) }, ...grouped(body, true), ...summary)
       return
     }
-    // The answer may end with a visual, text after one, or a compaction recorded at turn end. All of it stays in view.
     let end = body.length
     while (end > 0 && (body[end - 1]!.type === "text" || body[end - 1]!.type === "visual" || body[end - 1]!.type === "compaction")) end--
     const answer = answerBefore(body)
@@ -113,7 +81,6 @@ export function threadRows(items: readonly ThreadItem[], busy: boolean): ThreadR
   for (const item of items.filter(shown)) {
     if (item.type === "user" || item.type === "handoff") {
       if (opener || turn.length) close(true)
-      // A handoff ends the turns of the agent before it, and belongs to no turn.
       opener = item.type === "user" ? item : undefined
       out.push(itemRow(item))
     } else turn.push(item)
@@ -147,22 +114,15 @@ function indexItems(items: readonly ThreadItem[]): Map<string, number> {
   return indexById
 }
 
-/**
- * Keeps each tab's items and busy state as the core sends them, so it can lay their rows out incrementally.
- * Closed turns stay cached in `prefixRows`, `prepare()` embeds initial `rows` into `session.history`,
- * and `after()` emits tail suffix `session.rows.patch` updates (or full `session.rows` when index 0 changed).
- */
 export class ThreadRows {
   private threads = new Map<string, TabState>()
 
-  /** Attaches computed `rows` onto `session.history` and seeds per-tab prefix state before delivery. */
   prepare(message: CoreMessage): CoreMessage {
     if (message.type !== "session.history") return message
     const { rows } = this.seed(message.tabId, message.items)
     return { ...message, rows }
   }
 
-  /** The rows update to send after `message`: `session.rows` if unprepared history or `from === 0`, `session.rows.patch` on tail diffs. */
   after(message: CoreMessage): CoreMessage | undefined {
     if (message.type === "session.history") {
       if (message.rows !== undefined) return undefined
@@ -250,14 +210,12 @@ export class ThreadRows {
     const nextTailKeys = tailRows.map((row) => JSON.stringify(row))
     thread.tailKeys = nextTailKeys
 
-    // Rare path: an edit or removal touched a historical turn before `tailStart`, so rebuild full rows.
     if (thread.prefixDirty) {
       thread.prefixDirty = false
       const rows = thread.prefixRows.length ? [...thread.prefixRows, ...tailRows] : tailRows
       return { type: "session.rows", tabId, rows }
     }
 
-    // Fast path: `prefixRows[0..prevPrefixLen)` is unchanged, so diff only from `prevPrefixLen` onward.
     const nextSuffixRows = newlyClosed ? [...newlyClosed, ...tailRows] : tailRows
     const nextSuffixKeys = newlyClosedKeys ? [...newlyClosedKeys, ...nextTailKeys] : nextTailKeys
 
@@ -291,11 +249,6 @@ const phrase = (kind: StepKind, count: number): string => {
   }
 }
 
-/**
- * A group of steps in one line, after T3 Code: "Read 3 files and ran 2 commands". Files read or changed
- * count once each. Thoughts are not counted. It names the two kinds that matter most, in the order they
- * came, and counts the rest as other actions. A group of thoughts alone reads "Thought".
- */
 function groupSummary(steps: readonly Step[]): string {
   const byKind = new Map<StepKind, Tool[]>()
   let hasTool = false

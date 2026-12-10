@@ -1,34 +1,16 @@
 import type { VisualPart } from "@comet/protocol"
 
-/**
- * The components an agent can show the user, after json-render's catalog. The agent names a component
- * and sends its data, and Comet draws it, so the agent never writes markup. Each component says what it
- * is for, what props it takes, and how its props become a part of the thread. The `show` tool's schema
- * and its checks both come from this list, so they never disagree.
- */
 export interface Component {
-  /** What it is for, in words the model reads. */
   readonly description: string
-  /** Its props beside `type`, as JSON Schema properties. */
   readonly props: Readonly<Record<string, unknown>>
   readonly required: readonly string[]
-  /** The part the thread draws for these props. Throws, in words for the model, on props Comet cannot draw. */
   draw(props: Record<string, unknown>): VisualPart
 }
 
-/** The forms of chart Comet draws. */
 const CHART_FORMS = ["bar", "line"] as const
 
-/**
- * The most labels and values a chart holds, together. Rune's Mermaid charts stop drawing past it and
- * show their source in its place.
- */
 const MAX_CHART_ITEMS = 400
 
-/**
- * The longest option an action takes. A press sends the option as the user's message, so its button
- * shows all of it, on one line that fits the thread's column.
- */
 const MAX_OPTION_LENGTH = 80
 
 const table: Component = {
@@ -46,7 +28,6 @@ const table: Component = {
       if (cells.length !== columns.length) throw new Error(`Row ${index + 1} has ${cells.length} cells for ${columns.length} columns. Give one cell for each column, or null for an empty one.`)
       return cells.map((cell) => (cell === null || typeof cell === "string" || isNumber(cell) ? cell : fail(`Row ${index + 1}'s cells are text, numbers or null.`)))
     })
-    // A column reads as numbers when it holds at least one, and nothing but numbers and empty cells.
     const numeric = columns.map((_, at) => rows.some((row) => typeof row[at] === "number") && rows.every((row) => typeof row[at] !== "string"))
     const line = (cells: readonly string[]) => `| ${cells.join(" | ")} |`
     const lines = [line(columns.map(tableCell)), line(numeric.map((right) => (right ? "--:" : ":--"))), ...rows.map((row) => line(row.map((cell) => (cell === null ? "" : tableCell(String(cell))))))]
@@ -114,7 +95,6 @@ const actions: Component = {
   },
 }
 
-/** The catalog, by the name an agent gives a part's `type`. */
 export const CATALOG: Readonly<Record<string, Component>> = { table, chart, diagram, actions }
 
 const fail = (message: string): never => {
@@ -139,13 +119,10 @@ export function optionalText(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined
 }
 
-/** Text as one cell of a Markdown table: a bar would end the cell and a line break the row. */
 const tableCell = (cell: string) => cell.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ")
 
-/** Text as a quoted Mermaid label. A quote would end the label, and a bracket the list it sits in. */
 const quoted = (label: string) => `"${label.replace(/"/g, "'").replace(/\[/g, "(").replace(/\]/g, ")").replace(/\s*\n\s*/g, " ")}"`
 
-/** Mermaid source as a fenced block, with a fence longer than any run of backticks inside it. */
 function mermaid(source: string): string {
   const longest = Math.max(2, ...(source.match(/`+/g) ?? []).map((run) => run.length))
   const fence = "`".repeat(longest + 1)

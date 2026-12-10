@@ -1,5 +1,3 @@
-//! Text typed after a trigger, which the composer offers to complete: `@` lists files, and `/` lists commands.
-
 use rune::TextEdit;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -11,21 +9,16 @@ pub enum TriggerKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trigger {
     pub kind: TriggerKind,
-    /// Where the trigger character is, in bytes.
     pub start: usize,
-    /// What follows it, up to the caret.
     pub query: String,
 }
 
 impl Trigger {
-    /// Whether the trigger opens the message. Only there does a command of Comet's own run.
     pub fn starts_message(&self) -> bool {
         self.start == 0
     }
 }
 
-/// The trigger the caret is in. A command or a file mention starts the message or follows a space. A
-/// word that holds another `/`, such as `/usr/bin`, is a path, not a command.
 pub fn trigger_at(text: &str, caret: usize) -> Option<Trigger> {
     let before = text.get(..caret)?;
     let word = before.rfind(char::is_whitespace).map_or(0, |at| at + before[at..].chars().next().map_or(1, char::len_utf8));
@@ -40,7 +33,6 @@ pub fn trigger_at(text: &str, caret: usize) -> Option<Trigger> {
     (starts_word && !query.chars().any(|c| c.is_whitespace() || c == '@')).then(|| Trigger { kind: TriggerKind::File, start: at, query: query.to_owned() })
 }
 
-/// Puts `words` and a space in place of the trigger at `start`, as a step the user can undo.
 pub fn complete(edit: &mut TextEdit, start: usize, words: &str) {
     let caret = edit.range().1;
     let space = edit.text[caret..].chars().next().filter(|c| c.is_whitespace()).map_or(0, char::len_utf8);
@@ -48,28 +40,20 @@ pub fn complete(edit: &mut TextEdit, start: usize, words: &str) {
     edit.insert(&format!("{words} "));
 }
 
-/// A mention of a file in the project. Claude Code reads a path with spaces only in quotes. Codex and Antigravity are
-/// given the words as they are, where quotes say where the path ends.
 pub fn mention(path: &str) -> String {
     format!("@{}", quoted(path))
 }
 
-/// A path as a message holds it: in quotes when it has spaces.
 pub fn quoted(path: &str) -> String {
     if path.contains(char::is_whitespace) { format!("\"{path}\"") } else { path.to_owned() }
 }
 
-/// Whether `path` is among the files the core finds for `query`: it holds the query's letters in order, which every
-/// better match does too.
 pub fn matches_path(path: &str, query: &str) -> bool {
     let path = path.to_lowercase();
     let mut letters = path.chars();
     query.trim().to_lowercase().chars().all(|wanted| letters.any(|letter| letter == wanted))
 }
 
-/// The commands that match what was typed after `/`, after T3 Code: names that start with it, then names
-/// that hold it, then descriptions that hold it, each in the list's own order. A command whose name an
-/// earlier one already took is left out, so Comet's own /model and /clear win over Claude Code's.
 pub fn match_commands<'a, T>(commands: &'a [T], query: &str, name: impl Fn(&T) -> &str, description: impl Fn(&T) -> &str) -> Vec<&'a T> {
     let mut seen = std::collections::HashSet::new();
     let mut found: Vec<(u8, usize, &T)> = commands

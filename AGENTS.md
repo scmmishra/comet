@@ -11,7 +11,7 @@ Always build code cleanly, modularly, and with proper architecture and separatio
 - Keep Comet minimal and easy to understand. Do not add features or dependencies without a clear need.
 - Performance is a requirement. Opening a tab, switching tabs and toggling a pane must feel instant.
 - Commit in small steps with conventional commit messages.
-- Document workarounds and platform quirks with a short comment that says why.
+- Comment only what the code cannot say. If code must handle a quirk in macOS, Rune or an agent that Comet cannot fix, say why in a short comment. Also comment a rule that breaks something if removed, and add a `SAFETY:` note on `unsafe`. Do not write doc comments that repeat a name or a type, section dividers, history, or comments that describe what a test does.
 
 ## Structure
 

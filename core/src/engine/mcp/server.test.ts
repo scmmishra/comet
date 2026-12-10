@@ -19,7 +19,6 @@ test("refuses a caller it does not know", async () => {
 
 test("starts a session on the version the client speaks, and lists the caller's tools", async () => {
   expect((await result({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } })).result).toMatchObject({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "comet" } })
-  // A client that names no version gets the one Comet speaks.
   expect((await result({ jsonrpc: "2.0", id: 1, method: "initialize" })).result).toMatchObject({ protocolVersion: "2025-03-26" })
   expect((await post({ jsonrpc: "2.0", method: "notifications/initialized" })).status).toBe(202)
   expect((await result({ jsonrpc: "2.0", id: 2, method: "tools/list" })).result).toEqual({ tools: tools.tools })

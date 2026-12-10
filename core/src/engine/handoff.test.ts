@@ -20,7 +20,6 @@ test("puts the earlier turns before the user's message, and the thread shows onl
   expect(prompt.endsWith("\n\nNow the tests")).toBe(true)
   expect(prompt).toContain("Claude Code")
   for (const kept of ["Fix the login form", "Ran npm test", "1 failed", "Read src/login.ts", "Fixed it.", "src/login.ts", "Rate limited"]) expect(prompt).toContain(kept)
-  // Thinking and what a read returned stay out.
   expect(prompt).not.toContain("Secret plan")
   expect(prompt).not.toContain("a whole file")
   expect(withoutHandoff({ type: "user", id: "u2", text: prompt })).toEqual({ type: "user", id: "u2", text: "Now the tests" })
@@ -51,7 +50,6 @@ test("cuts a long thread to the budget, keeping the first and the latest turns a
   expect(prompt.length).toBeLessThanOrEqual(HANDOFF_CHARS + "\n\nGo".length)
   for (const kept of ["The first ask", "The last ask", "The last answer", "Answer 39"]) expect(prompt).toContain(kept)
   expect(prompt).not.toContain("Ask 0 ")
-  // Items keep their order.
   expect(prompt.indexOf("The first ask")).toBeLessThan(prompt.indexOf("Answer 39"))
   expect(prompt).toMatch(/\d+ of 83 items/)
 })

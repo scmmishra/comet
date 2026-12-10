@@ -1,19 +1,15 @@
 import type { Question } from "@comet/protocol"
 import type { ElicitationRequest, ElicitationResponse, ElicitationValue } from "./protocol"
 
-/** A form's questions, and what the user's answers to them, by question, send back. */
 export interface FormQuestions {
   readonly questions: readonly Question[]
   respond(answers: Readonly<Record<string, string>>): ElicitationResponse
 }
 
-/** How agy names a question's field, by its number. */
 const QUESTION_ID = /^q(\d+)$/
-/** What agy names the text field that takes a question's typed answer: the question's field, then this. */
 const OTHER_SUFFIX = "_other"
 const CANCELLED: ElicitationResponse = { action: "cancel" }
 
-/** One of agy's questions: its field, its choices by label, and the field that takes typed text, if it has one. */
 interface Field {
   readonly id: string
   readonly number: number
@@ -24,12 +20,6 @@ interface Field {
 
 type Property = { readonly type?: unknown; readonly title?: unknown; readonly description?: unknown; readonly enum?: unknown; readonly oneOf?: unknown; readonly anyOf?: unknown; readonly items?: unknown }
 
-/**
- * The questions of a form agy's `ask_question` sends, after T3 Code. Each question is a choice `qN`, of one
- * value or of several, with the question in its title. An optional "Other" text field `qN_other` takes a
- * typed answer. agy lists the keys in text order (q1, q10, q2), so they are sorted by number. A form of any
- * other shape is undefined.
- */
 export function readForm(request: ElicitationRequest): FormQuestions | undefined {
   const schema = request.requestedSchema
   const properties = schema?.properties
@@ -51,7 +41,6 @@ export function readForm(request: ElicitationRequest): FormQuestions | undefined
   return { questions: asked.map((field) => field.question), respond: (answers) => respond(asked, required, answers) }
 }
 
-/** A question's field as a choice: one value from `enum` or `oneOf`, or several from its items'. Its header is left empty unless it has a description. */
 function choiceField(id: string, number: number, property: Property | undefined, message: string): Omit<Field, "other"> | undefined {
   if (!property || typeof property !== "object") return undefined
   const multiSelect = property.type === "array"
@@ -70,7 +59,6 @@ function choiceField(id: string, number: number, property: Property | undefined,
   }
 }
 
-/** The choices a string schema lists: plain values in `enum`, or titled values in `oneOf` or `anyOf`. */
 function choicesOf(property: Property | undefined): { label: string; value: string; description?: string }[] | undefined {
   if (!property || typeof property !== "object") return undefined
   if (Array.isArray(property.enum)) return property.enum.every((value) => typeof value === "string") ? (property.enum as string[]).map((value) => ({ label: value, value })) : undefined
@@ -84,7 +72,6 @@ function choicesOf(property: Property | undefined): { label: string; value: stri
   return choices.every((choice) => choice !== undefined) ? choices : undefined
 }
 
-/** Comet keeps the answers by question, so a question that reads like an earlier one gets its place added. */
 function distinct(fields: Field[]): Field[] {
   const seen = new Set<string>()
   return fields.map((field, index) => {
@@ -94,11 +81,6 @@ function distinct(fields: Field[]): Field[] {
   })
 }
 
-/**
- * The form's fields from the answers, by question. An answer that names choices sends their values. Any other
- * answer is typed text, which the question's Other field takes. A required question without an answer it can
- * send cancels the form.
- */
 function respond(fields: readonly Field[], required: ReadonlySet<string>, answers: Readonly<Record<string, string>>): ElicitationResponse {
   const content: Record<string, ElicitationValue> = {}
   for (const field of fields) {
@@ -111,10 +93,6 @@ function respond(fields: readonly Field[], required: ReadonlySet<string>, answer
   return { action: "accept", content }
 }
 
-/**
- * The choices an answer names. The app joins a multi-select's picked labels with a comma and a space, so
- * a label may hold that too. Undefined means the answer is typed text.
- */
 function labelsIn(answer: string, field: Field): string[] | undefined {
   if (field.values.has(answer)) return [answer]
   if (!field.question.multiSelect) return undefined

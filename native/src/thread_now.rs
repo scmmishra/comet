@@ -1,7 +1,3 @@
-//! What the running turn is doing now, after T3 Code's `ThreadNow`: one quiet line each at the end of the
-//! thread, above the composer. A stop that waits counts its seconds, and offers Force stop once the agent
-//! does not answer. A retry of a failed request says which attempt it is and why.
-//!
 //! rune-kit has no notice line, so these are Comet's own rows, drawn as the queue's line is.
 
 use crate::format;
@@ -12,13 +8,10 @@ use rune::{El, icon, row, text};
 use rune_kit::{ButtonVariant, Kit};
 use rune_theme_opencode::icons as ic;
 
-/// T3 Code's elapsed time never reads less than a second.
 const LEAST_ELAPSED_MS: f64 = 1000.0;
-/// Below this, a retry's delay reads in milliseconds.
 const DELAY_IN_MS_BELOW: f64 = 1000.0;
 
 impl Comet {
-    /// Ends a turn that did not stop when asked. The button reads "Force stopping…" until the turn ends.
     pub fn force_stop(&mut self, tab: &str) {
         if self.threads.force_stopping(tab) {
             self.tell(ClientMessage::SessionForceStop { tab_id: tab.to_owned() });
@@ -26,7 +19,6 @@ impl Comet {
     }
 }
 
-/// The lines for `tab`'s running turn: its stop, then its retry.
 pub fn lines(s: &Comet, tab: &str, k: &Kit) -> Vec<El> {
     let Some(thread) = s.threads.get(tab) else { return Vec::new() };
     let stop = thread.stopping.as_ref().map(|stop| stop_line(s, tab, stop, k));
@@ -34,7 +26,6 @@ pub fn lines(s: &Comet, tab: &str, k: &Kit) -> Vec<El> {
     stop.into_iter().chain(retry).collect()
 }
 
-/// "Stopping", or "Agent not responding to Stop" with Force stop, and the seconds since the user asked.
 fn stop_line(s: &Comet, tab: &str, stop: &Stopping, k: &Kit) -> El {
     let (mark, ink) = if stop.unresponsive { (&ic::WARNING, k.c.warning.fg) } else { (&ic::STOP, k.c.text_faint) };
     let (title, description) = if stop.unresponsive { ("Agent not responding to Stop", Some("It may be short on memory. Force stop kills its processes.")) } else { ("Stopping", None) };
@@ -51,7 +42,6 @@ fn stop_line(s: &Comet, tab: &str, stop: &Stopping, k: &Kit) -> El {
     line("stop-notice", mark, ink, title, description.map(str::to_owned), k).child(elapsed).children(force)
 }
 
-/// "Retrying (2/10)", or "Retrying (6)" with no limit, with why and when, as a quiet line rather than an error.
 fn retry_line(retry: &Retry, k: &Kit) -> El {
     line("retry-note", &ic::REFRESH, k.c.text_faint, &retry_title(retry), Some(retry_detail(retry)), k)
 }
@@ -63,7 +53,6 @@ fn retry_title(retry: &Retry) -> String {
     }
 }
 
-/// Why the request failed, and when the agent tries again, after T3 Code's `providerErrorPresentation`.
 fn retry_detail(retry: &Retry) -> String {
     let delay = retry.delay_ms;
     let when = if delay <= 0.0 {
@@ -77,7 +66,6 @@ fn retry_detail(retry: &Retry) -> String {
     format!("{}{when}", format::one_line(&retry.error))
 }
 
-/// One line: an icon, a title, a fainter description cut short at the lane's edge, then what the caller adds.
 fn line(key: &str, mark: &'static rune::Icon, ink: rune::Color, title: &str, description: Option<String>, k: &Kit) -> El {
     let small = |words: String, color| text(words).font(crate::theme::text(12.0)).color(color);
     let whole = description.as_ref().map_or_else(|| title.to_owned(), |d| format!("{title} {d}"));

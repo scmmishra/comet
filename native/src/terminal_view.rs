@@ -1,8 +1,3 @@
-//! A terminal in the view pane. `rows.rs` puts its screen on Rune's grid of cells, with the vectors of `lines.rs`
-//! and `cell_art.rs` over it. `cell.rs` is a cell's size, `cursor.rs` the cursor, `keys.rs` sends what is typed,
-//! `paste.rs` what is pasted, `pointer.rs` is the mouse, `links.rs` what ⌘ and a click open, `menu.rs` the
-//! right click, `find.rs` the search, and `scroll_bar.rs` the bar. The screen comes from `terminal.rs`, and the shell runs in the core.
-
 mod cell;
 mod cell_art;
 mod cursor;
@@ -29,107 +24,69 @@ use std::collections::HashMap;
 
 pub use paste::paste_dialog;
 
-/// The room around the grid, Comet's `px-3 pb-3`.
 const PAD: f32 = 12.0;
-/// What a program that ended may have left on: the second screen, mouse reports, a style
-/// and a title.
 const LEFT_ON: &str = "\x1b[?1049l\x1b[?1000;1002;1003l\x1b[0m\x1b]2;\x07";
-/// How much output of a terminal is taken in before the core hears of it, in bytes. The core stops a terminal that has
-/// several times this much waiting.
 const TAKEN_STEP: usize = 32 * 1024;
 const START: Size = Size { cols: 80, rows: 24 };
-/// The buttons besides the primary one that a program can hear of.
 const OTHER_BUTTONS: [PointerButton; 4] = [PointerButton::Secondary, PointerButton::Middle, PointerButton::Back, PointerButton::Forward];
-/// The prefix of a terminal's element key, which tells it apart when it has focus.
 const KEY_PREFIX: &str = "terminal-";
 
-/// How far a terminal's shell is.
 #[derive(Clone, Copy, PartialEq)]
 enum Shell {
-    /// It starts once its terminal is laid out, at the size it has there.
     Waiting,
-    /// It was asked for, and nobody gave it a line yet.
     Started,
-    /// The user gave it a line, or ended its input.
     Used,
-    /// It ended, and its screen stays until Return starts another.
     Ended,
 }
 
-/// Every terminal's screen, by id, and the cell size the font gives.
 #[derive(Default)]
 pub struct Terminals {
     screens: HashMap<String, Screen>,
-    /// Each terminal's shell, which the core is asked for once.
     shells: HashMap<String, Shell>,
-    /// Output taken in that the core has not heard of, in bytes, by terminal.
     taken: HashMap<String, usize>,
-    /// Wheel travel not yet a whole line, by terminal.
     wheel: HashMap<String, f32>,
     cell: CellSize,
-    /// The scale and the fonts the cell was measured at.
     measured: Option<(f32, u64)>,
-    /// The room the last terminal laid out had, which the others have too.
     room: Option<(f32, f32)>,
-    /// The room each terminal was last laid out in. A layout that stays as it was is not told again.
     areas: HashMap<String, (f32, f32)>,
-    /// The synchronized update each terminal has open, and when it ends by itself.
     updates: HashMap<String, (u64, f64)>,
     blink: cursor::Blink,
-    /// The appearance the last terminal drew in. Only the view knows what Auto comes to.
     drawn_dark: Cell<Option<bool>>,
-    /// The cell last reported to a program that tracks the mouse, so a move reports only a new cell.
     reported: Option<(usize, usize)>,
-    /// The button whose press went to the program rather than starting a selection.
     pressed: Option<Button>,
-    /// The drag that is held past a terminal's edge, and scrolls it.
     edge: Option<pointer::Edge>,
     menu: Option<menu::Menu>,
     find: Option<find::FindBar>,
     pointed: links::Pointed,
     scroll_bar: scroll_bar::ScrollBar,
-    /// The terminal with the keyboard, which the input method types into.
     focused: Option<String>,
-    /// The terminals that had the keyboard, the last one last.
     used: Vec<String>,
-    /// The terminal that has the keyboard while the window has it too.
     in_use: Option<String>,
-    /// The window is behind another.
     behind: bool,
-    /// What the input method has composed and not yet typed, drawn at the caret.
     preedit: String,
-    /// The paste the user is asked about.
     asked: Option<paste::Asked>,
-    /// Each terminal's rows as last given to the grid, by id. The view reads `&Comet`, so it keeps them
-    /// behind a `RefCell`.
     built: RefCell<HashMap<String, Vec<BuiltRow>>>,
 }
 
-/// The key of a terminal's element.
 pub fn key(id: &str) -> String {
     format!("{KEY_PREFIX}{id}")
 }
 
-/// The terminal whose element has `key`, if it is one.
 pub fn id(key: &str) -> Option<&str> {
     key.strip_prefix(KEY_PREFIX)
 }
 
 impl Terminals {
-    /// What a program that asks is told. `dark` is for a Comet that has drawn no terminal yet.
     fn host(&self, dark: bool) -> Host {
         Host { colors: crate::theme::terminal_colors(self.drawn_dark.get().unwrap_or(dark)), cell: self.cell.pixels() }
     }
 
-    /// The terminal in use and its cursor's cell, when that blinks.
     fn blinking(&self) -> Option<(String, (usize, usize))> {
         let id = self.in_use.as_ref()?;
         let cursor = self.screens.get(id)?.cursor().filter(|cursor| cursor.blinks)?;
         Some((id.clone(), (cursor.col, cursor.row)))
     }
 
-    /// What each of a tab's terminals is called: the title its program gave it, else its own name. Shells in one folder
-    /// may give the same title, so a title that came before is numbered.
     pub fn names(&self, tab: &TabInfo) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();
         for terminal in &tab.terminals {
@@ -141,7 +98,6 @@ impl Terminals {
         names
     }
 
-    /// How many screens, opened terminals and built grids are held.
     #[cfg(test)]
     pub fn held(&self) -> [usize; 3] {
         [self.screens.len(), self.shells.len(), self.built.borrow().len()]
@@ -152,7 +108,6 @@ impl Terminals {
         self.screens.get(id).and_then(|s| s.shown().rows.get(row).map(|r| r.text.clone()))
     }
 
-    /// Frees the terminals no tab lists, whose shells the core ends.
     pub fn keep(&mut self, tabs: &[TabInfo]) {
         let listed = |id: &String| tabs.iter().any(|t| t.terminals.iter().any(|x| x.id == *id));
         self.screens.retain(|id, _| listed(id));
@@ -171,13 +126,11 @@ impl Terminals {
         self.built.get_mut().retain(|id, _| listed(id));
     }
 
-    /// The size of a terminal in a room.
     fn fit(&self, (width, height): (f32, f32)) -> Size {
         let CellSize { width: cw, height: ch, .. } = self.cell;
         Size { cols: (((width - 2.0 * PAD) / cw).floor() as usize).max(2), rows: (((height - PAD) / ch).floor() as usize).max(1) }
     }
 
-    /// The spot on screen under a point of the terminal's own layout.
     fn spot(&self, x: f32, y: f32) -> Spot {
         let (cw, ch) = (self.cell.width, self.cell.height);
         let across = ((x - PAD) / cw).max(0.0);
@@ -186,7 +139,6 @@ impl Terminals {
 }
 
 impl Comet {
-    /// Opens the active tab's terminals in the core, once each.
     pub fn open_terminals(&mut self) {
         let Some(tab) = self.workspace.active_tab() else { return };
         for terminal in tab.terminals.clone() {
@@ -209,19 +161,16 @@ impl Comet {
         self.tell(ClientMessage::TerminalOpen { id: id.to_owned(), cols: size.cols, rows: size.rows });
     }
 
-    /// Types into a terminal's shell. In one whose shell ended, Return starts another, and the rest goes nowhere.
     fn type_to_shell(&mut self, id: &str, data: String) {
         match self.terminals.shells.get_mut(id) {
             Some(Shell::Ended) => {
                 if data == "\r" && let Some(ended) = self.terminals.screens.remove(id) {
-                    // Built for rows that went with that screen.
                     self.terminals.built.get_mut().remove(id);
                     self.terminals.find.take_if(|find| find.id == id);
                     self.start_shell(id, ended.size);
                 }
                 return;
             }
-            // A key came before the first layout.
             Some(Shell::Waiting) => self.start_shell(id, START),
             _ => {}
         }
@@ -232,13 +181,10 @@ impl Comet {
         self.send_terminal_input(id, data.as_bytes());
     }
 
-    /// Takes raw shell output bytes. True when it changed what shows: a terminal out of sight reads it, answers its
-    /// program and draws nothing.
     pub fn take_output_bytes(&mut self, id: &str, data: &[u8], tx: &mut Tx) -> bool {
         let title = |s: &Comet| s.terminals.screens.get(id).and_then(|screen| screen.title.clone());
         let before = title(self);
         self.terminal_output_bytes(id, data);
-        // The title shows in the pane's tabs. No frame may come to end an update the output left open.
         self.terminal_shows(id) | (title(self) != before) | self.end_updates(tx)
     }
 
@@ -271,8 +217,6 @@ impl Comet {
         }
     }
 
-    /// Ends the synchronized updates that stayed open for too long, and asks to be woken for the next one's end.
-    /// True when one ended.
     fn end_updates(&mut self, tx: &mut Tx) -> bool {
         let now = tx.clock();
         let mut late = Vec::new();
@@ -297,21 +241,17 @@ impl Comet {
         !late.is_empty()
     }
 
-    /// Closes a terminal as the user ends its shell. After a failed command that is no exit code 0, so any code closes
-    /// it. One that a signal killed, or that ended before it was given a line, keeps its screen, which may say why.
     pub fn terminal_exit(&mut self, id: &str, code: i32, killed: bool) {
         let used = self.terminals.shells.get(id) == Some(&Shell::Used);
         if used && !killed && let Some(tab) = self.workspace.tab_of_terminal(id).map(|t| t.id.clone()) {
             return self.edit(|w| w.close_terminal(&tab, id));
         }
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
-        // Nothing will end an update it left open, nor hear the replies.
         screen.end_update();
         screen.feed(format!("{LEFT_ON}\r\n\x1b[2m[Process exited with code {code}]\x1b[0m\r\nPress Return to start a new shell.\x1b[?25l").as_bytes());
         self.terminals.shells.insert(id.to_owned(), Shell::Ended);
     }
 
-    /// Opens a terminal in the active tab's pane, as the user asks. Settings close, so it shows.
     pub fn new_terminal(&mut self, tx: &mut Tx) {
         let Some(tab) = self.workspace.active.clone() else { return };
         let mut id = None;
@@ -324,8 +264,6 @@ impl Comet {
         }
     }
 
-    /// Gives the keyboard to the terminal of the active tab that had it last, or to a new one if the tab has none. A
-    /// terminal that has it gives it back to the composer, and stays.
     pub fn go_to_terminal(&mut self, tx: &mut Tx) {
         if self.terminals.focused.is_some() {
             return tx.focus(crate::keyboard::COMPOSER, false);
@@ -339,10 +277,8 @@ impl Comet {
         self.type_in_terminal(&id, tx);
     }
 
-    /// The terminal of the active tab that has the keyboard, in its screen or in its find bar.
     pub fn terminal_with_keyboard(&self, tx: &Tx) -> Option<String> {
         let id = tx.focused().and_then(id).or_else(|| self.find_bar_with_keyboard(tx))?;
-        // The focus stays on one that just closed until the frame ends.
         self.workspace.active_tab()?.terminals.iter().any(|t| t.id == id).then(|| id.to_owned())
     }
 
@@ -360,8 +296,6 @@ impl Comet {
         }
     }
 
-    /// Measures the cell again at another scale or in another font, and fits the terminals to it. Returns true when
-    /// that changed it.
     fn measure_cell(&mut self, scale: f32) -> bool {
         let of = (scale, rune::text::font_epoch());
         if self.terminals.measured == Some(of) {
@@ -378,8 +312,6 @@ impl Comet {
         true
     }
 
-    /// Notes which terminal has the keyboard. A composition ends when the terminal loses it.
-    /// Returns true when that changed.
     fn follow_focus(&mut self, focused: Option<&str>) -> bool {
         let id = focused.and_then(id).filter(|id| self.terminals.screens.contains_key(*id));
         if self.terminals.focused.as_deref() == id {
@@ -394,13 +326,10 @@ impl Comet {
         true
     }
 
-    /// The window came to the front, or went behind another.
     pub fn terminals_window_focus(&mut self, focused: bool) {
         self.terminals.behind = !focused;
     }
 
-    /// Notes which terminal is in use, and tells the programs that ask which one lost it and which one took it.
-    /// Returns true when that changed.
     fn follow_use(&mut self) -> bool {
         let now = self.terminals.focused.clone().filter(|_| !self.terminals.behind);
         if self.terminals.in_use == now {
@@ -416,14 +345,11 @@ impl Comet {
     }
 }
 
-/// A terminal, filling the pane, with the find bar over it. The bar is beside the screen, not in it, so its keys and
-/// presses are not the screen's.
 pub fn terminal(s: &Comet, id: &str, k: &Kit, layer: &mut Vec<El>) -> El {
     let Some(screen) = s.terminals.screens.get(id) else { return el().grow(1.0) };
     rune::col().w_full().grow(1.0).min_h(0.0).child(screen_view(s, id, screen, k, layer)).children(find::bar(s, id, screen, k))
 }
 
-/// A terminal's screen, sized to whole cells.
 fn screen_view(s: &Comet, id: &str, screen: &Screen, k: &Kit, layer: &mut Vec<El>) -> El {
     let shown = screen.shown();
     let cell = s.terminals.cell;
@@ -450,7 +376,6 @@ fn screen_view(s: &Comet, id: &str, screen: &Screen, k: &Kit, layer: &mut Vec<El
         }
         at.fill(k.c.bg_base).child(text(preedit.clone()).font(cell.font).color(ink).spans(vec![Span::new(0, preedit.len()).underline(ink)]))
     });
-    // A program that tracks the mouse hears every button. Else they stay with whatever is around the terminal.
     let buttons: &[PointerButton] = if screen.mode().intersects(TermMode::MOUSE_MODE) { &OTHER_BUTTONS } else { &[] };
     let menu_id = id.to_owned();
     let (resize_id, key_id, drop_id, wheel_id, drag_id, hover_id) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
@@ -480,7 +405,6 @@ fn screen_view(s: &Comet, id: &str, screen: &Screen, k: &Kit, layer: &mut Vec<El
         .pointer_buttons(buttons.iter().copied())
         .on_pointer_move_local(move |s: &mut Comet, p, tx| {
             s.terminal_hover(&hover_id, p.x, p.y);
-            // Without ⌘ a move only reaches the program. Nothing on screen changes, so the view is not built again.
             if !s.point_at(&hover_id, p.x, p.y) {
                 tx.live_only();
             }
@@ -502,11 +426,8 @@ fn screen_view(s: &Comet, id: &str, screen: &Screen, k: &Kit, layer: &mut Vec<El
         .children(scroll_bar::scroll_bar(s, id, screen, k))
 }
 
-/// Notes which terminal has the keyboard and how big a cell is, ends the updates left open, and blinks the cursor, from
-/// `shell::poll`. True when that changed what shows.
 pub fn poll(s: &mut Comet, tx: &mut Tx) -> bool {
     let changed = s.follow_focus(tx.focused()) | s.follow_use() | s.measure_cell(tx.scale()) | s.end_updates(tx) | s.scroll_at_edge(tx) | s.terminals.scroll_bar.poll(tx) | s.follow_link() | s.find_on(tx);
-    // Nothing blinks where nobody sees it.
     let blinking = if tx.window_visible() { s.terminals.blinking() } else { None };
     s.terminals.blink.poll(blinking, tx);
     changed
@@ -516,7 +437,6 @@ pub fn poll(s: &mut Comet, tx: &mut Tx) -> bool {
 mod tests {
     use super::*;
 
-    /// A Comet with one 20×5 terminal, "t", on 10×20 cells.
     pub fn comet(output: &[u8]) -> Comet {
         let mut s = Comet::default();
         s.terminals.cell = CellSize { width: 10.0, height: 20.0, ..CellSize::default() };
@@ -682,7 +602,6 @@ mod tests {
         let mut rt = window();
         run(&mut rt, crate::shell::commands::new_terminal);
         run(&mut rt, |s, _| s.edit(|w| w.show_panel_tab("t", None)));
-        // It ended behind Review, so its rows are first read when it shows.
         rt.update(|s, _| {
             let id = s.workspace.tabs[0].terminals[0].id.clone();
             s.terminals.screens.insert(id.clone(), Screen::new(START));
@@ -807,7 +726,6 @@ mod tests {
         let (cell, size) = (rt.state.terminals.cell, rt.state.terminals.screens["t"].size);
         let row = rt.state.terminals.built.borrow()["t"][0].row();
         let _ = rt.state.sent();
-        // The interface font is no code font, so its M is wider than a cell of the monospaced one.
         rt.update(move |_, tx| tx.set_font_families(mono, sans));
         rt.frame(0.1);
         rt.frame(0.1);

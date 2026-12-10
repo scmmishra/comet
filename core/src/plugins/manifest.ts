@@ -2,31 +2,19 @@ import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { PLUGIN_NAME, PLUGIN_SETTING_TYPES, type PluginSetting } from "@comet/protocol"
 
-/** The version of Comet's plugin API, which a plugin's `api` range must allow. */
 export const API_VERSION: string = JSON.parse(readFileSync(Bun.resolveSync("@comet/plugin/package.json", import.meta.dir), "utf8")).version
 
-/**
- * What a plugin says about itself, in the `comet` field of its `package.json`. A plugin folder made by
- * hand needs none. A plugin Comet installs must have one, with a name and an API range.
- */
 export interface Manifest {
-  /** The plugin's name, which names its folder in `~/.comet/plugins` and starts its contributions' ids. */
   readonly name: string
-  /** What Settings and the CLI call it. */
   readonly title?: string
-  /** The versions of Comet's plugin API it works with, as a semver range, such as `^0.2.0`. */
   readonly api?: string
-  /** What the user sets for the plugin, such as a repository. */
   readonly settings: readonly PluginSetting[]
-  /** The package's own version and description. */
   readonly version?: string
   readonly description?: string
 }
 
-/** A setting's key, as a plugin reads it: letters, digits and _, starting with a letter. */
 const SETTING_KEY = /^[A-Za-z][A-Za-z0-9_]*$/
 
-/** The settings a manifest lists, checked: each has a key used once, a title and a known type, and a default of that type. */
 function readSettings(value: unknown, file: string): PluginSetting[] {
   if (value === undefined) return []
   const broken = (why: string) => new Error(`The comet settings in ${file} ${why}.`)
@@ -60,7 +48,6 @@ function readSettings(value: unknown, file: string): PluginSetting[] {
   })
 }
 
-/** Why `value` cannot be `setting`'s value, or undefined when it can. */
 export function settingFault(setting: PluginSetting, value: unknown): string | undefined {
   if (setting.type === "boolean") return typeof value === "boolean" ? undefined : "is true or false"
   if (typeof value !== "string") return "is text"
@@ -69,7 +56,6 @@ export function settingFault(setting: PluginSetting, value: unknown): string | u
   return undefined
 }
 
-/** The manifest in `folder`, or undefined when its `package.json` is missing or has no `comet` field. A broken one throws. */
 export function readManifest(folder: string): Manifest | undefined {
   const file = join(folder, "package.json")
   if (!existsSync(file)) return undefined
@@ -95,11 +81,6 @@ export function readManifest(folder: string): Manifest | undefined {
   }
 }
 
-/**
- * Checks that the plugin in `folder` can run as `name` on this Comet: its manifest, if it has one, names
- * it `name` and allows this API. A plugin named for one folder would start contributions and thread keys
- * that another name owns.
- */
 export function checkPlugin(folder: string, name: string): Manifest | undefined {
   const manifest = readManifest(folder)
   if (!manifest) return undefined

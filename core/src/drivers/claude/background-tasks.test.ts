@@ -42,7 +42,6 @@ test("runs while a command is listed, and empties the list once when the process
   tasks.clear()
   expect(tasks.running).toBe(false)
   expect(events.at(-1)).toEqual({ kind: "background", tasks: [] })
-  // An empty list has nothing to tell the app.
   tasks.clear()
   expect(events).toHaveLength(2)
 })

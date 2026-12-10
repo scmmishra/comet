@@ -1,5 +1,3 @@
-//! Comet's settings, after OpenCode's settings screen: a sidebar of
-//! pages, and the chosen page beside it, on a card over the session. Back, or Escape, returns to it.
 
 use crate::agents::{mark, state_label, status_line};
 use crate::format;
@@ -11,49 +9,35 @@ use rune_kit::{Badge, BadgeVariant, ButtonVariant, Kit, Select, Switch, TextInpu
 use rune_theme_opencode::icons as ic;
 use serde_json::json;
 
-/// The pages, in the sidebar's order: id, title and icon.
 pub const PAGES: [(&str, &str, &rune::Icon); 4] = [
     ("providers", "Providers", &ic::PROVIDERS),
     ("appearance", "Appearance", &ic::APPEARANCE),
     ("projects", "Projects", &ic::FOLDER),
     ("plugins", "Plugins", &ic::EXTENSIONS),
 ];
-/// The draft of the source Plugins installs from.
 const PLUGIN_SOURCE: &str = "plugin-source";
-/// How a nav row's colours change on hover, as OpenCode's 120 ms ease-in-out.
 const NAV_HOVER: rune::Anim = rune::Anim::new(rune::Curve::tween(0.12, rune::Easing::EASE_IN_OUT));
-/// The thread text sizes Appearance offers, Comet's `FONT_SIZES`.
 const FONT_SIZES: std::ops::RangeInclusive<u32> = 11..=20;
-/// The colours a project's letter can take, Comet's `PROJECT_COLORS`.
 const PROJECT_COLORS: [&str; 9] = ["orange", "yellow", "cyan", "green", "red", "pink", "blue", "purple", "gray"];
 
-/// The select that is open, and text settings being typed, by field. The workspace keeps the page on show.
 #[derive(Default)]
 pub struct SettingsUi {
     open_select: Option<String>,
-    /// The agent Providers shows. None shows the default agent.
     agent: Option<String>,
-    /// The project whose icon picker is open.
     icon_picker: Option<String>,
     fields: std::collections::HashMap<String, TextEdit>,
-    /// The plugins as the core last listed them. None until it answers.
     plugins: Option<Vec<PluginListing>>,
-    /// What Plugins asked the core to do, such as "Installing…", until the core sends the plugins again.
     plugin_busy: Option<String>,
-    /// The source an install link named. Nothing installs until the user presses Install.
     install_link: Option<String>,
 }
 
 impl Comet {
-    /// Shows a settings page over the session, reading what it shows.
     pub fn open_settings(&mut self, page: &str) {
-        // Settings opened afresh drop what was typed and never saved.
         if self.workspace.settings_page.is_none() {
             self.settings = SettingsUi::default();
         }
         self.edit(|w| w.settings_page = Some(page.to_owned()));
         self.settings.open_select = None;
-        // The agents are read again, so one installed or signed in outside Comet shows.
         if page == "providers" {
             self.tell(ClientMessage::AgentsGet);
         }
@@ -62,27 +46,22 @@ impl Comet {
         }
     }
 
-    /// The core listed the plugins, after a change or when Plugins asked.
     pub fn take_plugins(&mut self, plugins: Vec<PluginListing>) {
         self.settings.plugins = Some(plugins);
         self.settings.plugin_busy = None;
     }
 
-    /// A `comet://plugin/install` link: Plugins opens with the source filled in and a word of caution.
-    /// The link can come from any web page, so nothing installs until the user presses Install.
     pub fn ask_install(&mut self, source: String) {
         self.open_settings("plugins");
         self.settings.fields.insert(PLUGIN_SOURCE.into(), TextEdit::new(source.clone()));
         self.settings.install_link = Some(source);
     }
 
-    /// Asks the core to change the plugins, and says so until it answers.
     fn manage_plugins(&mut self, busy: &str, message: ClientMessage) {
         self.settings.plugin_busy = Some(busy.to_owned());
         self.tell(message);
     }
 
-    /// Installs from the source typed in Plugins.
     fn install_plugin(&mut self) {
         let source = self.settings.fields.get(PLUGIN_SOURCE).map(|e| e.text.trim().to_owned()).unwrap_or_default();
         if source.is_empty() || self.settings.plugin_busy.is_some() {
@@ -93,13 +72,11 @@ impl Comet {
         self.manage_plugins(&format!("Installing {source}…"), ClientMessage::PluginAdd { source });
     }
 
-    /// Shows an agent on Providers, as its tab does.
     pub fn show_settings_agent(&mut self, agent: &str) {
         self.settings.agent = Some(agent.to_owned());
         self.settings.open_select = None;
     }
 
-    /// Returns to the tab.
     pub fn close_settings(&mut self) {
         self.edit(|w| w.settings_page = None);
         self.settings = SettingsUi::default();
@@ -113,7 +90,6 @@ impl Comet {
         self.update_settings(json!({ "appearance": { "colorTheme": theme.id() } }));
     }
 
-    /// Uses `theme` in `mode`, as one change, so the window does not draw the step between.
     pub fn set_look(&self, theme: ColorTheme, mode: ThemeChoice) {
         self.update_settings(json!({ "appearance": { "colorTheme": theme.id(), "theme": mode.id() } }));
     }
@@ -137,10 +113,8 @@ impl Comet {
     }
 }
 
-/// The settings screen, filling the main card.
 pub fn screen(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
     let page = s.workspace.settings_page.as_deref().unwrap_or("providers");
-    // `.settings-back`: on hover it fills with `bg-layer-01` and its text turns to `text-base`.
     let back = row()
         .key("settings-back")
         .gap(8.0)
@@ -168,19 +142,15 @@ pub fn screen(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
             .px(6.0)
             .radius(6.0)
             .fill(if selected { k.c.layer_03 } else { rune::Color::TRANSPARENT });
-        // A page that is not chosen fills with `bg-layer-01` on hover, a step below the chosen page's
-        // `bg-layer-03`, and its text turns to `text-base`.
         let tab = if selected { tab } else { tab.hover_fill(k.c.layer_01).hover_group().hover_motion(NAV_HOVER, NAV_HOVER) };
         tab.role("tab")
             .on_press_tx(move |s: &mut Comet, tx| {
                 s.open_settings(id);
-                // The new page shows whole, with no fade or slide of its parts.
                 tx.instant();
             })
             .child(icon(mark, 15.0).color(ink).group_color(k.c.text_base))
             .child(text(*title).font(crate::theme::text(13.0)).color(ink).group_color(k.c.text_base))
     });
-    // `.settings-nav`: Back, 20 points and a 16 point gap, then the pages 2 points apart.
     let sidebar = col().w(280.0).h_full().pt(40.0).pl(24.0).pr(40.0).gap(16.0).child(back).child(col().w_full().gap(2.0).children(nav.collect::<Vec<_>>()));
     let content = match page {
         "appearance" => appearance(s, k, layer),
@@ -197,7 +167,6 @@ pub fn screen(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
         .h_full()
         .justify_center()
         .focusable(true)
-        // It holds the keyboard for Escape, and has nothing for Tab to stop at.
         .tab_index(-1)
         .no_focus_ring()
         .on_key(|s: &mut Comet, event: &KeyEvent, _| {
@@ -228,17 +197,14 @@ fn section(k: &Kit, title: String, child: El) -> El {
     section_with(text(title).font(crate::theme::medium(13.0)).color(k.c.text_base), child)
 }
 
-/// A section's title with a line under it that says what it sets.
 fn heading(k: &Kit, title: &str, description: &str) -> El {
     col().gap(4.0).child(text(title.to_owned()).font(crate::theme::medium(13.0)).color(k.c.text_base)).child(text(description.to_owned()).font(crate::theme::text(13.0).lh(20.0)).color(k.c.text_muted).wrap())
 }
 
-/// A section under a heading of the caller's making, such as a project's mark, name and folder.
 fn section_with(heading: El, child: El) -> El {
     col().w_full().gap(12.0).child(heading).child(child)
 }
 
-/// Rows on one raised surface, after OpenCode's SettingsList.
 fn list(k: &Kit, rows: Vec<El>) -> El {
     let count = rows.len();
     // The list's outline takes no room. A row's bottom border takes half a point in Comet's design, which
@@ -248,7 +214,6 @@ fn list(k: &Kit, rows: Vec<El>) -> El {
     }))
 }
 
-/// One setting: its name and what it does on the left, its control on the right.
 fn setting(k: &Kit, title: El, description: Option<String>, control: Option<El>) -> El {
     row()
         .w_full()
@@ -263,7 +228,6 @@ fn title(k: &Kit, words: &str) -> El {
     text(words.to_owned()).font(crate::theme::medium(13.0)).color(k.c.text_base)
 }
 
-/// A text setting that saves on Enter, so typing does not save each letter. `key` names its draft.
 fn field(s: &Comet, k: &Kit, key: String, saved: String, placeholder: &str, label: &str, save: impl Fn(&mut Comet, String) + 'static) -> El {
     let edit = s.settings.fields.get(&key).cloned().unwrap_or_else(|| TextEdit::new(saved.clone()));
     let draft = key.clone();
@@ -280,7 +244,6 @@ fn field(s: &Comet, k: &Kit, key: String, saved: String, placeholder: &str, labe
         .build(k)
 }
 
-/// A select of `options`, as `(value, label)`, that saves through `pick`.
 fn select(s: &Comet, k: &Kit, layer: &mut Vec<El>, key: &str, options: &[(String, String)], current: &str, pick: impl Fn(&mut Comet, &str) + Clone + 'static) -> El {
     let labels: Vec<&str> = options.iter().map(|o| o.1.as_str()).collect();
     let values: Vec<(String, String)> = options.to_vec();
@@ -301,7 +264,6 @@ fn select(s: &Comet, k: &Kit, layer: &mut Vec<El>, key: &str, options: &[(String
         .build(k, layer)
 }
 
-/// Providers: what a new tab starts with, then one section per agent Comet runs.
 fn providers(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
     let mut sections = Vec::new();
     if let Some(settings) = &s.account.settings {
@@ -310,16 +272,13 @@ fn providers(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
     if s.account.agents.is_empty() {
         sections.push(text("Reading the agents…").font(crate::theme::text(13.0)).color(k.c.text_faint));
     }
-    // One agent shows at a time, so the page stays short however many agents Comet runs.
     if let Some(agent) = s.settings.agent.as_deref().and_then(|id| s.account.agent(id)).or_else(|| s.account.agent(s.account.default_agent())).or(s.account.agents.first()) {
-        // An agent that is not ready says so in its first row, beside what gets it ready.
         let heading = (!heading_hidden(agent)).then(|| agent_heading(agent, k));
         sections.push(section_with(agent_tabs(s, &agent.id, k), col().w_full().gap(12.0).children(heading).child(agent_settings(s, agent, k, layer))));
     }
     col().w_full().child(header(k, "Providers", "The coding agents Comet runs, and what a new tab starts with.")).child(body(sections))
 }
 
-/// What every new tab starts with, whichever agent it runs.
 fn new_tabs(s: &Comet, threads: &crate::protocol::ThreadSettings, k: &Kit, layer: &mut Vec<El>) -> El {
     let agents: Vec<(String, String)> = s.account.agents.iter().map(|a| (a.id.clone(), a.name.clone())).collect();
     let follow = [("steer".to_owned(), "Steer".to_owned()), ("queue".to_owned(), "Queue".to_owned())];
@@ -339,7 +298,6 @@ fn new_tabs(s: &Comet, threads: &crate::protocol::ThreadSettings, k: &Kit, layer
     ])
 }
 
-/// The agents as tabs: each one's mark and name, with a dot on one that is not ready.
 fn agent_tabs(s: &Comet, shown: &str, k: &Kit) -> El {
     let tabs = s.account.agents.iter().map(|agent| {
         let on = agent.id == shown;
@@ -359,7 +317,6 @@ fn agent_tabs(s: &Comet, shown: &str, k: &Kit) -> El {
             .label(format!("{}, {}", agent.name, state_label(agent.state)))
             .on_press_tx(move |s: &mut Comet, tx| {
                 s.show_settings_agent(&id);
-                // The agent's rows show whole, with no morph from the rows of the agent before.
                 tx.instant();
             })
             .child(mark(&agent.id, 15.0, k))
@@ -369,22 +326,17 @@ fn agent_tabs(s: &Comet, shown: &str, k: &Kit) -> El {
     row().w_full().gap(4.0).role("tablist").label("Agents").children(tabs)
 }
 
-/// Whether an agent stands in the way of its own use, so its rows lead with that instead of its account.
 fn heading_hidden(agent: &AgentInfo) -> bool {
     matches!(agent.state, AgentState::Missing | AgentState::SignedOut | AgentState::Installing | AgentState::SigningIn)
 }
 
-/// What the agent on show runs on: who is signed in, and where it stands.
 fn agent_heading(agent: &AgentInfo, k: &Kit) -> El {
     let badge = Badge::new(state_label(agent.state)).variant(if agent.state == AgentState::Ready { BadgeVariant::Accent } else { BadgeVariant::Neutral }).build(k);
     row().key(format!("agent-heading-{}", agent.id)).w_full().gap(8.0).items_center().child(text(status_line(agent)).font(crate::theme::text(13.0)).color(k.c.text_muted).truncate().grow(1.0).min_w(0.0)).child(badge)
 }
 
-/// An agent's rows: its account, its version, what a new tab starts it with, and its plan usage or why it has none. An agent
-/// that is not ready shows only what stands in the way, with the button that clears it.
 fn agent_settings(s: &Comet, agent: &AgentInfo, k: &Kit, layer: &mut Vec<El>) -> El {
     let mut rows = Vec::new();
-    // An agent that is not ready leads with what stands in the way, and the buttons that clear it.
     if heading_hidden(agent) {
         let actions = crate::agents::setup_actions(agent, "Install".into(), k);
         let buttons = (!actions.is_empty()).then(|| row().gap(8.0).children(actions));
@@ -408,7 +360,9 @@ fn agent_settings(s: &Comet, agent: &AgentInfo, k: &Kit, layer: &mut Vec<El>) ->
     if let Some(usage) = &agent.usage {
         let plan = agent.account.as_ref().and_then(|a| a.plan.as_deref()).map_or_else(|| "Plan usage".to_owned(), |p| format!("{} plan", crate::agents::capitalized(p)));
         rows.push(setting(k, title(k, &plan), Some(format!("Your plan's usage limits, as {} reports them.", agent.name)), Some(usage_windows(usage, k))));
-    } else if let Some(problem) = &agent.usage_problem {
+    } else if agent.state != AgentState::Missing
+        && let Some(problem) = &agent.usage_problem
+    {
         rows.push(setting(k, title(k, "Plan usage"), Some(problem.clone()), None));
     }
     if rows.is_empty() {
@@ -434,7 +388,6 @@ fn update_button(agent: &AgentInfo, version: &AgentVersion, k: &Kit) -> Option<E
     })
 }
 
-/// What a new tab starts an agent with: its model, that model's effort, and its permission mode.
 fn default_rows(s: &Comet, agent: &AgentInfo, defaults: &AgentDefaults, k: &Kit, layer: &mut Vec<El>) -> Vec<El> {
     let model = s.account.model(&agent.id, &defaults.model);
     let save = |id: &str| {
@@ -448,7 +401,6 @@ fn default_rows(s: &Comet, agent: &AgentInfo, defaults: &AgentDefaults, k: &Kit,
         title(k, "Default model"),
         Some(format!("The model a new {} tab starts on. A tab can change it in the model picker.", agent.name)),
         Some(select(s, k, layer, &format!("default-model-{}", agent.id), &models, &defaults.model, move |s: &mut Comet, value: &str| {
-            // The effort stays only if the new model takes it.
             let effort = s.account.model(&id, value).and_then(|m| crate::models::effort_for(m, s.account.defaults(&id)?.effort.as_deref()));
             save_model(s, json!({ "model": value, "effort": effort }));
         })),
@@ -477,7 +429,6 @@ fn default_rows(s: &Comet, agent: &AgentInfo, defaults: &AgentDefaults, k: &Kit,
     rows
 }
 
-/// A plan's usage windows, each with how full it is.
 fn usage_windows(usage: &crate::protocol::PlanUsage, k: &Kit) -> El {
     col().w(260.0).gap(12.0).children(usage.windows.iter().map(|w| {
         col()
@@ -520,9 +471,6 @@ fn appearance(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
     col().w_full().child(header(k, "Appearance", "How Comet looks. Changes apply at once.")).child(body(vec![mode, themes, list(k, rows)]))
 }
 
-/// The projects Settings lists: those open in tabs, then the recent ones, then any other with saved settings,
-/// so a project given a name, colour or icon stays listed. A worktree's tab lists its repo's main checkout,
-/// since a project's settings and plugins are set for the repo, not for one worktree.
 fn listed_projects(s: &Comet) -> Vec<String> {
     let mut saved: Vec<&String> = s.account.settings.as_ref().map(|settings| settings.projects.keys().collect()).unwrap_or_default();
     saved.sort();
@@ -544,7 +492,6 @@ fn projects(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
         let name = field(s, k, format!("name:{dir}"), settings.name.clone().unwrap_or_default(), format::project_name(dir), "Project name", move |s, typed| {
             s.save_project(&save_dir, |p| p.name = (!typed.is_empty()).then_some(typed));
         });
-        // Each colour as the project's letter would draw in it, outlined in the accent when chosen.
         let initial = s.account.project_label(dir).chars().next().unwrap_or(' ').to_uppercase().to_string();
         let swatches = row().gap(6.0).role("radiogroup").label("Project color").children(PROJECT_COLORS.iter().map(|color| {
             let picked = settings.color.as_deref() == Some(*color);
@@ -580,8 +527,6 @@ fn projects(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
     col().w_full().child(header(k, "Projects", "How each project shows in tabs and menus.")).child(body(sections.collect()))
 }
 
-/// Plugins: a field to install one, then a section per plugin with where it is on, and buttons to update
-/// or remove it. It lists the projects Settings lists, and any other the plugin is on in.
 fn plugins(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
     let busy = s.settings.plugin_busy.is_some();
     let install = crate::theme::small_button("Install").variant(ButtonVariant::Contrast).disabled(busy).on_press(|s: &mut Comet| s.install_plugin()).build(k);
@@ -610,7 +555,6 @@ fn plugins(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(body(sections))
 }
 
-/// One plugin: its title, version and source, then its settings, then where it runs, then its buttons.
 fn plugin_section(s: &Comet, plugin: &PluginListing, busy: bool, k: &Kit, layer: &mut Vec<El>) -> El {
     let name = plugin.name.clone();
     let mut rows = Vec::new();
@@ -624,7 +568,6 @@ fn plugin_section(s: &Comet, plugin: &PluginListing, busy: bool, k: &Kit, layer:
         kind => Some(
             row()
                 .gap(8.0)
-                // Update shows only when there is something newer to take.
                 .children(plugin.update.as_ref().filter(|_| kind == PluginKind::Installed).map(|newer| {
                     crate::theme::small_button(format!("Update to {newer}"))
                         .variant(ButtonVariant::Ghost)
@@ -671,9 +614,6 @@ fn plugin_section(s: &Comet, plugin: &PluginListing, busy: bool, k: &Kit, layer:
     section_with(heading, lists)
 }
 
-/// Where a plugin runs: everywhere, or in the projects switched on. One choice picks between them. Projects show
-/// only for the second, one line each, since everywhere makes them moot. They are the projects Settings lists, and any
-/// other the plugin is on in, so it can be switched off there.
 fn runs_in(s: &Comet, plugin: &PluginListing, busy: bool, k: &Kit) -> El {
     let toggle = |name: String, on: bool, project: Option<String>| {
         move |s: &mut Comet| {
@@ -688,7 +628,6 @@ fn runs_in(s: &Comet, plugin: &PluginListing, busy: bool, k: &Kit) -> El {
         &[crate::ui::Segment { icon: None, words: Some("Everywhere"), name: "Everywhere" }, crate::ui::Segment { icon: None, words: Some("Some projects"), name: "Some projects" }],
         usize::from(!everywhere),
         move |s: &mut Comet, i| {
-            // Picking the choice already shown changes nothing.
             if busy || (i == 0) == everywhere {
                 return;
             }
@@ -726,8 +665,6 @@ fn runs_in(s: &Comet, plugin: &PluginListing, busy: bool, k: &Kit) -> El {
     col().w_full().pb(14.0).child(head.pb(8.0)).children(lines).children(empty)
 }
 
-/// One of a plugin's settings, with the control its type takes: a field for text, which Enter saves, or ⌘Enter
-/// for several lines, a switch, or a select. Each saves as it changes.
 fn plugin_setting(s: &Comet, plugin: &PluginListing, wanted: &crate::protocol::PluginSetting, busy: bool, k: &Kit, layer: &mut Vec<El>) -> El {
     let (name, key) = (plugin.name.clone(), wanted.key.clone());
     let value = plugin.values.get(&wanted.key);
@@ -776,8 +713,6 @@ fn plugin_setting(s: &Comet, plugin: &PluginListing, wanted: &crate::protocol::P
     }
 }
 
-/// The project's logo-like images to choose its icon from. It asks the
-/// core for them each time it opens, so new files show.
 fn icon_picker(s: &Comet, dir: &str, current: Option<&str>, k: &Kit, layer: &mut Vec<El>) -> El {
     let key = format!("icon-picker-{dir}");
     let open = s.settings.icon_picker.as_deref() == Some(dir);
@@ -833,7 +768,6 @@ fn icon_picker(s: &Comet, dir: &str, current: Option<&str>, k: &Kit, layer: &mut
                     if current == Some(file.as_str()) { tile.border(2.0, k.c.text_accent) } else { tile }
                 })
                 .collect();
-            // Six to a row.
             let mut rows = Vec::new();
             let mut tiles = tiles.into_iter().peekable();
             while tiles.peek().is_some() {
@@ -924,6 +858,16 @@ mod tests {
         for words in ["Plan usage", "Sign in to Antigravity to see your plan usage."] {
             assert!(texts.iter().any(|t| t == words), "{words:?} shows in {texts:?}");
         }
+
+        let missing = json!({ "type": "agents", "agents": [{ "id": "antigravity", "name": "Antigravity", "state": "missing", "problem": "Install Antigravity.", "features": [], "models": [], "usageProblem": "agy could not read your plan usage." }] });
+        let mut s2 = comet();
+        s2.receive(Event::Message(serde_json::from_value(missing).unwrap())).unwrap();
+        s2.open_settings("providers");
+        s2.status = crate::shell::CoreState::Ready;
+        let mut rt2 = rune::Runtime::new(s2, crate::shell::view, (1280.0, 820.0), rune::Env { system_dark: true, scale: 2.0 });
+        rt2.frame(0.0);
+        let texts2: Vec<String> = rt2.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(!texts2.iter().any(|t| t == "Plan usage"), "missing agent must hide usageProblem: {texts2:?}");
     }
 
     #[test]

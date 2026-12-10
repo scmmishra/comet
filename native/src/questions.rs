@@ -1,11 +1,7 @@
-//! Answering the agent's questions, after T3 Code. The questions
-//! come one at a time. Picking an option of a single-choice question answers it, and an
-//! answer typed in the composer answers it instead.
 
 use crate::protocol::Question;
 use std::collections::{BTreeMap, HashMap};
 
-/// What the user has given so far, by each question's key: its id, else its words.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct QuestionDraft {
     pub index: usize,
@@ -13,7 +9,6 @@ pub struct QuestionDraft {
     pub custom: HashMap<String, String>,
 }
 
-/// A question's answer: the user's own text, else the picked options joined, else none yet.
 pub fn answer_of(question: &Question, draft: &QuestionDraft) -> Option<String> {
     let custom = draft.custom.get(question.key()).map(|t| t.trim()).unwrap_or("");
     if !custom.is_empty() {
@@ -23,8 +18,6 @@ pub fn answer_of(question: &Question, draft: &QuestionDraft) -> Option<String> {
     Some(selected.join(", "))
 }
 
-/// Picks an option. A single-choice question keeps only it, and a multiple-choice one toggles it.
-/// A picked option answers the question, so text typed for it gives way.
 pub fn pick(question: &Question, draft: &mut QuestionDraft, label: &str) {
     let current = draft.selected.entry(question.key().to_owned()).or_default();
     if !question.multi_select {
@@ -43,13 +36,10 @@ pub fn is_picked(question: &Question, draft: &QuestionDraft, label: &str) -> boo
 }
 
 pub enum Advance {
-    /// The next question shows.
     Next,
-    /// Every question has its answer, by the question's id, else its text, which is how AskUserQuestion takes them.
     Answers(BTreeMap<String, String>),
 }
 
-/// Moves past the current question once it has an answer. After the last one it gives every answer.
 pub fn advance(questions: &[Question], draft: &mut QuestionDraft) -> Option<Advance> {
     let question = questions.get(draft.index)?;
     answer_of(question, draft)?;
@@ -60,7 +50,6 @@ pub fn advance(questions: &[Question], draft: &mut QuestionDraft) -> Option<Adva
     questions.iter().map(|q| answer_of(q, draft).map(|a| (q.key().to_owned(), a))).collect::<Option<_>>().map(Advance::Answers)
 }
 
-/// Goes back to the question before, with every answer kept.
 pub fn back(draft: &mut QuestionDraft) {
     draft.index = draft.index.saturating_sub(1);
 }

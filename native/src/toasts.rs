@@ -1,19 +1,14 @@
-//! Short messages at the bottom right, after `@opencode/ui`'s toasts:
-//! errors the core reports, its notices, and hints such as the first Escape.
-
 use crate::shell::Comet;
 use rune::{El, icon};
 use rune_kit::{Kit, Toast, ToastRegion};
 use rune_theme_opencode::icons as ic;
 use std::time::{Duration, Instant};
 
-/// How long a toast stays, as `@opencode/ui`'s default.
 const SHOWN_FOR: Duration = Duration::from_secs(5);
 
 struct Item {
     id: u64,
     message: String,
-    /// The cause under the message. It wraps, where the message keeps to one line.
     detail: Option<String>,
     error: bool,
     at: Instant,
@@ -26,12 +21,10 @@ pub struct Toasts {
 }
 
 impl Toasts {
-    /// Shows `message`. An error draws with the danger mark.
     pub fn show(&mut self, message: impl Into<String>, error: bool) {
         self.push(message.into(), None, error);
     }
 
-    /// Shows an error the core reported: what failed, and its cause under it.
     pub fn error(&mut self, message: String, detail: Option<String>) {
         self.push(message, detail, true);
     }
@@ -46,7 +39,6 @@ impl Toasts {
         self.items.iter().map(|t| t.message.as_str()).collect()
     }
 
-    /// Drops toasts whose time is up. Returns whether any left, and how long until the next one goes.
     pub fn expire(&mut self) -> (bool, Option<Duration>) {
         let before = self.items.len();
         self.items.retain(|t| t.at.elapsed() < SHOWN_FOR);

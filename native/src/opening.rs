@@ -1,36 +1,21 @@
-//! The links Comet opens. `comet <folder>` asks Comet to open a folder: an installed Comet hears it as the
-//! link `comet://open?dir=<folder>`, which the system hands to the running Comet, or to the one it starts. A
-//! Comet run from the repo takes it from `COMET_DIR` at launch. `comet://plugin/install?source=<source>`
-//! asks Comet to install a plugin, which waits for the user to agree.
-//!
-//! `comet "<prompt>"` also opens `comet://open?dir=<folder>&prompt=<id>`. Any web page can open a Comet link,
-//! so the link does not carry the prompt: `bin/comet` writes it to `~/.comet/launch/<id>.txt`, which a web
-//! page cannot, and Comet sends only a prompt it finds there.
 
 use std::path::Path;
 
-/// The link `bin/comet` opens. Only Comet's own links name a folder.
 const OPEN: &str = "comet://open?";
-/// The link a plugin's page can offer to install it.
 const INSTALL: &str = "comet://plugin/install?";
 
-/// The folder a `comet://open?dir=` link names, when it is an existing folder. The link comes from
-/// outside Comet, so anything else is ignored.
 pub fn folder_from_url(url: &str) -> Option<String> {
     let query = url.strip_prefix(OPEN)?;
     let dir = query.split('&').find_map(|pair| pair.strip_prefix("dir="))?;
     folder(&percent_decoded(dir)?)
 }
 
-/// The prompt `bin/comet` left for a `comet://open?dir=<folder>&prompt=<id>` link, read once: the file
-/// goes as it is read. None when the link names no prompt, or a file that is not there.
 pub fn prompt_from_url(url: &str) -> Option<String> {
     let id = url.strip_prefix(OPEN)?.split('&').find_map(|pair| pair.strip_prefix("prompt="))?;
     prompt_in(&crate::instance::comet_home().join("launch"), id)
 }
 
 fn prompt_in(folder: &Path, id: &str) -> Option<String> {
-    // The id names a file in the launch folder and nothing else.
     if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return None;
     }
@@ -41,8 +26,6 @@ fn prompt_in(folder: &Path, id: &str) -> Option<String> {
     (!prompt.is_empty()).then(|| prompt.to_owned())
 }
 
-/// The plugin source a `comet://plugin/install?source=` link names: one line of text. The link comes from
-/// outside Comet, so it only fills in the source Settings shows, and anything else is ignored.
 pub fn plugin_source_from_url(url: &str) -> Option<String> {
     let query = url.strip_prefix(INSTALL)?;
     let source = percent_decoded(&query.split('&').find_map(|pair| pair.strip_prefix("source="))?.replace('+', " "))?;
@@ -50,20 +33,17 @@ pub fn plugin_source_from_url(url: &str) -> Option<String> {
     (!source.is_empty() && !source.chars().any(char::is_control)).then(|| source.to_owned())
 }
 
-/// The folder `COMET_DIR` names, when it is an existing folder.
 pub fn folder_from_env() -> Option<String> {
     let dir = std::env::var("COMET_DIR").ok()?;
     let absolute = std::env::current_dir().ok()?.join(dir);
     folder(absolute.to_str()?)
 }
 
-/// `path` when it is absolute and a folder.
 fn folder(path: &str) -> Option<String> {
     let path = Path::new(path);
     (path.is_absolute() && path.is_dir()).then(|| path.to_string_lossy().into_owned())
 }
 
-/// `%2F`-style escapes decoded to UTF-8. None for a broken escape or bytes that are not UTF-8.
 pub fn percent_decoded(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -129,7 +109,6 @@ mod tests {
         std::fs::create_dir_all(folder.join("a")).unwrap();
         std::fs::create_dir_all(root.join("other")).unwrap();
         let long = "x".repeat(65);
-        // Each file would be read, and deleted, if the id reached it.
         let reached = [("", folder.join(".txt")), ("a/b", folder.join("a/b.txt")), ("secret.txt", folder.join("secret.txt.txt")), ("../launch/secret", folder.join("secret.txt")), ("../other/secret", root.join("other/secret.txt")), (long.as_str(), folder.join(format!("{long}.txt")))];
         for (_, file) in &reached {
             std::fs::write(file, "a secret").unwrap();

@@ -1,6 +1,3 @@
-//! The Commands card: a project's commands, each run in the
-//! background, with Run or Stop beside its name. Commands that share a group show as one row. A right-click
-//! edits or deletes a row, and the editor adds, changes or removes commands.
 
 use crate::protocol::{ClientMessage, CommandInfo, CommandProcess, CommandRun, CommandSource, FoundCommand};
 use crate::shell::Comet;
@@ -9,13 +6,11 @@ use rune_kit::{ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant
 use rune_theme_opencode::icons as ic;
 use std::collections::HashSet;
 
-/// A row of the card: a command on its own, or a group of commands that share a name.
 enum Entry<'a> {
     Command(&'a CommandInfo),
     Group(&'a str, Vec<&'a CommandInfo>),
 }
 
-/// Commands in saved order. A group takes the place of its first member.
 fn entries(commands: &[CommandInfo]) -> Vec<Entry<'_>> {
     let mut out: Vec<Entry> = Vec::new();
     for command in commands {
@@ -30,7 +25,6 @@ fn entries(commands: &[CommandInfo]) -> Vec<Entry<'_>> {
     out
 }
 
-/// A group's run: running while any runs, failed when any failed, exited when all exited, else idle.
 fn group_run(members: &[&CommandInfo]) -> CommandRun {
     let idle = |state: &str| CommandRun { state: state.into(), code: None };
     if members.iter().any(|m| m.run.state == "running") {
@@ -42,25 +36,20 @@ fn group_run(members: &[&CommandInfo]) -> CommandRun {
     idle(if members.iter().all(|m| m.run.state == "exited") { "exited" } else { "idle" })
 }
 
-/// The editor's form: a name, and one process per command. A lone process is the command itself.
 pub struct Draft {
     project: String,
-    /// The saved commands it replaces, empty for a new command.
     original: Vec<String>,
     grouped: bool,
     name: TextEdit,
     processes: Vec<(Option<String>, TextEdit, TextEdit)>,
-    /// Whether the menu of commands to import is open.
     importing: bool,
 }
 
 impl Draft {
-    /// A lone process with no command yet, which an import fills rather than adds to.
     fn is_blank(&self) -> bool {
         self.processes.len() == 1 && self.processes[0].2.text.trim().is_empty()
     }
 
-    /// Adds a process. When a second joins a lone one, the first keeps the command's name.
     fn add_process(&mut self, name: &str, command: &str) {
         if self.processes.len() == 1 && self.processes[0].1.text.trim().is_empty() {
             self.processes[0].1 = TextEdit::new(self.name.text.trim());
@@ -74,8 +63,6 @@ impl Draft {
         self.grouped = self.processes.len() > 1;
     }
 
-    /// A found command fills the blank process, naming the command when it has no name yet, or joins as
-    /// another process.
     fn import(&mut self, found: &FoundCommand) {
         if !self.is_blank() {
             return self.add_process(&found.name, &found.command);
@@ -86,7 +73,6 @@ impl Draft {
         self.processes[0].2 = TextEdit::new(found.command.clone());
     }
 
-    /// Every command a file defines, as one group named after the file when the command has no name yet.
     fn import_all(&mut self, source: &CommandSource) {
         if self.name.text.trim().is_empty() {
             self.name = TextEdit::new(source.name.clone());
@@ -101,13 +87,11 @@ impl Draft {
         }
     }
 
-    /// A name, a command for every process, and a name for each process of a group.
     fn ready(&self) -> bool {
         !self.name.text.trim().is_empty() && self.processes.iter().all(|(_, name, command)| !command.text.trim().is_empty() && (!self.grouped || !name.text.trim().is_empty()))
     }
 }
 
-/// Which group is open, which row's menu shows and where, and the editor's form.
 #[derive(Default)]
 pub struct CommandsCard {
     open_groups: HashSet<String>,
@@ -181,7 +165,6 @@ pub fn card(s: &Comet, project: &str, k: &Kit, layer: &mut Vec<El>) -> Option<El
     Some(col().key("commands-card").w_full().padding(7.0).radius(12.0).fill(k.c.layer_01).border(1.0, k.c.border_muted).children(rows).child(add))
 }
 
-/// A run's state as a dot: filled while running, red when failed, grey once exited, hollow when idle.
 fn run_dot(run: &CommandRun, k: &Kit) -> El {
     let label = match run.state.as_str() {
         "running" => "Running".to_owned(),
@@ -208,14 +191,12 @@ fn run_button(name: &str, running: bool, project: &str, ids: Vec<String>, k: &Ki
         .build(k)
 }
 
-/// What a row's menu edits or deletes: a command, or a group by its name and members.
 struct Target {
     project: String,
     name: String,
     members: Vec<CommandInfo>,
 }
 
-/// A row with a right-click menu to edit or delete what it shows.
 fn with_menu(s: &Comet, key: String, target: Target, content: El, k: &Kit, layer: &mut Vec<El>) -> El {
     let Target { project, name, members } = target;
     let project = project.as_str();
@@ -252,7 +233,6 @@ fn command_row(s: &Comet, project: &str, command: &CommandInfo, k: &Kit, layer: 
     with_menu(s, format!("command-{}", command.id), target, content, k, layer)
 }
 
-/// A group as one row that runs and stops all its commands. It opens to show each command.
 fn group_row(s: &Comet, project: &str, name: &str, members: &[&CommandInfo], k: &Kit, layer: &mut Vec<El>) -> El {
     let open = s.commands_card.open_groups.contains(name);
     let ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
@@ -286,7 +266,6 @@ fn group_row(s: &Comet, project: &str, name: &str, members: &[&CommandInfo], k: 
     col().w_full().child(head).children(list)
 }
 
-/// The command editor, as a dialog.
 fn editor(s: &Comet, k: &Kit, layer: &mut Vec<El>) {
     let Some(draft) = &s.commands_card.draft else { return };
     let editing = !draft.original.is_empty();
@@ -332,7 +311,6 @@ fn editor(s: &Comet, k: &Kit, layer: &mut Vec<El>) {
             }
         })
         .build(k);
-    // `w-fit`: the button keeps to its label, at the start of the row.
     let add = row().w_full().child(add);
     let ready = draft.ready();
     let mut menus = Vec::new();
@@ -376,9 +354,6 @@ fn editor(s: &Comet, k: &Kit, layer: &mut Vec<El>) {
     layer.extend(menus);
 }
 
-/// "Import from…": the commands the project's Procfiles, mise tasks and package.json define, by file.
-/// Picking one fills a process, and "Import all as a group"
-/// fills one per command. The core leaves out commands already saved.
 fn import_menu(s: &Comet, project: &str, open: bool, k: &Kit, layer: &mut Vec<El>) -> El {
     let dir = project.to_owned();
     let trigger = crate::theme::button("Import from…")
@@ -386,7 +361,6 @@ fn import_menu(s: &Comet, project: &str, open: bool, k: &Kit, layer: &mut Vec<El
         .on_press(move |s: &mut Comet| {
             let Some(d) = s.commands_card.draft.as_mut() else { return };
             d.importing = !d.importing;
-            // The files may have changed since the last look, so the menu reads them each time it opens.
             if d.importing {
                 s.tell(ClientMessage::ProjectGet { project: dir.clone(), part: "commandSources".into() });
             }

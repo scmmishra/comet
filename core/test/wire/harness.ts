@@ -73,7 +73,6 @@ async function spawnCore(env: Record<string, string | undefined>): Promise<Child
       try {
         child.stdin.end()
       } catch {
-        // Ignore already closed stdin
       }
       const exited = await Promise.race([
         child.exited.then(() => true),

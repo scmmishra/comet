@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { commandLabel, cutOutput, editStep, relativeTo, thought, tool, unfinishedResult } from "./steps"
+import { commandLabel, cutOutput, cutSummary, editStep, relativeTo, thought, tool, unfinishedResult } from "./steps"
 
 const done = { output: "", isError: false }
 
@@ -12,7 +12,6 @@ test("labels a thought by its heading or first sentence, and a thought with no t
 
 test("keeps a thought's text trimmed, and no text for a blank thought", () => {
   expect(thought("t", "  Checking.  ")).toEqual({ type: "thinking", id: "t", text: "Checking.", kind: "thought", label: "Checking." })
-  // A blank thought has no text key at all, so the thread draws no empty body.
   expect(thought("t", "  \n ")).toStrictEqual({ type: "thinking", id: "t", kind: "thought", label: "Thought" })
 })
 
@@ -64,7 +63,6 @@ test.each([
   ["working\r       \r\n  \n", "working\n  \n"],
   ["no codes, 😀 [31m", "no codes, 😀 [31m"],
   ["", ""],
-  // An output that ends inside a code it never finishes loses only the code's start.
   ["cut off \x1b[31", "cut off [31"],
   ["cut off \x1b]0;a title", "cut off ]0;a title"],
 ])("shows the tool output %j as plain text", (output, plain) => {
@@ -73,14 +71,12 @@ test.each([
 
 test("counts only the text it keeps of a tool's output, and reads little more of it", () => {
   expect(cutOutput("\x1b[31mred\x1b[0m".repeat(500))).toBe("red".repeat(500))
-  // A bar redrawn for long enough ends the read before the line's last state.
   expect(cutOutput(`${"downloading 1%\r".repeat(100_000)}done`)).toEndWith("\n…")
   const whole = cutOutput("\x1b[31m".repeat(100_000))
   expect(whole).toBe("\n…")
 })
 
 test.each(["\x1b[38;5;196m", "\x1b]8;;https://example.com/a\x1b\\", "\x1bPq#0\x1b\\", "\x1b(B"])("cuts %j in half nowhere near a limit", (code) => {
-  // Every place the read could end in the code, and the kept text with it.
   for (let pad = 0; pad <= code.length; pad++) {
     const output = cutOutput(`${"a".repeat(pad)}\r${"\x1b[m".repeat(10_000)}${code.repeat(20_000)}`)
     expect(output).toBe(pad ? `${"a".repeat(pad)}\n…` : "\n…")
@@ -143,9 +139,17 @@ test("names a change to a file by how it ended, and drops the diff of a change t
   expect(editStep(step(), "write", "a.ts")).toMatchObject({ label: "Wrote a.ts", edits })
   const failed = editStep(step({ output: "not found", isError: true }), "write", "a.ts")
   expect(failed).toMatchObject({ label: "Failed to write a.ts", result: { output: "not found", isError: true } })
-  // A failed change was never applied.
   expect(failed).not.toHaveProperty("edits")
-  // A stopped change did not fail, and may have been applied.
   expect(editStep(step(unfinishedResult("stopped")), "delete", "a.ts")).toMatchObject({ label: "Stopped deleting a.ts", edits })
   expect(editStep(step(unfinishedResult("failed")), "move", "a.ts").label).toBe("Failed to move a.ts")
+})
+
+test("caps fallback tool summaries at 200 UTF-16 units with an ellipsis between whole characters", () => {
+  const exact = "x".repeat(200)
+  expect(cutSummary(exact)).toBe(exact)
+  expect(cutSummary("x".repeat(201))).toBe(`${"x".repeat(199)}…`)
+  const emoji = cutSummary(`${"a".repeat(198)}😀😀`)
+  expect(emoji).toBe(`${"a".repeat(198)}…`)
+  expect(emoji.length).toBeLessThanOrEqual(200)
+  expect(JSON.stringify(emoji)).not.toMatch(/\\ud[89a-f][0-9a-f]{2}/i)
 })

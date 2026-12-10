@@ -5,7 +5,6 @@ import { join } from "node:path"
 import { cometHome, deepFreeze, fileStamp, writeJsonFile } from "../../platform/data-files"
 import { SERVER_NAME } from "./server"
 
-/** A stdio-launched external MCP server configured in Comet. */
 export interface StdioServerConfig {
   readonly command: string
   readonly args?: readonly string[]
@@ -14,7 +13,6 @@ export interface StdioServerConfig {
   readonly enabled?: boolean
 }
 
-/** A remote Streamable-HTTP external MCP server configured in Comet. */
 export interface HttpServerConfig {
   readonly url: string
   readonly headers?: Readonly<Record<string, string>>
@@ -26,9 +24,7 @@ export type McpServerEntry = StdioServerConfig | HttpServerConfig
 export interface ProjectMcpOverride {
   readonly mcpServers?: Readonly<Record<string, McpServerEntry>>
   readonly disabled?: readonly string[]
-  /** Off-by-default global servers turned on for this project only. */
   readonly enabled?: readonly string[]
-  /** Approved config fingerprints for read-only `<project>/.mcp.json` and `<project>/.comet/mcp.json` servers (`name -> sha256`). */
   readonly approved?: Readonly<Record<string, string>>
 }
 
@@ -52,7 +48,6 @@ export interface ImportSources {
   readonly geminiConfigs?: readonly string[]
 }
 
-/** A malformed `~/.comet/mcp.json`, named by path so the UI and the model can show what to fix. */
 export class McpConfigError extends Error {
   constructor(message: string) {
     super(message)
@@ -66,7 +61,6 @@ function sortedEntries(record?: Readonly<Record<string, string>>): [string, stri
   return record ? Object.entries(record).sort(([a], [b]) => a.localeCompare(b)) : []
 }
 
-/** Deterministic SHA-256 fingerprint of an MCP server's executable or connection configuration. */
 export function mcpEntryFingerprint(entry: McpServerEntry): string {
   const canonical = isHttpServer(entry)
     ? { type: "http", url: entry.url, headers: sortedEntries(entry.headers) }
@@ -74,19 +68,15 @@ export function mcpEntryFingerprint(entry: McpServerEntry): string {
   return createHash("sha256").update(JSON.stringify(canonical)).digest("hex")
 }
 
-/** Unified Comet MCP configuration file (`~/.comet/mcp.json`). */
 export const mcpConfigPath = () => join(cometHome(), "mcp.json")
 
-/** Optional project-local MCP configuration (`<project>/.comet/mcp.json`), read-only to Comet. */
 export const projectMcpConfigPath = (dir: string) => join(dir, ".comet", "mcp.json")
 
-/** Claude Code's repo MCP configuration (`<project>/.mcp.json`), read-only to Comet. */
 export const repoMcpConfigPath = (dir: string) => join(dir, ".mcp.json")
 
 let cachedMcpConfig: { readonly path: string; readonly stamp: string; readonly value: McpConfigFile } | undefined
 const cachedProjectServers = new Map<string, { readonly stamp: string; readonly value: Readonly<Record<string, McpServerEntry>> }>()
 
-/** Reads the repo's read-only MCP servers. `<dir>/.comet/mcp.json` overrides `<dir>/.mcp.json` by server name. */
 function loadProjectFileServers(dir: string): Readonly<Record<string, McpServerEntry>> {
   const repoPath = repoMcpConfigPath(dir)
   const projPath = projectMcpConfigPath(dir)
@@ -105,7 +95,7 @@ function loadProjectFileServers(dir: string): Readonly<Record<string, McpServerE
   return value
 }
 
-/** Reads `~/.comet/mcp.json`. Returns `undefined` when absent, and throws `McpConfigError` when it is not a JSON object. */
+// A corrupt `~/.comet/mcp.json` must throw and never be overwritten.
 function readStrictMcpConfigFile(): Record<string, unknown> | undefined {
   const path = mcpConfigPath()
   if (!existsSync(path)) return undefined
@@ -119,7 +109,6 @@ function readStrictMcpConfigFile(): Record<string, unknown> | undefined {
   return parsed
 }
 
-/** Reads `~/.comet/mcp.json`. Returns `{}` when absent, and throws `McpConfigError` when it is malformed. */
 export function loadMcpConfig(): McpConfigFile {
   const path = mcpConfigPath()
   const stamp = fileStamp(path)
@@ -143,7 +132,6 @@ export function loadMcpConfig(): McpConfigFile {
   return value
 }
 
-/** Resolves all configured external MCP servers visible in `dir` with effective enablement and scope. */
 export function loadMcpServers(dir: string): ResolvedMcpServer[] {
   const config = loadMcpConfig()
   const localProject = loadProjectFileServers(dir)
@@ -172,6 +160,7 @@ export function loadMcpServers(dir: string): ResolvedMcpServer[] {
     if (name === SERVER_NAME) continue
     const enabled =
       source === "project-file"
+        // Changing a repo server's command or args revokes approval, so it never spawns the new command.
         ? approved[name] === mcpEntryFingerprint(entry) && !disabledSet.has(name)
         : source === "global"
           ? !disabledSet.has(name) && (entry.enabled !== false || enabledSet.has(name))
@@ -188,13 +177,11 @@ export function loadMcpServers(dir: string): ResolvedMcpServer[] {
   return list.sort((a, b) => Number(b.ownProject) - Number(a.ownProject) || a.name.localeCompare(b.name))
 }
 
-/** Reads the raw `~/.comet/mcp.json` to rewrite it, keeping unknown fields. */
 function readRawMcpConfigForWrite(): Record<string, unknown> {
   const parsed = readStrictMcpConfigFile()
   return parsed ? { ...parsed } : {}
 }
 
-/** Enables or disables a configured MCP server for `dir`, failing closed on corrupt `~/.comet/mcp.json` and preserving unknown fields. */
 export function toggleMcpServer(dir: string, name: string, enabled: boolean): void {
   const nextRoot = readRawMcpConfigForWrite()
   const found = loadMcpServers(dir).find((server) => server.name === name)
@@ -225,7 +212,6 @@ export function toggleMcpServer(dir: string, name: string, enabled: boolean): vo
     if (enabled) disabled = disabled.filter((entry) => entry !== name)
     enabledList = enabledList.filter((entry) => entry !== name)
   } else if (Object.hasOwn(localProject, name)) {
-    // Repo-local `<dir>/.mcp.json` and `<dir>/.comet/mcp.json` entries stay disabled until this exact config fingerprint is approved.
     if (enabled) nextApproved[name] = mcpEntryFingerprint(localProject[name]!)
     else delete nextApproved[name]
     disabled = disabled.filter((entry) => entry !== name)
@@ -233,7 +219,6 @@ export function toggleMcpServer(dir: string, name: string, enabled: boolean): vo
   } else {
     const globalEntry = config.mcpServers?.[name]
     if (!globalEntry) throw new Error(`Comet has no MCP server named "${name}".`)
-    // A global server's on/off state is set per project. The global entry itself is never changed here.
     if (!enabled) {
       enabledList = enabledList.filter((entry) => entry !== name)
       if (globalEntry.enabled !== false && !disabled.includes(name)) disabled.push(name)
@@ -261,11 +246,6 @@ export function toggleMcpServer(dir: string, name: string, enabled: boolean): vo
   writeJsonFile(mcpConfigPath(), nextRoot)
 }
 
-/**
- * One-time read-only importer from Claude (`~/.claude.json`), Codex (`~/.codex/config.toml`), and
- * Gemini (`~/.gemini/.../mcp_config.json`) when `~/.comet/mcp.json` does not exist yet.
- * Never mutates source files, and skips default homedir paths when `COMET_HOME` is active in tests.
- */
 export function importHarnessMcpConfigs(sources?: ImportSources): McpConfigFile {
   if (existsSync(mcpConfigPath())) return loadMcpConfig()
 
@@ -348,7 +328,6 @@ interface SanitizeOptions {
   readonly allowServerUrl?: boolean
   readonly allowHttpHeaders?: boolean
   readonly allowDisabled?: boolean
-  /** Set for `~/.comet/mcp.json`: a malformed entry throws `McpConfigError` naming this path instead of being dropped. */
   readonly strictPath?: string
   readonly serverName?: string
 }
@@ -390,7 +369,6 @@ function sanitizeEntry(raw: unknown, options: SanitizeOptions): McpServerEntry |
   if (typeof raw.command === "string" && raw.command.trim()) {
     const args = raw.args === undefined ? undefined : Array.isArray(raw.args) && raw.args.every((item) => typeof item === "string") ? raw.args : null
     if (args === null) {
-      // Running the command without its args would start a different server than the one configured.
       if (options.strictPath) {
         throw new McpConfigError(`${options.strictPath}: server "${options.serverName ?? ""}" has invalid "args" (expected an array of strings).`)
       }

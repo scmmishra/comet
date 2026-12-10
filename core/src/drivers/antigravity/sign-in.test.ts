@@ -11,10 +11,8 @@ import { BROWSER_COMMAND, signInLink } from "./sign-in-link"
 useTempHome()
 
 const LINK = "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&response_type=code&state=abc&redirect_uri=http%3A%2F%2F127.0.0.1%3A40123%2F"
-/** The line the browser helper prints on the agent's stderr. */
 const PRINTED = `COMET_ANTIGRAVITY_SIGN_IN ${LINK}`
 const CONNECT = { clientInfo: { name: "fake-client", version: "1.0.0" }, authMethod: "fake-auth" }
-/** What a sign-in that nobody watches is given. */
 const OPTIONS = { connect: CONNECT, cwd: "/tmp", open: () => {}, learn: () => {}, learnModes: () => {}, hint: () => {}, signal: new AbortController().signal }
 
 test("reads Google's sign-in link back to this Mac, and refuses any other", () => {
@@ -34,7 +32,6 @@ test("reads Google's sign-in link back to this Mac, and refuses any other", () =
 })
 
 test("the browser helper prints the link it is given on stderr as a line Comet reads, and opens nothing", () => {
-  // BROWSER may list several commands split at colons, so a colon would cut the command.
   expect(BROWSER_COMMAND).not.toContain(":")
   const printed = Bun.spawnSync(["/bin/sh", "-c", BROWSER_COMMAND.replace("%s", LINK)], { stdout: "pipe", stderr: "pipe" })
   expect(printed.exitCode).toBe(0)
@@ -47,7 +44,6 @@ test("opens the link the agent prints once, and is done when a session opens", a
   const learned: unknown[] = []
   const linkOpened = Promise.withResolvers<void>()
   const agent = fakeAcpAgent({
-    // The agent answers once the user has signed in, after the link opened.
     authenticate: async () => {
       agent.printError(PRINTED)
       agent.printError(PRINTED)
@@ -69,7 +65,6 @@ test("opens the link the agent prints once, and is done when a session opens", a
 
 test("selects each other model once to learn its thinking levels, then selects the default again", async () => {
   const [model, thinking] = FAKE_OPTIONS
-  // agy lists thinking levels only for the selected model, and Claude Sonnet has none.
   const selected = (value: string) => [{ ...model!, currentValue: value }, ...(value === "gemini-pro" ? [thinking!] : [])]
   const agent = fakeAcpAgent({ "session/set_config_option": ({ value }) => ({ configOptions: selected(value) }) })
   const learned: [unknown, boolean][] = []
@@ -145,7 +140,6 @@ test("hints that it still waits for Google until the agent prints the link", asy
   const open = () => linked.resolve()
   await signInWithGoogle(agent.process, { ...OPTIONS, open, hint: (message) => void hints.push(message), hintMs: 0 })
   expect(hints).toEqual(["Still waiting for Google after 30 seconds. Check this Mac's network connection."])
-  // Once the link opened, the hint is not given again.
   const quick = fakeAcpAgent()
   const none: string[] = []
   await signInWithGoogle(quick.process, { ...OPTIONS, hint: (message) => void none.push(message) })
@@ -154,7 +148,6 @@ test("hints that it still waits for Google until the agent prints the link", asy
 
 test("says to start sign-in again when the agent does not answer as it starts", async () => {
   const silent = fakeAcpAgent({ initialize: () => new Promise(() => {}) })
-  // The bound starts with the call, so the clock is fake from before it.
   jest.useFakeTimers()
   let failure: Error | undefined
   try {
