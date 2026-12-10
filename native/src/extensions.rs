@@ -132,7 +132,8 @@ fn mcp_list(popup: PopupList<Comet>, s: &Comet, tab: &TabInfo, read: Option<&Opt
 
 fn server_item(tab: &TabInfo, server: &McpServer, k: &Kit) -> PopupItem {
     let why = match server.status.as_str() {
-        "failed" => server.error.clone().unwrap_or_else(|| "Failed".into()),
+        // An error may carry a process's output over several lines. The row holds one.
+        "failed" => server.error.as_deref().map_or_else(|| "Failed".into(), crate::format::one_line),
         "needs-auth" => "Needs sign-in".into(),
         "not-started" => "Starts with a thread".into(),
         _ => String::new(),

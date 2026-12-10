@@ -697,6 +697,23 @@ fn suggestion_description(s: &Suggestion) -> &str {
 }
 
 /// The files or commands that complete what was typed, one row each.
+/// A suggestion's mark, label and detail, as its row shows them.
+fn suggestion_row(row: &Suggestion) -> (&'static rune::Icon, String, String) {
+    match row {
+        Suggestion::File(path) => {
+            let (dir, name) = path.rsplit_once('/').map_or(("", path.as_str()), |(d, n)| (d, n));
+            (crate::icons::file_icon(path), name.to_owned(), if dir.is_empty() { String::new() } else { format!("{dir}/") })
+        }
+        Suggestion::Comet(name, description) => (&ic::SETTINGS_GEAR, format!("/{name}"), (*description).to_owned()),
+        Suggestion::Skill(skill) => (
+            if skill.builtin { &ic::OUTLINE_CONSOLE } else { &ic::POST_SKILL },
+            format!("/{}{}", skill.name, skill.argument_hint.as_ref().map_or(String::new(), |h| format!(" {h}"))),
+            // A description may span lines, as a YAML block does. The row holds one.
+            crate::format::one_line(&skill.description),
+        ),
+    }
+}
+
 fn suggestion_list(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
     let rows = s.suggestions(tab);
     if rows.is_empty() {
@@ -704,18 +721,7 @@ fn suggestion_list(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
     }
     let active = s.active_row(tab).min(rows.len() - 1);
     let items = rows.iter().enumerate().map(|(i, row_data)| {
-        let (mark, label, detail): (&'static rune::Icon, String, String) = match row_data {
-            Suggestion::File(path) => {
-                let (dir, name) = path.rsplit_once('/').map_or(("", path.as_str()), |(d, n)| (d, n));
-                (crate::icons::file_icon(path), name.to_owned(), if dir.is_empty() { String::new() } else { format!("{dir}/") })
-            }
-            Suggestion::Comet(name, description) => (&ic::SETTINGS_GEAR, format!("/{name}"), (*description).to_owned()),
-            Suggestion::Skill(skill) => (
-                if skill.builtin { &ic::OUTLINE_CONSOLE } else { &ic::POST_SKILL },
-                format!("/{}{}", skill.name, skill.argument_hint.as_ref().map_or(String::new(), |h| format!(" {h}"))),
-                skill.description.clone(),
-            ),
-        };
+        let (mark, label, detail) = suggestion_row(row_data);
         let tab = tab.to_owned();
         row()
             .key(format!("suggestion-{i}"))
@@ -1795,6 +1801,21 @@ mod tests {
         s.receive(Event::Message(serde_json::from_value(agents).unwrap())).unwrap();
         let names: Vec<String> = s.suggestions("t").iter().map(|x| suggestion_name(x).to_owned()).collect();
         assert_eq!(names, ["pdf"]);
+    }
+
+    #[test]
+    fn a_skill_description_on_several_lines_shows_on_one() {
+        let mut s = comet();
+        let messages = serde_json::json!([
+            { "type": "project", "project": "/code/x", "part": "skills", "value": { "claude": [{ "name": "humanizer", "description": "Rewrite AI-sounding text.\n  Use when editing prose.\n", "ownProject": false, "group": "User" }] } },
+            { "type": "agents", "agents": [{ "id": "claude", "name": "Claude Code", "state": "ready", "features": ["slash-commands"], "models": [] }] }
+        ]);
+        for m in serde_json::from_value::<Vec<CoreMessage>>(messages).unwrap() {
+            s.receive(Event::Message(m)).unwrap();
+        }
+        type_focused(&mut s, "/hum");
+        let (_, _, detail) = suggestion_row(&s.suggestions("t")[0]);
+        assert_eq!(detail, "Rewrite AI-sounding text. Use when editing prose.");
     }
 
     #[test]

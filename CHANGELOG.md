@@ -90,6 +90,8 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - The terminal's find bar is rune-kit's. Its buttons keep the field focused, and "No matches" shows in red.
 - An attached image is sent with the type its contents have.
 - Inline code in a reply has more room on each side.
+- A skill description or an MCP server error that spans several lines shows on one line in its row, and no longer draws over the rows near it.
+- A long command waiting for approval scrolls in its own box, and no longer draws over the answer buttons.
 
 ## 0.4.0
 

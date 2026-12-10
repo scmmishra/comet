@@ -842,7 +842,17 @@ fn permission_view(c: &Ctx, request_id: &str, kind: &str, detail: &str, reason: 
         .gap(4.0)
         .role("group")
         // The command wraps in the lane: a row grows to its text unless it is held to the lane and the text may shrink.
-        .child(row().w_full().gap(8.0).child(row().h(20.0).items_center().child(icon(mark, STEP_ICON).color(k.c.text_faint))).child(text(detail.to_owned()).font(crate::theme::mono(12.0).lh(20.0)).color(k.c.text_base).wrap_anywhere().selectable(true).max_h(160.0).shrink().min_w(0.0)))
+        // A long command scrolls in its own box. A height cap on the text alone does not clip it, so it drew over the answers.
+        .child(
+            row().w_full().gap(8.0).child(row().h(20.0).items_center().child(icon(mark, STEP_ICON).color(k.c.text_faint))).child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .max_h(160.0)
+                    .scroll(rune::ScrollSpec { stick_bottom: false })
+                    .child(text(detail.to_owned()).font(crate::theme::mono(12.0).lh(20.0)).color(k.c.text_base).wrap_anywhere().selectable(true).w_full()),
+            ),
+        )
         .child(col().pl(DETAIL_INDENT).gap(4.0).children(reason.map(|r| text(r.to_owned()).font(crate::theme::text(12.0)).color(k.c.text_faint).wrap_anywhere().selectable(true))).child(answers))
 }
 
