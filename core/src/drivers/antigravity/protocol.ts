@@ -97,6 +97,20 @@ export interface AvailableCommand {
 export type SessionUpdate =
   | { readonly sessionUpdate: "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk"; readonly content: ContentBlock }
   | ({ readonly sessionUpdate: "tool_call" | "tool_call_update" } & ToolCall)
+  | {
+      readonly sessionUpdate: "compaction_update"
+      readonly compactionId: string
+      readonly status: string
+      readonly summary?: readonly ContentBlock[] | null
+      readonly error?: string | null
+      readonly _meta?: Readonly<Record<string, unknown>> | null
+    }
+  | {
+      readonly sessionUpdate: "compaction_summary_chunk"
+      readonly compactionId: string
+      readonly content: ContentBlock
+      readonly _meta?: Readonly<Record<string, unknown>> | null
+    }
   | { readonly sessionUpdate: "usage_update"; readonly used: number; readonly size: number }
   | { readonly sessionUpdate: "config_option_update"; readonly configOptions: readonly ConfigOption[] }
   | { readonly sessionUpdate: "current_mode_update"; readonly currentModeId: string }

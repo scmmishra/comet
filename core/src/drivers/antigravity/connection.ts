@@ -82,7 +82,8 @@ export class AcpConnection {
     try {
       const agent = await answerInTime<InitializeResult | null>(rpc, "initialize", {
         protocolVersion: PROTOCOL_VERSION,
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, ...(client.elicit ? { elicitation: { form: {} } } : {}) },
+        // ACP v1 agents send compaction updates only to clients that advertise session.compaction.
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, session: { compaction: {} }, ...(client.elicit ? { elicitation: { form: {} } } : {}) },
         clientInfo: options.clientInfo,
       })
       if (options.authMethod) await rpc.request("authenticate", { methodId: options.authMethod })

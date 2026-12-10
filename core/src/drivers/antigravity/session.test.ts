@@ -1691,3 +1691,122 @@ test("goes on once after an error that may pass: shows it, sends the flavor's pr
   expect(run.last("error")?.message).toBe("Not found.")
   expect(run.last("result")).toMatchObject({ isError: true })
 })
+
+test("tracks /compact with live running state, settles on CHECKPOINT, and re-arms fallback tool instructions", async () => {
+  let outcome: { compacted: true; stepIndex: number } | { compacted: false; readable: boolean } = { compacted: false, readable: true }
+  const run = start({ tools: TOOLS }, {}, undefined, undefined, undefined, { watchCompaction: () => () => outcome })
+  run.session.send("Start")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "compact", description: "Compact" }] })
+  run.agent().update({ sessionUpdate: "usage_update", used: 150_000, size: 200_000 })
+  run.agent().update(text("Ready."))
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+
+  // /compact immediately shows a running compaction item when the agent advertised compact.
+  run.session.send("/compact keep the plan")
+  await until(() => run.agent().sent("session/prompt").length === 2)
+  expect(run.last("compaction")).toMatchObject({ status: "running", preTokens: 150_000 })
+  const compactId = run.last("compaction")!.id
+  outcome = { compacted: true, stepIndex: 10 }
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+  expect(run.last("compaction")).toEqual({ type: "compaction", id: compactId, status: "done", preTokens: 150_000 })
+
+  // Because instructionsMeta was not used, the next non-slash message re-carries tool instructions after compaction.
+  outcome = { compacted: false, readable: true }
+  run.session.send("Continue")
+  await until(() => run.agent().sent("session/prompt").length === 3)
+  expect(run.agent().sent("session/prompt")[2].prompt[0].text).toContain("<comet_instructions>")
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+})
+
+test("removes speculative /compact item if log confirms no checkpoint, and falls back only when log is unreadable with no output", async () => {
+  let outcome: { compacted: true; stepIndex: number } | { compacted: false; readable: boolean } = { compacted: false, readable: true }
+  const run = start({}, {}, undefined, undefined, undefined, { watchCompaction: () => () => outcome })
+  run.session.send("Start")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "compact", description: "Compact" }] })
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+
+  // Readable log says no CHECKPOINT was written: remove the speculative running compaction.
+  run.session.send("/compact")
+  await until(() => run.agent().sent("session/prompt").length === 2)
+  const droppedId = run.last("compaction")!.id
+  run.agent().update(text("I cannot compact right now."))
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+  expect(run.events).toContainEqual({ kind: "items.remove", ids: [droppedId] })
+
+  // Unreadable log + silent /compact completion falls back to done.
+  outcome = { compacted: false, readable: false }
+  run.session.send("/compact")
+  await until(() => run.agent().sent("session/prompt").length === 3)
+  const fallbackId = run.last("compaction")!.id
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+  expect(run.last("compaction")).toEqual({ type: "compaction", id: fallbackId, status: "done" })
+})
+
+test("replaces speculative /compact item when ACP compaction_update arrives, and detects auto-compaction CHECKPOINT", async () => {
+  let outcome: { compacted: true; stepIndex: number } | { compacted: false; readable: boolean } = { compacted: false, readable: true }
+  const run = start({}, {}, undefined, undefined, undefined, { watchCompaction: () => () => outcome })
+  run.session.send("Start")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "compact", description: "Compact" }] })
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+
+  // ACP compaction_update removes the speculative item so only one compaction item stays in the thread.
+  run.session.send("/compact")
+  await until(() => run.agent().sent("session/prompt").length === 2)
+  const speculativeId = run.last("compaction")!.id
+  run.agent().update({ sessionUpdate: "compaction_update", compactionId: "acp-1", status: "in_progress" })
+  await until(() => run.last("compaction")?.id === "compaction:acp-1")
+  expect(run.events).toContainEqual({ kind: "items.remove", ids: [speculativeId] })
+  run.agent().update({ sessionUpdate: "compaction_update", compactionId: "acp-1", status: "completed" })
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+  expect(run.last("compaction")).toEqual({ type: "compaction", id: "compaction:acp-1", status: "done" })
+  expect((await run.threads.history("/repo", "s1")).filter((item) => item.type === "compaction")).toEqual([
+    { type: "compaction", id: "compaction:acp-1", status: "done" },
+  ])
+
+  // Auto-compaction during a normal turn is emitted when CHECKPOINT lands in the log.
+  run.session.send("Keep going")
+  await until(() => run.agent().sent("session/prompt").length === 3)
+  run.agent().update(text("Done after auto-compaction."))
+  outcome = { compacted: true, stepIndex: 25 }
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+  expect(run.last("compaction")).toMatchObject({ status: "done" })
+})
+
+test("settles /compact and ACP compaction items on stop and failure", async () => {
+  const run = start({}, {}, undefined, undefined, undefined, { watchCompaction: () => () => ({ compacted: false, readable: true }) })
+  run.session.send("Start")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "compact", description: "Compact" }] })
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+
+  // Stopping a /compact turn marks its compaction as stopped.
+  run.session.send("/compact")
+  await until(() => run.agent().sent("session/prompt").length === 2)
+  const stoppedId = run.last("compaction")!.id
+  await run.session.interrupt()
+  run.agent().endTurn("cancelled")
+  await until(() => !run.session.busy)
+  expect(run.last("compaction")).toEqual({ type: "compaction", id: stoppedId, status: "stopped" })
+
+  // Failing a /compact turn marks its compaction as failed alongside the error.
+  run.session.send("/compact")
+  await until(() => run.agent().sent("session/prompt").length === 3)
+  const failedId = run.last("compaction")!.id
+  run.agent().failTurn("Context too small")
+  await until(() => !run.session.busy)
+  expect(run.last("compaction")).toEqual({ type: "compaction", id: failedId, status: "failed" })
+  expect(run.last("error")?.message).toContain("Context too small")
+})

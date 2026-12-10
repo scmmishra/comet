@@ -162,3 +162,31 @@ test("a thought after a reply's end is a thought of its own", () => {
   expect(second).toMatchObject({ type: "thinking", text: "Then fix it." })
   expect(second.id).not.toBe(first.id)
 })
+
+test("maps ACP compaction_update and compaction_summary_chunk into compaction items and settles open ones", () => {
+  const mapper = new UpdateMapper("/repo", acpToolReader)
+  mapper.map({ sessionUpdate: "usage_update", used: 120_000, size: 200_000 }, 1)
+  mapper.map(chunk("Before."), 2)
+  const started = items(mapper.map({ sessionUpdate: "compaction_update", compactionId: "c1", status: "in_progress" }, 3))
+  expect(started).toMatchObject([
+    { type: "text", text: "Before.", done: true, at: 3 },
+    { type: "compaction", id: "compaction:c1", status: "running", preTokens: 120_000 },
+  ])
+  expect(items(mapper.map({ sessionUpdate: "compaction_update", compactionId: "c1", status: "completed" }, 4))).toEqual([
+    { type: "compaction", id: "compaction:c1", status: "done", preTokens: 120_000 },
+  ])
+  // Completed compaction clears cached pre-compaction tokens so a later compaction without a fresh usage_update has none.
+  expect(mapper.takeLastTokens()).toBeUndefined()
+  expect(items(mapper.map({ sessionUpdate: "compaction_summary_chunk", compactionId: "c2", content: { type: "text", text: "Summary..." } }, 5))).toEqual([
+    { type: "compaction", id: "compaction:c2", status: "running" },
+  ])
+  expect(items(mapper.map({ sessionUpdate: "compaction_summary_chunk", compactionId: "c2", content: { type: "text", text: " more" } }, 6))).toEqual([])
+  expect(items(mapper.endCompactions("stopped"))).toEqual([{ type: "compaction", id: "compaction:c2", status: "stopped" }])
+  expect(items(mapper.endCompactions("failed"))).toEqual([])
+  expect(items(mapper.map({ sessionUpdate: "compaction_update", compactionId: "c3", status: "failed", error: "Quota exceeded" }, 7))).toEqual([
+    { type: "compaction", id: "compaction:c3", status: "failed", error: "Quota exceeded" },
+  ])
+  expect(items(mapper.map({ sessionUpdate: "compaction_update", compactionId: "c4", status: "cancelled" }, 8))).toEqual([
+    { type: "compaction", id: "compaction:c4", status: "stopped" },
+  ])
+})

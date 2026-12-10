@@ -112,6 +112,9 @@ test("shows a permission request only while it waits, and Claude's questions nev
 test("keeps a compaction out of the fold, as a line in the thread", () => {
   const compaction: ThreadItem = { type: "compaction", id: "c", status: "done", preTokens: 180_000, postTokens: 32_000 }
   expect(laidOut([user("u1"), tool("a"), compaction, tool("b"), text("answer")], false)).toEqual(["user", "fold", "compaction", "text"])
+  // A compaction recorded at the end of a turn keeps the reply before it in view instead of folding it.
+  expect(laidOut([user("u1"), tool("a"), text("answer"), compaction], false)).toEqual(["user", "fold", "text", "compaction"])
+  expect(laidOut([user("u1"), text("answer"), compaction], false)).toEqual(["user", "text", "compaction"])
 })
 
 test("a handoff ends the turn before it, whose answer stays in view, and stands alone", () => {

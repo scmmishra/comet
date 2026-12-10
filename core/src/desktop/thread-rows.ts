@@ -42,12 +42,14 @@ const itemRow = (item: ThreadItem): ItemRow => ({ type: "item", id: item.id })
  * means the sign-off is not what hid the answer.
  */
 function answerBefore(body: readonly ThreadItem[]): ThreadItem | undefined {
-  const last = body.at(-1)
+  let lastIndex = body.length - 1
+  while (lastIndex >= 0 && body[lastIndex]!.type === "compaction") lastIndex--
+  const last = body[lastIndex]
   if (last?.type !== "text") return undefined
   const signOff = last.text.trim()
   if (signOff.length > SIGN_OFF_LENGTH || STRUCTURE.test(signOff) || (signOff.match(LIST_ITEM)?.length ?? 0) >= 2) return undefined
   let tools = 0
-  for (let index = body.length - 2; index >= 0; index--) {
+  for (let index = lastIndex - 1; index >= 0; index--) {
     const item = body[index]!
     if (item.type === "thinking") continue
     if (item.type === "tool" && ++tools <= TOOLS_BETWEEN) continue
@@ -102,9 +104,9 @@ export function threadRows(items: readonly ThreadItem[], busy: boolean): ThreadR
       out.push({ type: "working", id: `working:${id}`, ...(opener?.at ? { since: opener.at } : {}) }, ...grouped(body, true), ...summary)
       return
     }
-    // The answer may end with a visual, or with text after one. All of it stays in view.
+    // The answer may end with a visual, text after one, or a compaction recorded at turn end. All of it stays in view.
     let end = body.length
-    while (end > 0 && (body[end - 1]!.type === "text" || body[end - 1]!.type === "visual")) end--
+    while (end > 0 && (body[end - 1]!.type === "text" || body[end - 1]!.type === "visual" || body[end - 1]!.type === "compaction")) end--
     const answer = answerBefore(body)
     const inView = (item: ThreadItem) => item === answer || staysOut(item)
     const work = body.slice(0, end).filter((item) => !inView(item))

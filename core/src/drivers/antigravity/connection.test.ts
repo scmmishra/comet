@@ -11,7 +11,7 @@ test("initializes without offering Comet's files or terminals, then authenticate
   const agent = fakeAcpAgent()
   await AcpConnection.open(agent.process, client, { clientInfo: CLIENT_INFO, authMethod: "fake-auth" })
   expect(agent.written.map((message) => message.method)).toEqual(["initialize", "authenticate"])
-  expect(agent.sent("initialize")[0]).toEqual({ protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: CLIENT_INFO })
+  expect(agent.sent("initialize")[0]).toEqual({ protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, session: { compaction: {} } }, clientInfo: CLIENT_INFO })
   expect(agent.sent("authenticate")[0]).toEqual({ methodId: "fake-auth" })
   expect(agent.written.every((message) => message.jsonrpc === "2.0")).toBe(true)
 })
@@ -20,7 +20,7 @@ test("offers form questions only to an agent whose client answers them, and pass
   const agent = fakeAcpAgent()
   const asked: unknown[] = []
   await AcpConnection.open(agent.process, { ...client, elicit: async (request) => (asked.push(request), { action: "decline" }) }, { clientInfo: CLIENT_INFO })
-  expect(agent.sent("initialize")[0].clientCapabilities).toEqual({ fs: { readTextFile: false, writeTextFile: false }, terminal: false, elicitation: { form: {} } })
+  expect(agent.sent("initialize")[0].clientCapabilities).toEqual({ fs: { readTextFile: false, writeTextFile: false }, terminal: false, session: { compaction: {} }, elicitation: { form: {} } })
   const form = { sessionId: "s1", mode: "form", message: "1 question", requestedSchema: { type: "object", properties: {} } }
   expect(await agent.request("elicitation/create", form)).toEqual({ action: "decline" })
   expect(asked).toEqual([form])

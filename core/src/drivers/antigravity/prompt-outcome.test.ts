@@ -4,13 +4,14 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { dirname } from "node:path"
 import { useTempHome } from "../../test-support"
 import { sessionLog } from "./home"
-import { QUOTA_REACHED, SIGNATURE_REJECTED, STOPPED_BY_ERROR, VERIFY_ACCOUNT, watchPrompt, watchReply } from "./prompt-outcome"
+import { QUOTA_REACHED, SIGNATURE_REJECTED, STOPPED_BY_ERROR, VERIFY_ACCOUNT, watchCompaction, watchPrompt, watchReply } from "./prompt-outcome"
 
 useTempHome()
 
 const USER_STEP = 14
 const REPLY_STEP = 15
 const ERROR_STEP = 17
+const CHECKPOINT_STEP = 23
 /** The status of a step that is done. */
 const DONE = 3
 const SIGNATURE_LINE = "INVALID_ARGUMENT (code 400): invalid_request_error: messages.1.content.0: Invalid `signature` in `thinking` block"
@@ -361,4 +362,33 @@ test("finds no finished reply in a log that is missing, unreadable or has no sta
   expect(replied()).toBe(false)
   writeFileSync(sessionLog("corrupt"), "garbage")
   expect(watchReply("corrupt")()).toBe(false)
+})
+
+test("detects a finished CHECKPOINT step added since the turn began, even when later steps follow it", () => {
+  const id = "compactions"
+  const log = new Database(sessionLog((sessionWith(), id)))
+  log.exec("CREATE TABLE `steps` (`idx` integer, `step_type` integer NOT NULL DEFAULT 0, `status` integer, `step_payload` blob, PRIMARY KEY (`idx`))")
+  const step = (type: number, status: number | null) => log.query("INSERT INTO steps (step_type, status) VALUES (?, ?)").run(type, status)
+  // An earlier turn's checkpoint does not count.
+  step(CHECKPOINT_STEP, DONE)
+  const check = watchCompaction(id)
+  expect(check()).toEqual({ compacted: false, readable: true })
+  step(USER_STEP, DONE)
+  step(CHECKPOINT_STEP, 2)
+  expect(check()).toEqual({ compacted: false, readable: true })
+  step(CHECKPOINT_STEP, DONE)
+  step(REPLY_STEP, DONE)
+  expect(check()).toEqual({ compacted: true, stepIndex: 4 })
+  log.close()
+})
+
+test("reports unreadable compaction log when missing, invalid, or without a status column", () => {
+  expect(watchCompaction("missing")()).toEqual({ compacted: false, readable: false })
+  expect(watchCompaction("../escape")()).toEqual({ compacted: false, readable: false })
+  const id = sessionWith()
+  const check = watchCompaction(id)
+  add(id, [[CHECKPOINT_STEP, plain("summary")]])
+  expect(check()).toEqual({ compacted: false, readable: false })
+  writeFileSync(sessionLog("corrupt-cp"), "garbage")
+  expect(watchCompaction("corrupt-cp")()).toEqual({ compacted: false, readable: false })
 })

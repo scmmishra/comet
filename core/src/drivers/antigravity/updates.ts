@@ -15,6 +15,9 @@ export class UpdateMapper {
   /** Set once the reply being written has ended, though its turn goes on. */
   private replyEnded = false
   private tools = new Map<string, ToolCall>()
+  private compactions = new Map<string, { status: "running" | "done" | "failed" | "stopped"; readonly preTokens?: number }>()
+  /** The last context token count reported by `usage_update`, used as `preTokens` when compaction starts. */
+  private lastTokens?: number
 
   constructor(
     private readonly dir: string,
@@ -37,8 +40,15 @@ export class UpdateMapper {
       case "tool_call":
       case "tool_call_update":
         return [...(this.tools.has(update.toolCallId) ? [] : this.finish(at)), item(this.updateTool(update))]
+      case "compaction_update":
+        return [...(this.compactions.has(update.compactionId) ? [] : this.finish(at)), item(this.updateCompaction(update.compactionId, compactionStatus(update.status), update.error))]
+      case "compaction_summary_chunk":
+        // ACP v1 specifies that a summary chunk for an unseen id creates an in-progress compaction.
+        return this.compactions.has(update.compactionId) ? [] : [...this.finish(at), item(this.updateCompaction(update.compactionId, "running"))]
       case "usage_update":
-        return update.size > 0 ? [{ kind: "context", reading: { percent: Math.round((update.used / update.size) * 100), tokens: update.used, maxTokens: update.size } }] : []
+        if (update.size <= 0) return []
+        this.lastTokens = update.used
+        return [{ kind: "context", reading: { percent: Math.round((update.used / update.size) * 100), tokens: update.used, maxTokens: update.size } }]
       default:
         return []
     }
@@ -83,6 +93,24 @@ export class UpdateMapper {
     })
   }
 
+  /** Ends each ACP compaction still running as failed or stopped when a turn ends without settling it. */
+  endCompactions(end: "failed" | "stopped"): ThreadEvent[] {
+    const out: ThreadEvent[] = []
+    for (const [id, entry] of this.compactions) {
+      if (entry.status !== "running") continue
+      entry.status = end
+      out.push(item({ type: "compaction", id: `compaction:${id}`, status: end, ...(entry.preTokens !== undefined ? { preTokens: entry.preTokens } : {}) }))
+    }
+    return out
+  }
+
+  /** Reads the latest reported context token count, clearing it when a compaction completes so stale pre-compaction counts are not reused. */
+  takeLastTokens(clear = false): number | undefined {
+    const tokens = this.lastTokens
+    if (clear) this.lastTokens = undefined
+    return tokens
+  }
+
   private endText(at: number): ThreadEvent[] {
     const text = this.text
     this.text = undefined
@@ -124,6 +152,17 @@ export class UpdateMapper {
     this.tools.set(call.toolCallId, call)
     return toolItem(this.dir, call, this.reader, undefined, this.presenter)
   }
+  private updateCompaction(compactionId: string, status: "running" | "done" | "failed" | "stopped", error?: string | null): ThreadItem {
+    const known = this.compactions.get(compactionId)
+    const preTokens = known ? known.preTokens : this.lastTokens
+    this.compactions.set(compactionId, { status, ...(preTokens !== undefined ? { preTokens } : {}) })
+    if (status === "done") this.lastTokens = undefined
+    const detail = status === "failed" && error ? error : undefined
+    return { type: "compaction", id: `compaction:${compactionId}`, status, ...(preTokens !== undefined ? { preTokens } : {}), ...(detail ? { error: detail } : {}) }
+  }
 }
+
+const compactionStatus = (status: string): "running" | "done" | "failed" | "stopped" =>
+  status === "completed" ? "done" : status === "failed" ? "failed" : status === "cancelled" ? "stopped" : "running"
 
 const item = (found: ThreadItem): ThreadEvent => ({ kind: "item", item: found })

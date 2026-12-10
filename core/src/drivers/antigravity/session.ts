@@ -16,7 +16,7 @@ import { antigravityTools, isCometTool } from "./normalize"
 import { pendingReply } from "./pending-reply"
 import { CANCELLED, permissionItem, permissionResponse, questionItem, questionResponse } from "./permissions"
 import { promptContent } from "./prompt"
-import { watchPrompt, watchReply, type PromptCheck, type PromptFailure } from "./prompt-outcome"
+import { watchCompaction, watchPrompt, watchReply, type CompactionCheck, type PromptCheck, type PromptFailure } from "./prompt-outcome"
 import {
   AUTH_REQUIRED,
   type ConfigOption,
@@ -51,6 +51,7 @@ export interface AntigravityHooks {
   sessionGone?(error: RpcError, sessionId: string): boolean
   needsSignIn?(line: string): boolean
   watchPrompt?(sessionId: string, turn?: PromptCheck): PromptCheck | undefined
+  watchCompaction?(sessionId: string): CompactionCheck | undefined
   readonly silence?: SilenceWatch
   readonly background?: BackgroundWork
   signedOut(): string
@@ -96,6 +97,7 @@ export function antigravityHooks(host: DriverHost, models: ModelCache): Antigrav
     sessionGone: (error, sessionId) => error.code === SESSION_NOT_FOUND && error.reason === `Session not found: ${sessionId}`,
     needsSignIn: (line) => signInLink(line) !== undefined,
     watchPrompt,
+    watchCompaction,
     silence: { limitMs: SILENCE_LIMIT_MS, watchReply },
     background: antigravityBackground,
     signedOut() {
@@ -122,6 +124,9 @@ export const CANCEL_EXIT_GRACE_MS = 3_000
 
 /** The opener of a turn the agent started itself. */
 const SELF_STARTED = "The agent started a turn on its own."
+/** A message that asks the agent to compact its context (`/compact` or `/compact <instructions>`). */
+const COMPACT_COMMAND = /^\/compact(?:\s|$)/i
+const isCompactPrompt = (text: string, images: readonly ImageAttachment[]) => !images.length && COMPACT_COMMAND.test(text.trim())
 
 /** A running agent process with its session open. */
 interface Live {
@@ -152,6 +157,16 @@ interface Turn {
   silence?: PromptSilence
   /** Checks the turn once it ends: from its first prompt on, or from where its prompt answered while work went on. */
   check?: PromptCheck
+  /** Whether this turn's prompt asked the agent to compact the context (`/compact`). */
+  readonly compacts: boolean
+  /** The id of a Comet-tracked compaction item emitted while a `/compact` turn runs. */
+  compactionId?: string
+  /** Set once the agent reported an ACP `compaction_update` during this turn. */
+  acpCompaction: boolean
+  /** Set once the agent produced reply text, thoughts, or tool calls during this turn. */
+  producedOutput: boolean
+  /** Checks the session log at turn end for a finished `CHECKPOINT` step. */
+  compactionCheck?: CompactionCheck
   /** Set while the turn waits for the agent to exit, after a `cancelled` nobody asked for. */
   exitWait?: ReturnType<typeof setTimeout>
 }
@@ -193,6 +208,10 @@ export class AntigravitySession implements DriverSession {
   private nextCheck?: PromptCheck
   /** Set for a new session until a prompt, or the session's setup, has carried the tools' instructions. */
   private instruct: boolean
+  /** Set when `session/new` or `session/resume` carried tool instructions via `_meta` (survives compaction). */
+  private metaInstructed = false
+  /** Lowercased slash command names the agent advertised via `available_commands_update`. */
+  private commands?: ReadonlySet<string>
   /** Set when the agent printed that it waits for a sign-in, until the turn has failed with it. */
   private signInNeeded = false
 
@@ -227,7 +246,7 @@ export class AntigravitySession implements DriverSession {
   }
 
   send(text: string, images: readonly ImageAttachment[] = []) {
-    const turn = this.open(crypto.randomUUID(), true)
+    const turn = this.open(crypto.randomUUID(), true, isCompactPrompt(text, images))
     this.emit({ kind: "item", item: userItem(turn.id, text, images) })
     this.turn = turn
     this.emit({ kind: "status", busy: true })
@@ -306,13 +325,16 @@ export class AntigravitySession implements DriverSession {
   }
 
   /** A new turn. For an agent that works past its prompt, the turn follows that work. */
-  private open(id: string, prompting: boolean): Turn {
+  private open(id: string, prompting: boolean, compacts = false): Turn {
     const work = this.hooks.background
     return {
       id,
       start: Date.now(),
       prompting,
       prompts: 0,
+      compacts,
+      acpCompaction: false,
+      producedOutput: false,
       steers: new SteerBuffer(this.emit, this.options.onUnsent),
       steersDue: false,
       ...(work ? { after: new AfterPrompt(work, (callId) => this.mapper.call(callId), () => this.live?.sessionId) } : {}),
@@ -352,6 +374,8 @@ export class AntigravitySession implements DriverSession {
     turn.prompting = true
     turn.after?.clear()
     turn.check ??= this.hooks.watchPrompt?.(live.sessionId)
+    turn.compactionCheck ??= this.hooks.watchCompaction?.(live.sessionId)
+    if (turn.compacts && !turn.compactionId && !turn.acpCompaction && this.commands?.has("compact")) this.beginCompaction(turn)
     this.watchSilence(turn, live)
     try {
       this.finish(turn, await live.connection.prompt(live.sessionId, this.content(text, images)), prompt)
@@ -444,7 +468,10 @@ export class AntigravitySession implements DriverSession {
         this.options.onSessionId(setup.sessionId)
       }
       // The setup gave the instructions, so no message carries them.
-      if (meta) this.instruct = false
+      if (meta) {
+        this.instruct = false
+        this.metaInstructed = true
+      }
       const live: Live = { connection, sessionId: this.sessionId, ...(setup.modes ? { mode: setup.modes.currentModeId } : {}) }
       this.take(setup.configOptions ?? [], opened)
       const modes = setup.modes?.availableModes
@@ -474,6 +501,7 @@ export class AntigravitySession implements DriverSession {
   private forget(): Error {
     this.sessionId = undefined
     this.instruct = !!this.options.tools
+    this.metaInstructed = false
     this.options.onSessionLost?.()
     return conversationLost("The agent")
   }
@@ -486,6 +514,8 @@ export class AntigravitySession implements DriverSession {
     if (this.process !== process) return
     this.live = undefined
     this.starting = undefined
+    this.commands = undefined
+    this.metaInstructed = false
     this.cancelRequests()
     if (this.turn && !this.turn.prompting) this.fail(this.turn, error)
   }
@@ -536,13 +566,31 @@ export class AntigravitySession implements DriverSession {
   private update = ({ update }: SessionNotification) => {
     if (update.sessionUpdate === "config_option_update") return this.take(update.configOptions)
     if (update.sessionUpdate === "current_mode_update") return this.modeChanged(update.currentModeId)
-    // Comet serves skills from its unified SkillsRegistry instead of harness-specific ACP command updates.
-    if (update.sessionUpdate === "available_commands_update") return
+    // Comet serves skills from its unified SkillsRegistry, but tracks advertised ACP commands so it knows when /compact is supported.
+    if (update.sessionUpdate === "available_commands_update") {
+      this.commands = new Set(update.availableCommands.map((command) => command.name.trim().toLowerCase()))
+      if (this.live && this.turn?.compacts && this.turn.prompting && !this.turn.compactionId && !this.turn.acpCompaction && this.commands.has("compact")) {
+        this.beginCompaction(this.turn)
+      }
+      return
+    }
+    if (update.sessionUpdate === "compaction_update" || update.sessionUpdate === "compaction_summary_chunk") {
+      if (this.turn) {
+        this.turn.acpCompaction = true
+        // Replace any speculative running /compact item with the agent's own ACP compaction item.
+        if (this.turn.compactionId) {
+          this.emit({ kind: "items.remove", ids: [this.turn.compactionId] })
+          this.turn.compactionId = undefined
+        }
+      }
+      if (update.sessionUpdate === "compaction_update" && update.status === "completed") this.noteCompacted()
+    }
     if (!this.turn && this.hooks.background && opensTurn(update)) this.selfStart()
     const events = this.mapper.map(update, Date.now())
     for (const event of events) this.emit(event)
     const turn = this.turn
     if (!turn) return
+    if (isOutput(update)) turn.producedOutput = true
     turn.after?.take(update)
     const endsReply = this.hooks.background?.endsReply(update)
     if (endsReply && !turn.prompting) this.mapper.endReply()
@@ -694,11 +742,59 @@ export class AntigravitySession implements DriverSession {
     return true
   }
 
+  /** Emits a running compaction item while a `/compact` turn executes on an agent that does not stream ACP compaction updates. */
+  private beginCompaction(turn: Turn) {
+    const id = `compaction:${turn.id}`
+    const preTokens = this.mapper.takeLastTokens()
+    turn.compactionId = id
+    this.emit({ kind: "item", item: { type: "compaction", id, status: "running", ...(preTokens !== undefined ? { preTokens } : {}) } })
+  }
+
+  /** Re-arms fallback prompt-injected tool instructions after compaction when `_meta` system prompt append was not used. */
+  private noteCompacted() {
+    if (!this.metaInstructed && this.options.tools) this.instruct = true
+  }
+
+  /** Settles any Comet-tracked or ACP-tracked compaction when a turn concludes. */
+  private settleCompaction(turn: Turn, stopped: boolean, failed: boolean) {
+    if (stopped) {
+      for (const event of this.mapper.endCompactions("stopped")) this.emit(event)
+      if (turn.compactionId) {
+        this.emit({ kind: "item", item: { type: "compaction", id: turn.compactionId, status: "stopped" } })
+        turn.compactionId = undefined
+      }
+      return
+    }
+    if (failed) {
+      for (const event of this.mapper.endCompactions("failed")) this.emit(event)
+      if (turn.compactionId) {
+        this.emit({ kind: "item", item: { type: "compaction", id: turn.compactionId, status: "failed" } })
+        turn.compactionId = undefined
+      }
+      return
+    }
+    for (const event of this.mapper.endCompactions("stopped")) this.emit(event)
+    if (turn.acpCompaction) return
+    const checked = turn.compactionCheck?.()
+    const compacted = checked?.compacted === true || ((!checked || !checked.readable) && turn.compacts && !!this.commands?.has("compact") && !turn.producedOutput)
+    if (compacted) {
+      const id = turn.compactionId ?? `compaction:${turn.id}`
+      const preTokens = this.mapper.takeLastTokens(true)
+      this.emit({ kind: "item", item: { type: "compaction", id, status: "done", ...(preTokens !== undefined ? { preTokens } : {}) } })
+      turn.compactionId = undefined
+      this.noteCompacted()
+    } else if (turn.compactionId) {
+      this.emit({ kind: "items.remove", ids: [turn.compactionId] })
+      turn.compactionId = undefined
+    }
+  }
+
   /** Ends a turn that ran its course, with the failure its check found or the reason it did not finish. */
   private conclude(turn: Turn, stopped: boolean, failure?: PromptFailure, unfinished?: string) {
     if (this.turn !== turn) return
     if (failure?.repeats) for (const event of this.mapper.dropText(failure.repeats)) this.emit(event)
     const problem = failure?.message ?? unfinished
+    this.settleCompaction(turn, stopped, problem !== undefined)
     if (problem) this.emit({ kind: "item", item: errorItem(problem) })
     this.endTurn(turn, { isError: problem !== undefined, stopped })
   }
@@ -720,6 +816,7 @@ export class AntigravitySession implements DriverSession {
     const shown = signIn ? this.hooks.signedOut() : error
     if (signIn) this.process?.close()
     for (const event of this.mapper.endTools("failed", error instanceof RpcError && !signIn)) this.emit(event)
+    this.settleCompaction(turn, false, true)
     this.emit({ kind: "item", item: errorItem(shown) })
     this.endTurn(turn)
   }
@@ -731,7 +828,10 @@ export class AntigravitySession implements DriverSession {
   private endTurn(turn: Turn, result?: { readonly isError: boolean; readonly stopped: boolean }) {
     this.giveBackSteers(turn)
     const now = Date.now()
-    if (result?.stopped) for (const event of this.mapper.endTools("stopped")) this.emit(event)
+    if (result?.stopped) {
+      for (const event of this.mapper.endTools("stopped")) this.emit(event)
+      this.settleCompaction(turn, true, false)
+    }
     for (const event of this.mapper.finish(now)) this.emit(event)
     if (result) this.emit({ kind: "item", item: { type: "result", id: resultId(turn.id), durationMs: now - turn.start, isError: result.isError, ...(result.stopped ? { stopped: true } : {}) } })
     this.stop.clear()

@@ -15,6 +15,12 @@ export interface PromptFailure {
 /** Reads whether a completed turn failed. */
 export type PromptCheck = (stopReason?: StopReason) => PromptFailure | undefined
 
+/** Whether a turn compacted the session's context, as its SQLite log records it. */
+export type CompactionOutcome = { readonly compacted: true; readonly stepIndex: number } | { readonly compacted: false; readonly readable: boolean }
+
+/** Reads whether a finished `CHECKPOINT` step was added to the session log since the turn began. */
+export type CompactionCheck = () => CompactionOutcome
+
 /** What a turn says when Claude rejects a thinking block the session saved. Every later prompt fails the same way. */
 export const SIGNATURE_REJECTED = "This Antigravity thread can no longer go on. The model rejects a thinking block saved in it. Start a new thread."
 /** What a turn says when the account used up its quota. */
@@ -28,6 +34,8 @@ export const STOPPED_BY_ERROR = "Antigravity stopped this turn because of an err
 const ERROR_STEP = 17
 /** The step the CLI adds for a reply of the model, and the status of one that is done, as T3 Code reads them. */
 const REPLY_STEP = 15
+/** The step the CLI adds when it compacts the conversation into a checkpoint summary (agy 1.5+). */
+const CHECKPOINT_STEP = 23
 const DONE_STATUS = 3
 /** The error's text leads its step. A Go stack trace may follow it. */
 const MAX_PAYLOAD_BYTES = 16_384
@@ -139,6 +147,21 @@ export function watchPrompt(sessionId: string, turn?: PromptCheck): PromptCheck 
 export function watchReply(sessionId: string): () => boolean {
   const log = watchLog(sessionId)
   return () => log?.read(repliedAfter) ?? false
+}
+
+/**
+ * Antigravity 1.5 does not emit ACP `compaction_update` notifications; it records both `/compact` and
+ * auto-compaction as a `CHECKPOINT` step (`step_type = 23`, `status = 3`) in the session SQLite log.
+ * Notes the log's last step before a turn and checks at turn end whether a finished checkpoint landed.
+ */
+export function watchCompaction(sessionId: string): CompactionCheck {
+  const log = watchLog(sessionId)
+  if (!log) return () => ({ compacted: false, readable: false })
+  return () => {
+    const idx = log.read(checkpointAfter)
+    if (idx === undefined) return { compacted: false, readable: false }
+    return idx >= 0 ? { compacted: true, stepIndex: idx } : { compacted: false, readable: true }
+  }
 }
 
 /** A session log, with its last step as it was noted. */
@@ -281,6 +304,14 @@ function repliedAfter(log: Database, index: number): boolean {
   if (!hasSteps(log)) return false
   const row = log.query<{ type: number; status: number | null }, [number]>("SELECT step_type AS type, status FROM steps WHERE idx > ? ORDER BY idx DESC LIMIT 1").get(index)
   return row?.type === REPLY_STEP && row.status === DONE_STATUS
+}
+
+function checkpointAfter(log: Database, index: number): number | undefined {
+  if (!hasSteps(log)) return undefined
+  const row = log
+    .query<{ idx: number }, [number, number, number]>("SELECT idx FROM steps WHERE idx > ? AND step_type = ? AND status = ? ORDER BY idx DESC LIMIT 1")
+    .get(index, CHECKPOINT_STEP, DONE_STATUS)
+  return row ? row.idx : -1
 }
 
 /** The last step after `index`, and whether the model replied after `turnIndex`. */
