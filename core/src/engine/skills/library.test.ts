@@ -3,7 +3,7 @@ import type { CoreMessage } from "@comet/protocol"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder } from "../../test-support"
-import { addSkills, listSkills, removeSkills, splitSkill, updateSkills, type SkillsCli } from "./library"
+import { addSkills, linkSkill, listSkills, removeSkills, splitSkill, updateSkills, type SkillsCli } from "./library"
 import { skillManager } from "./manage"
 
 function recording(output = "[]") {
@@ -49,6 +49,12 @@ test("splits a skill off a source only after the repo's path", () => {
   expect(splitSkill("git@github.com:owner/repo.git")).toEqual({ from: "git@github.com:owner/repo.git" })
   expect(splitSkill("owner/repo@")).toEqual({ from: "owner/repo@" })
   expect(splitSkill("notion")).toEqual({ from: "notion" })
+})
+
+test("adds an installed skill to one more agent from its source", async () => {
+  const { calls, cli } = recording()
+  expect(await linkSkill("animate", "emilkowalski/skills", "antigravity", cli)).toBe("Antigravity loads animate now.")
+  expect(calls).toEqual([["add", "emilkowalski/skills", "-g", "-y", "-a", "antigravity", "--skill", "animate"]])
 })
 
 test("removes skills from every agent, and updates one source or all", async () => {

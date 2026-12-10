@@ -159,6 +159,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     "plugin.setting": (message) => manager.setting(message.name, message.key, message.value),
     "skills.get": (_, reply) => skillLibrary.list(reply),
     "skill.add": (message) => skillLibrary.add(message.source),
+    "skill.link": (message) => skillLibrary.link(message.name, message.source, message.agent),
     "skill.remove": (message) => skillLibrary.remove(message.names),
     "skills.update": (message) => skillLibrary.update(message.source),
     cancel: () => undefined,

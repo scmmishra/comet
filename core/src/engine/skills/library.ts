@@ -12,7 +12,9 @@ const RUN_TIMEOUT_MS = 5 * 60_000
 const ERROR_TAIL = 1000
 
 const AGENT_FLAGS: Record<AgentId, string> = { claude: "claude-code", codex: "codex", antigravity: "antigravity" }
-const AGENT_NAMES: Readonly<Record<string, AgentId>> = { "Claude Code": "claude", Codex: "codex", Antigravity: "antigravity" }
+// The names `skills ls` gives the agents.
+const AGENT_LABELS: Record<AgentId, string> = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" }
+const AGENT_NAMES: Readonly<Record<string, AgentId>> = Object.fromEntries(AGENTS.map((agent) => [AGENT_LABELS[agent], agent]))
 const AGENT_LIST = AGENTS.map((agent) => AGENT_FLAGS[agent])
 
 interface ListedSkill {
@@ -41,6 +43,16 @@ export async function addSkills(source: string, cli: SkillsCli = skillsCli) {
   const { from, skill } = splitSkill(source.trim())
   await cli(["add", from, "-g", "-y", "-a", ...AGENT_LIST, ...(skill ? ["--skill", skill] : [])])
   return skill ? `Installed ${skill} from ${from}.` : `Installed the skills in ${from}.`
+}
+
+export async function linkSkill(name: string, source: string, agent: AgentId, cli: SkillsCli = skillsCli) {
+  if (!AGENTS.includes(agent)) throw new Error(`Comet does not know the agent ${agent}.`)
+  await cli(["add", source, "-g", "-y", "-a", AGENT_FLAGS[agent], "--skill", name])
+  return `${AGENT_LABELS[agent]} loads ${name} now.`
+}
+
+export function agentLabel(agent: AgentId) {
+  return AGENT_LABELS[agent]
 }
 
 export async function removeSkills(names: readonly string[], cli: SkillsCli = skillsCli) {

@@ -8,7 +8,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 - Hovering or clicking the context meter in the session header opens a breakdown of the context window, showing category usage and auto-compaction thresholds on Claude Code along with last-turn cache hit rates and session totals across Claude Code, Codex and Antigravity.
 - Settings has a Skills page. It lists the skills in your global skill folders by the repo they came from, and installs, updates and removes them with `npx skills`. A skill you install there goes to Claude Code, Codex and Antigravity at once.
-- The Skills page shows one line per skill, with an icon for each agent that loads it. Each repo folds away, and its Remove all removes every skill from it after you confirm.
+- The Skills page shows one line per skill, with an icon for each agent that loads it. Press a faint icon to add the skill to that agent. Each repo has Remove all, which asks first. A running change shows a spinner on the button that started it.
 
 ### Changed
 

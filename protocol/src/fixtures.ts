@@ -404,6 +404,7 @@ export const CLIENT_MESSAGES = [
   { type: "plugin.setting", name: "reviews", key: "repo", value: "chatwoot/chatwoot" },
   { type: "skills.get" },
   { type: "skill.add", source: "emilkowalski/skills@animate" },
+  { type: "skill.link", name: "animate", source: "emilkowalski/skills", agent: "antigravity" },
   { type: "skill.remove", names: ["animate"] },
   { type: "skills.update", source: "emilkowalski/skills" },
   { type: "skills.update" },

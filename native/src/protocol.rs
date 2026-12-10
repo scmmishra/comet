@@ -1101,7 +1101,7 @@ impl<'de> Deserialize<'de> for ProjectData {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type")]
 pub enum ClientMessage {
     #[serde(rename = "agents.get")]
@@ -1216,6 +1216,8 @@ pub enum ClientMessage {
     SkillsGet,
     #[serde(rename = "skill.add")]
     SkillAdd { source: String },
+    #[serde(rename = "skill.link")]
+    SkillLink { name: String, source: String, agent: String },
     #[serde(rename = "skill.remove")]
     SkillRemove { names: Vec<String> },
     #[serde(rename = "skills.update")]
@@ -1477,6 +1479,7 @@ mod tests {
             ClientMessage::PluginSetting { name: "reviews".into(), key: "repo".into(), value: "chatwoot/chatwoot".into() },
             ClientMessage::SkillsGet,
             ClientMessage::SkillAdd { source: "emilkowalski/skills@animate".into() },
+            ClientMessage::SkillLink { name: "animate".into(), source: "emilkowalski/skills".into(), agent: "antigravity".into() },
             ClientMessage::SkillRemove { names: vec!["animate".into()] },
             ClientMessage::SkillsUpdate { source: Some("emilkowalski/skills".into()) },
             ClientMessage::SkillsUpdate { source: None },

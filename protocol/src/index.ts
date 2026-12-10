@@ -726,6 +726,7 @@ export type ClientMessage =
   | { readonly type: "skills.get" }
   /** A repo as `owner/repo` or a URL. `owner/repo@skill` installs one skill of it. */
   | { readonly type: "skill.add"; readonly source: string }
+  | { readonly type: "skill.link"; readonly name: string; readonly source: string; readonly agent: AgentId }
   | { readonly type: "skill.remove"; readonly names: readonly string[] }
   /** Updates the skills from one source, or all without one. */
   | { readonly type: "skills.update"; readonly source?: string }

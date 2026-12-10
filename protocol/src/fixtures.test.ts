@@ -77,6 +77,7 @@ const REQUIRED_CLIENT_TYPES: Record<ClientMessage["type"], true> = {
   "plugins.reload": true,
   "plugins.update": true,
   "skill.add": true,
+  "skill.link": true,
   "skill.remove": true,
   "skills.get": true,
   "skills.update": true,

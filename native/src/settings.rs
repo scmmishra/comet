@@ -5,7 +5,7 @@ use crate::models::{effort_label, permission, permission_for, permission_modes};
 use crate::protocol::{AgentDefaults, AgentInfo, AgentState, AgentVersion, ClientMessage, ColorTheme, PluginKind, PluginListing, ProjectSettings, SkillListing, ThemeChoice};
 use crate::shell::Comet;
 use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, col, el, icon, row, text};
-use rune_kit::{Badge, BadgeVariant, ButtonVariant, IconButton, IconButtonVariant, Kit, Select, Switch, TextInput};
+use rune_kit::{Badge, BadgeVariant, ButtonVariant, IconButton, IconButtonVariant, Kit, Select, Spinner, Switch, TextInput};
 use rune_theme_opencode::icons as ic;
 use serde_json::json;
 
@@ -22,8 +22,12 @@ const SKILL_ROW: f32 = 34.0;
 const SKILL_NAME: f32 = 180.0;
 const REPO_MARK: f32 = 18.0;
 const AGENT_MARK: f32 = 14.0;
+const AGENT_SLOT: f32 = 22.0;
 const TRASH_SLOT: f32 = 24.0;
+const SPINNER: f32 = 14.0;
 const UNLOADED: f32 = 0.2;
+const LEAVING: f32 = 0.4;
+const FADE: rune::Anim = rune::Anim::new(rune::Curve::tween(0.18, rune::Easing::EASE_OUT));
 const NAV_HOVER: rune::Anim = rune::Anim::new(rune::Curve::tween(0.12, rune::Easing::EASE_IN_OUT));
 const FONT_SIZES: std::ops::RangeInclusive<u32> = 11..=20;
 const PROJECT_COLORS: [&str; 9] = ["orange", "yellow", "cyan", "green", "red", "pink", "blue", "purple", "gray"];
@@ -39,8 +43,7 @@ pub struct SettingsUi {
     install_link: Option<String>,
     skills: Option<Vec<SkillListing>>,
     skill_problem: Option<String>,
-    skill_busy: Option<String>,
-    skills_folded: std::collections::HashSet<String>,
+    skill_job: Option<ClientMessage>,
     skill_confirm: Option<String>,
 }
 
@@ -65,33 +68,25 @@ impl Comet {
     pub fn take_skills(&mut self, skills: Vec<SkillListing>, problem: Option<String>) {
         self.settings.skills = Some(skills);
         self.settings.skill_problem = problem;
-        self.settings.skill_busy = None;
+        self.settings.skill_job = None;
     }
 
-    fn manage_skills(&mut self, busy: &str, message: ClientMessage) {
-        self.settings.skill_busy = Some(busy.to_owned());
-        self.tell(message);
-    }
-
-    fn toggle_skill_group(&mut self, group: &str) {
-        if !self.settings.skills_folded.remove(group) {
-            self.settings.skills_folded.insert(group.to_owned());
+    fn run_skill_job(&mut self, job: ClientMessage) {
+        if self.settings.skill_job.is_some() {
+            return;
         }
-    }
-
-    fn remove_skills(&mut self, names: Vec<String>) {
         self.settings.skill_confirm = None;
-        let what = if names.len() == 1 { names[0].clone() } else { format!("{} skills", names.len()) };
-        self.manage_skills(&format!("Removing {what}…"), ClientMessage::SkillRemove { names });
+        self.tell(job.clone());
+        self.settings.skill_job = Some(job);
     }
 
     fn install_skill(&mut self) {
         let source = self.settings.fields.get(SKILL_SOURCE).map(|e| e.text.trim().to_owned()).unwrap_or_default();
-        if source.is_empty() || self.settings.skill_busy.is_some() {
+        if source.is_empty() || self.settings.skill_job.is_some() {
             return;
         }
         self.settings.fields.insert(SKILL_SOURCE.into(), TextEdit::new(""));
-        self.manage_skills(&format!("Installing {source}…"), ClientMessage::SkillAdd { source });
+        self.run_skill_job(ClientMessage::SkillAdd { source });
     }
 
     pub fn take_plugins(&mut self, plugins: Vec<PluginListing>) {
@@ -577,8 +572,10 @@ fn projects(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
 }
 
 fn skills(s: &Comet, k: &Kit) -> El {
-    let busy = s.settings.skill_busy.is_some();
-    let install = crate::theme::small_button("Install").variant(ButtonVariant::Contrast).disabled(busy).on_press(|s: &mut Comet| s.install_skill()).build(k);
+    let job = s.settings.skill_job.as_ref();
+    let busy = job.is_some();
+    let installing = matches!(job, Some(ClientMessage::SkillAdd { .. }));
+    let install = working_button(k, "Install", "Installing", installing, busy, ButtonVariant::Contrast).on_press(|s: &mut Comet| s.install_skill()).build(k);
     let source = field(s, k, SKILL_SOURCE.into(), String::new(), "owner/repo", "Skill source", |s, _| s.install_skill());
     let install_row = setting(
         k,
@@ -586,28 +583,33 @@ fn skills(s: &Comet, k: &Kit) -> El {
         Some("A GitHub owner/repo or a git URL. Add @name to install one skill of it. Every agent gets it.".into()),
         Some(row().gap(8.0).items_center().child(source).child(install)),
     );
-    let update_all = crate::theme::small_button("Update all")
-        .variant(ButtonVariant::Ghost)
-        .disabled(busy)
-        .on_press(|s: &mut Comet| s.manage_skills("Updating the skills…", ClientMessage::SkillsUpdate { source: None }))
+    let updating_all = matches!(job, Some(ClientMessage::SkillsUpdate { source: None }));
+    let update_all = working_button(k, "Update all", "Updating", updating_all, busy, ButtonVariant::Ghost)
+        .on_press(|s: &mut Comet| s.run_skill_job(ClientMessage::SkillsUpdate { source: None }))
         .build(k);
     let update_row = setting(k, title(k, "Update skills"), Some("Takes the newest version of each installed skill from its repo.".into()), Some(update_all));
     let mut sections = vec![list(k, vec![install_row, update_row])];
-    if let Some(doing) = &s.settings.skill_busy {
-        sections.push(text(doing.clone()).font(crate::theme::text(13.0)).color(k.c.text_muted));
-    }
     if let Some(problem) = &s.settings.skill_problem {
         sections.push(text(problem.clone()).font(crate::theme::text(13.0)).color(k.c.text_muted).wrap());
     }
     match &s.settings.skills {
-        None => sections.push(text("Reading the skills…").font(crate::theme::text(13.0)).color(k.c.text_faint)),
+        None => sections.push(row().gap(8.0).items_center().child(Spinner::new().size(SPINNER).color(k.c.icon_muted).build(k)).child(text("Reading the skills…").font(crate::theme::text(13.0)).color(k.c.text_faint))),
         Some(listed) if listed.is_empty() && s.settings.skill_problem.is_none() => sections.push(text("No skills yet.").font(crate::theme::text(13.0)).color(k.c.text_faint)),
-        Some(listed) => sections.push(col().w_full().gap(20.0).children(skill_groups(listed).into_iter().map(|(source, group)| skill_group(s, source, &group, busy, k)))),
+        Some(listed) => sections.push(col().w_full().gap(24.0).children(skill_groups(listed).into_iter().map(|(source, group)| skill_group(s, source, &group, k)))),
     }
     col()
         .w_full()
         .child(header(k, "Skills", "The skills in your global skill folders. Each agent loads them itself, inside Comet and out."))
         .child(body(sections))
+}
+
+/// While its job runs, a button shows a spinner and says what it does. The others wait, since the core runs one change at a time.
+fn working_button(k: &Kit, label: &str, working_label: &str, working: bool, busy: bool, variant: ButtonVariant) -> rune_kit::Button {
+    if working {
+        crate::theme::small_button(working_label).variant(ButtonVariant::Loading).leading(Spinner::new().size(SPINNER).color(k.c.icon_muted).build(k))
+    } else {
+        crate::theme::small_button(label).variant(variant).disabled(busy)
+    }
 }
 
 /// By source, in name order, with the skills made by hand last.
@@ -625,57 +627,51 @@ fn skill_groups(skills: &[SkillListing]) -> Vec<(Option<&str>, Vec<&SkillListing
         .collect()
 }
 
-fn skill_group(s: &Comet, source: Option<&str>, skills: &[&SkillListing], busy: bool, k: &Kit) -> El {
-    let group = source.unwrap_or_default().to_owned();
-    let open = !s.settings.skills_folded.contains(&group);
+fn skill_group(s: &Comet, source: Option<&str>, skills: &[&SkillListing], k: &Kit) -> El {
+    let group = source.unwrap_or_default();
     let mark = match source {
         Some(source) => crate::shell::avatar(&source.chars().next().unwrap_or('?').to_uppercase().to_string(), repo_color(source), REPO_MARK, k),
         None => icon(&ic::PENCIL_LINE, crate::icons::SIZE).color(k.c.text_faint),
     };
-    let toggle = group.clone();
-    let name = row()
-        .key(format!("skill-group-{group}"))
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(8.0)
-        .items_center()
-        .role("button")
-        .on_press(move |s: &mut Comet| s.toggle_skill_group(&toggle))
-        .child(crate::icons::chevron(k, open))
-        .child(mark)
-        .child(title(k, source.unwrap_or("Made by hand")).truncate().min_w(0.0))
-        .child(text(skills.len().to_string()).font(crate::theme::text(12.0)).color(k.c.text_faint));
     let side = match source {
-        Some(source) => skill_group_actions(s, source, skills, busy, open, k),
+        Some(source) => skill_group_actions(s, source, skills, k),
         None => text("Comet does not change these").font(crate::theme::text(12.0)).color(k.c.text_faint),
     };
-    let heading = row().w_full().h(28.0).gap(12.0).items_center().hover_group().child(name).child(side);
-    let rows = skills.iter().map(|skill| skill_row(s, skill, source.is_some(), busy, k)).collect();
-    col().key(format!("skill-section-{group}")).w_full().gap(8.0).child(heading).children(open.then(|| compact_list(k, rows)))
+    let heading = row()
+        .w_full()
+        .h(28.0)
+        .gap(8.0)
+        .items_center()
+        .child(mark)
+        .child(title(k, source.unwrap_or("Made by hand")).truncate().min_w(0.0))
+        .child(text(skills.len().to_string()).font(crate::theme::text(12.0)).color(k.c.text_faint))
+        .child(el().grow(1.0))
+        .child(side);
+    let rows = skills.iter().map(|skill| skill_row(s, skill, k)).collect();
+    col().key(format!("skill-section-{group}")).w_full().gap(8.0).child(heading).child(compact_list(k, rows))
 }
 
-fn skill_group_actions(s: &Comet, source: &str, skills: &[&SkillListing], busy: bool, open: bool, k: &Kit) -> El {
+fn skill_group_actions(s: &Comet, source: &str, skills: &[&SkillListing], k: &Kit) -> El {
+    let job = s.settings.skill_job.as_ref();
+    let busy = job.is_some();
+    let names: Vec<String> = skills.iter().map(|skill| skill.name.clone()).collect();
+    let removing = matches!(job, Some(ClientMessage::SkillRemove { names: gone }) if *gone == names);
     if s.settings.skill_confirm.as_deref() == Some(source) {
-        let names: Vec<String> = skills.iter().map(|skill| skill.name.clone()).collect();
         let question = if names.len() == 1 { format!("Remove {}?", names[0]) } else { format!("Remove {} skills?", names.len()) };
-        let remove = crate::theme::small_button("Remove").variant(ButtonVariant::Danger).disabled(busy).on_press(move |s: &mut Comet| s.remove_skills(names.clone())).build(k);
+        let remove = crate::theme::small_button("Remove").variant(ButtonVariant::Danger).on_press(move |s: &mut Comet| s.run_skill_job(ClientMessage::SkillRemove { names: names.clone() })).build(k);
         let cancel = crate::theme::small_button("Cancel").variant(ButtonVariant::Ghost).on_press(|s: &mut Comet| s.settings.skill_confirm = None).build(k);
         return row().key(format!("skill-confirm-{source}")).gap(4.0).items_center().child(text(question).font(crate::theme::text(12.0)).color(k.c.text_muted).pr(4.0)).child(remove).child(cancel);
     }
     let from = source.to_owned();
-    let update = crate::theme::small_button("Update")
-        .variant(ButtonVariant::Ghost)
-        .disabled(busy)
-        .on_press(move |s: &mut Comet| s.manage_skills(&format!("Updating the skills from {from}…"), ClientMessage::SkillsUpdate { source: Some(from.clone()) }))
+    let updating = matches!(job, Some(ClientMessage::SkillsUpdate { source: Some(updated) }) if updated == source);
+    let update = working_button(k, "Update", "Updating", updating, busy, ButtonVariant::Ghost)
+        .on_press(move |s: &mut Comet| s.run_skill_job(ClientMessage::SkillsUpdate { source: Some(from.clone()) }))
         .build(k);
     let asked = source.to_owned();
-    let remove_all = crate::theme::small_button("Remove all")
-        .variant(ButtonVariant::GhostMuted)
-        .disabled(busy)
+    let remove_all = working_button(k, "Remove all", "Removing", removing, busy, ButtonVariant::GhostMuted)
         .on_press(move |s: &mut Comet| s.settings.skill_confirm = Some(asked.clone()))
         .build(k);
-    let actions = row().key(format!("skill-actions-{source}")).gap(2.0).items_center().child(update).child(remove_all);
-    if open { actions } else { actions.group_opacity(0.0, 1.0) }
+    row().key(format!("skill-actions-{source}")).gap(2.0).items_center().child(update).child(remove_all)
 }
 
 fn repo_color(source: &str) -> &'static str {
@@ -690,22 +686,26 @@ fn compact_list(k: &Kit, rows: Vec<El>) -> El {
     }))
 }
 
-fn skill_row(s: &Comet, skill: &SkillListing, removable: bool, busy: bool, k: &Kit) -> El {
+fn skill_row(s: &Comet, skill: &SkillListing, k: &Kit) -> El {
+    let job = s.settings.skill_job.as_ref();
+    let leaving = matches!(job, Some(ClientMessage::SkillRemove { names }) if names.contains(&skill.name));
     let about = if skill.description.is_empty() { format::short_path(&skill.path) } else { skill.description.clone() };
-    let name = skill.name.clone();
-    let remove = if removable {
+    let remove = if leaving && matches!(job, Some(ClientMessage::SkillRemove { names }) if names.len() == 1) {
+        row().size(TRASH_SLOT, TRASH_SLOT).center().child(Spinner::new().size(SPINNER).color(k.c.icon_muted).build(k))
+    } else if skill.source.is_some() {
+        let name = skill.name.clone();
         IconButton::new(&ic::TRASH)
             .variant(IconButtonVariant::GhostDanger)
             .label(format!("Remove {name}"))
             .help("Remove")
-            .disabled(busy)
-            .on_press(move |s: &mut Comet| s.remove_skills(vec![name.clone()]))
+            .disabled(job.is_some())
+            .on_press(move |s: &mut Comet| s.run_skill_job(ClientMessage::SkillRemove { names: vec![name.clone()] }))
             .build(k)
             .group_opacity(0.0, 1.0)
     } else {
         el().size(TRASH_SLOT, TRASH_SLOT)
     };
-    row()
+    let mut line = row()
         .key(format!("skill-{}", skill.path))
         .w_full()
         .h(SKILL_ROW)
@@ -713,18 +713,39 @@ fn skill_row(s: &Comet, skill: &SkillListing, removable: bool, busy: bool, k: &K
         .items_center()
         .pl(14.0)
         .pr(6.0)
-        .hover_group()
-        .hover(k.c.hover)
+        .opacity(if leaving { LEAVING } else { 1.0 })
+        .opacity_motion(FADE)
         .child(text(skill.name.clone()).font(crate::theme::medium(13.0)).color(k.c.text_base).truncate().w(SKILL_NAME))
         .child(text(about).font(crate::theme::text(13.0)).color(k.c.text_muted).truncate().grow(1.0).min_w(0.0))
-        .child(row().gap(6.0).items_center().children(s.account.agents.iter().map(|agent| {
-            mark(&agent.id, AGENT_MARK, k).opacity(if skill.agents.contains(&agent.id) { 1.0 } else { UNLOADED }).label(if skill.agents.contains(&agent.id) {
-                format!("{} loads it", agent.name)
-            } else {
-                format!("{} does not load it", agent.name)
-            })
-        })))
-        .child(remove)
+        .child(row().gap(2.0).items_center().children(s.account.agents.iter().map(|agent| agent_slot(s, skill, &agent.id, &agent.name, k))))
+        .child(remove);
+    if !leaving {
+        line = line.hover_group().hover(k.c.hover);
+    }
+    line
+}
+
+/// An agent's mark, faint when it does not load the skill. Pressing a faint mark adds the skill to that agent from the skill's repo. A skill made by hand has no repo to add it from.
+fn agent_slot(s: &Comet, skill: &SkillListing, agent: &str, agent_name: &str, k: &Kit) -> El {
+    let job = s.settings.skill_job.as_ref();
+    let slot = row().key(format!("skill-agent-{agent}")).size(AGENT_SLOT, AGENT_SLOT).radius(5.0).center();
+    if matches!(job, Some(ClientMessage::SkillLink { name, agent: linked, .. }) if *name == skill.name && linked == agent) {
+        return slot.child(Spinner::new().size(SPINNER).color(k.c.icon_muted).build(k));
+    }
+    if skill.agents.iter().any(|a| a == agent) {
+        return slot.label(format!("{agent_name} loads it")).child(mark(agent, AGENT_MARK, k));
+    }
+    let Some(source) = skill.source.clone().filter(|_| job.is_none()) else {
+        return slot.label(format!("{agent_name} does not load it")).child(mark(agent, AGENT_MARK, k).opacity(UNLOADED));
+    };
+    let (name, linked) = (skill.name.clone(), agent.to_owned());
+    slot.role("button")
+        .label(format!("Add to {agent_name}"))
+        .help(format!("Add to {agent_name}"))
+        .hover(k.c.pressed)
+        .hover_group()
+        .on_press(move |s: &mut Comet| s.run_skill_job(ClientMessage::SkillLink { name: name.clone(), source: source.clone(), agent: linked.clone() }))
+        .child(mark(agent, AGENT_MARK, k).group_opacity(UNLOADED, 1.0))
 }
 
 fn plugins(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
@@ -1071,18 +1092,18 @@ mod tests {
     }
 
     #[test]
-    fn a_skill_group_folds_and_removing_it_sends_every_name_at_once() {
+    fn a_skill_job_runs_alone_and_ends_when_the_skills_come_back() {
         let mut s = comet();
-        s.toggle_skill_group("emilkowalski/skills");
-        assert!(s.settings.skills_folded.contains("emilkowalski/skills"));
-        s.toggle_skill_group("emilkowalski/skills");
-        assert!(s.settings.skills_folded.is_empty());
-
         s.settings.skill_confirm = Some("emilkowalski/skills".into());
-        s.remove_skills(vec!["animate".into(), "gestures".into()]);
+        s.run_skill_job(ClientMessage::SkillRemove { names: vec!["animate".into(), "gestures".into()] });
         assert_eq!(s.settings.skill_confirm, None);
-        assert_eq!(s.settings.skill_busy.as_deref(), Some("Removing 2 skills…"));
-        assert!(s.sent().iter().any(|m| *m == json!({ "type": "skill.remove", "names": ["animate", "gestures"] })));
+        s.run_skill_job(ClientMessage::SkillsUpdate { source: None });
+        let sent = s.sent();
+        assert!(sent.iter().any(|m| *m == json!({ "type": "skill.remove", "names": ["animate", "gestures"] })));
+        assert!(!sent.iter().any(|m| m["type"] == "skills.update"), "a second job waits for the first");
+
+        s.take_skills(Vec::new(), None);
+        assert!(s.settings.skill_job.is_none());
     }
 
     #[test]
