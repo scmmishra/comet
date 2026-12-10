@@ -5,7 +5,7 @@ use crate::shell::{CoreState, Comet};
 
 type Scene = (&'static str, fn(&mut Comet));
 
-pub const SCENES: &[Scene] = &[("thread", thread), ("models", models), ("models-other-agent", models_other_agent), ("models-missing-agent", models_missing_agent), ("models-new-tab", models_new_tab), ("start", start), ("worktree", worktree), ("review", review), ("terminal", terminal), ("composer-chips", composer_chips), ("palette", palette), ("plugin", plugin), ("panes", panes), ("settings", settings), ("settings-codex", settings_codex), ("settings-antigravity", settings_antigravity), ("settings-signing-in", settings_signing_in), ("models-signing-in", models_signing_in), ("settings-projects", settings_projects), ("settings-plugins", settings_plugins), ("settings-appearance", settings_appearance), ("settings-verdigris", settings_verdigris), ("settings-dracula", settings_dracula), ("extensions", extensions), ("extensions-skills", extensions_skills), ("stop-notice", stop_notice), ("branch-notice", branch_notice), ("branch-confirm", branch_confirm), ("markdown", markdown), ("file", file)];
+pub const SCENES: &[Scene] = &[("thread", thread), ("context-popover", context_popover), ("models", models), ("models-other-agent", models_other_agent), ("models-missing-agent", models_missing_agent), ("models-new-tab", models_new_tab), ("start", start), ("worktree", worktree), ("review", review), ("terminal", terminal), ("composer-chips", composer_chips), ("palette", palette), ("plugin", plugin), ("panes", panes), ("settings", settings), ("settings-codex", settings_codex), ("settings-antigravity", settings_antigravity), ("settings-signing-in", settings_signing_in), ("models-signing-in", models_signing_in), ("settings-projects", settings_projects), ("settings-plugins", settings_plugins), ("settings-appearance", settings_appearance), ("settings-verdigris", settings_verdigris), ("settings-dracula", settings_dracula), ("extensions", extensions), ("extensions-skills", extensions_skills), ("stop-notice", stop_notice), ("branch-notice", branch_notice), ("branch-confirm", branch_confirm), ("markdown", markdown), ("file", file)];
 
 fn file(s: &mut Comet) {
     let path = std::env::var("COMET_SCENE_FILE").expect("COMET_SCENE_FILE names the scene's file");
@@ -405,7 +405,24 @@ fn thread(s: &mut Comet) {
             { "type": "permission", "id": "p1", "requestId": "r1", "tool": "Bash", "kind": "command", "detail": "rm -rf dist && npm run build", "reason": "It deletes the build folder", "allowSession": true }
         ] },
         { "type": "session.event", "tabId": "tab", "event": { "kind": "status", "busy": true } },
-        { "type": "session.event", "tabId": "tab", "event": { "kind": "context", "reading": { "percent": 38.0, "tokens": 76_000.0, "maxTokens": 200_000.0 } } },
+        { "type": "session.event", "tabId": "tab", "event": { "kind": "context", "reading": {
+            "percent": 38.0,
+            "tokens": 76_000.0,
+            "maxTokens": 200_000.0,
+            "model": "claude-opus-4-6",
+            "categories": [
+                { "id": "system_prompt", "name": "System prompt", "tokens": 6_000.0, "kind": "used" },
+                { "id": "system_tools", "name": "System tools", "tokens": 4_000.0, "kind": "used" },
+                { "id": "mcp_tools", "name": "MCP tools", "tokens": 3_000.0, "kind": "used" },
+                { "id": "memory_files", "name": "Memory files", "tokens": 2_000.0, "kind": "used" },
+                { "id": "messages", "name": "Messages", "tokens": 61_000.0, "kind": "used" },
+                { "id": "autocompact_buffer", "name": "Autocompact buffer", "tokens": 33_000.0, "kind": "buffer" }
+            ],
+            "autoCompactThreshold": 167_000.0,
+            "autoCompactEnabled": true,
+            "last": { "inputTokens": 42_000.0, "cachedInputTokens": 34_000.0, "cacheWriteTokens": 2_000.0, "outputTokens": 1_350.0 },
+            "total": { "inputTokens": 148_000.0, "cachedInputTokens": 112_000.0, "outputTokens": 6_200.0, "costUsd": 0.48 }
+        } } },
         { "type": "usage", "usage": { "windows": [{ "id": "five_hour", "label": "Five hours", "percent": 42.0 }, { "id": "seven_day", "label": "Week", "percent": 12.0 }] } },
         { "type": "session.event", "tabId": "tab", "event": { "kind": "item", "item": { "type": "question", "id": "q1", "requestId": "rq", "questions": [
             { "header": "Tests", "question": "Which kind of test should I add?", "options": [{ "label": "Unit test", "description": "Fast, mocks the network" }, { "label": "End-to-end test" }], "multiSelect": false }
@@ -441,4 +458,11 @@ fn thread(s: &mut Comet) {
     s.threads.toggle("tab", "fold:u1");
     s.threads.toggle("tab", "group:th1");
     s.threads.toggle("tab", "t3");
+}
+
+fn context_popover(s: &mut Comet) {
+    thread(s);
+    let agents = serde_json::json!({ "type": "agents", "agents": [{ "id": "claude", "name": "Claude Code", "state": "ready", "features": ["mcp", "slash-commands"], "models": [] }] });
+    s.receive(Event::Message(serde_json::from_value(agents).expect("the agents decode"))).expect("agents need no folder");
+    s.meters.open_context("tab");
 }
