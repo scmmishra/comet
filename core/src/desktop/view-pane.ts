@@ -5,97 +5,70 @@ import { checkoutRoot } from "../engine/git/worktrees"
 import type { CometTool, ToolGroup } from "../engine/mcp/tool"
 
 const DEFAULT_SCOPE: ReviewScope = "git"
-const LISTED_CHANGES = 20
+const SCOPE_WORDS: Record<ReviewScope, string> = {
+  git: "uncommitted changes, as they are now", branch: "changes since this branch left the default branch",
+  thread: "changes this thread made, up to its last finished turn", turn: "changes of the last finished turn",
+}
+const INSTRUCTIONS =
+  "Comet shows a view pane beside this thread. Call `open_file` to show the user a file there, at a line, and `open_diff` to show them changes in Review.\n" +
+  "Use them when the user asks to see a file or a diff, or when the lines your answer is about are easier to read in place. Do not open every file you read. Each brings what it opens to the front of the view pane. Neither switches the user's tab."
 
 export interface ViewPaneHost {
-  project(): string
-  changes(scope: ReviewScope): Promise<readonly FileChange[]>
-  showFile(path: string, line: number | undefined): void
-  showReview(scope: ReviewScope, path: string | undefined): void
-}
-
-const INSTRUCTIONS = [
-  "Comet shows a view pane beside this thread. Call `open_file` to show the user a file there, at a line, and `open_diff` to show them changes in Review.",
-  "Use them when the user asks to see a file or a diff, or when the lines your answer is about are easier to read in place. Do not open every file you read. Each brings what it opens to the front of the view pane. Neither switches the user's tab.",
-].join("\n")
-
-const SCOPE_WORDS: Record<ReviewScope, string> = {
-  git: "uncommitted changes, as they are now",
-  branch: "changes since this branch left the default branch",
-  thread: "changes this thread made, up to its last finished turn",
-  turn: "changes of the last finished turn",
+  project(): string; changes(scope: ReviewScope): Promise<readonly FileChange[]>
+  showFile(path: string, line: number | undefined): void; showReview(scope: ReviewScope, path: string | undefined): void
 }
 
 const lineOf = (input: Record<string, unknown>) => (typeof input.line === "number" && Number.isInteger(input.line) && input.line > 0 ? input.line : undefined)
 
 export const OPEN_FILE: CometTool = {
-  name: "open_file",
-  autoApproved: true,
+  name: "open_file", autoApproved: true,
   description: "Opens a file in the view pane beside this thread, scrolled to `line` when given. A file already open there comes to the front.",
   inputSchema: {
-    type: "object",
-    properties: {
-      path: { type: "string", description: "The file's path, absolute or relative to the project's folder." },
-      line: { type: "integer", minimum: 1, description: "The line to show, counted from 1." },
-    },
-    required: ["path"],
-    additionalProperties: false,
+    type: "object", additionalProperties: false, required: ["path"],
+    properties: { path: { type: "string", description: "The file's path, absolute or relative to the project's folder." }, line: { type: "integer", minimum: 1, description: "The line to show, counted from 1." } },
   },
   summary: (input) => `${basename(String(input.path ?? ""))}${lineOf(input) ? `:${lineOf(input)}` : ""}`,
   label: (summary, done) => `${done ? "Opened" : "Opening"} ${summary}`,
 }
 
 export const OPEN_DIFF: CometTool = {
-  name: "open_diff",
-  autoApproved: true,
-  description: `Opens Review in the view pane beside this thread, on the changes over \`scope\`, scrolled to \`path\` when given. The scopes:\n${REVIEW_SCOPES.map((scope) => `- \`${scope}\`: ${SCOPE_WORDS[scope]}.`).join("\n")}`,
+  name: "open_diff", autoApproved: true,
+  description: `Opens Review in the view pane beside this thread, on the changes over \`scope\`, scrolled to \`path\` when given. The scopes:\n${REVIEW_SCOPES.map((s) => `- \`${s}\`: ${SCOPE_WORDS[s]}.`).join("\n")}`,
   inputSchema: {
-    type: "object",
+    type: "object", additionalProperties: false,
     properties: {
       path: { type: "string", description: "A changed file to scroll to: absolute, relative to the project's folder, or relative to the repo's root." },
       scope: { type: "string", enum: [...REVIEW_SCOPES], description: `The changes to show. Leave it out for \`${DEFAULT_SCOPE}\`.` },
     },
-    additionalProperties: false,
   },
   summary: (input) => (typeof input.path === "string" && input.path ? basename(input.path) : ""),
   label: (summary, done) => (summary ? `${done ? "Opened the diff of" : "Opening the diff of"} ${summary}` : done ? "Opened Review" : "Opening Review"),
 }
 
 export const viewPaneTools = (host: ViewPaneHost): ToolGroup => ({
-  instructions: INSTRUCTIONS,
-  tools: [OPEN_FILE, OPEN_DIFF],
+  instructions: INSTRUCTIONS, tools: [OPEN_FILE, OPEN_DIFF],
   call: async (name, input) => {
-    if (name === OPEN_FILE.name) return openFile(host, input)
-    return openDiff(host, input)
+    if (name === OPEN_FILE.name) {
+      const path = typeof input.path === "string" ? input.path.trim() : ""
+      if (!path) throw new Error("`path` names the file to open. It cannot be empty.")
+      const file = openableFile(host.project(), path)
+      if (!file) throw new Error(`No file is at ${path}.`)
+      host.showFile(file, lineOf(input))
+      return { text: "Opened in the view pane." }
+    }
+    const scope = input.scope === undefined ? DEFAULT_SCOPE : REVIEW_SCOPES.find((s) => s === input.scope)
+    if (!scope) throw new Error(`\`scope\` is one of: ${REVIEW_SCOPES.join(", ")}.`)
+    const changes = await host.changes(scope)
+    if (!changes.length) throw new Error(`There are no ${SCOPE_WORDS[scope]}.`)
+    const path = typeof input.path === "string" && input.path.trim() ? input.path.trim() : undefined
+    if (!path) { host.showReview(scope, undefined); return { text: "Opened Review in the view pane." } }
+    const project = host.project(), wanted = relative(checkoutRoot(project) ?? project, resolve(project, path))
+    const change = changes.find((f) => f.path === wanted) ?? changes.find((f) => f.path === path)
+    if (!change) {
+      const listed = changes.slice(0, 20).map((f) => f.path)
+      throw new Error(`${path} is not among the ${SCOPE_WORDS[scope]}. Those are, from the repo's root: ${listed.join(", ")}${changes.length > listed.length ? ", and more" : ""}.`)
+    }
+    host.showReview(scope, change.path)
+    return { text: "Opened Review in the view pane, at the file." }
   },
 })
-
-function openFile(host: ViewPaneHost, input: Record<string, unknown>) {
-  const path = typeof input.path === "string" ? input.path.trim() : ""
-  if (!path) throw new Error("`path` names the file to open. It cannot be empty.")
-  const file = openableFile(host.project(), path)
-  if (!file) throw new Error(`No file is at ${path}.`)
-  host.showFile(file, lineOf(input))
-  return { text: "Opened in the view pane." }
-}
-
-async function openDiff(host: ViewPaneHost, input: Record<string, unknown>) {
-  const scope = input.scope === undefined ? DEFAULT_SCOPE : REVIEW_SCOPES.find((found) => found === input.scope)
-  if (!scope) throw new Error(`\`scope\` is one of: ${REVIEW_SCOPES.join(", ")}.`)
-  const changes = await host.changes(scope)
-  if (!changes.length) throw new Error(`There are no ${SCOPE_WORDS[scope]}.`)
-  const path = typeof input.path === "string" && input.path.trim() ? input.path.trim() : undefined
-  if (!path) {
-    host.showReview(scope, undefined)
-    return { text: "Opened Review in the view pane." }
-  }
-  const project = host.project()
-  const wanted = relative(checkoutRoot(project) ?? project, resolve(project, path))
-  const change = changes.find((found) => found.path === wanted) ?? changes.find((found) => found.path === path)
-  if (!change) {
-    const listed = changes.slice(0, LISTED_CHANGES).map((found) => found.path)
-    throw new Error(`${path} is not among the ${SCOPE_WORDS[scope]}. Those are, from the repo's root: ${listed.join(", ")}${changes.length > listed.length ? ", and more" : ""}.`)
-  }
-  host.showReview(scope, change.path)
-  return { text: "Opened Review in the view pane, at the file." }
-}
