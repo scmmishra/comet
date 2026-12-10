@@ -158,6 +158,8 @@ export interface Driver {
   readonly name: string
   readonly features: readonly AgentFeature[]
   readonly movesThreads?: boolean
+  /** True when `threads.list(dir)` already returns threads across all worktrees of the repo, avoiding redundant per-worktree scans. */
+  readonly listsRepoThreads?: boolean
   readonly drawsVisuals?: boolean
   /** Whether sessions restore files natively via `session.restoreFiles` instead of Comet's Git checkpoints. */
   readonly nativeRestoreFiles?: boolean

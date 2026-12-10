@@ -70,8 +70,13 @@ impl Images {
 
     /// An image file, decoding off the main thread on first use. None before the cache is set up.
     pub fn file(&self, path: &std::path::Path) -> Option<Image> {
+        if let Some(cached) = self.files.borrow().get(path) {
+            return Some(cached.clone());
+        }
         let cache = self.cache.as_ref()?;
-        Some(self.files.borrow_mut().entry(path.to_owned()).or_insert_with(|| cache.file(path, FILE_POINTS, FILE_SCALE)).clone())
+        let image = cache.file(path, FILE_POINTS, FILE_SCALE);
+        self.files.borrow_mut().insert(path.to_owned(), image.clone());
+        Some(image)
     }
 
     /// An image file at its own size, such as one open in the panel, decoding off the main thread. It is
@@ -201,8 +206,14 @@ impl Pictures {
     }
 
     /// Takes the pictures of a message the composer sends, so it shows them at once.
+    /// Bounded so decoded handles from older echoed turns do not accumulate indefinitely.
     pub fn sent(&mut self, attached: &[Attached]) {
+        const MAX_SENT_KEPT: usize = 16;
         self.sent.extend(attached.iter().filter_map(|a| a.picture.get().cloned()));
+        if self.sent.len() > MAX_SENT_KEPT {
+            let drop_count = self.sent.len() - MAX_SENT_KEPT;
+            self.sent.drain(..drop_count);
+        }
     }
 }
 

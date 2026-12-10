@@ -6,8 +6,10 @@ export type TaskRequest = Extract<ThreadItem, { readonly type: "permission" | "q
 
 /** What the code that runs a task hears of it while it runs. */
 export interface TaskWatch {
-  /** The task's thread items, as they are now, each time they change. The task's own prompt is left out. */
-  readonly items?: (items: readonly ThreadItem[]) => void
+  /** Called when one of the task's thread items is added or updated. The task's own prompt is left out. */
+  readonly item?: (item: ThreadItem) => void
+  /** Called when items are removed from the task's thread. */
+  readonly removeItems?: (ids: readonly string[]) => void
   /** A request of the task's agent, when it asks and when it is answered. Its answer goes to `session`, the task's. */
   readonly request: (item: TaskRequest, session: DriverSession) => void
 }
@@ -65,7 +67,6 @@ export function startTask(agent: Pick<Driver, "open">, dir: string, run: Pick<Dr
     if (!owed) return finish()
     void owed.then(() => session.busy || finish())
   }
-  const showItems = () => watch.items?.([...items.values()])
   const emit = (event: ThreadEvent) => {
     if (ended) return
     if (event.kind === "status") {
@@ -80,13 +81,14 @@ export function startTask(agent: Pick<Driver, "open">, dir: string, run: Pick<Dr
     }
     if (event.kind === "items.remove") {
       event.ids.forEach((id) => items.delete(id))
-      return showItems()
+      watch.removeItems?.(event.ids)
+      return
     }
     if (event.kind !== "item") return
     if (event.item.type === "permission" || event.item.type === "question") return watch.request(event.item, session)
     if (event.item.type === "user") return
     items.set(event.item.id, event.item)
-    showItems()
+    watch.item?.(event.item)
     if (event.item.type !== "error") return
     failed = true
     // An error between turns, such as the agent's process exiting while its subagents ran, has no turn to end.

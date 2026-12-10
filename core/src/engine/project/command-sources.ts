@@ -69,6 +69,7 @@ function miseTasks(dir: string): Promise<Found[]> {
     const child = spawn(shell!, args, { cwd: dir, stdio: ["ignore", "pipe", "ignore"] })
     let output = ""
     const timer = setTimeout(() => child.kill("SIGKILL"), MISE_TIMEOUT_MS)
+    timer.unref()
     const done = (found: Found[]) => {
       clearTimeout(timer)
       resolve(found)

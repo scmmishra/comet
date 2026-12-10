@@ -41,7 +41,7 @@ export class TerminalOutput {
   private sendGathered() {
     this.stopWaiting = undefined
     if (!this.gathered.length) return
-    const data = this.gathered.length === 1 ? this.gathered[0]! : new Uint8Array(Buffer.concat(this.gathered))
+    const data = this.gathered.length === 1 ? this.gathered[0]! : Buffer.concat(this.gathered)
     this.gathered = []
     this.stopWaiting = this.after(GATHER_MS, () => this.sendGathered())
     this.send(data)

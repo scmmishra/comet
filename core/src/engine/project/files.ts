@@ -1,5 +1,6 @@
 import type { FileView } from "@comet/protocol"
-import { closeSync, openSync, readSync, statSync } from "node:fs"
+import { statSync } from "node:fs"
+import { open, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { extname, join, resolve, sep } from "node:path"
 import { spawn } from "../../platform/environment"
@@ -73,23 +74,28 @@ function withoutProjectFolders(dir: string, path: string): string | undefined {
 }
 
 /**
- * Reads a file for the panel. A path with no file, or with a folder, is missing. An image is not read,
- * because the app draws it from its path. A file with a NUL byte near its start is binary and shows no
- * text, as Git decides. A large file shows its first megabyte, cut on a line. One that has no line to cut on
- * is cut on a character.
+ * Reads a file for the panel asynchronously so 1 MB reads never block the event loop. A path with no file,
+ * or with a folder, is missing. An image is not read, because the app draws it from its path. A file with
+ * a NUL byte near its start is binary and shows no text, as Git decides. A large file shows its first
+ * megabyte, cut on a line. One that has no line to cut on is cut on a character.
  */
-export function readForView(dir: string, path: string): FileView {
-  const file = openableFile(dir, path)
-  if (!file) return { path: namedPath(dir, path), missing: true }
+export async function readForView(dir: string, path: string): Promise<FileView> {
+  const file = namedPath(dir, path)
+  const info = await stat(file).catch(() => undefined)
+  if (!info?.isFile()) return { path: file, missing: true }
   if (IMAGE_EXTENSIONS.has(extname(file).toLowerCase())) return { path: file, image: true }
-  const size = statSync(file).size
+  const size = info.size
   const bytes = Buffer.alloc(Math.min(size, MAX_VIEW_BYTES))
-  const handle = openSync(file, "r")
+  const handle = await open(file, "r")
   try {
-    readSync(handle, bytes, 0, bytes.length, 0)
+    await handle.read(bytes, 0, bytes.length, 0)
   } finally {
-    closeSync(handle)
+    await handle.close()
   }
+  return formatFileView(file, size, bytes)
+}
+
+function formatFileView(file: string, size: number, bytes: Buffer): FileView {
   if (bytes.subarray(0, SNIFF_BYTES).includes(0)) return { path: file, binary: true }
   const text = bytes.toString("utf8")
   if (size <= MAX_VIEW_BYTES) return { path: file, text }

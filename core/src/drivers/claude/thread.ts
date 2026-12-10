@@ -164,6 +164,7 @@ export class ThreadMapper {
       case "result": {
         this.lastReply = undefined
         this.retrying = false
+        this.madeBy.clear()
         const failure = turnFailure(message, this.signedOut)
         this.signedOut = false
         return [...(failure ? [item(errorItem(new Error(failure)))] : []), item({ type: "result", id: message.uuid, durationMs: message.duration_ms, isError: message.is_error, ...(message.subtype === "success" && message.structured_output !== undefined ? { output: message.structured_output } : {}) })]

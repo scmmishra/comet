@@ -4,7 +4,7 @@ use crate::account::Account;
 use crate::composer::{self, Drafts};
 use crate::core::{Core, Event};
 use crate::format;
-use crate::protocol::{ClientMessage, CoreMessage, TabInfo, ThemeChoice, ThreadRow};
+use crate::protocol::{ClientMessage, CoreMessage, TabInfo, ThemeChoice};
 use crate::theme;
 use crate::thread_view;
 use crate::threads::Threads;
@@ -259,22 +259,33 @@ impl Comet {
     fn apply_batch(&mut self, messages: Vec<CoreMessage>, mut tx: Option<&mut Tx>) -> (bool, Result<(), NeedsFolder>) {
         let mut changed = false;
         let mut needs_folder = Ok(());
-        let mut saw_non_terminal = false;
+        let mut saw_settle_work = false;
         let mut saw_settings = false;
         let mut saw_files = false;
         for message in messages {
-            let is_terminal = matches!(message, CoreMessage::TerminalBytes { .. });
+            let is_streaming_only = matches!(
+                &message,
+                CoreMessage::TerminalBytes { .. }
+                    | CoreMessage::SessionRowsPatch { .. }
+                    | CoreMessage::SessionEvent {
+                        event: crate::protocol::ThreadEvent::TextDelta { .. }
+                            | crate::protocol::ThreadEvent::ThoughtDelta { .. }
+                            | crate::protocol::ThreadEvent::Context { .. },
+                        ..
+                    }
+            );
             saw_settings |= matches!(message, CoreMessage::Settings { .. });
             saw_files |= matches!(message, CoreMessage::FilesFound { .. });
-            saw_non_terminal |= !is_terminal;
+            saw_settle_work |= !is_streaming_only;
             let (msg_changed, res) = self.apply_message(message, tx.as_deref_mut());
             changed |= msg_changed;
             if res.is_err() {
                 needs_folder = res;
             }
         }
-        // A message about a tab that just closed may still come, and makes it a thread again. Run once per batch.
-        if saw_non_terminal {
+        // A message about a tab that just closed may still come, and makes it a thread again. Run once per batch,
+        // skipping pure streaming delta batches that cannot change tabs, panel selection, or review state.
+        if saw_settle_work {
             self.keep_threads();
             self.settle();
         }
@@ -285,7 +296,7 @@ impl Comet {
             if saw_files {
                 self.pick_waiting_file(tx);
             }
-            if saw_non_terminal {
+            if saw_settle_work {
                 self.reveal_review_file(tx);
             }
             // Rune does nothing when the families or the scheme have not changed.
@@ -391,16 +402,23 @@ impl Comet {
             }
             CoreMessage::Mcp { project, agent, servers } => self.projects.read_mcp(project, agent, servers),
             CoreMessage::FilesFound { project, query, paths, req_id } => self.found_files_req(project, query, paths, req_id),
-            CoreMessage::Review { tab_id, scope, rev, unchanged, files, req_id } => self.take_review_req(tab_id, scope, rev, unchanged, files, req_id),
+            CoreMessage::Review { tab_id, scope, rev, unchanged, files, req_id } => {
+                let is_active = self.workspace.active.as_deref() == Some(tab_id.as_str());
+                let updated = self.take_review_req(tab_id, scope, rev, unchanged, files, req_id);
+                changed = is_active && updated;
+            }
             CoreMessage::TerminalBytes { id, data } => match tx {
                 Some(tx) => changed = self.take_output_bytes(&id, &data, tx),
                 None => self.terminal_output_bytes(&id, &data),
             },
             CoreMessage::TerminalExit { id, code, killed } => self.terminal_exit(&id, code, killed),
-            CoreMessage::File { project, path, file, req_id } => self.take_file_req(project, path, file, req_id),
+            CoreMessage::File { project, path, file, req_id } => {
+                changed = self.take_file_req(project, path, file, req_id);
+            }
             CoreMessage::FileFound { project, path, file, req_id } => self.file_found_req(&project, &path, &file, req_id.as_deref()),
             CoreMessage::PluginOps { plugin, ops, reset } => self.take_plugin_ops(&plugin, &ops, reset),
             CoreMessage::Layout { tab_id, layout } => {
+                changed = self.workspace.active.as_deref() == Some(tab_id.as_str());
                 self.plugins.layouts.insert(tab_id, layout);
             }
             CoreMessage::PanelShow { tab_id, id } => self.panel_shown(&tab_id, &id),
@@ -419,7 +437,7 @@ impl Comet {
             }
             CoreMessage::Notice { message } => self.toasts.show(message, false),
             CoreMessage::Plugins { plugins } => self.take_plugins(plugins),
-            CoreMessage::Other => {}
+            CoreMessage::Other => changed = false,
         }
         (changed, result)
     }
@@ -440,8 +458,8 @@ impl Comet {
         thread.is_some_and(|t| {
             !t.background.is_empty()
                 || t.stopping.is_some()
+                || t.has_working_row()
                 || t.subagents.iter().any(|x| x.status == "running")
-                || t.rows.iter().any(|r| matches!(r, ThreadRow::Working { .. }))
         })
     }
 

@@ -135,6 +135,8 @@ pub struct FileDiff {
     pub hunks: Vec<Hunk>,
     old_text: Option<Rc<Source>>,
     new_text: Option<Rc<Source>>,
+    /// Cached `(additions, deletions)` counts computed lazily on first read.
+    counts: std::cell::Cell<Option<(usize, usize)>>,
 }
 
 /// A whole text, split into lines.
@@ -192,6 +194,7 @@ impl FileDiff {
             hunks: Vec::new(),
             old_text: None,
             new_text: None,
+            counts: std::cell::Cell::new(None),
         }
     }
 
@@ -241,14 +244,32 @@ impl FileDiff {
         self.new_path.as_deref().or(self.old_path.as_deref()).unwrap_or("")
     }
 
+    fn line_counts(&self) -> (usize, usize) {
+        if let Some(cached) = self.counts.get() {
+            return cached;
+        }
+        let (mut adds, mut dels) = (0usize, 0usize);
+        for h in &self.hunks {
+            for l in &h.lines {
+                match l.kind {
+                    LineKind::Added => adds += 1,
+                    LineKind::Removed => dels += 1,
+                    LineKind::Context => {}
+                }
+            }
+        }
+        self.counts.set(Some((adds, dels)));
+        (adds, dels)
+    }
+
     /// Lines added.
     pub fn additions(&self) -> usize {
-        self.hunks.iter().flat_map(|h| &h.lines).filter(|l| l.kind == LineKind::Added).count()
+        self.line_counts().0
     }
 
     /// Lines removed.
     pub fn deletions(&self) -> usize {
-        self.hunks.iter().flat_map(|h| &h.lines).filter(|l| l.kind == LineKind::Removed).count()
+        self.line_counts().1
     }
 
     /// The highlighter language for the path, as Desktop names it from the file name

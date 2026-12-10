@@ -19,7 +19,13 @@ export class DeltaCoalescer {
   constructor(
     private readonly emit: (tabId: string, event: ThreadEvent) => void,
     private readonly windowMs = 12,
+    private readonly isFocused?: (tabId: string) => boolean,
+    private readonly backgroundWindowMs = 250,
   ) {}
+
+  private intervalFor(tabId: string): number {
+    return !this.isFocused || this.isFocused(tabId) ? this.windowMs : this.backgroundWindowMs
+  }
 
   push(tabId: string, event: ThreadEvent) {
     if (event.kind !== "text.delta" && event.kind !== "thought.delta") {
@@ -32,8 +38,9 @@ export class DeltaCoalescer {
       slot = { lastSentAt: 0 }
       this.tabs.set(tabId, slot)
     }
+    const interval = this.intervalFor(tabId)
     const now = Date.now()
-    if (!slot.timer && !slot.pending && now - slot.lastSentAt >= this.windowMs) {
+    if (!slot.timer && !slot.pending && now - slot.lastSentAt >= interval) {
       slot.lastSentAt = now
       this.emit(tabId, event)
       return
@@ -43,7 +50,7 @@ export class DeltaCoalescer {
     }
     slot.pending = slot.pending ? mergeDelta(slot.pending, event) : event
     if (!slot.timer) {
-      const wait = Math.max(0, this.windowMs - (now - slot.lastSentAt))
+      const wait = Math.max(0, interval - (now - slot.lastSentAt))
       slot.timer = setTimeout(() => {
         slot.timer = undefined
         this.flush(tabId)

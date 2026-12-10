@@ -394,7 +394,8 @@ test("migrates a v1 comet.db schema to v2 preserving threads, items, checkpoints
   v1.close()
 
   const store = openStore(dbPath)
-  expect(store.db.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value).toBe("2")
+  expect(store.db.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value).toBe("3")
+  expect(store.db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'blob_refs'").get()).toBeNull()
   const meta = store.getThreadById(v1Id)
   expect(meta).toMatchObject({
     id: v1Id,
@@ -474,4 +475,30 @@ test("supports first-class immutable threadId lifecycle, bindNativeSession, crea
   store.moveQueue("tab:a", "key:/repo\nconv-1", true)
   expect(store.getQueue("tab:a")).toEqual({ messages: [], held: false })
   expect(store.getQueue("key:/repo\nconv-1")).toEqual({ messages: [{ id: "q1", text: "Wait", images: [PNG] }], held: true })
+})
+
+test("sweepBlobs derives live references from items and queues without blob_refs", async () => {
+  const store = openStore()
+  const itemImg: ImageAttachment = { mediaType: "image/png", data: Buffer.from([137, 80, 78, 71, 1, 1, 1, 1]).toString("base64") }
+  const queueImg: ImageAttachment = { mediaType: "image/png", data: Buffer.from([137, 80, 78, 71, 2, 2, 2, 2]).toString("base64") }
+  const orphanImg: ImageAttachment = { mediaType: "image/png", data: Buffer.from([137, 80, 78, 71, 3, 3, 3, 3]).toString("base64") }
+
+  const id = store.createThread({ project: "/repo", driver: "codex" })
+  store.upsertItemById(id, { type: "user", id: "u1", text: "with image", images: [itemImg] })
+  store.setQueue("tab:1", [{ id: "q1", text: "queued", images: [queueImg] }], false)
+  store.moveQueue("tab:1", "tab:2", true)
+  const [itemRef, queueRef, orphanRef] = store.blobs.externalize([itemImg, queueImg, orphanImg])
+
+  const old = new Date(Date.now() - 2 * 60 * 60_000)
+  for (const ref of [itemRef!, queueRef!, orphanRef!]) utimesSync(join(blobsDir(), ref.id), old, old)
+
+  expect(await store.sweepBlobs(60 * 60_000)).toBe(1)
+  expect(existsSync(join(blobsDir(), itemRef!.id))).toBe(true)
+  expect(existsSync(join(blobsDir(), queueRef!.id))).toBe(true)
+  expect(existsSync(join(blobsDir(), orphanRef!.id))).toBe(false)
+
+  // Removing the queued item frees its blob too.
+  expect(store.removeQueueItem("tab:2", "q1")).toBe("empty")
+  expect(await store.sweepBlobs(60 * 60_000)).toBe(1)
+  expect(existsSync(join(blobsDir(), queueRef!.id))).toBe(false)
 })

@@ -8,11 +8,13 @@ use crate::protocol::{ClientMessage, DrawnView, TabLayout, UiOp};
 use crate::shell::Comet;
 use crate::theme;
 use crate::icons;
-use rune::{El, ScrollSpec, TextEdit, col, el, icon, row, text, text_input};
+use rune::{El, ScrollSpec, TextEdit, col, el, icon, memo, row, text, text_input};
 use rune_theme_opencode::icons as ic;
 use rune_kit::{ButtonVariant, Kit};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::OnceLock;
 
 /// The node a view is drawn into, and the node type of a text. Neither is a primitive.
 const ROOT_NODE: &str = "root";
@@ -166,9 +168,15 @@ struct SectionHeading {
     note: Option<String>,
 }
 
-/// What a diff node is made from: its patch, or its sections, each with a patch of its own.
-fn diff_source(props: &Map<String, Value>) -> Value {
-    serde_json::json!([props.get("patch"), props.get("sections")])
+/// Whether a diff node's patch and sections match `source` without cloning the JSON values.
+fn diff_source_matches(source: &Value, props: &Map<String, Value>) -> bool {
+    let Some(pair) = source.as_array() else { return false };
+    let eq = |slot: Option<&Value>, prop: Option<&Value>| match (slot, prop) {
+        (None | Some(Value::Null), None) => true,
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    };
+    eq(pair.first(), props.get("patch")) && eq(pair.get(1), props.get("sections"))
 }
 
 impl Plugins {
@@ -233,7 +241,7 @@ impl Comet {
             .into_iter()
             .flatten()
             .filter(|(_, n)| n.kind == DIFF_NODE)
-            .filter(|(id, n)| self.plugins.diffs.get(&(plugin.to_owned(), **id)).is_none_or(|had| had.source != diff_source(&n.props)))
+            .filter(|(id, n)| self.plugins.diffs.get(&(plugin.to_owned(), **id)).is_none_or(|had| !diff_source_matches(&had.source, &n.props)))
             .map(|(id, n)| (*id, n.props.clone()))
             .collect();
         for (id, props) in changed {
@@ -244,7 +252,7 @@ impl Comet {
 
     /// Parses a diff node's patch, or each of its sections' patches, into the files a diff view draws.
     fn plugin_diff(&self, props: &Map<String, Value>) -> PluginDiff {
-        let source = diff_source(props);
+        let source = serde_json::json!([props.get("patch"), props.get("sections")]);
         let Some(sections) = props.get("sections").and_then(Value::as_array) else {
             return PluginDiff { source, sections: Vec::new(), state: self.panel.diff_state(parse(prop(props, "patch").unwrap_or(""))) };
         };
@@ -390,12 +398,20 @@ fn node_view(s: &Comet, plugin: &str, id: u64, project: &str, frame: Frame, k: &
         }
         "textinput" => input_view(s, plugin, id, props, k),
         DIFF_NODE => diff_view(s, plugin, id, k),
-        "messages" => messages_view(props, k),
+        "messages" => messages_view(s, plugin, id, props, k),
         "markdown" => {
             // The node keeps the pictures it shows, and lets them go when it leaves.
             let kept = s.plugins.pictures.borrow_mut().entry((plugin.to_owned(), id)).or_default().clone();
-            let markdown = crate::reply::outside(prop(props, "text").unwrap_or("")).images(s.images.file_loader(kept));
-            col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(markdown.style(theme::markdown(k, s.account.text_size())).build(k))
+            let text_str = prop(props, "text").unwrap_or("");
+            let text_size = s.account.text_size();
+            let landed = kept.borrow().values().filter(|img| img.is_ready()).count();
+            let mut h = DefaultHasher::new();
+            (text_str, theme::look_key(k, s.account.color_theme(), text_size), landed).hash(&mut h);
+            let built = memo(format!("plugin-md-{plugin}-{id}"), h.finish(), || {
+                let markdown = crate::reply::outside(text_str).images(s.images.file_loader(kept));
+                markdown.style(theme::markdown(k, text_size)).build(k)
+            });
+            col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(built)
         }
         other => text(format!("{other} is not a Comet element.")).font(crate::theme::text(13.0)).color(k.c.text_faint),
     }
@@ -468,7 +484,8 @@ fn item_view(s: &Comet, props: &Map<String, Value>, plugin: String, frame: Frame
 
 /// The catalog icon a plugin names, if the catalog has it. `protocol/src/icon-names.ts` lists the names a plugin may use.
 fn catalog_icon(name: &str) -> Option<&'static rune::Icon> {
-    ic::ALL.iter().copied().find(|found| found.name == name)
+    static BY_NAME: OnceLock<HashMap<&'static str, &'static rune::Icon>> = OnceLock::new();
+    BY_NAME.get_or_init(|| ic::ALL.iter().copied().map(|icon| (icon.name, icon)).collect()).get(name).copied()
 }
 
 /// A plugin's text field.
@@ -536,12 +553,14 @@ fn section_heading(heading: &SectionHeading, k: &Kit) -> El {
 }
 
 /// A conversation, oldest first, kept scrolled to its end.
-fn messages_view(props: &Map<String, Value>, k: &Kit) -> El {
-    let items = props.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
-    let rows = items.iter().map(|m| {
+fn messages_view(s: &Comet, plugin: &str, id: u64, props: &Map<String, Value>, k: &Kit) -> El {
+    let items = props.get("items").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+    let now = format::now_ms();
+    let look = theme::look_key(k, s.account.color_theme(), 13.0);
+    let rows = items.iter().enumerate().map(|(index, m)| {
         let get = |name: &str| m.get(name).and_then(Value::as_str);
-        let at = m.get("at").and_then(Value::as_f64).map(|at| format!(" · {}", format::message_time(at, format::now_ms()))).unwrap_or_default();
-        let words = get("text").unwrap_or("").to_owned();
+        let at = m.get("at").and_then(Value::as_f64).map(|at| format!(" · {}", format::message_time(at, now))).unwrap_or_default();
+        let words = get("text").unwrap_or("");
         if get("kind") == Some("activity") {
             return row().w_full().justify_center().child(text(format!("{words}{at}")).font(crate::theme::text(12.0)).color(k.c.text_faint));
         }
@@ -557,7 +576,12 @@ fn messages_view(props: &Map<String, Value>, k: &Kit) -> El {
         };
         let column = col().w_full().gap(4.0);
         let column = if incoming { column.items_start() } else { column.items_end() };
-        let bubble = el().shrink().min_w(0.0).radius(10.0).fill(fill).px(12.0).py(8.0).child(crate::reply::outside(&words).style(theme::markdown(k, 13.0)).build(k).shrink().min_w(0.0));
+        let mut h = DefaultHasher::new();
+        (words, look).hash(&mut h);
+        let body = memo(format!("plugin-msg-{plugin}-{id}-{index}"), h.finish(), || {
+            crate::reply::outside(words).style(theme::markdown(k, 13.0)).build(k).shrink().min_w(0.0)
+        });
+        let bubble = el().shrink().min_w(0.0).radius(10.0).fill(fill).px(12.0).py(8.0).child(body);
         // `max-w-[90%]`: a spacer keeps a tenth of the row, so the bubble wraps within the rest of the panel.
         let room = el().w_frac(0.1);
         let line = if incoming { row().w_full().child(bubble).child(room) } else { row().w_full().justify_end().child(room).child(bubble) };

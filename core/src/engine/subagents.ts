@@ -7,6 +7,7 @@ interface TrackedSubagent {
   subagent: Subagent
   readonly items: Map<string, ThreadItem>
   readonly tools: Set<string>
+  itemsDirty: boolean
 }
 
 export interface OpenSubagent {
@@ -33,7 +34,13 @@ export class SubagentTracker {
   }
 
   get(id: string): Subagent | undefined {
-    return this.tracked.get(id)?.subagent
+    const entry = this.tracked.get(id)
+    if (!entry) return undefined
+    if (entry.itemsDirty) {
+      entry.subagent = { ...entry.subagent, items: [...entry.items.values()] }
+      entry.itemsDirty = false
+    }
+    return entry.subagent
   }
 
   get running(): boolean {
@@ -60,7 +67,7 @@ export class SubagentTracker {
       toolUses: 0,
       items: [],
     }
-    this.tracked.set(id, { subagent, items: new Map(), tools: new Set() })
+    this.tracked.set(id, { subagent, items: new Map(), tools: new Set(), itemsDirty: false })
     this.emit({ kind: "subagent.meta", subagent: toMeta(subagent) })
     return subagent
   }
@@ -93,39 +100,9 @@ export class SubagentTracker {
       if (countTools && item.type === "tool") entry.tools.add(item.id)
     }
     const toolUses = countTools ? entry.tools.size : undefined
-    entry.subagent = {
-      ...entry.subagent,
-      items: [...entry.items.values()],
-      ...(toolUses !== undefined ? { toolUses } : {}),
-    }
+    entry.itemsDirty = true
+    if (toolUses !== undefined) entry.subagent = { ...entry.subagent, toolUses }
     this.emit({ kind: "subagent.items", id, items: [...items], ...(toolUses !== undefined ? { toolUses } : {}) })
-    return true
-  }
-
-  /** Replaces a subagent's snapshot items, emitting removals and reference-changed items incrementally. */
-  syncItems(id: string, items: readonly ThreadItem[]): boolean {
-    const entry = this.tracked.get(id)
-    if (!entry) return false
-    const nextIds = new Set(items.map((item) => item.id))
-    const removed = [...entry.items.keys()].filter((itemId) => !nextIds.has(itemId))
-    if (removed.length) {
-      for (const itemId of removed) {
-        entry.items.delete(itemId)
-        entry.tools.delete(itemId)
-      }
-      this.emit({ kind: "subagent.items.remove", id, ids: removed })
-    }
-    const changed = items.filter((item) => entry.items.get(item.id) !== item)
-    entry.items.clear()
-    entry.tools.clear()
-    for (const item of items) {
-      entry.items.set(item.id, item)
-      if (item.type === "tool") entry.tools.add(item.id)
-    }
-    const toolUses = entry.tools.size
-    if (!removed.length && !changed.length) return false
-    entry.subagent = { ...entry.subagent, items: [...items], toolUses }
-    if (changed.length) this.emit({ kind: "subagent.items", id, items: changed, toolUses })
     return true
   }
 
@@ -135,10 +112,13 @@ export class SubagentTracker {
     if (!entry || !ids.length) return false
     const removed: string[] = []
     for (const itemId of ids) {
-      if (entry.items.delete(itemId)) removed.push(itemId)
+      if (entry.items.delete(itemId)) {
+        entry.tools.delete(itemId)
+        removed.push(itemId)
+      }
     }
     if (!removed.length) return false
-    entry.subagent = { ...entry.subagent, items: [...entry.items.values()] }
+    entry.itemsDirty = true
     this.emit({ kind: "subagent.items.remove", id, ids: removed })
     return true
   }

@@ -25,17 +25,28 @@ const MAX_ICON_BYTES = 1024 * 1024
  * come first. A file listed but deleted, or too large to be an icon, is left out.
  */
 export async function findIconFiles(dir: string): Promise<string[]> {
-  return (await projectFiles(dir))
-    .filter((path) => ICON_NAME.test(basename(path)))
-    .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
-    // Only what the core will serve, so the picker never shows a broken image.
-    .filter((path) => iconFile(dir, path))
-    .slice(0, MAX_FILES)
+  const candidates: { readonly path: string; readonly rank: number }[] = []
+  for (const path of await projectFiles(dir)) {
+    if (!IMAGE_TYPES[extname(path).toLowerCase()]) continue
+    const name = basename(path)
+    if (!ICON_NAME.test(name)) continue
+    candidates.push({ path, rank: rank(path, name) })
+  }
+  candidates.sort((a, b) => a.rank - b.rank || a.path.localeCompare(b.path))
+  const found: string[] = []
+  // Stop stat-ing as soon as MAX_FILES valid serveable icons are found.
+  for (const { path } of candidates) {
+    if (iconFile(dir, path)) {
+      found.push(path)
+      if (found.length >= MAX_FILES) break
+    }
+  }
+  return found
 }
 
 /** Lower comes first: favicons and logos before other marks, then shallower paths. */
-function rank(path: string) {
-  const name = basename(path).toLowerCase()
+function rank(path: string, base = basename(path)) {
+  const name = base.toLowerCase()
   const kind = name.startsWith("favicon") ? 0 : name.includes("logo") ? 1 : 2
   return kind * 100 + path.split("/").length
 }

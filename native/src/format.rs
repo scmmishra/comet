@@ -48,20 +48,44 @@ pub fn ago(time_ms: f64, now_ms: f64) -> String {
     month_day(time_ms)
 }
 
-/// A message's time, as T3 Code shows it: "15:54" today, "yesterday at 15:54", then a date.
-pub fn message_time(at_ms: f64, now_ms: f64) -> String {
+/// Parsed display bucket for `message_time`, shared between formatting and allocation-free memo keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MessageTime {
+    Today { hour: u8, minute: u8 },
+    Yesterday { hour: u8, minute: u8 },
+    ThisYear { month: u8, day: u8, hour: u8, minute: u8 },
+    OtherYear { year: i64, month: u8, day: u8, hour: u8, minute: u8 },
+}
+
+/// Allocation-free cache key for `message_time(at_ms, now_ms)`: `message_time` formats this value directly.
+pub fn message_time_key(at_ms: f64, now_ms: f64) -> MessageTime {
     let offset = local_offset_s();
-    let local = |ms: f64| (ms / 1000.0) as i64 + offset;
-    let (at, now) = (local(at_ms), local(now_ms));
-    let time = format!("{:02}:{:02}", at.rem_euclid(86_400) / 3600, at.rem_euclid(3600) / 60);
+    let at = (at_ms / 1000.0) as i64 + offset;
+    let now = (now_ms / 1000.0) as i64 + offset;
+    let hour = (at.rem_euclid(86_400) / 3600) as u8;
+    let minute = (at.rem_euclid(3600) / 60) as u8;
     match now.div_euclid(86_400) - at.div_euclid(86_400) {
-        days if days <= 0 => time,
-        1 => format!("yesterday at {time}"),
+        days if days <= 0 => MessageTime::Today { hour, minute },
+        1 => MessageTime::Yesterday { hour, minute },
         _ => {
             let ((year, month, day), (this_year, ..)) = (civil_date(at), civil_date(now));
-            let month = MONTHS[(month - 1) as usize];
-            if year == this_year { format!("{day} {month} {time}") } else { format!("{day} {month} {year} {time}") }
+            let (month, day) = (month as u8, day as u8);
+            if year == this_year {
+                MessageTime::ThisYear { month, day, hour, minute }
+            } else {
+                MessageTime::OtherYear { year, month, day, hour, minute }
+            }
         }
+    }
+}
+
+/// A message's time, as T3 Code shows it: "15:54" today, "yesterday at 15:54", then a date.
+pub fn message_time(at_ms: f64, now_ms: f64) -> String {
+    match message_time_key(at_ms, now_ms) {
+        MessageTime::Today { hour, minute } => format!("{hour:02}:{minute:02}"),
+        MessageTime::Yesterday { hour, minute } => format!("yesterday at {hour:02}:{minute:02}"),
+        MessageTime::ThisYear { month, day, hour, minute } => format!("{day} {} {hour:02}:{minute:02}", MONTHS[(month - 1) as usize]),
+        MessageTime::OtherYear { year, month, day, hour, minute } => format!("{day} {} {year} {hour:02}:{minute:02}", MONTHS[(month - 1) as usize]),
     }
 }
 
@@ -73,15 +97,26 @@ fn month_day(time_ms: f64) -> String {
     format!("{} {day}", MONTHS[(month - 1) as usize])
 }
 
-/// The system's offset from UTC, in seconds.
+/// The system's offset from UTC, in seconds (cached for 60s to avoid per-row `localtime_r` syscalls).
 fn local_offset_s() -> i64 {
+    use std::cell::Cell;
+    thread_local! {
+        static CACHED: Cell<(i64, i64)> = const { Cell::new((i64::MIN, 0)) };
+    }
+    // SAFETY: `libc::time` with null pointer only reads the current epoch second.
+    let now = unsafe { libc::time(std::ptr::null_mut()) };
+    let (checked, offset) = CACHED.get();
+    if now.saturating_sub(checked) < 60 && checked != i64::MIN {
+        return offset;
+    }
     // SAFETY: localtime_r writes into the struct it is given, and reads the time it is given.
-    unsafe {
-        let now = libc::time(std::ptr::null_mut());
+    let gmtoff = unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&now, &mut tm);
         tm.tm_gmtoff
-    }
+    };
+    CACHED.set((now, gmtoff));
+    gmtoff
 }
 
 /// Year, month and day of a count of seconds since the epoch, by Howard Hinnant's civil-from-days.
@@ -162,10 +197,16 @@ pub fn project_name(project: &str) -> &str {
     project.trim_end_matches('/').rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(project)
 }
 
+/// Cached `HOME` directory path so `short_path` avoids locking the process environment on every frame.
+pub fn home_dir() -> Option<&'static str> {
+    static HOME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| std::env::var("HOME").ok().filter(|h| !h.is_empty())).as_deref()
+}
+
 /// A path with the home folder written as ~.
 pub fn short_path(path: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && path.starts_with(&home) => format!("~{}", &path[home.len()..]),
+    match home_dir() {
+        Some(home) if path.starts_with(home) => format!("~{}", &path[home.len()..]),
         _ => path.to_owned(),
     }
 }
@@ -253,7 +294,11 @@ mod tests {
         let noon = 1_700_000_000_000.0 - (1_700_000_000 + local_offset_s()).rem_euclid(86_400) as f64 * 1000.0 + 12.0 * 3_600_000.0;
         assert_eq!(message_time(noon, noon + 60_000.0), "12:00");
         assert_eq!(message_time(noon, noon + 86_400_000.0), "yesterday at 12:00");
-        let (_, _, day) = civil_date((noon / 1000.0) as i64 + local_offset_s());
+        let (year, _, day) = civil_date((noon / 1000.0) as i64 + local_offset_s());
         assert_eq!(message_time(noon, noon + 3.0 * 86_400_000.0), format!("{day} Nov 12:00"));
+        assert_eq!(message_time(noon, noon + 400.0 * 86_400_000.0), format!("{day} Nov {year} 12:00"));
+        assert_eq!(message_time_key(noon, noon + 10_000.0), message_time_key(noon, noon + 60_000.0));
+        assert_ne!(message_time_key(noon, noon + 60_000.0), message_time_key(noon, noon + 86_400_000.0));
+        assert_ne!(message_time_key(noon, noon + 3.0 * 86_400_000.0), message_time_key(noon, noon + 400.0 * 86_400_000.0));
     }
 }

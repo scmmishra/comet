@@ -15,18 +15,16 @@ export class Queue {
   }
 
   held(tabId: string): boolean {
-    return this.loopStore.getQueue(tabQueueOwner(tabId)).held
+    return this.loopStore.isQueueHeld(tabQueueOwner(tabId))
   }
 
   has(tabId: string, id: string): boolean {
-    return this.get(tabId).some((message) => message.id === id)
+    return this.loopStore.hasQueueItem(tabQueueOwner(tabId), id)
   }
 
   /** Whether a message still waits in a tab, or in the queue the tab closed with. */
   keeps(tabId: string, id: string): boolean {
-    const open = this.get(tabId)
-    const closed = this.loopStore.getQueue(closedQueueOwner(tabId)).messages
-    return [...open, ...closed].some((message) => message.id === id)
+    return this.loopStore.hasQueueItem(tabQueueOwner(tabId), id) || this.loopStore.hasQueueItem(closedQueueOwner(tabId), id)
   }
 
   add(tabId: string, text: string, images: readonly ImageAttachment[], newWorktree: boolean) {
@@ -42,10 +40,9 @@ export class Queue {
 
   /** A tab is in the worktree made for its thread, so what waits there goes out in it. */
   worktreeMade(tabId: string) {
-    this.set(
-      tabId,
-      this.get(tabId).map(({ newWorktree: _, ...message }) => message),
-    )
+    if (!this.store.findTab(tabId)) return
+    // Clearing `newWorktree` changes only internal persistence; the wire `queue` payload strips it.
+    this.loopStore.clearQueueWorktreeFlag(tabQueueOwner(tabId))
   }
 
   /** Puts messages back that a turn ended without, before those that wait. */
@@ -64,26 +61,26 @@ export class Queue {
   }
 
   remove(tabId: string, id: string) {
-    this.set(
-      tabId,
-      this.get(tabId).filter((message) => message.id !== id),
-    )
+    if (!this.store.findTab(tabId)) return
+    const result = this.loopStore.removeQueueItem(tabQueueOwner(tabId), id)
+    if (result === "empty") this.store.broadcastQueue(tabId, { messages: [], held: false })
+    else if (result === "updated") this.store.broadcastQueue(tabId)
   }
 
   hold(tabId: string) {
-    const messages = this.get(tabId)
-    if (messages.length) this.set(tabId, messages, true)
+    if (!this.store.findTab(tabId)) return
+    if (this.loopStore.setQueueHeld(tabQueueOwner(tabId), true)) this.store.broadcastQueue(tabId)
   }
 
   release(tabId: string) {
-    this.set(tabId, this.get(tabId), false)
+    if (!this.store.findTab(tabId)) return
+    if (this.loopStore.setQueueHeld(tabQueueOwner(tabId), false)) this.store.broadcastQueue(tabId)
   }
 
   /** Clears a tab's queue (e.g., when switching from an unkeyed tab thread to a plugin key after returning messages). */
   clear(tabId: string, broadcast = true) {
-    const before = this.loopStore.getQueue(tabQueueOwner(tabId))
-    this.loopStore.deleteQueue(tabQueueOwner(tabId))
-    if (broadcast && (before.messages.length || before.held)) this.store.broadcastQueue(tabId)
+    const had = this.loopStore.deleteQueue(tabQueueOwner(tabId))
+    if (broadcast && had) this.store.broadcastQueue(tabId, { messages: [], held: false })
   }
 
   /** Moves a closing tab's queue into its closed-tab slot (held). */
@@ -123,7 +120,7 @@ export class Queue {
     const queueHeld = held && queue.length > 0
     if (queue.length) this.loopStore.setQueue(owner, queue, queueHeld)
     else this.loopStore.deleteQueue(owner)
-    this.store.broadcastQueue(tabId)
+    this.store.broadcastQueue(tabId, { messages: queue, held: queueHeld })
   }
 }
 

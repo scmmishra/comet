@@ -6,6 +6,7 @@ use crate::protocol::{ThreadItem, ThreadRow};
 use crate::shell::Comet;
 use rune::{El, Key, KeyEvent, TextEdit, Tx};
 use rune_kit::Kit;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
@@ -17,13 +18,21 @@ pub const CURRENT: &str = "find-current";
 /// How far the bar is from the thread's top.
 const INSET: f32 = 8.0;
 
+/// Cached search matches for one item id: `(item_revision, match_ranges)`.
+type ItemMatchCache = HashMap<String, (u64, Vec<Vec<Range<usize>>>)>;
+
 /// The bar, over the thread of `tab`.
 pub struct ThreadFind {
     tab: String,
     edit: TextEdit,
     matches: Vec<Found>,
+    /// Match indices in `matches` grouped by item id for O(1) mark lookup & hashing.
+    by_item: HashMap<String, Vec<usize>>,
+    /// Per-item cached search results keyed by item id -> (item_revision, matches) for `cached_query`.
+    item_cache: ItemMatchCache,
+    cached_query: String,
     current: Option<usize>,
-    /// The threads' revision the matches were found in.
+    /// The target thread's revision the matches were found in.
     of: u64,
 }
 
@@ -47,14 +56,34 @@ fn item_matches(item: &ThreadItem, query: &str) -> Vec<Vec<Range<usize>>> {
     }
 }
 
-/// Every match of `query` in the thread of `tab`, in thread order.
-fn search(s: &Comet, tab: &str, query: &str) -> Vec<Found> {
-    let Some(thread) = s.threads.get(tab).filter(|_| !query.is_empty()) else { return Vec::new() };
+/// Every match of `query` in the thread of `tab`, in thread order, reusing cached results for unchanged items.
+fn search(
+    s: &Comet,
+    tab: &str,
+    query: &str,
+    cache: &mut ItemMatchCache,
+) -> (Vec<Found>, HashMap<String, Vec<usize>>) {
+    let Some(thread) = s.threads.get(tab).filter(|_| !query.is_empty()) else {
+        cache.clear();
+        return (Vec::new(), HashMap::new());
+    };
     let mut found = Vec::new();
+    let mut by_item: HashMap<String, Vec<usize>> = HashMap::new();
     let mut add = |id: &str, row: &str, fold: Option<&str>| {
         let Some(item) = thread.item(id) else { return };
-        for ranges in item_matches(item, query) {
-            found.push(Found { item: id.to_owned(), row: row.to_owned(), fold: fold.map(str::to_owned), ranges });
+        let rev = thread.revision(id);
+        let ranges_list = match cache.get(id) {
+            Some((cached_rev, cached)) if *cached_rev == rev => cached,
+            _ => {
+                let computed = item_matches(item, query);
+                cache.insert(id.to_owned(), (rev, computed));
+                &cache[id].1
+            }
+        };
+        for ranges in ranges_list {
+            let idx = found.len();
+            by_item.entry(id.to_owned()).or_default().push(idx);
+            found.push(Found { item: id.to_owned(), row: row.to_owned(), fold: fold.map(str::to_owned), ranges: ranges.clone() });
         }
     };
     for row in &thread.rows {
@@ -70,7 +99,7 @@ fn search(s: &Comet, tab: &str, query: &str) -> Vec<Found> {
             ThreadRow::Group { .. } | ThreadRow::Working { .. } => {}
         }
     }
-    found
+    (found, by_item)
 }
 
 impl Comet {
@@ -82,7 +111,16 @@ impl Comet {
     pub fn open_thread_find(&mut self, tx: &mut Tx) {
         let Some(tab) = self.workspace.active.clone().filter(|tab| self.threads.shown(tab)) else { return };
         if self.thread_find(&tab).is_none() {
-            self.threads.find = Some(ThreadFind { tab, edit: TextEdit::new(""), matches: Vec::new(), current: None, of: 0 });
+            self.threads.find = Some(ThreadFind {
+                tab,
+                edit: TextEdit::new(""),
+                matches: Vec::new(),
+                by_item: HashMap::new(),
+                item_cache: HashMap::new(),
+                cached_query: String::new(),
+                current: None,
+                of: 0,
+            });
         }
         tx.focus(FIELD, false);
         tx.select_all_text(FIELD);
@@ -119,17 +157,22 @@ impl Comet {
 
     /// Finds the matches again in the thread as it is, and keeps the current one where it can.
     fn refind(&mut self) {
-        let Some(find) = &self.threads.find else { return };
+        let Some(find) = &mut self.threads.find else { return };
         let (tab, query) = (find.tab.clone(), find.edit.text.clone());
-        let matches = search(self, &tab, &query);
-        let of = self.threads.changes();
+        let mut cache = if find.cached_query == query { std::mem::take(&mut find.item_cache) } else { HashMap::new() };
+        let of = self.threads.get(&tab).map_or(0, |t| t.version());
+        let (matches, by_item) = search(self, &tab, &query, &mut cache);
         let Some(find) = &mut self.threads.find else { return };
         let was = find.current.and_then(|at| find.matches.get(at)).map(|m| (m.item.clone(), m.ranges.clone()));
         find.current = match was {
             Some(was) => matches.iter().position(|m| (&m.item, &m.ranges) == (&was.0, &was.1)).or(find.current.filter(|&at| at < matches.len())),
             None => None,
         };
-        (find.matches, find.of) = (matches, of);
+        find.matches = matches;
+        find.by_item = by_item;
+        find.item_cache = cache;
+        find.cached_query = query;
+        find.of = of;
     }
 
     /// Opens the turn that folds the current match, and scrolls the match to the middle of the thread.
@@ -143,9 +186,12 @@ impl Comet {
         tx.scroll_center(format!("{}/{CURRENT}", crate::thread_view::row_key(&tab, &row)));
     }
 
-    /// Finds the matches again once the thread changed, such as while a reply streams. True when it did.
+    /// Finds the matches again once the target thread changed, such as while a reply streams. True when it did.
     pub fn thread_find_on(&mut self) -> bool {
-        let moved = self.threads.find.as_ref().is_some_and(|find| find.of != self.threads.changes());
+        let moved = self.threads.find.as_ref().is_some_and(|find| {
+            let rev = self.threads.get(&find.tab).map_or(0, |t| t.version());
+            find.of != rev
+        });
         if moved {
             self.refind();
         }
@@ -165,12 +211,25 @@ impl Comet {
 /// The marks of the matches in item `id` of `tab`'s thread, each with whether it is the current one.
 pub fn marks(s: &Comet, tab: &str, id: &str) -> Vec<(Vec<Range<usize>>, bool)> {
     let Some(find) = s.thread_find(tab) else { return Vec::new() };
-    find.matches.iter().enumerate().filter(|(_, m)| m.item == id).map(|(at, m)| (m.ranges.clone(), find.current == Some(at))).collect()
+    let Some(indices) = find.by_item.get(id) else { return Vec::new() };
+    indices.iter().map(|&at| (find.matches[at].ranges.clone(), find.current == Some(at))).collect()
 }
 
-/// Hashes what the marks of item `id` show, so its row draws again when they change.
+/// Hashes what the marks of item `id` show, without allocating, so its row draws again only when they change.
 pub fn hash_marks(s: &Comet, tab: &str, id: &str, h: &mut impl Hasher) {
-    marks(s, tab, id).hash(h);
+    let Some(find) = s.thread_find(tab) else {
+        0usize.hash(h);
+        return;
+    };
+    let Some(indices) = find.by_item.get(id) else {
+        0usize.hash(h);
+        return;
+    };
+    indices.len().hash(h);
+    for &at in indices {
+        find.matches[at].ranges.hash(h);
+        (find.current == Some(at)).hash(h);
+    }
 }
 
 /// The bar, while it is open over the thread of `tab`.

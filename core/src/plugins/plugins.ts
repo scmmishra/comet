@@ -159,10 +159,12 @@ export class Plugins {
    */
   async setups(active: string): Promise<ProjectSetup[]> {
     const projects = [active, ...pluginProjects().filter((project) => project !== active && isProjectFolder(project))]
+    const offers = await Promise.all(projects.map((project) => this.offers(project)))
     const seen = new Set<string>()
     const found: ProjectSetup[] = []
-    for (const project of projects) {
-      for (const { id, title } of (await this.offers(project)).setups) {
+    for (let i = 0; i < projects.length; i++) {
+      const project = projects[i]!
+      for (const { id, title } of offers[i]!.setups) {
         if (seen.has(id)) continue
         seen.add(id)
         found.push({ project, id, title })

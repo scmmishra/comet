@@ -1,7 +1,9 @@
 import type { ChangedFile, FileChange } from "@comet/protocol"
-import { accessSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync } from "node:fs"
+import { accessSync, constants, existsSync, mkdirSync } from "node:fs"
+import { copyFile, mkdtemp, rm, stat, utimes } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, isAbsolute, join } from "node:path"
+import { abortError, InFlight } from "../../platform/abort"
 import { instanceName } from "../../platform/data-files"
 import { git, GitError } from "./git"
 
@@ -64,7 +66,7 @@ interface Snapshot {
 /** The project's folder as it is now, or undefined outside a Git repo. It throws when Git fails in a repo. */
 export async function snapshot(dir: string, signal?: AbortSignal): Promise<Snapshot | undefined> {
   const index = await userIndex(dir, signal)
-  return index === undefined ? undefined : takeSnapshot(dir, index, signal)
+  return index === undefined ? undefined : takeSnapshot(dir, index, { signal })
 }
 
 /** The user's index as Git names it from `dir`. Undefined outside a working tree. An aborted read throws, so it never reads as no repo. */
@@ -79,16 +81,24 @@ async function userIndex(dir: string, signal?: AbortSignal): Promise<string | un
   return inWorkTree === "true" && index ? index : undefined
 }
 
+/** Coalesces simultaneous read-only snapshots of the same repo index while allowing fresh checkpoint captures. */
+const inflightSnapshots = new InFlight<Snapshot>()
+
 /** The project's folder as it is now. `index` is the user's. It throws with Git's message when Git fails. */
-function takeSnapshot(dir: string, index: string, signal?: AbortSignal): Promise<Snapshot> {
-  return withIndexCopy(
-    dir,
-    index,
-    async (env) => {
-      const skipped = await addAll(dir, env, signal)
-      return { tree: (await git(dir, ["write-tree"], { env, signal })).trim(), skipped }
-    },
-    signal,
+function takeSnapshot(dir: string, index: string, options?: { readonly signal?: AbortSignal; readonly fresh?: boolean }): Promise<Snapshot> {
+  return inflightSnapshots.run(
+    `${dir}\0${index}`,
+    (workSignal) =>
+      withIndexCopy(
+        dir,
+        index,
+        async (env) => {
+          const skipped = await addAll(dir, env, workSignal)
+          return { tree: (await git(dir, ["write-tree"], { env, signal: workSignal })).trim(), skipped }
+        },
+        workSignal,
+      ),
+    { signal: options?.signal, fresh: options?.fresh, label: "snapshot" },
   )
 }
 
@@ -97,7 +107,7 @@ function takeSnapshot(dir: string, index: string, signal?: AbortSignal): Promise
  * from `dir`. In the copy, no bit hides a file's edits.
  */
 async function withIndexCopy<T>(dir: string, original: string, work: (env: Record<string, string>) => Promise<T>, signal?: AbortSignal): Promise<T> {
-  const scratch = mkdtempSync(join(tmpdir(), "comet-index-"))
+  const scratch = await mkdtemp(join(tmpdir(), "comet-index-"))
   const index = join(scratch, "index")
   const env = { GIT_INDEX_FILE: index }
   try {
@@ -106,21 +116,24 @@ async function withIndexCopy<T>(dir: string, original: string, work: (env: Recor
     let copied = false
     try {
       const source = isAbsolute(original) ? original : join(dir, original)
-      copyFileSync(source, index)
+      await copyFile(source, index)
       // Git trusts a file's cached stat when the file is older than the index. A copy is newer than its
       // source, so a same-size edit made in the second the user's index was written would look unchanged.
       // Dating the copy a second before its source makes Git check those files, after T3 Code.
-      const { mtimeMs } = statSync(source)
-      utimesSync(index, new Date(mtimeMs - 1000), new Date(mtimeMs - 1000))
+      const { mtimeMs } = await stat(source)
+      const backdated = new Date(mtimeMs - 1000)
+      await utimes(index, backdated, backdated)
       copied = true
     } catch {
       await git(dir, ["read-tree", "--empty"], { env, signal })
     }
+    if (signal?.aborted) throw abortError("snapshot")
     // A copy that keeps its bits still snapshots every other file, so a failure here is not a reason to start empty.
     if (copied) await unhide(dir, env, signal).catch(() => undefined)
+    if (signal?.aborted) throw abortError("snapshot")
     return await work(env)
   } finally {
-    rmSync(scratch, { recursive: true, force: true })
+    await rm(scratch, { recursive: true, force: true }).catch(() => undefined)
   }
 }
 
@@ -180,12 +193,21 @@ function readable(folder: string): boolean {
 async function unhide(dir: string, env: Record<string, string>, signal?: AbortSignal) {
   const assumed: string[] = []
   const skipped: string[] = []
-  // `ls-files -v` tags an assume-unchanged file with a lowercase letter, and a skip-worktree file with S.
-  for (const entry of (await git(dir, ["ls-files", "-v", "-z"], { env, signal })).split("\0")) {
-    const [tag = "", path] = [entry.slice(0, 1), entry.slice(2)]
-    if (!path) continue
-    if (tag !== tag.toUpperCase()) assumed.push(path)
-    if (tag.toUpperCase() === "S" && existsSync(join(dir, path))) skipped.push(path)
+  // `ls-files -v` tags normal tracked files with 'H' (72), assume-unchanged with lowercase (97-122), and skip-worktree with 'S'/'s' (83/115).
+  const out = await git(dir, ["ls-files", "-v", "-z"], { env, signal })
+  let start = 0
+  while (start < out.length) {
+    let end = out.indexOf("\0", start)
+    if (end < 0) end = out.length
+    if (end - start > 2) {
+      const code = out.charCodeAt(start)
+      if (code !== 72) {
+        const path = out.slice(start + 2, end)
+        if (code >= 97 && code <= 122) assumed.push(path)
+        if ((code === 83 || code === 115) && existsSync(join(dir, path))) skipped.push(path)
+      }
+    }
+    start = end + 1
   }
   // Each call locks the index, so they run one after the other.
   for (const [flag, paths] of [["--no-assume-unchanged", assumed], ["--no-skip-worktree", skipped]] as const) {
@@ -241,7 +263,8 @@ async function createCheckpointCommit(dir: string, title: string): Promise<strin
     git(dir, ["rev-parse", "--verify", "--quiet", "HEAD"]).then((out) => out.trim(), () => ""),
   ])
   if (index === undefined) return undefined
-  const { tree, skipped } = await takeSnapshot(dir, index)
+  // Checkpoints and pre-restore backups must capture edits written up to this call, never an earlier in-flight snapshot.
+  const { tree, skipped } = await takeSnapshot(dir, index, { fresh: true })
   const message = skipped.length ? `${title}\n\n${JSON.stringify(skipped)}` : title
   return (await git(dir, ["commit-tree", tree, ...(head ? ["-p", head] : []), "-F", "-"], { env: CHECKPOINT_AUTHOR, input: message })).trim()
 }
@@ -370,15 +393,31 @@ export function captureWithin(dir: string, ms: number): Promise<string | undefin
  * them. A project that is not in a repo, or no longer exists, is skipped.
  */
 export async function releaseCheckpoints(threads: readonly { readonly project: string; readonly commits: readonly string[] }[]): Promise<void> {
-  const repos = new Map<string, { readonly dir: string; readonly keep: Set<string> }>()
+  if (!threads.length) return
+  const byProject = new Map<string, Set<string>>()
   for (const { project, commits } of threads) {
-    const repo = (await git(project, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).catch(() => "")).trim()
+    let keep = byProject.get(project)
+    if (!keep) {
+      keep = new Set<string>()
+      byProject.set(project, keep)
+    }
+    for (const commit of commits) keep.add(commit)
+  }
+  const resolved = await Promise.all(
+    [...byProject.entries()].map(async ([project, commits]) => ({
+      project,
+      commits,
+      repo: (await git(project, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).catch(() => "")).trim(),
+    })),
+  )
+  const repos = new Map<string, { readonly dir: string; readonly keep: Set<string> }>()
+  for (const { project, commits, repo } of resolved) {
     if (!repo) continue
     const found = repos.get(repo) ?? { dir: project, keep: new Set<string>() }
     for (const commit of commits) found.keep.add(commit)
     repos.set(repo, found)
   }
-  for (const { dir, keep } of repos.values()) await keepCheckpoints(dir, keep).catch(() => undefined)
+  await Promise.all([...repos.values()].map(({ dir, keep }) => keepCheckpoints(dir, keep).catch(() => undefined)))
 }
 
 /** Removes the refs of this Comet's checkpoints in a repo that `keep` does not name, so Git may prune them. */

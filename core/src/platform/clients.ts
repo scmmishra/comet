@@ -86,12 +86,31 @@ function write(socket: Socket, data: string | Uint8Array): boolean {
 }
 
 /**
+ * True when `value` contains any string with a lone UTF-16 surrogate.
+ * In Bun/JSC, `isWellFormed()` is O(1) for 8-bit (ASCII/Latin-1) strings, so checking the object graph
+ * when serialized JSON happens to contain a literal `\ud` avoids a redundant `JSON.stringify` pass.
+ */
+function hasLoneSurrogate(value: unknown): boolean {
+  if (typeof value === "string") return !value.isWellFormed()
+  if (!value || typeof value !== "object") return false
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) if (hasLoneSurrogate(value[i])) return true
+    return false
+  }
+  for (const key of Object.keys(value)) {
+    if (!key.isWellFormed() || hasLoneSurrogate((value as Record<string, unknown>)[key])) return true
+  }
+  return false
+}
+
+/**
  * A message as JSON the client can read. The client rejects JSON that holds half of a surrogate pair, and drops the
  * whole message. Comet cuts its own text whole, but an agent can send text with half of one, so such text gets a
- * replacement character. JSON.stringify writes half a pair as an escape such as `\ud83d`, so only a message with
- * one is written again.
+ * replacement character. JSON.stringify writes half a pair as `\ud800`..`\udfff`, so we only re-encode when the
+ * serialized string contains `\ud` AND the payload actually contains a non-well-formed UTF-16 string.
  */
 export function wireJson(message: unknown): string {
   const data = JSON.stringify(message)
-  return data.includes("\\ud") ? JSON.stringify(message, (_, value) => (typeof value === "string" ? value.toWellFormed() : value)) : data
+  if (!data.includes("\\ud") || !hasLoneSurrogate(message)) return data
+  return JSON.stringify(message, (_, value) => (typeof value === "string" && !value.isWellFormed() ? value.toWellFormed() : value))
 }

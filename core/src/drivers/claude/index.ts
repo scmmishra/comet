@@ -23,6 +23,7 @@ export function claudeAgent(host: DriverHost, options: { readonly probe?: typeof
     features: ["steer", "rewind", "restore-files", "fork", "rename", "delete", "compact-idle", "mcp", "slash-commands", "structured-output"],
     // Claude Code finds a thread's transcript from any worktree of its repo. Its EnterWorktree tool also moves a thread.
     movesThreads: true,
+    listsRepoThreads: true,
     drawsVisuals: true,
     nativeRestoreFiles: true,
     threads: claudeThreads(host.presenter),

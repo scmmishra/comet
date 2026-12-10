@@ -1,6 +1,7 @@
-import { query, type Options, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
+import type { Options, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 import { existsSync } from "node:fs"
 import { claudeCodePath } from "./executable"
+import { claudeSdk } from "./sdk"
 
 const PROBE_TIMEOUT_MS = 20_000
 /** An administrator's MCP servers. Claude Code refuses --strict-mcp-config while this file exists, as T3 Code found. */
@@ -25,6 +26,7 @@ export async function probe<T>(dir: string, read: (running: Query) => Promise<T>
   const timer = setTimeout(() => abort.abort(), PROBE_TIMEOUT_MS)
   let running: Query | undefined
   try {
+    const [{ query }, executable] = await Promise.all([claudeSdk(), claudeCodePath()])
     running = query({
       prompt: (async function* (): AsyncGenerator<SDKUserMessage> {
         await new Promise((resolve) => abort.signal.addEventListener("abort", resolve))
@@ -33,7 +35,7 @@ export async function probe<T>(dir: string, read: (running: Query) => Promise<T>
       // `resume` loads a thread to read about it. Without persistSession, nothing is written to it.
       options: {
         // The probe asks the same Claude Code the sessions run.
-        pathToClaudeCodeExecutable: await claudeCodePath(),
+        pathToClaudeCodeExecutable: executable,
         cwd: dir,
         abortController: abort,
         persistSession: false,

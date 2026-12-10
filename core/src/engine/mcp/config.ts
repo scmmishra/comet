@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { cometHome, writeJsonFile } from "../../platform/data-files"
+import { cometHome, deepFreeze, fileStamp, writeJsonFile } from "../../platform/data-files"
 import { SERVER_NAME } from "./server"
 
 /** A stdio-launched external MCP server configured in Comet. */
@@ -83,12 +83,26 @@ export const projectMcpConfigPath = (dir: string) => join(dir, ".comet", "mcp.js
 /** Claude Code's repo MCP configuration (`<project>/.mcp.json`), read-only to Comet. */
 export const repoMcpConfigPath = (dir: string) => join(dir, ".mcp.json")
 
+let cachedMcpConfig: { readonly path: string; readonly stamp: string; readonly value: McpConfigFile } | undefined
+const cachedProjectServers = new Map<string, { readonly stamp: string; readonly value: Readonly<Record<string, McpServerEntry>> }>()
+
 /** Reads the repo's read-only MCP servers. `<dir>/.comet/mcp.json` overrides `<dir>/.mcp.json` by server name. */
-function loadProjectFileServers(dir: string): Record<string, McpServerEntry> {
-  return {
-    ...sanitizeServerMap(readJsonObject(repoMcpConfigPath(dir))?.mcpServers, { allowDisabled: true }),
-    ...sanitizeServerMap(readJsonObject(projectMcpConfigPath(dir))?.mcpServers),
+function loadProjectFileServers(dir: string): Readonly<Record<string, McpServerEntry>> {
+  const repoPath = repoMcpConfigPath(dir)
+  const projPath = projectMcpConfigPath(dir)
+  const stamp = `${fileStamp(repoPath)}|${fileStamp(projPath)}`
+  const cached = cachedProjectServers.get(dir)
+  if (cached && cached.stamp === stamp) return cached.value
+  const value = deepFreeze({
+    ...sanitizeServerMap(readJsonObject(repoPath)?.mcpServers, { allowDisabled: true }),
+    ...sanitizeServerMap(readJsonObject(projPath)?.mcpServers),
+  })
+  if (cachedProjectServers.size >= 32) {
+    const oldest = cachedProjectServers.keys().next().value
+    if (oldest !== undefined) cachedProjectServers.delete(oldest)
   }
+  cachedProjectServers.set(dir, { stamp, value })
+  return value
 }
 
 /** Reads `~/.comet/mcp.json`. Returns `undefined` when absent, and throws `McpConfigError` when it is not a JSON object. */
@@ -107,17 +121,26 @@ function readStrictMcpConfigFile(): Record<string, unknown> | undefined {
 
 /** Reads `~/.comet/mcp.json`. Returns `{}` when absent, and throws `McpConfigError` when it is malformed. */
 export function loadMcpConfig(): McpConfigFile {
-  const parsed = readStrictMcpConfigFile()
-  if (!parsed) return {}
   const path = mcpConfigPath()
+  const stamp = fileStamp(path)
+  if (cachedMcpConfig && cachedMcpConfig.path === path && cachedMcpConfig.stamp === stamp) {
+    return cachedMcpConfig.value
+  }
+  const parsed = readStrictMcpConfigFile()
+  if (!parsed) {
+    cachedMcpConfig = { path, stamp, value: deepFreeze({}) }
+    return cachedMcpConfig.value
+  }
   if (parsed.mcpServers !== undefined && !isRecord(parsed.mcpServers)) throw new McpConfigError(`${path}: "mcpServers" must be a JSON object.`)
   if (parsed.projects !== undefined && !isRecord(parsed.projects)) throw new McpConfigError(`${path}: "projects" must be a JSON object.`)
   const mcpServers = sanitizeServerMap(parsed.mcpServers, { strictPath: path })
   const projects = sanitizeProjects(parsed.projects, path)
-  return {
+  const value: McpConfigFile = deepFreeze({
     ...(Object.keys(mcpServers).length ? { mcpServers } : {}),
     ...(Object.keys(projects).length ? { projects } : {}),
-  }
+  })
+  cachedMcpConfig = { path, stamp, value }
+  return value
 }
 
 /** Resolves all configured external MCP servers visible in `dir` with effective enablement and scope. */

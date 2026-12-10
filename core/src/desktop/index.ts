@@ -35,6 +35,7 @@ export function openDesktop(hooks: DesktopHooks) {
     terminals,
     handlers: { ...tabs.handlers, ...sessions.handlers, ...threads.handlers, ...turns.handlers, ...terminals.handlers },
     stop() {
+      turns.stop()
       tabs.close()
       sessions.closeAll()
       terminals.closeAll()

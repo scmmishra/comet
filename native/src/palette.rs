@@ -484,9 +484,12 @@ impl Comet {
 
     /// Arrows move, Enter picks, and Escape or Backspace in an empty field leaves a nested list before it closes.
     fn palette_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        let count = self.matches().len();
         match event.key {
-            Key::Down | Key::Up if count > 0 => {
+            Key::Down | Key::Up => {
+                let count = self.matches().len();
+                if count == 0 {
+                    return false;
+                }
                 self.palette.active = if event.key == Key::Down { (self.palette.active + 1) % count } else { (self.palette.active + count - 1) % count };
                 // The list scrolls to keep the highlighted row in sight.
                 tx.scroll_into_view_in("palette", format!("palette-{}", self.palette.active));

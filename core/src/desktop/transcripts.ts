@@ -5,7 +5,7 @@ import { errorMessage } from "../platform/errors"
 import type { Send } from "../platform/handlers"
 import { unwrapUserItem } from "../engine/prompt-wrappers"
 import { refAgent, refSession, type Handoff } from "./state"
-import { publicSessionId, type Store } from "./store"
+import { publicSessionId, rowToTabThread, type Store } from "./store"
 import type { Turns } from "./turns"
 
 /** Reads each tab's thread back from `LoopStore` (importing once from its driver on first miss), as the tab shows it. */
@@ -20,7 +20,8 @@ export class Transcripts {
 
   /** Reads one thread's transcript from `LoopStore` by `threadId`, importing once from its driver if not yet mirrored. */
   async readThread(threadId: string, agentId: AgentId, project: string, nativeSessionId?: string): Promise<ThreadItem[]> {
-    if (this.loopStore.hasItemsById(threadId)) return this.loopStore.getItemsById(threadId)
+    const mirrored = this.loopStore.getItemsById(threadId)
+    if (mirrored.length) return mirrored
     if (!nativeSessionId) return []
     const items = await this.agents.get(agentId).threads.history(project, nativeSessionId)
     if (items.length) this.loopStore.importItemsById(threadId, items)
@@ -71,11 +72,9 @@ export class Transcripts {
   async read(tabId: string): Promise<ThreadItem[]> {
     const tab = this.store.tab(tabId)
     const row = this.store.threadRow(tabId)
-    const thread = this.store.thread(tabId)
-    const { sessionId, rewind, handoff } = thread
+    const { sessionId, rewind, handoff, agent = tab.agent } = rowToTabThread(row)
     if (!sessionId && !handoff) return []
     try {
-      const agent = this.store.agentOf(tabId)
       const rawOwn =
         sessionId && row
           ? kept(await this.readThread(row.id, agent, tab.project, row.nativeSessionId), rewind)

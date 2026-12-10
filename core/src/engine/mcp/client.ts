@@ -85,7 +85,7 @@ export async function connectStdioMcp(config: StdioServerConfig, cwd: string, op
   }
 
   try {
-    const { tools, resources } = await handshake(request, (method, params) => rpc.notify(method, params), options.signal, connectTimeout)
+    const { tools, resources } = await handshake(request, (method, params) => rpc.notify(method, params), options.signal, connectTimeout, false)
     ready = true
     return {
       tools,
@@ -167,7 +167,7 @@ export async function connectHttpMcp(config: HttpServerConfig, options: ClientOp
   }
 
   try {
-    const { tools, resources } = await handshake(request, notify, options.signal, connectTimeout)
+    const { tools, resources } = await handshake(request, notify, options.signal, connectTimeout, true)
     return {
       tools,
       resources,
@@ -200,9 +200,17 @@ async function handshake(
   notify: (method: string, params?: unknown) => Promise<void> | void,
   signal: AbortSignal | undefined,
   timeoutMs: number,
+  parallel: boolean,
 ) {
   await request("initialize", { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: "comet", version: "1" } }, signal, timeoutMs)
   await notify("notifications/initialized")
+  if (parallel) {
+    const [tools, resources] = await Promise.all([
+      listPaginated<RawTool, UpstreamTool>(request, "tools/list", "tools", toTool, signal, timeoutMs),
+      listResourcesBestEffort(request, signal, timeoutMs),
+    ])
+    return { tools, resources }
+  }
   const tools = await listPaginated<RawTool, UpstreamTool>(request, "tools/list", "tools", toTool, signal, timeoutMs)
   const resources = await listResourcesBestEffort(request, signal, timeoutMs)
   return { tools, resources }

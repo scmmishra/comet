@@ -342,14 +342,36 @@ export class Threads {
   async list(project: string): Promise<ThreadSummary[]> {
     const folders = (await listWorktrees(project)).map((worktree) => worktree.path)
     if (!folders.length) folders.push(project)
-    const ours = (dir: string | undefined) => (dir ? folders.find((folder) => samePath(folder, dir)) : undefined)
-    const queryFolders = new Set<string>([project, ...folders])
-    for (const dir of [project, ...folders]) {
+    // Memoize realpath and isProjectFolder per list() call to eliminate O(N*W) filesystem syscalls.
+    const realCache = new Map<string, string>()
+    const realOf = (dir: string): string => {
+      let resolved = realCache.get(dir)
+      if (resolved !== undefined) return resolved
       try {
-        queryFolders.add(realpathSync(dir))
+        resolved = realpathSync(dir)
       } catch {
-        // Ignore synthetic test folders that do not exist on disk.
+        resolved = dir
       }
+      realCache.set(dir, resolved)
+      return resolved
+    }
+    const folderByReal = new Map<string, string>()
+    const queryFolders = new Set<string>([project, ...folders])
+    for (const folder of folders) {
+      const real = realOf(folder)
+      if (!folderByReal.has(real)) folderByReal.set(real, folder)
+      queryFolders.add(real)
+    }
+    queryFolders.add(realOf(project))
+    const ours = (dir: string | undefined) => (dir ? folderByReal.get(realOf(dir)) : undefined)
+    const dirOkCache = new Map<string, boolean>()
+    const isFolderCached = (dir: string): boolean => {
+      let ok = dirOkCache.get(dir)
+      if (ok === undefined) {
+        ok = isProjectFolder(dir)
+        dirOkCache.set(dir, ok)
+      }
+      return ok
     }
     const mirroredRows = this.loopStore.listInFolders([...queryFolders])
     const mirroredByRef = new Map<string, (typeof mirroredRows)[number]>()
@@ -361,10 +383,13 @@ export class Threads {
 
     const found = new Map<string, ThreadSummary>()
     const byAgent = await Promise.all(
-      this.hooks.agents.all().map(async (agent) => ({
-        agent,
-        lists: await Promise.all(folders.map(async (folder) => ({ folder, threads: await agent.threads.list(folder).catch(() => []) }))),
-      })),
+      this.hooks.agents.all().map(async (agent) => {
+        const targets = agent.listsRepoThreads ? [folders[0]!] : folders
+        return {
+          agent,
+          lists: await Promise.all(targets.map(async (folder) => ({ folder, threads: await agent.threads.list(folder).catch(() => []) }))),
+        }
+      }),
     )
     for (const { agent, lists } of byAgent) {
       for (const { folder, threads } of lists) {
@@ -373,7 +398,7 @@ export class Threads {
           if (found.has(ref) || this.deleting.has(ref)) continue
           const mirrored = mirroredByRef.get(ref) ?? this.loopStore.findByNative(agent.id, thread.id)
           // A thread runs where it last moved, else where its agent says it started, else where it was listed.
-          const moved = mirrored?.project && isProjectFolder(mirrored.project) ? mirrored.project : undefined
+          const moved = mirrored?.project && isFolderCached(mirrored.project) ? mirrored.project : undefined
           const forkedFrom = mirrored?.forkedFrom ? this.resolvePublicId(mirrored.forkedFrom) : undefined
           found.set(ref, {
             ...thread,
@@ -392,7 +417,7 @@ export class Threads {
       const ref = threadRef(row.driver, publicId)
       if (this.deleting.has(ref)) continue
       const forkedFrom = row.forkedFrom ? this.resolvePublicId(row.forkedFrom) : undefined
-      const rowProject = ours(row.project) ?? (isProjectFolder(row.project) ? row.project : undefined) ?? ours(row.originProject) ?? folders[0]!
+      const rowProject = ours(row.project) ?? (isFolderCached(row.project) ? row.project : undefined) ?? ours(row.originProject) ?? folders[0]!
       const existing = found.get(ref)
       if (existing) {
         found.set(ref, {

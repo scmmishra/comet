@@ -111,8 +111,11 @@ export class Delegations {
     const id = `delegated:${crypto.randomUUID()}`
     const requests = new Map<string, ThreadItem>()
     const running = startTask(this.agents.get(info.id), host.project, { settings }, inertCommands(task), {
-      items: (items) => {
-        tracker.syncItems(id, items)
+      item: (item) => {
+        tracker.addItems(id, [item], true)
+      },
+      removeItems: (ids) => {
+        tracker.removeItems(id, ids)
       },
       // Only the user can answer a request, so it shows in the caller's thread, and its answer comes back here.
       request: (item) => {

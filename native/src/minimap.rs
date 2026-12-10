@@ -115,7 +115,14 @@ pub fn minimap(s: &Comet, tab: &str, thread: &Thread, gutter: f32, height: f32, 
         .h(rail_height)
         .role("button")
         .label("Jump to a message")
-        .on_pointer_move_local(move |s: &mut Comet, p, _| s.minimap.active = Some(mark_at(p.y / rail_height, count)))
+        .on_pointer_move_local(move |s: &mut Comet, p, tx| {
+            let next = Some(mark_at(p.y / rail_height, count));
+            if s.minimap.active != next {
+                s.minimap.active = next;
+            } else {
+                tx.live_only();
+            }
+        })
         .on_hover_change(|s: &mut Comet, hovered, _| {
             if !hovered {
                 s.minimap.active = None;

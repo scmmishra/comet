@@ -148,7 +148,16 @@ export class Sessions {
     private readonly hooks: SessionHooks,
     private readonly loopStore: LoopStore,
   ) {
-    this.coalescer = new DeltaCoalescer((tabId, event) => this.hooks.broadcast({ type: "session.event", tabId, event }))
+    this.coalescer = new DeltaCoalescer(
+      (tabId, event) => this.hooks.broadcast({ type: "session.event", tabId, event }),
+      12,
+      (tabId) => this.store.frontTab()?.id === tabId,
+    )
+  }
+
+  /** Flushes any throttled streaming delta for `tabId` immediately (e.g., when switching focus to it). */
+  flush(tabId: string) {
+    this.coalescer.flush(tabId)
   }
 
   /** Sends what the user typed. A message that does not reach the agent comes back. */
@@ -207,15 +216,23 @@ export class Sessions {
       this.starting.set(tabId, starting)
       if (starting.newWorktree) await this.moveIntoWorktree(tabId, starting, current)
       const checkpoint = current() ? this.turns.begin(tabId) : undefined
-      if (checkpoint) await checkpoint
+      const skills = this.hooks.skills
+      const isSlash = starting.text.trimStart().startsWith("/")
+      const warmSkills = () => (skills ? skills.catalog(this.store.projectOf(tabId)) : undefined)
+      // Overlap initial skills scan with checkpoint capture when starting a fresh session or expanding a slash skill.
+      const warmup = current() && skills && (isSlash || !this.sessions.has(tabId)) ? warmSkills() : undefined
+      await Promise.all([checkpoint, warmup])
       let withSkill = starting.text
-      if (current() && this.hooks.skills) {
-        const projectDir = this.store.projectOf(tabId)
-        await this.hooks.skills.catalog(projectDir)
-        if (current()) withSkill = await expandSkill(this.hooks.skills, projectDir, starting.text)
+      if (isSlash && current() && skills) {
+        withSkill = await expandSkill(skills, this.store.projectOf(tabId), starting.text)
       }
       const sending = current() ? await this.withContext(tabId, withSkill) : withSkill
       if (!current()) throw new ThreadGone()
+      // If the live session closed during the awaits above, warm the skills catalog before opening a new one.
+      if (!this.sessions.has(tabId) && !warmup && skills) {
+        await warmSkills()
+        if (!current()) throw new ThreadGone()
+      }
       const { id, text, images = [] } = starting
       // The user took the message off the queue meanwhile, so what waits behind it goes out.
       if (id && !this.queue.has(tabId, id)) {

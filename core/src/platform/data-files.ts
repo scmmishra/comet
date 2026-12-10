@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { mkdir, rename, rm, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
@@ -53,4 +53,18 @@ export async function writeJsonFileAsync(path: string, value: unknown): Promise<
     await rm(temporary, { force: true }).catch(() => undefined)
     throw error
   }
+}
+
+/** Stat fingerprint of `path` (or `"missing"` when absent), for cheap config-cache validation. */
+export function fileStamp(path: string): string {
+  const info = statSync(path, { throwIfNoEntry: false })
+  return info ? `${info.ino}:${info.mtimeMs}:${info.ctimeMs}:${info.size}` : "missing"
+}
+
+/** Recursively freezes a plain JSON-like value so cached objects cannot be mutated by callers. */
+export function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== "object" || Object.isFrozen(value)) return value
+  Object.freeze(value)
+  for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child)
+  return value
 }

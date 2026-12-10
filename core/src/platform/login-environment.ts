@@ -43,7 +43,7 @@ const cachePath = () => join(cometHome(), "shell-environment.json")
  * `ready` settles once the environment is in place: at once from the cache, or after the shell answers
  * on the first start. `refreshed` settles once the shell answered and the cache holds its answer.
  */
-export function takeLoginEnvironment(interactiveTimeoutMs = INTERACTIVE_TIMEOUT_MS): { ready: Promise<void>; refreshed: Promise<void> } {
+export function takeLoginEnvironment(interactiveTimeoutMs = INTERACTIVE_TIMEOUT_MS, deferRefreshMs = 0): { ready: Promise<void>; refreshed: Promise<void> } {
   for (const name of Object.keys(process.env)) if (isAgentSessionMarker(name)) delete process.env[name]
   const inherited = { ...process.env }
   const shell = userShell()
@@ -51,13 +51,22 @@ export function takeLoginEnvironment(interactiveTimeoutMs = INTERACTIVE_TIMEOUT_
   const key = JSON.stringify([shell, process.env.HOME ?? "", process.env.ZDOTDIR ?? ""])
   const cached = readCache(key)
   if (cached) apply(inherited, cached)
-  const refreshed = readEnvironment(shell, interactiveTimeoutMs, inherited.PATH)
-    .then(({ environment, fromShell }) => {
-      // Without a shell's answer, the cache stays: a guessed PATH would only take tools away.
-      if (fromShell || !cached) apply(inherited, environment)
-      if (fromShell) writeJsonFile(cachePath(), { key, environment })
-    })
-    .catch(() => {})
+  const refresh = () =>
+    readEnvironment(shell, interactiveTimeoutMs, inherited.PATH)
+      .then(({ environment, fromShell }) => {
+        // Without a shell's answer, the cache stays: a guessed PATH would only take tools away.
+        if (fromShell || !cached) apply(inherited, environment)
+        if (fromShell) writeJsonFile(cachePath(), { key, environment })
+      })
+      .catch(() => {})
+  // When the cache is warm, deferring the login shell fork keeps it from competing with initial WS connect and tab hydration.
+  const refreshed =
+    cached && deferRefreshMs > 0
+      ? new Promise<void>((resolve) => {
+          const timer = setTimeout(() => void refresh().finally(resolve), deferRefreshMs)
+          timer.unref()
+        })
+      : refresh()
   return { ready: cached ? Promise.resolve() : refreshed, refreshed }
 }
 
