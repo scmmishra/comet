@@ -123,7 +123,7 @@ Test a driver against a fake of its process on an in-memory transport, as `drive
 - Claude Code ends a call of an MCP server over HTTP after 60 seconds, unless the server has a `timeout`. Comet sets one for its own tools.
 - Bun's `Terminal` cannot stop reading. The core stops a terminal the app falls behind on in the kernel, with `tcflow` (`core/src/engine/terminal/terminal-flow.ts`).
 - Rune tells only the root element that the window gained or lost focus.
-- Comet keeps the OAuth sign-in of a remote MCP server in the Keychain and writes it through `/usr/bin/security`, not `Bun.secrets` (`engine/mcp/credentials.ts`). Comet.app is signed ad hoc, so an item its own Bun wrote would ask for the password after each update.
+- Comet seals the OAuth sign-ins of remote MCP servers in `~/.comet/mcp-sign-ins.json`, with a key it keeps in the Keychain (`engine/mcp/credentials.ts`). It writes the key through `/usr/bin/security`, not `Bun.secrets`, since Comet.app is signed ad hoc and an item its own Bun wrote would ask for the password after each update. `security -i` takes a line of about 4,000 characters at most, which some tokens pass, so the Keychain holds only the key.
 - Each agent loads its own skills. Settings manages the global ones with a pinned `npx skills` (`engine/skills/library.ts`), since Comet reads that version's `ls --json`. A Codex message that starts with `/name` carries a skill item, since Codex runs a skill only from one.
 - A Comet started from inside Claude Code inherits that session's `CLAUDECODE` and `CLAUDE_CODE_*` variables. Claude sessions that Comet starts would then take themselves for children of that session. The core removes those variables at start, by prefix.
 

@@ -13,7 +13,7 @@ test("a URL form keeps its headers, one a line", () => {
   const entry = { url: "https://mcp.example.com/mcp", headers: { Authorization: "Bearer a:b", "X-Team": "web" } }
   const form = formOf(entry)
   expect(form).toEqual({ kind: "url", url: entry.url, headers: "Authorization: Bearer a:b\nX-Team: web" })
-  expect(entryOf({ ...form, headers: `\n  ${form.headers}\n\n` })).toEqual(entry)
+  expect(entryOf({ kind: "url", url: entry.url, headers: "\n  Authorization: Bearer a:b\nX-Team: web\n\n" })).toEqual(entry)
   expect(entryOf({ kind: "url", url: " https://x.example/mcp ", headers: "" })).toEqual({ url: "https://x.example/mcp" })
 })
 

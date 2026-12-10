@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { readFileSync, writeFileSync } from "node:fs"
-import type { CoreMessage, McpServerListing } from "@comet/protocol"
+import type { CoreMessage } from "@comet/protocol"
 import { useTempHome } from "../../test-support"
 import { McpAuthError, type UpstreamClient } from "./client"
 import { mcpConfigPath } from "./config"
@@ -69,7 +69,7 @@ test("Settings lists the user's servers and starts only the ones at a URL", asyn
   await settings.list(reply)
   const first = got[0] as Extract<CoreMessage, { type: "mcp.servers" }>
   expect(first.servers.map((s) => [s.name, s.status])).toEqual([["github", "not-started"], ["linear", "not-started"], ["off", "disabled"]])
-  expect(first.servers[0]).toMatchObject<Partial<McpServerListing>>({ form: { kind: "command", command: "npx -y gh", env: "T=1" }, target: "npx -y gh", signedIn: false })
+  expect(first.servers[0]).toMatchObject({ form: { kind: "command", command: "npx -y gh", env: "T=1" }, target: "npx -y gh", signedIn: false })
   expect(server("linear")).toMatchObject({ status: "needs-auth", signedIn: false })
   expect(server("github")?.status).toBe("not-started")
 })

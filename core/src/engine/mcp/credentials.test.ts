@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test"
+import { readFileSync, statSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { tempFolder, useTempHome } from "../../test-support"
 import { keychainCredentials, memoryCredentials, type McpCredentials, type SecurityRunner } from "./credentials"
+
+useTempHome()
 
 const credentials: McpCredentials = { clientId: "c", tokenEndpoint: "https://auth.test/token", resource: "https://mcp.test/mcp", accessToken: "a", refreshToken: "r", expiresAt: 5 }
 
@@ -12,49 +17,78 @@ test("memory credentials keep values per URL", async () => {
   expect(await store.get("https://mcp.test/mcp")).toBeUndefined()
 })
 
-test("keychain credentials write through stdin, read with -w, cache, and treat exit 44 as missing", async () => {
+function fakeKeychain() {
   const items = new Map<string, string>()
   const calls: { args: readonly string[]; input?: string }[] = []
   const runner: SecurityRunner = async (args, input) => {
     calls.push({ args, input })
     if (args[0] === "-i") {
-      const match = /^add-generic-password -U -a "((?:[^"\\]|\\.)*)" -s "Comet MCP sign-in" -X "([0-9a-f]+)"\n$/.exec(input ?? "")
+      const match = /^add-generic-password -U -a "comet" -s "Comet MCP sign-in key" -X "([0-9a-f]+)"\n$/.exec(input ?? "")
       if (!match) return { code: 1, stdout: "", stderr: "bad command" }
-      items.set(match[1]!.replace(/\\(.)/g, "$1"), Buffer.from(match[2]!, "hex").toString())
+      items.set("comet", Buffer.from(match[1]!, "hex").toString())
       return { code: 0, stdout: "", stderr: "" }
     }
-    const account = args[args.indexOf("-a") + 1]!
     if (args[0] === "find-generic-password") {
-      const value = items.get(account)
+      const value = items.get(args[args.indexOf("-a") + 1]!)
       return value === undefined ? { code: 44, stdout: "", stderr: "not found" } : { code: 0, stdout: `${value}\n`, stderr: "" }
-    }
-    if (args[0] === "delete-generic-password") {
-      return items.delete(account) ? { code: 0, stdout: "", stderr: "" } : { code: 44, stdout: "", stderr: "not found" }
     }
     return { code: 1, stdout: "", stderr: "unexpected" }
   }
+  return { items, calls, runner }
+}
 
-  const url = 'https://mcp.test/a"b\\c'
-  const writer = keychainCredentials(runner)
+test("Keychain credentials keep a key in the Keychain and seal each sign-in with it, whatever its size", async () => {
+  const path = join(tempFolder("sign-ins"), "mcp-sign-ins.json")
+  const keychain = fakeKeychain()
+  const url = "https://mcp.test/mcp"
+  const long = { ...credentials, accessToken: "a".repeat(20_000), refreshToken: "r".repeat(20_000) }
+  const writer = keychainCredentials(keychain.runner, path)
   expect(await writer.get(url)).toBeUndefined()
-  await writer.set(url, credentials)
-  expect(calls.at(-1)!.args).toEqual(["-i"])
-  expect(calls.at(-1)!.input).not.toContain("accessToken")
-  expect(calls.flatMap((call) => call.args).join(" ")).not.toContain(Buffer.from(JSON.stringify(credentials)).toString("base64"))
+  expect(keychain.calls).toEqual([])
+  await Promise.all([writer.set(url, long), writer.set("https://other.test", credentials)])
+  expect(keychain.calls.filter((call) => call.args[0] === "-i")).toHaveLength(1)
+  expect(keychain.calls.every((call) => (call.input ?? "").length < 200)).toBe(true)
+  const file = readFileSync(path, "utf8")
+  expect(file).not.toContain("aaaa")
+  expect(statSync(path).mode & 0o777).toBe(0o600)
 
-  const reader = keychainCredentials(runner)
-  expect(await reader.get(url)).toEqual(credentials)
-  const reads = calls.length
-  expect(await reader.get(url)).toEqual(credentials)
-  expect(calls.length).toBe(reads)
+  const reader = keychainCredentials(keychain.runner, path)
+  expect(await reader.get(url)).toEqual(long)
+  expect(await reader.get("https://other.test")).toEqual(credentials)
+  const reads = keychain.calls.length
+  expect(await reader.get(url)).toEqual(long)
+  expect(keychain.calls.length).toBe(reads)
 
   await reader.delete(url)
-  await reader.delete(url)
-  expect(await reader.get(url)).toBeUndefined()
-  expect(await keychainCredentials(runner).get(url)).toBeUndefined()
+  expect(await keychainCredentials(keychain.runner, path).get(url)).toBeUndefined()
+  expect(await keychainCredentials(keychain.runner, path).get("https://other.test")).toEqual(credentials)
+})
 
-  items.set("https://broken.test", "not base64 json")
-  expect(await keychainCredentials(runner).get("https://broken.test")).toBeUndefined()
-  await expect(keychainCredentials(async () => ({ code: 1, stdout: "", stderr: "locked" })).get(url)).rejects.toThrow(/locked/)
-  await expect(writer.set("https://mcp.test/\nx", credentials)).rejects.toThrow(/control characters/)
+test("a sign-in sealed for one URL, or with another key, does not open", async () => {
+  const path = join(tempFolder("sign-ins"), "mcp-sign-ins.json")
+  const keychain = fakeKeychain()
+  await keychainCredentials(keychain.runner, path).set("https://a.test", credentials)
+  const sealed = JSON.parse(readFileSync(path, "utf8"))
+  writeFileSync(path, JSON.stringify({ "https://b.test": sealed["https://a.test"], "https://c.test": { iv: "x" } }))
+  const reader = keychainCredentials(keychain.runner, path)
+  expect(await reader.get("https://b.test")).toBeUndefined()
+  expect(await reader.get("https://c.test")).toBeUndefined()
+
+  writeFileSync(path, JSON.stringify(sealed))
+  keychain.items.clear()
+  const fresh = keychainCredentials(keychain.runner, path)
+  expect(await fresh.get("https://a.test")).toBeUndefined()
+  await fresh.set("https://d.test", credentials)
+  expect(Object.keys(JSON.parse(readFileSync(path, "utf8")))).toEqual(["https://d.test"])
+})
+
+test("a locked Keychain fails the read, and the next read asks again", async () => {
+  const path = join(tempFolder("sign-ins"), "mcp-sign-ins.json")
+  const keychain = fakeKeychain()
+  await keychainCredentials(keychain.runner, path).set("https://a.test", credentials)
+  let locked = true
+  const store = keychainCredentials(async (args, input) => (locked ? { code: 1, stdout: "", stderr: "locked" } : keychain.runner(args, input)), path)
+  await expect(store.get("https://a.test")).rejects.toThrow(/locked/)
+  locked = false
+  expect(await store.get("https://a.test")).toEqual(credentials)
 })
