@@ -1,22 +1,10 @@
 import type {
-  AgentFeature,
-  AgentId,
-  AgentInfo,
-  ContextReading,
-  ImageAttachment,
-  PermissionAnswer,
-  PermissionMode,
-  QueuedMessage,
-  RunSettings,
-  Skill,
-  ThreadEvent,
-  ThreadItem,
-  ThreadSummary,
+  AgentFeature, AgentId, AgentInfo, ContextReading, ImageAttachment, PermissionAnswer, PermissionMode,
+  QueuedMessage, RunSettings, Skill, ThreadEvent, ThreadItem, ThreadSummary,
 } from "@comet/protocol"
 import { textStart } from "../platform/text"
 
 export const THREAD_LIMIT = 200
-
 export type Emit = (event: ThreadEvent) => void
 
 export interface CometToolPresenter {
@@ -34,20 +22,15 @@ export const NULL_PRESENTER: CometToolPresenter = {
 }
 
 export interface McpEndpoint {
-  readonly name: string
-  readonly url: string
-  readonly authorization: string
-  readonly timeoutMs: number
-  readonly autoApprovedTools: readonly string[]
-  readonly instructions: string
+  readonly name: string; readonly url: string; readonly authorization: string
+  readonly timeoutMs: number; readonly autoApprovedTools: readonly string[]; readonly instructions: string
 }
 
 export type CometToolPolicy = "auto-approve" | "prompt-once"
 
 // Every Comet tool not in `autoApprovedTools` prompts per call and never allows session-wide approval.
-export function cometToolPolicy(tools: Pick<McpEndpoint, "autoApprovedTools"> | undefined, toolName: string | undefined): CometToolPolicy {
-  return toolName && tools?.autoApprovedTools.includes(toolName) ? "auto-approve" : "prompt-once"
-}
+export const cometToolPolicy = (tools: Pick<McpEndpoint, "autoApprovedTools"> | undefined, toolName: string | undefined): CometToolPolicy =>
+  toolName && tools?.autoApprovedTools.includes(toolName) ? "auto-approve" : "prompt-once"
 
 export function cometToolDetail(toolName: string | undefined, input: unknown, maxLength = 400): string | undefined {
   if (!toolName || !input || typeof input !== "object") return undefined
@@ -58,14 +41,11 @@ export function cometToolDetail(toolName: string | undefined, input: unknown, ma
   } else if (toolName === "mcp_read_resource" && typeof record.server === "string") {
     detail = typeof record.uri === "string" && record.uri ? `${record.server} ${record.uri}` : record.server
   }
-  if (detail === undefined) return undefined
-  if (detail.length <= maxLength) return detail
-  return `${textStart(detail, Math.max(0, maxLength - 3))}...`
+  return detail === undefined || detail.length <= maxLength ? detail : `${textStart(detail, Math.max(0, maxLength - 3))}...`
 }
 
-export type DriverReading = Partial<
-  Pick<AgentInfo, "state" | "problem" | "version" | "account" | "models" | "usage" | "usageProblem" | "signInLink">
->
+export type DriverReading = Partial<Pick<AgentInfo, "state" | "problem" | "version" | "account" | "models" | "usage" | "usageProblem" | "signInLink">>
+
 export interface ThreadMirror {
   list(driver: AgentId, dir: string): ListedThread[]
   history(driver: AgentId, sessionId: string): ThreadItem[]
@@ -87,22 +67,15 @@ export interface DriverHost {
   readonly presenter: CometToolPresenter
   readonly mirror?: ThreadMirror
 }
+
 export interface DriverSessionConfig {
-  readonly threadId?: string
-  readonly resume?: string
-  readonly resumeAt?: string
-  readonly onResumedAt?: () => void
-  readonly settings: RunSettings
-  readonly onSessionId: (id: string) => void
-  readonly onSessionLost?: () => void
-  readonly onRenamed?: (title: string) => void
-  readonly onModeChanged?: (mode: PermissionMode) => void
-  readonly onMoved?: (dir: string) => void
-  readonly onUnsent?: (messages: readonly QueuedMessage[]) => void
-  readonly tools?: McpEndpoint
-  readonly ephemeral?: boolean
-  readonly outputSchema?: Readonly<Record<string, unknown>>
+  readonly threadId?: string; readonly resume?: string; readonly resumeAt?: string; readonly onResumedAt?: () => void
+  readonly settings: RunSettings; readonly onSessionId: (id: string) => void; readonly onSessionLost?: () => void
+  readonly onRenamed?: (title: string) => void; readonly onModeChanged?: (mode: PermissionMode) => void
+  readonly onMoved?: (dir: string) => void; readonly onUnsent?: (messages: readonly QueuedMessage[]) => void
+  readonly tools?: McpEndpoint; readonly ephemeral?: boolean; readonly outputSchema?: Readonly<Record<string, unknown>>
 }
+
 export interface DriverSession {
   readonly busy: boolean
   send(text: string, images?: readonly ImageAttachment[]): void
@@ -119,10 +92,8 @@ export interface DriverSession {
   restoreFiles?(messageId: string): Promise<void>
   close(): void
 }
-export type Rewound =
-  | { readonly empty: true }
-  | { readonly empty: false; readonly resumeAt?: string }
 
+export type Rewound = { readonly empty: true } | { readonly empty: false; readonly resumeAt?: string }
 export type ListedThread = Omit<ThreadSummary, "agent" | "project"> & { readonly dir?: string }
 
 export interface DriverThreads {
@@ -134,13 +105,10 @@ export interface DriverThreads {
   delete?(dir: string, threadId: string): Promise<void>
   rewind?(dir: string, threadId: string, messageId: string): Promise<Rewound>
 }
+
 export interface Driver {
-  readonly id: AgentId
-  readonly name: string
-  readonly features: readonly AgentFeature[]
-  readonly movesThreads?: boolean
-  readonly listsRepoThreads?: boolean
-  readonly drawsVisuals?: boolean
+  readonly id: AgentId; readonly name: string; readonly features: readonly AgentFeature[]
+  readonly movesThreads?: boolean; readonly listsRepoThreads?: boolean; readonly drawsVisuals?: boolean
   readonly escapesMidPromptSlashCommands?: boolean
   inspect(): Promise<void>
   refreshUsage(): Promise<void>
@@ -152,6 +120,7 @@ export interface Driver {
   signIn?(signal: AbortSignal): Promise<void>
   close(): void
 }
+
 export function requireFeature(agent: Pick<Driver, "name" | "features">, feature: AgentFeature, action: string) {
   if (!agent.features.includes(feature)) throw new Error(`${agent.name} cannot ${action}.`)
 }

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { ThreadItem } from "@comet/protocol"
-import { stripPromptWrappers, unwrapUserItem } from "./prompt-wrappers"
+import { stripPromptWrappers, unwrapUserItem } from "./handoff"
 
 const handoff = (body: string) => `<comet-handoff>\n${body}\n</comet-handoff>\n\n`
 const context = (body: string) => `<comet-context>\n${body}\n</comet-context>\n\n`
