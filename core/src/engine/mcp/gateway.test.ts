@@ -177,3 +177,29 @@ test("never spawns unapproved repo .comet/mcp.json servers during read/search/de
     gateway.close()
   }
 })
+
+test("toggling a global server off in one project keeps it active in other projects", async () => {
+  const dirA = tempFolder("gw-scope-a")
+  const dirB = tempFolder("gw-scope-b")
+  writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: { docs: { url: "https://docs.example/mcp" } } }))
+  const gateway = new McpGateway({
+    autoImport: false,
+    connect: async () => ({
+      tools: [{ name: "ping", description: "Ping.", inputSchema: {} }],
+      resources: [],
+      callTool: async () => ({ text: "pong" }),
+      readResource: async () => "",
+      close() {},
+    }),
+  })
+  try {
+    await gateway.toggle(dirA, "docs", false, () => {})
+    await expect(gateway.call(dirA, "docs", "ping", {}, new AbortController().signal)).rejects.toThrow("disabled in Comet")
+    expect(await gateway.call(dirB, "docs", "ping", {}, new AbortController().signal)).toEqual({ text: "pong" })
+
+    await gateway.toggle(dirA, "docs", true, () => {})
+    expect(await gateway.call(dirA, "docs", "ping", {}, new AbortController().signal)).toEqual({ text: "pong" })
+  } finally {
+    gateway.close()
+  }
+})

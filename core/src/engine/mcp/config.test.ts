@@ -182,3 +182,69 @@ enabled = true
   expect(readFileSync(codexToml, "utf8")).toBe(rawCodex)
   expect(readFileSync(geminiJson, "utf8")).toBe(rawGemini)
 })
+
+test("disables a globally enabled server only for the toggled project", () => {
+  const dirA = tempFolder("mcp-scope-a")
+  const dirB = tempFolder("mcp-scope-b")
+  writeFileSync(
+    mcpConfigPath(),
+    JSON.stringify({
+      mcpServers: { github: { command: "gh-mcp" } },
+    }),
+  )
+
+  toggleMcpServer(dirA, "github", false)
+  expect(loadMcpServers(dirA).find((s) => s.name === "github")?.enabled).toBe(false)
+  expect(loadMcpServers(dirB).find((s) => s.name === "github")?.enabled).toBe(true)
+
+  const disk = JSON.parse(readFileSync(mcpConfigPath(), "utf8"))
+  expect(disk.mcpServers.github).toEqual({ command: "gh-mcp" })
+  expect(disk.projects[dirA].disabled).toEqual(["github"])
+
+  toggleMcpServer(dirA, "github", true)
+  expect(loadMcpServers(dirA).find((s) => s.name === "github")?.enabled).toBe(true)
+  expect(JSON.parse(readFileSync(mcpConfigPath(), "utf8")).projects).toBeUndefined()
+})
+
+test("preserves unknown fields in ~/.comet/mcp.json and refuses to overwrite corrupt config", () => {
+  const dir = tempFolder("mcp-preserve")
+  const other = tempFolder("mcp-other")
+  mkdirSync(join(dir, ".comet"), { recursive: true })
+  writeFileSync(join(dir, ".comet", "mcp.json"), JSON.stringify({ mcpServers: { repoTool: { command: "repo-mcp" } } }))
+
+  writeFileSync(
+    mcpConfigPath(),
+    JSON.stringify({
+      customRoot: { keep: 1 },
+      mcpServers: {
+        github: { command: "gh-mcp", customMeta: "keep-me", env: { TOKEN: "sec" } },
+      },
+      projects: {
+        [dir]: { customProjectKey: "stay", mcpServers: { override: { url: "https://o.example/mcp", customOverride: true } } },
+        [other]: { customOtherKey: 99, disabled: ["github"] },
+      },
+    }),
+  )
+
+  toggleMcpServer(dir, "repoTool", true)
+  toggleMcpServer(dir, "github", false)
+  toggleMcpServer(dir, "override", false)
+
+  const saved = JSON.parse(readFileSync(mcpConfigPath(), "utf8"))
+  expect(saved.customRoot).toEqual({ keep: 1 })
+  expect(saved.mcpServers.github).toEqual({ command: "gh-mcp", customMeta: "keep-me", env: { TOKEN: "sec" } })
+  expect(saved.projects[dir].customProjectKey).toBe("stay")
+  expect(saved.projects[dir].mcpServers.override).toEqual({ url: "https://o.example/mcp", customOverride: true, enabled: false })
+  expect(saved.projects[dir].disabled).toEqual(["github"])
+  expect(saved.projects[other]).toEqual({ customOtherKey: 99, disabled: ["github"] })
+
+  // Corrupt ~/.comet/mcp.json must throw and never be overwritten when approving a repo-local server.
+  const corrupt = "{ not valid json"
+  writeFileSync(mcpConfigPath(), corrupt)
+  expect(() => toggleMcpServer(dir, "repoTool", true)).toThrow()
+  expect(readFileSync(mcpConfigPath(), "utf8")).toBe(corrupt)
+
+  writeFileSync(mcpConfigPath(), "[]")
+  expect(() => toggleMcpServer(dir, "repoTool", true)).toThrow()
+  expect(readFileSync(mcpConfigPath(), "utf8")).toBe("[]")
+})

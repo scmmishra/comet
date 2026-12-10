@@ -125,47 +125,81 @@ export function loadMcpServers(dir: string): ResolvedMcpServer[] {
 }
 
 /** Toggles an external MCP server on or off for `dir` in `~/.comet/mcp.json`. */
+function readRawMcpConfigForWrite(): Record<string, unknown> {
+  const path = mcpConfigPath()
+  if (!existsSync(path)) return {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8"))
+  } catch (error) {
+    throw new Error(`Cannot update ${path}: file contains invalid JSON (${error instanceof Error ? error.message : String(error)}).`)
+  }
+  if (!isRecord(parsed)) throw new Error(`Cannot update ${path}: top-level value must be a JSON object.`)
+  return { ...parsed }
+}
+
+/** Enables or disables a configured MCP server for `dir`, failing closed on corrupt `~/.comet/mcp.json` and preserving unknown fields. */
 export function toggleMcpServer(dir: string, name: string, enabled: boolean): void {
+  const nextRoot = readRawMcpConfigForWrite()
   const found = loadMcpServers(dir).find((server) => server.name === name)
   if (!found) throw new Error(`Comet has no MCP server named "${name}".`)
 
   const config = loadMcpConfig()
   const localProject = sanitizeServerMap(readJsonObject(projectMcpConfigPath(dir))?.mcpServers)
-  const mcpServers: Record<string, McpServerEntry> = { ...config.mcpServers }
-  const projects: Record<string, ProjectMcpOverride> = { ...config.projects }
-  const existingProject = projects[dir] ?? {}
-  const projectServers: Record<string, McpServerEntry> = { ...existingProject.mcpServers }
-  const approved: Record<string, string> = { ...existingProject.approved }
-  let disabled = [...new Set(existingProject.disabled ?? [])]
+  if (nextRoot.projects !== undefined && !isRecord(nextRoot.projects)) {
+    throw new Error(`Cannot update ${mcpConfigPath()}: "projects" must be a JSON object.`)
+  }
+  const rawProjects: Record<string, unknown> = isRecord(nextRoot.projects) ? { ...nextRoot.projects } : {}
+  if (rawProjects[dir] !== undefined && !isRecord(rawProjects[dir])) {
+    throw new Error(`Cannot update ${mcpConfigPath()}: project entry for "${dir}" must be a JSON object.`)
+  }
+  const nextProject: Record<string, unknown> = isRecord(rawProjects[dir]) ? { ...rawProjects[dir] } : {}
+  const rawProjectServers: Record<string, unknown> = isRecord(nextProject.mcpServers) ? { ...nextProject.mcpServers } : {}
+  const nextApproved: Record<string, unknown> = isRecord(nextProject.approved) ? { ...nextProject.approved } : {}
+  let disabled = [
+    ...new Set((Array.isArray(nextProject.disabled) ? nextProject.disabled : []).filter((entry): entry is string => typeof entry === "string")),
+  ]
 
-  if (Object.hasOwn(projectServers, name)) {
-    projectServers[name] = { ...projectServers[name]!, enabled }
+  if (Object.hasOwn(config.projects?.[dir]?.mcpServers ?? {}, name)) {
+    rawProjectServers[name] = { ...(isRecord(rawProjectServers[name]) ? rawProjectServers[name] : {}), enabled }
+    nextProject.mcpServers = rawProjectServers
     if (enabled) disabled = disabled.filter((entry) => entry !== name)
   } else if (Object.hasOwn(localProject, name)) {
     // Repo-local `<dir>/.comet/mcp.json` entries stay disabled until this exact config fingerprint is approved.
-    if (enabled) approved[name] = mcpEntryFingerprint(localProject[name]!)
-    else delete approved[name]
+    if (enabled) nextApproved[name] = mcpEntryFingerprint(localProject[name]!)
+    else delete nextApproved[name]
     disabled = disabled.filter((entry) => entry !== name)
   } else {
-    const globalEntry = mcpServers[name]
+    const globalEntry = config.mcpServers?.[name]
     if (!globalEntry) throw new Error(`Comet has no MCP server named "${name}".`)
-    mcpServers[name] = { ...globalEntry, enabled }
-    if (enabled) disabled = disabled.filter((entry) => entry !== name)
+    if (!enabled) {
+      if (!disabled.includes(name)) disabled.push(name)
+    } else {
+      disabled = disabled.filter((entry) => entry !== name)
+      if (globalEntry.enabled === false) {
+        if (nextRoot.mcpServers !== undefined && !isRecord(nextRoot.mcpServers)) {
+          throw new Error(`Cannot update ${mcpConfigPath()}: "mcpServers" must be a JSON object.`)
+        }
+        const rawServers: Record<string, unknown> = isRecord(nextRoot.mcpServers) ? { ...nextRoot.mcpServers } : {}
+        rawServers[name] = { ...(isRecord(rawServers[name]) ? rawServers[name] : {}), enabled: true }
+        nextRoot.mcpServers = rawServers
+      }
+    }
   }
 
-  const nextOverride: ProjectMcpOverride = {
-    ...(Object.keys(projectServers).length ? { mcpServers: projectServers } : {}),
-    ...(disabled.length ? { disabled } : {}),
-    ...(Object.keys(approved).length ? { approved } : {}),
-  }
-  if (nextOverride.mcpServers || nextOverride.disabled || nextOverride.approved) projects[dir] = nextOverride
-  else delete projects[dir]
+  if (disabled.length) nextProject.disabled = disabled
+  else delete nextProject.disabled
 
-  const nextConfig: McpConfigFile = {
-    ...(Object.keys(mcpServers).length ? { mcpServers } : {}),
-    ...(Object.keys(projects).length ? { projects } : {}),
-  }
-  writeJsonFile(mcpConfigPath(), nextConfig)
+  if (Object.keys(nextApproved).length) nextProject.approved = nextApproved
+  else delete nextProject.approved
+
+  if (Object.keys(nextProject).length) rawProjects[dir] = nextProject
+  else delete rawProjects[dir]
+
+  if (Object.keys(rawProjects).length) nextRoot.projects = rawProjects
+  else delete nextRoot.projects
+
+  writeJsonFile(mcpConfigPath(), nextRoot)
 }
 
 /**
