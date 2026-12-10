@@ -2,6 +2,16 @@
 
 All notable changes to Comet are listed here. Changes go under `## Unreleased` until they ship. The release workflow publishes the section for the version in `native/Cargo.toml` as that release's notes.
 
+## Unreleased
+
+### New
+
+- Hovering or clicking the context meter in the session header opens a breakdown of the context window, showing category usage and auto-compaction thresholds on Claude Code along with last-turn cache hit rates and session totals across Claude Code, Codex and Antigravity.
+
+### Fixes and polish
+
+- The Lineage button in the session header now uses an indented-tree icon so it reads distinctly from Fork and Git branch actions, and the context meter stays at the leftmost edge of the header controls so percentage width changes never shift adjacent icons.
+
 ## 0.5.0
 
 ### New
