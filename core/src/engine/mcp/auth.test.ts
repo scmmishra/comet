@@ -1,0 +1,274 @@
+import { expect, test } from "bun:test"
+import { createHash } from "node:crypto"
+import { signIn, signOut, storedAuth } from "./auth"
+import { memoryCredentials, type McpCredentials } from "./credentials"
+
+const MCP = "https://mcp.test/mcp"
+
+interface Seen {
+  readonly url: string
+  readonly method: string
+  readonly headers: Headers
+  readonly body: string
+}
+
+type Route = (request: Seen) => Response | Promise<Response>
+
+function fakeFetch(routes: Record<string, Route>) {
+  const seen: Seen[] = []
+  const impl = (async (input: string | URL | Request, init?: RequestInit) => {
+    init?.signal?.throwIfAborted()
+    const url = String(input)
+    const request = { url, method: init?.method ?? "GET", headers: new Headers(init?.headers), body: typeof init?.body === "string" ? init.body : "" }
+    seen.push(request)
+    const route = routes[url.split("?")[0]!]
+    return route ? route(request) : new Response("Not found", { status: 404 })
+  }) as typeof fetch
+  return { fetch: impl, seen, find: (url: string) => seen.filter((request) => request.url === url) }
+}
+
+const unauthorized = (header?: string): Route => () => new Response("", { status: 401, headers: header ? { "www-authenticate": header } : {} })
+
+const tokenRoute = (answer: Record<string, unknown> = { access_token: "access-1", refresh_token: "refresh-1", expires_in: 3600, token_type: "Bearer" }): Route => () => Response.json(answer)
+
+const registerRoute = (answer: Record<string, unknown> = { client_id: "client-1" }): Route => () => Response.json(answer, { status: 201 })
+
+function answerBrowser(query: (params: URLSearchParams) => Record<string, string>) {
+  const links: URL[] = []
+  const browsed: Promise<string>[] = []
+  const open = (link: string) => {
+    const url = new URL(link)
+    links.push(url)
+    const callback = new URL(url.searchParams.get("redirect_uri")!)
+    for (const [key, value] of Object.entries(query(url.searchParams))) callback.searchParams.set(key, value)
+    browsed.push(globalThis.fetch(callback).then((response) => response.text()))
+  }
+  return { open, links, browsed }
+}
+
+const approve = answerBrowserWith((params) => ({ code: "code-1", state: params.get("state")! }))
+
+function answerBrowserWith(query: (params: URLSearchParams) => Record<string, string>) {
+  return () => answerBrowser(query)
+}
+
+test("signIn discovers through WWW-Authenticate, registers, runs PKCE, and stores tokens", async () => {
+  const fake = fakeFetch({
+    [MCP]: unauthorized('Bearer error="invalid_token", resource_metadata="https://mcp.test/custom-prm", scope="read write"'),
+    "https://mcp.test/custom-prm": () => Response.json({ resource: "https://mcp.test/mcp", authorization_servers: ["https://auth.test/tenant"], scopes_supported: ["ignored"] }),
+    "https://auth.test/.well-known/openid-configuration/tenant": () =>
+      Response.json({
+        issuer: "https://auth.test/tenant",
+        authorization_endpoint: "https://auth.test/tenant/authorize",
+        token_endpoint: "https://auth.test/tenant/token",
+        registration_endpoint: "https://auth.test/tenant/register",
+        revocation_endpoint: "https://auth.test/tenant/revoke",
+      }),
+    "https://auth.test/tenant/register": registerRoute({ client_id: "client-1", client_secret: "secret-1", token_endpoint_auth_method: "client_secret_post" }),
+    "https://auth.test/tenant/token": tokenRoute(),
+  })
+  const browser = approve()
+  const store = memoryCredentials()
+  const before = Date.now()
+  await signIn(MCP, store, { open: browser.open, signal: new AbortController().signal, fetch: fake.fetch })
+  expect(await browser.browsed[0]).toContain("Signed in")
+
+  expect(fake.find(MCP)[0]!.body).toContain('"method":"initialize"')
+  expect(fake.find("https://auth.test/.well-known/oauth-authorization-server/tenant")).toHaveLength(1)
+  const registration = JSON.parse(fake.find("https://auth.test/tenant/register")[0]!.body)
+  const link = browser.links[0]!
+  expect(registration).toEqual({
+    client_name: "Comet",
+    redirect_uris: [link.searchParams.get("redirect_uri")],
+    grant_types: ["authorization_code", "refresh_token"],
+    response_types: ["code"],
+    token_endpoint_auth_method: "none",
+  })
+  expect(link.origin + link.pathname).toBe("https://auth.test/tenant/authorize")
+  expect(link.searchParams.get("redirect_uri")).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/)
+  expect(Object.fromEntries([...link.searchParams].filter(([key]) => !["redirect_uri", "state", "code_challenge"].includes(key)))).toEqual({
+    response_type: "code",
+    client_id: "client-1",
+    code_challenge_method: "S256",
+    resource: MCP,
+    scope: "read write",
+  })
+
+  const exchange = new URLSearchParams(fake.find("https://auth.test/tenant/token")[0]!.body)
+  expect(exchange.get("grant_type")).toBe("authorization_code")
+  expect(exchange.get("code")).toBe("code-1")
+  expect(exchange.get("resource")).toBe(MCP)
+  expect(exchange.get("client_id")).toBe("client-1")
+  expect(exchange.get("client_secret")).toBe("secret-1")
+  expect(exchange.get("redirect_uri")).toBe(link.searchParams.get("redirect_uri"))
+  expect(createHash("sha256").update(exchange.get("code_verifier")!).digest("base64url")).toBe(link.searchParams.get("code_challenge")!)
+
+  const stored = await store.get(MCP)
+  expect(stored).toMatchObject({
+    clientId: "client-1",
+    clientSecret: "secret-1",
+    tokenAuth: "client_secret_post",
+    tokenEndpoint: "https://auth.test/tenant/token",
+    revocationEndpoint: "https://auth.test/tenant/revoke",
+    resource: MCP,
+    accessToken: "access-1",
+    refreshToken: "refresh-1",
+  })
+  expect(stored!.expiresAt!).toBeGreaterThanOrEqual(before + 3_600_000)
+
+  await expect(globalThis.fetch(link.searchParams.get("redirect_uri")!)).rejects.toThrow()
+})
+
+test("signIn falls back to well-known resource metadata, scopes_supported, and basic client auth", async () => {
+  const fake = fakeFetch({
+    [MCP]: unauthorized("Bearer"),
+    "https://mcp.test/.well-known/oauth-protected-resource/mcp": () => Response.json({ resource: MCP, authorization_servers: ["https://auth.test"], scopes_supported: ["a", "b"] }),
+    "https://auth.test/.well-known/oauth-authorization-server": () =>
+      Response.json({ authorization_endpoint: "https://auth.test/authorize", token_endpoint: "https://auth.test/token", registration_endpoint: "https://auth.test/register" }),
+    "https://auth.test/register": registerRoute({ client_id: "id:1", client_secret: "s&2" }),
+    "https://auth.test/token": tokenRoute({ access_token: "access-1" }),
+  })
+  const browser = approve()
+  const store = memoryCredentials()
+  await signIn(MCP, store, { open: browser.open, signal: new AbortController().signal, fetch: fake.fetch })
+
+  expect(browser.links[0]!.searchParams.get("scope")).toBe("a b")
+  const token = fake.find("https://auth.test/token")[0]!
+  expect(token.headers.get("authorization")).toBe(`Basic ${Buffer.from("id%3A1:s%262").toString("base64")}`)
+  expect(new URLSearchParams(token.body).has("client_id")).toBe(false)
+  expect(await store.get(MCP)).toEqual({ clientId: "id:1", clientSecret: "s&2", tokenAuth: "client_secret_basic", tokenEndpoint: "https://auth.test/token", resource: MCP, accessToken: "access-1" })
+})
+
+test("signIn falls back to the 2025-03-26 endpoints when no metadata answers", async () => {
+  const fake = fakeFetch({
+    [`${MCP}#frag`]: unauthorized(),
+    "https://mcp.test/register": registerRoute(),
+    "https://mcp.test/token": tokenRoute(),
+  })
+  const browser = approve()
+  const store = memoryCredentials()
+  await signIn(`${MCP}#frag`, store, { open: browser.open, signal: new AbortController().signal, fetch: fake.fetch })
+  expect(fake.seen.map((request) => request.url)).toEqual([
+    `${MCP}#frag`,
+    "https://mcp.test/.well-known/oauth-protected-resource/mcp",
+    "https://mcp.test/.well-known/oauth-protected-resource",
+    "https://mcp.test/.well-known/oauth-authorization-server",
+    "https://mcp.test/.well-known/openid-configuration",
+    "https://mcp.test/register",
+    "https://mcp.test/token",
+  ])
+  expect(browser.links[0]!.origin + browser.links[0]!.pathname).toBe("https://mcp.test/authorize")
+  expect(browser.links[0]!.searchParams.get("resource")).toBe(MCP)
+  expect(browser.links[0]!.searchParams.has("scope")).toBe(false)
+  expect((await store.get(`${MCP}#frag`))!.resource).toBe(MCP)
+})
+
+test("signIn refuses a server without dynamic client registration", async () => {
+  const fake = fakeFetch({
+    [MCP]: unauthorized(),
+    "https://mcp.test/.well-known/oauth-authorization-server": () => Response.json({ authorization_endpoint: "https://mcp.test/authorize", token_endpoint: "https://mcp.test/token" }),
+  })
+  let opened = false
+  await expect(signIn(MCP, memoryCredentials(), { open: () => (opened = true), signal: new AbortController().signal, fetch: fake.fetch })).rejects.toThrow(
+    "mcp.test does not let Comet register as a client, so Comet cannot sign in to it.",
+  )
+  expect(opened).toBe(false)
+})
+
+test("signIn rejects bad metadata with a clear error", async () => {
+  const fake = fakeFetch({
+    [MCP]: unauthorized(),
+    "https://mcp.test/.well-known/oauth-protected-resource/mcp": () => Response.json({ resource: MCP, authorization_servers: "nope" }),
+  })
+  await expect(signIn(MCP, memoryCredentials(), { open: () => {}, signal: new AbortController().signal, fetch: fake.fetch })).rejects.toThrow(/names no valid authorization server/)
+})
+
+function legacyRoutes(token: Route = tokenRoute()) {
+  return fakeFetch({ [MCP]: unauthorized(), "https://mcp.test/register": registerRoute(), "https://mcp.test/token": token })
+}
+
+test("signIn rejects a callback with the wrong state or an error, and a failed token exchange", async () => {
+  const store = memoryCredentials()
+  const wrongState = answerBrowser(() => ({ code: "code-1", state: "forged" }))
+  await expect(signIn(MCP, store, { open: wrongState.open, signal: new AbortController().signal, fetch: legacyRoutes().fetch })).rejects.toThrow(/did not match/)
+  expect(await wrongState.browsed[0]).toContain("Sign-in failed")
+
+  const denied = answerBrowser((params) => ({ error: "access_denied", error_description: "The user said no.", state: params.get("state")! }))
+  await expect(signIn(MCP, store, { open: denied.open, signal: new AbortController().signal, fetch: legacyRoutes().fetch })).rejects.toThrow("The user said no.")
+
+  const badCode = legacyRoutes(() => Response.json({ error: "invalid_grant", error_description: "Code expired." }, { status: 400 }))
+  await expect(signIn(MCP, store, { open: approve().open, signal: new AbortController().signal, fetch: badCode.fetch })).rejects.toThrow("Code expired.")
+  expect(await store.get(MCP)).toBeUndefined()
+})
+
+test("signIn stops waiting and frees the port on abort or timeout", async () => {
+  const abort = new AbortController()
+  let redirect = ""
+  const pending = signIn(MCP, memoryCredentials(), {
+    open: (link) => {
+      redirect = new URL(link).searchParams.get("redirect_uri")!
+      abort.abort()
+    },
+    signal: abort.signal,
+    fetch: legacyRoutes().fetch,
+  })
+  await expect(pending).rejects.toThrow()
+  expect(redirect).not.toBe("")
+  await expect(globalThis.fetch(redirect)).rejects.toThrow()
+
+  await expect(signIn(MCP, memoryCredentials(), { open: () => {}, signal: new AbortController().signal, fetch: legacyRoutes().fetch, timeoutMs: 20 })).rejects.toThrow(/timed out/)
+})
+
+const saved: McpCredentials = {
+  clientId: "client-1",
+  tokenAuth: "none",
+  tokenEndpoint: "https://auth.test/token",
+  revocationEndpoint: "https://auth.test/revoke",
+  resource: MCP,
+  accessToken: "access-1",
+  refreshToken: "refresh-1",
+}
+
+test("storedAuth refreshes an expiring token once, keeps the refresh token, and drops rejected credentials", async () => {
+  const store = memoryCredentials()
+  const fake = fakeFetch({ "https://auth.test/token": tokenRoute({ access_token: "access-2", expires_in: 60 }) })
+  const auth = storedAuth(MCP, store, fake.fetch)
+  expect(await auth.token()).toBeUndefined()
+
+  await store.set(MCP, { ...saved, expiresAt: Date.now() + 30_000 })
+  expect(await Promise.all([auth.token(), auth.refresh(), auth.token()])).toEqual(["access-2", "access-2", "access-2"])
+  expect(fake.seen).toHaveLength(1)
+  const body = new URLSearchParams(fake.seen[0]!.body)
+  expect(Object.fromEntries(body)).toEqual({ grant_type: "refresh_token", refresh_token: "refresh-1", resource: MCP, client_id: "client-1" })
+  expect(await store.get(MCP)).toMatchObject({ accessToken: "access-2", refreshToken: "refresh-1" })
+
+  await store.set(MCP, { ...saved, expiresAt: Date.now() + 3_600_000 })
+  expect(await auth.token()).toBe("access-1")
+
+  const rejected = fakeFetch({ "https://auth.test/token": () => Response.json({ error: "invalid_grant" }, { status: 400 }) })
+  expect(await storedAuth(MCP, store, rejected.fetch).refresh()).toBeUndefined()
+  expect(await store.get(MCP)).toBeUndefined()
+
+  const { refreshToken: _, ...withoutRefresh } = saved
+  await store.set(MCP, withoutRefresh)
+  expect(await storedAuth(MCP, store, fake.fetch).refresh()).toBeUndefined()
+  expect(await store.get(MCP)).toBeUndefined()
+
+  await store.set(MCP, saved)
+  const offline = (async () => {
+    throw new TypeError("fetch failed")
+  }) as unknown as typeof fetch
+  await expect(storedAuth(MCP, store, offline).refresh()).rejects.toThrow("fetch failed")
+  expect(await store.get(MCP)).toEqual(saved)
+})
+
+test("signOut revokes the refresh token, ignores a failed revocation, and deletes the credentials", async () => {
+  const store = memoryCredentials()
+  await store.set(MCP, saved)
+  const fake = fakeFetch({ "https://auth.test/revoke": () => new Response(null, { status: 503 }) })
+  await signOut(MCP, store, fake.fetch)
+  expect(Object.fromEntries(new URLSearchParams(fake.seen[0]!.body))).toEqual({ token: "refresh-1", token_type_hint: "refresh_token", client_id: "client-1" })
+  expect(await store.get(MCP)).toBeUndefined()
+  await signOut(MCP, store, fake.fetch)
+  expect(fake.seen).toHaveLength(1)
+})

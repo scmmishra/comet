@@ -144,3 +144,70 @@ test("HTTP MCP client handles JSON, SSE text/event-stream, session id DELETE, an
     server.stop(true)
   }
 })
+
+function bearerServer(accepted: string) {
+  const seen: { method: string; authorization: string | null }[] = []
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const authorization = request.headers.get("authorization")
+      seen.push({ method: request.method, authorization })
+      if (authorization !== `Bearer ${accepted}`) return new Response("Unauthorized", { status: 401 })
+      if (request.method === "DELETE") return new Response(null, { status: 200 })
+      const msg = (await request.json()) as { id?: number; method: string }
+      if (msg.method === "notifications/initialized") return new Response(null, { status: 202 })
+      const result = msg.method === "initialize" ? { capabilities: {} } : msg.method === "tools/list" ? { tools: [] } : { resources: [] }
+      return Response.json({ jsonrpc: "2.0", id: msg.id, result }, { headers: { "mcp-session-id": "sess-1" } })
+    },
+  })
+  return { server, seen, url: `http://127.0.0.1:${server.port}/mcp` }
+}
+
+test("HTTP MCP client sends the OAuth token, refreshes once on 401, and signs the DELETE", async () => {
+  const fake = bearerServer("fresh")
+  try {
+    let current = "stale"
+    let refreshes = 0
+    const auth = {
+      token: async () => current,
+      refresh: async () => {
+        refreshes++
+        current = "fresh"
+        return current
+      },
+    }
+    const client = await connectHttpMcp({ url: fake.url }, { auth })
+    expect(refreshes).toBe(1)
+    expect(fake.seen.slice(0, 2).map((entry) => entry.authorization)).toEqual(["Bearer stale", "Bearer fresh"])
+    client.close()
+    await until(() => fake.seen.some((entry) => entry.method === "DELETE"))
+    expect(fake.seen.find((entry) => entry.method === "DELETE")!.authorization).toBe("Bearer fresh")
+
+    let failedRefreshes = 0
+    const signedOut = { token: async () => "stale", refresh: async () => (failedRefreshes++, undefined) }
+    await expect(connectHttpMcp({ url: fake.url }, { auth: signedOut })).rejects.toBeInstanceOf(McpAuthError)
+    expect(failedRefreshes).toBe(1)
+  } finally {
+    fake.server.stop(true)
+  }
+})
+
+test("HTTP MCP client skips OAuth when the config sets an Authorization header", async () => {
+  const fake = bearerServer("static")
+  try {
+    const auth = {
+      token: async () => {
+        throw new Error("token() should not run")
+      },
+      refresh: async () => {
+        throw new Error("refresh() should not run")
+      },
+    }
+    const client = await connectHttpMcp({ url: fake.url, headers: { Authorization: "Bearer static" } }, { auth })
+    expect(fake.seen.every((entry) => entry.authorization === "Bearer static")).toBe(true)
+    client.close()
+  } finally {
+    fake.server.stop(true)
+  }
+})

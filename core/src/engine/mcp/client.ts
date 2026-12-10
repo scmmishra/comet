@@ -8,6 +8,7 @@ export const CONNECT_TIMEOUT_MS = 15_000
 export const CALL_TIMEOUT_MS = 120_000
 const MCP_PROTOCOL_VERSION = "2025-03-26"
 const MAX_PAGES = 64
+export const INITIALIZE_PARAMS = { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: "comet", version: "1" } }
 
 export interface UpstreamTool {
   readonly name: string
@@ -30,6 +31,11 @@ export interface UpstreamClient {
   close(): void
 }
 
+export interface HttpAuth {
+  token(): Promise<string | undefined>
+  refresh(): Promise<string | undefined>
+}
+
 export interface ClientOptions {
   readonly signal?: AbortSignal
   readonly connectTimeoutMs?: number
@@ -37,6 +43,7 @@ export interface ClientOptions {
   readonly launch?: (command: string[], options: { readonly cwd?: string; readonly env?: Record<string, string | undefined> }) => Process
   readonly fetch?: typeof fetch
   readonly onClosed?: (error: Error) => void
+  readonly auth?: HttpAuth
 }
 
 export class McpAuthError extends Error {
@@ -116,19 +123,33 @@ export async function connectHttpMcp(config: HttpServerConfig, options: ClientOp
   let nextId = 1
   let sessionId: string | undefined
   let closed = false
+  const staticAuthorization = Object.keys(config.headers ?? {}).some((name) => name.toLowerCase() === "authorization")
+  const auth = staticAuthorization ? undefined : options.auth
+  let token: string | undefined
+  const bearer = (): Record<string, string> => (token ? { authorization: `Bearer ${token}` } : {})
 
   const post = async <T>(method: string, params: unknown, id: number | undefined, signal: AbortSignal | undefined, timeoutMs: number): Promise<T> => {
     if (closed) throw new Error("The MCP client is closed.")
     const combined = combineSignals(lifecycle.signal, signal, timeoutMs, `MCP ${method}`)
     try {
-      const headers: Record<string, string> = {
-        "content-type": "application/json",
-        accept: "application/json, text/event-stream",
-        ...(sessionId ? { "mcp-session-id": sessionId } : {}),
-        ...config.headers,
+      const body = JSON.stringify({ jsonrpc: "2.0", ...(id !== undefined ? { id } : {}), method, ...(params !== undefined ? { params } : {}) })
+      const send = () => {
+        const headers: Record<string, string> = {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+          ...bearer(),
+          ...config.headers,
+        }
+        return fetchImpl(config.url, { method: "POST", headers, body, signal: combined.signal })
       }
-      const payload = { jsonrpc: "2.0", ...(id !== undefined ? { id } : {}), method, ...(params !== undefined ? { params } : {}) }
-      const response = await fetchImpl(config.url, { method: "POST", headers, body: JSON.stringify(payload), signal: combined.signal })
+      if (auth) token = await auth.token()
+      let response = await send()
+      if (response.status === 401 && auth) {
+        await response.body?.cancel().catch(() => undefined)
+        token = await auth.refresh()
+        if (token) response = await send()
+      }
       const receivedSessionId = response.headers.get("mcp-session-id")
       if (receivedSessionId) sessionId = receivedSessionId
 
@@ -180,7 +201,7 @@ export async function connectHttpMcp(config: HttpServerConfig, options: ClientOp
         closed = true
         lifecycle.abort()
         if (sessionId) {
-          void Promise.resolve(fetchImpl(config.url, { method: "DELETE", headers: { "mcp-session-id": sessionId, ...config.headers } })).catch(() => undefined)
+          void Promise.resolve(fetchImpl(config.url, { method: "DELETE", headers: { "mcp-session-id": sessionId, ...bearer(), ...config.headers } })).catch(() => undefined)
         }
       },
     }
@@ -198,7 +219,7 @@ async function handshake(
   timeoutMs: number,
   parallel: boolean,
 ) {
-  await request("initialize", { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: "comet", version: "1" } }, signal, timeoutMs)
+  await request("initialize", INITIALIZE_PARAMS, signal, timeoutMs)
   await notify("notifications/initialized")
   if (parallel) {
     const [tools, resources] = await Promise.all([
