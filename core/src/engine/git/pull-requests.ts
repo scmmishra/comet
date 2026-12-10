@@ -1,4 +1,5 @@
 import type { ThreadPullRequest, ThreadSummary } from "@comet/protocol"
+import { InFlight } from "../../platform/abort"
 import { spawn } from "../../platform/environment"
 import { mainCheckout } from "./worktrees"
 
@@ -19,7 +20,7 @@ const keyOf = (repo: string, branch: string) => `${repo}\0${branch}`
 /** When `gh` last failed, by repo. */
 const failed = new Map<string, number>()
 /** Deduplicates concurrent identical GraphQL batch requests. */
-const inFlight = new Map<string, Promise<Map<string, ThreadPullRequest>>>()
+const inFlight = new InFlight<Map<string, ThreadPullRequest>>()
 
 /**
  * Sends a project's threads at once, with the pull requests already known, and again once `gh` finds one
@@ -89,13 +90,7 @@ interface Connection {
  */
 async function queryBranches(repo: string, branches: string[]): Promise<Map<string, ThreadPullRequest>> {
   const inflightKey = `${repo}\0${branches.join("\0")}`
-  const existing = inFlight.get(inflightKey)
-  if (existing) return existing
-  const promise = runQueryBranches(repo, branches).finally(() => {
-    if (inFlight.get(inflightKey) === promise) inFlight.delete(inflightKey)
-  })
-  inFlight.set(inflightKey, promise)
-  return promise
+  return inFlight.run(inflightKey, () => runQueryBranches(repo, branches))
 }
 
 async function runQueryBranches(repo: string, branches: string[]): Promise<Map<string, ThreadPullRequest>> {

@@ -1,3 +1,4 @@
+import { abortError, InFlight } from "../../platform/abort"
 import { git } from "../git/git"
 
 /** How long a project's file list is reused. A search per keystroke then lists the files once. */
@@ -16,13 +17,12 @@ interface IndexedFile {
 
 interface CacheEntry {
   readonly at: number
-  files: Promise<string[]>
-  indexed?: Promise<IndexedFile[]>
+  readonly files: string[]
+  indexed?: IndexedFile[]
 }
 
 const lists = new Map<string, CacheEntry>()
-
-const abortError = () => Object.assign(new Error("projectFiles was aborted."), { name: "AbortError" })
+const inflightLists = new InFlight<CacheEntry>()
 
 function buildIndex(paths: readonly string[]): IndexedFile[] {
   const out = new Array<IndexedFile>(paths.length)
@@ -38,31 +38,35 @@ function buildIndex(paths: readonly string[]): IndexedFile[] {
   return out
 }
 
-function getCacheEntry(dir: string, signal?: AbortSignal): CacheEntry {
+function getCacheEntry(dir: string, signal?: AbortSignal): Promise<CacheEntry> {
+  if (signal?.aborted) return Promise.reject(abortError("projectFiles"))
   const cached = lists.get(dir)
   if (cached && Date.now() - cached.at < LIST_TTL_MS) {
     lists.delete(dir)
     lists.set(dir, cached)
-    return cached
+    return Promise.resolve(cached)
   }
-  if (lists.size >= MAX_CACHED_PROJECTS) {
-    const oldest = lists.keys().next().value
-    if (oldest !== undefined) lists.delete(oldest)
-  }
-  // A name that ends in a slash is a repo inside the project, which is a folder. A file with a merge conflict is in the index once per side.
-  const entry: CacheEntry = { at: Date.now(), files: Promise.resolve<string[]>([]) }
-  entry.files = git(dir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"], { signal })
-    .then((listed) => listed.split("\0").filter((path) => path && !path.endsWith("/")))
-    .catch((error) => {
-      // An aborted list is not an empty one, so it is never cached.
-      if (signal?.aborted) {
-        if (lists.get(dir) === entry) lists.delete(dir)
-        throw error
+  return inflightLists.run(
+    dir,
+    async (workSignal) => {
+      // A name that ends in a slash is a repo inside the project, which is a folder. A file with a merge conflict is in the index once per side.
+      const files = await git(dir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"], { signal: workSignal })
+        .then((listed) => listed.split("\0").filter((path) => path && !path.endsWith("/")))
+        .catch((error) => {
+          // An aborted list is not an empty one, so it is never cached.
+          if (workSignal.aborted) throw error
+          return []
+        })
+      const entry: CacheEntry = { at: Date.now(), files }
+      if (lists.size >= MAX_CACHED_PROJECTS) {
+        const oldest = lists.keys().next().value
+        if (oldest !== undefined) lists.delete(oldest)
       }
-      return []
-    })
-  lists.set(dir, entry)
-  return entry
+      lists.set(dir, entry)
+      return entry
+    },
+    { signal, label: "projectFiles" },
+  )
 }
 
 /**
@@ -70,34 +74,14 @@ function getCacheEntry(dir: string, signal?: AbortSignal): CacheEntry {
  * folders such as node_modules stay out. A folder that is not a Git repo has none. Once `signal` aborts,
  * it throws an `AbortError`.
  */
-export function projectFiles(dir: string, signal?: AbortSignal): Promise<string[]> {
-  if (signal?.aborted) return Promise.reject(abortError())
-  const entry = getCacheEntry(dir, signal)
-  const files = entry.files.catch((error: unknown) => {
-    if (error instanceof Error && error.name === "AbortError" && !signal?.aborted) return projectFiles(dir, signal)
-    throw error
-  })
-  return signal ? untilAborted(files, signal) : files
+export async function projectFiles(dir: string, signal?: AbortSignal): Promise<string[]> {
+  return (await getCacheEntry(dir, signal)).files
 }
 
-function indexedProjectFiles(dir: string, signal?: AbortSignal): Promise<IndexedFile[]> {
-  if (signal?.aborted) return Promise.reject(abortError())
-  const entry = getCacheEntry(dir, signal)
-  entry.indexed ??= entry.files.then(buildIndex)
-  const indexed = entry.indexed.catch((error: unknown) => {
-    if (error instanceof Error && error.name === "AbortError" && !signal?.aborted) return indexedProjectFiles(dir, signal)
-    throw error
-  })
-  return signal ? untilAborted(indexed, signal) : indexed
-}
-
-/** `files`, or an `AbortError` as soon as `signal` aborts. */
-function untilAborted<T>(value: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const onAbort = () => reject(abortError())
-    signal.addEventListener("abort", onAbort, { once: true })
-    value.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort))
-  })
+async function indexedProjectFiles(dir: string, signal?: AbortSignal): Promise<IndexedFile[]> {
+  const entry = await getCacheEntry(dir, signal)
+  entry.indexed ??= buildIndex(entry.files)
+  return entry.indexed
 }
 
 interface RankedMatch {

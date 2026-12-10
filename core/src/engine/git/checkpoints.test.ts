@@ -742,3 +742,17 @@ test("restoreFromBackup restores the newest backup by default, or the one a pref
 
   await expect(restoreFromBackup(repo.dir, "zzzzzzzz")).rejects.toThrow('No pre-restore backup matched "zzzzzzzz".')
 })
+
+test("capture takes a fresh snapshot even while an earlier read-only snapshot is still in flight", async () => {
+  const repo = gitRepo({ "tracked.txt": "v0\n" })
+  // Seed enough files that an in-flight read-only snapshot overlaps with a subsequent write + capture.
+  for (let i = 0; i < 40; i++) repo.write(`f${i}.txt`, `initial-${i}\n`)
+  const readonlySnap = snapshot(repo.dir)
+  repo.write("tracked.txt", "after-readonly-started\n")
+  const [snap, commit] = await Promise.all([readonlySnap, capture(repo.dir)])
+  expect(snap).toBeDefined()
+  expect(commit).toBeDefined()
+  repo.write("tracked.txt", "discarded\n")
+  await restoreCheckpoint(repo.dir, commit!)
+  expect(readFileSync(join(repo.dir, "tracked.txt"), "utf8")).toBe("after-readonly-started\n")
+})

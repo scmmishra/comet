@@ -3,6 +3,7 @@ import { accessSync, constants, existsSync, mkdirSync } from "node:fs"
 import { copyFile, mkdtemp, rm, stat, utimes } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, isAbsolute, join } from "node:path"
+import { abortError, InFlight } from "../../platform/abort"
 import { instanceName } from "../../platform/data-files"
 import { git, GitError } from "./git"
 
@@ -65,7 +66,7 @@ interface Snapshot {
 /** The project's folder as it is now, or undefined outside a Git repo. It throws when Git fails in a repo. */
 export async function snapshot(dir: string, signal?: AbortSignal): Promise<Snapshot | undefined> {
   const index = await userIndex(dir, signal)
-  return index === undefined ? undefined : takeSnapshot(dir, index, signal)
+  return index === undefined ? undefined : takeSnapshot(dir, index, { signal })
 }
 
 /** The user's index as Git names it from `dir`. Undefined outside a working tree. An aborted read throws, so it never reads as no repo. */
@@ -80,35 +81,25 @@ async function userIndex(dir: string, signal?: AbortSignal): Promise<string | un
   return inWorkTree === "true" && index ? index : undefined
 }
 
-/** Coalesces simultaneous in-flight snapshots of the same repo index (e.g. turn finish + Space refresh). */
-const inflightSnapshots = new Map<string, Promise<Snapshot>>()
-
-const snapshotAbortError = () => Object.assign(new Error("snapshot was aborted."), { name: "AbortError" })
-
-function untilSnapshotAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(snapshotAbortError())
-  return new Promise((resolve, reject) => {
-    const onAbort = () => reject(snapshotAbortError())
-    signal.addEventListener("abort", onAbort, { once: true })
-    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort))
-  })
-}
+/** Coalesces simultaneous read-only snapshots of the same repo index while allowing fresh checkpoint captures. */
+const inflightSnapshots = new InFlight<Snapshot>()
 
 /** The project's folder as it is now. `index` is the user's. It throws with Git's message when Git fails. */
-function takeSnapshot(dir: string, index: string, signal?: AbortSignal): Promise<Snapshot> {
-  if (signal?.aborted) return Promise.reject(snapshotAbortError())
-  const key = `${dir}\0${index}`
-  let shared = inflightSnapshots.get(key)
-  if (!shared) {
-    shared = withIndexCopy(dir, index, async (env) => {
-      const skipped = await addAll(dir, env)
-      return { tree: (await git(dir, ["write-tree"], { env })).trim(), skipped }
-    }).finally(() => {
-      if (inflightSnapshots.get(key) === shared) inflightSnapshots.delete(key)
-    })
-    inflightSnapshots.set(key, shared)
-  }
-  return signal ? untilSnapshotAborted(shared, signal) : shared
+function takeSnapshot(dir: string, index: string, options?: { readonly signal?: AbortSignal; readonly fresh?: boolean }): Promise<Snapshot> {
+  return inflightSnapshots.run(
+    `${dir}\0${index}`,
+    (workSignal) =>
+      withIndexCopy(
+        dir,
+        index,
+        async (env) => {
+          const skipped = await addAll(dir, env, workSignal)
+          return { tree: (await git(dir, ["write-tree"], { env, signal: workSignal })).trim(), skipped }
+        },
+        workSignal,
+      ),
+    { signal: options?.signal, fresh: options?.fresh, label: "snapshot" },
+  )
 }
 
 /**
@@ -136,8 +127,10 @@ async function withIndexCopy<T>(dir: string, original: string, work: (env: Recor
     } catch {
       await git(dir, ["read-tree", "--empty"], { env, signal })
     }
+    if (signal?.aborted) throw abortError("snapshot")
     // A copy that keeps its bits still snapshots every other file, so a failure here is not a reason to start empty.
     if (copied) await unhide(dir, env, signal).catch(() => undefined)
+    if (signal?.aborted) throw abortError("snapshot")
     return await work(env)
   } finally {
     await rm(scratch, { recursive: true, force: true }).catch(() => undefined)
@@ -270,7 +263,8 @@ async function createCheckpointCommit(dir: string, title: string): Promise<strin
     git(dir, ["rev-parse", "--verify", "--quiet", "HEAD"]).then((out) => out.trim(), () => ""),
   ])
   if (index === undefined) return undefined
-  const { tree, skipped } = await takeSnapshot(dir, index)
+  // Checkpoints and pre-restore backups must capture edits written up to this call, never an earlier in-flight snapshot.
+  const { tree, skipped } = await takeSnapshot(dir, index, { fresh: true })
   const message = skipped.length ? `${title}\n\n${JSON.stringify(skipped)}` : title
   return (await git(dir, ["commit-tree", tree, ...(head ? ["-p", head] : []), "-F", "-"], { env: CHECKPOINT_AUTHOR, input: message })).trim()
 }

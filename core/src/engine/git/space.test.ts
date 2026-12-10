@@ -167,3 +167,39 @@ test("sendSpace replies immediately without waiting on gh, enriches asynchronous
   expect(cachedReplies[0]!.pr?.number).toBe(12)
   expect(readFileSync(callsFile, "utf8").trim().split("\n")).toHaveLength(1)
 })
+
+test("sendSpace does not let a slow PR lookup overwrite newer local Space counts", async () => {
+  const repo = gitRepo({ "a.txt": "one\n" })
+  const bin = tempFolder("gh-slow-race")
+  writeFileSync(
+    join(bin, "answer.json"),
+    JSON.stringify({ number: 99, title: "Late PR", url: "https://github.com/me/web/pull/99", state: "OPEN", isDraft: false }),
+  )
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\nsleep 0.2\ncat "${join(bin, "answer.json")}"\n`)
+  chmodSync(join(bin, "gh"), 0o755)
+  process.env.PATH = `${bin}:${path}`
+
+  const replies: (Space | null)[] = []
+  const broadcast = (space: Space | null) => void replies.push(space)
+
+  const first = sendSpace(repo.dir, broadcast)
+  await until(() => replies.length === 1)
+  expect(replies[0]!.changes).toEqual({ files: 0, additions: 0, deletions: 0 })
+
+  // Edit files while the first call's gh lookup is still in flight, then trigger a second refresh.
+  repo.write("a.txt", "one\ntwo\nthree\n")
+  repo.write("b.txt", "added\n")
+  const second = sendSpace(repo.dir, broadcast)
+  await Promise.all([first, second])
+
+  // Final reply must carry the PR AND the newer 2-file counts, never reverting to 0 files.
+  const last = replies.at(-1)!
+  expect(last.pr?.number).toBe(99)
+  expect(last.changes).toEqual({ files: 2, additions: 3, deletions: 0 })
+  // After the 2-file local update landed, no later reply reverted to 0 files.
+  const updatedIndex = replies.findIndex((space) => space?.changes?.files === 2)
+  expect(updatedIndex).toBeGreaterThanOrEqual(1)
+  for (const after of replies.slice(updatedIndex)) {
+    expect(after?.changes?.files).toBe(2)
+  }
+})

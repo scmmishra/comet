@@ -1,5 +1,6 @@
 import { basename } from "node:path"
 import type { Space } from "@comet/protocol"
+import { InFlight } from "../../platform/abort"
 import { uncommittedCounts } from "./checkpoints"
 import { git } from "./git"
 import { spawn } from "../../platform/environment"
@@ -14,14 +15,36 @@ const GH_TIMEOUT_MS = 10_000
 
 const prCache = new Map<string, { readonly pr?: NonNullable<Space["pr"]>; readonly at: number }>()
 const prFailed = new Map<string, number>()
-const prInFlight = new Map<string, Promise<NonNullable<Space["pr"]> | undefined>>()
+const prInFlight = new InFlight<NonNullable<Space["pr"]> | undefined>()
 const keyOf = (root: string, branch: string) => `${root}\0${branch}`
+
+/** Tracks the latest local Space snapshot sent per directory so a slow `gh` PR lookup never overwrites newer counts. */
+interface LatestSpace {
+  readonly gen: number
+  readonly branch?: string
+  readonly space: Space | null
+  readonly reply: (space: Space | null) => void
+  readonly pr?: NonNullable<Space["pr"]>
+}
+const MAX_TRACKED_DIRS = 64
+let nextSpaceGen = 0
+const latestSpaces = new Map<string, LatestSpace>()
+
+function recordLatestSpace(dir: string, entry: LatestSpace) {
+  if (latestSpaces.has(dir)) latestSpaces.delete(dir)
+  else if (latestSpaces.size >= MAX_TRACKED_DIRS) {
+    const oldest = latestSpaces.keys().next().value
+    if (oldest !== undefined) latestSpaces.delete(oldest)
+  }
+  latestSpaces.set(dir, entry)
+}
 
 /** Forgets cached Space pull request lookups, for tests. */
 export function forgetSpacePullRequests() {
   prCache.clear()
   prFailed.clear()
   prInFlight.clear()
+  latestSpaces.clear()
 }
 
 /** A part that fails gives undefined, so each part of the card fails on its own. */
@@ -72,11 +95,14 @@ export async function readSpace(dir: string, signal?: AbortSignal): Promise<Spac
 export async function sendSpace(dir: string, reply: (space: Space | null) => void, signal?: AbortSignal): Promise<void> {
   const local = await readLocalSpace(dir, signal)
   if (signal?.aborted) return
+  const gen = ++nextSpaceGen
   if (!local) {
+    recordLatestSpace(dir, { gen, space: null, reply })
     reply(null)
     return
   }
   if (!local.branch) {
+    recordLatestSpace(dir, { gen, space: local.space, reply })
     reply(local.space)
     return
   }
@@ -85,37 +111,46 @@ export async function sendSpace(dir: string, reply: (space: Space | null) => voi
   const now = Date.now()
   const cached = prCache.get(key)
   const initialPr = cached?.pr
+  recordLatestSpace(dir, { gen, branch: local.branch, space: local.space, reply, ...(initialPr ? { pr: initialPr } : {}) })
   reply({ ...local.space, ...(initialPr ? { pr: initialPr } : {}) })
 
   const stale = !cached || now - cached.at > PR_FRESH_MS
   const cooled = now - (prFailed.get(root) ?? -Infinity) >= PR_RETRY_MS
   if (!stale || !cooled) return
 
-  let promise = prInFlight.get(key)
-  if (!promise) {
-    promise = fetchPullRequest(root)
-      .then(
-        (pr) => {
-          prCache.set(key, { ...(pr ? { pr } : {}), at: Date.now() })
-          return pr
-        },
-        () => {
-          prFailed.set(root, Date.now())
-          return undefined
-        },
-      )
-      .finally(() => {
-        if (prInFlight.get(key) === promise) prInFlight.delete(key)
-      })
-    prInFlight.set(key, promise)
+  let pr: NonNullable<Space["pr"]> | undefined
+  try {
+    pr = await prInFlight.run(
+      key,
+      (workSignal) =>
+        fetchPullRequest(root, workSignal).then(
+          (found) => {
+            prCache.set(key, { ...(found ? { pr: found } : {}), at: Date.now() })
+            return found
+          },
+          () => {
+            if (!workSignal.aborted) prFailed.set(root, Date.now())
+            return undefined
+          },
+        ),
+      { signal, label: "space pull request" },
+    )
+  } catch {
+    return
   }
-
-  // The lookup may be shared with other callers, so an abort only stops this one from waiting on it.
-  const pr = await promise
   if (signal?.aborted || samePr(pr, initialPr)) return
+  const latest = latestSpaces.get(dir)
+  // If a newer sendSpace for the same target already updated (or switched branch / left the repo), do not overwrite it.
+  if (latest && latest.gen !== gen) {
+    if (!latest.space || latest.branch !== local.branch || samePr(pr, latest.pr)) return
+    if (latest.reply === reply) return
+  }
   const branchNow = await gitOutput(root, ["branch", "--show-current"], signal)
-  if (signal?.aborted) return
-  if (branchNow === local.branch) reply({ ...local.space, ...(pr ? { pr } : {}) })
+  if (signal?.aborted || branchNow !== local.branch) return
+  const current = latestSpaces.get(dir)
+  if (current && current.gen !== gen && (!current.space || current.branch !== local.branch || samePr(pr, current.pr) || current.reply === reply)) return
+  const baseSpace = current?.space && current.branch === local.branch ? current.space : local.space
+  reply({ ...baseSpace, ...(pr ? { pr } : {}) })
 }
 
 function samePr(a: Space["pr"], b: Space["pr"]): boolean {
@@ -150,22 +185,31 @@ interface GhPullRequest {
 class GhLookupError extends Error {}
 
 /** The branch's pull request, from `gh`. Returns undefined when the branch has no PR, or throws `GhLookupError` when `gh` fails or times out. */
-async function fetchPullRequest(root: string): Promise<NonNullable<Space["pr"]> | undefined> {
+async function fetchPullRequest(root: string, signal?: AbortSignal): Promise<NonNullable<Space["pr"]> | undefined> {
   let timedOut = false
   let timer: ReturnType<typeof setTimeout> | undefined
+  let onAbort: (() => void) | undefined
   try {
     const child = spawn(["gh", "pr", "view", "--json", "number,title,url,state,isDraft,statusCheckRollup"], { cwd: root, stdout: "pipe", stderr: "ignore" })
-    timer = setTimeout(() => {
-      timedOut = true
+    const kill = () => {
       try {
         child.kill()
       } catch {
         // Child already exited.
       }
+    }
+    if (signal) {
+      onAbort = kill
+      if (signal.aborted) kill()
+      else signal.addEventListener("abort", onAbort, { once: true })
+    }
+    timer = setTimeout(() => {
+      timedOut = true
+      kill()
     }, GH_TIMEOUT_MS)
     timer.unref()
     const [json, code] = await Promise.all([new Response(child.stdout).text(), child.exited])
-    if (timedOut || code === 127) throw new GhLookupError("gh did not answer")
+    if (timedOut || signal?.aborted || code === 127) throw new GhLookupError("gh did not answer")
     if (code !== 0) return undefined
     const pr = JSON.parse(json) as GhPullRequest
     const checks = { passed: 0, failed: 0, pending: 0 }
@@ -182,5 +226,6 @@ async function fetchPullRequest(root: string): Promise<NonNullable<Space["pr"]> 
     throw new GhLookupError(error instanceof Error ? error.message : String(error))
   } finally {
     clearTimeout(timer)
+    if (signal && onAbort) signal.removeEventListener("abort", onAbort)
   }
 }
