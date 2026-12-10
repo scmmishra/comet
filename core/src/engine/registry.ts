@@ -4,18 +4,8 @@ import { errorMessage } from "../platform/errors"
 import { NULL_PRESENTER, type Agent, type AgentHost, type AgentReading, type CometToolPresenter } from "./driver"
 import { SessionRunner } from "./session"
 import { LoopStore } from "./store"
-import { antigravityAgent } from "../drivers/antigravity"
-import { claudeAgent } from "../drivers/claude"
-import { codexAgent } from "../drivers/codex"
 
 type Send = (message: CoreMessage) => void
-
-/** How to make each agent Comet runs. AGENTS.md lists the steps to add one. */
-const MAKERS: Record<AgentId, (host: AgentHost) => Agent> = {
-  claude: claudeAgent,
-  codex: codexAgent,
-  antigravity: antigravityAgent,
-}
 
 type AgentAction = "update" | "install" | "signIn"
 
@@ -55,7 +45,7 @@ export class Agents {
   constructor(
     private readonly broadcast: Send,
     settings: AgentSettings,
-    makers: Partial<Record<AgentId, (host: AgentHost) => Agent>> = MAKERS,
+    makers: Partial<Record<AgentId, (host: AgentHost) => Agent>> = {},
     options: AgentsOptions = {},
   ) {
     this.store = options.store ?? new LoopStore(":memory:")

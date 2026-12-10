@@ -89,7 +89,7 @@ T3 Code and OpenCode are cloned in `~/scmmishra/reference`. T3 Code's server sho
 
 1. Add its id to `AGENTS` in `protocol/src/index.ts`, and its defaults to `DEFAULT_SETTINGS`.
 2. Write `core/src/drivers/<id>/index.ts`, which builds an `Agent` from an `AgentHost` (`core/src/engine/driver.ts`). List only the features it has; the core refuses the rest and the app does not offer them.
-3. Register its factory in `MAKERS` in `core/src/engine/registry.ts`.
+3. Register its factory in `MAKERS` in `core/src/server.ts`.
 4. Give it a mark and a colour in `native/src/agents.rs`.
 
 Test a driver against a fake of its process on an in-memory transport, as `drivers/codex/test-app-server.ts` and `drivers/antigravity/test-agent.ts` do.

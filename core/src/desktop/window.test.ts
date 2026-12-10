@@ -50,7 +50,7 @@ async function shown(window: Window, tabId: string): Promise<CoreMessage[]> {
   const replies: CoreMessage[] = []
   const reply = (message: CoreMessage) => replies.push(message)
   await window.tabs.greet(reply)
-  await window.tabs.whenHydrated(reply)
+  await window.tabs.hydrateAll(reply)
   return replies.filter((message) => message.type === "session.history" && message.tabId === tabId)
 }
 /** Resolves once a tab's last turn has ended and what follows from it has run, such as the next queued message. */
@@ -69,7 +69,11 @@ function open(state: object) {
   const sent: CoreMessage[] = []
   const stale: string[] = []
   const shown: [string, string | undefined][] = []
-  const agents = new Agents(() => {}, { compactIdle: () => false })
+  const agents = new Agents(
+    () => {},
+    { compactIdle: () => false },
+    { claude: fakeAgent("claude").make, codex: fakeAgent("codex").make, antigravity: fakeAgent("antigravity").make },
+  )
   const window = trackWindow({
     broadcast: (message) => sent.push(message),
     agents,
@@ -127,35 +131,34 @@ test("saves the pane widths the app sends, and greets a client with them before 
   expect(sent[0]).toEqual({ type: "widths", widths: { sidebar: 280 } })
 })
 
-test("greets a client with every tab's session before it reads the front transcript, and hydrates background tabs lazily", async () => {
+test("greets a client with every tab's session before it reads the front transcript, and leaves background tabs unhydrated", async () => {
   const [one, two] = [tempFolder("one"), tempFolder("two")]
   const { window, sent } = open({ tabs: [tab("a", one), tab("b", two)], threads: { a: { sessionId: "s1" }, b: { sessionId: "s2" } }, recent: [] })
   const reply = (message: CoreMessage) => sent.push(message)
   await window.tabs.greet(reply)
-  const immediateOrder = sent.flatMap((message) => (message.type === "thread.session" || message.type === "session.history" ? [`${message.type} ${message.tabId}`] : []))
-  expect(immediateOrder).toEqual(["thread.session a", "thread.session b", "session.history a"])
-  await window.tabs.whenHydrated(reply)
-  const allHistory = sent.flatMap((message) => (message.type === "session.history" ? [message.tabId] : []))
-  expect(allHistory).toEqual(["a", "b"])
+  await Bun.sleep(20)
+  const order = sent.flatMap((message) => (message.type === "thread.session" || message.type === "session.history" ? [`${message.type} ${message.tabId}`] : []))
+  expect(order).toEqual(["thread.session a", "thread.session b", "session.history a"])
 })
 
-test("reads the front tab synchronously, hydrates background tabs in order on idle, and hydrates immediately on activation without duplicates", async () => {
+test("reads the front tab immediately, hydrates background tabs only when activated without duplicates, and supports explicit hydrateAll", async () => {
   const [one, two] = [tempFolder("one"), tempFolder("two")]
   const tabs = [tab("a", one), tab("b", two), tab("c", one)]
   const { window, sent } = open({ tabs, active: "b", threads: { a: { sessionId: "s1" }, b: { sessionId: "s2" }, c: { sessionId: "s3" } }, recent: [] })
   const reply = (message: CoreMessage) => sent.push(message)
   await window.tabs.greet(reply)
+  await Bun.sleep(20)
   expect(sent.flatMap((message) => (message.type === "session.history" ? [message.tabId] : []))).toEqual(["b"])
-  await window.tabs.whenHydrated(reply)
-  expect(sent.flatMap((message) => (message.type === "session.history" ? [message.tabId] : []))).toEqual(["b", "a", "c"])
 
-  // Activating an unhydrated tab before idle prefetch hydrates it at once without duplicating when idle ticks.
-  const sent2: CoreMessage[] = []
-  const reply2 = (message: CoreMessage) => sent2.push(message)
-  await window.tabs.greet(reply2)
+  // Activating background tab "c" hydrates only "c" on demand, without prefetching "a" or duplicating when re-selected.
   await saveTabs(window, tabs, "c")
-  await window.tabs.whenHydrated(reply2)
-  expect(sent2.flatMap((message) => (message.type === "session.history" ? [message.tabId] : []))).toEqual(["b", "c", "a"])
+  await window.tabs.whenSettled(reply)
+  await saveTabs(window, tabs, "c")
+  await window.tabs.whenSettled(reply)
+  expect(sent.flatMap((message) => (message.type === "session.history" ? [message.tabId] : []))).toEqual(["b", "c"])
+
+  await window.tabs.hydrateAll(reply)
+  expect(sent.flatMap((message) => (message.type === "session.history" ? [message.tabId] : []))).toEqual(["b", "c", "a"])
 })
 
 test("leaves out a tab that opens a folder that is not there, sends the tabs back, and keeps the rest of the save", async () => {

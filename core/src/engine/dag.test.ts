@@ -153,7 +153,7 @@ test("core/src/engine uses an exhaustive allowlist and sub-package DAG with zero
   const violations = checkLayer("engine", (_file, relFile, targetRel, testOnly) => {
     if (testOnly && targetRel === "test-support") return true
     if (inLayer(targetRel, "platform")) return true
-    if (!testOnly && relFile === "engine/registry.ts" && (inLayer(targetRel, "drivers") || targetRel === "../package.json")) {
+    if (!testOnly && relFile === "engine/registry.ts" && targetRel === "../package.json") {
       return true
     }
     if (!inLayer(targetRel, "engine")) return false
@@ -218,7 +218,7 @@ test("core/src production modules form an acyclic graph at both file and layer-f
   const prodFiles = walkTs(CORE_SRC).filter((file) => !isTestFile(file) && !file.endsWith(".d.ts"))
   const fileGraph = new Map<string, string[]>()
   const folderEdges = new Map<string, Set<string>>()
-  const topLayers = new Set(["platform", "engine", "delegate", "visuals", "plugins", "desktop"])
+  const topLayers = new Set(["platform", "drivers", "engine", "delegate", "visuals", "plugins", "desktop"])
   for (const layer of topLayers) folderEdges.set(layer, new Set())
 
   for (const file of prodFiles) {

@@ -25,10 +25,8 @@ export interface TabHooks {
 
 interface ClientHydration {
   readonly hydrated: Set<string>
-  pending: string[]
-  timer?: ReturnType<typeof setTimeout>
-  active: number
-  readonly waiters: (() => void)[]
+  readonly pending: Set<string>
+  readonly inFlight: Map<string, Promise<void>>
 }
 
 /** The window's tabs as the app lists them: what each client is sent, and what a save starts, ends and keeps. */
@@ -58,7 +56,7 @@ export class Tabs {
 
   /**
    * Sends a client the window: pane widths, recent folders and tabs, every tab's session facts, and the active
-   * tab's transcript immediately. Remaining background tabs hydrate on idle ticks or right when activated.
+   * tab's transcript immediately. Remaining background tabs stay unhydrated until activated or explicitly requested.
    */
   async greet(reply: Send) {
     const { widths, tabs } = this.store.saved
@@ -68,74 +66,52 @@ export class Tabs {
     for (const tab of tabs) for (const fact of this.store.threadFacts(tab.id)) reply(fact)
     const front = this.store.activeTab() ?? tabs[0]
     const rest = (front ? tabs.filter((other) => other.id !== front.id) : tabs).map((tab) => tab.id)
-    const state: ClientHydration = { hydrated: new Set(), pending: rest, active: 0, waiters: [] }
+    const state: ClientHydration = { hydrated: new Set(), pending: new Set(rest), inFlight: new Map() }
     this.clients.set(reply, state)
     if (front) await this.hydrateOne(reply, state, front.id)
-    if (this.clients.get(reply) === state) this.schedulePrefetch(reply, state)
   }
 
-  /** Resolves once all background tabs queued by `greet(reply)` have finished hydrating or closed. */
-  whenHydrated(reply: Send): Promise<void> {
+  /** Resolves once any already-started hydrations (e.g. from activation or `greet`) have settled. */
+  async whenSettled(reply: Send): Promise<void> {
     const state = this.clients.get(reply)
-    if (!state || (!state.pending.length && !state.timer && state.active === 0)) return Promise.resolve()
-    return new Promise((resolve) => state.waiters.push(resolve))
+    if (!state || !state.inFlight.size) return
+    await Promise.all([...state.inFlight.values()])
+  }
+
+  /** Hydrates all remaining background tabs for `reply` on demand (used by tests and explicit bulk loads). */
+  async hydrateAll(reply: Send): Promise<void> {
+    const state = this.clients.get(reply)
+    if (!state) return
+    await this.whenSettled(reply)
+    for (const tabId of [...state.pending]) {
+      if (this.clients.get(reply) !== state) return
+      await this.hydrateOne(reply, state, tabId)
+    }
+    await this.whenSettled(reply)
   }
 
   forgetClient(reply: Send) {
     const state = this.clients.get(reply)
     if (!state) return
-    if (state.timer) {
-      clearTimeout(state.timer)
-      state.timer = undefined
-    }
-    state.pending = []
+    state.pending.clear()
     this.clients.delete(reply)
-    for (const resolve of state.waiters.splice(0)) resolve()
   }
 
   close() {
     for (const reply of [...this.clients.keys()]) this.forgetClient(reply)
   }
 
-  private async hydrateOne(reply: Send, state: ClientHydration, tabId: string) {
-    if (!this.store.findTab(tabId) || state.hydrated.has(tabId)) return
+  private hydrateOne(reply: Send, state: ClientHydration, tabId: string): Promise<void> {
+    const existing = state.inFlight.get(tabId)
+    if (existing) return existing
+    if (!this.store.findTab(tabId) || state.hydrated.has(tabId)) return Promise.resolve()
     state.hydrated.add(tabId)
-    state.pending = state.pending.filter((id) => id !== tabId)
-    state.active += 1
-    try {
-      await this.transcripts.show(tabId, reply)
-    } finally {
-      state.active -= 1
-      this.notifyDone(reply, state)
-    }
-  }
-
-  private schedulePrefetch(reply: Send, state: ClientHydration) {
-    if (this.clients.get(reply) !== state) return
-    if (state.timer || !state.pending.length) {
-      this.notifyDone(reply, state)
-      return
-    }
-    state.timer = setTimeout(() => {
-      state.timer = undefined
-      if (this.clients.get(reply) !== state) return
-      const nextId = state.pending.shift()
-      if (!nextId) {
-        this.notifyDone(reply, state)
-        return
-      }
-      void this.hydrateOne(reply, state, nextId).then(() => {
-        if (this.clients.get(reply) === state) this.schedulePrefetch(reply, state)
-      })
-    }, 0)
-    state.timer.unref?.()
-  }
-
-  private notifyDone(reply: Send, state: ClientHydration) {
-    if (this.clients.get(reply) !== state) return
-    if (!state.pending.length && !state.timer && state.active === 0) {
-      for (const resolve of state.waiters.splice(0)) resolve()
-    }
+    state.pending.delete(tabId)
+    const running = Promise.resolve(this.transcripts.show(tabId, reply)).finally(() => {
+      if (state.inFlight.get(tabId) === running) state.inFlight.delete(tabId)
+    })
+    state.inFlight.set(tabId, running)
+    return running
   }
 
   /**
@@ -204,7 +180,7 @@ export class Tabs {
     for (const { tab } of closing) {
       for (const state of this.clients.values()) {
         state.hydrated.delete(tab.id)
-        state.pending = state.pending.filter((id) => id !== tab.id)
+        state.pending.delete(tab.id)
       }
       if (!tabs.some((remaining) => remaining.project === tab.project)) {
         this.staleSpace.delete(tab.project)
@@ -225,7 +201,7 @@ export class Tabs {
     }
     if (active) {
       for (const [clientReply, state] of this.clients) {
-        if (state.pending.includes(active)) void this.hydrateOne(clientReply, state, active)
+        if (state.pending.has(active)) void this.hydrateOne(clientReply, state, active)
       }
     }
     if (!refused.length) return

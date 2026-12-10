@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import type { ThreadEvent, ThreadItem } from "@comet/protocol"
 import { SubagentTracker } from "./subagents"
 
-const toolItem = (id: string): ThreadItem => ({
+const toolItem = (id: string): Extract<ThreadItem, { type: "tool" }> => ({
   type: "tool",
   id,
   name: "Read",
@@ -42,4 +42,36 @@ test("tracks subagent lifecycle, item counting, removals, reopen, and stopRunnin
   tracker.stopRunning(800)
   expect(tracker.running).toBe(false)
   expect(events.at(-1)).toMatchObject({ kind: "subagent.meta", subagent: { id: "sa-1", status: "stopped", endedAt: 800 } })
+})
+
+test("supports agent/model metadata and incremental syncItems snapshots", () => {
+  const events: ThreadEvent[] = []
+  const tracker = new SubagentTracker((event) => events.push(event))
+
+  tracker.open("delegated:1", {
+    description: "Review login",
+    agent: "codex",
+    model: "GPT-6",
+    background: false,
+    prompt: "Check login",
+    startedAt: 200,
+  })
+  expect(tracker.get("delegated:1")).toMatchObject({ id: "delegated:1", agent: "codex", model: "GPT-6", toolUses: 0 })
+
+  const readTool = toolItem("t1")
+  const msg1: ThreadItem = { type: "text", id: "txt1", text: "Scanning", done: false }
+  expect(tracker.syncItems("delegated:1", [readTool, msg1])).toBe(true)
+  expect(tracker.get("delegated:1")?.toolUses).toBe(1)
+  expect(events.at(-1)).toEqual({ kind: "subagent.items", id: "delegated:1", items: [readTool, msg1], toolUses: 1 })
+
+  // Identical item references trigger no duplicate emissions.
+  expect(tracker.syncItems("delegated:1", [readTool, msg1])).toBe(false)
+
+  // Updating one item and removing another emits subagent.items.remove followed by subagent.items.
+  const writeTool: ThreadItem = { ...toolItem("t2"), name: "Edit" }
+  expect(tracker.syncItems("delegated:1", [readTool, writeTool])).toBe(true)
+  expect(events.slice(-2)).toEqual([
+    { kind: "subagent.items.remove", id: "delegated:1", ids: ["txt1"] },
+    { kind: "subagent.items", id: "delegated:1", items: [writeTool], toolUses: 2 },
+  ])
 })

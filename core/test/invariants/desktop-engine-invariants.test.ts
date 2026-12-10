@@ -441,7 +441,7 @@ test("Desktop + Engine + LoopStore + DesktopClients uphold all state invariants 
       liveClient = new ShadowDesktopClient(clients)
       const reply = liveClient.replyFn()
       await desktop.tabs.greet(reply)
-      await desktop.tabs.whenHydrated(reply)
+      await desktop.tabs.hydrateAll(reply)
       if (tabs) {
         await ask({ type: "tabs.save", tabs, active: active ?? tabs[0]!.id })
       }
@@ -476,7 +476,7 @@ test("Desktop + Engine + LoopStore + DesktopClients uphold all state invariants 
       const freshClient = new ShadowDesktopClient(clients)
       const freshReply = freshClient.replyFn()
       await desktop.tabs.greet(freshReply)
-      await desktop.tabs.whenHydrated(freshReply)
+      await desktop.tabs.hydrateAll(freshReply)
 
       for (const tab of desktop.store.saved.tabs) {
         const view = liveClient.tab(tab.id)

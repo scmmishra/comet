@@ -85,7 +85,7 @@ core/src/
   platform/                # data-files, environment, login-environment, shell, command-line-tool, text, errors
   engine/
     engine.ts              # composition root for UI-agnostic engine
-    driver.ts              # Driver SPI & canonical DriverEvent types
+    driver.ts              # Driver SPI & Engine interfaces (`ThreadEvent` from `@comet/protocol`)
     session.ts             # SessionRunner (turns, queue, stop, silence, handoff)
     steers.ts              # SteerBuffer
     requests.ts            # RequestBroker (auto-approval, UI routing, cancellation)
@@ -116,7 +116,7 @@ core/src/
 
 - `platform/` imports nothing from `engine/`, `drivers/`, or `desktop/`.
 - `drivers/*` import **only** `engine/driver.ts` (types) and `platform/`. They never import `engine/mcp/`, `visuals/`, `delegate/`, `desktop/`, or `package.json` (`coreVersion` and settings arrive through `DriverHost`).
-- `engine/` imports `platform/` and registers `drivers/*` at startup. It never imports `desktop/`.
+- `engine/` imports only `platform/`. It never imports `drivers/` or `desktop/`; `server.ts` injects driver factories (`MAKERS`) and feature tools at startup.
 - `desktop/` sits above `engine/`. A TUI or headless CLI connects directly to `engine/` without loading `desktop/` (zero SolidJS/Babel plugins, tabs, widths, or `ThreadRows`).
 
 ## Protocol Choice: Why Native Comet Protocol Instead of ACP
@@ -226,6 +226,8 @@ export interface DriverSession {
 
 ### Canonical `DriverEvent` (Delta-First)
 
+> **Implementation note:** The implemented Driver SPI in `core/src/engine/driver.ts` emits `ThreadEvent` from `@comet/protocol` directly rather than maintaining a separate `DriverEvent` union; incremental deltas (`text.delta`, `thought.delta`, `subagent.*`), tool calls, permissions, and lifecycle updates map directly onto `ThreadEvent`.
+
 ```ts
 export type DriverEvent =
   // Session metadata
@@ -306,9 +308,8 @@ Rather than spreading thread state across synchronous `window.json` rewrites, `a
 
 ### Content-Addressed Image Blobs (`~/.comet/blobs/`)
 
-- Attached images are stored once under `~/.comet/blobs/<sha256>.<ext>` instead of embedded as base64 in JSON.
-- On the wire and in SQLite, `BlobRef` carries `{ id, mediaType, path, bytes }` (~120 bytes instead of 5.33 MB per 4 MB image).
-- Drivers read and base64-encode the blob only when dispatching a prompt to a harness. Native renders directly from `path` off-thread via `ImageCache::file(path)` (`native/src/images.rs`), eliminating base64 encode/decode on the UI thread, restoring bounded WebSocket backpressure (`maxPayloadLength` and non-zero `backpressureLimit`), and preventing Head-of-Line blocking on `session.history`.
+- Attached images are stored once under `~/.comet/blobs/<sha256>.<ext>` by `LoopStore` (`Blobs`) instead of duplicated across session history records in SQLite/JSON.
+- *Current status:* `desktop/store.ts` and `LoopStore` externalize stored attachments to `blobs/`, while WebSocket messages and `ThreadItem` still carry inline `ImageAttachment` until native `ImageCache::file(path)` (`BlobRef`) wire reading is finished.
 - Unreferenced blobs are swept periodically alongside closed/deleted thread cleanup.
 
 ### External Thread Sync & Desktop State
@@ -398,7 +399,7 @@ Updating `protocol/src/index.ts` and `native/src/protocol.rs` eliminates the mai
    - Return local Git state immediately in `readSpace()` (collapsing metadata reads and sharing recent turn snapshots) while enriching GitHub PR status asynchronously via a shared TTL cache with a timeout. Refresh Space lazily when switching to background tabs rather than eagerly on every background turn end.
 
 6. **Lazy startup hydration and granular Desktop commands:**
-   - On connect, hydrate the active thread first (`session.history` + embedded `rows`), hydrating background tabs lazily on activation or low-priority idle prefetch.
+   - On connect, hydrate the active thread first (`session.history` + embedded `rows`), keeping background tabs unhydrated until activated.
    - Replace `tabs.save` full-array diffing with granular desktop commands (`tab.open`, `tab.close`, `tab.activate`, `tab.reorder`, `tab.update`, `tab.panel`, `terminal.add/remove`, `file.add/remove`) so Core-originated `tab.moved`/`tab.title`/`tab.mode` updates never bounce redundant `tabs.save` round-trips.
    - Fix unicast vs broadcast inconsistencies (`plugins.resend()` and `layout.get` reply to the requesting socket rather than broadcasting `plugin.ops { reset: true }` to every client).
 

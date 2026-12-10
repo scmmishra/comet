@@ -1,7 +1,11 @@
-import { decodePtyFrame, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
+import { decodePtyFrame, type AgentId, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
+import { antigravityAgent } from "./drivers/antigravity"
+import { claudeAgent } from "./drivers/claude"
+import { codexAgent } from "./drivers/codex"
 import { Delegations } from "./delegate/delegations"
 import { DELEGATE, LIST_AGENTS } from "./delegate/tools"
 import { createEngine } from "./engine"
+import type { Agent, AgentHost } from "./engine/driver"
 import { discoverCommands } from "./engine/project/command-sources"
 import { CommandsByFolder } from "./engine/project/commands"
 import { DesktopClients } from "./desktop/clients"
@@ -26,6 +30,13 @@ import { listWorktrees } from "./engine/git/worktrees"
 
 /** Where agents reach Comet's own tools, over MCP. */
 const MCP_PATH = "/mcp"
+
+/** Registered driver factories injected into `Engine` at startup (`AGENTS.md` lists how to add one). */
+const MAKERS: Record<AgentId, (host: AgentHost) => Agent> = {
+  claude: claudeAgent,
+  codex: codexAgent,
+  antigravity: antigravityAgent,
+}
 
 /**
  * The largest message the core takes from the app. Bun's own limit, 16 MiB, is less than a message with images
@@ -53,8 +64,9 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
   const engine = createEngine(
     broadcast,
     { compactIdle: () => settings.threads.compactIdle },
-    { tools: [LIST_AGENTS, DELEGATE, SHOW, OPEN_FILE, OPEN_DIFF] },
+    { makers: MAKERS },
   )
+  engine.registerTools(LIST_AGENTS, DELEGATE, SHOW, OPEN_FILE, OPEN_DIFF)
   const { agents, mcp: mcpGateway, skills, tools, store: loopStore } = engine
   const delegations = new Delegations(agents)
   const commands = new CommandsByFolder((dir, list) => broadcast(project(dir, "commands", list)))

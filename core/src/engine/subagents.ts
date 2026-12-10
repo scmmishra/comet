@@ -12,6 +12,8 @@ interface TrackedSubagent {
 export interface OpenSubagent {
   readonly description: string
   readonly type?: string
+  readonly agent?: Subagent["agent"]
+  readonly model?: string
   readonly background: boolean
   readonly prompt?: string
   readonly startedAt?: number
@@ -49,6 +51,8 @@ export class SubagentTracker {
       id,
       description: initial.description,
       ...(initial.type ? { type: initial.type } : {}),
+      ...(initial.agent ? { agent: initial.agent } : {}),
+      ...(initial.model ? { model: initial.model } : {}),
       status: "running",
       background: initial.background,
       startedAt: initial.startedAt ?? Date.now(),
@@ -95,6 +99,33 @@ export class SubagentTracker {
       ...(toolUses !== undefined ? { toolUses } : {}),
     }
     this.emit({ kind: "subagent.items", id, items: [...items], ...(toolUses !== undefined ? { toolUses } : {}) })
+    return true
+  }
+
+  /** Replaces a subagent's snapshot items, emitting removals and reference-changed items incrementally. */
+  syncItems(id: string, items: readonly ThreadItem[]): boolean {
+    const entry = this.tracked.get(id)
+    if (!entry) return false
+    const nextIds = new Set(items.map((item) => item.id))
+    const removed = [...entry.items.keys()].filter((itemId) => !nextIds.has(itemId))
+    if (removed.length) {
+      for (const itemId of removed) {
+        entry.items.delete(itemId)
+        entry.tools.delete(itemId)
+      }
+      this.emit({ kind: "subagent.items.remove", id, ids: removed })
+    }
+    const changed = items.filter((item) => entry.items.get(item.id) !== item)
+    entry.items.clear()
+    entry.tools.clear()
+    for (const item of items) {
+      entry.items.set(item.id, item)
+      if (item.type === "tool") entry.tools.add(item.id)
+    }
+    const toolUses = entry.tools.size
+    if (!removed.length && !changed.length) return false
+    entry.subagent = { ...entry.subagent, items: [...items], toolUses }
+    if (changed.length) this.emit({ kind: "subagent.items", id, items: changed, toolUses })
     return true
   }
 
