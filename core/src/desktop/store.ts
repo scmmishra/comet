@@ -4,7 +4,7 @@ import { checkoutRoot, mainCheckout, samePath } from "../engine/git/worktrees"
 import { isProjectFolder, requireProjectFolder } from "../engine/project/project-path"
 import type { Send } from "../platform/handlers"
 import { loadAndMigrateWindowState } from "./migrate"
-import { saveWindowState, saveWindowStateAsync, tabQueueOwner, windowStatePath, type Handoff, type TabThread, type WindowState } from "./state"
+import { saveWindowState, saveWindowStateAsync, tabQueueOwner, windowStatePath, type Handoff, type TabThread, type WaitingMessage, type WindowState } from "./state"
 
 /** Enough recent folders to pick from. */
 const MAX_RECENT = 20
@@ -287,13 +287,15 @@ export class Store {
   /** Updates mutable metadata on a tab's thread directly in `LoopStore` without rewriting `window.json` once bound. */
   updateThread(tabId: string, change: Partial<Omit<TabThread, "id">>) {
     if (!this.findTab(tabId) || this.loopStore.isClosed) return
-    const before = this.thread(tabId)
+    const mayEmitNews = "branch" in change || "sessionId" in change || "agent" in change || "key" in change
+    const before = mayEmitNews ? this.thread(tabId) : undefined
     const id = this.ensureThreadId(tabId)
     const patch = toUpdatePatch(change)
     this.loopStore.updateThreadById(id, patch)
+    if (!mayEmitNews) return
     const after = this.thread(tabId)
-    for (const message of threadNews(tabId, before, after)) this.hooks.broadcast(message)
-    if (after.key !== before.key) this.hooks.threadShown(tabId, after.key)
+    for (const message of threadNews(tabId, before!, after)) this.hooks.broadcast(message)
+    if (after.key !== before!.key) this.hooks.threadShown(tabId, after.key)
   }
 
   /** Binds a native harness session ID onto `threadId` in place and broadcasts any `thread.session` update for open tabs showing it. */
@@ -335,14 +337,14 @@ export class Store {
     if (after.key !== before.key) this.hooks.threadShown(tabId, after.key)
   }
 
-  /** Broadcasts the tab's current queue snapshot from `LoopStore`. */
-  broadcastQueue(tabId: string) {
-    const { messages, held } = this.loopStore.getQueue(tabQueueOwner(tabId))
+  /** Broadcasts the tab's current queue snapshot from `LoopStore` (or a precomputed in-memory snapshot). */
+  broadcastQueue(tabId: string, precomputedMessages?: readonly WaitingMessage[], precomputedHeld?: boolean) {
+    const snapshot = precomputedMessages !== undefined ? { messages: precomputedMessages, held: !!precomputedHeld } : this.loopStore.getQueue(tabQueueOwner(tabId))
     this.hooks.broadcast({
       type: "queue",
       tabId,
-      messages: messages.map(({ newWorktree: _, ...message }) => message),
-      held,
+      messages: snapshot.messages.map(({ newWorktree: _, ...message }) => message),
+      held: snapshot.held,
     })
   }
 

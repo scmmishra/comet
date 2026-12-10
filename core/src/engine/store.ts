@@ -168,6 +168,8 @@ function mapThreadRow(row: ThreadRow): MirroredThreadMeta {
 export class LoopStore implements ThreadMirror {
   readonly db: Database
   private closed = false
+  /** Reusable transaction wrapper to avoid per-call `db.transaction()` allocation overhead. */
+  private readonly writeItemTx: (threadId: string, item: ThreadItem, turnId?: string) => void
 
   constructor(
     path: string = loopDbPath(),
@@ -175,18 +177,37 @@ export class LoopStore implements ThreadMirror {
   ) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true })
     this.db = new Database(path, { create: true })
+    this.writeItemTx = this.db.transaction((threadId: string, item: ThreadItem, turnId?: string) => this.writeItemRow(threadId, item, turnId))
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
       PRAGMA busy_timeout = 5000;
-
+      PRAGMA temp_store = MEMORY;
+      PRAGMA cache_size = -16000;
+      PRAGMA mmap_size = 67108864;
+    `)
+    const hasMeta = this.db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get()
+    const version = hasMeta
+      ? Number(this.db.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value ?? "0")
+      : 0
+    const hasAllIndexes =
+      version === 2 &&
+      this.db
+        .query<{ c: number }, []>(
+          "SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'index' AND name IN ('idx_keyed_threads_thread_id', 'idx_threads_driver_native_deleted', 'idx_blob_refs_blob_id')",
+        )
+        .get()?.c === 3
+    if (hasAllIndexes) {
+      this.db.exec("PRAGMA foreign_keys = ON;")
+      return
+    }
+    this.db.exec(`
       CREATE TABLE IF NOT EXISTS meta (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
     `)
     const hasThreads = this.db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'threads'").get()
-    const version = Number(this.db.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value ?? "0")
     if (hasThreads && version < 2) {
       this.migrateV1ToV2()
     }
@@ -276,6 +297,9 @@ export class LoopStore implements ThreadMirror {
       CREATE UNIQUE INDEX IF NOT EXISTS idx_threads_driver_native
         ON threads(driver, native_session_id)
         WHERE driver IS NOT NULL AND native_session_id IS NOT NULL AND deleted = 0;
+      CREATE INDEX IF NOT EXISTS idx_threads_driver_native_deleted
+        ON threads(driver, native_session_id)
+        WHERE driver IS NOT NULL AND native_session_id IS NOT NULL AND deleted = 1;
       CREATE INDEX IF NOT EXISTS idx_threads_project_updated ON threads(project, deleted, updated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_threads_origin_updated ON threads(origin_project, deleted, updated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_threads_driver_project ON threads(driver, project, deleted, updated_at DESC);
@@ -284,6 +308,8 @@ export class LoopStore implements ThreadMirror {
       CREATE INDEX IF NOT EXISTS idx_turn_changes_project_ended ON turn_changes(project, ended_at);
       CREATE INDEX IF NOT EXISTS idx_turn_checkpoints_project ON turn_checkpoints(project);
       CREATE INDEX IF NOT EXISTS idx_queue_owner_seq ON queue(owner_id, seq);
+      CREATE INDEX IF NOT EXISTS idx_keyed_threads_thread_id ON keyed_threads(thread_id);
+      CREATE INDEX IF NOT EXISTS idx_blob_refs_blob_id ON blob_refs(blob_id);
     `)
     this.db.query("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '2')").run()
   }
@@ -500,8 +526,18 @@ export class LoopStore implements ThreadMirror {
       set("updated_at", Date.now())
     }
     if (!sets.length) return
+    // Fast path for the most frequent mid-turn single-column update (uses Bun's cached statement).
+    if (sets.length === 1 && sets[0] === "context_json = ?") {
+      this.db.query("UPDATE threads SET context_json = ? WHERE id = ? AND deleted = 0").run(params[0]!, threadId)
+      return
+    }
     params.push(threadId)
-    this.db.query(`UPDATE threads SET ${sets.join(", ")} WHERE id = ? AND deleted = 0`).run(...params)
+    const stmt = this.db.prepare(`UPDATE threads SET ${sets.join(", ")} WHERE id = ? AND deleted = 0`)
+    try {
+      stmt.run(...params)
+    } finally {
+      stmt.finalize()
+    }
   }
 
   /** Binds a harness `nativeSessionId` onto an existing immutable `threadId` in place (zero table-wide ID rewriting). */
@@ -606,15 +642,17 @@ export class LoopStore implements ThreadMirror {
   listInFolders(folders: readonly string[]): MirroredThreadMeta[] {
     if (this.closed || !folders.length) return []
     const placeholders = folders.map(() => "?").join(", ")
-    const rows = this.db
-      .query<ThreadRow, string[]>(
-        `SELECT * FROM threads
-         WHERE deleted = 0 AND driver IS NOT NULL AND (native_session_id IS NOT NULL OR replay_reason IS NOT NULL)
-           AND (project IN (${placeholders}) OR origin_project IN (${placeholders}))
-         ORDER BY updated_at DESC`,
-      )
-      .all(...folders, ...folders)
-    return rows.map(mapThreadRow)
+    const stmt = this.db.prepare<ThreadRow, string[]>(
+      `SELECT * FROM threads
+       WHERE deleted = 0 AND driver IS NOT NULL AND (native_session_id IS NOT NULL OR replay_reason IS NOT NULL)
+         AND (project IN (${placeholders}) OR origin_project IN (${placeholders}))
+       ORDER BY updated_at DESC`,
+    )
+    try {
+      return stmt.all(...folders, ...folders).map(mapThreadRow)
+    } finally {
+      stmt.finalize()
+    }
   }
 
   history(driver: AgentId, sessionId: string): ThreadItem[] {
@@ -636,7 +674,8 @@ export class LoopStore implements ThreadMirror {
 
   upsertItemById(threadId: string, item: ThreadItem, turnId?: string) {
     if (this.closed || UNSAVED.has(item.type)) return
-    this.writeItemRow(threadId, item, turnId)
+    if (item.type === "user") this.writeItemTx(threadId, item, turnId)
+    else this.writeItemRow(threadId, item, turnId)
   }
 
   removeItemsById(threadId: string, ids: readonly string[]) {
@@ -684,7 +723,7 @@ export class LoopStore implements ThreadMirror {
              payload_json = excluded.payload_json`,
         )
         .run(threadId, seq++, clean.id, clean.type, JSON.stringify(stored))
-      this.replaceBlobRefs(`item:${threadId}:${clean.id}`, blobIds)
+      if (clean.type === "user") this.replaceBlobRefs(`item:${threadId}:${clean.id}`, blobIds)
     }
   }
 
@@ -700,8 +739,10 @@ export class LoopStore implements ThreadMirror {
 
   upsertItem(driver: AgentId, sessionId: string, project: string, item: ThreadItem, turnId?: string) {
     if (this.closed || UNSAVED.has(item.type)) return
-    const threadId = this.ensureThread(driver, sessionId, project)
-    this.writeItemRow(threadId, item, turnId)
+    this.db.transaction(() => {
+      const threadId = this.ensureThread(driver, sessionId, project)
+      this.writeItemRow(threadId, item, turnId)
+    })()
   }
 
   private writeItemRow(threadId: string, raw: ThreadItem, turnId?: string) {
@@ -718,7 +759,8 @@ export class LoopStore implements ThreadMirror {
            turn_id = COALESCE(excluded.turn_id, items.turn_id)`,
       )
       .run(threadId, threadId, clean.id, threadId, clean.id, turnId ?? null, clean.type, JSON.stringify(stored))
-    this.replaceBlobRefs(`item:${threadId}:${clean.id}`, blobIds)
+    // Only user items can carry image blobs; skip blob_refs maintenance for tool/text/thinking/result items.
+    if (clean.type === "user") this.replaceBlobRefs(`item:${threadId}:${clean.id}`, blobIds)
     const userTitle = clean.type === "user" ? firstLine(clean.text) : ""
     if (userTitle) {
       this.db
@@ -1121,11 +1163,15 @@ export class LoopStore implements ThreadMirror {
   ): string[] {
     if (this.closed || !folders.length || (ownFiles !== undefined && !ownFiles.size)) return []
     const placeholders = folders.map(() => "?").join(", ")
-    const rows = this.db
-      .query<{ thread_id: string; message_id: string; files_json: string }, (string | number)[]>(
-        `SELECT thread_id, message_id, files_json FROM turn_changes WHERE project IN (${placeholders}) AND ended_at > ?`,
-      )
-      .all(...folders, since)
+    const stmt = this.db.prepare<{ thread_id: string; message_id: string; files_json: string }, (string | number)[]>(
+      `SELECT thread_id, message_id, files_json FROM turn_changes WHERE project IN (${placeholders}) AND ended_at > ?`,
+    )
+    let rows: { thread_id: string; message_id: string; files_json: string }[]
+    try {
+      rows = stmt.all(...folders, since)
+    } finally {
+      stmt.finalize()
+    }
     const theirs = new Set<string>()
     for (const row of rows) {
       if (excludeThreadId && row.thread_id === excludeThreadId) continue
@@ -1184,13 +1230,89 @@ export class LoopStore implements ThreadMirror {
     })()
   }
 
-  deleteQueue(ownerId: string) {
-    if (this.closed) return
+  isQueueHeld(ownerId: string): boolean {
+    if (this.closed) return false
+    const row = this.db
+      .query<{ held: number }, [string]>(
+        "SELECT s.held FROM queue_state s WHERE s.owner_id = ? AND s.held = 1 AND EXISTS(SELECT 1 FROM queue q WHERE q.owner_id = s.owner_id)",
+      )
+      .get(ownerId)
+    return row !== null
+  }
+
+  hasQueueItem(ownerId: string, id: string): boolean {
+    if (this.closed) return false
+    return this.db.query<{ found: number }, [string, string]>("SELECT 1 AS found FROM queue WHERE owner_id = ? AND id = ? LIMIT 1").get(ownerId, id) !== null
+  }
+
+  hasQueue(ownerId: string): boolean {
+    if (this.closed) return false
+    return this.db.query<{ found: number }, [string]>("SELECT 1 AS found FROM queue WHERE owner_id = ? LIMIT 1").get(ownerId) !== null
+  }
+
+  setQueueHeld(ownerId: string, held: boolean): boolean {
+    if (this.closed) return false
+    let changed = false
     this.db.transaction(() => {
-      this.db.query("DELETE FROM queue WHERE owner_id = ?").run(ownerId)
-      this.db.query("DELETE FROM queue_state WHERE owner_id = ?").run(ownerId)
-      this.db.query("DELETE FROM blob_refs WHERE owner_id = ?").run(`queue:${ownerId}`)
+      const has = this.db.query<{ found: number }, [string]>("SELECT 1 AS found FROM queue WHERE owner_id = ? LIMIT 1").get(ownerId) !== null
+      if (!has) {
+        const res = this.db.query("DELETE FROM queue_state WHERE owner_id = ?").run(ownerId)
+        changed = res.changes > 0
+        return
+      }
+      this.db
+        .query(
+          `INSERT INTO queue_state (owner_id, held) VALUES (?, ?)
+           ON CONFLICT(owner_id) DO UPDATE SET held = excluded.held`,
+        )
+        .run(ownerId, held ? 1 : 0)
+      changed = true
     })()
+    return changed
+  }
+
+  removeQueueItem(ownerId: string, id: string): boolean {
+    if (this.closed) return false
+    let removed = false
+    this.db.transaction(() => {
+      const existing = this.db.query<{ blobs_json: string }, [string, string]>("SELECT blobs_json FROM queue WHERE owner_id = ? AND id = ?").get(ownerId, id)
+      if (!existing) return
+      removed = true
+      this.db.query("DELETE FROM queue WHERE owner_id = ? AND id = ?").run(ownerId, id)
+      const remaining = this.db.query<{ blobs_json: string }, [string]>("SELECT blobs_json FROM queue WHERE owner_id = ?").all(ownerId)
+      if (!remaining.length) {
+        this.db.query("DELETE FROM queue_state WHERE owner_id = ?").run(ownerId)
+        this.db.query("DELETE FROM blob_refs WHERE owner_id = ?").run(`queue:${ownerId}`)
+        return
+      }
+      if (existing.blobs_json !== "[]") {
+        const blobIds: string[] = []
+        for (const row of remaining) {
+          if (row.blobs_json === "[]") continue
+          for (const ref of JSON.parse(row.blobs_json) as readonly BlobRef[]) blobIds.push(ref.id)
+        }
+        this.replaceBlobRefs(`queue:${ownerId}`, blobIds)
+      }
+    })()
+    return removed
+  }
+
+  clearQueueWorktreeFlag(ownerId: string): boolean {
+    if (this.closed) return false
+    const res = this.db.query("UPDATE queue SET new_worktree = 0 WHERE owner_id = ? AND new_worktree != 0").run(ownerId)
+    return res.changes > 0
+  }
+
+  deleteQueue(ownerId: string): boolean {
+    if (this.closed) return false
+    let had = false
+    this.db.transaction(() => {
+      const q = this.db.query("DELETE FROM queue WHERE owner_id = ?").run(ownerId)
+      const s = this.db.query("DELETE FROM queue_state WHERE owner_id = ?").run(ownerId)
+      this.db.query("DELETE FROM blob_refs WHERE owner_id = ?").run(`queue:${ownerId}`)
+      had = q.changes > 0 || s.changes > 0
+    })()
+    return had
   }
 
   setKeyedThread(project: string, pluginKey: string, threadId: string) {
@@ -1237,15 +1359,20 @@ export class LoopStore implements ThreadMirror {
 
   moveQueue(fromOwnerId: string, toOwnerId: string, hold?: boolean) {
     if (this.closed || fromOwnerId === toOwnerId) return
+    // Move rows and blob references directly in SQL without reading or re-hashing image blobs on disk.
     this.db.transaction(() => {
-      const from = this.getQueue(fromOwnerId)
-      this.db.query("DELETE FROM queue WHERE owner_id = ?").run(fromOwnerId)
+      this.db.query("DELETE FROM queue WHERE owner_id = ?").run(toOwnerId)
+      this.db.query("DELETE FROM queue_state WHERE owner_id = ?").run(toOwnerId)
+      this.db.query("DELETE FROM blob_refs WHERE owner_id = ?").run(`queue:${toOwnerId}`)
+      const moved = this.db.query("UPDATE queue SET owner_id = ? WHERE owner_id = ?").run(toOwnerId, fromOwnerId)
+      const fromState = this.db.query<{ held: number }, [string]>("SELECT held FROM queue_state WHERE owner_id = ?").get(fromOwnerId)
       this.db.query("DELETE FROM queue_state WHERE owner_id = ?").run(fromOwnerId)
-      this.db.query("DELETE FROM blob_refs WHERE owner_id = ?").run(`queue:${fromOwnerId}`)
-      if (from.messages.length) {
-        this.setQueue(toOwnerId, from.messages, hold ?? from.held)
+      if (moved.changes > 0) {
+        const nextHeld = hold !== undefined ? (hold ? 1 : 0) : (fromState?.held ?? 0)
+        this.db.query("INSERT OR REPLACE INTO queue_state (owner_id, held) VALUES (?, ?)").run(toOwnerId, nextHeld)
+        this.db.query("UPDATE blob_refs SET owner_id = ? WHERE owner_id = ?").run(`queue:${toOwnerId}`, `queue:${fromOwnerId}`)
       } else {
-        this.deleteQueue(toOwnerId)
+        this.db.query("DELETE FROM blob_refs WHERE owner_id = ?").run(`queue:${fromOwnerId}`)
       }
     })()
   }
@@ -1257,14 +1384,18 @@ export class LoopStore implements ThreadMirror {
 
   holdQueues(ownerIds: readonly string[]) {
     if (this.closed || !ownerIds.length) return
-    this.db.transaction(() => {
-      for (const ownerId of ownerIds) {
-        const has = this.db.query<{ found: number }, [string]>("SELECT 1 AS found FROM queue WHERE owner_id = ? LIMIT 1").get(ownerId)
-        if (has) {
-          this.db.query("INSERT OR REPLACE INTO queue_state (owner_id, held) VALUES (?, 1)").run(ownerId)
-        }
-      }
-    })()
+    const anyRow = this.db.query<{ found: number }, []>("SELECT 1 AS found FROM queue LIMIT 1").get()
+    if (!anyRow) return
+    const placeholders = ownerIds.map(() => "?").join(", ")
+    const stmt = this.db.prepare(
+      `INSERT OR REPLACE INTO queue_state (owner_id, held)
+       SELECT DISTINCT owner_id, 1 FROM queue WHERE owner_id IN (${placeholders})`,
+    )
+    try {
+      stmt.run(...ownerIds)
+    } finally {
+      stmt.finalize()
+    }
   }
 
   /** Creates a `SessionMirror` for `SessionRunner` that buffers pre-bind events and text/thought deltas without per-token SQLite writes. */
@@ -1276,7 +1407,7 @@ export class LoopStore implements ThreadMirror {
     let lost = false
     const buffered: ThreadEvent[] = []
     const streaming = new Map<string, { text: string }>()
-    const streamingThoughts = new Map<string, { text: string; label: string }>()
+    const streamingThoughts = new Map<string, { text: string; label?: string; dirty: boolean }>()
     let turnId: string | undefined
 
     const activeThreadId = () => fixedThreadId ?? (sessionId ? this.ensureThread(driver, sessionId, project) : undefined)
@@ -1285,15 +1416,16 @@ export class LoopStore implements ThreadMirror {
       const threadId = activeThreadId()
       if (!threadId || (!streaming.size && !streamingThoughts.size)) return
       const entries = [...streaming.entries()]
-      const thoughtEntries = [...streamingThoughts.entries()]
+      const thoughtEntries = [...streamingThoughts.entries()].filter(([, entry]) => entry.dirty)
       streaming.clear()
       streamingThoughts.clear()
+      if (!entries.length && !thoughtEntries.length) return
       this.db.transaction(() => {
         for (const [id, entry] of entries) {
           this.writeItemRow(threadId, { type: "text", id, text: entry.text, done: true }, turnId)
         }
         for (const [id, entry] of thoughtEntries) {
-          this.writeItemRow(threadId, { type: "thinking", id, text: entry.text, kind: "thought", label: entry.label }, turnId)
+          this.writeItemRow(threadId, { type: "thinking", id, text: entry.text, kind: "thought", label: entry.label ?? thoughtLine(entry.text) }, turnId)
         }
       })()
     }
@@ -1311,9 +1443,10 @@ export class LoopStore implements ThreadMirror {
         const entry = streamingThoughts.get(event.id)
         if (entry) {
           entry.text += event.delta
-          entry.label = event.label ?? thoughtLine(entry.text)
+          if (event.label !== undefined) entry.label = event.label
+          entry.dirty = true
         } else {
-          streamingThoughts.set(event.id, { text: event.delta, label: event.label ?? thoughtLine(event.delta) })
+          streamingThoughts.set(event.id, { text: event.delta, ...(event.label !== undefined ? { label: event.label } : {}), dirty: true })
         }
         return
       }
@@ -1349,7 +1482,7 @@ export class LoopStore implements ThreadMirror {
         streaming.delete(item.id)
       }
       if (item.type === "thinking") {
-        streamingThoughts.set(item.id, { text: item.text ?? "", label: item.label })
+        streamingThoughts.set(item.id, { text: item.text ?? "", label: item.label, dirty: false })
       }
       this.upsertItemById(threadId, item, turnId)
     }
