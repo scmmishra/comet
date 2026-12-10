@@ -5,7 +5,7 @@ use crate::shell::{CoreState, Comet};
 
 type Scene = (&'static str, fn(&mut Comet));
 
-pub const SCENES: &[Scene] = &[("thread", thread), ("context-popover", context_popover), ("models", models), ("models-other-agent", models_other_agent), ("models-missing-agent", models_missing_agent), ("models-new-tab", models_new_tab), ("start", start), ("worktree", worktree), ("review", review), ("terminal", terminal), ("composer-chips", composer_chips), ("palette", palette), ("plugin", plugin), ("panes", panes), ("settings", settings), ("settings-codex", settings_codex), ("settings-antigravity", settings_antigravity), ("settings-signing-in", settings_signing_in), ("models-signing-in", models_signing_in), ("settings-projects", settings_projects), ("settings-plugins", settings_plugins), ("settings-skills", settings_skills), ("settings-mcp", settings_mcp), ("settings-mcp-form", settings_mcp_form), ("settings-appearance", settings_appearance), ("settings-verdigris", settings_verdigris), ("settings-dracula", settings_dracula), ("extensions", extensions), ("extensions-skills", extensions_skills), ("stop-notice", stop_notice), ("branch-notice", branch_notice), ("branch-confirm", branch_confirm), ("markdown", markdown), ("file", file)];
+pub const SCENES: &[Scene] = &[("thread", thread), ("context-popover", context_popover), ("models", models), ("models-other-agent", models_other_agent), ("models-missing-agent", models_missing_agent), ("models-new-tab", models_new_tab), ("start", start), ("worktree", worktree), ("review", review), ("terminal", terminal), ("composer-chips", composer_chips), ("palette", palette), ("plugin", plugin), ("panes", panes), ("settings", settings), ("settings-codex", settings_codex), ("settings-antigravity", settings_antigravity), ("settings-signing-in", settings_signing_in), ("models-signing-in", models_signing_in), ("settings-projects", settings_projects), ("settings-plugins", settings_plugins), ("settings-skills", settings_skills), ("settings-mcp", settings_mcp), ("settings-mcp-tools", settings_mcp_tools), ("settings-mcp-form", settings_mcp_form), ("settings-appearance", settings_appearance), ("settings-verdigris", settings_verdigris), ("settings-dracula", settings_dracula), ("extensions", extensions), ("extensions-skills", extensions_skills), ("stop-notice", stop_notice), ("branch-notice", branch_notice), ("branch-confirm", branch_confirm), ("markdown", markdown), ("file", file)];
 
 fn file(s: &mut Comet) {
     let path = std::env::var("COMET_SCENE_FILE").expect("COMET_SCENE_FILE names the scene's file");
@@ -88,16 +88,22 @@ fn settings_mcp(s: &mut Comet) {
     settings(s);
     s.open_settings("mcp");
     let url = |url: &str| serde_json::json!({ "kind": "url", "url": url, "headers": "" });
+    let tool = |names: &[&str]| names.iter().map(|name| serde_json::json!({ "name": name, "description": format!("Runs {} in the workspace, with the filters and fields the agent asks for.", name.replace('_', " ")) })).collect::<Vec<_>>();
     let servers = serde_json::json!([
-        { "name": "context7", "form": url("https://mcp.context7.com/mcp"), "target": "https://mcp.context7.com/mcp", "enabled": true, "status": "connected", "tools": 2, "signedIn": false, "signingIn": false },
-        { "name": "github", "form": { "kind": "command", "command": "npx -y @modelcontextprotocol/server-github", "env": "GITHUB_TOKEN=ghp_example" }, "target": "npx -y @modelcontextprotocol/server-github", "enabled": true, "status": "not-started", "tools": 0, "signedIn": false, "signingIn": false },
-        { "name": "linear", "form": url("https://mcp.linear.app/mcp"), "target": "https://mcp.linear.app/mcp", "enabled": true, "status": "connected", "tools": 23, "signedIn": true, "signingIn": false },
-        { "name": "notion", "form": url("https://mcp.notion.com/mcp"), "target": "https://mcp.notion.com/mcp", "enabled": true, "status": "needs-auth", "tools": 0, "signedIn": false, "signingIn": false },
-        { "name": "figma", "form": url("https://mcp.figma.com/mcp"), "target": "https://mcp.figma.com/mcp", "enabled": true, "status": "needs-auth", "tools": 0, "signedIn": false, "signingIn": true, "signInLink": "https://www.figma.com/oauth" },
-        { "name": "sentry", "form": url("https://mcp.sentry.dev/mcp"), "target": "https://mcp.sentry.dev/mcp", "enabled": true, "status": "failed", "tools": 0, "error": "MCP HTTP 502: Bad Gateway", "signedIn": false, "signingIn": false },
-        { "name": "playwright", "form": { "kind": "command", "command": "npx @playwright/mcp", "env": "" }, "target": "npx @playwright/mcp", "enabled": false, "status": "disabled", "tools": 0, "signedIn": false, "signingIn": false }
+        { "name": "context7", "form": url("https://mcp.context7.com/mcp"), "target": "https://mcp.context7.com/mcp", "enabled": true, "status": "connected", "tools": tool(&["resolve-library-id", "get-library-docs"]), "signedIn": false, "signingIn": false },
+        { "name": "github", "form": { "kind": "command", "command": "npx -y @modelcontextprotocol/server-github", "env": "GITHUB_TOKEN=ghp_example" }, "target": "npx -y @modelcontextprotocol/server-github", "enabled": true, "status": "not-started", "signedIn": false, "signingIn": false },
+        { "name": "linear", "form": url("https://mcp.linear.app/mcp"), "target": "https://mcp.linear.app/mcp", "enabled": true, "status": "connected", "tools": tool(&["list_issues", "get_issue", "create_issue", "update_issue", "list_comments", "create_comment", "list_projects", "get_project", "create_project", "list_teams", "get_team", "list_users", "get_user", "list_issue_statuses", "list_issue_labels", "list_cycles", "search_documentation"]), "signedIn": true, "signingIn": false },
+        { "name": "notion", "form": url("https://mcp.notion.com/mcp"), "target": "https://mcp.notion.com/mcp", "enabled": true, "status": "needs-auth", "signedIn": false, "signingIn": false },
+        { "name": "figma", "form": url("https://mcp.figma.com/mcp"), "target": "https://mcp.figma.com/mcp", "enabled": true, "status": "needs-auth", "signedIn": false, "signingIn": true, "signInLink": "https://www.figma.com/oauth" },
+        { "name": "sentry", "form": url("https://mcp.sentry.dev/mcp"), "target": "https://mcp.sentry.dev/mcp", "enabled": true, "status": "failed", "error": "MCP HTTP 502: Bad Gateway", "signedIn": false, "signingIn": false },
+        { "name": "playwright", "form": { "kind": "command", "command": "npx @playwright/mcp", "env": "" }, "target": "npx @playwright/mcp", "enabled": false, "status": "disabled", "signedIn": false, "signingIn": false }
     ]);
     s.take_mcp_servers(serde_json::from_value(servers).expect("the scene's servers decode"), None);
+}
+
+fn settings_mcp_tools(s: &mut Comet) {
+    settings_mcp(s);
+    s.toggle_mcp_tools("linear");
 }
 
 fn settings_mcp_form(s: &mut Comet) {
@@ -150,7 +156,7 @@ fn extensions_menu(s: &mut Comet) {
         { "name": "postgres", "status": "connected", "scope": "project", "ownProject": true, "target": "npx pg-mcp", "tools": 4, "toggleable": true },
         { "name": "github", "status": "connected", "scope": "user", "ownProject": false, "target": "npx github-mcp", "tools": 12, "toggleable": true },
         { "name": "linear", "status": "needs-auth", "scope": "user", "ownProject": false, "target": "https://mcp.linear.app/sse", "tools": 0, "toggleable": true },
-        { "name": "files", "status": "failed", "scope": "user", "ownProject": false, "target": "npx files-mcp", "tools": 0, "error": "spawn npx ENOENT", "toggleable": true },
+        { "name": "files", "status": "failed", "scope": "user", "ownProject": false, "target": "npx files-mcp", "error": "spawn npx ENOENT", "toggleable": true },
         { "name": "sentry", "status": "disabled", "scope": "user", "ownProject": false, "target": "npx sentry-mcp", "tools": 0, "toggleable": true }
     ] });
     let skills = serde_json::json!({ "type": "project", "project": tab.project, "part": "skills", "value": { "claude": [

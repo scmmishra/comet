@@ -171,6 +171,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     "mcp.server.signIn": (message) => mcpServers.signIn(message.name),
     "mcp.server.signOut": (message) => mcpServers.signOut(message.name),
     "mcp.server.cancel": (message) => mcpServers.cancel(message.name),
+    "mcp.server.start": (message) => mcpServers.start(message.name),
     cancel: () => undefined,
   }
 

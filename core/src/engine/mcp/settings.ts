@@ -8,6 +8,8 @@ import type { McpGateway } from "./gateway"
 
 type Send = (message: CoreMessage) => void
 
+const firstLine = (text: string) => text.split("\n").map((line) => line.trim()).find(Boolean) ?? ""
+
 export interface McpSettingsOptions {
   readonly open?: (link: string) => void
   readonly fetch?: typeof fetch
@@ -37,12 +39,14 @@ export function mcpSettings(gateway: McpGateway, broadcast: Send, options: McpSe
         userServers().map(async ([name, entry]): Promise<McpServerListing> => {
           const enabled = entry.enabled !== false
           const wait = waiting.get(name)
+          const state = gateway.stateOf(name, enabled)
           return {
             name,
             form: formOf(entry),
             target: targetOf(entry),
             enabled,
-            ...gateway.stateOf(name, enabled),
+            ...state,
+            tools: state.tools.map((tool) => ({ name: tool.name, description: firstLine(tool.description) })),
             signedIn: isHttpServer(entry) ? (await gateway.credentials.get(entry.url)) !== undefined : false,
             signingIn: wait !== undefined,
             ...(wait?.link ? { signInLink: wait.link } : {}),
@@ -55,9 +59,12 @@ export function mcpSettings(gateway: McpGateway, broadcast: Send, options: McpSe
     }
   }
   const publish = async () => broadcast(await listing())
+  // A server at a URL starts by itself to show whether it works. A command runs in a project's folder, so it waits for a thread or for Start.
   const check = async (name: string) => {
     const entry = loadMcpConfig().mcpServers?.[name]
-    if (entry && (await gateway.check(name, entry))) await publish()
+    if (!entry || entry.enabled === false || !isHttpServer(entry)) return
+    await gateway.start(name, entry)
+    await publish()
   }
   const run = async (failure: string, change: () => Promise<void> | void) => {
     try {
@@ -166,6 +173,13 @@ export function mcpSettings(gateway: McpGateway, broadcast: Send, options: McpSe
       })
       await check(name)
     },
+
+    start: (name: string) =>
+      run(`Comet could not start ${name}`, async () => {
+        const started = gateway.start(name, userServer(name))
+        await publish()
+        await started
+      }),
 
     close: () => {
       for (const name of [...waiting.keys()]) cancel(name)

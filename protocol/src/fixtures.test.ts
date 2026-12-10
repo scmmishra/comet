@@ -73,6 +73,7 @@ const REQUIRED_CLIENT_TYPES: Record<ClientMessage["type"], true> = {
   "mcp.server.signIn": true,
   "mcp.server.signOut": true,
   "mcp.server.cancel": true,
+  "mcp.server.start": true,
   "panel.close": true,
   "panel.open": true,
   "permission.answer": true,

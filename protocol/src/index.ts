@@ -737,6 +737,8 @@ export type ClientMessage =
   | { readonly type: "mcp.server.enable"; readonly name: string; readonly enabled: boolean }
   | { readonly type: "mcp.server.signIn"; readonly name: string }
   | { readonly type: "mcp.server.signOut"; readonly name: string }
+  /** Starts a server that no thread has started, so Settings can list its tools. */
+  | { readonly type: "mcp.server.start"; readonly name: string }
   /** Stops waiting for a sign-in to finish in the browser. */
   | { readonly type: "mcp.server.cancel"; readonly name: string }
 
@@ -765,15 +767,22 @@ export type McpServerForm =
   | { readonly kind: "command"; readonly command: string; readonly env: string }
   | { readonly kind: "url"; readonly url: string; readonly headers: string }
 
+/** `description` is the first line of the tool's description. */
+export interface McpToolSummary {
+  readonly name: string
+  readonly description: string
+}
+
 /** A server in `~/.comet/mcp.json`, as Settings lists it. */
 export interface McpServerListing {
   readonly name: string
   readonly form: McpServerForm
   readonly target: string
   readonly enabled: boolean
-  /** `not-started` is a command no agent has used yet. Settings starts only servers at a URL. */
+  /** `not-started` is a command that nothing has started yet. Settings starts a server at a URL by itself, and a command only on `mcp.server.start`. */
   readonly status: McpServer["status"]
-  readonly tools: number
+  /** Empty until the server connects. */
+  readonly tools: readonly McpToolSummary[]
   readonly error?: string
   /** Comet holds a sign-in for the server's URL. */
   readonly signedIn: boolean

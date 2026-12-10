@@ -247,6 +247,12 @@ pub enum McpServerForm {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+pub struct McpToolSummary {
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerListing {
     pub name: String,
@@ -255,7 +261,7 @@ pub struct McpServerListing {
     pub enabled: bool,
     pub status: String,
     #[serde(default)]
-    pub tools: u32,
+    pub tools: Vec<McpToolSummary>,
     pub error: Option<String>,
     pub signed_in: bool,
     pub signing_in: bool,
@@ -1271,6 +1277,8 @@ pub enum ClientMessage {
     McpServerSignOut { name: String },
     #[serde(rename = "mcp.server.cancel")]
     McpServerCancel { name: String },
+    #[serde(rename = "mcp.server.start")]
+    McpServerStart { name: String },
     #[serde(rename = "terminal.open")]
     TerminalOpen { id: String, cols: usize, rows: usize },
     #[serde(rename = "terminal.resize")]
@@ -1541,6 +1549,7 @@ mod tests {
             ClientMessage::McpServerSignIn { name: "linear".into() },
             ClientMessage::McpServerSignOut { name: "linear".into() },
             ClientMessage::McpServerCancel { name: "linear".into() },
+            ClientMessage::McpServerStart { name: "github".into() },
             ClientMessage::FilesSearch { project: "/Users/me/code/web".into(), query: "login".into(), req_id: Some("req-1".into()) },
             ClientMessage::FileFind { project: "/Users/me/code/web".into(), path: "login.ts".into(), req_id: Some("req-2".into()) },
             ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "src/login.ts".into(), req_id: Some("req-3".into()) },

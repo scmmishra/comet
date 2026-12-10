@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { readFileSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
 import type { CoreMessage } from "@comet/protocol"
 import { useTempHome } from "../../test-support"
 import { McpAuthError, type UpstreamClient } from "./client"
@@ -83,7 +84,7 @@ test("a sign-in opens the browser, keeps the token, and connects the server with
   expect(new URL(browser[0]!).origin + new URL(browser[0]!).pathname).toBe("https://linear.test/authorize")
   expect(sent.some((m) => m.type === "mcp.servers" && m.servers[0]?.signingIn && m.servers[0]?.signInLink === browser[0])).toBe(true)
   expect(sent).toContainEqual({ type: "notice", message: "Signed in to linear." })
-  expect(server("linear")).toMatchObject({ status: "connected", tools: 1, signedIn: true, signingIn: false })
+  expect(server("linear")).toMatchObject({ status: "connected", tools: [{ name: "search", description: "" }], signedIn: true, signingIn: false })
 
   await settings.signOut("linear")
   expect(server("linear")).toMatchObject({ status: "needs-auth", signedIn: false })
@@ -150,4 +151,26 @@ test("turning a server off ends its connection, and on starts it again", async (
   expect(gateway.stateOf("linear", true).status).toBe("not-started")
   await settings.enable("linear", true)
   expect(server("linear")?.status).toBe("connected")
+})
+
+test("Start runs a command server in the home folder and lists the first line of each tool's description", async () => {
+  writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: { github: { command: "gh-mcp" } } }))
+  const sent: CoreMessage[] = []
+  const folders: string[] = []
+  const gateway = new McpGateway({
+    autoImport: false,
+    connect: async (_entry, cwd) => {
+      folders.push(cwd)
+      return { ...client(), tools: [{ name: "search_issues", description: "\n  Searches issues.\nTakes a query.", inputSchema: {} }] }
+    },
+  })
+  const settings = mcpSettings(gateway, (message) => sent.push(message))
+  await settings.list(() => undefined)
+  expect(folders).toEqual([])
+  await settings.start("github")
+  const states = sent.flatMap((m) => (m.type === "mcp.servers" ? [m.servers[0]?.status] : []))
+  expect(states).toEqual(["pending", "connected"])
+  expect(folders).toEqual([homedir()])
+  const last = sent.findLast((m) => m.type === "mcp.servers")
+  expect(last).toMatchObject({ servers: [{ name: "github", tools: [{ name: "search_issues", description: "Searches issues." }] }] })
 })

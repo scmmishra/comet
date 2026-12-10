@@ -4,7 +4,7 @@ import { homedir } from "node:os"
 import { errorMessage } from "../../platform/errors"
 import type { ToolResult } from "./server"
 import { storedAuth } from "./auth"
-import { connectUpstream, McpAuthError, type ClientOptions, type UpstreamClient } from "./client"
+import { connectUpstream, McpAuthError, type ClientOptions, type UpstreamClient, type UpstreamTool } from "./client"
 import { importHarnessMcpConfigs, isHttpServer, loadMcpServers, mcpConfigPath, targetOf, toggleMcpServer, type McpServerEntry, type ResolvedMcpServer } from "./config"
 import { memoryCredentials, type CredentialStore } from "./credentials"
 
@@ -16,7 +16,7 @@ export interface GatewayOptions {
 
 export interface McpServerState {
   readonly status: McpServer["status"]
-  readonly tools: number
+  readonly tools: readonly UpstreamTool[]
   readonly error?: string
 }
 
@@ -190,22 +190,21 @@ export class McpGateway {
 
   // A user server runs once for every project when it has a URL, so its state does not depend on a project.
   stateOf(name: string, enabled: boolean): McpServerState {
-    if (!enabled) return { status: "disabled", tools: 0 }
+    if (!enabled) return { status: "disabled", tools: [] }
     const entries = [...this.pool.values()].filter((entry) => entry.name === name)
     const connected = entries.find((entry) => entry.kind === "connected")
-    if (connected) return { status: "connected", tools: connected.client.tools.length }
-    if (entries.some((entry) => entry.kind === "pending")) return { status: "pending", tools: 0 }
+    if (connected) return { status: "connected", tools: connected.client.tools }
+    if (entries.some((entry) => entry.kind === "pending")) return { status: "pending", tools: [] }
     const failed = entries.find((entry) => entry.kind === "failed")
-    if (failed) return { status: failed.status, tools: 0, error: failed.error }
-    return { status: "not-started", tools: 0 }
+    if (failed) return { status: failed.status, tools: [], error: failed.error }
+    return { status: "not-started", tools: [] }
   }
 
-  // Settings starts a server at a URL to show whether it works. A command waits for a project, which gives it its folder.
-  async check(name: string, entry: McpServerEntry): Promise<boolean> {
-    if (!isHttpServer(entry) || entry.enabled === false) return false
+  // Settings starts a server outside any project. A command then runs in the home folder until its settings change or Comet quits.
+  async start(name: string, entry: McpServerEntry): Promise<void> {
+    if (entry.enabled === false) return
     const server: ResolvedMcpServer = { name, entry, enabled: true, scope: "user", ownProject: false, target: targetOf(entry) }
     await this.ensureConnected(homedir(), server, { retryFailed: true }).catch(() => undefined)
-    return true
   }
 
   // Ends every connection to a server whose settings or sign-in changed, so the next use connects with the new ones.

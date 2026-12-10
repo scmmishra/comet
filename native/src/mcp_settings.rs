@@ -2,7 +2,8 @@ use crate::protocol::{ClientMessage, McpServerForm, McpServerListing};
 use crate::settings::{SPINNER, body, compact_list, header, list, setting, title, working_button};
 use crate::shell::Comet;
 use crate::theme::small_button;
-use rune::{El, TextEdit, col, el, row, text};
+use rune::{El, ScrollSpec, TextEdit, col, el, row, text};
+use std::collections::HashSet;
 use rune_kit::{ButtonVariant, Field, IconButton, IconButtonVariant, Kit, SegmentedControl, Spinner, Switch, TextArea, TextInput};
 use rune_theme_opencode::icons as ic;
 
@@ -14,6 +15,10 @@ const HEADERS: &str = "mcp-headers";
 const ROW: f32 = 40.0;
 const NAME_WIDTH: f32 = 150.0;
 const LEAVING: f32 = 0.4;
+const TOOL_ROW: f32 = 26.0;
+const TOOLS_MAX: f32 = 240.0;
+const TOOL_NAME_WIDTH: f32 = 200.0;
+const TOOLS_INSET: f32 = 42.0;
 
 #[derive(Default)]
 pub struct McpPage {
@@ -22,6 +27,7 @@ pub struct McpPage {
     job: Option<ClientMessage>,
     form: Option<Form>,
     confirm: Option<String>,
+    open: HashSet<String>,
 }
 
 struct Form {
@@ -34,6 +40,7 @@ struct Form {
 impl Comet {
     pub fn take_mcp_servers(&mut self, servers: Vec<McpServerListing>, problem: Option<String>) {
         let page = &mut self.settings.mcp;
+        page.open.retain(|name| servers.iter().any(|server| server.name == *name));
         page.servers = Some(servers);
         page.problem = problem;
         page.job = None;
@@ -57,6 +64,18 @@ impl Comet {
         self.settings.mcp.confirm = None;
         self.tell(job.clone());
         self.settings.mcp.job = Some(job);
+    }
+
+    pub(crate) fn toggle_mcp_tools(&mut self, name: &str) {
+        let open = &mut self.settings.mcp.open;
+        if !open.remove(name) {
+            open.insert(name.to_owned());
+        }
+    }
+
+    fn start_mcp_server(&mut self, name: &str) {
+        self.settings.mcp.open.insert(name.to_owned());
+        self.run_mcp_job(ClientMessage::McpServerStart { name: name.to_owned() });
     }
 
     pub fn open_mcp_form(&mut self, server: Option<&McpServerListing>) {
@@ -191,7 +210,7 @@ fn form_card(s: &Comet, form: &Form, k: &Kit) -> El {
 
 fn job_server(job: &ClientMessage) -> Option<&str> {
     match job {
-        ClientMessage::McpServerRemove { name } | ClientMessage::McpServerEnable { name, .. } | ClientMessage::McpServerSignIn { name } | ClientMessage::McpServerSignOut { name } | ClientMessage::McpServerCancel { name } => Some(name),
+        ClientMessage::McpServerRemove { name } | ClientMessage::McpServerEnable { name, .. } | ClientMessage::McpServerSignIn { name } | ClientMessage::McpServerSignOut { name } | ClientMessage::McpServerCancel { name } | ClientMessage::McpServerStart { name } => Some(name),
         _ => None,
     }
 }
@@ -207,6 +226,28 @@ fn server_row(s: &Comet, server: &McpServerListing, k: &Kit) -> El {
         _ => text(server.target.clone()).color(k.c.text_muted),
     };
     let side = if page.confirm.as_deref() == Some(server.name.as_str()) { confirm(server, k) } else { actions(s, server, k) };
+    let has_tools = server.status == "connected" && !server.tools.is_empty();
+    let open = has_tools && page.open.contains(&server.name);
+    let mut summary = row()
+        .key(format!("mcp-summary-{}", server.name))
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .gap(12.0)
+        .items_center()
+        .child(text(server.name.clone()).font(crate::theme::medium(13.0)).color(k.c.text_base).truncate().w(NAME_WIDTH))
+        .child(about.font(crate::theme::text(13.0)).truncate().grow(1.0).min_w(0.0));
+    if has_tools {
+        let name = server.name.clone();
+        let count = if server.tools.len() == 1 { "1 tool".into() } else { format!("{} tools", server.tools.len()) };
+        summary = summary
+            .role("button")
+            .label(format!("{} tools", server.name))
+            .focusable(true)
+            .expanded(open)
+            .on_press(move |s: &mut Comet| s.toggle_mcp_tools(&name))
+            .child(row().gap(4.0).items_center().child(faint(count, k)).child(crate::icons::chevron(k, open)));
+    }
     let mut line = row()
         .key(format!("mcp-{}", server.name))
         .w_full()
@@ -217,13 +258,33 @@ fn server_row(s: &Comet, server: &McpServerListing, k: &Kit) -> El {
         .pr(6.0)
         .opacity(if leaving { LEAVING } else { 1.0 })
         .child(el().size(16.0, 16.0).center().child(lead))
-        .child(text(server.name.clone()).font(crate::theme::medium(13.0)).color(k.c.text_base).truncate().w(NAME_WIDTH))
-        .child(about.font(crate::theme::text(13.0)).truncate().grow(1.0).min_w(0.0))
+        .child(summary)
         .child(side);
     if !leaving {
         line = line.hover_group().hover(k.c.hover);
     }
-    line
+    col().w_full().child(line).children(open.then(|| tools(server, k)))
+}
+
+fn tools(server: &McpServerListing, k: &Kit) -> El {
+    let rows = server.tools.iter().map(|tool| {
+        row()
+            .w_full()
+            .h(TOOL_ROW)
+            .gap(12.0)
+            .items_center()
+            .child(text(tool.name.clone()).font(crate::theme::mono(12.0)).color(k.c.text_base).truncate().w(TOOL_NAME_WIDTH).help_when_truncated(tool.name.clone()))
+            .child(text(tool.description.clone()).font(crate::theme::text(12.0)).color(k.c.text_muted).truncate().grow(1.0).min_w(0.0).help_when_truncated(tool.description.clone()))
+    });
+    col()
+        .key(format!("mcp-tools-{}", server.name))
+        .w_full()
+        .max_h(TOOLS_MAX)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .pl(TOOLS_INSET)
+        .pr(14.0)
+        .pb(8.0)
+        .children(rows.collect::<Vec<_>>())
 }
 
 fn confirm(server: &McpServerListing, k: &Kit) -> El {
@@ -266,8 +327,10 @@ fn actions(s: &Comet, server: &McpServerListing, k: &Kit) -> El {
         }
         match server.status.as_str() {
             "needs-auth" => parts.push(small_button("Sign in").variant(ButtonVariant::Contrast).disabled(busy).on_press(named(|name| ClientMessage::McpServerSignIn { name })).build(k)),
-            "connected" => parts.push(faint(if server.tools == 1 { "1 tool".into() } else { format!("{} tools", server.tools) }, k)),
-            "not-started" => parts.push(faint("Starts with a thread".into(), k)),
+            "not-started" => {
+                let name = server.name.clone();
+                parts.push(small_button("List tools").variant(ButtonVariant::Ghost).disabled(busy).on_press(move |s: &mut Comet| s.start_mcp_server(&name)).build(k));
+            }
             _ => {}
         }
     }
@@ -322,7 +385,7 @@ mod tests {
             target: "https://mcp.example.com/mcp".into(),
             enabled: true,
             status: "needs-auth".into(),
-            tools: 0,
+            tools: Vec::new(),
             error: None,
             signed_in: false,
             signing_in: false,
@@ -373,5 +436,19 @@ mod tests {
         assert_eq!(form.previous.as_deref(), Some("github"));
         assert_eq!(s.settings.fields[COMMAND].text, "npx -y server-github");
         assert_eq!(s.settings.fields[ENV].text, "TOKEN=1");
+    }
+
+    #[test]
+    fn list_tools_starts_the_server_and_opens_its_row_until_it_goes_away() {
+        let mut s = Comet::default();
+        s.open_settings("mcp");
+        s.start_mcp_server("github");
+        assert!(matches!(&s.settings.mcp.job, Some(ClientMessage::McpServerStart { name }) if name == "github"));
+        assert!(s.settings.mcp.open.contains("github"));
+        s.toggle_mcp_tools("github");
+        assert!(!s.settings.mcp.open.contains("github"));
+        s.toggle_mcp_tools("github");
+        s.take_mcp_servers(vec![listing("linear")], None);
+        assert!(!s.settings.mcp.open.contains("github"), "a removed server leaves no open row");
     }
 }

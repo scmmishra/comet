@@ -11,6 +11,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - The Skills page shows one line per skill, with an icon for each agent that loads it. Press a faint icon to add the skill to that agent. Each repo has Remove all, which asks first. A running change shows a spinner on the button that started it.
 - Settings has an MCP servers page. It adds, edits, removes and turns off the servers in `~/.comet/mcp.json`, and shows whether each one works.
 - Comet signs in to a remote MCP server that asks for it, with OAuth in your browser. It keeps the sign-in sealed with a key from the Keychain, and renews it when it runs out. Sign out from the server's line on the MCP servers page.
+- Press a connected server on the MCP servers page to list its tools, with the first line of each one's description. A command server that no thread has started has List tools, which starts it in your home folder.
 
 ### Changed
 
