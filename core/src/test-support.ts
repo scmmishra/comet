@@ -3,7 +3,7 @@ import type { AgentFeature, AgentId, ContextReading, QueuedMessage, ThreadEvent,
 import { DELEGATE, LIST_AGENTS } from "./delegate/tools"
 import { OPEN_DIFF, OPEN_FILE } from "./desktop/view-pane"
 import { ENGINE_TOOLS } from "./engine"
-import type { Agent, AgentHost, AgentSession, Rewound, SessionOptions } from "./engine/driver"
+import type { Driver, DriverHost, DriverSession, Rewound, DriverSessionConfig } from "./engine/driver"
 import { ToolRegistry } from "./engine/mcp/registry"
 import type { Transport } from "./platform/json-rpc"
 import { SHOW } from "./visuals/show"
@@ -113,7 +113,7 @@ export function fakeAgent(
 ) {
   const calls: FakeCalls = []
   /** Each session opened, in order: what it was opened with, a way to add to its thread, and ways to begin a turn of its own and to end its turn. */
-  const sessions: { readonly dir: string; readonly options: SessionOptions; emit(event: ThreadEvent): void; begin(text: string): void; finish(): void }[] = []
+  const sessions: { readonly dir: string; readonly options: DriverSessionConfig; emit(event: ThreadEvent): void; begin(text: string): void; finish(): void }[] = []
   const has = (feature: AgentFeature) => features.includes(feature)
   const mirrorBacked = !!agentOptions.mirrorBacked
   const nativeRestore = agentOptions.nativeRestoreFiles ?? (has("restore-files") && !mirrorBacked)
@@ -121,7 +121,7 @@ export function fakeAgent(
   let msgSeq = agentOptions.messageOffset ?? 0
   let lastTurnId = 0
   const nextNum = () => (agentOptions.messageOffset !== undefined ? ++msgSeq : calls.length)
-  const make = (host: AgentHost): Agent => ({
+  const make = (host: DriverHost): Driver => ({
     id,
     name: `Fake ${id}`,
     features,
@@ -129,7 +129,7 @@ export function fakeAgent(
     ...(nativeRestore ? { nativeRestoreFiles: true } : {}),
     inspect: async () => host.publish({ state: "ready", models: [{ value: "default", label: "Default", description: "", efforts: [], fast: false, permissionModes: ["default"] }] }),
     refreshUsage: async () => host.publish({ usage: { windows: [{ id: "week", label: "This week", percent: 10 }] } }),
-    open(dir, emit, options): AgentSession {
+    open(dir, emit, options): DriverSession {
       let busy = false
       let assignedId = options.resume
       const turn = (verb: string, text: string) => {

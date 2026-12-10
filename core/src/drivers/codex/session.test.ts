@@ -1,7 +1,7 @@
 import { expect, jest, test } from "bun:test"
 import type { PermissionAnswer, RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
 import { until } from "../../test-support"
-import type { SessionOptions } from "../../engine/driver"
+import type { DriverSessionConfig } from "../../engine/driver"
 import { RpcError } from "../../platform/json-rpc"
 import { ENCRYPTED_HISTORY, REQUEST_TOO_LARGE } from "./history"
 import { fakeAppServer, MODELS } from "./test-app-server"
@@ -18,7 +18,7 @@ const FULL_ACCESS_APPROVAL = { granular: { mcp_elicitations: true, request_permi
 
 const turn = (status: string, extra: object = {}) => ({ id: TURN, items: [], itemsView: "notLoaded", status, error: null, startedAt: 1790296989, completedAt: null, durationMs: null, ...extra })
 
-function setup(options: Partial<SessionOptions> = {}) {
+function setup(options: Partial<DriverSessionConfig> = {}) {
   const codex = fakeAppServer()
   codex.answer("model/list", { data: MODELS, nextCursor: null })
   codex.answer("thread/start", { thread: { id: THREAD }, model: "gpt-6.1-sol" })
@@ -347,7 +347,7 @@ test("starts the next turn with a steered message that missed the running one", 
 })
 
 /** What a session hands back for the queue. */
-function unsentOf(options: Partial<SessionOptions> = {}) {
+function unsentOf(options: Partial<DriverSessionConfig> = {}) {
   const unsent: unknown[] = []
   return { unsent, s: setup({ onUnsent: (messages) => void unsent.push(...messages), ...options }) }
 }

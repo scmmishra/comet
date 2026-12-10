@@ -1,5 +1,5 @@
 import { isSlashCommand, PERMISSION_MODES, type AgentId, type AgentInfo, type PermissionAnswer, type PermissionMode, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
-import type { AgentSession } from "../engine/driver"
+import type { DriverSession } from "../engine/driver"
 import type { Agents } from "../engine/registry"
 import { SubagentTracker } from "../engine/subagents"
 import { chosenEffort, chosenModel, notReady, startTask, type TaskOutcome } from "../engine/tasks"
@@ -42,7 +42,7 @@ export interface Handoffs {
 interface Child {
   /** The id of the subagent the task shows as. */
   readonly id: string
-  readonly session: AgentSession
+  readonly session: DriverSession
   readonly requests: Map<string, ThreadItem>
   /** Stops the task, which then ends with what it has said so far. */
   stop(): void
@@ -68,7 +68,7 @@ export class Delegations {
   /** The tools that let a session hand tasks off, and the tasks it hands off. */
   open(host: DelegationHost): Handoffs {
     const caller: Caller = { host, children: new Set() }
-    const answer = (requestId: string, give: (session: AgentSession) => void) => {
+    const answer = (requestId: string, give: (session: DriverSession) => void) => {
       const child = [...caller.children].find((found) => found.requests.has(requestId))
       if (child) give(child.session)
       return !!child

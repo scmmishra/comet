@@ -263,7 +263,7 @@ impl Comet {
         let mut saw_settings = false;
         let mut saw_files = false;
         for message in messages {
-            let is_terminal = matches!(message, CoreMessage::TerminalOutput { .. } | CoreMessage::TerminalBytes { .. });
+            let is_terminal = matches!(message, CoreMessage::TerminalBytes { .. });
             saw_settings |= matches!(message, CoreMessage::Settings { .. });
             saw_files |= matches!(message, CoreMessage::FilesFound { .. });
             saw_non_terminal |= !is_terminal;
@@ -392,10 +392,6 @@ impl Comet {
             CoreMessage::Mcp { project, agent, servers } => self.projects.read_mcp(project, agent, servers),
             CoreMessage::FilesFound { project, query, paths, req_id } => self.found_files_req(project, query, paths, req_id),
             CoreMessage::Review { tab_id, scope, rev, unchanged, files, req_id } => self.take_review_req(tab_id, scope, rev, unchanged, files, req_id),
-            CoreMessage::TerminalOutput { id, data } => match tx {
-                Some(tx) => changed = self.take_output_bytes(&id, data.as_bytes(), tx),
-                None => self.terminal_output_bytes(&id, data.as_bytes()),
-            },
             CoreMessage::TerminalBytes { id, data } => match tx {
                 Some(tx) => changed = self.take_output_bytes(&id, &data, tx),
                 None => self.terminal_output_bytes(&id, &data),

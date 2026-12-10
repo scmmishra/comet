@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import type { TabInfo } from "@comet/protocol"
+import { LoopStore } from "../engine/store"
 import * as dataFiles from "../platform/data-files"
 import { tempFolder, until } from "../test-support"
 import { SAVE_DEBOUNCE_MS, Store } from "./store"
 
 let store: Store | undefined
+let loopStore: LoopStore | undefined
 
 beforeEach(() => {
   process.env.COMET_HOME = tempFolder("store-home")
@@ -14,11 +17,14 @@ beforeEach(() => {
 afterEach(() => {
   store?.flush()
   store = undefined
+  loopStore?.close()
+  loopStore = undefined
   mock.restore()
 })
 
 function makeStore() {
-  store = new Store({ broadcast: () => {}, tabsChanged: () => {}, threadShown: () => {} })
+  loopStore = new LoopStore(":memory:")
+  store = new Store({ broadcast: () => {}, loopStore, tabsChanged: () => {}, threadShown: () => {} })
   return store
 }
 
@@ -76,4 +82,41 @@ test("persists updates made while an async write is already in flight", async ()
 
   await until(() => calls >= 2 && existsSync(file) && JSON.parse(readFileSync(file, "utf8")).active === "second")
   expect(calls).toBe(2)
+})
+
+function tab(id: string, project: string): TabInfo {
+  return { id, title: id, project, terminals: [], agent: "claude", model: "default", permissionMode: "default" }
+}
+
+test("frontTab is the active tab, else the first tab, else undefined", () => {
+  const s = makeStore()
+  expect(s.frontTab()).toBeUndefined()
+  s.update({ tabs: [tab("a", "/work/a"), tab("b", "/work/b")] })
+  expect(s.frontTab()?.id).toBe("a")
+  s.update({ active: "b" })
+  expect(s.frontTab()?.id).toBe("b")
+  s.update({ active: "gone" })
+  expect(s.frontTab()?.id).toBe("a")
+})
+
+test("a stale Space is taken once, and clearing it drops it", () => {
+  const s = makeStore()
+  s.update({ tabs: [tab("a", "/work/a")] })
+  expect(s.takeSpaceStale("/work/a")).toBe(false)
+  s.markSpaceStale("/work/a")
+  expect(s.takeSpaceStale("/work/a")).toBe(true)
+  expect(s.takeSpaceStale("/work/a")).toBe(false)
+  s.markSpaceStale("/work/a")
+  s.clearSpaceStale("/work/a")
+  expect(s.takeSpaceStale("/work/a")).toBe(false)
+})
+
+test("closing a project's last tab drops its stale Space and keeps the others", () => {
+  const s = makeStore()
+  s.update({ tabs: [tab("a1", "/work/a"), tab("a2", "/work/a"), tab("b", "/work/b")] })
+  s.markSpaceStale("/work/a")
+  s.markSpaceStale("/work/b")
+  s.update({ tabs: [tab("a2", "/work/a")] })
+  expect(s.takeSpaceStale("/work/b")).toBe(false)
+  expect(s.takeSpaceStale("/work/a")).toBe(true)
 })

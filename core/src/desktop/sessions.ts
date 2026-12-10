@@ -1,12 +1,13 @@
 import type { TurnOutcome } from "@comet/plugin"
 import { followUpFor, type AgentId, type CoreMessage, type FollowUp, type ImageAttachment, type PermissionAnswer, type ProjectPart, type TabInfo, type ThreadEvent } from "@comet/protocol"
-import type { Agent, AgentSession, Rewound } from "../engine/driver"
+import type { Driver, DriverSession, Rewound } from "../engine/driver"
 import type { Agents } from "../engine/registry"
 import type { LoopStore, MirroredThreadMeta } from "../engine/store"
 import type { Delegations, Handoffs } from "../delegate/delegations"
 import type { McpGateway } from "../engine/mcp/gateway"
 import { mcpGatewayTools } from "../engine/mcp/meta-tools"
-import { expandSkill, stripSkillWrapper, withoutSkill } from "../engine/skills/expand"
+import { expandSkill } from "../engine/skills/expand"
+import { stripPromptWrappers, unwrapUserItem } from "../engine/prompt-wrappers"
 import type { SkillsRegistry } from "../engine/skills/registry"
 import { skillTools } from "../engine/skills/tool"
 import { errorMessage } from "../platform/errors"
@@ -21,7 +22,7 @@ import { viewPaneTools } from "./view-pane"
 import { TurnWatch } from "./turn"
 import { SHOW_TOOLS } from "../visuals/show"
 import { createWorktree, matchingFolder, samePath } from "../engine/git/worktrees"
-import { continuationPrompt, handoffPrompt, withoutHandoff } from "../engine/handoff"
+import { continuationPrompt, handoffPrompt } from "../engine/handoff"
 import { DeltaCoalescer } from "./coalescer"
 import type { Queue } from "./queue"
 import { handOffAgain, keyedId, refAgent, refSession, type Handoff } from "./state"
@@ -44,7 +45,7 @@ type SessionMessage =
 /** A session that runs a thread, with the work its agent hands to others and Comet's tools for it. */
 interface Live {
   readonly agent: AgentId
-  readonly session: AgentSession
+  readonly session: DriverSession
   readonly handoffs: Handoffs
   readonly tools: SessionTools
   /** Where the thread moves once a turn ends, as its agent asked: another checkout of its repo. */
@@ -146,7 +147,6 @@ export class Sessions {
     private readonly transcripts: Transcripts,
     private readonly hooks: SessionHooks,
     private readonly loopStore: LoopStore,
-    private readonly staleSpace = new Set<string>(),
   ) {
     this.coalescer = new DeltaCoalescer((tabId, event) => this.hooks.broadcast({ type: "session.event", tabId, event }))
   }
@@ -623,11 +623,11 @@ export class Sessions {
     this.closeSession(tabId)
   }
 
-  private agent(tabId: string): Agent {
+  private agent(tabId: string): Driver {
     return this.hooks.agents.get(this.store.agentOf(tabId))
   }
 
-  private steers(tabId: string, running: AgentSession) {
+  private steers(tabId: string, running: DriverSession) {
     return this.agent(tabId).features.includes("steer") && !running.refusesSteers
   }
 
@@ -702,7 +702,7 @@ export class Sessions {
       },
       ...(movable(agent, key) ? { onMoved: (dir: string) => void (current() && this.askMove(tab.id, created, dir)) } : {}),
       onUnsent: (messages) => {
-        const restored = messages.map((message) => ({ ...message, text: stripSkillWrapper(message.text) }))
+        const restored = messages.map((message) => ({ ...message, text: stripPromptWrappers(message.text) }))
         // Another tab may show a thread that was parked here.
         const shows = current() ? tab.id : this.store.saved.tabs.find((found) => found.project === tab.project && key && this.store.threadKeyOf(found.id) === key)?.id
         // A parked thread keeps its queue under its key in LoopStore.
@@ -729,12 +729,11 @@ export class Sessions {
       const ended = turn.take(event)
       if (ended && key) this.hooks.turnEnded(tab.id, key, ended.outcome)
       if (ended) {
-        const front = this.store.activeTab() ?? this.store.saved.tabs[0]
-        if (front?.project === tab.project) {
-          this.staleSpace.delete(tab.project)
+        if (this.store.frontTab()?.project === tab.project) {
+          this.store.clearSpaceStale(tab.project)
           this.hooks.stale(tab.project, "space")
         } else {
-          this.staleSpace.add(tab.project)
+          this.store.markSpaceStale(tab.project)
         }
       }
       if (!current()) {
@@ -747,7 +746,7 @@ export class Sessions {
         this.turns.noteTurnStart(tab.id, event.item.id)
       }
       // The thread shows the user's message without any handoff transcript or expanded skill prefix.
-      this.coalescer.push(tab.id, event.kind === "item" ? { ...event, item: withoutSkill(withoutHandoff(event.item)) } : event)
+      this.coalescer.push(tab.id, event.kind === "item" ? { ...event, item: unwrapUserItem(event.item) } : event)
       if (event.kind === "item" && event.item.type === "result" && turn.message) summary = this.turns.end(tab.id, turn.message, current, event.item.id)
       if (!ended) return
       // A stop or a failure holds the queue at once. A Force stop closes the session right after, before the summary below is made.
@@ -762,7 +761,7 @@ export class Sessions {
   }
 
   /** Comet's own tools for a session, besides handing work to another agent. */
-  private tools(tab: TabInfo, agent: Agent, key: string | undefined, live: () => Live): ToolGroup[] {
+  private tools(tab: TabInfo, agent: Driver, key: string | undefined, live: () => Live): ToolGroup[] {
     const current = () => this.sessions.get(tab.id) === live()
     // A parked thread is off its tab, so what its agent opens would show beside another thread.
     const shown = (message: CoreMessage) => {
@@ -786,7 +785,7 @@ export class Sessions {
 }
 
 /** Whether a thread can move into another checkout. A plugin's thread stays in the folder its key belongs to. */
-const movable = (agent: Agent, key: string | undefined) => !!agent.movesThreads && !key
+const movable = (agent: Driver, key: string | undefined) => !!agent.movesThreads && !key
 
 const end = (live: Live) => {
   live.closing = true

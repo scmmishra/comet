@@ -1,8 +1,8 @@
 import type { BackgroundTask, ImageAttachment, PermissionAnswer, RunSettings, ThreadItem } from "@comet/protocol"
 import { firstLine } from "../../platform/text"
-import { NULL_PRESENTER, type AgentSession, type CometToolPresenter, type Emit, type McpEndpoint, type SessionOptions } from "../../engine/driver"
+import { NULL_PRESENTER, type DriverSession, type CometToolPresenter, type Emit, type McpEndpoint, type DriverSessionConfig } from "../../engine/driver"
 import { RpcError, type RequestId } from "../../platform/json-rpc"
-import { Requests } from "../../engine/requests"
+import { RequestBroker } from "../../engine/requests"
 import { SteerBuffer } from "../../engine/steers"
 import { Stop } from "../../engine/stopping"
 import { conversationLost, errorItem, forcedStop, userItem } from "../../engine/turn-items"
@@ -169,7 +169,7 @@ type WaitingRequest = CodexRequest & { readonly resolve: (reply: unknown) => voi
  * claims the thread's messages there. It also claims the threads of the agents Codex starts, so their
  * requests for approval reach the tab.
  */
-export class CodexSession implements AgentSession, ThreadOwner {
+export class CodexSession implements DriverSession, ThreadOwner {
   private threadId?: string
   /** The thread loaded in the app-server, from the first message until the app-server ends. */
   private loading?: Promise<string>
@@ -199,7 +199,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
   private settings: RunSettings
   /** The model Comet last told the tab runs, by name. */
   private announced?: string
-  private requests: Requests<unknown, WaitingRequest>
+  private requests: RequestBroker<unknown, WaitingRequest>
   /** The paths of each file change Codex reported, by item id, for the request to apply it. */
   private files = new Map<string, readonly string[]>()
   /** The MCP servers whose failure to start the thread shows, until each starts. */
@@ -212,7 +212,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
   constructor(
     private readonly dir: string,
     emit: Emit,
-    private readonly options: SessionOptions,
+    private readonly options: DriverSessionConfig,
     private readonly server: AppServer,
     private readonly catalog: ModelCatalog,
     private readonly presenter: CometToolPresenter = NULL_PRESENTER,
@@ -221,7 +221,7 @@ export class CodexSession implements AgentSession, ThreadOwner {
     this.threadId = options.resume
     this.settings = options.settings
     this.stop = new Stop(this.emit)
-    this.requests = new Requests(this.emit)
+    this.requests = new RequestBroker(this.emit)
     this.untaken = new SteerBuffer(this.emit, options.onUnsent)
     this.subagents = new CodexSubagents(dir, this.emit, presenter)
   }

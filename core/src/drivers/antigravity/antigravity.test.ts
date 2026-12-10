@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { PermissionMode } from "@comet/protocol"
 import { tempFolder, useTempHome } from "../../test-support"
-import type { AgentReading } from "../../engine/driver"
+import type { DriverReading } from "../../engine/driver"
 import { RpcError } from "../../platform/json-rpc"
 import type { PermissionRequest, ToolCall } from "./protocol"
 import { FAKE_OPTIONS } from "./test-agent"
@@ -14,7 +14,7 @@ import { ModelCache } from "./models"
 
 useTempHome()
 
-const published: AgentReading[] = []
+const published: DriverReading[] = []
 const hooks = antigravityHooks({ coreVersion: "0.0.0", presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => `${t} ${s}`.trim() }, publish: (reading) => published.push(reading), compactIdle: () => false }, new ModelCache(modelsPath))
 const TOOLS = { name: "comet", url: "http://127.0.0.1:9/mcp", authorization: "Bearer t", timeoutMs: 60_000, autoApprovedTools: ["list_agents", "delegate", "show", "move_to_worktree", "open_file", "open_diff", "mcp_search", "mcp_describe", "load_skill"], instructions: "" }
 

@@ -1,5 +1,5 @@
 import type { AgentId, CoreMessage } from "@comet/protocol"
-import type { Agent, AgentHost } from "./driver"
+import type { Driver, DriverHost } from "./driver"
 import { MOVE_TO_WORKTREE } from "./git/move-tool"
 import { McpGateway } from "./mcp/gateway"
 import { MCP_CALL, MCP_DESCRIBE, MCP_READ_RESOURCE, MCP_SEARCH } from "./mcp/meta-tools"
@@ -21,12 +21,10 @@ export const ENGINE_TOOLS: readonly CometTool[] = [
 ]
 
 export interface EngineOptions {
-  readonly dbPath?: string
-  readonly autoImportMcp?: boolean
-  readonly discoverLegacySkills?: boolean
-  readonly importLegacyThreads?: boolean
-  readonly makers?: Partial<Record<AgentId, (host: AgentHost) => Agent>>
+  readonly makers?: Partial<Record<AgentId, (host: DriverHost) => Driver>>
   readonly tools?: readonly CometTool[]
+  /** Legacy Antigravity threads directory to import once into `comet.db`. */
+  readonly legacyAntigravityDir?: string
 }
 
 /**
@@ -48,14 +46,13 @@ export class Engine {
     settings: AgentSettings,
     options: EngineOptions = {},
   ) {
-    const dbPath = options.dbPath ?? loopDbPath()
-    this.store = new LoopStore(dbPath)
-    if (options.importLegacyThreads ?? dbPath !== ":memory:") this.store.importLegacyAntigravityThreads()
-    if (dbPath !== ":memory:") void this.store.sweepBlobs().catch(() => undefined)
+    this.store = new LoopStore(loopDbPath())
+    if (options.legacyAntigravityDir) this.store.importLegacyAntigravityThreads(options.legacyAntigravityDir)
+    void this.store.sweepBlobs().catch(() => undefined)
     this.toolRegistry = new ToolRegistry([...ENGINE_TOOLS, ...(options.tools ?? [])])
     this.agents = new Agents(broadcast, settings, options.makers, { store: this.store, presenter: this.toolRegistry })
-    this.mcp = new McpGateway({ autoImport: options.autoImportMcp ?? !process.env.COMET_HOME })
-    this.skills = new SkillsRegistry({ discoverLegacy: options.discoverLegacySkills ?? !process.env.COMET_HOME })
+    this.mcp = new McpGateway({ autoImport: !process.env.COMET_HOME })
+    this.skills = new SkillsRegistry({ discoverLegacy: !process.env.COMET_HOME })
     this.tools = new ToolSessions(() => this.toolsUrl, this.toolRegistry)
   }
 

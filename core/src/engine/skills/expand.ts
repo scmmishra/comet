@@ -1,4 +1,3 @@
-import type { ThreadItem } from "@comet/protocol"
 import type { SkillsRegistry } from "./registry"
 
 /** Harness control commands and built-ins that must pass through unexpanded to the driver/UI. */
@@ -35,10 +34,4 @@ export function stripSkillWrapper(text: string): string {
   if (!text.startsWith(OPEN)) return text
   const end = text.indexOf(CLOSE)
   return end < 0 ? text : text.slice(end + CLOSE.length)
-}
-
-export function withoutSkill(item: ThreadItem): ThreadItem {
-  if (item.type !== "user") return item
-  const text = stripSkillWrapper(item.text)
-  return text === item.text ? item : { ...item, text }
 }

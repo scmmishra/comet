@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import type { AgentReading } from "../../engine/driver"
+import type { DriverReading } from "../../engine/driver"
 import { until } from "../../test-support"
 import { CodexMissing } from "./executable"
 import { codexAgent, type CodexOptions } from "./index"
@@ -12,7 +12,7 @@ const UNANSWERED = () => new Promise<never>(() => {})
 function agent(launch?: Launch, options: CodexOptions = {}) {
   const codex = fakeAppServer()
   codex.answer("config/read", { config: {}, layers: null })
-  const readings: AgentReading[] = []
+  const readings: DriverReading[] = []
   const made = codexAgent({ coreVersion: "0.0.0", presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => `${t} ${s}`.trim() }, publish: (reading) => void readings.push(reading), compactIdle: () => false }, launch ?? codex.launch, { checkForUpdate: UNANSWERED, ...options })
   return { codex, readings, agent: made }
 }

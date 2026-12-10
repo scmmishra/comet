@@ -1,7 +1,7 @@
 import { afterEach, expect, jest, setSystemTime, test } from "bun:test"
 import type { RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
 import { until } from "../../test-support"
-import type { SessionOptions } from "../../engine/driver"
+import type { DriverSessionConfig } from "../../engine/driver"
 import { SessionRunner } from "../../engine/session"
 import { unfinishedResult } from "../../engine/steps"
 import { LoopStore } from "../../engine/store"
@@ -26,7 +26,7 @@ afterEach(() => {
 })
 
 /** A session on a fake agent, with what it emitted, the session ids it reported and what its hooks heard. */
-function start(options: Partial<SessionOptions> = {}, handlers: Parameters<typeof fakeAcpAgent>[0] = {}, check?: PromptCheck, background?: BackgroundWork, silence?: SilenceWatch, parts: Partial<AntigravityHooks> = {}) {
+function start(options: Partial<DriverSessionConfig> = {}, handlers: Parameters<typeof fakeAcpAgent>[0] = {}, check?: PromptCheck, background?: BackgroundWork, silence?: SilenceWatch, parts: Partial<AntigravityHooks> = {}) {
   const agents = [fakeAcpAgent(handlers)]
   const events: ThreadEvent[] = []
   const ids: string[] = []
@@ -54,7 +54,7 @@ function start(options: Partial<SessionOptions> = {}, handlers: Parameters<typeo
     ...(silence ? { silence } : {}),
     ...parts,
   }
-  const config: SessionOptions = { settings: SETTINGS, onSessionId: (id) => void ids.push(id), ...options }
+  const config: DriverSessionConfig = { settings: SETTINGS, onSessionId: (id) => void ids.push(id), ...options }
   const recorder = store.recorder("antigravity", "/repo", config)
   const session = new SessionRunner((emit, cfg) => new AntigravitySession("/repo", emit, cfg, hooks), (event) => void events.push(event), config, recorder)
   const threads = {

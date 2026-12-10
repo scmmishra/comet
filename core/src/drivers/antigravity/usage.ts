@@ -1,7 +1,7 @@
 import type { PlanUsage, UsageWindow } from "@comet/protocol"
 import { homedir } from "node:os"
 import { spawn } from "../../platform/environment"
-import type { AgentReading } from "../../engine/driver"
+import type { DriverReading } from "../../engine/driver"
 import { clampPercent, makePlanUsage, UsagePoller } from "../../engine/usage"
 import { isNewer } from "../../platform/versions"
 import { environment, resolveRuntime } from "./runtime"
@@ -57,7 +57,7 @@ export class Usage {
   private reading: Reading = { usage: undefined }
   private readonly poller: UsagePoller<Reading>
 
-  constructor(private readonly publish: (reading: AgentReading) => void) {
+  constructor(private readonly publish: (reading: DriverReading) => void) {
     this.poller = new UsagePoller(
       async () => {
         const read = await readUsage()

@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, expect, setSystemTime, test } from "bun:test"
 import type { PlanUsage } from "@comet/protocol"
-import type { AgentReading } from "../../engine/driver"
+import type { DriverReading } from "../../engine/driver"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, useTempHome } from "../../test-support"
@@ -90,7 +90,7 @@ test("has no reading from output agy did not finish, or that is not JSON", () =>
 
 test("runs agy usage at most once a minute, with agy's updates off", async () => {
   fakeAgy({ stdout: output() })
-  const published: AgentReading[] = []
+  const published: DriverReading[] = []
   const usage = new Usage((reading) => void published.push(reading))
   await usage.refresh()
   await usage.refresh()
@@ -100,7 +100,7 @@ test("runs agy usage at most once a minute, with agy's updates off", async () =>
 
 test("keeps the last reading when a read fails", async () => {
   fakeAgy({ stdout: output() })
-  const published: AgentReading[] = []
+  const published: DriverReading[] = []
   const usage = new Usage((reading) => void published.push(reading))
   await usage.refresh()
   fakeAgy({ stderr: "Error: could not reach Google", code: 1 })
@@ -112,14 +112,14 @@ test("keeps the last reading when a read fails", async () => {
 
 test("says agy could not read plan usage when a read fails with no reading to keep", async () => {
   fakeAgy({ stderr: "Error: could not reach Google", code: 1 })
-  const published: AgentReading[] = []
+  const published: DriverReading[] = []
   await new Usage((reading) => void published.push(reading)).refresh()
   expect(published).toEqual([{ usage: undefined, usageProblem: "agy could not read your plan usage." }])
 })
 
 test("drops the reading once agy is signed out, and says to sign in", async () => {
   fakeAgy({ stdout: output() })
-  const published: AgentReading[] = []
+  const published: DriverReading[] = []
   const usage = new Usage((reading) => void published.push(reading))
   await usage.refresh()
   fakeAgy({ stderr: "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.", code: 1 })
@@ -130,7 +130,7 @@ test("drops the reading once agy is signed out, and says to sign in", async () =
 
 test("says an agy older than the usage command cannot show usage", async () => {
   fakeAgy({ stderr: 'error: unexpected argument "usage"', code: 2 })
-  const published: AgentReading[] = []
+  const published: DriverReading[] = []
   await new Usage((reading) => void published.push(reading)).refresh()
   expect(published).toEqual([{ usage: undefined, usageProblem: "Plan usage needs agy 1.5.22 or newer." }])
 

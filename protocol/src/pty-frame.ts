@@ -7,9 +7,10 @@ export const PTY_INPUT = 2
 export const PTY_TAKEN = 3
 
 export type PtyFrame =
-  | { readonly type: "pty.output"; readonly id: string; readonly data: Uint8Array }
-  | { readonly type: "pty.input"; readonly id: string; readonly data: Uint8Array }
-  | { readonly type: "pty.taken"; readonly id: string; readonly bytes: number }
+  | { readonly type: "terminal.output"; readonly id: string; readonly data: Uint8Array }
+  | { readonly type: "terminal.input"; readonly id: string; readonly data: Uint8Array }
+  /** The app took in this many more bytes of a terminal's output. A terminal it falls behind on waits. */
+  | { readonly type: "terminal.taken"; readonly id: string; readonly bytes: number }
 
 function encodeFrame(kind: number, id: string, payload: Uint8Array): Uint8Array {
   const idBytes = encoder.encode(id)
@@ -52,15 +53,15 @@ export function decodePtyFrame(frame: Uint8Array): PtyFrame {
   const payload = frame.subarray(2 + idLen)
   switch (kind) {
     case PTY_OUTPUT:
-      return { type: "pty.output", id, data: payload }
+      return { type: "terminal.output", id, data: payload }
     case PTY_INPUT:
-      return { type: "pty.input", id, data: payload }
+      return { type: "terminal.input", id, data: payload }
     case PTY_TAKEN: {
       if (payload.byteLength !== 4) {
-        throw new Error(`Invalid pty.taken payload length ${payload.byteLength}`)
+        throw new Error(`Invalid terminal.taken payload length ${payload.byteLength}`)
       }
       const bytes = new DataView(payload.buffer, payload.byteOffset, 4).getUint32(0, false)
-      return { type: "pty.taken", id, bytes }
+      return { type: "terminal.taken", id, bytes }
     }
     default:
       throw new Error(`Unknown PTY binary frame kind: ${kind}`)

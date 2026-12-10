@@ -4,10 +4,10 @@ import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { AntigravitySession } from "./session"
 import { tempFolder, until, useTempHome } from "../../test-support"
-import type { AgentHost, AgentReading } from "../../engine/driver"
+import type { DriverHost, DriverReading } from "../../engine/driver"
 import { FAKE_OPTIONS } from "./test-agent"
 
-const makeHost = (publish: AgentHost["publish"] = () => {}): AgentHost => ({
+const makeHost = (publish: DriverHost["publish"] = () => {}): DriverHost => ({
   coreVersion: "0.0.0",
   presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => `${t} ${s}`.trim() },
   publish,
@@ -34,7 +34,7 @@ function install(version: string) {
 }
 
 test("reads where Antigravity stands from its files and the keychain, then offers the update Google names", async () => {
-  const readings: AgentReading[] = []
+  const readings: DriverReading[] = []
   const checked: AgentVersion = { installed: "1.5.8", latest: "1.5.9", updateAvailable: true, updatable: true }
   let signedIn = false
   const agent = antigravityAgent(makeHost((reading) => void readings.push(reading)), { checkForUpdate: async () => checked, hasSignIn: async () => signedIn })
@@ -65,7 +65,7 @@ test("offers no update for an agy that COMET_ANTIGRAVITY names, since Comet did 
   const program = join(tempFolder("antigravity-override"), "agy")
   writeFileSync(program, "")
   chmodSync(program, 0o755)
-  const readings: AgentReading[] = []
+  const readings: DriverReading[] = []
   const checked: string[] = []
   const agent = antigravityAgent(makeHost((reading) => void readings.push(reading)), { checkForUpdate: async (installed) => (checked.push(installed), { installed, updateAvailable: true, updatable: true }), hasSignIn: async () => true })
   process.env.COMET_ANTIGRAVITY = program
@@ -81,7 +81,7 @@ test("offers no update for an agy that COMET_ANTIGRAVITY names, since Comet did 
 test("offers no update for the user's agy on the PATH, and says when Google has a newer one", async () => {
   const program = join(tempFolder("antigravity-path"), "agy")
   writeFileSync(program, "#!/bin/sh\necho 1.5.20\n", { mode: 0o755 })
-  const readings: AgentReading[] = []
+  const readings: DriverReading[] = []
   const checked: [string, boolean][] = []
   const newer: AgentVersion = { installed: "1.5.20", latest: "1.5.21", updateAvailable: true, updatable: false }
   const agent = antigravityAgent(makeHost((reading) => void readings.push(reading)), { checkForUpdate: async (installed, updatable) => (checked.push([installed, updatable]), newer), hasSignIn: async () => true })
@@ -100,7 +100,7 @@ test("reports the plan usage agy reads", async () => {
   const program = join(tempFolder("antigravity-usage"), "agy")
   const bucket = { id: "gemini-5h", window: "5h", remaining_fraction: 0.5, reset_time: "1970-01-01T00:00:00Z" }
   writeFileSync(program, `#!/bin/sh\necho '${JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups: [{ name: "Gemini Models", buckets: [bucket] }] } } })}'\n`, { mode: 0o755 })
-  const readings: AgentReading[] = []
+  const readings: DriverReading[] = []
   const agent = antigravityAgent(makeHost((reading) => void readings.push(reading)))
   process.env.COMET_ANTIGRAVITY = program
   try {
@@ -115,7 +115,7 @@ test("says the user's agy on the PATH is too old when Comet has no install of it
   rmSync(antigravityHome(), { recursive: true, force: true })
   const program = join(tempFolder("antigravity-old"), "agy")
   writeFileSync(program, "#!/bin/sh\necho 1.4.0\n", { mode: 0o755 })
-  const readings: AgentReading[] = []
+  const readings: DriverReading[] = []
   const agent = antigravityAgent(makeHost((reading) => void readings.push(reading)), { hasSignIn: async () => true })
   process.env.PATH = join(program, "..")
   try {

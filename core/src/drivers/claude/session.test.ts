@@ -1,7 +1,7 @@
 import { expect, jest, test } from "bun:test"
 import type { CanUseTool, McpSetServersResult, Options, Query, SDKMessage, SDKUserMessage, SessionCronSummary } from "@anthropic-ai/claude-agent-sdk"
 import type { RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
-import type { SessionOptions } from "../../engine/driver"
+import type { DriverSessionConfig } from "../../engine/driver"
 import { until } from "../../test-support"
 import { mcpOptions } from "./probe"
 import { startTask } from "../../engine/tasks"
@@ -117,7 +117,7 @@ interface SetupOptions {
   idleMs?: number
   ephemeral?: boolean
   outputSchema?: Record<string, unknown>
-  tools?: SessionOptions["tools"]
+  tools?: DriverSessionConfig["tools"]
   settings?: RunSettings
   resumeAt?: string
   compactIdle?: boolean
@@ -128,7 +128,7 @@ interface SetupOptions {
   codeFile?: () => Promise<string | undefined>
 }
 
-function setup(resume?: string, onUnsent?: SessionOptions["onUnsent"], { idleMs, ephemeral, outputSchema, tools, settings = SETTINGS, resumeAt, compactIdle = false, requestLimitMs, backgroundMoveMs, codeFile = async () => "/versions/1" }: SetupOptions = {}) {
+function setup(resume?: string, onUnsent?: DriverSessionConfig["onUnsent"], { idleMs, ephemeral, outputSchema, tools, settings = SETTINGS, resumeAt, compactIdle = false, requestLimitMs, backgroundMoveMs, codeFile = async () => "/versions/1" }: SetupOptions = {}) {
   const events: ThreadEvent[] = []
   const queries: FakeQuery[] = []
   const run = ({ prompt, options }: { prompt?: AsyncIterable<SDKUserMessage>; options?: Options }) => {
@@ -1300,7 +1300,7 @@ test("a new title waits for /rename's result, and another turn's result does not
 async function taskWithSubagent(schema?: Record<string, unknown>) {
   let running!: FakeQuery
   const run = ({ options }: { options?: Options }) => (running = new FakeQuery(options ?? {})) as unknown as Query
-  const open = (dir: string, emit: (event: ThreadEvent) => void, options: SessionOptions) => new ClaudeSession(dir, emit, { ...options, onRateLimit: () => {}, compactIdle: () => false }, run as never)
+  const open = (dir: string, emit: (event: ThreadEvent) => void, options: DriverSessionConfig) => new ClaudeSession(dir, emit, { ...options, onRateLimit: () => {}, compactIdle: () => false }, run as never)
   const task = startTask({ open }, DIR, { settings: SETTINGS, ...(schema ? { outputSchema: schema } : {}) }, "Explore it.", { request: () => {} })
   let ended: string | undefined
   void task.done.then((outcome) => (ended = outcome.status === "completed" ? outcome.answer : outcome.status))

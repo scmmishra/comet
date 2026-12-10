@@ -1,5 +1,5 @@
 import type { PermissionAnswer, PermissionKind, Question, ThreadItem } from "@comet/protocol"
-import type { McpEndpoint } from "../../engine/driver"
+import { cometToolPolicy, type McpEndpoint } from "../../engine/driver"
 import { textStart } from "../../platform/text"
 import type { RequestId } from "../../platform/json-rpc"
 import { relativeTo } from "../../engine/steps"
@@ -252,9 +252,9 @@ function elicitedCometTool(asked: Elicitation): string | undefined {
 }
 
 /**
- * An MCP server's question. Codex asks before it calls an MCP tool. Comet auto-approves its own built-ins
- * and read-only gateway tools itself, while routing `mcp_call` and `mcp_read_resource` through the thread's
- * permission mode. With `accept`, it approves every question. A question that sends the user to a page is
+ * An MCP server's question. Codex asks before it calls an MCP tool. On Comet's own server,
+ * `cometToolPolicy` decides: an auto-approved tool is approved here, and any other tool asks the user
+ * without the option to allow it for the session. With `accept`, it approves every question. A question that sends the user to a page is
  * cancelled, since Comet opens none. An MCP server's question has no item of its own, so the request's own id names it.
  * Allowing for the session is offered only when the server keeps such an approval, after T3 Code.
  */
@@ -262,11 +262,9 @@ function elicitationRequest(asked: Elicitation, rpcId: RequestId, accept: boolea
   if (asked.mode === "url") return { answer: elicitationReply(asked, "cancel") }
   if (accept) return { answer: elicitationReply(asked, "allow") }
   const isCometServer = tools !== undefined && asked.serverName === tools.name
-  const toolName = elicitedCometTool(asked)
-  if (isCometServer && toolName && tools.autoApprovedTools.includes(toolName)) {
-    return { answer: elicitationReply(asked, "allow") }
-  }
-  const blockSession = isCometServer || toolName === "mcp_call" || toolName === "mcp_read_resource"
+  const policy = isCometServer ? cometToolPolicy(tools, elicitedCometTool(asked)) : undefined
+  if (policy === "auto-approve") return { answer: elicitationReply(asked, "allow") }
+  const blockSession = policy === "prompt-once"
   const message = asked.message?.trim() || `Allow ${asked.serverName} to run a tool`
   const allowSession = !blockSession && keepsForSession(asked) && elicitationReply(asked, "allow-session").action === "accept"
   return asking(

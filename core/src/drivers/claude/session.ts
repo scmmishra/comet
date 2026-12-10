@@ -1,8 +1,8 @@
 import { query, type CanUseTool, type HookCallback, type PermissionResult, type PermissionUpdate, type Query, type SDKMessage, type SDKRateLimitInfo, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 import type { UUID } from "node:crypto"
 import { PERMISSION_MODES, type ImageAttachment, type PermissionAnswer, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
-import { NULL_PRESENTER, type AgentHost, type AgentSession, type CometToolPresenter, type Emit, type McpEndpoint, type SessionOptions } from "../../engine/driver"
-import { Requests, type OpenRequest } from "../../engine/requests"
+import { NULL_PRESENTER, type DriverHost, type DriverSession, type CometToolPresenter, type Emit, type McpEndpoint, type DriverSessionConfig } from "../../engine/driver"
+import { RequestBroker, type OpenRequest } from "../../engine/requests"
 import { SteerBuffer } from "../../engine/steers"
 import { Stop } from "../../engine/stopping"
 import { Silence } from "../../engine/silence"
@@ -54,7 +54,7 @@ class Inbox implements AsyncIterable<SDKUserMessage> {
 }
 
 /** What a Claude session needs beyond any agent's: where its rate-limit updates go, and the idle-compaction setting. */
-export interface ClaudeSessionOptions extends SessionOptions, Pick<AgentHost, "compactIdle"> {
+export interface ClaudeSessionOptions extends DriverSessionConfig, Pick<DriverHost, "compactIdle"> {
   /** Called with each plan rate-limit update Claude sends during a turn. */
   readonly onRateLimit: (info: SDKRateLimitInfo) => void
   /** Called when Claude Code could not authenticate a request, so the account reads as signed out. */
@@ -93,7 +93,7 @@ interface ClaudeRequest extends OpenRequest<PermissionResult> {
 }
 
 /** One Claude conversation. It starts Claude Code on the first message, closes it once it sits idle, and starts it again on the next message. */
-export class ClaudeSession implements AgentSession {
+export class ClaudeSession implements DriverSession {
   /** Each query reads its own inbox. A failed query's input loop may still wait on its inbox, and must not take the next message. */
   private inbox?: Inbox
   private query?: Query
@@ -102,7 +102,7 @@ export class ClaudeSession implements AgentSession {
   private backgroundTasks: BackgroundTasks
   /** The turn Claude Code starts right after one that ended without a subagent's report. */
   private readonly owed: OwedTurn
-  private requests: Requests<PermissionResult, ClaudeRequest>
+  private requests: RequestBroker<PermissionResult, ClaudeRequest>
   private sessionId?: string
   /** The stop the user asked for, while its turn winds down, until its result arrives. */
   private stop: Stop
@@ -159,7 +159,7 @@ export class ClaudeSession implements AgentSession {
     this.settings = options.settings
     this.mapper = new ThreadMapper(dir, presenter)
     this.stop = new Stop(emit)
-    this.requests = new Requests(emit)
+    this.requests = new RequestBroker(emit)
     this.waitingSteers = new SteerBuffer(emit, options.onUnsent)
     this.subagents = new Subagents(dir, emit, presenter)
     this.backgroundTasks = new BackgroundTasks(emit)
@@ -182,7 +182,7 @@ export class ClaudeSession implements AgentSession {
     await this.query.setPermissionMode(settings.permissionMode)
   }
 
-  /** See `AgentSession`. Only a task asks, and its session is ephemeral, so only such a session has Claude Code report its state. */
+  /** See `DriverSession`. Only a task asks, and its session is ephemeral, so only such a session has Claude Code report its state. */
   owedTurn() {
     return this.owed.wait()
   }
@@ -290,7 +290,7 @@ export class ClaudeSession implements AgentSession {
   }
 
   answerPermission(requestId: string, answer: PermissionAnswer) {
-    this.answer(requestId, "permission", (input, tool, suggestions) => permissionResult(answer, tool, input, suggestions, this.presenter.serverName))
+    this.answer(requestId, "permission", (input, tool, suggestions) => permissionResult(answer, tool, input, suggestions, this.policyTools))
   }
 
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined) {
@@ -318,7 +318,7 @@ export class ClaudeSession implements AgentSession {
     const connected = Promise.withResolvers<void>()
     const inbox = (this.inbox = new Inbox(tools ? connected.promise : undefined))
     const approved = keptApprovals(this.approvals)
-    // Auto-approve only Comet built-ins and read-only meta-tools; `mcp_call` and `mcp_read_resource` follow the permission mode.
+    // Auto-approve only the tools `cometToolPolicy` auto-approves. Every other Comet tool follows the permission mode.
     const allowedTools = [...(tools ? tools.autoApprovedTools.map((name) => `${cometToolPrefix(tools.name)}${name}`) : []), ...approved.allowedTools]
     const env: Record<string, string | undefined> = { ...process.env, ENABLE_CLAUDEAI_MCP_SERVERS: "false", ...(this.options.ephemeral ? REPORT_STATE : {}) }
     let executable: string
@@ -612,6 +612,11 @@ export class ClaudeSession implements AgentSession {
    * pending, nor while background work runs or a job is scheduled, which would end with it. A session that
    * leaves no transcript cannot resume, so its process stays.
    */
+  /** Comet's MCP server for the approval rule. With no tools, the presenter's server name, with nothing auto-approved. */
+  private get policyTools() {
+    return this.options.tools ?? { name: this.presenter.serverName, autoApprovedTools: [] }
+  }
+
   private get idle() {
     const working = this.running || this.stop.pending || this.requests.waiting || this.subagents.running || this.backgroundTasks.running || this.scheduled
     return !!this.query && !working && !this.options.ephemeral
@@ -668,7 +673,7 @@ export class ClaudeSession implements AgentSession {
    */
   private askPermission: CanUseTool = (tool, input, options) =>
     new Promise((resolve) => {
-      const item = tool === ASK_USER_QUESTION ? questionItem(input, options.toolUseID) : permissionItem(tool, input, options, this.presenter.serverName)
+      const item = tool === ASK_USER_QUESTION ? questionItem(input, options.toolUseID) : permissionItem(tool, input, options, this.policyTools)
       let request!: ClaudeRequest
       const onAbort = () => {
         this.requests.settle(request, { behavior: "deny", message: "The request was cancelled." })

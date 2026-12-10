@@ -7,7 +7,7 @@ import type { Socket } from "../../src/platform/clients"
 import { DesktopClients } from "../../src/desktop/clients"
 import { openDesktop, type Desktop } from "../../src/desktop"
 import { threadRows } from "../../src/desktop/thread-rows"
-import type { Agent, AgentHost, AgentSession, Rewound, SessionOptions } from "../../src/engine/driver"
+import type { Driver, DriverHost, DriverSession, Rewound, DriverSessionConfig } from "../../src/engine/driver"
 import { Agents } from "../../src/engine/registry"
 import { LoopStore, loopDbPath } from "../../src/engine/store"
 import { Delegations } from "../../src/delegate/delegations"
@@ -140,7 +140,7 @@ class ShadowDesktopClient {
 interface LiveFakeSession {
   readonly agentId: AgentId
   readonly emit: (event: ThreadEvent) => void
-  readonly options: SessionOptions
+  readonly options: DriverSessionConfig
   get sessionId(): string | undefined
   get busy(): boolean
   get activeTextId(): string | undefined
@@ -157,7 +157,7 @@ function createInvariantAgent(id: AgentId, mirrorBacked: boolean, counter: { ses
   const nativeHistory = new Map<string, ThreadItem[]>()
   const nativeTitles = new Map<string, string>()
 
-  const make = (host: AgentHost): Agent => ({
+  const make = (host: DriverHost): Driver => ({
     id,
     name: `Invariant ${id}`,
     features: mirrorBacked
@@ -165,7 +165,7 @@ function createInvariantAgent(id: AgentId, mirrorBacked: boolean, counter: { ses
       : ["steer", "rewind", "live-rewind", "fork", "rename", "delete"],
     inspect: async () => host.publish({ state: "ready", models: [{ value: "default", label: "Default", description: "", efforts: [], fast: false, permissionModes: ["default"] }] }),
     refreshUsage: async () => {},
-    open(_dir, emit, options): AgentSession {
+    open(_dir, emit, options): DriverSession {
       let busy = false
       let sessionId = options.resume
       let closed = false

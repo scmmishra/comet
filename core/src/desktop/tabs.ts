@@ -55,7 +55,6 @@ export class Tabs {
     private readonly hooks: TabHooks,
     private readonly loopStore: LoopStore,
     private readonly queue: Queue,
-    private readonly staleSpace = new Set<string>(),
   ) {}
 
   /**
@@ -68,7 +67,7 @@ export class Tabs {
     this.send(reply)
     // Every tab's session goes before the first transcript is read, so no started tab shows the start screen meanwhile.
     for (const tab of tabs) for (const fact of this.store.threadFacts(tab.id)) reply(fact)
-    const front = this.store.activeTab() ?? tabs[0]
+    const front = this.store.frontTab()
     const rest = (front ? tabs.filter((other) => other.id !== front.id) : tabs).map((tab) => tab.id)
     const state: ClientHydration = { hydrated: new Set(), pending: new Set(rest), inFlight: new Map() }
     this.clients.set(reply, state)
@@ -222,14 +221,11 @@ export class Tabs {
         state.hydrated.delete(tab.id)
         state.pending.delete(tab.id)
       }
-      if (!tabs.some((remaining) => remaining.project === tab.project)) {
-        this.staleSpace.delete(tab.project)
-      }
       this.turns.forget(tab.id)
       this.hooks.tabClosed(tab.id)
     }
-    const frontProject = (this.store.activeTab() ?? tabs[0])?.project
-    if (frontProject && this.staleSpace.delete(frontProject)) this.hooks.stale?.(frontProject, "space")
+    const frontProject = this.store.frontTab()?.project
+    if (frontProject && this.store.takeSpaceStale(frontProject)) this.hooks.stale?.(frontProject, "space")
     const opened = tabs.filter((tab) => !before.has(tab.id)).map((tab) => tab.project)
     if (opened.length) this.store.remember(opened)
     this.terminals.retain()

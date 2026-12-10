@@ -1,11 +1,11 @@
-import type { ToolServer } from "../driver"
+import type { McpEndpoint } from "../driver"
 import { ToolRegistry } from "./registry"
 import { SERVER_NAME, TOOL_TIMEOUT_MS, type ToolSet } from "./server"
 import type { ToolGroup } from "./tool"
 
 /** Comet's tools for one session, and how to take them back once it closes. */
 export interface SessionTools {
-  readonly server: ToolServer
+  readonly server: McpEndpoint
   close(): void
 }
 

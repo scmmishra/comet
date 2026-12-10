@@ -62,7 +62,7 @@ export class ReferenceWireClient {
       if (typeof data !== "string") {
         const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data as ArrayBufferLike)
         const frame = decodePtyFrame(bytes)
-        if (frame.type === "pty.output") {
+        if (frame.type === "terminal.output") {
           const prev = this.ptyOutput.get(frame.id) ?? ""
           this.ptyOutput.set(frame.id, prev + this.decoder.decode(frame.data, { stream: true }))
         }

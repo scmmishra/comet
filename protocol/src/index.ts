@@ -1017,9 +1017,6 @@ export type ClientMessage =
   | { readonly type: "thread.resume"; readonly tabId: string; readonly agent: AgentId; readonly threadId: string }
   /** Starts a terminal's shell, unless one runs under this id. */
   | { readonly type: "terminal.open"; readonly id: string; readonly cols: number; readonly rows: number }
-  | { readonly type: "terminal.input"; readonly id: string; readonly data: string }
-  /** The app took in this many more bytes of a terminal's output, as UTF-8. A terminal it falls behind on waits. */
-  | { readonly type: "terminal.taken"; readonly id: string; readonly bytes: number }
   | { readonly type: "terminal.resize"; readonly id: string; readonly cols: number; readonly rows: number }
   /**
    * Replaces the commands in `replacing` with `processes`, in their place. One process saves as a plain
@@ -1216,7 +1213,6 @@ export type CoreMessage =
   | { readonly type: "tab.moved"; readonly tabId: string; readonly project: string }
   /** The answer to `files.search`, with the query it answers: paths relative to the project, best match first. */
   | { readonly type: "files.found"; readonly project: string; readonly query: string; readonly paths: readonly string[]; readonly reqId?: string }
-  | { readonly type: "terminal.output"; readonly id: string; readonly data: string }
   /** A terminal's shell ended. One that a signal killed has 128 and the signal's number as its code, as shells say it. */
   | { readonly type: "terminal.exit"; readonly id: string; readonly code: number; readonly killed: boolean }
   | { readonly type: "session.event"; readonly tabId: string; readonly event: ThreadEvent }

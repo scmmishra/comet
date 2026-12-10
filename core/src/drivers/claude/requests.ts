@@ -2,6 +2,7 @@ import type { PermissionAnswer, PermissionKind, Question, ThreadItem } from "@co
 import type { CanUseTool, PermissionResult, PermissionUpdate } from "@anthropic-ai/claude-agent-sdk"
 import { stripVTControlCharacters } from "node:util"
 import { textStart } from "../../platform/text"
+import { cometToolPolicy, type McpEndpoint } from "../../engine/driver"
 
 /**
  * What Comet shows for Claude Code's permission requests, and how the user's answers go back, after
@@ -46,10 +47,31 @@ const KINDS: Record<string, PermissionKind> = {
 /** The longest a request's summary of its input runs, as in T3 Code. */
 const SUMMARY_LENGTH = 400
 
-export function permissionItem(tool: string, input: Record<string, unknown>, options: RequestOptions, serverName = "comet"): PermissionItem {
+/** Comet's MCP server, as far as the approval rule needs it. A bare string names the server with nothing auto-approved. */
+type ToolPolicyScope = Pick<McpEndpoint, "name" | "autoApprovedTools">
+const DEFAULT_TOOLS: ToolPolicyScope = { name: "comet", autoApprovedTools: [] }
+
+const scope = (tools: ToolPolicyScope | string): ToolPolicyScope => (typeof tools === "string" ? { name: tools, autoApprovedTools: [] } : tools)
+
+/** Whether Claude Code's tool name targets Comet's MCP server, and the Comet tool it names. An empty suffix names none. */
+function cometToolFromClaude(tool: string, serverName: string): { readonly isComet: true; readonly toolName: string | undefined } | { readonly isComet: false } {
+  const prefix = `mcp__${serverName}__`
+  if (!tool.startsWith(prefix)) return { isComet: false }
+  const name = tool.slice(prefix.length)
+  return { isComet: true, toolName: name || undefined }
+}
+
+/** Whether `cometToolPolicy` keeps a call of Comet's MCP server from being allowed for the session. */
+function blocksSession(tool: string, tools: ToolPolicyScope): boolean {
+  const parsed = cometToolFromClaude(tool, tools.name)
+  return parsed.isComet && cometToolPolicy(tools, parsed.toolName) === "prompt-once"
+}
+
+export function permissionItem(tool: string, input: Record<string, unknown>, options: RequestOptions, tools: ToolPolicyScope | string = DEFAULT_TOOLS): PermissionItem {
+  const server = scope(tools)
   const command = typeof input.command === "string" && input.command.trim() ? input.command : undefined
   // The user approves the command or the plan itself. Claude Code's sentences only describe it.
-  const detail = command ?? proposedPlan(tool, input) ?? options.title ?? options.description ?? options.decisionReason ?? summary(tool, input, serverName)
+  const detail = command ?? proposedPlan(tool, input) ?? options.title ?? options.description ?? options.decisionReason ?? summary(tool, input, server.name)
   // Claude Code's reason may carry the terminal escapes of its own prompt.
   const reason = stripVTControlCharacters(options.decisionReason ?? "").trim()
   return {
@@ -60,7 +82,7 @@ export function permissionItem(tool: string, input: Record<string, unknown>, opt
     kind: KINDS[tool.toLowerCase()] ?? "permission",
     detail,
     ...(reason && reason !== detail ? { reason } : {}),
-    allowSession: !options.suppressAlwaysAllowRule && !isMultiplexedMcp(tool, serverName),
+    allowSession: !options.suppressAlwaysAllowRule && !blocksSession(tool, server),
   }
 }
 
@@ -82,22 +104,19 @@ function summary(tool: string, input: Record<string, unknown>, serverName: strin
 
 /**
  * What Claude Code gets for an answer. Allowing for the session takes Claude Code's own suggestions as
- * session rules, else allows the tool for the session. Cancelling also stops the turn.
+ * session rules, else allows the tool for the session. A Comet tool that `cometToolPolicy` prompts for
+ * is allowed once instead. Cancelling also stops the turn.
  */
-function isMultiplexedMcp(tool: string, serverName: string): boolean {
-  return tool === `mcp__${serverName}__mcp_call` || tool === `mcp__${serverName}__mcp_read_resource`
-}
-
 export function permissionResult(
   answer: PermissionAnswer,
   tool: string,
   input: Record<string, unknown>,
   suggestions: readonly PermissionUpdate[] | undefined,
-  serverName = "comet",
+  tools: ToolPolicyScope | string = DEFAULT_TOOLS,
 ): PermissionResult {
   if (answer === "allow") return { behavior: "allow", updatedInput: input }
   if (answer === "allow-session") {
-    return isMultiplexedMcp(tool, serverName)
+    return blocksSession(tool, scope(tools))
       ? { behavior: "allow", updatedInput: input }
       : { behavior: "allow", updatedInput: input, updatedPermissions: sessionRules(tool, suggestions) }
   }

@@ -78,3 +78,16 @@ test("never offers or selects allow_always for multiplexed MCP tools", () => {
   expect(permissionItem(customReq, acpToolReader, "custom").allowSession).toBe(false)
   expect(permissionResponse(customReq, "allow-session", "custom")).toEqual({ outcome: { outcome: "selected", optionId: "once" } })
 })
+
+test("never offers or selects allow_always for a Comet tool that is not auto-approved, and keeps it for other tools", () => {
+  const tools = { name: "comet", autoApprovedTools: ["list_agents"] }
+  const call = (title: string): PermissionRequest => ({ sessionId: "s1", toolCall: { toolCallId: "mcp-3", title, kind: "other" }, options: request.options })
+  for (const title of ["Run mcp_comet_future_tool", "Run mcp_comet_"]) {
+    expect(permissionItem(call(title), acpToolReader, tools).allowSession).toBe(false)
+    expect(permissionResponse(call(title), "allow-session", tools)).toEqual({ outcome: { outcome: "selected", optionId: "once" } })
+  }
+  for (const title of ["Run mcp_comet_list_agents", "Run mcp_github_create_issue", "Run npm test"]) {
+    expect(permissionItem(call(title), acpToolReader, tools).allowSession).toBe(true)
+    expect(permissionResponse(call(title), "allow-session", tools)).toEqual({ outcome: { outcome: "selected", optionId: "always" } })
+  }
+})

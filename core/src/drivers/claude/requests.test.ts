@@ -102,10 +102,25 @@ test("never offers or grants session-wide approval for multiplexed MCP tools", (
   expect(permissionItem("mcp__comet__mcp_call", input, options()).allowSession).toBe(false)
   expect(permissionItem("mcp__comet__mcp_read_resource", { server: "docs", uri: "docs://a" }, options()).allowSession).toBe(false)
   expect(permissionItem("mcp__custom__mcp_call", input, options(), "custom").allowSession).toBe(false)
-  // Non-multiplexed MCP tools keep allowSession unless suppressed.
-  expect(permissionItem("mcp__comet__mcp_search", {}, options()).allowSession).toBe(true)
+  // An auto-approved Comet tool keeps allowSession unless suppressed.
+  expect(permissionItem("mcp__comet__mcp_search", {}, options(), { name: "comet", autoApprovedTools: ["mcp_search"] }).allowSession).toBe(true)
 
   expect(permissionResult("allow-session", "mcp__comet__mcp_call", input, [suggestion])).toEqual({ behavior: "allow", updatedInput: input })
   expect(permissionResult("allow-session", "mcp__comet__mcp_read_resource", input, undefined)).toEqual({ behavior: "allow", updatedInput: input })
   expect(permissionResult("allow-session", "mcp__custom__mcp_call", input, [suggestion], "custom")).toEqual({ behavior: "allow", updatedInput: input })
+})
+
+test("blocks session-wide approval for every Comet tool that is not auto-approved, and keeps it for other tools", () => {
+  const tools = { name: "comet", autoApprovedTools: ["list_agents"] }
+  const input = {}
+  const suggestion = { type: "addRules" as const, rules: [{ toolName: "mcp__comet__future_tool" }], behavior: "allow" as const, destination: "localSettings" as const }
+  for (const tool of ["mcp__comet__future_tool", "mcp__comet__"]) {
+    expect(permissionItem(tool, input, options(), tools).allowSession).toBe(false)
+    expect(permissionResult("allow-session", tool, input, [suggestion], tools)).toEqual({ behavior: "allow", updatedInput: input })
+  }
+  expect(permissionItem("mcp__comet__list_agents", input, options(), tools).allowSession).toBe(true)
+  for (const tool of ["Bash", "mcp__other__foo"]) {
+    expect(permissionItem(tool, input, options(), tools).allowSession).toBe(true)
+    expect(permissionResult("allow-session", tool, input, [suggestion], tools)).toEqual({ behavior: "allow", updatedInput: input, updatedPermissions: [{ ...suggestion, destination: "session" }] })
+  }
 })

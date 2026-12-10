@@ -17,7 +17,7 @@ afterEach(() => {
   rmSync(process.env.COMET_HOME!, { recursive: true, force: true })
 })
 
-/** A client of a fresh core. `next(type)` waits for the next message of that type. */
+/** A client of a fresh core. `next(type)` waits for the next message of that type. `messages` holds those not yet taken. */
 async function connect() {
   core = startCore({ token: "secret" })
   const ws = new WebSocket(`ws://127.0.0.1:${core.port}/?token=secret`)
@@ -43,6 +43,7 @@ async function connect() {
     })
   return {
     next,
+    messages,
     binary,
     send: (message: ClientMessage) => ws.send(JSON.stringify(message)),
     sendBinary: (frame: Uint8Array) => ws.send(Buffer.from(frame)),
@@ -255,6 +256,33 @@ test("answers what the app asks about a project and its files", async () => {
   client.close()
 })
 
+test("aborts the read of a correlated request the client cancels, and sends nothing for it", async () => {
+  const { dir: project } = gitRepo({ "src/app.ts": "one\n" })
+  const client = await connect()
+  const search = await import("./engine/project/project-files")
+  let seen: AbortSignal | undefined
+  const spy = spyOn(search, "searchFiles").mockImplementation(
+    (_dir, _query, signal) =>
+      new Promise((_, reject) => {
+        seen = signal
+        signal?.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })), { once: true })
+      }),
+  )
+  try {
+    client.send({ type: "files.search", project, query: "app", reqId: "req-cancel" })
+    await until(() => seen !== undefined)
+    client.send({ type: "cancel", reqId: "req-cancel" })
+    await until(() => seen!.aborted)
+    // The core answers in order, so a reply to the cancelled search would arrive before this one.
+    client.send({ type: "file.find", project, path: "app.ts", reqId: "req-after-cancel" })
+    expect(await client.next("file.found")).toMatchObject({ reqId: "req-after-cancel" })
+    expect(client.messages.filter((message) => "reqId" in message && message.reqId === "req-cancel")).toEqual([])
+  } finally {
+    spy.mockRestore()
+  }
+  client.close()
+})
+
 test("turns a plugin off in a project that is gone", async () => {
   const client = await connect()
   client.send({ type: "plugin.toggle", name: "notes", on: false, project: "/no/such/folder" })
@@ -399,7 +427,7 @@ test("streams terminal input, output, and taken over binary WebSocket frames", a
   let output = ""
   await until(() => {
     for (const frame of client.binary.splice(0)) {
-      if (frame.type === "pty.output" && frame.id === "term-bin") output += dec.decode(frame.data, { stream: true })
+      if (frame.type === "terminal.output" && frame.id === "term-bin") output += dec.decode(frame.data, { stream: true })
     }
     return output.includes("comet-bin-42")
   })

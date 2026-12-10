@@ -717,7 +717,7 @@ mod tests {
 
     #[test]
     fn a_terminal_s_tab_shows_the_title_its_program_sets_and_no_name_twice() {
-        use crate::keyboard::tests::{message, run, settle, window};
+        use crate::keyboard::tests::{run, settle, window};
         let mut rt = window();
         for _ in 0..2 {
             run(&mut rt, crate::shell::commands::new_terminal);
@@ -725,7 +725,7 @@ mod tests {
         let ids: Vec<String> = rt.state.workspace.tabs[0].terminals.iter().map(|t| t.id.clone()).collect();
         let names = |rt: &rune::Runtime<Comet>| rt.state.terminals.names(&rt.state.workspace.tabs[0]);
         let output = |rt: &mut rune::Runtime<Comet>, at: usize, data: &str| {
-            let event = message(serde_json::json!({ "type": "terminal.output", "id": ids[at], "data": data }));
+            let event = crate::core::Event::Message(crate::protocol::CoreMessage::TerminalBytes { id: ids[at].clone(), data: data.as_bytes().to_vec() });
             let drawn = rt.update_if(|s, tx| s.receive_if(event, tx));
             settle(rt);
             drawn
@@ -777,12 +777,12 @@ mod tests {
 
     #[test]
     fn output_to_a_terminal_out_of_sight_draws_nothing_and_its_program_still_hears_back() {
-        use crate::keyboard::tests::{message, run, window};
+        use crate::keyboard::tests::{run, window};
         let mut rt = window();
         run(&mut rt, crate::shell::commands::new_terminal);
         let id = rt.state.workspace.tabs[0].terminals[0].id.clone();
         let output = |rt: &mut rune::Runtime<Comet>, data: &str| {
-            let event = message(serde_json::json!({ "type": "terminal.output", "id": id, "data": data }));
+            let event = crate::core::Event::Message(crate::protocol::CoreMessage::TerminalBytes { id: id.clone(), data: data.as_bytes().to_vec() });
             rt.update_if(|s, tx| s.receive_if(event, tx))
         };
         assert!(output(&mut rt, "seen\r\n"));

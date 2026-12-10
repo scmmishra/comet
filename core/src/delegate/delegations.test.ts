@@ -1,16 +1,29 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import type { AgentId, AgentInfo, PermissionMode, Subagent, ThreadEvent } from "@comet/protocol"
-import type { AgentHost } from "../engine/driver"
+import type { DriverHost } from "../engine/driver"
 import { Agents } from "../engine/registry"
+import { LoopStore } from "../engine/store"
 import { fakeAgent } from "../test-support"
 import { Delegations, narrowed } from "./delegations"
+
+const stores: LoopStore[] = []
+
+afterEach(() => {
+  for (const store of stores.splice(0)) store.close()
+})
+
+function openStore() {
+  const store = new LoopStore(":memory:")
+  stores.push(store)
+  return store
+}
 
 const MODES: PermissionMode[] = ["default", "acceptEdits", "auto", "bypassPermissions"]
 
 /** A fake agent that reports itself as `reading` says, on top of one model that takes every mode and two effort levels. */
 function agentThat(id: AgentId, reading: Partial<AgentInfo> = {}) {
   const fake = fakeAgent(id)
-  const make = (host: AgentHost) => ({
+  const make = (host: DriverHost) => ({
     ...fake.make(host),
     inspect: async () => host.publish({ state: "ready", models: [{ value: "default", label: "Default", runs: "GPT-6 Astra", description: "", efforts: ["low", "high"], defaultEffort: "low", fast: false, permissionModes: MODES }], ...reading }),
   })
@@ -21,7 +34,7 @@ function agentThat(id: AgentId, reading: Partial<AgentInfo> = {}) {
 async function delegations(mode: PermissionMode = "acceptEdits", codexReading: Partial<AgentInfo> = {}) {
   const codex = agentThat("codex", codexReading)
   const claude = agentThat("claude")
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make, codex: codex.make })
+  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make, codex: codex.make }, { store: openStore() })
   agents.send(() => {})
   await Bun.sleep(0)
   const events: ThreadEvent[] = []

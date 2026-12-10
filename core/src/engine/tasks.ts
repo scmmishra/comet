@@ -1,5 +1,5 @@
 import { DEFAULT_MODEL, type AgentInfo, type ModelOption, type ThreadEvent, type ThreadItem } from "@comet/protocol"
-import type { Agent, AgentSession, SessionOptions } from "./driver"
+import type { Driver, DriverSession, DriverSessionConfig } from "./driver"
 
 /** A request a task's agent makes that only the user can answer: a permission request or a question. */
 export type TaskRequest = Extract<ThreadItem, { readonly type: "permission" | "question" }>
@@ -9,7 +9,7 @@ export interface TaskWatch {
   /** The task's thread items, as they are now, each time they change. The task's own prompt is left out. */
   readonly items?: (items: readonly ThreadItem[]) => void
   /** A request of the task's agent, when it asks and when it is answered. Its answer goes to `session`, the task's. */
-  readonly request: (item: TaskRequest, session: AgentSession) => void
+  readonly request: (item: TaskRequest, session: DriverSession) => void
 }
 
 /**
@@ -24,7 +24,7 @@ export type TaskOutcome =
 
 /** One task: a session of its own, run from a prompt until its final turn ends. */
 export interface Task {
-  readonly session: AgentSession
+  readonly session: DriverSession
   /** Resolves once the task ends. The task's session is closed by then. */
   readonly done: Promise<TaskOutcome>
   /** Stops the task, which then ends with what it has said so far. */
@@ -37,7 +37,7 @@ export interface Task {
  * Runs a prompt on an agent, in a session no thread lists, until its final turn ends. The delegate tool
  * and a plugin's `ctx.run` both run work this way, so they agree on when a task is over.
  */
-export function startTask(agent: Pick<Agent, "open">, dir: string, run: Pick<SessionOptions, "settings" | "outputSchema">, prompt: string, watch: TaskWatch): Task {
+export function startTask(agent: Pick<Driver, "open">, dir: string, run: Pick<DriverSessionConfig, "settings" | "outputSchema">, prompt: string, watch: TaskWatch): Task {
   const items = new Map<string, ThreadItem>()
   // The agent's own subagents that still run. A turn can end while a background subagent runs. Claude
   // Code starts a turn of its own once it ends, and that turn gives the answer. Commands left running in

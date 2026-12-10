@@ -1,5 +1,5 @@
 import { homedir } from "node:os"
-import type { Agent, AgentHost, Emit, SessionOptions } from "../../engine/driver"
+import type { Driver, DriverHost, Emit, DriverSessionConfig } from "../../engine/driver"
 import { claudeCodePath, NO_CLAUDE_CODE } from "./executable"
 import { claudeAccount, defaultEfforts, modelOptions } from "./models"
 import { probe } from "./probe"
@@ -15,7 +15,7 @@ const NO_ANSWER = "Claude Code did not answer. Run `claude` in a terminal to see
  * Claude Code, run through the Claude Agent SDK. Comet runs the `claude` installed on this Mac, so it
  * uses the account, the plan and the settings Claude Code already has.
  */
-export function claudeAgent(host: AgentHost, options: { readonly probe?: typeof probe } = {}): Agent {
+export function claudeAgent(host: DriverHost, options: { readonly probe?: typeof probe } = {}): Driver {
   const usage = new Usage((reading) => host.publish({ usage: reading }))
   return {
     id: "claude",
@@ -44,7 +44,7 @@ export function claudeAgent(host: AgentHost, options: { readonly probe?: typeof 
 
     refreshUsage: () => usage.refresh(),
 
-    open: (dir: string, emit: Emit, options: SessionOptions) =>
+    open: (dir: string, emit: Emit, options: DriverSessionConfig) =>
       new ClaudeSession(
         dir,
         emit,

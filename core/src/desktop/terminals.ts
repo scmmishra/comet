@@ -7,14 +7,12 @@ import type { Store } from "./store"
 export class WindowTerminals {
   private readonly terminals: Terminals
 
-  readonly handlers: Handlers<"terminal.open" | "terminal.input" | "terminal.taken" | "terminal.resize"> = {
+  readonly handlers: Handlers<"terminal.open" | "terminal.resize"> = {
     "terminal.open": ({ id, cols, rows }) => {
       const tab = this.store.saved.tabs.find((found) => found.terminals.some((terminal) => terminal.id === id))
       if (!tab) throw new Error("Comet could not find the tab this terminal belongs to.")
       this.terminals.open(id, tab.project, cols, rows)
     },
-    "terminal.input": ({ id, data }) => this.terminals.input(id, data),
-    "terminal.taken": ({ id, bytes }) => this.terminals.taken(id, bytes),
     "terminal.resize": ({ id, cols, rows }) => this.terminals.resize(id, cols, rows),
   }
 
@@ -24,15 +22,12 @@ export class WindowTerminals {
     broadcastBinary?: (data: Uint8Array) => void,
   ) {
     this.terminals = new Terminals({
-      output: (id, data) => {
-        if (broadcastBinary) broadcastBinary(encodePtyOutput(id, data))
-        else broadcast({ type: "terminal.output", id, data: Buffer.from(data).toString("utf8") })
-      },
+      output: (id, data) => broadcastBinary?.(encodePtyOutput(id, data)),
       exit: (id, exit) => broadcast({ type: "terminal.exit", id, ...exit }),
     })
   }
 
-  inputBytes(id: string, data: Uint8Array) {
+  inputBytes(id: string, data: Uint8Array | string) {
     this.terminals.input(id, data)
   }
 

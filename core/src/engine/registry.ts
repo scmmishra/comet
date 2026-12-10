@@ -1,9 +1,9 @@
 import { AGENTS, type AgentId, type AgentInfo, type AgentPatch, type CoreMessage } from "@comet/protocol"
 import { version as coreVersion } from "../../package.json"
 import { errorMessage } from "../platform/errors"
-import { NULL_PRESENTER, type Agent, type AgentHost, type AgentReading, type CometToolPresenter } from "./driver"
+import { NULL_PRESENTER, type Driver, type DriverHost, type DriverReading, type CometToolPresenter } from "./driver"
 import { SessionRunner } from "./session"
-import { LoopStore } from "./store"
+import type { LoopStore } from "./store"
 
 type Send = (message: CoreMessage) => void
 
@@ -14,17 +14,17 @@ type AgentAction = "update" | "install" | "signIn"
  * and whether the user can stop it. An update runs to its end, since stopping an updater midway can leave
  * the agent broken.
  */
-const ACTIONS: Record<AgentAction, { readonly name: string; readonly state: AgentInfo["state"]; readonly stoppable: boolean; readonly run: (agent: Agent, signal: AbortSignal) => Promise<void> | undefined }> = {
+const ACTIONS: Record<AgentAction, { readonly name: string; readonly state: AgentInfo["state"]; readonly stoppable: boolean; readonly run: (agent: Driver, signal: AbortSignal) => Promise<void> | undefined }> = {
   update: { name: "updater", state: "updating", stoppable: false, run: (agent) => agent.update?.() },
   install: { name: "installer", state: "installing", stoppable: true, run: (agent, signal) => agent.install?.(signal) },
   signIn: { name: "sign-in", state: "signing-in", stoppable: true, run: (agent, signal) => agent.signIn?.(signal) },
 }
 
 /** What the core lends every agent, less where each reports what it learns and core-provided host metadata. */
-export type AgentSettings = Omit<AgentHost, "publish" | "coreVersion" | "presenter" | "mirror">
+export type AgentSettings = Omit<DriverHost, "publish" | "coreVersion" | "presenter" | "mirror">
 
 export interface AgentsOptions {
-  readonly store?: LoopStore
+  readonly store: LoopStore
   readonly presenter?: CometToolPresenter
 }
 
@@ -35,8 +35,7 @@ export interface AgentsOptions {
  */
 export class Agents {
   readonly store: LoopStore
-  private readonly ownsStore: boolean
-  private readonly agents: ReadonlyMap<AgentId, Agent>
+  private readonly agents: ReadonlyMap<AgentId, Driver>
   private readonly known: Map<AgentId, AgentInfo>
   /** What each agent does to itself now, with the way to stop it. */
   private readonly running = new Map<AgentId, { readonly action: AgentAction; readonly abort: AbortController }>()
@@ -45,12 +44,11 @@ export class Agents {
   constructor(
     private readonly broadcast: Send,
     settings: AgentSettings,
-    makers: Partial<Record<AgentId, (host: AgentHost) => Agent>> = {},
-    options: AgentsOptions = {},
+    makers: Partial<Record<AgentId, (host: DriverHost) => Driver>> = {},
+    options: AgentsOptions,
   ) {
-    this.store = options.store ?? new LoopStore(":memory:")
-    this.ownsStore = !options.store
-    const made = AGENTS.flatMap((id): Agent[] => {
+    this.store = options.store
+    const made = AGENTS.flatMap((id): Driver[] => {
       const make = makers[id]
       if (!make) return []
       const driver = make({
@@ -77,14 +75,14 @@ export class Agents {
     this.known = new Map(made.map((agent) => [agent.id, { id: agent.id, name: agent.name, state: "checking", models: [], features: agent.features }]))
   }
 
-  get(id: AgentId): Agent {
+  get(id: AgentId): Driver {
     const agent = this.agents.get(id)
     if (!agent) throw new Error(`Comet does not run an agent called ${id}.`)
     return agent
   }
 
   /** Every agent, in Comet's order. */
-  all(): readonly Agent[] {
+  all(): readonly Driver[] {
     return [...this.agents.values()]
   }
 
@@ -138,15 +136,14 @@ export class Agents {
 
   close() {
     for (const agent of this.agents.values()) agent.close()
-    if (this.ownsStore) this.store.close()
   }
 
   /** An agent that throws while it is read says so in its own row, and the others still show. */
-  private async inspect(agent: Agent) {
+  private async inspect(agent: Driver) {
     await agent.inspect().catch((error) => this.learn(agent.id, { state: "signed-out", problem: errorMessage(error) }))
   }
 
-  private learn(id: AgentId, reading: AgentReading) {
+  private learn(id: AgentId, reading: DriverReading) {
     this.known.set(id, { ...this.known.get(id)!, ...reading })
     this.broadcast({ type: "agent.patch", ...toAgentPatch(id, reading) })
   }
@@ -156,13 +153,13 @@ export class Agents {
   }
 }
 
-const CLEARABLE: ReadonlySet<keyof AgentReading> = new Set(["problem", "version", "account", "usage", "usageProblem", "signInLink"])
+const CLEARABLE: ReadonlySet<keyof DriverReading> = new Set(["problem", "version", "account", "usage", "usageProblem", "signInLink"])
 
-function toAgentPatch(id: AgentId, reading: AgentReading): AgentPatch {
+function toAgentPatch(id: AgentId, reading: DriverReading): AgentPatch {
   const patch: Record<string, unknown> = { id }
   for (const [key, value] of Object.entries(reading)) {
     if (value !== undefined) patch[key] = value
-    else if (CLEARABLE.has(key as keyof AgentReading)) patch[key] = null
+    else if (CLEARABLE.has(key as keyof DriverReading)) patch[key] = null
   }
   return patch as unknown as AgentPatch
 }

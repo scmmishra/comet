@@ -1,10 +1,9 @@
 import type { AgentId, CoreMessage, HandoffEnd, ThreadItem } from "@comet/protocol"
 import type { Agents } from "../engine/registry"
-import { withoutSkill } from "../engine/skills/expand"
 import type { LoopStore, MirroredThreadMeta } from "../engine/store"
 import { errorMessage } from "../platform/errors"
 import type { Send } from "../platform/handlers"
-import { withoutHandoff } from "../engine/handoff"
+import { unwrapUserItem } from "../engine/prompt-wrappers"
 import { refAgent, refSession, type Handoff } from "./state"
 import { publicSessionId, type Store } from "./store"
 import type { Turns } from "./turns"
@@ -171,7 +170,7 @@ export class Transcripts {
 /** A session's items as its thread shows them: up to a rewind that waits, and without handoff or skill wrappers. */
 function kept(items: readonly ThreadItem[], rewind: Handoff["rewind"]): ThreadItem[] {
   const cut = rewind ? items.findIndex((item) => item.id === rewind.from) : -1
-  return (cut < 0 ? items : items.slice(0, cut)).map((item) => withoutSkill(withoutHandoff(item)))
+  return (cut < 0 ? items : items.slice(0, cut)).map(unwrapUserItem)
 }
 
 const end = (agent: AgentId, model: string | undefined): HandoffEnd => ({ agent, ...(model ? { model } : {}) })

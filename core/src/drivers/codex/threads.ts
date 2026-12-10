@@ -1,5 +1,5 @@
 import { firstLine } from "../../platform/text"
-import { NULL_PRESENTER, THREAD_LIMIT, type AgentThreads, type CometToolPresenter, type Rewound } from "../../engine/driver"
+import { NULL_PRESENTER, THREAD_LIMIT, type DriverThreads, type CometToolPresenter, type Rewound } from "../../engine/driver"
 import { historyItems, messageId } from "./history"
 import type { CodexThread, CodexTurn } from "./protocol"
 import type { AppServer } from "./server"
@@ -42,7 +42,7 @@ export async function revert(server: AppServer, threadId: string, message: strin
 }
 
 /** The conversations Codex saved, which it keeps in `~/.codex` and lists by project folder. */
-export function codexThreads(server: AppServer, presenter: CometToolPresenter = NULL_PRESENTER): AgentThreads {
+export function codexThreads(server: AppServer, presenter: CometToolPresenter = NULL_PRESENTER): DriverThreads {
   /**
    * Lets Codex unload a thread Comet loaded only to change it. A session resumes a thread with Comet's tools
    * in its config, and a resume of a thread that is still loaded keeps the config it loaded with.

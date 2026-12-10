@@ -1,6 +1,6 @@
 import type { AgentVersion } from "@comet/protocol"
 import { spawn } from "../../platform/environment"
-import type { Agent, AgentHost, Emit, SessionOptions } from "../../engine/driver"
+import type { Driver, DriverHost, Emit, DriverSessionConfig } from "../../engine/driver"
 import { codexAccount, signInWithChatGpt } from "./account"
 import { CodexMissing } from "./executable"
 import { ModelCatalog, modelOptions } from "./models"
@@ -34,7 +34,7 @@ export interface CodexOptions {
  * account and the settings Codex already has in `~/.codex`. One app-server serves every Codex tab, the
  * thread list, Settings and the project's MCP servers and skills. It starts on the first need and ends with Comet. `launch` lets a test play the app-server.
  */
-export function codexAgent(host: AgentHost, launch: Launch = launchCodex, options: CodexOptions = {}): Agent {
+export function codexAgent(host: DriverHost, launch: Launch = launchCodex, options: CodexOptions = {}): Driver {
   const server = new AppServer(launch, host.coreVersion)
   const catalog = new ModelCatalog(server)
   const usage = new Usage(server, (reading) => host.publish({ usage: reading }))
@@ -93,7 +93,7 @@ export function codexAgent(host: AgentHost, launch: Launch = launchCodex, option
         signal,
       }),
 
-    open: (dir: string, emit: Emit, options: SessionOptions) => new CodexSession(dir, emit, options, server, catalog, host.presenter),
+    open: (dir: string, emit: Emit, options: DriverSessionConfig) => new CodexSession(dir, emit, options, server, catalog, host.presenter),
 
     close() {
       clearTimeout(refresh)

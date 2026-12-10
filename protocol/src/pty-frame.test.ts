@@ -5,7 +5,7 @@ test("round-trips binary PTY output, input, and taken frames", () => {
   const out = encodePtyOutput("term-1", new Uint8Array([0x1b, 0x5b, 0x33, 0x31, 0x6d, 0x68, 0x69]))
   expect(out[0]).toBe(PTY_OUTPUT)
   expect(decodePtyFrame(out)).toEqual({
-    type: "pty.output",
+    type: "terminal.output",
     id: "term-1",
     data: new Uint8Array([0x1b, 0x5b, 0x33, 0x31, 0x6d, 0x68, 0x69]),
   })
@@ -13,14 +13,14 @@ test("round-trips binary PTY output, input, and taken frames", () => {
   const input = encodePtyInput("term-2", "ls -la\r")
   expect(input[0]).toBe(PTY_INPUT)
   expect(decodePtyFrame(input)).toEqual({
-    type: "pty.input",
+    type: "terminal.input",
     id: "term-2",
     data: new TextEncoder().encode("ls -la\r"),
   })
 
   const taken = encodePtyTaken("term-1", 65_536)
   expect(taken[0]).toBe(PTY_TAKEN)
-  expect(decodePtyFrame(taken)).toEqual({ type: "pty.taken", id: "term-1", bytes: 65_536 })
+  expect(decodePtyFrame(taken)).toEqual({ type: "terminal.taken", id: "term-1", bytes: 65_536 })
 })
 
 test("rejects malformed binary PTY frames", () => {

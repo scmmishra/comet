@@ -1,11 +1,13 @@
 import { decodePtyFrame, type AgentId, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
+import { join } from "node:path"
 import { antigravityAgent } from "./drivers/antigravity"
+import { antigravityHome } from "./drivers/antigravity/home"
 import { claudeAgent } from "./drivers/claude"
 import { codexAgent } from "./drivers/codex"
 import { Delegations } from "./delegate/delegations"
 import { DELEGATE, LIST_AGENTS } from "./delegate/tools"
 import { createEngine } from "./engine"
-import type { Agent, AgentHost } from "./engine/driver"
+import type { Driver, DriverHost } from "./engine/driver"
 import { discoverCommands } from "./engine/project/command-sources"
 import { CommandsByFolder } from "./engine/project/commands"
 import { DesktopClients } from "./desktop/clients"
@@ -32,7 +34,7 @@ import { listWorktrees } from "./engine/git/worktrees"
 const MCP_PATH = "/mcp"
 
 /** Registered driver factories injected into `Engine` at startup (`AGENTS.md` lists how to add one). */
-const MAKERS: Record<AgentId, (host: AgentHost) => Agent> = {
+const MAKERS: Record<AgentId, (host: DriverHost) => Driver> = {
   claude: claudeAgent,
   codex: codexAgent,
   antigravity: antigravityAgent,
@@ -64,14 +66,14 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
   const engine = createEngine(
     broadcast,
     { compactIdle: () => settings.threads.compactIdle },
-    { makers: MAKERS },
+    { makers: MAKERS, legacyAntigravityDir: join(antigravityHome(), "threads") },
   )
   engine.registerTools(LIST_AGENTS, DELEGATE, SHOW, OPEN_FILE, OPEN_DIFF)
   const { agents, mcp: mcpGateway, skills, tools, store: loopStore } = engine
   const delegations = new Delegations(agents)
   const commands = new CommandsByFolder((dir, list) => broadcast(project(dir, "commands", list)))
   let ui: ReturnType<typeof startPlugins> | undefined
-  let readProject: <K extends ProjectPart>(dir: string, part: K, reply: Send) => unknown = () => undefined
+  let readProject: <K extends ProjectPart>(dir: string, part: K, reply: Send, signal?: AbortSignal) => unknown = () => undefined
 
   const desktop = openDesktop({
     broadcast,
@@ -114,8 +116,9 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     return file
   }
 
-  const readers: { [K in ProjectPart]: (dir: string, reply: (value: ProjectParts[K]) => void) => unknown } = {
-    space: (dir, reply) => sendSpace(dir, reply),
+  // Only the Space read is costly enough to stop when the client cancels it.
+  const readers: { [K in ProjectPart]: (dir: string, reply: (value: ProjectParts[K]) => void, signal?: AbortSignal) => unknown } = {
+    space: (dir, reply, signal) => sendSpace(dir, reply, signal),
     commands: (dir, reply) => reply(commands.of(dir).list()),
     commandSources: (dir, reply) => discoverCommands(dir, new Set(commands.of(dir).list().map((command) => command.command))).then(reply),
     threads: (dir, reply) => sendThreads(dir, () => desktop.threads.list(dir), reply),
@@ -124,7 +127,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     skills: (dir, reply) => skills.listByAgent(dir, agents.all().map((agent) => agent.id)).then(reply),
     plugins: (dir, reply) => plugins.contributions(dir).then(reply),
   }
-  const read = <K extends ProjectPart>(dir: string, part: K, reply: Send) => readers[part](dir, (value) => reply(project(dir, part, value)))
+  const read = <K extends ProjectPart>(dir: string, part: K, reply: Send, signal?: AbortSignal) => readers[part](dir, (value) => reply(project(dir, part, value)), signal)
   readProject = read
 
   const handlers: Handlers<ClientMessage["type"]> = {
@@ -134,11 +137,11 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
       saveSettings(settings)
       return broadcast({ type: "settings", settings })
     },
-    "project.get": (message, reply) => read(message.project, message.part, reply),
+    "project.get": (message, reply, signal) => read(message.project, message.part, reply, signal),
     "mcp.get": (message, reply) => mcpGateway.read(message.project, (servers) => reply({ type: "mcp", project: message.project, agent: message.agent, servers })),
     "mcp.toggle": (message, reply) => mcpGateway.toggle(message.project, message.name, message.enabled, (servers) => reply({ type: "mcp", project: message.project, agent: message.agent, servers })),
     "file.open": (message) => openInEditor(requireFile(message.project, message.path), message.line),
-    "file.find": async (message, reply) => reply({ type: "file.found", project: message.project, path: message.path, file: await findNamedFile(message.project, message.path) }),
+    "file.find": async (message, reply, signal) => reply({ type: "file.found", project: message.project, path: message.path, file: await findNamedFile(message.project, message.path, signal) }),
     "file.read": (message, reply) => reply({ type: "file", project: message.project, path: message.path, file: readForView(message.project, message.path) }),
     "commands.save": (message) => commands.of(message.project).save(message.name, message.processes, message.replacing),
     "commands.remove": (message) => commands.of(message.project).remove(message.ids),
@@ -151,7 +154,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     "agent.signIn": (message) => agents.run(message.agent, "signIn"),
     "agent.cancel": (message) => agents.cancel(message.agent),
     "window.focus": (message) => layouts.windowFocus(message.focused),
-    "files.search": async (message, reply) => reply({ type: "files.found", project: message.project, query: message.query, paths: await searchFiles(message.project, message.query) }),
+    "files.search": async (message, reply, signal) => reply({ type: "files.found", project: message.project, query: message.query, paths: await searchFiles(message.project, message.query, signal) }),
     "setups.get": async (message, reply) => reply({ type: "setups", setups: await plugins.setups(message.project) }),
     "layout.get": (message, reply) => layouts.send(message.tabId, reply),
     "panel.open": (message) => layouts.openPanel(message.tabId, message.panel, message.params),
@@ -235,8 +238,8 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
         if (typeof raw !== "string") {
           try {
             const frame = decodePtyFrame(raw)
-            if (frame.type === "pty.input") desktop.terminals.inputBytes(frame.id, frame.data)
-            else if (frame.type === "pty.taken") desktop.terminals.taken(frame.id, frame.bytes)
+            if (frame.type === "terminal.input") desktop.terminals.inputBytes(frame.id, frame.data)
+            else if (frame.type === "terminal.taken") desktop.terminals.taken(frame.id, frame.bytes)
           } catch (error) {
             reply({ type: "error", message: errorMessage(error) })
           }

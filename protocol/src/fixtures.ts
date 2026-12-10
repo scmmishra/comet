@@ -204,7 +204,6 @@ export const CORE_MESSAGES = [
   { type: "file", project: "/Users/me/code/web", path: "src/gone.ts", file: { path: "/Users/me/code/web/src/gone.ts", missing: true } },
   { type: "file", project: "/Users/me/code/web", path: "logo.png", file: { path: "/Users/me/code/web/logo.png", image: true } },
   { type: "file.found", project: "/Users/me/code/web", path: "login.ts", file: "/Users/me/code/web/src/login.ts" },
-  { type: "terminal.output", id: "term-1", data: "\u001b[32mok\u001b[0m\r\n" },
   { type: "terminal.exit", id: "term-1", code: 129, killed: true },
   {
     type: "project",
@@ -368,8 +367,6 @@ export const CLIENT_MESSAGES = [
   { type: "plugin.event", plugin: "support", handler: 3, args: ["hi"] },
   { type: "plugins.reload" },
   { type: "terminal.open", id: "term-1", cols: 80, rows: 24 },
-  { type: "terminal.input", id: "term-1", data: "ls\r" },
-  { type: "terminal.taken", id: "term-1", bytes: 32768 },
   { type: "terminal.resize", id: "term-1", cols: 100, rows: 30 },
   { type: "review.get", tabId: "tab-1", scope: "git" },
   { type: "file.find", project: "/Users/me/code/web", path: "login.ts" },

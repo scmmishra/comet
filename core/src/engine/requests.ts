@@ -95,5 +95,3 @@ export class RequestBroker<Reply, R extends OpenRequest<Reply> = OpenRequest<Rep
     for (const request of [...this.open.values()]) this.settle(request, reply(request))
   }
 }
-
-export { RequestBroker as Requests }

@@ -120,13 +120,19 @@ export function continuationPrompt(items: readonly ThreadItem[], reason: Continu
   return formatTranscript(items, (chosen, total) => continuationHeading(reason, chosen, total), CONTEXT_OPEN, CONTEXT_CLOSE_TAG, CONTEXT_CLOSE, text)
 }
 
+/** Strips a leading `<comet-handoff>` or `<comet-context>` wrapper from user prompt text. */
+export function stripHandoffWrapper(text: string): string {
+  for (const [open, close] of WRAPPERS) {
+    if (!text.startsWith(open)) continue
+    const end = text.indexOf(close)
+    return end < 0 ? text : text.slice(end + close.length)
+  }
+  return text
+}
+
 /** A message as the user sent it, without the transcript a handoff or replay continuation put before it. Any other item is as it was. */
 export function withoutHandoff(item: ThreadItem): ThreadItem {
   if (item.type !== "user") return item
-  for (const [open, close] of WRAPPERS) {
-    if (!item.text.startsWith(open)) continue
-    const end = item.text.indexOf(close)
-    return end < 0 ? item : { ...item, text: item.text.slice(end + close.length) }
-  }
-  return item
+  const text = stripHandoffWrapper(item.text)
+  return text === item.text ? item : { ...item, text }
 }

@@ -6,8 +6,7 @@ import { cometHome } from "../platform/data-files"
 import { firstLine } from "../platform/text"
 import { BlobStore, type BlobRef, type StoredThreadItem } from "./blobs"
 import type { DriverSessionConfig, ListedThread, SessionMirror, ThreadMirror } from "./driver"
-import { withoutHandoff } from "./handoff"
-import { withoutSkill } from "./skills/expand"
+import { unwrapUserItem } from "./prompt-wrappers"
 import { thoughtLine } from "./steps"
 
 export const loopDbPath = () => join(cometHome(), "comet.db")
@@ -123,8 +122,6 @@ const UNSAVED: ReadonlySet<ThreadItem["type"]> = new Set(["permission", "questio
 export const newThreadId = () => `thr_${crypto.randomUUID()}`
 
 export const threadKey = (driver: AgentId, sessionId: string) => `${driver}\n${sessionId}`
-
-const cleanItem = (item: ThreadItem): ThreadItem => withoutSkill(withoutHandoff(item))
 
 function parseJson<T>(raw: string | null): T | undefined {
   if (!raw) return undefined
@@ -660,7 +657,7 @@ export class LoopStore implements ThreadMirror {
 
   private insertImportedItemsForId(threadId: string, items: readonly ThreadItem[], title?: string, updatedAt?: number) {
     const firstUser = items.find((item): item is Extract<ThreadItem, { type: "user" }> => item.type === "user")
-    const cleanedFirst = firstUser ? cleanItem(firstUser) : undefined
+    const cleanedFirst = firstUser ? unwrapUserItem(firstUser) : undefined
     const resolvedTitle = title ?? (cleanedFirst?.type === "user" ? firstLine(cleanedFirst.text) : "")
     if (resolvedTitle || updatedAt !== undefined) {
       this.db
@@ -675,7 +672,7 @@ export class LoopStore implements ThreadMirror {
     let seq = 1
     for (const raw of items) {
       if (UNSAVED.has(raw.type)) continue
-      const clean = cleanItem(raw)
+      const clean = unwrapUserItem(raw)
       const { item: stored, blobIds } = this.blobs.externalizeItem(clean)
       this.db
         .query(
@@ -708,7 +705,7 @@ export class LoopStore implements ThreadMirror {
   }
 
   private writeItemRow(threadId: string, raw: ThreadItem, turnId?: string) {
-    const clean = cleanItem(raw)
+    const clean = unwrapUserItem(raw)
     const { item: stored, blobIds } = this.blobs.externalizeItem(clean)
     const now = Date.now()
     this.db
@@ -1275,7 +1272,7 @@ export class LoopStore implements ThreadMirror {
     if (options.ephemeral) return undefined
     const fixedThreadId = options.threadId
     let sessionId = options.resume
-    let project = dir
+    const project = dir
     let lost = false
     const buffered: ThreadEvent[] = []
     const streaming = new Map<string, { text: string }>()
@@ -1401,11 +1398,6 @@ export class LoopStore implements ThreadMirror {
         const threadId = activeThreadId()
         if (threadId) this.updateThreadById(threadId, { title })
       },
-      moved: (nextDir) => {
-        project = nextDir
-        const threadId = activeThreadId()
-        if (threadId) this.updateThreadById(threadId, { project: nextDir })
-      },
       flush: () => {
         if (this.closed || lost || !activeThreadId()) return
         flushStreaming()
@@ -1414,7 +1406,7 @@ export class LoopStore implements ThreadMirror {
   }
 
   /** One-time idempotent import of legacy Antigravity JSON thread records into `comet.db`. */
-  importLegacyAntigravityThreads(folder = join(cometHome(), "agents", "antigravity", "threads")): number {
+  importLegacyAntigravityThreads(folder: string): number {
     if (this.closed) return 0
     const metaKey = `legacy_antigravity_imported:${folder}`
     if (this.db.query<{ value: string }, [string]>("SELECT value FROM meta WHERE key = ?").get(metaKey)) return 0

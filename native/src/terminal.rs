@@ -1,5 +1,5 @@
 //! A terminal's screen, kept by `alacritty_terminal` until Rune has a terminal of its own. The shell runs
-//! in the core: its output arrives here, and keys go back as `terminal.input`.
+//! in the core: output and keystrokes travel over binary PTY frames (`core/pty_frame.rs`).
 
 mod colors;
 mod find;

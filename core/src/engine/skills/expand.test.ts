@@ -3,8 +3,9 @@ import type { ThreadItem } from "@comet/protocol"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, useTempHome } from "../../test-support"
-import { handoffPrompt, withoutHandoff } from "../handoff"
-import { expandSkill, stripSkillWrapper, withoutSkill } from "./expand"
+import { handoffPrompt } from "../handoff"
+import { unwrapUserItem } from "../prompt-wrappers"
+import { expandSkill, stripSkillWrapper } from "./expand"
 import { SkillsRegistry } from "./registry"
 
 useTempHome()
@@ -43,7 +44,7 @@ test("expands known /skill prompts with $ARGUMENTS and directory, skipping reser
   // Preserves clean display text, including when wrapped by cross-driver handoff.
   const handed = handoffPrompt([{ type: "user", id: "u1", text: "Earlier" }], "Claude Code", expanded)
   const item: ThreadItem = { type: "user", id: "u2", text: handed }
-  expect(withoutSkill(withoutHandoff(item))).toEqual({ type: "user", id: "u2", text: "  /review src/main.ts --strict" })
+  expect(unwrapUserItem(item)).toEqual({ type: "user", id: "u2", text: "  /review src/main.ts --strict" })
 })
 
 test("preserves literal $, $&, $', $`, $$ and $1 sequences inside /skill arguments", async () => {

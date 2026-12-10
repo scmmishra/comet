@@ -80,7 +80,10 @@ export class SessionRunner implements DriverSession {
   ) {
     const active = () => !this.closing && !this.closed
     const guardedEmit: Emit = (event) => {
-      if (!active()) return
+      if (this.closed) return
+      // Drivers remove unread steers synchronously inside `close()` via `SteerBuffer.returnToQueue()`.
+      // Allow `items.remove` while `!closed` (matching `onUnsent`), and drop every other event during close.
+      if (this.closing && event.kind !== "items.remove") return
       const clean = sanitizeEvent(event)
       this.mirror?.take(clean)
       emit(clean)
@@ -113,15 +116,7 @@ export class SessionRunner implements DriverSession {
           }
         : {}),
       ...(config.onModeChanged ? { onModeChanged: (mode) => void (active() && config.onModeChanged!(mode)) } : {}),
-      ...(config.onMoved
-        ? {
-            onMoved: (dir) => {
-              if (!active()) return
-              this.mirror?.moved(dir)
-              config.onMoved!(dir)
-            },
-          }
-        : {}),
+      ...(config.onMoved ? { onMoved: (dir) => void (active() && config.onMoved!(dir)) } : {}),
       // Drivers hand unread steers back synchronously inside `close()`; allow while `!closed`, drop late async calls after.
       ...(config.onUnsent ? { onUnsent: (messages) => void (!this.closed && config.onUnsent!(messages)) } : {}),
     }

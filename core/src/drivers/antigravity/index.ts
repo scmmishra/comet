@@ -1,7 +1,7 @@
 import type { AgentVersion } from "@comet/protocol"
 import { mkdirSync } from "node:fs"
 import { spawn } from "../../platform/environment"
-import type { Agent, AgentHost } from "../../engine/driver"
+import type { Driver, DriverHost } from "../../engine/driver"
 import { AntigravitySession, antigravityHooks } from "./session"
 import type { Process } from "../../platform/process"
 import { modelsPath, signInFolder } from "./home"
@@ -26,7 +26,7 @@ interface AntigravityOptions {
  * user's own `agy` when it is a version Comet runs, else installs the CLI itself and updates it. The user signs
  * in with their Google account, so their Google AI plan is used.
  */
-export function antigravityAgent(host: AgentHost, options: AntigravityOptions = {}): Agent {
+export function antigravityAgent(host: DriverHost, options: AntigravityOptions = {}): Driver {
   const models = new ModelCache(modelsPath)
   const hooks = antigravityHooks(host, models)
   const check = options.checkForUpdate ?? ((installed: string, updatable: boolean) => checkForUpdate(installed, updatable))

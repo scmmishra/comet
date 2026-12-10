@@ -13,7 +13,7 @@ export const SAVE_DEBOUNCE_MS = 100
 
 export interface StoreHooks {
   readonly broadcast: Send
-  readonly loopStore?: LoopStore
+  readonly loopStore: LoopStore
   /** The tabs, the one in front or a tab's folder changed, so what is on screen may have. */
   readonly tabsChanged: () => void
   /** A tab moved to another thread. `threadKey` is the full key of a plugin's thread, or undefined for the tab's own. */
@@ -53,6 +53,8 @@ export function rowToTabThread(row: MirroredThreadMeta | undefined): TabThread {
 export class Store {
   /** What tells each tab's thread from the one before it. It changes when another thread takes the tab. */
   private readonly shown = new Map<string, symbol>()
+  /** Projects whose Space changed while a tab of another project was in front. */
+  private readonly staleSpace = new Set<string>()
   private readonly path = windowStatePath()
   readonly loopStore: LoopStore
   private state: WindowState
@@ -62,7 +64,7 @@ export class Store {
   private generation = 0
 
   constructor(private readonly hooks: StoreHooks) {
-    this.loopStore = hooks.loopStore ?? new LoopStore(":memory:")
+    this.loopStore = hooks.loopStore
     this.state = loadAndMigrateWindowState(this.path, this.loopStore).state
   }
 
@@ -78,6 +80,8 @@ export class Store {
     if (!change.tabs) return
     // A tab that closes and comes back shows its thread anew, so what waited for it before does not act on it.
     for (const id of this.shown.keys()) if (!this.findTab(id)) this.shown.delete(id)
+    // A project with no open tab has no Space on screen to refresh.
+    for (const project of this.staleSpace) if (!this.state.tabs.some((tab) => tab.project === project)) this.staleSpace.delete(project)
     this.hooks.tabsChanged()
   }
 
@@ -134,6 +138,25 @@ export class Store {
 
   activeTab(): TabInfo | undefined {
     return this.state.tabs.find((tab) => tab.id === this.state.active)
+  }
+
+  /** The active tab, or the first saved tab when none is active. */
+  frontTab(): TabInfo | undefined {
+    return this.activeTab() ?? this.state.tabs[0]
+  }
+
+  /** Marks a project's Space as changed while it is not in front. */
+  markSpaceStale(project: string) {
+    this.staleSpace.add(project)
+  }
+
+  clearSpaceStale(project: string) {
+    this.staleSpace.delete(project)
+  }
+
+  /** Clears a project's stale Space, and says whether it was stale. */
+  takeSpaceStale(project: string): boolean {
+    return this.staleSpace.delete(project)
   }
 
   projectOf(tabId: string): string {

@@ -1,5 +1,6 @@
 import type { PermissionAnswer, PermissionKind, ThreadItem } from "@comet/protocol"
-import { cometToolName } from "./normalize"
+import { cometToolPolicy, type McpEndpoint } from "../../engine/driver"
+import { cometToolName, isCometServerCall } from "./normalize"
 import type { PermissionOptionKind, PermissionRequest, PermissionResponse, ToolCall, ToolKind } from "./protocol"
 import type { ToolReader } from "./tools"
 
@@ -32,13 +33,20 @@ const ANSWER_OPTIONS: Record<Exclude<PermissionAnswer, "cancel">, readonly Permi
   decline: ["reject_once"],
 }
 
-/** A request to approve a tool call. The user approves the command itself when there is one, else the file or the call's title. */
-function isMultiplexedMcp(call: ToolCall, serverName = "comet"): boolean {
-  const name = cometToolName(call, serverName)
-  return name === "mcp_call" || name === "mcp_read_resource"
+/** Comet's MCP server, as far as the approval rule needs it. A bare string names the server with nothing auto-approved. */
+type ToolPolicyScope = Pick<McpEndpoint, "name" | "autoApprovedTools">
+const DEFAULT_TOOLS: ToolPolicyScope = { name: "comet", autoApprovedTools: [] }
+
+const scope = (tools: ToolPolicyScope | string | undefined): ToolPolicyScope =>
+  typeof tools === "string" ? { name: tools, autoApprovedTools: [] } : (tools ?? DEFAULT_TOOLS)
+
+/** Whether `cometToolPolicy` keeps a call of Comet's MCP server from being allowed for the session. */
+function blocksSession(call: ToolCall, tools: ToolPolicyScope): boolean {
+  return isCometServerCall(call, tools.name) && cometToolPolicy(tools, cometToolName(call, tools.name)) === "prompt-once"
 }
 
-export function permissionItem(request: PermissionRequest, reader: ToolReader, serverName = "comet"): PermissionItem {
+/** A request to approve a tool call. The user approves the command itself when there is one, else the file or the call's title. */
+export function permissionItem(request: PermissionRequest, reader: ToolReader, tools?: ToolPolicyScope | string): PermissionItem {
   const call = request.toolCall
   const title = call.title?.trim() || "Run a tool"
   return {
@@ -48,14 +56,14 @@ export function permissionItem(request: PermissionRequest, reader: ToolReader, s
     tool: title,
     kind: (call.kind && KINDS[call.kind]) ?? "permission",
     detail: reader.command(call) ?? call.locations?.[0]?.path ?? title,
-    allowSession: !isMultiplexedMcp(call, serverName) && request.options.some((option) => option.kind === "allow_always"),
+    allowSession: !blocksSession(call, scope(tools)) && request.options.some((option) => option.kind === "allow_always"),
   }
 }
 
 /** The option an answer picks. An answer the request offers no option for is a cancel. */
-export function permissionResponse(request: PermissionRequest, answer: PermissionAnswer, serverName = "comet"): PermissionResponse {
+export function permissionResponse(request: PermissionRequest, answer: PermissionAnswer, tools?: ToolPolicyScope | string): PermissionResponse {
   if (answer === "cancel") return CANCELLED
-  const effective = answer === "allow-session" && isMultiplexedMcp(request.toolCall, serverName) ? "allow" : answer
+  const effective = answer === "allow-session" && blocksSession(request.toolCall, scope(tools)) ? "allow" : answer
   for (const kind of ANSWER_OPTIONS[effective]) {
     const option = request.options.find((found) => found.kind === kind)
     if (option) return { outcome: { outcome: "selected", optionId: option.optionId } }

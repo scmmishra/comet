@@ -1,6 +1,7 @@
 import { acpToolReader, stringField, type ToolReader } from "./tools"
 import type { ToolCall } from "./protocol"
 import { childCallTitle } from "./children"
+import { cometToolPolicy } from "../../engine/driver"
 
 /** Where Antigravity's tools put the command they run, by the names T3 Code found, in the order it reads them. */
 const COMMAND_INPUTS = ["CommandLine", "command_line", "commandLine", "command"]
@@ -18,9 +19,15 @@ const EXIT_LINE = /^Command exited with code (-?\d+)\.$/m
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
-/** The Comet MCP tool name when a call runs an MCP tool on `serverName`, excluding shell commands. */
+/** Whether a call runs any MCP tool on `serverName`, even one whose name cannot be read. A shell command never does. */
+export function isCometServerCall(call: ToolCall, serverName: string): boolean {
+  if (call.kind === "execute" || antigravityTools.command(call) !== undefined) return false
+  return (call.title?.trim() ?? "").startsWith(`Run mcp_${serverName}_`)
+}
+
+/** The Comet MCP tool name when a call runs an MCP tool on `serverName`, or undefined when it names none. */
 export function cometToolName(call: ToolCall, serverName: string): string | undefined {
-  if (call.kind === "execute" || antigravityTools.command(call) !== undefined) return undefined
+  if (!isCometServerCall(call, serverName)) return undefined
   const match = new RegExp(`^Run mcp_${escapeRegExp(serverName)}_(\\w+)\\??$`).exec(call.title?.trim() ?? "")
   return match?.[1]
 }
@@ -52,8 +59,7 @@ export const antigravityTools: ToolReader = {
   title: childCallTitle,
 }
 
-/** Whether a call runs an auto-approved Comet built-in or read-only gateway tool (never `mcp_call`, `mcp_read_resource`, or a shell command). */
-export function isCometTool(call: ToolCall, serverName: string, autoApproved: ReadonlySet<string>): boolean {
-  const name = cometToolName(call, serverName)
-  return name !== undefined && autoApproved.has(name)
+/** Whether `cometToolPolicy` auto-approves a call of Comet's MCP server. A shell command never is one. */
+export function isCometTool(call: ToolCall, serverName: string, autoApproved: Iterable<string>): boolean {
+  return cometToolPolicy({ autoApprovedTools: [...autoApproved] }, cometToolName(call, serverName)) === "auto-approve"
 }

@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test"
-import type { ClientMessage, CoreMessage, TabInfo, ThreadItem } from "@comet/protocol"
+import { decodePtyFrame, type ClientMessage, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { fakeAgent, gitRepo, tempFolder, until } from "../test-support"
-import type { Agent, AgentHost } from "../engine/driver"
+import type { Driver, DriverHost } from "../engine/driver"
 import { ModelCatalog } from "../drivers/codex/models"
 import { AppServer } from "../drivers/codex/server"
 import { CodexSession } from "../drivers/codex/session"
@@ -16,29 +16,31 @@ import { McpGateway } from "../engine/mcp/gateway"
 import { SkillsRegistry } from "../engine/skills/registry"
 import { ToolSessions } from "../engine/mcp/sessions"
 import { dispatch } from "../platform/handlers"
-import { openWindow, type Window } from "."
+import { openDesktop, type Desktop } from "."
 import { closedQueueOwner, keyedQueueOwner, tabQueueOwner } from "./state"
 import * as checkpoints from "../engine/git/checkpoints"
 import * as space from "../engine/git/space"
 import { samePath } from "../engine/git/worktrees"
 
-const windows: Window[] = []
+const windows: Desktop[] = []
 const stores: LoopStore[] = []
 const openDb = (): LoopStore => {
   const store = new LoopStore(loopDbPath())
   stores.push(store)
   return store
 }
-const trackWindow = (hooks: Parameters<typeof openWindow>[0]): Window => {
-  const window = openWindow(hooks)
+type DesktopHooks = Parameters<typeof openDesktop>[0]
+/** Opens a desktop on the agents' store unless the test passes its own. */
+const trackWindow = (hooks: Omit<DesktopHooks, "loopStore"> & { readonly loopStore?: LoopStore }): Desktop => {
+  const window = openDesktop({ ...hooks, loopStore: hooks.loopStore ?? hooks.agents.store ?? openDb() })
   windows.push(window)
   return window
 }
-const tabQueue = (window: Window, tabId: string) => window.loopStore.getQueue(tabQueueOwner(tabId))
-const closedQueue = (window: Window, tabId: string) => window.loopStore.getQueue(closedQueueOwner(tabId))
-const keyedQueue = (window: Window, project: string, key: string) => window.loopStore.getQueue(keyedQueueOwner(project, key))
-const keyedMeta = (window: Window, project: string, key: string) => window.loopStore.getKeyedThread(project, key)
-const threadChanges = (window: Window, tabId: string) => {
+const tabQueue = (window: Desktop, tabId: string) => window.loopStore.getQueue(tabQueueOwner(tabId))
+const closedQueue = (window: Desktop, tabId: string) => window.loopStore.getQueue(closedQueueOwner(tabId))
+const keyedQueue = (window: Desktop, project: string, key: string) => window.loopStore.getQueue(keyedQueueOwner(project, key))
+const keyedMeta = (window: Desktop, project: string, key: string) => window.loopStore.getKeyedThread(project, key)
+const threadChanges = (window: Desktop, tabId: string) => {
   const id = window.store.threadIdOf(tabId)
   return id ? window.loopStore.getTurnChangesById(id).byMessage : {}
 }
@@ -56,16 +58,16 @@ afterEach(() => {
 
 const tab = (id: string, project: string): TabInfo => ({ id, title: "New session", project, terminals: [], agent: "claude", model: "default", permissionMode: "default" })
 /** Asks the window something as the app does. Resolves to what it answers the app with, and rejects as the app would hear of. */
-async function ask(window: Window, message: ClientMessage): Promise<CoreMessage[]> {
+async function ask(window: Desktop, message: ClientMessage): Promise<CoreMessage[]> {
   const replies: CoreMessage[] = []
   await dispatch(window.handlers, message, (reply) => replies.push(reply))
   return replies
 }
-const saveTabs = (window: Window, tabs: TabInfo[], active: string) => ask(window, { type: "tabs.save", tabs, active })
-const send = (window: Window, tabId: string, text: string, followUp?: "steer" | "queue") => ask(window, { type: "session.send", tabId, text, ...(followUp ? { followUp } : {}) })
-const review = async (window: Window, tabId: string, scope: "turn" | "git" | "thread") => (await ask(window, { type: "review.get", tabId, scope })).flatMap((message) => (message.type === "review" ? message.files : []))
+const saveTabs = (window: Desktop, tabs: TabInfo[], active: string) => ask(window, { type: "tabs.save", tabs, active })
+const send = (window: Desktop, tabId: string, text: string, followUp?: "steer" | "queue") => ask(window, { type: "session.send", tabId, text, ...(followUp ? { followUp } : {}) })
+const review = async (window: Desktop, tabId: string, scope: "turn" | "git" | "thread") => (await ask(window, { type: "review.get", tabId, scope })).flatMap((message) => (message.type === "review" ? message.files : []))
 /** A tab's thread as a client that connects now is sent it (including background hydration). */
-async function shown(window: Window, tabId: string): Promise<CoreMessage[]> {
+async function shown(window: Desktop, tabId: string): Promise<CoreMessage[]> {
   const replies: CoreMessage[] = []
   const reply = (message: CoreMessage) => replies.push(message)
   await window.tabs.greet(reply)
@@ -73,7 +75,7 @@ async function shown(window: Window, tabId: string): Promise<CoreMessage[]> {
   return replies.filter((message) => message.type === "session.history" && message.tabId === tabId)
 }
 /** Resolves once a tab's last turn has ended and what follows from it has run, such as the next queued message. */
-async function settled(window: Window, tabId: string) {
+async function settled(window: Desktop, tabId: string) {
   await ask(window, { type: "review.get", tabId, scope: "turn" })
   await Bun.sleep(0)
 }
@@ -86,6 +88,7 @@ const saved = () => {
 function open(state: object) {
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify(state))
   const sent: CoreMessage[] = []
+  const binary: Uint8Array[] = []
   const stale: string[] = []
   const shown: [string, string | undefined][] = []
   const agents = new Agents(
@@ -96,6 +99,7 @@ function open(state: object) {
   )
   const window = trackWindow({
     broadcast: (message) => sent.push(message),
+    broadcastBinary: (frame) => binary.push(frame),
     agents,
     delegations: new Delegations(agents),
     tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"),
@@ -106,7 +110,15 @@ function open(state: object) {
     turnEnded: () => {},
     threadShown: (tabId, threadKey) => shown.push([tabId, threadKey]),
   })
-  return { window, sent, shown, stale }
+  return { window, sent, binary, shown, stale }
+}
+
+/** The text each terminal output frame carried, in order, for `id` or for every terminal. */
+function terminalOutputs(binary: readonly Uint8Array[], id?: string): string[] {
+  return binary.flatMap((bytes) => {
+    const frame = decodePtyFrame(bytes)
+    return frame.type === "terminal.output" && (id === undefined || frame.id === id) ? [Buffer.from(frame.data).toString("utf8")] : []
+  })
 }
 
 test("refuses to move a tab whose thread has started, and moves one that has not", async () => {
@@ -772,7 +784,7 @@ test("a rewind to the first message leaves the tab to start a new session", asyn
 /** A window over a fake agent that rewinds its running session in place, with the rewinds that session took. */
 function openWithLiveRewind(state: object) {
   const fake = fakeAgent("claude", ["rewind", "live-rewind"], [{ id: "c1", title: "Older", updatedAt: 1 }])
-  const make = (host: AgentHost): Agent => {
+  const make = (host: DriverHost): Driver => {
     const agent = fake.make(host)
     return { ...agent, open: (dir, emit, options) => Object.assign(agent.open(dir, emit, options), { rewind: async (messageId: string) => (fake.calls.push(`live rewind ${messageId}`), fake.rewound) }) }
   }
@@ -1096,7 +1108,7 @@ test("gives Comet's move tool only to an agent whose threads can move, and its s
   expect(agent.sessions[0]!.options.onMoved).toBeUndefined()
 
   const drawing = fakeAgent("claude")
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: (host: AgentHost): Agent => ({ ...drawing.make(host), drawsVisuals: true }) })
+  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: (host: DriverHost): Driver => ({ ...drawing.make(host), drawsVisuals: true }) }, { store: openDb() })
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a", tempFolder("draws"))], threads: {}, recent: [] }))
   const other = trackWindow({ broadcast: () => {}, agents, delegations: new Delegations(agents), tools, tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   await send(other, "a", "Hi")
@@ -1132,7 +1144,7 @@ test("finds a changed file for a project in a folder of its repo, which Review l
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a", project)], threads: {}, recent: [] }))
   const sent: CoreMessage[] = []
   const agent = fakeAgent("claude")
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: agent.make })
+  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: agent.make }, { store: openDb() })
   const sessions = new ToolSessions(() => "http://127.0.0.1:0/mcp")
   const window = trackWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: sessions, tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   await send(window, "a", "Show me the diff")
@@ -1171,7 +1183,7 @@ test("refuses a rewind to the message whose turn moved the thread, or to one bef
 test("refuses to restore the files of a thread whose agent can rewind but not restore them", async () => {
   const agent = fakeAgent("claude", ["rewind"])
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a", tempFolder("rewind"))], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] }))
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: agent.make })
+  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: agent.make }, { store: openDb() })
   const window = trackWindow({ broadcast: () => {}, agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   await expect(ask(window, { type: "thread.rewind", tabId: "a", messageId: "u1", restoreFiles: true })).rejects.toThrow("Fake claude cannot restore the files a thread changed.")
   expect(agent.calls).toEqual([])
@@ -1197,12 +1209,12 @@ test("lists a moved thread where it was listed when its new folder is gone", asy
 test("lists the threads of the agents that answer when another agent cannot list its own", async () => {
   const project = tempFolder("agents")
   const [claude, codex] = [fakeAgent("claude", [], [{ id: "c1", title: "Older", updatedAt: 1 }]), fakeAgent("codex")]
-  const broken = (host: AgentHost): Agent => {
+  const broken = (host: DriverHost): Driver => {
     const agent = codex.make(host)
     return { ...agent, threads: { ...agent.threads, list: async () => Promise.reject(new Error("no store")) } }
   }
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a", project)], threads: {}, recent: [] }))
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make, codex: broken })
+  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make, codex: broken }, { store: openDb() })
   const window = trackWindow({ broadcast: () => {}, agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
   expect(await window.threads.list(project)).toEqual([{ id: "c1", title: "Older", updatedAt: 1, agent: "claude", project }])
 })
@@ -1267,7 +1279,7 @@ test("keeps a message with its tab when the tab closed while its worktree was ma
 /** The window as Comet finds it when it starts again: what is saved, with the turns and waits of the last run gone. */
 const restarted = () => openWithAgents(saved())
 const image = { mediaType: "image/png", data: "iVBORw==" } as const
-const askWorktree = (window: Window, text: string, reply: (message: CoreMessage) => void = () => {}) => failure(dispatch(window.handlers, { type: "session.send", tabId: "a", text, images: [image], newWorktree: true }, reply))
+const askWorktree = (window: Desktop, text: string, reply: (message: CoreMessage) => void = () => {}) => failure(dispatch(window.handlers, { type: "session.send", tabId: "a", text, images: [image], newWorktree: true }, reply))
 const worktrees = (repo: { git: (...args: string[]) => string }) => repo.git("branch", "--list", "comet/*").split("\n").filter(Boolean).length
 
 test("a first message shows in the queue and is saved while its worktree is made, and leaves as it goes out", async () => {
@@ -1406,7 +1418,7 @@ test("a message that was to start in a new worktree goes out in no other folder,
 })
 
 test("a message that waits for its worktree stays, held, in a tab that comes back, is cleared or takes a past thread", async () => {
-  const takes: ((window: Window, project: string) => Promise<unknown>)[] = [
+  const takes: ((window: Desktop, project: string) => Promise<unknown>)[] = [
     (window) => ask(window, { type: "thread.clear", tabId: "a" }),
     (window) => ask(window, { type: "thread.resume", tabId: "a", agent: "claude", threadId: "c1" }),
     (window, project) => saveTabs(window, [], "").then(() => saveTabs(window, [tab("a", project)], "a")),
@@ -1926,7 +1938,7 @@ test("ends the shell of a terminal no tab lists any more", async () => {
   const { window } = open({ tabs: [{ ...tab("a", project), terminals: [{ id: "x1", title: "Terminal" }] }], threads: {}, recent: [] })
   const pid = join(project, "pid")
   await ask(window, { type: "terminal.open", id: "x1", cols: 80, rows: 24 })
-  await ask(window, { type: "terminal.input", id: "x1", data: `echo $$ > ${pid}\r` })
+  window.terminals.inputBytes("x1", `echo $$ > ${pid}\r`)
   await until(() => existsSync(pid) && readFileSync(pid, "utf8").trim() !== "")
   const runs = () => Bun.spawnSync(["kill", "-0", readFileSync(pid, "utf8").trim()]).exitCode === 0
   expect(runs()).toBe(true)
@@ -1938,19 +1950,19 @@ test("runs a terminal in its tab's folder at the size the app asks, and keeps it
   const [one, two] = [realpathSync(tempFolder("one")), realpathSync(tempFolder("two"))]
   const terminal = (id: string) => ({ id, title: "Terminal" })
   const kept = { ...tab("b", two), terminals: [terminal("x2")] }
-  const { window, sent } = open({ tabs: [{ ...tab("a", one), terminals: [terminal("x1")] }, kept], threads: {}, recent: [] })
-  const output = () => sent.flatMap((message) => (message.type === "terminal.output" && message.id === "x2" ? [message.data] : [])).join("")
+  const { window, sent, binary } = open({ tabs: [{ ...tab("a", one), terminals: [terminal("x1")] }, kept], threads: {}, recent: [] })
+  const output = () => terminalOutputs(binary, "x2").join("")
   const exited = (id: string) => sent.some((message) => message.type === "terminal.exit" && message.id === id)
   await ask(window, { type: "terminal.open", id: "x1", cols: 80, rows: 24 })
   await ask(window, { type: "terminal.open", id: "x2", cols: 80, rows: 24 })
   await ask(window, { type: "terminal.resize", id: "x2", cols: 100, rows: 30 })
-  await ask(window, { type: "terminal.input", id: "x2", data: 'echo "<$(pwd -P)>"; stty size\r' })
+  window.terminals.inputBytes("x2", 'echo "<$(pwd -P)>"; stty size\r')
   await until(() => output().includes("30 100"))
   expect(output()).toContain(`<${two}>`)
   // Closing one tab ends its shell, and the other tab's goes on.
   await saveTabs(window, [kept], "b")
   await until(() => exited("x1"))
-  await ask(window, { type: "terminal.input", id: "x2", data: "echo still-$((40+2))\r" })
+  window.terminals.inputBytes("x2", "echo still-$((40+2))\r")
   await until(() => output().includes("still-42"))
   // Stopping the window ends every shell.
   window.stop()
@@ -1959,15 +1971,15 @@ test("runs a terminal in its tab's folder at the size the app asks, and keeps it
 
 test("a terminal that printed more than the app has taken goes on once the app takes it", async () => {
   const project = tempFolder("flow")
-  const { window, sent } = open({ tabs: [{ ...tab("a", project), terminals: [{ id: "x1", title: "Terminal" }] }], threads: {}, recent: [] })
-  const outputs = () => sent.flatMap((message) => (message.type === "terminal.output" ? [message.data] : []))
+  const { window, binary } = open({ tabs: [{ ...tab("a", project), terminals: [{ id: "x1", title: "Terminal" }] }], threads: {}, recent: [] })
+  const outputs = () => terminalOutputs(binary)
   await ask(window, { type: "terminal.open", id: "x1", cols: 80, rows: 24 })
-  await ask(window, { type: "terminal.input", id: "x1", data: "head -c 1000000 /dev/zero | tr '\\0' a; echo; echo end-$((40+2))\r" })
+  window.terminals.inputBytes("x1", "head -c 1000000 /dev/zero | tr '\\0' a; echo; echo end-$((40+2))\r")
   let taken = 0
   // The app takes what it is sent as it comes, as it does once it has drawn it.
   await until(() => {
     const now = outputs().reduce((bytes, data) => bytes + Buffer.byteLength(data), 0)
-    if (now > taken) void ask(window, { type: "terminal.taken", id: "x1", bytes: now - taken })
+    if (now > taken) window.terminals.taken("x1", now - taken)
     taken = now
     return outputs().slice(-5).join("").includes("end-42")
   }, 15_000)
@@ -2340,7 +2352,7 @@ test("a message to a tab that is gone comes back, and what asks for a tab's sess
 test("a running session that cannot take its tab's new settings says why", async () => {
   const project = tempFolder("configure")
   const fake = fakeAgent("claude")
-  const make = (host: AgentHost): Agent => {
+  const make = (host: DriverHost): Driver => {
     const made = fake.make(host)
     return {
       ...made,
@@ -2647,7 +2659,7 @@ test("a worktree that cannot be removed keeps its tab's agent, and one that can 
     repo.git("worktree", "unlock", worktree)
     const pid = join(tempFolder("pid"), "pid")
     await ask(window, { type: "terminal.open", id: "x1", cols: 80, rows: 24 })
-    await ask(window, { type: "terminal.input", id: "x1", data: `echo $$ > ${pid}\r` })
+    window.terminals.inputBytes("x1", `echo $$ > ${pid}\r`)
     await until(() => existsSync(pid) && readFileSync(pid, "utf8").trim() !== "")
     await ask(window, { type: "worktree.remove", tabId: "b" })
     expect(existsSync(worktree)).toBe(false)
@@ -2696,7 +2708,7 @@ function openWithCodex(state: object) {
   const sent: CoreMessage[] = []
   const fake = fakeAgent("codex", ["steer"])
   const app = new AppServer(server.launch)
-  const codex = (host: AgentHost): Agent => ({ ...fake.make(host), threads: codexThreads(app), open: (dir, emit, options) => new CodexSession(dir, emit, options, app, new ModelCatalog(app)) })
+  const codex = (host: DriverHost): Driver => ({ ...fake.make(host), threads: codexThreads(app), open: (dir, emit, options) => new CodexSession(dir, emit, options, app, new ModelCatalog(app)) })
   const agents = new Agents(() => {}, { compactIdle: () => false }, { codex }, { store: openDb() })
   const hooks = { tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} }
   const window = trackWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), ...hooks })
@@ -2838,7 +2850,7 @@ test("a steered Claude turn still keeps its changed files in the thread read bac
 function openHandingBack(state: object) {
   const agent = fakeAgent("claude", ["steer", "rewind", "delete"], [], true)
   const unread: { id: string; text: string }[] = []
-  const make = (host: AgentHost): Agent => {
+  const make = (host: DriverHost): Driver => {
     const made = agent.make(host)
     return {
       ...made,
@@ -2864,7 +2876,7 @@ function openHandingBack(state: object) {
 const STEER = { id: "steer", text: "Also this" }
 
 test("a message its agent never read waits, held and first, whatever closes the session in the tab", async () => {
-  const takes: ((window: Window, project: string) => unknown)[] = [
+  const takes: ((window: Desktop, project: string) => unknown)[] = [
     (window) => ask(window, { type: "thread.clear", tabId: "a" }),
     (window) => ask(window, { type: "thread.delete", tabId: "a" }),
     (window) => ask(window, { type: "thread.resume", tabId: "a", agent: "claude", threadId: "c2" }),
@@ -3141,7 +3153,7 @@ test("strips expanded /skill wrappers when unread steers return to the queue and
 
   const sent: CoreMessage[] = []
   const codex = fakeAgent("codex", ["steer"])
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { codex: codex.make })
+  const agents = new Agents(() => {}, { compactIdle: () => false }, { codex: codex.make }, { store: openDb() })
   const skills = new SkillsRegistry({ discoverLegacy: false })
   try {
     const window = trackWindow({
@@ -3196,7 +3208,7 @@ test("serves mirrored live sessions from LoopStore without calling driver thread
   const project = tempFolder("mirror-hit")
   const codex = fakeAgent("codex")
   let historyCalls = 0
-  const make = (host: AgentHost): Agent => {
+  const make = (host: DriverHost): Driver => {
     const built = codex.make(host)
     return {
       ...built,
@@ -3210,7 +3222,7 @@ test("serves mirrored live sessions from LoopStore without calling driver thread
     }
   }
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [codexTab("a", project)], threads: {}, recent: [] }))
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { codex: make })
+  const agents = new Agents(() => {}, { compactIdle: () => false }, { codex: make }, { store: openDb() })
   const window = trackWindow({ broadcast: () => {}, agents, delegations: new Delegations(agents), tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"), tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
 
   await send(window, "a", "First question")
@@ -3234,7 +3246,7 @@ test("imports external thread once via agent.threads.history then serves subsequ
   const project = tempFolder("mirror-import")
   const claude = fakeAgent("claude", ["rename", "delete"])
   let historyCalls = 0
-  const make = (host: AgentHost): Agent => {
+  const make = (host: DriverHost): Driver => {
     const built = claude.make(host)
     return {
       ...built,
@@ -3606,7 +3618,8 @@ test("Git-checkpoint restore-files restores across turns (even after no-op turn)
   const backups = await checkpoints.listRestoreBackups(repo.dir)
   expect(backups).toHaveLength(1)
   const backup = backups[0]!
-  expect(sent).toContainEqual({ type: "notice", message: `Saved pre-restore snapshot ${backup.commit.slice(0, 8)} before restoring files.` })
+  const short = backup.commit.slice(0, 8)
+  expect(sent).toContainEqual({ type: "notice", message: `Saved pre-restore snapshot ${short} before restoring files. Undo with \`comet restore undo ${short}\`.` })
 
   await checkpoints.releaseCheckpoints([])
   expect((await checkpoints.listRestoreBackups(repo.dir)).map((entry) => entry.commit)).toEqual([backup.commit])

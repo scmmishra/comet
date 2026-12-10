@@ -374,7 +374,6 @@ mod tests {
                 for message in messages_of(event).unwrap_or_else(|reason| panic!("{reason}")).1 {
                     match message {
                         CoreMessage::TerminalBytes { id, data } if id == "term" => drop(screen.feed(&data)),
-                        CoreMessage::TerminalOutput { id, data } if id == "term" => drop(screen.feed(data.as_bytes())),
                         _ => {}
                     }
                 }

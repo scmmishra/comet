@@ -47,14 +47,23 @@ export interface McpEndpoint {
   readonly instructions: string
 }
 
-export type ToolServer = McpEndpoint
+/** Approval policy for a tool call targeting Comet's internal MCP server. */
+export type CometToolPolicy = "auto-approve" | "prompt-once"
+
+/**
+ * Single approval rule for Comet's own MCP server across every driver:
+ * only tools listed in `tools.autoApprovedTools` are auto-approved; every other Comet tool
+ * (including multiplexed external MCP tools and unparseable tool names) prompts per call and
+ * never allows session-wide approval.
+ */
+export function cometToolPolicy(tools: Pick<McpEndpoint, "autoApprovedTools"> | undefined, toolName: string | undefined): CometToolPolicy {
+  return toolName && tools?.autoApprovedTools.includes(toolName) ? "auto-approve" : "prompt-once"
+}
 
 /** What a driver learned about itself. Each field replaces what Comet knew, and absent fields stay. */
 export type DriverReading = Partial<
   Pick<AgentInfo, "state" | "problem" | "version" | "account" | "models" | "usage" | "usageProblem" | "signInLink">
 >
-export type AgentReading = DriverReading
-
 /** Thread list/history store mirror exposed to drivers that rely on Comet's canonical mirror. */
 export interface ThreadMirror {
   list(driver: AgentId, dir: string): ListedThread[]
@@ -68,7 +77,6 @@ export interface SessionMirror {
   bind(sessionId: string): void
   lost(): void
   renamed(title: string): void
-  moved(dir: string): void
   flush(): void
 }
 
@@ -81,8 +89,6 @@ export interface DriverHost {
   readonly presenter: CometToolPresenter
   readonly mirror?: ThreadMirror
 }
-export type AgentHost = DriverHost
-
 export interface DriverSessionConfig {
   /** Immutable Comet thread ID in `LoopStore`. Stripped by `SessionRunner` so drivers never depend on Comet thread IDs. */
   readonly threadId?: string
@@ -113,8 +119,6 @@ export interface DriverSessionConfig {
   /** A JSON schema each turn's final output follows. Only an agent with `structured-output` takes it. */
   readonly outputSchema?: Readonly<Record<string, unknown>>
 }
-export type SessionOptions = DriverSessionConfig
-
 export interface DriverSession {
   readonly busy: boolean
   send(text: string, images?: readonly ImageAttachment[]): void
@@ -131,8 +135,6 @@ export interface DriverSession {
   restoreFiles?(messageId: string): Promise<void>
   close(): void
 }
-export type AgentSession = DriverSession
-
 /** Where a thread stands after a rewind. */
 export type Rewound =
   | { readonly empty: true }
@@ -150,8 +152,6 @@ export interface DriverThreads {
   delete?(dir: string, threadId: string): Promise<void>
   rewind?(dir: string, threadId: string, messageId: string): Promise<Rewound>
 }
-export type AgentThreads = DriverThreads
-
 /** Narrow Driver SPI implemented by each coding harness (`claude`, `codex`, `antigravity`). */
 export interface Driver {
   readonly id: AgentId
@@ -170,8 +170,6 @@ export interface Driver {
   signIn?(signal: AbortSignal): Promise<void>
   close(): void
 }
-export type Agent = Driver
-
 /** Fails with a sentence the user reads when a driver lacks what was asked of it. */
 export function requireFeature(agent: Pick<Driver, "name" | "features">, feature: AgentFeature, action: string) {
   if (!agent.features.includes(feature)) throw new Error(`${agent.name} cannot ${action}.`)

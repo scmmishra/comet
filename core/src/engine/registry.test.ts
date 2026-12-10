@@ -1,10 +1,23 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import type { AgentId, AgentInfo, AgentPatch, CoreMessage } from "@comet/protocol"
 import { fakeAgent, until } from "../test-support"
-import { requireFeature, type Agent, type AgentHost } from "./driver"
+import { requireFeature, type Driver, type DriverHost } from "./driver"
 import { Agents, type AgentSettings } from "./registry"
+import { LoopStore } from "./store"
 
 const settings = { compactIdle: () => false }
+
+const stores: LoopStore[] = []
+
+afterEach(() => {
+  for (const store of stores.splice(0)) store.close()
+})
+
+function openStore() {
+  const store = new LoopStore(":memory:")
+  stores.push(store)
+  return store
+}
 
 function applyPatch(agent: AgentInfo, patch: AgentPatch): AgentInfo {
   const next: Record<string, unknown> = { ...agent }
@@ -16,7 +29,7 @@ function applyPatch(agent: AgentInfo, patch: AgentPatch): AgentInfo {
   return next as unknown as AgentInfo
 }
 
-function openRegistry(makers?: Partial<Record<AgentId, (host: AgentHost) => Agent>>, options?: { readonly inspect?: boolean }) {
+function openRegistry(makers?: Partial<Record<AgentId, (host: DriverHost) => Driver>>, options?: { readonly inspect?: boolean }) {
   const sent: CoreMessage[] = []
   let view: AgentInfo[] = []
   const take = (message: CoreMessage) => {
@@ -24,7 +37,7 @@ function openRegistry(makers?: Partial<Record<AgentId, (host: AgentHost) => Agen
     if (message.type === "agents") view = [...message.agents]
     else if (message.type === "agent.patch") view = view.map((a) => (a.id === message.id ? applyPatch(a, message) : a))
   }
-  const agents = new Agents(take, settings, makers)
+  const agents = new Agents(take, settings, makers, { store: openStore() })
   if (options?.inspect !== false) agents.send(take)
   return { agents, sent, view: () => view, row: (id: AgentId) => view.find((a) => a.id === id)! }
 }
@@ -142,7 +155,7 @@ test("a cancel stops an install, and leaves an update running, so an update that
 test("closes every agent", () => {
   const claude = fakeAgent("claude")
   const codex = fakeAgent("codex")
-  new Agents(() => {}, settings, { claude: claude.make, codex: codex.make }).close()
+  new Agents(() => {}, settings, { claude: claude.make, codex: codex.make }, { store: openStore() }).close()
   expect([claude.calls, codex.calls]).toEqual([["closed"], ["closed"]])
 })
 

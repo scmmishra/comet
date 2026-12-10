@@ -1,6 +1,6 @@
 import type { Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 import type { QueuedMessage, RunSettings, ThreadEvent } from "@comet/protocol"
-import type { SessionOptions } from "../../src/engine/driver"
+import type { DriverSessionConfig } from "../../src/engine/driver"
 import { SessionRunner } from "../../src/engine/session"
 import { LoopStore } from "../../src/engine/store"
 import { until } from "../../src/test-support"
@@ -108,14 +108,14 @@ function makeClaudeHarness(opts?: { readonly resume?: string; readonly permissio
   }
 
   const settings: RunSettings = { agent: "claude", model: "default", permissionMode: opts?.permissionMode ?? "default" }
-  const sessionConfig: SessionOptions = {
+  const sessionConfig: DriverSessionConfig = {
     settings,
     ...(opts?.resume ? { resume: opts.resume } : {}),
     onSessionId: (id) => sessionIds.push(id),
     onSessionLost: () => lost++,
     onUnsent: (msgs) => unsent.push([...msgs]),
     compactIdle: () => false,
-  } as SessionOptions
+  } as DriverSessionConfig
 
   const session = new SessionRunner(
     (emit, cfg) =>
@@ -277,7 +277,7 @@ function makeCodexHarness(opts?: { readonly resume?: string; readonly permission
   const sessionIds: string[] = []
   const unsent: QueuedMessage[][] = []
   let lost = 0
-  const sessionConfig: SessionOptions = {
+  const sessionConfig: DriverSessionConfig = {
     settings: { agent: "codex", model: "default", permissionMode: opts?.permissionMode ?? "default" },
     ...(opts?.resume ? { resume: opts.resume } : {}),
     onSessionId: (id) => sessionIds.push(id),
@@ -422,7 +422,7 @@ function makeAntigravityHarness(opts?: { readonly resume?: string; readonly perm
     signedOut: () => "signed out",
     learn: () => {},
   }
-  const sessionConfig: SessionOptions = {
+  const sessionConfig: DriverSessionConfig = {
     settings: { agent: "antigravity", model: String(FAKE_OPTIONS[0]!.currentValue), permissionMode: opts?.permissionMode ?? "default" },
     ...(opts?.resume ? { resume: opts.resume } : {}),
     onSessionId: (id) => sessionIds.push(id),

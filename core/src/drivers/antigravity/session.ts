@@ -1,8 +1,8 @@
 import { isSlashCommand, DEFAULT_MODEL, PERMISSION_MODES, type ImageAttachment, type PermissionAnswer, type PermissionMode, type RunSettings, type ThreadItem } from "@comet/protocol"
-import { NULL_PRESENTER, type AgentSession, type CometToolPresenter, type DriverHost, type Emit, type McpEndpoint, type SessionOptions } from "../../engine/driver"
+import { NULL_PRESENTER, type DriverSession, type CometToolPresenter, type DriverHost, type Emit, type McpEndpoint, type DriverSessionConfig } from "../../engine/driver"
 import { RpcError } from "../../platform/json-rpc"
 import type { Process } from "../../platform/process"
-import { Requests, type OpenRequest } from "../../engine/requests"
+import { RequestBroker, type OpenRequest } from "../../engine/requests"
 import { SteerBuffer } from "../../engine/steers"
 import { Stop } from "../../engine/stopping"
 import { conversationLost, errorItem, resultId, selfStartedItem, userItem } from "../../engine/turn-items"
@@ -91,7 +91,7 @@ export function antigravityHooks(host: DriverHost, models: ModelCache): Antigrav
     instructionsMeta: (agent, append) => (appendsSystemPrompt(agent) ? { antigravity: { systemPrompt: { append } } } : undefined),
     isQuestion: (request) => request.toolCall.toolCallId.startsWith(QUESTION_PREFIX),
     readForm,
-    isCometTool: (request, tools) => !!tools && isCometTool(request.toolCall, tools.name, new Set(tools.autoApprovedTools)),
+    isCometTool: (request, tools) => !!tools && isCometTool(request.toolCall, tools.name, tools.autoApprovedTools),
     // agy 1.5.20 answers a load this way. Its answer to a resume reads the same for a log it cannot read.
     sessionGone: (error, sessionId) => error.code === SESSION_NOT_FOUND && error.reason === `Session not found: ${sessionId}`,
     needsSignIn: (line) => signInLink(line) !== undefined,
@@ -175,11 +175,11 @@ const FORM_DECLINED: ElicitationResponse = { action: "decline" }
  * session starts its own process on its first message and ends it on close. A process that ends between
  * turns is started again by the next message, which resumes the session.
  */
-export class AntigravitySession implements AgentSession {
+export class AntigravitySession implements DriverSession {
   private readonly emit: Emit
   private readonly mapper: UpdateMapper
   private readonly stop: Stop
-  private readonly requests: Requests<unknown, AcpRequest>
+  private readonly requests: RequestBroker<unknown, AcpRequest>
   private settings: RunSettings
   /** The session's settings as the agent last reported them. */
   private configOptions: readonly ConfigOption[] = []
@@ -199,14 +199,14 @@ export class AntigravitySession implements AgentSession {
   constructor(
     private readonly dir: string,
     emit: Emit,
-    private readonly options: SessionOptions,
+    private readonly options: DriverSessionConfig,
     private readonly hooks: AntigravityHooks,
     presenter: CometToolPresenter = NULL_PRESENTER,
   ) {
     this.emit = emit
     this.mapper = new UpdateMapper(dir, hooks.tools, presenter)
     this.stop = new Stop(this.emit)
-    this.requests = new Requests(this.emit)
+    this.requests = new RequestBroker(this.emit)
     this.sessionId = options.resume
     this.settings = options.settings
     this.instruct = !options.resume && !!options.tools
@@ -594,8 +594,8 @@ export class AntigravitySession implements AgentSession {
     const own = this.hooks.isCometTool?.(request, this.options.tools) ? permissionResponse(request, "allow") : undefined
     if (own && own !== CANCELLED) return Promise.resolve(own)
     if (this.hooks.isQuestion?.(request)) return this.hold({ item: questionItem(request), reply: (answers) => questionResponse(request, answers), cancelled: CANCELLED })
-    const serverName = this.options.tools?.name
-    return this.hold({ item: permissionItem(request, this.hooks.tools, serverName), permit: (answer) => permissionResponse(request, answer, serverName), cancelled: CANCELLED })
+    const tools = this.options.tools
+    return this.hold({ item: permissionItem(request, this.hooks.tools, tools), permit: (answer) => permissionResponse(request, answer, tools), cancelled: CANCELLED })
   }
 
   /** A form shows as a question item, with its call's id when a call asks it. A form the hooks cannot read is declined. */
