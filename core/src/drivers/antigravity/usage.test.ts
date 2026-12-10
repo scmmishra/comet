@@ -144,3 +144,10 @@ test("says an agy older than the usage command cannot show usage", async () => {
   expect(published.at(-1)).toEqual({ usage: undefined, usageProblem: "Plan usage needs agy 1.5.22 or newer, and this one is 1.5.21." })
   expect(ranTimes()).toBe(0)
 })
+
+test("reports no usageProblem when no Antigravity runtime is installed", async () => {
+  process.env.COMET_ANTIGRAVITY = "/nonexistent/agy"
+  const published: DriverReading[] = []
+  await new Usage((reading) => void published.push(reading)).refresh()
+  expect(published).toEqual([{ usage: undefined, usageProblem: undefined }])
+})

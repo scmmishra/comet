@@ -11,7 +11,7 @@ import { childrenAtWork, readChildren, readChildTranscript, startsChildren, type
 import { choices, currentName, modelOption, thoughtOption } from "./config-options"
 import { AcpConnection, StartTimeout, type ConnectOptions, type SessionParams } from "./connection"
 import type { ModelCache } from "./models"
-import { modeId } from "./modes"
+import { modeId, resolvedMode, type ResolvedMode } from "./modes"
 import { antigravityTools, isCometTool } from "./normalize"
 import { pendingReply } from "./pending-reply"
 import { CANCELLED, permissionItem, permissionResponse, questionItem, questionResponse } from "./permissions"
@@ -45,6 +45,7 @@ export interface AntigravityHooks {
   readonly connect: ConnectOptions
   loaded?(process: Process): Promise<void>
   modeId(mode: PermissionMode): string
+  resolveMode?(mode: PermissionMode): ResolvedMode
   readonly tools: ToolReader
   instructionsMeta?(agent: InitializeResult, instructions: string): Readonly<Record<string, unknown>> | undefined
   isQuestion?(request: PermissionRequest): boolean
@@ -93,6 +94,7 @@ export function antigravityHooks(host: DriverHost, models: ModelCache): Antigrav
     launch: (dir) => launchAntigravity(dir),
     connect: { clientInfo: { name: "comet", version: host.coreVersion }, authMethod: PERSONAL_GOOGLE_AUTH },
     modeId: (mode) => modeId(mode, models.modes()),
+    resolveMode: (mode) => resolvedMode(mode, models.modes()),
     tools: antigravityTools,
     instructionsMeta: (agent, append) => (appendsSystemPrompt(agent) ? { antigravity: { systemPrompt: { append } } } : undefined),
     isQuestion: (request) => request.toolCall.toolCallId.startsWith(QUESTION_PREFIX),
@@ -223,6 +225,10 @@ export class AntigravitySession implements DriverSession {
   /** Set when the agent printed that it waits for a sign-in, until the turn has failed with it. */
   private signInNeeded = false
   private closed = false
+  private defaultModel?: string
+  private readonly defaultEfforts = new Map<string, string>()
+  private applying?: Promise<void>
+  private applyDirty = false
 
   constructor(
     private readonly dir: string,
@@ -312,7 +318,8 @@ export class AntigravitySession implements DriverSession {
 
   async configure(settings: RunSettings) {
     this.settings = settings
-    if (this.live) await this.apply(this.live)
+    this.applyDirty = true
+    if (this.live) await this.syncSettings(this.live)
   }
 
   answerPermission(requestId: string, answer: PermissionAnswer) {
@@ -504,7 +511,7 @@ export class AntigravitySession implements DriverSession {
       this.take(setup.configOptions ?? [], opened)
       const modes = setup.modes?.availableModes
       if (modes) this.hooks.learnModes?.(modes.map((mode) => mode.id))
-      await this.apply(live)
+      await this.syncSettings(live)
       await this.hooks.loaded?.(process)
       if (this.closed || gone) throw gone ?? new Error("The session was closed.")
       this.live = live
@@ -549,21 +556,55 @@ export class AntigravitySession implements DriverSession {
     if (this.turn && !this.turn.prompting) this.fail(this.turn, error)
   }
 
+  /** Serializes settings application so configure() calls arriving mid-start or mid-apply never get lost. */
+  private syncSettings(live: Live): Promise<void> {
+    this.applyDirty = true
+    if (this.applying) return this.applying
+    this.applying = (async () => {
+      while (this.applyDirty && !this.closed) {
+        this.applyDirty = false
+        await this.apply(live)
+      }
+    })().finally(() => {
+      this.applying = undefined
+    })
+    return this.applying
+  }
+
   /** Puts the session in the tab's mode, model and thinking level, where they differ from what it runs. */
   private async apply(live: Live) {
-    const mode = this.hooks.modeId(this.settings.permissionMode)
-    if (mode !== live.mode) {
-      await live.connection.setMode(live.sessionId, mode)
-      live.mode = mode
+    const askedMode = this.settings.permissionMode
+    const resolved = this.hooks.resolveMode ? this.hooks.resolveMode(askedMode) : { mode: askedMode, id: this.hooks.modeId(askedMode), fellBack: false }
+    if (resolved.fellBack) {
+      this.settings = { ...this.settings, permissionMode: resolved.mode }
+      this.emit({
+        kind: "item",
+        item: {
+          type: "notice",
+          id: `mode:${crypto.randomUUID()}`,
+          text: `Antigravity does not support ${askedMode} mode on this account, so Comet switched this thread to ${resolved.mode}.`,
+          warning: true,
+        },
+      })
+      this.options.onModeChanged?.(resolved.mode)
+    }
+    if (resolved.id !== live.mode) {
+      await live.connection.setMode(live.sessionId, resolved.id)
+      live.mode = resolved.id
     }
     // A model the agent no longer offers, such as one it retired, leaves the session on its default.
     const model = modelOption(this.configOptions)
-    const wanted = this.settings.model
-    if (model && wanted !== DEFAULT_MODEL && model.currentValue !== wanted && choices(model).some((choice) => choice.value === wanted)) await this.setOption(live, model.id, wanted)
+    const wanted = this.settings.model === DEFAULT_MODEL ? this.defaultModel : this.settings.model
+    if (model && wanted && model.currentValue !== wanted && choices(model).some((choice) => choice.value === wanted)) {
+      await this.setOption(live, model.id, wanted)
+    }
     // The thinking levels are the chosen model's, so they are read after the model is set.
     const thought = thoughtOption(this.configOptions)
-    const effort = this.settings.effort
-    if (thought && effort && thought.currentValue !== effort && choices(thought).some((choice) => choice.value === effort)) await this.setOption(live, thought.id, effort)
+    const activeModel = modelOption(this.configOptions)?.currentValue
+    const effort = this.settings.effort ?? (typeof activeModel === "string" ? this.defaultEfforts.get(activeModel) : undefined)
+    if (thought && effort && thought.currentValue !== effort && choices(thought).some((choice) => choice.value === effort)) {
+      await this.setOption(live, thought.id, effort)
+    }
   }
 
   private async setOption(live: Live, configId: string, value: string) {
@@ -576,6 +617,13 @@ export class AntigravitySession implements DriverSession {
     this.configOptions = options
     this.hooks.learn(options, opened)
     const model = modelOption(options)
+    const thought = thoughtOption(options)
+    if (model && typeof model.currentValue === "string") {
+      if (opened || this.defaultModel === undefined) this.defaultModel = model.currentValue
+      if (thought && typeof thought.currentValue === "string" && (opened || !this.defaultEfforts.has(model.currentValue))) {
+        this.defaultEfforts.set(model.currentValue, thought.currentValue)
+      }
+    }
     const name = model && currentName(model)
     if (name) this.emit({ kind: "init", model: name })
   }
@@ -589,7 +637,10 @@ export class AntigravitySession implements DriverSession {
     this.live.mode = modeId
     if (this.hooks.modeId(this.settings.permissionMode) === modeId) return
     const mode = PERMISSION_MODES.find((mode) => this.hooks.modeId(mode) === modeId)
-    if (mode) this.options.onModeChanged?.(mode)
+    if (mode) {
+      this.settings = { ...this.settings, permissionMode: mode }
+      this.options.onModeChanged?.(mode)
+    }
   }
 
   private update = ({ update }: SessionNotification) => {

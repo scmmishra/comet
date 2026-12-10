@@ -1,17 +1,19 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, setSystemTime, test } from "bun:test"
 import type { PlanUsage } from "@comet/protocol"
 import { until } from "../../test-support"
 import { AppServer } from "./server"
 import { fakeAppServer } from "./test-app-server"
 import { Usage } from "./usage"
 
+afterEach(() => setSystemTime())
+
 const CHATGPT = { account: { type: "chatgpt", email: null, planType: "plus", workspaceName: null }, requiresOpenaiAuth: true }
 const WINDOW = { usedPercent: 12, windowDurationMins: 300, resetsAt: null }
 
-function usage() {
+function usage(intervalMs = 0) {
   const codex = fakeAppServer()
   const published: (PlanUsage | undefined)[] = []
-  const reader = new Usage(new AppServer(codex.launch), (reading) => void published.push(reading))
+  const reader = new Usage(new AppServer(codex.launch), (reading) => void published.push(reading), intervalMs)
   codex.answer("account/read", CHATGPT)
   return { codex, published, reader }
 }
@@ -71,4 +73,33 @@ test("reads no plan usage for an account that is not a ChatGPT plan", async () =
     expect(published.at(-1)).toBeUndefined()
   }
   expect(codex.sent("account/rateLimits/read")).toHaveLength(1)
+})
+
+test("throttles back-to-back refresh calls within 60s, syncs rateLimits updates, and clears on clear()", async () => {
+  const { codex, published, reader } = usage(60_000)
+  codex.answer("account/rateLimits/read", { rateLimits: { limitId: "codex", primary: WINDOW, secondary: null } })
+  await reader.refresh()
+  await reader.refresh()
+  expect(codex.sent("account/rateLimits/read")).toHaveLength(1)
+  expect(published).toHaveLength(2)
+
+  // Live notification updates cached poller value so throttled refresh reflects latest.
+  codex.notify("account/rateLimits/updated", { rateLimits: { limitId: "codex", primary: { ...WINDOW, usedPercent: 55 }, secondary: null } })
+  await until(() => published.length === 3)
+  await reader.refresh()
+  expect(codex.sent("account/rateLimits/read")).toHaveLength(1)
+  expect(labels(published.at(-1))).toEqual([["Session", 55]])
+
+  // Advancing past 60s re-queries Codex.
+  setSystemTime(new Date(Date.now() + 61_000))
+  codex.answer("account/rateLimits/read", { rateLimits: { limitId: "codex", primary: { ...WINDOW, usedPercent: 77 }, secondary: null } })
+  await reader.refresh()
+  expect(codex.sent("account/rateLimits/read")).toHaveLength(2)
+  expect(labels(published.at(-1))).toEqual([["Session", 77]])
+
+  reader.clear()
+  expect(published.at(-1)).toBeUndefined()
+  const countAfterClear = published.length
+  reader.clear()
+  expect(published).toHaveLength(countAfterClear)
 })

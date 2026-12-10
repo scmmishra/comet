@@ -16,16 +16,19 @@ test("lists the account's default first, then each model, and learns thinking le
   expect(cache.options()).toEqual([{ value: "default", label: "Default", description: "", efforts: [], fast: false, permissionModes: MODES }])
 
   expect(cache.learn(FAKE_OPTIONS, true)).toEqual([
-    { value: "default", label: "Default", description: "", runs: "Gemini Pro", efforts: ["low", "high"], fast: false, permissionModes: MODES },
-    { value: "gemini-pro", label: "Gemini Pro", description: "Google's best", efforts: ["low", "high"], fast: false, permissionModes: MODES },
+    { value: "default", label: "Default", description: "", runs: "Gemini Pro", efforts: ["low", "high"], defaultEffort: "high", fast: false, permissionModes: MODES },
+    { value: "gemini-pro", label: "Gemini Pro", description: "Google's best", efforts: ["low", "high"], defaultEffort: "high", fast: false, permissionModes: MODES },
     { value: "claude-sonnet", label: "Claude Sonnet", description: "", efforts: [], fast: false, permissionModes: MODES },
   ])
 
-  // A session that selected another model says nothing of the account's default.
-  const sonnet = FAKE_OPTIONS.map((option) => (option.id === "model" ? { ...option, currentValue: "claude-sonnet" } : { ...option, options: [{ value: "max", name: "Max" }] }))
+  // A session that selected another model says nothing of the account's default, and learns the new model's default effort on first sight.
+  const sonnet = FAKE_OPTIONS.map((option) => (option.id === "model" ? { ...option, currentValue: "claude-sonnet" } : { ...option, currentValue: "max", options: [{ value: "max", name: "Max" }] }))
   const learned = cache.learn(sonnet, false)
-  expect(learned[0]).toMatchObject({ runs: "Gemini Pro", efforts: ["low", "high"] })
-  expect(learned[2]).toMatchObject({ value: "claude-sonnet", efforts: ["max"] })
+  expect(learned[0]).toMatchObject({ runs: "Gemini Pro", efforts: ["low", "high"], defaultEffort: "high" })
+  expect(learned[2]).toMatchObject({ value: "claude-sonnet", efforts: ["max"], defaultEffort: "max" })
+  // Re-opening or switching effort later when not opened preserves already-learned defaultEffort unless opened.
+  const switched = FAKE_OPTIONS.map((option) => (option.id === "model" ? { ...option, currentValue: "gemini-pro" } : { ...option, currentValue: "low" }))
+  expect(cache.learn(switched, false)[1]).toMatchObject({ value: "gemini-pro", defaultEffort: "high" })
   expect(cache.learn([], false)).toEqual(learned)
 })
 

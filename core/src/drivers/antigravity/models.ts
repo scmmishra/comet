@@ -13,6 +13,7 @@ interface CachedModels {
   readonly current?: string
   readonly models: readonly SelectChoice[]
   readonly efforts: Readonly<Record<string, readonly Effort[]>>
+  readonly defaultEfforts?: Readonly<Record<string, Effort>>
   readonly modes?: readonly string[]
 }
 
@@ -36,8 +37,12 @@ export class ModelCache {
     const thought = thoughtOption(options)
     const cached = this.read()
     const efforts = { ...cached.efforts, [model.currentValue]: thought ? choices(thought).map((choice) => choice.value) : [] }
+    const defaultEfforts = { ...(cached.defaultEfforts ?? {}) }
+    if (thought && typeof thought.currentValue === "string" && (opened || !(model.currentValue in defaultEfforts))) {
+      defaultEfforts[model.currentValue] = thought.currentValue
+    }
     const current = opened ? model.currentValue : cached.current
-    this.write({ ...cached, ...(current ? { current } : {}), models: choices(model), efforts })
+    this.write({ ...cached, ...(current ? { current } : {}), models: choices(model), efforts, defaultEfforts })
     return this.options()
   }
 
@@ -78,12 +83,23 @@ export class ModelCache {
 }
 
 /** The cached models as Comet lists them. "Default" names the model the account runs by default. */
-function modelOptions({ current, models, efforts, modes }: CachedModels): ModelOption[] {
+function modelOptions({ current, models, efforts, defaultEfforts, modes }: CachedModels): ModelOption[] {
   const permissionModes = offeredModes(modes)
-  const option = (value: string, label: string, description: string): ModelOption => ({ value, label, description, efforts: efforts[value] ?? [], fast: false, permissionModes })
+  const option = (value: string, label: string, description: string, effortSource = value): ModelOption => {
+    const defaultEffort = defaultEfforts?.[effortSource]
+    return {
+      value,
+      label,
+      description,
+      efforts: efforts[effortSource] ?? [],
+      ...(defaultEffort ? { defaultEffort } : {}),
+      fast: false,
+      permissionModes,
+    }
+  }
   const runs = models.find((model) => model.value === current)?.name
   return [
-    { ...option(DEFAULT_MODEL, "Default", ""), efforts: current ? (efforts[current] ?? []) : [], ...(runs ? { runs } : {}) },
+    { ...option(DEFAULT_MODEL, "Default", "", current), ...(runs ? { runs } : {}) },
     ...distinct(models).map((model) => option(model.value, model.label, model.description ?? "")),
   ]
 }

@@ -1,5 +1,5 @@
 import type { PlanUsage, UsageWindow } from "@comet/protocol"
-import { clampPercent, makePlanUsage, resetIsoFromSeconds } from "../../engine/usage"
+import { clampPercent, DEFAULT_USAGE_INTERVAL_MS, makePlanUsage, resetIsoFromSeconds, UsagePoller } from "../../engine/usage"
 import type { AccountRead, RateLimitSnapshot, RateLimitWindow } from "./protocol"
 import type { AppServer } from "./server"
 
@@ -14,39 +14,62 @@ const NAMED_WINDOWS: Record<number, string> = { 300: "Session", 10080: "This wee
 const MONTHLY_PLANS = new Set(["free", "go"])
 
 /**
- * The account's plan usage. A read asks Codex for its limits, and Codex's rate-limit updates keep it
- * current between reads. An update may leave a window out, which keeps what Comet last knew of it.
+ * The account's plan usage. A read asks Codex for its limits, throttled via `UsagePoller`, and Codex's
+ * rate-limit updates keep it current between reads. An update may leave a window out, which keeps what Comet last knew of it.
  */
 export class Usage {
   private snapshot?: RateLimitSnapshot
+  private usage?: PlanUsage
+  private readonly poller: UsagePoller<PlanUsage | undefined>
 
   constructor(
     private readonly server: AppServer,
     private readonly publish: (usage: PlanUsage | undefined) => void,
+    intervalMs = DEFAULT_USAGE_INTERVAL_MS,
   ) {
+    this.poller = new UsagePoller(
+      () => this.read(),
+      (usage) => {
+        this.usage = usage
+        this.publish(usage)
+      },
+      intervalMs,
+    )
     server.on<{ rateLimits: RateLimitSnapshot }>("account/rateLimits/updated", ({ rateLimits }) => this.update(rateLimits))
+  }
+
+  /** Reads again unless a read started within the throttle interval, then reports the reading. */
+  async refresh() {
+    await this.poller.refresh()
+  }
+
+  /** Drops cached limits and reading (such as on sign-out) without spamming when already undefined. */
+  clear() {
+    this.snapshot = undefined
+    if (this.usage === undefined) return
+    this.poller.set(undefined)
   }
 
   /**
    * Reads the limits, for a ChatGPT plan that Codex's requests go to. An API key or another model provider
    * has no plan to show, as T3 Code found, so Comet does not ask.
    */
-  async refresh() {
+  private async read(): Promise<PlanUsage | undefined> {
     const { account, requiresOpenaiAuth } = await this.server.request<AccountRead>("account/read", { refreshToken: false })
     if (!requiresOpenaiAuth || account?.type !== "chatgpt") {
       this.snapshot = undefined
-      return this.publish(undefined)
+      return undefined
     }
     const read = await this.server.request<{ rateLimits: RateLimitSnapshot; rateLimitsByLimitId?: Readonly<Record<string, RateLimitSnapshot>> | null }>("account/rateLimits/read")
     this.snapshot = read.rateLimitsByLimitId?.[PLAN_LIMIT] ?? read.rateLimits
-    this.publish(planUsage(this.snapshot))
+    return planUsage(this.snapshot)
   }
 
   /** Codex sends updates for other limits too, such as one model's. Comet shows only the plan's. An update with no id is the plan's. */
   private update(rateLimits: RateLimitSnapshot) {
     if (rateLimits.limitId !== null && rateLimits.limitId !== PLAN_LIMIT) return
     this.snapshot = mergeLimits(this.snapshot, rateLimits)
-    this.publish(planUsage(this.snapshot))
+    this.poller.set(planUsage(this.snapshot))
   }
 }
 

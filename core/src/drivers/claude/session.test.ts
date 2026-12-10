@@ -552,6 +552,19 @@ test("a Claude Code that starts below the Auto the tab asked for switches the ta
   expect(s.modes).toEqual(["default"])
   const notices = s.items().filter((item) => item.type === "notice")
   expect(notices).toEqual([{ type: "notice", id: "i1:mode", text: "Claude Code did not start in Auto, so it asks before more of its actions. A setting may turn auto mode off, or the model may have none.", warning: true }])
+
+  // Mode synced internally on fallback, so closing/reconnecting does not start back in Auto.
+  running.push({ type: "system", subtype: "status", status: null, permissionMode: "acceptEdits", uuid: "st-mode", session_id: "s1" })
+  await until(() => s.modes.length === 2)
+  await s.session.configure({ ...SETTINGS, model: "sonnet", permissionMode: "acceptEdits" })
+  expect(running.calls.some((call) => call[0] === "setPermissionMode" && call[1] === "acceptEdits")).toBe(true)
+  running.failsOnClose = true
+  s.session.send("Trigger disconnect")
+  running.close()
+  await until(() => !s.session.busy)
+  s.session.send("Reconnect")
+  await until(() => s.queries[1] !== undefined)
+  expect(s.queries[1]!.options.permissionMode).toBe("acceptEdits")
 })
 
 test("reports the folder Claude Code's worktree tools moved the session to, and no subagent's worktree", async () => {

@@ -1,6 +1,6 @@
 //! The session header's MCP servers and skills, after OpenCode's session details: a button beside the
-//! context ring opens a menu with a row for each list, and a row opens its list beside the menu. It shows
-//! what the tab's agent loads in the project, for an agent that has `mcp`.
+//! context ring opens a menu with a row for each capability the active agent supports (`mcp` and/or
+//! `slash-commands`), and a row opens its list beside the menu.
 //!
 //! The list is a `PopupList`, not the menu's own submenu. A submenu takes no height limit, so a long list
 //! would grow as tall as the window, where OpenCode's stops at `LIST_HEIGHT` and scrolls.
@@ -27,9 +27,13 @@ pub enum List {
 
 impl List {
     /// The menu row the list opens beside. rune-kit keys a menu's entries by the menu and their place,
-    /// and the agent's name comes first.
-    fn row_key(self) -> String {
-        format!("{MENU}-item{}", if self == List::Mcp { 1 } else { 2 })
+    /// after the group label; when `has_mcp` is false, `Skills` shifts to item 1.
+    fn row_key(self, has_mcp: bool) -> String {
+        let index = match (self, has_mcp) {
+            (List::Mcp, _) | (List::Skills, false) => 1,
+            (List::Skills, true) => 2,
+        };
+        format!("{MENU}-item{index}")
     }
 }
 
@@ -46,8 +50,12 @@ impl Comet {
     /// time. Skills are read here only when none have been. The composer's list reads them again.
     pub fn open_extensions(&mut self, tab: &TabInfo) {
         self.extensions = Extensions { open: Some(tab.id.clone()), ..Extensions::default() };
-        self.tell(ClientMessage::McpGet { project: tab.project.clone(), agent: tab.agent.clone() });
-        if self.projects.get(&tab.project).is_none_or(|p| p.skills.is_none()) {
+        if self.account.can(&tab.agent, "mcp") {
+            self.tell(ClientMessage::McpGet { project: tab.project.clone(), agent: tab.agent.clone() });
+        }
+        if self.account.can(&tab.agent, "slash-commands")
+            && self.projects.get(&tab.project).is_none_or(|p| p.skills.is_none())
+        {
             self.tell(ClientMessage::ProjectGet { project: tab.project.clone(), part: "skills".into() });
         }
     }
@@ -63,9 +71,11 @@ impl Comet {
     }
 }
 
-/// The header button, and its menu while open. None for an agent without `mcp`.
+/// The header button, and its menu while open. None when an agent has neither `mcp` nor `slash-commands`.
 pub fn button(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
-    if !s.account.can(&tab.agent, "mcp") {
+    let has_mcp = s.account.can(&tab.agent, "mcp");
+    let has_skills = s.account.can(&tab.agent, "slash-commands");
+    if !has_mcp && !has_skills {
         return None;
     }
     let open = s.extensions.open.as_deref() == Some(tab.id.as_str());
@@ -78,21 +88,27 @@ pub fn button(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<
         .on_press(move |s: &mut Comet| if s.extensions.open.is_some() { s.close_extensions() } else { s.open_extensions(&opened) })
         .build(k);
     let project = s.projects.get(&tab.project);
-    let servers = project.and_then(|p| p.mcp.get(&tab.agent));
+    let servers = project.and_then(|p| p.mcp.as_ref());
     let skills = project.and_then(|p| p.skills.as_ref().map(|_| p.skills_of(&tab.agent)));
-    let shown = s.extensions.list;
-    let menu = Menu::new(MENU)
+    let shown = s.extensions.list.filter(|list| match list {
+        List::Mcp => has_mcp,
+        List::Skills => has_skills,
+    });
+    let mut menu = Menu::new(MENU)
         .trigger(trigger)
         .open(open)
         .placement(Placement::BottomEnd)
         .min_width(WIDTH)
-        .group_label(s.agent_name(&tab.agent))
-        .item(list_row("MCP servers", &ic::MCP, servers.and_then(|x| x.as_ref().map(Vec::len)), List::Mcp, shown))
-        .item(list_row("Skills", &ic::GRADUATION_CAP, skills.flatten().map(|x| skills_of(x).count()), List::Skills, shown))
-        .on_close(|s: &mut Comet| s.close_extensions())
-        .build(k, layer);
+        .group_label(s.agent_name(&tab.agent));
+    if has_mcp {
+        menu = menu.item(list_row("MCP servers", &ic::MCP, servers.and_then(|x| x.as_ref().map(Vec::len)), List::Mcp, shown));
+    }
+    if has_skills {
+        menu = menu.item(list_row("Skills", &ic::GRADUATION_CAP, skills.flatten().map(|x| skills_of(x).count()), List::Skills, shown));
+    }
+    let menu = menu.on_close(|s: &mut Comet| s.close_extensions()).build(k, layer);
     if let (true, Some(list)) = (open, shown) {
-        let popup = PopupList::new(format!("{MENU}-list"), list.row_key())
+        let popup = PopupList::new(format!("{MENU}-list"), list.row_key(has_mcp))
             .side(Side::Left)
             .align(Align::Start)
             .gutter(4.0)
@@ -208,6 +224,8 @@ mod tests {
         let messages = serde_json::json!([
             { "type": "agents", "agents": [
                 { "id": "claude", "name": "Claude Code", "state": "ready", "features": ["mcp", "slash-commands"], "models": [] },
+                { "id": "skills-only", "name": "SkillsOnly", "state": "ready", "features": ["slash-commands"], "models": [] },
+                { "id": "mcp-only", "name": "McpOnly", "state": "ready", "features": ["mcp"], "models": [] },
                 { "id": "antigravity", "name": "Antigravity", "state": "ready", "features": [], "models": [] }
             ] },
             { "type": "tabs", "active": "t", "tabs": [{ "id": "t", "title": "Fix login", "project": "/code/web", "terminals": [], "agent": agent, "model": "default", "permissionMode": "auto" }] }
@@ -249,22 +267,39 @@ mod tests {
     }
 
     #[test]
-    fn keeps_each_agents_servers_apart() {
+    fn caches_mcp_servers_at_project_level() {
         let mut s = comet("claude");
         let servers = serde_json::json!({ "type": "mcp", "project": "/code/web", "agent": "codex", "servers": [{ "name": "github", "status": "connected", "ownProject": false, "tools": 3, "toggleable": true }] });
         s.receive(Event::Message(serde_json::from_value(servers).unwrap())).unwrap();
         let project = s.projects.get("/code/web").unwrap();
-        assert_eq!(project.mcp["codex"].as_ref().unwrap()[0].name, "github");
-        assert!(!project.mcp.contains_key("claude"));
+        assert_eq!(project.mcp.as_ref().unwrap().as_ref().unwrap()[0].name, "github");
     }
 
     #[test]
-    fn shows_only_for_an_agent_that_lists_its_servers() {
+    fn gates_mcp_and_skills_independently_and_anchors_single_row() {
         let k = crate::theme::kit(true);
-        for (agent, shown) in [("claude", true), ("antigravity", false)] {
+        for (agent, shown) in [("claude", true), ("skills-only", true), ("mcp-only", true), ("antigravity", false)] {
             let s = comet(agent);
             let tab = s.workspace.active_tab().unwrap().clone();
             assert_eq!(super::button(&s, &tab, k, &mut Vec::new()).is_some(), shown, "{agent}");
         }
+
+        // Skills-only agent never sends mcp.get and anchors Skills row at item1.
+        let mut skills_only = comet("skills-only");
+        let tab = skills_only.workspace.active_tab().unwrap().clone();
+        skills_only.open_extensions(&tab);
+        let sent = skills_only.sent();
+        assert!(!sent.iter().any(|m| m["type"] == "mcp.get"), "skills-only must not send mcp.get");
+        assert!(sent.iter().any(|m| m["type"] == "project.get" && m["part"] == "skills"));
+        assert_eq!(List::Skills.row_key(false), "extensions-item1");
+        assert_eq!(List::Skills.row_key(true), "extensions-item2");
+
+        // Mcp-only agent never sends project.get skills.
+        let mut mcp_only = comet("mcp-only");
+        let tab = mcp_only.workspace.active_tab().unwrap().clone();
+        mcp_only.open_extensions(&tab);
+        let sent = mcp_only.sent();
+        assert!(sent.iter().any(|m| m["type"] == "mcp.get"));
+        assert!(!sent.iter().any(|m| m["type"] == "project.get"), "mcp-only must not send project.get");
     }
 }

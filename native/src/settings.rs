@@ -408,7 +408,9 @@ fn agent_settings(s: &Comet, agent: &AgentInfo, k: &Kit, layer: &mut Vec<El>) ->
     if let Some(usage) = &agent.usage {
         let plan = agent.account.as_ref().and_then(|a| a.plan.as_deref()).map_or_else(|| "Plan usage".to_owned(), |p| format!("{} plan", crate::agents::capitalized(p)));
         rows.push(setting(k, title(k, &plan), Some(format!("Your plan's usage limits, as {} reports them.", agent.name)), Some(usage_windows(usage, k))));
-    } else if let Some(problem) = &agent.usage_problem {
+    } else if agent.state != AgentState::Missing
+        && let Some(problem) = &agent.usage_problem
+    {
         rows.push(setting(k, title(k, "Plan usage"), Some(problem.clone()), None));
     }
     if rows.is_empty() {
@@ -924,6 +926,17 @@ mod tests {
         for words in ["Plan usage", "Sign in to Antigravity to see your plan usage."] {
             assert!(texts.iter().any(|t| t == words), "{words:?} shows in {texts:?}");
         }
+
+        // Missing runtimes hide usage_problem so install guidance is not cluttered with stale usage errors.
+        let missing = json!({ "type": "agents", "agents": [{ "id": "antigravity", "name": "Antigravity", "state": "missing", "problem": "Install Antigravity.", "features": [], "models": [], "usageProblem": "agy could not read your plan usage." }] });
+        let mut s2 = comet();
+        s2.receive(Event::Message(serde_json::from_value(missing).unwrap())).unwrap();
+        s2.open_settings("providers");
+        s2.status = crate::shell::CoreState::Ready;
+        let mut rt2 = rune::Runtime::new(s2, crate::shell::view, (1280.0, 820.0), rune::Env { system_dark: true, scale: 2.0 });
+        rt2.frame(0.0);
+        let texts2: Vec<String> = rt2.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(!texts2.iter().any(|t| t == "Plan usage"), "missing agent must hide usageProblem: {texts2:?}");
     }
 
     #[test]

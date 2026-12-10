@@ -21,8 +21,8 @@ pub struct Project {
     pub plugins: Option<PluginContributions>,
     /// Images in the project that look like its logo, for the icon picker, as paths inside it. None until read.
     pub icons: Option<Vec<String>>,
-    /// Each agent's MCP servers in the project, by agent, once read. None for an agent that could not be asked.
-    pub mcp: HashMap<String, Option<Vec<McpServer>>>,
+    /// The project's shared MCP servers once read. `None` until read; `Some(None)` if the last read failed.
+    pub mcp: Option<Option<Vec<McpServer>>>,
 }
 
 impl Project {
@@ -75,9 +75,9 @@ impl Projects {
         }
     }
 
-    /// Takes an agent's MCP servers, read again on each ask.
-    pub fn read_mcp(&mut self, dir: String, agent: String, servers: Option<Vec<McpServer>>) {
-        self.by_dir.entry(dir).or_default().mcp.insert(agent, servers);
+    /// Records the project's MCP servers once read (shared across agents because Comet's MCP gateway is project-scoped).
+    pub fn read_mcp(&mut self, dir: String, _agent: String, servers: Option<Vec<McpServer>>) {
+        self.by_dir.entry(dir).or_default().mcp = Some(servers);
     }
 }
 
@@ -124,5 +124,18 @@ mod tests {
         let project = projects.get("/a").unwrap();
         assert_eq!(project.skills_of("claude").unwrap().len(), 1, "a read that failed keeps the last list");
         assert!(project.skills_of("codex").unwrap().is_empty());
+    }
+
+    #[test]
+    fn caches_project_mcp_servers_shared_across_agents() {
+        let mut projects = Projects::default();
+        assert!(projects.get("/a").and_then(|p| p.mcp.as_ref()).is_none());
+        let server: McpServer = serde_json::from_value(serde_json::json!({ "name": "github", "status": "connected", "ownProject": false, "tools": 3, "toggleable": true })).unwrap();
+        projects.read_mcp("/a".into(), "codex".into(), Some(vec![server]));
+        let cached = projects.get("/a").unwrap().mcp.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached[0].name, "github");
+        projects.read_mcp("/a".into(), "claude".into(), None);
+        assert!(projects.get("/a").unwrap().mcp.as_ref().unwrap().is_none());
     }
 }

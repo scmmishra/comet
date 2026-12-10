@@ -128,7 +128,7 @@ test("signs in to ChatGPT in the browser, and keeps the page for the user to ope
 })
 
 test("reads plan usage by window, and keeps it current from Codex's updates", async () => {
-  const { codex, readings, agent: codexComet } = agent()
+  const { codex, readings, agent: codexComet } = agent(undefined, { usageIntervalMs: 0 })
   codex.answer("account/read", { account: { type: "chatgpt", email: null, planType: "plus", workspaceName: null }, requiresOpenaiAuth: true })
   codex.answer("account/rateLimits/read", { rateLimits: LIMITS })
   await codexComet.refreshUsage()
@@ -148,6 +148,31 @@ test("reads plan usage by window, and keeps it current from Codex's updates", as
   codex.answer("account/rateLimits/read", { rateLimits: { limitId: "codex", primary: null, secondary: null } })
   await codexComet.refreshUsage()
   expect(readings.at(-1)).toEqual({ usage: undefined })
+})
+
+test("skips refreshUsage after inspect finds missing or signed-out state and clears stale usage on sign-out", async () => {
+  const { readings, agent: missingAgent } = agent(() => {
+    throw new CodexMissing()
+  })
+  await missingAgent.inspect()
+  const countMissing = readings.length
+  await missingAgent.refreshUsage()
+  expect(readings).toHaveLength(countMissing)
+
+  const { codex, readings: signedReadings, agent: codexComet } = agent(undefined, { usageIntervalMs: 0 })
+  codex.answer("account/read", { account: { type: "chatgpt", email: null, planType: "plus", workspaceName: null }, requiresOpenaiAuth: true })
+  codex.answer("model/list", { data: MODELS, nextCursor: null })
+  codex.answer("account/rateLimits/read", { rateLimits: LIMITS })
+  await codexComet.inspect()
+  await codexComet.refreshUsage()
+  expect(signedReadings.at(-1)?.usage).toBeDefined()
+
+  codex.answer("account/read", { account: null, requiresOpenaiAuth: true })
+  await codexComet.inspect()
+  expect(signedReadings).toContainEqual({ usage: undefined })
+  const sentBefore = codex.sent("account/read").length
+  await codexComet.refreshUsage()
+  expect(codex.sent("account/read")).toHaveLength(sentBefore)
 })
 
 test("offers Codex capabilities cleanly without per-harness skill lists", () => {

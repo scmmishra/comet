@@ -83,7 +83,7 @@ export class Usage {
  */
 async function readUsage(): Promise<Reading | undefined> {
   const runtime = resolveRuntime()
-  if (!runtime) return undefined
+  if (!runtime) return { usage: undefined }
   if (runtime.version && isNewer(USAGE_VERSION, runtime.version)) return { usage: undefined, problem: tooOld(runtime.version) }
   try {
     const child = spawn([runtime.command, "usage", "--json"], { cwd: homedir(), stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: READ_TIMEOUT_MS, env: environment() })

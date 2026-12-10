@@ -283,7 +283,7 @@ fn model_list(s: &Comet, tab: &TabInfo, agent: &AgentInfo, k: &Kit) -> El {
             .role("button")
             .disabled(locked)
             .child(text(option.label.clone()).font(crate::theme::text(13.0)).color(ink))
-            .child(text(option.runs.as_ref().map_or_else(|| option.description.clone(), |runs| format!("{runs} · {}", option.description))).font(crate::theme::text(12.0)).color(k.c.text_faint).truncate().grow(1.0))
+            .child(text(subtitle(option)).font(crate::theme::text(12.0)).color(k.c.text_faint).truncate().grow(1.0))
             .children(picked.then(check))
             .children(shortcut.map(|n| Keybind::new(&["⌘", n.as_str()]).variant(KeybindVariant::Ghost).build(k)));
         if locked { line } else { line.hover(k.c.hover).on_press(move |s: &mut Comet| s.pick_model(&id, &on, &value)) }
@@ -299,6 +299,15 @@ fn model_list(s: &Comet, tab: &TabInfo, agent: &AgentInfo, k: &Kit) -> El {
         .min_h(0.0)
         .children(locked.then(|| other_agent_notice(s, tab, agent, k)))
         .child(col().w_full().shrink().min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: false }).child(list))
+}
+
+/// Formats a model row subtitle without leaving a dangling separator when `description` is empty.
+pub fn subtitle(option: &ModelOption) -> String {
+    match (&option.runs, option.description.is_empty()) {
+        (Some(runs), true) => runs.clone(),
+        (Some(runs), false) => format!("{runs} · {}", option.description),
+        (None, _) => option.description.clone(),
+    }
 }
 
 /// Says why another agent's models cannot be picked while the thread's agent works, and opens a new tab on that agent.
@@ -486,5 +495,17 @@ mod tests {
         let tab = s.workspace.active_tab().unwrap();
         assert_eq!((tab.id != "t", tab.agent.as_str(), tab.model.as_str(), tab.project.as_str()), (true, "codex", "gpt-6-astra", "/code/web"));
         assert!(!s.picker.open);
+    }
+
+    #[test]
+    fn subtitle_omits_separator_when_description_is_empty() {
+        let make = |runs: Option<&str>, desc: &str| {
+            serde_json::from_value::<crate::protocol::ModelOption>(serde_json::json!({
+                "value": "default", "label": "Default", "description": desc, "runs": runs, "efforts": [], "fast": false, "permissionModes": []
+            })).unwrap()
+        };
+        assert_eq!(super::subtitle(&make(Some("Gemini 4"), "")), "Gemini 4");
+        assert_eq!(super::subtitle(&make(Some("GPT-6"), "General coding")), "GPT-6 · General coding");
+        assert_eq!(super::subtitle(&make(None, "Fast model")), "Fast model");
     }
 }

@@ -21,14 +21,26 @@ const OVERAGE_INCLUDED = "seven_day_overage_included"
 
 type RateLimits = NonNullable<SDKControlGetUsageResponse["rate_limits"]>
 
+export type ProbeUsageRun = typeof probe
+
 /** The account's plan usage. It reads the same from any folder, so it is read from the home folder. */
 export class Usage {
   private usage?: PlanUsage
   private readonly poller: UsagePoller<PlanUsage | undefined>
 
-  constructor(private readonly publish: (usage: PlanUsage | undefined) => void) {
+  constructor(
+    private readonly publish: (usage: PlanUsage | undefined) => void,
+    readProbe: (() => Promise<{ readonly usage: PlanUsage | undefined } | undefined>) | ProbeUsageRun = probe,
+  ) {
+    const fetchReading =
+      readProbe.length === 0 && readProbe !== probe
+        ? (readProbe as () => Promise<{ readonly usage: PlanUsage | undefined } | undefined>)
+        : () => probeUsage(homedir(), readProbe as ProbeUsageRun)
     this.poller = new UsagePoller(
-      async () => (await probeUsage(homedir())) ?? this.usage,
+      async () => {
+        const read = await fetchReading()
+        return read ? read.usage : this.usage
+      },
       (usage) => {
         this.usage = usage
         this.publish(usage)
@@ -44,8 +56,17 @@ export class Usage {
 
   /** Takes a rate-limit event, which a session receives during a turn. */
   rateLimit(info: SDKRateLimitInfo) {
-    this.usage = applyRateLimit(this.usage, info)
-    this.poller.set(this.usage)
+    const next = applyRateLimit(this.usage, info)
+    if (next === this.usage) return
+    this.usage = next
+    this.poller.set(next)
+  }
+
+  /** Drops any cached usage reading (such as on sign-out) without spamming when already cleared. */
+  clear() {
+    if (this.usage === undefined) return
+    this.usage = undefined
+    this.poller.set(undefined)
   }
 }
 
@@ -53,8 +74,13 @@ export class Usage {
  * Reads plan usage through the SDK's usage call. The call is marked experimental, so a failure only
  * means no reading. skipBehaviors avoids a scan of local transcripts that only the /usage screen needs.
  */
-function probeUsage(dir: string): Promise<PlanUsage | undefined> {
-  return probe(dir, async (running) => usageFromResponse(await running.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true })), { skipConnectors: true })
+async function probeUsage(dir: string, runProbe: ProbeUsageRun = probe): Promise<{ readonly usage: PlanUsage | undefined } | undefined> {
+  try {
+    const response = await runProbe(dir, (running) => running.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }), { skipConnectors: true })
+    return response ? { usage: usageFromResponse(response) } : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /** The usage response's percentages are already 0–100. */

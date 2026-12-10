@@ -15,5 +15,17 @@ export function offeredModes(listed: readonly string[] | undefined): PermissionM
   return listed ? modes.filter((mode) => mode === "default" || listed.includes(MODES[mode]!)) : modes
 }
 
+export interface ResolvedMode {
+  readonly mode: PermissionMode
+  readonly id: string
+  readonly fellBack: boolean
+}
+
+/** Resolves Comet's permission mode to Antigravity's mode id, falling back to `default` when unsupported. */
+export function resolvedMode(mode: PermissionMode, listed: readonly string[] | undefined): ResolvedMode {
+  if (offeredModes(listed).includes(mode)) return { mode, id: MODES[mode]!, fellBack: false }
+  return { mode: "default", id: MODES.default!, fellBack: mode !== "default" }
+}
+
 /** The agent's mode for one of Comet's. A mode the account lacks runs as the one that asks. */
-export const modeId = (mode: PermissionMode, listed: readonly string[] | undefined) => (offeredModes(listed).includes(mode) ? MODES[mode]! : MODES.default!)
+export const modeId = (mode: PermissionMode, listed: readonly string[] | undefined) => resolvedMode(mode, listed).id

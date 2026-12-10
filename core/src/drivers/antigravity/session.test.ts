@@ -1907,3 +1907,61 @@ test("ephemeral close removes brainFolder files and close during in-flight start
   expect(late.agent().sent("session/prompt")).toEqual([])
   expect(late.ids).toEqual([])
 })
+
+test("notifies on unsupported permissionMode fallback, syncs settings across current_mode_update, and handles configure resets and races", async () => {
+  const modes: string[] = []
+  const run = start(
+    {
+      settings: { agent: "antigravity", model: "claude-sonnet", effort: "low", permissionMode: "auto" },
+      onModeChanged: (mode) => void modes.push(mode),
+    },
+    {},
+    undefined,
+    undefined,
+    undefined,
+    {
+      resolveMode: (mode) =>
+        mode === "auto"
+          ? { mode: "default", id: "default", fellBack: true }
+          : { mode, id: mode === "bypassPermissions" ? "never-ask" : "default", fellBack: false },
+    },
+  )
+  run.session.send("Start")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  expect(modes).toEqual(["default"])
+  expect(run.items().some((item) => item.type === "notice" && item.warning)).toBe(true)
+
+  // Mode is already synced to default, so configure with default does not emit another fallback notice.
+  const noticesBefore = run.items().filter((item) => item.type === "notice").length
+  await run.session.configure({ agent: "antigravity", model: "default", permissionMode: "default" })
+  expect(run.items().filter((item) => item.type === "notice")).toHaveLength(noticesBefore)
+  // Resetting to model: "default" and effort: undefined restores the session's initial default model and effort.
+  expect(run.agent().sent("session/set_config_option").slice(-2)).toEqual([
+    { sessionId: "s1", configId: "model", value: "gemini-pro" },
+    { sessionId: "s1", configId: "thinking", value: "high" },
+  ])
+
+  // current_mode_update updates internal settings so a subsequent turn after crash keeps the updated mode without reverting.
+  run.agent().update({ sessionUpdate: "current_mode_update", currentModeId: "never-ask" })
+  await until(() => modes.includes("bypassPermissions"))
+  run.agent().die("crash")
+  await until(() => !run.session.busy)
+  run.agents.push(fakeAcpAgent({ "session/new": () => ({ sessionId: "s1", configOptions: FAKE_OPTIONS, modes: { currentModeId: "default" } }) }))
+  // Verify reconnecting applies synced permissionMode ("bypassPermissions" -> "never-ask"), not old "default".
+  run.session.send("Reconnect")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  expect(run.agent().sent("session/set_mode")).toEqual([{ sessionId: "s1", modeId: "never-ask" }])
+
+  // configure() called while start() is still awaiting applies newer settings before the first prompt.
+  let releaseNew!: (res: unknown) => void
+  const racing = start(
+    { settings: { ...SETTINGS, model: "default", effort: undefined, permissionMode: "default" } },
+    { "session/new": () => new Promise((resolve) => (releaseNew = resolve)) },
+  )
+  racing.session.send("Hello")
+  await until(() => racing.agent().sent("session/new").length === 1)
+  void racing.session.configure({ agent: "antigravity", model: "claude-sonnet", effort: "low", permissionMode: "default" })
+  releaseNew({ sessionId: "race-1", configOptions: FAKE_OPTIONS, modes: { currentModeId: "default" } })
+  await until(() => racing.agent().sent("session/prompt").length === 1)
+  expect(racing.agent().sent("session/set_config_option")).toContainEqual({ sessionId: "race-1", configId: "model", value: "claude-sonnet" })
+})

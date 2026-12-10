@@ -611,6 +611,7 @@ export class ClaudeSession implements DriverSession {
     const mode = PERMISSION_MODES.find((found) => found === message.permissionMode)
     if (!mode || mode === this.settings.permissionMode) return
     if (message.subtype === "init" && this.settings.permissionMode === "auto") this.emit({ kind: "item", item: { type: "notice", id: `${message.uuid}:mode`, text: AUTO_REFUSED, warning: true } })
+    this.settings = { ...this.settings, permissionMode: mode }
     this.options.onModeChanged?.(mode)
   }
 

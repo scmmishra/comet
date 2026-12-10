@@ -16,7 +16,7 @@ const NO_ANSWER = "Claude Code did not answer. Run `claude` in a terminal to see
  * uses the account, the plan and the settings Claude Code already has.
  */
 export function claudeAgent(host: DriverHost, options: { readonly probe?: typeof probe } = {}): Driver {
-  const usage = new Usage((reading) => host.publish({ usage: reading }))
+  const usage = new Usage((reading) => host.publish({ usage: reading }), options.probe)
   return {
     id: "claude",
     name: "Claude Code",
@@ -40,6 +40,7 @@ export function claudeAgent(host: DriverHost, options: { readonly probe?: typeof
       const answered = await (options.probe ?? probe)(homedir(), async (running) => {
         const { models, account } = await running.initializationResult()
         const found = claudeAccount(account)
+        if (!found) usage.clear()
         host.publish({ state: found ? "ready" : "signed-out", problem: found ? undefined : SIGN_IN, account: found, models: modelOptions(models) })
         host.publish({ models: modelOptions(models, await defaultEfforts(running, models)) })
         return true
@@ -56,7 +57,10 @@ export function claudeAgent(host: DriverHost, options: { readonly probe?: typeof
         {
           ...options,
           onRateLimit: (info) => usage.rateLimit(info),
-          onSignedOut: () => host.publish({ state: "signed-out", problem: SIGN_IN }),
+          onSignedOut: () => {
+            usage.clear()
+            host.publish({ state: "signed-out", problem: SIGN_IN })
+          },
           compactIdle: host.compactIdle,
         },
         undefined,

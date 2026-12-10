@@ -27,6 +27,8 @@ export interface CodexOptions {
   readonly catalogRefreshMs?: number
   /** A test's, in place of the browser. */
   readonly open?: (link: string) => void
+  /** A test's, in place of the default 60s usage throttle interval. */
+  readonly usageIntervalMs?: number
 }
 
 /**
@@ -37,7 +39,8 @@ export interface CodexOptions {
 export function codexAgent(host: DriverHost, launch: Launch = launchCodex, options: CodexOptions = {}): Driver {
   const server = new AppServer(launch, host.coreVersion)
   const catalog = new ModelCatalog(server)
-  const usage = new Usage(server, (reading) => host.publish({ usage: reading }))
+  const usage = new Usage(server, (reading) => host.publish({ usage: reading }), options.usageIntervalMs)
+  let inspectedState: "missing" | "signed-out" | "ready" | undefined
   const openLink = options.open ?? ((link: string) => void spawn(["open", link]))
   const check = options.checkForUpdate ?? ((installed: string) => checkForUpdate(installed))
   /**
@@ -70,7 +73,10 @@ export function codexAgent(host: DriverHost, launch: Launch = launchCodex, optio
       try {
         installed = await server.version()
       } catch (error) {
-        if (error instanceof CodexMissing) return host.publish({ state: "missing", problem: error.message })
+        if (error instanceof CodexMissing) {
+          inspectedState = "missing"
+          return host.publish({ state: "missing", problem: error.message })
+        }
         throw error
       }
       host.publish({ version: { installed, updateAvailable: false, updatable: false } })
@@ -79,13 +85,21 @@ export function codexAgent(host: DriverHost, launch: Launch = launchCodex, optio
       const found = codexAccount(account)
       // A config that sends Codex to another model provider, with its own key, needs no account.
       const ready = !!found || !requiresOpenaiAuth
-      if (!ready) return host.publish({ state: "signed-out", problem: SIGN_IN, account: found })
+      if (!ready) {
+        inspectedState = "signed-out"
+        usage.clear()
+        return host.publish({ state: "signed-out", problem: SIGN_IN, account: found })
+      }
+      inspectedState = "ready"
       const models = await listModels(catalog.read())
       host.publish({ state: "ready", problem: undefined, account: found, models })
       refreshCatalog()
     },
 
-    refreshUsage: () => usage.refresh(),
+    refreshUsage: async () => {
+      if (inspectedState === "missing" || inspectedState === "signed-out") return
+      await usage.refresh()
+    },
 
     signIn: (signal) =>
       signInWithChatGpt(server, {
