@@ -239,14 +239,7 @@ fn server_row(s: &Comet, server: &McpServerListing, k: &Kit) -> El {
         .child(about.font(crate::theme::text(13.0)).truncate().grow(1.0).min_w(0.0));
     if has_tools {
         let name = server.name.clone();
-        let count = if server.tools.len() == 1 { "1 tool".into() } else { format!("{} tools", server.tools.len()) };
-        summary = summary
-            .role("button")
-            .label(format!("{} tools", server.name))
-            .focusable(true)
-            .expanded(open)
-            .on_press(move |s: &mut Comet| s.toggle_mcp_tools(&name))
-            .child(row().gap(4.0).items_center().child(faint(count, k)).child(crate::icons::chevron(k, open)));
+        summary = summary.role("button").label(format!("{} tools", server.name)).focusable(true).expanded(open).on_press(move |s: &mut Comet| s.toggle_mcp_tools(&name));
     }
     let mut line = row()
         .key(format!("mcp-{}", server.name))
@@ -326,6 +319,13 @@ fn actions(s: &Comet, server: &McpServerListing, k: &Kit) -> El {
             parts.push(small_button("Sign out").variant(ButtonVariant::GhostMuted).disabled(busy).on_press(named(|name| ClientMessage::McpServerSignOut { name })).build(k).group_opacity(0.0, 1.0));
         }
         match server.status.as_str() {
+            // The count comes last, so it lines up on every row whatever comes before it.
+            "connected" if !server.tools.is_empty() => {
+                let open = s.settings.mcp.open.contains(&server.name);
+                let name = server.name.clone();
+                let count = if server.tools.len() == 1 { "1 tool".into() } else { format!("{} tools", server.tools.len()) };
+                parts.push(row().gap(4.0).items_center().pr(4.0).on_press(move |s: &mut Comet| s.toggle_mcp_tools(&name)).child(faint(count, k).pr(0.0)).child(crate::icons::chevron(k, open)));
+            }
             "needs-auth" => parts.push(small_button("Sign in").variant(ButtonVariant::Contrast).disabled(busy).on_press(named(|name| ClientMessage::McpServerSignIn { name })).build(k)),
             "not-started" => {
                 let name = server.name.clone();
