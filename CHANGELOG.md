@@ -2,28 +2,7 @@
 
 All notable changes to Comet are listed here. Changes go under `## Unreleased` until they ship. The release workflow publishes the section for the version in `native/Cargo.toml` as that release's notes.
 
-## Unreleased
-
-### New
-
-- Hovering or clicking the context meter in the session header opens a breakdown of the context window, showing category usage and auto-compaction thresholds on Claude Code along with last-turn cache hit rates and session totals across Claude Code, Codex and Antigravity.
-- Settings has a Skills page. It lists the skills in your global skill folders by the repo they came from, and installs, updates and removes them with `npx skills`. A skill you install there goes to Claude Code, Codex and Antigravity at once.
-- The Skills page shows one line per skill, with an icon for each agent that loads it. Press a faint icon to add the skill to that agent. Each repo has Remove all, which asks first. A running change shows a spinner on the button that started it.
-- Settings has an MCP servers page. It adds, edits, removes and turns off the servers in `~/.comet/mcp.json`, and shows whether each one works.
-- Comet signs in to a remote MCP server that asks for it, with OAuth in your browser. It keeps the sign-in sealed with a key from the Keychain, and renews it when it runs out. Sign out from the server's line on the MCP servers page.
-- Press a connected server on the MCP servers page to list its tools, with the first line of each one's description. A command server that no thread has started has List tools, which starts it in your home folder.
-
-### Changed
-
-- Each agent loads skills itself again, and the `/` list shows each agent's own skills. Comet no longer adds its own skill list and `load_skill` tool, so Claude Code no longer sees each skill twice. Comet no longer reads skills from `.comet/skills` or `~/.comet/skills`.
-- Antigravity in Comet sees your Antigravity skills.
-- A Codex message that starts with `/name` runs that Codex skill.
-
-### Fixes and polish
-
-- The Lineage button in the session header now uses an indented-tree icon so it reads distinctly from Fork and Git branch actions, and the context meter stays at the leftmost edge of the header controls so percentage width changes never shift adjacent icons.
-
-## 0.5.0
+## 0.6.0
 
 ### New
 
@@ -33,6 +12,10 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - ↑ and ↓ in an empty composer bring back the prompts you sent in the tab.
 - Comment on lines in Review, or select terminal output and choose Add to Message. Either goes to the agent with your next message, naming the file and lines or the terminal.
 - A forked thread names the thread it came from and opens it. A Lineage menu in the header lists the thread's source, forks and subagents, and stops any that run.
+- Hover or click the context meter in the session header to see what fills the context window. Claude Code shows each category and when it compacts. Every agent shows the last turn's cache hits and the session's totals.
+- Settings has a Skills page. It lists the skills in your global skill folders by the repo they came from. It installs, updates and removes them with `npx skills`, for Claude Code, Codex and Antigravity at once. Press an agent's faint icon to add a skill to that agent.
+- Settings has an MCP servers page. It adds, edits, removes and turns off the servers in `~/.comet/mcp.json`, and shows whether each one works. Press a server to list its tools. A command server that no thread has started has List tools, which starts it in your home folder.
+- Comet signs in to a remote MCP server that asks for it, with OAuth in your browser. It keeps the sign-in sealed with a key from the Keychain, and renews it when it runs out.
 
 ### Threads and Git
 
@@ -81,11 +64,12 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Clearer steps: web searches, images, moved files, Auto-review denials, approvals that name folders, MCP approval forms, and questions with the same words.
 - Codex waits longer for slow MCP servers, and calls Comet's tools directly. Hooks' warnings show, and subagents unload after the tab closes.
 - Forking or rewinding a long thread reads only its recent turns.
+- A message that starts with `/name` runs that Codex skill.
 
 ### Antigravity
 
 - Comet runs the `agy` on your PATH when it is 1.5.1 or newer, and says so when it is older.
-- Antigravity reads your rules, skills and MCP servers from `~/.gemini`. Its first prompt waits up to 5 seconds for your MCP servers.
+- Antigravity in Comet reads your rules and skills from `~/.gemini`.
 - A message sent while Antigravity works goes into its turn, and shows below the reply's tool calls.
 - A turn stays open while agy's background commands, queued replies and own subagents work. It stops waiting for subagents agy stopped.
 - Slash commands show in the `/` list from sign-in. Forms with several questions, multi-select and typed answers show as Comet's questions.
@@ -99,6 +83,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 ### Every agent
 
 - A failed edit reads as failed, without its diff. A stopped edit reads as stopped.
+- Each agent loads its own skills, and the `/` list shows them. Comet no longer adds its own skill list and `load_skill` tool, so Claude Code no longer sees each skill twice. Comet no longer reads skills from `.comet/skills` or `~/.comet/skills`.
 
 ### The app
 
@@ -114,6 +99,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Inline code in a reply has more room on each side.
 - A skill description or an MCP server error that spans several lines shows on one line in its row, and no longer draws over the rows near it.
 - A long command waiting for approval scrolls in its own box, and no longer draws over the answer buttons.
+- The Lineage button has its own icon, and the context meter keeps its place at the left of the header controls.
 
 ## 0.4.0
 
