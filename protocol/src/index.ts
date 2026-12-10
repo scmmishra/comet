@@ -256,8 +256,8 @@ export type ThreadEvent =
   | { readonly kind: "status"; readonly busy: boolean }
   /** The model that runs, by the name Comet shows for it, such as "Opus 5.5". */
   | { readonly kind: "init"; readonly model: string }
-  /** Read after each turn. */
-  | { readonly kind: "context"; readonly reading: ContextReading }
+  /** Read after each turn; null clears a stale reading after compaction. */
+  | { readonly kind: "context"; readonly reading: ContextReading | null }
   /** A subagent the agent started, sent whole each time it changes. */
   | { readonly kind: "subagent"; readonly subagent: Subagent }
   /** Metadata update for a subagent without repeating its items. */
@@ -434,8 +434,10 @@ export interface ModelOption {
  * - `sign-in`: Comet can start the agent's sign-in. `install`: Comet can install the agent.
  * - `mcp`: Comet lists the agent's MCP servers in a project and turns them on or off.
  * - `slash-commands`: the agent runs a skill or command named after a `/` in a message, so the composer offers them.
+ * - `background-wake`: the agent wakes automatically when a background command ends after its turn.
+ * - `stop-subagents`: Comet can interrupt individual running native subagents of a turn.
  */
-export const AGENT_FEATURES = ["steer", "rewind", "live-rewind", "restore-files", "fork", "rename", "delete", "compact-idle", "sign-in", "install", "mcp", "slash-commands", "structured-output"] as const
+export const AGENT_FEATURES = ["steer", "rewind", "live-rewind", "restore-files", "fork", "rename", "delete", "compact-idle", "sign-in", "install", "mcp", "slash-commands", "structured-output", "background-wake", "stop-subagents"] as const
 export type AgentFeature = (typeof AGENT_FEATURES)[number]
 
 /** An agent's version on this Mac, and whether a newer one is out. A version that could not be read is absent. */

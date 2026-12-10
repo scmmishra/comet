@@ -132,7 +132,16 @@ pub fn menu(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<El
             let item = MenuItem::new(crate::format::one_line(&subagent.description))
                 .key(format!("lineage-subagent-{}", subagent.id))
                 .lead(crate::agents::mark(subagent.agent.as_deref().unwrap_or(&tab.agent), 14.0, k));
-            menu = menu.item(if subagent.status == "running" { stoppable(item, &tab.id, &subagent.id, s.lineage.stopping.as_deref() == Some(subagent.id.as_str())) } else { item.on_select(|s: &mut Comet| s.lineage.open = false) });
+            let stoppable_subagent = subagent.agent.is_some() || s.tab_can(&tab.id, "stop-subagents");
+            menu = menu.item(if subagent.status == "running" {
+                if stoppable_subagent {
+                    stoppable(item, &tab.id, &subagent.id, s.lineage.stopping.as_deref() == Some(subagent.id.as_str()))
+                } else {
+                    item.badge("Running").on_select(|s: &mut Comet| s.lineage.open = false)
+                }
+            } else {
+                item.on_select(|s: &mut Comet| s.lineage.open = false)
+            });
         }
     }
     Some(menu.build(k, layer))
@@ -241,6 +250,7 @@ mod tests {
     #[test]
     fn a_running_subagent_stops_from_its_row_and_a_finished_one_has_no_stop() {
         let mut rt = forked(serde_json::json!([]));
+        hear(&mut rt, serde_json::json!({ "type": "agents", "agents": [{ "id": "claude", "name": "Claude Code", "state": "ready", "features": ["stop-subagents"], "models": [] }] }));
         for subagent in [("delegated:1", "Write tests", "running"), ("a2", "Read the docs", "completed")] {
             hear(&mut rt, serde_json::json!({ "type": "session.event", "tabId": "a", "event": { "kind": "subagent", "subagent": { "id": subagent.0, "description": subagent.1, "status": subagent.2, "startedAt": 1.0, "toolUses": 0, "items": [] } } }));
         }
@@ -254,6 +264,20 @@ mod tests {
         hover(&mut rt, "lineage-subagent-a2");
         assert!(rt.find("lineage-subagent-a2").is_some());
         assert!(rt.find("lineage-stop-a2").is_none());
+    }
+
+    #[test]
+    fn native_running_subagent_offers_stop_only_with_stop_subagents_feature_while_delegated_always_offers_stop() {
+        let mut rt = forked(serde_json::json!([]));
+        hear(&mut rt, serde_json::json!({ "type": "agents", "agents": [{ "id": "claude", "name": "Antigravity", "state": "ready", "features": [], "models": [] }] }));
+        hear(&mut rt, serde_json::json!({ "type": "session.event", "tabId": "a", "event": { "kind": "subagent", "subagent": { "id": "native-1", "description": "Native child", "status": "running", "startedAt": 1.0, "toolUses": 0, "items": [] } } }));
+        hear(&mut rt, serde_json::json!({ "type": "session.event", "tabId": "a", "event": { "kind": "subagent", "subagent": { "id": "del-1", "description": "Delegated child", "agent": "codex", "status": "running", "startedAt": 1.0, "toolUses": 0, "items": [] } } }));
+        rt.frame(1.0);
+        press(&mut rt, "lineage");
+        hover(&mut rt, "lineage-subagent-native-1");
+        assert!(rt.find("lineage-stop-native-1").is_none(), "native subagent without stop-subagents must not expose a dead Stop button");
+        hover(&mut rt, "lineage-subagent-del-1");
+        assert!(rt.find("lineage-stop-del-1").is_some(), "delegated subagent remains stoppable even when parent lacks stop-subagents");
     }
 
     #[test]

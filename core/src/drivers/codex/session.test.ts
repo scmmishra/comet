@@ -2148,6 +2148,17 @@ test("shows why Auto-review denied a command as the declined command's output", 
   expect(s.last("tool")).toMatchObject({ id: "exec-1", label: "Failed rm", result: { output: "Auto-review denied this command: It deletes files outside the task.", isError: true } })
 })
 
+test("clears stale context reading when contextCompaction completes", async () => {
+  const s = setup()
+  await started(s)
+  s.codex.notify("thread/tokenUsage/updated", { threadId: THREAD, turnId: TURN, tokenUsage: { total: { totalTokens: 0 }, last: { totalTokens: 180_000 }, modelContextWindow: 200_000 } })
+  s.codex.notify(...item("item/started", { type: "contextCompaction", id: "c1" }))
+  s.codex.notify(...item("item/completed", { type: "contextCompaction", id: "c1" }))
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await until(() => !s.session.busy)
+  expect(s.events).toContainEqual({ kind: "context", reading: null })
+})
+
 test("compacts the thread on /compact, and does not go on with it when the model is at capacity", async () => {
   const s = setup()
   s.codex.answer("thread/compact/start", {})

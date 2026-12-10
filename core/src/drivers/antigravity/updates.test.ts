@@ -26,6 +26,9 @@ test("grows one thought via deltas, and a usage update reads as context", () => 
   expect(mapper.finish(4)).toEqual([])
   // An agent that does not know its window reports a size of zero.
   expect(mapper.map({ sessionUpdate: "usage_update", used: 0, size: 0 }, 5)).toEqual([])
+  // Percent is clamped to [0, 100] even when reported usage exceeds size or is negative.
+  expect(mapper.map({ sessionUpdate: "usage_update", used: 250_000, size: 200_000 }, 6)).toEqual([{ kind: "context", reading: { percent: 100, tokens: 250_000, maxTokens: 200_000 } }])
+  expect(mapper.map({ sessionUpdate: "usage_update", used: -5, size: 200_000 }, 7)).toEqual([{ kind: "context", reading: { percent: 0, tokens: -5, maxTokens: 200_000 } }])
 })
 
 test("shows nothing for a chunk that is not text", () => {

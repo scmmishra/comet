@@ -3,7 +3,7 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { tempFolder, useTempHome } from "../../test-support"
 import type { ToolCall } from "./protocol"
-import { childCallTitle, childrenAtWork, startsChildren } from "./children"
+import { childCallTitle, childrenAtWork, extractChildLaunch, readChildren, readChildTranscript, startsChildren, type ChildTranscriptState } from "./children"
 import { brainFolder } from "./home"
 
 useTempHome()
@@ -157,4 +157,93 @@ test("says no work when it cannot tell: records in a shape it does not know, fil
   const roster = "0b1f8d3e-6666-4a5b-8c7d-000000000001"
   write(roster, "swarm/members.json", "{ not json")
   expect(childrenAtWork(roster)).toBe(false)
+})
+
+test("reads detached subagents and swarm workers with status, summary, and timestamps", () => {
+  const root = "0b1f8d3e-9999-4a5b-8c7d-000000000001"
+  const doneChild = child(undefined, root)
+  write(root, "messages/report.json", { id: "r1", sender: doneChild, timestamp: "2026-12-01T10:05:00Z", content: "Found 3 bugs\nDetails follow." })
+  const stoppedChild = child("SUBAGENT_STATE_KILLED", root)
+  const worker = nextChild()
+  write(root, "swarm/members.json", {
+    members: {
+      coordinator: { conversation_id: root, role: "coordinator" },
+      "coder-1": { conversation_id: worker, role: "worker", phase: "RUNNING" },
+    },
+  })
+  const snapshots = readChildren(root)!
+  expect(snapshots).toEqual([
+    { id: worker, description: "@coder-1", type: "swarm", status: "running" },
+    {
+      id: doneChild,
+      description: "Researcher",
+      type: "research",
+      status: "completed",
+      endedAt: Date.parse("2026-12-01T10:05:00Z"),
+      summary: "Found 3 bugs",
+    },
+    { id: stoppedChild, description: "Researcher", type: "research", status: "stopped" },
+  ])
+})
+
+test("extracts launch metadata and conversationIds from subagent calls", () => {
+  expect(
+    extractChildLaunch(
+      call("Run invoke_subagent", {
+        status: "completed",
+        rawInput: { Role: '"Security Auditor"', TypeName: '"research"', Prompt: '"Check auth flow"' },
+        rawOutput: { conversationId: "0b1f8d3e-aaaa-4a5b-8c7d-000000000001" },
+      }),
+    ),
+  ).toEqual({
+    description: "Security Auditor",
+    type: "research",
+    prompt: "Check auth flow",
+    ids: ["0b1f8d3e-aaaa-4a5b-8c7d-000000000001"],
+  })
+  expect(
+    extractChildLaunch(
+      call("Run invoke_subagent", {
+        status: "in_progress",
+        rawInput: { Role: "Explorer", Prompt: "Scan files" },
+        content: [{ type: "content", content: { type: "text", text: '{"conversationId":"0b1f8d3e-bbbb-4a5b-8c7d-000000000002"}' } }],
+      }),
+    ),
+  ).toEqual({
+    description: "Explorer",
+    prompt: "Scan files",
+    ids: ["0b1f8d3e-bbbb-4a5b-8c7d-000000000002"],
+  })
+  expect(extractChildLaunch(call("Run ls"))).toBeUndefined()
+})
+
+test("incrementally parses child transcript JSONL without reading incomplete lines", () => {
+  const childId = "0b1f8d3e-cccc-4a5b-8c7d-000000000001"
+  const line1 = JSON.stringify({
+    step_index: 1,
+    type: "PLANNER_RESPONSE",
+    status: "DONE",
+    model: "gemini-4-neon",
+    thinking: "**Scanning**\nLooking at files.",
+    tool_calls: [{ name: "read_file", args: { Path: '"/repo/a.ts"' } }, { name: "run_command", args: { CommandLine: '"bun test"' } }],
+    content: "Checked a.ts.",
+  })
+  write(childId, "logs/transcript.jsonl", `${line1}\n{"step_index":2,"type":"PLANNER_RESPONSE"`)
+  const state: ChildTranscriptState = { offset: 0, seq: 0 }
+  const first = readChildTranscript(childId, state)
+  expect(first.model).toBe("gemini-4-neon")
+  expect(first.items).toMatchObject([
+    { type: "thinking", label: "Scanning" },
+    { type: "tool", name: "Read", kind: "read", summary: "/repo/a.ts" },
+    { type: "tool", name: "Bash", kind: "command", summary: "bun test" },
+    { type: "text", text: "Checked a.ts.", done: true },
+  ])
+  const prevOffset = state.offset
+  expect(prevOffset).toBe(Buffer.byteLength(`${line1}\n`, "utf8"))
+  // Re-reading without new newline returns nothing and keeps offset.
+  expect(readChildTranscript(childId, state).items).toEqual([])
+  expect(state.offset).toBe(prevOffset)
+  // Missing or invalid child ids return empty safely.
+  expect(readChildTranscript("../escape", { offset: 0, seq: 0 }).items).toEqual([])
+  expect(readChildTranscript("missing-child", { offset: 0, seq: 0 }).items).toEqual([])
 })

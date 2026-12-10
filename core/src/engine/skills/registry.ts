@@ -12,17 +12,9 @@ const SKIP_DIRS = new Set([".git", "node_modules"])
 const PROJECT_GROUP = "Project"
 const USER_GROUP = "User"
 
-/** Control slash commands that harnesses still execute natively inside a session. */
-const BUILTIN_COMMANDS: Partial<Record<AgentId, readonly Skill[]>> = {
-  claude: [
-    { name: "compact", description: "Compact the conversation context", builtin: true, ownProject: false, group: "Claude Code" },
-    { name: "rename", description: "Rename this conversation", argumentHint: "<name>", builtin: true, ownProject: false, group: "Claude Code" },
-  ],
-  antigravity: [
-    { name: "compact", description: "Compact the conversation context", builtin: true, ownProject: false, group: "Antigravity" },
-  ],
-  codex: [],
-}
+/**
+ * Skills registry reading ~/.comet/skills and per-project .comet/skills, plus driver-provided built-in commands.
+ */
 
 export interface LoadedSkill {
   readonly skill: Skill
@@ -75,9 +67,13 @@ export class SkillsRegistry {
    * Scans `dir` once and maps the unified skills list across each requested agent,
    * prepending static harness control builtins where the harness handles them on `/`.
    */
-  async listByAgent(dir: string, agents: readonly AgentId[]): Promise<Partial<Record<AgentId, Skill[]>>> {
+  async listByAgent(
+    dir: string,
+    agents: readonly AgentId[],
+    builtins: Readonly<Partial<Record<AgentId, readonly Skill[]>>> = {},
+  ): Promise<Partial<Record<AgentId, Skill[]>>> {
     const skills = await this.list(dir)
-    return Object.fromEntries(agents.map((agent) => [agent, [...(BUILTIN_COMMANDS[agent] ?? []), ...skills]]))
+    return Object.fromEntries(agents.map((agent) => [agent, [...(builtins[agent] ?? []), ...skills]]))
   }
 
   /** Finds a skill by exact name first, then case-insensitive fallback. */

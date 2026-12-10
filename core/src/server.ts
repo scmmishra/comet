@@ -124,7 +124,12 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     threads: (dir, reply) => sendThreads(dir, () => desktop.threads.list(dir), reply),
     worktrees: (dir, reply) => listWorktrees(dir).then(reply),
     icons: (dir, reply) => findIconFiles(dir).then(reply),
-    skills: (dir, reply) => skills.listByAgent(dir, agents.all().map((agent) => agent.id)).then(reply),
+    skills: (dir, reply) =>
+      skills.listByAgent(
+        dir,
+        agents.all().map((agent) => agent.id),
+        Object.fromEntries(agents.all().map((agent) => [agent.id, agent.builtinCommands ?? []])),
+      ).then(reply),
     plugins: (dir, reply) => plugins.contributions(dir).then(reply),
   }
   const read = <K extends ProjectPart>(dir: string, part: K, reply: Send, signal?: AbortSignal) => readers[part](dir, (value) => reply(project(dir, part, value)), signal)

@@ -948,7 +948,7 @@ pub enum ThreadEvent {
     #[serde(rename = "status")]
     Status { busy: bool },
     #[serde(rename = "context")]
-    Context { reading: ContextReading },
+    Context { reading: Option<ContextReading> },
     /// The model that runs, as the session reports it.
     #[serde(rename = "init")]
     Init { model: String },

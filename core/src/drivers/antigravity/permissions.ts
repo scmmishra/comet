@@ -1,5 +1,5 @@
 import type { PermissionAnswer, PermissionKind, ThreadItem } from "@comet/protocol"
-import { cometToolPolicy, type McpEndpoint } from "../../engine/driver"
+import { cometToolDetail, cometToolPolicy, type McpEndpoint } from "../../engine/driver"
 import { cometToolName, isCometServerCall } from "./normalize"
 import type { PermissionOptionKind, PermissionRequest, PermissionResponse, ToolCall, ToolKind } from "./protocol"
 import type { ToolReader } from "./tools"
@@ -49,14 +49,16 @@ function blocksSession(call: ToolCall, tools: ToolPolicyScope): boolean {
 export function permissionItem(request: PermissionRequest, reader: ToolReader, tools?: ToolPolicyScope | string): PermissionItem {
   const call = request.toolCall
   const title = call.title?.trim() || "Run a tool"
+  const server = scope(tools)
+  const ownDetail = isCometServerCall(call, server.name) ? cometToolDetail(cometToolName(call, server.name), call.rawInput) : undefined
   return {
     type: "permission",
     id: `permission:${call.toolCallId}`,
     requestId: call.toolCallId,
     tool: title,
     kind: (call.kind && KINDS[call.kind]) ?? "permission",
-    detail: reader.command(call) ?? call.locations?.[0]?.path ?? title,
-    allowSession: !blocksSession(call, scope(tools)) && request.options.some((option) => option.kind === "allow_always"),
+    detail: ownDetail ?? reader.command(call) ?? call.locations?.[0]?.path ?? title,
+    allowSession: !blocksSession(call, server) && request.options.some((option) => option.kind === "allow_always"),
   }
 }
 

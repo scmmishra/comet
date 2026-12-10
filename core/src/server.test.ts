@@ -403,7 +403,7 @@ test("serves unified MCP gateway (including antigravity) and unified SKILL.md sk
     expect(skillsMsg.part).toBe("skills")
     const value = skillsMsg.value as Record<string, { name: string }[]>
     expect(value.claude?.map((s) => s.name)).toEqual(["compact", "rename", "deploy", "notes"])
-    expect(value.codex?.map((s) => s.name)).toEqual(["deploy", "notes"])
+    expect(value.codex?.map((s) => s.name)).toEqual(["compact", "deploy", "notes"])
     expect(value.antigravity?.map((s) => s.name)).toEqual(["compact", "deploy", "notes"])
     client.close()
   } finally {

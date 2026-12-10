@@ -99,8 +99,12 @@ test("asks to approve a plan with the plan itself, whatever its length", () => {
 test("never offers or grants session-wide approval for multiplexed MCP tools", () => {
   const input = { server: "github", tool: "list_issues", arguments: {} }
   const suggestion = { type: "addRules" as const, rules: [{ toolName: "mcp__comet__mcp_call" }], behavior: "allow" as const, destination: "localSettings" as const }
-  expect(permissionItem("mcp__comet__mcp_call", input, options()).allowSession).toBe(false)
-  expect(permissionItem("mcp__comet__mcp_read_resource", { server: "docs", uri: "docs://a" }, options()).allowSession).toBe(false)
+  const callItem = permissionItem("mcp__comet__mcp_call", input, options())
+  expect(callItem.allowSession).toBe(false)
+  expect(callItem.detail).toBe("github/list_issues: {}")
+  const resourceItem = permissionItem("mcp__comet__mcp_read_resource", { server: "docs", uri: "docs://a" }, options())
+  expect(resourceItem.allowSession).toBe(false)
+  expect(resourceItem.detail).toBe("docs docs://a")
   expect(permissionItem("mcp__custom__mcp_call", input, options(), "custom").allowSession).toBe(false)
   // An auto-approved Comet tool keeps allowSession unless suppressed.
   expect(permissionItem("mcp__comet__mcp_search", {}, options(), { name: "comet", autoApprovedTools: ["mcp_search"] }).allowSession).toBe(true)

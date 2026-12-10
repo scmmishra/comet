@@ -1,8 +1,10 @@
-import { readdirSync } from "node:fs"
+import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync } from "node:fs"
 import { join } from "node:path"
+import type { StepKind, ThreadItem } from "@comet/protocol"
+import { commandLabel, thought, tool } from "../../engine/steps"
 import type { ToolCall } from "./protocol"
 import { stringField } from "./tools"
-import { inbox, isSessionId, present, record, recordsOf, type InboxMessage } from "./brain"
+import { inbox, isSessionId, parsed, present, record, recordsOf, type InboxMessage } from "./brain"
 
 /** The titles of the calls that start a subagent, as T3 Code found them. agy 1.5 runs one it approved itself as "Run invoke_subagent". */
 const SUBAGENT_TITLES = new Set(["Running start_subagent", "Run start_subagent?", "Running invoke_subagent", "Run invoke_subagent?", "Run invoke_subagent"])
@@ -122,6 +124,193 @@ function swarmTitle(action: string | undefined, raw: unknown): string {
   }
 }
 
+/** Snapshot of one native Antigravity subagent or swarm worker derived from `.system_generated` records. */
+export interface ChildSnapshot {
+  readonly id: string
+  readonly description: string
+  readonly type?: string
+  readonly status: "running" | "completed" | "stopped"
+  readonly endedAt?: number
+  readonly summary?: string
+}
+
+/** Launch metadata extracted from an Antigravity `invoke_subagent`, `start_subagent`, or `swarm` add tool call. */
+export interface ChildLaunch {
+  readonly description?: string
+  readonly type?: string
+  readonly prompt?: string
+  readonly ids: readonly string[]
+}
+
+/** Incremental reader cursor for one child's `.system_generated/logs/transcript.jsonl`. */
+export interface ChildTranscriptState {
+  offset: number
+  seq: number
+}
+
+interface ChildReport {
+  readonly time: number
+  readonly status: "completed" | "stopped"
+  readonly summary?: string
+}
+
+interface SwarmMemberEntry {
+  readonly id: string
+  readonly description: string
+  readonly status: "running" | "completed" | "stopped"
+}
+
+const TRANSCRIPT_TOOL_KINDS: Readonly<Record<string, { readonly name: string; readonly kind: StepKind; readonly verb: string; readonly argKeys: readonly string[] }>> = {
+  read_file: { name: "Read", kind: "read", verb: "Read", argKeys: ["Path", "path", "AbsolutePath"] },
+  view_file: { name: "Read", kind: "read", verb: "Read", argKeys: ["AbsolutePath", "Path", "path"] },
+  run_command: { name: "Bash", kind: "command", verb: "", argKeys: ["CommandLine", "command"] },
+  execute_command: { name: "Bash", kind: "command", verb: "", argKeys: ["CommandLine", "command"] },
+  write_to_file: { name: "Edit", kind: "edit", verb: "Edited", argKeys: ["TargetFile", "Path", "path"] },
+  replace_file_content: { name: "Edit", kind: "edit", verb: "Edited", argKeys: ["TargetFile", "Path", "path"] },
+  multi_replace_file_content: { name: "Edit", kind: "edit", verb: "Edited", argKeys: ["TargetFile", "Path", "path"] },
+  edit_file: { name: "Edit", kind: "edit", verb: "Edited", argKeys: ["Path", "path"] },
+  grep_search: { name: "Search", kind: "search", verb: "Searched", argKeys: ["Query", "SearchPath", "Pattern", "query"] },
+  find_by_name: { name: "Search", kind: "search", verb: "Searched", argKeys: ["Pattern", "SearchDirectory", "pattern"] },
+  list_dir: { name: "Search", kind: "search", verb: "Searched", argKeys: ["DirectoryPath", "Path", "path"] },
+  codebase_search: { name: "Search", kind: "search", verb: "Searched", argKeys: ["Query", "query"] },
+  read_url_content: { name: "Fetch", kind: "web", verb: "Fetched", argKeys: ["Url", "url"] },
+  search_web: { name: "Fetch", kind: "web", verb: "Fetched", argKeys: ["query", "Query"] },
+}
+
+const UUID_OR_ID_KEY = /^(?:conversationId|conversation_id|subagentId|subagent_id)$/
+
+function collectConversationIds(value: unknown, ids: Set<string>, depth = 0) {
+  if (!value || depth > 4) return
+  if (typeof value === "string") {
+    const trimmed = value.trim()
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) collectConversationIds(parsed(trimmed), ids, depth + 1)
+    return
+  }
+  if (Array.isArray(value)) {
+    for (const entry of value) collectConversationIds(entry, ids, depth + 1)
+    return
+  }
+  if (typeof value !== "object") return
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (UUID_OR_ID_KEY.test(key) && typeof entry === "string" && isSessionId(entry.trim())) {
+      ids.add(entry.trim())
+    } else if (typeof entry === "object" && entry !== null) {
+      collectConversationIds(entry, ids, depth + 1)
+    }
+  }
+}
+
+/** Extracts launch metadata and created child conversation IDs from an Antigravity subagent or swarm call. */
+export function extractChildLaunch(call: ToolCall): ChildLaunch | undefined {
+  const child = childCall(call)
+  if (!child || (child.tool === "swarm" && child.action?.toLowerCase() !== "add")) return undefined
+  const ids = new Set<string>()
+  collectConversationIds(call.rawOutput, ids)
+  for (const entry of call.content ?? []) {
+    if (entry.type === "content" && entry.content.type === "text") collectConversationIds(entry.content.text, ids)
+  }
+  const description =
+    child.tool === "subagent"
+      ? argument(call.rawInput, "Role")
+      : stringField(call.rawInput, "name")
+        ? `@${stringField(call.rawInput, "name")!.replace(/^@/, "")}`
+        : undefined
+  const type = child.tool === "subagent" ? argument(call.rawInput, "TypeName") : "swarm"
+  const prompt = argument(call.rawInput, "Prompt") ?? argument(call.rawInput, "brief")
+  return {
+    ...(description ? { description } : {}),
+    ...(type ? { type } : {}),
+    ...(prompt ? { prompt } : {}),
+    ids: [...ids],
+  }
+}
+
+/** Incrementally parses newly appended lines of a child subagent's `transcript.jsonl`. */
+export function readChildTranscript(childId: string, state: ChildTranscriptState): { readonly items: ThreadItem[]; readonly model?: string } {
+  const records = recordsOf(childId)
+  if (!records) return { items: [] }
+  const file = join(records, "logs", "transcript.jsonl")
+  const stat = lstatSync(file, { throwIfNoEntry: false })
+  if (!stat?.isFile() || stat.size <= state.offset) return { items: [] }
+  const fd = openSync(file, "r")
+  let text = ""
+  try {
+    const fileSize = fstatSync(fd).size
+    if (fileSize <= state.offset) return { items: [] }
+    const buf = Buffer.alloc(fileSize - state.offset)
+    const read = readSync(fd, buf, 0, buf.length, state.offset)
+    const slice = buf.subarray(0, read)
+    const lastNewline = slice.lastIndexOf(0x0a)
+    if (lastNewline < 0) return { items: [] }
+    const complete = slice.subarray(0, lastNewline + 1)
+    state.offset += complete.length
+    text = complete.toString("utf8")
+  } finally {
+    closeSync(fd)
+  }
+  const items: ThreadItem[] = []
+  let model: string | undefined
+  for (const line of text.split("\n")) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    const entry = parsed(trimmed) as { model?: unknown; thinking?: unknown; content?: unknown; tool_calls?: unknown } | undefined
+    if (!entry || typeof entry !== "object") continue
+    if (typeof entry.model === "string" && entry.model.trim()) model = entry.model.trim()
+    if (typeof entry.thinking === "string" && entry.thinking.trim()) {
+      items.push(thought(`${childId}:th:${++state.seq}`, entry.thinking))
+    }
+    if (Array.isArray(entry.tool_calls)) {
+      for (const rawCall of entry.tool_calls as Array<{ name?: unknown; args?: unknown } | null>) {
+        if (!rawCall || typeof rawCall.name !== "string" || !rawCall.name.trim()) continue
+        const rawName = rawCall.name.trim()
+        const spec = TRANSCRIPT_TOOL_KINDS[rawName]
+        const id = `${childId}:tl:${++state.seq}`
+        if (spec) {
+          const arg = spec.argKeys.map((key) => argument(rawCall.args, key)).find((value) => value !== undefined) ?? ""
+          const label = spec.kind === "command" ? commandLabel(arg || spec.name, undefined) : `${spec.verb} ${arg}`.trim()
+          items.push(tool({ type: "tool", id, name: spec.name, summary: arg }, spec.kind, label))
+        } else {
+          items.push(tool({ type: "tool", id, name: rawName, summary: "" }, "other", rawName))
+        }
+      }
+    }
+    if (typeof entry.content === "string" && entry.content.trim()) {
+      items.push({ type: "text", id: `${childId}:tx:${++state.seq}`, text: entry.content.trim(), done: true })
+    }
+  }
+  return { items, ...(model ? { model } : {}) }
+}
+
+/**
+ * Reads snapshots of all native subagents and swarm workers started in `sessionId`.
+ * Returns `undefined` when records are unreadable or malformed so callers do not drop or wait on corrupt state.
+ */
+export function readChildren(sessionId: string): ChildSnapshot[] | undefined {
+  const records = recordsOf(sessionId)
+  if (!records) return undefined
+  try {
+    const roster = swarmRoster(join(records, "swarm", "members.json"))
+    if (!roster) return undefined
+    const children = detachedChildren(join(records, "subagents"))?.filter((child) => !roster.has(child))
+    if (!children) return undefined
+    const snapshots: ChildSnapshot[] = [...roster.values()].map((member) => ({
+      id: member.id,
+      description: member.description,
+      type: "swarm",
+      status: member.status,
+    }))
+    if (!children.length) return snapshots
+    const messages = inbox(records)
+    if (!messages) return undefined
+    const reported = lastReports(messages)
+    children.sort()
+    for (const child of children) snapshots.push(childSnapshot(records, sessionId, child, reported))
+    return snapshots
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Whether a subagent agy started in a session still works, after T3 Code's `readAntigravityChildrenAtWork`. agy
  * 1.5 says nothing over ACP when one ends. A swarm worker works as the swarm's roster says. Any other child works
@@ -131,33 +320,38 @@ function swarmTitle(action: string | undefined, raw: unknown): string {
  * means no work.
  */
 export function childrenAtWork(sessionId: string): boolean {
-  const records = recordsOf(sessionId)
-  if (!records) return false
-  try {
-    const roster = swarmRoster(join(records, "swarm", "members.json"))
-    if (!roster) return false
-    if ([...roster.values()].some(Boolean)) return true
-    const children = detachedChildren(join(records, "subagents"))?.filter((child) => !roster.has(child))
-    if (!children?.length) return false
-    const messages = inbox(records)
-    if (!messages) return false
-    const reported = lastReports(messages)
-    return children.some((child) => works(records, sessionId, child, reported))
-  } catch {
-    return false
-  }
+  return readChildren(sessionId)?.some((child) => child.status === "running") ?? false
 }
 
-/** Whether one child that is not a swarm worker still works. */
-function works(records: string, parent: string, child: string, reported: ReadonlyMap<string, number>): boolean {
-  const state = record(join(records, "subagents", `${child}.json`)) as { conversationId?: unknown; state?: unknown } | undefined
-  if (state?.state === KILLED && (state.conversationId === undefined || state.conversationId === child)) return false
-  const times = [reported.get(child), reported.get(ALL)].filter((time) => time !== undefined)
-  if (!times.length) return true
-  const report = Math.max(...times)
+/** Reads the current status, label, endedAt, and summary for one detached child subagent. */
+function childSnapshot(records: string, parent: string, child: string, reported: ReadonlyMap<string, ChildReport>): ChildSnapshot {
+  const state = record(join(records, "subagents", `${child}.json`)) as {
+    conversationId?: unknown
+    state?: unknown
+    subagentDescriptor?: { typeName?: unknown; role?: unknown }
+  } | undefined
+  const type = typeof state?.subagentDescriptor?.typeName === "string" && state.subagentDescriptor.typeName.trim() ? state.subagentDescriptor.typeName.trim() : undefined
+  const description = typeof state?.subagentDescriptor?.role === "string" && state.subagentDescriptor.role.trim() ? state.subagentDescriptor.role.trim() : type ?? "Subagent"
+  if (state?.state === KILLED && (state.conversationId === undefined || state.conversationId === child)) {
+    return { id: child, description, ...(type ? { type } : {}), status: "stopped" }
+  }
+  const direct = reported.get(child)
+  const all = reported.get(ALL)
+  const latest = direct && all ? (direct.time >= all.time ? direct : all) : direct ?? all
+  if (!latest) return { id: child, description, ...(type ? { type } : {}), status: "running" }
   const childRecords = recordsOf(child)
   const sent = childRecords ? inbox(childRecords) : undefined
-  return !!sent?.some((message) => message.sender === parent && timeOf(message, Number.NEGATIVE_INFINITY) > report)
+  if (sent?.some((message) => message.sender === parent && timeOf(message, Number.NEGATIVE_INFINITY) > latest.time)) {
+    return { id: child, description, ...(type ? { type } : {}), status: "running" }
+  }
+  return {
+    id: child,
+    description,
+    ...(type ? { type } : {}),
+    status: latest.status,
+    ...(Number.isFinite(latest.time) ? { endedAt: latest.time } : {}),
+    ...(latest.summary ? { summary: latest.summary } : {}),
+  }
 }
 
 /** The children agy recorded in a session. None when it recorded none. Undefined when there are more than Comet reads. */
@@ -178,37 +372,55 @@ interface Member {
 }
 
 /**
- * Whether each swarm worker works, by its conversation, as T3 Code reads the roster. A worker that was killed
- * or stopped does not, nor one parked until a message wakes it. None when the session has no swarm. Undefined
- * when the roster is in a shape it does not know.
+ * Each swarm worker's state in the roster, as T3 Code reads the roster. A worker that was killed
+ * or stopped shows `stopped`; one parked until a message wakes it shows `completed`. None when the session
+ * has no swarm. Undefined when the roster is in a shape it does not know.
  */
-function swarmRoster(path: string): Map<string, boolean> | undefined {
+function swarmRoster(path: string): Map<string, SwarmMemberEntry> | undefined {
   if (!present(path)) return new Map()
   const members = (record(path) as { members?: unknown } | undefined)?.members
   if (!members || typeof members !== "object") return undefined
-  const roster = new Map<string, boolean>()
-  for (const member of Object.values(members) as (Member | null)[]) {
+  const roster = new Map<string, SwarmMemberEntry>()
+  for (const [key, member] of Object.entries(members) as Array<[string, Member | null]>) {
     if (!member || typeof member.conversation_id !== "string" || !isSessionId(member.conversation_id) || member.role === "coordinator") continue
     const killed = member.killed === true || member.desired_state === "KILLED" || member.phase === "KILLED"
     const stopped = member.desired_state === "STOPPED" || member.phase === "STOPPED"
     const parked = member.wake_mode === "mentions" || member.wake_mode === "anything"
-    roster.set(member.conversation_id, !killed && !stopped && !parked)
+    roster.set(member.conversation_id, {
+      id: member.conversation_id,
+      description: `@${key.replace(/^@/, "")}`,
+      status: killed || stopped ? "stopped" : parked ? "completed" : "running",
+    })
   }
   return roster
 }
 
+const firstLine = (content: unknown): string | undefined => {
+  if (typeof content !== "string") return undefined
+  for (const line of content.split("\n")) {
+    const trimmed = line.trim()
+    if (trimmed) return trimmed
+  }
+  return undefined
+}
+
 /** When each child last reported to the parent, by its id, and when every child was stopped, as `ALL`. A report with no time counts as the latest. */
-function lastReports(messages: readonly InboxMessage[]): Map<string, number> {
-  const reported = new Map<string, number>()
+function lastReports(messages: readonly InboxMessage[]): Map<string, ChildReport> {
+  const reported = new Map<string, ChildReport>()
+  const take = (key: string, report: ChildReport) => {
+    const prev = reported.get(key)
+    if (!prev || report.time >= prev.time) reported.set(key, report)
+  }
   for (const message of messages) {
     if (message.sender === "system" && typeof message.content === "string" && message.content.startsWith(ALL_STOPPED)) {
-      reported.set(ALL, Math.max(reported.get(ALL) ?? Number.NEGATIVE_INFINITY, timeOf(message, Number.POSITIVE_INFINITY)))
+      take(ALL, { time: timeOf(message, Number.POSITIVE_INFINITY), status: "stopped" })
       continue
     }
     // A child that ends its turn without a message is reported by the runtime, which names it only in the metadata.
     const child = message.sender === "system" ? message.sourceMetadata?.conversationId : message.sender
     if (typeof child !== "string") continue
-    reported.set(child, Math.max(reported.get(child) ?? Number.NEGATIVE_INFINITY, timeOf(message, Number.POSITIVE_INFINITY)))
+    const summary = message.sender === "system" ? undefined : firstLine(message.content)
+    take(child, { time: timeOf(message, Number.POSITIVE_INFINITY), status: "completed", ...(summary ? { summary } : {}) })
   }
   return reported
 }

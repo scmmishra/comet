@@ -1,6 +1,7 @@
 import type { ThreadEvent, ThreadItem } from "@comet/protocol"
 import { NULL_PRESENTER, type CometToolPresenter } from "../../engine/driver"
 import { thought, thoughtLine, thoughtLineSettled, unfinishedResult } from "../../engine/steps"
+import { clampPercent } from "../../engine/usage"
 import type { SessionUpdate, ToolCall } from "./protocol"
 import { toolItem, type ToolReader } from "./tools"
 
@@ -40,15 +41,21 @@ export class UpdateMapper {
       case "tool_call":
       case "tool_call_update":
         return [...(this.tools.has(update.toolCallId) ? [] : this.finish(at)), item(this.updateTool(update))]
-      case "compaction_update":
-        return [...(this.compactions.has(update.compactionId) ? [] : this.finish(at)), item(this.updateCompaction(update.compactionId, compactionStatus(update.status), update.error))]
+      case "compaction_update": {
+        const status = compactionStatus(update.status)
+        return [
+          ...(this.compactions.has(update.compactionId) ? [] : this.finish(at)),
+          item(this.updateCompaction(update.compactionId, status, update.error)),
+          ...(status === "done" ? [{ kind: "context" as const, reading: null }] : []),
+        ]
+      }
       case "compaction_summary_chunk":
         // ACP v1 specifies that a summary chunk for an unseen id creates an in-progress compaction.
         return this.compactions.has(update.compactionId) ? [] : [...this.finish(at), item(this.updateCompaction(update.compactionId, "running"))]
       case "usage_update":
         if (update.size <= 0) return []
         this.lastTokens = update.used
-        return [{ kind: "context", reading: { percent: Math.round((update.used / update.size) * 100), tokens: update.used, maxTokens: update.size } }]
+        return [{ kind: "context", reading: { percent: clampPercent(Math.round((update.used / update.size) * 100)), tokens: update.used, maxTokens: update.size } }]
       default:
         return []
     }

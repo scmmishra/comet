@@ -84,6 +84,22 @@ export function startTask(agent: Pick<Driver, "open">, dir: string, run: Pick<Dr
       watch.removeItems?.(event.ids)
       return
     }
+    if (event.kind === "text.delta") {
+      const current = items.get(event.id)
+      if (current?.type !== "text") return
+      const next: ThreadItem = { ...current, text: current.text + event.delta }
+      items.set(next.id, next)
+      watch.item?.(next)
+      return
+    }
+    if (event.kind === "thought.delta") {
+      const current = items.get(event.id)
+      if (current?.type !== "thinking") return
+      const next: ThreadItem = { ...current, text: current.text + event.delta, ...(event.label !== undefined ? { label: event.label } : {}) }
+      items.set(next.id, next)
+      watch.item?.(next)
+      return
+    }
     if (event.kind !== "item") return
     if (event.item.type === "permission" || event.item.type === "question") return watch.request(event.item, session)
     if (event.item.type === "user") return

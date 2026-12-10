@@ -39,6 +39,10 @@ export function antigravityAgent(host: DriverHost, options: AntigravityOptions =
     name: "Antigravity",
     // agy reads a prompt sent mid-turn as a steer from 1.5.0, and Engine + LoopStore provide rename, rewind, Git-checkpoint restore-files, and fork.
     features: ["steer", "rewind", "restore-files", "fork", "rename", "delete", "install", "sign-in", "mcp", "slash-commands"],
+    builtinCommands: [
+      { name: "compact", description: "Compact the conversation context", builtin: true, ownProject: false, group: "Antigravity" },
+    ],
+    drawsVisuals: true,
     threads: {
       list: async (dir) => host.mirror?.list("antigravity", dir) ?? [],
       history: async (_dir, threadId) => host.mirror?.history("antigravity", threadId) ?? [],

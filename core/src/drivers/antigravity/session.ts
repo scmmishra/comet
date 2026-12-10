@@ -7,7 +7,7 @@ import { SteerBuffer } from "../../engine/steers"
 import { Stop } from "../../engine/stopping"
 import { conversationLost, errorItem, resultId, selfStartedItem, userItem } from "../../engine/turn-items"
 import { AfterPrompt, isOutput, opensTurn, type BackgroundWork } from "./after-prompt"
-import { childrenAtWork, startsChildren } from "./children"
+import { childrenAtWork, readChildren, readChildTranscript, startsChildren, type ChildSnapshot, type ChildTranscriptState } from "./children"
 import { choices, currentName, modelOption, thoughtOption } from "./config-options"
 import { AcpConnection, StartTimeout, type ConnectOptions, type SessionParams } from "./connection"
 import type { ModelCache } from "./models"
@@ -35,6 +35,7 @@ import { launchAntigravity, SIGN_IN_PROBLEM } from "./runtime"
 import { signInLink } from "./sign-in-link"
 import { PromptSilence, type SilenceWatch } from "./silence"
 import type { ToolReader } from "./tools"
+import { AntigravitySubagents } from "./subagents"
 import { UpdateMapper } from "./updates"
 
 /** How an Antigravity (ACP) session behaves, with optional test overrides for process launch, checks, and silence limits. */
@@ -57,6 +58,9 @@ export interface AntigravityHooks {
   signedOut(): string
   learn(options: readonly ConfigOption[], opened: boolean): void
   learnModes?(modes: readonly string[]): void
+  readonly readChildren?: (sessionId: string) => readonly ChildSnapshot[] | undefined
+  readonly readChildTranscript?: (childId: string, state: ChildTranscriptState) => { readonly items: readonly ThreadItem[]; readonly model?: string }
+  readonly childPollMs?: number
 }
 
 const SIGN_IN_TO_SEND = "Sign in to Antigravity in Settings, then send again."
@@ -106,6 +110,8 @@ export function antigravityHooks(host: DriverHost, models: ModelCache): Antigrav
     },
     learn: (options, opened) => host.publish({ models: models.learn(options, opened) }),
     learnModes: (modes) => host.publish({ models: models.learnModes(modes) }),
+    readChildren,
+    readChildTranscript,
   }
 }
 
@@ -193,6 +199,7 @@ export class AntigravitySession implements DriverSession {
   private readonly mapper: UpdateMapper
   private readonly stop: Stop
   private readonly requests: RequestBroker<unknown, AcpRequest>
+  private readonly subagents: AntigravitySubagents
   private settings: RunSettings
   /** The session's settings as the agent last reported them. */
   private configOptions: readonly ConfigOption[] = []
@@ -224,6 +231,12 @@ export class AntigravitySession implements DriverSession {
     this.mapper = new UpdateMapper(dir, hooks.tools, presenter)
     this.stop = new Stop(this.emit)
     this.requests = new RequestBroker(this.emit)
+    this.subagents = new AntigravitySubagents(
+      this.emit,
+      (id) => this.hooks.readChildren?.(id),
+      (id, state) => this.hooks.readChildTranscript?.(id, state) ?? { items: [] },
+      hooks.childPollMs,
+    )
     this.sessionId = options.resume
     this.settings = options.settings
     this.instruct = !options.resume && !!options.tools
@@ -319,6 +332,7 @@ export class AntigravitySession implements DriverSession {
     clearTimeout(this.turn?.exitWait)
     this.turn = undefined
     this.cancelRequests()
+    this.subagents.stopRunning()
     this.process?.close()
   }
 
@@ -515,6 +529,7 @@ export class AntigravitySession implements DriverSession {
     this.commands = undefined
     this.metaInstructed = false
     this.cancelRequests()
+    this.subagents.stopRunning()
     if (this.turn && !this.turn.prompting) this.fail(this.turn, error)
   }
 
@@ -586,6 +601,10 @@ export class AntigravitySession implements DriverSession {
     if (!this.turn && this.hooks.background && opensTurn(update)) this.selfStart()
     const events = this.mapper.map(update, Date.now())
     for (const event of events) this.emit(event)
+    if ((update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") && this.live) {
+      const call = this.mapper.call(update.toolCallId)
+      if (call) this.subagents.onToolCall(call, this.live.sessionId)
+    }
     const turn = this.turn
     if (!turn) return
     if (isOutput(update)) turn.producedOutput = true
@@ -779,6 +798,7 @@ export class AntigravitySession implements DriverSession {
       const id = turn.compactionId ?? `compaction:${turn.id}`
       const preTokens = this.mapper.takeLastTokens(true)
       this.emit({ kind: "item", item: { type: "compaction", id, status: "done", ...(preTokens !== undefined ? { preTokens } : {}) } })
+      this.emit({ kind: "context", reading: null })
       turn.compactionId = undefined
       this.noteCompacted()
     } else if (turn.compactionId) {
@@ -815,6 +835,7 @@ export class AntigravitySession implements DriverSession {
     if (signIn) this.process?.close()
     for (const event of this.mapper.endTools("failed", error instanceof RpcError && !signIn)) this.emit(event)
     this.settleCompaction(turn, false, true)
+    this.subagents.stopRunning()
     this.emit({ kind: "item", item: errorItem(shown) })
     this.endTurn(turn)
   }
@@ -829,6 +850,9 @@ export class AntigravitySession implements DriverSession {
     if (result?.stopped) {
       for (const event of this.mapper.endTools("stopped")) this.emit(event)
       this.settleCompaction(turn, true, false)
+      this.subagents.stopRunning(now)
+    } else if (this.live) {
+      this.subagents.sync(this.live.sessionId, now)
     }
     for (const event of this.mapper.finish(now)) this.emit(event)
     if (result) this.emit({ kind: "item", item: { type: "result", id: resultId(turn.id), durationMs: now - turn.start, isError: result.isError, ...(result.stopped ? { stopped: true } : {}) } })

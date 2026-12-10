@@ -1712,6 +1712,7 @@ test("tracks /compact with live running state, settles on CHECKPOINT, and re-arm
   run.agent().endTurn()
   await until(() => !run.session.busy)
   expect(run.last("compaction")).toEqual({ type: "compaction", id: compactId, status: "done", preTokens: 150_000 })
+  expect(run.events).toContainEqual({ kind: "context", reading: null })
 
   // Because instructionsMeta was not used, the next non-slash message re-carries tool instructions after compaction.
   outcome = { compacted: false, readable: true }
@@ -1809,4 +1810,29 @@ test("settles /compact and ACP compaction items on stop and failure", async () =
   await until(() => !run.session.busy)
   expect(run.last("compaction")).toEqual({ type: "compaction", id: failedId, status: "failed" })
   expect(run.last("error")?.message).toContain("Context too small")
+})
+
+test("surfaces Antigravity native subagents via subagent.meta and subagent.items during turns", async () => {
+  const childId = "0b1f8d3e-dddd-4a5b-8c7d-000000000001"
+  let done = false
+  const run = start({}, {}, undefined, undefined, undefined, {
+    readChildren: () => [{ id: childId, description: "Auditor", type: "research", status: done ? "completed" : "running", ...(done ? { endedAt: 500, summary: "All good" } : {}) }],
+    readChildTranscript: (_id, state) => {
+      if (state.offset > 0) return { items: [] }
+      state.offset = 5
+      return { model: "gemini-4-neon", items: [{ type: "tool", id: "st1", name: "Read", kind: "read", summary: "a.ts", label: "Read a.ts" }] }
+    },
+  })
+  run.session.send("Audit repo")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update({ sessionUpdate: "tool_call", toolCallId: "inv-1", title: "Run invoke_subagent", kind: "other", status: "in_progress", rawInput: { Role: "Auditor", Prompt: "Audit it" }, rawOutput: { conversationId: childId } })
+  await until(() => run.events.some((e) => e.kind === "subagent.meta" && e.subagent.id === childId))
+  done = true
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+  expect(run.events).toContainEqual({ kind: "subagent.items", id: childId, items: [{ type: "tool", id: "st1", name: "Read", kind: "read", summary: "a.ts", label: "Read a.ts" }], toolUses: 1 })
+  expect(run.events.findLast((e) => e.kind === "subagent.meta" && e.subagent.id === childId)).toMatchObject({
+    kind: "subagent.meta",
+    subagent: { id: childId, status: "completed", summary: "All good", endedAt: 500, model: "gemini-4-neon" },
+  })
 })

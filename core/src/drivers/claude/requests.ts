@@ -2,7 +2,7 @@ import type { PermissionAnswer, PermissionKind, Question, ThreadItem } from "@co
 import type { CanUseTool, PermissionResult, PermissionUpdate } from "@anthropic-ai/claude-agent-sdk"
 import { stripVTControlCharacters } from "node:util"
 import { textStart } from "../../platform/text"
-import { cometToolPolicy, type McpEndpoint } from "../../engine/driver"
+import { cometToolDetail, cometToolPolicy, type McpEndpoint } from "../../engine/driver"
 
 /**
  * What Comet shows for Claude Code's permission requests, and how the user's answers go back, after
@@ -88,15 +88,9 @@ export function permissionItem(tool: string, input: Record<string, unknown>, opt
 
 /** A request with no command or Claude Code sentence: external MCP server/tool or its path, else JSON input. */
 function summary(tool: string, input: Record<string, unknown>, serverName: string): string {
-  if (tool === `mcp__${serverName}__mcp_call` && typeof input.server === "string" && typeof input.tool === "string") {
-    const text = `${input.server}/${input.tool}: ${JSON.stringify(input.arguments ?? {})}`
-    return text.length > SUMMARY_LENGTH ? `${textStart(text, SUMMARY_LENGTH - 3)}...` : text
-  }
-  if (tool === `mcp__${serverName}__mcp_read_resource` && typeof input.server === "string") {
-    const target = typeof input.uri === "string" && input.uri ? `${input.server} ${input.uri}` : input.server
-    const text = `${tool}: ${target}`
-    return text.length > SUMMARY_LENGTH ? `${textStart(text, SUMMARY_LENGTH - 3)}...` : text
-  }
+  const prefix = `mcp__${serverName}__`
+  const detail = tool.startsWith(prefix) ? cometToolDetail(tool.slice(prefix.length), input, SUMMARY_LENGTH) : undefined
+  if (detail) return detail
   const path = ["file_path", "path", "filename"].map((key) => input[key]).find((value) => typeof value === "string")
   const text = typeof path === "string" ? path : JSON.stringify(input)
   return `${tool}: ${text.length > SUMMARY_LENGTH ? `${textStart(text, SUMMARY_LENGTH - 3)}...` : text}`

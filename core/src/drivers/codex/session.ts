@@ -637,6 +637,7 @@ export class CodexSession implements DriverSession, ThreadOwner {
       this.turn.answer = item.text
     }
     for (const found of threadItems(this.dir, this.withDenial(item), done, done ? Date.now() : undefined, this.presenter)) this.emit({ kind: "item", item: found })
+    if (done && item.type === "contextCompaction") this.emit({ kind: "context", reading: null })
   }
 
   /**

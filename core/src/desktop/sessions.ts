@@ -758,7 +758,7 @@ export class Sessions {
         if (ended) this.closeParked(live())
         return
       }
-      if (event.kind === "context") this.store.updateThread(tab.id, { context: event.reading })
+      if (event.kind === "context") this.store.updateThread(tab.id, { context: event.reading ?? undefined })
       if (event.kind === "item" && event.item.type === "user" && !event.item.steered && !event.item.selfStarted) {
         this.turns.noteTurnStart(tab.id, event.item.id)
       }

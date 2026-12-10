@@ -81,13 +81,25 @@ test("scans project/user skills with project precedence, symlink safety, listByA
   expect(found?.body).toBe("project body")
   expect(found?.dir).toBe(join(project, ".comet", "skills", "shared"))
 
-  const byAgent = await registry.listByAgent(project, ["claude", "codex", "antigravity"])
+  const claudeBuiltins = [
+    { name: "compact", description: "Compact", builtin: true, ownProject: false, group: "Claude Code" },
+    { name: "rename", description: "Rename", builtin: true, ownProject: false, group: "Claude Code" },
+  ]
+  const codexBuiltins = [{ name: "compact", description: "Compact", builtin: true, ownProject: false, group: "Codex" }]
+  const byAgent = await registry.listByAgent(project, ["claude", "codex", "antigravity"], { claude: claudeBuiltins, codex: codexBuiltins })
   expect(byAgent.claude?.slice(0, 2).map((s) => [s.name, s.builtin])).toEqual([
     ["compact", true],
     ["rename", true],
   ])
-  expect(byAgent.codex?.map((s) => s.name)).toEqual(["linked", "shared", "alpha"])
-  expect(byAgent.antigravity?.[0]).toMatchObject({ name: "compact", builtin: true, group: "Antigravity" })
+  expect(byAgent.codex?.map((s) => [s.name, s.builtin])).toEqual([
+    ["compact", true],
+    ["linked", undefined],
+    ["shared", undefined],
+    ["alpha", undefined],
+  ])
+  // Agents omitted from builtins receive only scanned skills.
+  expect(byAgent.antigravity?.map((s) => s.name)).toEqual(["linked", "shared", "alpha"])
+  expect((await registry.listByAgent(project, ["claude"])).claude?.map((s) => s.name)).toEqual(["linked", "shared", "alpha"])
 
   const cat = await registry.catalog(project)
   expect(cat).toContain("<available_skills>")

@@ -20,7 +20,11 @@ export function claudeAgent(host: DriverHost, options: { readonly probe?: typeof
   return {
     id: "claude",
     name: "Claude Code",
-    features: ["steer", "rewind", "restore-files", "fork", "rename", "delete", "compact-idle", "mcp", "slash-commands", "structured-output"],
+    features: ["steer", "rewind", "restore-files", "fork", "rename", "delete", "compact-idle", "mcp", "slash-commands", "structured-output", "background-wake", "stop-subagents"],
+    builtinCommands: [
+      { name: "compact", description: "Compact the conversation context", builtin: true, ownProject: false, group: "Claude Code" },
+      { name: "rename", description: "Rename this conversation", argumentHint: "<name>", builtin: true, ownProject: false, group: "Claude Code" },
+    ],
     // Claude Code finds a thread's transcript from any worktree of its repo. Its EnterWorktree tool also moves a thread.
     movesThreads: true,
     listsRepoThreads: true,

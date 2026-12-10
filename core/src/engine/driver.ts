@@ -8,10 +8,12 @@ import type {
   PermissionMode,
   QueuedMessage,
   RunSettings,
+  Skill,
   ThreadEvent,
   ThreadItem,
   ThreadSummary,
 } from "@comet/protocol"
+import { textStart } from "../platform/text"
 
 /** How many threads a driver lists for a project. Enough for thread search to reach back months. */
 export const THREAD_LIMIT = 200
@@ -58,6 +60,21 @@ export type CometToolPolicy = "auto-approve" | "prompt-once"
  */
 export function cometToolPolicy(tools: Pick<McpEndpoint, "autoApprovedTools"> | undefined, toolName: string | undefined): CometToolPolicy {
   return toolName && tools?.autoApprovedTools.includes(toolName) ? "auto-approve" : "prompt-once"
+}
+
+/** Formats a detail line for multiplexed Comet MCP tools (`mcp_call`, `mcp_read_resource`), returning `undefined` otherwise. */
+export function cometToolDetail(toolName: string | undefined, input: unknown, maxLength = 400): string | undefined {
+  if (!toolName || !input || typeof input !== "object") return undefined
+  const record = input as Record<string, unknown>
+  let detail: string | undefined
+  if (toolName === "mcp_call" && typeof record.server === "string" && typeof record.tool === "string") {
+    detail = `${record.server}/${record.tool}: ${JSON.stringify(record.arguments ?? {})}`
+  } else if (toolName === "mcp_read_resource" && typeof record.server === "string") {
+    detail = typeof record.uri === "string" && record.uri ? `${record.server} ${record.uri}` : record.server
+  }
+  if (detail === undefined) return undefined
+  if (detail.length <= maxLength) return detail
+  return `${textStart(detail, Math.max(0, maxLength - 3))}...`
 }
 
 /** What a driver learned about itself. Each field replaces what Comet knew, and absent fields stay. */
@@ -157,6 +174,8 @@ export interface Driver {
   readonly id: AgentId
   readonly name: string
   readonly features: readonly AgentFeature[]
+  /** Built-in slash commands natively executed by this driver inside a session. */
+  readonly builtinCommands?: readonly Skill[]
   readonly movesThreads?: boolean
   /** True when `threads.list(dir)` already returns threads across all worktrees of the repo, avoiding redundant per-worktree scans. */
   readonly listsRepoThreads?: boolean

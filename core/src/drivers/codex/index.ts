@@ -56,7 +56,10 @@ export function codexAgent(host: DriverHost, launch: Launch = launchCodex, optio
   return {
     id: "codex",
     name: "Codex",
-    features: ["steer", "rewind", "live-rewind", "restore-files", "fork", "rename", "delete", "mcp", "slash-commands", "structured-output", "sign-in"],
+    features: ["steer", "rewind", "live-rewind", "restore-files", "fork", "rename", "delete", "mcp", "slash-commands", "structured-output", "sign-in", "stop-subagents"],
+    builtinCommands: [
+      { name: "compact", description: "Compact the conversation context", builtin: true, ownProject: false, group: "Codex" },
+    ],
     // Codex resumes a thread in whatever folder it is given.
     movesThreads: true,
     drawsVisuals: true,

@@ -451,7 +451,7 @@ impl Threads {
                     thread.stopping = None;
                 }
             }
-            ThreadEvent::Context { reading } => thread.context = Some(reading),
+            ThreadEvent::Context { reading } => thread.context = reading,
             ThreadEvent::Init { model } => thread.model = Some(model),
             ThreadEvent::Subagent { subagent } => match thread.subagents.iter_mut().find(|x| x.id == subagent.id) {
                 Some(known) => *known = subagent,
