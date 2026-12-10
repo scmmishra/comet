@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { git, gitBinary, TRUNCATED } from "./git"
 import { gitRepo, tempFolder } from "../../test-support"
@@ -97,4 +97,30 @@ test("stops reading what a program git left running still writes, and names the 
   await Bun.sleep(300)
   expect(process.memoryUsage().rss - before).toBeLessThan(300 * 1024 * 1024)
   await expect(git(dir, ["-c", "alias.die=!kill -9 $PPID", "die"])).rejects.toThrow("git die was stopped by SIGKILL.")
+})
+
+test("runs no git for a signal that has already aborted, and fails with an AbortError", async () => {
+  const { dir } = gitRepo({ "a.ts": "one\n" })
+  const controller = new AbortController()
+  controller.abort()
+  // The alias would write a file if git ran.
+  const marker = join(dir, "ran")
+  const error = await git(dir, ["-c", `alias.touch=!touch ${marker}`, "touch"], { signal: controller.signal }).catch((caught: unknown) => caught)
+  expect(error).toBeInstanceOf(Error)
+  expect((error as Error).name).toBe("AbortError")
+  await Bun.sleep(100)
+  expect(existsSync(marker)).toBe(false)
+})
+
+test("stops a running git when its signal aborts, and fails at once with an AbortError", async () => {
+  const { dir } = gitRepo({ "a.ts": "one\n" })
+  const controller = new AbortController()
+  const started = Date.now()
+  const running = git(dir, ["-c", "alias.wait=!sleep 20", "wait"], { signal: controller.signal }).catch((caught: unknown) => caught)
+  await Bun.sleep(200)
+  controller.abort()
+  const error = await running
+  expect((error as Error).name).toBe("AbortError")
+  expect((error as Error).message).toBe("git wait was aborted.")
+  expect(Date.now() - started).toBeLessThan(4000)
 })

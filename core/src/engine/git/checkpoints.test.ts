@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { branchBase, capture, captureRestoreBackup, captureWithin, changesSince, checkpointChanges, checkpointSummary, headTree, listRestoreBackups, releaseCheckpoints, restoreCheckpoint, snapshot, uncommittedCounts, uncommittedWork } from "./checkpoints"
+import { branchBase, capture, captureRestoreBackup, captureWithin, changesSince, checkpointChanges, checkpointSummary, headTree, listRestoreBackups, releaseCheckpoints, restoreCheckpoint, restoreFromBackup, snapshot, uncommittedCounts, uncommittedWork } from "./checkpoints"
 import { gitRepo, tempFolder } from "../../test-support"
 
 test("reports what changed since a snapshot, new and deleted files included", async () => {
@@ -722,4 +722,23 @@ test("captureRestoreBackup saves tracked edits and untracked files, survives rel
   await restoreCheckpoint(repo.dir, b3)
   expect(readFileSync(join(repo.dir, "tracked.txt"), "utf8")).toBe("hand-edit-before-restore\n")
   expect(readFileSync(join(repo.dir, "untracked-notes.md"), "utf8")).toBe("keep me recoverable\n")
+})
+
+test("restoreFromBackup restores the newest backup by default, or the one a prefix names, and says when none matches", async () => {
+  const repo = gitRepo({ "tracked.txt": "base\n" })
+  await expect(restoreFromBackup(repo.dir)).rejects.toThrow("No pre-restore backup snapshots were found")
+
+  repo.write("tracked.txt", "first\n")
+  const first = (await captureRestoreBackup(repo.dir))!
+  repo.write("tracked.txt", "second\n")
+  const second = (await captureRestoreBackup(repo.dir))!
+  repo.write("tracked.txt", "after\n")
+
+  expect((await restoreFromBackup(repo.dir)).commit).toBe(second)
+  expect(readFileSync(join(repo.dir, "tracked.txt"), "utf8")).toBe("second\n")
+
+  expect((await restoreFromBackup(repo.dir, first.slice(0, 8).toUpperCase())).commit).toBe(first)
+  expect(readFileSync(join(repo.dir, "tracked.txt"), "utf8")).toBe("first\n")
+
+  await expect(restoreFromBackup(repo.dir, "zzzzzzzz")).rejects.toThrow('No pre-restore backup matched "zzzzzzzz".')
 })

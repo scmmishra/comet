@@ -45,7 +45,7 @@ export function openableFile(dir: string, path: string): string | undefined {
  * one file whose path ends with it is the file, as T3 Code finds it. With no such file, or several, the
  * path stays as written, and the panel says no file is there.
  */
-export async function findNamedFile(dir: string, path: string): Promise<string> {
+export async function findNamedFile(dir: string, path: string, signal?: AbortSignal): Promise<string> {
   const literal = namedPath(dir, path)
   if (isFile(literal) || !isPlainRelative(path)) return literal
   // In a project inside a repo, a path from the repo's root repeats the project's folders.
@@ -53,7 +53,7 @@ export async function findNamedFile(dir: string, path: string): Promise<string> 
   if (repeated && isFile(join(dir, repeated))) return join(dir, repeated)
   const tail = `/${path}`
   // Git lists a tracked file deleted from the disk, so each match is checked.
-  const matches = (await projectFiles(dir)).filter((file) => `/${file}`.endsWith(tail)).map((file) => join(dir, file)).filter(isFile)
+  const matches = (await projectFiles(dir, signal)).filter((file) => `/${file}`.endsWith(tail)).map((file) => join(dir, file)).filter(isFile)
   return matches.length === 1 ? matches[0]! : literal
 }
 

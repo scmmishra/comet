@@ -8,19 +8,48 @@ const MAX_RESULTS = 50
 
 const lists = new Map<string, { at: number; files: Promise<string[]> }>()
 
+const abortError = () => Object.assign(new Error("projectFiles was aborted."), { name: "AbortError" })
+
 /**
  * The project's files, relative to its folder: what Git tracks and what it would add, so ignored
- * folders such as node_modules stay out. A folder that is not a Git repo has none.
+ * folders such as node_modules stay out. A folder that is not a Git repo has none. Once `signal` aborts,
+ * it throws an `AbortError`.
  */
-export function projectFiles(dir: string): Promise<string[]> {
+export function projectFiles(dir: string, signal?: AbortSignal): Promise<string[]> {
+  if (signal?.aborted) return Promise.reject(abortError())
   const cached = lists.get(dir)
-  if (cached && Date.now() - cached.at < LIST_TTL_MS) return cached.files
+  if (cached && Date.now() - cached.at < LIST_TTL_MS) {
+    // The caller that started the list may abort it. Another caller then lists the files itself.
+    const files = cached.files.catch((error: unknown) => {
+      if (error instanceof Error && error.name === "AbortError" && !signal?.aborted) return projectFiles(dir, signal)
+      throw error
+    })
+    // A cached list may be shared with other callers, so an abort only stops this one from waiting on it.
+    return signal ? untilAborted(files, signal) : files
+  }
   // A name that ends in a slash is a repo inside the project, which is a folder. A file with a merge conflict is in the index once per side.
-  const files = git(dir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"])
+  const entry = { at: Date.now(), files: Promise.resolve<string[]>([]) }
+  entry.files = git(dir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"], { signal })
     .then((listed) => listed.split("\0").filter((path) => path && !path.endsWith("/")))
-    .catch(() => [])
-  lists.set(dir, { at: Date.now(), files })
-  return files
+    .catch((error) => {
+      // An aborted list is not an empty one, so it is never cached.
+      if (signal?.aborted) {
+        if (lists.get(dir) === entry) lists.delete(dir)
+        throw error
+      }
+      return []
+    })
+  lists.set(dir, entry)
+  return entry.files
+}
+
+/** `files`, or an `AbortError` as soon as `signal` aborts. */
+function untilAborted(files: Promise<string[]>, signal: AbortSignal): Promise<string[]> {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(abortError())
+    signal.addEventListener("abort", onAbort, { once: true })
+    files.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort))
+  })
 }
 
 /**
@@ -28,8 +57,8 @@ export function projectFiles(dir: string): Promise<string[]> {
  * holding it, then the path holding it, then its letters in order. Shorter paths win a tie. An empty
  * query lists the shallowest files.
  */
-export async function searchFiles(dir: string, query: string): Promise<string[]> {
-  const files = await projectFiles(dir)
+export async function searchFiles(dir: string, query: string, signal?: AbortSignal): Promise<string[]> {
+  const files = await projectFiles(dir, signal)
   const wanted = query.trim().toLowerCase()
   return files
     .flatMap((path) => {

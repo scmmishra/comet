@@ -27,6 +27,8 @@ export interface GitOptions {
   readonly timeoutMs?: number
   /** Gets what git printed as errors and warnings, also when git succeeds. */
   readonly onErrors?: (text: string) => void
+  /** Stops git when it aborts, and makes the call fail with an `AbortError`. */
+  readonly signal?: AbortSignal
 }
 
 /** Git ran and failed. `code` is its exit code. */
@@ -47,26 +49,55 @@ export const TRUNCATED = "\n\n[truncated]"
  * prints more than its cap allows.
  */
 export async function git(dir: string, args: readonly string[], options: GitOptions = {}): Promise<string> {
-  const stdin = options.input === undefined ? "ignore" : new Blob([options.input])
-  const timeout = options.timeoutMs ?? TIMEOUT_MS
-  const child = spawn([await gitBinary(), ...args], { cwd: dir, stdin, stdout: "pipe", stderr: "pipe", env: gitEnv(options.env), timeout })
-  const started = Date.now()
   // Settings come before the command's name.
   const command = args.find((arg, index) => arg !== "-c" && args[index - 1] !== "-c")
+  const { signal } = options
+  if (signal?.aborted) throw abortError(command)
+  const binary = await gitBinary()
+  if (signal?.aborted) throw abortError(command)
+  const stdin = options.input === undefined ? "ignore" : new Blob([options.input])
+  const timeout = options.timeoutMs ?? TIMEOUT_MS
+  const child = spawn([binary, ...args], { cwd: dir, stdin, stdout: "pipe", stderr: "pipe", env: gitEnv(options.env), timeout })
+  const started = Date.now()
   const [output, errors] = [new CappedRead(child.stdout, options.maxBytes), new CappedRead(child.stderr, MAX_ERROR_BYTES)]
-  const code = await child.exited
-  await Promise.race([Promise.all([output.done, errors.done]), Bun.sleep(PIPE_GRACE_MS)])
-  output.stop()
-  errors.stop()
-  options.onErrors?.(errors.text())
-  if (output.overflowed) {
-    if (options.overflow !== "truncate") throw new Error(`git ${command} printed more than ${options.maxBytes} bytes.`)
-    return output.text() + TRUNCATED
+  let aborted = false
+  const onAbort = () => {
+    aborted = true
+    output.stop()
+    errors.stop()
+    try {
+      child.kill()
+    } catch {
+      // Git already exited.
+    }
   }
-  if (child.signalCode && Date.now() - started >= timeout) throw new Error(`git ${command} took longer than ${timeout / 1000} s.`)
-  if (child.signalCode) throw new Error(`git ${command} was stopped by ${child.signalCode}.`)
-  if (code !== 0) throw new GitError(`git ${command} failed: ${errors.text().trim()}`, code)
-  return output.text()
+  signal?.addEventListener("abort", onAbort, { once: true })
+  if (signal?.aborted && !aborted) onAbort()
+  try {
+    const code = await child.exited
+    if (!aborted) await Promise.race([Promise.all([output.done, errors.done]), Bun.sleep(PIPE_GRACE_MS)])
+    output.stop()
+    errors.stop()
+    if (aborted || signal?.aborted) throw abortError(command)
+    options.onErrors?.(errors.text())
+    if (output.overflowed) {
+      if (options.overflow !== "truncate") throw new Error(`git ${command} printed more than ${options.maxBytes} bytes.`)
+      return output.text() + TRUNCATED
+    }
+    if (child.signalCode && Date.now() - started >= timeout) throw new Error(`git ${command} took longer than ${timeout / 1000} s.`)
+    if (child.signalCode) throw new Error(`git ${command} was stopped by ${child.signalCode}.`)
+    if (code !== 0) throw new GitError(`git ${command} failed: ${errors.text().trim()}`, code)
+    return output.text()
+  } finally {
+    signal?.removeEventListener("abort", onAbort)
+  }
+}
+
+/** The error a git call fails with once its signal aborts. It is not a `GitError`, so callers never retry it. */
+function abortError(command: string | undefined): Error {
+  const error = new Error(`git ${command ?? ""} was aborted.`.replace(/\s+/g, " "))
+  error.name = "AbortError"
+  return error
 }
 
 /** The git binary found for the PATH it was looked up on. */

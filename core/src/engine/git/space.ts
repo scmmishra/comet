@@ -26,21 +26,22 @@ export function forgetSpacePullRequests() {
 
 /** A part that fails gives undefined, so each part of the card fails on its own. */
 const part = <T>(read: Promise<T>): Promise<T | undefined> => read.catch(() => undefined)
-const gitOutput = (dir: string, args: string[]) => part(git(dir, args).then((output) => output.trim()))
+const gitOutput = (dir: string, args: string[], signal?: AbortSignal) => part(git(dir, args, { signal }).then((output) => output.trim()))
 
 /** The branch checked out in `dir`, or undefined outside a Git repo or on a detached HEAD. */
 export const currentBranch = async (dir: string): Promise<string | undefined> => (await gitOutput(dir, ["branch", "--show-current"])) || undefined
 
-/** Reads local Git state without running `gh`. Null outside a Git repo. */
-async function readLocalSpace(dir: string): Promise<{ readonly space: Space; readonly branch?: string } | null> {
-  const root = await gitOutput(dir, ["rev-parse", "--show-toplevel"])
-  if (!root) return null
+/** Reads local Git state without running `gh`. Null outside a Git repo, or once `signal` aborts. */
+async function readLocalSpace(dir: string, signal?: AbortSignal): Promise<{ readonly space: Space; readonly branch?: string } | null> {
+  const root = await gitOutput(dir, ["rev-parse", "--show-toplevel"], signal)
+  if (!root || signal?.aborted) return null
   const [branch, sha, changes, counts] = await Promise.all([
-    gitOutput(root, ["branch", "--show-current"]),
-    gitOutput(root, ["rev-parse", "--short", "HEAD"]),
-    part(uncommittedCounts(dir)),
-    gitOutput(root, ["rev-list", "--left-right", "--count", "@{upstream}...HEAD"]),
+    gitOutput(root, ["branch", "--show-current"], signal),
+    gitOutput(root, ["rev-parse", "--short", "HEAD"], signal),
+    part(uncommittedCounts(dir, signal)),
+    gitOutput(root, ["rev-list", "--left-right", "--count", "@{upstream}...HEAD"], signal),
   ])
+  if (signal?.aborted) return null
   const main = mainCheckout(dir)
   return {
     branch: branch || undefined,
@@ -56,8 +57,8 @@ async function readLocalSpace(dir: string): Promise<{ readonly space: Space; rea
 }
 
 /** Reads what the Space card shows, or null outside a Git repo. A missing `gh` only hides the PR. */
-export async function readSpace(dir: string): Promise<Space | null> {
-  const local = await readLocalSpace(dir)
+export async function readSpace(dir: string, signal?: AbortSignal): Promise<Space | null> {
+  const local = await readLocalSpace(dir, signal)
   if (!local) return null
   if (!local.branch) return local.space
   const pr = await part(fetchPullRequest(local.space.root))
@@ -66,10 +67,11 @@ export async function readSpace(dir: string): Promise<Space | null> {
 
 /**
  * Sends local Git space state at once (with any cached PR), then refreshes GitHub PR status
- * asynchronously and sends an update if the PR changed.
+ * asynchronously and sends an update if the PR changed. Once `signal` aborts, it sends nothing more.
  */
-export async function sendSpace(dir: string, reply: (space: Space | null) => void): Promise<void> {
-  const local = await readLocalSpace(dir)
+export async function sendSpace(dir: string, reply: (space: Space | null) => void, signal?: AbortSignal): Promise<void> {
+  const local = await readLocalSpace(dir, signal)
+  if (signal?.aborted) return
   if (!local) {
     reply(null)
     return
@@ -108,9 +110,11 @@ export async function sendSpace(dir: string, reply: (space: Space | null) => voi
     prInFlight.set(key, promise)
   }
 
+  // The lookup may be shared with other callers, so an abort only stops this one from waiting on it.
   const pr = await promise
-  if (samePr(pr, initialPr)) return
-  const fresh = await readLocalSpace(dir)
+  if (signal?.aborted || samePr(pr, initialPr)) return
+  const fresh = await readLocalSpace(dir, signal)
+  if (signal?.aborted) return
   if (fresh && fresh.branch === local.branch) reply({ ...fresh.space, ...(pr ? { pr } : {}) })
 }
 

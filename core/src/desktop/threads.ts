@@ -181,7 +181,7 @@ export class Threads {
         requireStill()
         await restoreCheckpoint(project, checkpoint)
         this.hooks.stale(project, "space")
-        if (backup) this.hooks.broadcast({ type: "notice", message: `Saved pre-restore snapshot ${backup.slice(0, 8)} before restoring files.` })
+        if (backup) this.hooks.broadcast({ type: "notice", message: `Saved pre-restore snapshot ${backup.slice(0, 8)} before restoring files. Undo with \`comet restore undo ${backup.slice(0, 8)}\`.` })
       }
     }
     requireStill()

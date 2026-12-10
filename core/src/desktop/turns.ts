@@ -10,6 +10,9 @@ import { checkoutRoot } from "../engine/git/worktrees"
 import type { TabThread } from "./state"
 import type { Store } from "./store"
 
+/** What a review the client cancelled fails with. The client asked to stop, so it never reads it. */
+const reviewAborted = () => Object.assign(new Error("Review was aborted."), { name: "AbortError" })
+
 /** How long a thread's first prompt waits for the checkpoint its turns are measured from. */
 const BASELINE_WAIT_MS = 5_000
 
@@ -22,9 +25,9 @@ export class Turns {
   private readonly failures = new Map<string, { readonly why: string; readonly current: () => boolean }>()
 
   readonly handlers: Handlers<"review.get"> = {
-    "review.get": async ({ tabId, scope, rev }, reply) => {
+    "review.get": async ({ tabId, scope, rev }, reply, signal) => {
       if (!REVIEW_SCOPES.includes(scope)) throw new Error(`Review has no scope called “${scope}”.`)
-      const result = await this.reviewWithRev(tabId, scope, rev)
+      const result = await this.reviewWithRev(tabId, scope, rev, signal)
       return reply({
         type: "review",
         tabId,
@@ -190,24 +193,27 @@ export class Turns {
     return (await this.reviewWithRev(tabId, scope)).files
   }
 
-  /** Like `review`, but checks `knownRev` and skips computing file diffs when unchanged. */
-  async reviewWithRev(tabId: string, scope: ReviewScope, knownRev?: string): Promise<ChangesWithRev> {
+  /** Like `review`, but checks `knownRev` and skips computing file diffs when unchanged. Once `signal` aborts, it stops Git and throws an `AbortError`. */
+  async reviewWithRev(tabId: string, scope: ReviewScope, knownRev?: string, signal?: AbortSignal): Promise<ChangesWithRev> {
+    if (signal?.aborted) throw reviewAborted()
     const project = this.store.projectOf(tabId)
     const read = <T>(changes: Promise<T>) =>
       changes.catch((error) => {
+        if (signal?.aborted) throw error
         throw new Error(`Review could not read the changes. ${errorMessage(error)}`)
       })
     if (scope === "thread" || scope === "turn") {
       await this.ends.get(tabId)
+      if (signal?.aborted) throw reviewAborted()
       const failure = this.failures.get(tabId)
       if (failure?.current()) throw new Error(`Review could not read the changes. ${failure.why}`)
       const thread = this.store.thread(tabId)
       const from = scope === "thread" ? thread.threadStart : thread.turnFrom
       const rev = from && thread.turnTo ? `${from}:${thread.turnTo}` : "empty"
       if (knownRev && knownRev === rev) return { rev, unchanged: true, files: [] }
-      return { rev, unchanged: false, files: from && thread.turnTo ? await read(checkpointChanges(project, from, thread.turnTo)) : [] }
+      return { rev, unchanged: false, files: from && thread.turnTo ? await read(checkpointChanges(project, from, thread.turnTo, signal)) : [] }
     }
-    return read(changesSinceWithRev(project, scope === "git" ? headTree : branchBase, knownRev))
+    return read(changesSinceWithRev(project, scope === "git" ? headTree : branchBase, knownRev, signal))
   }
 
   forget(tabId: string) {
