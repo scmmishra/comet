@@ -1,384 +1,207 @@
-import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync } from "node:fs"
+import { lstatSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 import type { StepKind, ThreadItem } from "@comet/protocol"
+import type { Emit } from "../../engine/driver"
 import { commandLabel, thought, tool } from "../../engine/steps"
+import { SubagentTracker } from "../../engine/subagents"
+import { parseJson, readNewJsonlLines, type JsonlCursor } from "../../platform/data-files"
+import { firstLine, isRecord, stringField, trimString } from "../../platform/text"
 import type { ToolCall } from "./protocol"
-import { stringField } from "./tools"
-import { inbox, isSessionId, parsed, present, record, recordsOf, type InboxMessage } from "./brain"
+import { inbox, isSessionId, present, record, recordsOf, type InboxMessage } from "./brain"
 
 const SUBAGENT_TITLES = new Set(["Running start_subagent", "Run start_subagent?", "Running invoke_subagent", "Run invoke_subagent?", "Run invoke_subagent"])
-const SWARM_TITLES = new Set(["Running swarm", "Run swarm?", "Run swarm"])
-const MAX_CHILDREN = 64
-const KILLED = "SUBAGENT_STATE_KILLED"
+const SWARM_TITLES = new Set(["Running swarm", "Run swarm?", "Run swarm"]), STOPPED_STATES = new Set(["KILLED", "STOPPED"])
+const UUID_OR_ID_KEY = /^(?:conversationId|conversation_id|subagentId|subagent_id)$/
 // On a forced stop or restart, agy 1.5.24 stops every subagent, leaves each record alive, and the child never reports.
 const ALL_STOPPED = "[Notice] All your subagents and background tasks have been stopped"
 
-interface CallMeta {
-  readonly is_mcp_tool_call?: unknown
-  readonly antigravity?: { readonly swarm?: { readonly tool?: unknown; readonly action?: unknown } | null } | null
-}
+export interface ChildSnapshot { readonly id: string; readonly description: string; readonly type?: string; readonly status: "running" | "completed" | "stopped"; readonly endedAt?: number; readonly summary?: string }
+export interface ChildLaunch { readonly description?: string; readonly type?: string; readonly prompt?: string; readonly ids: readonly string[] }
+export interface ChildTranscriptState extends JsonlCursor { seq: number }
 
-type ChildCall = { readonly tool: "subagent" } | { readonly tool: "swarm"; readonly action?: string }
-
-function childCall(call: ToolCall): ChildCall | undefined {
+function childCall(call: ToolCall): { readonly tool: "subagent" } | { readonly tool: "swarm"; readonly action?: string } | undefined {
   if (call.kind && call.kind !== "other") return undefined
-  const meta = (call._meta ?? {}) as CallMeta
+  const meta = (call._meta ?? {}) as { is_mcp_tool_call?: unknown; antigravity?: { swarm?: { tool?: unknown; action?: unknown } | null } | null }
   if (meta.is_mcp_tool_call === true) return undefined
-  const swarm = meta.antigravity?.swarm
-  const tool = typeof swarm?.tool === "string" ? swarm.tool : SWARM_TITLES.has(call.title?.trim() ?? "") ? "swarm" : undefined
-  if (tool === undefined) return SUBAGENT_TITLES.has(call.title ?? "") ? { tool: "subagent" } : undefined
-  if (tool !== "swarm") return undefined
-  const action = (typeof swarm?.action === "string" && swarm.action.trim()) || stringField(call.rawInput, "action")
-  return { tool, ...(action ? { action } : {}) }
+  const swarm = meta.antigravity?.swarm, kind = typeof swarm?.tool === "string" ? swarm.tool : SWARM_TITLES.has(call.title?.trim() ?? "") ? "swarm" : undefined
+  if (kind === undefined) return SUBAGENT_TITLES.has(call.title ?? "") ? { tool: "subagent" } : undefined
+  if (kind !== "swarm") return undefined
+  const action = trimString(swarm?.action) ?? stringField(call.rawInput, "action")
+  return { tool: kind, ...(action ? { action } : {}) }
 }
+export const startsChildren = (call: ToolCall) => { const c = childCall(call); return c?.tool === "subagent" || c?.action?.toLowerCase() === "add" }
+const argument = (raw: unknown, key: string) => { const v = stringField(raw, key); if (!v?.startsWith('"')) return v; const p = parseJson(v); return p === undefined ? v : trimString(p) }
 
-export function startsChildren(call: ToolCall): boolean {
-  const child = childCall(call)
-  return child?.tool === "subagent" || child?.action?.toLowerCase() === "add"
+const SWARM_ACTIONS: Record<string, (i: Record<string, unknown>, n: string) => string> = {
+  add: (i, n) => { const k = Math.max(Array.isArray(i.tasks) ? i.tasks.length : 0, typeof i.n === "number" && Number.isFinite(i.n) ? Math.trunc(i.n) : 0); return k > 1 ? (n ? `Add ${k} swarm workers (@${n}-1..${k})` : `Add ${k} swarm workers`) : n ? `Add swarm worker @${n}` : "Add swarm worker" },
+  kill: (_, n) => (n ? `Stop swarm worker @${n}` : "Stop swarm worker"), status: () => "Check swarm status", models: () => "List swarm models",
+  model: (i, n) => { const m = stringField(i, "model"); return n && m ? `Switch @${n} model to ${m}` : n ? `Switch swarm model for @${n}` : m ? `Switch swarm model to ${m}` : "Switch swarm model" },
+  title: (i) => { const t = stringField(i, "title"); return t ? `Set swarm title "${t}"` : "Set swarm title" },
+  channel: (i) => { const op = stringField(i, "op"), ch = stringField(i, "channel")?.replace(/^#/, ""); return op && ch ? `Swarm channel ${op} #${ch}` : op ? `Swarm channel ${op}` : "Manage swarm channels" },
+  join: (i) => { const s = stringField(i, "swarm"); return s ? `Join swarm ${s}` : "Join swarm" },
 }
-
 export function childCallTitle(call: ToolCall): string | undefined {
   const child = childCall(call)
-  if (child?.tool === "subagent") {
-    const named = argument(call.rawInput, "Role") ?? argument(call.rawInput, "Prompt")?.split("\n")[0]?.trim()
-    return named ? `${SUBAGENT_STARTED}: ${named}` : SUBAGENT_STARTED
-  }
-  if (child && SWARM_TITLES.has(call.title?.trim() ?? "")) return swarmTitle(child.action, call.rawInput)
-  return undefined
+  if (child?.tool === "subagent") { const p = argument(call.rawInput, "Prompt"), named = argument(call.rawInput, "Role") ?? (p ? firstLine(p) : undefined); return named ? `Started a subagent: ${named}` : "Started a subagent" }
+  if (!child || !SWARM_TITLES.has(call.title?.trim() ?? "")) return undefined
+  const input = isRecord(call.rawInput) ? call.rawInput : {}, name = stringField(input, "name")?.replace(/^@/, "") ?? ""
+  return SWARM_ACTIONS[child.action?.toLowerCase() ?? ""]?.(input, name) ?? "Run swarm"
 }
 
-const SUBAGENT_STARTED = "Started a subagent"
+const TRANSCRIPT_TOOLS = new Map<string, { readonly name: string; readonly kind: StepKind; readonly verb: string; readonly argKeys: readonly string[] }>((
+  [
+    [["read_file", "view_file"], "Read", "read", "Read", ["AbsolutePath", "Path", "path"]],
+    [["run_command", "execute_command"], "Bash", "command", "", ["CommandLine", "command"]],
+    [["write_to_file", "replace_file_content", "multi_replace_file_content", "edit_file"], "Edit", "edit", "Edited", ["TargetFile", "Path", "path"]],
+    [["grep_search", "find_by_name", "list_dir", "codebase_search"], "Search", "search", "Searched", ["Query", "Pattern", "SearchPath", "SearchDirectory", "DirectoryPath", "Path", "path", "query", "pattern"]],
+    [["read_url_content", "search_web"], "Fetch", "web", "Fetched", ["Url", "url", "query", "Query"]],
+  ] as const
+).flatMap(([names, name, kind, verb, argKeys]) => names.map((k) => [k, { name, kind, verb, argKeys }] as const)))
 
-function argument(raw: unknown, key: string): string | undefined {
-  const value = stringField(raw, key)
-  if (!value?.startsWith('"')) return value
-  try {
-    const parsed: unknown = JSON.parse(value)
-    return typeof parsed === "string" && parsed.trim() ? parsed.trim() : undefined
-  } catch {
-    return value
-  }
-}
-
-function swarmTitle(action: string | undefined, raw: unknown): string {
-  const input = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {}
-  const name = stringField(input, "name")?.replace(/^@/, "") ?? ""
-  switch (action?.toLowerCase()) {
-    case "add": {
-      const tasks = Array.isArray(input.tasks) ? input.tasks.length : 0
-      const n = typeof input.n === "number" && Number.isFinite(input.n) ? Math.trunc(input.n) : 0
-      const count = Math.max(tasks, n)
-      if (count > 1) return name ? `Add ${count} swarm workers (@${name}-1..${count})` : `Add ${count} swarm workers`
-      return name ? `Add swarm worker @${name}` : "Add swarm worker"
-    }
-    case "kill":
-      return name ? `Stop swarm worker @${name}` : "Stop swarm worker"
-    case "status":
-      return "Check swarm status"
-    case "models":
-      return "List swarm models"
-    case "model": {
-      const model = stringField(input, "model")
-      if (name && model) return `Switch @${name} model to ${model}`
-      if (name) return `Switch swarm model for @${name}`
-      return model ? `Switch swarm model to ${model}` : "Switch swarm model"
-    }
-    case "title": {
-      const title = stringField(input, "title")
-      return title ? `Set swarm title "${title}"` : "Set swarm title"
-    }
-    case "channel": {
-      const op = stringField(input, "op")
-      const channel = stringField(input, "channel")?.replace(/^#/, "")
-      if (op && channel) return `Swarm channel ${op} #${channel}`
-      return op ? `Swarm channel ${op}` : "Manage swarm channels"
-    }
-    case "join": {
-      const swarm = stringField(input, "swarm")
-      return swarm ? `Join swarm ${swarm}` : "Join swarm"
-    }
-    default:
-      return "Run swarm"
-  }
-}
-
-export interface ChildSnapshot {
-  readonly id: string
-  readonly description: string
-  readonly type?: string
-  readonly status: "running" | "completed" | "stopped"
-  readonly endedAt?: number
-  readonly summary?: string
-}
-
-export interface ChildLaunch {
-  readonly description?: string
-  readonly type?: string
-  readonly prompt?: string
-  readonly ids: readonly string[]
-}
-
-export interface ChildTranscriptState {
-  offset: number
-  seq: number
-}
-
-interface ChildReport {
-  readonly time: number
-  readonly status: "completed" | "stopped"
-  readonly summary?: string
-}
-
-interface SwarmMemberEntry {
-  readonly id: string
-  readonly description: string
-  readonly status: "running" | "completed" | "stopped"
-}
-
-const TRANSCRIPT_TOOL_KINDS: Readonly<Record<string, { readonly name: string; readonly kind: StepKind; readonly verb: string; readonly argKeys: readonly string[] }>> = {
-  read_file: { name: "Read", kind: "read", verb: "Read", argKeys: ["Path", "path", "AbsolutePath"] },
-  view_file: { name: "Read", kind: "read", verb: "Read", argKeys: ["AbsolutePath", "Path", "path"] },
-  run_command: { name: "Bash", kind: "command", verb: "", argKeys: ["CommandLine", "command"] },
-  execute_command: { name: "Bash", kind: "command", verb: "", argKeys: ["CommandLine", "command"] },
-  write_to_file: { name: "Edit", kind: "edit", verb: "Edited", argKeys: ["TargetFile", "Path", "path"] },
-  replace_file_content: { name: "Edit", kind: "edit", verb: "Edited", argKeys: ["TargetFile", "Path", "path"] },
-  multi_replace_file_content: { name: "Edit", kind: "edit", verb: "Edited", argKeys: ["TargetFile", "Path", "path"] },
-  edit_file: { name: "Edit", kind: "edit", verb: "Edited", argKeys: ["Path", "path"] },
-  grep_search: { name: "Search", kind: "search", verb: "Searched", argKeys: ["Query", "SearchPath", "Pattern", "query"] },
-  find_by_name: { name: "Search", kind: "search", verb: "Searched", argKeys: ["Pattern", "SearchDirectory", "pattern"] },
-  list_dir: { name: "Search", kind: "search", verb: "Searched", argKeys: ["DirectoryPath", "Path", "path"] },
-  codebase_search: { name: "Search", kind: "search", verb: "Searched", argKeys: ["Query", "query"] },
-  read_url_content: { name: "Fetch", kind: "web", verb: "Fetched", argKeys: ["Url", "url"] },
-  search_web: { name: "Fetch", kind: "web", verb: "Fetched", argKeys: ["query", "Query"] },
-}
-
-const UUID_OR_ID_KEY = /^(?:conversationId|conversation_id|subagentId|subagent_id)$/
-
-function collectConversationIds(value: unknown, ids: Set<string>, depth = 0) {
+function collectIds(value: unknown, ids: Set<string>, depth = 0) {
   if (!value || depth > 4) return
-  if (typeof value === "string") {
-    const trimmed = value.trim()
-    if (trimmed.startsWith("{") || trimmed.startsWith("[")) collectConversationIds(parsed(trimmed), ids, depth + 1)
-    return
-  }
-  if (Array.isArray(value)) {
-    for (const entry of value) collectConversationIds(entry, ids, depth + 1)
-    return
-  }
-  if (typeof value !== "object") return
-  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (UUID_OR_ID_KEY.test(key) && typeof entry === "string" && isSessionId(entry.trim())) {
-      ids.add(entry.trim())
-    } else if (typeof entry === "object" && entry !== null) {
-      collectConversationIds(entry, ids, depth + 1)
-    }
+  if (typeof value === "string") { const t = value.trim(); if (t.startsWith("{") || t.startsWith("[")) collectIds(parseJson(t), ids, depth + 1) }
+  else if (Array.isArray(value)) for (const e of value) collectIds(e, ids, depth + 1)
+  else if (isRecord(value)) for (const [k, v] of Object.entries(value)) {
+    const id = UUID_OR_ID_KEY.test(k) ? trimString(v) : undefined
+    if (id && isSessionId(id)) ids.add(id)
+    else if (typeof v === "object" && v !== null) collectIds(v, ids, depth + 1)
   }
 }
 
 export function extractChildLaunch(call: ToolCall): ChildLaunch | undefined {
   const child = childCall(call)
   if (!child || (child.tool === "swarm" && child.action?.toLowerCase() !== "add")) return undefined
-  const ids = new Set<string>()
-  collectConversationIds(call.rawOutput, ids)
-  for (const entry of call.content ?? []) {
-    if (entry.type === "content" && entry.content.type === "text") collectConversationIds(entry.content.text, ids)
-  }
-  const description =
-    child.tool === "subagent"
-      ? argument(call.rawInput, "Role")
-      : stringField(call.rawInput, "name")
-        ? `@${stringField(call.rawInput, "name")!.replace(/^@/, "")}`
-        : undefined
-  const type = child.tool === "subagent" ? argument(call.rawInput, "TypeName") : "swarm"
-  const prompt = argument(call.rawInput, "Prompt") ?? argument(call.rawInput, "brief")
-  return {
-    ...(description ? { description } : {}),
-    ...(type ? { type } : {}),
-    ...(prompt ? { prompt } : {}),
-    ids: [...ids],
-  }
+  const ids = new Set<string>(), rawName = stringField(call.rawInput, "name")
+  collectIds(call.rawOutput, ids)
+  for (const e of call.content ?? []) if (e.type === "content" && e.content.type === "text") collectIds(e.content.text, ids)
+  const description = child.tool === "subagent" ? argument(call.rawInput, "Role") : rawName ? `@${rawName.replace(/^@/, "")}` : undefined
+  const type = child.tool === "subagent" ? argument(call.rawInput, "TypeName") : "swarm", prompt = argument(call.rawInput, "Prompt") ?? argument(call.rawInput, "brief")
+  return { ...(description ? { description } : {}), ...(type ? { type } : {}), ...(prompt ? { prompt } : {}), ids: [...ids] }
 }
 
 export function readChildTranscript(childId: string, state: ChildTranscriptState): { readonly items: ThreadItem[]; readonly model?: string } {
-  const records = recordsOf(childId)
-  if (!records) return { items: [] }
-  const file = join(records, "logs", "transcript.jsonl")
-  const stat = lstatSync(file, { throwIfNoEntry: false })
-  if (!stat?.isFile() || stat.size <= state.offset) return { items: [] }
-  const fd = openSync(file, "r")
-  let text = ""
-  try {
-    const fileSize = fstatSync(fd).size
-    if (fileSize <= state.offset) return { items: [] }
-    const buf = Buffer.alloc(fileSize - state.offset)
-    const read = readSync(fd, buf, 0, buf.length, state.offset)
-    const slice = buf.subarray(0, read)
-    const lastNewline = slice.lastIndexOf(0x0a)
-    if (lastNewline < 0) return { items: [] }
-    const complete = slice.subarray(0, lastNewline + 1)
-    state.offset += complete.length
-    text = complete.toString("utf8")
-  } finally {
-    closeSync(fd)
-  }
+  const records = recordsOf(childId), file = records && join(records, "logs", "transcript.jsonl")
+  if (!file || !lstatSync(file, { throwIfNoEntry: false })?.isFile()) return { items: [] }
   const items: ThreadItem[] = []
   let model: string | undefined
-  for (const line of text.split("\n")) {
-    const trimmed = line.trim()
-    if (!trimmed) continue
-    const entry = parsed(trimmed) as { model?: unknown; thinking?: unknown; content?: unknown; tool_calls?: unknown } | undefined
-    if (!entry || typeof entry !== "object") continue
-    if (typeof entry.model === "string" && entry.model.trim()) model = entry.model.trim()
-    if (typeof entry.thinking === "string" && entry.thinking.trim()) {
-      items.push(thought(`${childId}:th:${++state.seq}`, entry.thinking))
+  for (const line of readNewJsonlLines(file, state)) {
+    const entry = parseJson<{ model?: unknown; thinking?: unknown; content?: unknown; tool_calls?: unknown }>(line.trim())
+    if (!isRecord(entry)) continue
+    model = trimString(entry.model) ?? model
+    if (trimString(entry.thinking)) items.push(thought(`${childId}:th:${++state.seq}`, entry.thinking as string))
+    if (Array.isArray(entry.tool_calls)) for (const rawCall of entry.tool_calls) {
+      const rawName = stringField(rawCall, "name")
+      if (!rawName) continue
+      const spec = TRANSCRIPT_TOOLS.get(rawName), id = `${childId}:tl:${++state.seq}`
+      if (spec) {
+        const arg = spec.argKeys.map((k) => argument((rawCall as { args?: unknown }).args, k)).find((v) => v !== undefined) ?? ""
+        items.push(tool({ type: "tool", id, name: spec.name, summary: arg }, spec.kind, spec.kind === "command" ? commandLabel(arg || spec.name, undefined) : `${spec.verb} ${arg}`.trim()))
+      } else items.push(tool({ type: "tool", id, name: rawName, summary: "" }, "other", rawName))
     }
-    if (Array.isArray(entry.tool_calls)) {
-      for (const rawCall of entry.tool_calls as Array<{ name?: unknown; args?: unknown } | null>) {
-        if (!rawCall || typeof rawCall.name !== "string" || !rawCall.name.trim()) continue
-        const rawName = rawCall.name.trim()
-        const spec = TRANSCRIPT_TOOL_KINDS[rawName]
-        const id = `${childId}:tl:${++state.seq}`
-        if (spec) {
-          const arg = spec.argKeys.map((key) => argument(rawCall.args, key)).find((value) => value !== undefined) ?? ""
-          const label = spec.kind === "command" ? commandLabel(arg || spec.name, undefined) : `${spec.verb} ${arg}`.trim()
-          items.push(tool({ type: "tool", id, name: spec.name, summary: arg }, spec.kind, label))
-        } else {
-          items.push(tool({ type: "tool", id, name: rawName, summary: "" }, "other", rawName))
-        }
-      }
-    }
-    if (typeof entry.content === "string" && entry.content.trim()) {
-      items.push({ type: "text", id: `${childId}:tx:${++state.seq}`, text: entry.content.trim(), done: true })
-    }
+    const content = trimString(entry.content)
+    if (content) items.push({ type: "text", id: `${childId}:tx:${++state.seq}`, text: content, done: true })
   }
   return { items, ...(model ? { model } : {}) }
 }
+
+const timeOf = (m: InboxMessage, missing: number) => { const t = typeof m.timestamp === "string" ? Date.parse(m.timestamp) : NaN; return Number.isNaN(t) ? missing : t }
 
 export function readChildren(sessionId: string): ChildSnapshot[] | undefined {
   const records = recordsOf(sessionId)
   if (!records) return undefined
   try {
-    const roster = swarmRoster(join(records, "swarm", "members.json"))
-    if (!roster) return undefined
-    const children = detachedChildren(join(records, "subagents"))?.filter((child) => !roster.has(child))
-    if (!children) return undefined
-    const snapshots: ChildSnapshot[] = [...roster.values()].map((member) => ({
-      id: member.id,
-      description: member.description,
-      type: "swarm",
-      status: member.status,
-    }))
+    const roster = swarmRoster(join(records, "swarm", "members.json")), subDir = join(records, "subagents")
+    const names = present(subDir) ? readdirSync(subDir).flatMap((n) => (n.endsWith(".json") && isSessionId(n.slice(0, -5)) ? [n.slice(0, -5)] : [])) : []
+    if (!roster || names.length > 64) return undefined
+    const children = names.filter((c) => !roster.has(c)).sort(), snapshots: ChildSnapshot[] = [...roster.values()].map((m) => ({ ...m, type: "swarm" }))
     if (!children.length) return snapshots
     const messages = inbox(records)
     if (!messages) return undefined
-    const reported = lastReports(messages)
-    children.sort()
-    for (const child of children) snapshots.push(childSnapshot(records, sessionId, child, reported))
+    const reported = new Map<string, { readonly time: number; readonly status: "completed" | "stopped"; readonly summary?: string }>()
+    const take = (k: string, r: { readonly time: number; readonly status: "completed" | "stopped"; readonly summary?: string }) => { const prev = reported.get(k); if (!prev || r.time >= prev.time) reported.set(k, r) }
+    for (const m of messages) {
+      if (m.sender === "system" && typeof m.content === "string" && m.content.startsWith(ALL_STOPPED)) { take("*", { time: timeOf(m, Infinity), status: "stopped" }); continue }
+      const child = m.sender === "system" ? m.sourceMetadata?.conversationId : m.sender
+      if (typeof child !== "string") continue
+      const summary = m.sender !== "system" && trimString(m.content) ? firstLine(m.content as string) : undefined
+      take(child, { time: timeOf(m, Infinity), status: "completed", ...(summary ? { summary } : {}) })
+    }
+    for (const child of children) {
+      const state = record(join(records, "subagents", `${child}.json`)) as { conversationId?: unknown; state?: unknown; subagentDescriptor?: { typeName?: unknown; role?: unknown } } | undefined
+      const type = trimString(state?.subagentDescriptor?.typeName), base = { id: child, description: trimString(state?.subagentDescriptor?.role) ?? type ?? "Subagent", ...(type ? { type } : {}) }
+      if (state?.state === "SUBAGENT_STATE_KILLED" && (state.conversationId === undefined || state.conversationId === child)) { snapshots.push({ ...base, status: "stopped" }); continue }
+      const direct = reported.get(child), all = reported.get("*"), latest = direct && all ? (direct.time >= all.time ? direct : all) : direct ?? all
+      const childRecords = latest ? recordsOf(child) : undefined, sent = childRecords ? inbox(childRecords) : undefined
+      if (!latest || sent?.some((m) => m.sender === sessionId && timeOf(m, -Infinity) > latest.time)) snapshots.push({ ...base, status: "running" })
+      else snapshots.push({ ...base, status: latest.status, ...(Number.isFinite(latest.time) ? { endedAt: latest.time } : {}), ...(latest.summary ? { summary: latest.summary } : {}) })
+    }
     return snapshots
-  } catch {
-    return undefined
-  }
+  } catch { return undefined }
 }
+export const childrenAtWork = (sessionId: string): boolean => readChildren(sessionId)?.some((c) => c.status === "running") ?? false
 
-export function childrenAtWork(sessionId: string): boolean {
-  return readChildren(sessionId)?.some((child) => child.status === "running") ?? false
-}
-
-function childSnapshot(records: string, parent: string, child: string, reported: ReadonlyMap<string, ChildReport>): ChildSnapshot {
-  const state = record(join(records, "subagents", `${child}.json`)) as {
-    conversationId?: unknown
-    state?: unknown
-    subagentDescriptor?: { typeName?: unknown; role?: unknown }
-  } | undefined
-  const type = typeof state?.subagentDescriptor?.typeName === "string" && state.subagentDescriptor.typeName.trim() ? state.subagentDescriptor.typeName.trim() : undefined
-  const description = typeof state?.subagentDescriptor?.role === "string" && state.subagentDescriptor.role.trim() ? state.subagentDescriptor.role.trim() : type ?? "Subagent"
-  if (state?.state === KILLED && (state.conversationId === undefined || state.conversationId === child)) {
-    return { id: child, description, ...(type ? { type } : {}), status: "stopped" }
-  }
-  const direct = reported.get(child)
-  const all = reported.get(ALL)
-  const latest = direct && all ? (direct.time >= all.time ? direct : all) : direct ?? all
-  if (!latest) return { id: child, description, ...(type ? { type } : {}), status: "running" }
-  const childRecords = recordsOf(child)
-  const sent = childRecords ? inbox(childRecords) : undefined
-  if (sent?.some((message) => message.sender === parent && timeOf(message, Number.NEGATIVE_INFINITY) > latest.time)) {
-    return { id: child, description, ...(type ? { type } : {}), status: "running" }
-  }
-  return {
-    id: child,
-    description,
-    ...(type ? { type } : {}),
-    status: latest.status,
-    ...(Number.isFinite(latest.time) ? { endedAt: latest.time } : {}),
-    ...(latest.summary ? { summary: latest.summary } : {}),
-  }
-}
-
-function detachedChildren(folder: string): string[] | undefined {
-  if (!present(folder)) return []
-  const children = readdirSync(folder).flatMap((name) => (name.endsWith(".json") && isSessionId(name.slice(0, -5)) ? [name.slice(0, -5)] : []))
-  return children.length > MAX_CHILDREN ? undefined : children
-}
-
-interface Member {
-  readonly conversation_id?: unknown
-  readonly role?: unknown
-  readonly killed?: unknown
-  readonly desired_state?: unknown
-  readonly phase?: unknown
-  readonly wake_mode?: unknown
-}
-
-function swarmRoster(path: string): Map<string, SwarmMemberEntry> | undefined {
+function swarmRoster(path: string): Map<string, Omit<ChildSnapshot, "type">> | undefined {
   if (!present(path)) return new Map()
   const members = (record(path) as { members?: unknown } | undefined)?.members
-  if (!members || typeof members !== "object") return undefined
-  const roster = new Map<string, SwarmMemberEntry>()
-  for (const [key, member] of Object.entries(members) as Array<[string, Member | null]>) {
-    if (!member || typeof member.conversation_id !== "string" || !isSessionId(member.conversation_id) || member.role === "coordinator") continue
-    const killed = member.killed === true || member.desired_state === "KILLED" || member.phase === "KILLED"
-    const stopped = member.desired_state === "STOPPED" || member.phase === "STOPPED"
-    const parked = member.wake_mode === "mentions" || member.wake_mode === "anything"
-    roster.set(member.conversation_id, {
-      id: member.conversation_id,
-      description: `@${key.replace(/^@/, "")}`,
-      status: killed || stopped ? "stopped" : parked ? "completed" : "running",
-    })
+  if (!isRecord(members)) return undefined
+  const roster = new Map<string, Omit<ChildSnapshot, "type">>()
+  for (const [key, m] of Object.entries(members)) {
+    if (!isRecord(m) || typeof m.conversation_id !== "string" || !isSessionId(m.conversation_id) || m.role === "coordinator") continue
+    const stopped = m.killed === true || STOPPED_STATES.has(String(m.desired_state)) || STOPPED_STATES.has(String(m.phase))
+    roster.set(m.conversation_id, { id: m.conversation_id, description: `@${key.replace(/^@/, "")}`, status: stopped ? "stopped" : m.wake_mode === "mentions" || m.wake_mode === "anything" ? "completed" : "running" })
   }
   return roster
 }
 
-const firstLine = (content: unknown): string | undefined => {
-  if (typeof content !== "string") return undefined
-  for (const line of content.split("\n")) {
-    const trimmed = line.trim()
-    if (trimmed) return trimmed
-  }
-  return undefined
-}
+interface RecordedLaunch extends ChildLaunch { readonly startedAt: number }
+export class AntigravitySubagents {
+  private readonly tracker: SubagentTracker; private readonly launches = new Map<string, RecordedLaunch>()
+  private readonly pending = new Map<string, RecordedLaunch>(); private readonly transcripts = new Map<string, ChildTranscriptState>()
+  private timer?: ReturnType<typeof setInterval>; private sessionId?: string
+  constructor(emit: Emit, private readonly readChildrenFn: (id: string) => readonly ChildSnapshot[] | undefined, private readonly readTranscriptFn: (id: string, state: ChildTranscriptState) => { readonly items: readonly ThreadItem[]; readonly model?: string }, private readonly pollMs = 2_000) { this.tracker = new SubagentTracker(emit) }
+  get running() { return this.tracker.running }
 
-function lastReports(messages: readonly InboxMessage[]): Map<string, ChildReport> {
-  const reported = new Map<string, ChildReport>()
-  const take = (key: string, report: ChildReport) => {
-    const prev = reported.get(key)
-    if (!prev || report.time >= prev.time) reported.set(key, report)
+  onToolCall(call: ToolCall, sessionId: string, now = Date.now()) {
+    const launch = extractChildLaunch(call)
+    if (!launch) return
+    const queued = this.pending.get(call.toolCallId)
+    const merge = (prior?: RecordedLaunch): RecordedLaunch => ({ description: launch.description ?? prior?.description, type: launch.type ?? prior?.type, prompt: launch.prompt ?? prior?.prompt, ids: launch.ids, startedAt: prior?.startedAt ?? now })
+    if (launch.ids.length > 0) {
+      this.pending.delete(call.toolCallId)
+      for (const id of launch.ids) {
+        const m = merge(this.launches.get(id) ?? queued); this.launches.set(id, m)
+        if (!this.tracker.has(id)) this.tracker.open(id, { description: m.description ?? "Subagent", type: m.type, background: true, prompt: m.prompt, startedAt: m.startedAt })
+        else this.tracker.update(id, { ...(m.description ? { description: m.description } : {}), ...(m.type ? { type: m.type } : {}), ...(m.prompt ? { prompt: m.prompt } : {}) })
+      }
+    } else this.pending.set(call.toolCallId, merge(queued))
+    this.sync(sessionId, now)
   }
-  for (const message of messages) {
-    if (message.sender === "system" && typeof message.content === "string" && message.content.startsWith(ALL_STOPPED)) {
-      take(ALL, { time: timeOf(message, Number.POSITIVE_INFINITY), status: "stopped" })
-      continue
+
+  sync(sessionId: string, now = Date.now()) {
+    this.sessionId = sessionId
+    for (const snap of this.readChildrenFn(sessionId) ?? []) {
+      const tracked = this.tracker.get(snap.id)
+      if (!tracked) {
+        const l = this.claimLaunch(snap)
+        this.tracker.open(snap.id, { description: snap.description || l?.description || "Subagent", type: snap.type ?? l?.type, background: true, prompt: l?.prompt, startedAt: l?.startedAt ?? now })
+      } else if (snap.status === "running" && tracked.status !== "running") this.tracker.reopen(snap.id, { description: snap.description, ...(snap.type ? { type: snap.type } : {}) })
+      const cursor = this.transcripts.get(snap.id) ?? this.transcripts.set(snap.id, { offset: 0, seq: 0 }).get(snap.id)!
+      const delta = this.readTranscriptFn(snap.id, cursor)
+      if (delta.model && delta.model !== this.tracker.get(snap.id)?.model) this.tracker.update(snap.id, { model: delta.model })
+      if (delta.items.length > 0) this.tracker.addItems(snap.id, delta.items, true)
+      if (snap.status !== "running" && this.tracker.get(snap.id)?.status === "running") this.tracker.end(snap.id, snap.status, snap.endedAt ?? now, { ...(snap.summary !== undefined ? { summary: snap.summary } : {}) })
     }
-    const child = message.sender === "system" ? message.sourceMetadata?.conversationId : message.sender
-    if (typeof child !== "string") continue
-    const summary = message.sender === "system" ? undefined : firstLine(message.content)
-    take(child, { time: timeOf(message, Number.POSITIVE_INFINITY), status: "completed", ...(summary ? { summary } : {}) })
+    if (!this.tracker.running || !this.sessionId) { clearInterval(this.timer); this.timer = undefined }
+    else if (!this.timer) { this.timer = setInterval(() => { if (this.sessionId) this.sync(this.sessionId) }, this.pollMs); this.timer.unref?.() }
   }
-  return reported
-}
 
-const ALL = "*"
+  stopRunning(now = Date.now()) { clearInterval(this.timer); this.timer = this.sessionId = undefined; this.pending.clear(); this.launches.clear(); this.transcripts.clear(); this.tracker.stopRunning(now) }
 
-const timeOf = (message: InboxMessage, missing: number) => {
-  const time = typeof message.timestamp === "string" ? Date.parse(message.timestamp) : Number.NaN
-  return Number.isNaN(time) ? missing : time
+  private claimLaunch(snap: ChildSnapshot): RecordedLaunch | undefined {
+    const known = this.launches.get(snap.id)
+    if (known || !this.pending.size) return known
+    const entries = [...this.pending.entries()], [callId, picked] = entries.find(([, e]) => (!e.description || e.description === snap.description) && (!e.type || e.type === snap.type)) ?? entries[0]!
+    this.pending.delete(callId); this.launches.set(snap.id, picked); return picked
+  }
 }

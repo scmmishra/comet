@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test"
 import { testToolPresenter } from "../../test-support"
-import { UpdateMapper } from "./updates"
-import { antigravityTools, isCometTool } from "./normalize"
+import { antigravityTools, isCometTool, UpdateMapper } from "./tools"
 
 test("reads a command and its output from Antigravity's own field names", () => {
   const mapper = new UpdateMapper("/repo", antigravityTools)

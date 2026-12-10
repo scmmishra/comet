@@ -3,8 +3,7 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:
 import { join } from "node:path"
 import { tempFolder, useTempHome } from "../../test-support"
 import { antigravityHome, EXECUTABLE, geminiHome, markInstalled, runtimeFolder } from "./home"
-import { askPathRuntime, environment, launch, onlyServerInstalled, resolveRuntime } from "./runtime"
-import { BROWSER_COMMAND } from "./sign-in-link"
+import { askPathRuntime, BROWSER_COMMAND, environment, launch, onlyServerInstalled, resolveRuntime } from "./runtime"
 
 useTempHome()
 

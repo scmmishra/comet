@@ -2,11 +2,10 @@ import { expect, jest, test } from "bun:test"
 import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { until, useTempHome } from "../../test-support"
-import { START_TIMEOUT_MS } from "./connection"
+import { START_TIMEOUT_MS } from "./protocol"
 import { fakeAcpAgent, FAKE_OPTIONS } from "./test-agent"
 import { APP_DATA, geminiHome } from "./home"
-import { signInWithGoogle } from "./sign-in"
-import { BROWSER_COMMAND, signInLink } from "./sign-in-link"
+import { BROWSER_COMMAND, signInLink, signInWithGoogle } from "./runtime"
 
 useTempHome()
 

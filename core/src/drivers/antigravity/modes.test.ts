@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { modeId, resolvedMode } from "./modes"
+import { modeId, resolvedMode } from "./models"
 
 test("resolves supported modes without fallback and falls back unsupported modes to default", () => {
   expect(resolvedMode("auto", ["default", "accept-edits"])).toEqual({ mode: "default", id: "default", fellBack: true })

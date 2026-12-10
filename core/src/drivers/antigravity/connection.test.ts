@@ -1,7 +1,7 @@
 import { expect, jest, test } from "bun:test"
 import { until } from "../../test-support"
 import { RpcError } from "../../platform/json-rpc"
-import { AcpConnection, START_TIMEOUT_MS, type AcpClient } from "./connection"
+import { AcpConnection, START_TIMEOUT_MS, type AcpClient } from "./protocol"
 import { fakeAcpAgent } from "./test-agent"
 
 const client: AcpClient = { update: () => {}, permission: async () => ({ outcome: { outcome: "cancelled" } }), closed: () => {} }

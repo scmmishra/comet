@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder } from "../../test-support"
-import { linkUserConfig } from "./user-config"
+import { linkUserConfig } from "./runtime"
 
 const isLink = (path: string) => existsSync(path) && lstatSync(path).isSymbolicLink()
 

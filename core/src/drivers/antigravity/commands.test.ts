@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
 import { tempFolder } from "../../test-support"
-import { CommandCache } from "./commands"
+import { CommandCache } from "./models"
 
 test("lists the commands a session offered in a folder, else the last any session offered, also after a restart", () => {
   const path = join(tempFolder("antigravity-commands"), "commands.json")

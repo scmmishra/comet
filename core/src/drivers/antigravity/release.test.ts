@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { checkForUpdate, latestRelease, parseRelease } from "./release"
+import { checkForUpdate, latestRelease, parseRelease } from "./runtime"
 
 const MANIFEST = {
   version: "1.5.9",

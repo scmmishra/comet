@@ -5,7 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, useTempHome } from "../../test-support"
 import { EXECUTABLE, markInstalled, runtimeFolder } from "./home"
-import { Usage, usageFromOutput } from "./usage"
+import { Usage, usageFromOutput } from "./runtime"
 
 useTempHome()
 const saved = process.env.COMET_ANTIGRAVITY
