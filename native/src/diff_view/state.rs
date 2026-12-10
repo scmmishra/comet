@@ -233,12 +233,17 @@ impl Default for DiffState {
 
 impl DiffState {
     pub fn new(files: Vec<FileDiff>) -> DiffState {
+        DiffState::with_options(files, DiffMode::Unified, false)
+    }
+
+    /// Build a diff state with an initial mode and fold state, running `rebuild()` once.
+    pub fn with_options(files: Vec<FileDiff>, mode: DiffMode, collapsed: bool) -> DiffState {
         let mut s = DiffState {
             files: Vec::new(),
             ids: Vec::new(),
             sections: Vec::new(),
             ui: Vec::new(),
-            mode: DiffMode::Unified,
+            mode,
             wrap: false,
             annotations: Vec::new(),
             by_line: HashMap::new(),
@@ -263,14 +268,23 @@ impl DiffState {
             reported: None,
             nav: None,
         };
-        s.set_files(files);
+        s.set_files_collapsed(files, collapsed);
         s
     }
 
     /// Show `files` instead, every range collapsed again and the selection cleared.
     /// Annotations stay; drop or remap them with [`DiffState::set_annotations`].
     pub fn set_files(&mut self, files: Vec<FileDiff>) {
-        self.ui = files.iter().map(|f| FileUi { collapsed: false, revealed: vec![(0, 0); f.hunks.len() + 1] }).collect();
+        self.set_files_collapsed(files, false);
+    }
+
+    fn set_files_collapsed(&mut self, files: Vec<FileDiff>, collapsed: bool) {
+        self.load_files(files, collapsed);
+        self.rebuild();
+    }
+
+    fn load_files(&mut self, files: Vec<FileDiff>, collapsed: bool) {
+        self.ui = files.iter().map(|f| FileUi { collapsed, revealed: vec![(0, 0); f.hunks.len() + 1] }).collect();
         self.side_lines = files
             .iter()
             .map(|f| {
@@ -296,7 +310,6 @@ impl DiffState {
         self.reported = None;
         self.visible_rows = 0..0;
         self.index_annotations();
-        self.rebuild();
     }
 
     /// Comet's change: shows `files`, the same changes read again. A file that was there keeps its fold, and the
@@ -304,9 +317,11 @@ impl DiffState {
     pub fn update_files(&mut self, files: Vec<FileDiff>, collapsed: bool) {
         let folds: HashMap<u64, bool> = self.ids.iter().zip(&self.ui).map(|(&id, ui)| (id, ui.collapsed)).collect();
         let place = self.place();
-        self.set_files(files);
+        self.load_files(files, collapsed);
         for (id, ui) in self.ids.iter().zip(&mut self.ui) {
-            ui.collapsed = folds.get(id).copied().unwrap_or(collapsed);
+            if let Some(&was) = folds.get(id) {
+                ui.collapsed = was;
+            }
         }
         self.rebuild();
         self.set_place(place);
@@ -406,6 +421,20 @@ impl DiffState {
     pub fn set_collapsed(&mut self, file: usize, collapsed: bool) {
         if let Some(u) = self.ui.get_mut(file).filter(|u| u.collapsed != collapsed) {
             u.collapsed = collapsed;
+            self.rebuild();
+        }
+    }
+
+    /// Collapse or expand every file in one pass, rebuilding rows at most once.
+    pub fn set_all_collapsed(&mut self, collapsed: bool) {
+        let mut changed = false;
+        for u in &mut self.ui {
+            if u.collapsed != collapsed {
+                u.collapsed = collapsed;
+                changed = true;
+            }
+        }
+        if changed {
             self.rebuild();
         }
     }

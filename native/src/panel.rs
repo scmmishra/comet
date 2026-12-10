@@ -5,11 +5,12 @@ use crate::format;
 use crate::protocol::{ClientMessage, FileChange, FileTabInfo, FileView, TabInfo};
 use crate::shell::Comet;
 use crate::workspace::Workspace;
-use rune::{El, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{El, ScrollSpec, Tx, col, el, icon, memo, row, text};
 use crate::diff_view::{DiffMode, DiffState, DiffView, FileDiff, FileStatus, parse};
 use rune_kit::{ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Select};
 use rune_theme_opencode::icons as ic;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 mod comments;
 
@@ -58,7 +59,21 @@ struct ShownFile {
 }
 
 impl ShownFile {
+    #[cfg(test)]
     fn new(path: &str, file: FileView) -> ShownFile {
+        let text = file.text.as_deref().unwrap_or("");
+        let mut lines = Vec::new();
+        let mut start = 0;
+        for line in text.split_inclusive('\n') {
+            let end = start + line.trim_end_matches(['\n', '\r']).len();
+            lines.push(start..end);
+            start += line.len();
+        }
+        let modified = if file.image { std::fs::metadata(&file.path).and_then(|m| m.modified()).ok() } else { None };
+        Self::new_with_modified(path, file, modified)
+    }
+
+    fn new_with_modified(path: &str, file: FileView, modified: Option<std::time::SystemTime>) -> ShownFile {
         let text = file.text.as_deref().unwrap_or("");
         let mut lines = Vec::new();
         let mut start = 0;
@@ -70,7 +85,6 @@ impl ShownFile {
         // The extension names the language, as a fence's info word would.
         let lang = path.rsplit_once('.').map(|(_, ext)| ext);
         let highlights = rune_kit::syntax::highlight(lang, text);
-        let modified = if file.image { std::fs::metadata(&file.path).and_then(|m| m.modified()).ok() } else { None };
         ShownFile { file, lines, highlights, picture: std::cell::OnceCell::new(), before: None, modified }
     }
 
@@ -184,13 +198,15 @@ impl Comet {
         tab.review_scope.as_deref().unwrap_or("thread")
     }
 
-    pub fn take_review_req(&mut self, tab: String, scope: String, rev: Option<String>, unchanged: bool, files: Vec<FileChange>, req_id: Option<String>) {
+    pub fn take_review_req(&mut self, tab: String, scope: String, rev: Option<String>, unchanged: bool, files: Vec<FileChange>, req_id: Option<String>) -> bool {
         if let Some(id) = req_id.as_deref()
             && self.panel.review_reqs.get(&tab).map(String::as_str) != Some(id)
         {
-            return;
+            return false;
         }
+        let had = self.panel.reviews.get(&tab).is_some_and(|r| r.scope == scope);
         self.take_review(tab, scope, rev, unchanged, files);
+        !(unchanged && had)
     }
 
     pub fn take_review(&mut self, tab: String, scope: String, rev: Option<String>, unchanged: bool, files: Vec<FileChange>) {
@@ -229,30 +245,35 @@ impl Comet {
         }
     }
 
-    pub fn take_file_req(&mut self, project: String, path: String, file: FileView, req_id: Option<String>) {
+    pub fn take_file_req(&mut self, project: String, path: String, file: FileView, req_id: Option<String>) -> bool {
         if let Some(id) = req_id.as_deref()
             && self.panel.file_reqs.get(&(project.clone(), path.clone())).map(String::as_str) != Some(id)
         {
-            return;
+            return false;
         }
-        self.take_file(project, path, file);
+        self.take_file(project, path, file)
     }
 
-    pub fn take_file(&mut self, project: String, path: String, file: FileView) {
+    pub fn take_file(&mut self, project: String, path: String, file: FileView) -> bool {
         // It may have closed since it was asked for.
         if !self.workspace.tabs.iter().any(|t| t.project == project && t.files.iter().any(|f| f.path == path)) {
-            return;
+            return false;
         }
-        let mut shown = ShownFile::new(&path, file);
+        let modified = if file.image { std::fs::metadata(&file.path).and_then(|m| m.modified()).ok() } else { None };
         let key = (project, path);
+        // Check equality BEFORE running full-file syntax highlighting in `ShownFile::new`.
+        if let Some(old) = self.panel.files.get(&key)
+            && old.file == file
+            && old.modified == modified
+        {
+            return false;
+        }
+        let mut shown = ShownFile::new_with_modified(&key.1, file, modified);
         if let Some(old) = self.panel.files.remove(&key) {
-            if old.file == shown.file && old.modified == shown.modified {
-                shown = old;
-            } else {
-                shown.before = old.picture.into_inner().filter(rune::Image::is_ready).or(old.before);
-            }
+            shown.before = old.picture.into_inner().filter(rune::Image::is_ready).or(old.before);
         }
         self.panel.files.insert(key, shown);
+        true
     }
 
     /// What the pane of `tab` shows may have changed on disk, such as after a turn ended, so the pane reads it again.
@@ -466,14 +487,7 @@ impl Panel {
     /// The state a diff view draws `diffs` from. Past OPEN_FILE_LIMIT files, every file starts folded.
     pub fn diff_state(&self, diffs: Vec<FileDiff>) -> DiffState {
         let folded = starts_folded(&diffs);
-        let mut diff = DiffState::new(diffs);
-        diff.set_mode(self.diff_mode());
-        if folded {
-            for i in 0..diff.files().len() {
-                diff.set_collapsed(i, true);
-            }
-        }
-        diff
+        DiffState::with_options(diffs, self.diff_mode(), folded)
     }
 }
 
@@ -676,9 +690,7 @@ fn review_view(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
             .help(if all_open { "Collapse all" } else { "Expand all" })
             .on_press_tx(move |s: &mut Comet, tx| {
                 if let Some(review) = s.panel.reviews.get_mut(&id) {
-                    for f in 0..review.diff.files().len() {
-                        review.diff.set_collapsed(f, all_open);
-                    }
+                    review.diff.set_all_collapsed(all_open);
                 }
                 // Files fold and open at once. Rune's growth stack cannot grow virtual rows open, and
                 // holds removed ones for 0.15 s before closing up, so a glide reads as a cut and a lag.
@@ -864,11 +876,17 @@ fn image_view(s: &Comet, path: &str, shown: &ShownFile, k: &Kit) -> El {
 /// the file's text as written: a single newline joins lines, as Markdown means it to.
 fn preview(s: &Comet, tab: &TabInfo, path: &str, shown: &ShownFile, k: &Kit) -> El {
     let id = format!("preview-{}-{path}", tab.id);
-    let copied = s.copied.key();
-    let document = rune_kit::Markdown::new(shown.file.text.as_deref().unwrap_or("")).scroll_wide(true);
-    // A link's path starts from the file's own folder.
-    let folder = path.rsplit_once('/').map(|(folder, _)| folder);
-    let document = crate::reply::interactive(document, &tab.id, &id, folder, copied, k).style(crate::theme::markdown(k, s.account.text_size())).selectable(true).build(k);
+    let copied = s.copied.key().filter(|c| c.strip_prefix(&id).is_some_and(|rest| rest.is_empty() || rest.starts_with('#')));
+    let text_str = shown.file.text.as_deref().unwrap_or("");
+    let text_size = s.account.text_size();
+    let mut h = DefaultHasher::new();
+    (text_str, k.dark, s.account.color_theme() as u8, text_size.to_bits(), copied).hash(&mut h);
+    let document = memo(format!("{id}-md"), h.finish(), || {
+        let document = rune_kit::Markdown::new(text_str).scroll_wide(true);
+        // A link's path starts from the file's own folder.
+        let folder = path.rsplit_once('/').map(|(folder, _)| folder);
+        crate::reply::interactive(document, &tab.id, &id, folder, copied, k).style(crate::theme::markdown(k, text_size)).selectable(true).build(k)
+    });
     col().key(id).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(col().w_full().px(12.0).pb(16.0).child(document))
 }
 
@@ -887,6 +905,7 @@ fn code(tab: &TabInfo, path: &str, shown: &ShownFile, line: Option<u32>, k: &Kit
     let ink = crate::theme::code_foreground(dark);
     let dim = ink.mix(k.c.bg_base, 0.35);
     let mono = crate::theme::mono(12.0);
+    let syntax = crate::theme::code_colors(dark);
     // Rune virtualizes a list only on an element that grows.
     let rows = col().w_full().growth(rune::GrowthSpec::default()).virtual_rows(
         count,
@@ -895,7 +914,7 @@ fn code(tab: &TabInfo, path: &str, shown: &ShownFile, line: Option<u32>, k: &Kit
         move |s: &Comet, i| {
             let Some(shown) = s.panel.files.get(&key) else { return rune::el() };
             let words = shown.file.text.as_deref().map_or("", |t| &t[shown.lines[i].clone()]).to_owned();
-            let spans = shown.line_spans(i, &crate::theme::code_colors(dark));
+            let spans = shown.line_spans(i, &syntax);
             let number = i as u32 + 1;
             row()
                 .w_full()

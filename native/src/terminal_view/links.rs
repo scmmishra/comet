@@ -2,7 +2,7 @@
 
 use super::PAD;
 use crate::shell::Comet;
-use crate::terminal::{Link, Target};
+use crate::terminal::{Link, Spot, Target};
 use rune::{Drag, El, Phase, PointerButton, Tx, el};
 use rune_kit::Kit;
 
@@ -16,6 +16,8 @@ const SHOWN: usize = 100;
 pub struct Pointed {
     /// The terminal under the pointer, and where in it the pointer is, in the terminal's own points.
     at: Option<(String, (f32, f32))>,
+    /// Last checked terminal cell & screen revision so ⌘-hover avoids `stat()` syscalls within the same cell.
+    checked: Option<(String, Spot, u64)>,
     /// The terminal's link there, while ⌘ is held.
     link: Option<(String, Link)>,
     /// The link a ⌘ click is down on.
@@ -25,6 +27,7 @@ pub struct Pointed {
 impl Pointed {
     pub fn keep(&mut self, listed: impl Fn(&String) -> bool) {
         self.at.take_if(|(id, _)| !listed(id));
+        self.checked.take_if(|(id, _, _)| !listed(id));
         self.link.take_if(|(id, _)| !listed(id));
     }
 }
@@ -44,8 +47,17 @@ impl Comet {
 
     /// Looks for the link under the pointer, only while ⌘ is held. True when that changed.
     pub(super) fn follow_link(&mut self) -> bool {
-        let at = self.terminals.pointed.at.as_ref().filter(|(id, _)| self.cmd_held() && self.terminal_shows(id));
-        let link = at.and_then(|(id, (x, y))| Some((id.clone(), self.terminal_link(id, *x, *y)?)));
+        let Some((id, (x, y))) = self.terminals.pointed.at.as_ref().filter(|(id, _)| self.cmd_held() && self.terminal_shows(id)).cloned() else {
+            self.terminals.pointed.checked = None;
+            return self.terminals.pointed.link.take().is_some();
+        };
+        let spot = self.terminals.spot(x, y);
+        let changes = self.terminals.screens.get(&id).map_or(0, |screen| screen.changes);
+        if self.terminals.pointed.checked.as_ref().is_some_and(|(cid, cspot, cchanges)| *cid == id && *cspot == spot && *cchanges == changes) {
+            return false;
+        }
+        let link = self.terminal_link(&id, x, y).map(|found| (id.clone(), found));
+        self.terminals.pointed.checked = Some((id, spot, changes));
         let changed = self.terminals.pointed.link != link;
         self.terminals.pointed.link = link;
         changed
@@ -57,8 +69,8 @@ impl Comet {
         let there = match &link.target {
             Target::Address(_) => true,
             Target::File(file) => {
-                let path = match (file.path.strip_prefix("~/"), std::env::var("HOME")) {
-                    (Some(rest), Ok(home)) => format!("{home}/{rest}"),
+                let path = match (file.path.strip_prefix("~/"), crate::format::home_dir()) {
+                    (Some(rest), Some(home)) => format!("{home}/{rest}"),
                     _ => self.absolute(&self.workspace.tab_of_terminal(id)?.id, &file.path)?,
                 };
                 std::path::Path::new(&path).is_file()

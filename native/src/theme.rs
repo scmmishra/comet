@@ -403,7 +403,8 @@ fn contrast(a: Color, b: Color) -> f32 {
 
 /// The terminal's colours. The ground is the panel, which a terminal draws on.
 pub fn terminal_colors(dark: bool) -> TerminalColors {
-    terminal_colors_of(colors(dark))
+    static COLORS: [[OnceLock<TerminalColors>; 2]; ColorTheme::ALL.len()] = [const { [const { OnceLock::new() }; 2] }; ColorTheme::ALL.len()];
+    *COLORS[index(active())][dark as usize].get_or_init(|| terminal_colors_of(colors(dark)))
 }
 
 fn terminal_colors_of(d: &Colors) -> TerminalColors {
@@ -509,7 +510,9 @@ pub fn code_foreground(dark: bool) -> Color {
 
 /// Code highlighted in the colour theme's syntax colours.
 pub fn code_colors(dark: bool) -> SyntaxTheme {
-    colors(dark).syntax.into_iter().fold(SyntaxTheme::from_kit(kit(dark)), |theme, (kind, hex)| theme.with(kind, color(hex)))
+    static THEMES: [[OnceLock<SyntaxTheme>; 2]; ColorTheme::ALL.len()] = [const { [const { OnceLock::new() }; 2] }; ColorTheme::ALL.len()];
+    *THEMES[index(active())][dark as usize]
+        .get_or_init(|| colors(dark).syntax.into_iter().fold(SyntaxTheme::from_kit(kit(dark)), |theme, (kind, hex)| theme.with(kind, color(hex))))
 }
 
 /// The fonts Comet draws in where Settings name none: macOS's interface font and its monospaced one, as Rune names

@@ -19,6 +19,7 @@ use alacritty_terminal::term::{Config, Term, TermMode, viewport_to_point};
 use alacritty_terminal::vte::ansi::{ClearMode, CursorShape, CursorStyle, Handler, NamedColor, Processor, Rgb};
 use crate::theme::TerminalColors;
 use std::cell::{Cell, Ref, RefCell};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -68,12 +69,31 @@ pub struct Host {
 
 /// What the program asked of the terminal, in order.
 #[derive(Clone, Default)]
-struct Asked(Arc<Mutex<Vec<TermEvent>>>);
+struct Asked {
+    has_events: Arc<AtomicBool>,
+    events: Arc<Mutex<Vec<TermEvent>>>,
+}
+
+impl Asked {
+    fn has_any(&self) -> bool {
+        self.has_events.load(Ordering::Acquire)
+    }
+
+    fn drain(&self) -> Vec<TermEvent> {
+        if !self.has_any() {
+            return Vec::new();
+        }
+        let mut guard = self.events.lock().unwrap();
+        self.has_events.store(false, Ordering::Release);
+        std::mem::take(&mut *guard)
+    }
+}
 
 impl EventListener for Asked {
     fn send_event(&self, event: TermEvent) {
         if let TermEvent::PtyWrite(_) | TermEvent::ColorRequest(..) | TermEvent::TextAreaSizeRequest(_) | TermEvent::Title(_) | TermEvent::ResetTitle = event {
-            self.0.lock().unwrap().push(event);
+            self.events.lock().unwrap().push(event);
+            self.has_events.store(true, Ordering::Release);
         }
     }
 }
@@ -178,11 +198,24 @@ impl Screen {
         self.changes += 1;
         // Output may move the link's cells.
         self.clicked = None;
-        // A program may ask for a colour and then set it at once. Each request ends in one of these two bytes, so
-        // it is answered before what follows is read.
-        for part in bytes.split_inclusive(|byte| matches!(byte, b'\x07' | b'\\')) {
-            self.parser.advance(&mut self.term, part);
-            replies += &self.replies();
+        // A program may ask for a colour and then set it at once. Each OSC/DCS query ends in BEL (\x07)
+        // or ST (\x1b\\), so split only on BEL or ST (never on plain backslashes in JSON/paths/logs).
+        let mut start = 0;
+        for (i, &byte) in bytes.iter().enumerate() {
+            let is_st = byte == b'\\' && (i == 0 || bytes[i - 1] == b'\x1b');
+            if byte == b'\x07' || is_st {
+                self.parser.advance(&mut self.term, &bytes[start..=i]);
+                if self.asked.has_any() {
+                    replies += &self.replies();
+                }
+                start = i + 1;
+            }
+        }
+        if start < bytes.len() {
+            self.parser.advance(&mut self.term, &bytes[start..]);
+            if self.asked.has_any() {
+                replies += &self.replies();
+            }
         }
         self.stale.set(true);
         replies
@@ -204,7 +237,7 @@ impl Screen {
     }
 
     fn replies(&mut self) -> String {
-        let asked = std::mem::take(&mut *self.asked.0.lock().unwrap());
+        let asked = self.asked.drain();
         asked.into_iter().filter_map(|event| self.reply(event)).collect()
     }
 
