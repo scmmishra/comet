@@ -413,4 +413,155 @@ describe("Wire Protocol v2 black-box security and lifecycle suite", () => {
     expect(world.git("show", `${backupRef}:notes.txt`)).toBe("hand-edited")
     expect(world.git("show", `${backupRef}:scratch.txt`)).toBe("untracked-secret")
   }, 20_000)
+
+  test("migrates legacy window.json and Antigravity JSON into single-store comet.db on first launch and survives restarts", async () => {
+    world = await startWireWorld()
+    const repoDir = world.repoDir
+    const agyThreadsDir = join(world.cometHome, "agents", "antigravity", "threads")
+    mkdirSync(agyThreadsDir, { recursive: true })
+    writeFileSync(
+      join(agyThreadsDir, "agy-legacy-1.json"),
+      JSON.stringify({
+        id: "agy-legacy-1",
+        dir: repoDir,
+        title: "Legacy Antigravity Thread",
+        updatedAt: 1700000001000,
+        items: [
+          { type: "user", id: "lu1", text: "Hello from old Comet" },
+          { type: "text", id: "la1", text: "Legacy reply preserved", done: true },
+          { type: "result", id: "result:lu1", durationMs: 12, isError: false },
+        ],
+      }),
+    )
+    writeFileSync(
+      join(agyThreadsDir, "agy-legacy-fork.json"),
+      JSON.stringify({
+        id: "agy-legacy-fork",
+        dir: repoDir,
+        title: "Legacy Fork",
+        updatedAt: 1700000002000,
+        items: [
+          { type: "user", id: "lu1", text: "Hello from old Comet" },
+          { type: "text", id: "la1", text: "Legacy reply preserved", done: true },
+        ],
+      }),
+    )
+
+    const t1 = tab({ id: "t1", title: "Legacy Antigravity Thread", project: repoDir, agent: "antigravity" })
+    const t2 = tab({ id: "t2", title: "Legacy Fork", project: repoDir, agent: "antigravity" })
+    const tClosed = tab({ id: "tClosed", title: "Closed Tab", project: repoDir, agent: "antigravity" })
+    const windowPath = join(world.cometHome, "window.json")
+    writeFileSync(
+      windowPath,
+      JSON.stringify({
+        tabs: [t1, t2],
+        active: "t1",
+        threads: {
+          t1: {
+            sessionId: "agy-legacy-1",
+            agent: "antigravity",
+            branch: "main",
+            queue: [{ id: "q-legacy-1", text: "Continue after upgrade" }],
+            queueHeld: false,
+          },
+          t2: {
+            sessionId: "agy-legacy-fork",
+            agent: "antigravity",
+          },
+        },
+        recent: [repoDir],
+        keyed: {},
+        layouts: {},
+        closed: [
+          {
+            tab: tClosed,
+            index: 2,
+            thread: {
+              sessionId: "agy-closed-1",
+              agent: "antigravity",
+              queue: [{ id: "q-closed-1", text: "Closed tab draft" }],
+              queueHeld: false,
+            },
+          },
+        ],
+        moved: {},
+        forks: {
+          "antigravity\nagy-legacy-fork": "antigravity\nagy-legacy-1",
+        },
+        handoffs: {},
+        widths: { sidebar: 260 },
+      }),
+    )
+
+    // First launch after upgrade: core atomically migrates legacy window.json + Antigravity JSON into comet.db.
+    await world.restart()
+
+    const diskAfterUpgrade = JSON.parse(readFileSync(windowPath, "utf8")) as Record<string, unknown>
+    for (const legacyKey of ["threads", "keyed", "keys", "moved", "forks", "handoffs"]) {
+      expect(diskAfterUpgrade).not.toHaveProperty(legacyKey)
+    }
+    expect(Object.keys(diskAfterUpgrade.tabThreads as Record<string, string>).sort()).toEqual(["t1", "t2"])
+    expect((diskAfterUpgrade.closed as { thread?: unknown; threadId?: string }[])[0]).not.toHaveProperty("thread")
+    expect((diskAfterUpgrade.closed as { threadId?: string }[])[0]?.threadId).toBeTruthy()
+
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined && client.tabs.length === 2, 5000, "migrated tabs greet")
+    await client.waitFor(
+      () => textMessages(client.tab("t1").items).some((m) => m.text.includes("Legacy reply preserved")),
+      5000,
+      "t1 hydrated from migrated comet.db",
+    )
+    expect(client.tab("t1").sessionId).toBe("agy-legacy-1")
+    expect(client.received).toContainEqual({ type: "thread.branch", tabId: "t1", branch: "main" })
+    expect(client.tab("t1").queueHeld).toBe(true)
+    expect(client.tab("t1").queue).toEqual([{ id: "q-legacy-1", text: "Continue after upgrade" }])
+
+    // Activating t2 hydrates its migrated history and fork lineage.
+    client.send({ type: "tabs.save", tabs: [t1, t2], active: "t2" })
+    await client.waitFor(
+      () =>
+        client.received.some(
+          (m) => m.type === "session.history" && m.tabId === "t2" && m.forkedFrom === "agy-legacy-1",
+        ) && textMessages(client.tab("t2").items).length > 0,
+      5000,
+      "t2 hydrated with fork lineage",
+    )
+
+    // Reopening the closed tab restores its held queue from SQLite.
+    client.send({ type: "tab.reopen" })
+    const reopened = await client.waitFor(
+      () => client.received.find((m): m is Extract<CoreMessage, { type: "tab.reopened" }> => m.type === "tab.reopened"),
+      5000,
+      "tab.reopened",
+    )
+    client.send({ type: "tabs.save", tabs: [t1, t2, reopened.tab], active: "t1" })
+    await client.waitFor(
+      () => client.tab("tClosed").queue.length === 1 && client.tab("tClosed").queueHeld,
+      5000,
+      "closed tab queue restored",
+    )
+    expect(client.tab("tClosed").queue).toEqual([{ id: "q-closed-1", text: "Closed tab draft" }])
+
+    // Resuming t1's migrated held queue runs a live turn and persists it to SQLite.
+    client.send({ type: "queue.resume", tabId: "t1" })
+    await client.waitFor(
+      () => !client.tab("t1").busy && userMessages(client.tab("t1").items).some((m) => m.text.includes("Continue after upgrade")),
+      8000,
+      "migrated queue resumed and finished",
+    )
+    expect(client.tab("t1").queue).toEqual([])
+
+    // Second restart loads purely from slim window.json + comet.db without re-migrating.
+    await world.restart()
+    const client2 = await world.connect()
+    await client2.waitFor(
+      () =>
+        textMessages(client2.tab("t1").items).some((m) => m.text.includes("Legacy reply preserved")) &&
+        userMessages(client2.tab("t1").items).some((m) => m.text.includes("Continue after upgrade")),
+      8000,
+      "t1 preserves both legacy and post-upgrade turns across restart",
+    )
+    const diskAfterSecondRestart = JSON.parse(readFileSync(windowPath, "utf8")) as Record<string, unknown>
+    expect(diskAfterSecondRestart).not.toHaveProperty("threads")
+  }, 25_000)
 })
