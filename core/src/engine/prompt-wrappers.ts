@@ -1,6 +1,15 @@
 import type { ThreadItem } from "@comet/protocol"
 import { stripHandoffWrapper } from "./handoff"
-import { stripSkillWrapper } from "./skills/expand"
+
+// Comet once put a skill's instructions before a message that named it. Threads from then still hold them.
+const SKILL_OPEN = "<comet-skill>\n"
+const SKILL_CLOSE = "\n</comet-skill>\n\n"
+
+function stripSkillWrapper(text: string): string {
+  if (!text.startsWith(SKILL_OPEN)) return text
+  const end = text.indexOf(SKILL_CLOSE)
+  return end < 0 ? text : text.slice(end + SKILL_CLOSE.length)
+}
 
 export function stripPromptWrappers(text: string): string {
   let current = text

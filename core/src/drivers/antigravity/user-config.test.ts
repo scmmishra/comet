@@ -6,7 +6,7 @@ import { linkUserConfig } from "./user-config"
 
 const isLink = (path: string) => existsSync(path) && lstatSync(path).isSymbolicLink()
 
-test("links only global rules into Comet's Gemini folder and unlinks legacy MCP/skill symlinks", () => {
+test("links global rules and skills into Comet's Gemini folder, and unlinks the MCP config", () => {
   const root = tempFolder("antigravity-user-config")
   const user = join(root, "user")
   const home = join(root, "home")
@@ -18,14 +18,12 @@ test("links only global rules into Comet's Gemini folder and unlinks legacy MCP/
   mkdirSync(join(home, "config"), { recursive: true })
   mkdirSync(join(home, "antigravity-acp"), { recursive: true })
   symlinkSync(join(user, "config", "mcp_config.json"), join(home, "config", "mcp_config.json"))
-  symlinkSync(join(user, "config", "skills"), join(home, "config", "skills"))
-  symlinkSync(join(user, "antigravity-cli", "skills"), join(home, "antigravity-acp", "skills"))
 
   linkUserConfig(user, home)
   expect(readFileSync(join(home, "AGENTS.md"), "utf8")).toBe("rules")
   expect(isLink(join(home, "config", "mcp_config.json"))).toBe(false)
-  expect(isLink(join(home, "config", "skills"))).toBe(false)
-  expect(isLink(join(home, "antigravity-acp", "skills"))).toBe(false)
+  expect(isLink(join(home, "config", "skills"))).toBe(true)
+  expect(isLink(join(home, "antigravity-acp", "skills"))).toBe(true)
   expect(existsSync(join(home, "GEMINI.md"))).toBe(false)
 
   rmSync(join(user, "AGENTS.md"))

@@ -63,14 +63,15 @@ test("removes a skill from every agent, and updates one source or all", async ()
   ])
 })
 
-test("the manager says what a change did or why it failed, then lists the skills again", async () => {
+test("the manager says what a change did or why it failed, drops the agents' cached lists, then lists the skills again", async () => {
   const sent: CoreMessage[] = []
   let failing = false
   const cli: SkillsCli = async (args) => {
     if (failing) throw new Error("no network")
     return args[0] === "ls" ? "[]" : ""
   }
-  const manager = skillManager((message) => sent.push(message), cli)
+  let changes = 0
+  const manager = skillManager((message) => sent.push(message), () => changes++, cli)
 
   await manager.remove("animate")
   failing = true
@@ -82,4 +83,5 @@ test("the manager says what a change did or why it failed, then lists the skills
     { type: "error", message: "Comet could not install owner/repo", detail: "no network" },
     { type: "skills", skills: [], problem: "no network" },
   ])
+  expect(changes).toBe(2)
 })

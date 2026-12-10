@@ -201,7 +201,7 @@ test("asks Claude Code for output that follows a schema, and puts it on the turn
 })
 
 test("connects Claude Code to Comet's tools, with time for a handed-off task, before it reads the first message", async () => {
-  const autoApprovedTools = ["list_agents", "delegate", "show", "move_to_worktree", "open_file", "open_diff", "mcp_search", "mcp_describe", "load_skill"]
+  const autoApprovedTools = ["list_agents", "delegate", "show", "move_to_worktree", "open_file", "open_diff", "mcp_search", "mcp_describe"]
   const tools = { name: "comet", url: "http://127.0.0.1:4000/mcp", authorization: "Bearer t", timeoutMs: 3_900_000, autoApprovedTools, instructions: "Hand work to other agents." }
   const running = await started(setup(undefined, undefined, { tools }))
   expect(running.options.mcpServers).toEqual(mcpOptions({}).mcpServers)

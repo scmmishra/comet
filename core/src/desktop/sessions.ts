@@ -6,10 +6,7 @@ import type { LoopStore, MirroredThreadMeta } from "../engine/store"
 import type { Delegations, Handoffs } from "../delegate/delegations"
 import type { McpGateway } from "../engine/mcp/gateway"
 import { mcpGatewayTools } from "../engine/mcp/meta-tools"
-import { expandSkill } from "../engine/skills/expand"
 import { stripPromptWrappers, unwrapUserItem } from "../engine/prompt-wrappers"
-import type { SkillsRegistry } from "../engine/skills/registry"
-import { skillTools } from "../engine/skills/tool"
 import { errorMessage } from "../platform/errors"
 import type { Handlers, Send } from "../platform/handlers"
 import { checkImages } from "../platform/images"
@@ -84,7 +81,6 @@ export interface SessionHooks {
   readonly delegations: Pick<Delegations, "open">
   readonly tools: Pick<ToolSessions, "open">
   readonly mcpGateway?: McpGateway
-  readonly skills?: SkillsRegistry
   readonly stale: (project: string, part: ProjectPart) => void
   readonly turnEnded: (tabId: string, threadKey: string, outcome: TurnOutcome) => void
 }
@@ -173,22 +169,9 @@ export class Sessions {
       if (starting.newWorktree) this.requireWorktreeAhead(tabId)
       this.starting.set(tabId, starting)
       if (starting.newWorktree) await this.moveIntoWorktree(tabId, starting, current)
-      const checkpoint = current() ? this.turns.begin(tabId) : undefined
-      const skills = this.hooks.skills
-      const isSlash = starting.text.trimStart().startsWith("/")
-      const warmSkills = () => (skills ? skills.catalog(this.store.projectOf(tabId)) : undefined)
-      const warmup = current() && skills && (isSlash || !this.sessions.has(tabId)) ? warmSkills() : undefined
-      await Promise.all([checkpoint, warmup])
-      let withSkill = starting.text
-      if (isSlash && current() && skills) {
-        withSkill = await expandSkill(skills, this.store.projectOf(tabId), starting.text)
-      }
-      const sending = current() ? await this.withContext(tabId, withSkill) : withSkill
+      if (current()) await this.turns.begin(tabId)
+      const sending = current() ? await this.withContext(tabId, starting.text) : starting.text
       if (!current()) throw new ThreadGone()
-      if (!this.sessions.has(tabId) && !warmup && skills) {
-        await warmSkills()
-        if (!current()) throw new ThreadGone()
-      }
       const { id, text, images = [] } = starting
       if (id && !this.queue.has(tabId, id)) {
         this.starting.delete(tabId)
@@ -277,9 +260,7 @@ export class Sessions {
     const running = this.sessions.get(tabId)?.session
     if (!running?.busy) return this.start(tabId, queued).catch((error) => Promise.reject(error instanceof Unsent ? error.cause : error))
     if (!this.steers(tabId, running)) return
-    const text = this.hooks.skills ? await expandSkill(this.hooks.skills, this.store.projectOf(tabId), queued.text) : queued.text
-    if (this.sessions.get(tabId)?.session !== running || !running.busy || !this.steers(tabId, running)) return
-    running.steer!(text, queued.images)
+    running.steer!(queued.text, queued.images)
     this.queue.remove(tabId, id)
   }
 
@@ -650,7 +631,6 @@ export class Sessions {
     }
     return [
       ...(this.hooks.mcpGateway ? [mcpGatewayTools(this.hooks.mcpGateway, tab.project)] : []),
-      ...(this.hooks.skills ? [skillTools(this.hooks.skills, tab.project, this.hooks.skills.cachedCatalog(tab.project))] : []),
       ...(movable(agent, key) ? [moveTools((dir) => this.askMove(tab.id, live(), dir))] : []),
       ...(agent.drawsVisuals ? [SHOW_TOOLS] : []),
       viewPaneTools({

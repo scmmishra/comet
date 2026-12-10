@@ -4,7 +4,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { spawn } from "../../platform/environment"
 import { textEnd } from "../../platform/text"
-import { parseSkillFile } from "./frontmatter"
+import { skillDescription } from "./frontmatter"
 
 // Pinned, because Comet reads the JSON that `skills ls` prints.
 const SKILLS_CLI = "skills@1.10.1"
@@ -63,7 +63,7 @@ export function splitSkill(source: string): { readonly from: string; readonly sk
 
 async function description(dir: string): Promise<string> {
   try {
-    return parseSkillFile(await readFile(join(dir, "SKILL.md"), "utf8"), "").description
+    return skillDescription(await readFile(join(dir, "SKILL.md"), "utf8"))
   } catch {
     return ""
   }

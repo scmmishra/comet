@@ -10,6 +10,7 @@ import { AfterPrompt, isOutput, opensTurn, type BackgroundWork } from "./after-p
 import { childrenAtWork, readChildren, readChildTranscript, startsChildren, type ChildSnapshot, type ChildTranscriptState } from "./children"
 import { choices, currentName, modelOption, thoughtOption } from "./config-options"
 import { AcpConnection, StartTimeout, type ConnectOptions, type SessionParams } from "./connection"
+import type { CommandCache } from "./commands"
 import type { ModelCache } from "./models"
 import { modeId, resolvedMode, type ResolvedMode } from "./modes"
 import { antigravityTools, isCometTool } from "./normalize"
@@ -19,6 +20,7 @@ import { promptContent } from "./prompt"
 import { watchCompaction, watchPrompt, watchReply, type CompactionCheck, type PromptCheck, type PromptFailure } from "./prompt-outcome"
 import {
   AUTH_REQUIRED,
+  type AvailableCommand,
   type ConfigOption,
   type ElicitationRequest,
   type ElicitationResponse,
@@ -60,6 +62,7 @@ export interface AntigravityHooks {
   signedOut(): string
   learn(options: readonly ConfigOption[], opened: boolean): void
   learnModes?(modes: readonly string[]): void
+  learnCommands?(dir: string, commands: readonly AvailableCommand[]): void
   readonly readChildren?: (sessionId: string) => readonly ChildSnapshot[] | undefined
   readonly readChildTranscript?: (childId: string, state: ChildTranscriptState) => { readonly items: readonly ThreadItem[]; readonly model?: string }
   readonly childPollMs?: number
@@ -87,7 +90,7 @@ function appendsSystemPrompt(agent: InitializeResult): boolean {
   return own?.systemPrompt?.append === true
 }
 
-export function antigravityHooks(host: DriverHost, models: ModelCache): AntigravityHooks {
+export function antigravityHooks(host: DriverHost, models: ModelCache, commands?: CommandCache): AntigravityHooks {
   return {
     launch: (dir) => launchAntigravity(dir),
     connect: { clientInfo: { name: "comet", version: host.coreVersion }, authMethod: PERSONAL_GOOGLE_AUTH },
@@ -110,6 +113,7 @@ export function antigravityHooks(host: DriverHost, models: ModelCache): Antigrav
     },
     learn: (options, opened) => host.publish({ models: models.learn(options, opened) }),
     learnModes: (modes) => host.publish({ models: models.learnModes(modes) }),
+    learnCommands: (dir, available) => commands?.learn(dir, available),
     readChildren,
     readChildTranscript,
   }
@@ -550,6 +554,7 @@ export class AntigravitySession implements DriverSession {
     if (update.sessionUpdate === "current_mode_update") return this.modeChanged(update.currentModeId)
     if (update.sessionUpdate === "available_commands_update") {
       this.commands = new Set(update.availableCommands.map((command) => command.name.trim().toLowerCase()))
+      this.hooks.learnCommands?.(this.dir, update.availableCommands)
       if (this.live && this.turn?.compacts && this.turn.prompting && !this.turn.compactionId && !this.turn.acpCompaction && this.commands.has("compact")) {
         this.beginCompaction(this.turn)
       }

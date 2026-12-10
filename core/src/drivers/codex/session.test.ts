@@ -128,6 +128,25 @@ test("runs a whole turn: the thread, the message with its settings, and every it
   expect(s.codex.sent("thread/backgroundTerminals/list")).toEqual([])
 })
 
+test("puts a skill item before a message that starts with one of Codex's skills, and none before other text", async () => {
+  const s = setup()
+  const review = { name: "review", description: "Reviews.", scope: "user", enabled: true, pluginId: null, path: "/skills/review/SKILL.md" }
+  s.codex.answer("skills/list", { data: [{ cwd: DIR, skills: [review], errors: [] }] })
+  s.session.send("/review the login form")
+  await until(() => s.codex.sent("turn/start").length > 0)
+  expect(s.codex.sent("skills/list")).toEqual([{ cwds: [DIR] }])
+  expect((s.codex.sent("turn/start")[0] as { input: unknown }).input).toEqual([
+    { type: "skill", name: "review", path: "/skills/review/SKILL.md" },
+    { type: "text", text: "/review the login form", text_elements: [] },
+  ])
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
+  await until(() => !s.session.busy)
+
+  s.session.send("/unknown thing")
+  await until(() => s.codex.sent("turn/start").length > 1)
+  expect((s.codex.sent("turn/start")[1] as { input: unknown }).input).toEqual([{ type: "text", text: "/unknown thing", text_elements: [] }])
+})
+
 test("gives a thread without Comet's tools the same config, and a resume too", async () => {
   for (const resume of [undefined, THREAD]) {
     const s = setup({ resume })
@@ -795,7 +814,7 @@ test("a request Codex settles itself leaves the thread, and Codex gets no second
 })
 
 test("approves a call of Comet's own tools itself, and asks the user about another MCP server's", async () => {
-  const tools = { name: "comet", url: "http://127.0.0.1:4000/mcp", authorization: "Bearer t", timeoutMs: 60_000, autoApprovedTools: ["list_agents", "delegate", "show", "move_to_worktree", "open_file", "open_diff", "mcp_search", "mcp_describe", "load_skill"], instructions: "" }
+  const tools = { name: "comet", url: "http://127.0.0.1:4000/mcp", authorization: "Bearer t", timeoutMs: 60_000, autoApprovedTools: ["list_agents", "delegate", "show", "move_to_worktree", "open_file", "open_diff", "mcp_search", "mcp_describe"], instructions: "" }
   const s = setup({ tools })
   await started(s)
   const form = { type: "object", properties: { remember: { type: "boolean", default: false } } }

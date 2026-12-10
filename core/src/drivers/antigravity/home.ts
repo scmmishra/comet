@@ -39,6 +39,8 @@ export const brainFolder = (sessionId: string) => join(geminiHome(), APP_DATA, "
 
 export const modelsPath = () => join(antigravityHome(), "models.json")
 
+export const commandsPath = () => join(antigravityHome(), "commands.json")
+
 export const signInFolder = () => join(antigravityHome(), "sign-in")
 
 // The old ACP server unpacked about 1 GB here per start and a crash left it behind.

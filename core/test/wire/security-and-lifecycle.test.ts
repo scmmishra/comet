@@ -322,50 +322,6 @@ describe("Wire Protocol v2 black-box security and lifecycle suite", () => {
     }, 8000, "mcp_call elicitation answer without persist")
   }, 20_000)
 
-  test("unwraps returned /skill steers into the queue and re-expands $& and $' cleanly on resend", async () => {
-    world = await startWireWorld()
-    mkdirSync(join(world.repoDir, ".comet", "skills", "echo"), { recursive: true })
-    writeFileSync(
-      join(world.repoDir, ".comet", "skills", "echo", "SKILL.md"),
-      "---\nname: echo\ndescription: Echo args\n---\nBODY:$ARGUMENTS:END",
-    )
-
-    const client = await world.connect()
-    await client.waitFor(() => client.settings !== undefined, 5000, "settings handshake")
-    client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir })], active: "t1" })
-
-    client.send({ type: "session.send", tabId: "t1", text: "[hold-steer]" })
-    await client.waitFor(() => {
-      const view = client.tab("t1")
-      return view.busy && textMessages(view.items).some((m) => m.text.includes("Working..."))
-    }, 8000, "hold-steer turn streaming")
-
-    const rawSkill = "/echo keep $& and $'"
-    client.send({ type: "session.send", tabId: "t1", text: rawSkill })
-    await client.waitFor(() => client.tab("t1").queue.length === 1, 5000, "queued /echo message")
-    const queuedId = client.tab("t1").queue[0]!.id
-    client.send({ type: "queue.send", tabId: "t1", id: queuedId })
-    await client.waitFor(() => client.tab("t1").queue.length === 0, 5000, "queued steer sent")
-
-    // Interrupt the held turn without the fake accepting the steer -> steer returns via onUnsent.
-    await Bun.sleep(40)
-    client.send({ type: "session.interrupt", tabId: "t1" })
-    await client.waitFor(() => {
-      const view = client.tab("t1")
-      return !view.busy && view.queue.length === 1 && view.queueHeld
-    }, 8000, "unaccepted /skill steer returned and held in queue")
-
-    expect(client.tab("t1").queueHeld).toBe(true)
-    expect(client.tab("t1").queue[0]!.text).toBe(rawSkill)
-    expect(client.tab("t1").queue[0]!.text).not.toContain("<comet-skill>")
-
-    client.send({ type: "queue.resume", tabId: "t1" })
-    await client.waitFor(() => {
-      const view = client.tab("t1")
-      return !view.busy && textMessages(view.items).some((m) => m.done && m.text.includes("BODY:keep $& and $':END"))
-    }, 8000, "re-expanded skill turn reply")
-  }, 20_000)
-
   test("persists pre-restore backup ref across thread.rewind(restoreFiles) and core restart", async () => {
     world = await startWireWorld({ "README.md": "# Comet\n", "notes.txt": "original\n" })
     const client = await world.connect()

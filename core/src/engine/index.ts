@@ -7,8 +7,6 @@ import { ToolRegistry } from "./mcp/registry"
 import { ToolSessions } from "./mcp/sessions"
 import type { CometTool } from "./mcp/tool"
 import { Agents, type AgentSettings } from "./registry"
-import { SkillsRegistry } from "./skills/registry"
-import { LOAD_SKILL } from "./skills/tool"
 import { LoopStore, loopDbPath } from "./store"
 
 export const ENGINE_TOOLS: readonly CometTool[] = [
@@ -16,7 +14,6 @@ export const ENGINE_TOOLS: readonly CometTool[] = [
   MCP_DESCRIBE,
   MCP_CALL,
   MCP_READ_RESOURCE,
-  LOAD_SKILL,
   MOVE_TO_WORKTREE,
 ]
 
@@ -30,7 +27,6 @@ export class Engine {
   readonly store: LoopStore
   readonly agents: Agents
   readonly mcp: McpGateway
-  readonly skills: SkillsRegistry
   readonly toolRegistry: ToolRegistry
   readonly tools: ToolSessions
   private toolsUrl = ""
@@ -53,7 +49,6 @@ export class Engine {
     this.toolRegistry = new ToolRegistry([...ENGINE_TOOLS, ...(options.tools ?? [])])
     this.agents = new Agents(broadcast, settings, options.makers, { store: this.store, presenter: this.toolRegistry })
     this.mcp = new McpGateway({ autoImport: !process.env.COMET_HOME })
-    this.skills = new SkillsRegistry({ discoverLegacy: !process.env.COMET_HOME })
     this.tools = new ToolSessions(() => this.toolsUrl, this.toolRegistry)
   }
 
@@ -74,7 +69,6 @@ export class Engine {
     }
     this.agents.close()
     this.mcp.close()
-    this.skills.close()
     this.store.close()
   }
 }

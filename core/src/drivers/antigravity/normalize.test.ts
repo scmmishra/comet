@@ -42,11 +42,10 @@ test("names agy's update_steps call as Claude's plan updates are named, through 
 })
 
 test("auto-approves only built-in/read-only Comet tools by title, never mcp_call or shell commands", () => {
-  const autoApproved = new Set(["list_agents", "delegate", "show", "move_to_worktree", "open_file", "open_diff", "mcp_search", "mcp_describe", "load_skill"])
+  const autoApproved = new Set(["list_agents", "delegate", "show", "move_to_worktree", "open_file", "open_diff", "mcp_search", "mcp_describe"])
   expect(isCometTool({ toolCallId: "c1", title: "Run mcp_comet_delegate ", kind: "other", rawInput: { agent: "codex" } }, "comet", autoApproved)).toBe(true)
   expect(isCometTool({ toolCallId: "c2", title: "Run mcp_comet_show?" }, "comet", autoApproved)).toBe(true)
   expect(isCometTool({ toolCallId: "c2b", title: "Run mcp_comet_mcp_search" }, "comet", autoApproved)).toBe(true)
-  expect(isCometTool({ toolCallId: "c2c", title: "Run mcp_comet_load_skill" }, "comet", autoApproved)).toBe(true)
   const refused = [
     { toolCallId: "c2d", title: "Run mcp_comet_mcp_call", kind: "other" as const },
     { toolCallId: "c2e", title: "Run mcp_comet_mcp_read_resource", kind: "other" as const },

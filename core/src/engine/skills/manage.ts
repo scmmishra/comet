@@ -5,7 +5,7 @@ import { addSkills, listSkills, removeSkill, updateSkills, type SkillsCli } from
 type Send = (message: CoreMessage) => void
 
 // One change runs at a time, since each one rewrites the same skill folders and lock file.
-export function skillManager(broadcast: Send, cli?: SkillsCli) {
+export function skillManager(broadcast: Send, changed: () => void = () => undefined, cli?: SkillsCli) {
   let queue = Promise.resolve()
   const listing = async (): Promise<CoreMessage> => {
     try {
@@ -21,6 +21,7 @@ export function skillManager(broadcast: Send, cli?: SkillsCli) {
       } catch (error) {
         broadcast({ type: "error", message: failure, detail: errorMessage(error) })
       }
+      changed()
       broadcast(await listing())
     })
     return queue

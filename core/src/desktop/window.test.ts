@@ -13,7 +13,6 @@ import { Agents } from "../engine/registry"
 import { LoopStore, loopDbPath } from "../engine/store"
 import { Delegations } from "../delegate/delegations"
 import { McpGateway } from "../engine/mcp/gateway"
-import { SkillsRegistry } from "../engine/skills/registry"
 import { ToolSessions } from "../engine/mcp/sessions"
 import { dispatch } from "../platform/handlers"
 import { openDesktop, type Desktop } from "."
@@ -2960,10 +2959,8 @@ test("the turn after a rewind lists only its own changes, though Git could not r
   expect(await turnAfterRewind(true)).toEqual({ turn: ["b.txt"], errors: ["index.lock exists"] })
 })
 
-test("injects gateway and skill tools, expands /skill prompts with handoffs, and mirrors clean user items", async () => {
+test("injects the gateway tools, sends a /skill message as typed for the agent to run, and mirrors clean user items", async () => {
   const project = tempFolder("skill-window")
-  mkdirSync(join(project, ".comet", "skills", "review"), { recursive: true })
-  writeFileSync(join(project, ".comet", "skills", "review", "SKILL.md"), "---\nname: review\ndescription: Review code\n---\nInspect $ARGUMENTS closely.")
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a", project)], threads: {}, recent: [] }))
 
   const sent: CoreMessage[] = []
@@ -2972,7 +2969,6 @@ test("injects gateway and skill tools, expands /skill prompts with handoffs, and
   const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make, codex: codex.make }, { store: openDb() })
   const sessions = new ToolSessions(() => "http://127.0.0.1:0/mcp")
   const mcpGateway = new McpGateway({ autoImport: false })
-  const skills = new SkillsRegistry({ discoverLegacy: false })
   try {
     const window = trackWindow({
       broadcast: (message) => sent.push(message),
@@ -2980,7 +2976,6 @@ test("injects gateway and skill tools, expands /skill prompts with handoffs, and
       delegations: new Delegations(agents),
       tools: sessions,
       mcpGateway,
-      skills,
       tabClosed: () => {},
       worktreeGoing: () => {},
       tabsChanged: () => {},
@@ -2992,34 +2987,20 @@ test("injects gateway and skill tools, expands /skill prompts with handoffs, and
     await send(window, "a", "/review core/src/main.ts")
     const sessionTools = claude.sessions[0]!.options.tools!
     const names = sessions.toolsFor(sessionTools.authorization)!.tools.map((tool) => tool.name)
-    expect(names).toEqual(expect.arrayContaining(["mcp_search", "mcp_describe", "mcp_call", "mcp_read_resource", "load_skill"]))
-    expect(sessionTools.instructions).toContain("<available_skills>")
-    expect(sessionTools.instructions).toContain("- review: Review code")
-    expect(claude.calls[0]).toContain("<comet-skill>\nSkill: review\n")
-    expect(claude.calls[0]).toContain("Inspect core/src/main.ts closely.")
-    expect(claude.calls[0]?.endsWith("\n</comet-skill>\n\n/review core/src/main.ts")).toBe(true)
-
-    const emittedUser = sent.flatMap((m) => (m.type === "session.event" && m.event.kind === "item" && m.event.item.type === "user" ? [m.event.item.text] : []))
-    expect(emittedUser.at(-1)).toBe("/review core/src/main.ts")
+    expect(names).toEqual(expect.arrayContaining(["mcp_search", "mcp_describe", "mcp_call", "mcp_read_resource"]))
+    expect(names).not.toContain("load_skill")
+    expect(claude.calls[0]).toBe("send /review core/src/main.ts")
     claude.sessions[0]!.finish()
     await settled(window, "a")
-
-    await send(window, "a", "/compact")
-    claude.sessions[0]!.finish()
-    await settled(window, "a")
-    await send(window, "a", "/unknown arg")
-    claude.sessions[0]!.finish()
-    await settled(window, "a")
-    expect(claude.calls.slice(1, 3)).toEqual(["send /compact", "send /unknown arg"])
 
     await saveTabs(window, [{ ...tab("a", project), agent: "codex" }], "a")
     await send(window, "a", "/review second.ts")
     const rawToCodex = codex.calls[0]!.slice("send ".length)
-    expect(rawToCodex).toContain("<comet-handoff>")
-    expect(rawToCodex).toContain("<comet-skill>")
+    expect(rawToCodex).toBe("/review second.ts")
     const codexEmitted = sent.flatMap((m) => (m.type === "session.event" && m.event.kind === "item" && m.event.item.type === "user" ? [m.event.item.text] : [])).at(-1)
     expect(codexEmitted).toBe("/review second.ts")
-    codex.history = [{ type: "user", id: "u-hand", text: rawToCodex }]
+    // A thread from when Comet put a skill's instructions before the message still shows the message alone.
+    codex.history = [{ type: "user", id: "u-hand", text: `<comet-skill>\nSkill: review\n\nInspect it.\n</comet-skill>\n\n${rawToCodex}` }]
     codex.sessions[0]!.finish()
     await settled(window, "a")
     const historyMsgs = await shown(window, "a")
@@ -3027,65 +3008,6 @@ test("injects gateway and skill tools, expands /skill prompts with handoffs, and
     expect(historyItems.filter((item) => item.type === "user").at(-1)).toEqual({ type: "user", id: "u1", text: "/review second.ts" })
   } finally {
     mcpGateway.close()
-    skills.close()
-  }
-})
-
-test("strips expanded /skill wrappers when unread steers return to the queue and re-expands cleanly on resend", async () => {
-  const project = tempFolder("skill-unsent-steer")
-  mkdirSync(join(project, ".comet", "skills", "review"), { recursive: true })
-  writeFileSync(join(project, ".comet", "skills", "review", "SKILL.md"), "---\nname: review\ndescription: Review code\n---\nInspect $ARGUMENTS closely.")
-  writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [codexTab("a", project)], threads: {}, recent: [] }))
-
-  const sent: CoreMessage[] = []
-  const codex = fakeAgent("codex", ["steer"])
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { codex: codex.make }, { store: openDb() })
-  const skills = new SkillsRegistry({ discoverLegacy: false })
-  try {
-    const window = trackWindow({
-      broadcast: (message) => sent.push(message),
-      agents,
-      delegations: new Delegations(agents),
-      tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"),
-      skills,
-      tabClosed: () => {},
-      worktreeGoing: () => {},
-      tabsChanged: () => {},
-      stale: () => {},
-      turnEnded: () => {},
-      threadShown: () => {},
-    })
-
-    await send(window, "a", "Start turn")
-    await until(() => codex.calls.includes("send Start turn"))
-    const rawSteerArgs = "check $& and $'"
-    await send(window, "a", `/review ${rawSteerArgs}`)
-    const queuedId = tabQueue(window, "a").messages[0]!.id
-    await ask(window, { type: "queue.send", tabId: "a", id: queuedId })
-    await until(() => codex.calls.some((call) => call.startsWith("steer ")))
-    const steeredWire = codex.calls.find((call) => call.startsWith("steer "))!.slice("steer ".length)
-    expect(steeredWire).toContain("<comet-skill>")
-
-    const session = codex.sessions[0]!
-    session.options.onUnsent!([{ id: "steer-1", text: steeredWire }])
-    session.finish()
-    await settled(window, "a")
-
-    const returnedText = `/review ${rawSteerArgs}`
-    expect(tabQueue(window, "a").messages).toEqual([{ id: "steer-1", text: returnedText }])
-    expect(sent.findLast((message) => message.type === "queue")).toMatchObject({
-      type: "queue",
-      tabId: "a",
-      messages: [{ id: "steer-1", text: returnedText }],
-    })
-
-    await until(() => codex.calls.filter((call) => call.startsWith("send ")).length === 2)
-    const resentWire = codex.calls.findLast((call) => call.startsWith("send "))!.slice("send ".length)
-    expect(resentWire).toContain(`<comet-skill>\nSkill: review\n`)
-    expect(resentWire).toContain(`Inspect ${rawSteerArgs} closely.`)
-    expect(resentWire.endsWith(`\n</comet-skill>\n\n${returnedText}`)).toBe(true)
-  } finally {
-    skills.close()
   }
 })
 

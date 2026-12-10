@@ -345,12 +345,8 @@ test("removing a worktree stops the commands that run in it, and no others", asy
   }
 })
 
-test("serves unified MCP gateway (including antigravity) and unified SKILL.md skills over WebSocket", async () => {
+test("serves the unified MCP gateway, including to Antigravity, over WebSocket", async () => {
   const project = tempFolder("ws-ext")
-  mkdirSync(join(project, ".comet", "skills", "deploy"), { recursive: true })
-  writeFileSync(join(project, ".comet", "skills", "deploy", "SKILL.md"), "---\nname: deploy\ndescription: Deploy service\n---\nDeploy now.")
-  mkdirSync(join(process.env.COMET_HOME!, "skills", "notes"), { recursive: true })
-  writeFileSync(join(process.env.COMET_HOME!, "skills", "notes", "SKILL.md"), "---\nname: notes\ndescription: Write notes\n---\nNote body.")
 
   const upstream = Bun.serve({
     hostname: "127.0.0.1",
@@ -388,13 +384,6 @@ test("serves unified MCP gateway (including antigravity) and unified SKILL.md sk
     while (reenabled.servers?.[0]?.status === "pending") reenabled = await client.next("mcp")
     expect(reenabled.servers).toMatchObject([{ name: "docs", status: "connected", tools: 2 }])
 
-    client.send({ type: "project.get", project, part: "skills" })
-    const skillsMsg = await client.next("project")
-    expect(skillsMsg.part).toBe("skills")
-    const value = skillsMsg.value as Record<string, { name: string }[]>
-    expect(value.claude?.map((s) => s.name)).toEqual(["compact", "rename", "deploy", "notes"])
-    expect(value.codex?.map((s) => s.name)).toEqual(["compact", "deploy", "notes"])
-    expect(value.antigravity?.map((s) => s.name)).toEqual(["compact", "deploy", "notes"])
     client.close()
   } finally {
     upstream.stop(true)

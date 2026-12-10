@@ -1,38 +1,14 @@
 import { expect, test } from "bun:test"
-import { parseSkillFile } from "./frontmatter"
+import { skillDescription } from "./frontmatter"
 
-test("parses frontmatter quotes, block scalars, unquoted hints, and fallback names", () => {
-  expect(
-    parseSkillFile(
-      [
-        "---",
-        'name: "deploy-app"',
-        "argument-hint: [env|prod]",
-        "description: >",
-        "  Deploy the app",
-        "  to the cloud.",
-        "---",
-        "# Steps",
-        "Run deploy.",
-      ].join("\n"),
-      "ignored",
-    ),
-  ).toEqual({
-    name: "deploy-app",
-    description: "Deploy the app to the cloud.",
-    argumentHint: "[env|prod]",
-    body: "# Steps\nRun deploy.",
-  })
+test("reads a skill's description from quoted, folded and literal frontmatter", () => {
+  expect(skillDescription('---\nname: "deploy-app"\nargument-hint: [env|prod]\ndescription: >\n  Deploy the app\n  to the cloud.\n---\n# Steps')).toBe("Deploy the app to the cloud.")
+  expect(skillDescription("\uFEFF---\ndescription: |\n  Line 1\n  Line 2\n---\nBody")).toBe("Line 1\nLine 2")
+  expect(skillDescription("---\ndescription: 'It''s quoted'\n---\n")).toBe("It's quoted")
+})
 
-  expect(parseSkillFile("---\ndescription: |\n  Line 1\n  Line 2\n---\nBody here", "folder-fallback")).toEqual({
-    name: "folder-fallback",
-    description: "Line 1\nLine 2",
-    body: "Body here",
-  })
-
-  expect(parseSkillFile("Plain instructions only", "plain-skill")).toEqual({
-    name: "plain-skill",
-    description: "",
-    body: "Plain instructions only",
-  })
+test("gives no description for a file without closed frontmatter", () => {
+  expect(skillDescription("Plain instructions only")).toBe("")
+  expect(skillDescription("---\ndescription: never closed")).toBe("")
+  expect(skillDescription("---\nname: x\n---\nBody")).toBe("")
 })

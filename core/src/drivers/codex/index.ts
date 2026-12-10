@@ -1,4 +1,4 @@
-import type { AgentVersion } from "@comet/protocol"
+import type { AgentVersion, Skill } from "@comet/protocol"
 import { spawn } from "../../platform/environment"
 import type { Driver, DriverHost, Emit, DriverSessionConfig } from "../../engine/driver"
 import { codexAccount, signInWithChatGpt } from "./account"
@@ -7,6 +7,7 @@ import { ModelCatalog, modelOptions } from "./models"
 import type { AccountRead, CodexConfigRead, CodexModel } from "./protocol"
 import { AppServer, launchCodex, type Launch } from "./server"
 import { CodexSession } from "./session"
+import { readSkills } from "./skills"
 import { codexThreads } from "./threads"
 import { Usage } from "./usage"
 import { checkForUpdate } from "./version"
@@ -14,6 +15,8 @@ import { checkForUpdate } from "./version"
 const SIGN_IN = "Sign in with your ChatGPT account to use its models."
 
 const CATALOG_REFRESH_MS = 3000
+// Codex lists only its skills. Comet runs /compact itself, with `thread/compact/start`.
+const COMPACT: Skill = { name: "compact", description: "Compact the conversation context", builtin: true, ownProject: false, group: "Codex" }
 
 export interface CodexOptions {
   readonly checkForUpdate?: (installed: string) => Promise<AgentVersion>
@@ -41,12 +44,13 @@ export function codexAgent(host: DriverHost, launch: Launch = launchCodex, optio
     id: "codex",
     name: "Codex",
     features: ["steer", "rewind", "live-rewind", "restore-files", "fork", "rename", "delete", "mcp", "slash-commands", "structured-output", "sign-in", "stop-subagents"],
-    builtinCommands: [
-      { name: "compact", description: "Compact the conversation context", builtin: true, ownProject: false, group: "Codex" },
-    ],
     movesThreads: true,
     drawsVisuals: true,
     threads: codexThreads(server, host.presenter),
+    async commands(dir) {
+      const skills = await readSkills(server, dir)
+      return skills && [COMPACT, ...skills]
+    },
 
     async inspect() {
       let installed: string | undefined

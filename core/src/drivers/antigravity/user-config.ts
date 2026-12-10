@@ -3,18 +3,16 @@ import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { APP_DATA, geminiHome } from "./home"
 
-// Only global rules are shared: linking skills or MCP configs would leak them past Comet's gateway.
+// MCP configs stay unlinked, so agy reaches MCP servers only through Comet's gateway. agy loads skills itself.
 const LINKS: readonly (readonly [link: string, target: string])[] = [
   ["AGENTS.md", "AGENTS.md"],
   ["GEMINI.md", "GEMINI.md"],
-]
-
-const REMOVED_LINKS: readonly (readonly [link: string, target: string])[] = [
   ["config/skills.json", "config/skills.json"],
-  ["config/mcp_config.json", "config/mcp_config.json"],
   ["config/skills", "config/skills"],
   [`${APP_DATA}/skills`, "antigravity-cli/skills"],
 ]
+
+const REMOVED_LINKS: readonly (readonly [link: string, target: string])[] = [["config/mcp_config.json", "config/mcp_config.json"]]
 
 export function linkUserConfig(userGemini = join(homedir(), ".gemini"), home = geminiHome()) {
   for (const [link, target] of LINKS) {

@@ -7,10 +7,11 @@ import { SteerBuffer } from "../../engine/steers"
 import { Stop } from "../../engine/stopping"
 import { conversationLost, errorItem, forcedStop, userItem } from "../../engine/turn-items"
 import { turnError, turnResult } from "./history"
-import { userInput } from "./input"
+import { leadingCommand, skillInput, userInput } from "./input"
 import { changedPaths, mayStayOpen, planStep, threadItems, unfinishedItems } from "./items"
 import { modelName, turnModel, type ModelCatalog } from "./models"
 import { acceptsPrompts, runPolicy, threadPolicy } from "./permissions"
+import { listSkills } from "./skills"
 import type { BackgroundTerminals, CodexConfig, CodexConfigRead, CodexItem, CodexModel, AutoReview, CodexTurn, HookCompleted, HookEntry, McpStartup, PlanUpdate, ReasoningSummary, ThreadStatus, TokenUsage, TokenUsageBucket, TurnError } from "./protocol"
 import { asksApproval, readRequest, type CodexRequest } from "./requests"
 import { INVALID_REQUEST, type AppServer, type ThreadOwner, type ThreadParams } from "./server"
@@ -335,18 +336,24 @@ export class CodexSession implements DriverSession, ThreadOwner {
   private run(message: string, text: string, images: readonly ImageAttachment[]) {
     const turn = (this.turn = new Turn(message, text, images))
     this.emit({ kind: "status", busy: true })
-    this.begin(turn, userInput(text, images), message)
+    this.begin(turn, this.inputFor(text, images), message)
     return turn
   }
 
-  private begin(turn: Turn, input: readonly object[], message?: string) {
+  private async inputFor(text: string, images: readonly ImageAttachment[]): Promise<object[]> {
+    const name = leadingCommand(text)
+    const skill = name ? (await listSkills(this.server, this.dir).catch(() => [])).find((found) => found.name === name) : undefined
+    return [...(skill ? [skillInput(skill)] : []), ...userInput(text, images)]
+  }
+
+  private begin(turn: Turn, input: readonly object[] | Promise<readonly object[]>, message?: string) {
     void this.startTurn(turn, input, message).catch((error) => {
       if (this.closed) this.leave(turn)
       else if (this.turn === turn) this.fail(error)
     })
   }
 
-  private async startTurn(turn: Turn, input: readonly object[], message: string | undefined) {
+  private async startTurn(turn: Turn, input: readonly object[] | Promise<readonly object[]>, message: string | undefined) {
     const reading = this.readConfig()
     this.models = await this.catalog.get()
     const config = await reading
@@ -357,10 +364,12 @@ export class CodexSession implements DriverSession, ThreadOwner {
     const chosen = turnModel(this.models, this.settings, config)
     turn.model = chosen.model ?? this.threadModel
     if (turn.compacts) return void (await this.server.request("thread/compact/start", { threadId }))
+    const sent = await input
+    if (this.closed) return this.leave(turn)
     const { turn: started } = await this.server.request<{ turn: CodexTurn }>("turn/start", {
       threadId,
       ...(message ? { clientUserMessageId: message } : {}),
-      input,
+      input: sent,
       summary,
       ...runPolicy(this.settings.permissionMode),
       ...chosen,
@@ -386,7 +395,7 @@ export class CodexSession implements DriverSession, ThreadOwner {
     if (this.turn === turn && this.stop.pending) return this.keepWaiting(item)
     try {
       if (turnId === undefined || !this.threadId) throw new Error("The turn ended before the message joined it.")
-      await this.server.request("turn/steer", { threadId: this.threadId, expectedTurnId: turnId, clientUserMessageId: id, input: userInput(item.text, item.images ?? []) })
+      await this.server.request("turn/steer", { threadId: this.threadId, expectedTurnId: turnId, clientUserMessageId: id, input: await this.inputFor(item.text, item.images ?? []) })
       if (!turn.reportsMessages) this.untaken.take(id, false)
       else this.untaken.markAccepted(id)
     } catch {

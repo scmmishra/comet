@@ -1,6 +1,7 @@
-import { AGENTS, type AgentId, type AgentInfo, type AgentPatch, type CoreMessage } from "@comet/protocol"
+import { AGENTS, type AgentId, type AgentInfo, type AgentPatch, type CoreMessage, type Skill } from "@comet/protocol"
 import { version as coreVersion } from "../../package.json"
 import { errorMessage } from "../platform/errors"
+import { CommandLists } from "./command-lists"
 import { NULL_PRESENTER, type Driver, type DriverHost, type DriverReading, type CometToolPresenter } from "./driver"
 import { SessionRunner } from "./session"
 import type { LoopStore } from "./store"
@@ -28,6 +29,7 @@ export class Agents {
   private readonly known: Map<AgentId, AgentInfo>
   private readonly running = new Map<AgentId, { readonly action: AgentAction; readonly abort: AbortController }>()
   private inspected = false
+  private readonly commandLists = new CommandLists()
 
   constructor(
     private readonly broadcast: Send,
@@ -82,6 +84,14 @@ export class Agents {
     if (this.inspected) return
     this.inspected = true
     for (const agent of this.agents.values()) void this.inspect(agent)
+  }
+
+  async commands(dir: string): Promise<Partial<Record<AgentId, Skill[] | null>>> {
+    return Object.fromEntries(await Promise.all(this.all().map(async (agent) => [agent.id, await this.commandLists.of(agent, dir)] as const)))
+  }
+
+  forgetCommands() {
+    this.commandLists.forget()
   }
 
   refreshUsage() {

@@ -170,14 +170,15 @@ test("skips refreshUsage after inspect finds missing or signed-out state and cle
   expect(codex.sent("account/read")).toHaveLength(sentBefore)
 })
 
-test("offers Codex capabilities cleanly without per-harness skill lists", () => {
-  const { agent: codexComet } = agent()
+test("offers Codex's capabilities, and lists /compact before the skills Codex finds in a folder", async () => {
+  const { codex, agent: codexComet } = agent()
   expect(codexComet).toMatchObject({
     features: ["steer", "rewind", "live-rewind", "restore-files", "fork", "rename", "delete", "mcp", "slash-commands", "structured-output", "sign-in", "stop-subagents"],
-    builtinCommands: [{ name: "compact" }],
     movesThreads: true,
     drawsVisuals: true,
   })
+  codex.answer("skills/list", { data: [{ cwd: "/code/web", skills: [{ name: "review", description: "Reviews.", scope: "user", enabled: true, pluginId: null, path: "/skills/review/SKILL.md" }], errors: [] }] })
+  expect((await codexComet.commands!("/code/web"))!.map((skill) => skill.name)).toEqual(["compact", "review"])
 })
 
 test("opens each session on the one app-server, and ends it when Comet closes", async () => {

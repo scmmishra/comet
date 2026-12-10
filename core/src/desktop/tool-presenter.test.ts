@@ -7,12 +7,11 @@ import { OPEN_DIFF, OPEN_FILE } from "./view-pane"
 
 const presenter = () => new ToolRegistry([...ENGINE_TOOLS, LIST_AGENTS, DELEGATE, SHOW, OPEN_FILE, OPEN_DIFF])
 
-test("marks the 9 safe Comet built-in tools auto-approved while gating external MCP execution", () => {
+test("marks the 8 safe Comet built-in tools auto-approved while gating external MCP execution", () => {
   const registry = presenter()
   expect(registry.autoApprovedNames()).toEqual([
     "mcp_search",
     "mcp_describe",
-    "load_skill",
     "move_to_worktree",
     "list_agents",
     "delegate",

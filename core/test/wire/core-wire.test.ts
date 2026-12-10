@@ -254,11 +254,8 @@ describe("Wire Protocol v2 black-box suite", () => {
     reconnected.assertConsistent("t1")
   }, 15_000)
 
-  test("Journey 7: handles cross-agent handoff, /mcp skill loading, and open_file over HTTP", async () => {
-    world = await startWireWorld({
-      "README.md": "# Hello\n",
-      ".comet/skills/demo-skill/SKILL.md": "---\nname: demo-skill\ndescription: Demo skill\n---\nDemo Skill Instructions\n",
-    })
+  test("Journey 7: handles cross-agent handoff, /mcp tool calls, and open_file over HTTP", async () => {
+    world = await startWireWorld({ "README.md": "# Hello\n" })
     const client = await world.connect()
     await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
 
@@ -270,20 +267,20 @@ describe("Wire Protocol v2 black-box suite", () => {
     }, 8000, "initial Antigravity turn")
 
     client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir, agent: "codex" })], active: "t1" })
-    client.send({ type: "session.send", tabId: "t1", text: '[call-mcp load_skill {"name":"demo-skill"}]' })
+    client.send({ type: "session.send", tabId: "t1", text: '[call-mcp list_agents {}]' })
 
     await client.waitFor(() => {
       const view = client.tab("t1")
-      return !view.busy && textMessages(view.items).some((t) => t.done && t.text.includes("Demo Skill Instructions"))
-    }, 8000, "handoff + load_skill MCP call")
+      return !view.busy && textMessages(view.items).some((t) => t.done && t.text.includes("HANDOFF:MCP:list_agents:"))
+    }, 8000, "handoff + list_agents MCP call")
 
     const view = client.tab("t1")
     const handoff = view.items.find((i): i is Extract<ThreadItem, { type: "handoff" }> => i.type === "handoff")
     expect(handoff).toBeDefined()
     expect(handoff?.from.agent).toBe("antigravity")
     expect(handoff?.to.agent).toBe("codex")
-    const mcpReply = textMessages(view.items).find((t) => t.text.includes("Demo Skill Instructions"))
-    expect(mcpReply?.text).toContain("HANDOFF:MCP:load_skill:")
+    const mcpReply = textMessages(view.items).find((t) => t.text.includes("HANDOFF:MCP:list_agents:"))
+    expect(mcpReply?.text).toContain('"agents"')
 
     client.send({ type: "session.send", tabId: "t1", text: '[call-mcp open_file {"path":"README.md","line":1}]' })
     const shown = await client.waitFor(() => client.fileShows[0], 8000, "open_file file.show")

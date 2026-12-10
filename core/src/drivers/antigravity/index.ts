@@ -2,9 +2,10 @@ import type { AgentVersion } from "@comet/protocol"
 import { mkdirSync } from "node:fs"
 import { spawn } from "../../platform/environment"
 import type { Driver, DriverHost } from "../../engine/driver"
+import { CommandCache } from "./commands"
 import { AntigravitySession, antigravityHooks } from "./session"
 import type { Process } from "../../platform/process"
-import { modelsPath, signInFolder } from "./home"
+import { commandsPath, modelsPath, signInFolder } from "./home"
 import { installRuntime } from "./install"
 import { hasSignIn } from "./keychain"
 import { ModelCache } from "./models"
@@ -21,7 +22,8 @@ interface AntigravityOptions {
 
 export function antigravityAgent(host: DriverHost, options: AntigravityOptions = {}): Driver {
   const models = new ModelCache(modelsPath)
-  const hooks = antigravityHooks(host, models)
+  const commands = new CommandCache(commandsPath)
+  const hooks = antigravityHooks(host, models, commands)
   const check = options.checkForUpdate ?? ((installed: string, updatable: boolean) => checkForUpdate(installed, updatable))
   const signedIn = options.hasSignIn ?? hasSignIn
   const usage = new Usage(host.publish)
@@ -30,9 +32,6 @@ export function antigravityAgent(host: DriverHost, options: AntigravityOptions =
     id: "antigravity",
     name: "Antigravity",
     features: ["steer", "rewind", "restore-files", "fork", "rename", "delete", "install", "sign-in", "mcp", "slash-commands"],
-    builtinCommands: [
-      { name: "compact", description: "Compact the conversation context", builtin: true, ownProject: false, group: "Antigravity" },
-    ],
     drawsVisuals: true,
     escapesMidPromptSlashCommands: true,
     threads: {
@@ -44,6 +43,7 @@ export function antigravityAgent(host: DriverHost, options: AntigravityOptions =
         await removeSessionFiles(threadId)
       },
     },
+    commands: async (dir) => commands.of(dir),
 
     async inspect() {
       const [, isSignedIn] = await Promise.all([askPathRuntime(), signedIn()])

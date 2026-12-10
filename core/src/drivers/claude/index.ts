@@ -4,6 +4,7 @@ import { claudeCodePath, NO_CLAUDE_CODE } from "./executable"
 import { claudeAccount, defaultEfforts, modelOptions } from "./models"
 import { probe } from "./probe"
 import { ClaudeSession } from "./session"
+import { readSkills } from "./skills"
 import { claudeThreads } from "./threads"
 import { Usage } from "./usage"
 import { claudeCodeVersion, updateClaudeCode } from "./version"
@@ -17,14 +18,11 @@ export function claudeAgent(host: DriverHost, options: { readonly probe?: typeof
     id: "claude",
     name: "Claude Code",
     features: ["steer", "rewind", "restore-files", "native-restore-files", "fork", "rename", "delete", "compact-idle", "mcp", "slash-commands", "structured-output", "background-wake", "stop-subagents"],
-    builtinCommands: [
-      { name: "compact", description: "Compact the conversation context", builtin: true, ownProject: false, group: "Claude Code" },
-      { name: "rename", description: "Rename this conversation", argumentHint: "<name>", builtin: true, ownProject: false, group: "Claude Code" },
-    ],
     movesThreads: true,
     listsRepoThreads: true,
     drawsVisuals: true,
     threads: claudeThreads(host.presenter),
+    commands: readSkills,
 
     async inspect() {
       if (!(await claudeCodePath().catch(() => undefined))) return host.publish({ state: "missing", problem: NO_CLAUDE_CODE })

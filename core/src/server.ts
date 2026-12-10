@@ -60,7 +60,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     { makers: MAKERS, legacyAntigravityDir: join(antigravityHome(), "threads") },
   )
   engine.registerTools(LIST_AGENTS, DELEGATE, SHOW, OPEN_FILE, OPEN_DIFF)
-  const { agents, mcp: mcpGateway, skills, tools, store: loopStore } = engine
+  const { agents, mcp: mcpGateway, tools, store: loopStore } = engine
   const delegations = new Delegations(agents)
   const commands = new CommandsByFolder((dir, list) => broadcast(project(dir, "commands", list)))
   let ui: ReturnType<typeof startPlugins> | undefined
@@ -74,7 +74,6 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     delegations,
     tools,
     mcpGateway,
-    skills,
     tabClosed: (tabId) => {
       clients.forget(tabId)
       ui?.dropTab(tabId)
@@ -96,7 +95,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
   })
   const { plugins, layouts } = ui
   const manager = pluginManager(broadcast)
-  const skillLibrary = skillManager(broadcast)
+  const skillLibrary = skillManager(broadcast, () => agents.forgetCommands())
   const stopWatching = watchInstalls((reason) => void (reason === "config" ? ui.configChanged() : ui.reload()).catch(report))
   const stopWatchingSettings = watchSettings((plugin) => void plugins.settingsChanged(plugin).catch(report))
 
@@ -113,12 +112,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     threads: (dir, reply) => sendThreads(dir, () => desktop.threads.list(dir), reply),
     worktrees: (dir, reply) => listWorktrees(dir).then(reply),
     icons: (dir, reply) => findIconFiles(dir).then(reply),
-    skills: (dir, reply) =>
-      skills.listByAgent(
-        dir,
-        agents.all().map((agent) => agent.id),
-        Object.fromEntries(agents.all().map((agent) => [agent.id, agent.builtinCommands ?? []])),
-      ).then(reply),
+    skills: (dir, reply) => agents.commands(dir).then(reply),
     plugins: (dir, reply) => plugins.contributions(dir).then(reply),
   }
   const read = <K extends ProjectPart>(dir: string, part: K, reply: Send, signal?: AbortSignal) => readers[part](dir, (value) => reply(project(dir, part, value)), signal)

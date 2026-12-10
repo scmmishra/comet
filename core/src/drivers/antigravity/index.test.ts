@@ -59,7 +59,7 @@ test("reads where Antigravity stands from its files and the keychain, then offer
   expect(agent.drawsVisuals).toBe(true)
   expect(agent.escapesMidPromptSlashCommands).toBe(true)
   expect(agent.features).not.toContain("native-restore-files")
-  expect(agent.builtinCommands?.map((c) => c.name)).toEqual(["compact"])
+  expect(await agent.commands!("/repo")).toEqual([])
   expect(agent.open("/repo", () => {}, { settings: { agent: "antigravity", model: "default", permissionMode: "default" }, onSessionId: () => {}, ephemeral: true })).toBeInstanceOf(AntigravitySession)
 })
 

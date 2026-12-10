@@ -138,7 +138,6 @@ export interface Driver {
   readonly id: AgentId
   readonly name: string
   readonly features: readonly AgentFeature[]
-  readonly builtinCommands?: readonly Skill[]
   readonly movesThreads?: boolean
   readonly listsRepoThreads?: boolean
   readonly drawsVisuals?: boolean
@@ -147,6 +146,7 @@ export interface Driver {
   refreshUsage(): Promise<void>
   open(dir: string, emit: Emit, options: DriverSessionConfig): DriverSession
   readonly threads: DriverThreads
+  commands?(dir: string): Promise<Skill[] | null>
   update?(): Promise<void>
   install?(signal: AbortSignal): Promise<void>
   signIn?(signal: AbortSignal): Promise<void>

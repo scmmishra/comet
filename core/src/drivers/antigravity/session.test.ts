@@ -19,7 +19,7 @@ import { AntigravitySession, CANCEL_EXIT_GRACE_MS, type AntigravityHooks } from 
 import { acpToolReader } from "./tools"
 
 const SETTINGS: RunSettings = { agent: "antigravity", model: "claude-sonnet", effort: "low", permissionMode: "bypassPermissions" }
-const TOOLS = { name: "comet", url: "http://127.0.0.1:9/mcp", authorization: "Bearer t", timeoutMs: 60_000, autoApprovedTools: ["list_agents", "delegate", "show", "move_to_worktree", "open_file", "open_diff", "mcp_search", "mcp_describe", "load_skill"], instructions: "Hand work to other agents." }
+const TOOLS = { name: "comet", url: "http://127.0.0.1:9/mcp", authorization: "Bearer t", timeoutMs: 60_000, autoApprovedTools: ["list_agents", "delegate", "show", "move_to_worktree", "open_file", "open_diff", "mcp_search", "mcp_describe"], instructions: "Hand work to other agents." }
 const SIGN_IN_LINE = "SIGN IN https://example.com/sign-in"
 const SIGN_IN_TO_SEND = "Sign in, then send again."
 
@@ -164,13 +164,15 @@ test("a stop while the agent loads ends its process, and the turn as stopped", a
   expect(run.agent().sent("session/prompt")).toEqual([])
 })
 
-test("ignores available_commands_update without emitting thread items", async () => {
-  const run = start({}, {}, undefined, undefined, undefined, {})
+test("hands the commands agy offers to the folder's list, without emitting thread items", async () => {
+  const learned: [string, readonly unknown[]][] = []
+  const run = start({}, {}, undefined, undefined, undefined, { learnCommands: (dir, commands) => void learned.push([dir, commands]) })
   run.session.send("Hello")
   await until(() => run.agent().sent("session/prompt").length === 1)
   const commands = [{ name: "goal", description: "Set a goal", input: { hint: "<goal>" } }]
   run.agent().update({ sessionUpdate: "available_commands_update", availableCommands: commands })
-  await Bun.sleep(10)
+  await until(() => learned.length === 1)
+  expect(learned).toEqual([["/repo", commands]])
   expect(run.items().map((item) => item.type)).toEqual(["user"])
 })
 

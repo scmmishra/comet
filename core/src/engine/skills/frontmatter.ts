@@ -1,38 +1,11 @@
-export interface ParsedSkill {
-  readonly name: string
-  readonly description: string
-  readonly argumentHint?: string
-  readonly body: string
-}
-
-export function parseSkillFile(raw: string, fallbackName: string): ParsedSkill {
+export function skillDescription(raw: string): string {
   const clean = raw.startsWith("\uFEFF") ? raw.slice(1) : raw
-  const openMatch = /^---\r?\n/.exec(clean)
-  if (!openMatch) {
-    return { name: fallbackName, description: "", body: clean.trim() }
-  }
-
-  const afterOpen = clean.slice(openMatch[0].length)
-  const closeMatch = /\r?\n---(?:\r?\n|$)/.exec(afterOpen)
-  const emptyClose = afterOpen.startsWith("---") && (afterOpen.length === 3 || afterOpen[3] === "\n" || afterOpen[3] === "\r")
-  if (!closeMatch && !emptyClose) {
-    return { name: fallbackName, description: "", body: clean.trim() }
-  }
-
-  const frontmatter = emptyClose ? "" : afterOpen.slice(0, closeMatch!.index)
-  const body = emptyClose ? afterOpen.replace(/^---(?:\r?\n)?/, "").trim() : afterOpen.slice(closeMatch!.index + closeMatch![0].length).trim()
-  const fields = parseFrontmatter(frontmatter)
-
-  const name = fields.get("name")?.trim() || fallbackName
-  const description = fields.get("description")?.trim() ?? ""
-  const argumentHint = (fields.get("argument-hint") ?? fields.get("argumentHint"))?.trim() || undefined
-
-  return {
-    name,
-    description,
-    ...(argumentHint ? { argumentHint } : {}),
-    body,
-  }
+  const open = /^---\r?\n/.exec(clean)
+  if (!open) return ""
+  const afterOpen = clean.slice(open[0].length)
+  const close = /\r?\n---(?:\r?\n|$)/.exec(afterOpen)
+  if (!close) return ""
+  return parseFrontmatter(afterOpen.slice(0, close.index)).get("description")?.trim() ?? ""
 }
 
 function parseFrontmatter(frontmatter: string): Map<string, string> {

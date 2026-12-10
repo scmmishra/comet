@@ -170,7 +170,7 @@ test("core/src/engine uses an exhaustive allowlist and sub-package DAG with zero
       return targetRel === "engine/mcp/tool" || inLayer(targetRel, "engine/git")
     }
     if (relFile.startsWith("engine/skills/")) {
-      return targetRel === "engine/mcp/tool" || inLayer(targetRel, "engine/skills")
+      return inLayer(targetRel, "engine/skills")
     }
     if (relFile.startsWith("engine/project/")) {
       return inLayer(targetRel, "engine/git") || inLayer(targetRel, "engine/project")

@@ -9,6 +9,12 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Hovering or clicking the context meter in the session header opens a breakdown of the context window, showing category usage and auto-compaction thresholds on Claude Code along with last-turn cache hit rates and session totals across Claude Code, Codex and Antigravity.
 - Settings has a Skills page. It lists the skills in your global skill folders by the repo they came from, and installs, updates and removes them with `npx skills`. A skill you install there goes to Claude Code, Codex and Antigravity at once.
 
+### Changed
+
+- Each agent loads skills itself again, and the `/` list shows each agent's own skills. Comet no longer adds its own skill list and `load_skill` tool, so Claude Code no longer sees each skill twice. Comet no longer reads skills from `.comet/skills` or `~/.comet/skills`.
+- Antigravity in Comet sees your Antigravity skills.
+- A Codex message that starts with `/name` runs that Codex skill.
+
 ### Fixes and polish
 
 - The Lineage button in the session header now uses an indented-tree icon so it reads distinctly from Fork and Git branch actions, and the context meter stays at the leftmost edge of the header controls so percentage width changes never shift adjacent icons.
