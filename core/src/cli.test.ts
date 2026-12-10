@@ -1,7 +1,8 @@
 import { beforeEach, expect, test } from "bun:test"
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { tempFolder, useTempHome } from "./test-support"
+import { captureRestoreBackup, restoreCheckpoint } from "./engine/git/checkpoints"
+import { gitRepo, tempFolder, useTempHome } from "./test-support"
 
 // Each test gets a home of its own, so one that fails leaves nothing installed for the next.
 beforeEach(() => useTempHome())
@@ -75,4 +76,25 @@ test("names plugins by package too, explains what went wrong, and keeps settings
   expect(comet(project, "plugin", "set", "prs").out).toContain('"chatwoot/chatwoot"')
   expect(comet(project, "plugin", "remove", "comet-plugin-prs", "--purge").out).toBe("Removed prs.")
   expect(existsSync(settingsFile)).toBe(false)
+}, 60_000)
+
+test("lists pre-restore backups and undoes a restore from one", async () => {
+  const repo = gitRepo({ "tracked.txt": "base\n" })
+  const base = repo.git("rev-parse", "HEAD")
+  expect(comet(repo.dir, "restore", "list", "--project", repo.dir).out).toBe("No pre-restore backups found.")
+
+  repo.write("tracked.txt", "hand edit\n")
+  repo.write("notes.md", "keep me\n")
+  const backup = (await captureRestoreBackup(repo.dir))!
+  await restoreCheckpoint(repo.dir, base)
+  expect(existsSync(join(repo.dir, "notes.md"))).toBe(false)
+
+  const listed = comet(tempFolder("elsewhere"), "restore", "list", "--project", repo.dir)
+  expect(listed.code).toBe(0)
+  expect(listed.out).toStartWith(`${backup.slice(0, 8)}  refs/comet/`)
+  expect(comet(repo.dir, "restore", "undo", "--force").code).toBe(1)
+
+  expect(comet(tempFolder("elsewhere"), "restore", "undo", backup.slice(0, 8), "--project", repo.dir)).toEqual({ out: `Restored files from pre-restore backup ${backup.slice(0, 8)} in ${repo.dir}.`, code: 0 })
+  expect(readFileSync(join(repo.dir, "tracked.txt"), "utf8")).toBe("hand edit\n")
+  expect(readFileSync(join(repo.dir, "notes.md"), "utf8")).toBe("keep me\n")
 }, 60_000)

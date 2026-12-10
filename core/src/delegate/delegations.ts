@@ -1,9 +1,10 @@
-import { isSlashCommand, PERMISSION_MODES, type AgentId, type AgentInfo, type PermissionAnswer, type PermissionMode, type RunSettings, type Subagent, type ThreadEvent, type ThreadItem } from "@comet/protocol"
-import type { AgentSession } from "../agents/agent"
-import type { Agents } from "../agents/registry"
-import { chosenEffort, chosenModel, notReady, startTask, type TaskOutcome } from "../agents/tasks"
-import type { ToolResult } from "../tools/mcp"
-import type { ToolGroup } from "../tools/tool"
+import { isSlashCommand, PERMISSION_MODES, type AgentId, type AgentInfo, type PermissionAnswer, type PermissionMode, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
+import type { DriverSession } from "../engine/driver"
+import type { Agents } from "../engine/registry"
+import { SubagentTracker } from "../engine/subagents"
+import { chosenEffort, chosenModel, notReady, startTask, type TaskOutcome } from "../engine/tasks"
+import type { ToolResult } from "../engine/mcp/server"
+import type { ToolGroup } from "../engine/mcp/tool"
 import { DELEGATE, INSTRUCTIONS, LIST_AGENTS, taskWords } from "./tools"
 
 /** A `/` that starts a word that may name a command, after T3 Code. A word that holds a second `/` is a path. */
@@ -41,10 +42,12 @@ export interface Handoffs {
 interface Child {
   /** The id of the subagent the task shows as. */
   readonly id: string
-  readonly session: AgentSession
+  readonly session: DriverSession
   readonly requests: Map<string, ThreadItem>
   /** Stops the task, which then ends with what it has said so far. */
   stop(): void
+  /** Closes the task at once and settles its completion promise. */
+  close(): void
 }
 
 /** A session that may hand work off, with the tasks running for it. */
@@ -65,7 +68,7 @@ export class Delegations {
   /** The tools that let a session hand tasks off, and the tasks it hands off. */
   open(host: DelegationHost): Handoffs {
     const caller: Caller = { host, children: new Set() }
-    const answer = (requestId: string, give: (session: AgentSession) => void) => {
+    const answer = (requestId: string, give: (session: DriverSession) => void) => {
       const child = [...caller.children].find((found) => found.requests.has(requestId))
       if (child) give(child.session)
       return !!child
@@ -89,7 +92,7 @@ export class Delegations {
         return !!child
       },
       close: () => {
-        for (const child of caller.children) child.session.close()
+        for (const child of [...caller.children]) child.close()
         caller.children.clear()
       },
     }
@@ -104,25 +107,13 @@ export class Delegations {
     const effort = chosenEffort(info, model, input.effort)
     const settings: RunSettings = { agent: info.id, model: model.value, ...(effort ? { effort } : {}), permissionMode: narrowed(host.settings().permissionMode, model.permissionModes) }
 
-    let subagent: Subagent = {
-      id: `delegated:${crypto.randomUUID()}`,
-      description: typeof input.title === "string" && input.title.trim() ? input.title.trim() : taskWords(task),
-      agent: info.id,
-      model: model.runs ?? model.label,
-      status: "running",
-      background: false,
-      startedAt: Date.now(),
-      toolUses: 0,
-      prompt: task,
-      items: [],
-    }
-    const show = (change: Partial<Subagent>) => {
-      subagent = { ...subagent, ...change }
-      host.emit({ kind: "subagent", subagent })
-    }
+    const tracker = new SubagentTracker(host.emit)
+    const id = `delegated:${crypto.randomUUID()}`
     const requests = new Map<string, ThreadItem>()
     const running = startTask(this.agents.get(info.id), host.project, { settings }, inertCommands(task), {
-      items: (items) => show({ items: [...items], toolUses: items.filter((item) => item.type === "tool").length }),
+      items: (items) => {
+        tracker.syncItems(id, items)
+      },
       // Only the user can answer a request, so it shows in the caller's thread, and its answer comes back here.
       request: (item) => {
         if (item.answered) requests.delete(item.requestId)
@@ -131,15 +122,27 @@ export class Delegations {
       },
     })
     // The task shows once its session opened, so a session that fails to open leaves nothing running in the thread.
-    show({})
-    const child: Child = { id: subagent.id, session: running.session, requests, stop: running.stop }
+    tracker.open(id, {
+      description: typeof input.title === "string" && input.title.trim() ? input.title.trim() : taskWords(task),
+      agent: info.id,
+      model: model.runs ?? model.label,
+      background: false,
+      prompt: task,
+    })
+    const child: Child = { id, session: running.session, requests, stop: running.stop, close: running.close }
     children.add(child)
     // The agent that asked gave up on the call, such as when the user stopped its turn.
-    signal.addEventListener("abort", running.stop)
-    const outcome = await running.done
-    children.delete(child)
+    if (signal.aborted) running.stop()
+    else signal.addEventListener("abort", running.stop, { once: true })
+    let outcome: TaskOutcome
+    try {
+      outcome = await running.done
+    } finally {
+      signal.removeEventListener("abort", running.stop)
+      children.delete(child)
+    }
     const text = taskText(outcome)
-    show({ status: outcome.status, endedAt: Date.now(), summary: taskWords(text) })
+    tracker.end(id, outcome.status, Date.now(), { summary: taskWords(text) })
     return { text, isError: outcome.status !== "completed" }
   }
 

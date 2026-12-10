@@ -4,6 +4,11 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::HashMap;
+
+fn deserialize_patch<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(de: D) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(de).map(Some)
+}
 
 /// The line the core prints on stdout once it listens. It has no `Debug`, so the token is never printed.
 #[derive(Deserialize)]
@@ -316,6 +321,33 @@ pub struct AgentInfo {
     pub sign_in_link: Option<String>,
 }
 
+/// Incremental update to one agent. `None` leaves the existing field alone; `Some(None)` clears it.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentPatch {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub state: Option<AgentState>,
+    #[serde(default, deserialize_with = "deserialize_patch")]
+    pub problem: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_patch")]
+    pub version: Option<Option<AgentVersion>>,
+    #[serde(default, deserialize_with = "deserialize_patch")]
+    pub account: Option<Option<AgentAccount>>,
+    #[serde(default)]
+    pub models: Option<Vec<ModelOption>>,
+    #[serde(default)]
+    pub features: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_patch")]
+    pub usage: Option<Option<PlanUsage>>,
+    #[serde(default, deserialize_with = "deserialize_patch")]
+    pub usage_problem: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_patch")]
+    pub sign_in_link: Option<Option<String>>,
+}
+
 /// An MCP server an agent loads in a project.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -618,6 +650,25 @@ pub struct Subagent {
     pub items: Vec<ThreadItem>,
 }
 
+/// A subagent's metadata without repeating its item list.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentMeta {
+    pub id: String,
+    pub description: String,
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    pub status: String,
+    pub started_at: f64,
+    pub ended_at: Option<f64>,
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub tool_uses: u32,
+    pub prompt: Option<String>,
+}
+
 /// Where a command's last run stands: "idle", "running", "exited" or "failed", which has its exit code.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct CommandRun {
@@ -883,6 +934,14 @@ pub enum ThreadEvent {
     /// More text for a text item still streaming.
     #[serde(rename = "text.delta")]
     TextDelta { id: String, delta: String },
+    /// More text for a thinking item still streaming, optionally updating its heading label.
+    #[serde(rename = "thought.delta")]
+    ThoughtDelta {
+        id: String,
+        delta: String,
+        #[serde(default)]
+        label: Option<String>,
+    },
     /// Items the agent took back, such as a reply it replaced with another.
     #[serde(rename = "items.remove")]
     ItemsRemove { ids: Vec<String> },
@@ -895,6 +954,17 @@ pub enum ThreadEvent {
     Init { model: String },
     #[serde(rename = "subagent")]
     Subagent { subagent: Subagent },
+    #[serde(rename = "subagent.meta")]
+    SubagentMeta { subagent: SubagentMeta },
+    #[serde(rename = "subagent.items")]
+    SubagentItems {
+        id: String,
+        items: Vec<ThreadItem>,
+        #[serde(default, rename = "toolUses")]
+        tool_uses: Option<u32>,
+    },
+    #[serde(rename = "subagent.items.remove")]
+    SubagentItemsRemove { id: String, ids: Vec<String> },
     /// The commands running in the background now, sent whole each time the set changes.
     #[serde(rename = "background")]
     Background { tasks: Vec<BackgroundTask> },
@@ -949,6 +1019,12 @@ pub enum CoreMessage {
     /// Every agent as the core knows it now, sent whole each time one changes.
     #[serde(rename = "agents")]
     Agents { agents: Vec<AgentInfo> },
+    /// Incremental update to one agent's state, account, models, or plan usage.
+    #[serde(rename = "agent.patch")]
+    AgentPatch {
+        #[serde(flatten)]
+        patch: AgentPatch,
+    },
     /// A closed tab to add back at `index`.
     #[serde(rename = "tab.reopened")]
     TabReopened { tab: TabInfo, index: usize },
@@ -996,6 +1072,8 @@ pub enum CoreMessage {
         tab_id: String,
         #[serde(flatten)]
         losses: WorktreeLosses,
+        #[serde(default)]
+        req_id: Option<String>,
     },
     /// The worktree a tab worked in is gone, so the tab closes.
     #[serde(rename = "worktree.removed", rename_all = "camelCase")]
@@ -1019,6 +1097,8 @@ pub enum CoreMessage {
         /// The id of the thread it was forked from, on the same agent.
         #[serde(rename = "forkedFrom")]
         forked_from: Option<String>,
+        #[serde(default)]
+        rows: Option<Vec<ThreadRow>>,
     },
     /// A tab's thread as rows, sent after its history and whenever an event changes them.
     #[serde(rename = "session.rows")]
@@ -1027,14 +1107,27 @@ pub enum CoreMessage {
         tab_id: String,
         rows: Vec<ThreadRow>,
     },
-    /// Something read about a project. `value` decodes by `part`, in `projects.rs`.
+    /// Tail suffix patch for a tab's thread rows from index `from` onward.
+    #[serde(rename = "session.rows.patch")]
+    SessionRowsPatch {
+        #[serde(rename = "tabId")]
+        tab_id: String,
+        from: usize,
+        rows: Vec<ThreadRow>,
+    },
+    /// Something read about a project, decoded directly into its part variant.
     #[serde(rename = "project")]
-    Project { project: String, part: String, value: Value },
+    Project {
+        project: String,
+        #[serde(flatten)]
+        data: ProjectData,
+    },
     /// An agent's MCP servers in a project. None when the agent could not be asked.
     #[serde(rename = "mcp")]
     Mcp { project: String, agent: String, servers: Option<Vec<McpServer>> },
-    #[serde(rename = "terminal.output")]
-    TerminalOutput { id: String, data: String },
+    /// Binary PTY output decoded from a WebSocket binary frame (`[1][id_len][id][bytes]`).
+    #[serde(skip)]
+    TerminalBytes { id: String, data: Vec<u8> },
     /// The shell ended, by itself or killed by a signal.
     #[serde(rename = "terminal.exit")]
     TerminalExit { id: String, code: i32, killed: bool },
@@ -1044,17 +1137,41 @@ pub enum CoreMessage {
         #[serde(rename = "tabId")]
         tab_id: String,
         scope: String,
+        #[serde(default)]
+        rev: Option<String>,
+        #[serde(default)]
+        unchanged: bool,
         files: Vec<FileChange>,
+        #[serde(default, rename = "reqId")]
+        req_id: Option<String>,
     },
     /// A file read for the panel, for the `path` that was asked for.
     #[serde(rename = "file")]
-    File { project: String, path: String, file: FileView },
+    File {
+        project: String,
+        path: String,
+        file: FileView,
+        #[serde(default, rename = "reqId")]
+        req_id: Option<String>,
+    },
     /// The absolute path of the file a reply named, for the `path` that `file.find` asked for.
     #[serde(rename = "file.found")]
-    FileFound { project: String, path: String, file: String },
+    FileFound {
+        project: String,
+        path: String,
+        file: String,
+        #[serde(default, rename = "reqId")]
+        req_id: Option<String>,
+    },
     /// The answer to `files.search`, with the query it answers: paths relative to the project, best match first.
     #[serde(rename = "files.found")]
-    FilesFound { project: String, query: String, paths: Vec<String> },
+    FilesFound {
+        project: String,
+        query: String,
+        paths: Vec<String>,
+        #[serde(default, rename = "reqId")]
+        req_id: Option<String>,
+    },
     /// Changes to a plugin's UI. With `reset`, they replace every node the app holds for the plugin.
     #[serde(rename = "plugin.ops")]
     PluginOps {
@@ -1086,7 +1203,11 @@ pub enum CoreMessage {
     ReviewShow { tab_id: String, scope: String, path: Option<String> },
     /// Setups across projects, each with the project it opens in.
     #[serde(rename = "setups")]
-    Setups { setups: Vec<ProjectSetup> },
+    Setups {
+        setups: Vec<ProjectSetup>,
+        #[serde(default, rename = "reqId")]
+        req_id: Option<String>,
+    },
     /// A tab's queued messages, sent whole on each change. `held` means they wait until the user resumes them.
     #[serde(rename = "queue")]
     Queue {
@@ -1101,6 +1222,8 @@ pub enum CoreMessage {
         message: String,
         #[serde(default)]
         detail: Option<String>,
+        #[serde(default, rename = "reqId")]
+        req_id: Option<String>,
     },
     /// A short message for the user, such as a plugin's toast.
     #[serde(rename = "notice")]
@@ -1111,6 +1234,43 @@ pub enum CoreMessage {
     /// A message the app does not read yet. The core sends several on connect.
     #[serde(other)]
     Other,
+}
+
+/// Typed project payload flattened into `CoreMessage::Project`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProjectData {
+    Space(Option<Space>),
+    Commands(Vec<CommandInfo>),
+    CommandSources(Vec<CommandSource>),
+    Threads(Vec<ThreadSummary>),
+    Worktrees(Vec<Worktree>),
+    Icons(Vec<String>),
+    Skills(HashMap<String, Option<Vec<Skill>>>),
+    Plugins(PluginContributions),
+    Other,
+}
+
+impl<'de> Deserialize<'de> for ProjectData {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            part: String,
+            #[serde(default)]
+            value: Value,
+        }
+        let Raw { part, value } = Raw::deserialize(de)?;
+        match part.as_str() {
+            "space" => serde_json::from_value(value).map(ProjectData::Space).map_err(serde::de::Error::custom),
+            "commands" => serde_json::from_value(value).map(ProjectData::Commands).map_err(serde::de::Error::custom),
+            "commandSources" => serde_json::from_value(value).map(ProjectData::CommandSources).map_err(serde::de::Error::custom),
+            "threads" => serde_json::from_value(value).map(ProjectData::Threads).map_err(serde::de::Error::custom),
+            "worktrees" => serde_json::from_value(value).map(ProjectData::Worktrees).map_err(serde::de::Error::custom),
+            "icons" => serde_json::from_value(value).map(ProjectData::Icons).map_err(serde::de::Error::custom),
+            "skills" => serde_json::from_value(value).map(ProjectData::Skills).map_err(serde::de::Error::custom),
+            "plugins" => serde_json::from_value(value).map(ProjectData::Plugins).map_err(serde::de::Error::custom),
+            _ => Ok(ProjectData::Other),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -1167,7 +1327,11 @@ pub enum ClientMessage {
     TabMove { tab_id: String, project: String },
     /// Asks what removing the worktree a tab works in would lose. The core answers with `worktree.losses`.
     #[serde(rename = "worktree.check", rename_all = "camelCase")]
-    WorktreeCheck { tab_id: String },
+    WorktreeCheck {
+        tab_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        req_id: Option<String>,
+    },
     /// Removes the worktree a tab works in, with what is uncommitted in it. The core answers with `worktree.removed`.
     #[serde(rename = "worktree.remove", rename_all = "camelCase")]
     WorktreeRemove { tab_id: String },
@@ -1183,7 +1347,12 @@ pub enum ClientMessage {
     CommandsStop { project: String, ids: Vec<String> },
     /// Finds files in the project whose path matches `query`, for an @ mention. The core answers with `files.found`.
     #[serde(rename = "files.search")]
-    FilesSearch { project: String, query: String },
+    FilesSearch {
+        project: String,
+        query: String,
+        #[serde(default, skip_serializing_if = "Option::is_none", rename = "reqId")]
+        req_id: Option<String>,
+    },
     /// Asks for what plugins show in a saved tab. The core answers with `layout`.
     #[serde(rename = "layout.get", rename_all = "camelCase")]
     LayoutGet { tab_id: String },
@@ -1197,7 +1366,17 @@ pub enum ClientMessage {
     SetupOpen { tab_id: String, setup: String },
     /// Lists the setups of every project with plugins on, `project`'s first. The core answers with `setups`.
     #[serde(rename = "setups.get")]
-    SetupsGet { project: String },
+    SetupsGet {
+        project: String,
+        #[serde(default, skip_serializing_if = "Option::is_none", rename = "reqId")]
+        req_id: Option<String>,
+    },
+    /// Cancels an in-flight correlated request identified by `reqId`.
+    #[serde(rename = "cancel")]
+    Cancel {
+        #[serde(rename = "reqId")]
+        req_id: String,
+    },
     /// Runs a plugin command for a saved tab.
     #[serde(rename = "plugin.command", rename_all = "camelCase")]
     PluginCommand {
@@ -1241,22 +1420,34 @@ pub enum ClientMessage {
     /// Starts a terminal's shell, unless one runs under this id.
     #[serde(rename = "terminal.open")]
     TerminalOpen { id: String, cols: usize, rows: usize },
-    #[serde(rename = "terminal.input")]
-    TerminalInput { id: String, data: String },
-    /// The app took in this many more bytes of a terminal's output.
-    #[serde(rename = "terminal.taken")]
-    TerminalTaken { id: String, bytes: usize },
     #[serde(rename = "terminal.resize")]
     TerminalResize { id: String, cols: usize, rows: usize },
     /// The files a tab's thread changed, in a Review scope. The core answers with `review`.
     #[serde(rename = "review.get", rename_all = "camelCase")]
-    ReviewGet { tab_id: String, scope: String },
+    ReviewGet {
+        tab_id: String,
+        scope: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        req_id: Option<String>,
+    },
     /// Finds the file a reply names, as the reply wrote it. The core answers with `file.found`.
     #[serde(rename = "file.find")]
-    FileFind { project: String, path: String },
+    FileFind {
+        project: String,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none", rename = "reqId")]
+        req_id: Option<String>,
+    },
     /// Reads a file to show in the panel. The core answers with `file`.
     #[serde(rename = "file.read")]
-    FileRead { project: String, path: String },
+    FileRead {
+        project: String,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none", rename = "reqId")]
+        req_id: Option<String>,
+    },
     /// Opens a file in the editor. A relative path is in the project.
     #[serde(rename = "file.open")]
     FileOpen {
@@ -1385,7 +1576,13 @@ mod tests {
         let messages = core_messages();
         let history = messages.iter().find_map(|m| if let CoreMessage::SessionHistory { forked_from, .. } = m { Some(forked_from) } else { None }).expect("a history fixture");
         assert_eq!(history.as_deref(), Some("s0"));
-        let threads = messages.iter().find_map(|m| if let CoreMessage::Project { part, value, .. } = m { (part == "threads").then(|| serde_json::from_value::<Vec<ThreadSummary>>(value.clone()).unwrap()) } else { None }).expect("a threads fixture");
+        let threads = messages
+            .iter()
+            .find_map(|m| match m {
+                CoreMessage::Project { data: ProjectData::Threads(threads), .. } => Some(threads),
+                _ => None,
+            })
+            .expect("a threads fixture");
         assert_eq!(threads.iter().map(|t| t.forked_from.as_deref()).collect::<Vec<_>>(), [None, Some("s0")]);
     }
 
@@ -1446,7 +1643,7 @@ mod tests {
             ClientMessage::SessionForceStop { tab_id: "tab-1".into() },
             ClientMessage::BranchRestore { tab_id: "tab-1".into() },
             ClientMessage::TabMove { tab_id: "tab-2".into(), project: "/Users/me/code/api".into() },
-            ClientMessage::WorktreeCheck { tab_id: "tab-2".into() },
+            ClientMessage::WorktreeCheck { tab_id: "tab-2".into(), req_id: None },
             ClientMessage::WorktreeRemove { tab_id: "tab-2".into() },
             ClientMessage::PermissionAnswer { tab_id: "tab-1".into(), request_id: "r1".into(), answer: "allow-session".into() },
             ClientMessage::QuestionAnswer { tab_id: "tab-1".into(), request_id: "r2".into(), answers: Some([("Which form?".to_owned(), "Login".to_owned())].into()) },
@@ -1466,7 +1663,7 @@ mod tests {
             ClientMessage::CommandsRemove { project: "/Users/me/code/web".into(), ids: vec!["c1".into()] },
             ClientMessage::CommandsRun { project: "/Users/me/code/web".into(), ids: vec!["c1".into()] },
             ClientMessage::CommandsStop { project: "/Users/me/code/web".into(), ids: vec!["c1".into()] },
-            ClientMessage::FilesSearch { project: "/Users/me/code/web".into(), query: "login".into() },
+            ClientMessage::FilesSearch { project: "/Users/me/code/web".into(), query: "login".into(), req_id: None },
             ClientMessage::ThreadClear { tab_id: "tab-1".into() },
             ClientMessage::ThreadRename { tab_id: "tab-1".into(), title: "Login fix".into() },
             ClientMessage::ThreadFork { tab_id: "tab-1".into(), message_id: None },
@@ -1477,17 +1674,15 @@ mod tests {
             ClientMessage::PanelOpen { tab_id: "tab-1".into(), panel: "support.inbox".into() },
             ClientMessage::PanelClose { tab_id: "tab-1".into(), id: "support.conversation?id=1001".into() },
             ClientMessage::SetupOpen { tab_id: "tab-1".into(), setup: "support.triage".into() },
-            ClientMessage::SetupsGet { project: "/Users/me/code/web".into() },
+            ClientMessage::SetupsGet { project: "/Users/me/code/web".into(), req_id: None },
             ClientMessage::PluginCommand { tab_id: "tab-1".into(), command: "support.search".into(), input: Some("refund".into()) },
             ClientMessage::PluginEvent { plugin: "support".into(), handler: 3, args: vec![serde_json::json!("hi")] },
             ClientMessage::PluginsReload,
             ClientMessage::TerminalOpen { id: "term-1".into(), cols: 80, rows: 24 },
-            ClientMessage::TerminalInput { id: "term-1".into(), data: "ls\r".into() },
-            ClientMessage::TerminalTaken { id: "term-1".into(), bytes: 32768 },
             ClientMessage::TerminalResize { id: "term-1".into(), cols: 100, rows: 30 },
-            ClientMessage::ReviewGet { tab_id: "tab-1".into(), scope: "git".into() },
-            ClientMessage::FileFind { project: "/Users/me/code/web".into(), path: "login.ts".into() },
-            ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "src/login.ts".into() },
+            ClientMessage::ReviewGet { tab_id: "tab-1".into(), scope: "git".into(), rev: None, req_id: None },
+            ClientMessage::FileFind { project: "/Users/me/code/web".into(), path: "login.ts".into(), req_id: None },
+            ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "src/login.ts".into(), req_id: None },
             ClientMessage::FileOpen { project: "/Users/me/code/web".into(), path: "src/login.ts".into(), line: Some(12) },
             ClientMessage::WindowFocus { focused: false },
             ClientMessage::PluginsGet,
@@ -1496,9 +1691,37 @@ mod tests {
             ClientMessage::PluginsUpdate { names: Some(vec!["reviews".into()]) },
             ClientMessage::PluginToggle { name: "reviews".into(), on: true, project: Some("/Users/me/code/web".into()) },
             ClientMessage::PluginSetting { name: "reviews".into(), key: "repo".into(), value: "chatwoot/chatwoot".into() },
+            ClientMessage::FilesSearch { project: "/Users/me/code/web".into(), query: "login".into(), req_id: Some("req-1".into()) },
+            ClientMessage::FileFind { project: "/Users/me/code/web".into(), path: "login.ts".into(), req_id: Some("req-2".into()) },
+            ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "src/login.ts".into(), req_id: Some("req-3".into()) },
+            ClientMessage::ReviewGet { tab_id: "tab-1".into(), scope: "git".into(), rev: None, req_id: Some("req-4".into()) },
+            ClientMessage::WorktreeCheck { tab_id: "tab-2".into(), req_id: Some("req-5".into()) },
+            ClientMessage::SetupsGet { project: "/Users/me/code/web".into(), req_id: Some("req-6".into()) },
+            ClientMessage::Cancel { req_id: "req-1".into() },
+            ClientMessage::ReviewGet { tab_id: "tab-1".into(), scope: "git".into(), rev: Some("a:b".into()), req_id: Some("req-4".into()) },
         ];
         let encoded: Vec<Value> = ours.iter().map(|m| serde_json::to_value(m).unwrap()).collect();
         assert_eq!(encoded, fixtures("CLIENT_MESSAGES"));
+    }
+
+    #[test]
+    fn agent_patch_distinguishes_absent_null_and_set_fields() {
+        let CoreMessage::AgentPatch { patch } = serde_json::from_str::<CoreMessage>(r#"{"type":"agent.patch","id":"claude","usageProblem":null,"signInLink":"https://x"}"#).unwrap() else {
+            panic!("expected agent.patch");
+        };
+        assert_eq!(patch.id, "claude");
+        assert_eq!(patch.problem, None, "absent stays None");
+        assert_eq!(patch.usage_problem, Some(None), "null decodes as Some(None)");
+        assert_eq!(patch.sign_in_link, Some(Some("https://x".into())), "value decodes as Some(Some)");
+    }
+
+    #[test]
+    fn decodes_project_data_variants_and_unknown_part_as_other() {
+        let CoreMessage::Project { project, data } = serde_json::from_str::<CoreMessage>(r#"{"type":"project","project":"/p","part":"futurePart","value":123}"#).unwrap() else {
+            panic!("expected project");
+        };
+        assert_eq!(project, "/p");
+        assert_eq!(data, ProjectData::Other);
     }
 
     #[test]

@@ -253,7 +253,7 @@ mod tests {
         assert_eq!(s.branch_notices.confirming.as_deref(), Some("t"));
         s.confirm_restore();
         assert!(s.sent().iter().any(|m| m["type"] == "branch.restore"));
-        s.receive(Event::Message(CoreMessage::Error { message: "Something else failed".into(), detail: None })).unwrap();
+        s.receive(Event::Message(CoreMessage::Error { message: "Something else failed".into(), detail: None, req_id: None })).unwrap();
         assert!(!s.branch_notices.restoring.is_empty(), "the restore still runs");
     }
 

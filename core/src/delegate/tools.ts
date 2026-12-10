@@ -1,6 +1,6 @@
-import { firstLine, textStart } from "../text"
-import { SERVER_NAME } from "../tools/mcp"
-import type { CometTool } from "../tools/tool"
+import { firstLine, textStart } from "../platform/text"
+import { SERVER_NAME } from "../engine/mcp/server"
+import type { CometTool } from "../engine/mcp/tool"
 
 /**
  * What every session is told about the tools. An agent's own subagents are cheaper and share its context,
@@ -15,6 +15,7 @@ export const INSTRUCTIONS = [
 
 export const LIST_AGENTS: CometTool = {
   name: "list_agents",
+  autoApproved: true,
   description: "Lists the coding agents Comet can hand a task to, whether each is ready, and each one's models and effort levels. Call it once before the first `delegate`.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
   summary: () => "",
@@ -23,6 +24,7 @@ export const LIST_AGENTS: CometTool = {
 
 export const DELEGATE: CometTool = {
   name: "delegate",
+  autoApproved: true,
   description:
     "Hands a task to another coding agent and waits for it to finish. Returns the agent's final message. The agent works in the same folder, with tools no broader than yours, and sees only `task`, not this conversation. It can run for many minutes.",
   inputSchema: {

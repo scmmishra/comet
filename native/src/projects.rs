@@ -1,7 +1,6 @@
 //! What the core reads about each project.
 
-use crate::protocol::{CommandInfo, CommandSource, McpServer, PluginContributions, Skill, Space, ThreadSummary, Worktree};
-use serde_json::Value;
+use crate::protocol::{CommandInfo, CommandSource, McpServer, PluginContributions, ProjectData, Skill, Space, ThreadSummary, Worktree};
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -35,8 +34,7 @@ impl Project {
 
 impl Project {
     /// Takes each agent's skills and commands, read again on each ask. An agent that could not be asked keeps its last.
-    fn read_skills(&mut self, value: Value) {
-        let Ok(read) = serde_json::from_value::<HashMap<String, Option<Vec<Skill>>>>(value) else { return };
+    fn read_skills(&mut self, read: HashMap<String, Option<Vec<Skill>>>) {
         let skills = self.skills.get_or_insert_default();
         for (agent, list) in read {
             let last = skills.entry(agent).or_default();
@@ -62,18 +60,18 @@ impl Projects {
     }
 
     /// Takes one part the core read.
-    pub fn read(&mut self, dir: String, part: &str, value: Value) {
+    pub fn read(&mut self, dir: String, data: ProjectData) {
         let project = self.by_dir.entry(dir).or_default();
-        match part {
-            "threads" => project.threads = serde_json::from_value(value).ok(),
-            "worktrees" => project.worktrees = serde_json::from_value(value).ok(),
-            "space" => project.space = serde_json::from_value(value).ok(),
-            "skills" => project.read_skills(value),
-            "icons" => project.icons = serde_json::from_value(value).ok(),
-            "commands" => project.commands = serde_json::from_value(value).ok(),
-            "commandSources" => project.command_sources = serde_json::from_value(value).ok(),
-            "plugins" => project.plugins = serde_json::from_value(value).ok(),
-            _ => {}
+        match data {
+            ProjectData::Threads(threads) => project.threads = Some(threads),
+            ProjectData::Worktrees(worktrees) => project.worktrees = Some(worktrees),
+            ProjectData::Space(space) => project.space = space,
+            ProjectData::Skills(read) => project.read_skills(read),
+            ProjectData::Icons(icons) => project.icons = Some(icons),
+            ProjectData::Commands(commands) => project.commands = Some(commands),
+            ProjectData::CommandSources(sources) => project.command_sources = Some(sources),
+            ProjectData::Plugins(plugins) => project.plugins = Some(plugins),
+            ProjectData::Other => {}
         }
     }
 
@@ -93,9 +91,10 @@ mod tests {
     #[test]
     fn reads_threads_and_space_and_a_folder_outside_git() {
         let mut projects = Projects::default();
-        projects.read("/a".into(), "threads", serde_json::json!([{ "id": "s", "agent": "claude", "title": "T", "updatedAt": 5.0, "project": "/a" }]));
-        projects.read("/a".into(), "space", serde_json::json!({ "name": "a", "root": "/a", "branch": "main", "changes": {} }));
-        projects.read("/b".into(), "space", Value::Null);
+        let data = |json: serde_json::Value| serde_json::from_value::<ProjectData>(json).unwrap();
+        projects.read("/a".into(), data(serde_json::json!({ "part": "threads", "value": [{ "id": "s", "agent": "claude", "title": "T", "updatedAt": 5.0, "project": "/a" }] })));
+        projects.read("/a".into(), data(serde_json::json!({ "part": "space", "value": { "name": "a", "root": "/a", "branch": "main", "changes": {} } })));
+        projects.read("/b".into(), data(serde_json::json!({ "part": "space", "value": null })));
         assert_eq!(projects.get("/a").unwrap().threads.as_ref().unwrap()[0].title, "T");
         assert_eq!(projects.get("/a").unwrap().space.as_ref().unwrap().branch, "main");
         assert!(projects.get("/b").unwrap().space.is_none());
@@ -104,7 +103,8 @@ mod tests {
     #[test]
     fn names_a_worktree_by_its_main_checkout() {
         let mut projects = Projects::default();
-        projects.read("/w".into(), "space", serde_json::json!({ "name": "w", "root": "/w", "branch": "comet/w", "worktree": { "main": "/a" }, "changes": {} }));
+        let space: ProjectData = serde_json::from_value(serde_json::json!({ "part": "space", "value": { "name": "w", "root": "/w", "branch": "comet/w", "worktree": { "main": "/a" }, "changes": {} } })).unwrap();
+        projects.read("/w".into(), space);
         assert_eq!(projects.home("/w"), "/a");
         assert_eq!(projects.home("/a"), "/a");
     }
@@ -113,12 +113,14 @@ mod tests {
     fn keeps_each_agents_commands_apart_and_none_for_an_agent_that_could_not_be_asked() {
         let mut projects = Projects::default();
         assert!(Project::default().skills_of("claude").is_none());
-        projects.read("/a".into(), "skills", serde_json::json!({ "claude": [{ "name": "pdf", "description": "Reads PDFs", "ownProject": false, "group": "User" }], "codex": [], "antigravity": null }));
+        let first: ProjectData = serde_json::from_value(serde_json::json!({ "part": "skills", "value": { "claude": [{ "name": "pdf", "description": "Reads PDFs", "ownProject": false, "group": "User" }], "codex": [], "antigravity": null } })).unwrap();
+        projects.read("/a".into(), first);
         let project = projects.get("/a").unwrap();
         assert_eq!(project.skills_of("claude").unwrap().iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["pdf"]);
         assert!(project.skills_of("codex").unwrap().is_empty());
         assert!(project.skills_of("antigravity").is_none());
-        projects.read("/a".into(), "skills", serde_json::json!({ "claude": null, "codex": null }));
+        let next: ProjectData = serde_json::from_value(serde_json::json!({ "part": "skills", "value": { "claude": null, "codex": null } })).unwrap();
+        projects.read("/a".into(), next);
         let project = projects.get("/a").unwrap();
         assert_eq!(project.skills_of("claude").unwrap().len(), 1, "a read that failed keeps the last list");
         assert!(project.skills_of("codex").unwrap().is_empty());

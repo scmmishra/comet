@@ -1,13 +1,15 @@
 import { resolve } from "node:path"
+import { listRestoreBackups, restoreFromBackup } from "./engine/git/checkpoints"
 import { setPluginOn, whereOn } from "./plugins/config"
 import type { PluginSetting, PluginSettingValue } from "@comet/protocol"
 import { addPlugin, findPlugin, linkPlugin, listPlugins, removePlugin, updatePlugins, type PluginInfo } from "./plugins/install"
 import { hasPluginSettings, missingSettings, pluginSettingsFile, pluginSettingValues, savePluginSetting } from "./plugins/settings"
 
 /**
- * `comet plugin …`: installs and manages plugins from the terminal. `bin/comet` runs it with the Bun in
- * Comet.app. It works on the files in `~/.comet` and never starts Comet. A running Comet sees the change
- * and reloads its plugins.
+ * `comet plugin …`: installs and manages plugins from the terminal. `comet restore …`: lists the snapshots
+ * Comet saves before it restores a thread's files, and puts one back. `bin/comet` runs it with the Bun in
+ * Comet.app, and it never starts Comet. Plugin commands work on the files in `~/.comet`, and a running Comet
+ * sees the change and reloads its plugins. Restore commands work on the project's Git repo.
  */
 
 const USAGE = `Usage: comet plugin <command>
@@ -25,6 +27,14 @@ const USAGE = `Usage: comet plugin <command>
 
   on and off take --project <folder> to name another project. A plugin goes by its name, such as chatwoot,
   or by the package it was installed as, such as @scmmishra/chatwoot-support.`
+
+const USAGE_RESTORE = `Usage: comet restore <command>
+
+  list [--project <folder>]           List the snapshots Comet saved before it restored files, newest first.
+  undo [commit] [--project <folder>]  Put the files back as a snapshot holds them, the newest by default.
+                                      A commit may be shortened, as \`list\` shows it.
+
+  Both work on this folder's repo unless --project names another folder.`
 
 /** The options each command takes. Any other is refused, so a mistyped one does not do something else. */
 const OPTIONS: Record<string, readonly string[]> = { add: ["--no-input"], remove: ["--purge"], on: ["--everywhere", "--project"], off: ["--everywhere", "--project"] }
@@ -179,10 +189,34 @@ async function plugin([command, ...args]: string[]): Promise<string> {
   }
 }
 
+async function restore([command, ...args]: string[]): Promise<string> {
+  const unknown = args.filter((arg) => arg.startsWith("--") && arg !== "--project")
+  if (unknown.length) throw new Error(`restore takes no ${unknown.join(" or ")}.\n\n${USAGE_RESTORE}`)
+  const at = args.indexOf("--project")
+  if (at >= 0 && !args[at + 1]) throw new Error(`Name the folder after --project.\n\n${USAGE_RESTORE}`)
+  const dir = resolve(at >= 0 ? args[at + 1]! : here())
+  // The words that are not flags, and not the folder after --project.
+  const words = args.filter((arg, i) => !arg.startsWith("--") && args[i - 1] !== "--project")
+  switch (command) {
+    case "list": {
+      const backups = await listRestoreBackups(dir)
+      if (!backups.length) return "No pre-restore backups found."
+      return [...backups].reverse().map((backup) => `${backup.commit.slice(0, 8)}  ${backup.ref}`).join("\n")
+    }
+    case "undo": {
+      const { commit } = await restoreFromBackup(dir, words[0])
+      return `Restored files from pre-restore backup ${commit.slice(0, 8)} in ${dir}.`
+    }
+    default:
+      return USAGE_RESTORE
+  }
+}
+
 const [group, ...rest] = process.argv.slice(2)
 try {
-  if (group !== "plugin") throw new Error(USAGE)
-  console.log(await plugin(rest))
+  if (group === "plugin") console.log(await plugin(rest))
+  else if (group === "restore") console.log(await restore(rest))
+  else throw new Error(`${USAGE}\n\n${USAGE_RESTORE}`)
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error))
   process.exit(1)

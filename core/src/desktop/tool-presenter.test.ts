@@ -1,0 +1,65 @@
+import { expect, test } from "bun:test"
+import { DELEGATE, LIST_AGENTS } from "../delegate/tools"
+import { ENGINE_TOOLS } from "../engine"
+import { ToolRegistry } from "../engine/mcp/registry"
+import { SHOW } from "../visuals/show"
+import { OPEN_DIFF, OPEN_FILE } from "./view-pane"
+
+const presenter = () => new ToolRegistry([...ENGINE_TOOLS, LIST_AGENTS, DELEGATE, SHOW, OPEN_FILE, OPEN_DIFF])
+
+test("marks the 9 safe Comet built-in tools auto-approved while gating external MCP execution", () => {
+  const registry = presenter()
+  expect(registry.autoApprovedNames()).toEqual([
+    "mcp_search",
+    "mcp_describe",
+    "load_skill",
+    "move_to_worktree",
+    "list_agents",
+    "delegate",
+    "show",
+    "open_file",
+    "open_diff",
+  ])
+  expect(registry.isAutoApproved("mcp_call")).toBe(false)
+  expect(registry.isAutoApproved("mcp_read_resource")).toBe(false)
+})
+
+test("sums a handed task by its agent and its title, else the task's first line", () => {
+  const registry = presenter()
+  expect(registry.summary("delegate", { agent: "codex", task: "Review the login form.\nReport the bugs." })).toBe("codex: Review the login form.")
+  expect(registry.summary("delegate", { agent: "codex", task: "Long task", title: "Review login" })).toBe("codex: Review login")
+  expect(registry.summary("list_agents", {})).toBe("")
+  expect(registry.summary("search", {})).toBeUndefined()
+  expect(registry.label("search", "login", true)).toBe("search login")
+  expect(registry.label("delegate", "codex: Review login", false)).toBe("Handing a task to codex: Review login")
+  expect(registry.label("list_agents", "", true)).toBe("Listed the agents")
+  expect(registry.summary("move_to_worktree", { path: "/Users/me/.comet/worktrees/web/login" })).toBe("login")
+  expect(registry.label("move_to_worktree", "login", false)).toBe("Moving to login")
+})
+
+test("names the file an agent opens, and the diff", () => {
+  const registry = presenter()
+  expect(registry.summary("open_file", { path: "/work/app/src/login.ts", line: 42 })).toBe("login.ts:42")
+  expect(registry.label("open_file", "login.ts:42", true)).toBe("Opened login.ts:42")
+  expect(registry.summary("open_diff", { path: "src/login.ts" })).toBe("login.ts")
+  expect(registry.label("open_diff", "login.ts", false)).toBe("Opening the diff of login.ts")
+  expect(registry.label("open_diff", registry.summary("open_diff", {})!, true)).toBe("Opened Review")
+})
+
+test("renders show calls as visual items and rejects malformed visuals", () => {
+  const registry = presenter()
+  expect(
+    registry.visual("v1", "show", {
+      title: "Metrics",
+      parts: [{ type: "actions", options: ["Continue"] }],
+    }),
+  ).toEqual({
+    type: "visual",
+    id: "v1",
+    title: "Metrics",
+    parts: [{ type: "actions", options: ["Continue"] }],
+  })
+
+  expect(registry.visual("v2", "show", { parts: [] })).toBeUndefined()
+  expect(registry.visual("v3", "delegate", { agent: "codex" })).toBeUndefined()
+})

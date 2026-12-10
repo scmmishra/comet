@@ -77,3 +77,16 @@ export default definePlugin((comet) => comet.card("note", { title, view: () => <
   rmSync(join(folder, "label.ts"))
   await expect(bundlePlugin("typed", join(folder, "index.tsx"))).rejects.toThrow(/^Comet could not build the plugin typed: .*\.\/label/s)
 })
+
+test("serializes concurrent bundlePlugin builds for the same plugin without corrupting outputs", async () => {
+  installPlugin("concurrent", plugin("concurrent-build"))
+  const entry = join(process.env.COMET_HOME!, "plugins", "concurrent", "index.tsx")
+  const [one, two, three] = await Promise.all([
+    bundlePlugin("concurrent", entry),
+    bundlePlugin("concurrent", entry),
+    bundlePlugin("concurrent", entry),
+  ])
+  expect(one).toBe(two)
+  expect(two).toBe(three)
+  expect(await Bun.file(one).text()).toContain("concurrent-build")
+})

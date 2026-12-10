@@ -1,7 +1,7 @@
 //! What the core says about Comet's settings and the agents it runs.
 
 use crate::appearance::LastAppearance;
-use crate::protocol::{AppearanceSettings, AgentDefaults, AgentInfo, ColorTheme, CometSettings, ModelOption, PlanUsage, ProjectSettings, ThemeChoice};
+use crate::protocol::{AppearanceSettings, AgentDefaults, AgentInfo, AgentPatch, ColorTheme, CometSettings, ModelOption, PlanUsage, ProjectSettings, ThemeChoice};
 
 /// The thread's text size when none is known, as `DEFAULT_SETTINGS` has it.
 const DEFAULT_TEXT_SIZE: f32 = 14.0;
@@ -23,6 +23,41 @@ impl Account {
     pub fn take_settings(&mut self, settings: CometSettings) {
         self.last_appearance.heard(&settings.appearance);
         self.settings = Some(settings);
+    }
+
+    /// Applies an incremental update to one agent in `agents`.
+    pub fn patch_agent(&mut self, patch: AgentPatch) {
+        let Some(agent) = self.agents.iter_mut().find(|a| a.id == patch.id) else { return };
+        if let Some(name) = patch.name {
+            agent.name = name;
+        }
+        if let Some(state) = patch.state {
+            agent.state = state;
+        }
+        if let Some(problem) = patch.problem {
+            agent.problem = problem;
+        }
+        if let Some(version) = patch.version {
+            agent.version = version;
+        }
+        if let Some(account) = patch.account {
+            agent.account = account;
+        }
+        if let Some(models) = patch.models {
+            agent.models = models;
+        }
+        if let Some(features) = patch.features {
+            agent.features = features;
+        }
+        if let Some(usage) = patch.usage {
+            agent.usage = usage;
+        }
+        if let Some(usage_problem) = patch.usage_problem {
+            agent.usage_problem = usage_problem;
+        }
+        if let Some(sign_in_link) = patch.sign_in_link {
+            agent.sign_in_link = sign_in_link;
+        }
     }
 
     /// How Comet looks: as the settings say, or as they last said until the core sends them.
@@ -112,5 +147,47 @@ impl Account {
     /// An agent's plan usage, when it has plan limits and they have been read.
     pub fn usage(&self, agent: &str) -> Option<&PlanUsage> {
         self.agent(agent)?.usage.as_ref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{AgentState, CoreMessage};
+
+    #[test]
+    fn patch_agent_updates_and_clears_individual_fields() {
+        let agents_msg: CoreMessage = serde_json::from_value(serde_json::json!({
+            "type": "agents",
+            "agents": [{
+                "id": "claude",
+                "name": "Claude Code",
+                "state": "signed-out",
+                "problem": "Sign in",
+                "models": [],
+                "features": [],
+                "signInLink": "https://auth.example.com"
+            }]
+        }))
+        .unwrap();
+        let CoreMessage::Agents { agents } = agents_msg else { unreachable!() };
+        let mut account = Account { agents, ..Default::default() };
+
+        let patch_msg: CoreMessage = serde_json::from_value(serde_json::json!({
+            "type": "agent.patch",
+            "id": "claude",
+            "state": "ready",
+            "problem": null,
+            "signInLink": null
+        }))
+        .unwrap();
+        let CoreMessage::AgentPatch { patch } = patch_msg else { unreachable!() };
+        account.patch_agent(patch);
+
+        let claude = account.agent("claude").unwrap();
+        assert_eq!(claude.state, AgentState::Ready);
+        assert!(claude.problem.is_none());
+        assert!(claude.sign_in_link.is_none());
+        assert_eq!(claude.name, "Claude Code");
     }
 }

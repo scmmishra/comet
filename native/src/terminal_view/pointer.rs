@@ -1,6 +1,5 @@
 //! The pointer over a terminal: selecting, scrolling, and what a program that tracks the mouse hears.
 
-use crate::protocol::ClientMessage;
 use crate::shell::Comet;
 use crate::terminal::{Button, Mouse, Screen, Spot, key_bytes, mouse_bytes};
 use alacritty_terminal::term::TermMode;
@@ -123,7 +122,7 @@ impl Comet {
         } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
             let key = if lines > 0 { Key::Up } else { Key::Down };
             let bytes = key_bytes(&key, Mods::default(), mode).unwrap_or_default().repeat(lines.unsigned_abs() as usize);
-            self.tell(ClientMessage::TerminalInput { id: id.to_owned(), data: bytes });
+            self.send_terminal_input(id, bytes.as_bytes());
         } else {
             self.scroll_terminal(id, lines);
         }
@@ -138,7 +137,7 @@ impl Comet {
         }
         if let Some(data) = mouse_bytes(screen.mode(), event, cell.0, cell.1, mods) {
             self.terminals.reported = Some(cell);
-            self.tell(ClientMessage::TerminalInput { id: id.to_owned(), data });
+            self.send_terminal_input(id, data.as_bytes());
         }
     }
 }

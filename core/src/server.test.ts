@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { createConnection } from "node:net"
 import { tmpdir } from "node:os"
 import { basename, join, relative } from "node:path"
-import type { ClientMessage, CoreMessage, ProjectPart, ProjectParts } from "@comet/protocol"
+import { decodePtyFrame, encodePtyInput, encodePtyTaken, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts, type PtyFrame } from "@comet/protocol"
 import { Layouts } from "./plugins/layouts"
 import { startCore, type CoreServer } from "./server"
 import { gitRepo, tempFolder, until } from "./test-support"
@@ -17,12 +17,18 @@ afterEach(() => {
   rmSync(process.env.COMET_HOME!, { recursive: true, force: true })
 })
 
-/** A client of a fresh core. `next(type)` waits for the next message of that type. */
+/** A client of a fresh core. `next(type)` waits for the next message of that type. `messages` holds those not yet taken. */
 async function connect() {
   core = startCore({ token: "secret" })
   const ws = new WebSocket(`ws://127.0.0.1:${core.port}/?token=secret`)
+  ws.binaryType = "arraybuffer"
   const messages: CoreMessage[] = []
-  ws.onmessage = (event) => messages.push(JSON.parse(String(event.data)))
+  const binary: PtyFrame[] = []
+  ws.onmessage = (event) => {
+    if (event.data instanceof ArrayBuffer) binary.push(decodePtyFrame(new Uint8Array(event.data)))
+    else if (event.data instanceof Uint8Array) binary.push(decodePtyFrame(event.data))
+    else messages.push(JSON.parse(String(event.data)))
+  }
   let closed = false
   ws.onclose = () => (closed = true)
   await new Promise((resolve) => (ws.onopen = resolve))
@@ -35,7 +41,15 @@ async function connect() {
       }
       take()
     })
-  return { next, send: (message: ClientMessage) => ws.send(JSON.stringify(message)), close: () => ws.close(), closed: () => closed }
+  return {
+    next,
+    messages,
+    binary,
+    send: (message: ClientMessage) => ws.send(JSON.stringify(message)),
+    sendBinary: (frame: Uint8Array) => ws.send(Buffer.from(frame)),
+    close: () => ws.close(),
+    closed: () => closed,
+  }
 }
 
 const tab = (project: string) => ({ id: "t1", title: "New session", project, terminals: [], agent: "claude" as const, model: "default", permissionMode: "default" as const })
@@ -125,14 +139,13 @@ test("refuses a message about a folder that is not there, and tells plugins what
   client.close()
 })
 
-test("follows a thread's history with its rows", async () => {
+test("follows a thread's history with its embedded rows", async () => {
   const client = await connect()
   await client.next("recent")
   client.send({ type: "tabs.save", tabs: [tab(tempFolder("rows"))] })
   await client.next("recent")
   client.send({ type: "thread.clear", tabId: "t1" })
-  expect(await client.next("session.history")).toMatchObject({ tabId: "t1", items: [] })
-  expect(await client.next("session.rows")).toEqual({ type: "session.rows", tabId: "t1", rows: [] })
+  expect(await client.next("session.history")).toMatchObject({ tabId: "t1", items: [], rows: [] })
   client.close()
 })
 
@@ -216,14 +229,57 @@ test("answers what the app asks about a project and its files", async () => {
   expect(await client.next("file.found")).toEqual({ type: "file.found", project, path: "app.ts", file: join(project, "src", "app.ts") })
   client.send({ type: "file.read", project, path: "src/app.ts" })
   expect(await client.next("file")).toMatchObject({ project, path: "src/app.ts", file: { text: "one\n" } })
-  client.send({ type: "files.search", project, query: "app" })
-  expect(await client.next("files.found")).toMatchObject({ project, query: "app", paths: ["src/app.ts"] })
+  client.send({ type: "files.search", project, query: "app", reqId: "req-search-1" })
+  expect(await client.next("files.found")).toMatchObject({ project, query: "app", paths: ["src/app.ts"], reqId: "req-search-1" })
+  client.send({ type: "files.search", project: "/no/such/folder", query: "app", reqId: "req-search-err" })
+  expect(await client.next("error")).toMatchObject({ message: expect.stringContaining("not a folder"), reqId: "req-search-err" })
   client.send({ type: "file.open", project, path: "gone.ts" })
   expect((await client.next("error")).message).toContain("can only open a file that exists")
-  client.send({ type: "setups.get", project })
-  expect((await client.next("setups")).setups).toBeArray()
+  client.send({ type: "setups.get", project, reqId: "req-setups-1" })
+  expect(await client.next("setups")).toMatchObject({ reqId: "req-setups-1" })
+  // Cancelling an in-flight correlated request suppresses its response.
+  const search = await import("./engine/project/project-files")
+  const spy = (await import("bun:test")).spyOn(search, "searchFiles").mockImplementation(async () => {
+    await Bun.sleep(40)
+    return ["src/app.ts"]
+  })
+  try {
+    client.send({ type: "files.search", project, query: "slow", reqId: "req-cancel" })
+    client.send({ type: "cancel", reqId: "req-cancel" })
+    client.send({ type: "file.find", project, path: "app.ts", reqId: "req-after-cancel" })
+    expect(await client.next("file.found")).toMatchObject({ reqId: "req-after-cancel" })
+  } finally {
+    spy.mockRestore()
+  }
   client.send({ type: "plugins.get" })
   expect((await client.next("plugins")).plugins).toEqual([])
+  client.close()
+})
+
+test("aborts the read of a correlated request the client cancels, and sends nothing for it", async () => {
+  const { dir: project } = gitRepo({ "src/app.ts": "one\n" })
+  const client = await connect()
+  const search = await import("./engine/project/project-files")
+  let seen: AbortSignal | undefined
+  const spy = spyOn(search, "searchFiles").mockImplementation(
+    (_dir, _query, signal) =>
+      new Promise((_, reject) => {
+        seen = signal
+        signal?.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })), { once: true })
+      }),
+  )
+  try {
+    client.send({ type: "files.search", project, query: "app", reqId: "req-cancel" })
+    await until(() => seen !== undefined)
+    client.send({ type: "cancel", reqId: "req-cancel" })
+    await until(() => seen!.aborted)
+    // The core answers in order, so a reply to the cancelled search would arrive before this one.
+    client.send({ type: "file.find", project, path: "app.ts", reqId: "req-after-cancel" })
+    expect(await client.next("file.found")).toMatchObject({ reqId: "req-after-cancel" })
+    expect(client.messages.filter((message) => "reqId" in message && message.reqId === "req-cancel")).toEqual([])
+  } finally {
+    spy.mockRestore()
+  }
   client.close()
 })
 
@@ -254,23 +310,40 @@ test("removing a worktree stops the commands that run in it, and no others", asy
   const home = process.env.HOME
   process.env.HOME = tempFolder("user")
   try {
-    const [repo, pids] = [tempFolder("repo"), tempFolder("pids")]
+    // Git records worktree main checkouts by real path, so resolve /tmp or /var links here too.
+    const [repo, pids] = [realpathSync(tempFolder("repo")), realpathSync(tempFolder("pids"))]
     const git = (...args: string[]) => expect(Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo }).exitCode).toBe(0)
     git("init", "-q")
     git("commit", "-q", "--allow-empty", "-m", "one")
-    const worktree = join(tempFolder("worktrees"), "side")
+    const worktree = join(realpathSync(tempFolder("worktrees")), "side")
     git("worktree", "add", "-q", worktree)
     const client = await connect()
     client.send({ type: "tabs.save", tabs: [tab(worktree)] })
-    for (const project of [repo, worktree]) {
-      client.send({ type: "commands.save", project, name: "wait", processes: [{ name: "wait", command: `echo $$ > ${join(pids, basename(project))}; exec sleep 20` }], replacing: [] })
-      let listed = await client.next("project")
-      while (listed.part !== "commands" || listed.project !== project) listed = await client.next("project")
-      client.send({ type: "commands.run", project, ids: (listed.value as readonly { id: string }[]).map((command) => command.id) })
-    }
+    client.send({
+      type: "commands.save",
+      project: repo,
+      name: "wait",
+      processes: [{ name: "wait", command: `echo $$ > "${pids}/\${COMET_SPACE_ROOT##*/}"; exec sleep 20` }],
+      replacing: [],
+    })
+    let listed = await client.next("project")
+    while (listed.part !== "commands" || listed.project !== repo) listed = await client.next("project")
+    const ids = (listed.value as readonly { id: string }[]).map((command) => command.id)
+    expect(ids).toHaveLength(1)
+    for (const project of [repo, worktree]) client.send({ type: "commands.run", project, ids })
     const pid = (project: string) => (existsSync(join(pids, basename(project))) ? readFileSync(join(pids, basename(project)), "utf8").trim() : "")
-    const runs = (project: string) => Bun.spawnSync(["kill", "-0", pid(project)]).exitCode === 0
+    const runs = (project: string) => {
+      const value = Number(pid(project))
+      if (!Number.isInteger(value) || value <= 0) return false
+      try {
+        process.kill(value, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
     await until(() => pid(repo) !== "" && pid(worktree) !== "")
+    expect(pid(repo)).not.toBe(pid(worktree))
     client.send({ type: "worktree.remove", tabId: "t1" })
     await client.next("worktree.removed")
     await until(() => !runs(worktree))
@@ -280,4 +353,84 @@ test("removing a worktree stops the commands that run in it, and no others", asy
   } finally {
     process.env.HOME = home
   }
+})
+
+test("serves unified MCP gateway (including antigravity) and unified SKILL.md skills over WebSocket", async () => {
+  const project = tempFolder("ws-ext")
+  mkdirSync(join(project, ".comet", "skills", "deploy"), { recursive: true })
+  writeFileSync(join(project, ".comet", "skills", "deploy", "SKILL.md"), "---\nname: deploy\ndescription: Deploy service\n---\nDeploy now.")
+  mkdirSync(join(process.env.COMET_HOME!, "skills", "notes"), { recursive: true })
+  writeFileSync(join(process.env.COMET_HOME!, "skills", "notes", "SKILL.md"), "---\nname: notes\ndescription: Write notes\n---\nNote body.")
+
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const msg = (await request.json()) as { id?: number; method: string }
+      if (msg.method === "notifications/initialized") return new Response(null, { status: 202 })
+      if (msg.method === "initialize") return Response.json({ jsonrpc: "2.0", id: msg.id, result: { capabilities: { tools: {} } } })
+      if (msg.method === "tools/list") {
+        return Response.json({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "ping", description: "Ping", inputSchema: { type: "object" } }, { name: "pong", description: "Pong", inputSchema: { type: "object" } }] } })
+      }
+      if (msg.method === "resources/list") return Response.json({ jsonrpc: "2.0", id: msg.id, result: { resources: [] } })
+      return new Response(null, { status: 404 })
+    },
+  })
+
+  try {
+    writeFileSync(join(process.env.COMET_HOME!, "mcp.json"), JSON.stringify({ mcpServers: { docs: { url: `http://127.0.0.1:${upstream.port}/mcp` } } }))
+    const client = await connect()
+    client.send({ type: "mcp.get", project, agent: "antigravity" })
+    let mcpMsg = await client.next("mcp")
+    while (mcpMsg.servers?.[0]?.status === "pending") mcpMsg = await client.next("mcp")
+    expect(mcpMsg).toEqual({
+      type: "mcp",
+      project,
+      agent: "antigravity",
+      servers: [{ name: "docs", status: "connected", scope: "user", ownProject: false, target: `http://127.0.0.1:${upstream.port}/mcp`, tools: 2, toggleable: true }],
+    })
+
+    client.send({ type: "mcp.toggle", project, agent: "antigravity", name: "docs", enabled: false })
+    expect((await client.next("mcp")).servers).toMatchObject([{ name: "docs", status: "disabled", tools: 0 }])
+
+    client.send({ type: "mcp.toggle", project, agent: "antigravity", name: "docs", enabled: true })
+    let reenabled = await client.next("mcp")
+    while (reenabled.servers?.[0]?.status === "pending") reenabled = await client.next("mcp")
+    expect(reenabled.servers).toMatchObject([{ name: "docs", status: "connected", tools: 2 }])
+
+    client.send({ type: "project.get", project, part: "skills" })
+    const skillsMsg = await client.next("project")
+    expect(skillsMsg.part).toBe("skills")
+    const value = skillsMsg.value as Record<string, { name: string }[]>
+    expect(value.claude?.map((s) => s.name)).toEqual(["compact", "rename", "deploy", "notes"])
+    expect(value.codex?.map((s) => s.name)).toEqual(["deploy", "notes"])
+    expect(value.antigravity?.map((s) => s.name)).toEqual(["compact", "deploy", "notes"])
+    client.close()
+  } finally {
+    upstream.stop(true)
+  }
+})
+
+test("streams terminal input, output, and taken over binary WebSocket frames", async () => {
+  const project = tempFolder("pty-bin")
+  const client = await connect()
+  await client.next("recent")
+  client.send({
+    type: "tabs.save",
+    tabs: [{ ...tab(project), terminals: [{ id: "term-bin", title: "Terminal" }] }],
+    active: "t1",
+  })
+  await client.next("recent")
+  client.send({ type: "terminal.open", id: "term-bin", cols: 80, rows: 24 })
+  client.sendBinary(encodePtyInput("term-bin", "echo comet-bin-$((40+2))\r"))
+  const dec = new TextDecoder()
+  let output = ""
+  await until(() => {
+    for (const frame of client.binary.splice(0)) {
+      if (frame.type === "terminal.output" && frame.id === "term-bin") output += dec.decode(frame.data, { stream: true })
+    }
+    return output.includes("comet-bin-42")
+  })
+  client.sendBinary(encodePtyTaken("term-bin", output.length))
+  client.close()
 })

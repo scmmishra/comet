@@ -1,0 +1,7 @@
+{"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Reading the file"}}}
+{"update":{"sessionUpdate":"tool_call","toolCallId":"read-1","title":"Read index.ts","kind":"read","status":"in_progress","locations":[{"path":"/repo/src/index.ts"}]}}
+{"update":{"sessionUpdate":"tool_call_update","toolCallId":"read-1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"export {}"}}]}}
+{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Looked at "}}}
+{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"src/index.ts."}}}
+{"update":{"sessionUpdate":"usage_update","used":1200,"size":100000}}
+{"action":"endTurn","stopReason":"end_turn"}

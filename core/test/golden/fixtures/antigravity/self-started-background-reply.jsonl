@@ -1,0 +1,9 @@
+{"background":true}
+{"update":{"sessionUpdate":"tool_call","toolCallId":"bg-1","title":"sleep 20","kind":"execute","status":"in_progress","rawInput":{"command":"sleep 20 && echo DONE","IsDaemon":false}}}
+{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Started background check."}}}
+{"update":{"sessionUpdate":"usage_update","used":500,"size":100000}}
+{"action":"endTurn","stopReason":"end_turn"}
+{"update":{"sessionUpdate":"tool_call_update","toolCallId":"bg-1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"DONE"}}]}}
+{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Background check passed."}}}
+{"update":{"sessionUpdate":"usage_update","used":900,"size":100000}}
+{"action":"settle","ms":3000}

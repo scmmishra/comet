@@ -1,9 +1,16 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import type { AgentInfo, ModelOption, TabInfo } from "@comet/protocol"
-import type { AgentHost } from "../agents/agent"
-import { Agents } from "../agents/registry"
+import type { DriverHost } from "../engine/driver"
+import { Agents } from "../engine/registry"
+import { LoopStore } from "../engine/store"
 import { fakeAgent } from "../test-support"
 import { runForPlugin } from "./runs"
+
+const stores: LoopStore[] = []
+
+afterEach(() => {
+  for (const store of stores.splice(0)) store.close()
+})
 
 const TAB: TabInfo = { id: "tab-1", title: "Guide", project: "/work/app", terminals: [], agent: "codex", model: "gpt", effort: "high", permissionMode: "bypassPermissions" }
 
@@ -16,9 +23,11 @@ const MODELS: ModelOption[] = [
 async function agents(reading: Partial<AgentInfo> = {}) {
   const codex = fakeAgent("codex")
   const claude = fakeAgent("claude", ["structured-output"])
-  const makeCodex = (host: AgentHost) => ({ ...codex.make(host), inspect: async () => host.publish({ state: "ready", ...reading }) })
-  const makeClaude = (host: AgentHost) => ({ ...claude.make(host), inspect: async () => host.publish({ state: "ready", models: MODELS }) })
-  const found = new Agents(() => {}, { compactIdle: () => false }, { codex: makeCodex, claude: makeClaude })
+  const makeCodex = (host: DriverHost) => ({ ...codex.make(host), inspect: async () => host.publish({ state: "ready", ...reading }) })
+  const makeClaude = (host: DriverHost) => ({ ...claude.make(host), inspect: async () => host.publish({ state: "ready", models: MODELS }) })
+  const store = new LoopStore(":memory:")
+  stores.push(store)
+  const found = new Agents(() => {}, { compactIdle: () => false }, { codex: makeCodex, claude: makeClaude }, { store })
   found.send(() => {})
   await Bun.sleep(0)
   return { agents: found, codex, claude }
@@ -49,6 +58,7 @@ test("closes its session at once when the plugin stops", async () => {
   const run = runForPlugin(found, TAB, "Write a guide.")
   run.close()
   expect(codex.calls).toEqual(["send Write a guide.", "close"])
+  await expect(run.done).rejects.toThrow("The run was stopped before it finished.")
 })
 
 test("declines every request, since no thread shows them", async () => {

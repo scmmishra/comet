@@ -204,7 +204,6 @@ export const CORE_MESSAGES = [
   { type: "file", project: "/Users/me/code/web", path: "src/gone.ts", file: { path: "/Users/me/code/web/src/gone.ts", missing: true } },
   { type: "file", project: "/Users/me/code/web", path: "logo.png", file: { path: "/Users/me/code/web/logo.png", image: true } },
   { type: "file.found", project: "/Users/me/code/web", path: "login.ts", file: "/Users/me/code/web/src/login.ts" },
-  { type: "terminal.output", id: "term-1", data: "\u001b[32mok\u001b[0m\r\n" },
   { type: "terminal.exit", id: "term-1", code: 129, killed: true },
   {
     type: "project",
@@ -279,6 +278,32 @@ export const CORE_MESSAGES = [
       { name: "support", kind: "local", everywhere: true, projects: [], settings: [], values: {}, missing: [], error: "support needs Comet's plugin API ^2.0.0, and this Comet has 0.2.0. Update Comet or the plugin." },
     ],
   },
+  { type: "agent.patch", id: "claude", usage: { windows: [{ id: "five_hour", label: "Session", percent: 25, resetsAt: "2026-11-09T20:00:00Z" }] }, usageProblem: null },
+  { type: "session.event", tabId: "tab-1", event: { kind: "thought.delta", id: "th1", delta: " more", label: "Plan" } },
+  {
+    type: "session.event",
+    tabId: "tab-1",
+    event: {
+      kind: "subagent.meta",
+      subagent: { id: "sa-1", description: "Check tests", status: "running", background: false, startedAt: 1_700_000_000_000, toolUses: 0 },
+    },
+  },
+  {
+    type: "session.event",
+    tabId: "tab-1",
+    event: { kind: "subagent.items", id: "sa-1", items: [{ type: "text", id: "sa-t1", text: "Checking", done: false }], toolUses: 1 },
+  },
+  { type: "session.event", tabId: "tab-1", event: { kind: "subagent.items.remove", id: "sa-1", ids: ["sa-t1"] } },
+  {
+    type: "session.history",
+    tabId: "tab-1",
+    items: [],
+    rows: [],
+  },
+  { type: "session.rows.patch", tabId: "tab-1", from: 1, rows: [{ type: "working", id: "working:u2", since: 1_700_000_000_000 }] },
+  { type: "files.found", project: "/Users/me/code/web", query: "login", paths: ["src/login.ts"], reqId: "req-1" },
+  { type: "error", message: "The folder does not exist.", reqId: "req-2" },
+  { type: "review", tabId: "tab-1", scope: "git", rev: "a:b", unchanged: true, files: [], reqId: "req-4" },
 ] satisfies CoreMessage[]
 
 /** In the order the native tests build them. */
@@ -342,8 +367,6 @@ export const CLIENT_MESSAGES = [
   { type: "plugin.event", plugin: "support", handler: 3, args: ["hi"] },
   { type: "plugins.reload" },
   { type: "terminal.open", id: "term-1", cols: 80, rows: 24 },
-  { type: "terminal.input", id: "term-1", data: "ls\r" },
-  { type: "terminal.taken", id: "term-1", bytes: 32768 },
   { type: "terminal.resize", id: "term-1", cols: 100, rows: 30 },
   { type: "review.get", tabId: "tab-1", scope: "git" },
   { type: "file.find", project: "/Users/me/code/web", path: "login.ts" },
@@ -356,4 +379,12 @@ export const CLIENT_MESSAGES = [
   { type: "plugins.update", names: ["reviews"] },
   { type: "plugin.toggle", name: "reviews", on: true, project: "/Users/me/code/web" },
   { type: "plugin.setting", name: "reviews", key: "repo", value: "chatwoot/chatwoot" },
+  { type: "files.search", project: "/Users/me/code/web", query: "login", reqId: "req-1" },
+  { type: "file.find", project: "/Users/me/code/web", path: "login.ts", reqId: "req-2" },
+  { type: "file.read", project: "/Users/me/code/web", path: "src/login.ts", reqId: "req-3" },
+  { type: "review.get", tabId: "tab-1", scope: "git", reqId: "req-4" },
+  { type: "worktree.check", tabId: "tab-2", reqId: "req-5" },
+  { type: "setups.get", project: "/Users/me/code/web", reqId: "req-6" },
+  { type: "cancel", reqId: "req-1" },
+  { type: "review.get", tabId: "tab-1", scope: "git", rev: "a:b", reqId: "req-4" },
 ] satisfies ClientMessage[]

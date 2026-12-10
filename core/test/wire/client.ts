@@ -1,0 +1,394 @@
+import { expect } from "bun:test"
+import {
+  decodePtyFrame,
+  type AgentId,
+  type AgentInfo,
+  type AgentPatch,
+  type ClientMessage,
+  type CometSettings,
+  type CoreMessage,
+  type McpServer,
+  type QueuedMessage,
+  type Subagent,
+  type TabInfo,
+  type ThreadEvent,
+  type ThreadItem,
+  type ThreadRow,
+} from "@comet/protocol"
+
+export interface TabView {
+  items: ThreadItem[]
+  rows: ThreadRow[]
+  busy: boolean
+  sessionId?: string
+  agent?: AgentId
+  title?: string
+  model?: string
+  rowPatches: number
+  sessionUpdates: Extract<CoreMessage, { type: "thread.session" }>[]
+  subagents: Map<string, Subagent>
+  queue: QueuedMessage[]
+  queueHeld: boolean
+}
+
+export class ReferenceWireClient {
+  private readonly ws: WebSocket
+  private readonly decoder = new TextDecoder()
+  private readonly waiters: (() => void)[] = []
+  private readonly pendingRequests = new Map<string, { resolve: (msg: CoreMessage) => void; reject: (err: Error) => void }>()
+  private reqSeq = 1
+  closed = false
+
+  readonly received: CoreMessage[] = []
+  settings?: CometSettings
+  tabs: TabInfo[] = []
+  activeTabId?: string
+  recent: string[] = []
+  readonly agents = new Map<AgentId, AgentInfo>()
+  readonly tabViews = new Map<string, TabView>()
+  readonly forked: Extract<CoreMessage, { type: "thread.forked" }>[] = []
+  readonly rewound: Extract<CoreMessage, { type: "thread.rewound" }>[] = []
+  readonly fileShows: Extract<CoreMessage, { type: "file.show" }>[] = []
+  readonly reviewShows: Extract<CoreMessage, { type: "review.show" }>[] = []
+  readonly errors: Extract<CoreMessage, { type: "error" }>[] = []
+  readonly notices: Extract<CoreMessage, { type: "notice" }>[] = []
+  readonly mcpUpdates: { readonly project: string; readonly agent: AgentId; readonly servers: readonly McpServer[] | null }[] = []
+  readonly ptyOutput = new Map<string, string>()
+
+  private constructor(ws: WebSocket) {
+    this.ws = ws
+    this.ws.binaryType = "arraybuffer"
+    this.ws.onmessage = ({ data }) => {
+      if (typeof data !== "string") {
+        const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data as ArrayBufferLike)
+        const frame = decodePtyFrame(bytes)
+        if (frame.type === "terminal.output") {
+          const prev = this.ptyOutput.get(frame.id) ?? ""
+          this.ptyOutput.set(frame.id, prev + this.decoder.decode(frame.data, { stream: true }))
+        }
+        this.notify()
+        return
+      }
+      const message = JSON.parse(data) as CoreMessage
+      this.received.push(message)
+      this.apply(message)
+      if ("reqId" in message && typeof message.reqId === "string") {
+        const pending = this.pendingRequests.get(message.reqId)
+        if (pending) {
+          this.pendingRequests.delete(message.reqId)
+          if (message.type === "error") pending.reject(new Error(message.message))
+          else pending.resolve(message)
+        }
+      }
+      this.notify()
+    }
+    this.ws.onclose = () => {
+      this.closed = true
+      for (const [reqId, pending] of this.pendingRequests) {
+        pending.reject(new Error(`WebSocket closed before ${reqId} answered`))
+      }
+      this.pendingRequests.clear()
+      this.notify()
+    }
+  }
+
+  static async connect(port: number, token: string): Promise<ReferenceWireClient> {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`)
+    const client = new ReferenceWireClient(ws)
+    await new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
+        ws.removeEventListener("open", onOpen)
+        ws.removeEventListener("error", onError)
+      }
+      const onOpen = () => {
+        cleanup()
+        resolve()
+      }
+      const onError = () => {
+        cleanup()
+        reject(new Error(`Failed to connect WebSocket to 127.0.0.1:${port}`))
+      }
+      ws.addEventListener("open", onOpen)
+      ws.addEventListener("error", onError)
+    })
+    return client
+  }
+
+  send(message: ClientMessage) {
+    this.ws.send(JSON.stringify(message))
+  }
+
+  sendBinary(frame: Uint8Array) {
+    this.ws.send(new Uint8Array(frame))
+  }
+
+  request<T extends CoreMessage = CoreMessage>(message: Record<string, unknown>, timeoutMs = 8000): Promise<T> {
+    const reqId = `req-${this.reqSeq++}`
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingRequests.delete(reqId)
+        reject(new Error(`Timed out waiting for reply to ${String(message.type)} (${reqId})`))
+      }, timeoutMs)
+      this.pendingRequests.set(reqId, {
+        resolve: (msg) => {
+          clearTimeout(timer)
+          resolve(msg as T)
+        },
+        reject: (err) => {
+          clearTimeout(timer)
+          reject(err)
+        },
+      })
+      this.send({ ...message, reqId } as ClientMessage)
+    })
+  }
+
+  tab(tabId: string): TabView {
+    let view = this.tabViews.get(tabId)
+    if (!view) {
+      view = { items: [], rows: [], busy: false, rowPatches: 0, sessionUpdates: [], subagents: new Map(), queue: [], queueHeld: false }
+      this.tabViews.set(tabId, view)
+    }
+    return view
+  }
+
+  async waitFor<T>(predicate: () => T | undefined | false, timeoutMs = 8000, label = "condition"): Promise<T> {
+    const deadline = Date.now() + timeoutMs
+    while (true) {
+      const value = predicate()
+      if (value) return value
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) {
+        const recentErrors = this.errors.map((e) => e.message).join("; ")
+        throw new Error(`Timed out after ${timeoutMs}ms waiting for ${label}${recentErrors ? ` (errors: ${recentErrors})` : ""}`)
+      }
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          const idx = this.waiters.indexOf(wake)
+          if (idx >= 0) this.waiters.splice(idx, 1)
+          resolve()
+        }, Math.min(remaining, 100))
+        const wake = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+        this.waiters.push(wake)
+      })
+    }
+  }
+
+  assertConsistent(tabId: string) {
+    const view = this.tab(tabId)
+    const ids = view.items.map((item) => item.id)
+    expect(new Set(ids).size).toBe(ids.length)
+    const idSet = new Set(ids)
+    for (const row of view.rows) {
+      if (row.type === "item") expect(idSet.has(row.id)).toBe(true)
+      else if (row.type === "group") {
+        for (const stepId of row.steps) expect(idSet.has(stepId)).toBe(true)
+      } else if (row.type === "fold") {
+        for (const inner of row.rows) {
+          if (inner.type === "item") expect(idSet.has(inner.id)).toBe(true)
+          else for (const stepId of inner.steps) expect(idSet.has(stepId)).toBe(true)
+        }
+      }
+    }
+    for (const item of view.items) {
+      if (item.type === "text" || item.type === "user" || item.type === "notice") {
+        expect(item.text.isWellFormed()).toBe(true)
+      } else if (item.type === "thinking") {
+        expect(item.label.isWellFormed()).toBe(true)
+        if (item.text !== undefined) expect(item.text.isWellFormed()).toBe(true)
+      }
+    }
+  }
+
+  close() {
+    this.ws.close()
+  }
+
+  private notify() {
+    for (const wake of this.waiters.splice(0)) wake()
+  }
+
+  private apply(message: CoreMessage) {
+    switch (message.type) {
+      case "settings":
+        this.settings = message.settings
+        break
+      case "tabs":
+        this.tabs = [...message.tabs]
+        this.activeTabId = message.active
+        for (const tab of message.tabs) {
+          const view = this.tab(tab.id)
+          view.title = tab.title
+          view.agent = tab.agent
+        }
+        break
+      case "tab.title":
+        this.tab(message.tabId).title = message.title
+        this.tabs = this.tabs.map((tab) => (tab.id === message.tabId ? { ...tab, title: message.title } : tab))
+        break
+      case "tab.moved":
+        this.tabs = this.tabs.map((tab) => (tab.id === message.tabId ? { ...tab, project: message.project } : tab))
+        break
+      case "tab.mode":
+        this.tabs = this.tabs.map((tab) => (tab.id === message.tabId ? { ...tab, permissionMode: message.permissionMode } : tab))
+        break
+      case "tab.reopened":
+        this.tabs.splice(message.index, 0, message.tab)
+        break
+      case "recent":
+        this.recent = [...message.projects]
+        break
+      case "agents":
+        this.agents.clear()
+        for (const agent of message.agents) this.agents.set(agent.id, agent)
+        break
+      case "agent.patch":
+        this.applyAgentPatch(message)
+        break
+      case "thread.session": {
+        const view = this.tab(message.tabId)
+        view.sessionId = message.sessionId
+        view.agent = message.agent
+        view.sessionUpdates.push(message)
+        break
+      }
+      case "thread.forked":
+        this.forked.push(message)
+        break
+      case "thread.rewound":
+        this.rewound.push(message)
+        break
+      case "session.history": {
+        const view = this.tab(message.tabId)
+        view.items = [...message.items]
+        view.rows = message.rows ? [...message.rows] : view.rows
+        view.busy = false
+        break
+      }
+      case "session.rows":
+        this.tab(message.tabId).rows = [...message.rows]
+        break
+      case "session.rows.patch": {
+        const view = this.tab(message.tabId)
+        view.rows = [...view.rows.slice(0, message.from), ...message.rows]
+        view.rowPatches += 1
+        break
+      }
+      case "session.event":
+        this.applyEvent(message.tabId, message.event)
+        break
+      case "file.show":
+        this.fileShows.push(message)
+        break
+      case "review.show":
+        this.reviewShows.push(message)
+        break
+      case "mcp":
+        this.mcpUpdates.push({ project: message.project, agent: message.agent, servers: message.servers })
+        break
+      case "queue": {
+        const view = this.tab(message.tabId)
+        view.queue = [...message.messages]
+        view.queueHeld = message.held
+        break
+      }
+      case "error":
+        this.errors.push(message)
+        break
+      case "notice":
+        this.notices.push(message)
+        break
+    }
+  }
+
+  private applyAgentPatch(patch: AgentPatch) {
+    const existing = this.agents.get(patch.id)
+    if (!existing) return
+    const next: Record<string, unknown> = { ...existing }
+    for (const [key, value] of Object.entries(patch)) {
+      if (key === "id") continue
+      if (value === null) delete next[key]
+      else if (value !== undefined) next[key] = value
+    }
+    this.agents.set(patch.id, next as unknown as AgentInfo)
+  }
+
+  private applyEvent(tabId: string, event: ThreadEvent) {
+    const view = this.tab(tabId)
+    switch (event.kind) {
+      case "item": {
+        const idx = view.items.findIndex((item) => item.id === event.item.id)
+        if (idx >= 0) view.items[idx] = event.item
+        else view.items.push(event.item)
+        break
+      }
+      case "text.delta": {
+        const idx = view.items.findIndex((item) => item.id === event.id)
+        const existing = idx >= 0 ? view.items[idx] : undefined
+        if (existing?.type === "text") {
+          view.items[idx] = { ...existing, text: existing.text + event.delta }
+        }
+        break
+      }
+      case "thought.delta": {
+        const idx = view.items.findIndex((item) => item.id === event.id)
+        const existing = idx >= 0 ? view.items[idx] : undefined
+        if (existing?.type === "thinking") {
+          view.items[idx] = {
+            ...existing,
+            text: (existing.text ?? "") + event.delta,
+            ...(event.label !== undefined ? { label: event.label } : {}),
+          }
+        }
+        break
+      }
+      case "items.remove": {
+        const ids = new Set(event.ids)
+        view.items = view.items.filter((item) => !ids.has(item.id))
+        break
+      }
+      case "status":
+        view.busy = event.busy
+        break
+      case "init":
+        view.model = event.model
+        break
+      case "subagent":
+        view.subagents.set(event.subagent.id, event.subagent)
+        break
+      case "subagent.meta": {
+        const existing = view.subagents.get(event.subagent.id)
+        view.subagents.set(event.subagent.id, { ...event.subagent, items: existing?.items ?? [] })
+        break
+      }
+      case "subagent.items": {
+        const existing = view.subagents.get(event.id)
+        if (existing) {
+          const items = [...existing.items]
+          for (const item of event.items) {
+            const idx = items.findIndex((entry) => entry.id === item.id)
+            if (idx >= 0) items[idx] = item
+            else items.push(item)
+          }
+          view.subagents.set(event.id, {
+            ...existing,
+            items,
+            ...(event.toolUses !== undefined ? { toolUses: event.toolUses } : {}),
+          })
+        }
+        break
+      }
+      case "subagent.items.remove": {
+        const existing = view.subagents.get(event.id)
+        if (existing) {
+          const ids = new Set(event.ids)
+          view.subagents.set(event.id, { ...existing, items: existing.items.filter((item) => !ids.has(item.id)) })
+        }
+        break
+      }
+    }
+  }
+}

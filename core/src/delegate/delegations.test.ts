@@ -1,16 +1,29 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import type { AgentId, AgentInfo, PermissionMode, Subagent, ThreadEvent } from "@comet/protocol"
-import type { AgentHost } from "../agents/agent"
-import { Agents } from "../agents/registry"
+import type { DriverHost } from "../engine/driver"
+import { Agents } from "../engine/registry"
+import { LoopStore } from "../engine/store"
 import { fakeAgent } from "../test-support"
 import { Delegations, narrowed } from "./delegations"
+
+const stores: LoopStore[] = []
+
+afterEach(() => {
+  for (const store of stores.splice(0)) store.close()
+})
+
+function openStore() {
+  const store = new LoopStore(":memory:")
+  stores.push(store)
+  return store
+}
 
 const MODES: PermissionMode[] = ["default", "acceptEdits", "auto", "bypassPermissions"]
 
 /** A fake agent that reports itself as `reading` says, on top of one model that takes every mode and two effort levels. */
 function agentThat(id: AgentId, reading: Partial<AgentInfo> = {}) {
   const fake = fakeAgent(id)
-  const make = (host: AgentHost) => ({
+  const make = (host: DriverHost) => ({
     ...fake.make(host),
     inspect: async () => host.publish({ state: "ready", models: [{ value: "default", label: "Default", runs: "GPT-6 Astra", description: "", efforts: ["low", "high"], defaultEffort: "low", fast: false, permissionModes: MODES }], ...reading }),
   })
@@ -21,7 +34,7 @@ function agentThat(id: AgentId, reading: Partial<AgentInfo> = {}) {
 async function delegations(mode: PermissionMode = "acceptEdits", codexReading: Partial<AgentInfo> = {}) {
   const codex = agentThat("codex", codexReading)
   const claude = agentThat("claude")
-  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make, codex: codex.make })
+  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make, codex: codex.make }, { store: openStore() })
   agents.send(() => {})
   await Bun.sleep(0)
   const events: ThreadEvent[] = []
@@ -29,7 +42,37 @@ async function delegations(mode: PermissionMode = "acceptEdits", codexReading: P
   const host = { project: "/work/app", settings: () => ({ agent: "claude" as const, model: "default", permissionMode: mode }), emit: (event: ThreadEvent) => void events.push(event) }
   const handoffs = service.open(host)
   const tools = handoffs.tools
-  const subagents = () => events.flatMap((event) => (event.kind === "subagent" ? [event.subagent] : []))
+  const subagents = () => {
+    const byId = new Map<string, Subagent>()
+    const snapshots: Subagent[] = []
+    for (const event of events) {
+      if (event.kind === "subagent") {
+        byId.set(event.subagent.id, event.subagent)
+        snapshots.push(event.subagent)
+      } else if (event.kind === "subagent.meta") {
+        const prev = byId.get(event.subagent.id)
+        const next = { ...event.subagent, items: prev?.items ?? [] }
+        byId.set(event.subagent.id, next)
+        snapshots.push(next)
+      } else if (event.kind === "subagent.items") {
+        const prev = byId.get(event.id)
+        if (!prev) continue
+        const itemsMap = new Map(prev.items.map((i) => [i.id, i]))
+        for (const i of event.items) itemsMap.set(i.id, i)
+        const next = { ...prev, items: [...itemsMap.values()], ...(event.toolUses !== undefined ? { toolUses: event.toolUses } : {}) }
+        byId.set(event.id, next)
+        snapshots.push(next)
+      } else if (event.kind === "subagent.items.remove") {
+        const prev = byId.get(event.id)
+        if (!prev) continue
+        const gone = new Set(event.ids)
+        const next = { ...prev, items: prev.items.filter((i) => !gone.has(i.id)) }
+        byId.set(event.id, next)
+        snapshots.push(next)
+      }
+    }
+    return snapshots
+  }
   const call = (input: Record<string, unknown>, signal = new AbortController().signal) => tools.call("delegate", input, signal)
   return { service, host, handoffs, tools, codex, claude, events, call, last: (): Subagent => subagents().at(-1)! }
 }
@@ -193,7 +236,7 @@ test("stops one task by its subagent's id, and says whether the id was a task's"
   const first = call({ agent: "codex", task: "Long task.", title: "First" })
   call({ agent: "codex", task: "Other task.", title: "Second" })
   await Bun.sleep(0)
-  const id = events.flatMap((event) => (event.kind === "subagent" && event.subagent.description === "First" ? [event.subagent.id] : []))[0]!
+  const id = events.flatMap((event) => ((event.kind === "subagent" || event.kind === "subagent.meta") && event.subagent.description === "First" ? [event.subagent.id] : []))[0]!
   expect(handoffs.stopTask("a1")).toBe(false)
   expect(handoffs.stopTask(id)).toBe(true)
   expect(await first).toEqual({ text: "The task was stopped before it finished.", isError: true })
@@ -212,9 +255,10 @@ test("the asking agent giving up on the call stops the task", async () => {
 
 test("a closed session ends its tasks", async () => {
   const { handoffs, codex, call } = await delegations()
-  void call({ agent: "codex", task: "Long task." })
+  const answer = call({ agent: "codex", task: "Long task." })
   handoffs.close()
   expect(codex.calls.at(-1)).toBe("close")
+  expect(await answer).toEqual({ text: "The task was stopped before it finished.", isError: true })
 })
 
 const subagentOf = (status: Subagent["status"]): ThreadEvent => ({ kind: "subagent", subagent: { id: "a1", description: "Explore", status, background: true, startedAt: 0, toolUses: 0, items: [] } })

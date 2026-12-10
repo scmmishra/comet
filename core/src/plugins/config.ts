@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { PLUGIN_NAME } from "@comet/protocol"
-import { cometHome, writeJsonFile } from "../data-files"
+import { cometHome, writeJsonFile } from "../platform/data-files"
 
 /**
  * The plugins on in a project, from `~/.comet/plugins.json`:
@@ -79,6 +79,16 @@ export function forgetPlugin(plugin: string) {
 export function whereOn(plugin: string): { everywhere: boolean; projects: string[] } {
   const saved = readConfig()
   return { everywhere: saved.everywhere.includes(plugin), projects: Object.entries(saved.projects).flatMap(([folder, list]) => (list.includes(plugin) ? [expandHome(folder)] : [])) }
+}
+
+/** Every plugin name currently enabled everywhere or in at least one project. A missing or broken file lists none. */
+export function enabledPlugins(): Set<string> {
+  try {
+    const saved = readConfig()
+    return new Set([...saved.everywhere, ...Object.values(saved.projects).flat()])
+  } catch {
+    return new Set()
+  }
 }
 
 /** The project folders `plugins.json` turns plugins on for, beyond those on everywhere. A broken file names none. */

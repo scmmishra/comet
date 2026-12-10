@@ -1,10 +1,18 @@
 import { afterAll } from "bun:test"
 import type { AgentFeature, AgentId, ContextReading, QueuedMessage, ThreadEvent, ThreadItem } from "@comet/protocol"
-import type { Agent, AgentHost, AgentSession, Rewound, SessionOptions } from "./agents/agent"
-import type { Transport } from "./agents/json-rpc"
+import { DELEGATE, LIST_AGENTS } from "./delegate/tools"
+import { OPEN_DIFF, OPEN_FILE } from "./desktop/view-pane"
+import { ENGINE_TOOLS } from "./engine"
+import type { Driver, DriverHost, DriverSession, Rewound, DriverSessionConfig } from "./engine/driver"
+import { ToolRegistry } from "./engine/mcp/registry"
+import type { Transport } from "./platform/json-rpc"
+import { SHOW } from "./visuals/show"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+
+/** Full Desktop tool presenter for driver tests exercising Comet tool labels and visuals. */
+export const testToolPresenter = new ToolRegistry([...ENGINE_TOOLS, LIST_AGENTS, DELEGATE, SHOW, OPEN_FILE, OPEN_DIFF])
 
 /** Waits until `check` passes. It fails after `ms`, which is below the time a test may take, so the failure names the wait. */
 export async function until(check: () => boolean, ms = 4500) {
@@ -15,10 +23,15 @@ export async function until(check: () => boolean, ms = 4500) {
   }
 }
 
+const tempDirs: string[] = []
+afterAll(() => {
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
 /** A temporary folder, removed after the file's tests. */
 export function tempFolder(prefix: string) {
   const dir = mkdtempSync(join(tmpdir(), `comet-${prefix}-`))
-  afterAll(() => rmSync(dir, { recursive: true, force: true }))
+  tempDirs.push(dir)
   return dir
 }
 
@@ -78,31 +91,56 @@ export function memoryTransport(write: (line: string) => void) {
 /** What a fake agent's sessions and threads were asked to do, in order, such as "send hello" or "rename s1 New name". */
 type FakeCalls = string[]
 
+export interface FakeAgentOptions {
+  readonly mirrorBacked?: boolean
+  readonly nativeRestoreFiles?: boolean
+  readonly sessionOffset?: number
+  readonly messageOffset?: number
+}
+
 /**
  * An agent that runs no program, for tests of what the core does around agents. Its sessions record what
  * they are asked, start a session called `<id>-session` on the first message, and stay busy until
  * `finish` ends the turn or a stop does. `threads` lists what the agent has saved, and its optional parts are those `features` names.
  * `movesThreads` says whether its threads can move into worktrees.
  */
-export function fakeAgent(id: AgentId, features: readonly AgentFeature[] = [], threads: readonly { readonly id: string; readonly title: string; readonly updatedAt: number }[] = [], movesThreads = false) {
+export function fakeAgent(
+  id: AgentId,
+  features: readonly AgentFeature[] = [],
+  threads: readonly { readonly id: string; readonly title: string; readonly updatedAt: number }[] = [],
+  movesThreads = false,
+  agentOptions: FakeAgentOptions = {},
+) {
   const calls: FakeCalls = []
   /** Each session opened, in order: what it was opened with, a way to add to its thread, and ways to begin a turn of its own and to end its turn. */
-  const sessions: { readonly dir: string; readonly options: SessionOptions; emit(event: ThreadEvent): void; begin(text: string): void; finish(): void }[] = []
+  const sessions: { readonly dir: string; readonly options: DriverSessionConfig; emit(event: ThreadEvent): void; begin(text: string): void; finish(): void }[] = []
   const has = (feature: AgentFeature) => features.includes(feature)
-  const make = (host: AgentHost): Agent => ({
+  const mirrorBacked = !!agentOptions.mirrorBacked
+  const nativeRestore = agentOptions.nativeRestoreFiles ?? (has("restore-files") && !mirrorBacked)
+  let sessionSeq = agentOptions.sessionOffset ?? 0
+  let msgSeq = agentOptions.messageOffset ?? 0
+  let lastTurnId = 0
+  const nextNum = () => (agentOptions.messageOffset !== undefined ? ++msgSeq : calls.length)
+  const make = (host: DriverHost): Driver => ({
     id,
     name: `Fake ${id}`,
     features,
     ...(movesThreads ? { movesThreads } : {}),
+    ...(nativeRestore ? { nativeRestoreFiles: true } : {}),
     inspect: async () => host.publish({ state: "ready", models: [{ value: "default", label: "Default", description: "", efforts: [], fast: false, permissionModes: ["default"] }] }),
     refreshUsage: async () => host.publish({ usage: { windows: [{ id: "week", label: "This week", percent: 10 }] } }),
-    open(dir, emit, options): AgentSession {
+    open(dir, emit, options): DriverSession {
       let busy = false
+      let assignedId = options.resume
       const turn = (verb: string, text: string) => {
         calls.push(`${verb} ${text}`)
-        if (!busy) options.onSessionId(options.resume ?? `${id}-session`)
+        if (!busy) {
+          assignedId ??= mirrorBacked ? `${id}-session-${++sessionSeq}` : `${id}-session`
+          options.onSessionId(assignedId)
+        }
         busy = true
-        emit({ kind: "item", item: { type: "user", id: `u${calls.length}`, text } })
+        lastTurnId = nextNum()
+        emit({ kind: "item", item: { type: "user", id: `u${lastTurnId}`, text } })
         emit({ kind: "status", busy: true })
       }
       sessions.push({
@@ -112,7 +150,7 @@ export function fakeAgent(id: AgentId, features: readonly AgentFeature[] = [], t
         begin: (text) => turn("begin", text),
         finish() {
           busy = false
-          emit({ kind: "item", item: { type: "result", id: `r${calls.length}`, durationMs: 1, isError: false } })
+          emit({ kind: "item", item: { type: "result", id: `r${agentOptions.messageOffset !== undefined ? lastTurnId : calls.length}`, durationMs: 1, isError: false } })
           emit({ kind: "status", busy: false })
         },
       })
@@ -129,7 +167,7 @@ export function fakeAgent(id: AgentId, features: readonly AgentFeature[] = [], t
           calls.push("interrupt")
           if (!busy) return
           busy = false
-          emit({ kind: "item", item: { type: "result", id: `r${calls.length}`, durationMs: 1, isError: false, stopped: true } })
+          emit({ kind: "item", item: { type: "result", id: `r${agentOptions.messageOffset !== undefined ? lastTurnId : calls.length}`, durationMs: 1, isError: false, stopped: true } })
           emit({ kind: "status", busy: false })
         },
         // A Force stop ends the turn as stopped, and hands back the messages the test says it never read.
@@ -137,7 +175,7 @@ export function fakeAgent(id: AgentId, features: readonly AgentFeature[] = [], t
           if (!busy) return false
           calls.push("forceStop")
           busy = false
-          emit({ kind: "item", item: { type: "result", id: `r${calls.length}`, durationMs: 1, isError: false, stopped: true } })
+          emit({ kind: "item", item: { type: "result", id: `r${agentOptions.messageOffset !== undefined ? lastTurnId : calls.length}`, durationMs: 1, isError: false, stopped: true } })
           if (fake.unsent.length) options.onUnsent?.(fake.unsent)
           emit({ kind: "status", busy: false })
           return true
@@ -146,19 +184,21 @@ export function fakeAgent(id: AgentId, features: readonly AgentFeature[] = [], t
         answerPermission: (requestId, answer) => void calls.push(`permission ${requestId} ${answer}`),
         answerQuestion: (requestId) => void calls.push(`question ${requestId}`),
         stopTasks: async (ids) => void calls.push(`tasks ${ids.join(" ")}`),
-        ...(has("restore-files") ? { restoreFiles: async (messageId: string) => void calls.push(`restore ${messageId}`) } : {}),
+        ...(has("live-rewind") ? { rewind: async (messageId: string) => (calls.push(`live-rewind ${messageId}`), fake.rewound) } : {}),
+        ...(nativeRestore ? { restoreFiles: async (messageId: string) => void calls.push(`restore ${messageId}`) } : {}),
         close: () => void calls.push("close"),
       }
     },
     threads: {
-      list: async () => [...threads],
+      list: async (dir) => (mirrorBacked ? (host.mirror?.list(id, dir) ?? []) : [...threads]),
       history: async (_dir, threadId) => {
         await fake.holdHistory
+        if (mirrorBacked) return host.mirror?.history(id, threadId) ?? []
         return fake.history ?? [{ type: "user", id: `${threadId}-u1`, text: `From ${id}` }]
       },
       context: async () => (fake.contextReads++, fake.reading),
-      ...(has("rename") ? { rename: async (_dir: string, threadId: string, title: string) => void calls.push(`rename ${threadId} ${title}`) } : {}),
-      ...(has("fork")
+      ...(has("rename") && !mirrorBacked ? { rename: async (_dir: string, threadId: string, title: string) => void calls.push(`rename ${threadId} ${title}`) } : {}),
+      ...(has("fork") && !mirrorBacked
         ? {
             fork: async (_dir: string, threadId: string, copy: { readonly messageId?: string }) => {
               calls.push(["fork", threadId, copy.messageId].filter(Boolean).join(" "))
@@ -166,11 +206,16 @@ export function fakeAgent(id: AgentId, features: readonly AgentFeature[] = [], t
             },
           }
         : {}),
-      ...(has("delete") ? { delete: async (_dir: string, threadId: string) => {
+      ...(has("delete")
+        ? {
+            delete: async (_dir: string, threadId: string) => {
               calls.push(`delete ${threadId}`)
+              if (mirrorBacked) host.mirror?.delete(id, threadId)
               await fake.holdDelete
-            } } : {}),
-      ...(has("rewind") ? { rewind: async (_dir: string, threadId: string, messageId: string) => (calls.push(`rewind ${threadId} ${messageId}`), fake.rewound) } : {}),
+            },
+          }
+        : {}),
+      ...(has("rewind") && !mirrorBacked ? { rewind: async (_dir: string, threadId: string, messageId: string) => (calls.push(`rewind ${threadId} ${messageId}`), fake.rewound) } : {}),
     },
     ...(has("sign-in") ? { signIn: async () => void calls.push("signIn") } : {}),
     close: () => void calls.push("closed"),

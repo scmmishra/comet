@@ -1,7 +1,7 @@
 import { AGENTS, type AgentId, type RunSettings, type TabInfo } from "@comet/protocol"
-import { requireFeature } from "../agents/agent"
-import type { Agents } from "../agents/registry"
-import { chosenEffort, chosenModel, notReady, startTask, type TaskOutcome } from "../agents/tasks"
+import { requireFeature } from "../engine/driver"
+import type { Agents } from "../engine/registry"
+import { chosenEffort, chosenModel, notReady, startTask, type TaskOutcome } from "../engine/tasks"
 
 /** What a plugin may choose for a run. Each is unchecked until `runForPlugin` reads it. */
 export interface RunOptions {
@@ -21,7 +21,7 @@ export interface PluginRun {
   readonly done: Promise<unknown>
   /** Stops the run, which then rejects. */
   stop(): void
-  /** Ends the run at once, for a plugin that stopped. Its reply never comes. */
+  /** Ends the run at once, for a plugin that stopped, and rejects `done` as stopped. */
   close(): void
 }
 
@@ -59,7 +59,7 @@ export function runForPlugin(agents: Pick<Agents, "get" | "info">, tab: TabInfo,
       else session.answerQuestion(item.requestId, undefined)
     },
   })
-  return { done: task.done.then((outcome) => replyOf(outcome, schema !== undefined)), stop: task.stop, close: () => task.session.close() }
+  return { done: task.done.then((outcome) => replyOf(outcome, schema !== undefined)), stop: task.stop, close: task.close }
 }
 
 /** The reply a completed run gives, its JSON for a run with a schema, else why there is none. */

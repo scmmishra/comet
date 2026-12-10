@@ -147,6 +147,11 @@ impl Terminals {
         [self.screens.len(), self.shells.len(), self.built.borrow().len()]
     }
 
+    #[cfg(test)]
+    pub fn row_text(&self, id: &str, row: usize) -> Option<String> {
+        self.screens.get(id).and_then(|s| s.shown().rows.get(row).map(|r| r.text.clone()))
+    }
+
     /// Frees the terminals no tab lists, whose shells the core ends.
     pub fn keep(&mut self, tabs: &[TabInfo]) {
         let listed = |id: &String| tabs.iter().any(|t| t.terminals.iter().any(|x| x.id == *id));
@@ -224,15 +229,15 @@ impl Comet {
             Some(shell) if data.contains(['\r', '\n', '\x04']) => *shell = Shell::Used,
             _ => {}
         }
-        self.tell(ClientMessage::TerminalInput { id: id.to_owned(), data });
+        self.send_terminal_input(id, data.as_bytes());
     }
 
-    /// Takes a shell's output. True when it changed what shows: a terminal out of sight reads it, answers its program
-    /// and draws nothing.
-    pub fn take_output(&mut self, id: &str, data: &str, tx: &mut Tx) -> bool {
+    /// Takes raw shell output bytes. True when it changed what shows: a terminal out of sight reads it, answers its
+    /// program and draws nothing.
+    pub fn take_output_bytes(&mut self, id: &str, data: &[u8], tx: &mut Tx) -> bool {
         let title = |s: &Comet| s.terminals.screens.get(id).and_then(|screen| screen.title.clone());
         let before = title(self);
-        self.terminal_output(id, data);
+        self.terminal_output_bytes(id, data);
         // The title shows in the pane's tabs. No frame may come to end an update the output left open.
         self.terminal_shows(id) | (title(self) != before) | self.end_updates(tx)
     }
@@ -242,23 +247,27 @@ impl Comet {
     }
 
     pub fn terminal_output(&mut self, id: &str, data: &str) {
+        self.terminal_output_bytes(id, data.as_bytes());
+    }
+
+    pub fn terminal_output_bytes(&mut self, id: &str, data: &[u8]) {
         let host = self.terminals.host(self.account.theme() != ThemeChoice::Light);
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
         screen.set_host(host);
-        let reply = screen.feed(data.as_bytes());
+        let reply = screen.feed(data);
         // Told here, where it is taken in, and not where it is drawn, or a hidden terminal would wait forever.
         let taken = self.terminals.taken.entry(id.to_owned()).or_default();
         *taken += data.len();
         if *taken >= TAKEN_STEP {
             let bytes = std::mem::take(taken);
-            self.tell(ClientMessage::TerminalTaken { id: id.to_owned(), bytes });
+            self.send_terminal_taken(id, bytes.min(u32::MAX as usize) as u32);
         }
         self.reply_to_program(id, reply);
     }
 
     fn reply_to_program(&mut self, id: &str, data: String) {
         if !data.is_empty() {
-            self.tell(ClientMessage::TerminalInput { id: id.to_owned(), data });
+            self.send_terminal_input(id, data.as_bytes());
         }
     }
 
@@ -708,7 +717,7 @@ mod tests {
 
     #[test]
     fn a_terminal_s_tab_shows_the_title_its_program_sets_and_no_name_twice() {
-        use crate::keyboard::tests::{message, run, settle, window};
+        use crate::keyboard::tests::{run, settle, window};
         let mut rt = window();
         for _ in 0..2 {
             run(&mut rt, crate::shell::commands::new_terminal);
@@ -716,7 +725,7 @@ mod tests {
         let ids: Vec<String> = rt.state.workspace.tabs[0].terminals.iter().map(|t| t.id.clone()).collect();
         let names = |rt: &rune::Runtime<Comet>| rt.state.terminals.names(&rt.state.workspace.tabs[0]);
         let output = |rt: &mut rune::Runtime<Comet>, at: usize, data: &str| {
-            let event = message(serde_json::json!({ "type": "terminal.output", "id": ids[at], "data": data }));
+            let event = crate::core::Event::Message(crate::protocol::CoreMessage::TerminalBytes { id: ids[at].clone(), data: data.as_bytes().to_vec() });
             let drawn = rt.update_if(|s, tx| s.receive_if(event, tx));
             settle(rt);
             drawn
@@ -768,12 +777,12 @@ mod tests {
 
     #[test]
     fn output_to_a_terminal_out_of_sight_draws_nothing_and_its_program_still_hears_back() {
-        use crate::keyboard::tests::{message, run, window};
+        use crate::keyboard::tests::{run, window};
         let mut rt = window();
         run(&mut rt, crate::shell::commands::new_terminal);
         let id = rt.state.workspace.tabs[0].terminals[0].id.clone();
         let output = |rt: &mut rune::Runtime<Comet>, data: &str| {
-            let event = message(serde_json::json!({ "type": "terminal.output", "id": id, "data": data }));
+            let event = crate::core::Event::Message(crate::protocol::CoreMessage::TerminalBytes { id: id.clone(), data: data.as_bytes().to_vec() });
             rt.update_if(|s, tx| s.receive_if(event, tx))
         };
         assert!(output(&mut rt, "seen\r\n"));

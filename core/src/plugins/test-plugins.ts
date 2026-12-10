@@ -18,7 +18,7 @@ export function turnOn(config: { everywhere?: string[]; projects?: Record<string
  * Plugins and layouts for tabs in one project, with the app's copy of
  * every plugin's nodes. Saved layouts live in memory.
  */
-export function harness() {
+export function harness(options: { readonly startTimeoutMs?: number; readonly showTimeoutMs?: number } = {}) {
   const project = tempFolder("project")
   const saved: Record<string, PluginLayout> = {}
   const sent: CoreMessage[] = []
@@ -54,6 +54,7 @@ export function harness() {
     },
     store: { projectOf: () => project, layout: (tabId) => saved[tabId], setLayout: (tabId, layout) => (saved[tabId] = layout), activeTab: () => screen.active, threadKeyOf: (tabId) => shownThreads[tabId] },
     report: () => {},
+    ...options,
   })
   const { plugins, layouts } = ui
   const showThread = (tabId: string, threadKey: string | undefined) => {
@@ -77,5 +78,5 @@ export function harness() {
   const errors = () => sent.flatMap((message) => (message.type === "error" ? [[message.message, message.detail].filter(Boolean).join(": ")] : []))
   const ids = (found: TabLayout | undefined) => ({ sidebar: found?.sidebar?.id, panels: found?.panels.map((panel) => panel.id), cards: found?.cards.map((card) => card.id) })
 
-  return { project, plugins, layouts, reload: ui.reload, saved, sent, threads, runs, nodes, screen, showThread, layout, textOf, handler, errors, ids }
+  return { project, plugins, layouts, reload: ui.reload, configChanged: ui.configChanged, saved, sent, threads, runs, nodes, screen, showThread, layout, textOf, handler, errors, ids }
 }

@@ -1,5 +1,5 @@
 import type { CoreMessage, PluginListing, PluginSettingValue } from "@comet/protocol"
-import { requireProjectFolder } from "../project-path"
+import { requireProjectFolder } from "../engine/project/project-path"
 import { setPluginOn, whereOn } from "./config"
 import { addPlugin, availableUpdate, listPlugins, removePlugin, updatePlugins } from "./install"
 import { missingSettings, pluginSettingValues, savePluginSetting } from "./settings"

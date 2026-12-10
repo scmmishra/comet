@@ -71,20 +71,32 @@ fn in_first_turn(items: &[ThreadItem], message: &str) -> bool {
     items.iter().take_while(|item| !matches!(item, ThreadItem::Result { .. })).any(|item| item.id() == message)
 }
 
+/// Copy shown next to the file-restore checkbox for `agent_id`.
+fn restore_copy(agent_id: &str, agent_name: &str) -> (String, &'static str) {
+    if agent_id == "claude" {
+        (format!("Restore files {agent_name} changed since"), "Changes from commands it ran stay.")
+    } else {
+        ("Restore files to before this message".to_owned(), "Reverts uncommitted changes in this folder to its Git checkpoint.")
+    }
+}
+
 /// The confirmation, for the tab it was asked in.
 pub fn dialog(s: &Comet, tab: &str, k: &Kit, layer: &mut Vec<El>) {
     let Some(ask) = s.rewind.asking.as_ref().filter(|ask| ask.tab == tab) else { return };
     let agent = s.agent_name(s.tab_agent(tab));
-    // Only an agent that keeps a copy of each file it edits can take its changes back.
-    let restore = s.tab_can(tab, "restore-files").then(|| Checkbox::new(ask.restore_files)
-        .label(format!("Restore files {agent} changed since"))
-        .description("Changes from commands it ran stay.")
-        .on_toggle(|s: &mut Comet| {
-            if let Some(ask) = s.rewind.asking.as_mut() {
-                ask.restore_files = !ask.restore_files;
-            }
-        })
-        .build(k));
+    // Claude Code restores its own file-edit backups natively; other harnesses revert via Comet's Git checkpoints.
+    let restore = s.tab_can(tab, "restore-files").then(|| {
+        let (label, description) = restore_copy(s.tab_agent(tab), agent);
+        Checkbox::new(ask.restore_files)
+            .label(label)
+            .description(description)
+            .on_toggle(|s: &mut Comet| {
+                if let Some(ask) = s.rewind.asking.as_mut() {
+                    ask.restore_files = !ask.restore_files;
+                }
+            })
+            .build(k)
+    });
     let ending = ending(s, tab, &ask.message);
     let ending = (!ending.is_empty()).then(|| {
         let lines = ending.into_iter().map(|label| text(crate::format::one_line(label)).font(crate::theme::text(13.0)).color(k.c.text_base).truncate().help_when_truncated(label.to_owned()));
@@ -194,5 +206,19 @@ mod tests {
         let s = comet();
         s.fork_from("t", "u1");
         assert!(s.sent().iter().any(|m| m["type"] == "thread.fork" && m["messageId"] == "u1"));
+    }
+
+    #[test]
+    fn restore_checkbox_wording_distinguishes_claude_backups_from_git_checkpoints() {
+        assert_eq!(
+            super::restore_copy("claude", "Claude Code"),
+            ("Restore files Claude Code changed since".to_owned(), "Changes from commands it ran stay."),
+        );
+        for (id, name) in [("antigravity", "Antigravity"), ("codex", "Codex")] {
+            assert_eq!(
+                super::restore_copy(id, name),
+                ("Restore files to before this message".to_owned(), "Reverts uncommitted changes in this folder to its Git checkpoint."),
+            );
+        }
     }
 }

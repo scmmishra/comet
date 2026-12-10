@@ -1,0 +1,90 @@
+import { afterEach, expect, mock, spyOn, test } from "bun:test"
+import * as fs from "node:fs"
+import { join } from "node:path"
+import { tempFolder } from "../../test-support"
+import { FAKE_OPTIONS } from "./test-agent"
+import { ModelCache } from "./models"
+
+afterEach(() => mock.restore())
+
+/** The modes the CLI has, as Comet names them. */
+const MODES = ["default", "acceptEdits", "auto"] as const
+
+test("lists the account's default first, then each model, and learns thinking levels as models are selected", () => {
+  const path = join(tempFolder("antigravity-models"), "models.json")
+  const cache = new ModelCache(() => path)
+  expect(cache.options()).toEqual([{ value: "default", label: "Default", description: "", efforts: [], fast: false, permissionModes: MODES }])
+
+  expect(cache.learn(FAKE_OPTIONS, true)).toEqual([
+    { value: "default", label: "Default", description: "", runs: "Gemini Pro", efforts: ["low", "high"], fast: false, permissionModes: MODES },
+    { value: "gemini-pro", label: "Gemini Pro", description: "Google's best", efforts: ["low", "high"], fast: false, permissionModes: MODES },
+    { value: "claude-sonnet", label: "Claude Sonnet", description: "", efforts: [], fast: false, permissionModes: MODES },
+  ])
+
+  // A session that selected another model says nothing of the account's default.
+  const sonnet = FAKE_OPTIONS.map((option) => (option.id === "model" ? { ...option, currentValue: "claude-sonnet" } : { ...option, options: [{ value: "max", name: "Max" }] }))
+  const learned = cache.learn(sonnet, false)
+  expect(learned[0]).toMatchObject({ runs: "Gemini Pro", efforts: ["low", "high"] })
+  expect(learned[2]).toMatchObject({ value: "claude-sonnet", efforts: ["max"] })
+  expect(cache.learn([], false)).toEqual(learned)
+})
+
+test("names no default before a session opens, and gives a model without thinking levels none", () => {
+  const path = join(tempFolder("antigravity-models"), "models.json")
+  const cache = new ModelCache(() => path)
+  const [model] = FAKE_OPTIONS
+  // A model setting that names no model says nothing of the models.
+  expect(cache.learn([{ ...model!, currentValue: false }], true)).toEqual([{ value: "default", label: "Default", description: "", efforts: [], fast: false, permissionModes: MODES }])
+
+  expect(cache.learn([{ ...model!, currentValue: "claude-sonnet" }], false)).toEqual([
+    { value: "default", label: "Default", description: "", efforts: [], fast: false, permissionModes: MODES },
+    { value: "gemini-pro", label: "Gemini Pro", description: "Google's best", efforts: [], fast: false, permissionModes: MODES },
+    { value: "claude-sonnet", label: "Claude Sonnet", description: "", efforts: [], fast: false, permissionModes: MODES },
+  ])
+})
+
+test("adds the id to a model whose name repeats an earlier one, and lists a repeated id once", () => {
+  const path = join(tempFolder("antigravity-models"), "models.json")
+  const cache = new ModelCache(() => path)
+  const [model] = FAKE_OPTIONS
+  const options = [{ value: "gemini-pro", name: "Gemini Pro" }, { value: "gemini-pro-preview", name: "Gemini Pro" }, { value: "gemini-pro", name: "Gemini Pro" }]
+  const labels = cache.learn([{ ...model!, options }], true).map((option) => [option.value, option.label])
+  expect(labels).toEqual([
+    ["default", "Default"],
+    ["gemini-pro", "Gemini Pro"],
+    ["gemini-pro-preview", "Gemini Pro (gemini-pro-preview)"],
+  ])
+})
+
+test("offers Auto only once a session listed agy's auto mode, and keeps the modes with the models", () => {
+  const path = join(tempFolder("antigravity-models"), "models.json")
+  const cache = new ModelCache(() => path)
+  // Before any session listed its modes, Comet offers each mode the CLI has.
+  expect(cache.modes()).toBeUndefined()
+  cache.learn(FAKE_OPTIONS, true)
+  const without = cache.learnModes(["default", "accept-edits"])
+  expect(without.map((option) => option.permissionModes)).toEqual([["default", "acceptEdits"], ["default", "acceptEdits"], ["default", "acceptEdits"]])
+  // Models a later session reports keep the modes.
+  expect(new ModelCache(() => path).learn(FAKE_OPTIONS, false)[0]?.permissionModes).toEqual(["default", "acceptEdits"])
+  expect(cache.learnModes(["default", "accept-edits", "auto"])[0]?.permissionModes).toEqual(MODES)
+})
+
+test("reuses its in-memory cache across repeated reads and reloads when path changes", () => {
+  const dir = tempFolder("antigravity-models-cache")
+  let current = join(dir, "one.json")
+  const first = new ModelCache(() => current)
+  first.learn(FAKE_OPTIONS, true)
+
+  const second = new ModelCache(() => current)
+  const readSpy = spyOn(fs, "readFileSync")
+  expect(second.options().length).toBeGreaterThan(1)
+  expect(second.modes()).toBeUndefined()
+  expect(second.options().length).toBeGreaterThan(1)
+  expect(readSpy).toHaveBeenCalledTimes(1)
+
+  const alt = join(dir, "two.json")
+  new ModelCache(() => alt).learnModes(["default"])
+  current = alt
+  expect(second.modes()).toEqual(["default"])
+  expect(readSpy).toHaveBeenCalledTimes(2)
+})
