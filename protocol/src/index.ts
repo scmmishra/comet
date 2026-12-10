@@ -646,7 +646,7 @@ export const DEFAULT_SETTINGS: CometSettings = {
   agents: {
     claude: { model: DEFAULT_MODEL, permissionMode: "auto" },
     codex: { model: DEFAULT_MODEL, permissionMode: "auto" },
-    antigravity: { model: DEFAULT_MODEL, permissionMode: "default" },
+    antigravity: { model: DEFAULT_MODEL, permissionMode: "auto" },
   },
   projects: {},
 }
