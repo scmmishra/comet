@@ -5,7 +5,7 @@ import { errorMessage } from "../platform/errors"
 import type { Send } from "../platform/handlers"
 import { unwrapUserItem } from "../engine/prompt-wrappers"
 import { refAgent, refSession, type Handoff } from "./state"
-import { publicSessionId, type Store } from "./store"
+import { publicSessionId, rowToTabThread, type Store } from "./store"
 import type { Turns } from "./turns"
 
 /** Reads each tab's thread back from `LoopStore` (importing once from its driver on first miss), as the tab shows it. */
@@ -72,12 +72,9 @@ export class Transcripts {
   async read(tabId: string): Promise<ThreadItem[]> {
     const tab = this.store.tab(tabId)
     const row = this.store.threadRow(tabId)
-    const sessionId = row ? publicSessionId(row) : undefined
-    const rewind = row?.rewind
-    const handoff = row?.handoff
+    const { sessionId, rewind, handoff, agent = tab.agent } = rowToTabThread(row)
     if (!sessionId && !handoff) return []
     try {
-      const agent = row?.driver ?? tab.agent
       const rawOwn =
         sessionId && row
           ? kept(await this.readThread(row.id, agent, tab.project, row.nativeSessionId), rewind)

@@ -2,16 +2,14 @@ import { basename } from "node:path"
 import type { Space } from "@comet/protocol"
 import { InFlight } from "../../platform/abort"
 import { uncommittedCounts } from "./checkpoints"
+import { runGh } from "./gh"
 import { git } from "./git"
-import { spawn } from "../../platform/environment"
 import { mainCheckout } from "./worktrees"
 
 /** How long a branch's pull request stays fresh in memory. */
 const PR_FRESH_MS = 60_000
 /** How long Comet waits to ask again about a repo whose `gh` lookup failed or timed out. */
 const PR_RETRY_MS = 60_000
-/** How long one `gh pr view` invocation may run before Comet stops it. */
-const GH_TIMEOUT_MS = 10_000
 
 const prCache = new Map<string, { readonly pr?: NonNullable<Space["pr"]>; readonly at: number }>()
 const prFailed = new Map<string, number>()
@@ -186,30 +184,9 @@ class GhLookupError extends Error {}
 
 /** The branch's pull request, from `gh`. Returns undefined when the branch has no PR, or throws `GhLookupError` when `gh` fails or times out. */
 async function fetchPullRequest(root: string, signal?: AbortSignal): Promise<NonNullable<Space["pr"]> | undefined> {
-  let timedOut = false
-  let timer: ReturnType<typeof setTimeout> | undefined
-  let onAbort: (() => void) | undefined
   try {
-    const child = spawn(["gh", "pr", "view", "--json", "number,title,url,state,isDraft,statusCheckRollup"], { cwd: root, stdout: "pipe", stderr: "ignore" })
-    const kill = () => {
-      try {
-        child.kill()
-      } catch {
-        // Child already exited.
-      }
-    }
-    if (signal) {
-      onAbort = kill
-      if (signal.aborted) kill()
-      else signal.addEventListener("abort", onAbort, { once: true })
-    }
-    timer = setTimeout(() => {
-      timedOut = true
-      kill()
-    }, GH_TIMEOUT_MS)
-    timer.unref()
-    const [json, code] = await Promise.all([new Response(child.stdout).text(), child.exited])
-    if (timedOut || signal?.aborted || code === 127) throw new GhLookupError("gh did not answer")
+    const { stdout: json, code, stopped } = await runGh(root, ["pr", "view", "--json", "number,title,url,state,isDraft,statusCheckRollup"], signal)
+    if (stopped || code === 127) throw new GhLookupError("gh did not answer")
     if (code !== 0) return undefined
     const pr = JSON.parse(json) as GhPullRequest
     const checks = { passed: 0, failed: 0, pending: 0 }
@@ -224,8 +201,5 @@ async function fetchPullRequest(root: string, signal?: AbortSignal): Promise<Non
   } catch (error) {
     if (error instanceof GhLookupError) throw error
     throw new GhLookupError(error instanceof Error ? error.message : String(error))
-  } finally {
-    clearTimeout(timer)
-    if (signal && onAbort) signal.removeEventListener("abort", onAbort)
   }
 }

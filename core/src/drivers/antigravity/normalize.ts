@@ -1,4 +1,4 @@
-import { acpToolReader, stringField, type ToolReader } from "./tools"
+import { acpToolReader, mcpToolPattern, stringField, type ToolReader } from "./tools"
 import type { ToolCall } from "./protocol"
 import { childCallTitle } from "./children"
 import { cometToolPolicy } from "../../engine/driver"
@@ -17,17 +17,6 @@ const EXIT_CODE_FIELDS = ["exitCode", "exit_code"]
 /** The line agy 1.5 starts a command's text output with, after its timestamps. */
 const EXIT_LINE = /^Command exited with code (-?\d+)\.$/m
 
-const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-const cometPatterns = new Map<string, RegExp>()
-function cometToolPattern(serverName: string): RegExp {
-  let pattern = cometPatterns.get(serverName)
-  if (!pattern) {
-    pattern = new RegExp(`^Run mcp_${escapeRegExp(serverName)}_(\\w+)\\??$`)
-    cometPatterns.set(serverName, pattern)
-  }
-  return pattern
-}
-
 /** Whether a call runs any MCP tool on `serverName`, even one whose name cannot be read. A shell command never does. */
 export function isCometServerCall(call: ToolCall, serverName: string): boolean {
   if (call.kind === "execute" || antigravityTools.command(call) !== undefined) return false
@@ -37,7 +26,7 @@ export function isCometServerCall(call: ToolCall, serverName: string): boolean {
 /** The Comet MCP tool name when a call runs an MCP tool on `serverName`, or undefined when it names none. */
 export function cometToolName(call: ToolCall, serverName: string): string | undefined {
   if (!isCometServerCall(call, serverName)) return undefined
-  const match = cometToolPattern(serverName).exec(call.title?.trim() ?? "")
+  const match = mcpToolPattern(serverName).exec(call.title?.trim() ?? "")
   return match?.[1]
 }
 

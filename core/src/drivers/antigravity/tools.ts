@@ -6,7 +6,8 @@ import type { ToolCall, ToolKind } from "./protocol"
 type ToolItem = Extract<ThreadItem, { type: "tool" }>
 
 const mcpPatterns = new Map<string, RegExp>()
-function mcpToolPattern(serverName: string): RegExp {
+/** Cached regex matching an ACP MCP tool call title (`Run mcp_<serverName>_<tool>`). */
+export function mcpToolPattern(serverName: string): RegExp {
   let pattern = mcpPatterns.get(serverName)
   if (!pattern) {
     pattern = new RegExp(`^Run mcp_${escapeRegExp(serverName)}_(\\w+)\\??$`)

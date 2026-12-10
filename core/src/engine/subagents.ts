@@ -106,38 +106,6 @@ export class SubagentTracker {
     return true
   }
 
-  /** Replaces a subagent's snapshot items, emitting removals and reference-changed items incrementally. */
-  syncItems(id: string, items: readonly ThreadItem[]): boolean {
-    const entry = this.tracked.get(id)
-    if (!entry) return false
-    const nextIds = new Set(items.map((item) => item.id))
-    const removed: string[] = []
-    for (const itemId of entry.items.keys()) {
-      if (!nextIds.has(itemId)) removed.push(itemId)
-    }
-    if (removed.length) {
-      for (const itemId of removed) {
-        entry.items.delete(itemId)
-        entry.tools.delete(itemId)
-      }
-      this.emit({ kind: "subagent.items.remove", id, ids: removed })
-    }
-    const changed: ThreadItem[] = []
-    for (const item of items) {
-      if (entry.items.get(item.id) !== item) {
-        changed.push(item)
-        entry.items.set(item.id, item)
-        if (item.type === "tool") entry.tools.add(item.id)
-      }
-    }
-    const toolUses = entry.tools.size
-    if (!removed.length && !changed.length) return false
-    entry.itemsDirty = true
-    entry.subagent = { ...entry.subagent, toolUses }
-    if (changed.length) this.emit({ kind: "subagent.items", id, items: changed, toolUses })
-    return true
-  }
-
   /** Removes items by id from a subagent incrementally if any existed. */
   removeItems(id: string, ids: readonly string[]): boolean {
     const entry = this.tracked.get(id)

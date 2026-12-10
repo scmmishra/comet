@@ -27,37 +27,37 @@ test("refuses folders and missing files", () => {
   expect(openableFile(dir, "src/missing.ts")).toBeUndefined()
 })
 
-test("reads a file for the panel: text whole, an image as an image, binary as binary, and a long file to its last full line", () => {
+test("reads a file for the panel: text whole, an image as an image, binary as binary, and a long file to its last full line", async () => {
   writeFileSync(join(dir, "café.txt"), "héllo\nworld\n")
-  expect(readForView(dir, "café.txt")).toEqual({ path: join(dir, "café.txt"), text: "héllo\nworld\n" })
+  expect(await readForView(dir, "café.txt")).toEqual({ path: join(dir, "café.txt"), text: "héllo\nworld\n" })
   writeFileSync(join(dir, "shot.PNG"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]))
-  expect(readForView(dir, "shot.PNG")).toEqual({ path: join(dir, "shot.PNG"), image: true })
+  expect(await readForView(dir, "shot.PNG")).toEqual({ path: join(dir, "shot.PNG"), image: true })
   writeFileSync(join(dir, "data.bin"), Buffer.from([0x01, 0x00, 0x02]))
-  expect(readForView(dir, "data.bin")).toEqual({ path: join(dir, "data.bin"), binary: true })
+  expect(await readForView(dir, "data.bin")).toEqual({ path: join(dir, "data.bin"), binary: true })
   // Lines of 100 bytes, past the megabyte the panel shows.
   writeFileSync(join(dir, "long.log"), `${"x".repeat(99)}\n`.repeat(10_050))
-  const long = readForView(dir, "long.log")
+  const long = await readForView(dir, "long.log")
   expect(long).toMatchObject({ truncated: true })
   expect(long.text!.length).toBe(1_000_000)
   expect(long.text!.endsWith("x\n")).toBe(true)
   // A file of exactly a megabyte still shows whole.
   writeFileSync(join(dir, "megabyte.log"), "x".repeat(1_000_000))
-  expect(readForView(dir, "megabyte.log")).toEqual({ path: join(dir, "megabyte.log"), text: "x".repeat(1_000_000) })
+  expect(await readForView(dir, "megabyte.log")).toEqual({ path: join(dir, "megabyte.log"), text: "x".repeat(1_000_000) })
 })
 
-test("shows the start of a long file that is all one line, cut at a whole character", () => {
+test("shows the start of a long file that is all one line, cut at a whole character", async () => {
   // Each é is two bytes, and the brace before them leaves the last one cut in half at the megabyte.
   writeFileSync(join(dir, "one-line.json"), `{${"é".repeat(600_000)}`)
-  expect(readForView(dir, "one-line.json")).toEqual({ path: join(dir, "one-line.json"), text: `{${"é".repeat(499_999)}`, truncated: true })
+  expect(await readForView(dir, "one-line.json")).toEqual({ path: join(dir, "one-line.json"), text: `{${"é".repeat(499_999)}`, truncated: true })
   // A byte order mark stays, as it does in a file that shows whole.
   writeFileSync(join(dir, "bom.json"), `\uFEFF${"x".repeat(1_000_000)}`)
-  expect(readForView(dir, "bom.json")).toEqual({ path: join(dir, "bom.json"), text: `\uFEFF${"x".repeat(999_997)}`, truncated: true })
+  expect(await readForView(dir, "bom.json")).toEqual({ path: join(dir, "bom.json"), text: `\uFEFF${"x".repeat(999_997)}`, truncated: true })
 })
 
-test("reads a missing path or a folder for the panel as missing", () => {
-  expect(readForView(dir, "src/gone.ts")).toEqual({ path: join(dir, "src", "gone.ts"), missing: true })
-  expect(readForView(dir, "src")).toEqual({ path: join(dir, "src"), missing: true })
-  expect(readForView(dir, "~/comet-gone.md")).toEqual({ path: join(homedir(), "comet-gone.md"), missing: true })
+test("reads a missing path or a folder for the panel as missing", async () => {
+  expect(await readForView(dir, "src/gone.ts")).toEqual({ path: join(dir, "src", "gone.ts"), missing: true })
+  expect(await readForView(dir, "src")).toEqual({ path: join(dir, "src"), missing: true })
+  expect(await readForView(dir, "~/comet-gone.md")).toEqual({ path: join(homedir(), "comet-gone.md"), missing: true })
 })
 
 test("finds the one file a shortened path or a bare name names, and keeps the path as written otherwise", async () => {

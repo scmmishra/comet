@@ -160,12 +160,12 @@ function segmentProgram(words: string[]): string | undefined {
   return wrapper
 }
 
-/** A thought in one line: its leading **heading** if it has one, else its first sentence. */
 const THOUGHT_HEADING = /^\s*\*\*(.+?)\*\*/
 const THOUGHT_SENTENCE = /^[\s\S]*?[.!?](?=\s|$)/
 const THOUGHT_SENTENCE_SETTLED = /^[\s\S]*?[.!?]\s/
 const THOUGHT_HEADING_PREFIX = /^\s*\*/
 
+/** A thought in one line: its leading **heading** if it has one, else its first sentence. */
 export function thoughtLine(text: string): string {
   const heading = THOUGHT_HEADING.exec(text)
   if (heading) return heading[1]!.trim()

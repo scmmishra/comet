@@ -523,6 +523,7 @@ export class LoopStore implements ThreadMirror {
       return
     }
     params.push(threadId)
+    // Dynamic SET clauses would otherwise grow Bun's `db.query` cache unboundedly; prepare + finalize frees each statement.
     const stmt = this.db.prepare(`UPDATE threads SET ${sets.join(", ")} WHERE id = ? AND deleted = 0`)
     try {
       stmt.run(...params)
@@ -1253,10 +1254,9 @@ export class LoopStore implements ThreadMirror {
     return result
   }
 
-  clearQueueWorktreeFlag(ownerId: string): boolean {
-    if (this.closed) return false
-    const res = this.db.query("UPDATE queue SET new_worktree = 0 WHERE owner_id = ? AND new_worktree != 0").run(ownerId)
-    return res.changes > 0
+  clearQueueWorktreeFlag(ownerId: string) {
+    if (this.closed) return
+    this.db.query("UPDATE queue SET new_worktree = 0 WHERE owner_id = ? AND new_worktree != 0").run(ownerId)
   }
 
   deleteQueue(ownerId: string): boolean {
