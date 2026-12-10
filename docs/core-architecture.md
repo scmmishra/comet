@@ -76,48 +76,70 @@ Everything outside `agents/` is already 5,244 code lines. The complexity and lat
 +-----------+ +---------+ +-------------+
 ```
 
-### Target Directory Layout
+## Implemented Directory Layout
 
 ```text
 core/src/
+  server.ts                # composition root (wires MAKERS, Engine, Desktop, Plugins, WS/HTTP)
   main.ts                  # process bootstrap & shutdown
   cli.ts                   # `comet plugin` CLI
-  platform/                # data-files, environment, login-environment, shell, command-line-tool, text, errors
+  platform/                # json-rpc, process, abort, versions, environment, login-environment,
+                           # shell, data-files, errors, text, handlers, images, clients, command-line-tool
   engine/
-    engine.ts              # composition root for UI-agnostic engine
-    driver.ts              # Driver SPI & Engine interfaces (`ThreadEvent` from `@comet/protocol`)
-    session.ts             # SessionRunner (turns, queue, stop, silence, handoff)
+    index.ts               # UI-agnostic Engine runtime + ENGINE_TOOLS
+    driver.ts              # Driver SPI: Agent, AgentSession, AgentHost, DriverSessionConfig (`ThreadEvent`)
+    registry.ts            # driver lifecycle & incremental agent.patch updates (injected MAKERS)
+    session.ts             # SessionRunner (sanitization, SessionMirror recording, lifecycle)
     steers.ts              # SteerBuffer
-    requests.ts            # RequestBroker (auto-approval, UI routing, cancellation)
+    requests.ts            # RequestBroker
     subagents.ts           # SubagentTracker & BackgroundTask state
+    stopping.ts            # Stop / force-stop state
+    silence.ts             # Silence watchdog
+    steps.ts               # Step / tool presentation helpers
     usage.ts               # UsagePoller & rate-limit formatting
-    store.ts               # bun:sqlite WAL canonical loop mirror
+    store.ts               # bun:sqlite WAL LoopStore (schema v2, immutable threadId, single source of truth)
     blobs.ts               # content-addressed image blob store (~/.comet/blobs)
-    handoff.ts             # cross-driver handoff transcript builder
-    mcp/                   # Strict Comet MCP Gateway + HTTP server
-    skills/                # SKILL.md discovery, cache, /skill expansion
-    git/                   # git runner, checkpoints, worktrees, space, pull-requests
+    handoff.ts             # cross-driver handoff & mirror-continuation prompt builders
+    tasks.ts               # background & delegated task runners
+    turn-items.ts          # turn item helpers
+    mcp/                   # Strict Comet MCP Gateway, dynamic ToolRegistry, ToolSessions HTTP server
+    skills/                # Unified SKILL.md discovery, cache, /skill expansion, load_skill tool
+    git/                   # git runner, checkpoints, pre-restore backups, worktrees, space, move-tool
     project/               # project-path, files, icons, commands, command-sources, settings
     terminal/              # PTY process pool, binary output coalescer, tcflow backpressure
-    protocol/              # WebSocket server, binary framing, reqId RPC dispatch, delta coalescer
   drivers/
-    claude/                # Claude Agent SDK translator (~500-700 LOC)
-    codex/                 # Codex app-server translator (~700-900 LOC)
-    antigravity/           # agy ACP translator + private brain/SQLite quirks (~800-1,000 LOC)
-  desktop/                 # Optional Comet.app adapter above engine/
-    tabs.ts                # tab <-> thread mapping & granular tab commands
-    store.ts               # debounced desktop UI state (tabs, widths, layouts)
-    thread-rows.ts         # incremental per-tab ThreadRow projection (tail-turn cached)
-    view-pane.ts           # open_file / open_diff tools registered into engine MCP
-    plugins/               # paths, PluginWorker, PluginRegistry, layouts, bundle, install, manage, watch
+    claude/                # Claude Agent SDK adapter
+    codex/                 # Codex app-server adapter
+    antigravity/           # agy ACP adapter + brain/inbox/SQLite helpers
+  delegate/                # list_agents & delegate tools (above engine/)
+  visuals/                 # show visual tool & catalog (above engine/)
+  plugins/                 # PluginWorker, PluginRegistry, layouts, bundle, install, manage, watch (above engine/)
+  desktop/                 # Comet.app window/tab adapter (above engine/ + feature layers)
+    index.ts               # openDesktop composition
+    state.ts               # slim WindowState chrome (tabs, active, tabThreads, layouts, closed, recent, widths)
+    migrate.ts             # atomic, idempotent first-launch migration from legacy window.json into comet.db
+    store.ts               # debounced async chrome persistence + LoopStore thread projection
+    tabs.ts                # tab lifecycle, lazy startup hydration, closed-tab reopen
+    sessions.ts            # per-tab live sessions, steering, handoffs, plugin keyed threads
+    threads.ts             # resume, clear, rename, fork, rewind, delete, list
+    turns.ts               # Git checkpoints, turn summaries, rev-cached review
+    transcripts.ts         # LoopStore-backed transcript reads & handoff chains
+    queue.ts               # LoopStore-backed tab/closed/keyed queues
+    coalescer.ts           # DeltaCoalescer for streaming deltas
+    thread-rows.ts         # incremental per-tab ThreadRow projection (closed-turn prefix cached)
+    clients.ts             # per-socket ThreadRows & batched broadcast
+    terminals.ts           # window PTY tab bindings
+    view-pane.ts           # open_file / open_diff tools
 ```
 
-### Dependency Rules (Strict DAG)
+### Dependency Rules (Strict Acyclic DAG — Enforced by `core/src/engine/dag.test.ts`)
 
-- `platform/` imports nothing from `engine/`, `drivers/`, or `desktop/`.
-- `drivers/*` import **only** `engine/driver.ts` (types) and `platform/`. They never import `engine/mcp/`, `visuals/`, `delegate/`, `desktop/`, or `package.json` (`coreVersion` and settings arrive through `DriverHost`).
-- `engine/` imports only `platform/`. It never imports `drivers/` or `desktop/`; `server.ts` injects driver factories (`MAKERS`) and feature tools at startup.
-- `desktop/` sits above `engine/`. A TUI or headless CLI connects directly to `engine/` without loading `desktop/` (zero SolidJS/Babel plugins, tabs, widths, or `ThreadRows`).
+- `platform/` imports only sibling `platform/` modules.
+- `engine/` imports only `platform/` and internal `engine/` sub-packages (never `drivers/`, `delegate/`, `visuals/`, `plugins/`, or `desktop/`).
+- `drivers/*` import only `platform/`, `engine/driver.ts` + engine primitives, and their own driver folder (zero cross-driver, feature, or desktop imports).
+- `delegate/`, `visuals/`, and `plugins/` sit above `engine/` with zero cross-feature imports.
+- `desktop/` sits above `engine/` and the feature layers. `core/src/server.ts` is the sole composition root injecting `MAKERS` and registering feature tools via `engine.registerTools(...)`.
+- `core/test/wire/` is strictly black-box and never imports `core/src/`.
 
 ## Protocol Choice: Why Native Comet Protocol Instead of ACP
 
@@ -141,182 +163,104 @@ ACP models one single-session stdio pipe per client. Comet's Engine-to-UI protoc
 
 ## Driver SPI (`core/src/engine/driver.ts`)
 
-Drivers are pure protocol translators. They hold no `SteerBuffer`, no `Requests` table, no `Subagent` snapshot arrays, no MCP management, no skill scanning, and no `ThreadItem` or `visual` formatting.
+Each harness adapter (`drivers/claude`, `drivers/codex`, `drivers/antigravity`) implements `Agent` / `AgentSession` constructed from an `AgentHost` (injected from `server.ts`), and emits canonical `ThreadEvent` values from `@comet/protocol` directly—there is no separate `DriverEvent` translation layer.
 
 ```ts
-export type DriverCapability =
-  | "steer" | "compact" | "rewind" | "live-rewind" | "restore-files"
-  | "fork" | "rename" | "delete" | "move-worktree" | "structured-output"
-  | "install" | "update" | "sign-in"
-
-export interface McpEndpoint {
-  readonly name: string          // "comet" (and optional /mcp/<server> direct routes)
-  readonly url: string           // http://127.0.0.1:<port>/mcp/<name>
-  readonly authorization: string // Bearer <session-token>
-  readonly timeoutMs: number
-}
-
-export interface DriverHost {
-  readonly coreVersion: string
-  readonly compactIdle: () => boolean
-  readonly publish: (reading: DriverReading) => void
-}
-
 export interface DriverSessionConfig {
-  readonly dir: string
-  readonly nativeSessionId?: string
-  readonly resumeAt?: string
+  readonly threadId?: string               // immutable Comet threadId in LoopStore (stripped by SessionRunner)
+  readonly resume?: string                 // native session ID to continue
+  readonly resumeAt?: string               // message ID for deferred native rewind
+  readonly onResumedAt?: () => void
   readonly settings: RunSettings
-  readonly mcpEndpoints: readonly McpEndpoint[]
-  readonly instructions?: string // Comet tool instructions + compact <available_skills> catalog
-  readonly ephemeral?: boolean
+  readonly onSessionId: (id: string) => void
+  readonly onSessionLost?: () => void
+  readonly onRenamed?: (title: string) => void
+  readonly onModeChanged?: (mode: PermissionMode) => void
+  readonly onMoved?: (dir: string) => void
+  readonly onUnsent?: (messages: readonly QueuedMessage[]) => void
+  readonly tools?: McpServerConfig         // loopback /mcp/comet HTTP endpoint + Bearer token + instructions
+  readonly ephemeral?: boolean             // skips LoopStore mirroring (e.g. probes/tasks)
   readonly outputSchema?: Readonly<Record<string, unknown>>
 }
 
-export interface PromptInput {
-  readonly text: string
-  readonly blobs: readonly BlobRef[]
-}
-
-export interface Driver {
+export interface Agent {
   readonly id: AgentId
   readonly name: string
-  readonly capabilities: readonly DriverCapability[]
-
+  readonly features: readonly AgentFeature[]
+  readonly movesThreads?: boolean
+  readonly drawsVisuals?: boolean
+  readonly nativeRestoreFiles?: boolean
+  readonly threads: ThreadStore            // list, history, context, optional rename / fork / rewind / delete
   inspect(): Promise<void>
   readUsage(): Promise<PlanUsage | undefined>
-
-  open(config: DriverSessionConfig, emit: (event: DriverEvent) => void): DriverSession
-
-  // Optional external history sync (for sessions started outside Comet)
-  listExternal?(dir: string): Promise<ListedThread[]>
-  importHistory?(dir: string, nativeSessionId: string): Promise<CanonicalItem[]>
-
-  // Capability-gated control actions
-  rename?(dir: string, nativeSessionId: string, title: string): Promise<void>
-  fork?(dir: string, nativeSessionId: string, opts: { title: string; upToMessageId?: string }): Promise<string>
-  rewind?(dir: string, nativeSessionId: string, messageId: string): Promise<Rewound>
-  delete?(dir: string, nativeSessionId: string): Promise<void>
-
-  // Lifecycle management
+  open(dir: string, emit: (event: ThreadEvent) => void, options: DriverSessionConfig): AgentSession
   install?(signal: AbortSignal): Promise<void>
   update?(): Promise<void>
   signIn?(signal: AbortSignal, publishLink: (url: string) => void): Promise<void>
   close(): void
 }
 
-export interface DriverSession {
-  prompt(messageId: string, content: PromptInput): void
-  steer?(messageId: string, content: PromptInput): void
-  compact?(): void
+export interface AgentSession {
+  readonly busy: boolean
+  readonly refusesSteers?: boolean
+  send(text: string, images?: readonly ImageAttachment[]): void
+  steer?(text: string, images?: readonly ImageAttachment[]): void
   interrupt(): Promise<void>
+  forceStop(): boolean
   configure(settings: RunSettings): Promise<void>
-
-  respondPermission(requestId: string, answer: PermissionAnswer): void
-  respondQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined): void
-
+  answerPermission(requestId: string, answer: PermissionAnswer): void
+  answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined): void
   stopTasks?(ids: readonly string[]): Promise<void>
   rewind?(messageId: string): Promise<Rewound>
   restoreFiles?(messageId: string): Promise<void>
   owedTurn?(): Promise<void> | undefined
-
   close(): void
 }
 ```
 
-### Canonical `DriverEvent` (Delta-First)
-
-> **Implementation note:** The implemented Driver SPI in `core/src/engine/driver.ts` emits `ThreadEvent` from `@comet/protocol` directly rather than maintaining a separate `DriverEvent` union; incremental deltas (`text.delta`, `thought.delta`, `subagent.*`), tool calls, permissions, and lifecycle updates map directly onto `ThreadEvent`.
-
-```ts
-export type DriverEvent =
-  // Session metadata
-  | { kind: "session.id"; nativeSessionId: string }
-  | { kind: "session.lost" }
-  | { kind: "session.model"; model: string }
-  | { kind: "session.renamed"; title: string }
-  | { kind: "session.mode"; mode: PermissionMode }
-  | { kind: "session.moved"; dir: string }
-  | { kind: "context"; reading: ContextReading }
-  | { kind: "rateLimit"; usage: PlanUsage }
-
-  // Turn & steer lifecycle
-  | { kind: "turn.started"; openerMessageId?: string; selfStarted?: string }
-  | { kind: "turn.ended"; status: "done" | "stopped" | "error"; durationMs?: number; output?: unknown; error?: string }
-  | { kind: "steer.accepted"; messageId: string }
-  | { kind: "steer.refused"; messageId: string }
-  | { kind: "retry"; attempt: number; maxRetries?: number; delayMs: number; error: string }
-
-  // Incremental content deltas
-  | { kind: "text.start"; id: string }
-  | { kind: "text.delta"; id: string; delta: string }
-  | { kind: "text.end"; id: string; text?: string; interrupted?: boolean }
-  | { kind: "thought.start"; id: string }
-  | { kind: "thought.delta"; id: string; delta: string }
-  | { kind: "thought.end"; id: string }
-
-  // Raw normalized tools (Engine maps labels, summaries, and `show` visuals)
-  | { kind: "tool.start"; id: string; name: string; mcpServer?: string; mcpTool?: string; input: unknown; file?: string; edits?: readonly TextEdit[] }
-  | { kind: "tool.update"; id: string; input?: unknown; file?: string; edits?: readonly TextEdit[] }
-  | { kind: "tool.end"; id: string; output: string; isError: boolean; stopped?: boolean }
-
-  // Requests (Engine owns open-request table, auto-approval, and cancellation)
-  | { kind: "request.permission"; requestId: string; tool: string; mcpServer?: string; kindTag: PermissionKind; detail: string; reason?: string; allowSession: boolean }
-  | { kind: "request.question"; requestId: string; questions: readonly Question[] }
-  | { kind: "request.resolved"; requestId: string }
-
-  // Compaction, notices, removals
-  | { kind: "compaction"; id: string; status: "running" | "done" | "failed" | "stopped"; preTokens?: number; postTokens?: number; error?: string }
-  | { kind: "notice"; id: string; text: string; warning: boolean; stopsTurn?: boolean }
-  | { kind: "items.remove"; ids: readonly string[] }
-
-  // Subagents & background commands (incremental)
-  | { kind: "subagent.open"; id: string; description: string; type?: string; background: boolean; prompt?: string }
-  | { kind: "subagent.event"; subagentId: string; event: DriverEvent }
-  | { kind: "subagent.status"; id: string; status: "running" | "completed" | "failed" | "stopped"; summary?: string }
-  | { kind: "background.set"; tasks: readonly BackgroundTask[] }
-```
+`SessionRunner` (`core/src/engine/session.ts`) wraps every driver's `open(...)` call, sanitizing lone UTF-16 surrogates once at driver ingress (`text.delta`, `thought.delta`, `item`), stripping `threadId` before reaching the driver, and forwarding events and lifecycle transitions (`bind`, `lost`, `renamed`, `moved`, `flush`) to `LoopStore.recorder(...)`.
 
 ### Driver vs Engine Responsibility Split
 
 | Concern | Owned by Drivers (`drivers/*`) | Owned by Engine (`engine/*`) |
 |---|---|---|
 | Subprocess & RPC framing | Spawn/connect SDK, `app-server`, `agy` | WebSocket framing, `reqId` dispatch, binary PTY transport |
-| Turn & steer state | Wire `prompt`/`steer`/`interrupt` + emit `steer.accepted`/`refused` | `SessionRunner`, `SteerBuffer`, `Queue`, `Stop`, force-stop, silence watchdog |
-| Requests & permissions | Emit raw `request.permission`/`question`, translate answer to wire | `RequestBroker`, auto-approve `comet` tools, settle requests on stop/close |
-| Tools, MCP & visuals | Pass `mcpEndpoints` & `instructions`, emit `tool.*` with `mcpServer`/`mcpTool` | `McpGateway`, upstream pools, tool labels/summaries, `show` -> `visual` item |
-| Subagents & delegation | Emit incremental `subagent.*` events for native subagents | `SubagentTracker`, `delegate` tasks, `Task.close()`, incremental broadcasts |
-| Skills & commands | Never read `SKILL.md` or scan command dirs | `SkillsRegistry`, `/skill` expansion, `load_skill` tool, capability routing |
-| History, handoff & rewind | `listExternal` / `importHistory` + native `rewind`/`fork`/`restoreFiles` | `bun:sqlite` mirror, blob store, cross-driver handoff, checkpoint validation |
+| Turn & steer helpers | Wire `send`/`steer`/`interrupt` + emit `ThreadEvent` | `SessionRunner`, `SteerBuffer`, `Stop`, silence watchdog, `LoopStore` mirror |
+| Requests & permissions | Emit `permission`/`question` items, translate answer to wire | `RequestBroker`, auto-approve only `autoApproved` built-ins/read-only meta-tools (`mcp_call` never auto-approved or session-persisted) |
+| Tools, MCP & visuals | Attach `/mcp/comet` endpoint + instructions | `McpGateway`, upstream pools, dynamic `ToolRegistry` (`engine.registerTools`), `show` -> `visual` item |
+| Subagents & delegation | Emit incremental `subagent.meta`/`subagent.items` | `SubagentTracker`, `delegate` tasks (`delegate/`), `Task.close()` |
+| Skills & commands | Never read `SKILL.md` or scan command dirs | `SkillsRegistry`, `/skill` expansion, `load_skill` tool |
+| History, handoff & rewind | `threads.list` / `history` / `context` + optional native `rewind`/`fork`/`restoreFiles`/`rename`/`delete` | `bun:sqlite` single store (`LoopStore` schema v2), blob store, cross-driver handoff, Git checkpoint restore + pre-restore backups |
 | Usage & accounts | `readUsage()` + `inspect()` raw probe | `UsagePoller` (in-flight dedup, TTL, failure backoff, `UsageWindow` formatting) |
 
-Moving `SteerBuffer`, `RequestBroker`, `SubagentTracker`, `UsagePoller`, and `SessionRunner` into `engine/` eliminates the ordering and cleanup drift across harnesses: one path handles closing/force-stopping open requests, returning unaccepted steers to `Queue` before emitting `busy: false`, and dropping events after `close()`.
+## Canonical Loop Mirror & Single-Store Storage
 
-## Canonical Loop Mirror & Storage
+All thread state lives in one single source of truth: **`~/.comet/comet.db`** (`core/src/engine/store.ts`, `bun:sqlite` WAL mode, schema v2). Every thread has an immutable Comet primary key (`thr_<uuid>`), and binding or re-binding a harness's `native_session_id` (such as after mirror-backed rewind/fork replay) updates `(driver, native_session_id)` **in place** without rewriting IDs across tables or JSON files.
 
-Rather than spreading thread state across synchronous `window.json` rewrites, `acp/thread-record.ts` JSON files, and three incompatible transcript parsers, `engine/store.ts` maintains one canonical mirror in **`~/.comet/comet.db`** using Bun's built-in `bun:sqlite` in WAL mode.
-
-### Schema
+### Schema (v2)
 
 | Table | Purpose | Key Columns |
 |---|---|---|
-| `threads` | Thread identity, pointer, checkpoints | `id`, `project`, `driver`, `native_session_id`, `title`, `branch`, `forked_from`, `handoff_from`, `moved_at_msg_id`, `thread_start_sha`, `turn_from_sha`, `turn_to_sha`, `context_json`, `replay_reason`, `updated_at` |
+| `threads` | First-class thread identity, checkpoints, lineage, handoff, rewind | `id` (`thr_<uuid>`), `project`, `origin_project`, `driver` (nullable), `native_session_id` (nullable, partial unique index on non-deleted rows), `title`, `branch`, `plugin_key`, `forked_from`, `handoff_from`, `handoff_json`, `rewind_json`, `moved_at_msg_id`, `thread_start_sha`, `turn_from_sha`, `turn_to_sha`, `context_json`, `replay_reason`, `updated_at`, `deleted` |
 | `items` | Canonical thread items | `(thread_id, seq, id, turn_id, kind, payload_json)` — append on start, update in place on completion |
-| `turn_changes` | Per-turn changed file summaries | `(thread_id, message_id, ended_at, files_json)` |
+| `turn_changes` | Per-turn changed file summaries | `(thread_id, message_id, result_id, project, ended_at, files_json)` |
 | `turn_checkpoints` | Per-turn Git checkpoint SHAs | `(thread_id, message_id, project, pre_sha, post_sha)` |
-| `queue` | Persisted queued messages | `(owner_id, seq, id, text, blobs_json, new_worktree)` |
+| `queue` & `queue_state` | Persisted queued messages & held flags | `(owner_id, seq, id, text, blobs_json, new_worktree)` + `(owner_id, held)` using instance-isolated owners (`tab:<prefix><tabId>`, `closed:<prefix><tabId>`, `key:<project>\n<key>`) |
+| `keyed_threads` | Parked plugin-keyed threads | `(project, plugin_key, thread_id)` |
+| `blob_refs` | Content-addressed blob reference tracking | `(owner_id, blob_id)` |
 
 ### Content-Addressed Image Blobs (`~/.comet/blobs/`)
 
-- Attached images are stored once under `~/.comet/blobs/<sha256>.<ext>` by `LoopStore` (`Blobs`) instead of duplicated across session history records in SQLite/JSON.
-- *Current status:* `desktop/store.ts` and `LoopStore` externalize stored attachments to `blobs/`, while WebSocket messages and `ThreadItem` still carry inline `ImageAttachment` until native `ImageCache::file(path)` (`BlobRef`) wire reading is finished.
-- Unreferenced blobs are swept periodically alongside closed/deleted thread cleanup.
+- Attached images in both mirrored `items` and `queue` entries are stored once under `~/.comet/blobs/<sha256>.<ext>` by `BlobStore` (`core/src/engine/blobs.ts`) instead of duplicated inline in SQLite or `window.json`.
+- *Current wire status:* Disk storage is fully externalized to `~/.comet/blobs/`, while WebSocket messages (`session.send`, `session.history`, `queue`) still carry inline `ImageAttachment` until native `ImageCache::file(path)` (`BlobRef`) wire reading is added.
+- Unreferenced blobs are swept via `blob_refs` alongside deleted/cleared threads.
 
-### External Thread Sync & Desktop State
+### Slim `window.json` & Atomic First-Launch Migration
 
-- Listing threads across all drivers is a **<1 ms SQLite query** instead of scanning directories and parsing full transcripts on every palette/start-screen open. `driver.listExternal(dir)` and `driver.importHistory(dir, nativeSessionId)` run only when syncing or opening sessions created outside Comet.
-- Cross-driver handoff reads directly from `items` in SQLite without calling back into the previous driver, and rewind validation (`requireSinceHandoff`, `requireAfterMove`, `requireOwnFiles`) avoids re-parsing JSONL transcripts 3–4 times per rewind.
-- `desktop/store.ts` persists only small UI state (`tabs`, `active`, `widths`, `layouts`, `recent`, `closed` metadata) using debounced async writes (`fs/promises`, flushed synchronously on shutdown) and atomic PID+UUID temp filenames (`${path}.${process.pid}.${crypto.randomUUID()}.tmp` in `platform/data-files.ts`) so concurrent `comet plugin` CLI runs never collide on `${path}.tmp`.
+- **`window.json` (`core/src/desktop/state.ts`) holds only per-instance UI chrome:** `tabs`, `active`, `tabThreads` (`tabId -> threadId` pointers), `recent`, `layouts`, `closed` (`{ tab, index, threadId?, layout? }`), and `widths`. It contains zero `threads`, `keyed`, `moved`, `forks`, `handoffs`, `queue`, `turnChanges`, or image blobs. Mid-turn context ticks, queue edits, checkpoints, and turn summaries write only to SQLite—never rewriting `window.json`.
+- **First-launch upgrade (`core/src/desktop/migrate.ts` + `LoopStore` v1->v2):** On launch, `LoopStore` transactionally upgrades v1 SQLite databases to v2, runs one-time idempotent import of legacy Antigravity JSON records (`importLegacyAntigravityThreads()`), and `loadAndMigrateWindowState()` detects any legacy dual-storage keys in `window.json` (`threads`, `keyed`, `keys`, `moved`, `forks`, `handoffs`, `closed[].thread`), migrates all thread metadata, checkpoints, turn changes, queues (including blob refs), forks, handoffs, and moved worktrees into `comet.db` in one SQLite transaction, holds surviving queues, and atomically rewrites slim `window.json`.
+- **External thread reads:** Listing threads merges `LoopStore.listInFolders(...)` with driver `threads.list(dir)`. Cross-driver handoff and rewind checks (`requireSinceHandoff`, `requireAfterMove`, `requireOwnFiles`) read directly from `comet.db` without re-parsing JSONL transcripts.
+- Chrome writes use debounced async `fs/promises` flushed synchronously on shutdown with atomic PID+UUID temp filenames (`${path}.${process.pid}.${crypto.randomUUID()}.tmp` in `platform/data-files.ts`).
 
 ## Strict Comet MCP Gateway (`core/src/engine/mcp/`)
 
@@ -417,29 +361,16 @@ Updating `protocol/src/index.ts` and `native/src/protocol.rs` eliminates the mai
 | **Subagents & Delegation** | Drivers emit incremental `subagent.*`; `delegate` opens another Engine `SessionRunner` inside `SubagentTracker` | Eliminates O(M²) full `Subagent.items` re-broadcasts; `Task.close()` settles `done` cleanly |
 | **Background Tasks** | Drivers emit `background.set`; Engine splits `tasks.stop` between delegated tasks and `driver.stopTasks` | Antigravity post-prompt/self-started turns stay inside `drivers/antigravity` with cached async `children.ts` |
 | **Cross-Driver Handoff** | One `threadId` swaps `driver` in SQLite; Engine builds `handoffPrompt()` straight from mirrored `items` (<1 ms) | Switching back before the first turn on the new driver cleanly restores `nativeSessionId` |
-| **Rewind & Fork** | Engine checks `movedAt` and conflicting checkout `turn_changes` via SQLite (<1 ms), invokes native `driver.rewind`/`restoreFiles`/`fork` when supported or falls back to `LoopStore` (`replay_reason`, `<comet-context>` continuation replay, atomic `rekeyThread`) and per-turn `turn_checkpoints` Git restore (`restoreCheckpoint`) | Full feature parity (`rename`, `rewind`, `fork`, `restore-files`) across Claude, Codex, and Antigravity; zero 3–4× transcript re-parses; live rewind stays in-place when supported |
+| **Rewind & Fork** | Checks `movedAt` and conflicting checkout `turn_changes` via SQLite (<1 ms), invokes native `rewind`/`restoreFiles`/`fork` when supported or falls back to `LoopStore` (`replay_reason`, `<comet-context>` continuation replay, in-place `bindNativeSession` on immutable `threadId`) and per-turn `turn_checkpoints` Git restore (`restoreCheckpoint` with pre-restore backup ref) | Full feature parity (`rename`, `rewind`, `fork`, `restore-files`) across Claude, Codex, and Antigravity; zero ID rewriting; live rewind stays in-place when supported |
 | **Worktrees & Review** | Engine owns `git/checkpoints`, `worktrees`, `space`; `Turns` stores summary only; Review serves tree-SHA `summary` + lazy `patch` | `readSpace()` never blocks on `gh pr view`; background tabs refresh Space lazily |
 | **Comet.app Desktop** | `desktop/` maps `tabId <-> threadId`, persists slim tab/layout JSON, hosts SolidJS plugins, emits tail `session.rows.patch` | Native remains a thin Rust UI client with binary PTYs and `reqId` RPCs |
 | **TUI / Headless CLI** | Connects directly to `engine/` WS (or embeds `Engine` in-process), keyed by `threadId` and `project` | Zero dependency on `tabId`, `TabInfo`, `PaneWidths`, SolidJS/Babel plugins, or `ThreadRows` |
 
-## Migration Plan
+## Remaining Roadmap
 
-Execute in five incremental phases, keeping `mise run check` green after each step:
+All five phases above are shipped in `core/`, `protocol/`, and `native/`—including the acyclic DAG, Strict Comet MCP Gateway, Unified Skills Registry, `SessionRunner`, single-store SQLite `LoopStore` schema v2 with immutable `threadId`, slim `window.json` + atomic first-launch migration, and Wire Protocol v2 (`reqId`, `thought.delta`, `subagent.*`, `session.rows.patch`, binary PTY frames, `rev`-cached `review`, lazy startup tab hydration). The following follow-ups are intentionally scoped for later work:
 
-1. **Phase 1 — Core Perf and Reliability Fixes (Zero protocol changes):**
-   - Fix `AfterPrompt.wait()` (`childrenAtWork()` per-token storm + async/mtime cache in `brain.ts`/`children.ts`/`pending-reply.ts`), summary-only `Turns.finish()`, non-blocking async PR enrichment in `readSpace()`, in-memory caching in `ModelCache`, O(G²) `groupSummary()`, O(K²) `process.ts:lines()`, O(N²) `claude/transcript.ts`, and parallel `Threads.list()`.
-   - Make `window.json` writes debounced + async with PID+UUID temp files; convert `plugins/install.ts` and `plugins/bundle.ts` to async and drop `bundle.ts` top-level `await`.
-   - Fix leaks and crashes: add `Task.close()`, remove `abort` listeners cleanly, attach `"error"` handlers in `plugins/watch.ts`, call `running.close()` in `claude/probe.ts`, add timeouts to plugin update checks and worker `show`, and fix `tools/mcp.ts`/`tools/sessions.ts` request guards.
-2. **Phase 2 — Strict Comet MCP Gateway and Unified Skills Registry:**
-   - Implement `core/src/engine/mcp/` (`/mcp/comet` + warm upstream pool + progressive disclosure meta-tools) and `core/src/engine/skills/` (`SKILL.md` registry + `/skill` expansion + `load_skill`).
-   - Wire all three harnesses to Strict Comet Gateway isolation (`strictMcpConfig`, Codex config overrides, Antigravity `user-config.ts`).
-   - Delete `claude/{mcp,skills,skill-files}.ts`, `codex/{mcp,skills}.ts`, and `antigravity/{user-mcp,commands}.ts`.
-3. **Phase 3 — `SessionRunner` and Thin Drivers:**
-   - Extract `SteerBuffer`, `RequestBroker`, `SubagentTracker`, `UsagePoller`, `SessionRunner`, and Engine-side Comet tool/visual rendering (`show` -> `visual`).
-   - Collapse `acp/` + `antigravity/` into `drivers/antigravity` and shrink `drivers/claude` and `drivers/codex` to the Driver SPI (`~500-900` LOC each, breaking all `drivers/ -> tools/ | visuals/ | delegate/` imports and removing `package.json` imports).
-4. **Phase 4 — SQLite Loop Mirror and Blob Store:**
-   - Introduce `~/.comet/comet.db` (`bun:sqlite` WAL) and `~/.comet/blobs/` content-addressed image storage.
-   - Move thread history, listing, cross-driver handoffs, queue persistence, and rewind checks onto the SQLite mirror; delete `acp/thread-record.ts`.
-5. **Phase 5 — `engine/` vs `desktop/` Split and Wire Protocol v2:**
-   - Separate UI-agnostic `engine/` (keyed by `threadId`) from `desktop/` (tabs, widths, plugins, `ThreadRows`, eliminating TDZ startup wiring and moving `ThreadRows` out of `Clients`).
-   - Ship `reqId` RPC correlation, `thought.delta` / `text.end` / `tool.end` / `subagent.*`, delta coalescing + Native frame batching/gating, `session.rows.patch`, binary PTY frames, two-phase `review`, lazy startup tab hydration, and granular tab commands.
+1. **Engine-owned `ThreadService`:** Lift fork, rewind, handoff, and `/skill` expansion orchestration down from `desktop/` into `engine/` (keyed by `threadId`) before building a second UI client (such as a TUI or CLI).
+2. **External transcript re-sync:** Re-sync `LoopStore` items from Claude/Codex native transcripts when an external CLI modifies a thread outside Comet (mtime/turn-count check on open).
+3. **Out-of-band `BlobRef` wire attachments:** Replace inline base64 `ImageAttachment` on WebSocket frames with `BlobRef` paths once `native/` reads directly from `~/.comet/blobs/` via `ImageCache::file(path)`.
+4. **Two-phase `review.summary` / `review.patch` & granular tab commands:** Split patch loading out of `review.get` and replace full-array `tabs.save` diffing with granular tab RPCs if profiling justifies the protocol churn.
