@@ -472,6 +472,62 @@ test("a steered message that missed its turn moves after that turn's result, as 
   expect(s.statuses()).toEqual([true, false])
 })
 
+for (const echoedOn of ["an earlier frame", "the result"] as const) {
+  test(`a steered message Claude Code read inside the turn, echoed on ${echoedOn}, ends the turn with its result`, async () => {
+    const unsent: unknown[] = []
+    const s = setup(undefined, (messages) => void unsent.push(...messages))
+    const running = await started(s)
+    const first = s.items()[0]!
+    s.session.steer("Ask Gemini anyway")
+    const steer = s.items().at(-1)!
+    const read = { user_message_uuids: [first.id, steer.id] }
+    if (echoedOn === "an earlier frame") running.push({ type: "assistant", uuid: "a1", session_id: "s1", parent_tool_use_id: null, ...read, message: { content: [] } })
+    running.push(result("r1", { terminal_reason: "completed", ...(echoedOn === "the result" ? read : {}) }))
+    await until(() => s.statuses().length === 2)
+    expect(s.statuses()).toEqual([true, false])
+    expect(s.session.busy).toBe(false)
+    expect(s.events.some((event) => event.kind === "items.remove")).toBe(false)
+    s.session.close()
+    expect(unsent).toEqual([])
+  })
+}
+
+test("of two steered messages, only the one Claude Code did not read moves to the next turn", async () => {
+  const s = setup()
+  const running = await started(s)
+  const first = s.items()[0]!
+  s.session.steer("Read")
+  const read = s.items().at(-1)!
+  s.session.steer("Unread")
+  const unread = s.items().at(-1)!
+
+  running.push(result("r1", { terminal_reason: "completed", user_message_uuids: [first.id, read.id] }))
+  await until(() => s.results().length === 1)
+  expect(s.session.busy).toBe(true)
+  expect(s.events.filter((event) => event.kind === "items.remove")).toEqual([{ kind: "items.remove", ids: [unread.id] }])
+
+  running.push({ type: "system", subtype: "init", uuid: "i2", session_id: "s1", model: "claude-haiku-5-5", user_message_uuids: [unread.id] })
+  running.push(result("r2", { user_message_uuids: [unread.id] }))
+  await until(() => s.statuses().length === 2)
+  expect(s.statuses()).toEqual([true, false])
+})
+
+test("a stop after Claude Code read a steered message ends the turn as stopped", async () => {
+  const s = setup()
+  const running = await started(s)
+  const first = s.items()[0]!
+  s.session.steer("Also check the tests")
+  const steer = s.items().at(-1)!
+  running.push({ type: "assistant", uuid: "a1", session_id: "s1", parent_tool_use_id: null, user_message_uuids: [first.id, steer.id], message: { content: [] } })
+  await until(() => s.items().filter((item) => item.id === steer.id).length === 2)
+
+  await s.session.interrupt()
+  running.push(result("r1", { terminal_reason: "aborted_streaming" }))
+  await until(() => s.statuses().length === 2)
+  expect(s.session.busy).toBe(false)
+  expect(s.results().at(-1)).toMatchObject({ id: "r1", stopped: true })
+})
+
 test("a /rename names the tab once its result arrives", async () => {
   const s = setup()
   const running = await started(s)
