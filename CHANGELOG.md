@@ -29,6 +29,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 - Comet's tool token is no longer on Claude Code's command line.
 - A message sent into a running turn no longer cancels the tool that runs. A running subagent moves to the background, and the message goes in at once.
+- A turn that reads a message sent into it now ends when Claude Code finishes. Before, the tab stayed busy, and only Force stop ended it.
 - An API error or an expired sign-in fails the turn with a plain message, instead of showing as Claude's reply. Settings then shows Claude Code signed out.
 - A turn whose request gets no answer for 10 minutes fails.
 - A tab on standard speed stays on it, even if `/fast` is on in Claude Code's own settings.

@@ -202,6 +202,7 @@ export class ClaudeSession implements DriverSession {
   }
 
   private endTurn() {
+    this.steering = false
     this.unanswered.clear()
     this.stop.clear()
     this.running = false
@@ -372,7 +373,6 @@ export class ClaudeSession implements DriverSession {
   }
 
   private fail(error: unknown) {
-    this.steering = false
     this.requests.settleAll(() => ({ behavior: "deny", message: "The session failed." }))
     this.settleOpen(this.stop.pending ? "stopped" : "failed")
     if (!this.lost && errorMessage(error).includes(CONVERSATION_NOT_FOUND)) this.forget()
@@ -433,7 +433,9 @@ export class ClaudeSession implements DriverSession {
     if (!this.steering) return undefined
     this.steering = false
     const cut = result.terminal_reason === "aborted_streaming" || result.terminal_reason === "aborted_tools"
-    return cut && !this.stop.pending ? "cut" : "missed"
+    if (cut && !this.stop.pending) return "cut"
+    // Claude Code can read a steer inside the running turn. Then no next turn comes for it.
+    return this.waitingSteers.empty ? undefined : "missed"
   }
 
   private markSteersTaken(message: SDKMessage) {
