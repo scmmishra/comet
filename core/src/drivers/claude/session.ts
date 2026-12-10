@@ -7,7 +7,7 @@ import { SteerBuffer } from "../../engine/steers"
 import { Stop } from "../../engine/stopping"
 import { Silence } from "../../engine/silence"
 import { errorMessage } from "../../platform/errors"
-import { conversationLost, errorItem, forcedStop, userItem } from "../../engine/turn-items"
+import { conversationLost, errorItem, forcedStop, resultId, userItem } from "../../engine/turn-items"
 import { readContext } from "./context"
 import { sdkEffort, sdkModel } from "./models"
 import { BackgroundTasks } from "./background-tasks"
@@ -242,13 +242,15 @@ export class ClaudeSession implements DriverSession {
   }
 
   async interrupt() {
-    if (!this.query || !this.stop.begin()) return
-    await this.query.interrupt()
+    if (!this.running || !this.stop.begin()) return
+    await this.query?.interrupt()
   }
 
   /** After a forced stop, the window closes the session, which ends Claude Code. The next message starts a new one on the same thread. */
   forceStop(): boolean {
     if (!this.stop.pending) return false
+    this.requests.settleAll(() => ({ behavior: "deny", message: "The session was stopped." }))
+    this.endWork()
     this.settleOpen("stopped")
     this.emit({ kind: "item", item: forcedStop() })
     this.queueUnreadSteers()
@@ -329,11 +331,16 @@ export class ClaudeSession implements DriverSession {
       executable = found
       runQuery = this.runQuery ?? sdk!.query
     } catch (error) {
+      if (this.closed) return
+      if (this.stop.pending) return this.finishStoppedStart()
       return this.fail(error)
     }
-    this.startedFrom = await this.codeFile()
-    // The session closed meanwhile, and its inbox still holds the message.
     if (this.closed) return
+    if (this.stop.pending) return this.finishStoppedStart()
+    this.startedFrom = await this.codeFile()
+    // The session closed or stopped meanwhile.
+    if (this.closed) return
+    if (this.stop.pending) return this.finishStoppedStart()
     this.reportedMode = this.settings.permissionMode
     this.query = runQuery({
       prompt: inbox,
@@ -402,15 +409,18 @@ export class ClaudeSession implements DriverSession {
         this.followRename(message)
         this.followMode(message)
         this.followWorktree(message)
+        // OwedTurn must inspect task_notification before subagents.handle marks the subagent complete,
+        // so tasks.ts observes the owed wake turn while idle between turns.
+        this.owed.handle(message)
         this.subagents.handle(message)
         this.backgroundTasks.handle(message)
-        this.owed.handle(message)
         const steer = message.type === "result" ? this.takeSteer(message) : undefined
         if (steer === "cut") {
           const reply = message.type === "result" && message.terminal_reason === "aborted_streaming" ? this.mapper.interruptedReply(Date.now()) : undefined
           if (reply) this.emit({ kind: "item", item: reply })
           continue
         }
+        if (message.type === "result") this.settleOpen(this.stop.pending ? "stopped" : "failed")
         for (const event of this.mapper.map(message, Date.now(), !this.running)) {
           // A turn Claude Code starts itself, after a background task, makes the tab busy again.
           if (event.kind === "status" && event.busy) this.running = true
@@ -472,9 +482,17 @@ export class ClaudeSession implements DriverSession {
     this.release()
   }
 
-  /** Shows each tool call the turn left without a result as unfinished, so none shows as running once the turn is over. */
+  /** Shows each tool call, compaction, or streaming reply left open as unfinished when the turn ends. */
   private settleOpen(end: "failed" | "stopped") {
     for (const item of this.mapper.settleOpen(end)) this.emit({ kind: "item", item })
+  }
+
+  /** Completes a turn that was interrupted while Claude Code was still starting up. */
+  private finishStoppedStart() {
+    this.emit({ kind: "item", item: { type: "result", id: resultId(crypto.randomUUID()), durationMs: 0, isError: false, stopped: true } })
+    this.queueUnreadSteers()
+    this.endTurn()
+    this.release()
   }
 
   /**

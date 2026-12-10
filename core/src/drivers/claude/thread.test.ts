@@ -624,3 +624,26 @@ test("restores a turn a Stop hook sent back to Claude as one turn, without the h
   expect(items.map((found) => `${found.type}:${found.id}`)).toEqual(["user:u1", "text:a1:0", "text:a2:0", "result:result:u1"])
   expect(items.at(-1)).toMatchObject({ durationMs: 5000 })
 })
+
+test("settleOpen finishes open tools, active compaction, and streaming reply and clears them afterwards", () => {
+  const mapper = new ThreadMapper(DIR)
+  mapper.map(sdk({ type: "system", subtype: "status", status: "compacting", uuid: "c1" }))
+  mapper.map(sdk({ type: "assistant", uuid: "a1", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "sleep 9" } }] } }))
+  mapper.map(sdk({ type: "stream_event", uuid: "s1", session_id: "s", parent_tool_use_id: null, event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } }))
+  mapper.map(sdk({ type: "stream_event", uuid: "s1", session_id: "s", parent_tool_use_id: null, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Partial" } } }))
+
+  const settled = (mapper as unknown as { settleOpen: (end: "failed" | "stopped", at?: number) => unknown[] }).settleOpen("stopped", 1234)
+  expect(settled).toEqual([
+    { type: "tool", id: "t1", name: "Bash", summary: "sleep 9", kind: "command", label: "Stopped sleep", result: { output: "The tool call did not finish.", isError: true, stopped: true } },
+    { type: "compaction", id: "compaction:c1", status: "stopped" },
+    { type: "text", id: "s1", text: "Partial", done: true, interrupted: true, at: 1234 },
+  ])
+  expect((mapper as unknown as { settleOpen: (end: "failed" | "stopped", at?: number) => unknown[] }).settleOpen("failed", 1235)).toEqual([])
+
+  // Empty streaming block settles as done without `interrupted: true`.
+  const emptyMapper = new ThreadMapper(DIR)
+  emptyMapper.map(sdk({ type: "stream_event", uuid: "s2", session_id: "s", parent_tool_use_id: null, event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } }))
+  expect((emptyMapper as unknown as { settleOpen: (end: "failed" | "stopped", at?: number) => unknown[] }).settleOpen("failed", 555)).toEqual([
+    { type: "text", id: "s2", text: "", done: true, at: 555 },
+  ])
+})

@@ -1,10 +1,13 @@
 import { afterEach, expect, jest, setSystemTime, test } from "bun:test"
+import { existsSync, mkdirSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import type { RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
-import { until } from "../../test-support"
+import { until, useTempHome } from "../../test-support"
 import type { DriverSessionConfig } from "../../engine/driver"
 import { SessionRunner } from "../../engine/session"
 import { unfinishedResult } from "../../engine/steps"
 import { LoopStore } from "../../engine/store"
+import { brainFolder } from "./home"
 import { FAKE_OPTIONS, fakeAcpAgent } from "./test-agent"
 import { START_TIMEOUT_MS } from "./connection"
 import { CHILD_POLL_MS, HOLD_LIMIT_MS, REPLY_LIMIT_MS, SETTLE_MS } from "./after-prompt"
@@ -21,6 +24,7 @@ const SIGN_IN_LINE = "SIGN IN https://example.com/sign-in"
 const SIGN_IN_TO_SEND = "Sign in, then send again."
 
 const stores: LoopStore[] = []
+useTempHome()
 afterEach(() => {
   for (const store of stores.splice(0)) store.close()
 })
@@ -1835,4 +1839,71 @@ test("surfaces Antigravity native subagents via subagent.meta and subagent.items
     kind: "subagent.meta",
     subagent: { id: childId, status: "completed", summary: "All good", endedAt: 500, model: "gemini-4-neon" },
   })
+})
+
+test("forceStop preserves preTokens on compaction and cancels open permission requests", async () => {
+  const run = start({}, {}, undefined, undefined, undefined, { watchCompaction: () => () => ({ compacted: false, readable: true }) })
+  run.session.send("Start")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update({ sessionUpdate: "usage_update", used: 42_000, size: 200_000 })
+  run.agent().update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "compact", description: "Compact" }] })
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+
+  run.session.send("/compact")
+  await until(() => run.agent().sent("session/prompt").length === 2)
+  const req = run.agent().request("session/request_permission", {
+    sessionId: "s1",
+    toolCall: { toolCallId: "perm-fs", title: "Allow write?", kind: "edit" },
+    options: [{ optionId: "once", name: "Allow", kind: "allow_once" }],
+  })
+  await until(() => run.last("permission")?.requestId === "perm-fs")
+  void run.session.interrupt()
+  expect(run.session.forceStop()).toBe(true)
+  expect(await req).toEqual({ outcome: { outcome: "cancelled" } })
+  expect(run.last("compaction")).toMatchObject({ status: "stopped", preTokens: 42_000 })
+  expect(run.session.busy).toBe(false)
+})
+
+test("conclude settles open tools on unfinished stop reasons and settles unstarted pending tools on normal end", async () => {
+  const run = start()
+  run.session.send("Run")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update({ sessionUpdate: "tool_call", toolCallId: "t-pending", title: "Pending tool", kind: "read", status: "pending" })
+  run.agent().update({ sessionUpdate: "tool_call", toolCallId: "t-prog", title: "Running cmd", kind: "execute", status: "in_progress", rawInput: { command: "echo hi" } })
+  await until(() => run.items().filter((i) => i.type === "tool").length === 2)
+  // On normal completion without error/unfinished stop reason, pending settles as failed while in_progress stays open.
+  run.agent().endTurn("end_turn")
+  await until(() => !run.session.busy)
+  expect(run.items().findLast((i) => i.id === "t-pending")).toMatchObject({ type: "tool", result: { isError: true } })
+  expect(run.items().findLast((i) => i.id === "t-prog")).not.toHaveProperty("result")
+
+  // On max_tokens (unfinished stop reason), open in-progress tools fail cleanly.
+  run.session.send("More")
+  await until(() => run.agent().sent("session/prompt").length === 2)
+  run.agent().endTurn("max_tokens")
+  await until(() => !run.session.busy)
+  expect(run.items().findLast((i) => i.id === "t-prog")).toMatchObject({ type: "tool", result: { isError: true } })
+})
+
+test("ephemeral close removes brainFolder files and close during in-flight start aborts setup", async () => {
+  const uuid = "0b1f8d3e-eeee-4a5b-8c7d-000000000001"
+  const brainDir = join(brainFolder(uuid), ".system_generated")
+  mkdirSync(brainDir, { recursive: true })
+  writeFileSync(join(brainDir, "marker.json"), "{}")
+  const eph = start({ ephemeral: true }, { "session/new": () => ({ sessionId: uuid, configOptions: FAKE_OPTIONS, modes: { currentModeId: "default" } }) })
+  eph.session.send("Once")
+  await until(() => eph.agent().sent("session/prompt").length === 1)
+  eph.session.close()
+  await until(() => !existsSync(brainFolder(uuid)))
+
+  let finishNew!: (res: unknown) => void
+  const late = start({}, { "session/new": () => new Promise((resolve) => (finishNew = resolve)) })
+  late.session.send("Too late")
+  await until(() => late.agent().sent("session/new").length === 1)
+  late.session.close()
+  finishNew({ sessionId: "late-1", configOptions: FAKE_OPTIONS, modes: { currentModeId: "default" } })
+  await Bun.sleep(20)
+  expect(late.agent().sent("session/prompt")).toEqual([])
+  expect(late.ids).toEqual([])
 })

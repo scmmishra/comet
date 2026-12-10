@@ -27,8 +27,9 @@ test("reads the version, the ChatGPT account and the models", async () => {
   expect(readings[0]).toEqual({ version: { installed: "0.167.0", updateAvailable: false, updatable: false } })
   // A refresh would sign Codex in again on every look at Settings.
   expect(codex.sent("account/read")).toEqual([{ refreshToken: false }])
-  expect(readings[1]).toEqual({ state: "ready", problem: undefined, account: { email: "ada@example.com", plan: "plus", organization: "Analytical" } })
-  expect(readings[2]!.models!.map((model) => model.value)).toEqual(["default", "gpt-6.1-sol", "gpt-6-luna"])
+  expect(readings[1]).toMatchObject({ state: "ready", problem: undefined, account: { email: "ada@example.com", plan: "plus", organization: "Analytical" } })
+  expect(readings[1]!.models!.map((model) => model.value)).toEqual(["default", "gpt-6.1-sol", "gpt-6-luna"])
+  expect(readings.some((reading) => reading.state === "ready" && reading.models === undefined)).toBe(false)
 })
 
 test("says when npm has a newer Codex, once npm answers", async () => {
@@ -96,10 +97,11 @@ test("says how to sign in when Codex has no account, and names other ways of sig
   codex.answer("account/read", { account: { type: "apiKey" }, requiresOpenaiAuth: true })
   codex.answer("model/list", { data: [], nextCursor: null })
   await codexComet.inspect()
-  expect(readings).toContainEqual({ state: "ready", problem: undefined, account: { method: "an API key" } })
+  expect(readings).toContainEqual(expect.objectContaining({ state: "ready", problem: undefined, account: { method: "an API key" }, models: expect.any(Array) }))
   codex.answer("account/read", { account: { type: "amazonBedrock", usesCodexManagedCredentials: true }, requiresOpenaiAuth: true })
   await codexComet.inspect()
-  expect(readings).toContainEqual({ state: "ready", problem: undefined, account: { method: "Amazon Bedrock" } })
+  expect(readings).toContainEqual(expect.objectContaining({ state: "ready", problem: undefined, account: { method: "Amazon Bedrock" }, models: expect.any(Array) }))
+  expect(readings.some((reading) => reading.state === "ready" && reading.models === undefined)).toBe(false)
 })
 
 test("counts Codex ready with no account when its config needs no OpenAI sign-in, such as a custom model provider", async () => {
@@ -107,8 +109,9 @@ test("counts Codex ready with no account when its config needs no OpenAI sign-in
   codex.answer("account/read", { account: null, requiresOpenaiAuth: false })
   codex.answer("model/list", { data: MODELS, nextCursor: null })
   await codexComet.inspect()
-  expect(readings[1]).toEqual({ state: "ready", problem: undefined, account: undefined })
-  expect(readings[2]!.models!.map((model) => model.value)).toEqual(["default", "gpt-6.1-sol", "gpt-6-luna"])
+  expect(readings[1]).toMatchObject({ state: "ready", problem: undefined, account: undefined })
+  expect(readings[1]!.models!.map((model) => model.value)).toEqual(["default", "gpt-6.1-sol", "gpt-6-luna"])
+  expect(readings.some((reading) => reading.state === "ready" && reading.models === undefined)).toBe(false)
 })
 
 test("signs in to ChatGPT in the browser, and keeps the page for the user to open again", async () => {

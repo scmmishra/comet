@@ -75,8 +75,12 @@ export function startTask(agent: Pick<Driver, "open">, dir: string, run: Pick<Dr
       return
     }
     if (event.kind === "subagent" || event.kind === "subagent.meta") {
-      if (event.subagent.status === "running") runningSubagents.add(event.subagent.id)
-      else runningSubagents.delete(event.subagent.id)
+      if (event.subagent.status === "running") {
+        runningSubagents.add(event.subagent.id)
+      } else {
+        runningSubagents.delete(event.subagent.id)
+        if (!runningSubagents.size && !session.busy) turnEnded()
+      }
       return
     }
     if (event.kind === "items.remove") {

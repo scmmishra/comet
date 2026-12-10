@@ -162,6 +162,7 @@ export class ThreadMapper {
         return this.made(message.uuid, this.mapToolResults(message.message.content, (message as { tool_use_result?: unknown }).tool_use_result)).map(item)
       }
       case "result": {
+        this.streaming = undefined
         this.lastReply = undefined
         this.retrying = false
         this.madeBy.clear()
@@ -342,11 +343,28 @@ export class ThreadMapper {
     })
   }
 
-  /** Ends each tool call that has no result yet, for a turn that ended without them. */
-  settleOpen(end: "failed" | "stopped"): ThreadItem[] {
-    const settled = [...this.tools.values()].map((tool) => toolStep({ ...tool, result: unfinishedResult(end) }, this.presenter))
+  /** Ends each tool call, active compaction, or still-streaming reply left open when a turn ends or stops. */
+  settleOpen(end: "failed" | "stopped", at = Date.now()): ThreadItem[] {
+    const settled: ThreadItem[] = [...this.tools.values()].map((tool) => toolStep({ ...tool, result: unfinishedResult(end) }, this.presenter))
     this.tools.clear()
     this.planInputs.clear()
+    if (this.compacting) {
+      settled.push({ type: "compaction", id: this.compacting, status: end })
+      this.compacting = undefined
+    }
+    if (this.streaming) {
+      const text = this.lastReply?.id === this.streaming ? this.lastReply.text : ""
+      settled.push({
+        type: "text",
+        id: this.streaming,
+        text,
+        done: true,
+        ...(text.trim() ? { interrupted: true } : {}),
+        at: this.lastReply?.at ?? at,
+      })
+      this.streaming = undefined
+      this.lastReply = undefined
+    }
     return settled
   }
 

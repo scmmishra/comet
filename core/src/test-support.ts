@@ -113,7 +113,7 @@ export function fakeAgent(
 ) {
   const calls: FakeCalls = []
   /** Each session opened, in order: what it was opened with, a way to add to its thread, and ways to begin a turn of its own and to end its turn. */
-  const sessions: { readonly dir: string; readonly options: DriverSessionConfig; emit(event: ThreadEvent): void; begin(text: string): void; finish(): void }[] = []
+  const sessions: { readonly dir: string; readonly options: DriverSessionConfig; emit(event: ThreadEvent): void; begin(text: string): void; finish(): void; oweTurn(): () => void }[] = []
   const has = (feature: AgentFeature) => features.includes(feature)
   const mirrorBacked = !!agentOptions.mirrorBacked
   const nativeRestore = agentOptions.nativeRestoreFiles ?? (has("restore-files") && !mirrorBacked)
@@ -129,16 +129,20 @@ export function fakeAgent(
     ...(nativeRestore ? { nativeRestoreFiles: true } : {}),
     inspect: async () => host.publish({ state: "ready", models: [{ value: "default", label: "Default", description: "", efforts: [], fast: false, permissionModes: ["default"] }] }),
     refreshUsage: async () => host.publish({ usage: { windows: [{ id: "week", label: "This week", percent: 10 }] } }),
-    open(dir, emit, options): DriverSession {
+    open(dir, origEmit, options): DriverSession {
       let busy = false
       let assignedId = options.resume
+      let owed: { readonly promise: Promise<void>; readonly settle: () => void } | undefined
+      const emit = (event: ThreadEvent) => {
+        if (event.kind === "status") busy = event.busy
+        origEmit(event)
+      }
       const turn = (verb: string, text: string) => {
         calls.push(`${verb} ${text}`)
         if (!busy) {
           assignedId ??= mirrorBacked ? `${id}-session-${++sessionSeq}` : `${id}-session`
           options.onSessionId(assignedId)
         }
-        busy = true
         lastTurnId = nextNum()
         emit({ kind: "item", item: { type: "user", id: `u${lastTurnId}`, text } })
         emit({ kind: "status", busy: true })
@@ -149,15 +153,24 @@ export function fakeAgent(
         emit,
         begin: (text) => turn("begin", text),
         finish() {
-          busy = false
           emit({ kind: "item", item: { type: "result", id: `r${agentOptions.messageOffset !== undefined ? lastTurnId : calls.length}`, durationMs: 1, isError: false } })
           emit({ kind: "status", busy: false })
+        },
+        oweTurn() {
+          const { promise, resolve } = Promise.withResolvers<void>()
+          const settle = () => {
+            if (owed?.promise === promise) owed = undefined
+            resolve()
+          }
+          owed = { promise, settle }
+          return settle
         },
       })
       return {
         get busy() {
           return busy
         },
+        owedTurn: () => owed?.promise,
         send: (text) => {
           if (fake.failSend) throw new Error("the agent broke")
           turn("send", text)

@@ -191,3 +191,21 @@ test("shows an open compaction as stopped, or failed when the turn failed", () =
   expect(mayStayOpen({ type: "webSearch", id: "w1", query: "bun" })).toBe(true)
   expect(mayStayOpen({ type: "agentMessage", id: "a1", text: "" })).toBe(false)
 })
+
+test("treats all in-progress tools that may stay open as settleable unfinished items", () => {
+  const fileChange = { type: "fileChange", id: "fc1", status: "inProgress", changes: [{ path: "/p/a.ts", kind: { type: "update", move_path: null }, diff: "" }] } as const
+  const mcp = { type: "mcpToolCall", id: "m1", server: "github", tool: "search", status: "inProgress", arguments: {}, result: null, error: null } as const
+  const img = { type: "imageGeneration", id: "ig1", status: "generating", revisedPrompt: "Fox", failure: null } as const
+  const spawn = { type: "collabAgentToolCall", id: "ca1", tool: "spawnAgent", status: "inProgress", senderThreadId: "t", receiverThreadIds: [], prompt: "Check" } as const
+  const wait = { type: "collabAgentToolCall", id: "ca2", tool: "wait", status: "inProgress", senderThreadId: "t", receiverThreadIds: [], prompt: null } as const
+
+  for (const open of [fileChange, mcp, img, spawn]) expect(mayStayOpen(open)).toBe(true)
+  expect(mayStayOpen(wait)).toBe(false)
+  expect(mayStayOpen({ type: "commandExecution", id: "c1", command: "ls", status: "inProgress", aggregatedOutput: null, exitCode: null, processId: null })).toBe(false)
+
+  expect(unfinishedItems(DIR, fileChange, "interrupted")[0]).toMatchObject({ result: { output: "The tool call did not finish.", isError: true, stopped: true } })
+  expect(unfinishedItems(DIR, mcp, "failed")[0]).toMatchObject({ result: { output: "The tool call did not finish.", isError: true } })
+  expect(unfinishedItems(DIR, mcp, "failed")[0]).not.toHaveProperty("result.stopped")
+  expect(unfinishedItems(DIR, img, "interrupted")[0]).toMatchObject({ result: { output: "The tool call did not finish.", isError: true, stopped: true } })
+  expect(unfinishedItems(DIR, spawn, "failed")[0]).toMatchObject({ result: { output: "The tool call did not finish.", isError: true } })
+})

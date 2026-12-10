@@ -27,7 +27,7 @@ type Answers = Readonly<Record<string, string>> | undefined
  * for a request nobody answered, such as when the tab closes. That reply declines.
  */
 export type CodexRequest =
-  | { readonly item: PermissionItem; readonly reply: (answer: PermissionAnswer) => unknown; readonly dismissed: unknown }
+  | { readonly item: PermissionItem; readonly reply: (answer: PermissionAnswer) => unknown; readonly dismissed: unknown; readonly interruptsOnCancel?: boolean }
   | { readonly item: QuestionItem; readonly reply: (answers: Answers) => unknown; readonly dismissed: unknown }
 
 /** A request Comet answers itself, without asking the user. */
@@ -113,7 +113,12 @@ interface NetworkAsk {
  */
 const asksNetwork = (params: NetworkAsk) => params.networkApprovalContext != null || (params.proposedNetworkPolicyAmendments?.length ?? 0) > 0
 
-const asking = (item: PermissionItem, reply: (answer: PermissionAnswer) => unknown): CodexRequest => ({ item, reply, dismissed: reply("decline") })
+const asking = (item: PermissionItem, reply: (answer: PermissionAnswer) => unknown, interruptsOnCancel = false): CodexRequest => ({
+  item,
+  reply,
+  dismissed: reply("decline"),
+  ...(interruptsOnCancel ? { interruptsOnCancel: true } : {}),
+})
 
 function permission(requestId: string, tool: string, kind: PermissionKind, detail: string, reason: string | null | undefined): PermissionItem {
   const why = reason?.trim()
@@ -161,10 +166,14 @@ function permissionsRequest(params: Params & { permissions: Permissions }): Code
     ...(Object.keys(ACCESS_WORDS) as Access[]).map((access) => (paths?.[access].size ? `${ACCESS_WORDS[access]} ${[...paths[access]].join(", ")}` : undefined)),
   ].filter(Boolean)
   const detail = asked.length ? `Allow ${asked.join(" and ")}` : "Allow more access"
-  return asking(permission(String(params.itemId), "Permissions", "permission", detail, params.reason), (answer) => {
-    const allowed = answer === "allow" || answer === "allow-session"
-    return { permissions: allowed ? granted(params.permissions) : {}, scope: answer === "allow-session" ? "session" : "turn" }
-  })
+  return asking(
+    permission(String(params.itemId), "Permissions", "permission", detail, params.reason),
+    (answer) => {
+      const allowed = answer === "allow" || answer === "allow-session"
+      return { permissions: allowed ? granted(params.permissions) : {}, scope: answer === "allow-session" ? "session" : "turn" }
+    },
+    true,
+  )
 }
 
 /** Each path Codex asks for, by access, from both its lists. A set drops a path that both list. */
@@ -270,6 +279,7 @@ function elicitationRequest(asked: Elicitation, rpcId: RequestId, accept: boolea
   return asking(
     { ...permission(`elicitation:${rpcId}`, asked.serverName, "permission", textStart(message, MAX_DETAIL), undefined), allowSession },
     (answer) => elicitationReply(asked, blockSession && answer === "allow-session" ? "allow" : answer),
+    true,
   )
 }
 

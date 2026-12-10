@@ -276,13 +276,29 @@ test("a task waits for its background subagent, and answers with the turn Claude
   expect(await settled(answer)).toBe(false)
   expect(last().status).toBe("running")
 
-  // The subagent ends before Claude Code starts its own turn. The task waits for that turn.
+  // The subagent ends before Claude Code starts its own turn (armed via owedTurn). The task waits for that turn.
+  const settleOwed = session.oweTurn()
   session.emit(subagentOf("completed"))
   expect(await settled(answer)).toBe(false)
   session.emit({ kind: "status", busy: true })
+  settleOwed()
   session.emit({ kind: "item", item: { type: "text", id: "x2", text: "Found three callers.", done: true } })
   session.finish()
   expect(await answer).toEqual({ text: "Found three callers.", isError: false })
+  expect(codex.calls.at(-1)).toBe("close")
+})
+
+test("a task without an owed wake turn resolves as soon as its last idle background subagent ends", async () => {
+  const { codex, call } = await delegations()
+  const answer = call({ agent: "codex", task: "Explore it." })
+  const session = codex.sessions[0]!
+  session.emit(subagentOf("running"))
+  session.emit({ kind: "item", item: { type: "text", id: "x1", text: "Finished in background.", done: true } })
+  session.finish()
+  expect(await settled(answer)).toBe(false)
+
+  session.emit(subagentOf("completed"))
+  expect(await answer).toEqual({ text: "Finished in background.", isError: false })
   expect(codex.calls.at(-1)).toBe("close")
 })
 

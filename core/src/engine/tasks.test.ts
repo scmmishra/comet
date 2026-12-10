@@ -53,3 +53,53 @@ test("accumulated streaming text serves as completed answer when result arrives"
   session.emit({ kind: "status", busy: false })
   expect(await task.done).toEqual({ status: "completed", answer: "Part 1 Part 2", stopReasons: [] })
 })
+
+test("resolves idle delegated task without owedTurn as soon as last background subagent ends", async () => {
+  const fake = fakeAgent("codex")
+  let resolved = false
+  const task = startTask(
+    fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => s } }),
+    "/repo",
+    { settings: { agent: "codex", model: "default", permissionMode: "default" } },
+    "Work in background",
+    { request: () => {} },
+  )
+  void task.done.then(() => (resolved = true))
+  const session = fake.sessions[0]!
+  session.emit({
+    kind: "subagent.meta",
+    subagent: { id: "s1", description: "Helper", status: "running", background: true, startedAt: 1, toolUses: 0 },
+  })
+  session.emit({ kind: "item", item: { type: "text", id: "t1", text: "Subagent finished it.", done: true } })
+  session.emit({ kind: "item", item: { type: "result", id: "r1", durationMs: 5, isError: false } })
+  session.emit({ kind: "status", busy: false })
+  await Bun.sleep(10)
+  expect(resolved).toBe(false)
+
+  session.emit({
+    kind: "subagent.meta",
+    subagent: { id: "s1", description: "Helper", status: "completed", background: true, startedAt: 1, endedAt: 20, toolUses: 0 },
+  })
+  expect(await task.done).toEqual({ status: "completed", answer: "Subagent finished it.", stopReasons: [] })
+
+  // With owedTurn armed (Claude), completing the subagent while idle waits for the owed wake turn.
+  let owedResolved = false
+  const owedTask = startTask(
+    fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => s } }),
+    "/repo",
+    { settings: { agent: "claude", model: "default", permissionMode: "default" } },
+    "Work then wake",
+    { request: () => {} },
+  )
+  void owedTask.done.then(() => (owedResolved = true))
+  const claudeSession = fake.sessions[1]!
+  claudeSession.emit({ kind: "subagent.meta", subagent: { id: "s2", description: "Helper", status: "running", background: true, startedAt: 1, toolUses: 0 } })
+  claudeSession.emit({ kind: "item", item: { type: "text", id: "t2", text: "Before wake", done: true } })
+  claudeSession.finish()
+  const settleOwed = claudeSession.oweTurn()
+  claudeSession.emit({ kind: "subagent.meta", subagent: { id: "s2", description: "Helper", status: "completed", background: true, startedAt: 1, endedAt: 10, toolUses: 0 } })
+  await Bun.sleep(10)
+  expect(owedResolved).toBe(false)
+  settleOwed()
+  expect(await owedTask.done).toEqual({ status: "completed", answer: "Before wake", stopReasons: [] })
+})

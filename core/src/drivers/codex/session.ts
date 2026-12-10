@@ -83,6 +83,8 @@ class Turn {
   readonly compacts: boolean
   /** The items the turn started and has not completed, which may stay open for good, by id. Commands are tracked apart, since they may outlive the turn. */
   readonly open = new Map<string, CodexItem>()
+  /** Streaming agent message text per open message id so forced stops and failures can finalize partial replies. */
+  readonly streamingText = new Map<string, string>()
   /** The replies the turn started and has not completed, by id. Commentary is not a reply. */
   readonly replies = new Set<string>()
   /**
@@ -302,6 +304,12 @@ export class CodexSession implements DriverSession, ThreadOwner {
 
   forceStop(): boolean {
     if (!this.stop.pending) return false
+    this.dismissRequests()
+    this.subagents.stopRunning()
+    const turnCommands = [...this.commands.entries()]
+      .filter(([, command]) => !command.processId || this.turn?.terminals.has(command.processId))
+      .map(([id]) => id)
+    if (turnCommands.length) this.settleCommands(turnCommands, "interrupted")
     this.settleOpen("interrupted")
     this.emit({ kind: "item", item: forcedStop(this.turn?.message) })
     this.untaken.returnToQueue()
@@ -341,7 +349,9 @@ export class CodexSession implements DriverSession, ThreadOwner {
 
   answerPermission(requestId: string, answer: PermissionAnswer) {
     const request = this.requests.get(requestId)
-    if (request && asksApproval(request)) this.requests.settle(request, request.reply(answer))
+    if (!request || !asksApproval(request)) return
+    this.requests.settle(request, request.reply(answer))
+    if (answer === "cancel" && request.interruptsOnCancel) void this.interrupt()
   }
 
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined) {
@@ -394,8 +404,12 @@ export class CodexSession implements DriverSession, ThreadOwner {
       case "item/started":
       case "item/completed":
         return this.item(params.item as CodexItem, method === "item/completed")
-      case "item/agentMessage/delta":
-        return this.emit({ kind: "text.delta", id: String(params.itemId), delta: String(params.delta) })
+      case "item/agentMessage/delta": {
+        const id = String(params.itemId)
+        const delta = String(params.delta)
+        if (this.turn) this.turn.streamingText.set(id, (this.turn.streamingText.get(id) ?? "") + delta)
+        return this.emit({ kind: "text.delta", id, delta })
+      }
       case "turn/plan/updated":
         return this.emit({ kind: "item", item: planStep(params as ThreadParams & PlanUpdate) })
       case "thread/tokenUsage/updated":
@@ -430,11 +444,16 @@ export class CodexSession implements DriverSession, ThreadOwner {
     this.loaded = false
     this.release = undefined
     this.children.clear()
+    const hadSubagents = this.subagents.running
     this.subagents.stopRunning()
     // The commands ran in the app-server that ended, so none of them completes.
     this.settleCommands([...this.commands.keys()], "failed")
-    if (this.turn) this.fail(error)
-    else this.dismissRequests()
+    if (this.turn) {
+      this.fail(error)
+    } else {
+      if (hadSubagents) this.emit({ kind: "item", item: errorItem(new Error("Codex exited while its subagents were still running.")) })
+      this.dismissRequests()
+    }
   }
 
   private run(message: string, text: string, images: readonly ImageAttachment[]) {
@@ -626,6 +645,10 @@ export class CodexSession implements DriverSession, ThreadOwner {
         if (done) this.turn?.terminals.delete(item.processId)
         else this.turn?.terminals.add(item.processId)
       }
+    }
+    if (item.type === "agentMessage") {
+      if (done) this.turn?.streamingText.delete(item.id)
+      else if (this.turn) this.turn.streamingText.set(item.id, item.text)
     }
     if (mayStayOpen(item)) {
       if (done) this.turn?.open.delete(item.id)
@@ -957,6 +980,13 @@ export class CodexSession implements DriverSession, ThreadOwner {
   private settleOpen(status: CodexTurn["status"]) {
     for (const open of this.turn?.open.values() ?? []) for (const item of unfinishedItems(this.dir, open, status, this.presenter)) this.emit({ kind: "item", item })
     this.turn?.open.clear()
+    if (!this.turn?.streamingText.size) return
+    const at = Date.now()
+    for (const [id, text] of this.turn.streamingText) {
+      if (this.turn.retriedReplies.get(id)) continue
+      this.emit({ kind: "item", item: { type: "text", id, text, done: true, ...(text.trim() ? { interrupted: true } : {}), at } })
+    }
+    this.turn.streamingText.clear()
   }
 
   private dismissRequests() {

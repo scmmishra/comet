@@ -79,9 +79,9 @@ export function codexAgent(host: DriverHost, launch: Launch = launchCodex, optio
       const found = codexAccount(account)
       // A config that sends Codex to another model provider, with its own key, needs no account.
       const ready = !!found || !requiresOpenaiAuth
-      host.publish({ state: ready ? "ready" : "signed-out", problem: ready ? undefined : SIGN_IN, account: found })
-      if (!ready) return
-      host.publish({ models: await listModels(catalog.read()) })
+      if (!ready) return host.publish({ state: "signed-out", problem: SIGN_IN, account: found })
+      const models = await listModels(catalog.read())
+      host.publish({ state: "ready", problem: undefined, account: found, models })
       refreshCatalog()
     },
 

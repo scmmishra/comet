@@ -83,12 +83,18 @@ export function threadItems(
  * Whether Codex may start the item and never complete it, so the thread shows it running after its turn ended.
  * A command may also stay open, but it may still run in the background, so the session checks its terminal.
  */
-export const mayStayOpen = (item: CodexItem) => item.type === "webSearch" || item.type === "contextCompaction"
+export const mayStayOpen = (item: CodexItem) =>
+  item.type === "webSearch" ||
+  item.type === "contextCompaction" ||
+  item.type === "fileChange" ||
+  item.type === "mcpToolCall" ||
+  item.type === "imageGeneration" ||
+  (item.type === "collabAgentToolCall" && item.tool === SPAWN_AGENT)
 
 /**
  * An item the turn left open, as it shows once the turn ended. A search that did not finish has no result
  * to show, so its step says so. It is an error when the turn failed or the user stopped it, after T3 Code.
- * A command's result is not known, so it shows as failed, or as stopped when the user stopped the turn.
+ * Other tools show as failed, or as stopped when the user stopped the turn.
  */
 export function unfinishedItems(
   dir: string,
@@ -97,15 +103,20 @@ export function unfinishedItems(
   presenter: CometToolPresenter = NULL_PRESENTER,
 ): ThreadItem[] {
   if (item.type === "contextCompaction") return [{ type: "compaction", id: item.id, status: turn === "failed" ? "failed" : "stopped" }]
+  const end = turn === "interrupted" ? "stopped" : "failed"
   if (item.type === "commandExecution") {
-    const result = unfinishedResult(turn === "interrupted" ? "stopped" : "failed")
+    const result = unfinishedResult(end)
     return threadItems(dir, item, true, undefined, presenter).map((found) => (found.type === "tool" ? tool({ ...found, result }, "command", commandLabel(found.summary, result)) : found))
   }
-  return threadItems(dir, item, true, undefined, presenter).map((found) =>
-    found.type === "tool" && item.type === "webSearch"
-      ? tool({ ...found, result: { output: "The search did not finish.", isError: turn !== "completed", ...(turn === "interrupted" ? { stopped: true } : {}) } }, "web", `Did not finish ${webSearch(item).doing}`)
-      : found,
-  )
+  if (item.type === "webSearch") {
+    return threadItems(dir, item, true, undefined, presenter).map((found) =>
+      found.type === "tool"
+        ? tool({ ...found, result: { output: "The search did not finish.", isError: turn !== "completed", ...(turn === "interrupted" ? { stopped: true } : {}) } }, "web", `Did not finish ${webSearch(item).doing}`)
+        : found,
+    )
+  }
+  const result = unfinishedResult(end)
+  return threadItems(dir, item, false, undefined, presenter).map((found) => (found.type === "tool" ? { ...found, result } : found))
 }
 
 type WebSearch = Extract<CodexItem, { type: "webSearch" }>

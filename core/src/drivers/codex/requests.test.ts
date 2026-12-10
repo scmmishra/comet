@@ -31,4 +31,14 @@ test("keeps session approval for another MCP server's tools", () => {
   const request = approval(elicit("github", "mcp_call"))
   expect(request.item.allowSession).toBe(true)
   expect(request.reply("allow-session")).toEqual({ action: "accept", content: {}, _meta: { persist: "session" } })
+  expect(request.interruptsOnCancel).toBe(true)
+})
+
+test("marks only permissions and elicitation requests as interrupting on cancel", () => {
+  const perm = approval(readRequest("item/permissions/requestApproval", { itemId: "p1", permissions: { network: { enabled: true } } }, "/repo", 2, () => undefined, false))
+  expect(perm.interruptsOnCancel).toBe(true)
+  const cmd = approval(readRequest("item/commandExecution/requestApproval", { itemId: "c1", command: "ls" }, "/repo", 3, () => undefined, false))
+  expect(cmd.interruptsOnCancel).toBeFalsy()
+  const file = approval(readRequest("item/fileChange/requestApproval", { itemId: "f1" }, "/repo", 4, () => undefined, false))
+  expect(file.interruptsOnCancel).toBeFalsy()
 })

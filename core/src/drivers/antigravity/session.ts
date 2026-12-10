@@ -32,6 +32,7 @@ import {
 } from "./protocol"
 import { readForm, type FormQuestions } from "./questions"
 import { launchAntigravity, SIGN_IN_PROBLEM } from "./runtime"
+import { removeSessionFiles } from "./session-files"
 import { signInLink } from "./sign-in-link"
 import { PromptSilence, type SilenceWatch } from "./silence"
 import type { ToolReader } from "./tools"
@@ -165,6 +166,8 @@ interface Turn {
   readonly compacts: boolean
   /** The id of a Comet-tracked compaction item emitted while a `/compact` turn runs. */
   compactionId?: string
+  /** Context tokens recorded when the speculative `/compact` started, preserved on stop or failure. */
+  compactionPreTokens?: number
   /** Set once the agent reported an ACP `compaction_update` during this turn. */
   acpCompaction: boolean
   /** Set once the agent produced reply text, thoughts, or tool calls during this turn. */
@@ -219,6 +222,7 @@ export class AntigravitySession implements DriverSession {
   private commands?: ReadonlySet<string>
   /** Set when the agent printed that it waits for a sign-in, until the turn has failed with it. */
   private signInNeeded = false
+  private closed = false
 
   constructor(
     private readonly dir: string,
@@ -257,6 +261,7 @@ export class AntigravitySession implements DriverSession {
   }
 
   send(text: string, images: readonly ImageAttachment[] = []) {
+    if (this.closed) return
     const turn = this.open(crypto.randomUUID(), true, isCompactPrompt(text, images))
     this.emit({ kind: "item", item: userItem(turn.id, text, images) })
     this.turn = turn
@@ -271,6 +276,7 @@ export class AntigravitySession implements DriverSession {
    * waits until the agent's next reply. A turn that ends before the agent took it hands it back to the queue.
    */
   steer(text: string, images: readonly ImageAttachment[] = []) {
+    if (this.closed) return
     const turn = this.turn
     const live = this.live
     if (!turn || !live) return this.send(text, images)
@@ -299,6 +305,7 @@ export class AntigravitySession implements DriverSession {
   /** Ends a turn the agent did not stop when asked, as stopped. The window then closes the session, which ends the process. */
   forceStop(): boolean {
     if (!this.stop.pending || !this.turn) return false
+    this.cancelRequests()
     this.endTurn(this.turn, { isError: false, stopped: true })
     return true
   }
@@ -325,6 +332,10 @@ export class AntigravitySession implements DriverSession {
   }
 
   close() {
+    if (this.closed) return
+    this.closed = true
+    const ephemeralId = this.options.ephemeral ? this.sessionId : undefined
+    const exited = this.process?.exited
     if (this.turn) this.giveBackSteers(this.turn)
     this.stop.clear()
     this.turn?.after?.clear()
@@ -334,6 +345,7 @@ export class AntigravitySession implements DriverSession {
     this.cancelRequests()
     this.subagents.stopRunning()
     this.process?.close()
+    if (ephemeralId) void Promise.resolve(exited).then(() => removeSessionFiles(ephemeralId)).catch(() => undefined)
   }
 
   /** A new turn. For an agent that works past its prompt, the turn follows that work. */
@@ -368,10 +380,12 @@ export class AntigravitySession implements DriverSession {
     try {
       live = await this.connect()
     } catch (error) {
+      if (this.closed) return
       // A stop while the agent started ended its process, so the start failed because of the stop.
       if (this.stop.pending) return this.finish(turn, "cancelled", turn.prompts)
       return this.fail(turn, error instanceof StartTimeout ? new Error(`${error.message} The next message starts it again.`) : error)
     }
+    if (this.closed) return
     // A stop asked as the start finished cancels the turn before its prompt.
     if (this.stop.pending) return this.finish(turn, "cancelled", turn.prompts)
     await this.prompt(turn, live, text, images)
@@ -465,6 +479,7 @@ export class AntigravitySession implements DriverSession {
       this.hooks.connect,
     )
     try {
+      if (this.closed) throw new Error("The session was closed.")
       const tools = this.options.tools
       const meta = tools && this.hooks.instructionsMeta?.(connection.agent, tools.instructions)
       const params: SessionParams = { cwd: this.dir, mcpServers: toolServers(tools), ...(meta ? { _meta: meta } : {}) }
@@ -474,6 +489,7 @@ export class AntigravitySession implements DriverSession {
         replaying = true
         throw resume && (await this.sessionGone(connection, resume, params, error)) ? this.forget() : error
       })
+      if (this.closed) throw new Error("The session was closed.")
       if (!this.sessionId) {
         if (!setup.sessionId) throw new Error("The agent opened a session without an id.")
         this.sessionId = setup.sessionId
@@ -490,7 +506,7 @@ export class AntigravitySession implements DriverSession {
       if (modes) this.hooks.learnModes?.(modes.map((mode) => mode.id))
       await this.apply(live)
       await this.hooks.loaded?.(process)
-      if (gone) throw gone
+      if (this.closed || gone) throw gone ?? new Error("The session was closed.")
       this.live = live
       return live
     } catch (error) {
@@ -577,6 +593,7 @@ export class AntigravitySession implements DriverSession {
   }
 
   private update = ({ update }: SessionNotification) => {
+    if (this.closed) return
     if (update.sessionUpdate === "config_option_update") return this.take(update.configOptions)
     if (update.sessionUpdate === "current_mode_update") return this.modeChanged(update.currentModeId)
     // Comet serves skills from its unified SkillsRegistry, but tracks advertised ACP commands so it knows when /compact is supported.
@@ -764,6 +781,7 @@ export class AntigravitySession implements DriverSession {
     const id = `compaction:${turn.id}`
     const preTokens = this.mapper.takeLastTokens()
     turn.compactionId = id
+    turn.compactionPreTokens = preTokens
     this.emit({ kind: "item", item: { type: "compaction", id, status: "running", ...(preTokens !== undefined ? { preTokens } : {}) } })
   }
 
@@ -777,16 +795,18 @@ export class AntigravitySession implements DriverSession {
     if (stopped) {
       for (const event of this.mapper.endCompactions("stopped")) this.emit(event)
       if (turn.compactionId) {
-        this.emit({ kind: "item", item: { type: "compaction", id: turn.compactionId, status: "stopped" } })
+        this.emit({ kind: "item", item: { type: "compaction", id: turn.compactionId, status: "stopped", ...(turn.compactionPreTokens !== undefined ? { preTokens: turn.compactionPreTokens } : {}) } })
         turn.compactionId = undefined
+        turn.compactionPreTokens = undefined
       }
       return
     }
     if (failed) {
       for (const event of this.mapper.endCompactions("failed")) this.emit(event)
       if (turn.compactionId) {
-        this.emit({ kind: "item", item: { type: "compaction", id: turn.compactionId, status: "failed" } })
+        this.emit({ kind: "item", item: { type: "compaction", id: turn.compactionId, status: "failed", ...(turn.compactionPreTokens !== undefined ? { preTokens: turn.compactionPreTokens } : {}) } })
         turn.compactionId = undefined
+        turn.compactionPreTokens = undefined
       }
       return
     }
@@ -796,14 +816,16 @@ export class AntigravitySession implements DriverSession {
     const compacted = checked?.compacted === true || ((!checked || !checked.readable) && turn.compacts && !!this.commands?.has("compact") && !turn.producedOutput)
     if (compacted) {
       const id = turn.compactionId ?? `compaction:${turn.id}`
-      const preTokens = this.mapper.takeLastTokens(true)
+      const preTokens = this.mapper.takeLastTokens(true) ?? turn.compactionPreTokens
       this.emit({ kind: "item", item: { type: "compaction", id, status: "done", ...(preTokens !== undefined ? { preTokens } : {}) } })
       this.emit({ kind: "context", reading: null })
       turn.compactionId = undefined
+      turn.compactionPreTokens = undefined
       this.noteCompacted()
     } else if (turn.compactionId) {
       this.emit({ kind: "items.remove", ids: [turn.compactionId] })
       turn.compactionId = undefined
+      turn.compactionPreTokens = undefined
     }
   }
 
@@ -812,6 +834,9 @@ export class AntigravitySession implements DriverSession {
     if (this.turn !== turn) return
     if (failure?.repeats) for (const event of this.mapper.dropText(failure.repeats)) this.emit(event)
     const problem = failure?.message ?? unfinished
+    if (!stopped) {
+      for (const event of this.mapper.endTools("failed", problem === undefined)) this.emit(event)
+    }
     this.settleCompaction(turn, stopped, problem !== undefined)
     if (problem) this.emit({ kind: "item", item: errorItem(problem) })
     this.endTurn(turn, { isError: problem !== undefined, stopped })

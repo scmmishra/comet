@@ -33,6 +33,10 @@ export class CodexSubagents {
     this.tracker = new SubagentTracker(emit)
   }
 
+  get running(): boolean {
+    return this.tracker.running
+  }
+
   item(item: CodexItem, now = Date.now()) {
     if (item.type === "collabAgentToolCall") {
       if (item.tool === SPAWN_AGENT) {
