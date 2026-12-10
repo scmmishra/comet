@@ -7,6 +7,8 @@ import {
   type ClientMessage,
   type CometSettings,
   type CoreMessage,
+  type McpServer,
+  type QueuedMessage,
   type Subagent,
   type TabInfo,
   type ThreadEvent,
@@ -25,6 +27,8 @@ export interface TabView {
   rowPatches: number
   sessionUpdates: Extract<CoreMessage, { type: "thread.session" }>[]
   subagents: Map<string, Subagent>
+  queue: QueuedMessage[]
+  queueHeld: boolean
 }
 
 export class ReferenceWireClient {
@@ -48,6 +52,7 @@ export class ReferenceWireClient {
   readonly reviewShows: Extract<CoreMessage, { type: "review.show" }>[] = []
   readonly errors: Extract<CoreMessage, { type: "error" }>[] = []
   readonly notices: Extract<CoreMessage, { type: "notice" }>[] = []
+  readonly mcpUpdates: { readonly project: string; readonly agent: AgentId; readonly servers: readonly McpServer[] | null }[] = []
   readonly ptyOutput = new Map<string, string>()
 
   private constructor(ws: WebSocket) {
@@ -141,7 +146,7 @@ export class ReferenceWireClient {
   tab(tabId: string): TabView {
     let view = this.tabViews.get(tabId)
     if (!view) {
-      view = { items: [], rows: [], busy: false, rowPatches: 0, sessionUpdates: [], subagents: new Map() }
+      view = { items: [], rows: [], busy: false, rowPatches: 0, sessionUpdates: [], subagents: new Map(), queue: [], queueHeld: false }
       this.tabViews.set(tabId, view)
     }
     return view
@@ -281,6 +286,15 @@ export class ReferenceWireClient {
       case "review.show":
         this.reviewShows.push(message)
         break
+      case "mcp":
+        this.mcpUpdates.push({ project: message.project, agent: message.agent, servers: message.servers })
+        break
+      case "queue": {
+        const view = this.tab(message.tabId)
+        view.queue = [...message.messages]
+        view.queueHeld = message.held
+        break
+      }
       case "error":
         this.errors.push(message)
         break

@@ -10,6 +10,8 @@ export type PromptDirective =
   | { readonly kind: "edit"; readonly relPath: string; readonly content: string }
   | { readonly kind: "ask-permission" }
   | { readonly kind: "slow" }
+  | { readonly kind: "hold-steer" }
+  | { readonly kind: "elicit-comet"; readonly tool?: string }
   | { readonly kind: "fail" }
   | { readonly kind: "call-mcp"; readonly tool: string; readonly args: Record<string, unknown> }
   | { readonly kind: "echo" }
@@ -39,6 +41,13 @@ export function parsePromptInput(raw: string): {
   }
   if (userText === "[slow]") {
     return { userText, hasContext, hasHandoff, directive: { kind: "slow" } }
+  }
+  if (userText === "[hold-steer]") {
+    return { userText, hasContext, hasHandoff, directive: { kind: "hold-steer" } }
+  }
+  const elicitMatch = /^\[elicit-comet(?:\s+(\S+))?\]$/u.exec(userText)
+  if (elicitMatch) {
+    return { userText, hasContext, hasHandoff, directive: { kind: "elicit-comet", ...(elicitMatch[1] ? { tool: elicitMatch[1] } : {}) } }
   }
   if (userText === "[fail]") {
     return { userText, hasContext, hasHandoff, directive: { kind: "fail" } }

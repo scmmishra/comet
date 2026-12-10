@@ -191,6 +191,7 @@ async function runTurn(thread: FakeThreadRecord, params: Record<string, unknown>
     items,
     startedAt,
     onSteer(steerRaw, steerClientId) {
+      if (parsed.directive.kind === "hold-steer") return
       const steerMsg: Record<string, unknown> = {
         type: "userMessage",
         id: nextId("u"),
@@ -302,6 +303,31 @@ async function runTurn(thread: FakeThreadRecord, params: Record<string, unknown>
       const doneMsg = { type: "agentMessage", id: msgId, text: `Working...${suffix}`, phase: null, completedAtMs: Date.now() }
       items.push(doneMsg)
       notify("item/completed", { threadId: thread.id, turnId, item: doneMsg })
+      emitCompletedTurn(thread, turnId, items, startedAt, "completed")
+      return
+    }
+    if (directive.kind === "hold-steer") {
+      const msgId = nextId("msg")
+      notify("item/started", { threadId: thread.id, turnId, item: { type: "agentMessage", id: msgId, text: "", phase: null } })
+      notify("item/agentMessage/delta", { threadId: thread.id, turnId, itemId: msgId, delta: "Working..." })
+      await replyPromise.promise
+      const doneMsg = { type: "agentMessage", id: msgId, text: "Working...", phase: null, completedAtMs: Date.now() }
+      items.push(doneMsg)
+      notify("item/completed", { threadId: thread.id, turnId, item: doneMsg })
+      emitCompletedTurn(thread, turnId, items, startedAt, "interrupted")
+      return
+    }
+    if (directive.kind === "elicit-comet") {
+      const reply = await askClient("mcpServer/elicitation/request", {
+        threadId: thread.id,
+        turnId,
+        serverName: "comet",
+        mode: "form",
+        _meta: directive.tool ? { tool_name: directive.tool, persist: "session" } : { persist: "session" },
+        message: directive.tool ? `Allow comet to run ${directive.tool}?` : "Unparseable comet request?",
+        requestedSchema: { type: "object", properties: { approve: { type: "boolean" } } },
+      })
+      emitReply(`Elicitation:${JSON.stringify(reply)}`)
       emitCompletedTurn(thread, turnId, items, startedAt, "completed")
       return
     }
