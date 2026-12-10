@@ -34,7 +34,7 @@ jobs:
       - run: bun test core protocol
 
   native-test:
-    runs-on: macos-26
+    runs-on: avrea-macos-26-8-vcpu
     steps:
       - uses: actions/checkout@v6
 
