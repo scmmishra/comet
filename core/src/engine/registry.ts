@@ -9,18 +9,12 @@ type Send = (message: CoreMessage) => void
 
 type AgentAction = "update" | "install" | "signIn"
 
-/**
- * What each action is called when an agent lacks it, the state an agent shows while it runs, how it runs,
- * and whether the user can stop it. An update runs to its end, since stopping an updater midway can leave
- * the agent broken.
- */
 const ACTIONS: Record<AgentAction, { readonly name: string; readonly state: AgentInfo["state"]; readonly stoppable: boolean; readonly run: (agent: Driver, signal: AbortSignal) => Promise<void> | undefined }> = {
   update: { name: "updater", state: "updating", stoppable: false, run: (agent) => agent.update?.() },
   install: { name: "installer", state: "installing", stoppable: true, run: (agent, signal) => agent.install?.(signal) },
   signIn: { name: "sign-in", state: "signing-in", stoppable: true, run: (agent, signal) => agent.signIn?.(signal) },
 }
 
-/** What the core lends every agent, less where each reports what it learns and core-provided host metadata. */
 export type AgentSettings = Omit<DriverHost, "publish" | "coreVersion" | "presenter" | "mirror">
 
 export interface AgentsOptions {
@@ -28,16 +22,10 @@ export interface AgentsOptions {
   readonly presenter?: CometToolPresenter
 }
 
-/**
- * The agents Comet runs, and what Comet knows about each: whether it is installed and signed in, its
- * models and its plan usage. Each agent reports what it learns, and every client gets the whole list
- * again. Agents rarely change, so they are read once, on the first ask.
- */
 export class Agents {
   readonly store: LoopStore
   private readonly agents: ReadonlyMap<AgentId, Driver>
   private readonly known: Map<AgentId, AgentInfo>
-  /** What each agent does to itself now, with the way to stop it. */
   private readonly running = new Map<AgentId, { readonly action: AgentAction; readonly abort: AbortController }>()
   private inspected = false
 
@@ -81,17 +69,14 @@ export class Agents {
     return agent
   }
 
-  /** Every agent, in Comet's order. */
   all(): readonly Driver[] {
     return [...this.agents.values()]
   }
 
-  /** What Comet knows about an agent now. */
   info(id: AgentId): AgentInfo | undefined {
     return this.known.get(id)
   }
 
-  /** Sends what is known. The first ask reads every agent, and every client then gets what each one reports. */
   send(reply: Send) {
     reply(this.message())
     if (this.inspected) return
@@ -99,16 +84,10 @@ export class Agents {
     for (const agent of this.agents.values()) void this.inspect(agent)
   }
 
-  /** Reads every agent's plan usage again. Usage is extra information, so a failed read keeps the last one. */
   refreshUsage() {
     for (const agent of this.agents.values()) void agent.refreshUsage().catch(() => undefined)
   }
 
-  /**
-   * Runs something an agent does to itself, such as its update. The agent's row says so while it runs,
-   * and the agent is read again once it ends, whether it worked, failed or was stopped. An agent does one
-   * such thing at a time. A stop is the user's choice, so it reports no error.
-   */
   async run(id: AgentId, action: AgentAction) {
     const agent = this.get(id)
     const { name, state, run } = ACTIONS[action]
@@ -128,7 +107,6 @@ export class Agents {
     }
   }
 
-  /** Stops what an agent does to itself, when that can be stopped. */
   cancel(id: AgentId) {
     const running = this.running.get(id)
     if (running && ACTIONS[running.action].stoppable) running.abort.abort()
@@ -138,7 +116,6 @@ export class Agents {
     for (const agent of this.agents.values()) agent.close()
   }
 
-  /** An agent that throws while it is read says so in its own row, and the others still show. */
   private async inspect(agent: Driver) {
     await agent.inspect().catch((error) => this.learn(agent.id, { state: "signed-out", problem: errorMessage(error) }))
   }

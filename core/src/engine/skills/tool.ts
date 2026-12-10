@@ -17,7 +17,6 @@ export const LOAD_SKILL: CometTool = {
   label: (summary, done) => (summary ? `${done ? "Loaded" : "Loading"} skill ${summary}` : done ? "Loaded skill" : "Loading skill"),
 }
 
-/** Serves Comet's unified `load_skill` tool and `<available_skills>` index over `/mcp`. */
 export function skillTools(registry: SkillsRegistry, dir: string, catalogText: string): ToolGroup {
   const instructions = catalogText
     ? `Call \`load_skill(name)\` to read the full instructions and directory of a skill before following it.\n${catalogText}`

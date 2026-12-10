@@ -1,11 +1,7 @@
-//! What keys send to the shell.
 
 use alacritty_terminal::term::TermMode;
 use rune::{Key, Mods};
 
-/// The bytes a key sends to the shell, as xterm sends them, and as Mac terminals do where xterm has no answer:
-/// Option and ⌘ with the arrows and the delete keys edit the line. None for a key the terminal leaves alone, such
-/// as any other with ⌘, which is Comet's.
 pub fn key_bytes(key: &Key, mods: Mods, mode: TermMode) -> Option<String> {
     let Mods { shift, ctrl, alt, cmd, .. } = mods;
     if cmd {
@@ -33,14 +29,12 @@ pub fn key_bytes(key: &Key, mods: Mods, mode: TermMode) -> Option<String> {
         Key::Delete => return Some(number(3, mods)),
         Key::PageUp => return Some(number(5, mods)),
         Key::PageDown => return Some(number(6, mods)),
-        // The first four send `SS3` while plain, whatever the cursor mode.
         Key::Function(n @ 1..=4) => return Some(letter(['P', 'Q', 'R', 'S'][*n as usize - 1], mods, TermMode::APP_CURSOR)),
         Key::Function(5) => return Some(number(15, mods)),
         Key::Function(n @ 6..=10) => return Some(number(n + 11, mods)),
         Key::Function(n @ 11..=12) => return Some(number(n + 12, mods)),
         Key::Text(t) if ctrl => with_ctrl(t),
         Key::Text(t) => t.clone(),
-        // Shift+Enter starts a new line in a shell and in an agent's prompt, as Option+Enter does.
         Key::Enter if shift => return Some("\x1b\r".into()),
         Key::Enter => "\r".into(),
         Key::Backspace if ctrl => "\x08".into(),
@@ -50,17 +44,14 @@ pub fn key_bytes(key: &Key, mods: Mods, mode: TermMode) -> Option<String> {
         Key::Escape => "\x1b".into(),
         _ => return None,
     };
-    // Option sends Escape before the key, as with Option as Meta.
     Some(if alt { format!("\x1b{bytes}") } else { bytes })
 }
 
-/// A modifier as xterm counts it, when there is one.
 fn modifier(mods: Mods) -> Option<u8> {
     let held = mods.shift as u8 + 2 * mods.alt as u8 + 4 * mods.ctrl as u8;
     (held > 0).then_some(held + 1)
 }
 
-/// A key that ends in a letter: an arrow, Home, End, or one of the first four function keys.
 fn letter(end: char, mods: Mods, mode: TermMode) -> String {
     match modifier(mods) {
         Some(m) => format!("\x1b[1;{m}{end}"),
@@ -69,7 +60,6 @@ fn letter(end: char, mods: Mods, mode: TermMode) -> String {
     }
 }
 
-/// A key that has a number.
 fn number(n: u8, mods: Mods) -> String {
     match modifier(mods) {
         Some(m) => format!("\x1b[{n};{m}~"),
@@ -77,7 +67,6 @@ fn number(n: u8, mods: Mods) -> String {
     }
 }
 
-/// Text typed with Ctrl. A key that has no control character sends its own.
 fn with_ctrl(text: &str) -> String {
     let mut chars = text.chars();
     let (Some(c), None) = (chars.next(), chars.next()) else { return text.to_owned() };
@@ -88,7 +77,6 @@ fn with_ctrl(text: &str) -> String {
         '\\' | '4' => 0x1c,
         ']' | '5' => 0x1d,
         '^' | '~' | '6' => 0x1e,
-        // Terminal.app's Ctrl+- is Ctrl+_ too.
         '_' | '/' | '-' | '7' => 0x1f,
         '?' | '8' => 0x7f,
         _ => return text.to_owned(),
@@ -110,7 +98,6 @@ mod tests {
         Key::Text(t.into())
     }
 
-    /// Checks what keys send while the cursor mode is normal.
     fn sends(keys: &[(Key, Mods, &str)]) {
         for (key, mods, bytes) in keys {
             assert_eq!(key_bytes(key, *mods, TermMode::empty()).as_deref(), Some(*bytes), "{key:?} {mods:?}");

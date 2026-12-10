@@ -1,18 +1,8 @@
-//! Word changes on a pair of lines as OpenCode Desktop marks them: Pierre's `word-line` mode
-//! (`@pierre/diffs` `renderDiffWithHighlighter.js:176-190`, with `lineDiffType: "word-line"` and
-//! `maxLineDiffLength: 1000` from session-ui `pierre/index.ts:314-315`). jsdiff's
-//! `diffWordsWithSpace` (`diff` 9.0.0, `libesm/diff/word.js:267-281` over `libesm/diff/base.js`)
-//! diffs the lines' words, and each side's change is one range from its first changed word to its
-//! last (`pushWordLineDecorations`, `renderDiffWithHighlighter.js:146-175`), so "MAX_RETRIES = 3"
-//! against "MAX_ATTEMPTS = 5" is one change, the unchanged " = " inside it.
 
 use std::ops::Range;
 
-/// Lines longer than this (in UTF-16 units, as JavaScript counts) get no word changes.
 const MAX_LINE_DIFF_LENGTH: usize = 1000;
 
-/// The byte range of `old` and of `new` that differs, each from its first changed word to its
-/// last; `None` on a side nothing was removed from or added to.
 pub(crate) fn words(old: &str, new: &str) -> (Option<Range<usize>>, Option<Range<usize>>) {
     let utf16 = |s: &str| s.encode_utf16().count();
     if utf16(old) > MAX_LINE_DIFF_LENGTH || utf16(new) > MAX_LINE_DIFF_LENGTH {
@@ -46,8 +36,6 @@ pub(crate) fn words(old: &str, new: &str) -> (Option<Range<usize>>, Option<Range
     (ra, rb)
 }
 
-/// jsdiff's `WordsWithSpaceDiff.tokenize` (`word.js:268-276`): a line break, a run of word
-/// characters, a run of other whitespace, or any other single character.
 fn tokens(s: &str) -> Vec<Range<usize>> {
     #[derive(PartialEq, Clone, Copy)]
     enum K {
@@ -84,13 +72,11 @@ fn tokens(s: &str) -> Vec<Range<usize>> {
     out
 }
 
-/// jsdiff's `extendedWordChars` (`word.js:23`).
 fn word_char(c: char) -> bool {
     matches!(c, 'a'..='z' | 'A'..='Z' | '0'..='9' | '_' | '\u{AD}' | '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}'
         | '\u{F8}'..='\u{2C6}' | '\u{2C8}'..='\u{2D7}' | '\u{2DE}'..='\u{2FF}' | '\u{1E00}'..='\u{1EFF}')
 }
 
-/// JavaScript's `\s`: WhiteSpace and LineTerminator (U+FEFF in, U+0085 out, unlike Rust's).
 fn js_space(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\u{B}' | '\u{C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}'
         | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}')
@@ -103,30 +89,23 @@ enum Edit {
     Removed,
 }
 
-/// A run of tokens one edit covers.
 #[derive(Clone, Copy)]
 struct Component {
     count: usize,
     edit: Edit,
 }
 
-/// A component in the shared list paths grow from, linked to the one before it.
 struct Node {
     c: Component,
     prev: Option<usize>,
 }
 
-/// How far along a diagonal a path has reached, and its last component.
 #[derive(Clone, Copy)]
 struct Path {
     old_pos: isize,
     last: Option<usize>,
 }
 
-/// jsdiff's `Diff.diffWithOptionsObj` (`base.js:20-133`) without its time and edit limits,
-/// which Pierre leaves unset: Myers' greedy search that branches from the path furthest along
-/// the old side, preferring a removal when both reach as far, and stops considering diagonals
-/// past the edit graph's edges.
 fn diff(old: &[&str], new: &[&str]) -> Vec<Component> {
     let (old_len, new_len) = (old.len() as isize, new.len() as isize);
     let mut nodes: Vec<Node> = Vec::new();
@@ -173,8 +152,6 @@ fn diff(old: &[&str], new: &[&str]) -> Vec<Component> {
     Vec::new()
 }
 
-/// `base.js:134-147`: one more token added or removed, extending the last component when it is
-/// the same edit.
 fn add_to_path(nodes: &mut Vec<Node>, path: Path, edit: Edit, old_inc: isize) -> Path {
     let node = match path.last.map(|i| (i, &nodes[i])) {
         Some((_, last)) if last.c.edit == edit => Node { c: Component { count: last.c.count + 1, edit }, prev: last.prev },
@@ -184,8 +161,6 @@ fn add_to_path(nodes: &mut Vec<Node>, path: Path, edit: Edit, old_inc: isize) ->
     Path { old_pos: path.old_pos + old_inc, last: Some(nodes.len() - 1) }
 }
 
-/// `base.js:148-166`: follows the diagonal while the tokens match, and returns the new side's
-/// position.
 fn extract_common(path: &mut Path, nodes: &mut Vec<Node>, old: &[&str], new: &[&str], d: isize) -> isize {
     let (old_len, new_len) = (old.len() as isize, new.len() as isize);
     let mut old_pos = path.old_pos;
@@ -204,7 +179,6 @@ fn extract_common(path: &mut Path, nodes: &mut Vec<Node>, old: &[&str], new: &[&
     new_pos
 }
 
-/// The components from the first to `last` (`base.js:197-213`).
 fn build(nodes: &[Node], mut last: Option<usize>) -> Vec<Component> {
     let mut out = Vec::new();
     while let Some(i) = last {

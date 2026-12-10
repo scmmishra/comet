@@ -6,7 +6,6 @@ import { connectUpstream, McpAuthError, type ClientOptions, type UpstreamClient 
 import { importHarnessMcpConfigs, isHttpServer, loadMcpServers, mcpConfigPath, toggleMcpServer, type ResolvedMcpServer } from "./config"
 
 export interface GatewayOptions {
-  /** Imports legacy Claude/Codex/Gemini MCP configs once when `~/.comet/mcp.json` does not exist yet. */
   readonly autoImport?: boolean
   readonly connect?: (entry: ResolvedMcpServer["entry"], cwd: string, options?: ClientOptions) => Promise<UpstreamClient>
 }
@@ -17,7 +16,6 @@ type PoolEntry =
       readonly key: string
       readonly name: string
       readonly dir?: string
-      /** Projects that reached this entry through `ensureConnected`. A shared entry stays open while any of them still use it. */
       readonly dirs: Set<string>
       readonly abort: AbortController
       readonly promise: Promise<UpstreamClient>
@@ -27,7 +25,6 @@ type PoolEntry =
       readonly key: string
       readonly name: string
       readonly dir?: string
-      /** Projects that reached this entry through `ensureConnected`. A shared entry stays open while any of them still use it. */
       readonly dirs: Set<string>
       readonly client: UpstreamClient
     }
@@ -36,16 +33,11 @@ type PoolEntry =
       readonly key: string
       readonly name: string
       readonly dir?: string
-      /** Projects that reached this entry through `ensureConnected`. A shared entry stays open while any of them still use it. */
       readonly dirs: Set<string>
       readonly status: "failed" | "needs-auth"
       readonly error: string
     }
 
-/**
- * Single warm external MCP pool shared across all sessions and harnesses in Comet.
- * Manages `~/.comet/mcp.json`, progressive-disclosure search/describe/call, and live enable/disable toggles.
- */
 export class McpGateway {
   private readonly pool = new Map<string, PoolEntry>()
   private readonly connectUpstreamFn: (entry: ResolvedMcpServer["entry"], cwd: string, options?: ClientOptions) => Promise<UpstreamClient>
@@ -57,7 +49,6 @@ export class McpGateway {
     if (autoImport && !existsSync(mcpConfigPath())) importHarnessMcpConfigs()
   }
 
-  /** Publishes current server statuses immediately, then connects pending/failed enabled servers and republishes as each settles. */
   async read(dir: string, publish: (servers: McpServer[] | null) => void): Promise<void> {
     const servers = loadMcpServers(dir)
     publish(this.snapshot(dir, servers))
@@ -78,7 +69,6 @@ export class McpGateway {
     )
   }
 
-  /** Enables or disables an upstream server in `~/.comet/mcp.json`, taking effect mid-session immediately. */
   async toggle(dir: string, name: string, enabled: boolean, publish: (servers: McpServer[] | null) => void): Promise<void> {
     toggleMcpServer(dir, name, enabled)
     if (!enabled) {
@@ -94,10 +84,8 @@ export class McpGateway {
     if (!this.closed) publish(this.snapshot(dir, loadMcpServers(dir)))
   }
 
-  /** Names of currently enabled external MCP servers for `dir`. */
+  // A corrupt `~/.comet/mcp.json` must not stop a session from opening. `read()` and the `mcp_*` tools still surface the error.
   enabledNames(dir: string): string[] {
-    // Session instructions read this. A corrupt `~/.comet/mcp.json` must not stop a session from opening.
-    // `read()` and the `mcp_*` tools still surface the error.
     try {
       return loadMcpServers(dir)
         .filter((server) => server.enabled)
@@ -107,7 +95,6 @@ export class McpGateway {
     }
   }
 
-  /** Progressive-disclosure discovery across enabled external MCP servers (names + concise descriptions, no full schemas). */
   async search(dir: string, query?: string, serverFilter?: string): Promise<string> {
     const all = loadMcpServers(dir)
     if (serverFilter) {
@@ -163,7 +150,6 @@ export class McpGateway {
     return sections.join("\n\n")
   }
 
-  /** Returns the full input schema and description for one tool on an enabled MCP server. */
   async describe(dir: string, serverName: string, toolName: string): Promise<{ readonly server: string; readonly tool: string; readonly description: string; readonly inputSchema: Record<string, unknown> }> {
     const client = await this.requireClient(dir, serverName)
     const tool = client.tools.find((entry) => entry.name === toolName)
@@ -174,13 +160,11 @@ export class McpGateway {
     return { server: serverName, tool: tool.name, description: tool.description, inputSchema: tool.inputSchema }
   }
 
-  /** Calls a tool on a connected, enabled upstream MCP server. */
   async call(dir: string, serverName: string, toolName: string, args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
     const client = await this.requireClient(dir, serverName)
     return client.callTool(toolName, args, signal)
   }
 
-  /** Lists or reads an MCP resource on an enabled upstream MCP server. */
   async readResource(dir: string, serverName: string, uri: string | undefined, signal: AbortSignal): Promise<string> {
     const client = await this.requireClient(dir, serverName)
     if (!uri) {
@@ -192,7 +176,6 @@ export class McpGateway {
     return client.readResource(uri, signal)
   }
 
-  /** Closes all pooled upstream MCP clients. */
   close() {
     this.closed = true
     for (const entry of this.pool.values()) closePoolEntry(entry)
@@ -232,7 +215,6 @@ export class McpGateway {
     if (existing?.kind === "pending") return existing.promise
     if (existing?.kind === "failed" && !options.retryFailed) throw new Error(existing.error)
 
-    // Release this project's hold on any superseded entry for the same name whose config changed on disk.
     for (const [otherKey, other] of this.pool) {
       if (otherKey !== key && other.name === server.name) this.release(otherKey, other, dir)
     }
@@ -277,10 +259,7 @@ export class McpGateway {
     }
   }
 
-  /**
-   * Drops `dir`'s hold on `entry`. A project-scoped entry belongs only to its own project, so it closes at once.
-   * A shared entry closes only once no project holds it, so another project's in-flight call is not aborted.
-   */
+  // A shared entry closes only once no project holds it, so another project's in-flight call is not aborted.
   private release(key: string, entry: PoolEntry, dir: string) {
     if (entry.dir ? entry.dir !== dir : !entry.dirs.has(dir)) return
     entry.dirs.delete(dir)

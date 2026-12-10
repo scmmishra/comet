@@ -5,19 +5,12 @@ import { clampPercent } from "../../engine/usage"
 import type { SessionUpdate, ToolCall } from "./protocol"
 import { toolItem, type ToolReader } from "./tools"
 
-/**
- * Turns an ACP session's updates into thread events. Text and thoughts arrive in chunks, so it keeps the
- * message and the thought being written, and finishes them when a thought or a new tool call comes between,
- * or when the turn ends. An update of a call it knows, such as a command in the background, leaves them. It keeps each tool call, since an update carries only the fields that changed.
- */
 export class UpdateMapper {
   private text?: { readonly id: string; text: string }
   private thinking?: { readonly id: string; text: string; label: string; settled: boolean }
-  /** Set once the reply being written has ended, though its turn goes on. */
   private replyEnded = false
   private tools = new Map<string, ToolCall>()
   private compactions = new Map<string, { status: "running" | "done" | "failed" | "stopped"; readonly preTokens?: number }>()
-  /** The last context token count reported by `usage_update`, used as `preTokens` when compaction starts. */
   private lastTokens?: number
 
   constructor(
@@ -26,7 +19,6 @@ export class UpdateMapper {
     private readonly presenter: CometToolPresenter = NULL_PRESENTER,
   ) {}
 
-  /** `at` stamps text that finishes. */
   map(update: SessionUpdate, at: number): ThreadEvent[] {
     const writes = update.sessionUpdate === "agent_message_chunk" || update.sessionUpdate === "agent_thought_chunk"
     return [...(writes && this.replyEnded ? this.finish(at) : []), ...this.mapUpdate(update, at)]
@@ -50,7 +42,6 @@ export class UpdateMapper {
         ]
       }
       case "compaction_summary_chunk":
-        // ACP v1 specifies that a summary chunk for an unseen id creates an in-progress compaction.
         return this.compactions.has(update.compactionId) ? [] : [...this.finish(at), item(this.updateCompaction(update.compactionId, "running"))]
       case "usage_update":
         if (update.size <= 0) return []
@@ -61,24 +52,20 @@ export class UpdateMapper {
     }
   }
 
-  /** Finishes the message and the thought being written, as the turn ends or something else comes between them. */
   finish(at: number): ThreadEvent[] {
     this.thinking = undefined
     this.replyEnded = false
     return this.endText(at)
   }
 
-  /** The reply being written has ended. What is written next is a reply of its own, and until then this one can be taken back. */
   endReply() {
     this.replyEnded = true
   }
 
-  /** A tool call as everything reported about it so far merges it. */
   call(toolCallId: string): ToolCall | undefined {
     return this.tools.get(toolCallId)
   }
 
-  /** Takes back the text being written when `matches` says it is not the agent's reply. */
   dropText(matches: (text: string) => boolean): ThreadEvent[] {
     const text = this.text
     if (!text || !matches(text.text)) return []
@@ -86,11 +73,7 @@ export class UpdateMapper {
     return [{ kind: "items.remove", ids: [text.id] }]
   }
 
-  /**
-   * Ends each tool call still open as one that did not finish, after T3 Code: as stopped when the user
-   * stopped the turn, else as failed. With `pendingOnly`, it ends only the calls the agent never started,
-   * since an agent that is still alive may finish the rest.
-   */
+  // A live agent may finish calls it started, so `pendingOnly` ends only the unstarted ones.
   endTools(end: "failed" | "stopped", pendingOnly = false): ThreadEvent[] {
     const open = [...this.tools.values()].filter((call) => (pendingOnly ? (call.status ?? "pending") === "pending" : call.status !== "completed" && call.status !== "failed"))
     return open.map((known) => {
@@ -100,7 +83,6 @@ export class UpdateMapper {
     })
   }
 
-  /** Ends each ACP compaction still running as failed or stopped when a turn ends without settling it. */
   endCompactions(end: "failed" | "stopped"): ThreadEvent[] {
     const out: ThreadEvent[] = []
     for (const [id, entry] of this.compactions) {
@@ -111,7 +93,6 @@ export class UpdateMapper {
     return out
   }
 
-  /** Reads the latest reported context token count, clearing it when a compaction completes so stale pre-compaction counts are not reused. */
   takeLastTokens(clear = false): number | undefined {
     const tokens = this.lastTokens
     if (clear) this.lastTokens = undefined
@@ -134,7 +115,6 @@ export class UpdateMapper {
     return [item({ type: "text", id: this.text.id, text: chunk, done: false })]
   }
 
-  /** A thought starts as an item and streams deltas thereafter, updating its label when its summary line changes. */
   private addThought(chunk: string): ThreadEvent {
     if (!this.thinking) {
       const created = thought(crypto.randomUUID(), chunk)

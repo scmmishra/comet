@@ -16,7 +16,6 @@ export type PromptDirective =
   | { readonly kind: "call-mcp"; readonly tool: string; readonly args: Record<string, unknown> }
   | { readonly kind: "echo" }
 
-/** Strips Comet handoff/continuation transcript wrappers to inspect the active user turn text. */
 export function parsePromptInput(raw: string): {
   readonly userText: string
   readonly hasContext: boolean
@@ -65,7 +64,6 @@ export function parsePromptInput(raw: string): {
   return { userText, hasContext, hasHandoff, directive: { kind: "echo" } }
 }
 
-/** Reads and parses a JSON state file with fallback. */
 export function loadJsonState<T>(path: string, fallback: () => T): T {
   if (!existsSync(path)) return fallback()
   try {
@@ -75,13 +73,11 @@ export function loadJsonState<T>(path: string, fallback: () => T): T {
   }
 }
 
-/** Persists JSON state atomically enough for sequential CLI restarts. */
 export function saveJsonState(path: string, value: unknown) {
   mkdirSync(dirname(path), { recursive: true })
   writeFileSync(path, JSON.stringify(value))
 }
 
-/** Writes a file within `cwd`, rejecting escapes outside the working directory. */
 export function writeEditFile(cwd: string, relPath: string, content: string): string {
   const full = resolve(cwd, relPath)
   const root = resolve(cwd)
@@ -93,7 +89,6 @@ export function writeEditFile(cwd: string, relPath: string, content: string): st
   return full
 }
 
-/** Exercises real `initialize`, `tools/list`, and `tools/call` against Comet's `/mcp` endpoint. */
 export async function invokeCometMcp(
   target: McpTarget | undefined,
   tool: string,

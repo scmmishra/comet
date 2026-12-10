@@ -24,7 +24,6 @@ test("falls back to the tool and its path, or its input cut short", () => {
   const long = permissionItem("mcp__x__y", { text: "a".repeat(1000) }, options())
   expect(long).toMatchObject({ kind: "permission" })
   expect(long.detail.length).toBe("mcp__x__y: ".length + 400)
-  // A path of exactly the limit is shown whole.
   const limit = "/".repeat(400)
   expect(permissionItem("Read", { file_path: limit }, options()).detail).toBe(`Read: ${limit}`)
 })
@@ -106,7 +105,6 @@ test("never offers or grants session-wide approval for multiplexed MCP tools", (
   expect(resourceItem.allowSession).toBe(false)
   expect(resourceItem.detail).toBe("docs docs://a")
   expect(permissionItem("mcp__custom__mcp_call", input, options(), "custom").allowSession).toBe(false)
-  // An auto-approved Comet tool keeps allowSession unless suppressed.
   expect(permissionItem("mcp__comet__mcp_search", {}, options(), { name: "comet", autoApprovedTools: ["mcp_search"] }).allowSession).toBe(true)
 
   expect(permissionResult("allow-session", "mcp__comet__mcp_call", input, [suggestion])).toEqual({ behavior: "allow", updatedInput: input })

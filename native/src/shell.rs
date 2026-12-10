@@ -1,4 +1,3 @@
-//! The window: the tab bar, which doubles as the title bar, and the main panel under it.
 
 use crate::account::Account;
 use crate::composer::{self, Drafts};
@@ -15,33 +14,17 @@ use std::time::Duration;
 use rune_kit::CopyButtonState;
 use rune_kit::shell::WindowTitlebar;
 
-/// The tab bar's height. The window's buttons sit centred in it.
 pub const TITLEBAR_HEIGHT: f32 = 44.0;
-/// The ground shown around the main panel, on its sides and below it.
 const PANEL_INSET: f32 = 8.0;
-/// The panel toggle's place in the session header's corner, from its top and its right. It is where the
-/// pane's header puts the toggle, so the toggle stays put when the pane opens and lines up with the
-/// header's other buttons.
 const TOGGLE_INSET: (f32, f32) = (9.0, 10.0);
-/// How fast Rune's animations run: 1.2 plays every entry, exit and fade in five sixths of its time.
-/// Scrolling and growing lists keep their own pace.
 const ANIMATION_SPEED: f32 = 1.2;
-/// The main panel's corners, Comet's `rounded-3xl`.
 const PANEL_RADIUS: f32 = 12.0;
-/// How far Settings' card sits below the top of the main panel, so the tab's card shows behind its top edge.
 const SETTINGS_TOP: f32 = 16.0;
-/// How far Settings' card slides up as it opens, and down as it closes.
 const SETTINGS_TRAVEL: f32 = 48.0;
-/// The tab's card behind Settings: pushed back, so its top edge peeks out above Settings' card, and dimmed.
 const COVERED_SCALE: f32 = 0.98;
 const COVERED_OPACITY: f32 = 0.7;
-/// The session's header, `h-[46px]`.
 const HEADER_HEIGHT: f32 = 46.0;
-/// A project's mark. `@opencode/ui`'s avatar is 16 points: its CSS, outside Tailwind's layers, beats the
-/// header's `size-[18px]`.
 const PROJECT_MARK: f32 = 16.0;
-/// How a tab's mark swaps its initial and its ⌘ number, after OpenCode: 160 ms, easing out,
-/// with a 6 point rise and a 1 point blur.
 const NUMBER_SWAP: rune::Anim = rune::Anim::new(rune::Curve::tween(0.16, rune::Easing::CubicBezier(rune::CubicBezier::new(0.0, 0.0, 0.58, 1.0))));
 const NUMBER_RISE: f32 = 6.0;
 const NUMBER_BLUR: f32 = 1.0;
@@ -54,23 +37,17 @@ pub enum CoreState {
     Failed(String),
 }
 
-/// The tabs, which every part of the app reads. Another module changes them through `Comet::edit`, which
-/// saves them, since neither field is open to it.
 #[derive(Default)]
 pub struct Tabs {
     list: Workspace,
-    /// The tabs and the active one as the core has them. None until the saved tabs are back: a save before
-    /// then would overwrite them.
     saved: Option<(Vec<TabInfo>, Option<String>)>,
 }
 
 impl Tabs {
-    /// Whether the saved tabs have arrived from the core.
     pub fn restored(&self) -> bool {
         self.saved.is_some()
     }
 
-    /// The save the core needs, when the tabs changed since the last one.
     fn unsaved(&mut self) -> Option<ClientMessage> {
         let Workspace { tabs, active, .. } = &self.list;
         let saved = self.saved.as_mut().filter(|(had, front)| had != tabs || front != active)?;
@@ -78,7 +55,6 @@ impl Tabs {
         Some(ClientMessage::TabsSave { tabs: tabs.clone(), active: active.clone() })
     }
 
-    /// Applies a tab field change the core already persisted, keeping `saved` in lockstep so no `tabs.save` bounces back.
     fn take_from_core(&mut self, change: impl FnOnce(&mut Workspace)) {
         change(&mut self.list);
         if let Some(saved) = &mut self.saved {
@@ -101,7 +77,6 @@ pub struct Comet {
     pub status: CoreState,
     pub account: Account,
     pub workspace: Tabs,
-    /// Folders `comet` asked for before the saved tabs were back. Each opens once they are.
     pub asked: Vec<crate::tabs::Asked>,
     pub threads: Threads,
     pub drafts: Drafts,
@@ -112,8 +87,6 @@ pub struct Comet {
     pub panel: crate::panel::Panel,
     pub terminals: crate::terminal_view::Terminals,
     pub copied: Copied,
-    /// The wall clock, in milliseconds since the epoch, as of the last tick. It ticks each second
-    /// while a turn runs, for the working head.
     pub now_ms: f64,
     pub toasts: crate::toasts::Toasts,
     pub palette: crate::palette::Palette,
@@ -125,7 +98,6 @@ pub struct Comet {
     pub plugins: crate::plugins::Plugins,
     pub settings: crate::settings::SettingsUi,
     pub notifier: crate::notifications::Notifier,
-    /// Whether ⌘ is held, so the new tab button opens its tab next to the active one.
     cmd_held: bool,
     pub tab_bar: crate::tab_bar::TabBar,
     pub tab_numbers: crate::tab_numbers::TabNumbers,
@@ -146,7 +118,6 @@ impl Comet {
         Comet { core, drafts, ..Comet::default() }
     }
 
-    /// Takes what the core said. An empty window with no project needs a folder, which the caller asks for.
     pub fn receive(&mut self, event: Event) -> Result<(), NeedsFolder> {
         match event {
             Event::Ready => self.status = CoreState::Ready,
@@ -157,7 +128,6 @@ impl Comet {
         Ok(())
     }
 
-    /// Takes what the core said. False when nothing that shows changed, so no frame is drawn for it.
     pub fn receive_if(&mut self, event: Event, tx: &mut Tx) -> bool {
         match event {
             Event::Ready => {
@@ -173,7 +143,6 @@ impl Comet {
         }
     }
 
-    /// Takes what the core said, as the event loop runs it, asking for a folder when one is needed.
     #[cfg(test)]
     pub fn receive_in(&mut self, event: Event, tx: &mut Tx) {
         let _ = self.receive_if(event, tx);
@@ -196,13 +165,10 @@ impl Comet {
         format!("r-{}", self.req_seq)
     }
 
-    /// Changes the tabs, then saves them and reads what the tab in front shows now. The core hears of a tab
-    /// before any message that names it.
     pub fn edit(&mut self, change: impl FnOnce(&mut Workspace)) {
         self.change(|tabs| change(&mut tabs.list));
     }
 
-    /// Takes the tabs the core has, in place of any it could not take. Nothing in them waits to be saved.
     pub fn take_tabs(&mut self, tabs: Vec<TabInfo>, active: Option<String>) {
         self.change(|all| {
             all.list.restore(tabs, active);
@@ -223,8 +189,6 @@ impl Comet {
         self.settle();
     }
 
-    /// Drops what a closed tab showed, which the core dropped too. Its draft and its choice of a new worktree stay,
-    /// for when the tab reopens.
     fn forget_tab(&mut self, id: &str) {
         self.plugins.forget_tab(id);
         self.panel.forget_tab(id);
@@ -240,7 +204,6 @@ impl Comet {
         if let Some(save) = self.workspace.unsaved() {
             self.tell(save);
         }
-        // Settings cover the tab.
         if self.workspace.settings_page.is_none()
             && let Some(tab) = &self.workspace.list.active
         {
@@ -250,7 +213,6 @@ impl Comet {
         self.sync_panel();
     }
 
-    /// What the app told the core since the last ask, as JSON.
     #[cfg(test)]
     pub fn sent(&self) -> Vec<serde_json::Value> {
         self.core.sent()
@@ -283,8 +245,6 @@ impl Comet {
                 needs_folder = res;
             }
         }
-        // A message about a tab that just closed may still come, and makes it a thread again. Run once per batch,
-        // skipping pure streaming delta batches that cannot change tabs, panel selection, or review state.
         if saw_settle_work {
             self.keep_threads();
             self.settle();
@@ -299,7 +259,6 @@ impl Comet {
             if saw_settle_work {
                 self.reveal_review_file(tx);
             }
-            // Rune does nothing when the families or the scheme have not changed.
             if saw_settings {
                 let (sans, mono) = self.account.font_families();
                 tx.set_font_families(sans, mono);
@@ -321,14 +280,12 @@ impl Comet {
             CoreMessage::Tabs { tabs, active } => result = self.restore_tabs(tabs, active),
             CoreMessage::TabReopened { tab, index } => self.edit(|w| w.reopened(tab, index)),
             CoreMessage::TabTitle { tab_id, title } => self.workspace.take_from_core(|w| w.name_tab(&tab_id, &title)),
-            // The core already persisted the mode change; keep `saved` synced so no `tabs.save` bounces back.
             CoreMessage::TabMode { tab_id, permission_mode } => self.workspace.take_from_core(|w| w.change_tab(&tab_id, |t| t.permission_mode = permission_mode)),
             CoreMessage::ThreadSession { tab_id, session_id, agent } => {
                 if session_id.is_some() {
                     self.worktrees.settled(&tab_id);
                 }
                 self.threads.get_mut(&tab_id).session_id = session_id;
-                // A thread's session runs on one agent, so the tab follows it, as when a handoff waited for a turn.
                 if let Some(agent) = agent.filter(|a| self.workspace.tab(&tab_id).is_some_and(|t| t.agent != *a)) {
                     self.set_agent(&tab_id, &agent);
                 }
@@ -368,11 +325,10 @@ impl Comet {
             CoreMessage::SessionEvent { tab_id, event } => {
                 let active = self.workspace.active.as_deref() == Some(tab_id.as_str());
                 let before_state = self.threads.get(&tab_id).and_then(crate::threads::Thread::state);
-                if let crate::protocol::ThreadEvent::Item { item } = &event {
-                    // A finished turn may have changed files, so the pane reads what it shows again.
-                    if matches!(item, crate::protocol::ThreadItem::Result { .. }) {
-                        self.pane_stale(&tab_id);
-                    }
+                if let crate::protocol::ThreadEvent::Item { item } = &event
+                    && matches!(item, crate::protocol::ThreadItem::Result { .. })
+                {
+                    self.pane_stale(&tab_id);
                 }
                 if let Some(tab) = self.workspace.tab(&tab_id) {
                     self.notifier.event(tab, self.threads.get(&tab_id), &event);
@@ -446,13 +402,10 @@ impl Comet {
         self.cmd_held
     }
 
-    /// Answers a permission request in a tab.
     pub fn answer_permission(&self, tab: &str, request_id: &str, answer: &str) {
         self.tell(ClientMessage::PermissionAnswer { tab_id: tab.to_owned(), request_id: request_id.to_owned(), answer: answer.to_owned() });
     }
 
-    /// Whether the active tab's turn, its stop, a background command or a subagent runs, so the times they show
-    /// count seconds. A subagent can run on after the turn that started it has ended.
     fn ticking(&self) -> bool {
         let thread = self.workspace.active.as_deref().and_then(|tab| self.threads.get(tab));
         thread.is_some_and(|t| {
@@ -472,7 +425,6 @@ impl Comet {
     }
 }
 
-/// Asks for a folder and opens a tab in it.
 pub fn open_folder(tx: &mut Tx) {
     let options = FileDialogOptions { title: "Open Folder".into(), ..Default::default() };
     tx.open_folder(options, |s: &mut Comet, result, _| match result {
@@ -495,7 +447,6 @@ pub mod commands {
         super::open_folder(tx);
     }
 
-    /// Closes the tab, or Settings while they cover it, or the terminal that has the keyboard.
     pub fn close_tab(s: &mut Comet, tx: &mut Tx) {
         if s.workspace.settings_page.is_some() {
             s.close_settings();
@@ -512,16 +463,13 @@ pub mod commands {
         s.tell(ClientMessage::TabReopen);
     }
 
-    /// Starts every plugin again from its files, so an edit takes effect without restarting Comet.
     pub fn reload_plugins(s: &mut Comet, _: &mut Tx) {
         s.tell(ClientMessage::PluginsReload);
     }
 
-    /// ⌘1 to ⌘9, in order. The menu names each after `workspace::tab_number`.
     pub const SHOW_TAB: [fn(&mut Comet, &mut Tx); crate::workspace::NUMBERED_TABS] =
         [show_tab::<0>, show_tab::<1>, show_tab::<2>, show_tab::<3>, show_tab::<4>, show_tab::<5>, show_tab::<6>, show_tab::<7>, show_tab::<8>];
 
-    /// ⌘1 to ⌘9: a model while the model picker is open, else a tab.
     fn show_tab<const INDEX: usize>(s: &mut Comet, _: &mut Tx) {
         if s.pick_model_by_number(INDEX) {
             return;
@@ -537,7 +485,6 @@ pub mod commands {
         s.new_terminal(tx);
     }
 
-    /// ⌃`: to the terminal and back.
     pub fn terminal(s: &mut Comet, tx: &mut Tx) {
         s.go_to_terminal(tx);
     }
@@ -550,22 +497,17 @@ pub mod commands {
         s.toggle_palette(Vec::new(), tx);
     }
 
-    /// The palette, opened on the active project's threads.
     pub fn search_threads(s: &mut Comet, tx: &mut Tx) {
         let pages = s.workspace.active_tab().map(|t| crate::palette::Page::Threads(t.project.clone())).into_iter().collect();
         s.toggle_palette(pages, tx);
     }
 
-    /// The palette, opened on the active project's files.
     pub fn search_files(s: &mut Comet, tx: &mut Tx) {
         let pages = s.workspace.active_tab().map(|t| crate::palette::Page::Files(t.project.clone())).into_iter().collect();
         s.toggle_palette(pages, tx);
     }
 }
 
-/// Follows what was typed, focused and timed since the last frame, and ticks the clock each second while
-/// something with a timer runs. Rune runs this before the frame's input, and again after a handler that changes
-/// state, so a call may follow another in the same frame.
 pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     s.sync_palette();
     s.sync_plugin_inputs();
@@ -590,7 +532,6 @@ pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     ticked || composed
 }
 
-/// Saves what waits for a pause, as Comet quits.
 pub fn quitting(s: &mut Comet, _: &mut Tx) {
     composer::quitting(s);
     crate::window_frame::quitting(s);
@@ -605,12 +546,9 @@ fn toasts_poll(s: &mut Comet, tx: &mut Tx) -> bool {
     changed
 }
 
-/// Shows the tab numbers once ⌘ has been held long enough. A wake can come a hair early, so a
-/// hold not yet due asks again.
 fn tab_numbers_poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     let shown = s.tab_numbers.tick(clock);
     if shown {
-        // Rune lands a change no input caused at once. The numbers swap in on their curve.
         tx.animated();
     }
     if let Some(due) = s.tab_numbers.due() {
@@ -619,33 +557,25 @@ fn tab_numbers_poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     shown
 }
 
-/// How long a copy button says it copied, in seconds.
 const COPIED: f64 = 1.5;
 
-/// The copy button that says it copied: a message's, or a code block's in a reply. One shows it at a time.
 #[derive(Default)]
 pub struct Copied {
-    /// The key of the button that copied last.
     key: String,
     state: CopyButtonState,
 }
 
 impl Copied {
-    /// The key of the button that says it copied, while it does.
     pub fn key(&self) -> Option<&str> {
         self.state.is_copied().then_some(self.key.as_str())
     }
 
-    /// Button `key` copied, so it says so for a while, and any other stops.
     pub fn copy(&mut self, key: &str, tx: &mut Tx) {
         key.clone_into(&mut self.key);
         self.state.trigger_tx(COPIED, tx);
     }
 }
 
-/// A Comet link. `comet://open?dir=`, as `bin/comet` opens it, opens the folder in a new tab, and sends
-/// the prompt `bin/comet` left for it, if any. `comet://plugin/install?source=` opens Plugins with the
-/// source filled in.
 pub fn open_url(s: &mut Comet, url: &str, _: &mut Tx) {
     if let Some(source) = crate::opening::plugin_source_from_url(url) {
         s.ask_install(source);
@@ -656,12 +586,10 @@ pub fn open_url(s: &mut Comet, url: &str, _: &mut Tx) {
     s.open_asked(dir, prompt);
 }
 
-/// The input method, for the editors Comet draws itself. Text fields hear it on their own.
 pub fn ime(s: &mut Comet, event: &rune::Ime, _: &mut Tx) -> bool {
     s.terminal_ime(event)
 }
 
-/// Hears the modifier keys held down each time they change.
 pub fn modifiers(s: &mut Comet, mods: rune::Mods, tx: &mut Tx) {
     s.cmd_held = mods.cmd;
     s.tab_numbers.modifiers(mods, tx.clock());
@@ -670,9 +598,6 @@ pub fn modifiers(s: &mut Comet, mods: rune::Mods, tx: &mut Tx) {
     }
 }
 
-/// Draws `s` once, as if its core were ready, and reads how wide each option's label draws in the
-/// open Select keyed `select`. A test checks with it that a menu shows its options, which a change
-/// in Rune's layout can hide.
 #[cfg(test)]
 pub fn select_label_widths(mut s: Comet, select: &str) -> Vec<f32> {
     s.status = CoreState::Ready;
@@ -685,8 +610,6 @@ pub fn select_label_widths(mut s: Comet, select: &str) -> Vec<f32> {
 }
 
 impl Comet {
-    /// Coming back to the window is when files and usage most likely changed outside Comet. Plugins hear of
-    /// both gaining and losing focus, so they can pause work while Comet is in the background.
     fn window_focus(&mut self, focused: bool) {
         self.notifier.focused = focused;
         self.terminals_window_focus(focused);
@@ -705,8 +628,6 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
     let k = theme::kit(s.dark(cx));
     let mut layer = Vec::new();
     let w = &s.workspace;
-    // The title bar: its tabs start 84 points in, past the window's buttons, and it ends 10 points in.
-    // With no buttons, as in full screen, the first tab lines up with the cards' edge below.
     let insets = cx.chrome_insets();
     let leading = if insets.leading > 0.0 { 8.0 } else { PANEL_INSET - crate::tab_bar::GAP };
     let titlebar = WindowTitlebar::from_insets(insets).leading_padding(leading).trailing_padding(10.0).gap(4.0).tabs(crate::tab_bar::tab_bar(s, k));
@@ -718,28 +639,23 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
 
     let dark = s.dark(cx);
     let line = |words: String| text(words).font(crate::theme::text(13.0)).color(k.c.text_muted);
-    // A card on the ground: the session, and the view pane beside it while open.
     let card = |key: &str, child: El| col().key(key.to_owned()).w_frac(1.0).grow(1.0).shrink().min_w(0.0).h_full().min_h(0.0).fill(k.c.bg_base).radius(PANEL_RADIUS).clip_rounded(PANEL_RADIUS).border(1.0, k.c.border_muted).padding(1.0).child(child);
     let settings_open = s.status == CoreState::Ready && w.settings_page.is_some();
     let cards = match (&s.status, w.active_tab()) {
         (CoreState::Ready, Some(tab)) => {
-            // A session under Settings draws no popovers: they would show on top of Settings.
             let mut covered = Vec::new();
             let layer = if settings_open { &mut covered } else { &mut layer };
-            // The room inside the card's border, which the lane and the rail are placed in.
             let size = cx.layout_size("session-body");
             let window = cx.layout_size("window");
             let session = col().key("session-body").w_full().h_full().min_h(0.0).child(session(s, tab, dark, size, window, layer));
             let pane_open = tab.panel_open == Some(true);
             let sidebar_view = s.plugins.layouts.get(&tab.id).and_then(|l| l.sidebar.as_ref());
             let placed = s.panes.place(cx.layout_size("ground").map(|size| size[0]), sidebar_view.is_some(), pane_open);
-            // Beside the view pane, the session keeps the width it was dragged to and the pane takes the rest.
             let session = match placed.session {
                 Some(width) => card("session-card", session).w(width).min_w(width).grow(0.0),
                 None => card("session-card", session),
             };
             let pane = pane_open.then(|| crate::keyboard::returning(card("panel-card", crate::panel::panel(s, tab, k, layer))));
-            // A plugin's sidebar sits before the session, as a card of its own.
             let sidebar = sidebar_view.zip(placed.sidebar).map(|(view, width)| {
                 col().key("sidebar").w(width).h_full().min_h(0.0).padding(9.0).radius(PANEL_RADIUS).clip_rounded(PANEL_RADIUS).fill(k.c.layer_01).border(1.0, k.c.border_muted).child(crate::plugins::view(s, view, &tab.project, crate::plugins::Frame::Pane, k))
             });
@@ -749,15 +665,12 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
             let words = match status {
                 CoreState::Starting => line("Starting…".into()),
                 CoreState::Failed(reason) => text(reason.clone()).font(crate::theme::text(13.0)).color(k.c.danger.fg),
-                // The core is up before it sends the saved tabs. Until they arrive, the card waits empty.
                 CoreState::Ready if !s.workspace.restored() => rune::el(),
                 CoreState::Ready => line("No tabs".into()),
             };
             row().w_full().grow(1.0).min_h(0.0).child(card("body", col().w_full().h_full().center().child(words.key("status"))))
         }
     };
-    // Settings slide up as a card over the tab. The tab stays drawn behind them, pushed back and dimmed,
-    // so going back shows it at once.
     let cards = if settings_open { cards.key("ground").scale(COVERED_SCALE).opacity(COVERED_OPACITY).inert() } else { cards.key("ground") };
     let settings = settings_open.then(|| {
         col()
@@ -783,7 +696,6 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
         .fill(k.c.bg_deep)
         .child(titlebar)
         .child(main);
-    // Popovers, menus, the palette and toasts leave with one quick fade.
     rune_kit::root(window, layer)
         .child_exit(theme::quick_exit())
         .on_paste_content(crate::keyboard::on_paste)
@@ -791,8 +703,6 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
         .on_window_focus(|s: &mut Comet, focused, _| s.window_focus(focused))
 }
 
-/// A tab's session: its header and its thread.
-/// `size` is the room inside the session card, and `window` the window's, which the start screen scales by.
 fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window: Option<[f32; 2]>, layer: &mut Vec<El>) -> El {
     let width = size.map(|size| size[0]);
     let k = theme::kit(dark);
@@ -814,13 +724,10 @@ fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window:
     let end = row()
         .gap(4.0)
         .items_center()
-        // Without room for the rail, the project's cards fold into a chip.
         .children(width.filter(|w| !crate::cards::Lane::rail(*w)).map(|_| crate::cards::space_chip(s, tab, k, layer)))
         .children(crate::lineage::menu(s, tab, k, layer))
         .children(crate::extensions::button(s, tab, k, layer))
         .children(s.threads.get(&tab.id).and_then(|t| t.context.as_ref()).map(|reading| crate::meters::context_ring(reading, k)));
-    // The header keeps its last 48 points for the panel toggle, which sits over the corner. While the pane
-    // is open, the pane's own header holds the toggle.
     let header = row()
         .key("session-header")
         .w_full()
@@ -839,7 +746,6 @@ fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window:
     let body = if started {
         col().w_full().grow(1.0).min_h(0.0).child(thread_view::thread(s, &tab.id, dark, lane)).child(thread_composer(s, tab, lane, k, layer))
     } else if sidebar {
-        // A tab with a plugin sidebar, before the sidebar opens a thread: the composer, under a line on how to start.
         col()
             .w_full()
             .grow(1.0)
@@ -849,20 +755,16 @@ fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window:
     } else {
         crate::start_screen::start_screen(s, tab, lane, window, k, layer)
     };
-    // The cards show beside the lane once the session is wide enough.
     let rail = width.filter(|w| crate::cards::Lane::rail(*w)).map(|_| crate::cards::rail(s, tab, k, layer));
-    // The minimap sits in the lane's left gutter, over the thread.
     let minimap = match (started, lane, size, s.threads.get(&tab.id)) {
         (true, Some(lane), Some([_, height]), Some(thread)) => crate::minimap::minimap(s, &tab.id, thread, lane.left, height, k),
         _ => None,
     };
     crate::thread_view::approval_menu(s, &tab.id, k, layer);
     let body = col().w_full().grow(1.0).min_h(0.0).child(body).children(rail).children(minimap);
-    // A session shows at once, not crossfading from the last one.
     col().key(format!("session-{}", tab.id)).transition(rune::Transition::none()).w_full().grow(1.0).min_h(0.0).child(header).child(body)
 }
 
-/// The composer under a thread, on its lane, `comet-lane pb-4 pt-1.5`, under the lines on what the running turn does now.
 fn thread_composer(s: &Comet, tab: &TabInfo, lane: Option<crate::cards::Lane>, k: &rune_kit::Kit, layer: &mut Vec<El>) -> El {
     let now = crate::thread_now::lines(s, &tab.id, k);
     let now = (!now.is_empty()).then(|| col().w_full().pb(8.0).children(now));
@@ -877,12 +779,10 @@ fn thread_composer(s: &Comet, tab: &TabInfo, lane: Option<crate::cards::Lane>, k
     thread_view::in_lane(composer, lane)
 }
 
-/// A project's name as the user set it. A folder in a worktree takes its repo's.
 pub fn project_label(s: &Comet, project: &str) -> String {
     s.account.project_label(s.projects.home(project))
 }
 
-/// A project's mark. A folder in a worktree takes its repo's.
 pub fn project_mark(s: &Comet, project: &str, k: &rune_kit::Kit) -> El {
     let project = s.projects.home(project);
     match project_icon(s, project) {
@@ -891,14 +791,10 @@ pub fn project_mark(s: &Comet, project: &str, k: &rune_kit::Kit) -> El {
     }
 }
 
-/// A tab's project mark. While `numbered`, the tab's ⌘ number rises in place of the initial, or
-/// over the icon on a tile of its own, as OpenCode's tabs show it while ⌘ is held. A tab with no
-/// number keeps its mark.
 pub fn tab_mark(s: &Comet, project: &str, number: Option<usize>, numbered: bool, k: &rune_kit::Kit) -> El {
     let Some(number) = number else { return project_mark(s, project, k) };
     let project = s.projects.home(project);
     let color = project_color(s, project);
-    // A face of the mark: shown, or faded out and moved down by `rise` points, up when it is negative.
     let face = |content: El, shown: bool, rise: f32| {
         row()
             .absolute(0.0, 0.0)
@@ -921,7 +817,6 @@ pub fn tab_mark(s: &Comet, project: &str, number: Option<usize>, numbered: bool,
     }
 }
 
-/// A project's icon, if it has one. An icon is often a transparent logo, so it shows whole, without the tile.
 fn project_icon(s: &Comet, project: &str) -> Option<El> {
     let image = s.account.project_icon(project).and_then(|path| s.images.file(&std::path::Path::new(project).join(path)))?;
     Some(rune::el().size(PROJECT_MARK, PROJECT_MARK).pixels_fit(image.pixels(), rune::SurfaceFit::Fit))
@@ -935,7 +830,6 @@ fn project_color<'a>(s: &'a Comet, project: &str) -> &'a str {
     s.account.project_color(project).unwrap_or("gray")
 }
 
-/// `@opencode/ui`'s ProjectAvatar: an initial on a tile in one of its colours, lit from the top.
 pub fn avatar(initial: &str, color: &str, size: f32, k: &rune_kit::Kit) -> El {
     avatar_tile(color, size, k).child(avatar_text(initial, k))
 }
@@ -1178,14 +1072,12 @@ mod tests {
         rt.frame(1.0 / 60.0);
     }
 
-    /// Tab `a`, polled once, so what the first frame follows is done.
     fn polling() -> Runtime<Comet> {
         let mut rt = runtime(vec![tab("a", "First")], "a");
         polled(&mut rt, 0.0);
         rt
     }
 
-    /// Tab `a`, whose agent left a command running in the background.
     fn running_in_the_background() -> Runtime<Comet> {
         let mut rt = polling();
         get(&mut rt, serde_json::json!({ "type": "session.event", "tabId": "a", "event": { "kind": "background", "tasks": [{ "id": "b1", "label": "npm run dev", "startedAt": 0.0 }] } }));
@@ -1193,8 +1085,6 @@ mod tests {
         rt
     }
 
-    /// Runs `poll` as Rune does before a frame, at `later` seconds past the window's clock. Says whether the
-    /// window draws again.
     fn polled(rt: &mut Runtime<Comet>, later: f64) -> bool {
         let mut draws = false;
         rt.update(|s, tx| draws = poll(s, tx.clock() + later, tx));
@@ -1212,7 +1102,6 @@ mod tests {
         let mut rt = running_in_the_background();
         rt.state.now_ms = format::now_ms() - 1000.0;
         assert!(polled(&mut rt, 0.0), "a second has passed");
-        // A poll that lands in the next second draws, so it is tried again.
         for _ in 0..3 {
             let second = (rt.state.now_ms / 1000.0).floor();
             let draws = polled(&mut rt, 0.0);

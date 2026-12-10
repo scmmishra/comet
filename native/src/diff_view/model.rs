@@ -1,5 +1,3 @@
-//! What a diff is: files of hunks of lines, parsed from a patch or computed from two texts.
-
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -7,45 +5,28 @@ use std::rc::Rc;
 use super::myers::{self, Op};
 use super::pairs;
 
-/// The two sides of a diff: the text before the change and after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Side {
     Old,
     New,
 }
 
-/// What a line of a hunk is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LineKind {
-    /// Unchanged, on both sides.
     Context,
-    /// Only on the new side.
     Added,
-    /// Only on the old side.
     Removed,
 }
 
-/// One line of a hunk.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Line {
     pub kind: LineKind,
-    /// Its 1-based number on the old side, unless it was added.
     pub old: Option<u32>,
-    /// Its 1-based number on the new side, unless it was removed.
     pub new: Option<u32>,
-    /// The line without its line break.
     pub text: String,
-    /// Byte ranges of `text` that differ from the line it replaced or was replaced by (word
-    /// changes), when it pairs with one: as OpenCode Desktop marks them, one range from the first
-    /// changed word to the last.
     pub changes: Vec<Range<usize>>,
-    /// The index in its hunk's `lines` of the line this changed line pairs with: the added line
-    /// a removed one sits beside in split view, or the removed line an added one does. Its word
-    /// changes are against that line. Lines pair as OpenCode Desktop's do: in order within a
-    /// run of changes, unless a run with more lines on one side matches better shifted.
     pub pair: Option<usize>,
-    /// The file ends here without a line break (`\ No newline at end of file`).
     pub no_newline: bool,
 }
 
@@ -54,7 +35,6 @@ impl Line {
         Line { kind, old, new, text: text.to_owned(), changes: Vec::new(), pair: None, no_newline: false }
     }
 
-    /// Its number on `side`.
     pub fn number(&self, side: Side) -> Option<u32> {
         match side {
             Side::Old => self.old,
@@ -63,24 +43,18 @@ impl Line {
     }
 }
 
-/// A run of changed lines with the unchanged lines around them.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Hunk {
-    /// Where the hunk starts on the old side, as its `@@` header says: the line after which
-    /// lines are inserted when `old_count` is 0.
     pub old_start: u32,
     pub old_count: u32,
     pub new_start: u32,
     pub new_count: u32,
-    /// The text after the header's closing `@@`, often the enclosing function.
     pub section: String,
     pub lines: Vec<Line>,
 }
 
 impl Hunk {
-    /// The first line number the hunk covers on `side` (its start, or the line after it when
-    /// it covers none there).
     pub(crate) fn first(&self, side: Side) -> u32 {
         let (start, count) = match side {
             Side::Old => (self.old_start, self.old_count),
@@ -89,12 +63,10 @@ impl Hunk {
         if count == 0 { start.saturating_add(1) } else { start.max(1) }
     }
 
-    /// One past the last line number the hunk covers on `side`.
     pub(crate) fn end(&self, side: Side) -> u32 {
         self.first(side).saturating_add(if side == Side::Old { self.old_count } else { self.new_count })
     }
 
-    /// The header line as a patch writes it, `@@ -1,4 +1,5 @@ section`.
     pub fn header(&self) -> String {
         let range = |start: u32, count: u32| if count == 1 { format!("{start}") } else { format!("{start},{count}") };
         let mut h = format!("@@ -{} +{} @@", range(self.old_start, self.old_count), range(self.new_start, self.new_count));
@@ -106,7 +78,6 @@ impl Hunk {
     }
 }
 
-/// What happened to a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FileStatus {
     Modified,
@@ -116,34 +87,25 @@ pub enum FileStatus {
     Copied,
 }
 
-/// One file's changes.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct FileDiff {
-    /// The path before the change; `None` for an added file.
     pub old_path: Option<String>,
-    /// The path after the change; `None` for a deleted file.
     pub new_path: Option<String>,
     pub status: FileStatus,
-    /// A rename's or copy's similarity, in percent.
     pub similarity: Option<u8>,
-    /// File modes, as `100644`, when the patch gives them.
     pub old_mode: Option<String>,
     pub new_mode: Option<String>,
-    /// The patch says the file is binary, so it has no lines.
     pub binary: bool,
     pub hunks: Vec<Hunk>,
     old_text: Option<Rc<Source>>,
     new_text: Option<Rc<Source>>,
-    /// Cached `(additions, deletions)` counts computed lazily on first read.
     counts: std::cell::Cell<Option<(usize, usize)>>,
 }
 
-/// A whole text, split into lines.
 #[derive(Debug)]
 pub(crate) struct Source {
     text: String,
-    /// Each line's byte range, without its line break.
     lines: Vec<(u32, u32)>,
 }
 
@@ -163,7 +125,6 @@ impl Source {
         Source { text: text.to_owned(), lines }
     }
 
-    /// Line `n` (1-based).
     pub(crate) fn line(&self, n: u32) -> Option<&str> {
         let &(a, b) = self.lines.get((n as usize).checked_sub(1)?)?;
         Some(&self.text[a as usize..b as usize])
@@ -178,7 +139,6 @@ impl Source {
     }
 }
 
-/// Lines of context around each change in a diff computed from texts, as `git diff` keeps.
 const CONTEXT: u32 = 3;
 
 impl FileDiff {
@@ -198,27 +158,19 @@ impl FileDiff {
         }
     }
 
-    /// The diff of `old` to `new`, a file at `path`, with three lines of context around each
-    /// change and word changes on paired lines. Both texts stay with it, so every unchanged
-    /// range between hunks can be expanded.
     pub fn from_texts(path: impl Into<String>, old: &str, new: &str) -> FileDiff {
         FileDiff::from_texts_with_context(path, old, new, CONTEXT)
     }
 
-    /// [`FileDiff::from_texts`] with `context` unchanged lines around each change instead of
-    /// three: four is what jsdiff (and so OpenCode Desktop) keeps.
     pub fn from_texts_with_context(path: impl Into<String>, old: &str, new: &str, context: u32) -> FileDiff {
         let path = path.into();
         FileDiff::between_with_context(Some(path.clone()), Some(path), old, new, context)
     }
 
-    /// [`FileDiff::from_texts`] for a file whose path changed (a rename), was added (`old_path`
-    /// `None`, `old` empty) or deleted (`new_path` `None`, `new` empty).
     pub fn between(old_path: Option<String>, new_path: Option<String>, old: &str, new: &str) -> FileDiff {
         FileDiff::between_with_context(old_path, new_path, old, new, CONTEXT)
     }
 
-    /// [`FileDiff::between`] with `context` unchanged lines around each change.
     pub fn between_with_context(old_path: Option<String>, new_path: Option<String>, old: &str, new: &str, context: u32) -> FileDiff {
         let mut f = FileDiff::empty(old_path, new_path);
         f.status = match (&f.old_path, &f.new_path) {
@@ -239,7 +191,6 @@ impl FileDiff {
         f
     }
 
-    /// The path to show: the new one, or the old one for a deleted file.
     pub fn path(&self) -> &str {
         self.new_path.as_deref().or(self.old_path.as_deref()).unwrap_or("")
     }
@@ -262,30 +213,22 @@ impl FileDiff {
         (adds, dels)
     }
 
-    /// Lines added.
     pub fn additions(&self) -> usize {
         self.line_counts().0
     }
 
-    /// Lines removed.
     pub fn deletions(&self) -> usize {
         self.line_counts().1
     }
 
-    /// The highlighter language for the path, as Desktop names it from the file name
-    /// ([`lang_for_path`](rune_kit::syntax::lang_for_path)): `"rust"`, `"tsx"`, `"makefile"`.
     pub fn language(&self) -> Option<&str> {
         rune_kit::syntax::lang_for_path(self.path())
     }
 
-    /// Whether the unchanged lines between hunks can be shown.
     pub fn expandable(&self) -> bool {
         self.old_text.is_some() || self.new_text.is_some()
     }
 
-    /// The only side the file has: `New` for an added file, `Old` for a deleted one, `None`
-    /// when it has both. A file diffed from texts counts as added when its old text is empty
-    /// and its new one isn't (and the other way round as deleted), unless it moved.
     pub fn sole_side(&self) -> Option<Side> {
         match self.status {
             FileStatus::Added => Some(Side::New),
@@ -302,8 +245,6 @@ impl FileDiff {
         }
     }
 
-    /// The whole text of `side`, when the diff has it ([`FileDiff::from_texts`],
-    /// [`FileDiff::fold`]).
     pub fn text(&self, side: Side) -> Option<&str> {
         let t = match side {
             Side::Old => &self.old_text,
@@ -312,11 +253,6 @@ impl FileDiff {
         t.as_deref().map(|t| t.text.as_str())
     }
 
-    /// A diff whose one hunk holds the whole file, as a patch made with full context does,
-    /// folded as a diff of the two texts is: the hunk splits around its changes with `context`
-    /// unchanged lines each side, and the texts it holds stay with the diff, so every folded
-    /// range can be expanded. The lines pair as they did in the patch. A diff of any other shape
-    /// (more than one hunk, or one that starts past the first line) comes back as it was.
     pub fn fold(mut self, context: u32) -> FileDiff {
         let [h] = self.hunks.as_slice() else { return self };
         if self.binary || h.first(Side::Old) > 1 || h.first(Side::New) > 1 {
@@ -359,22 +295,16 @@ impl FileDiff {
                 }
             })
             .collect();
-        // A run of changes never splits across hunks, so pairing again pairs the same lines;
-        // it only renumbers each line's partner within its new hunk.
         pairs::pair_lines(&mut self.hunks);
         self.old_text = Some(old);
         self.new_text = Some(new);
         self
     }
 
-    /// Unchanged line `n` of the old side (with `new` its number on the new side), from
-    /// whichever whole text the diff has.
     pub(crate) fn context_line(&self, old: u32, new: u32) -> Option<&str> {
         self.old_text.as_ref().and_then(|t| t.line(old)).or_else(|| self.new_text.as_ref().and_then(|t| t.line(new)))
     }
 
-    /// How many lines the old side has, when the diff knows: from the old text, or the new
-    /// text and the hunks' line counts.
     pub(crate) fn old_len(&self) -> Option<u32> {
         if let Some(t) = &self.old_text {
             return Some(t.len());
@@ -384,8 +314,6 @@ impl FileDiff {
         Some((i64::from(t.len()) - added + removed).max(0) as u32)
     }
 
-    /// Calls `f` with every code line this file can show: its hunk lines and, when it can expand,
-    /// its old and new texts. A file with no hunks shows only a note row, so `f` is not called.
     pub(crate) fn for_each_line<'a>(&'a self, mut f: impl FnMut(&'a str)) {
         if self.hunks.is_empty() {
             return;
@@ -400,7 +328,6 @@ impl FileDiff {
         }
     }
 
-    /// The largest line number either side shows.
     pub(crate) fn last_line(&self) -> u32 {
         let hunks = self.hunks.last().map_or(0, |h| h.end(Side::Old).max(h.end(Side::New)).saturating_sub(1));
         let texts = [&self.old_text, &self.new_text].into_iter().flatten().map(|t| t.len()).max().unwrap_or(0);
@@ -409,14 +336,10 @@ impl FileDiff {
 
 }
 
-/// Hunks of `old` to `new` with `context` lines around each change, merged when their
-/// context would touch.
 fn hunks(old: &Source, new: &Source, context: u32) -> Vec<Hunk> {
-    // Intern lines; a last line without its break differs from the same text with one.
     let mut ids: HashMap<(&str, bool), u32> = HashMap::new();
     let (a, b) = (intern(old, &mut ids), intern(new, &mut ids));
     let ops = myers::diff(&a, &b);
-    // Changes as (old range, new range), 0-based.
     let changes: Vec<(Range<u32>, Range<u32>)> = {
         let mut out: Vec<(Range<u32>, Range<u32>)> = Vec::new();
         let (mut i, mut j) = (0u32, 0u32);
@@ -513,8 +436,6 @@ fn intern<'a>(s: &'a Source, ids: &mut HashMap<(&'a str, bool), u32>) -> Vec<u32
         .collect()
 }
 
-/// The nearest line above 0-based line `before` that starts with a letter, `_` or `$` (a
-/// function or type at the left margin), as `git diff` names a hunk by default.
 fn section(s: &Source, before: u32) -> String {
     (1..=before.min(s.len()))
         .rev()
@@ -525,16 +446,11 @@ fn section(s: &Source, before: u32) -> String {
         .unwrap_or_default()
 }
 
-/// Every file in a unified diff, as `git diff`, `git show`, `git format-patch` or `diff -u`
-/// write them: renames, copies, mode changes, added and deleted files, binary files and
-/// `\ No newline at end of file` included. Text around the diffs (a commit message, a mail
-/// header) is skipped. Word changes are paired as [`FileDiff::from_texts`] pairs them.
 pub fn parse(patch: &str) -> Vec<FileDiff> {
     let mut files: Vec<FileDiff> = Vec::new();
     let lines: Vec<&str> = patch.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
     let mut i = 0;
     let mut cur: Option<FileDiff> = None;
-    // In a `diff --git` section, before its first hunk.
     let mut in_header = false;
     while i < lines.len() {
         let l = lines[i];
@@ -550,7 +466,6 @@ pub fn parse(patch: &str) -> Vec<FileDiff> {
             let (a, b) = (path_of(&l[4..]), path_of(&lines[i + 1][4..]));
             match cur.as_mut() {
                 Some(f) if in_header => {
-                    // These name the paths unambiguously (and `/dev/null` for none).
                     f.old_path = a;
                     f.new_path = b;
                 }
@@ -631,15 +546,12 @@ fn header_line(f: &mut FileDiff, l: &str) {
     }
 }
 
-/// The two paths of a `diff --git a/x b/y` line. With unquoted paths containing spaces the
-/// split is ambiguous; the `---`/`+++` or rename lines that follow correct it.
 fn git_paths(rest: &str) -> (Option<String>, Option<String>) {
     if rest.starts_with('"')
         && let Some((a, b)) = split_quoted(rest)
     {
         return (Some(strip_prefix(&a)), Some(strip_prefix(&b)));
     }
-    // Equal paths split in the middle; otherwise at the first " b/".
     let half = rest.len() / 2;
     if rest.len() % 2 == 1
         && rest.as_bytes().get(half) == Some(&b' ')
@@ -660,7 +572,6 @@ fn split_quoted(rest: &str) -> Option<(String, String)> {
     Some((a, unquote(tail)))
 }
 
-/// The byte after the closing quote of the quoted string `s` starts with.
 fn quoted_end(s: &str) -> Option<usize> {
     let mut escaped = false;
     for (i, c) in s.char_indices().skip(1) {
@@ -674,8 +585,6 @@ fn quoted_end(s: &str) -> Option<usize> {
     None
 }
 
-/// A path as git writes it: bare, or in double quotes with C escapes (octal bytes for
-/// non-ASCII).
 fn unquote(p: &str) -> String {
     let Some(inner) = p.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else { return p.to_owned() };
     let mut bytes = Vec::new();
@@ -717,7 +626,6 @@ fn strip_prefix(p: &str) -> String {
     }
 }
 
-/// The path of a `---` or `+++` line: `None` for `/dev/null`, without a trailing timestamp.
 fn path_of(s: &str) -> Option<String> {
     let s = if s.starts_with('"') { s } else { s.split('\t').next().unwrap_or(s) };
     let s = s.trim_end();
@@ -741,8 +649,6 @@ fn hunk_header(l: &str) -> Option<Hunk> {
     Some(Hunk { old_start: os, old_count: oc, new_start: ns, new_count: nc, section: section.trim().to_owned(), lines: Vec::new() })
 }
 
-/// The lines of hunk `h` from `lines[i..]`, read until its counts are used up: the index of
-/// the line after it.
 fn hunk_body(mut h: Hunk, lines: &[&str], mut i: usize) -> (Hunk, usize) {
     let (mut old, mut new) = (h.first(Side::Old), h.first(Side::New));
     let (mut old_left, mut new_left) = (h.old_count, h.new_count);
@@ -760,7 +666,6 @@ fn hunk_body(mut h: Hunk, lines: &[&str], mut i: usize) -> (Hunk, usize) {
         }
         let (kind, text) = match l.as_bytes().first() {
             Some(b' ') => (LineKind::Context, &l[1..]),
-            // A context line whose space an editor trimmed.
             None if i + 1 < lines.len() => (LineKind::Context, ""),
             Some(b'-') if old_left > 0 => (LineKind::Removed, &l[1..]),
             Some(b'+') if new_left > 0 => (LineKind::Added, &l[1..]),
@@ -827,12 +732,10 @@ mod tests {
         assert_eq!(l2, vec![(LineKind::Context, "one", false), (LineKind::Removed, "two", true), (LineKind::Added, "three", true)]);
         assert!(FileDiff::from_texts("a", "same\n", "same\n").hunks.is_empty());
         assert!(FileDiff::from_texts("a", "same", "same").hunks.is_empty());
-        // CRLF normalizes line endings while preserving changes.
         assert!(FileDiff::from_texts("a", "one\r\ntwo\r\n", "one\ntwo\n").hunks.is_empty());
         let crlf = FileDiff::from_texts("a", "one\r\ntwo\r\n", "one\r\nthree\r\n");
         assert_eq!(crlf.hunks[0].lines[1].text, "two");
         assert_eq!(crlf.hunks[0].lines[2].text, "three");
-        // NUL bytes mark a binary file.
         let bin = FileDiff::from_texts("img.bin", "a\0b", "c\0d");
         assert!(bin.binary && bin.hunks.is_empty());
     }
@@ -851,7 +754,6 @@ mod tests {
             let _ = crate::diff_view::DiffState::new(files);
         }
 
-        // Fuzz-style random line soup of headers, hunks, escapes and markers.
         let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
         let mut next = |n: usize| {
             seed ^= seed << 13;

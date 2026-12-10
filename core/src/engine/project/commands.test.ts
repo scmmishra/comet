@@ -9,7 +9,6 @@ import { gitRepo, tempFolder, until, useTempHome } from "../../test-support"
 useTempHome()
 const root = tempFolder("projects")
 
-/** Commands in a project of their own, so each test starts empty. */
 const project = () => {
   const dir = mkdtempSync(join(root, "project-"))
   let latest: readonly CommandInfo[] = []
@@ -19,10 +18,8 @@ const project = () => {
 
 const shape = (list: readonly CommandInfo[]) => list.map(({ name, command, group }) => ({ name, command, group }))
 
-/** A command that writes its shell's pid to `file`, then waits. */
 const writesPid = (file: string) => `echo $$ > "${file}"; sleep 30`
 
-/** The pid a command wrote, once it has written it. */
 const pidIn = async (file: string) => {
   await until(() => existsSync(file) && readFileSync(file, "utf8").trim() !== "")
   return Number(readFileSync(file, "utf8").trim())
@@ -169,7 +166,6 @@ test("keeps running a command an edit keeps, and stops one an edit drops or stop
 test("runs in the project's folder and stops the processes a command starts", async () => {
   const { dir, commands, run, ids } = project()
   const marker = join(dir, "child-alive")
-  // The command starts a child that writes a file after a pause. Stop must end the child too.
   commands.save("Server", [{ name: "", command: `pwd > "$COMET_SPACE_ROOT/where"; (sleep 0.3; touch "${marker}") & wait` }], [])
   commands.run(ids())
   await until(() => existsSync(join(dir, "where")))
@@ -178,7 +174,6 @@ test("runs in the project's folder and stops the processes a command starts", as
   expect(run("Server")).toEqual({ state: "idle" })
   await Bun.sleep(1500)
   expect(existsSync(marker)).toBe(false)
-  // The exit that a stop causes is not a failure.
   expect(run("Server")).toEqual({ state: "idle" })
 })
 
@@ -206,7 +201,6 @@ test("runs and stops a group's commands together, and removing them stops them",
 })
 
 test("shares a checkout's saved commands with its worktrees, and runs each in its own folder", async () => {
-  // Git names a worktree's main checkout by its real path, and the temporary folder is behind a link on a Mac.
   const repo = gitRepo({ "a.txt": "one\n" })
   const [checkout, worktree] = [realpathSync(repo.dir), join(realpathSync(tempFolder("worktree")), "side")]
   repo.git("worktree", "add", "-q", "-b", "side", worktree)
@@ -214,25 +208,21 @@ test("shares a checkout's saved commands with its worktrees, and runs each in it
   const folders = new CommandsByFolder((dir, list) => latest.set(dir, list))
   const [main, side] = [folders.of(checkout), folders.of(worktree)]
   main.save("Where", [{ name: "", command: `pwd > "$COMET_SPACE_ROOT/where"; sleep 30` }], [])
-  // An edit in the main checkout reaches the worktree's tabs at once.
   expect(shape(latest.get(worktree) ?? [])).toEqual([{ name: "Where", command: expect.any(String), group: undefined }])
   const [where] = side.list()
   side.run([where!.id])
   await until(() => existsSync(join(worktree, "where")))
   expect((await Bun.file(join(worktree, "where")).text()).trim()).toBe(worktree)
-  // The run belongs to the worktree.
   expect(main.list()[0]!.run).toEqual({ state: "idle" })
   expect(side.list()[0]!.run).toEqual({ state: "running" })
   main.run([where!.id])
   folders.stopInside(worktree)
   expect(side.list()[0]!.run).toEqual({ state: "idle" })
   expect(main.list()[0]!.run).toEqual({ state: "running" })
-  // An edit in the worktree reaches the main checkout, and removing a command stops its runs everywhere.
   side.save("Dev", [{ name: "", command: "bun run dev" }], [])
   side.remove([where!.id])
   expect(shape(latest.get(checkout) ?? [])).toEqual([{ name: "Dev", command: "bun run dev", group: undefined }])
   expect(main.list().map((command) => command.run)).toEqual([{ state: "idle" }])
-  // The list lives in the main checkout's file, which a new core reads for the worktree.
   expect(existsSync(projectDataPath("commands", worktree))).toBe(false)
   expect(shape(new CommandsByFolder(() => {}).of(worktree).list())).toEqual([{ name: "Dev", command: "bun run dev", group: undefined }])
   folders.stopAll()

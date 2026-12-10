@@ -41,7 +41,6 @@ export interface DriverContractFactory {
 
 const transient = (item: ThreadItem) => item.type === "permission" || item.type === "question"
 
-/** Reduces a sequence of `ThreadEvent`s using Comet's canonical item/delta rules. */
 export function reduceThreadEvents(events: readonly ThreadEvent[]): { readonly items: ThreadItem[]; readonly busy: boolean } {
   let items: ThreadItem[] = []
   let busy = false
@@ -70,7 +69,6 @@ export function reduceThreadEvents(events: readonly ThreadEvent[]): { readonly i
   return { items, busy }
 }
 
-/** Shared behavioral contract run identically against every real coding harness driver. */
 export function defineDriverContract(driverId: AgentId, factory: DriverContractFactory) {
   describe(`Driver contract: ${driverId}`, () => {
     const active: DriverContractHarness[] = []

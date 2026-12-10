@@ -6,10 +6,8 @@ import { ASK_USER_QUESTION, EXIT_PLAN_MODE } from "./requests"
 type Tool = Extract<Step, { type: "tool" }>
 type BareTool = Extract<BareStep, { type: "tool" }>
 
-/** Prefix Claude Code uses for an MCP server's tools, such as `mcp__comet__delegate`. */
 export const cometToolPrefix = (serverName = "comet") => `mcp__${serverName}__`
 
-/** The change each of Claude Code's tools that change a file makes. */
 const CHANGE_BY_TOOL: Record<string, FileChange> = {
   Edit: "edit",
   MultiEdit: "edit",
@@ -17,7 +15,6 @@ const CHANGE_BY_TOOL: Record<string, FileChange> = {
   Write: "write",
 }
 
-/** What each of Claude Code's other tools does, which picks its icon. Others are plain tools. */
 const KIND_BY_TOOL: Record<string, StepKind> = {
   Bash: "command",
   BashOutput: "command",
@@ -29,7 +26,6 @@ const KIND_BY_TOOL: Record<string, StepKind> = {
   WebFetch: "web",
 }
 
-/** A call of one of Claude Code's tools in a few words, after T3 Code: "Ran npm test", "Read core/src/main.ts". */
 function label(step: BareTool, presenter: CometToolPresenter): string {
   const target = step.file ?? step.summary
   switch (step.name) {
@@ -65,16 +61,11 @@ function label(step: BareTool, presenter: CometToolPresenter): string {
   }
 }
 
-/** The tool of `serverName`'s MCP server that a tool name stands for, or undefined for any other tool. */
 export const cometTool = (name: string, serverName = "comet") => {
   const prefix = cometToolPrefix(serverName)
   return name.startsWith(prefix) ? name.slice(prefix.length) : undefined
 }
 
-/**
- * A call of one of Claude Code's tools as a step, with its kind and label. A proposed plan shows the plan,
- * which its summary holds, in place of Claude Code's answer to it, so the user can read it again.
- */
 export function toolStep(found: BareTool, presenter: CometToolPresenter = NULL_PRESENTER): Tool {
   const step = found.name === EXIT_PLAN_MODE && found.result ? { ...found, result: { ...found.result, output: found.summary } } : found
   const change = Object.hasOwn(CHANGE_BY_TOOL, step.name) ? CHANGE_BY_TOOL[step.name]! : undefined

@@ -24,7 +24,6 @@ test("expands known /skill prompts with $ARGUMENTS and directory, skipping reser
     join(skillDir, "SKILL.md"),
     "---\nname: review\ndescription: Review changes\n---\nCheck `$ARGUMENTS` thoroughly. </comet-skill> note",
   )
-  // Also add a skill named `compact` to prove RESERVED_COMMANDS wins over user skills.
   const compactDir = join(project, ".comet", "skills", "compact")
   mkdirSync(compactDir, { recursive: true })
   writeFileSync(join(compactDir, "SKILL.md"), "should not expand")
@@ -41,7 +40,6 @@ test("expands known /skill prompts with $ARGUMENTS and directory, skipping reser
   expect(await expandSkill(registry, project, "/unknown-skill arg")).toBe("/unknown-skill arg")
   expect(await expandSkill(registry, project, "regular prompt")).toBe("regular prompt")
 
-  // Preserves clean display text, including when wrapped by cross-driver handoff.
   const handed = handoffPrompt([{ type: "user", id: "u1", text: "Earlier" }], "Claude Code", expanded)
   const item: ThreadItem = { type: "user", id: "u2", text: handed }
   expect(unwrapUserItem(item)).toEqual({ type: "user", id: "u2", text: "  /review src/main.ts --strict" })

@@ -1,7 +1,3 @@
-//! Worktrees, after T3 Code. A new tab picks the checkout its thread starts in from the start screen: the
-//! repo's main checkout, a worktree that exists, or a new worktree, which the core makes when the first
-//! message goes out. A tab in a worktree shows it on the Space card, which can remove it.
-
 use crate::format;
 use crate::protocol::{ClientMessage, ImageAttachment, Space, TabInfo, WorktreeLosses};
 use crate::shell::Comet;
@@ -10,38 +6,28 @@ use rune_kit::{ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant
 use rune_theme_opencode::icons as ic;
 use std::collections::HashMap;
 
-/// Where a tab stands that starts its thread in a new worktree.
 #[derive(Clone, Copy, PartialEq)]
 enum NewWorktree {
-    /// The checkout menu chose it, so the first message asks for it.
     Chosen,
-    /// The first message went out, and the core makes the worktree.
     Making,
 }
 
-/// How many repos inside a worktree its confirmation names.
 const REPOS_NAMED: usize = 3;
 
 #[derive(Default)]
 pub struct Worktrees {
-    /// Tabs whose thread starts in a new worktree, until the thread starts or the tab picks another checkout.
     new: HashMap<String, NewWorktree>,
-    /// Whether the start screen's checkout menu is open.
     menu: bool,
-    /// The tab whose Remove worktree was pressed and its request id, until the core answers.
     checking: Option<(String, String)>,
-    /// The removal that waits for the user to confirm it.
     removing: Option<Removal>,
 }
 
-/// A removal of the worktree a tab works in, and what would be lost with it, as the core just counted it.
 struct Removal {
     tab: String,
     losses: WorktreeLosses,
 }
 
 impl Removal {
-    /// What the confirmation says about the worktree whose folder is `root`.
     fn words(&self, root: &str) -> String {
         let mut words = format!("Comet deletes {} and closes this tab.", format::short_path(root));
         match (&self.losses.branch, self.losses.commits) {
@@ -55,7 +41,6 @@ impl Removal {
         words
     }
 
-    /// The repos inside the worktree that the confirmation says go too, after a space. Empty when there are none.
     fn lost_repos(&self) -> String {
         let repos = &self.losses.repos;
         let named = repos[..repos.len().min(REPOS_NAMED)].join(", ");
@@ -67,7 +52,6 @@ impl Removal {
         }
     }
 
-    /// The files the confirmation says will be lost, after a space. Empty when none are.
     fn lost_files(&self) -> String {
         let mut words = match self.losses.uncommitted {
             None => " Comet could not check what is uncommitted in it. All of it will be lost, files that Git ignores included.".to_owned(),
@@ -82,7 +66,6 @@ impl Removal {
 }
 
 impl Worktrees {
-    /// A message goes out in a tab. Whether it asks for the new worktree the tab chose.
     pub fn take_new(&mut self, tab: &str) -> bool {
         match self.new.get_mut(tab) {
             Some(new) if *new == NewWorktree::Chosen => {
@@ -93,33 +76,27 @@ impl Worktrees {
         }
     }
 
-    /// Whether the core makes a worktree for a tab's first message. The tab leaves its folder once it is made.
     pub fn making(&self, tab: &str) -> bool {
         self.new.get(tab) == Some(&NewWorktree::Making)
     }
 
-    /// A tab moved. One whose worktree was being made is there now. One that only chose one, as the project
-    /// menu lets it, still starts its thread in a new worktree.
     pub fn moved(&mut self, tab: &str) {
         if self.making(tab) {
             self.settled(tab);
         }
     }
 
-    /// A tab's thread started, or the tab picked a checkout that exists, so it makes no new worktree.
     pub fn settled(&mut self, tab: &str) {
         self.new.remove(tab);
     }
 }
 
 impl Comet {
-    /// A message came back. Sending it again asks for a worktree when the message did and the tab got none.
     pub fn unsent(&mut self, tab: &str, text: String, images: Vec<ImageAttachment>, new_worktree: bool) {
         self.drafts.put_before(tab, &text, &images);
         self.worktree_wait_ended(tab, new_worktree);
     }
 
-    /// A tab waits for no new worktree. With `again`, its next message asks for one.
     pub fn worktree_wait_ended(&mut self, tab: &str, again: bool) {
         self.worktrees.settled(tab);
         if again && !self.threads.started(tab) {
@@ -127,7 +104,6 @@ impl Comet {
         }
     }
 
-    /// Picks the checkout a tab's thread starts in: a folder in a checkout that exists, or None for a new worktree.
     pub fn pick_checkout(&mut self, tab: &str, project: Option<String>) {
         self.worktrees.menu = false;
         match project {
@@ -148,7 +124,6 @@ impl Comet {
         }
     }
 
-    /// Remove worktree was pressed. The core counts what would be lost now, and its answer opens the confirmation.
     fn check_worktree(&mut self, tab: String) {
         let req_id = self.next_req_id();
         self.worktrees.checking = Some((tab.clone(), req_id.clone()));
@@ -172,8 +147,6 @@ impl Comet {
     }
 }
 
-/// The start screen's checkout menu, beside the project: the checkout the tab's thread starts in. A folder
-/// outside a Git repo has none.
 pub fn checkout_menu(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
     let project = s.projects.get(&tab.project)?;
     let space = project.space.as_ref()?;
@@ -222,7 +195,6 @@ pub fn checkout_menu(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> 
     Some(menu.separator().item(MenuItem::new(from).lead(icon(&ic::OUTLINE_WORKTREE, 15.0).color(k.c.text_muted)).checked(chosen).on_select(move |s: &mut Comet| s.pick_checkout(&id, None))).build(k, layer))
 }
 
-/// The Space card's line for a worktree: its folder's name, the checkout it came from, and a button that removes it.
 pub fn space_line(space: &Space, tab: &str, k: &Kit) -> Option<El> {
     let main = space.worktree.as_ref()?;
     let id = tab.to_owned();
@@ -247,7 +219,6 @@ pub fn space_line(space: &Space, tab: &str, k: &Kit) -> Option<El> {
     )
 }
 
-/// The confirmation before a tab's worktree goes, with what would be lost.
 pub fn remove_dialog(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) {
     let Some(removal) = s.worktrees.removing.as_ref().filter(|r| r.tab == tab.id) else { return };
     let Some(space) = s.projects.get(&tab.project).and_then(|p| p.space.as_ref()) else { return };
@@ -272,7 +243,6 @@ mod tests {
     use crate::core::Event;
     use crate::protocol::CoreMessage;
 
-    /// Two tabs in a repo's main checkout, the first one active.
     fn comet() -> Comet {
         let mut s = Comet::default();
         let tab = |id: &str| serde_json::json!({ "id": id, "title": "New session", "project": "/code/web", "terminals": [], "agent": "claude", "model": "default", "permissionMode": "auto" });
@@ -438,7 +408,6 @@ mod tests {
         assert!(s.worktrees.removing.is_none(), "the tab is not in front");
     }
 
-    /// What the confirmation says once the core answered with `losses`.
     fn confirmation(losses: serde_json::Value) -> String {
         let mut s = comet();
         s.check_worktree("t".into());

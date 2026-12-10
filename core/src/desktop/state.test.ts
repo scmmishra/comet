@@ -28,7 +28,6 @@ test("saves and loads slim window chrome across projects with tabThreads pointer
 
 test("drops a saved tab that is not whole", () => {
   const whole = { id: "t1", title: "Fix tabs", project: "/work/comet", terminals: [], agent: "codex" as const, model: "opus", permissionMode: "default" as const }
-  // Each tab lacks one field, so a check that skips any field keeps one.
   const partial = Object.keys(whole).filter((field) => field !== "agent").map((field) => Object.fromEntries(Object.entries(whole).filter(([key]) => key !== field)))
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [null, ...partial, whole], tabThreads: {}, recent: [] }))
   expect(loadWindowState(windowStatePath()).tabs).toEqual([whole])
@@ -48,7 +47,6 @@ test("reads each part of a broken window that has the wrong shape as empty, and 
   const broken = { tabs: "t1", active: 1, tabThreads: "t1", recent: [1, "/work/comet"], layouts: "l", closed: [null, { tab, index: 1.5 }, { tab, index: 2 }] }
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify(broken))
   expect(loadWindowState(windowStatePath())).toEqual({ ...empty, recent: ["/work/comet"], closed: [{ tab, index: 2 }] })
-  // JSON's null is an object too.
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabThreads: null, layouts: null }))
   expect(loadWindowState(windowStatePath())).toEqual(empty)
 })
@@ -57,7 +55,6 @@ test("keeps only the pane widths that are a positive number of points", () => {
   expect(paneWidths({ sidebar: 280, session: "wide", extra: 1 })).toEqual({ sidebar: 280 })
   expect(paneWidths({ sidebar: -10, session: Number.NaN })).toEqual({})
   expect(paneWidths(null)).toEqual({})
-  // A width too large for a number, such as 1e999, reads as Infinity.
   expect(paneWidths({ sidebar: Number.POSITIVE_INFINITY })).toEqual({})
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [], tabThreads: {}, recent: [], widths: { session: 0 } }))
   expect(loadWindowState(windowStatePath()).widths).toEqual({})

@@ -39,7 +39,6 @@ test("migrates a full legacy window.json atomically into LoopStore and rewrites 
   const png = { mediaType: "image/png" as const, data: pngData }
   const blobRefs = store.blobs.externalize([png])
 
-  // Seed a pre-existing Antigravity thread in comet.db to verify migration merges onto the same row without duplicating items.
   const preId = store.ensureByNative("antigravity", "agy-1", "/work/app")
   store.importItemsById(preId, [{ type: "user", id: "u1", text: "Existing history" }])
 
@@ -71,7 +70,7 @@ test("migrates a full legacy window.json atomically into LoopStore and rewrites 
         movedAt: "u1",
         queue: [{ id: "q2", text: "Queued inline image", images: [png], newWorktree: true }],
       },
-      t3: {}, // Blank unstarted tab should not create a thread row.
+      t3: {},
     },
     keyed: {
       "/work/app\nconv-1": {
@@ -116,7 +115,6 @@ test("migrates a full legacy window.json atomically into LoopStore and rewrites 
   expect(state.tabThreads.t2).toBeTruthy()
   expect(state.tabThreads.t3).toBeUndefined()
 
-  // Rewritten window.json on disk contains ZERO legacy thread keys.
   const disk = JSON.parse(readFileSync(path, "utf8"))
   expect(disk.threads).toBeUndefined()
   expect(disk.keyed).toBeUndefined()
@@ -127,7 +125,6 @@ test("migrates a full legacy window.json atomically into LoopStore and rewrites 
   expect(disk.closed[0].thread).toBeUndefined()
   expect(disk.closed[0].threadId).toBeTruthy()
 
-  // t1 merged onto existing Antigravity row preserving items, checkpoints, turn_changes, context, and held blob queue.
   expect(store.getItemsById(preId)).toEqual([{ type: "user", id: "u1", text: "Existing history" }])
   expect(store.getThreadById(preId)).toMatchObject({
     id: preId,
@@ -148,7 +145,6 @@ test("migrates a full legacy window.json atomically into LoopStore and rewrites 
     held: true,
   })
 
-  // t2 preserved moved worktree, fork lineage, handoff, rewind, movedAt, and inline image queue.
   const t2Meta = store.getThreadById(state.tabThreads.t2!)!
   const parentMeta = store.findByNative("claude", "c-parent")!
   const originMeta = store.findByNative("codex", "x-origin")!
@@ -166,7 +162,6 @@ test("migrates a full legacy window.json atomically into LoopStore and rewrites 
     held: true,
   })
 
-  // Parked keyed thread and closed tab migrated cleanly.
   const parked = store.getKeyedThread("/work/app", "conv-1")!
   expect(parked).toMatchObject({ driver: "codex", nativeSessionId: "x-parked", pluginKey: "conv-1" })
   expect(store.getQueue(keyedQueueOwner("/work/app", "conv-1"))).toEqual({
@@ -181,7 +176,6 @@ test("migrates a full legacy window.json atomically into LoopStore and rewrites 
     held: true,
   })
 
-  // Second launch reads slim window.json with migrated: false and keeps queues held.
   const second = loadAndMigrateWindowState(path, store)
   expect(second.migrated).toBe(false)
   expect(second.state).toEqual(state)
@@ -203,7 +197,6 @@ test("migrates ancient `keys` and pre-commit `threadStart` objects, and is idemp
   expect(store.getThreadById(first.state.tabThreads.t1!)?.threadStartSha).toBeUndefined()
   expect(store.getKeyedThread("/work/app", "conv-old")).toMatchObject({ nativeSessionId: "c-keyed", pluginKey: "conv-old" })
 
-  // Simulate crash before slim window.json was saved by putting legacyRaw back and re-running migration.
   writeFileSync(path, legacyRaw)
   const retry = loadAndMigrateWindowState(path, store)
   expect(retry.migrated).toBe(true)

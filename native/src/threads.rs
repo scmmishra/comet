@@ -1,31 +1,19 @@
-//! Each tab's thread as the core sends it.
-
 use crate::images::Pictures;
 use crate::protocol::{ContextReading, Question, QueuedMessage, Retry, Subagent, SubagentMeta, ThreadEvent, ThreadItem, ThreadRow};
 use rune::Live;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-/// A stop that waits for its turn to end.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stopping {
-    /// When the user asked, in milliseconds since the epoch.
     pub since: f64,
-    /// Whether the agent has not stopped in time, so Force stop can end it.
     pub unresponsive: bool,
-    /// Whether the user pressed Force stop.
     pub forcing: bool,
 }
 
-/// Where a thread was last drawn, which its view writes as it scrolls. It stays while another tab shows, so the
-/// thread comes back where the user left it. After opencode-rune's `recall.rs`, it names a row and not a distance
-/// from the thread's top, since the rows above are only estimated once the thread shows again.
 pub struct Place {
-    /// The thread's box, which its rows scroll in.
     pub view: Live<[f32; 4]>,
-    /// Each row drawn so far, by id.
     rows: RefCell<HashMap<String, Live<[f32; 4]>>>,
-    /// The rows on screen, from the top.
     pub visible: Vec<String>,
 }
 
@@ -36,19 +24,15 @@ impl Default for Place {
 }
 
 impl Place {
-    /// Where the view draws a row.
     pub fn row(&self, id: &str) -> Live<[f32; 4]> {
         self.rows.borrow_mut().entry(id.to_owned()).or_insert_with(|| Live::new([0.0; 4])).clone()
     }
 
-    /// Lets go of the rows that left the thread. Those last on screen stay, since a finished turn may have folded
-    /// them away and the thread comes back to their fold.
     fn keep(&mut self, rows: &[ThreadRow]) {
         let listed: HashSet<&str> = rows.iter().map(ThreadRow::id).chain(self.visible.iter().map(String::as_str)).collect();
         self.rows.get_mut().retain(|id, _| listed.contains(id.as_str()));
     }
 
-    /// The rows that were on screen, each with how far its top was below the thread's top.
     fn shown(&self) -> Vec<(&str, f32)> {
         let [_, top, ..] = self.view.get();
         let rows = self.rows.borrow();
@@ -57,81 +41,49 @@ impl Place {
     }
 }
 
-/// What a thread's tab says of it while another shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ThreadState {
-    /// A permission request or a question waits for the user.
     Waiting,
     Working,
-    /// A turn ended since the tab last showed.
     Finished,
 }
 
 #[derive(Default)]
 pub struct Thread {
     pub items: Vec<ThreadItem>,
-    /// Each item's place in `items`, by id.
     index: HashMap<String, usize>,
-    /// The places in `items` of the messages the user sent, not those the agent started itself.
     messages: Vec<usize>,
-    /// Each item's revision, in `items` order. A row redraws only when a revision it shows moves.
     revisions: Vec<u64>,
-    /// The items laid out as rows, as the core sends them.
     pub rows: Vec<ThreadRow>,
-    /// Moves when a row's id changes, so the list reads every row's key again. It stays when rows only
-    /// add to the end, so the list reads only the new keys.
     pub rows_version: u64,
-    /// Per-thread revision counter, moved only when this thread's own items or rows change.
     version: u64,
-    /// Cached index of the last `ThreadItem::Handoff` in `items` for O(1) `before_handoff`.
     last_handoff: Option<usize>,
-    /// Cached index of the last `ThreadItem::Changes` in `items` for O(1) `latest_changes`.
     latest_changes_idx: Option<usize>,
-    /// Cached flag for whether `rows` currently holds any `ThreadRow::Working` row (O(1) `ticking`).
     has_working_row: bool,
     pub busy: bool,
-    /// The permission requests and questions that wait for the user, by item id, a delegated task's too.
     requests: HashSet<String>,
-    /// Whether a turn ended since the tab last showed.
     unseen: bool,
-    /// The model that ran, as the session reported it.
     pub model: Option<String>,
     pub context: Option<ContextReading>,
-    /// Messages waiting for their turn, as the core keeps them.
     pub queue: Vec<QueuedMessage>,
-    /// Whether the queue is paused until the user resumes it.
     pub queue_held: bool,
-    /// The subagents of the latest turn, and any still running from an earlier one, by id.
     pub subagents: Vec<Subagent>,
-    /// The commands the agent left running in the background.
     pub background: Vec<crate::protocol::BackgroundTask>,
-    /// The agent's session the thread runs in, once its first message started one.
     pub session_id: Option<String>,
-    /// The thread it was forked from, on the same agent, as its history last said.
     pub forked_from: Option<String>,
-    /// The branch the thread last ran on, as the core recorded it.
     pub branch: Option<String>,
-    /// A stop the user asked of the running turn, until the turn ends.
     pub stopping: Option<Stopping>,
-    /// The agent's latest retry of a failed request, until the turn's next output or its end.
     pub retry: Option<Retry>,
     pub place: Place,
-    /// Whether the end of the thread is out of view, which shows the Scroll to end pill.
     pub away_from_end: bool,
-    /// How tall the composer under the thread was last laid out, with what stands above it.
     pub composer_height: f32,
-    /// The folds, groups and steps the user opened, by row or item id.
     pub open: HashSet<String>,
-    /// The pictures of the thread's messages and of its queue.
     pub pictures: Pictures,
-    /// Counts the messages the user sent as they arrive, not those the agent started itself.
     sent: u64,
-    /// `sent` as the view last followed it to the end.
     followed: u64,
 }
 
 impl Thread {
-    /// Whether an item came before the thread's last handoff, so it belongs to a session on another agent.
     pub fn before_handoff(&self, id: &str) -> bool {
         self.last_handoff.is_some_and(|at| self.index.get(id).is_some_and(|&i| i < at))
     }
@@ -140,18 +92,14 @@ impl Thread {
         self.index.get(id).map(|&i| &self.items[i])
     }
 
-    /// The place in `items` of the item with this id.
     pub fn place_of(&self, id: &str) -> Option<usize> {
         self.index.get(id).copied()
     }
 
-    /// The places in `items` of the messages the user sent, in order.
     pub fn messages(&self) -> &[usize] {
         &self.messages
     }
 
-    /// The questions the agent has waited on longest, if any: their request id and the questions. Later ones
-    /// wait, so none shows over the one the user is answering.
     pub fn pending_question(&self) -> Option<(&str, &[Question])> {
         if self.requests.is_empty() {
             return None;
@@ -162,7 +110,6 @@ impl Thread {
         })
     }
 
-    /// The latest turn's changed files, whose box opens Review on the turn.
     pub fn latest_changes(&self) -> Option<&str> {
         self.latest_changes_idx.and_then(|i| match self.items.get(i) {
             Some(ThreadItem::Changes { id, .. }) => Some(id.as_str()),
@@ -170,16 +117,12 @@ impl Thread {
         })
     }
 
-    /// Whether the user sent a message since the last call. The view then goes to the end.
     pub fn take_sent(&mut self) -> bool {
         let new = self.sent != self.followed;
         self.followed = self.sent;
         new
     }
 
-    /// The row to show again and how far below the thread's top, for a thread the user left away from its end.
-    /// That is the first row that was on screen and is still there. A row a finished turn folded away is in its
-    /// fold. With none left, such as after a rewind, the thread shows its end.
     pub fn left_at(&self) -> Option<(&str, f32)> {
         if !self.away_from_end {
             return None;
@@ -193,22 +136,18 @@ impl Thread {
         })
     }
 
-    /// The revision of the item with this id, or 0 before it arrives.
     pub fn revision(&self, id: &str) -> u64 {
         self.index.get(id).map_or(0, |&i| self.revisions[i])
     }
 
-    /// Per-thread revision stamped whenever this thread's own items or rows change.
     pub fn version(&self) -> u64 {
         self.version
     }
 
-    /// Whether `rows` currently contains a `ThreadRow::Working` row.
     pub fn has_working_row(&self) -> bool {
         self.has_working_row
     }
 
-    /// What the tab bar says of the thread. A request comes first, since nothing goes on until it is answered.
     pub fn state(&self) -> Option<ThreadState> {
         if !self.requests.is_empty() {
             return Some(ThreadState::Waiting);
@@ -263,7 +202,6 @@ impl Thread {
         }
     }
 
-    /// Takes out the items with these ids, keeping the others in order. An id it does not hold is skipped.
     fn remove(&mut self, ids: &[String], revision: u64) {
         if !ids.iter().any(|id| self.index.contains_key(id)) {
             return;
@@ -358,7 +296,6 @@ impl Thread {
     }
 }
 
-/// Whether the user sent it, not the agent itself.
 fn is_message(item: &ThreadItem) -> bool {
     matches!(item, ThreadItem::User { self_started: false, .. })
 }
@@ -370,14 +307,11 @@ fn keeps_ids(old: &[ThreadRow], new: &[ThreadRow]) -> bool {
     !old.is_empty() && new.len() >= old.len() && old.iter().zip(new).all(|(a, b)| a.id() == b.id())
 }
 
-/// Every tab's thread. A shared monotonic counter stamps per-item and per-thread revisions on change.
 #[derive(Default)]
 pub struct Threads {
     by_tab: HashMap<String, Thread>,
     revision: u64,
-    /// The approval request whose More menu is open, by tab and request id.
     pub approval_menu: Option<(String, String)>,
-    /// The find bar, while it is open over a thread.
     pub find: Option<crate::thread_find::ThreadFind>,
 }
 
@@ -386,13 +320,10 @@ impl Threads {
         self.by_tab.get(tab)
     }
 
-    /// Whether a tab shows its thread, not the start screen. A started thread shows even with nothing in it, and
-    /// a first message shows before its session has an id.
     pub fn shown(&self, tab: &str) -> bool {
         self.started(tab) || self.get(tab).is_some_and(|t| !t.items.is_empty())
     }
 
-    /// Whether a tab's thread has a session, which fixes its agent and its folder.
     pub fn started(&self, tab: &str) -> bool {
         self.get(tab).is_some_and(|t| t.session_id.is_some())
     }
@@ -406,8 +337,6 @@ impl Threads {
         self.revision
     }
 
-    /// A thread read back from the transcript replaces what the tab showed. Its rows follow, so the
-    /// old rows stay until they arrive.
     pub fn history(&mut self, tab: &str, items: Vec<ThreadItem>, context: Option<ContextReading>) {
         let revision = self.next();
         self.get_mut(tab).replace_history(items, context, revision);
@@ -418,7 +347,6 @@ impl Threads {
         self.get_mut(tab).set_rows(rows, revision);
     }
 
-    /// Replaces `tab`'s rows from `from` onward in place.
     pub fn patch_rows(&mut self, tab: &str, from: usize, tail: Vec<ThreadRow>) {
         let revision = self.next();
         self.get_mut(tab).patch_rows(from, tail, revision);
@@ -431,7 +359,6 @@ impl Threads {
             ThreadEvent::Item { item } => {
                 if is_message(&item) && thread.item(item.id()).is_none() {
                     thread.sent += 1;
-                    // The thread goes to its end, also when the message went while another tab showed.
                     thread.place.visible.clear();
                 }
                 if matches!(item, ThreadItem::Result { .. }) {
@@ -442,7 +369,6 @@ impl Threads {
             }
             ThreadEvent::TextDelta { id, delta } => thread.append_text(&id, &delta, revision),
             ThreadEvent::ThoughtDelta { id, delta, label } => thread.append_thought(&id, &delta, label, revision),
-            // A status also says the agent got past a retry, such as when its next response starts.
             ThreadEvent::Status { busy } => {
                 thread.unseen |= thread.busy && !busy;
                 thread.busy = busy;
@@ -477,7 +403,6 @@ impl Threads {
                 }
             }
             ThreadEvent::Background { tasks } => thread.background = tasks,
-            // Force stop, once pressed, stays pressed while the same stop waits.
             ThreadEvent::Stopping { since, unresponsive } => {
                 let forcing = thread.stopping.as_ref().is_some_and(|stop| stop.forcing);
                 thread.stopping = Some(Stopping { since, unresponsive, forcing });
@@ -494,14 +419,12 @@ impl Threads {
         thread.queue_held = held;
     }
 
-    /// Notes that the tab shows, so the user has seen that its turn ended.
     pub fn seen(&mut self, tab: &str) {
         if let Some(thread) = self.by_tab.get_mut(tab) {
             thread.unseen = false;
         }
     }
 
-    /// Notes that the user pressed Force stop. True when a stop waits for it.
     pub fn force_stopping(&mut self, tab: &str) -> bool {
         match self.get_mut(tab).stopping.as_mut() {
             Some(stop) if stop.unresponsive && !stop.forcing => {
@@ -512,12 +435,10 @@ impl Threads {
         }
     }
 
-    /// A new turn starts a new set of subagents, and those still running stay.
     pub fn new_turn(&mut self, tab: &str) {
         self.get_mut(tab).subagents.retain(|x| x.status == "running");
     }
 
-    /// Opens a fold, group or step that is closed, and closes one that is open.
     pub fn toggle(&mut self, tab: &str, id: &str) {
         let open = &mut self.get_mut(tab).open;
         if !open.remove(id) {
@@ -692,7 +613,6 @@ mod tests {
         ThreadRow::Group { id: id.into(), steps: steps.iter().map(|&s| s.into()).collect(), live, summary: format!("{} steps", steps.len()) }
     }
 
-    /// Sends `before`, then `after`, and says whether the rows' version moved.
     fn bumps(before: Vec<ThreadRow>, after: Vec<ThreadRow>) -> bool {
         let mut threads = Threads::default();
         threads.rows("t", before);
@@ -765,8 +685,6 @@ mod tests {
         assert_eq!(kept, [true, true, false]);
     }
 
-    /// A thread the user left away from its end, with `rows` and these rows on screen, each `[top, height]` in a
-    /// view whose top is at 100.
     fn left(rows: Vec<ThreadRow>, shown: &[(&str, [f32; 2])]) -> Threads {
         let mut threads = Threads::default();
         threads.rows("t", rows);

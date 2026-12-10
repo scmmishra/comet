@@ -1,7 +1,6 @@
 import { basename } from "node:path"
 import type { CometTool, ToolGroup } from "../mcp/tool"
 
-/** What a session whose thread can move into a worktree is told. */
 const MOVE_INSTRUCTIONS =
   "When the user asks you to work in a git worktree, make it with `git worktree add` if it does not exist, then call `move_to_worktree` with its path. Comet then runs your next turns in it and shows its changes. A worktree you make for another use, such as a baseline to compare against, needs no move."
 
@@ -20,10 +19,6 @@ export const MOVE_TO_WORKTREE: CometTool = {
   label: (summary, done) => `${done ? "Moved to" : "Moving to"} ${summary}`,
 }
 
-/**
- * The tool that moves a session's thread, for an agent whose threads can move. `moveTo` notes the move for
- * when the turn ends and returns the folder the thread moves to.
- */
 export const moveTools = (moveTo: (dir: string) => string): ToolGroup => ({
   instructions: MOVE_INSTRUCTIONS,
   tools: [MOVE_TO_WORKTREE],

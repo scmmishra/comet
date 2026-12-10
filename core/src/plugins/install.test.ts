@@ -8,12 +8,10 @@ import { hasPluginSettings, savePluginSetting } from "./settings"
 import { harness, installPlugin, turnOn } from "./test-plugins"
 import { watchInstalls } from "./watch"
 
-// Each test gets a home of its own, so one that fails leaves nothing installed for the next.
 beforeEach(() => useTempHome())
 
 const home = () => process.env.COMET_HOME!
 
-/** A plugin package in a folder of its own, with a panel that says hello. */
 function pluginPackage(name: string, version: string, comet: Record<string, unknown> = { name, title: name.toUpperCase(), api: "^0.2.0" }) {
   const folder = join(tempFolder("source"), name)
   mkdirSync(folder)
@@ -22,7 +20,6 @@ function pluginPackage(name: string, version: string, comet: Record<string, unkn
   return folder
 }
 
-/** Gives a plugin package a dependency of its own, in a folder beside it, whose greeting its panel shows. */
 function withGreeting(folder: string) {
   const dep = join(folder, "..", "greeting")
   mkdirSync(dep)
@@ -34,7 +31,6 @@ function withGreeting(folder: string) {
   return folder
 }
 
-/** A git repo of a plugin package, and a way to commit a new version to it. */
 function gitPackage(name: string) {
   const folder = pluginPackage(name, "1.0.0")
   const git = (...args: string[]) => Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: folder, stdout: "ignore", stderr: "ignore" })
@@ -51,10 +47,7 @@ function gitPackage(name: string) {
   }
 }
 
-/**
- * Gives a plugin package a new version. It writes a new file in place of the old, as git and editors do:
- * Bun may install a folder's files as hard links, so a write into the old file would change the installed copy too.
- */
+/** Writes a new file in place of the old: Bun may install files as hard links. */
 const setVersion = (folder: string, version: string, comet?: Record<string, unknown>) => {
   const pkg = JSON.parse(readFileSync(join(folder, "package.json"), "utf8"))
   writeFileSync(join(folder, "package.json.new"), JSON.stringify({ ...pkg, version, ...(comet ? { comet } : {}) }))
@@ -66,7 +59,6 @@ test("installs a plugin from a folder, runs it with its own dependency, updates 
   const added = await addPlugin(source)
   expect(added).toMatchObject({ name: "hello", kind: "installed", source: realpathSync(source), manifest: { title: "HELLO", version: "1.0.0" } })
   expect(lstatSync(join(home(), "plugins", "hello")).isSymbolicLink()).toBe(true)
-  // Installing does not turn it on.
   expect(whereOn("hello")).toEqual({ everywhere: false, projects: [] })
 
   setPluginOn("hello", true)
@@ -75,7 +67,6 @@ test("installs a plugin from a folder, runs it with its own dependency, updates 
   await until(() => textOf("hello", layout("tab-1")!.panels[0]!.root) === "hello from greeting")
   plugins.stop()
 
-  // The new version says something new, and Comet runs it, not the bundle it built before.
   setVersion(source, "1.1.0")
   writeFileSync(join(source, "index.tsx.new"), readFileSync(join(source, "index.tsx"), "utf8").replace("{greeting}", "{greeting} again"))
   renameSync(join(source, "index.tsx.new"), join(source, "index.tsx"))
@@ -133,7 +124,6 @@ test("links a folder and removes only the link, and never removes a folder made 
 })
 
 test("refuses a source, a folder or a name it cannot use, before it runs Bun", async () => {
-  // A source that starts with - would reach Bun as a flag.
   await expect(addPlugin("--help")).rejects.toThrow(`"--help" is not a plugin source.`)
   await expect(addPlugin("  ")).rejects.toThrow("is not a plugin source.")
   expect(listPlugins()).toEqual([])
@@ -157,7 +147,6 @@ test("links a folder with no manifest under its own name, and keeps its settings
   linkPlugin(other)
   installPlugin("handmade", "export default 1")
 
-  // A linked plugin has no newer version, so neither a check nor an update runs Bun for it.
   expect(await availableUpdate(listPlugins().find((found) => found.name === "plain")!)).toBeUndefined()
   expect(await updatePlugins()).toEqual([])
   await expect(updatePlugins(["handmade", "plain"])).rejects.toThrow("Comet did not install handmade, plain, so it cannot update them.")
@@ -171,7 +160,6 @@ test("links a folder with no manifest under its own name, and keeps its settings
   await removePlugin("other", { purge: true })
   expect(hasPluginSettings("other")).toBe(false)
 
-  // A link whose folder is gone stays listed, with why it cannot run.
   const gone = join(tempFolder("source"), "gone")
   mkdirSync(gone)
   writeFileSync(join(gone, "index.tsx"), "export default 1")
@@ -196,7 +184,6 @@ test("tells a running Comet when a plugin is installed, updated, turned on, link
   const stop = watchInstalls(() => changes++)
   const settled = async (count: number) => {
     await until(() => changes >= count)
-    // Changes settle into one call, so the next step starts from a quiet watcher.
     await Bun.sleep(400)
     expect(changes).toBe(count)
   }
@@ -227,7 +214,6 @@ test("finds a plugin by its name or its package, refuses a source installed alre
 }, 60_000)
 
 test("names the plugin whose source folder is gone, which stops every install", async () => {
-  // A plugin listed before it is not the one named.
   installPlugin("a-local", "export default 1")
   const gone = pluginPackage("gone", "1.0.0")
   await addPlugin(gone)
@@ -250,7 +236,6 @@ test("finds the newer commit a git source has, and nothing once it is taken", as
   expect(newer).toMatch(/^[0-9a-f]{7}$/)
   await updatePlugins(["fresh"])
   expect(await availableUpdate(listPlugins().find((found) => found.name === "fresh")!)).toBeUndefined()
-  // A repo it cannot reach, as offline, offers nothing.
   rmSync(repo.folder, { recursive: true })
   expect(await availableUpdate(listPlugins().find((found) => found.name === "fresh")!)).toBeUndefined()
 }, 60_000)

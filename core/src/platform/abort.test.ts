@@ -31,7 +31,6 @@ test("InFlight coalesces concurrent waiters and aborts the underlying work only 
   expect(await p2).toBe("done")
   expect(workAborted).toBe(false)
 
-  // When the sole waiter aborts, the underlying signal is aborted immediately.
   const sole = new AbortController()
   const p3 = inflight.run("k2", work, { signal: sole.signal, label: "job" })
   expect(calls).toBe(2)

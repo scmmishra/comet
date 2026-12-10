@@ -19,7 +19,6 @@ import { ModelCache } from "./models"
 
 useTempHome()
 const saved = { PATH: process.env.PATH, COMET_ANTIGRAVITY: process.env.COMET_ANTIGRAVITY }
-// The user's own agy on the PATH must not answer for the tests.
 process.env.PATH = ""
 delete process.env.COMET_ANTIGRAVITY
 afterAll(() => {
@@ -41,7 +40,6 @@ test("reads where Antigravity stands from its files and the keychain, then offer
   await agent.inspect()
   expect(readings.at(-1)).toEqual({ state: "missing", problem: "Install it to use the models of your Google account." })
 
-  // The ACP server an earlier Comet installed no longer runs.
   install("1.4.5")
   await agent.inspect()
   expect(readings.at(-1)).toEqual({ state: "missing", problem: "Comet now runs Google's Antigravity CLI, not the server it installed before. Install the CLI to go on." })

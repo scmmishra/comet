@@ -8,7 +8,6 @@ describe.skipIf(process.platform !== "darwin")("macOS tcflow terminal flow contr
 test("stops a terminal the app falls behind on, and starts it once the app caught up", () => {
   const heard: string[] = []
   const flow = new TerminalFlow({ stop: () => heard.push("stop"), start: () => heard.push("start") })
-  // A terminal that was never stopped is not started.
   flow.taken(1)
   expect(heard).toEqual([])
   flow.came("x".repeat(LIMIT))
@@ -42,7 +41,6 @@ test("a terminal the app falls behind on prints nothing more until the app takes
   const terminals = new Terminals({ output: (_, data) => (byteCount += data.byteLength), exit: () => {} })
   terminals.open("t1", tmpdir(), 80, 24)
   terminals.input("t1", "yes\r")
-  // Stopped output stays the same over several reads in a row. A terminal that runs on grows between any two.
   let seen = -1
   let still = 0
   await until(() => {
@@ -76,8 +74,6 @@ test("a stopped terminal hears Ctrl+C, and the next command loses nothing", asyn
   terminals.input("t1", "\x03")
   taking = true
   terminals.taken("t1", byteCount)
-  // `sed` shows each line once, so the count says that none was lost. The kernel may send a line's carriage
-  // return twice when the write waits on a full terminal, so the count ignores carriage returns.
   terminals.input("t1", `seq 200000 | sed 's/$/;/'; echo "=$((40+2))="\r`)
   await until(() => output.includes("=42="))
   expect(output.replaceAll("\r", "").split(";\n").length - 1).toBe(200000)

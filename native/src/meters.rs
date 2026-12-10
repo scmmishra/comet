@@ -1,5 +1,3 @@
-//! The plan usage button in the tab bar and the context ring in the session header, as
-//! the title bar shows them.
 
 use crate::format;
 use crate::protocol::{AgentInfo, ClientMessage, ContextReading, PlanUsage, UsageWindow};
@@ -8,10 +6,8 @@ use rune::{El, col, el, icon, row, text};
 use rune_kit::{Kit, Placement, Progress, popover};
 use std::time::{Duration, Instant};
 
-/// How often the app asks for plan usage. The core probes it at most once a minute.
 const USAGE_REFRESH: Duration = Duration::from_secs(5 * 60);
 
-/// Whether the usage popover is open, and when usage was last asked for.
 #[derive(Default)]
 pub struct Meters {
     open: bool,
@@ -19,8 +15,6 @@ pub struct Meters {
 }
 
 impl Comet {
-    /// Asks for plan usage, the active project's Space and what the pane shows, as the window comes back: files
-    /// and usage most likely changed outside Comet then.
     pub fn refresh_outside(&mut self) {
         self.tell(ClientMessage::UsageGet);
         self.meters.asked_at = Some(Instant::now());
@@ -31,7 +25,6 @@ impl Comet {
         }
     }
 
-    /// Asks for usage again once its time is up. Returns how long until then.
     pub fn refresh_usage(&mut self) -> Duration {
         match self.meters.asked_at {
             Some(at) if at.elapsed() < USAGE_REFRESH => USAGE_REFRESH - at.elapsed(),
@@ -44,9 +37,6 @@ impl Comet {
     }
 }
 
-/// The tab bar's plan usage: the fullest window of the active tab's agent as a small meter, and every
-/// agent's windows in a popover. An agent with no plan limits has none, so the meter then shows the
-/// fullest window of any agent.
 pub fn usage_button(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
     let read: Vec<(&AgentInfo, &PlanUsage)> = s.account.agents.iter().filter_map(|a| Some((a, a.usage.as_ref()?))).collect();
     let active = s.workspace.active_tab().and_then(|t| s.account.usage(&t.agent));
@@ -75,7 +65,6 @@ pub fn usage_button(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
     Some(button)
 }
 
-/// The title bar's small meter: `@opencode/ui`'s Progress, 26 by 5 points.
 fn meter(value: f32, k: &Kit) -> El {
     row()
         .w(26.0)
@@ -88,7 +77,6 @@ fn meter(value: f32, k: &Kit) -> El {
         .child(el().h_full().w_frac(value.clamp(0.0, 1.0)).radius(999.0).fill(k.c.text_muted))
 }
 
-/// Each agent's plan windows, under the agent's mark and name.
 fn usage_popover(read: &[(&AgentInfo, &PlanUsage)], k: &Kit) -> El {
     let sections = read.iter().map(|(agent, usage)| {
         let plan = agent.account.as_ref().and_then(|a| a.plan.as_deref()).map(|p| text(format!("{} plan", crate::agents::capitalized(p))).font(crate::theme::text(12.0)).color(k.c.text_faint));
@@ -108,7 +96,6 @@ fn usage_row(window: &UsageWindow, k: &Kit) -> El {
         .children(reset)
 }
 
-/// "Resets in 2 h 14 min" within a day, else "Resets Thursday 09:00".
 fn reset_label(at_ms: f64, now_ms: f64) -> String {
     let left = at_ms - now_ms;
     if left <= 0.0 {
@@ -121,7 +108,6 @@ fn reset_label(at_ms: f64, now_ms: f64) -> String {
     format!("Resets {}", format::weekday_time(at_ms))
 }
 
-/// How full the session's context window is, as a ring and a percentage.
 pub fn context_ring(reading: &ContextReading, k: &Kit) -> El {
     let help = format!("{} of {} tokens in context", format::grouped(reading.tokens), format::grouped(reading.max_tokens));
     row()

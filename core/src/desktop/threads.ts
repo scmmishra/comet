@@ -14,14 +14,11 @@ import { publicSessionId, type Store } from "./store"
 import type { Transcripts } from "./transcripts"
 import type { Turns } from "./turns"
 
-/** How many files a refused restore names. */
 const LISTED_FILES = 3
 
 type ThreadMessage = "thread.resume" | "thread.clear" | "thread.rename" | "thread.fork" | "thread.rewind" | "thread.delete" | "branch.restore"
 
-/** What the user does to a tab's thread as a whole, and the threads a project has. */
 export class Threads {
-  /** Threads being deleted. No tab has one any more, and no list may offer it. */
   private readonly deleting = new Set<string>()
 
   readonly handlers: Handlers<ThreadMessage> = {
@@ -43,10 +40,8 @@ export class Threads {
     private readonly loopStore: LoopStore,
   ) {}
 
-  /** Continues a past thread in a tab, on the agent it ran on. The tab may hold a session that never sent a message; the thread replaces it. What waits in the tab stays for the user to send. */
   private async resume(tabId: string, agent: AgentId, threadId: string, reply: Send) {
     const tab = this.store.tab(tabId)
-    // An agent Comet does not run is refused before the tab's own session closes.
     this.hooks.agents.get(agent)
     this.sessions.close(tabId)
     this.turns.forget(tabId)
@@ -56,7 +51,6 @@ export class Threads {
     await this.transcripts.show(tabId, reply)
   }
 
-  /** Starts a fresh session in a tab, as /clear asks. The tab keeps its plugin key and its queue, and its thread starts empty. */
   private clear(tabId: string) {
     this.sessions.close(tabId)
     this.turns.forget(tabId)
@@ -67,7 +61,6 @@ export class Threads {
     this.hooks.broadcast({ type: "session.history", tabId, items: [] })
   }
 
-  /** Names a tab and its session, updating LoopStore for all agents and native drivers when supported. */
   private async rename(tabId: string, title: string) {
     const name = title.trim()
     if (!name) throw new Error("A thread needs a name.")
@@ -80,12 +73,6 @@ export class Threads {
     this.listsStale(project)
   }
 
-  /**
-   * Copies a tab's session into a new one, under the tab's name, for the app to open beside it. Given
-   * one of the user's messages, the copy ends with that message's turn. A copy of a handed-off thread continues
-   * what the thread does. Drivers without native fork clone the mirrored thread in `LoopStore` and replay
-   * prior turns on first send.
-   */
   private async fork(tabId: string, reply: Send, messageId?: string) {
     const { agent, project, row } = this.started(tabId)
     requireFeature(agent, "fork", "fork a thread")
@@ -123,10 +110,6 @@ export class Threads {
     reply({ type: "thread.forked", tabId, agent: agent.id, threadId: publicForkId, title })
   }
 
-  /**
-   * The user's last message before a rewind that waits for the next turn. The transcript still holds the
-   * rewound messages, so a copy of the whole thread would bring them back. Undefined with no such rewind.
-   */
   private async lastKept(tabId: string) {
     const { rewind } = this.store.thread(tabId)
     if (!rewind) return undefined
@@ -136,13 +119,6 @@ export class Threads {
     return (cut < 0 ? items : items.slice(0, cut)).findLast((item) => item.type === "user")?.id
   }
 
-  /**
-   * Takes a tab's thread back to before one of the user's messages, so the user can send it again,
-   * changed. The agent forgets that message and what followed. With `restoreFiles`, the files the agent's
-   * tools changed since go back as they were, unless another tab in the checkout could lose its work. An
-   * agent whose transcript keeps the old messages until the next turn runs names where the thread resumes,
-   * and the thread hides them until then.
-   */
   private async rewind(tabId: string, messageId: string, restoreFiles: boolean, reply: Send) {
     const { agent } = this.started(tabId)
     requireFeature(agent, "rewind", "rewind a thread")
@@ -171,7 +147,6 @@ export class Threads {
     if (restoreFiles) {
       await this.requireOwnFiles(tabId, messageId, !nativeRestore)
       requireStill()
-      // The files go back first, while the transcript still holds the messages that changed them.
       if (nativeRestore) {
         await this.sessions.restoreFiles(tabId, messageId)
         this.hooks.stale(project, "space")
@@ -186,7 +161,6 @@ export class Threads {
       }
     }
     requireStill()
-    // A session that rewinds in place keeps the commands and agents it runs. A rewind to the first message starts a new one.
     const inPlace = await this.sessions.rewindLive(tabId, messageId)
     if (!inPlace || inPlace.empty) this.sessions.closeSession(tabId)
     const mirrorRewind = !inPlace && !(agent.threads.rewind && row.nativeSessionId)
@@ -195,7 +169,6 @@ export class Threads {
       (agent.threads.rewind && row.nativeSessionId
         ? await agent.threads.rewind(project, row.nativeSessionId, messageId)
         : { empty: !mirrorItems!.slice(0, cutIndex).some((item) => item.type === "user") })
-    // The last turn's checkpoints describe work the rewind took back. The next turn starts from the files as they are now.
     const turnTo = await capture(project).catch((error) => {
       this.hooks.broadcast({ type: "error", message: "Comet could not record the files the thread was rewound to, so Review starts again from the next message", detail: errorMessage(error) })
       return undefined
@@ -211,11 +184,7 @@ export class Threads {
       }
     }
     const thread = this.store.thread(tabId)
-    // With no checkpoint of the files as they are now, the thread keeps none, and takes its first again before the
-    // next turn. A turn measured from an older one would list what the rewind put back as its own changes.
     const checkpoints = { threadStart: turnTo && thread.threadStart, turnFrom: undefined, turnTo }
-    // A rewind to the first message leaves nothing to resume, so the next message starts a new session. A
-    // handed-off thread's next message carries the turns before the handoff again.
     const rewind = !rewound.empty && rewound.resumeAt ? { at: rewound.resumeAt, from: messageId } : undefined
     const handoff = rewound.empty ? row.handoff : undefined
     if (rewound.empty) {
@@ -231,14 +200,12 @@ export class Threads {
         : undefined
       this.store.bindThread(tabId, freshId)
     } else {
-      // The context reading counted the turns the rewind took back. The next turn reads it again.
       this.store.updateThread(tabId, { ...checkpoints, rewind, context: undefined })
     }
     reply({ type: "thread.rewound", tabId, messageId })
     this.hooks.broadcast(this.transcripts.message(tabId, await this.transcripts.read(tabId)))
   }
 
-  /** Refuses to rewind or fork a handed-off thread from a message its session never had: one sent before the handoff, to another agent. */
   private async requireSinceHandoff(tabId: string, messageId: string, action: string) {
     const handoff = this.store.handoffOf(tabId)
     if (!handoff) return
@@ -250,11 +217,6 @@ export class Threads {
     }
   }
 
-  /**
-   * Refuses to restore files from `messageId` on when that could undo another thread's work. T3 Code restores
-   * files only in a worktree of the thread's own. Comet's tabs share checkouts, so it refuses only when another tab
-   * in the checkout works now, or when a thread there changed a file since the message that the restore would take back.
-   */
   private async requireOwnFiles(tabId: string, messageId: string, wholeCheckout = false) {
     const others = this.store.threadsIn(this.store.projectOf(tabId)).filter((kept) => kept.tabId && kept.tabId !== tabId)
     if (others.some((kept) => this.sessions.working(kept.tabId!))) throw new Error("Another tab in this checkout is working. Restoring files could undo its work. Wait for it to finish, or rewind without restoring files.")
@@ -264,12 +226,10 @@ export class Threads {
     if (from < 0) return
     const sent = items[from]!
     const messages = items.slice(from).flatMap((item) => (item.type === "user" ? [item.id] : []))
-    // With no time on the message, every turn another thread ran counts.
     const files = this.turns.changedByOthers(tabId, messages, (sent.type === "user" && sent.at) || 0, wholeCheckout)
     if (files.length) throw new Error(`Another tab in this checkout changed ${listed(files)} since this message. Restoring files would undo its work. Rewind without restoring files instead.`)
   }
 
-  /** Refuses a rewind to the message whose turn moved the thread into its folder, or to one before it. Those turns ran in another folder. */
   private async requireAfterMove(tabId: string, messageId: string) {
     const { movedAt } = this.store.thread(tabId)
     if (!movedAt) return
@@ -279,10 +239,6 @@ export class Threads {
     if (moved >= 0 && to <= moved) throw new Error("The thread moved into this worktree after that message, so it can rewind only to a message sent here.")
   }
 
-  /**
-   * Deletes a tab's session from this Mac and starts the tab afresh. The session closes first, so
-   * the agent stops writing to the transcript before it goes. Review's checkpoints go with the thread.
-   */
   private async delete(tabId: string) {
     const { agent, project, row, sessionId } = this.started(tabId)
     requireFeature(agent, "delete", "delete a thread")
@@ -299,11 +255,6 @@ export class Threads {
     }
   }
 
-  /**
-   * Switches the tab's project back to the branch its thread last ran on, after T3 Code. Git refuses
-   * when uncommitted changes would be lost, and the user sees why. A switch changes the files under every
-   * tab in the checkout, so none of them may be working.
-   */
   private async restoreBranch(tabId: string) {
     const project = this.store.projectOf(tabId)
     const { branch } = this.store.thread(tabId)
@@ -323,7 +274,6 @@ export class Threads {
     return { agent: this.hooks.agents.get(this.store.agentOf(tabId)), project: this.store.projectOf(tabId), row, sessionId }
   }
 
-  /** A repo's threads changed. Its main checkout and each folder a tab works in list them. */
   private listsStale(project: string) {
     const main = mainCheckout(project)
     const folders = this.store.saved.tabs.map((tab) => tab.project).filter((dir) => mainCheckout(dir) === main)
@@ -336,14 +286,9 @@ export class Threads {
     return parent ? (publicSessionId(parent) ?? parent.id) : ref
   }
 
-  /**
-   * The recent threads of a project and of the matching folders in its repo's other checkouts, across every
-   * agent, newest first. Each names the folder it runs in.
-   */
   async list(project: string): Promise<ThreadSummary[]> {
     const folders = (await listWorktrees(project)).map((worktree) => worktree.path)
     if (!folders.length) folders.push(project)
-    // Memoize realpath and isProjectFolder per list() call to eliminate O(N*W) filesystem syscalls.
     const realCache = new Map<string, string>()
     const realOf = (dir: string): string => {
       let resolved = realCache.get(dir)
@@ -398,7 +343,6 @@ export class Threads {
           const ref = threadRef(agent.id, thread.id)
           if (found.has(ref) || this.deleting.has(ref)) continue
           const mirrored = mirroredByRef.get(ref) ?? this.loopStore.findByNative(agent.id, thread.id)
-          // A thread runs where it last moved, else where its agent says it started, else where it was listed.
           const moved = mirrored?.project && isFolderCached(mirrored.project) ? mirrored.project : undefined
           const forkedFrom = mirrored?.forkedFrom ? this.resolvePublicId(mirrored.forkedFrom) : undefined
           found.set(ref, {
@@ -443,7 +387,6 @@ export class Threads {
   }
 }
 
-/** Names up to three files, and counts the rest. */
 function listed(files: readonly string[]) {
   const named = files.slice(0, LISTED_FILES)
   const rest = files.length - named.length

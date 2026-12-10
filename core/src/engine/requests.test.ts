@@ -18,7 +18,6 @@ test("tracks open requests, enforces item type on answers, settles idempotently,
   expect(broker.waiting).toBe(true)
   expect(broker.has("p1")).toBe(true)
 
-  // Type mismatch must be ignored cleanly.
   expect(broker.answerPermission("q1", "allow", (_req, ans) => ans)).toBe(false)
   expect(broker.answerQuestion("p1", { a: "1" }, () => "ok")).toBe(false)
 
@@ -27,7 +26,6 @@ test("tracks open requests, enforces item type on answers, settles idempotently,
   expect(await permPromise).toBe("allow")
   expect(seenAfter).toEqual(["allow"])
   expect(broker.has("p1")).toBe(false)
-  // Duplicate answer is a no-op.
   expect(broker.answerPermission("p1", "decline", (_req, ans) => ans)).toBe(false)
 
   broker.settleAll(() => "dismissed")

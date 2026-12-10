@@ -1,16 +1,10 @@
-//! The window's tabs and which one is in front. The app owns them, except the folder each is in, and the
-//! core saves them as the app sends them. It sends them back on connect, and when it could not take one.
-
 use crate::ids;
 use crate::protocol::TabInfo;
 
 pub const NEW_TAB_TITLE: &str = "New session";
-/// A tab named after a message keeps this many characters of its first line.
 const TITLE_LENGTH: usize = 40;
-/// How many tabs ⌘1 to ⌘9 reach, from the first. `commands::SHOW_TAB` holds one shortcut for each.
 pub const NUMBERED_TABS: usize = 9;
 
-/// The ⌘ number that selects the tab at `index`, as `Workspace::show_tab_at` does. Tabs past the ninth have none.
 pub fn tab_number(index: usize) -> Option<usize> {
     (index < NUMBERED_TABS).then_some(index + 1)
 }
@@ -21,11 +15,8 @@ pub fn is_untitled(tab: &TabInfo) -> bool {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Place {
-    /// At the end of the bar.
     End,
-    /// Right after the active tab.
     Next,
-    /// Right after a tab.
     After(String),
 }
 
@@ -33,9 +24,7 @@ pub enum Place {
 pub struct Workspace {
     pub tabs: Vec<TabInfo>,
     pub active: Option<String>,
-    /// Folders tabs have opened, most recent first, as the core keeps them.
     pub recent: Vec<String>,
-    /// The settings page that shows in place of the active tab, if any.
     pub settings_page: Option<String>,
 }
 
@@ -48,23 +37,19 @@ impl Workspace {
         self.active.as_deref().and_then(|id| self.tab(id))
     }
 
-    /// Whether the active tab's pane is open on its panel tab `id`.
     pub fn pane_shows(&self, id: &str) -> bool {
         self.active_tab().is_some_and(|t| t.panel_open == Some(true) && t.panel_active.as_deref() == Some(id))
     }
 
-    /// The project the window works in: the active tab's, else the most recent one.
     pub fn project(&self) -> Option<String> {
         self.active_tab().map(|t| t.project.clone()).or_else(|| self.recent.first().cloned())
     }
 
-    /// Takes the saved tabs, in place of any the core could not take.
     pub fn restore(&mut self, tabs: Vec<TabInfo>, active: Option<String>) {
         self.active = active.filter(|id| tabs.iter().any(|t| &t.id == id)).or_else(|| tabs.first().map(|t| t.id.clone()));
         self.tabs = tabs;
     }
 
-    /// Adds a tab and brings it to the front.
     pub fn insert(&mut self, place: Place, tab: TabInfo) {
         let index = match place {
             Place::Next => self.after(self.active.as_deref()),
@@ -78,7 +63,6 @@ impl Workspace {
         self.tabs.iter().position(|t| Some(t.id.as_str()) == id).map_or(self.tabs.len(), |i| i + 1)
     }
 
-    /// Adds back a closed tab the core returned, where it was. A tab that is there already only comes to the front.
     pub fn reopened(&mut self, tab: TabInfo, index: usize) {
         if self.tab(&tab.id).is_some() {
             return self.show_tab(&tab.id);
@@ -92,7 +76,6 @@ impl Workspace {
         self.tabs.insert(index, tab);
     }
 
-    /// Takes a tab out. The tab before it comes to the front.
     pub fn close_tab(&mut self, id: &str) {
         let Some(index) = self.tabs.iter().position(|t| t.id == id) else { return };
         self.tabs.remove(index);
@@ -102,7 +85,6 @@ impl Workspace {
         }
     }
 
-    /// Moves a tab to `to` in the bar. ⌘1 to ⌘9 follow the new order.
     pub fn reorder(&mut self, from: usize, to: usize) {
         if from < self.tabs.len() && to < self.tabs.len() {
             let tab = self.tabs.remove(from);
@@ -110,13 +92,11 @@ impl Workspace {
         }
     }
 
-    /// Brings a tab to the front. Settings close, so the tab shows.
     pub fn show_tab(&mut self, id: &str) {
         self.active = Some(id.to_owned());
         self.settings_page = None;
     }
 
-    /// Selects the tab at `index`, as ⌘1 to ⌘9 do. There is no tab past the last.
     pub fn show_tab_at(&mut self, index: usize) {
         if let Some(id) = self.tabs.get(index).map(|t| t.id.clone()) {
             self.show_tab(&id);
@@ -129,13 +109,11 @@ impl Workspace {
         }
     }
 
-    /// Opens or closes a tab's view pane. Each tab keeps its own.
     pub fn set_panel_open(&mut self, id: &str, open: bool) {
         self.change_tab(id, |t| t.panel_open = Some(open));
         self.settings_page = None;
     }
 
-    /// Shows a panel tab: a file, or Review when `panel` is None.
     pub fn show_panel_tab(&mut self, id: &str, panel: Option<String>) {
         self.change_tab(id, |t| t.panel_active = panel);
     }
@@ -144,8 +122,6 @@ impl Workspace {
         self.change_tab(id, |t| t.review_scope = Some(scope.to_owned()));
     }
 
-    /// Shows a file in a tab's panel, at `line`, opening the panel. Each file has one tab: a file already
-    /// open comes to the front and moves to the line.
     pub fn open_file_tab(&mut self, id: &str, path: &str, line: Option<u32>) {
         self.change_tab(id, |t| {
             let file_id = match t.files.iter_mut().find(|f| f.path == path) {
@@ -165,7 +141,6 @@ impl Workspace {
         });
     }
 
-    /// Opens a terminal in a tab's panel, opening the panel. Gives the terminal's id.
     pub fn new_terminal(&mut self, id: &str) -> Option<String> {
         let terminal = ids::uuid();
         self.change_tab(id, |t| {
@@ -178,18 +153,15 @@ impl Workspace {
         self.tab(id).map(|_| terminal)
     }
 
-    /// Shows a terminal of a tab's panel, opening the panel. Settings close, so it shows.
     pub fn show_terminal(&mut self, id: &str, terminal: &str) {
         self.show_panel_tab(id, Some(terminal.to_owned()));
         self.set_panel_open(id, true);
     }
 
-    /// The tab that lists a terminal.
     pub fn tab_of_terminal(&self, id: &str) -> Option<&TabInfo> {
         self.tabs.iter().find(|t| t.terminals.iter().any(|x| x.id == id))
     }
 
-    /// Closes a panel terminal. The core ends the shell of a terminal no tab lists.
     pub fn close_terminal(&mut self, id: &str, terminal: &str) {
         self.change_tab(id, |t| t.terminals.retain(|x| x.id != terminal));
     }
@@ -198,7 +170,6 @@ impl Workspace {
         self.change_tab(id, |t| t.files.retain(|f| f.id != file));
     }
 
-    /// Names a tab after the first line of `text`.
     pub fn name_tab(&mut self, id: &str, text: &str) {
         let line = text.trim().lines().next().unwrap_or("");
         let title = match line.chars().count() {

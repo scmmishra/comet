@@ -6,16 +6,10 @@ import { fileEdits } from "./diff"
 import type { CodexItem, CodexTurn, FileUpdate, PlanUpdate } from "./protocol"
 import { shellScript } from "./shell"
 
-/** The collab tool that starts one of Codex's own agents. Its other tools, such as waiting for one, are not shown. */
 export const SPAWN_AGENT = "spawnAgent"
 
 type ToolItem = Extract<ThreadItem, { type: "tool" }>
 
-/**
- * A Codex item as thread items. `done` says the item has completed, and `at` stamps finished text. A
- * file change becomes one item per file. A user message makes none, since the session or the history
- * adds the user's messages itself. Items Comet does not show, such as plans, make none.
- */
 export function threadItems(
   dir: string,
   item: CodexItem,
@@ -37,13 +31,11 @@ export function threadItems(
     case "fileChange":
       return item.changes.map((change, index) => fileItem(dir, `${item.id}:${index}`, change, done ? item.status !== "completed" : undefined))
     case "mcpToolCall": {
-      // A visual draws in place of its call, and its result adds nothing to it.
       const isComet = item.server === presenter.serverName
       const visual = isComet ? presenter.visual(item.id, item.tool, item.arguments) : undefined
       if (visual) return [visual]
       const result = done ? (item.error ? { output: cutOutput(item.error.message), isError: true } : { output: cutOutput(contentText(item.result?.content ?? [])), isError: item.status === "failed" }) : undefined
       const name = `${item.server}.${item.tool}`
-      // A tool of Comet's own reads the same in every agent's thread.
       const comet = isComet ? presenter.summary(item.tool, item.arguments) : undefined
       const summary = comet ?? argumentsSummary(item.arguments)
       return [tool({ type: "tool", id: item.id, name, summary, ...(result ? { result } : {}) }, "other", comet === undefined ? `${name} ${summary}` : presenter.label(item.tool, summary, done))]
@@ -53,7 +45,6 @@ export function threadItems(
       return [tool({ type: "tool", id: item.id, name: "WebSearch", summary: search.summary, ...finished(done, false) }, "web", search.done)]
     }
     case "imageView": {
-      // Codex looked at an image, and the step names its file, as a read does.
       const file = relativeTo(dir, item.path)
       return [tool({ type: "tool", id: item.id, name: "Read", summary: file, file, ...finished(done, false) }, "read", `Read ${file}`)]
     }
@@ -68,7 +59,6 @@ export function threadItems(
     case "imageGeneration": {
       const prompt = firstLine(item.revisedPrompt ?? "")
       const failed = item.failure !== null || item.status === "failed"
-      // The output holds where the image went, since a step shows no image.
       const result = done ? { output: failed ? imageFailure(item.failure) : (item.savedPath ?? ""), isError: failed } : undefined
       return [tool({ type: "tool", id: item.id, name: "ImageGeneration", summary: prompt, ...(result ? { result } : {}) }, "other", prompt ? `Generated an image: ${prompt}` : "Generated an image")]
     }
@@ -77,10 +67,7 @@ export function threadItems(
   }
 }
 
-/**
- * Whether Codex may start the item and never complete it, so the thread shows it running after its turn ended.
- * A command may also stay open, but it may still run in the background, so the session checks its terminal.
- */
+// Codex may start these items and never complete them.
 export const mayStayOpen = (item: CodexItem) =>
   item.type === "webSearch" ||
   item.type === "contextCompaction" ||
@@ -89,11 +76,6 @@ export const mayStayOpen = (item: CodexItem) =>
   item.type === "imageGeneration" ||
   (item.type === "collabAgentToolCall" && item.tool === SPAWN_AGENT)
 
-/**
- * An item the turn left open, as it shows once the turn ended. A search that did not finish has no result
- * to show, so its step says so. It is an error when the turn failed or the user stopped it, after T3 Code.
- * Other tools show as failed, or as stopped when the user stopped the turn.
- */
 export function unfinishedItems(
   dir: string,
   item: CodexItem,
@@ -119,11 +101,6 @@ export function unfinishedItems(
 
 type WebSearch = Extract<CodexItem, { type: "webSearch" }>
 
-/**
- * What a web search did, after T3 Code: searched for its queries, opened a page, or looked for words in one.
- * `done` labels it once it ran, and `doing` names it in "Did not finish …". Codex repeats a value of the
- * action in `query`, so each value counts once.
- */
 function webSearch(item: WebSearch): { readonly summary: string; readonly done: string; readonly doing: string } {
   const action = item.action
   if (action?.type === "openPage" && action.url) return { summary: action.url, done: `Opened ${action.url}`, doing: `opening ${action.url}` }
@@ -136,7 +113,6 @@ function webSearch(item: WebSearch): { readonly summary: string; readonly done: 
   return { summary, done: `Searched the web for ${summary}`, doing: `searching the web for ${summary}` }
 }
 
-/** One file of a patch, with its path relative to the project. A moved file names both paths, and opens where it went. */
 function fileItem(dir: string, id: string, change: FileUpdate, isError: boolean | undefined): ToolItem {
   const moved = change.kind.type === "update" ? change.kind.move_path : null
   const file = relativeTo(dir, moved || change.path)
@@ -146,29 +122,20 @@ function fileItem(dir: string, id: string, change: FileUpdate, isError: boolean 
   return editStep({ type: "tool", id, name: "Edit", summary: target, file, edits: fileEdits(change), ...result }, kind, target)
 }
 
-/** The paths a patch changes, relative to the project, for the request that asks to apply it. A move names both paths. */
 export const changedPaths = (dir: string, changes: readonly { readonly path: string; readonly kind?: { readonly type?: string; readonly move_path?: string | null } }[]) =>
   changes.map(({ path, kind }) => changeTarget(dir, path, kind && "move_path" in kind ? kind.move_path : null))
 
-/** The file a change makes, relative to the project. A move names the path it left and the path it went to. */
 const changeTarget = (dir: string, path: string, movedTo: string | null | undefined) => (movedTo ? `${relativeTo(dir, path)} → ${relativeTo(dir, movedTo)}` : relativeTo(dir, path))
 
-/**
- * Codex's plan as a step. Codex's plan tool makes no item, and each update sends the whole plan, so one
- * step per turn shows the latest, with Codex's explanation.
- */
 export function planStep(update: PlanUpdate): ToolItem {
   const { summary, output } = planText(update.plan, update.explanation ?? undefined)
   return tool({ type: "tool", id: `plan:${update.turnId}`, name: "UpdatePlan", summary, result: { output, isError: false } }, "other", PLAN_UPDATED)
 }
 
-/** A result with no output, for a call whose output Comet does not show. A call still running has none. */
 const finished = (done: boolean, isError: boolean) => (done ? { result: { output: "", isError } } : {})
 
-/** Why Codex made no image. Codex names one reason, a used-up limit. */
 const imageFailure = (failure: { readonly type: string } | null) => (failure?.type === "usageLimitExceeded" ? "The image generation limit is used up." : "Codex could not generate the image.")
 
-/** The last part of a subagent's path, such as "say_hello" from "/root/say_hello". */
 export const agentName = (path: string) => path.split("/").filter(Boolean).at(-1) ?? path
 
 function argumentsSummary(args: unknown): string {
@@ -176,7 +143,6 @@ function argumentsSummary(args: unknown): string {
   return cutSummary(text)
 }
 
-/** An MCP result's text. Content that is not text shows as its type. */
 function contentText(content: readonly unknown[]): string {
   return content.map((part) => (isText(part) ? part.text : `[${(part as { type?: string })?.type ?? "content"}]`)).join("\n")
 }

@@ -29,7 +29,6 @@ afterEach(() => {
   for (const store of stores.splice(0)) store.close()
 })
 
-/** A session on a fake agent, with what it emitted, the session ids it reported and what its hooks heard. */
 function start(options: Partial<DriverSessionConfig> = {}, handlers: Parameters<typeof fakeAcpAgent>[0] = {}, check?: PromptCheck, background?: BackgroundWork, silence?: SilenceWatch, parts: Partial<AntigravityHooks> = {}) {
   const agents = [fakeAcpAgent(handlers)]
   const events: ThreadEvent[] = []
@@ -39,7 +38,6 @@ function start(options: Partial<DriverSessionConfig> = {}, handlers: Parameters<
   stores.push(store)
   let signedOut = 0
   const hooks: AntigravityHooks = {
-    // Each start takes the newest fake, so a test can replace one that died.
     launch: () => agents.at(-1)!.process,
     connect: { clientInfo: { name: "fake-client", version: "1.0.0" }, authMethod: "fake-auth" },
     modeId: (mode) => (mode === "bypassPermissions" ? "never-ask" : "default"),
@@ -98,7 +96,6 @@ test("runs a turn: starts the session in the tab's settings, sends the message a
   })
   expect(run.ids).toEqual(["s1"])
   expect(run.events).toContainEqual({ kind: "init", model: "Claude Sonnet" })
-  // The flavor learns the new session's settings as the account's default, then each change Comet made.
   expect(run.learned[0]).toEqual({ options: FAKE_OPTIONS, opened: true })
   expect(run.learned.at(-1)?.opened).toBe(false)
   expect(run.learned.at(-1)?.options.map((option) => option.currentValue)).toEqual(["claude-sonnet", "low"])
@@ -119,7 +116,6 @@ test("runs a turn: starts the session in the tab's settings, sends the message a
   expect(run.events.at(-1)).toEqual({ kind: "status", busy: false })
   expect((await run.threads.history("/repo", "s1")).map((item) => item.type)).toEqual(["user", "text", "result"])
 
-  // The instructions go only with the session's first message.
   run.session.send("Again")
   await until(() => agent.sent("session/prompt").length === 2)
   expect(agent.sent("session/prompt")[1].prompt).toEqual([{ type: "text", text: "Again" }])
@@ -129,7 +125,6 @@ test("runs a turn: starts the session in the tab's settings, sends the message a
 test("tells the flavor the modes a session lists before it sets the tab's mode", async () => {
   let listed: readonly string[] | undefined
   const modes = { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }, { id: "accept-edits", name: "Accept edits" }] }
-  // As agy runs a tab set to Auto on an account that lacks it: in the mode that asks.
   const modeId = () => (listed?.includes("never-ask") ? "never-ask" : "default")
   const run = start({}, { "session/new": () => ({ sessionId: "s1", configOptions: FAKE_OPTIONS, modes }) }, undefined, undefined, undefined, { learnModes: (ids) => void (listed = ids), modeId })
   run.session.send("Hello")
@@ -213,7 +208,6 @@ test("tells the tab a mode the agent switches to by itself, as Comet's mode that
   run.agent().update({ sessionUpdate: "current_mode_update", currentModeId: "default" })
   await flush()
   expect(modes).toEqual(["default"])
-  // The tab takes the mode, so its next settings set nothing.
   await run.session.configure({ ...SETTINGS, permissionMode: "default" })
   expect(run.agent().sent("session/set_mode")).toEqual([{ sessionId: "s1", modeId: "never-ask" }])
 })
@@ -278,7 +272,6 @@ test.each(["initialize", "session/new", "session/set_mode"])("a session closed w
 
 test("fails a turn whose agent does not answer as it starts, once the bound passes", async () => {
   const run = start({}, { initialize: () => new Promise(() => {}) })
-  // The bound starts as the message is sent, so the clock is fake from before it.
   jest.useFakeTimers()
   try {
     run.session.send("Hello")
@@ -316,7 +309,6 @@ test.each([
   await until(() => !run.session.busy)
   expect(run.items().filter((item) => item.type === "error")).toEqual([])
   expect(run.last("result")).toMatchObject({ isError: false })
-  // A turn the agent cancelled by itself ends as stopped, though the user asked no stop.
   expect(run.last("result")?.stopped).toBe(stopped)
 })
 
@@ -456,7 +448,6 @@ const unreadable = () => Promise.reject({ code: -32603, message: "Failed to read
 
 test("a session the agent no longer has is dropped, and the next message starts a new one", async () => {
   let lost = 0
-  // What agy 1.5.20 answers: a resume only says the read failed, and a load says why.
   const run = start({ resume: "s1", tools: TOOLS, onSessionLost: () => void lost++ }, { "session/resume": unreadable, "session/load": () => Promise.reject({ code: -32002, message: "Session not found: s1" }) })
   run.session.send("Hello")
   await until(() => !run.session.busy)
@@ -468,7 +459,6 @@ test("a session the agent no longer has is dropped, and the next message starts 
   await until(() => run.agent().sent("session/prompt").length === 1)
   expect(run.agent().sent("session/resume")).toEqual([])
   expect(run.ids).toEqual(["s2"])
-  // The new session has not heard of Comet's tools.
   expect(run.agent().sent("session/prompt")[0].prompt[0].text).toContain(TOOLS.instructions)
 })
 
@@ -633,7 +623,6 @@ test("a stop asked before the prompt goes out cancels the turn, and sends no pro
   await until(() => run.agent().sent("session/prompt").length === 1)
   run.agent().endTurn()
   await until(() => !run.session.busy)
-  // The session is live, so the second message waits only a moment before its prompt.
   run.session.send("Again")
   await run.session.interrupt()
   await until(() => !run.session.busy)
@@ -703,7 +692,6 @@ test("settings changed before the agent starts wait for its start", async () => 
   expect(run.agents[0]!.written).toEqual([])
   run.session.send("Hello")
   await until(() => run.agent().sent("session/prompt").length === 1)
-  // The fake starts on high thinking already, so only the model changes.
   expect(run.agent().sent("session/set_config_option")).toEqual([{ sessionId: "s1", configId: "model", value: "claude-sonnet" }])
 })
 
@@ -779,7 +767,6 @@ test("ignores a stray line that is not a sign-in", async () => {
   run.session.send("Hello")
   await until(() => run.agent().sent("session/prompt").length === 1)
   run.agent().print("Loading extensions…")
-  // An update after the line shows the process lived on.
   run.agent().update(text("Hi"))
   await until(() => run.last("text")?.text === "Hi")
   run.agent().endTurn()
@@ -843,7 +830,6 @@ test("an ephemeral session still takes back a reply that only repeats the error"
   expect(run.events).toContainEqual({ kind: "items.remove", ids: [reply.id] })
 })
 
-/** An agent that runs commands past its prompt, except daemons, and ends each reply with its usage, as Antigravity does. */
 const BACKGROUND: BackgroundWork = {
   outlivesPrompt: (call) => call.kind === "execute" && (call.rawInput as { IsDaemon?: boolean } | undefined)?.IsDaemon !== true,
   endsReply: (update) => update.sessionUpdate === "usage_update",
@@ -860,7 +846,6 @@ const command = (toolCallId: string, status: "pending" | "in_progress" | "comple
 const text = (chunk: string): SessionUpdate => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: chunk } })
 const USAGE: SessionUpdate = { sessionUpdate: "usage_update", used: 10, size: 100 }
 
-/** Runs `body` on fake timers. Bun.sleep waits on real time, so `flush` lets the fake agent's messages land instead. */
 async function fakeTime(body: () => Promise<void>) {
   jest.useFakeTimers()
   try {
@@ -874,7 +859,6 @@ const flush = async () => {
   for (let i = 0; i < 50; i++) await Promise.resolve()
 }
 
-/** A session whose first prompt started `sleep 20` in the background. With `answer`, the prompt has answered, as Antigravity's does. */
 async function heldTurn(check?: PromptCheck, answer = true) {
   const run = start({}, {}, check, BACKGROUND)
   run.session.send("Sleep, then tell me")
@@ -892,7 +876,6 @@ test("holds a turn while a command it runs past its prompt still runs, and ends 
   const run = await heldTurn()
   expect(run.session.busy).toBe(true)
   expect(run.last("result")).toBeUndefined()
-  // The reply's first marker comes before another call, as in Antigravity's own frames.
   await fakeTime(async () => {
     run.agent().update(command("t1-update", "completed"))
     await flush()
@@ -976,7 +959,6 @@ test("a held turn's late reply that hits an error that may pass goes on once, ch
   run.agent().update(USAGE)
   run.agent().endTurn()
   await until(() => turns.length === 2)
-  // The check of the work after the prompt knows the turn's first check.
   expect(turns).toEqual([undefined, first])
   await fakeTime(async () => {
     run.agent().update(command("t1-update", "completed"))
@@ -1001,7 +983,6 @@ test("stops a held turn: cancels the command, and ends as stopped once the agent
     await run.session.interrupt()
     expect(run.agent().sent("session/cancel")).toEqual([{ sessionId: "s1" }])
     expect(run.session.busy).toBe(true)
-    // The cancel ends the command.
     run.agent().update(command("t1-update", "failed"))
     await flush()
     jest.advanceTimersByTime(SETTLE_MS)
@@ -1009,7 +990,6 @@ test("stops a held turn: cancels the command, and ends as stopped once the agent
   expect(run.session.busy).toBe(false)
   expect(run.last("result")).toMatchObject({ isError: false, stopped: true })
 
-  // The agent's note on the stop lands with no turn open, and opens none.
   run.agent().update(command("t1-update", "failed"))
   await until(() => run.events.at(-1)?.kind === "item")
   expect(run.session.busy).toBe(false)
@@ -1082,7 +1062,6 @@ test("a permission request with no turn open waits in a turn the agent starts it
     })
     await flush()
     expect(run.session.busy).toBe(true)
-    // A request waits for the user however long it takes.
     jest.advanceTimersByTime(HOLD_LIMIT_MS)
     expect(run.session.busy).toBe(true)
     run.session.answerPermission("t2", "allow")
@@ -1108,7 +1087,6 @@ test("leaves an agent that does not work past its prompt as it was: no turn open
   await until(() => run.last("text")?.text === "Stray")
   expect(run.session.busy).toBe(false)
   expect(run.items().map((item) => item.type)).toEqual(["user", "result", "text"])
-  // What lands with no turn open is saved with the thread.
   expect((await run.threads.history("/repo", "s1")).map((item) => item.type)).toEqual(["user", "result", "text"])
 })
 
@@ -1129,7 +1107,6 @@ test("ends a reply whose end the agent never marks, once it has been quiet past 
 test("keeps a turn open while the agent has a reply queued, so the reply lands in the same turn, and waits for it no longer than an open reply", async () => {
   let queued = true
   const asked: string[] = []
-  // The flavor reads the queue of the session it is asked about.
   const pending: BackgroundWork = { ...BACKGROUND, pendingReply: (id) => (asked.push(id), queued) }
   const run = start({}, {}, undefined, pending)
   run.session.send("Sleep twice, then tell me")
@@ -1139,7 +1116,6 @@ test("keeps a turn open while the agent has a reply queued, so the reply lands i
   run.agent().endTurn()
   await until(() => run.items().some((item) => item.type === "tool"))
   await fakeTime(async () => {
-    // The first wake's reply ends while a second wake waits in the agent's queue.
     run.agent().update(command("t1-update", "completed"))
     run.agent().update(text("First done."))
     run.agent().update(USAGE)
@@ -1157,7 +1133,6 @@ test("keeps a turn open while the agent has a reply queued, so the reply lands i
   expect(run.items().filter((item) => item.type === "result")).toHaveLength(1)
   expect(run.items().filter((item) => item.type === "user")).toHaveLength(1)
 
-  // A reply that stays queued holds the turn only as long as an open reply may stay quiet.
   queued = true
   run.session.send("Again")
   await until(() => run.agent().sent("session/prompt").length === 2)
@@ -1180,7 +1155,6 @@ test("holds a turn while subagents the agent started in it still work, though th
   const asked: string[] = []
   const children: BackgroundWork = { ...BACKGROUND, startsChildren: (call) => call.title === "Run invoke_subagent", childrenAtWork: (id) => (asked.push(id), atWork) }
   const run = start({}, {}, undefined, children)
-  // A turn that started no subagent does not read about them.
   run.session.send("Hello")
   await until(() => run.agent().sent("session/prompt").length === 1)
   run.agent().update(text("Hi."))
@@ -1203,14 +1177,12 @@ test("holds a turn while subagents the agent started in it still work, though th
     jest.advanceTimersByTime(REPLY_LIMIT_MS)
     expect(run.session.busy).toBe(true)
     expect(asked.at(-1)).toBe("s1")
-    // The child ends, and agy says nothing over ACP. The turn reads that it ended.
     atWork = false
     jest.advanceTimersByTime(CHILD_POLL_MS + SETTLE_MS)
   })
   expect(run.session.busy).toBe(false)
   expect(run.last("result")).toMatchObject({ isError: false })
 
-  // A child that never ends holds its turn as long as a quiet call may.
   atWork = true
   run.session.send("Ask another")
   await until(() => run.agent().sent("session/prompt").length === 3)
@@ -1259,7 +1231,6 @@ test("stops a turn the agent started itself, and the agent's note on the stop op
     run.agent().update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Writing a story." } })
     await flush()
     await run.session.interrupt()
-    // Antigravity's answer to a cancel in its reply, as it sends it.
     run.agent().update(USAGE)
     run.agent().update(text("\n⚠ The stream was interrupted. Please continue the task you were working on.\n"))
     await flush()
@@ -1277,14 +1248,11 @@ test("stops a turn the agent started itself, and the agent's note on the stop op
 
 const MINUTE_MS = 60_000
 const SILENCE_MS = 15 * MINUTE_MS
-/** A whole start of the agent takes many messages to land. */
 const land = async () => {
   for (let i = 0; i < 20; i++) await flush()
 }
-/** Checks that a prompt's log is read from where the prompt started, and says what it finds. */
 const silence = (replied: boolean): SilenceWatch => ({ limitMs: SILENCE_MS, watchReply: () => () => replied })
 
-/** Runs `body` on fake timers, on a session whose prompt has written some text and then nothing more. */
 async function silentPrompt(replied: boolean, body: (run: ReturnType<typeof start>, wait: (ms: number) => Promise<void>) => Promise<void>, check?: PromptCheck) {
   await fakeTime(async () => {
     const run = start({}, {}, check, BACKGROUND, silence(replied))
@@ -1363,7 +1331,6 @@ test("a prompt whose request waits for the user is not silent, and the wait star
   await silentPrompt(false, async (run, wait) => {
     void run.agent().request("session/request_permission", { sessionId: "s1", toolCall: { toolCallId: "p1", title: "Edit", kind: "edit" }, options: [{ optionId: "ok", name: "Allow", kind: "allow_once" }] })
     await land()
-    // The answer lands between two counts, so the wait must start from the answer itself.
     await wait(4 * SILENCE_MS + MINUTE_MS / 2)
     expect(run.session.busy).toBe(true)
     run.session.answerPermission(run.last("permission")!.requestId, "allow")
@@ -1385,7 +1352,6 @@ test("a call an earlier turn left open does not keep a silent prompt open", asyn
     await land()
     await wait(SILENCE_MS)
     expect(run.session.busy).toBe(false)
-    // Comet ended the process, so the call is gone with it.
     expect(run.items().findLast((item) => item.type === "tool" && item.id === "server")).toMatchObject({ result: unfinishedResult("failed") })
   })
 })
@@ -1393,7 +1359,6 @@ test("a call an earlier turn left open does not keep a silent prompt open", asyn
 test("time the Mac slept is not silence", async () => {
   await silentPrompt(false, async (run, wait) => {
     await wait(14.5 * MINUTE_MS)
-    // The clock went on while the timers stood still.
     setSystemTime(Date.now() + 60 * MINUTE_MS)
     await wait(MINUTE_MS / 2)
     expect(run.session.busy).toBe(true)
@@ -1426,7 +1391,6 @@ test("a request in a held turn holds it however long the user takes", async () =
   const run = await heldTurn()
   let allowed: Promise<unknown> = Promise.resolve()
   await fakeTime(async () => {
-    // The agent's reply sets the turn's wait on the fake clock, which the request must lift.
     run.agent().update(text("Editing."))
     await flush()
     allowed = run.agent().request("session/request_permission", { sessionId: "s1", toolCall: { toolCallId: "t2", title: "Edit", kind: "edit" }, options: [{ optionId: "ok", name: "Allow", kind: "allow_once" }] })
@@ -1507,7 +1471,6 @@ test("a prompt that answers as cancelled with no stop asked fails its turn with 
     expect(run.last("error")?.message).toBe("The fake agent exited with code 1.\n\nshutting down")
     expect(run.last("result")).toBeUndefined()
     expect(run.items().findLast((item) => item.type === "tool" && item.id === "t1")).toMatchObject({ result: unfinishedResult("failed") })
-    // The wait for the exit ends with the turn.
     jest.advanceTimersByTime(CANCEL_EXIT_GRACE_MS)
     expect(run.last("result")).toBeUndefined()
   })
@@ -1527,7 +1490,6 @@ test("does not check a held turn the user stopped", async () => {
   expect(run.last("result")).toMatchObject({ stopped: true })
 })
 
-/** The user's messages as the thread shows them now, by text: whether each was steered and still waits. */
 function userMessages(items: readonly ThreadItem[]) {
   const latest = new Map<string, ThreadItem>()
   for (const item of items) if (item.type === "user") latest.set(item.id, item)
@@ -1548,14 +1510,12 @@ test("steers a message into a running prompt: the first prompt's answer does not
     { text: "Fix the build", steered: false, waiting: false },
     { text: "Also add a test", steered: true, waiting: true },
   ])
-  // The agent answers the first prompt and goes on under the steer's.
   run.agent().endTurn("end_turn", 0)
   run.agent().update(text(" at it."))
   run.agent().update(USAGE)
   await flush()
   expect(run.session.busy).toBe(true)
   expect(userMessages(run.items())[1]?.waiting).toBe(true)
-  // The reply after the model call that ran is the steer's.
   run.agent().update(text("Added one."))
   await until(() => !userMessages(run.items())[1]?.waiting)
   run.agent().endTurn()
@@ -1573,13 +1533,11 @@ test("a steer sent while a reply runs a tool call moves below that reply once it
   await until(() => run.items().some((item) => item.type === "text"))
   run.session.steer!("Also add a test")
   await until(() => run.agent().sent("session/prompt").length === 2)
-  // The reply under way goes on with a call, then ends.
   run.agent().update(command("t1", "in_progress"))
   run.agent().update(command("t1-update", "completed"))
   run.agent().update(USAGE)
   await flush()
   const order = () => [...new Map(run.items().map((item) => [item.id, item])).values()]
-  // The app keeps an item where it first came, so the steer moves by leaving and coming back.
   const shown: string[] = []
   for (const event of run.events) {
     if (event.kind === "items.remove") for (const id of event.ids) shown.splice(shown.indexOf(id), 1)
@@ -1601,7 +1559,6 @@ test("steers into a turn held by a background command: the command keeps running
     run.session.steer!("How is it going?")
     await flush()
     expect(run.agent().sent("session/prompt")).toHaveLength(2)
-    // No reply was under way, so the next one is the steer's.
     run.agent().update(text("Still sleeping."))
     run.agent().update(USAGE)
     await flush()
@@ -1684,7 +1641,6 @@ test("goes on once after an error that may pass: shows it, sends the flavor's pr
   expect(run.last("result")).toMatchObject({ isError: false })
   expect((await run.threads.history("/repo", "s1")).map((item) => item.type)).toEqual(["user", "notice", "text", "result"])
 
-  // Once in a turn: the same error again fails it.
   failures = 2
   run.session.send("Again")
   await until(() => run.agent().sent("session/prompt").length === 3)
@@ -1707,7 +1663,6 @@ test("tracks /compact with live running state, settles on CHECKPOINT, and re-arm
   run.agent().endTurn()
   await until(() => !run.session.busy)
 
-  // /compact immediately shows a running compaction item when the agent advertised compact.
   run.session.send("/compact keep the plan")
   await until(() => run.agent().sent("session/prompt").length === 2)
   expect(run.last("compaction")).toMatchObject({ status: "running", preTokens: 150_000 })
@@ -1718,7 +1673,6 @@ test("tracks /compact with live running state, settles on CHECKPOINT, and re-arm
   expect(run.last("compaction")).toEqual({ type: "compaction", id: compactId, status: "done", preTokens: 150_000 })
   expect(run.events).toContainEqual({ kind: "context", reading: null })
 
-  // Because instructionsMeta was not used, the next non-slash message re-carries tool instructions after compaction.
   outcome = { compacted: false, readable: true }
   run.session.send("Continue")
   await until(() => run.agent().sent("session/prompt").length === 3)
@@ -1736,7 +1690,6 @@ test("removes speculative /compact item if log confirms no checkpoint, and falls
   run.agent().endTurn()
   await until(() => !run.session.busy)
 
-  // Readable log says no CHECKPOINT was written: remove the speculative running compaction.
   run.session.send("/compact")
   await until(() => run.agent().sent("session/prompt").length === 2)
   const droppedId = run.last("compaction")!.id
@@ -1745,7 +1698,6 @@ test("removes speculative /compact item if log confirms no checkpoint, and falls
   await until(() => !run.session.busy)
   expect(run.events).toContainEqual({ kind: "items.remove", ids: [droppedId] })
 
-  // Unreadable log + silent /compact completion falls back to done.
   outcome = { compacted: false, readable: false }
   run.session.send("/compact")
   await until(() => run.agent().sent("session/prompt").length === 3)
@@ -1764,7 +1716,6 @@ test("replaces speculative /compact item when ACP compaction_update arrives, and
   run.agent().endTurn()
   await until(() => !run.session.busy)
 
-  // ACP compaction_update removes the speculative item so only one compaction item stays in the thread.
   run.session.send("/compact")
   await until(() => run.agent().sent("session/prompt").length === 2)
   const speculativeId = run.last("compaction")!.id
@@ -1779,7 +1730,6 @@ test("replaces speculative /compact item when ACP compaction_update arrives, and
     { type: "compaction", id: "compaction:acp-1", status: "done" },
   ])
 
-  // Auto-compaction during a normal turn is emitted when CHECKPOINT lands in the log.
   run.session.send("Keep going")
   await until(() => run.agent().sent("session/prompt").length === 3)
   run.agent().update(text("Done after auto-compaction."))
@@ -1797,7 +1747,6 @@ test("settles /compact and ACP compaction items on stop and failure", async () =
   run.agent().endTurn()
   await until(() => !run.session.busy)
 
-  // Stopping a /compact turn marks its compaction as stopped.
   run.session.send("/compact")
   await until(() => run.agent().sent("session/prompt").length === 2)
   const stoppedId = run.last("compaction")!.id
@@ -1806,7 +1755,6 @@ test("settles /compact and ACP compaction items on stop and failure", async () =
   await until(() => !run.session.busy)
   expect(run.last("compaction")).toEqual({ type: "compaction", id: stoppedId, status: "stopped" })
 
-  // Failing a /compact turn marks its compaction as failed alongside the error.
   run.session.send("/compact")
   await until(() => run.agent().sent("session/prompt").length === 3)
   const failedId = run.last("compaction")!.id
@@ -1872,13 +1820,11 @@ test("conclude settles open tools on unfinished stop reasons and settles unstart
   run.agent().update({ sessionUpdate: "tool_call", toolCallId: "t-pending", title: "Pending tool", kind: "read", status: "pending" })
   run.agent().update({ sessionUpdate: "tool_call", toolCallId: "t-prog", title: "Running cmd", kind: "execute", status: "in_progress", rawInput: { command: "echo hi" } })
   await until(() => run.items().filter((i) => i.type === "tool").length === 2)
-  // On normal completion without error/unfinished stop reason, pending settles as failed while in_progress stays open.
   run.agent().endTurn("end_turn")
   await until(() => !run.session.busy)
   expect(run.items().findLast((i) => i.id === "t-pending")).toMatchObject({ type: "tool", result: { isError: true } })
   expect(run.items().findLast((i) => i.id === "t-prog")).not.toHaveProperty("result")
 
-  // On max_tokens (unfinished stop reason), open in-progress tools fail cleanly.
   run.session.send("More")
   await until(() => run.agent().sent("session/prompt").length === 2)
   run.agent().endTurn("max_tokens")
@@ -1931,28 +1877,23 @@ test("notifies on unsupported permissionMode fallback, syncs settings across cur
   expect(modes).toEqual(["default"])
   expect(run.items().some((item) => item.type === "notice" && item.warning)).toBe(true)
 
-  // Mode is already synced to default, so configure with default does not emit another fallback notice.
   const noticesBefore = run.items().filter((item) => item.type === "notice").length
   await run.session.configure({ agent: "antigravity", model: "default", permissionMode: "default" })
   expect(run.items().filter((item) => item.type === "notice")).toHaveLength(noticesBefore)
-  // Resetting to model: "default" and effort: undefined restores the session's initial default model and effort.
   expect(run.agent().sent("session/set_config_option").slice(-2)).toEqual([
     { sessionId: "s1", configId: "model", value: "gemini-pro" },
     { sessionId: "s1", configId: "thinking", value: "high" },
   ])
 
-  // current_mode_update updates internal settings so a subsequent turn after crash keeps the updated mode without reverting.
   run.agent().update({ sessionUpdate: "current_mode_update", currentModeId: "never-ask" })
   await until(() => modes.includes("bypassPermissions"))
   run.agent().die("crash")
   await until(() => !run.session.busy)
   run.agents.push(fakeAcpAgent({ "session/new": () => ({ sessionId: "s1", configOptions: FAKE_OPTIONS, modes: { currentModeId: "default" } }) }))
-  // Verify reconnecting applies synced permissionMode ("bypassPermissions" -> "never-ask"), not old "default".
   run.session.send("Reconnect")
   await until(() => run.agent().sent("session/prompt").length === 1)
   expect(run.agent().sent("session/set_mode")).toEqual([{ sessionId: "s1", modeId: "never-ask" }])
 
-  // configure() called while start() is still awaiting applies newer settings before the first prompt.
   let releaseNew!: (res: unknown) => void
   const racing = start(
     { settings: { ...SETTINGS, model: "default", effort: undefined, permissionMode: "default" } },

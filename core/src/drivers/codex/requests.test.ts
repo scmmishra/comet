@@ -6,7 +6,6 @@ const ELICITATION = "mcpServer/elicitation/request"
 const TOOLS: McpEndpoint = { name: "comet", url: "http://127.0.0.1:9/mcp", authorization: "Bearer t", timeoutMs: 60_000, autoApprovedTools: ["list_agents"], instructions: "" }
 const FORM = { type: "object", properties: { approve: { type: "boolean" } } }
 
-/** The request the user is asked to approve. Fails when Comet answered it itself. */
 const approval = (request: ReturnType<typeof readRequest>) => {
   if (!request || !("item" in request) || !asksApproval(request as CodexRequest)) throw new Error("expected a permission request")
   return request as Extract<CodexRequest, { item: { type: "permission" } }>

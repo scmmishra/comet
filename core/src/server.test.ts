@@ -8,7 +8,6 @@ import { Layouts } from "./plugins/layouts"
 import { startCore, type CoreServer } from "./server"
 import { gitRepo, tempFolder, until } from "./test-support"
 
-// Each test starts on an empty ~/.comet of its own, so no test sees tabs another saved.
 beforeEach(() => (process.env.COMET_HOME = mkdtempSync(join(tmpdir(), "comet-home-"))))
 
 let core: CoreServer | undefined
@@ -17,7 +16,6 @@ afterEach(() => {
   rmSync(process.env.COMET_HOME!, { recursive: true, force: true })
 })
 
-/** A client of a fresh core. `next(type)` waits for the next message of that type. `messages` holds those not yet taken. */
 async function connect() {
   core = startCore({ token: "secret" })
   const ws = new WebSocket(`ws://127.0.0.1:${core.port}/?token=secret`)
@@ -78,7 +76,6 @@ test("takes a message over 16 MiB, and gives it back when it cannot go out", asy
 
 test("keeps every message for a client that does not read", async () => {
   core = startCore({ token: "secret" })
-  // A raw socket, as a WebSocket client always reads.
   const socket = createConnection(core.port, "127.0.0.1")
   const received: Buffer[] = []
   const bytes = () => received.reduce((sum, chunk) => sum + chunk.length, 0)
@@ -86,7 +83,6 @@ test("keeps every message for a client that does not read", async () => {
   await new Promise((resolve) => socket.once("data", resolve))
   socket.on("data", (chunk: Buffer) => void received.push(chunk))
   socket.pause()
-  // Every client is sent the settings after a change, here with a value of 6 MiB.
   const font = "f".repeat(6 * 1024 * 1024)
   const other = new WebSocket(`ws://127.0.0.1:${core.port}/?token=secret`)
   await new Promise((resolve) => (other.onopen = resolve))
@@ -122,7 +118,6 @@ test("sends the saved tabs back when it refuses a save, so the app's next save i
   await client.next("error")
   client.send({ type: "tabs.save", tabs: [tab(project), { ...tab(project), id: "t2" }], active: "t2" })
   client.send({ type: "thread.rename", tabId: "t2", title: "New" })
-  // The window knows the new tab, so it only misses a thread.
   expect(await client.next("error")).toMatchObject({ message: "The thread has not started yet." })
   client.close()
 })
@@ -199,7 +194,6 @@ test("serves a project's icon and refuses a path outside it", async () => {
   expect(found.headers.get("content-type")).toBe("image/svg+xml")
   expect((await fetch(url("../etc/hosts"))).status).toBe(404)
   expect((await fetch(url("logo.svg", "wrong"))).status).toBe(403)
-  // A relative folder would be read from wherever the core runs.
   expect((await fetch(`http://127.0.0.1:${core.port}/project-icon?token=secret&dir=${encodeURIComponent(relative(process.cwd(), project))}&path=logo.svg`)).status).toBe(404)
 })
 
@@ -219,7 +213,6 @@ test("answers what the app asks about a project and its files", async () => {
   }
   client.send({ type: "commands.save", project, name: "Worker", processes: [{ name: "", command: "true" }], replacing: [] })
   await client.next("project")
-  // A command already saved is not offered again.
   expect(await ask("commandSources")).toEqual([{ name: "Procfile", commands: [{ name: "web", command: "echo hi" }] }])
   expect(await ask("space")).toMatchObject({ branch: "main" })
   expect((await ask("worktrees")).map((worktree) => worktree.branch)).toEqual(["main"])
@@ -237,7 +230,6 @@ test("answers what the app asks about a project and its files", async () => {
   expect((await client.next("error")).message).toContain("can only open a file that exists")
   client.send({ type: "setups.get", project, reqId: "req-setups-1" })
   expect(await client.next("setups")).toMatchObject({ reqId: "req-setups-1" })
-  // Cancelling an in-flight correlated request suppresses its response.
   const search = await import("./engine/project/project-files")
   const spy = (await import("bun:test")).spyOn(search, "searchFiles").mockImplementation(async () => {
     await Bun.sleep(40)
@@ -273,7 +265,6 @@ test("aborts the read of a correlated request the client cancels, and sends noth
     await until(() => seen !== undefined)
     client.send({ type: "cancel", reqId: "req-cancel" })
     await until(() => seen!.aborted)
-    // The core answers in order, so a reply to the cancelled search would arrive before this one.
     client.send({ type: "file.find", project, path: "app.ts", reqId: "req-after-cancel" })
     expect(await client.next("file.found")).toMatchObject({ reqId: "req-after-cancel" })
     expect(client.messages.filter((message) => "reqId" in message && message.reqId === "req-cancel")).toEqual([])
@@ -310,7 +301,6 @@ test("removing a worktree stops the commands that run in it, and no others", asy
   const home = process.env.HOME
   process.env.HOME = tempFolder("user")
   try {
-    // Git records worktree main checkouts by real path, so resolve /tmp or /var links here too.
     const [repo, pids] = [realpathSync(tempFolder("repo")), realpathSync(tempFolder("pids"))]
     const git = (...args: string[]) => expect(Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo }).exitCode).toBe(0)
     git("init", "-q")

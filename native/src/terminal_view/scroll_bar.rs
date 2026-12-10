@@ -1,32 +1,22 @@
-//! The scroll bar over a terminal's right edge. rune-kit's bar belongs to a viewport that Rune scrolls, and a terminal
-//! scrolls by lines in its engine, so this draws the thumb of `ScrollBarStyle::scroll_view` by itself.
-
 use super::PAD;
 use crate::shell::Comet;
 use crate::terminal::{History, Screen};
 use rune::{Drag, El, Phase, Tx, el};
 use rune_kit::Kit;
 
-/// The thumb: its width, its shortest length and how far it stays from the ends.
 const WIDTH: f32 = 4.0;
 const SHORTEST: f32 = 32.0;
 const INSET: f32 = 8.0;
-/// How long it shows after the user scrolled, in seconds.
 const HOLD: f64 = 0.8;
 
-/// What makes a bar show, each with its terminal. While nothing does, a terminal has no thumb.
 #[derive(Default)]
 pub struct ScrollBar {
-    /// The pointer is over the strip it runs in.
     pub over: Option<String>,
-    /// It is dragged, from how far back.
     held: Option<(String, usize)>,
-    /// The user scrolled, and until when that shows it.
     scrolled: Option<(String, Option<f64>)>,
 }
 
 impl ScrollBar {
-    /// The user scrolled a terminal.
     pub fn scrolled(&mut self, id: &str) {
         self.scrolled = Some((id.to_owned(), None));
     }
@@ -36,7 +26,6 @@ impl ScrollBar {
         of(self.over.as_ref()) || of(self.held.as_ref().map(|h| &h.0)) || of(self.scrolled.as_ref().map(|s| &s.0))
     }
 
-    /// Hides it a while after the user scrolled. True when that changed what shows.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
         let Some((_, until)) = &mut self.scrolled else { return false };
         let now = tx.clock();
@@ -56,7 +45,6 @@ impl ScrollBar {
     }
 }
 
-/// Where the thumb is: its top, its length, and how far it can move.
 #[derive(Debug, PartialEq)]
 struct Thumb {
     top: f32,
@@ -74,7 +62,6 @@ impl Thumb {
 }
 
 impl Comet {
-    /// Scrolls a terminal as the user asks, by `lines`, up when positive.
     pub(super) fn scroll_terminal(&mut self, id: &str, lines: i32) {
         if let Some(screen) = self.terminals.screens.get_mut(id) {
             screen.scroll(lines);
@@ -82,7 +69,6 @@ impl Comet {
         }
     }
 
-    /// The thumb follows the pointer, from where the press took it.
     fn drag_thumb(&mut self, id: &str, d: &Drag, travel: f32) {
         let Some(history) = self.terminals.screens.get(id).map(Screen::history) else { return };
         match (d.phase, &self.terminals.scroll_bar.held) {
@@ -97,7 +83,6 @@ impl Comet {
     }
 }
 
-/// The strip beside the last column, with the thumb while it shows. A terminal without a history has none.
 pub fn scroll_bar(s: &Comet, id: &str, screen: &Screen, k: &Kit) -> Option<El> {
     let history = screen.history();
     if history.lines == 0 {
@@ -113,7 +98,6 @@ pub fn scroll_bar(s: &Comet, id: &str, screen: &Screen, k: &Kit) -> Option<El> {
     }
     let Thumb { top, length, travel } = Thumb::of(history, screen.size.rows, height);
     let held = s.terminals.scroll_bar.held.is_some();
-    // A step stronger than the kit's, which is hard to see on the panel.
     let pill = el().absolute((PAD - WIDTH) / 2.0, 0.0).size(WIDTH, length).radius(WIDTH / 2.0).fill(if held { k.c.text_faint } else { k.c.border_strong }).hover(k.c.text_faint);
     let drag_id = id.to_owned();
     let thumb = el()

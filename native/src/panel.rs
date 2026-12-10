@@ -1,5 +1,3 @@
-//! The view pane beside the thread: its tabs, Review on the
-//! tab's changes, and files open in it.
 
 use crate::format;
 use crate::protocol::{ClientMessage, FileChange, FileTabInfo, FileView, TabInfo};
@@ -14,29 +12,22 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 mod comments;
 
-/// Review's scopes, in OpenCode's words, and what each says when nothing changed.
 const SCOPES: [(&str, &str, &str); 4] = [
     ("thread", "Thread changes", "This thread has not changed any files."),
     ("git", "Git changes", "There are no uncommitted changes."),
     ("branch", "Branch changes", "This branch has no changes."),
     ("turn", "Last turn changes", "The last turn did not change any files."),
 ];
-/// Above this many files, the diffs start folded, so a large change opens as a list.
 const OPEN_FILE_LIMIT: usize = 8;
-/// The panel's header, `h-[46px]`.
 const HEADER_HEIGHT: f32 = 46.0;
-/// What names Review among the pane's tabs, which are named by their ids.
 const REVIEW_TAB: &str = "review";
-/// A line of code in the file view, `--diffs-line-height`.
 const LINE_HEIGHT: f32 = 20.0;
-/// Extensions of the files the panel draws as Markdown, lowercase.
 const MARKDOWN_EXTENSIONS: [&str; 2] = ["md", "markdown"];
 
 fn scope_words(scope: &str) -> (&'static str, &'static str) {
     SCOPES.iter().find(|s| s.0 == scope).map_or((SCOPES[0].1, SCOPES[0].2), |s| (s.1, s.2))
 }
 
-/// A tab's Review: the scope it shows and that scope's changes, drawn by rune-kit's diff view.
 pub struct Review {
     scope: String,
     rev: Option<String>,
@@ -44,17 +35,12 @@ pub struct Review {
     diff: DiffState,
 }
 
-/// A file the panel shows: what the core read, its lines' byte ranges, and its highlights in order,
-/// worked out once when it arrives so each line on screen only looks its own up. An image holds its
-/// picture from the first time it draws, and the picture frees when the file leaves the panel.
 struct ShownFile {
     file: FileView,
     lines: Vec<std::ops::Range<usize>>,
     highlights: std::rc::Rc<[rune_kit::syntax::Highlight]>,
     picture: std::cell::OnceCell<rune::Image>,
-    /// The picture from before the file was read again, which draws until the new one has decoded.
     before: Option<rune::Image>,
-    /// When an image was last changed, which its content does not say.
     modified: Option<std::time::SystemTime>,
 }
 
@@ -74,13 +60,11 @@ impl ShownFile {
             lines.push(start..end);
             start += line.len();
         }
-        // The extension names the language, as a fence's info word would.
         let lang = path.rsplit_once('.').map(|(_, ext)| ext);
         let highlights = rune_kit::syntax::highlight(lang, text);
         ShownFile { file, lines, highlights, picture: std::cell::OnceCell::new(), before: None, modified }
     }
 
-    /// The picture to draw, from the first time the file draws. None before the images are set up.
     fn picture(&self, images: &crate::images::Images) -> Option<&rune::Image> {
         if self.picture.get().is_none() {
             let _ = self.picture.set(images.picture(std::path::Path::new(&self.file.path))?);
@@ -89,10 +73,8 @@ impl ShownFile {
         Some(if picture.is_ready() { picture } else { self.before.as_ref().unwrap_or(picture) })
     }
 
-    /// The spans that colour line `i`, measured from its start.
     fn line_spans(&self, i: usize, theme: &rune_kit::syntax::SyntaxTheme) -> Vec<rune::Span> {
         let line = &self.lines[i];
-        // The highlights are in order and do not overlap, so the line's start from a binary search.
         let first = self.highlights.partition_point(|(r, _)| r.end <= line.start);
         let clipped: Vec<rune_kit::syntax::Highlight> = self.highlights[first..]
             .iter()
@@ -103,7 +85,6 @@ impl ShownFile {
     }
 }
 
-/// A file link pressed in a tab's thread: the path as the reply wrote it, and the line it points at.
 struct Finding {
     tab: String,
     project: String,
@@ -112,16 +93,13 @@ struct Finding {
     req_id: String,
 }
 
-/// A file of Review that an agent asked to see, while Review reads the changes it is in.
 struct Revealing {
     tab: String,
     scope: String,
     path: String,
-    /// Whether Review has read those changes, so the file can be scrolled to.
     read: bool,
 }
 
-/// What a pane shows, and the tab and folder it was read for. Anything else needs another read.
 #[derive(Clone, Debug, PartialEq)]
 struct Shown {
     tab: String,
@@ -131,48 +109,30 @@ struct Shown {
 
 #[derive(Clone, Debug, PartialEq)]
 enum View {
-    /// Review, over a scope of the changes of the thread on this session.
     Review { scope: String, thread: Option<String> },
-    /// A file tab, by its id.
     File(String),
-    /// A terminal or a plugin's panel, which the panel does not read.
     Other,
 }
 
-/// What the panel has read and how it draws.
 #[derive(Default)]
 pub struct Panel {
     reviews: HashMap<String, Review>,
-    /// What the pane in front shows, as last read. None while it is closed.
     shown: Option<Shown>,
-    /// Whether that may have changed since, so it is read again and draws as it was until then.
     stale: bool,
-    /// Files read for the panel, by project and path.
     files: HashMap<(String, String), ShownFile>,
-    /// The file link last pressed, while the core finds the file it names.
     finding: Option<Finding>,
-    /// The file of Review an agent opened last, until Review scrolls to it.
     revealing: Option<Revealing>,
-    /// Whether a Markdown file tab shows its source, once someone chose, by file tab id.
     markdown_source: HashMap<String, bool>,
-    /// The zoom and pan of the image in front. It starts fitted each time a file comes to the front.
     stage: rune_kit::StageZoom,
-    /// The size of the area the image in front draws in, which the stage fits the image to.
     stage_size: [f32; 2],
-    /// How diffs draw, in every tab.
     split: bool,
     scope_open: bool,
-    /// The tab the pane's strip last scrolled to: the session's tab, then the pane's own. None while the pane is closed.
     followed: Option<(String, String)>,
-    /// Latest in-flight `review.get` request id by tab, so stale replies are ignored.
     review_reqs: HashMap<String, String>,
-    /// Latest in-flight `file.read` request id by `(project, path)`, so stale replies are ignored.
     file_reqs: HashMap<(String, String), String>,
-    /// The comments on lines of each tab's Review.
     comments: comments::Comments,
 }
 
-/// Keeps the pane's tab in front in sight: one opened or chosen past the strip's edge scrolls in.
 pub fn follow_active(s: &mut Comet, tx: &mut Tx) {
     let open = s.workspace.active_tab().filter(|tab| tab.panel_open == Some(true));
     let front = open.map(|tab| (tab.id.clone(), tab.panel_active.clone().unwrap_or_else(|| REVIEW_TAB.to_owned())));
@@ -185,7 +145,6 @@ pub fn follow_active(s: &mut Comet, tx: &mut Tx) {
 }
 
 impl Comet {
-    /// The scope Review shows in `tab`: its own choice, else the thread's changes.
     fn scope(tab: &TabInfo) -> &str {
         tab.review_scope.as_deref().unwrap_or("thread")
     }
@@ -203,7 +162,6 @@ impl Comet {
 
     pub fn take_review(&mut self, tab: String, scope: String, rev: Option<String>, unchanged: bool, files: Vec<FileChange>) {
         let Some(info) = self.workspace.tab(&tab) else { return };
-        // An answer for a scope the tab has since left is stale.
         if Comet::scope(info) != scope {
             return;
         }
@@ -247,13 +205,11 @@ impl Comet {
     }
 
     pub fn take_file(&mut self, project: String, path: String, file: FileView) -> bool {
-        // It may have closed since it was asked for.
         if !self.workspace.tabs.iter().any(|t| t.project == project && t.files.iter().any(|f| f.path == path)) {
             return false;
         }
         let modified = if file.image { std::fs::metadata(&file.path).and_then(|m| m.modified()).ok() } else { None };
         let key = (project, path);
-        // Check equality before running full-file syntax highlighting in `ShownFile::new_with_modified`.
         if let Some(old) = self.panel.files.get(&key)
             && old.file == file
             && old.modified == modified
@@ -268,12 +224,10 @@ impl Comet {
         true
     }
 
-    /// What the pane of `tab` shows may have changed on disk, such as after a turn ended, so the pane reads it again.
     pub fn pane_stale(&mut self, tab: &str) {
         self.panel.stale |= self.panel.shown.as_ref().is_some_and(|shown| shown.tab == tab);
     }
 
-    /// Asks the core for what the active tab's panel shows, when it changed: Review's changes, or the file in front.
     pub fn sync_panel(&mut self) {
         self.load_layout();
         let Some(tab) = self.workspace.active_tab().cloned() else { return };
@@ -321,14 +275,12 @@ impl Comet {
         self.panel.reviews.contains_key(tab)
     }
 
-    /// Opens or closes the active tab's view pane, as ⌘\\ does.
     pub fn toggle_panel(&mut self) {
         let Some(tab) = self.workspace.active_tab() else { return };
         let (id, open) = (tab.id.clone(), tab.panel_open != Some(true));
         self.edit(|w| w.set_panel_open(&id, open));
     }
 
-    /// Opens the tab's pane on Review, comparing with `scope`, as the user asks. Settings close, so the pane shows.
     pub fn open_review(&mut self, tab: &str, scope: &str) {
         self.edit(|w| {
             w.settings_page = None;
@@ -336,17 +288,12 @@ impl Comet {
         });
     }
 
-    /// Opens the tab's pane on Review, as its agent asked, and scrolls to the file `path` names once
-    /// Review has read the changes again. The agent may have changed files since Review last read them.
-    /// Settings stay open: the agent's tab may not be the one in front.
     pub fn show_review(&mut self, tab: &str, scope: &str, path: Option<String>) {
         self.panel.revealing = path.map(|path| Revealing { tab: tab.to_owned(), scope: scope.to_owned(), path, read: false });
         self.pane_stale(tab);
         self.edit_unasked(tab, |w| review_in_pane(w, tab, scope));
     }
 
-    /// Scrolls Review to the file an agent opened, once Review has read it, unfolding it if Review folded
-    /// it. A file not in Review stays unshown.
     pub fn reveal_review_file(&mut self, tx: &mut Tx) {
         let Some(revealing) = self.panel.revealing.take_if(|r| r.read) else { return };
         let Some(review) = self.panel.reviews.get_mut(&revealing.tab) else { return };
@@ -356,26 +303,21 @@ impl Comet {
         }
     }
 
-    /// Shows a file Comet knows is there, such as a changed file, in the tab's panel, as the user asks.
     pub fn open_file(&mut self, tab: &str, path: &str, line: Option<u32>) {
         let Some(path) = self.absolute(tab, path) else { return };
         self.edit(|w| w.open_file_tab(tab, &path, line));
     }
 
-    /// Shows a file in the tab's panel, as its agent asked.
     pub fn show_file(&mut self, tab: &str, path: &str, line: Option<u32>) {
         let Some(path) = self.absolute(tab, path) else { return };
         self.edit_unasked(tab, |w| w.open_file_tab(tab, &path, line));
     }
 
-    /// A path in a tab, in full. A relative path is in the tab's project.
     pub fn absolute(&self, tab: &str, path: &str) -> Option<String> {
         let project = &self.workspace.tab(tab)?.project;
         Some(if path.starts_with('/') { path.to_owned() } else { format!("{}/{}", project.trim_end_matches('/'), path.trim_start_matches("./")) })
     }
 
-    /// Shows the file a reply names in the tab's panel, once the core finds it. A reply may shorten the
-    /// path, so the core looks it up. Only the link pressed last opens.
     pub fn open_named_file(&mut self, tab: &str, path: &str, line: Option<u32>) {
         let Some(project) = self.workspace.tab(tab).map(|t| t.project.clone()) else { return };
         if let Some(prev) = self.panel.finding.take() {
@@ -395,11 +337,9 @@ impl Comet {
         self.file_found(project, path, file);
     }
 
-    /// The core found the file a link named. It opens if that link was the last pressed.
     pub fn file_found(&mut self, project: &str, path: &str, file: &str) {
         let pressed = self.panel.finding.as_ref().is_some_and(|f| f.project == project && f.path == path);
         let Some(finding) = self.panel.finding.take_if(|_| pressed) else { return };
-        // A press reads the file again, so a file made since its tab said it was missing shows.
         self.panel.stale = true;
         self.open_file(&finding.tab, file, finding.line);
     }
@@ -414,8 +354,6 @@ impl Comet {
         matched | (self.panel.file_reqs.len() != before_files)
     }
 
-    /// Shows a tab of the pane, as the user asks, at once, with no fade of its parts, as a tab bar switches. A
-    /// terminal takes the keyboard.
     fn show_panel_tab(&mut self, tab: &str, panel: Option<String>, tx: &mut Tx) {
         let terminal = panel.clone().filter(|id| self.workspace.tab(tab).is_some_and(|t| t.terminals.iter().any(|x| x.id == *id)));
         self.edit(|w| w.show_panel_tab(tab, panel));
@@ -435,7 +373,6 @@ impl Comet {
     }
 }
 
-/// Brings Review to the front of the tab's pane, comparing with `scope`, and opens the pane.
 fn review_in_pane(w: &mut Workspace, tab: &str, scope: &str) {
     w.change_tab(tab, |t| {
         t.panel_open = Some(true);
@@ -459,36 +396,30 @@ impl Panel {
         self.reviews.get_mut(tab).map(|r| &mut r.diff)
     }
 
-    /// How many files the panel holds.
     #[cfg(test)]
     pub fn files_held(&self) -> usize {
         self.files.len()
     }
 
-    /// Frees the files no tab has open.
     pub fn keep(&mut self, tabs: &[TabInfo]) {
         self.files.retain(|(project, path), _| tabs.iter().any(|t| t.project == *project && t.files.iter().any(|f| f.path == *path)));
         self.markdown_source.retain(|id, _| tabs.iter().any(|t| t.files.iter().any(|f| f.id == *id)));
     }
 
-    /// How diffs draw, in Review and in plugin views alike.
     pub fn diff_mode(&self) -> DiffMode {
         if self.split { DiffMode::Split } else { DiffMode::Unified }
     }
 
-    /// The state a diff view draws `diffs` from. Past OPEN_FILE_LIMIT files, every file starts folded.
     pub fn diff_state(&self, diffs: Vec<FileDiff>) -> DiffState {
         let folded = starts_folded(&diffs);
         DiffState::with_options(diffs, self.diff_mode(), folded)
     }
 }
 
-/// Whether the files of a diff start folded.
 fn starts_folded(diffs: &[FileDiff]) -> bool {
     diffs.len() > OPEN_FILE_LIMIT
 }
 
-/// The toggle in the top corner, which opens and closes the pane. Its glyph's right side is tinted while closed and filled while open.
 pub fn toggle(open: bool, k: &Kit) -> El {
     let button = IconButton::new(if open { &crate::icons::PANEL_OPEN } else { &crate::icons::PANEL })
         .variant(IconButtonVariant::GhostMuted)
@@ -500,7 +431,6 @@ pub fn toggle(open: bool, k: &Kit) -> El {
         .expanded(open)
         .preserve_focus_on_press(true)
         .key("panel-toggle");
-    // The pane's header and the session's each draw one, so a press takes it from under the keyboard.
     crate::keyboard::returning(button)
 }
 
@@ -581,7 +511,6 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
         .role("tab")
         .on_press_tx(move |s: &mut Comet, tx| s.show_panel_tab(&show_tab, Some(show_id.clone()), tx))
     });
-    // Plugin panels sit at the front, in the order they opened.
     let plugin_tabs = plugin_panels.iter().map(|p| {
         let active = plugin_panel.is_some_and(|x| x.id == p.id);
         let (show_tab, show_id, close_tab, close_id) = (tab.id.clone(), p.id.clone(), tab.id.clone(), p.id.clone());
@@ -597,7 +526,6 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
             .role("tab")
             .on_press_tx(move |s: &mut Comet, tx| s.show_panel_tab(&show_tab, Some(show_id.clone()), tx))
     });
-    // The tabs scroll, so however many are open, the new button and the toggle stay in the pane.
     let tabs = row()
         .key("panel-tabs")
         .min_w(0.0)
@@ -619,10 +547,8 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
         .pl(8.0)
         .pr(10.0)
         .child(tabs)
-        // The tabs take the free width, so the new button sits at the end, beside the toggle.
         .child(row().grow(1.0))
         .child(crate::new_menu::button(s, tab, k, layer))
-        // The toggle sits in the pane's corner, 11 points past the new button.
         .child(toggle(true, k).ml(7.0));
     // Each tab of the pane is its own element, which swaps in at once: unkeyed, Rune would morph one tab's
     // parts into the next one's, and keyed with its default fade, it would crossfade them.
@@ -672,7 +598,6 @@ fn review_view(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
         usize::from(s.panel.split),
         |s: &mut Comet, i| s.set_split(i == 1),
     );
-    // Folds every file, or opens them all again once they are all folded.
     let fold_all = review.filter(|r| !r.files.is_empty()).map(|r| {
         let all_open = (0..r.diff.files().len()).all(|f| !r.diff.collapsed(f));
         let id = tab.id.clone();
@@ -713,7 +638,6 @@ fn review_view(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
     col().w_full().grow(1.0).min_h(0.0).child(controls).child(content)
 }
 
-/// A file's header in Review: the shared header, with a button to open the file.
 fn file_header(tab: String, dark: bool) -> impl Fn(&Comet, usize, bool) -> El + 'static {
     move |s: &Comet, f: usize, collapsed: bool| {
         let k = crate::theme::kit(dark);
@@ -736,9 +660,6 @@ fn file_header(tab: String, dark: bool) -> impl Fn(&Comet, usize, bool) -> El + 
     }
 }
 
-/// A file's header in a diff view: the chevron, the file's icon, its folder muted and its name, a quiet
-/// status, its line counts, then `trailing`, such as a button to open the file. The whole header runs
-/// `toggle`, which folds the file.
 pub fn diff_file_header(k: &Kit, file: &FileDiff, collapsed: bool, toggle: impl Fn(&mut Comet) + 'static, trailing: Option<El>) -> El {
     let path = file.path().to_owned();
     let (dir, name) = path.rsplit_once('/').map_or((None, path.as_str()), |(d, n)| (Some(d), n));
@@ -762,7 +683,6 @@ pub fn diff_file_header(k: &Kit, file: &FileDiff, collapsed: bool, toggle: impl 
         .label(format!("{} {path}", if collapsed { "Expand" } else { "Collapse" }))
         .on_press_tx(move |s: &mut Comet, tx| {
             toggle(s);
-            // At once, as Collapse all does.
             tx.instant();
         })
         .child(crate::icons::chevron(k, !collapsed))
@@ -788,20 +708,14 @@ fn is_markdown(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, ext)| MARKDOWN_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
-/// Whether a Markdown file tab shows its source. Until someone chooses, it shows its preview, or its
-/// source when it opened at a line, so the line shows marked.
 fn shows_source(s: &Comet, file: &FileTabInfo) -> bool {
     s.panel.markdown_source.get(&file.id).copied().unwrap_or(file.line.is_some())
 }
 
-/// A file open in the panel, after OpenCode: its path, a button to open it in the editor, then its lines.
-/// A Markdown file has a switch between its preview and its source.
-/// A missing file says so, with nothing to open.
 fn file_view(s: &Comet, tab: &TabInfo, file: &FileTabInfo, k: &Kit) -> El {
     let (path, line) = (file.path.as_str(), file.line);
     let (project, open_path) = (tab.project.clone(), path.to_owned());
     let shown = s.panel.files.get(&(tab.project.clone(), path.to_owned()));
-    // A missing file has nothing to open or preview.
     let missing = shown.is_some_and(|shown| shown.file.missing);
     let markdown = is_markdown(path) && !missing;
     let source = !markdown || shows_source(s, file);
@@ -846,14 +760,11 @@ fn file_view(s: &Comet, tab: &TabInfo, file: &FileTabInfo, k: &Kit) -> El {
     col().w_full().grow(1.0).min_h(0.0).child(head).child(body)
 }
 
-/// An image fitted to the panel, never grown past its pixels. A pinch or ⌘ and the wheel zoom it, and
-/// the wheel or a drag pans it.
 fn image_view(s: &Comet, path: &str, shown: &ShownFile, k: &Kit) -> El {
     let Some(picture) = shown.picture(&s.images) else { return centred(k, "Reading the file…") };
     if picture.error().is_some() {
         return centred(k, "This image could not be shown. Open it in the editor to see it.");
     }
-    // A decoding image draws nothing until its worker wakes the app.
     let stage = picture.size().map(|[w, h]| {
         let name = path.rsplit('/').next().unwrap_or(path).to_owned();
         let image = el().role("image").label(name).pixels(picture.pixels());
@@ -864,8 +775,6 @@ fn image_view(s: &Comet, path: &str, shown: &ShownFile, k: &Kit) -> El {
     col().w_full().grow(1.0).min_h(0.0).on_layout(|s: &mut Comet, r| s.panel.stage_size = [r[2], r[3]]).children(stage)
 }
 
-/// A Markdown file as a document, with working links and code blocks, as a reply draws them. It takes
-/// the file's text as written: a single newline joins lines, as Markdown means it to.
 fn preview(s: &Comet, tab: &TabInfo, path: &str, shown: &ShownFile, k: &Kit) -> El {
     let id = format!("preview-{}-{path}", tab.id);
     let copied = crate::reply::copied_for(s.copied.key(), &id);
@@ -875,25 +784,19 @@ fn preview(s: &Comet, tab: &TabInfo, path: &str, shown: &ShownFile, k: &Kit) -> 
     (text_str, crate::theme::look_key(k, s.account.color_theme(), text_size), copied).hash(&mut h);
     let document = memo(format!("{id}-md"), h.finish(), || {
         let document = rune_kit::Markdown::new(text_str).scroll_wide(true);
-        // A link's path starts from the file's own folder.
         let folder = path.rsplit_once('/').map(|(folder, _)| folder);
         crate::reply::interactive(document, &tab.id, &id, folder, copied, k).style(crate::theme::markdown(k, text_size)).selectable(true).build(k)
     });
     col().key(id).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(col().w_full().px(12.0).pb(16.0).child(document))
 }
 
-/// A file's text, one numbered line per row, with `line` marked, in Comet's code colours.
-/// Rows mount only while on screen.
 fn code(tab: &TabInfo, path: &str, shown: &ShownFile, line: Option<u32>, k: &Kit) -> El {
     let count = shown.lines.len();
-    // Pierre's gutter: 2ch in, the number at least 2ch wide, 1ch after it, and the code 1ch further in.
     const CH: f32 = 7.2;
     let width = 2.0 * CH + (count.max(1).to_string().len().max(2) as f32) * CH + CH;
     let key = (tab.project.clone(), path.to_owned());
     let dark = k.dark;
-    // The line a file opened at, Comet's `--color-accent-soft`.
     let mark = k.c.text_accent.alpha(0.14);
-    // Pierre's colours: code in its foreground, numbers in that mixed 65% with the panel.
     let ink = crate::theme::code_foreground(dark);
     let dim = ink.mix(k.c.bg_base, 0.35);
     let mono = crate::theme::mono(12.0);
@@ -984,7 +887,6 @@ mod tests {
         s.receive(message(review)).unwrap();
         assert!(s.panel.revealing.as_ref().is_some_and(|r| r.read), "Review scrolls to the file once it has read it");
 
-        // The agent may have changed files since, so Review reads a scope it already shows again.
         s.receive(message(serde_json::json!({ "type": "review.show", "tabId": "t", "scope": "git" }))).unwrap();
         assert!(asked(&mut s));
         assert!(s.panel.revealing.is_none(), "with no file named, nothing waits to be scrolled to");
@@ -996,10 +898,8 @@ mod tests {
         let shown = ShownFile::new("main.rs", FileView { path: "main.rs".into(), text: Some(text.into()), binary: false, image: false, truncated: false, missing: false });
         assert_eq!(shown.lines, vec![0..10, 11..17, 18..30]);
         let theme = crate::theme::code_colors(true);
-        // The comment covers the whole second line, from its own start.
         let comment = shown.line_spans(1, &theme);
         assert!(comment.iter().any(|s| s.start == 0 && s.end == 6));
-        // The third line's string sits where it does in that line, not in the file.
         let third = shown.line_spans(2, &theme);
         assert!(third.iter().all(|s| s.end <= 12), "spans stay inside the line: {third:?}");
         assert!(third.iter().any(|s| s.start == 8 && s.end == 11));
@@ -1015,7 +915,6 @@ mod tests {
         assert!(widths.iter().all(|w| *w > 0.0), "each scope's label draws: {widths:?}");
     }
 
-    /// The thread's changes to `paths`, each of `lines` new lines.
     fn changes(paths: &[&str], lines: usize) -> Event {
         let patch = |p: &str| format!("--- a/{p}\n+++ b/{p}\n@@ -1 +1,{} @@\n one\n{}", lines + 1, "+two\n".repeat(lines));
         let files: Vec<_> = paths.iter().map(|p| serde_json::json!({ "path": p, "status": "modified", "additions": lines, "deletions": 0, "patch": patch(p) })).collect();
@@ -1076,7 +975,6 @@ mod tests {
         assert_eq!(top(&rt).0, row, "and the place is kept over a read while another tab shows");
     }
 
-    /// What the core read of a file in the first tab's project.
     fn file_read(path: &str, file: serde_json::Value) -> Event {
         let mut view = serde_json::json!({ "path": path, "binary": false, "truncated": false });
         view.as_object_mut().unwrap().extend(file.as_object().unwrap().clone());
@@ -1228,7 +1126,6 @@ mod tests {
         rt.pointer_up(x - 20.0, y);
     }
 
-    /// Review's changes to tab `tab` in `scope`: each file by its path and the lines it adds and removes.
     fn review(tab: &str, scope: &str, files: &[(&str, usize, usize)]) -> Event {
         let files: Vec<_> = files
             .iter()
@@ -1240,13 +1137,11 @@ mod tests {
         crate::keyboard::tests::message(serde_json::json!({ "type": "review", "tabId": tab, "scope": scope, "files": files }))
     }
 
-    /// The files of the tab's Review that show their lines, not folded to their header.
     fn unfolded(rt: &rune::Runtime<Comet>, tab: &str) -> Vec<String> {
         let diff = &rt.state.panel.reviews[tab].diff;
         diff.files().iter().enumerate().filter(|&(i, _)| !diff.collapsed(i)).map(|(_, f)| f.path().to_owned()).collect()
     }
 
-    /// The element labelled `label`, as drawn last.
     fn labelled(rt: &rune::Runtime<Comet>, label: &str) -> Option<rune::ElementInfo> {
         rt.elements().into_iter().find(|e| e.label.as_deref() == Some(label))
     }
@@ -1259,7 +1154,6 @@ mod tests {
         rt.elements().iter().any(|e| e.key.as_deref() == Some(key))
     }
 
-    /// Presses the element labelled `label`.
     fn press_labelled(rt: &mut rune::Runtime<Comet>, label: &str) {
         let r = labelled(rt, label).unwrap_or_else(|| panic!("{label} shows")).rect;
         let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
@@ -1337,12 +1231,10 @@ mod tests {
         assert_eq!(unfolded(&rt, "t"), eight);
     }
 
-    /// An agent asks to show `path` in the Review of tab `tab`, over `scope`.
     fn review_show(tab: &str, scope: &str, path: &str) -> Event {
         crate::keyboard::tests::message(serde_json::json!({ "type": "review.show", "tabId": tab, "scope": scope, "path": path }))
     }
 
-    /// Nine changed files, past the limit at which Review folds them all.
     const NINE: [&str; 9] = ["0", "1", "2", "3", "4", "5", "6", "7", "8"];
 
     #[test]
@@ -1550,7 +1442,6 @@ mod tests {
         assert_eq!(asked.len(), 1);
         assert_eq!(asked[0]["rev"].as_str(), Some("base1:tree1"));
 
-        // An `unchanged: true` reply preserves the cached files and fulfills any pending `review.show`.
         get(&mut rt, review_show("t", "git", "a.rs"));
         get(&mut rt, message(serde_json::json!({
             "type": "review",

@@ -38,7 +38,6 @@ test("never runs in a bare repository found inside a project, whose config could
 test("reads its input from what Comet writes, and reads nothing when Comet writes nothing", async () => {
   const { dir } = gitRepo({ "a.ts": "one\n" })
   expect((await git(dir, ["hash-object", "--stdin"], { input: "one\n" })).trim()).toBe((await git(dir, ["rev-parse", "HEAD:a.ts"])).trim())
-  // The hash of an empty file.
   expect((await git(dir, ["hash-object", "--stdin"])).trim()).toBe("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")
 })
 
@@ -54,7 +53,6 @@ test("runs the binary that git on the PATH names, and looks it up again when the
     process.env.PATH = path
   }
   expect(await gitBinary()).toBe(binary)
-  // Comet looks the binary up once for each PATH.
   expect(gitBinary()).toBe(gitBinary())
 })
 
@@ -103,7 +101,6 @@ test("runs no git for a signal that has already aborted, and fails with an Abort
   const { dir } = gitRepo({ "a.ts": "one\n" })
   const controller = new AbortController()
   controller.abort()
-  // The alias would write a file if git ran.
   const marker = join(dir, "ran")
   const error = await git(dir, ["-c", `alias.touch=!touch ${marker}`, "touch"], { signal: controller.signal }).catch((caught: unknown) => caught)
   expect(error).toBeInstanceOf(Error)

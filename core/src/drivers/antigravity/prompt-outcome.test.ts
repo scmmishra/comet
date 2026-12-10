@@ -12,26 +12,21 @@ const USER_STEP = 14
 const REPLY_STEP = 15
 const ERROR_STEP = 17
 const CHECKPOINT_STEP = 23
-/** The status of a step that is done. */
 const DONE = 3
 const SIGNATURE_LINE = "INVALID_ARGUMENT (code 400): invalid_request_error: messages.1.content.0: Invalid `signature` in `thinking` block"
-/** The reply the CLI sends for the error. */
 const REPLY = `\n⚠ ${SIGNATURE_LINE}\n`
 
-/** A string field of a protobuf message: its tag, its length and its bytes. */
 const field = (tag: number, text: string) => {
   const bytes = new TextEncoder().encode(text)
   const length = bytes.length < 128 ? [bytes.length] : [(bytes.length & 0x7f) | 0x80, bytes.length >> 7]
   return new Uint8Array([tag, ...length, ...bytes])
 }
 
-/** An error step as agy 1.5.9 writes it. The error line's length byte is a printable letter. */
 function errorPayload(line: string, trace = "HTTP 400 Bad Request\n{\n  \"error\": { \"code\": 400 }\n}\ngoroutine 1 [running]:\nmain.main()") {
   return new Uint8Array([...field(0x0a, "Agent execution terminated due to error."), ...field(0x12, line), ...field(0x1a, trace)])
 }
 
 let sessions = 0
-/** A new session's log with `steps`, and its id. */
 function sessionWith(steps: [number, Uint8Array][] = []) {
   const id = `s-${++sessions}`
   mkdirSync(dirname(sessionLog(id)), { recursive: true })
@@ -61,7 +56,6 @@ test("fails a turn whose prompt added an error step, and knows the reply that re
   expect(failure.repeats?.(REPLY)).toBe(true)
   expect(failure.repeats?.(`I looked at it.${REPLY}`)).toBe(false)
   expect(failure.repeats?.("⚠ something else")).toBe(false)
-  // A reply that quotes the error without the CLI's mark is the model's own.
   expect(failure.repeats?.(`> ${SIGNATURE_LINE}`)).toBe(false)
 })
 
@@ -80,7 +74,6 @@ test("reads the message of an error, without the stack trace, else says only tha
   }
 })
 
-/** The message a quota error step gives. */
 function quotaMessage(line: string) {
   const id = sessionWith()
   const check = watchPrompt(id)
@@ -89,11 +82,9 @@ function quotaMessage(line: string) {
 }
 
 test("says when the quota resets, from the first place the error says it", () => {
-  // agy 1.5.16 says it only in its message, as T3 Code found.
   const captured =
     "Error 429, Message: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4m42s., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.ErrorInfo domain:cloudcode-pa.googleapis.com reason:QUOTA_EXHAUSTED]]"
   expect(quotaMessage(captured)).toBe(`${QUOTA_REACHED} It resets in 4m42s.`)
-  // T3 Code's fixture: a reset time that does not parse gives way to the reset delay, and a retry delay does not outrank it.
   const details = (metadata: string) =>
     `Error 429, Message: Quota exhausted for test model., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.RetryInfo retryDelay:42s] map[@type:type.googleapis.com/google.rpc.ErrorInfo domain:googleapis.com metadata:map[${metadata}] reason:QUOTA_EXHAUSTED]]`
   expect(quotaMessage(details("quotaResetDelay:3600s quotaResetTimeStamp:soon"))).toBe(`${QUOTA_REACHED} It resets in 1h.`)
@@ -101,14 +92,12 @@ test("says when the quota resets, from the first place the error says it", () =>
   setSystemTime(new Date("2026-11-25T10:00:00Z"))
   try {
     expect(quotaMessage(details("quotaResetDelay:3600s quotaResetTimeStamp:2026-11-25T12:30:05.2Z"))).toBe(`${QUOTA_REACHED} It resets in 2h30m6s.`)
-    // A reset time that has passed gives way to the delay.
     expect(quotaMessage(details("quotaResetDelay:90.5s quotaResetTimeStamp:2026-11-09T01:05:00Z"))).toBe(`${QUOTA_REACHED} It resets in 1m31s.`)
     expect(quotaMessage(details("quotaResetDelay:90.5s quotaResetTimeStamp:2026-11-25T10:00:00Z"))).toBe(`${QUOTA_REACHED} It resets in 1m31s.`)
   } finally {
     setSystemTime()
   }
   expect(quotaMessage("Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED, Details: [reason:QUOTA_EXHAUSTED]")).toBe(QUOTA_REACHED)
-  // A delay of nothing says no time.
   expect(quotaMessage(details("quotaResetDelay:0s"))).toBe(QUOTA_REACHED)
 })
 
@@ -121,7 +110,6 @@ test("says when to try again after a rate limit, from the delay the error gives"
     ["Error 429, Message: Too many requests, Status: RESOURCE_EXHAUSTED", "Too many requests"],
   ]
   for (const [line, message] of cases) expect(messageOf(errorPayload(line))).toBe(message)
-  // The error line ends its field. The delay is in the HTTP body that follows.
   expect(messageOf(errorPayload("RESOURCE_EXHAUSTED (code 429): Slow down.", `HTTP 429\n{"error": {"details": [{"retryDelay": "1m30s"}]}}`))).toBe("Slow down. Try again in 1m30s.")
 })
 
@@ -130,7 +118,6 @@ test("reads a 404 after the model replied in the turn as passing, worth one prom
   const id = sessionWith([[REPLY_STEP, plain("an earlier turn's reply")]])
   const check = watchPrompt(id)
   add(id, [[USER_STEP, plain("hi")], [ERROR_STEP, errorPayload(line)]])
-  // Before the model replied, a 404 means a model the account cannot use.
   expect(check()).toMatchObject({ message: "Requested entity was not found." })
   expect(check()?.resumeWith).toBeUndefined()
   add(id, [[REPLY_STEP, plain("Looking.")], [ERROR_STEP, errorPayload(line)]])
@@ -146,11 +133,9 @@ test("reads a 404 on work after the prompt as passing when the model replied any
   const id = sessionWith([[REPLY_STEP, plain("an earlier turn's reply")]])
   const turn = watchPrompt(id)
   add(id, [[USER_STEP, plain("sleep, then tell me")], [REPLY_STEP, plain("Started it.")]])
-  // The prompt answered while a command runs. The command ends, and the first model call after it fails.
   const after = watchPrompt(id, turn)
   add(id, [[ERROR_STEP, errorPayload(line)]])
   expect(after()).toMatchObject({ message: "Requested entity was not found.", resumeWith: "continue" })
-  // A check with no turn behind it, such as for a turn the agent starts itself, counts from where it began.
   expect(watchPrompt(id)()).toBeUndefined()
   const alone = watchPrompt(id)
   add(id, [[ERROR_STEP, errorPayload(line)]])
@@ -159,7 +144,6 @@ test("reads a 404 on work after the prompt as passing when the model replied any
 
 const INFO = { "@type": "type.googleapis.com/google.rpc.ErrorInfo", domain: "cloudcode-pa.googleapis.com", reason: "VALIDATION_REQUIRED" }
 
-/** A 403 that asks for Google's account check, as T3 Code's fixture has it, with its body indented or compact, and the parts a case changes. */
 function verificationPayload(url: string | undefined, compact = false, change: { error?: object; info?: object } = {}) {
   const response = {
     error: {
@@ -174,7 +158,6 @@ function verificationPayload(url: string | undefined, compact = false, change: {
   return errorPayload("PERMISSION_DENIED (code 403): Verify your account to continue.", `HTTP 403 Forbidden\n\n${body}\ngoroutine 1 [running]:\nmain.main()`)
 }
 
-/** The message a turn gives for an error step with `payload`. */
 function messageOf(payload: Uint8Array) {
   const id = sessionWith()
   const check = watchPrompt(id)
@@ -182,7 +165,6 @@ function messageOf(payload: Uint8Array) {
   return check()?.message
 }
 
-/** A quota error whose details come only as the HTTP JSON body, indented or compact, as T3 Code's fixture has it. */
 function jsonQuotaPayload(metadata: Record<string, string>, compact: boolean) {
   const response = {
     error: {
@@ -207,13 +189,11 @@ test("reads a quota error and its reset from the HTTP JSON body", () => {
     } finally {
       setSystemTime()
     }
-    // The quota reset delay outranks the retry delay.
     expect(messageOf(jsonQuotaPayload({ quotaResetDelay: "90s" }, compact))).toBe(`${QUOTA_REACHED} It resets in 1m30s.`)
     expect(messageOf(jsonQuotaPayload({}, compact))).toBe(`${QUOTA_REACHED} It resets in 42s.`)
   }
 })
 
-/** A link to Google's account check that is `length` characters long. */
 const longLink = (length: number) => {
   const start = "https://accounts.google.com/signin/continue?plt="
   return start + "a".repeat(length - start.length)
@@ -238,7 +218,6 @@ test("links to Google's account check when a turn needs it, and only to a link o
     add(id, [[USER_STEP, plain("hi")], [ERROR_STEP, verificationPayload(url, compact)]])
     expect(check()?.message).toBe(linked ? `${VERIFY_ACCOUNT}\n${url}` : VERIFY_ACCOUNT)
   }
-  // The same body in the model's reply is not an error.
   const id = sessionWith()
   const check = watchPrompt(id)
   add(id, [[USER_STEP, plain("hi")], [15, verificationPayload(cases[0]![0])]])
@@ -257,11 +236,8 @@ test("asks for the account check only for Google's 403 that names it, else reads
     { info: { reason: "RATE_LIMIT_EXCEEDED" } },
   ]
   for (const change of others) expect(messageOf(verificationPayload(url, true, change))).toBe(line)
-  // An ErrorInfo with no metadata still asks, with no link.
   expect(messageOf(verificationPayload(url, true, { info: { metadata: undefined } }))).toBe(VERIFY_ACCOUNT)
-  // Quotes and braces in the body's strings do not end it.
   expect(messageOf(verificationPayload(url, true, { error: { message: 'Say "}" to continue' } }))).toBe(`${VERIFY_ACCOUNT}\n${url}`)
-  // A body that is not JSON, or that the log cut short, or whose error is null, is no check.
   const cut = (trace: string) => errorPayload(`PERMISSION_DENIED (code 403): ${line}`, trace)
   expect(messageOf(cut('HTTP 403 Forbidden\n{"error": {"code": 403, "status": "PERMISSION_DENIED", "details": ['))).toBe(line)
   expect(messageOf(cut('HTTP 403 Forbidden\n{"error": {"code": 403,}}'))).toBe(line)
@@ -269,7 +245,6 @@ test("asks for the account check only for Google's 403 that names it, else reads
 })
 
 test("reads the message of an HTTP error, and of the one error a match may not run past", () => {
-  // The CLI writes a gateway failure with its HTTP status line in place of a gRPC status, as T3 Code found.
   const badGateway = new Uint8Array([...errorPayload("Error 502, Message: Bad Gateway: Failed to connect to backend API, Status: 502 Bad Gateway, Details: []"), ...plain("\nThe model is currently unreachable.")])
   const twoErrors = errorPayload("Error 500, Message: First, Status: unknown, Details: []\nError 429, Message: Too many requests, Status: RESOURCE_EXHAUSTED, Details: []")
   const cases: [Uint8Array, string][] = [
@@ -340,7 +315,6 @@ test("finds a finished reply only when it is the last step since the prompt", ()
   const step = (type: number, status: number | null) => log.query("INSERT INTO steps (step_type, status) VALUES (?, ?)").run(type, status)
   step(REPLY_STEP, DONE)
   const replied = watchReply(id)
-  // The reply before the prompt is another turn's.
   expect(replied()).toBe(false)
   step(USER_STEP, DONE)
   expect(replied()).toBe(false)
@@ -369,7 +343,6 @@ test("detects a finished CHECKPOINT step added since the turn began, even when l
   const log = new Database(sessionLog((sessionWith(), id)))
   log.exec("CREATE TABLE `steps` (`idx` integer, `step_type` integer NOT NULL DEFAULT 0, `status` integer, `step_payload` blob, PRIMARY KEY (`idx`))")
   const step = (type: number, status: number | null) => log.query("INSERT INTO steps (step_type, status) VALUES (?, ?)").run(type, status)
-  // An earlier turn's checkpoint does not count.
   step(CHECKPOINT_STEP, DONE)
   const check = watchCompaction(id)
   expect(check()).toEqual({ compacted: false, readable: true })

@@ -22,7 +22,6 @@ export default definePlugin((comet) => {
 })
 `
 
-/** A harness with the support plugin on everywhere. */
 function support() {
   installPlugin("support", SUPPORT)
   turnOn({ everywhere: ["support"] })
@@ -112,7 +111,6 @@ test("a panel that cannot be drawn is closed, and a card that cannot is left out
   plugins.stop()
 }, 20_000)
 
-/** A sidebar that cannot be drawn, beside a panel that can. */
 const SHAKY = `
 import { definePlugin, Text } from "@comet/plugin"
 
@@ -159,7 +157,6 @@ test("a reload lays out again each tab still open, and gives a card that failed 
   plugins.stop()
 }, 20_000)
 
-/** A sidebar that says whether its panel is open in the tab. */
 const OPENER = `
 import { definePlugin, Text } from "@comet/plugin"
 
@@ -184,7 +181,6 @@ test("tells a view which panels are open in its tab", async () => {
   plugins.stop()
 }, 20_000)
 
-/** A sidebar, two panels and a card that each draw whether they are on screen. */
 const WATCHER = `
 import { definePlugin, Text } from "@comet/plugin"
 
@@ -232,7 +228,6 @@ test("tells views whether they are on screen, as the active tab, its view pane a
   plugins.stop()
 }, 20_000)
 
-/** A card that draws the key of its plugin's thread the tab shows. */
 const FOLLOWER = `
 import { definePlugin, Text } from "@comet/plugin"
 

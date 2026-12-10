@@ -21,7 +21,6 @@ test("runs a shell on a PTY, and takes input", async () => {
   terminals.input("t1", "exit\r")
   await until(() => exited)
   expect(exited).toBe(true)
-  // The app may still type into a terminal whose shell ended, or size it.
   terminals.input("t1", "echo late\r")
   terminals.resize("t1", 100, 30)
   terminals.closeAll()
@@ -92,7 +91,6 @@ test("a shell's exit comes after all it printed, with its code", async () => {
       },
     })
     terminals.open("t1", tmpdir(), 80, 24)
-    // One write, enough to come in many reads, each of whose ends falls in some character.
     terminals.input("t1", `printf '日本語%.0s' {1..2000}; echo "=$((40+2))="; ${command}\r`)
     await until(() => ended !== undefined)
     expect(ended).toEqual({ code, killed, after: output })

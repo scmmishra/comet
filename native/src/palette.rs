@@ -1,6 +1,3 @@
-//! The command palette, after T3 Code: one search over
-//! actions, tabs and the threads of every recent project, with nested lists for threads, files and projects. ⌘K opens it,
-//! ⌘⇧O opens it on the threads and ⌘P on the files.
 
 use crate::file_search::FileSearch;
 use crate::format;
@@ -11,39 +8,25 @@ use rune::{El, Key, KeyEvent, TextEdit, Tx, col, icon, row, text, text_input};
 use rune_kit::{Keybind, Kit};
 use rune_theme_opencode::icons as ic;
 
-/// Threads the root list shows before the user types.
 const RECENT_THREADS: usize = 20;
-/// Threads a search from the root shows at most. It searches every recent project, and a short query would
-/// otherwise lay out thousands of rows.
 const FOUND_THREADS: usize = 100;
-/// The palette's measures, from `@opencode/ui`'s Dialog and SearchList: 576 points wide,
-/// 14% of the window's height from its top, and a list that scrolls past 302 points.
 const WIDTH: f32 = 576.0;
 const TOP: f32 = 0.14;
 const LIST_MAX: f32 = 302.0;
 const RADIUS: f32 = 12.0;
-/// SearchList's rows: 36 points tall, rounded to 0.5rem of Comet's 13 pixel root.
 const ROW_HEIGHT: f32 = 36.0;
 const ROW_RADIUS: f32 = 8.125;
 
-/// A nested list, by what it lists.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Page {
     Threads(String),
     Files(String),
-    /// Projects, to start a session in one.
     NewSessionIn,
-    /// Projects, to search one's threads.
     SearchThreadsIn,
-    /// Setups plugins offer, across projects.
     Setups,
-    /// Panels the active project's plugins offer.
     Panels,
-    /// The themes.
     Themes,
-    /// The settings pages.
     Settings,
-    /// Text for a plugin command that runs on it: the command's id, title and prompt.
     Input(String, String, String),
 }
 
@@ -84,14 +67,10 @@ struct Entry {
     title: String,
     detail: Option<String>,
     icon: Option<&'static rune::Icon>,
-    /// A file's icon leads the row, in its own colours.
     file_icon: Option<&'static rune::Icon>,
-    /// A project's mark leads the row.
     project: Option<String>,
     shortcut: Option<&'static [&'static str]>,
-    /// Marks the current choice in a list of choices, such as the theme.
     checked: bool,
-    /// What the row matches beyond what it shows.
     terms: Vec<Term>,
     action: Action,
 }
@@ -102,14 +81,10 @@ impl Entry {
     }
 }
 
-/// Something a row matches that it does not show, such as a thread's branch. A row that matches a word only
-/// here shows it in place of its detail, after T3 Code, so the user sees why the row is there.
 #[derive(Clone)]
 struct Term {
-    /// What it is, such as "Branch".
     label: &'static str,
     text: String,
-    /// A link that a pasted link matches.
     link: Option<String>,
 }
 
@@ -119,7 +94,6 @@ impl Term {
     }
 }
 
-/// A thread matches its branch and its branch's pull request: the number, the title and the link.
 fn thread_terms(thread: &ThreadSummary) -> Vec<Term> {
     let branch = thread.branch.iter().map(|b| Term { label: "Branch", text: b.clone(), link: None });
     let pr = thread.pr.iter().map(|pr| Term { label: "PR", text: format!("#{} {}", pr.number, pr.title), link: Some(pr.url.clone()) });
@@ -129,21 +103,15 @@ fn thread_terms(thread: &ThreadSummary) -> Vec<Term> {
 #[derive(Default)]
 pub struct Palette {
     open: bool,
-    /// The lists it opened on, which Escape does not leave. ⌘⇧O and Escape make a pair.
     start: usize,
     pages: Vec<Page>,
     query: TextEdit,
-    /// The query as it stood when the list was last lined up. A new query highlights the top row again.
     /// Rune calls `on_edit` for every key the field sees, the arrows too, so the reset can't sit there.
     typed: String,
     active: usize,
-    /// The query Enter was pressed on while the files listed were an older query's. The pick waits for the
-    /// core's answer to it.
     pick_waiting: Option<String>,
     files: FileSearch,
-    /// Latest setups.get request id, so stale answers are ignored.
     setups_req: Option<String>,
-    /// Whether this opening asked for every recent project's threads, which a search from the root finds.
     read_threads: bool,
 }
 
@@ -154,7 +122,6 @@ impl Palette {
 }
 
 impl Comet {
-    /// Opens the palette on `pages`. The shortcut that opened it closes it, and another one switches to its list.
     pub fn toggle_palette(&mut self, pages: Vec<Page>, tx: &mut Tx) {
         if self.palette.open && self.palette.pages[..self.palette.start] == pages[..] {
             self.palette = Palette::default();
@@ -164,13 +131,10 @@ impl Comet {
         tx.focus("palette-input", false);
     }
 
-    /// Opens the palette on `pages`, reading what they list.
     pub fn show_palette(&mut self, pages: Vec<Page>) {
         for page in &pages {
             self.load_page(page);
         }
-        // Reading what the plugins offer starts them, so it waits for the palette. A search from the root finds
-        // setups too, so they are read now, not only when their list opens.
         let setups_req = if let Some(project) = self.workspace.project() {
             let req_id = self.next_req_id();
             self.tell(ClientMessage::ProjectGet { project: project.clone(), part: "plugins".into() });
@@ -182,22 +146,18 @@ impl Comet {
         self.palette = Palette { open: true, start: pages.len(), pages, setups_req, ..Palette::default() };
     }
 
-    /// The projects whose threads a search from the root finds: the active one first, then the recent ones.
-    /// The active tab may work in a worktree, which the recent projects name by its main checkout.
     fn searched_projects(&self) -> Vec<String> {
         let active = self.workspace.project();
         let others = self.workspace.recent.iter().filter(|p| Some(*p) != active.as_ref()).cloned();
         active.clone().into_iter().chain(others).collect()
     }
 
-    /// Asks the core for what a list shows, when the palette does not have it yet.
     fn load_page(&mut self, page: &Page) {
         if let Page::Threads(project) = page {
             self.tell(ClientMessage::ProjectGet { project: project.clone(), part: "threads".into() });
         }
     }
 
-    /// What the active project's plugins offer.
     fn offered(&self) -> Option<&crate::protocol::PluginContributions> {
         self.projects.get(&self.workspace.project()?)?.plugins.as_ref()
     }
@@ -223,8 +183,6 @@ impl Comet {
         self.palette.setups_req.take_if(|id| id == req_id).is_some()
     }
 
-    /// Whether the files listed were found for the query as it stands. Until the core answers, the list
-    /// shows the last query's files.
     fn files_current(&self) -> bool {
         match self.palette.pages.last() {
             Some(Page::Files(project)) => self.palette.files.answered(project, &self.palette.query.text),
@@ -232,7 +190,6 @@ impl Comet {
         }
     }
 
-    /// Picks the highlighted file once the core has answered the query Enter was pressed on.
     pub fn pick_waiting_file(&mut self, tx: &mut Tx) {
         if self.palette.pick_waiting.as_ref() != Some(&self.palette.query.text) || !self.files_current() {
             return;
@@ -277,7 +234,6 @@ impl Comet {
                 entry
             }).collect()
         };
-        // Every project's setups, each opening in its own project, which the row names when it is not the active one.
         let active = self.workspace.project();
         let setups = || -> Vec<Entry> {
             self.plugins
@@ -302,8 +258,6 @@ impl Comet {
             Some(Page::Threads(project)) => threads(project),
             Some(Page::Themes) => themes(),
             Some(Page::Settings) => settings(),
-            // The last answer shows until the next one arrives, so the list doesn't empty between keys
-            // and the palette doesn't shrink and grow back as the query changes.
             Some(Page::Files(project)) => {
                 let files = self.palette.files.last(project);
                 files
@@ -371,13 +325,11 @@ impl Comet {
                 if self.palette.query.text.trim().is_empty() {
                     root.extend(project.as_deref().map(threads).unwrap_or_default().into_iter().take(RECENT_THREADS));
                 } else {
-                    // A search from the root also finds what the nested lists hold.
                     root.extend(themes());
                     root.extend(settings());
                     root.extend(projects(Action::NewSessionIn));
                     root.extend(setups());
                     root.extend(panels());
-                    // A worktree's tab and its repo's recent entry list the same threads, so each shows once.
                     let mut seen = std::collections::HashSet::new();
                     root.extend(self.searched_projects().iter().flat_map(|p| threads(p)).filter(|e| match &e.action {
                         Action::Thread(t) => seen.insert((t.agent.clone(), t.id.clone())),
@@ -389,8 +341,6 @@ impl Comet {
         }
     }
 
-    /// Every word must appear in the entry's title, its detail, its section or one of its terms. A list the
-    /// core searched already matches.
     fn matches(&self) -> Vec<Entry> {
         let entries = self.entries();
         if matches!(self.palette.pages.last(), Some(Page::Files(_))) {
@@ -461,8 +411,6 @@ impl Comet {
             }
             Action::Theme(theme) => self.set_theme(theme.id()),
             Action::Settings(page) => {
-                // Closed Settings slide up as they open. A page picked while they show swaps in whole,
-                // with no fade or slide of its parts.
                 if self.workspace.settings_page.is_some() {
                     tx.instant();
                 }
@@ -472,17 +420,13 @@ impl Comet {
         }
     }
 
-    /// Shows the level on top of the pages, with an empty query and its first row highlighted.
     fn show_level(&mut self, tx: &mut Tx) {
         self.palette.query = TextEdit::new("");
         self.palette.active = 0;
-        // A fresh query drops the field's focus. The keys only work there, so it takes focus back.
         tx.focus("palette-input", false);
-        // A level opens whole, as the keyboard moves between them.
         tx.instant();
     }
 
-    /// Arrows move, Enter picks, and Escape or Backspace in an empty field leaves a nested list before it closes.
     fn palette_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         match event.key {
             Key::Down | Key::Up => {
@@ -491,10 +435,8 @@ impl Comet {
                     return false;
                 }
                 self.palette.active = if event.key == Key::Down { (self.palette.active + 1) % count } else { (self.palette.active + count - 1) % count };
-                // The list scrolls to keep the highlighted row in sight.
                 tx.scroll_into_view_in("palette", format!("palette-{}", self.palette.active));
             }
-            // The files listed may be the last query's, so the pick waits for this one's.
             Key::Enter if !self.files_current() => self.palette.pick_waiting = Some(self.palette.query.text.clone()),
             Key::Enter => {
                 if let Some(entry) = self.matches().into_iter().nth(self.palette.active) {
@@ -511,19 +453,14 @@ impl Comet {
         true
     }
 
-    /// Lines the list up with the query: a new query highlights the top row again, and on the files
-    /// list asks the core for files.
     pub fn sync_palette(&mut self) {
         if self.palette.query.text != self.palette.typed {
             self.palette.typed = self.palette.query.text.clone();
             self.palette.active = 0;
         }
-        // A key typed after Enter makes a new query, which Enter did not pick from.
         if self.palette.pick_waiting.as_ref().is_some_and(|q| *q != self.palette.query.text) {
             self.palette.pick_waiting = None;
         }
-        // A search from the root finds threads in every recent project. The first key reads them again, so a
-        // pull request opened since they were read is found too.
         if self.palette.pages.is_empty() && !self.palette.read_threads && !self.palette.query.text.trim().is_empty() {
             self.palette.read_threads = true;
             for project in self.searched_projects() {
@@ -538,7 +475,6 @@ impl Comet {
     }
 }
 
-/// A key for the level the palette shows. A page can hold a path, which a key must not, so it is hashed.
 fn level_key(pages: &[Page]) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -546,7 +482,6 @@ fn level_key(pages: &[Page]) -> String {
     format!("palette-level-{}-{:x}", pages.len(), h.finish())
 }
 
-/// `window_height` places the palette 14% of the way down the window.
 pub fn palette(s: &Comet, window_height: f32, k: &Kit, layer: &mut Vec<El>) {
     if !s.palette.open {
         return;
@@ -561,7 +496,6 @@ pub fn palette(s: &Comet, window_height: f32, k: &Kit, layer: &mut Vec<El>) {
         .caret(k.c.text_base, k.selection())
         .on_edit(|s: &mut Comet| &mut s.palette.query)
         .on_input_key(|s: &mut Comet, event: &KeyEvent, tx| s.palette_key(event, tx));
-    // A 40 point field, 6 and 8 points in, over a border that takes a point of room in CSS and none in Rune.
     let field = row()
         .w_full()
         .h(53.0)
@@ -614,8 +548,6 @@ pub fn palette(s: &Comet, window_height: f32, k: &Kit, layer: &mut Vec<El>) {
         .child(field)
         .child(col().w_full().max_h(LIST_MAX).scroll(rune::ScrollSpec { stick_bottom: false }).child(list).children(empty))
         .child(footer);
-    // The window dims behind the palette, as behind `@opencode/ui`'s dialogs. The palette is a modal, so the rows
-    // under it take no hover, and a press outside it closes it.
     layer.push(rune::el().key("palette-dim").absolute(0.0, 0.0).w_full().h_full().fill(k.c.scrim));
     let body = body.modal(true, |s: &mut Comet| s.palette = Palette::default());
     let surface = k.elevate(body.radius(RADIUS).clip_rounded(RADIUS).fill(k.c.layer_01).border(1.0, crate::theme::outline(k.dark)), &k.elevation.overlay);
@@ -646,11 +578,8 @@ fn entry_row(s: &Comet, entry: &Entry, index: usize, active: bool, k: &Kit) -> E
         .items_center()
         .px(12.0)
         .radius(ROW_RADIUS)
-        // The active row: white at 10% on dark, Comet's hover colour on light.
         .fill(if !active { rune::Color::TRANSPARENT } else if k.dark { rune::Color::WHITE.alpha(0.1) } else { k.c.hover })
         .role("option")
-        // The pointer moves the highlight, as in T3 Code's palette. Only a move does: a pointer resting where
-        // the palette opens leaves the top row highlighted. A move within the highlighted row builds nothing.
         .on_pointer_move_local(move |s: &mut Comet, _, tx| {
             if s.palette.active == index {
                 tx.live_only();
@@ -704,7 +633,6 @@ mod tests {
         assert!(titles(&s).contains(&"api".to_owned()), "a search from the root finds projects too");
     }
 
-    /// The comet of `comet()`, with a thread in /code/api on a branch with a pull request, and the palette open.
     fn with_pull_request() -> Comet {
         let mut s = comet();
         let thread = serde_json::json!({ "type": "project", "project": "/code/api", "part": "threads", "value": [{
@@ -716,7 +644,6 @@ mod tests {
         s
     }
 
-    /// The untitled thread's row for `query`, by its detail, or None when it does not match.
     fn untitled(s: &mut Comet, query: &str) -> Option<String> {
         s.palette.query = TextEdit::new(query);
         s.matches().into_iter().find(|e| e.title == "Untitled session").map(|e| e.detail.unwrap_or_default())
@@ -809,7 +736,6 @@ mod tests {
         s.palette.query = TextEdit::new("log");
         s.sync_palette();
         s.found_files("/code/web".into(), "log".into(), vec!["src/login.ts".into()]);
-        // A key typed before the core answers keeps the list, so the palette doesn't shrink and grow back.
         s.palette.query = TextEdit::new("logi");
         s.sync_palette();
         assert_eq!(titles(&s), ["login.ts"]);
@@ -843,7 +769,6 @@ mod tests {
             s.palette.query = TextEdit::new("log");
             s.sync_palette();
             s.receive_in(found("log", &["src/login.ts"]), tx);
-            // Enter lands in the frame of the last key, before the poll lines the list up.
             s.palette.query = TextEdit::new("read");
             s.palette_key(&key(Key::Enter), tx);
             s.sync_palette();

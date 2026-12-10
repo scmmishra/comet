@@ -1,8 +1,4 @@
-//! The window's tabs: 210 point tabs with the
-//! project's mark, the title in 12 point text, and a spinner while the agent works or a dot for what the user has
-//! not seen, and a close button
-//! on the active tab and the one under the pointer. Rune's TabStrip sets its titles in the kit's
-//! medium weight and shrinks its tabs to fit, so Comet draws its own.
+//! Rune's TabStrip sets its titles in the kit's medium weight and shrinks its tabs to fit, so Comet draws its own.
 
 use crate::shell::{Comet, tab_mark};
 use crate::threads::{Thread, ThreadState};
@@ -14,44 +10,30 @@ use rune_theme_opencode::icons as ic;
 const TAB_WIDTH: f32 = 210.0;
 const TAB_HEIGHT: f32 = 32.0;
 const TAB_RADIUS: f32 = 8.0;
-/// The space between tabs, and around the strip.
 pub const GAP: f32 = 4.0;
-/// How far a pressed tab moves before it drags. A press that moves less stays a click.
 const DRAG_THRESHOLD: f32 = 4.0;
-/// The distance from one tab's start to the next.
 const PITCH: f32 = TAB_WIDTH + GAP;
-/// The title fades out over its last fifth when it runs long, as `.comet-fade-end` masks it.
 const TITLE_FADE: f32 = 30.0;
 
-/// The room a thread's state takes in its tab, and the dot in it.
 const MARK: f32 = 14.0;
 const DOT: f32 = 7.0;
 
-/// The tab being dragged, and the tab the strip last scrolled to.
 #[derive(Default)]
 pub struct TabBar {
     drag: Option<TabDrag>,
-    /// Whether a tab is pressed, from the button going down until it comes up.
     pressed: bool,
     shown: Option<String>,
 }
 
-/// A tab dragged along the strip. The tabs keep their order until the drop: the dragged tab
-/// follows the pointer and the tabs it passes step aside, as Rune's TabStrip does.
 #[derive(Clone, Debug, PartialEq)]
 struct TabDrag {
     id: String,
-    /// The tab's place at the press.
     from: usize,
-    /// The place it takes if it is dropped now.
     to: usize,
-    /// How far the pointer moved along the strip, held to the strip's ends.
     dx: f32,
 }
 
 impl TabDrag {
-    /// How far the tab at `index` sits from its place: the dragged tab with the pointer, and the
-    /// tabs between its place and its target one pitch toward the gap it left.
     fn shift(&self, index: usize) -> f32 {
         let (from, to) = (self.from, self.to);
         if index == from {
@@ -66,9 +48,7 @@ impl TabDrag {
     }
 }
 
-/// Keeps the active tab in sight: a tab opened, reopened or chosen past the strip's edge scrolls in.
 pub fn follow_active(s: &mut Comet, tx: &mut Tx) {
-    // A pressed tab stays under the pointer.
     if s.workspace.active != s.tab_bar.shown && !s.tab_bar.pressed {
         s.tab_bar.shown = s.workspace.active.clone();
         if let Some(id) = &s.tab_bar.shown {
@@ -77,7 +57,6 @@ pub fn follow_active(s: &mut Comet, tx: &mut Tx) {
     }
 }
 
-/// A thread's state at the end of its tab: the spinner, or a dot in its place.
 fn mark(state: ThreadState, k: &Kit) -> El {
     let dot = |color| el().size(MARK, MARK).center().child(el().size(DOT, DOT).radius(DOT / 2.0).fill(color));
     match state {
@@ -87,7 +66,6 @@ fn mark(state: ThreadState, k: &Kit) -> El {
     }
 }
 
-/// What a screen reader says of a thread's state, after the tab's title.
 fn words(state: ThreadState) -> &'static str {
     match state {
         ThreadState::Waiting => "waiting for you",
@@ -96,13 +74,10 @@ fn words(state: ThreadState) -> &'static str {
     }
 }
 
-/// The strip of tabs and the new tab button, for the window's title bar.
 pub fn tab_bar(s: &Comet, k: &Kit) -> El {
     let w = &s.workspace;
-    // Settings show in place of the active tab, so while they are open no tab is marked active.
     let shown = w.active.as_deref().filter(|_| w.settings_page.is_none());
     let dragging = s.tab_bar.drag.as_ref();
-    // While the model picker is open, ⌘1 to ⌘9 pick models, so the tabs show no numbers.
     let numbered = s.tab_numbers.shown() && !s.digits_pick_models();
     let tabs = w.tabs.iter().enumerate().map(|(index, tab)| {
         let active = shown == Some(tab.id.as_str());
@@ -115,7 +90,6 @@ pub fn tab_bar(s: &Comet, k: &Kit) -> El {
             .label("Close tab")
             .on_press_tx(move |s: &mut Comet, tx: &mut Tx| s.close_tab_in(&close_id, tx))
             .build(k)
-            // Tab does not stop at each tab's, as in Rune's TabStrip. ⌘W closes a tab from the keyboard.
             .focusable(false)
             .preserve_focus_on_press(true)
             .key(format!("close-{}", tab.id));
@@ -152,20 +126,15 @@ pub fn tab_bar(s: &Comet, k: &Kit) -> El {
                 None => tab.title.clone(),
             })
             .no_window_drag()
-            // A press of the tab in front leaves the keyboard where it is.
             .preserve_focus_on_press(true)
             .opacity(if lifted { 0.7 } else { 1.0 })
-            // Tabs step aside on a quick spring while a tab drags. A drop, and tabs that open,
-            // close or move otherwise, reflow.
             .motion(if dragging.is_some() { rune::tok::motion::SNAP } else { rune::tok::motion::REFLOW })
             .offset(dragging.map_or(0.0, |d| d.shift(index)), 0.0)
             .on_drag(move |s: &mut Comet, d: &mut Drag, _: &mut Tx| drag(s, &id, index, d))
-            // A middle click closes the tab, as the close button does.
             .on_middle_press(move |s: &mut Comet, tx: &mut Tx| s.close_tab_in(&middle_id, tx))
             .child(body)
             .child(close);
         if lifted {
-            // It follows the pointer exactly, over its neighbours.
             slot = slot.raise().offset_motion(Anim::INSTANT);
         }
         slot = if active {
@@ -198,9 +167,6 @@ pub fn tab_bar(s: &Comet, k: &Kit) -> El {
         .child(el().grow(1.0).h_full().fill(Color::TRANSPARENT))
 }
 
-/// A press selects the tab as the button goes down, as Rune's TabStrip does, so a tab that drags is the one in
-/// front. A press that moves past the threshold drags it along the strip, and a drop moves it to the place it was
-/// over. A drag that is cancelled leaves it in front, where it was.
 fn drag(s: &mut Comet, id: &str, index: usize, d: &mut Drag) {
     match d.phase {
         Phase::Down => {
@@ -216,7 +182,6 @@ fn drag(s: &mut Comet, id: &str, index: usize, d: &mut Drag) {
         Phase::Up => {
             s.tab_bar.pressed = false;
             let Some(drag) = s.tab_bar.drag.take().filter(|_| !d.cancelled()) else { return };
-            // A tab opened or closed during the drag leaves `from` stale, so find the tab again.
             if let Some(from) = s.workspace.tabs.iter().position(|t| t.id == drag.id) {
                 let to = drag.to.min(s.workspace.tabs.len().saturating_sub(1));
                 s.edit(|w| w.reorder(from, to));
@@ -225,8 +190,6 @@ fn drag(s: &mut Comet, id: &str, index: usize, d: &mut Drag) {
     }
 }
 
-/// The drag of the tab at `from`, among `count` tabs, `dx` from the press. The tab takes the place
-/// of each tab it passes the middle of.
 fn follow(from: usize, count: usize, id: &str, dx: f32) -> TabDrag {
     let last = count.saturating_sub(1);
     let dx = dx.clamp(-(from as f32) * PITCH, last.saturating_sub(from) as f32 * PITCH);
@@ -369,7 +332,6 @@ mod tests {
         run(&mut rt, |s, _| s.edit(|w| w.show_tab("u")));
         run(&mut rt, |s, _| s.edit(|w| w.show_tab("t")));
         assert_eq!(says(&rt), title);
-        // A task the thread handed on asks after its turn ended, and a turn that ends in front is seen.
         run(&mut rt, |s, _| s.edit(|w| w.show_tab("u")));
         tell(&mut rt, json!({ "kind": "status", "busy": true }));
         tell(&mut rt, json!({ "kind": "status", "busy": false }));
@@ -378,7 +340,6 @@ mod tests {
         assert_eq!(says(&rt), format!("{title}, waiting for you"));
         tell(&mut rt, json!({ "kind": "items.remove", "ids": ["p"] }));
         assert_eq!(says(&rt), title);
-        // Settings cover the tab.
         run(&mut rt, crate::shell::commands::settings);
         tell(&mut rt, json!({ "kind": "status", "busy": true }));
         tell(&mut rt, json!({ "kind": "status", "busy": false }));

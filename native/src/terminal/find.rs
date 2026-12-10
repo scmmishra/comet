@@ -1,4 +1,3 @@
-//! Finding words in a terminal's history. Only a slice of it is searched at a time, so a long one stalls no frame.
 
 use super::{Asked, Cells, Screen, Size};
 use alacritty_terminal::Term;
@@ -7,26 +6,18 @@ use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point, Side};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::search::{Match, RegexIter, RegexSearch};
 
-/// How many lines are searched at a time.
 const SLICE: i32 = 1000;
-/// How many lines around the screen are searched with it, for a match that starts or ends there.
 const AROUND: i32 = 3;
 
-/// The characters that mean something else in a pattern.
 const PATTERN_MARKS: &str = "\\.+*?()|[]{}^$";
 
-/// What is searched for, and what was found.
 pub struct Find {
     regex: RegexSearch,
-    /// Every match so far, from the top.
     matches: Vec<Match>,
-    /// The line the search goes on from. None once it is through.
     next: Option<Line>,
-    /// How many matches the last whole search found, while another runs.
     total: Option<usize>,
 }
 
-/// How many matches there are, and which of them is selected, from 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Found {
     pub total: usize,
@@ -39,7 +30,6 @@ impl Find {
         Some(Find { regex, matches: Vec::new(), next: Some(top), total: None })
     }
 
-    /// The matches on screen, by row.
     pub fn on_screen(&mut self, term: &Term<Asked>, size: Size) -> Vec<Cells> {
         let offset = term.grid().display_offset() as i32;
         let line = |line: i32| Line(line.clamp(term.topmost_line().0, term.bottommost_line().0));
@@ -59,12 +49,10 @@ impl Find {
         cells
     }
 
-    /// Searches the next slice. True when that was the last.
     fn search_slice(&mut self, term: &Term<Asked>) -> bool {
         let Some(top) = self.next else { return false };
         let (last, longest) = (term.bottommost_line(), Line(top.0 + 2 * SLICE));
         let mut end = Line((top.0 + SLICE - 1).min(last.0));
-        // A line the terminal wrapped is not cut in two, unless it is longer than a slice.
         while end < last && end < longest && term.grid()[end][term.last_column()].flags.contains(Flags::WRAPLINE) {
             end.0 += 1;
         }
@@ -81,7 +69,6 @@ impl Find {
         self.next.is_none()
     }
 
-    /// The match nearest to `from`, which it may start at when `here`. Past the last one it goes on from the first.
     fn nearest(&self, from: Point, forward: bool, here: bool) -> Option<&Match> {
         if forward {
             let at = self.matches.partition_point(|m| *m.start() < from || (!here && *m.start() == from));
@@ -94,14 +81,12 @@ impl Find {
 }
 
 impl Screen {
-    /// Searches for `words` from here on, or for nothing.
     pub fn find(&mut self, words: &str) {
         let top = self.term.grid().topmost_line();
         *self.find.get_mut() = if words.is_empty() { None } else { Find::new(words, top) };
         self.stale.set(true);
     }
 
-    /// Searches from the top again, after what it searched has changed.
     pub fn find_again(&mut self) {
         let top = self.term.grid().topmost_line();
         if let Some(find) = self.find.get_mut() {
@@ -110,17 +95,14 @@ impl Screen {
         }
     }
 
-    /// Searches the next slice of the history. True when that was the last.
     pub fn find_more(&mut self) -> bool {
         self.find.get_mut().as_mut().is_some_and(|find| find.search_slice(&self.term))
     }
 
-    /// Whether all there is has been searched.
     pub fn find_is_done(&self) -> bool {
         self.find.borrow().as_ref().is_none_or(Find::done)
     }
 
-    /// What was found, once the first search is through.
     pub fn found(&self) -> Option<Found> {
         let find = self.find.borrow();
         let find = find.as_ref()?;
@@ -132,8 +114,6 @@ impl Screen {
         Some(Found { total: find.total?, current })
     }
 
-    /// Selects the match after the selection, or the one before it, and shows it. `here` lets it stay where the
-    /// selection starts. With nothing selected, it starts at the edge of the screen. False when it does not know yet.
     pub fn find_next(&mut self, forward: bool, here: bool) -> bool {
         let top = -(self.history().offset as i32);
         let edge = if forward { Point::new(Line(top), Column(0)) } else { Point::new(Line(top + self.size.rows as i32 - 1), self.term.last_column()) };
@@ -143,7 +123,6 @@ impl Screen {
         let found = if find.done() {
             find.nearest(from, forward, here).cloned()
         } else {
-            // What it knows may have moved, so it looks near the selection.
             let at = if here { from } else if forward { step(&self.term, from, 1) } else { step(&self.term, from, -1) };
             let direction = if forward { Direction::Right } else { Direction::Left };
             self.term.search_next(&mut find.regex, at, direction, Side::Left, Some(SLICE as usize))
@@ -153,7 +132,6 @@ impl Screen {
             self.select_between((*found.start(), Side::Left), (*found.end(), Side::Right));
             let before = self.history().offset;
             self.term.scroll_to_point(*found.start());
-            // A match further up would come to the top row, which the bar covers.
             if self.history().offset > before {
                 self.scroll(self.size.rows as i32 / 2);
             }
@@ -162,12 +140,10 @@ impl Screen {
     }
 }
 
-/// The point one cell on or back, around the ends of the grid.
 fn step(term: &Term<Asked>, from: Point, by: i32) -> Point {
     if by > 0 { from.add(term, Boundary::None, 1) } else { from.sub(term, Boundary::None, 1) }
 }
 
-/// Words as a pattern that matches just them.
 fn escaped(words: &str) -> String {
     let mut pattern = String::new();
     for c in words.chars() {

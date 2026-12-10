@@ -2,7 +2,6 @@ import { expect, test } from "bun:test"
 import { memoryTransport, until } from "../test-support"
 import { JsonRpc, RpcError } from "./json-rpc"
 
-/** A transport a test plays the peer on: `say` sends the client a message, and `written` is what the client sent. */
 function peer() {
   const written: Record<string, unknown>[] = []
   return { ...memoryTransport((line) => void written.push(JSON.parse(line))), written }
@@ -39,7 +38,6 @@ test("adds the reason a peer puts in its error's data to the message, and keeps 
   expect(await failed({ code: 7 })).toEqual(["Internal error", "Internal error"])
   expect(await failed({ details: 7 })).toEqual(["Internal error", "Internal error"])
   expect(await failed("  ")).toEqual(["Internal error", "Internal error"])
-  // A reason the message already says is not said twice.
   expect(await failed("Missing API key.", "Failed: Missing API key.")).toEqual(["Failed: Missing API key.", "Failed: Missing API key."])
 })
 
@@ -108,7 +106,6 @@ test("hands a line that is not JSON to the caller and reads on", async () => {
   const rpc = new JsonRpc(transport, noHandlers, { versioned: true, stray: (line) => void stray.push(line) })
   const asked = rpc.request("session/new")
   say("Open the following link to authenticate: https://example.com")
-  // A blank line is no message, and nothing to report.
   say("  ")
   say({ jsonrpc: "2.0", id: 1, result: { sessionId: "s1" } })
   expect(await asked).toEqual({ sessionId: "s1" })

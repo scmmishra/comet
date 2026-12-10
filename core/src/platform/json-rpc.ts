@@ -1,25 +1,16 @@
 import { errorMessage } from "./errors"
 
-/** Where a peer's messages come from and go to, one JSON message per line. A test passes its own. */
 export interface Transport {
   readonly lines: AsyncIterable<string>
   write(line: string): void
   close(): void
 }
 
-/** The id a peer gives a request. */
 export type RequestId = number | string
 
-/** JSON-RPC's code for a method the peer does not have. */
 export const METHOD_NOT_FOUND = -32601
-/** JSON-RPC's code for an error inside a handler. */
 const INTERNAL_ERROR = -32603
 
-/**
- * An error that answers a request: one a peer sent back, or one a handler throws to pick the code of its
- * answer. Its message adds the reason the peer gave in the error's data. `reason` keeps the peer's own
- * message, which a check that matches an exact answer reads.
- */
 export class RpcError extends Error {
   readonly reason: string
 
@@ -33,10 +24,6 @@ export class RpcError extends Error {
   }
 }
 
-/**
- * The reason behind an error's generic message, after T3 Code. JSON-RPC leaves `data` open, and ACP agents
- * put the reason there as a string or as `details`.
- */
 function errorDetail(data: unknown): string | undefined {
   const detail = data && typeof data === "object" && "details" in data ? data.details : data
   return typeof detail === "string" ? detail.trim() || undefined : undefined
@@ -45,28 +32,16 @@ function errorDetail(data: unknown): string | undefined {
 type Message = { readonly id?: RequestId; readonly method?: string; readonly params?: unknown; readonly result?: unknown; readonly error?: { readonly code?: number; readonly message?: string; readonly data?: unknown } }
 
 interface Handlers {
-  /** A message the peer sent that expects no answer. */
   readonly notification: (method: string, params: unknown) => void
-  /**
-   * A request the peer sent, with the id the peer gave it. What it returns answers the request, and what
-   * it throws answers it with an error.
-   */
   readonly request: (method: string, params: unknown, id: RequestId) => unknown
-  /** The peer is gone. Every request still waiting has failed with `error`. */
   readonly closed: (error: Error) => void
 }
 
 interface Options {
-  /** Whether each message carries `"jsonrpc":"2.0"`. ACP agents require it, and Codex's app-server leaves it out. */
   readonly versioned: boolean
-  /** A line that is not JSON, since some agents print plain text between messages. */
   readonly stray?: (line: string) => void
 }
 
-/**
- * A JSON-RPC peer that speaks one message per line, as Codex's app-server and ACP agents do over stdio.
- * Both sides send requests and notifications.
- */
 export class JsonRpc {
   private nextId = 1
   private readonly waiting = new Map<RequestId, { resolve(value: unknown): void; reject(error: Error): void }>()
@@ -80,7 +55,6 @@ export class JsonRpc {
     void this.read()
   }
 
-  /** Asks the peer and waits for its answer. It fails with an RpcError when the peer answers with one, and when the peer is gone. */
   request<T = unknown>(method: string, params?: unknown): Promise<T> {
     if (this.ended) return Promise.reject(this.ended)
     const id = this.nextId++
@@ -94,7 +68,6 @@ export class JsonRpc {
     if (!this.ended) this.write({ method, ...(params === undefined ? {} : { params }) })
   }
 
-  /** Ends the connection. Each request still waiting fails with `reason`, and so does the peer's end. */
   close(reason = new Error("The connection was closed.")) {
     this.end(reason)
     this.transport.close()
@@ -127,7 +100,6 @@ export class JsonRpc {
     if (message.method === undefined) return this.settle(message)
     if (message.id === undefined) return this.handlers.notification(message.method, message.params)
     const id = message.id
-    // A handler may answer later, such as a permission request that waits for the user.
     Promise.resolve()
       .then(() => this.handlers.request(message.method!, message.params, id))
       .then(

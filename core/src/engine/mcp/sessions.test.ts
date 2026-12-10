@@ -2,7 +2,6 @@ import { expect, test } from "bun:test"
 import { ToolSessions } from "./sessions"
 import type { ToolGroup } from "./tool"
 
-/** A group of one tool that says back what it was given. */
 const group = (name: string): ToolGroup => ({
   instructions: `Call \`${name}\` to hear it back.`,
   tools: [{ name, autoApproved: true, description: "Says it back.", inputSchema: { type: "object" }, summary: () => "", label: () => name }],

@@ -10,10 +10,6 @@ interface RecordedLaunch extends ChildLaunch {
   readonly startedAt: number
 }
 
-/**
- * Surfaces Antigravity native subagents and swarm workers through Engine's shared `SubagentTracker`,
- * combining launch metadata from ACP tool calls with disk snapshots and incremental transcript tails.
- */
 export class AntigravitySubagents {
   private readonly tracker: SubagentTracker
   private readonly launches = new Map<string, RecordedLaunch>()
@@ -35,7 +31,6 @@ export class AntigravitySubagents {
     return this.tracker.running
   }
 
-  /** Records launch metadata from a subagent/swarm tool call and synchronizes active children. */
   onToolCall(call: ToolCall, sessionId: string, now = Date.now()) {
     const launch = extractChildLaunch(call)
     if (!launch) return
@@ -80,7 +75,6 @@ export class AntigravitySubagents {
     this.sync(sessionId, now)
   }
 
-  /** Syncs child records and incremental transcript items for `sessionId`, updating the background poll timer. */
   sync(sessionId: string, now = Date.now()) {
     this.sessionId = sessionId
     const snapshots = this.readChildren(sessionId)
@@ -124,7 +118,6 @@ export class AntigravitySubagents {
     this.updatePolling()
   }
 
-  /** Stops polling and marks any still-running tracked subagents as stopped. */
   stopRunning(now = Date.now()) {
     this.clearTimer()
     this.sessionId = undefined

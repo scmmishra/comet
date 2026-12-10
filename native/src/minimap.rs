@@ -1,7 +1,3 @@
-//! The thread's minimap, after T3 Code: a mark per message the
-//! user sent, evenly spaced down a rail in the thread's left gutter. A mark is darker while its turn is on
-//! screen. Marks near the pointer grow, the nearest previews the message and the start of the agent's answer,
-//! and a click jumps to it. A wide gutter shows the minimap all the time, and a narrow one on hover.
 
 use crate::protocol::ThreadItem;
 use crate::shell::Comet;
@@ -9,31 +5,21 @@ use crate::threads::Thread;
 use rune::{El, col, el, text};
 use rune_kit::Kit;
 
-/// What a mark previews: a message the user sent, and the start of the agent's final answer to it.
 #[derive(Debug, PartialEq)]
 struct Preview {
     text: String,
     answer: Option<String>,
 }
 
-/// The fewest messages a thread needs before its minimap shows.
 const MIN_MARKS: usize = 2;
-/// The gap between marks.
 const SPACING: f32 = 8.0;
-/// The rail leaves this much of the session's height free, `calc(100vh - 18rem)`.
 const RAIL_SPARE: f32 = 288.0;
-/// A gutter at least this wide shows the minimap all the time.
 const PERSISTENT_GUTTER: f32 = 48.0;
-/// The rail sits this far into the gutter.
 const RAIL_LEFT: f32 = 12.0;
-/// The preview's width, `w-80`.
 const PREVIEW_WIDTH: f32 = 320.0;
 
-/// How much of a text the preview reads, which fills its three lines.
 const PREVIEW_CHARS: usize = 400;
 
-/// The preview of the mark at `index`: its message, with the last text the agent wrote before the next one. The
-/// marks are the thread's messages. A turn the agent started itself gets no mark.
 fn preview(thread: &Thread, index: usize) -> Option<Preview> {
     let start = *thread.messages().get(index)?;
     let end = thread.messages().get(index + 1).copied().unwrap_or(thread.items.len());
@@ -47,12 +33,10 @@ fn preview(thread: &Thread, index: usize) -> Option<Preview> {
     Some(Preview { text: if message.is_empty() { "User message".into() } else { message }, answer })
 }
 
-/// The mark nearest a point down the rail, given as a fraction of its height.
 fn mark_at(fraction: f32, count: usize) -> usize {
     ((fraction.clamp(0.0, 1.0) * (count - 1) as f32).round() as usize).min(count - 1)
 }
 
-/// The marks of the turns on screen, and the minimap's pointer, which the view reads.
 #[derive(Default)]
 pub struct Minimap {
     on_screen: Vec<usize>,
@@ -60,8 +44,6 @@ pub struct Minimap {
 }
 
 impl Minimap {
-    /// Takes the rows of `thread` on screen, and says whether other marks are on screen than before. A turn is on
-    /// screen when its message's row is.
     pub fn shows(&mut self, thread: &Thread, rows: std::ops::Range<usize>) -> bool {
         let mark = |id: &str| thread.place_of(id).and_then(|place| thread.messages().binary_search(&place).ok());
         let on_screen: Vec<usize> = thread.rows.get(rows).into_iter().flatten().filter_map(|row| mark(row.id())).collect();
@@ -71,7 +53,6 @@ impl Minimap {
     }
 }
 
-/// The minimap of `tab`, in a gutter `gutter` wide, over a thread `height` tall.
 pub fn minimap(s: &Comet, tab: &str, thread: &Thread, gutter: f32, height: f32, k: &Kit) -> Option<El> {
     let count = thread.messages().len();
     if count < MIN_MARKS || gutter < RAIL_LEFT {

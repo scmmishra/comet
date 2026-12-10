@@ -1,30 +1,19 @@
-//! The answer the user types to an agent's question. It is a text of its own, beside the tab's message, and
-//! the composer's field edits one of the two. A question takes the field as it arrives only when the field is
-//! empty. Else the field stays with what it holds until the user asks to type an answer, so words of a message
-//! never go out as one.
-
 use crate::shell::Comet;
 use rune::TextEdit;
 use std::collections::HashMap;
 
-/// What a toast says as an answer moves into the message.
 const MOVED: &str = "The question is over. What you typed is in your message.";
 
 struct Answer {
-    /// What is typed for the question that shows. What is typed for the set's others is in its `QuestionDraft`.
     text: TextEdit,
-    /// Whether the field edits it, not the message.
     in_field: bool,
-    /// Whether the set's answers went to the agent, which settles it.
     sent: bool,
 }
 
-/// The answers to the questions that arrived, by request id. They last while the app runs, and are never saved.
 #[derive(Default)]
 pub struct Answers(HashMap<String, Answer>);
 
 impl Answers {
-    /// What the user typed in the field as the answer, less the space around it.
     pub fn typed(&self, request: &str) -> &str {
         self.0.get(request).filter(|a| a.in_field).map_or("", |a| a.text.text.trim())
     }
@@ -37,14 +26,12 @@ impl Answers {
         self.0.get(request).is_some_and(|a| a.sent)
     }
 
-    /// Puts in the answer what was typed before for the question that shows now, with no undo history, and keeps its focus.
     pub fn show(&mut self, request: &str, words: &str) {
         if let Some(answer) = self.0.get_mut(request) {
             answer.text.replace_text(words);
         }
     }
 
-    /// Empties the answer, with its undo history, and keeps its focus.
     pub fn clear(&mut self, request: &str) {
         if let Some(answer) = self.0.get_mut(request) {
             answer.text.clear();
@@ -57,23 +44,19 @@ impl Comet {
         self.threads.get(tab)?.pending_question().map(|(request, _)| request)
     }
 
-    /// The request of the open question whose answer `tab`'s field edits. None when it edits the message.
     pub fn answering(&self, tab: &str) -> Option<&str> {
         self.open_request(tab).filter(|request| self.drafts.answers.in_field(request))
     }
 
-    /// The text `tab`'s field edits, if it has one yet.
     pub fn field(&self, tab: &str) -> Option<&TextEdit> {
         self.text_of(tab, self.answering(tab))
     }
 
-    /// The text `tab`'s field edits, to change it.
     pub fn field_mut(&mut self, tab: &str) -> &mut TextEdit {
         let request = self.answering(tab).map(str::to_owned);
         self.text_of_mut(tab, request.as_deref())
     }
 
-    /// The answer to `request`, or the tab's message when it names none.
     fn text_of(&self, tab: &str, request: Option<&str>) -> Option<&TextEdit> {
         match request {
             Some(request) => self.drafts.answers.0.get(request).map(|a| &a.text),
@@ -88,12 +71,9 @@ impl Comet {
         }
     }
 
-    /// Makes a change that may open or settle a question in `tab`, or give the field to another text. The text
-    /// that takes the field takes its focus, so the keyboard stays there.
     pub fn changing_field<T>(&mut self, tab: &str, change: impl FnOnce(&mut Comet) -> T) -> T {
         let before = self.answering(tab).map(str::to_owned);
         let changed = change(self);
-        // An answer that moved is part of the message now, so the next question meets that.
         let moved = self.move_answer(tab, before.as_deref());
         self.meet_question(tab, before.as_deref().filter(|_| !moved));
         let after = self.answering(tab).map(str::to_owned);
@@ -102,7 +82,6 @@ impl Comet {
         }
         if before != after && self.text_of(tab, before.as_deref()).is_some_and(|text| text.focused) {
             let left = self.text_of_mut(tab, before.as_deref());
-            // What an input method was composing stays with the text it was for.
             left.finish_composition();
             left.focused = false;
             self.text_of_mut(tab, after.as_deref()).focused = true;
@@ -110,9 +89,6 @@ impl Comet {
         changed
     }
 
-    /// Moves what was typed as an answer into the message, when its question is over without it, such as when the
-    /// turn ended. The field loses the keyboard, so what the user types on does not go out as a message. Says
-    /// whether it moved one.
     fn move_answer(&mut self, tab: &str, request: Option<&str>) -> bool {
         let Some(request) = request.filter(|request| self.open_request(tab) != Some(request)) else { return false };
         let Some(answer) = self.drafts.answers.0.get_mut(request).filter(|a| a.in_field && !a.sent) else { return false };
@@ -132,7 +108,6 @@ impl Comet {
         true
     }
 
-    /// Decides, once, whether a question that just arrived takes the field, which edited `before`.
     fn meet_question(&mut self, tab: &str, before: Option<&str>) {
         let Some(request) = self.open_request(tab).filter(|request| !self.drafts.answers.0.contains_key(*request)).map(str::to_owned) else { return };
         let typing = self.text_of(tab, before).is_some_and(|text| !text.text.is_empty() || text.is_composing());
@@ -140,7 +115,6 @@ impl Comet {
         self.drafts.answers.0.insert(request, Answer { text: TextEdit::new(""), in_field, sent: false });
     }
 
-    /// Gives the field to the open question's answer.
     pub fn type_answer(&mut self, tab: &str, request: &str) {
         self.changing_field(tab, |s| {
             if let Some(answer) = s.drafts.answers.0.get_mut(request) {
@@ -149,7 +123,6 @@ impl Comet {
         });
     }
 
-    /// Gives the field back to the message. What is typed as an answer stays for when the user types on.
     pub fn type_message(&mut self, tab: &str) {
         self.changing_field(tab, |s| {
             if let Some(request) = s.answering(tab).map(str::to_owned)
@@ -160,7 +133,6 @@ impl Comet {
         });
     }
 
-    /// Notes that the set's answers went to the agent. The field is the message's again.
     pub fn answers_sent(&mut self, tab: &str, request: &str) {
         self.changing_field(tab, |s| {
             if let Some(answer) = s.drafts.answers.0.get_mut(request) {
@@ -192,7 +164,6 @@ mod tests {
         ] } } }))
     }
 
-    /// A window with one tab whose agent works, drawn, with the composer focused.
     fn window() -> Runtime<Comet> {
         let mut s = Comet::default();
         s.receive(Event::Ready).unwrap();
@@ -207,7 +178,6 @@ mod tests {
         rt
     }
 
-    /// Runs frames until what moves has come to rest.
     fn settle(rt: &mut Runtime<Comet>) {
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
@@ -408,7 +378,6 @@ mod tests {
         let mut rt = window();
         type_words(&mut rt, "a long draft");
         get(&mut rt, asked("r", false));
-        // The row comes before the field, after the options.
         rt.key(KeyEvent { key: Key::Tab, mods: rune::Mods { shift: true, ..Default::default() } });
         settle(&mut rt);
         // Rune presses a button with Space, as macOS does.

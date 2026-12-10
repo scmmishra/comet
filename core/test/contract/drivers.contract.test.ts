@@ -381,7 +381,6 @@ function makeCodexHarness(opts?: { readonly resume?: string; readonly permission
       try {
         codex.notify("item/agentMessage/delta", { threadId, turnId, itemId: "late", delta: "noise" })
       } catch {
-        // Transport already closed
       }
     },
     cleanup() {

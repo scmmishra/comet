@@ -4,7 +4,6 @@ import { RpcError } from "../../platform/json-rpc"
 import { fakeAppServer } from "./test-app-server"
 import { AppServer } from "./server"
 
-/** The notifications Comet does not read, which Codex sends often. */
 const IGNORED = ["turn/diff/updated", "item/commandExecution/outputDelta", "item/fileChange/outputDelta", "item/reasoning/summaryTextDelta", "item/reasoning/summaryPartAdded", "item/reasoning/textDelta", "item/plan/delta"]
 
 test("starts one app-server on the first request, greets it, and shares it", async () => {
@@ -122,7 +121,6 @@ test("closes an app-server that never answers initialize after 30 seconds, and s
   jest.useFakeTimers()
   let failure: Error | undefined
   try {
-    // Both callers share the one pending connection.
     const waiting = [server.version(), server.request("account/read")].map((call) => call.catch((error: Error) => (failure = error)))
     await Promise.resolve()
     jest.advanceTimersByTime(30_000 - 1)
@@ -215,7 +213,6 @@ test("waits as long as Codex takes for a request with no deadline", async () => 
   expect(codex.running).toBe(1)
 })
 
-/** Codex's answers for a thread archived elsewhere, as T3 Code's tests record them: the older, and the one that names the command. */
 const archived = (id: string) => [`session ${id} is archived`, `session ${id} is archived. Run \`codex unarchive ${id}\` to unarchive it first.`]
 
 test.each(["thread/resume", "thread/fork"] as const)("%s unarchives a thread archived elsewhere and tries once more", async (method) => {
@@ -247,7 +244,6 @@ test("a thread still archived after it was unarchived fails, and other answers f
   await expect(server.reopen("thread/resume", { threadId: "t1" })).rejects.toThrow("session t1 is archived")
   expect(codex.sent("thread/resume")).toHaveLength(2)
   expect(codex.sent("thread/unarchive")).toHaveLength(1)
-  // Another thread's archive, or looser words, are not this thread's.
   for (const words of ["session t2 is archived", "session t1 is archived for good"]) {
     codex.answer("thread/resume", () => {
       throw new RpcError(words, -32600)
@@ -257,7 +253,6 @@ test("a thread still archived after it was unarchived fails, and other answers f
   expect(codex.sent("thread/unarchive")).toHaveLength(1)
 })
 
-/** What Codex answers a resume of a thread it is still unloading, as T3 Code's tests record it. */
 const closing = (id: string) => new RpcError(`thread ${id} is closing; retry thread/resume after the thread is closed`, -32600)
 
 test("a resume after an unsubscribe waits until Codex has closed the thread", async () => {
@@ -271,7 +266,6 @@ test("a resume after an unsubscribe waits until Codex has closed the thread", as
   expect(codex.sent("thread/resume")).toEqual([])
   codex.notify("thread/closed", { threadId: "t1" })
   expect(await resumed).toEqual({ thread: { id: "t1" } })
-  // Once closed, the next resume waits for nothing.
   await server.reopen("thread/resume", { threadId: "t1" })
   expect(codex.sent("thread/resume")).toHaveLength(2)
 })
@@ -354,25 +348,21 @@ test("restarts an app-server that runs an old Codex once nothing uses it, and le
   codex.answer("thread/loaded/list", () => ({ data: loaded, nextCursor: null }))
   const server = new AppServer(codex.launch)
   await server.request("account/read")
-  // The same binary leaves the app-server alone, and asks nothing.
   await server.request("account/read")
   expect(codex.sent("thread/loaded/list")).toEqual([])
 
-  // Work still waiting on it, such as a sign-in, keeps it.
   let finish!: () => void
   const signIn = server.whileRunning(() => new Promise<void>((resolve) => (finish = resolve)))
   await Bun.sleep(1)
   codex.upgrade()
   await server.request("account/read")
   expect(codex.sent("thread/loaded/list")).toEqual([])
-  // So does a thread Comet holds.
   const release = server.own("thread-b", { notify() {}, request: () => undefined, lost() {} })
   finish()
   await signIn
   await server.request("account/read")
   expect(codex.sent("thread/loaded/list")).toEqual([])
   release()
-  // So does a thread Codex still has loaded.
   await server.request("account/read")
   expect(codex.sent("thread/loaded/list")).toHaveLength(1)
   expect(codex.launches).toBe(1)
@@ -382,7 +372,6 @@ test("restarts an app-server that runs an old Codex once nothing uses it, and le
   expect(codex.launches).toBe(2)
   expect(codex.running).toBe(1)
   expect(codex.sent("account/read")).toHaveLength(6)
-  // The new app-server runs the new binary, so it is not asked again.
   await server.request("account/read")
   expect(codex.sent("thread/loaded/list")).toHaveLength(2)
   expect(codex.launches).toBe(2)

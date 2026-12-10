@@ -1,4 +1,3 @@
-//! Finding words in a terminal: the bar in its corner, and the search that goes on from frame to frame.
 
 use super::key;
 use crate::shell::Comet;
@@ -6,37 +5,28 @@ use crate::terminal::{Found, Screen};
 use rune::{El, Key, KeyEvent, TextEdit, Tx};
 use rune_kit::Kit;
 
-/// The key of the bar's field.
 const FIELD: &str = "find-in-terminal";
 const BAR: &str = "find-bar";
-/// How far the bar is from the corner.
 const INSET: f32 = 8.0;
-/// How long the output must rest before the history is searched again, in seconds.
 const REST: f64 = 0.2;
 
-/// The bar, over the terminal it searches.
 pub struct FindBar {
     pub id: String,
     edit: TextEdit,
-    /// The changes of the screen the search is of, and when it may start again after one.
     of: u64,
     starts: f64,
-    /// The step the user asked for before the search got to it, and whether it goes forward.
     wanted: Option<bool>,
 }
 
 impl Comet {
-    /// Whether the user finds something in a terminal.
     pub fn finds_in_terminal(&self) -> bool {
         self.terminals.find.is_some()
     }
 
-    /// The terminal whose find bar has the keyboard.
     pub(super) fn find_bar_with_keyboard(&self, tx: &Tx) -> Option<&str> {
         self.terminals.find.as_ref().filter(|_| tx.focus_within(BAR)).map(|find| find.id.as_str())
     }
 
-    /// The keys of finding, in the terminal and in the bar. True when it took the key.
     pub(super) fn find_key(&mut self, id: &str, event: &KeyEvent, tx: &mut Tx) -> bool {
         let mods = event.mods;
         if !mods.cmd || mods.ctrl || mods.alt {
@@ -59,7 +49,6 @@ impl Comet {
         tx.select_all_text(FIELD);
     }
 
-    /// Closes the bar, and leaves the match selected.
     fn close_find(&mut self, tx: &mut Tx) {
         if let Some(id) = self.drop_find() {
             tx.focus(key(&id), false);
@@ -74,7 +63,6 @@ impl Comet {
         Some(id)
     }
 
-    /// The words changed. The nearest match shows, from the one that did or from the end of the screen.
     fn find_words(&mut self) {
         let Some(find) = &mut self.terminals.find else { return };
         let Some(screen) = self.terminals.screens.get_mut(&find.id) else { return };
@@ -83,7 +71,6 @@ impl Comet {
         find.wanted = (!screen.find_next(false, true)).then_some(false);
     }
 
-    /// Goes to the next match, or to the one before.
     fn find_step(&mut self, forward: bool) {
         let Some(find) = &mut self.terminals.find else { return };
         let Some(screen) = self.terminals.screens.get_mut(&find.id) else { return };
@@ -91,7 +78,6 @@ impl Comet {
         self.terminals.scroll_bar.scrolled(&find.id);
     }
 
-    /// Searches on, a slice a frame, and again once the output has rested. True when that changed what shows.
     pub(super) fn find_on(&mut self, tx: &mut Tx) -> bool {
         let Some(id) = self.terminals.find.as_ref().map(|find| find.id.clone()).filter(|id| self.terminal_shows(id)) else { return false };
         let Some(screen) = self.terminals.screens.get_mut(&id) else { return false };
@@ -117,7 +103,6 @@ impl Comet {
     }
 }
 
-/// The bar, while it is open over terminal `id`.
 pub fn bar(s: &Comet, id: &str, screen: &Screen, k: &Kit) -> Option<El> {
     let find = s.terminals.find.as_ref().filter(|find| find.id == id)?;
     let of = id.to_owned();
@@ -131,7 +116,6 @@ pub fn bar(s: &Comet, id: &str, screen: &Screen, k: &Kit) -> Option<El> {
         .on_step(|s: &mut Comet, forward, _| s.find_step(forward))
         .on_close(|s: &mut Comet, tx| s.close_find(tx))
         .on_key(move |s: &mut Comet, event: &KeyEvent, tx| s.find_key(&of, event, tx));
-    // A search still under way has no count yet.
     if let Some(Found { total, current }) = screen.found() {
         bar = bar.matches(current.map(|at| at - 1), total);
     }
@@ -149,7 +133,6 @@ mod tests {
         settle(rt);
     }
 
-    /// What the bar says of the matches.
     fn found(rt: &mut Runtime<Comet>) -> String {
         for _ in 0..6 {
             rt.frame(0.1);

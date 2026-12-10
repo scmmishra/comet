@@ -5,7 +5,6 @@ export interface Rng {
   pick<T>(values: readonly T[]): T
 }
 
-/** Deterministic 32-bit PRNG (Mulberry32) so property-based failures reproduce identically from seed. */
 export function createRng(seed: number): Rng {
   let state = seed >>> 0
   const next = () => {

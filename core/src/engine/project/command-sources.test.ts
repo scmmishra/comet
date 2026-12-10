@@ -4,7 +4,6 @@ import { join } from "node:path"
 import { discoverCommands, parseMiseTasks, parseProcfile } from "./command-sources"
 import { tempFolder } from "../../test-support"
 
-/** A project with a Procfile.dev and package.json scripts run by pnpm. */
 function project() {
   const dir = tempFolder("sources")
   writeFileSync(join(dir, "Procfile.dev"), "web: bin/rails s\n")
@@ -67,7 +66,6 @@ test("a package.json without scripts adds nothing", async () => {
 test("asks the login shell for mise's tasks, and offers none when the shell cannot start", async () => {
   const shell = process.env.SHELL
   const dir = tempFolder("sources")
-  // A shell that answers as `mise tasks ls --json` does.
   const fake = join(tempFolder("shell"), "sh")
   writeFileSync(fake, `#!/bin/sh\nprintf '%s' '${JSON.stringify([{ name: "dev" }])}'\n`)
   chmodSync(fake, 0o755)

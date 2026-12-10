@@ -120,7 +120,6 @@ test("runs while a subagent runs, and stops the running ones once the process is
 
   const before = events.length
   subagents.stopRunning(9000)
-  // Only the subagent that still ran ends, and the finished one keeps its status.
   expect(events.slice(before)).toEqual([{ kind: "subagent.meta", subagent: expect.objectContaining({ id: "t1", status: "stopped", endedAt: 9000 }) }])
   expect(subagents.running).toBe(false)
 })
@@ -168,7 +167,6 @@ test("a resumed subagent keeps its steps and summary, and its new tool call reac
   subagents.handle(reply("callB", "a2", "BETA"), 5100)
   expect(last().items.map((item) => item.id)).toEqual(["a1:0", "a2:0"])
 
-  // A late end of the first run does not end the second.
   subagents.handle(notified("r1", "ALPHA"), 5150)
   expect(last().status).toBe("running")
 
@@ -185,7 +183,6 @@ test("shows a forked skill as a subagent with its steps, though its frames name 
   const events: ThreadEvent[] = []
   const subagents = new Subagents(DIR, (event) => events.push(event))
   const last = () => latestSubagent(events)
-  // Frames in the order Claude Code 2.1.332 sends them for a `context: fork` skill, after T3 Code's recording.
   const fork = "forked-command-fork-probe"
   subagents.handle({ type: "system", subtype: "task_started", task_id: "t1", description: "/fork-probe", prompt: "go", subagent_type: "general-purpose", task_type: "local_agent", skip_transcript: true, ambient: true } as never, 1)
   expect(last()).toMatchObject({ id: "t1", description: "/fork-probe", status: "running" })
@@ -200,7 +197,6 @@ test("leaves out an ambient task that is not a forked skill", () => {
   const events: ThreadEvent[] = []
   const subagents = new Subagents(DIR, (event) => events.push(event))
   subagents.handle({ type: "system", subtype: "task_started", task_id: "t1", tool_use_id: "call1", description: "Watch the logs", task_type: "local_agent", ambient: true } as never, 1)
-  // A skill a subagent forks belongs to that subagent, after T3 Code.
   subagents.handle({ type: "system", subtype: "task_started", task_id: "t2", description: "/fork-probe", task_type: "local_agent", spawn_depth: 2, ambient: true } as never, 1)
   expect(events).toEqual([])
 })
@@ -211,13 +207,11 @@ test("lists the tool calls of the running top-level subagents in the foreground,
     subagents.handle({ type: "system", subtype: "task_started", task_id: id, tool_use_id: `call-${id}`, task_type: "local_agent", description: "Find tests", is_backgrounded: false, ...extra } as never, 1)
   start("t1")
   start("t2", { is_backgrounded: true })
-  // A subagent another subagent started is not the turn's own tool call.
   start("t3", { spawn_depth: 2 })
   start("t4")
   subagents.handle({ type: "system", subtype: "task_updated", task_id: "t4", patch: { is_backgrounded: true } } as never, 2)
   start("t5")
   subagents.handle({ type: "system", subtype: "task_notification", task_id: "t5", status: "completed", output_file: "" } as never, 2)
-  // A forked skill names no tool call of its own.
   subagents.handle({ type: "system", subtype: "task_started", task_id: "t6", description: "/fork-probe", task_type: "local_agent", ambient: true } as never, 1)
   expect(subagents.foregroundCalls).toEqual(["call-t1"])
 })

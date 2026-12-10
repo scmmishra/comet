@@ -37,7 +37,6 @@ function setup(options: Partial<DriverSessionConfig> = {}) {
   return { codex, server, session, events, sessionIds, items, last }
 }
 
-/** Sends a message and waits for Codex to start its turn. */
 async function started(s: ReturnType<typeof setup>) {
   s.session.send("Hello")
   await until(() => s.codex.sent("turn/start").length > 0)
@@ -102,7 +101,6 @@ test("runs a whole turn: the thread, the message with its settings, and every it
   s.codex.notify(...item("item/completed", { ...command, status: "completed", aggregatedOutput: "1 failing", exitCode: 1 }))
   const patch = { type: "fileChange", id: "exec-2", status: "completed", changes: [{ path: `${DIR}/src/a.ts`, kind: { type: "update", move_path: null }, diff: "@@ -1 +1 @@\n-const a = 1\n+const a = 2\n" }, { path: `${DIR}/b.txt`, kind: { type: "add" }, diff: "new\n" }] }
   s.codex.notify(...item("item/completed", patch))
-  // A reading without the model's window gives no percentage.
   s.codex.notify("thread/tokenUsage/updated", { threadId: THREAD, turnId: TURN, tokenUsage: { total: { totalTokens: 9 }, last: { totalTokens: 9 }, modelContextWindow: null } })
   s.codex.notify("thread/tokenUsage/updated", { threadId: THREAD, turnId: TURN, tokenUsage: { total: { totalTokens: 9 }, last: { totalTokens: 25840 }, modelContextWindow: 258400 } })
   s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed", { completedAt: 1790296994, durationMs: 4289 }) })
@@ -126,7 +124,6 @@ test("runs a whole turn: the thread, the message with its settings, and every it
   ])
   expect(s.events.filter((event) => event.kind === "context")).toEqual([{ kind: "context", reading: { percent: 10, tokens: 25840, maxTokens: 258400 } }])
   expect(s.events.at(-1)).toEqual({ kind: "status", busy: false })
-  // No command is left open, so Codex is not asked for its terminals.
   await Bun.sleep(20)
   expect(s.codex.sent("thread/backgroundTerminals/list")).toEqual([])
 })
@@ -282,8 +279,6 @@ test("resumes a thread archived elsewhere once Codex has unarchived it", async (
 test("a thread Codex no longer has is dropped, and the next message starts a new one", async () => {
   let lost = 0
   const s = setup({ resume: THREAD, onSessionLost: () => void lost++ })
-  // What Codex 0.169 answers for a thread that does not exist.
-  // Detail Codex may add in the error's data does not hide the exact answer.
   s.codex.answer("thread/resume", refuse(`no rollout found for thread id ${THREAD}`, -32600, "rollout file missing"))
   s.session.send("Hello")
   await until(() => !s.session.busy)
@@ -323,7 +318,6 @@ test("steers a message into the running turn, once the turn has started", async 
   const steered = s.last("user")!
   expect(steered).toMatchObject({ text: "Use bun", steered: true })
   await Bun.sleep(20)
-  // The turn waits in Codex's queue, and Codex steers only a turn that has started.
   expect(s.codex.sent("turn/steer")).toEqual([])
   s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress") })
   await until(() => s.codex.sent("turn/steer").length > 0)
@@ -346,12 +340,10 @@ test("starts the next turn with a steered message that missed the running one", 
   expect(s.session.busy).toBe(true)
 })
 
-/** What a session hands back for the queue. */
 function unsentOf(options: Partial<DriverSessionConfig> = {}) {
   const unsent: unknown[] = []
   return { unsent, s: setup({ onUnsent: (messages) => void unsent.push(...messages), ...options }) }
 }
-/** The thread as it reads now, each item in the place it was last added to. */
 const thread = (s: ReturnType<typeof setup>) => {
   const shown = new Map<string, ThreadItem>()
   for (const event of s.events) {
@@ -389,7 +381,6 @@ test("messages sent after Stop start the next turn once the stopped one ends, an
   await until(() => s.codex.sent("turn/start").length === 2)
   expect(s.codex.sent("turn/start")[1]).toMatchObject({ clientUserMessageId: first!.id })
   expect(s.session.busy).toBe(true)
-  // The tab stays busy, as with Claude Code, so the window neither holds nor sends what is queued.
   expect(s.events.filter((event) => event.kind === "status" && !event.busy)).toEqual([])
   expect(thread(s).map((found) => [found.type, found.id])).toEqual([["user", s.items()[0]!.id], ["result", `result:${s.items()[0]!.id}`], ["user", first!.id], ["user", second!.id]])
   expect(thread(s)[2]).not.toHaveProperty("steered")
@@ -518,7 +509,6 @@ test("a command whose terminal is gone when its turn ends settles, and one still
   await started(s)
   s.codex.notify(...item("item/started", runningCommand("gone", "p-gone")))
   s.codex.notify(...item("item/started", runningCommand("live", "p-live")))
-  // A command with no process id may own the terminal no other command claims.
   s.codex.notify(...item("item/started", runningCommand("unknown", null)))
   s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
   await until(() => commandResults(s, "gone").length > 0)
@@ -601,7 +591,6 @@ test.each([
 test.each(["message", "additionalDetails"])("a turn whose encrypted history Codex could not read, as its %s says, asks for a new thread and leaves out the provider's answer", async (field) => {
   const s = setup()
   await started(s)
-  // The answer the provider gives, which T3 Code's tests take from Codex. It carries headers.
   const answer = JSON.stringify({ error: { type: "invalid_request_error", code: "invalid_encrypted_content", message: "Encrypted content could not be decrypted or parsed." }, headers: { "x-codex-turn-state": "secret" }, status: 400 })
   const error = field === "message" ? { message: answer } : { message: "Codex could not finish the turn.", additionalDetails: answer }
   s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("failed", { error }) })
@@ -660,7 +649,6 @@ test("asks to approve a command, and answers with the user's decision", async ()
     s.codex.ask(index, "item/commandExecution/requestApproval", { kind: "command", threadId: THREAD, turnId: TURN, itemId: `exec-${index}`, reason: "May I write the file?", command: "/bin/bash -lc \"printf 'x' > a.txt\"" })
     await until(() => s.last("permission")?.requestId === `exec-${index}`)
     expect(s.last("permission")).toEqual({ type: "permission", id: `permission:exec-${index}`, requestId: `exec-${index}`, tool: "Bash", kind: "command", detail: "printf 'x' > a.txt", reason: "May I write the file?", allowSession: true })
-    // An answer to a question settles no approval, and one to a request that is gone does nothing.
     s.session.answerQuestion(`exec-${index}`, {})
     s.session.answerQuestion("gone", {})
     s.session.answerPermission(`exec-${index}`, answer)
@@ -703,7 +691,6 @@ test("grants extra permissions for the turn or the session, and none when refuse
 test("names every path a permissions request asks for, from its entries and its older lists", async () => {
   const s = setup()
   await started(s)
-  // Codex 0.169 lists paths in `entries`, and may list a path in its older `write` list too.
   const fileSystem = {
     read: null,
     write: ["/w/out"],
@@ -794,7 +781,6 @@ test("a request Codex settles itself leaves the thread, and Codex gets no second
   s.codex.ask(7, "item/commandExecution/requestApproval", { kind: "command", threadId: THREAD, turnId: TURN, itemId: "exec-1", command: "ls" })
   s.codex.ask(8, "item/commandExecution/requestApproval", { kind: "command", threadId: THREAD, turnId: TURN, itemId: "exec-2", command: "pwd" })
   await until(() => s.last("permission")?.requestId === "exec-2")
-  // A request Comet never had settles nothing.
   s.codex.notify("serverRequest/resolved", { threadId: THREAD, requestId: 99 })
   s.codex.notify("serverRequest/resolved", { threadId: THREAD, requestId: 7 })
   await until(() => s.codex.reply(7) !== undefined)
@@ -861,7 +847,6 @@ test("answers an MCP prompt by picking the option that allows once or for the se
   s.session.answerPermission(s.last("permission")!.requestId, "allow-session")
   await until(() => s.codex.reply(1) !== undefined)
   expect(s.codex.reply(1)).toEqual({ id: 1, result: { action: "accept", content: { decision: "allow_session", note: "ok" }, _meta: { persist: "session" } } })
-  // An approval with nothing that keeps it for the session offers only once. A yes-or-no field that would keep it for good says no.
   ask(2, { requestedSchema: { type: "object", properties: { persist: { type: "boolean" } }, required: ["persist"] } })
   await until(() => s.last("permission")?.detail === "Allow call 2?")
   expect(s.last("permission")?.allowSession).toBe(false)
@@ -889,7 +874,6 @@ test("in full access, asks Codex for MCP prompts and accepts each without a card
 test("in full access, accepts a command Codex deems dangerous without a card", async () => {
   const s = setup({ settings: { ...SETTINGS, permissionMode: "bypassPermissions" } })
   await started(s)
-  // What Codex 0.169.0 sent for `rm -rf junk` under full access.
   s.codex.ask(0, "item/commandExecution/requestApproval", { threadId: THREAD, turnId: TURN, itemId: "exec-rm", command: "/bin/zsh -lc 'rm -rf junk'", cwd: DIR, reason: null })
   await until(() => s.codex.reply(0) !== undefined)
   expect(s.codex.reply(0)).toEqual({ id: 0, result: { decision: "accept" } })
@@ -950,15 +934,12 @@ test("takes requests from the threads of agents Codex starts", async () => {
   await until(() => s.last("permission") !== undefined)
   expect(s.last("permission")).toMatchObject({ requestId: "exec-g", detail: "ls" })
   expect(s.last("tool")).toMatchObject({ id: "call_spawn", label: "Started an agent: Read package.json" })
-  // The child's own items stay out of the thread.
   expect(s.items().some((found) => found.id === "call_x")).toBe(false)
 
-  // The child's other messages change nothing, and an agent it reports as completed is claimed too.
   s.codex.notify("item/agentMessage/delta", { threadId: "child", turnId: "t2", itemId: "m", delta: "Reading" })
   s.codex.notify("item/completed", { threadId: "child", turnId: "t2", item: { type: "subAgentActivity", id: "call_y", kind: "started", agentThreadId: "sibling", agentPath: "/root/a/c" } })
   s.codex.ask(1, "item/commandExecution/requestApproval", { kind: "command", threadId: "sibling", turnId: "t4", itemId: "exec-s", command: "pwd" })
   await until(() => s.last("permission")?.requestId === "exec-s")
-  // A child's agent settles a request itself.
   s.codex.notify("serverRequest/resolved", { threadId: "child", requestId: 1 })
   await until(() => s.codex.reply(1) !== undefined)
   expect(s.codex.reply(1)).toEqual({ id: 1, result: { decision: "decline" } })
@@ -1003,7 +984,6 @@ test("shows each agent Codex starts as a subagent, with what it does, how it end
   child("item/started", { turnId: "t-child", item: command })
   child("item/completed", { turnId: "t-child", item: { ...command, status: "completed", aggregatedOutput: "3 found", exitCode: 0 } })
   child("item/completed", { turnId: "t-child", item: { type: "agentMessage", id: "m-c", text: "Found 3 bugs.", phase: "final_answer" } })
-  // A later call, such as waiting for the agent, reports how it ended.
   s.codex.notify(...item("item/completed", { ...spawn, id: "call_wait", tool: "wait", agentsStates: { child: { status: "completed", message: "Found 3 bugs in src." } } }))
   child("turn/completed", { turn: turn("completed", { id: "t-child" }) })
   await until(() => subagents().at(-1)?.status === "completed")
@@ -1022,16 +1002,13 @@ test("shows each agent Codex starts as a subagent, with what it does, how it end
       { type: "text", id: "m-c", text: "Found 3 bugs.", done: true, at: expect.any(Number) },
     ],
   })
-  // An agent that started its own shows by its name, and one Codex stopped shows as stopped.
   child("item/started", { turnId: "t-child", item: { type: "subAgentActivity", id: "call_x", kind: "started", agentThreadId: "grandchild", agentPath: "/root/child/say_hello" } })
   await until(() => subagents().some((found) => found.id === "grandchild"))
   const grandchild = () => subagents().findLast((found) => found.id === "grandchild")
   expect(grandchild()).toMatchObject({ description: "say_hello", status: "running" })
   child("item/completed", { turnId: "t-child", item: { type: "subAgentActivity", id: "call_y", kind: "interrupted", agentThreadId: "grandchild", agentPath: "/root/child/say_hello" } })
   await until(() => grandchild()?.status === "stopped")
-  // The child's own items stay out of the thread.
   expect(s.items().some((found) => found.id === "exec-c" || found.id === "m-c")).toBe(false)
-  // An agent still running when the app-server dies ends with it.
   s.codex.notify(...item("item/completed", { ...spawn, id: "call_more", receiverThreadIds: ["other"], agentsStates: {} }))
   await until(() => subagents().some((found) => found.id === "other"))
   s.codex.hangUp()
@@ -1059,14 +1036,12 @@ test("a closed session unsubscribes from its thread, and one that never loaded a
   await until(() => s.codex.sent("thread/unsubscribe").length > 0)
   expect(s.codex.sent("thread/unsubscribe")).toEqual([{ threadId: THREAD }])
 
-  // Closing again lets go of nothing more.
   s.session.close()
   await Bun.sleep(20)
   expect(s.codex.sent("thread/unsubscribe")).toHaveLength(1)
 
   const unopened = setup()
   unopened.session.close()
-  // A saved thread the tab never sent a message to was never loaded.
   const unloaded = setup({ resume: THREAD })
   unloaded.session.close()
   await Bun.sleep(20)
@@ -1077,7 +1052,6 @@ test("a closed session unsubscribes from its thread, and one that never loaded a
 
 test("a closed session lets go of each agent thread Codex started once it and the agents it started are idle", async () => {
   const s = setup()
-  // What Codex says each thread runs: whether a turn is active, and the processes of its background terminals.
   const active = new Set(["grandchild"])
   const terminals = new Map([["busy", ["p1"]]])
   s.codex.answer("thread/read", ({ threadId }: { threadId: string }) => ({ thread: { id: threadId, status: active.has(threadId) ? { type: "active", activeFlags: [] } : { type: "idle" } } }))
@@ -1093,14 +1067,12 @@ test("a closed session lets go of each agent thread Codex started once it and th
   await Bun.sleep(20)
   expect(unsubscribed()).toEqual([THREAD, "idle"])
 
-  // A command in a background terminal keeps its thread loaded until it ends.
   terminals.delete("busy")
   const command = { type: "commandExecution", id: "exec-b", command: "npm run dev", status: "completed", aggregatedOutput: "", exitCode: 0, processId: "p1" }
   s.codex.notify("item/completed", { threadId: "busy", turnId: "t3", item: command })
   await until(() => unsubscribed().length === 3)
   expect(unsubscribed()[2]).toBe("busy")
 
-  // An agent whose own agent still runs stays loaded until that one ends.
   active.delete("grandchild")
   s.codex.notify("turn/completed", { threadId: "grandchild", turn: { ...turn("completed"), id: "t4" } })
   await until(() => unsubscribed().length === 5)
@@ -1109,7 +1081,6 @@ test("a closed session lets go of each agent thread Codex started once it and th
   expect(unsubscribed()).toHaveLength(5)
 })
 
-/** An answer to a request, held until the test gives it. */
 function held() {
   const { promise, resolve } = Promise.withResolvers<unknown>()
   return { answer: () => promise, give: resolve }
@@ -1129,7 +1100,6 @@ test("a tab closed while its thread starts runs no turn, and lets the thread go 
   expect(s.codex.sent("thread/unsubscribe")).toEqual([{ threadId: THREAD }])
   expect(s.codex.sent("turn/start")).toEqual([])
   expect(s.sessionIds).toEqual([])
-  // The thread's messages no longer reach the session.
   s.codex.notify("item/agentMessage/delta", { threadId: THREAD, turnId: TURN, itemId: "m", delta: "late" })
   await Bun.sleep(20)
   expect(s.events.length).toBe(shown)
@@ -1149,7 +1119,6 @@ test.each(["model/list", "config/read"])("a tab closed while Codex answers %s ru
   await Bun.sleep(20)
   expect(s.codex.sent("turn/start")).toEqual([])
   expect(s.codex.sent("turn/interrupt")).toEqual([])
-  // The thread loads only once both have answered, so there is none to let go.
   expect(s.codex.sent("thread/start")).toEqual([])
   expect(s.codex.sent("thread/unsubscribe")).toEqual([])
 })
@@ -1167,7 +1136,6 @@ test("a tab closed while its turn starts stops the turn once Codex names it, and
   await until(() => s.codex.sent("turn/interrupt").length > 0)
   expect(s.codex.sent("turn/interrupt")).toEqual([{ threadId: THREAD, turnId: TURN }])
 
-  // Codex may refuse to stop a turn that has not started, so it is stopped again as it starts, and the thread is let go.
   s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress") })
   await until(() => s.codex.sent("thread/unsubscribe").length > 0)
   expect(s.codex.sent("turn/interrupt")).toHaveLength(2)
@@ -1267,7 +1235,6 @@ test("counts on from the last retry when Codex's retry gives no limit", async ()
   ])
 })
 
-/** Codex streams a reply, loses its connection, retries, and streams the reply again under a new id. */
 async function retriedReply(s: ReturnType<typeof setup>) {
   await started(s)
   s.codex.notify(...item("item/started", { type: "agentMessage", id: "draft", text: "", phase: "final_answer" }))
@@ -1312,7 +1279,6 @@ test("keeps a reply streaming at a retry when no later reply replaces it", async
 
 const MINUTE = 60_000
 
-/** Runs `body` on fake timers. Bun.sleep waits on real time, so `flush` lets the fake app-server's messages land instead. */
 async function fakeTime(body: () => Promise<void>) {
   jest.useFakeTimers()
   try {
@@ -1461,7 +1427,6 @@ test("runs Default on the model, effort and speed in Codex's config, read once p
   expect(s.codex.sent("turn/start")[0]).toMatchObject({ model: "gpt-6-luna", effort: "low", serviceTier: "priority" })
 })
 
-/** A `hook/completed` notice for the running turn. */
 const hookRun = (eventName: string, status: string, entries: readonly { kind: string; text: string }[]) => ({ threadId: THREAD, turnId: TURN, run: { eventName, status, entries } })
 
 test("shows why a hook stopped a turn that had no answer as an error", async () => {
@@ -1505,7 +1470,6 @@ test("shows each hook run's warnings as a notice, and the turn goes on", async (
   s.codex.notify("hook/completed", hookRun("preToolUse", "completed", [{ kind: "warning", text: "Tests are slow." }]))
   s.codex.notify("hook/completed", hookRun("postToolUse", "completed", [{ kind: "warning", text: " " }]))
   s.codex.notify("hook/completed", { ...hookRun("preToolUse", "completed", [{ kind: "warning", text: "Not this turn." }]), turnId: "another-turn" })
-  // A message after the hooks shows that Comet has read them all.
   s.codex.notify(...item("item/completed", { type: "agentMessage", id: "msg_1", text: "Done.", phase: "final_answer" }))
   await until(() => s.last("text") !== undefined)
   const notices = s.items().filter((found) => found.type === "notice")
@@ -1513,7 +1477,6 @@ test("shows each hook run's warnings as a notice, and the turn goes on", async (
     { type: "notice", id: expect.stringMatching(/^hook-warning:/), text: "The preToolUse hook warned.\nTests are slow.\nLint is off.", warning: true },
     { type: "notice", id: expect.stringMatching(/^hook-warning:/), text: "The preToolUse hook warned.\nTests are slow.", warning: true },
   ])
-  // One hook may run twice in a turn, so each run's notice has its own id.
   expect(notices[0]!.id).not.toBe(notices[1]!.id)
   expect(s.session.busy).toBe(true)
 })
@@ -1528,10 +1491,8 @@ test("a hook that warns and stops the turn shows both", async () => {
   expect(s.last("error")).toEqual({ type: "error", id: `hook-stop:${TURN}`, message: "The userPromptSubmit hook stopped the turn.\nPrompts on main are blocked." })
 })
 
-/** Codex reports a message it took as an item, with the id Comet gave it, recorded from 0.169. */
 const recorded = (id: string) => item("item/started", { type: "userMessage", id: `codex-${id}`, clientId: id, content: [] })
 
-/** A running turn that Codex recorded the opening message of, and what its queue was handed. */
 async function recording() {
   const unsent: string[][] = []
   const s = setup({ onUnsent: (messages) => void unsent.push(messages.map((message) => message.text)) })
@@ -1855,7 +1816,6 @@ test("what Codex says about a turn after a Force stop ended it changes nothing",
   await Bun.sleep(20)
   expect(s.session.busy).toBe(false)
   expect(s.items().slice(shown).filter((found) => found.type === "result" || found.type === "error")).toEqual([])
-  // The app-server is still the one that ran the turn.
   s.session.send("Again")
   await until(() => s.codex.sent("turn/start").length === 2)
   expect(s.codex.launches).toBe(1)
@@ -1946,7 +1906,6 @@ test("an app-server that dies while the tab is idle shows nothing, and closing t
   expect(s.codex.sent("thread/unsubscribe")).toEqual([])
 })
 
-/** What Codex says when the model is at capacity, as T3 Code falls back to. */
 const AT_CAPACITY = "Selected model is at capacity. Please try a different model."
 const overloaded = (id = TURN, error: object = { message: AT_CAPACITY, codexErrorInfo: "serverOverloaded" }) => ["turn/completed", { threadId: THREAD, turn: turn("failed", { id, error }) }] as const
 
@@ -1988,7 +1947,6 @@ test("gives up on a model at capacity after 5 retries, each wait twice the last 
         await until(() => s.codex.sent("turn/start").length === attempt)
         s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress", { id }) })
       }
-      // Codex may name the code only in the error it reports before the turn ends.
       if (attempt === 2) {
         s.codex.notify("error", { threadId: THREAD, turnId: id, willRetry: false, error: { message: AT_CAPACITY, codexErrorInfo: "serverOverloaded" } })
         s.codex.notify(...overloaded(id, { message: AT_CAPACITY }))
@@ -2046,7 +2004,6 @@ test("a tab that resumes a thread another tab just closed waits until Codex has 
   await until(() => !s.session.busy)
   s.session.close()
   await until(() => s.codex.sent("thread/unsubscribe").length === 1)
-  // The same app-server serves the next tab, as it does in the core.
   const next = new CodexSession(DIR, () => {}, { settings: SETTINGS, resume: THREAD, onSessionId: () => {} }, s.server, new ModelCatalog(s.server))
   next.send("Again")
   await Bun.sleep(20)
@@ -2055,7 +2012,6 @@ test("a tab that resumes a thread another tab just closed waits until Codex has 
   await until(() => s.codex.sent("thread/resume").length === 2)
 })
 
-/** A running turn whose agent `child` Codex started and that runs a turn of its own. */
 async function withAgent() {
   const s = setup()
   s.codex.answer("thread/backgroundTerminals/terminate", { terminated: true })
@@ -2071,7 +2027,6 @@ const recordedItem = (s: ReturnType<typeof setup>) => item("item/started", { typ
 
 test("Stop also stops the running turn of each agent Codex started", async () => {
   const s = await withAgent()
-  // An agent whose turn has ended is left alone.
   s.codex.notify("item/started", { threadId: "child", turnId: "child-turn", item: { type: "subAgentActivity", id: "a2", kind: "started", agentThreadId: "idle", agentPath: "/root/b" } })
   s.codex.notify("turn/started", { threadId: "idle", turn: turn("inProgress", { id: "idle-turn" }) })
   s.codex.notify("turn/completed", { threadId: "idle", turn: turn("completed", { id: "idle-turn" }) })
@@ -2097,7 +2052,6 @@ test("Stop ends the terminals the stopped turn and its agents opened, and leaves
   s.codex.answer("thread/backgroundTerminals/terminate", { terminated: true })
   const live = new Set(["p-old", "p-new", "p-child"])
   s.codex.answer("thread/backgroundTerminals/list", () => ({ data: [...live].map((processId) => ({ processId })), nextCursor: null }))
-  // A command from an earlier turn runs on in the background.
   await started(s)
   s.codex.notify(...item("item/started", runningCommand("old", "p-old")))
   s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed") })
@@ -2120,7 +2074,6 @@ test("Stop ends the terminals the stopped turn and its agents opened, and leaves
     { threadId: THREAD, processId: "p-new" },
     { threadId: "child", processId: "p-child" },
   ])
-  // The stopped command settles as stopped, even before Codex ends the turn.
   await until(() => commandResults(s, "new").length > 0)
   expect(commandResults(s, "new")).toEqual([expect.objectContaining({ result: expect.objectContaining({ stopped: true }) })])
   expect(commandResults(s, "old")).toEqual([])
@@ -2185,7 +2138,6 @@ test("rewinds the thread it has loaded in place, so its agents and terminals run
   s.codex.answer("thread/revert", { thread: { id: THREAD } })
   expect(await s.session.rewind!("comet-2")).toEqual({ empty: false })
   expect(s.codex.sent("thread/revert")).toEqual([{ threadId: THREAD, beforeTurnId: "turn-2" }])
-  // The thread stays loaded, so Codex keeps what it runs.
   expect(s.codex.sent("thread/resume")).toEqual([])
   expect(s.codex.sent("thread/unsubscribe")).toEqual([])
   expect(await s.session.rewind!("comet-1")).toEqual({ empty: true })
@@ -2215,7 +2167,6 @@ test("prompts instead of auto-approving an unparseable Comet elicitation, and bl
   await started(s)
 
   const form = { type: "object", properties: { approve: { type: "boolean" } } }
-  // 1. Unparseable tool name on comet server MUST NOT auto-approve (fail-closed) or allow-session.
   s.codex.ask(10, "mcpServer/elicitation/request", {
     threadId: THREAD,
     turnId: TURN,
@@ -2232,7 +2183,6 @@ test("prompts instead of auto-approving an unparseable Comet elicitation, and bl
   await until(() => s.codex.reply(10) !== undefined)
   expect(s.codex.reply(10)).toEqual({ id: 10, result: { action: "accept", content: {}, _meta: null } })
 
-  // 2. Multiplexed mcp_call and mcp_read_resource never offer or emit session persistence.
   for (const [id, toolName] of [
     [11, "mcp_call"],
     [12, "mcp_read_resource"],

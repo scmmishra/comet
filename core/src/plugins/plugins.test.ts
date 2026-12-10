@@ -7,7 +7,6 @@ import { harness, installPlugin, turnOn } from "./test-plugins"
 
 useTempHome()
 
-/** A panel with a counter and a button that bumps it and opens a thread. */
 const COUNTER = `
 import { definePlugin, Button, Stack, Text } from "@comet/plugin"
 import { createSignal } from "solid-js"
@@ -26,7 +25,6 @@ export default definePlugin((comet) => {
 })
 `
 
-/** A sidebar that marks the open item and opens it, a panel per item, a card, a setup and a command. */
 const INBOX = `
 import { definePlugin, Item, List, Text } from "@comet/plugin"
 
@@ -63,7 +61,6 @@ test("offers only the plugins on in a project, and lets the palette start what n
   expect(offered.cards).toEqual([{ id: "inbox.count", title: "Count" }])
   expect(offered.setups).toEqual([{ id: "inbox.triage", title: "Triage", sidebar: "inbox.list", panels: [], hiddenCards: ["other.card"] }])
   await expect(plugins.find(tempFolder("there"), "setups", "inbox.triage")).rejects.toThrow("No plugin on in this project")
-  // Another plugin's panel is there, and is not taken for this one.
   await expect(plugins.find(tempFolder("there"), "panels", "inbox.item")).rejects.toThrow("No plugin on in this project offers inbox.item.")
   await expect(plugins.event("nobody", 1, [])).rejects.toThrow("The plugin nobody is not running.")
 
@@ -89,7 +86,6 @@ test("draws a panel as operations, runs its handlers, and opens threads under ke
   expect(threads).toEqual([{ tabId: "tab-1", key: "counter.k1", title: "Thread 1", prompt: "Start 1" }])
   await until(() => textOf("counter", view.root).startsWith("Count 1"))
 
-  // Laying the tab out again keeps the same tree, so the app's copy stays valid.
   await layouts.send("tab-1")
   expect(layout("tab-1")!.panels[0]!.root).toBe(view.root)
   plugins.stop()
@@ -114,7 +110,6 @@ test("opens a panel instance per set of parameters, and tells views which ones a
   plugins.stop()
 }, 20_000)
 
-/** A plugin that shows the open item's id and status in one text, switched by a button, as the support sample does. */
 const LABEL = `
 import { definePlugin, Button, Text } from "@comet/plugin"
 import { createSignal, Show } from "solid-js"
@@ -144,7 +139,6 @@ test("keeps text in order when the values inside it change, in the app's copy an
   await plugins.event("label", handler("label", "button", "onClick")!, [])
   await until(() => textOf("label", root).startsWith("#1002"))
   expect(textOf("label", root)).toBe("#1002 · pending · sample")
-  // A node the app holds that the plugin no longer has goes with the snapshot.
   nodes.label = { 9999: { id: 9999, type: "text", props: {}, text: "stale" } as never }
   plugins.resend()
   await until(() => textOf("label", root) !== "")
@@ -157,7 +151,6 @@ test("keeps text in order when the values inside it change, in the app's copy an
   plugins.stop()
 }, 20_000)
 
-/** A conversation whose messages a button reads again into a store, in place, as `reconcile` does. */
 const CONVERSATION = `
 import { definePlugin, Button, Messages, Stack } from "@comet/plugin"
 import { createStore, reconcile } from "solid-js/store"
@@ -275,7 +268,6 @@ import { definePlugin } from "@comet/plugin"
 export default definePlugin((comet) => { comet.setup("gone", { title: "Gone" }) })
 `)
   const there = tempFolder("there")
-  // A project folder that is gone offers nothing, even a setup no other project has.
   turnOn({ everywhere: ["comet"], projects: { [here]: ["inbox"], [join(there, "missing")]: ["inbox", "elsewhere"] } })
   const { plugins } = harness()
   expect(await plugins.setups(there)).toEqual([
@@ -285,7 +277,6 @@ export default definePlugin((comet) => { comet.setup("gone", { title: "Gone" }) 
   plugins.stop()
 }, 20_000)
 
-/** A plugin that toasts each turn end it hears of, and one whose handler throws. */
 const LISTENER = `
 import { definePlugin } from "@comet/plugin"
 
@@ -317,7 +308,6 @@ test("tells a plugin when a turn ends in a thread it opened, under its own key, 
   plugins.stop()
 }, 20_000)
 
-/** A plugin that runs what it is given on its tab's agent, and toasts the reply or the error. */
 const RUNNER = `
 import { definePlugin } from "@comet/plugin"
 
@@ -349,7 +339,6 @@ test("runs a plugin's prompt for its tab, and gives the plugin the reply or why 
   await until(() => notices().length === 2)
   expect(notices().at(-1)).toBe("error The run failed: the agent exited.")
 
-  // What the plugin chose reaches the core, without the signal, and a JSON reply comes back whole.
   await plugins.command("tab-1", project, "runner.guide", "Write a guide.")
   await until(() => runs.length === 3)
   expect(runs[0]!.options).toEqual({})
@@ -389,7 +378,6 @@ test("stops a run when its plugin aborts it or its tab closes, and ends a stoppi
   await until(() => runs[3]!.closed)
 }, 20_000)
 
-/** A card that draws a variable from its environment. */
 const ENVIRONMENT = `
 import { definePlugin, Text } from "@comet/plugin"
 
@@ -399,7 +387,6 @@ export default definePlugin((comet) => {
 `
 
 test("starts a plugin with the environment the core set, such as the login shell's PATH", async () => {
-  // The core sets the login shell's variables after it starts, as this test does.
   process.env.COMET_TEST_TOOL = "found"
   installPlugin("environment", ENVIRONMENT)
   turnOn({ everywhere: ["environment"] })
@@ -422,7 +409,6 @@ export default definePlugin((comet) => {
   comet.card("status", { title: "Status", view: () => <Text>${words}${more}</Text> })
 })
 `
-  // The first version draws more nodes than the second, so a node the reload leaves behind shows.
   installPlugin("edited", card("Before", "<Text></Text><Text></Text>"))
   installPlugin("broken", `export default 42`)
   turnOn({ everywhere: ["edited", "broken"] })
@@ -436,7 +422,6 @@ export default definePlugin((comet) => {
   installPlugin("broken", card("Fixed"))
   await reload()
   await until(() => drawn().join() === "After,Fixed")
-  // The app's copy holds the new worker's nodes only: a card and its text.
   expect(Object.keys(nodes.edited!)).toHaveLength(3)
   plugins.stop()
 }, 20_000)
@@ -517,7 +502,6 @@ test("configChanged stops only disabled plugins and keeps enabled workers alive"
   await plugins.event("counter", handler("counter", "button", "onClick")!, [])
   await until(() => textOf("counter", view.root).startsWith("Count 1"))
 
-  // Turn off inbox only; counter must keep its live in-memory Count 1 without restarting its worker.
   turnOn({ everywhere: ["counter"] })
   await configChanged()
   expect(layout("tab-1")!.cards).toEqual([])

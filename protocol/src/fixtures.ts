@@ -1,11 +1,5 @@
 import { DEFAULT_SETTINGS, type ClientMessage, type CoreMessage, type TabInfo } from "./index"
 
-/**
- * Messages as the core and the app send them, for the types the native app reads or sends. The
- * typecheck holds them to the protocol, and the native app's tests decode and encode them, so a
- * change to one of these types fails whichever side it breaks.
- */
-
 const TABS: TabInfo[] = [
   {
     id: "tab-1",
@@ -306,7 +300,6 @@ export const CORE_MESSAGES = [
   { type: "review", tabId: "tab-1", scope: "git", rev: "a:b", unchanged: true, files: [], reqId: "req-4" },
 ] satisfies CoreMessage[]
 
-/** In the order the native tests build them. */
 export const CLIENT_MESSAGES = [
   { type: "agents.get" },
   { type: "usage.get" },

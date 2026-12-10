@@ -1,41 +1,24 @@
-//! Where the keyboard goes. The composer is its home. Settings take it while they show, and a
-//! terminal takes it when the user opens it or shows it. When what holds it goes, it returns to the terminal it was
-//! in if that still shows, else to the composer. What an agent or a plugin opens never takes it.
-//! With nothing focused, what is typed goes to the composer.
-
 use crate::protocol::ClientMessage;
 use crate::shell::{Comet, CoreState};
 use crate::terminal_view;
 use crate::workspace::Workspace;
 use rune::{ClipboardContent, El, Key, KeyEvent, Mods, TextEdit, Tx};
 
-/// The composer's field.
 pub const COMPOSER: &str = "composer-input";
-/// Settings, which hear Escape while something in them has the keyboard.
 pub const SETTINGS: &str = "settings";
 
-/// Where the keyboard was, as of the last poll.
 #[derive(Default)]
 pub struct Keyboard {
-    /// The tab in front, and whether its thread had started.
     at: Option<(String, bool)>,
-    /// Whether Settings showed.
     settings: bool,
-    /// The terminal that had it, kept while the palette or Settings have it.
     terminal: Option<String>,
-    /// The terminal the user just opened or showed, which takes it.
     wanted: Option<String>,
-    /// The tab whose pane the user types in: its terminal, or a plugin's text field.
     types_in: Option<String>,
-    /// The answer the user typed moved to the message as its question ended. The rest of what they type must not go
-    /// out as a message, so the composer takes it only once the user has taken the field up again.
     let_go: bool,
-    /// The user asked a plugin for something, such as a panel, and has typed nothing in a terminal since.
     asked: bool,
 }
 
 impl Comet {
-    /// What the keyboard returns to: the terminal it was in if that still shows, else the composer.
     pub fn keyboard_home(&self) -> String {
         match &self.keyboard.terminal {
             Some(id) if self.workspace.pane_shows(id) => terminal_view::key(id),
@@ -45,31 +28,24 @@ impl Comet {
 }
 
 impl Comet {
-    /// Gives a terminal the keyboard, as the user opens it or shows it. It is asked for now, for the keys of this
-    /// frame, and kept for `poll`, which would give it to another.
     pub fn type_in_terminal(&mut self, id: &str, tx: &mut Tx) {
         self.keyboard.wanted = Some(id.to_owned());
         tx.focus(terminal_view::key(id), false);
     }
 
-    /// Notes that the user asked a plugin for something. A panel it opens then may come over the terminal.
     pub fn ask_plugin(&mut self, message: ClientMessage) {
         self.keyboard.asked = true;
         self.tell(message);
     }
 
-    /// The user typed in a terminal, so what a plugin opens from here on is not what they asked for.
     pub fn typed_in_terminal(&mut self) {
         self.keyboard.asked = false;
     }
 
-    /// Opens a plugin's panel: over anything when the user asked for it, else as a plugin asks.
     pub fn edit_for_plugin(&mut self, tab: &str, change: impl FnOnce(&mut Workspace)) {
         if std::mem::take(&mut self.keyboard.asked) { self.edit(change) } else { self.edit_unasked(tab, change) }
     }
 
-    /// Changes the tabs as an agent or a plugin asks. A pane the user types in stays on what they type in, and what
-    /// opened waits behind it.
     pub fn edit_unasked(&mut self, tab: &str, change: impl FnOnce(&mut Workspace)) {
         let front = self.workspace.tab(tab).filter(|t| self.keyboard.types_in.as_ref() == Some(&t.id)).map(|t| t.panel_active.clone());
         self.edit(|w| {
@@ -82,20 +58,15 @@ impl Comet {
 }
 
 impl Comet {
-    /// Leaves the keyboard with nothing as `tab`'s field loses it, until the user takes the field up again.
     pub fn let_go_of_field(&mut self, tab: &str) {
         self.keyboard.let_go = self.workspace.active.as_deref() == Some(tab);
     }
 
-    /// The tab whose composer hears what is typed with nothing focused. Whatever shows over the session has the
-    /// keyboard itself, and Settings keep what they do not use.
     fn hears_stray_keys(&self, tx: &Tx) -> Option<String> {
         let free = tx.focused().is_none() && self.workspace.settings_page.is_none() && !self.keyboard.let_go;
         self.workspace.active.clone().filter(|_| free && self.status == CoreState::Ready)
     }
 
-    /// The text `tab`'s field edits, to add to, taking the keyboard. What was selected there is out of sight, so it
-    /// stays.
     fn take_up_field(&mut self, tab: &str, tx: &mut Tx) -> &mut TextEdit {
         tx.focus(COMPOSER, false);
         let field = self.field_mut(tab);
@@ -106,9 +77,6 @@ impl Comet {
     }
 }
 
-/// The window's keys. With nothing focused, such as after a click in the thread, Rune asks here before anything
-/// else: text goes to the composer, and Escape does what it does there. ⌘C and the rest go on to the selection. With
-/// something focused, Rune asks last, and only Settings hear an Escape nothing took.
 pub fn on_key(s: &mut Comet, event: &KeyEvent, tx: &mut Tx) -> bool {
     let Mods { cmd, ctrl, logo, shift, alt } = event.mods;
     // ⌘F finds in the thread. A terminal with the keyboard takes it first, to find in itself. macOS sets `logo` with ⌘.
@@ -120,13 +88,11 @@ pub fn on_key(s: &mut Comet, event: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     match &event.key {
-        // Also from the tab bar, where nothing else takes it.
         Key::Escape if s.workspace.settings_page.is_some() => s.close_settings(),
         _ if tx.focused().is_some() => return false,
         Key::Escape => return s.workspace.active.clone().is_some_and(|tab| s.escape(&tab, tx.key_repeat())),
         Key::Text(words) if !words.chars().any(char::is_control) => {
             let Some(tab) = s.hears_stray_keys(tx) else { return false };
-            // The key is not sent on to the field: the next one in this frame would get there first.
             s.take_up_field(&tab, tx).insert(words);
         }
         _ => return false,
@@ -134,7 +100,6 @@ pub fn on_key(s: &mut Comet, event: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-/// A paste no field takes goes to the composer, as text does.
 pub fn on_paste(s: &mut Comet, content: &ClipboardContent, tx: &mut Tx) {
     let Some(tab) = s.hears_stray_keys(tx) else { return };
     tx.focus(COMPOSER, false);
@@ -143,16 +108,11 @@ pub fn on_paste(s: &mut Comet, content: &ClipboardContent, tx: &mut Tx) {
     }
 }
 
-/// Gives the composer the keyboard when `el` leaves with it. Rune would give it to a neighbour, such as Send,
-/// which the next Space presses. `poll` runs after the frame's keys, so it would be late for one of them.
 pub fn returning(el: El) -> El {
     el.focus_return(COMPOSER)
 }
 
-/// Moves the keyboard when Settings open or close, when a tab comes to the front, when the first message
-/// moves the composer, when the user opens or shows a terminal, and when the terminal that had it goes.
 pub fn poll(s: &mut Comet, tx: &mut Tx) {
-    // The palette keeps the keyboard while it shows.
     if s.palette.is_open() {
         return;
     }
@@ -169,7 +129,6 @@ pub fn poll(s: &mut Comet, tx: &mut Tx) {
     }
     let home = s.keyboard_home();
     let wanted = s.keyboard.wanted.take();
-    // The terminal that had it closed, or the pane shows something else.
     let last = std::mem::replace(&mut s.keyboard.terminal, tx.focused().and_then(terminal_view::id).map(str::to_owned));
     let lost = last.is_some() && home == COMPOSER;
     if lost {
@@ -188,7 +147,6 @@ pub fn poll(s: &mut Comet, tx: &mut Tx) {
     } else if had || lost {
         tx.focus(home, false);
     } else if before.is_some_and(|(_, was)| was != started) && !tx.focus_within("panel") {
-        // The user may type in the pane as the thread starts.
         tx.focus(COMPOSER, false);
     }
 }
@@ -202,10 +160,8 @@ pub mod tests {
     use rune::{Key, KeyEvent, Mods, Runtime};
     use serde_json::json;
 
-    /// Something the user does, and what it is called.
     type Act = (&'static str, fn(&mut Runtime<Comet>));
 
-    /// A window with tab `t`, whose thread has started, and tab `u`, drawn and wired as `main` wires it.
     pub fn window() -> Runtime<Comet> {
         let mut s = Comet::default();
         s.receive(Event::Ready).unwrap();
@@ -234,7 +190,6 @@ pub mod tests {
         Event::Message(serde_json::from_value::<CoreMessage>(value).unwrap())
     }
 
-    /// Runs frames until what moves has come to rest.
     pub fn settle(rt: &mut Runtime<Comet>) {
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
@@ -264,7 +219,6 @@ pub mod tests {
         settle(rt);
     }
 
-    /// Runs a command as its menu item and its shortcut do.
     pub fn run(rt: &mut Runtime<Comet>, command: fn(&mut Comet, &mut rune::Tx)) {
         rt.update(command);
         settle(rt);
@@ -274,7 +228,6 @@ pub mod tests {
         rt.state.sent().into_iter().filter(|m| m["type"] == kind).collect()
     }
 
-    /// A repeat of Escape, as macOS sends while it is held down.
     fn hold_escape(rt: &mut Runtime<Comet>) {
         let mods = Mods::default();
         let repeat = rune::PhysicalInput::Key { key: rune::PhysicalKeyCode::Escape, mods, pressed: true, repeat: true, text: None, consumed_mods: mods };
@@ -289,7 +242,6 @@ pub mod tests {
             get(&mut rt, message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "status", "busy": true } })));
             if focused {
                 type_words(&mut rt, "/cl");
-                // It closes the list, and the rest of the hold is no first press either.
                 press(&mut rt, Key::Escape);
                 hold_escape(&mut rt);
                 assert!(rt.state.toasts.messages().is_empty());
@@ -307,7 +259,6 @@ pub mod tests {
         }
     }
 
-    /// The message in `tab`'s composer, as `words` typed now leave it. Nothing may go out, Space included.
     fn typed_into_the_composer(rt: &mut Runtime<Comet>, why: &str) {
         let tab = rt.state.workspace.active.clone().unwrap();
         let before = rt.state.drafts.text(&tab).to_owned();
@@ -495,7 +446,6 @@ pub mod tests {
         assert_eq!(rt.presented_focus_key(), None);
     }
 
-    /// The terminals of the tab in front, by the keys of their elements.
     fn terminals(rt: &Runtime<Comet>) -> Vec<String> {
         rt.state.workspace.active_tab().unwrap().terminals.iter().map(|t| terminal_view::key(&t.id)).collect()
     }
@@ -695,7 +645,6 @@ pub mod tests {
         }
     }
 
-    /// Tab `t` with a terminal in the pane, whose find bar has the keyboard.
     fn finding_in_a_terminal() -> (Runtime<Comet>, String) {
         let mut rt = window();
         run(&mut rt, crate::shell::commands::new_terminal);
@@ -727,7 +676,6 @@ pub mod tests {
         let _ = rt.state.sent();
     }
 
-    /// Selects words of the reply with a drag, which leaves nothing with the keyboard.
     fn select(rt: &mut Runtime<Comet>) {
         let reply = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("A reply"))).expect("the reply shows");
         let (x, y) = (reply.rect[0] + 2.0, reply.rect[1] + reply.rect[3] / 2.0);
@@ -797,7 +745,6 @@ pub mod tests {
         type_words(&mut rt, "half");
         assert_eq!(rt.state.field("t").unwrap().text, "half");
         assert_eq!(rt.state.drafts.text("t"), "");
-        // The question is over. What the user goes on typing must not go out as a message.
         get(&mut rt, ask(true));
         type_words(&mut rt, "way");
         press(&mut rt, Key::Enter);
@@ -865,7 +812,6 @@ pub mod tests {
                 assert_ne!(rt.elements().len(), before, "{open} opens");
                 assert!(rt.has_focus(), "{open} holds the keyboard");
                 if lost {
-                    // A click on plain content inside it.
                     let box_of = ["palette", "model-picker-content", "settings-card", "new-menu-menu", "session-menu-menu"].into_iter().find_map(|key| rt.find(key));
                     let Some((x, y)) = box_of else { continue };
                     rt.pointer_down(x, y + 4.0);
@@ -886,7 +832,6 @@ pub mod tests {
         rt.frame(1.0 / 60.0);
     }
 
-    /// The controls Tab visits, in order, from the one that has the keyboard, and back to it.
     fn walk(rt: &mut Runtime<Comet>) -> Vec<String> {
         let mut stops: Vec<(String, String)> = Vec::new();
         loop {
@@ -900,7 +845,6 @@ pub mod tests {
         }
     }
 
-    /// A window whose agent works and asks to run a command, with a draft, a queued message and the pane open.
     fn full_window() -> Runtime<Comet> {
         let mut rt = window();
         busy(&mut rt);
@@ -961,7 +905,6 @@ pub mod tests {
         assert!(rt.state.drafts.text("t").starts_with("@src/login.ts"));
     }
 
-    /// What the core does about a message the app sent it.
     fn answer(rt: &mut Runtime<Comet>, message_sent: &serde_json::Value) {
         let queue = |ids: &[&str], held: bool| json!({ "type": "queue", "tabId": "t", "held": held, "messages": ids.iter().map(|id| json!({ "id": id, "text": "Then" })).collect::<Vec<_>>() });
         let left = |id: &str| if id == "q0" { "q1" } else { "q0" };

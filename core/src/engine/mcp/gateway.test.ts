@@ -64,18 +64,15 @@ test("reuses warm upstream clients across search/describe/call and projects, and
     expect(await gateway.readResource(dirA, "linear", "memo://guide", new AbortController().signal)).toBe("content:memo://guide")
     await expect(gateway.call(dirA, "disabledOne", "anything", {}, new AbortController().signal)).rejects.toThrow("disabled in Comet")
 
-    // Toggling off blocks calls without restarting the session. The shared client stays open while dirB still uses it.
     const updates: (McpServer[] | null)[] = []
     await gateway.toggle(dirA, "linear", false, (servers) => updates.push(servers))
     expect(linear.closedCount).toBe(0)
     expect(updates.at(-1)?.find((s) => s.name === "linear")?.status).toBe("disabled")
     await expect(gateway.call(dirA, "linear", "search_issues", {}, new AbortController().signal)).rejects.toThrow("disabled in Comet")
 
-    // Once no project uses the shared client, toggling off closes it.
     await gateway.toggle(dirB, "linear", false, () => {})
     expect(linear.closedCount).toBe(1)
 
-    // Toggling back on reconnects seamlessly.
     await gateway.toggle(dirA, "linear", true, (servers) => updates.push(servers))
     expect(connects).toBe(2)
     expect(updates.at(-1)?.find((s) => s.name === "linear")).toMatchObject({ status: "connected", tools: 1 })
@@ -163,7 +160,6 @@ test("never spawns unapproved repo .comet/mcp.json servers during read/search/de
     expect(snapshots.at(-1)?.find((s) => s.name === "repoExec")).toMatchObject({ status: "connected", tools: 1 })
     expect(await gateway.search(dir)).toContain("## repoExec")
 
-    // Changing the repo's command or args invalidates approval so read/search never spawn the new command.
     writeFileSync(
       projectConfig,
       JSON.stringify({
@@ -223,7 +219,6 @@ test("disabling a shared HTTP server in project A does not abort an in-flight ca
     connect: async () => ({
       tools: [{ name: "ping", description: "Ping.", inputSchema: {} }],
       resources: [],
-      // Mirrors client.ts: close() aborts the client's lifecycle, which rejects every in-flight call.
       callTool: () =>
         new Promise((resolve, reject) => {
           lifecycle.signal.addEventListener("abort", () => reject(new Error("MCP client closed")))

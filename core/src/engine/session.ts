@@ -1,10 +1,8 @@
 import type { ImageAttachment, PermissionAnswer, RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
 import type { DriverSession, DriverSessionConfig, Emit, Rewound, SessionMirror } from "./driver"
 
-/** Replaces lone UTF-16 surrogates with U+FFFD once at driver ingress. */
 export const sanitizeText = (text: string): string => (text.isWellFormed() ? text : text.toWellFormed())
 
-/** Ensures outbound driver event strings contain well-formed UTF-16. */
 export function sanitizeEvent(event: ThreadEvent): ThreadEvent {
   if (event.kind === "text.delta") {
     const delta = sanitizeText(event.delta)
@@ -56,11 +54,6 @@ function sanitizeItem(item: ThreadItem): ThreadItem {
   }
 }
 
-/**
- * Engine session boundary wrapping each raw `DriverSession`.
- * Sanitizes driver text at ingress, suppresses post-close emissions/callbacks cleanly (preserving synchronous
- * `onUnsent` steer rollback during `close()`), and enforces idempotent `close()`.
- */
 export class SessionRunner implements DriverSession {
   private readonly inner: DriverSession
   private closing = false
@@ -81,8 +74,6 @@ export class SessionRunner implements DriverSession {
     const active = () => !this.closing && !this.closed
     const guardedEmit: Emit = (event) => {
       if (this.closed) return
-      // Drivers remove unread steers synchronously inside `close()` via `SteerBuffer.returnToQueue()`.
-      // Allow `items.remove` while `!closed` (matching `onUnsent`), and drop every other event during close.
       if (this.closing && event.kind !== "items.remove") return
       const clean = sanitizeEvent(event)
       this.mirror?.take(clean)
@@ -117,7 +108,6 @@ export class SessionRunner implements DriverSession {
         : {}),
       ...(config.onModeChanged ? { onModeChanged: (mode) => void (active() && config.onModeChanged!(mode)) } : {}),
       ...(config.onMoved ? { onMoved: (dir) => void (active() && config.onMoved!(dir)) } : {}),
-      // Drivers hand unread steers back synchronously inside `close()`; allow while `!closed`, drop late async calls after.
       ...(config.onUnsent ? { onUnsent: (messages) => void (!this.closed && config.onUnsent!(messages)) } : {}),
     }
 
@@ -167,6 +157,7 @@ export class SessionRunner implements DriverSession {
   }
 
   close() {
+    // Drivers hand unread steers back synchronously inside `close()`, so `closed` is set only after.
     if (this.closing || this.closed) return
     this.closing = true
     try {

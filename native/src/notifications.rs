@@ -1,18 +1,14 @@
-//! System notifications, for a user away from the window: a turn ended or failed, or a request waits.
 
 use crate::protocol::{TabInfo, ThreadEvent, ThreadItem};
 use crate::shell::Comet;
 use crate::threads::Thread;
 
-/// The key of a notification's user info that names its tab, for a click.
 const TAB: &str = "tab";
 
-/// Posts a tab's notifications while the window is not in front.
 #[derive(Default)]
 pub struct Notifier {
     /// Whether the window has focus. Rune tells only the root, which passes it on.
     pub focused: bool,
-    /// Whether notifications reach macOS. Headless runs and the tests leave it off.
     live: bool,
     #[cfg(test)]
     posted: Vec<(String, &'static str, String)>,
@@ -23,8 +19,6 @@ impl Notifier {
         Notifier { live, ..Notifier::default() }
     }
 
-    /// Notifies of an event in a tab's thread, read before the thread takes it. Nothing posts while the window
-    /// has focus: the tab bar shows each tab's state then.
     pub fn event(&mut self, tab: &TabInfo, thread: Option<&Thread>, event: &ThreadEvent) {
         if self.focused {
             return;
@@ -32,20 +26,17 @@ impl Notifier {
         let Some(kind) = kind(thread, event) else { return };
         #[cfg(test)]
         self.posted.push((tab.id.clone(), kind.title(), tab.title.clone()));
-        // The tab's id names the notification, so a newer one replaces the tab's last.
         if self.live {
             rune_notify::post(&rune_notify::Notification::new(&tab.id, kind.title()).body(&tab.title).info(TAB, &tab.id));
         }
     }
 
-    /// What it posted, oldest first, as the tab, the title and the body.
     #[cfg(test)]
     pub fn take_posted(&mut self) -> Vec<(String, &'static str, String)> {
         std::mem::take(&mut self.posted)
     }
 }
 
-/// Brings the window forward on a notification's tab when the user clicks it.
 pub fn on_click(handle: rune::AppHandle<Comet>) {
     rune_notify::on_click(move |click| {
         let Some(tab) = click.get(TAB).map(str::to_owned) else { return };
@@ -55,7 +46,6 @@ pub fn on_click(handle: rune::AppHandle<Comet>) {
 }
 
 impl Comet {
-    /// Shows the tab a clicked notification is about, if it is still open.
     fn notification_clicked(&mut self, tab: &str) {
         if self.workspace.tab(tab).is_some() {
             self.edit(|w| w.show_tab(tab));
@@ -63,14 +53,11 @@ impl Comet {
     }
 }
 
-/// What happened in a thread, as its notification says. The titles follow T3 Code's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Completed,
     Failed,
-    /// A tool call waits for the user's approval.
     Approval,
-    /// The agent asks the user questions.
     Input,
 }
 
@@ -85,8 +72,6 @@ impl Kind {
     }
 }
 
-/// The notification an event brings, read before the thread takes it. A request notifies once, when it
-/// first waits. A turn notifies when the agent stops working, unless the user stopped it.
 fn kind(thread: Option<&Thread>, event: &ThreadEvent) -> Option<Kind> {
     match event {
         ThreadEvent::Status { busy: false } => thread.filter(|t| t.busy).and_then(turn_end),
@@ -102,8 +87,6 @@ fn kind(thread: Option<&Thread>, event: &ThreadEvent) -> Option<Kind> {
     }
 }
 
-/// How the latest turn ended, read from its items. The core sends a turn's result and errors before it
-/// says the agent stopped working.
 fn turn_end(thread: &Thread) -> Option<Kind> {
     let mut failed = false;
     for item in thread.items.iter().rev() {
@@ -138,7 +121,6 @@ mod tests {
         ThreadItem::Question { id: id.into(), request_id: id.into(), questions: vec![], answered }
     }
 
-    /// A thread that ran a turn with these items and is still busy.
     fn running(items: Vec<ThreadItem>) -> Threads {
         let mut threads = Threads::default();
         threads.apply("t", ThreadEvent::Status { busy: true });
@@ -189,7 +171,6 @@ mod tests {
         assert_eq!(kind(thread, &item(permission("p", false))), Some(Kind::Approval));
         assert_eq!(kind(None, &item(permission("p", false))), Some(Kind::Approval), "a tab's first event may be a request");
         assert_eq!(kind(thread, &item(question("q", false))), Some(Kind::Input));
-        // The same request sent again, or answered, brings none.
         let threads = running(vec![user("u1"), permission("p", false), question("q", false)]);
         let thread = threads.get("t");
         assert_eq!(kind(thread, &item(permission("p", false))), None);
@@ -208,7 +189,6 @@ mod tests {
         rt
     }
 
-    /// Rune tells the root of a change of focus on the next frame.
     fn focus(rt: &mut rune::Runtime<Comet>, focused: bool) {
         rt.window_focus(focused);
         rt.frame(1.0);
@@ -219,7 +199,6 @@ mod tests {
         rt.update(move |s, tx| s.receive_in(crate::core::Event::Message(message), tx));
     }
 
-    /// Runs a turn in tab `a`, which shows, and has tab `b` ask for approval.
     fn run_turns(rt: &mut rune::Runtime<Comet>) {
         send(rt, "a", ThreadEvent::Status { busy: true });
         send(rt, "a", item(user("u1")));

@@ -17,10 +17,8 @@ export const WORKER_SHOW_TIMEOUT_MS = 10_000
 
 type Send = (message: CoreMessage) => void
 
-/** The files a plugin folder may start from. */
 const ENTRIES = ["index.tsx", "index.ts"]
 
-/** A thread a plugin opens under a key: the key, a title for its tab, and the prompt a new thread starts with. */
 export interface KeyedThread {
   readonly key: string
   readonly title?: string
@@ -29,15 +27,10 @@ export interface KeyedThread {
 
 interface PluginHooks {
   readonly broadcast: Send
-  /** A plugin asked to open a tab's thread for a key. */
   readonly openThread: (tabId: string, thread: KeyedThread) => void
-  /** A plugin asked to run a prompt for a tab. It throws when the run cannot start. */
   readonly run: (tabId: string, prompt: string, options: RunOptions) => PluginRun
-  /** A plugin asked to open a panel instance in a tab. */
   readonly openPanel: (tabId: string, panel: string, params: PanelParams) => void
-  /** A panel asked to close itself. */
   readonly closePanel: (tabId: string, id: string) => void
-  /** A running plugin stopped. The tabs that showed its views lay out again without it. */
   readonly stopped: (plugin: string) => void
   readonly startTimeoutMs?: number
   readonly showTimeoutMs?: number
@@ -46,48 +39,32 @@ interface PluginHooks {
 interface Running {
   readonly worker: Worker
   readonly offers: Offers
-  /** `show` asks waiting for the plugin's answer, by sequence number. */
   readonly showing: Map<number, { readonly resolve: (views: readonly ViewResult[]) => void; readonly reject: (error: Error) => void; readonly timer: ReturnType<typeof setTimeout> }>
-  /** The runs the plugin started that have not ended, by the id the plugin gave each. */
   readonly runs: Map<number, { readonly tabId: string; readonly run: PluginRun }>
-  /** Unicast reply targets queued in FIFO order for `snapshot` requests on this worker. */
   readonly snapshotReplies: Send[]
-  /** Set before Comet terminates the worker intentionally, so a close event is not treated as an unexpected crash. */
   stopped: boolean
 }
 
-/** What the plugins on in a project offer, by kind, each under its full id, `<plugin>.<name>`. */
 type ProjectOffers = { readonly [K in keyof Offers]: readonly (Omit<Offers[K][number], "name"> & { readonly id: string })[] }
 
 const pluginsFolder = () => join(cometHome(), "plugins")
 
-/** A full thread key as `plugin` named it, without its prefix, or undefined for no key or another plugin's. */
 const ownKey = (plugin: string, threadKey: string | undefined) => {
   if (!threadKey) return undefined
   const { plugin: owner, name } = splitContributionId(threadKey)
   return owner === plugin ? name : undefined
 }
 
-/**
- * The plugins in `~/.comet/plugins`, each in a worker of its own, so a slow plugin never stalls a session
- * or a terminal. A plugin starts the first time a project it is on is read, and stays up after. One
- * worker serves every tab. A plugin that fails to start or stops is reported once and stays off until
- * the plugins reload, which is also when an edited plugin takes effect.
- */
 export class Plugins {
   private running = new Map<string, Promise<Running>>()
   private failed = new Map<string, Error>()
-  /** The last `visible` message each plugin was sent, as JSON, so an unchanged screen sends nothing. */
   private visibleSent = new Map<string, string>()
   private seq = 0
-  /** Counts reloads. A worker from before the last reload is ignored while it shuts down. */
   private generation = 0
-  /** Counts per-plugin disable transitions so disabled in-flight boots never outlive `plugins.json` updates. */
   private readonly pluginGeneration = new Map<string, number>()
 
   constructor(private readonly hooks: PluginHooks) {}
 
-  /** What the plugins on in `project` offer. A plugin that failed is left out. */
   async offers(project: string): Promise<ProjectOffers> {
     const started = await Promise.all(
       pluginsOn(project).map((plugin) =>
@@ -98,13 +75,11 @@ export class Plugins {
       ),
     )
     const all = started.filter((found) => found !== undefined)
-    // TypeScript loses which kind it maps across the union, so the result is named again.
     const named = <K extends keyof Offers>(kind: K) =>
       all.flatMap(({ plugin, offers }) => (offers[kind] as readonly { name: string }[]).map(({ name, ...rest }) => ({ ...rest, id: contributionId(plugin, name) }))) as unknown as ProjectOffers[K]
     return { sidebars: named("sidebars"), panels: named("panels"), cards: named("cards"), setups: named("setups"), commands: named("commands") }
   }
 
-  /** One contribution of a plugin on in `project`. Anything else is refused, so a plugin's views and commands run only where it is on. */
   async find<K extends keyof Offers>(project: string, kind: K, id: string): Promise<ProjectOffers[K][number]> {
     const found = (await this.offers(project))[kind].find((offered) => offered.id === id)
     if (found) return found
@@ -112,11 +87,6 @@ export class Plugins {
     throw failure ? new Error(`${id} is not available: ${failure.message}`) : new Error(`No plugin on in this project offers ${id}.`)
   }
 
-  /**
-   * Tells every running plugin which of its views a tab shows, which panel instances are open there,
-   * and which of its threads the tab shows. Each draws what it lacks and disposes the rest. Answers the
-   * views drawn, by key.
-   */
   async show(tabId: string, project: string, views: readonly ViewRequest[], open: readonly string[], threadKey?: string): Promise<Map<string, ViewResult>> {
     const byPlugin = new Map<string, ViewRequest[]>()
     for (const view of views) {
@@ -142,21 +112,15 @@ export class Plugins {
     return new Map(answers.flat().map((result) => [result.key, result]))
   }
 
-  /** What the user can start from the palette in `project`: panels that need no parameters, setups and commands. */
   async contributions(project: string): Promise<PluginContributions> {
     const offered = await this.offers(project)
     return {
-      // The host gives every panel without parameters a title.
       panels: offered.panels.flatMap(({ id, title, params }) => (params.length === 0 ? [{ id, title: title! }] : [])),
       setups: offered.setups.map(({ id, title }) => ({ id, title })),
       commands: offered.commands,
     }
   }
 
-  /**
-   * The setups of every project with plugins on, so the palette can open one in any project. The active
-   * project's come first. A setup from a plugin on everywhere shows once, for the active project.
-   */
   async setups(active: string): Promise<ProjectSetup[]> {
     const projects = [active, ...pluginProjects().filter((project) => project !== active && isProjectFolder(project))]
     const offers = await Promise.all(projects.map((project) => this.offers(project)))
@@ -173,24 +137,18 @@ export class Plugins {
     return found
   }
 
-  /** Runs a command of a plugin on in `project`, for a tab. */
   async command(tabId: string, project: string, id: string, input?: string) {
     await this.find(project, "commands", id)
     const { plugin, name } = splitContributionId(id)
     this.post(await this.start(plugin), { type: "command", tabId, project, name, ...(input !== undefined ? { input } : {}) })
   }
 
-  /** Runs a handler one of a plugin's nodes holds. */
   async event(plugin: string, handler: number, args: readonly UiValue[]) {
     const running = await this.running.get(plugin)
     if (!running) throw new Error(`The plugin ${plugin} is not running.`)
     this.post(running, { type: "event", handler, args })
   }
 
-  /**
-   * Tells every running plugin which of its views are on screen: `keys` in tab `tabId`, or none without
-   * a tab. A plugin hears only of its own views, and only when they change.
-   */
   visible(tabId: string | undefined, keys: readonly string[]) {
     for (const [plugin, running] of this.running) {
       const mine = keys.filter((key) => splitContributionId(key).plugin === plugin)
@@ -202,13 +160,11 @@ export class Plugins {
     }
   }
 
-  /** Tells the plugin that owns a thread's key that a turn ended in it. A key no running plugin owns is ignored. */
   turnEnded(tabId: string, threadKey: string, outcome: TurnOutcome) {
     const { plugin, name } = splitContributionId(threadKey)
     void this.running.get(plugin)?.then((found) => this.post(found, { type: "turnEnd", tabId, key: name, outcome })).catch(() => undefined)
   }
 
-  /** Tells every running plugin which of its threads a tab now shows, if any, so its views can follow. */
   threadShown(tabId: string, threadKey: string | undefined) {
     for (const [plugin, running] of this.running) {
       const key = ownKey(plugin, threadKey)
@@ -216,7 +172,6 @@ export class Plugins {
     }
   }
 
-  /** A closed tab's views and plugin state go. */
   dropTab(tabId: string) {
     this.each((found) => {
       this.post(found, { type: "drop", tabId })
@@ -224,7 +179,6 @@ export class Plugins {
     })
   }
 
-  /** Sends every running plugin's whole UI snapshot again (unicast to `target` when supplied). */
   resend(target: Send = this.hooks.broadcast) {
     this.each((found) => {
       found.snapshotReplies.push(target)
@@ -236,7 +190,6 @@ export class Plugins {
     this.each((found) => stopRunning(found, "resolve-empty"))
   }
 
-  /** Stops workers for plugins no longer enabled in `plugins.json`, leaving enabled workers running. */
   configChanged() {
     const active = enabledPlugins()
     this.failed.clear()
@@ -250,15 +203,10 @@ export class Plugins {
     }
   }
 
-  /** Does something with every plugin that runs. One that failed to start has nothing to hear. */
   private each(act: (running: Running) => void) {
     for (const running of this.running.values()) void running.then(act, () => undefined)
   }
 
-  /**
-   * Stops every plugin and forgets those that failed, so each starts again from its files the next time
-   * a project asks for it. The app drops each plugin's nodes, since the new worker numbers its own.
-   */
   reload() {
     const stopping = [...this.running]
     this.generation++
@@ -267,12 +215,10 @@ export class Plugins {
     this.visibleSent.clear()
     for (const [plugin, running] of stopping) {
       this.hooks.broadcast({ type: "plugin.ops", plugin, ops: [], reset: true })
-      // The tabs lay out again with the new worker, so what waited on the old one draws nothing.
       void running.then((found) => stopRunning(found, "resolve-empty"), () => undefined)
     }
   }
 
-  /** The user changed a plugin's settings. A running plugin hears them all, as they are now. */
   async settingsChanged(plugin: string) {
     const running = await this.running.get(plugin)?.catch(() => undefined)
     if (!running) return
@@ -288,13 +234,11 @@ export class Plugins {
       running = this.launch(plugin)
       this.running.set(plugin, running)
       const started = running
-      // A start the plugins reloaded past is not this plugin's failure.
       running.catch((error: Error) => this.running.get(plugin) === started && this.fail(plugin, error, "could not start"))
     }
     return running
   }
 
-  /** Turns a plugin off until the plugins reload, and tells the user once. */
   private fail(plugin: string, error: Error, what: string) {
     this.running.delete(plugin)
     this.visibleSent.delete(plugin)
@@ -307,9 +251,7 @@ export class Plugins {
     const entry = ENTRIES.map((file) => join(folder, file)).find(existsSync)
     if (!entry) throw new Error(`Comet found no plugin at ${folder}. A plugin starts from index.tsx or index.ts.`)
     const settings = checkPlugin(folder, plugin)?.settings ?? []
-    // A Bun Worker starts with the environment the process started with, not what the core set since,
-    // so it would lack the login shell's PATH. It gets a copy, so a plugin finds the user's tools, such as
-    // a CLI in ~/.local/bin. A copy, not a shared one, keeps a plugin's changes out of the agents' sessions.
+    // A Bun Worker gets the startup environment, not the login PATH, so it gets a copy.
     const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined))
     const generation = this.generation
     const pluginGen = this.pluginGeneration.get(plugin) ?? 0
@@ -331,7 +273,6 @@ export class Plugins {
         if (!running || running.stopped || stale()) return
         stopRunning(running, error)
         this.fail(plugin, error, "stopped")
-        // The app's copy of a stopped plugin's nodes draws nothing anyone can use.
         this.hooks.broadcast({ type: "plugin.ops", plugin, ops: [], reset: true })
         this.hooks.stopped(plugin)
       }
@@ -360,7 +301,6 @@ export class Plugins {
         if (!settled) return failStart(new Error(`The ${plugin} plugin exited before it was ready.`))
         crash(new Error(`The ${plugin} plugin exited unexpectedly.`))
       })
-      // Setup waits for this, so it can read the plugin's settings.
       worker.postMessage({ type: "init", settings: pluginSettingValues(plugin, settings) } satisfies ToPlugin)
     })
   }
@@ -377,7 +317,6 @@ export class Plugins {
       }
     } else if (message.type === "thread") {
       const { tabId, key, title, prompt } = message
-      // A thread key belongs to its plugin, so two plugins in one project never share a thread.
       this.hooks.openThread(tabId, { key: contributionId(plugin, key), ...(title ? { title } : {}), ...(prompt ? { prompt } : {}) })
     } else if (message.type === "run") this.run(running, message.id, message.tabId, message.prompt, message.options)
     else if (message.type === "stopRun") running.runs.get(message.id)?.run.stop()
@@ -387,7 +326,6 @@ export class Plugins {
     else if (message.type === "error") this.hooks.broadcast({ type: "error", message: `Something in the ${plugin} plugin failed`, detail: message.message })
   }
 
-  /** Starts a run a plugin asked for, and answers it once the run ends. */
   private run(running: Running, id: number, tabId: string, prompt: string, options: RunChoice) {
     let run: PluginRun
     try {
@@ -401,7 +339,6 @@ export class Plugins {
         (reply): ToPlugin => ({ type: "ran", id, reply }),
         (error): ToPlugin => ({ type: "ran", id, error: errorMessage(error) }),
       )
-      // A run closed with its plugin has no one left to answer.
       .then((answer) => running.runs.delete(id) && this.post(running, answer))
   }
 
@@ -423,7 +360,6 @@ function stopRunning(running: Running, resolution: "resolve-empty" | Error) {
   running.worker.terminate()
 }
 
-/** Ends a stopping plugin's runs at once. */
 function closeRuns(running: Running) {
   for (const { run } of running.runs.values()) run.close()
   running.runs.clear()

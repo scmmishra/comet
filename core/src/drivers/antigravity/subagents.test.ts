@@ -131,19 +131,16 @@ test("consumes pending launch metadata when tool_call_update delivers conversati
   const id1 = "0b1f8d3e-4444-4a5b-8c7d-000000000001"
   const id2 = "0b1f8d3e-4444-4a5b-8c7d-000000000002"
   const h = harness()
-  // Initial tool_call arrives before the child record or conversationId exists.
   h.subagents.onToolCall(
     { toolCallId: "c1", title: "Run invoke_subagent", kind: "other", rawInput: { Role: "Auth Auditor", TypeName: "research", Prompt: "Check tokens" } },
     "root-1",
     100,
   )
-  // Tool call update delivers conversationId without repeating rawInput.
   h.subagents.onToolCall(
     { toolCallId: "c1", title: "Run invoke_subagent", kind: "other", rawOutput: { conversationId: id1 } },
     "root-1",
     250,
   )
-  // An unrelated sibling child appearing on disk must not inherit c1's consumed pending prompt.
   h.setChildren([
     { id: id1, description: "Auth Auditor", type: "research", status: "running" },
     { id: id2, description: "Other Worker", status: "running" },

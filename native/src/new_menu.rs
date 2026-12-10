@@ -1,5 +1,3 @@
-//! The view pane's new button: a press opens a terminal, and its arrow opens a menu of what else the pane
-//! can open, the plugin panels that need no parameters. A split button keeps a new terminal one press away.
 
 use crate::protocol::{ClientMessage, TabInfo};
 use crate::shell::Comet;
@@ -9,12 +7,10 @@ use rune_theme_opencode::icons as ic;
 
 #[derive(Default)]
 pub struct NewMenu {
-    /// Whether the active tab's menu is open.
     open: bool,
 }
 
 impl Comet {
-    /// Opens or closes the menu. Reading what the plugins offer starts them, so it waits for the menu, as the palette does.
     fn toggle_new_menu(&mut self) {
         self.new_menu.open = !self.new_menu.open;
         if let Some(project) = self.new_menu.open.then(|| self.workspace.active_tab().map(|t| t.project.clone())).flatten() {
@@ -23,7 +19,6 @@ impl Comet {
     }
 }
 
-/// The new terminal button and its menu's arrow, with the menu in `layer`.
 pub fn button(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
     let new_terminal = IconButton::new(&ic::PLUS).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Large).label("New terminal").help("New terminal").on_press_tx(|s: &mut Comet, tx| s.new_terminal(tx)).build(k).preserve_focus_on_press(true).key("new-terminal");
     let arrow = IconButton::new(&ic::CHEVRON_DOWN).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label("Open in the pane").help("Open in the pane").on_press(|s: &mut Comet| s.toggle_new_menu()).build(k);

@@ -23,14 +23,9 @@ export const ENGINE_TOOLS: readonly CometTool[] = [
 export interface EngineOptions {
   readonly makers?: Partial<Record<AgentId, (host: DriverHost) => Driver>>
   readonly tools?: readonly CometTool[]
-  /** Legacy Antigravity threads directory to import once into `comet.db`. */
   readonly legacyAntigravityDir?: string
 }
 
-/**
- * UI-agnostic Comet agent runtime shared across Desktop, TUI, and headless clients.
- * Owns `LoopStore`, driver `Agents`, `McpGateway`, `SkillsRegistry`, `ToolRegistry`, and `ToolSessions`.
- */
 export class Engine {
   readonly store: LoopStore
   readonly agents: Agents
@@ -62,12 +57,10 @@ export class Engine {
     this.tools = new ToolSessions(() => this.toolsUrl, this.toolRegistry)
   }
 
-  /** Registers additional tool descriptors and item presenters (e.g., delegate, visuals, view-pane). */
   registerTools(...tools: readonly CometTool[]) {
     this.toolRegistry.register(...tools)
   }
 
-  /** Sets the loopback MCP HTTP endpoint exposed to agent sessions once the server binds. */
   setToolsUrl(url: string) {
     this.toolsUrl = url
   }

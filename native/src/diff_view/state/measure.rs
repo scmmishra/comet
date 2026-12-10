@@ -9,8 +9,6 @@ use super::DiffState;
 use crate::diff_view::model::FileDiff;
 use crate::diff_view::view::tabbed;
 
-/// Cap on exact fallback shaping calls per file for pathological inputs (e.g. thousands of lines
-/// of zero-width characters whose conservative upper bound exceeds their laid-out width).
 const MAX_EXACT_MEASURES: usize = 256;
 
 pub(super) struct MeasuredWidths {
@@ -19,8 +17,6 @@ pub(super) struct MeasuredWidths {
     widths: Vec<f32>,
 }
 
-/// The advance in points of one monospace column / digit in `font`, from the active text system,
-/// falling back to `0.6 * font.size` when metrics are unavailable.
 pub(crate) fn mono_advance(font: TextStyle) -> f32 {
     if let Some((advance, _, _)) = rune::text::ascii_metrics(font) {
         let digits = (b'0'..=b'9').map(|b| advance[(b - 0x20) as usize]).fold(0.0f32, f32::max);
@@ -33,8 +29,6 @@ pub(crate) fn mono_advance(font: TextStyle) -> f32 {
 }
 
 impl DiffState {
-    /// Widest rendered unwrapped code line of `file` in points for `font`, cached on
-    /// `(font, rune::text::font_epoch())` so unchanged frames do an O(1) lookup.
     pub(crate) fn file_code_width(&self, file: usize, font: TextStyle) -> f32 {
         let epoch = rune::text::font_epoch();
         if let Some(m) = self.file_widths.borrow().as_ref()
@@ -105,14 +99,11 @@ fn file_max_width(file: &FileDiff, font: TextStyle, ascii: Option<&([f32; 95], f
     best_w
 }
 
-/// Measures one unwrapped line exactly as `View::code` lays it out (tabs padded with `tabbed`,
-/// then shaped with `rune::text::measure`).
 fn measure_line(line: &str, font: TextStyle) -> f32 {
     let (shown, _, _) = tabbed(line, Vec::new(), false);
     rune::text::measure(&shown, &[], font, None).0
 }
 
-/// Whether every byte of `s` is printable ASCII (`0x20..0x7f`), eight bytes at a time.
 fn is_printable_ascii(s: &[u8]) -> bool {
     let (chunks, rem) = s.as_chunks::<8>();
     for &c in chunks {
@@ -130,8 +121,6 @@ fn is_printable_ascii_or_tab(s: &[u8]) -> bool {
     s.iter().all(|&b| (0x20..0x7f).contains(&b) || b == b'\t')
 }
 
-/// Exact rendered column count of a printable-ASCII-or-tab line in a fixed-pitch font after
-/// `tabbed` (and `rune-text`'s 4-column `mono_tab_stops` when `mono_family` is true).
 fn tabbed_columns(bytes: &[u8], mono_family: bool) -> u32 {
     let mut col = 0u32;
     let mut mcol = 0u32;
@@ -152,8 +141,6 @@ fn tabbed_columns(bytes: &[u8], mono_family: bool) -> u32 {
     mcol
 }
 
-/// Conservative upper bound in points for a line's unwrapped rendered width, used to prune exact
-/// `rune::text::measure` calls via branch-and-bound.
 fn line_upper_bound(line: &str, ascii: Option<(&[f32; 95], f32)>, font_size: f32, mono_family: bool) -> f32 {
     let tab_mult = if mono_family { 7.0 } else { 4.0 };
     match ascii {

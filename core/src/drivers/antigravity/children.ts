@@ -6,34 +6,20 @@ import type { ToolCall } from "./protocol"
 import { stringField } from "./tools"
 import { inbox, isSessionId, parsed, present, record, recordsOf, type InboxMessage } from "./brain"
 
-/** The titles of the calls that start a subagent, as T3 Code found them. agy 1.5 runs one it approved itself as "Run invoke_subagent". */
 const SUBAGENT_TITLES = new Set(["Running start_subagent", "Run start_subagent?", "Running invoke_subagent", "Run invoke_subagent?", "Run invoke_subagent"])
-/** The titles of a `swarm` call from a release that did not mark it in `_meta`, as T3 Code found them. */
 const SWARM_TITLES = new Set(["Running swarm", "Run swarm?", "Run swarm"])
-/** The most subagents Comet reads the records of, as T3 Code bounds them. */
 const MAX_CHILDREN = 64
-/** A subagent's state once it was killed, which only rewrites its record. */
 const KILLED = "SUBAGENT_STATE_KILLED"
-/**
- * How the runtime's notice starts when it stopped every subagent, such as on a forced stop or a restart, as agy
- * 1.5.24 writes it. It leaves each child's record alive, and the child never reports.
- */
+// On a forced stop or restart, agy 1.5.24 stops every subagent, leaves each record alive, and the child never reports.
 const ALL_STOPPED = "[Notice] All your subagents and background tasks have been stopped"
 
-/** What agy adds of its own to a call. */
 interface CallMeta {
   readonly is_mcp_tool_call?: unknown
   readonly antigravity?: { readonly swarm?: { readonly tool?: unknown; readonly action?: unknown } | null } | null
 }
 
-/** One of agy's own calls that manage subagents: one that starts a subagent, or a `swarm` call and its action. */
 type ChildCall = { readonly tool: "subagent" } | { readonly tool: "swarm"; readonly action?: string }
 
-/**
- * Which of agy's own calls that manage subagents a call is, after T3 Code's `classifyAntigravitySubagentToolCall`:
- * an `invoke_subagent` or `start_subagent` call, or a `swarm` call. A tool of the same name on an MCP server is
- * not agy's.
- */
 function childCall(call: ToolCall): ChildCall | undefined {
   if (call.kind && call.kind !== "other") return undefined
   const meta = (call._meta ?? {}) as CallMeta
@@ -46,16 +32,11 @@ function childCall(call: ToolCall): ChildCall | undefined {
   return { tool, ...(action ? { action } : {}) }
 }
 
-/** Whether a call starts subagents of agy's own: one that starts a subagent, or a `swarm` call that adds workers. */
 export function startsChildren(call: ToolCall): boolean {
   const child = childCall(call)
   return child?.tool === "subagent" || child?.action?.toLowerCase() === "add"
 }
 
-/**
- * The title the thread shows for a call that starts a subagent or runs `swarm`, in place of agy's title, which
- * only names the tool. Undefined for any other call, and for a `swarm` call agy already gave a title of its own.
- */
 export function childCallTitle(call: ToolCall): string | undefined {
   const child = childCall(call)
   if (child?.tool === "subagent") {
@@ -66,10 +47,8 @@ export function childCallTitle(call: ToolCall): string | undefined {
   return undefined
 }
 
-/** How the thread names a call that starts a subagent. */
 const SUBAGENT_STARTED = "Started a subagent"
 
-/** A string argument of a call. agy's transcript keeps each one as JSON text, so a quoted one is read as JSON. */
 function argument(raw: unknown, key: string): string | undefined {
   const value = stringField(raw, key)
   if (!value?.startsWith('"')) return value
@@ -81,7 +60,6 @@ function argument(raw: unknown, key: string): string | undefined {
   }
 }
 
-/** The title of a `swarm` call, by its action, from T3 Code's `formatSwarmToolPresentation` (MIT). */
 function swarmTitle(action: string | undefined, raw: unknown): string {
   const input = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {}
   const name = stringField(input, "name")?.replace(/^@/, "") ?? ""
@@ -124,7 +102,6 @@ function swarmTitle(action: string | undefined, raw: unknown): string {
   }
 }
 
-/** Snapshot of one native Antigravity subagent or swarm worker derived from `.system_generated` records. */
 export interface ChildSnapshot {
   readonly id: string
   readonly description: string
@@ -134,7 +111,6 @@ export interface ChildSnapshot {
   readonly summary?: string
 }
 
-/** Launch metadata extracted from an Antigravity `invoke_subagent`, `start_subagent`, or `swarm` add tool call. */
 export interface ChildLaunch {
   readonly description?: string
   readonly type?: string
@@ -142,7 +118,6 @@ export interface ChildLaunch {
   readonly ids: readonly string[]
 }
 
-/** Incremental reader cursor for one child's `.system_generated/logs/transcript.jsonl`. */
 export interface ChildTranscriptState {
   offset: number
   seq: number
@@ -200,7 +175,6 @@ function collectConversationIds(value: unknown, ids: Set<string>, depth = 0) {
   }
 }
 
-/** Extracts launch metadata and created child conversation IDs from an Antigravity subagent or swarm call. */
 export function extractChildLaunch(call: ToolCall): ChildLaunch | undefined {
   const child = childCall(call)
   if (!child || (child.tool === "swarm" && child.action?.toLowerCase() !== "add")) return undefined
@@ -225,7 +199,6 @@ export function extractChildLaunch(call: ToolCall): ChildLaunch | undefined {
   }
 }
 
-/** Incrementally parses newly appended lines of a child subagent's `transcript.jsonl`. */
 export function readChildTranscript(childId: string, state: ChildTranscriptState): { readonly items: ThreadItem[]; readonly model?: string } {
   const records = recordsOf(childId)
   if (!records) return { items: [] }
@@ -281,10 +254,6 @@ export function readChildTranscript(childId: string, state: ChildTranscriptState
   return { items, ...(model ? { model } : {}) }
 }
 
-/**
- * Reads snapshots of all native subagents and swarm workers started in `sessionId`.
- * Returns `undefined` when records are unreadable or malformed so callers do not drop or wait on corrupt state.
- */
 export function readChildren(sessionId: string): ChildSnapshot[] | undefined {
   const records = recordsOf(sessionId)
   if (!records) return undefined
@@ -311,19 +280,10 @@ export function readChildren(sessionId: string): ChildSnapshot[] | undefined {
   }
 }
 
-/**
- * Whether a subagent agy started in a session still works, after T3 Code's `readAntigravityChildrenAtWork`. agy
- * 1.5 says nothing over ACP when one ends. A swarm worker works as the swarm's roster says. Any other child works
- * until its message, or the runtime's notice that it went idle, is in the parent's inbox, or its record says
- * it was killed. The runtime's notice that it stopped every subagent counts as a report from each. A child works
- * again once the parent writes to it after its report. Anything it cannot read, or in a shape it does not know,
- * means no work.
- */
 export function childrenAtWork(sessionId: string): boolean {
   return readChildren(sessionId)?.some((child) => child.status === "running") ?? false
 }
 
-/** Reads the current status, label, endedAt, and summary for one detached child subagent. */
 function childSnapshot(records: string, parent: string, child: string, reported: ReadonlyMap<string, ChildReport>): ChildSnapshot {
   const state = record(join(records, "subagents", `${child}.json`)) as {
     conversationId?: unknown
@@ -354,14 +314,12 @@ function childSnapshot(records: string, parent: string, child: string, reported:
   }
 }
 
-/** The children agy recorded in a session. None when it recorded none. Undefined when there are more than Comet reads. */
 function detachedChildren(folder: string): string[] | undefined {
   if (!present(folder)) return []
   const children = readdirSync(folder).flatMap((name) => (name.endsWith(".json") && isSessionId(name.slice(0, -5)) ? [name.slice(0, -5)] : []))
   return children.length > MAX_CHILDREN ? undefined : children
 }
 
-/** A swarm worker's entry in the roster. */
 interface Member {
   readonly conversation_id?: unknown
   readonly role?: unknown
@@ -371,11 +329,6 @@ interface Member {
   readonly wake_mode?: unknown
 }
 
-/**
- * Each swarm worker's state in the roster, as T3 Code reads the roster. A worker that was killed
- * or stopped shows `stopped`; one parked until a message wakes it shows `completed`. None when the session
- * has no swarm. Undefined when the roster is in a shape it does not know.
- */
 function swarmRoster(path: string): Map<string, SwarmMemberEntry> | undefined {
   if (!present(path)) return new Map()
   const members = (record(path) as { members?: unknown } | undefined)?.members
@@ -404,7 +357,6 @@ const firstLine = (content: unknown): string | undefined => {
   return undefined
 }
 
-/** When each child last reported to the parent, by its id, and when every child was stopped, as `ALL`. A report with no time counts as the latest. */
 function lastReports(messages: readonly InboxMessage[]): Map<string, ChildReport> {
   const reported = new Map<string, ChildReport>()
   const take = (key: string, report: ChildReport) => {
@@ -416,7 +368,6 @@ function lastReports(messages: readonly InboxMessage[]): Map<string, ChildReport
       take(ALL, { time: timeOf(message, Number.POSITIVE_INFINITY), status: "stopped" })
       continue
     }
-    // A child that ends its turn without a message is reported by the runtime, which names it only in the metadata.
     const child = message.sender === "system" ? message.sourceMetadata?.conversationId : message.sender
     if (typeof child !== "string") continue
     const summary = message.sender === "system" ? undefined : firstLine(message.content)
@@ -425,7 +376,6 @@ function lastReports(messages: readonly InboxMessage[]): Map<string, ChildReport
   return reported
 }
 
-/** The key of the time every child was stopped. No subagent has this id, since it is not a session id. */
 const ALL = "*"
 
 const timeOf = (message: InboxMessage, missing: number) => {

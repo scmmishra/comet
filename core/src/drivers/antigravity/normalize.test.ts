@@ -21,7 +21,6 @@ test("shows a command that exited non-zero as failed, though agy reports it comp
     const [done] = mapper.map({ sessionUpdate: "tool_call_update", toolCallId, status: "completed", ...update }, 2)
     return done?.kind === "item" && done.item.type === "tool" ? [done.item.label, done.item.result?.isError] : undefined
   }
-  // agy 1.5 writes the exit code only in its text output, after the command's timestamps.
   const text = (code: number) => ({ content: [{ type: "content", content: { type: "text", text: `Created At: 2026-12-06T11:24:12+05:30\nCommand exited with code ${code}.\n\nCommand output:\nerror` } }] })
   expect(run("t1", text(101))).toEqual(["Failed cargo", true])
   expect(run("t2", text(0))).toEqual(["Ran cargo", false])
@@ -36,10 +35,8 @@ test("names agy's update_steps call as Claude's plan updates are named, through 
   expect(started).toMatchObject({ item: { kind: "other", label: "Updated the plan" } })
   const [done] = mapper.map({ sessionUpdate: "tool_call_update", toolCallId: "u1", status: "completed" }, 2)
   expect(done).toMatchObject({ item: { label: "Updated the plan", result: { isError: false } } })
-  // A command whose title looks like it still reads as a command.
   const [command] = mapper.map({ sessionUpdate: "tool_call", toolCallId: "u2", title: "Run update_steps", kind: "execute", rawInput: { CommandLine: "ls" } }, 3)
   expect(command).toMatchObject({ item: { kind: "command", label: "Running ls" } })
-  // Only that title is a plan update.
   expect(antigravityTools.updatesPlan?.({ toolCallId: "u3", title: "Run view_file", kind: "other" })).toBe(false)
   expect(antigravityTools.updatesPlan?.({ toolCallId: "u4", kind: "other" })).toBe(false)
 })

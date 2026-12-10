@@ -1,16 +1,11 @@
-//! Tab numbers, after OpenCode: while ⌘ is held alone, each tab's mark shows the number of the ⌘
-//! shortcut that selects it. A quick shortcut, such as ⌘T, shows none.
-
 use rune::Mods;
 
-/// How long ⌘ is held alone before the numbers show, in seconds.
 pub const DELAY: f64 = 0.4;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum TabNumbers {
     #[default]
     Hidden,
-    /// ⌘ went down alone. The numbers show at `due`, on the window's clock.
     Waiting { due: f64 },
     Shown,
 }
@@ -26,7 +21,6 @@ impl TabNumbers {
         }
     }
 
-    /// Shows the numbers once they are due. Returns whether they began to show.
     pub fn tick(&mut self, now: f64) -> bool {
         match *self {
             TabNumbers::Waiting { due } if now >= due => {
@@ -37,7 +31,6 @@ impl TabNumbers {
         }
     }
 
-    /// When the numbers are due, while ⌘ waits.
     pub fn due(self) -> Option<f64> {
         match self {
             TabNumbers::Waiting { due } => Some(due),
@@ -94,7 +87,6 @@ mod tests {
         numbers.modifiers(CMD, 0.0);
         numbers.modifiers(NONE, 0.2);
         numbers.modifiers(CMD, 0.3);
-        // The first hold's wake comes, but the second hold is not due yet.
         assert!(!numbers.tick(DELAY));
         assert!(numbers.tick(0.3 + DELAY));
     }

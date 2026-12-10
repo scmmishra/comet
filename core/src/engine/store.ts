@@ -161,17 +161,12 @@ function mapThreadRow(row: ThreadRow): MirroredThreadMeta {
   }
 }
 
-/** Current `comet.db` schema version. Bump whenever DDL or indexes change so existing DBs upgrade cleanly. */
+// Bump whenever DDL or indexes change so existing DBs upgrade.
 const CURRENT_SCHEMA_VERSION = 3
 
-/**
- * Canonical SQLite mirror (`~/.comet/comet.db`) of Comet threads, items, per-turn changes,
- * checkpoints, and queued messages across all drivers. Images are stored as `BlobRef`s in `~/.comet/blobs/`.
- */
 export class LoopStore implements ThreadMirror {
   readonly db: Database
   private closed = false
-  /** Reusable transaction wrapper so `upsertItemById` commits `items` + `threads` atomically without per-call allocation. */
   private readonly writeItemTx: (threadId: string, item: ThreadItem, turnId?: string) => void
 
   constructor(
@@ -305,7 +300,6 @@ export class LoopStore implements ThreadMirror {
     this.db.query("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)").run(String(CURRENT_SCHEMA_VERSION))
   }
 
-  /** Transactional schema v1 -> v2 upgrade: nullable driver/native_session_id + plugin_key, handoff_json, rewind_json. */
   private migrateV1ToV2() {
     const cols = new Set(this.db.query<{ name: string }, []>("PRAGMA table_info(threads)").all().map((c) => c.name))
     const replayExpr = cols.has("replay_reason") ? "replay_reason" : "NULL"
@@ -374,7 +368,6 @@ export class LoopStore implements ThreadMirror {
     return this.resolveThread(driver, idOrNative)?.id ?? threadKey(driver, idOrNative)
   }
 
-  /** Creates a new first-class Comet thread row with an immutable `threadId`. */
   createThread(opts: CreateThreadOptions): string {
     this.assertOpen()
     const id = opts.id ?? newThreadId()
@@ -435,13 +428,11 @@ export class LoopStore implements ThreadMirror {
     return row ? mapThreadRow(row) : undefined
   }
 
-  /** Resolves a thread by its immutable Comet `threadId` first, then by `(driver, native_session_id)`. */
   resolveThread(driver: AgentId, idOrNative: string): MirroredThreadMeta | undefined {
     if (this.closed) return undefined
     return this.getThreadById(idOrNative) ?? this.findByNative(driver, idOrNative)
   }
 
-  /** Finds an existing thread by `(driver, nativeSessionId)` or creates a new immutable `thr_<uuid>` row. */
   ensureByNative(
     driver: AgentId,
     nativeSessionId: string,
@@ -475,7 +466,6 @@ export class LoopStore implements ThreadMirror {
     })
   }
 
-  /** Updates mutable metadata columns on a first-class thread by `threadId` (pass `null` to explicitly clear a field). */
   updateThreadById(threadId: string, patch: UpdateThreadPatch) {
     if (this.closed) return
     const sets: string[] = []
@@ -517,7 +507,6 @@ export class LoopStore implements ThreadMirror {
       set("updated_at", Date.now())
     }
     if (!sets.length) return
-    // Fast path for the most frequent mid-turn single-column update (uses Bun's cached statement).
     if (sets.length === 1 && sets[0] === "context_json = ?") {
       this.db.query("UPDATE threads SET context_json = ? WHERE id = ? AND deleted = 0").run(params[0]!, threadId)
       return
@@ -532,7 +521,6 @@ export class LoopStore implements ThreadMirror {
     }
   }
 
-  /** Binds a harness `nativeSessionId` onto an existing immutable `threadId` in place (zero table-wide ID rewriting). */
   bindNativeSession(threadId: string, driver: AgentId, nativeSessionId: string, project?: string) {
     if (this.closed) return
     const now = Date.now()
@@ -554,7 +542,6 @@ export class LoopStore implements ThreadMirror {
     })()
   }
 
-  /** Lists all non-deleted threads (including unstarted/keyed drafts) for checkpoint GC and checkout checks. */
   listAllThreads(): MirroredThreadMeta[] {
     if (this.closed) return []
     return this.db.query<ThreadRow, []>("SELECT * FROM threads WHERE deleted = 0").all().map(mapThreadRow)
@@ -781,7 +768,6 @@ export class LoopStore implements ThreadMirror {
     this.insertImportedItemsForId(threadId, items, title, updatedAt)
   }
 
-  /** Creates a forked first-class thread copying items, turn summaries, and checkpoints from `sourceThreadId`. */
   createFork(
     sourceThreadId: string,
     opts: {
@@ -853,7 +839,6 @@ export class LoopStore implements ThreadMirror {
         )
         .all(fromId)) {
         if (!keptMessages.has(row.message_id)) continue
-        // Inherited fork summaries are display-only and represent no independent checkout edit by the fork.
         this.db
           .query("INSERT OR REPLACE INTO turn_changes (thread_id, message_id, result_id, project, ended_at, files_json) VALUES (?, ?, ?, ?, 0, ?)")
           .run(toId, row.message_id, row.result_id, row.project, row.files_json)
@@ -1183,7 +1168,6 @@ export class LoopStore implements ThreadMirror {
     return { messages, held: (state?.held ?? 0) === 1 && messages.length > 0 }
   }
 
-  /** Enforces the single queue-state invariant: a queue can be held only while it has rows. Returns whether `queue_state` changed. */
   private writeQueueState(ownerId: string, held: boolean): boolean {
     const hasRows = this.db.query<{ found: number }, [string]>("SELECT 1 AS found FROM queue WHERE owner_id = ? LIMIT 1").get(ownerId) !== null
     const existing = this.db.query<{ held: number }, [string]>("SELECT held FROM queue_state WHERE owner_id = ?").get(ownerId)
@@ -1319,7 +1303,6 @@ export class LoopStore implements ThreadMirror {
 
   moveQueue(fromOwnerId: string, toOwnerId: string, hold?: boolean) {
     if (this.closed || fromOwnerId === toOwnerId) return
-    // Move rows directly in SQL without reading or re-hashing image blobs on disk.
     this.db.transaction(() => {
       this.db.query("DELETE FROM queue WHERE owner_id = ?").run(toOwnerId)
       this.db.query("DELETE FROM queue_state WHERE owner_id = ?").run(toOwnerId)
@@ -1352,7 +1335,6 @@ export class LoopStore implements ThreadMirror {
     }
   }
 
-  /** Creates a `SessionMirror` for `SessionRunner` that buffers pre-bind events and text/thought deltas without per-token SQLite writes. */
   recorder(driver: AgentId, dir: string, options: DriverSessionConfig): SessionMirror | undefined {
     if (options.ephemeral) return undefined
     const fixedThreadId = options.threadId
@@ -1492,7 +1474,6 @@ export class LoopStore implements ThreadMirror {
     }
   }
 
-  /** One-time idempotent import of legacy Antigravity JSON thread records into `comet.db`. */
   importLegacyAntigravityThreads(folder: string): number {
     if (this.closed) return 0
     const metaKey = `legacy_antigravity_imported:${folder}`
@@ -1516,7 +1497,6 @@ export class LoopStore implements ThreadMirror {
           this.insertImportedItems("antigravity", sessionId, parsed.dir, parsed.items, parsed.title, updatedAt)
           imported++
         } catch {
-          // Skip malformed legacy files cleanly without failing startup.
         }
       }
       this.db.query("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')").run(metaKey)
@@ -1524,7 +1504,6 @@ export class LoopStore implements ThreadMirror {
     return imported
   }
 
-  /** Sweeps unreferenced blob files by deriving live blob IDs directly from stored items and queues. */
   async sweepBlobs(minAgeMs = 60 * 60_000): Promise<number> {
     if (this.closed) return 0
     const referenced = new Set<string>()
@@ -1532,14 +1511,12 @@ export class LoopStore implements ThreadMirror {
       try {
         for (const id of this.blobs.storedItemBlobIds(JSON.parse(row.payload_json) as StoredThreadItem)) referenced.add(id)
       } catch {
-        // Ignore malformed JSON rows.
       }
     }
     for (const row of this.db.query<{ blobs_json: string }, []>("SELECT blobs_json FROM queue WHERE blobs_json != '[]'").all()) {
       try {
         for (const ref of JSON.parse(row.blobs_json) as readonly BlobRef[]) referenced.add(ref.id)
       } catch {
-        // Ignore malformed JSON rows.
       }
     }
     return this.blobs.sweep(referenced, minAgeMs)

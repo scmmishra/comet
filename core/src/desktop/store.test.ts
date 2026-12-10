@@ -35,7 +35,6 @@ test("coalesces rapid updates into one debounced async write", async () => {
   s.update({ recent: ["/work/a"] })
   s.update({ recent: ["/work/b"] })
   s.update({ recent: ["/work/c"] })
-  // Debounced updates do not block synchronously on disk writes.
   expect(existsSync(file)).toBe(false)
   expect(writeSpy).toHaveBeenCalledTimes(0)
 

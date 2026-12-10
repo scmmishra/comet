@@ -1,24 +1,16 @@
-//! The colours of a terminal's cells. A cell names its colour, and the view reads the theme's colour of that
-//! name as it draws, so a theme change needs nothing from the terminal.
 
 use crate::theme::TerminalColors;
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 
-/// A cell's colour.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Paint {
-    /// The theme's text colour.
     Foreground,
-    /// The theme's ground.
     Background,
-    /// One of the 16 colours a theme names.
     Named(u8),
-    /// A colour of the program's own, or one of xterm's 240 after the 16.
     Rgb(Rgb),
 }
 
-/// A cell's colour as the program set it. A program can also redefine a colour, which `colors` holds.
 pub fn paint(colors: &Colors, color: Color) -> Paint {
     let defined = |index: usize, paint: Paint| colors[index].map_or(paint, Paint::Rgb);
     match color {
@@ -30,8 +22,6 @@ pub fn paint(colors: &Colors, color: Color) -> Paint {
     }
 }
 
-/// The theme's colour at an index a program asks for: one of the 256, then the text's, the ground's and the
-/// cursor's, which draws in the text's.
 pub fn of_theme(theme: &TerminalColors, index: usize) -> Rgb {
     let rgb = |c: rune::Color| {
         let part = |v: f32| (rune::color::srgb_encode(v) * 255.0).round() as u8;
@@ -45,7 +35,6 @@ pub fn of_theme(theme: &TerminalColors, index: usize) -> Rgb {
     }
 }
 
-/// xterm's colours past the 16 named: a 6×6×6 cube, then 24 greys.
 pub fn xterm(i: u8) -> Rgb {
     if i < 232 {
         let n = i.saturating_sub(16);

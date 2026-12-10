@@ -1,39 +1,27 @@
-//! What the core reads about each project.
 
 use crate::protocol::{CommandInfo, CommandSource, McpServer, PluginContributions, ProjectData, Skill, Space, ThreadSummary, Worktree};
 use std::collections::HashMap;
 
 #[derive(Default)]
 pub struct Project {
-    /// The recent threads of the project and of its repo's other checkouts, open in a tab or not. None until read.
     pub threads: Option<Vec<ThreadSummary>>,
-    /// The checkouts of the project's repo, the main one first. None until read, and empty outside a Git repo.
     pub worktrees: Option<Vec<Worktree>>,
-    /// None until read or outside a Git repo.
     pub space: Option<Space>,
-    /// Each agent's skills and commands in the project, by agent. None until read, and None for an agent that could never be asked.
     pub skills: Option<HashMap<String, Option<Vec<Skill>>>>,
-    /// The project's own commands, which the Commands card runs. None until read.
     pub commands: Option<Vec<CommandInfo>>,
-    /// Commands the project's files define, for the command editor's import menu. None until read.
     pub command_sources: Option<Vec<CommandSource>>,
-    /// What the project's plugins offer in the palette.
     pub plugins: Option<PluginContributions>,
-    /// Images in the project that look like its logo, for the icon picker, as paths inside it. None until read.
     pub icons: Option<Vec<String>>,
-    /// The project's shared MCP servers once read. `None` until read; `Some(None)` if the last read failed.
     pub mcp: Option<Option<Vec<McpServer>>>,
 }
 
 impl Project {
-    /// An agent's skills and commands in the project. None until read, and when the agent could not be asked.
     pub fn skills_of(&self, agent: &str) -> Option<&[Skill]> {
         self.skills.as_ref()?.get(agent)?.as_deref()
     }
 }
 
 impl Project {
-    /// Takes each agent's skills and commands, read again on each ask. An agent that could not be asked keeps its last.
     fn read_skills(&mut self, read: HashMap<String, Option<Vec<Skill>>>) {
         let skills = self.skills.get_or_insert_default();
         for (agent, list) in read {
@@ -53,13 +41,10 @@ impl Projects {
         self.by_dir.get(dir)
     }
 
-    /// The folder that names a project to the user: for a folder in a worktree, the matching folder in its
-    /// repo's main checkout, once its Space is read. A worktree's tab shows its repo's name and mark.
     pub fn home<'a>(&'a self, dir: &'a str) -> &'a str {
         self.get(dir).and_then(|p| p.space.as_ref()).and_then(|s| s.worktree.as_ref()).map_or(dir, |w| w.main.as_str())
     }
 
-    /// Takes one part the core read.
     pub fn read(&mut self, dir: String, data: ProjectData) {
         let project = self.by_dir.entry(dir).or_default();
         match data {
@@ -75,13 +60,11 @@ impl Projects {
         }
     }
 
-    /// Records the project's MCP servers once read (shared across agents because Comet's MCP gateway is project-scoped).
     pub fn read_mcp(&mut self, dir: String, _agent: String, servers: Option<Vec<McpServer>>) {
         self.by_dir.entry(dir).or_default().mcp = Some(servers);
     }
 }
 
-/// The parts a tab shows about its project: the start screen's threads and checkouts, and the cards' Space and commands.
 pub const START_PARTS: [&str; 4] = ["threads", "worktrees", "space", "commands"];
 
 #[cfg(test)]

@@ -1,12 +1,8 @@
-//! Words for numbers, times and text.
 
-/// Text on one line: each run of whitespace, line breaks included, becomes one space.
-/// A truncated text still breaks at a line break, so text that must stay on one line goes through this.
 pub fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// "45 s", "2 min", "2 min 5 s".
 pub fn duration(ms: f64) -> String {
     let seconds = (ms / 1000.0).round().max(0.0) as u64;
     if seconds < 60 {
@@ -16,7 +12,6 @@ pub fn duration(ms: f64) -> String {
     if rest == 0 { format!("{minutes} min") } else { format!("{minutes} min {rest} s") }
 }
 
-/// A token count in short: 820, 32k, 1.2M.
 pub fn tokens(count: f64) -> String {
     if count < 1000.0 {
         return format!("{}", count.round());
@@ -28,7 +23,6 @@ pub fn tokens(count: f64) -> String {
     format!("{}M", millions.trim_end_matches(".0"))
 }
 
-/// How long ago a time was, in the largest whole unit: "now", "5m", "3h", "2d", then a date.
 pub fn ago(time_ms: f64, now_ms: f64) -> String {
     let minutes = ((now_ms - time_ms) / 60_000.0).floor() as i64;
     if minutes < 1 {
@@ -48,7 +42,6 @@ pub fn ago(time_ms: f64, now_ms: f64) -> String {
     month_day(time_ms)
 }
 
-/// Parsed display bucket for `message_time`, shared between formatting and allocation-free memo keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MessageTime {
     Today { hour: u8, minute: u8 },
@@ -57,7 +50,6 @@ pub enum MessageTime {
     OtherYear { year: i64, month: u8, day: u8, hour: u8, minute: u8 },
 }
 
-/// Allocation-free cache key for `message_time(at_ms, now_ms)`: `message_time` formats this value directly.
 pub fn message_time_key(at_ms: f64, now_ms: f64) -> MessageTime {
     let offset = local_offset_s();
     let at = (at_ms / 1000.0) as i64 + offset;
@@ -79,7 +71,6 @@ pub fn message_time_key(at_ms: f64, now_ms: f64) -> MessageTime {
     }
 }
 
-/// A message's time, as T3 Code shows it: "15:54" today, "yesterday at 15:54", then a date.
 pub fn message_time(at_ms: f64, now_ms: f64) -> String {
     match message_time_key(at_ms, now_ms) {
         MessageTime::Today { hour, minute } => format!("{hour:02}:{minute:02}"),
@@ -91,13 +82,11 @@ pub fn message_time(at_ms: f64, now_ms: f64) -> String {
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/// "Nov 3", in the system's time zone.
 fn month_day(time_ms: f64) -> String {
     let (_, month, day) = civil_date((time_ms / 1000.0) as i64 + local_offset_s());
     format!("{} {day}", MONTHS[(month - 1) as usize])
 }
 
-/// The system's offset from UTC, in seconds (cached for 60s to avoid per-row `localtime_r` syscalls).
 fn local_offset_s() -> i64 {
     use std::cell::Cell;
     thread_local! {
@@ -119,7 +108,6 @@ fn local_offset_s() -> i64 {
     gmtoff
 }
 
-/// Year, month and day of a count of seconds since the epoch, by Howard Hinnant's civil-from-days.
 fn civil_date(seconds: i64) -> (i64, i64, i64) {
     let z = seconds.div_euclid(86_400) + 719_468;
     let era = z.div_euclid(146_097);
@@ -134,7 +122,6 @@ fn civil_date(seconds: i64) -> (i64, i64, i64) {
 
 pub const DAY_MS: f64 = 86_400_000.0;
 
-/// An ISO 8601 time with a `Z` or an offset, such as the core sends, in milliseconds since the epoch.
 pub fn iso_ms(iso: &str) -> Option<f64> {
     let (date, rest) = iso.split_once('T')?;
     let mut parts = date.split('-').map(|p| p.parse::<i64>());
@@ -156,7 +143,6 @@ pub fn iso_ms(iso: &str) -> Option<f64> {
     Some(((days * 86_400.0 + h * 3600.0 + m * 60.0 + sec) - offset_min * 60.0) * 1000.0)
 }
 
-/// Days since the epoch of a date, by Howard Hinnant's days-from-civil.
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
     let era = y.div_euclid(400);
@@ -167,14 +153,12 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// "Thursday 09:00", in the system's time zone.
 pub fn weekday_time(at_ms: f64) -> String {
     const DAYS: [&str; 7] = ["Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday"];
     let local = (at_ms / 1000.0) as i64 + local_offset_s();
     format!("{} {:02}:{:02}", DAYS[local.div_euclid(86_400).rem_euclid(7) as usize], local.rem_euclid(86_400) / 3600, local.rem_euclid(3600) / 60)
 }
 
-/// A whole number with thousands separated by commas, as `Intl.NumberFormat` writes it in English.
 pub fn grouped(n: f64) -> String {
     let digits = (n.round() as i64).to_string();
     let mut out = String::new();
@@ -187,23 +171,19 @@ pub fn grouped(n: f64) -> String {
     out
 }
 
-/// "1 file", "3 files".
 pub fn plural(count: usize, one: &str) -> String {
     if count == 1 { format!("1 {one}") } else { format!("{count} {one}s") }
 }
 
-/// A project's name: its folder's last part.
 pub fn project_name(project: &str) -> &str {
     project.trim_end_matches('/').rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(project)
 }
 
-/// Cached `HOME` directory path so `short_path` avoids locking the process environment on every frame.
 pub fn home_dir() -> Option<&'static str> {
     static HOME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     HOME.get_or_init(|| std::env::var("HOME").ok().filter(|h| !h.is_empty())).as_deref()
 }
 
-/// A path with the home folder written as ~.
 pub fn short_path(path: &str) -> String {
     match home_dir() {
         Some(home) if path.starts_with(home) => format!("~{}", &path[home.len()..]),
@@ -211,9 +191,6 @@ pub fn short_path(path: &str) -> String {
     }
 }
 
-/// Where each bare `https://` or `http://` link in `text` starts and ends, in bytes. A link starts the text
-/// or follows a space, a line break or an opening bracket or quote, and runs to the next space or angle
-/// bracket. Punctuation that ends a sentence, and a closing bracket the link did not open, stay out of it.
 pub fn bare_links(text: &str) -> Vec<std::ops::Range<usize>> {
     let mut links = Vec::new();
     let mut from = 0;
@@ -241,7 +218,6 @@ pub fn bare_links(text: &str) -> Vec<std::ops::Range<usize>> {
     links
 }
 
-/// Now, in milliseconds since the epoch, as the core times messages.
 pub fn now_ms() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0)
 }

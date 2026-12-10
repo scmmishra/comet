@@ -9,11 +9,6 @@ const path = process.env.PATH
 let bin: string
 let repo: string
 
-/**
- * A `gh` that answers every query with `answer`, or fails without one, and counts its runs in a file beside it.
- * It keeps the last argument, the query, in another. With `code`, it prints the answer and fails, as `gh` does
- * when GraphQL reports an error.
- */
 function fakeGh(answer?: object, code = 0) {
   writeFileSync(join(bin, "answer.json"), JSON.stringify(answer ?? {}))
   const reply = answer ? `cat "${join(bin, "answer.json")}"\nexit ${code}` : "exit 1"
@@ -26,7 +21,6 @@ const thread = (id: string, branch?: string): ThreadSummary => ({ id, agent: "cl
 const pr = (number: number, isCrossRepository = false) => ({ number, title: `PR ${number}`, url: `https://github.com/me/web/pull/${number}`, isCrossRepository })
 const answer = (branches: Record<string, object[]>, defaultBranch: string | null = "main") => ({ data: { repository: { defaultBranchRef: defaultBranch === null ? null : { name: defaultBranch }, ...Object.fromEntries(Object.entries(branches).map(([alias, nodes]) => [alias, { nodes }])) } } })
 
-/** What `sendThreads` sends for `threads`, each time it sends them. */
 async function sent(threads: ThreadSummary[], list = async () => threads) {
   const replies: ThreadSummary[][] = []
   await sendThreads(repo, list, (found) => replies.push(found))
@@ -44,7 +38,6 @@ afterEach(() => {
   setSystemTime()
 })
 
-/** Ten minutes, after which what is known of a branch is asked about again. */
 const FRESH_MS = 10 * 60_000
 
 test("sends the threads at once, then again with each branch's pull request, but none for the default branch, which forks open theirs from", async () => {
@@ -53,7 +46,6 @@ test("sends the threads at once, then again with each branch's pull request, but
   const [first, second] = await sent(threads)
   expect(first).toEqual(threads)
   expect(second!.map((t) => t.pr)).toEqual([{ number: 7, title: "PR 7", url: "https://github.com/me/web/pull/7" }, undefined, undefined])
-  // gh is asked about each branch under its own alias.
   const query = readFileSync(join(bin, "query"), "utf8")
   expect(query).toContain('b0: pullRequests(headRefName: "feat/search", first: 5')
   expect(query).toContain('b1: pullRequests(headRefName: "develop", first: 5')
@@ -103,7 +95,6 @@ test("asks again about a repo a minute after gh failed on it", async () => {
 test("sends the threads once when gh finds no pull request, or no branch to ask about", async () => {
   fakeGh(answer({ b0: [] }))
   expect(await sent([thread("a", "feat")])).toHaveLength(1)
-  // A thread on a detached HEAD, or with no branch, is not asked about.
   fakeGh(answer({ b0: [pr(7)] }))
   expect(await sent([thread("b"), thread("c", "HEAD")])).toEqual([[thread("b"), thread("c", "HEAD")]])
   expect(runs()).toBe(1)
@@ -114,10 +105,8 @@ test("asks again once what it knows is ten minutes old, and sends again only for
   fakeGh(answer({ b0: [pr(7)], b1: [] }))
   await sent([thread("a", "feat"), thread("b", "spike")])
   setSystemTime(new Date(1_000_000 + FRESH_MS + 1))
-  // The same pull request as before is nothing new.
   expect(await sent([thread("a", "feat")])).toHaveLength(1)
   expect(runs()).toBe(2)
-  // A branch that had none now has one.
   setSystemTime(new Date(1_000_000 + 2 * FRESH_MS + 2))
   fakeGh(answer({ b0: [pr(7)], b1: [pr(8)] }))
   const replies = await sent([thread("a", "feat"), thread("b", "spike")])

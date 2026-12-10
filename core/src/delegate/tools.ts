@@ -2,10 +2,6 @@ import { firstLine, textStart } from "../platform/text"
 import { SERVER_NAME } from "../engine/mcp/server"
 import type { CometTool } from "../engine/mcp/tool"
 
-/**
- * What every session is told about the tools. An agent's own subagents are cheaper and share its context,
- * so the tools are for work another agent should do.
- */
 export const INSTRUCTIONS = [
   "Comet, the app you run in, can hand a task to another coding agent on this Mac, such as Claude Code, Codex or Antigravity.",
   `Use the \`${SERVER_NAME}\` tools for that when the user asks for another agent or one of its models, or asks for a second opinion from one. Use your own subagent tool for work your own models can do.`,
@@ -39,10 +35,8 @@ export const DELEGATE: CometTool = {
     required: ["agent", "task"],
     additionalProperties: false,
   },
-  // The agent and the task's first words.
   summary: (input) => `${String(input.agent ?? "another agent")}: ${taskWords(typeof input.title === "string" && input.title.trim() ? input.title : String(input.task ?? ""))}`,
   label: (summary, done) => `${done ? "Handed a task to" : "Handing a task to"} ${summary}`,
 }
 
-/** A task in a few words: the start of its first line. */
 export const taskWords = (text: string) => textStart(firstLine(text), 80)

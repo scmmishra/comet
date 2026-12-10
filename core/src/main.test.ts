@@ -4,7 +4,6 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, until } from "./test-support"
 
-/** The core as the app starts it, on a home and a Comet folder of the test's own. */
 async function start() {
   const dir = tempFolder("main")
   const project = join(dir, "project")
@@ -35,7 +34,6 @@ describe.skipIf(process.platform !== "darwin")("macOS main env isolation", () =>
   const ws = new WebSocket(`ws://127.0.0.1:${ready.port}/?token=${ready.token}`)
   await new Promise((resolve, reject) => ((ws.onopen = resolve), (ws.onerror = reject)))
   const report = join(project, "report")
-  // The script looks for the token's value in its own environment and in the one the core started with.
   const script = join(project, "look.sh")
   writeFileSync(join(project, "token"), ready.token)
   writeFileSync(script, `name=absent; value=absent; core=absent

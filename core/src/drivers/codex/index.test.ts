@@ -6,7 +6,6 @@ import { codexAgent, type CodexOptions } from "./index"
 import type { Launch } from "./server"
 import { fakeAppServer, MODELS } from "./test-app-server"
 
-/** A lookup of npm that never answers, so a test that is not about it sees only what Codex reports. */
 const UNANSWERED = () => new Promise<never>(() => {})
 
 function agent(launch?: Launch, options: CodexOptions = {}) {
@@ -25,7 +24,6 @@ test("reads the version, the ChatGPT account and the models", async () => {
   codex.answer("model/list", ({ cursor }: { cursor?: string }) => (cursor ? { data: MODELS.slice(1), nextCursor: null } : { data: MODELS.slice(0, 1), nextCursor: "2" }))
   await codexComet.inspect()
   expect(readings[0]).toEqual({ version: { installed: "0.167.0", updateAvailable: false, updatable: false } })
-  // A refresh would sign Codex in again on every look at Settings.
   expect(codex.sent("account/read")).toEqual([{ refreshToken: false }])
   expect(readings[1]).toMatchObject({ state: "ready", problem: undefined, account: { email: "ada@example.com", plan: "plus", organization: "Analytical" } })
   expect(readings[1]!.models!.map((model) => model.value)).toEqual(["default", "gpt-6.1-sol", "gpt-6-luna"])
@@ -54,7 +52,6 @@ test("describes Default by the model the user's Codex config runs", async () => 
   codex.answer("model/list", { data: MODELS, nextCursor: null })
   codex.answer("config/read", { config: { model: "gpt-6-luna" }, layers: null })
   await codexComet.inspect()
-  // Settings lists the models for every project, so it reads the user's config, not a project's.
   expect(codex.sent("config/read")).toEqual([{ includeLayers: false }])
   expect(readings.at(-1)!.models![0]).toMatchObject({ value: "default", label: "Default", runs: "GPT-6-Luna", description: "GPT-6-Luna model" })
 })
@@ -67,7 +64,6 @@ test("reads the models once more after Codex has refreshed its catalog", async (
   codex.answer("model/list", { data: MODELS, nextCursor: null })
   await until(() => readings.filter((reading) => reading.models).length === 2)
   expect(readings.at(-1)!.models!.map((model) => model.value)).toEqual(["default", "gpt-6.1-sol", "gpt-6-luna"])
-  // Only the first look waits for the refresh.
   await codexComet.inspect()
   await Bun.sleep(5)
   expect(codex.sent("model/list")).toHaveLength(3)
@@ -140,7 +136,6 @@ test("reads plan usage by window, and keeps it current from Codex's updates", as
       ],
     },
   })
-  // An update for another limit is not shown. One for this limit keeps the windows it leaves out.
   codex.notify("account/rateLimits/updated", { rateLimits: { ...LIMITS, limitId: "gpt-6-sol", primary: { usedPercent: 90, windowDurationMins: 120, resetsAt: null } } })
   codex.notify("account/rateLimits/updated", { rateLimits: { limitId: null, primary: { usedPercent: 15, windowDurationMins: 360, resetsAt: null }, secondary: null } })
   await until(() => readings.length === 2)
@@ -197,7 +192,6 @@ test("opens each session on the one app-server, and ends it when Comet closes", 
   expect(codex.sent("thread/start")[0]).toMatchObject({ cwd: "/code/web" })
   expect(codex.launches).toBe(1)
   codexComet.close()
-  // The next need starts a new app-server.
   codex.answer("thread/list", { data: [], nextCursor: null })
   await codexComet.threads.list("/code/web")
   expect(codex.launches).toBe(2)

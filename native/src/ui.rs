@@ -1,10 +1,7 @@
-//! `@opencode/ui` components rune-kit has no counterpart for, drawn as `@opencode/ui` draws them.
-
 use rune::{Color, El, Icon, TextStyle, col, el, icon, row, text};
 use std::sync::Mutex;
 use rune_kit::Kit;
 
-/// `@opencode/ui`'s DiffChanges: `+3 -1` in the add and remove colours, 11 points at weight 440.
 pub fn diff_changes(k: &Kit, added: u32, removed: u32) -> El {
     let font = TextStyle::new(11.0, 440.0).lh(11.0).tracking(0.05);
     row().gap(8.0).items_center().child(text(format!("+{added}")).font(font).color(k.c.success.fg)).child(text(format!("-{removed}")).font(font).color(k.c.danger.fg))
@@ -22,7 +19,6 @@ pub fn progress_circle(k: &Kit, value: f32, size: f32, label: &str) -> El {
 
 static RING: Icon = Icon { name: "comet-progress-ring", view: 16.0, body: r#"<circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="2" fill="none"/>"# };
 
-/// The arc for `value`, in steps of 2%. Icons are static, so each step is made once and kept.
 fn arc(value: f32) -> &'static Icon {
     static ARCS: Mutex<Vec<Option<&'static Icon>>> = Mutex::new(Vec::new());
     let step = (value.clamp(0.0, 1.0) * 50.0).round() as usize;
@@ -44,8 +40,7 @@ fn arc(value: f32) -> &'static Icon {
     arc
 }
 
-/// `@opencode/ui`'s Badge in colours of the caller's choosing: 16 points tall, 11 point text at weight 530.
-/// A plugin row's badge uses it for tints such as blue and orange, which rune-kit's Badge variants do not have.
+/// A plugin row's badge needs tints such as blue and orange, which rune-kit's Badge variants do not have.
 pub fn tinted_badge(label: impl Into<String>, fill: Color, ink: Color) -> El {
     row()
         .h(16.0)
@@ -56,9 +51,7 @@ pub fn tinted_badge(label: impl Into<String>, fill: Color, ink: Color) -> El {
         .child(text(label.into()).font(TextStyle::new(11.0, 530.0).lh(11.0).tracking(0.05)).color(ink))
 }
 
-/// `@opencode/ui`'s Popover surface: the raised fill, a 1 point border in
-/// the outline colour and the medium shadow. Its radius is 0.375rem, which Comet's 13 pixel root makes
-/// 4.875 points. rune-kit's raised surface takes a brighter border and its own radius.
+/// rune-kit's raised surface takes a brighter border and its own radius.
 pub fn popover(k: &Kit, content: El) -> El {
     const RADIUS: f32 = 4.875;
     // The border takes a point of room in CSS, which Rune's does not.
@@ -66,16 +59,13 @@ pub fn popover(k: &Kit, content: El) -> El {
     k.elevate(surface, &k.elevation.md)
 }
 
-/// One item of a segmented control: an icon, words, or both, and its name for assistive tools.
 pub struct Segment {
     pub icon: Option<&'static Icon>,
     pub words: Option<&'static str>,
     pub name: &'static str,
 }
 
-/// `@opencode/ui`'s SegmentedControl with icons in its items, for Review's diff view and the model
-/// picker's Fast speed. rune-kit's SegmentedControl takes words only, so Comet draws
-/// this one with its measures: 28 points tall, 12 points in, radius 6, the chosen item raised.
+/// rune-kit's SegmentedControl takes words only, so Comet draws this one.
 pub fn segmented<S: 'static>(k: &Kit, name: &str, segments: &[Segment], selected: usize, pick: impl Fn(&mut S, usize) + Clone + 'static) -> El {
     let c = &k.c;
     let outline = |e: El, color: Color| e.box_shadow(rune::Shadow { spread: 0.5, color, ..Default::default() });

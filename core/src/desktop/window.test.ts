@@ -30,7 +30,6 @@ const openDb = (): LoopStore => {
   return store
 }
 type DesktopHooks = Parameters<typeof openDesktop>[0]
-/** Opens a desktop on the agents' store unless the test passes its own. */
 const trackWindow = (hooks: Omit<DesktopHooks, "loopStore"> & { readonly loopStore?: LoopStore }): Desktop => {
   const window = openDesktop({ ...hooks, loopStore: hooks.loopStore ?? hooks.agents.store ?? openDb() })
   windows.push(window)
@@ -48,7 +47,6 @@ const expectSlimWindow = (disk = saved()) => {
   for (const legacy of ["threads", "keyed", "keys", "moved", "forks", "handoffs"]) expect(disk).not.toHaveProperty(legacy)
 }
 
-// Each test's window is saved in a folder of its own, so one that still writes as its test ends changes no other's.
 beforeEach(() => (process.env.COMET_HOME = tempFolder("home")))
 afterEach(() => {
   for (const window of windows.splice(0)) window.stop()
@@ -57,7 +55,6 @@ afterEach(() => {
 })
 
 const tab = (id: string, project: string): TabInfo => ({ id, title: "New session", project, terminals: [], agent: "claude", model: "default", permissionMode: "default" })
-/** Asks the window something as the app does. Resolves to what it answers the app with, and rejects as the app would hear of. */
 async function ask(window: Desktop, message: ClientMessage): Promise<CoreMessage[]> {
   const replies: CoreMessage[] = []
   await dispatch(window.handlers, message, (reply) => replies.push(reply))
@@ -66,7 +63,6 @@ async function ask(window: Desktop, message: ClientMessage): Promise<CoreMessage
 const saveTabs = (window: Desktop, tabs: TabInfo[], active: string) => ask(window, { type: "tabs.save", tabs, active })
 const send = (window: Desktop, tabId: string, text: string, followUp?: "steer" | "queue") => ask(window, { type: "session.send", tabId, text, ...(followUp ? { followUp } : {}) })
 const review = async (window: Desktop, tabId: string, scope: "turn" | "git" | "thread") => (await ask(window, { type: "review.get", tabId, scope })).flatMap((message) => (message.type === "review" ? message.files : []))
-/** A tab's thread as a client that connects now is sent it (including background hydration). */
 async function shown(window: Desktop, tabId: string): Promise<CoreMessage[]> {
   const replies: CoreMessage[] = []
   const reply = (message: CoreMessage) => replies.push(message)
@@ -74,7 +70,6 @@ async function shown(window: Desktop, tabId: string): Promise<CoreMessage[]> {
   await window.tabs.hydrateAll(reply)
   return replies.filter((message) => message.type === "session.history" && message.tabId === tabId)
 }
-/** Resolves once a tab's last turn has ended and what follows from it has run, such as the next queued message. */
 async function settled(window: Desktop, tabId: string) {
   await ask(window, { type: "review.get", tabId, scope: "turn" })
   await Bun.sleep(0)
@@ -84,7 +79,6 @@ const saved = () => {
   return JSON.parse(readFileSync(join(process.env.COMET_HOME!, "window.json"), "utf8"))
 }
 
-/** A window whose saved file holds `state`, the messages it sends, and each thread a tab moved to. */
 function open(state: object) {
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify(state))
   const sent: CoreMessage[] = []
@@ -113,7 +107,6 @@ function open(state: object) {
   return { window, sent, binary, shown, stale }
 }
 
-/** The text each terminal output frame carried, in order, for `id` or for every terminal. */
 function terminalOutputs(binary: readonly Uint8Array[], id?: string): string[] {
   return binary.flatMap((bytes) => {
     const frame = decodePtyFrame(bytes)
@@ -128,7 +121,6 @@ test("refuses to move a tab whose thread has started, and moves one that has not
   await ask(window, { type: "tab.move", tabId: "fresh", project: two })
   expect(sent).toContainEqual({ type: "tab.moved", tabId: "fresh", project: two })
   expect(saved().recent[0]).toBe(two)
-  // The app's tabs may be older than the move.
   await saveTabs(window, [tab("started", two), tab("fresh", one)], "fresh")
   expect(saved().tabs.map((found: TabInfo) => found.project)).toEqual([one, two])
 })
@@ -140,7 +132,6 @@ test("drops a closed tab's thread and remembers the folders tabs open, most rece
   expect(saved().tabThreads).toEqual({})
   expectSlimWindow()
   expect(sent.at(-1)).toEqual({ type: "recent", projects: [two, one] })
-  // A save that opens no tab leaves the recent folders as they are.
   const before = sent.length
   await saveTabs(window, [{ ...tab("b", two), title: "Renamed" }], "b")
   expect(sent.slice(before)).toEqual([])
@@ -183,7 +174,6 @@ test("reads the front tab immediately, hydrates background tabs only when activa
   await Bun.sleep(20)
   expect(sent.flatMap((message) => (message.type === "session.history" ? [message.tabId] : []))).toEqual(["b"])
 
-  // Activating background tab "c" hydrates only "c" on demand, without prefetching "a" or duplicating when re-selected.
   await saveTabs(window, tabs, "c")
   await window.tabs.whenSettled(reply)
   await saveTabs(window, tabs, "c")
@@ -206,7 +196,6 @@ test("leaves out a tab that opens a folder that is not there, sends the tabs bac
     { type: "recent", projects: [project] },
     { type: "tabs", tabs: kept, active: "a" },
   ])
-  // A tab in front that is kept stays in front.
   expect(() => dispatch(window.handlers, { type: "tabs.save", tabs: [...kept, tab("gone", "/no/such/folder"), tab("c", project)], active: "c" }, () => {})).toThrow("not a folder")
   expect(saved().active).toBe("c")
 })
@@ -243,16 +232,13 @@ test("reopens the tab closed last, in its place, with its thread and layout, and
   await saveTabs(window, [tab("a", one)], "a")
   expect(saved().tabThreads.b).toBeUndefined()
 
-  // The tab closed last sits in a folder that is gone, so the one before it comes back.
   const [reopened] = await ask(window, { type: "tab.reopen" })
   expect(reopened).toEqual({ type: "tab.reopened", tab: { ...tab("b", one), terminals: [] }, index: 1 })
-  // A save sent before the app hears of the tab does not list it yet.
   await saveTabs(window, [tab("a", one)], "a")
   await saveTabs(window, [tab("a", one), tab("b", one)], "b")
   expect(window.store.thread("b")).toMatchObject({ threadStart: "abc", key: "conv-1" })
   expect(saved().layouts.b).toEqual({ sidebar: "support.inbox", panels: [], hiddenCards: [] })
   expectSlimWindow()
-  // The folder that is gone may come back, such as one on a drive that is not there now.
   expect(saved().closed.map((found: { tab: TabInfo }) => found.tab.id)).toEqual(["c"])
   expect(await ask(window, { type: "tab.reopen" })).toEqual([])
 })
@@ -265,11 +251,9 @@ test("switches a tab's project back to the branch its thread last ran on, and sa
   expect(stale).toEqual([`space ${repo.dir}`])
   expect(repo.git("branch", "--show-current")).toBe("main")
 
-  // A new thread on the tab has no branch, and the tab hears so.
   await ask(window, { type: "thread.clear", tabId: "a" })
   expect(sent).toContainEqual({ type: "thread.branch", tabId: "a" })
   await expect(ask(window, { type: "branch.restore", tabId: "a" })).rejects.toThrow("no branch")
-  // The app waits for the Space to hear that a restore ended, however it did.
   expect(stale).toEqual([`space ${repo.dir}`, `space ${repo.dir}`])
 })
 
@@ -292,14 +276,12 @@ test("refuses to switch a checkout's branch while a tab in it works, and leaves 
 test("keeps a plugin thread's queue with the thread when the tab switches to another key, and brings it back", async () => {
   const project = tempFolder("plugin")
   const queued = { id: "m1", text: "Then check the refund" }
-  // A paused queue stays put, so coming back shows it without sending.
   const { window, sent } = open({ tabs: [tab("a", project)], threads: { a: { key: "conv-1", queue: [queued], queueHeld: true } }, recent: [] })
 
   await window.sessions.openKey("a", { key: "conv-2" })
   expect(sent).toContainEqual({ type: "queue", tabId: "a", messages: [], held: false })
   expect(keyedMeta(window, project, "conv-1")).toMatchObject({ pluginKey: "conv-1" })
   expect(keyedQueue(window, project, "conv-1")).toEqual({ messages: [queued], held: true })
-  // The queue stays with its thread, so the composer does not get it too.
   expect(sent.filter((message) => message.type === "session.unsent")).toEqual([])
 
   sent.length = 0
@@ -326,10 +308,8 @@ test("tells plugins when a tab moves to another key, and not when it opens the k
 
   await window.sessions.openKey("a", { key: "inbox.conv-1" })
   expect(shown).toEqual([])
-  // The thread the tab shows keeps what it has.
   expect(window.store.thread("a")).toMatchObject({ key: "inbox.conv-1", sessionId: "s1" })
   expect(window.loopStore.listKeyedThreads()).toEqual([])
-  // A change within the thread tells the app only what changed, and plugins nothing.
   const before = sent.length
   window.store.updateThread("a", { branch: "main" })
   expect(sent.slice(before)).toEqual([{ type: "thread.branch", tabId: "a", branch: "main" }])
@@ -337,7 +317,6 @@ test("tells plugins when a tab moves to another key, and not when it opens the k
   await window.sessions.openKey("a", { key: "inbox.conv-2", title: "Refund" })
   expect(shown).toEqual([["a", "inbox.conv-2"]])
   expect(window.store.threadKeyOf("a")).toBe("inbox.conv-2")
-  // The tab takes the plugin's title only when the plugin gives one.
   await window.sessions.openKey("a", { key: "inbox.conv-3" })
   expect(sent.filter((message) => message.type === "tab.title")).toEqual([{ type: "tab.title", tabId: "a", title: "Refund" }])
 })
@@ -384,7 +363,6 @@ test("stops the tasks a tab's agent delegated by their ids, and asks its session
   expect(claude.calls).toEqual(["send Work", "tasks b1"])
 })
 
-/** A window over fake agents: Claude with every thread feature, and a Codex that can only run turns. */
 function openWithAgents(state: object) {
   const claude = fakeAgent("claude", ["steer", "rewind", "restore-files", "fork", "rename", "delete"], [{ id: "c1", title: "Older", updatedAt: 1 }])
   const codex = fakeAgent("codex", [], [{ id: "x1", title: "Newer", updatedAt: 2 }])
@@ -417,7 +395,6 @@ test("a session the agent lost is dropped with its rewind, so a restart does not
   claude.sessions[0]!.options.onSessionLost!()
   expect(window.store.thread("a")).toEqual({ id: expect.any(String), agent: "claude" })
   expect(sent).toContainEqual({ type: "thread.session", tabId: "a" })
-  // A session that no longer runs the tab's thread names no thread at all.
   await ask(window, { type: "thread.clear", tabId: "a" })
   claude.sessions[0]!.options.onSessionId("late")
   expect(window.store.thread("a")).toEqual({})
@@ -432,7 +409,6 @@ test("runs a tab on the agent it names, and a thread whose turn runs keeps its a
   expect(claude.calls).toEqual([])
   expect(window.store.thread("a")).toMatchObject({ sessionId: "codex-session", agent: "codex" })
   expect(sent).toContainEqual({ type: "thread.session", tabId: "a", sessionId: "codex-session", agent: "codex" })
-  // A handoff waits for no turn, so the tab hears the thread's agent again, and follows it back.
   sent.length = 0
   await saveTabs(window, [tab("a", project)], "a")
   expect(sent).toEqual([{ type: "thread.session", tabId: "a", sessionId: "codex-session", agent: "codex" }])
@@ -458,7 +434,6 @@ test("a started thread handed to another agent shows its earlier turns, and its 
   const divider: ThreadItem = { type: "handoff", id: "handoff:codex:x1", from: { agent: "codex", model: "default" }, to: { agent: "claude", model: "opus" } }
   await until(() => sent.some((message) => message.type === "session.history"))
   expect(sent.findLast((message) => message.type === "session.history")).toEqual({ type: "session.history", tabId: "a", items: [...codex.history, { type: "changes", id: "changes:x1-u1", files: [{ path: "a.ts", status: "modified", additions: 1, deletions: 0 }] }, divider] })
-  // The thread has started, so it stays in its folder.
   await expect(ask(window, { type: "tab.move", tabId: "a", project: tempFolder("other") })).rejects.toThrow("only before its thread starts")
 
   await send(window, "a", "Now the tests")
@@ -466,12 +441,10 @@ test("a started thread handed to another agent shows its earlier turns, and its 
   expect(handed).toStartWith("send <comet-handoff>")
   expect(handed).toEndWith("\n\nNow the tests")
   for (const earlier of ["Fake codex", "Fix the form", "Fixed it.", "a.ts"]) expect(handed).toContain(earlier)
-  // The thread shows the message as the user sent it.
   expect(sent).toContainEqual({ type: "session.event", tabId: "a", event: { kind: "item", item: { type: "user", id: "u1", text: "Now the tests" } } })
   expect(window.store.thread("a")).toMatchObject({ sessionId: "claude-session", agent: "claude", handoff: { from: sourceId, fromModel: "default", toModel: "opus" } })
   expectSlimWindow()
 
-  // Read back, the thread shows the turns on both agents with the divider between them.
   const reply: ThreadItem = { type: "text", id: "c-x1", text: "Tests pass.", done: true }
   claude.sessions[0]!.emit({ kind: "item", item: reply })
   const [history] = await shown(window, "a")
@@ -486,7 +459,6 @@ test("a thread handed to another agent and back before its next message goes on 
   await saveTabs(window, [tab("a", project)], "a")
   const x1Id = window.loopStore.findByNative("codex", "x1")!.id
   expect(window.store.thread("a").handoff).toEqual({ from: x1Id, fromModel: "default", rewind })
-  // The rewound message stays out.
   await until(() => sent.some((message) => message.type === "session.history"))
   expect(sent.findLast((message) => message.type === "session.history")).toMatchObject({ items: [codex.history[0], { type: "handoff" }] })
   await saveTabs(window, [codexTab("a", project)], "a")
@@ -502,11 +474,9 @@ test("a handed-off thread rewinds and forks only from a message sent since the h
   claude.history = [{ type: "user", id: "c-u1", text: "Next" }]
   await expect(ask(window, { type: "thread.rewind", tabId: "a", messageId: "x1-u1", restoreFiles: false })).rejects.toThrow("handed to Fake claude")
   await expect(ask(window, { type: "thread.fork", tabId: "a", messageId: "x1-u1" })).rejects.toThrow("handed to Fake claude")
-  // A fork goes on from the same handoff.
   await ask(window, { type: "thread.fork", tabId: "a", messageId: "c-u1" })
   const x1Id = window.loopStore.findByNative("codex", "x1")!.id
   expect(window.loopStore.findByNative("claude", "claude-session-fork")?.handoff).toEqual({ from: x1Id, fromModel: "default", toModel: "opus" })
-  // A rewind to the first message since the handoff leaves the thread to be handed over again.
   claude.rewound = { empty: true }
   await ask(window, { type: "thread.rewind", tabId: "a", messageId: "c-u1", restoreFiles: false })
   expect(window.store.thread("a")).toMatchObject({ handoff: { from: x1Id, fromModel: "default" } })
@@ -575,7 +545,6 @@ test("resumes a past thread on the agent it ran on, and reads its history from t
   expect(window.store.thread("a")).toMatchObject({ sessionId: "x1", agent: "codex" })
 })
 
-/** A context reading, as the ring shows it. */
 const reading = { percent: 35, tokens: 70_000, maxTokens: 200_000 }
 
 test("sends a thread's history with the reading that arrived while its transcript was read, so the ring stays", async () => {
@@ -585,13 +554,11 @@ test("sends a thread's history with the reading that arrived while its transcrip
   claude.holdHistory = new Promise<void>((resolve) => (release = resolve))
   const replies: CoreMessage[] = []
   const greeted = window.tabs.greet((message) => replies.push(message))
-  // A turn ends while a long transcript is still being read.
   await send(window, "a", "Go on")
   claude.sessions[0]!.emit({ kind: "context", reading })
   release()
   await greeted
   expect(replies.find((message) => message.type === "session.history")).toMatchObject({ context: reading })
-  // Only a reading changes the reading the thread keeps.
   claude.sessions[0]!.finish()
   expect(window.store.thread("a").context).toEqual(reading)
 })
@@ -618,7 +585,6 @@ test("rewinds through the thread's agent, restoring files first when asked, and 
   const project = tempFolder("agents")
   const { window, claude, sent } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude", context: reading } }, recent: [] })
   expect(await ask(window, { type: "thread.rewind", tabId: "a", messageId: "u1", restoreFiles: true })).toEqual([{ type: "thread.rewound", tabId: "a", messageId: "u1" }])
-  // The reading counted the turns the rewind took back, so the thread drops it and the ring clears.
   expect(sent.find((message) => message.type === "session.history")).not.toHaveProperty("context")
   expect(claude.calls).toEqual(["restore u1", "close", "rewind c1 u1"])
   expect(window.store.thread("a")).toMatchObject({ sessionId: "c1", agent: "claude" })
@@ -668,10 +634,8 @@ test("a fork remembers the thread it came from, and keeps it through a stop and 
   await ask(window, { type: "thread.fork", tabId: "a", messageId: "u1" })
   const c1Id = window.loopStore.findByNative("claude", "c1")!.id
   expect(window.loopStore.findByNative("claude", "c1-fork")?.forkedFrom).toBe(c1Id)
-  // The fork opens in a tab of its own, and its history names the thread it came from.
   const opened = await ask(window, { type: "thread.resume", tabId: "b", agent: "claude", threadId: "c1-fork" })
   expect(opened).toContainEqual(expect.objectContaining({ type: "session.history", tabId: "b", forkedFrom: "c1" }))
-  // The source's history names none.
   expect((await shown(window, "a"))[0]).not.toHaveProperty("forkedFrom")
   await send(window, "b", "Go on")
   await ask(window, { type: "session.interrupt", tabId: "b" })
@@ -732,7 +696,6 @@ test("a fork and a delete send the repo's threads again, to every folder that li
   const lists = stale.filter((entry) => entry.startsWith("threads "))
   expect(lists.map((entry) => realpathSync(entry.slice("threads ".length))).sort()).toEqual([realpathSync(repo.dir), realpathSync(side)].sort())
   stale.length = 0
-  // The list goes out as the delete starts, without the thread, and again once it is done.
   const listed: string[][] = []
   const gone = Promise.withResolvers<void>()
   claude.holdDelete = gone.promise
@@ -750,7 +713,6 @@ test("a tab that follows its thread back to another agent keeps the turn that ru
   const project = tempFolder("agents")
   const { window, codex } = openWithAgents({ tabs: [codexTab("a", project)], threads: {}, recent: [] })
   await window.sessions.openKey("a", { key: "x.one", prompt: "Go" })
-  // The app had not heard of the thread's agent yet.
   await saveTabs(window, [tab("a", project)], "a")
   await saveTabs(window, [codexTab("a", project)], "a")
   expect(codex.calls).toEqual(["send Go"])
@@ -760,7 +722,6 @@ test("a rewind the agent resumes before hides the rewound messages, and the next
   const project = tempFolder("agents")
   const { window, sent, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
   claude.rewound = { empty: false, resumeAt: "a0" }
-  // The fake's history holds one message, c1-u1, so a rewind to it leaves the thread empty.
   await ask(window, { type: "thread.rewind", tabId: "a", messageId: "c1-u1", restoreFiles: false })
   expect(window.store.thread("a").rewind).toEqual({ at: "a0", from: "c1-u1" })
   expect(sent.findLast((message) => message.type === "session.history")).toEqual({ type: "session.history", tabId: "a", items: [] })
@@ -781,7 +742,6 @@ test("a rewind to the first message leaves the tab to start a new session", asyn
   expect(sent).toContainEqual({ type: "session.history", tabId: "a", items: [] })
 })
 
-/** A window over a fake agent that rewinds its running session in place, with the rewinds that session took. */
 function openWithLiveRewind(state: object) {
   const fake = fakeAgent("claude", ["rewind", "live-rewind"], [{ id: "c1", title: "Older", updatedAt: 1 }])
   const make = (host: DriverHost): Driver => {
@@ -806,7 +766,6 @@ test("an agent that rewinds live keeps the tab's session, and its work, through 
   expect(fake.calls).toEqual(["send Start a server", "live rewind u2"])
   expect(window.store.thread("a")).toMatchObject({ sessionId: "c1", agent: "claude" })
   expect(window.store.thread("a").context).toBeUndefined()
-  // The next message goes to the same session.
   await send(window, "a", "Again")
   expect(fake.sessions).toHaveLength(1)
 })
@@ -836,9 +795,7 @@ test("sends the next queued message once the turn ends", async () => {
   codex.sessions[0]!.finish()
   await until(() => codex.calls.includes("send two"))
   expect(codex.calls).toEqual(["send one", "send two"])
-  // A turn whose agent asked for no move ends without an error.
   expect(sent.filter((message) => message.type === "error")).toEqual([])
-  // A message with no images, sent in no new worktree, saves neither.
   expect(tabQueue(window, "a").messages).toEqual([{ id: expect.any(String), text: "three" }])
 })
 
@@ -961,13 +918,11 @@ test("a turn goes on while its thread is away, and its session closes once the t
   await window.sessions.openKey("a", { key: "inbox.conv-2" })
   expect(codex.calls).toEqual(["send Draft a reply"])
   sent.length = 0
-  // What the turn adds while away does not end it.
   codex.sessions[0]!.emit({ kind: "item", item: { type: "user", id: "away", text: "Away" } })
   expect(codex.calls).toEqual(["send Draft a reply"])
   codex.sessions[0]!.finish()
   expect(ended).toEqual([["a", "inbox.conv-1", "done"]])
   expect(codex.calls).toEqual(["send Draft a reply", "close"])
-  // Nothing of the away thread shows in the thread the tab moved to.
   expect(sent.filter((message) => message.type === "session.event")).toEqual([])
   expect(keyedMeta(window, project, "inbox.conv-1")).toMatchObject({ nativeSessionId: "codex-session" })
 })
@@ -978,7 +933,6 @@ test("a thread that comes back mid-turn shows as running, on the session that ke
   await window.sessions.openKey("a", { key: "inbox.conv-1", prompt: "Draft a reply" })
   await window.sessions.openKey("a", { key: "inbox.conv-2" })
   sent.length = 0
-  // The live turn's prompt is already mirrored in SQLite while the turn runs.
   await window.sessions.openKey("a", { key: "inbox.conv-1" })
   expect(sent).toContainEqual({ type: "session.history", tabId: "a", items: [{ type: "user", id: "u1", text: "Draft a reply" }] })
   expect(sent).toContainEqual({ type: "session.event", tabId: "a", event: { kind: "status", busy: true } })
@@ -1048,7 +1002,6 @@ test("a turn's end asks for the project's Space card again, as the turn may have
   expect(stale).toEqual([`space ${project}`])
 })
 
-/** A window with one agent, whose threads can move into worktrees unless `moves` is false, and a repo with a worktree on `side`. */
 function openInRepo(threads: { id: string; title: string; updatedAt: number }[] = [], moves = true) {
   const repo = gitRepo({ "a.txt": "one\n" })
   const worktree = join(tempFolder("worktree"), "side")
@@ -1073,7 +1026,6 @@ test("moves a thread into the worktree its agent entered once its turn ends, and
   agent.sessions[0]!.finish()
   await until(() => !!moved())
   expect(moved()!.project).toBe(worktree)
-  // A save the app sent before it heard still names the old folder.
   await saveTabs(window, [tabIn(repo.dir)], "a")
   expect(saved().tabs[0].project).toBe(worktree)
   expect(agent.calls).toContain("close")
@@ -1092,7 +1044,6 @@ test("offers Comet's move tool to an agent whose threads can move, and moves its
   expect(tools.tools.map((tool) => tool.name)).toContain("move_to_worktree")
   expect(agent.sessions[0]!.options.tools!.instructions).toContain("move_to_worktree")
   await expect(tools.call("move_to_worktree", { path: tempFolder("elsewhere") }, new AbortController().signal)).rejects.toThrow("not a checkout")
-  // A folder that is not there is no checkout, though the folder above it is one.
   await expect(tools.call("move_to_worktree", { path: join(worktree, "missing") }, new AbortController().signal)).rejects.toThrow("not a checkout")
   expect((await tools.call("move_to_worktree", { path: worktree }, new AbortController().signal)).text).toContain(worktree)
   agent.sessions[0]!.finish()
@@ -1104,7 +1055,6 @@ test("gives Comet's move tool only to an agent whose threads can move, and its s
   const { agent, window, tools } = openInRepo([], false)
   await send(window, "a", "Hi")
   expect(tools.toolsFor(agent.sessions[0]!.options.tools!.authorization)!.tools.map((tool) => tool.name)).toEqual(["list_agents", "delegate", "open_file", "open_diff"])
-  // Nor can it move its thread another way.
   expect(agent.sessions[0]!.options.onMoved).toBeUndefined()
 
   const drawing = fakeAgent("claude")
@@ -1133,7 +1083,6 @@ test("opens a file or a diff in the view pane of the agent's own tab, while its 
   await expect(tools.call("open_diff", { path: "b.txt" }, signal)).rejects.toThrow("b.txt is not among the uncommitted changes, as they are now. Those are, from the repo's root: a.txt.")
   await expect(tools.call("open_diff", { scope: "everything" }, signal)).rejects.toThrow("`scope` is one of: thread, git, branch, turn.")
 
-  // A cleared thread's session no longer speaks for the tab.
   await ask(window, { type: "thread.clear", tabId: "a" })
   await expect(tools.call("open_file", { path: "a.txt" }, signal)).rejects.toThrow("no longer on show in its tab")
 })
@@ -1175,7 +1124,6 @@ test("refuses a rewind to the message whose turn moved the thread, or to one bef
   for (const messageId of ["s-u0", "s-u1"]) await expect(ask(window, { type: "thread.rewind", tabId: "a", messageId, restoreFiles: false })).rejects.toThrow("moved into this worktree")
   await ask(window, { type: "thread.rewind", tabId: "a", messageId: "s-u2", restoreFiles: false })
   expect(claude.calls).toEqual(["rewind s s-u2"])
-  // The message that moved it may be the thread's first.
   claude.history = ["s-u1", "s-u2"].map((id) => ({ type: "user", id, text: id }))
   await expect(ask(window, { type: "thread.rewind", tabId: "a", messageId: "s-u1", restoreFiles: false })).rejects.toThrow("moved into this worktree")
 })
@@ -1192,7 +1140,6 @@ test("refuses to restore the files of a thread whose agent can rewind but not re
 test("lists a thread in the checkout its agent says it started in, and in the folder that listed it when that one is gone", async () => {
   const threads: { id: string; title: string; updatedAt: number }[] = []
   const { repo, worktree, window } = openInRepo(threads)
-  // The fake agent lists the same threads from every folder, as an agent that reads one store for the repo does.
   threads.push({ id: "there", title: "There", updatedAt: 2, dir: worktree } as never, { id: "nowhere", title: "Nowhere", updatedAt: 1, dir: tempFolder("elsewhere") } as never)
   const listed = await window.threads.list(repo.dir)
   expect(listed.map((thread) => thread.id)).toEqual(["there", "nowhere"])
@@ -1225,7 +1172,6 @@ test("removes the worktree a tab works in, once no other tab works there", async
   repo.git("worktree", "add", "-q", "-b", "made", made)
   const [one, two] = [{ ...tabIn(made), id: "b" }, { ...tabIn(made), id: "c" }]
   await saveTabs(window, [one, two], "b")
-  // The repo shows once among the recent folders, by its main checkout.
   expect(samePath(saved().recent[0], repo.dir)).toBe(true)
   await expect(ask(window, { type: "worktree.remove", tabId: "b" })).rejects.toThrow("other tabs")
   await saveTabs(window, [one], "b")
@@ -1260,14 +1206,12 @@ test("holds what else a tab is asked for while its worktree is made, and makes o
 
 test("keeps a message with its tab when the tab closed while its worktree was made, and keeps the worktree", async () => {
   const { repo, agent, window, sent, tabIn } = openInRepo()
-  // A tab closed before it, so the message is looked for in its own closed tab.
   await saveTabs(window, [tabIn(repo.dir), tab("b", repo.dir)], "a")
   await saveTabs(window, [tabIn(repo.dir)], "a")
   const replies: CoreMessage[] = []
   const asked = failure(dispatch(window.handlers, { type: "session.send", tabId: "a", text: "Add tests", newWorktree: true }, (reply) => replies.push(reply)))
   await saveTabs(window, [], "a")
   expect(await asked).toContain("left the tab first")
-  // The app hears that the tab waits no more. The message comes back with its tab, so it comes back once.
   expect(replies).toEqual([{ type: "worktree.waitEnded", tabId: "a", again: false }])
   expect(closedQueue(window, "a")).toMatchObject({ messages: [{ text: "Add tests", newWorktree: true }], held: true })
   expect(sent.some((message) => message.type === "tab.moved")).toBe(false)
@@ -1276,7 +1220,6 @@ test("keeps a message with its tab when the tab closed while its worktree was ma
   expect(window.store.saved.tabThreads).toEqual({})
 })
 
-/** The window as Comet finds it when it starts again: what is saved, with the turns and waits of the last run gone. */
 const restarted = () => openWithAgents(saved())
 const image = { mediaType: "image/png", data: "iVBORw==" } as const
 const askWorktree = (window: Desktop, text: string, reply: (message: CoreMessage) => void = () => {}) => failure(dispatch(window.handlers, { type: "session.send", tabId: "a", text, images: [image], newWorktree: true }, reply))
@@ -1291,7 +1234,6 @@ test("a first message shows in the queue and is saved while its worktree is made
   expect(JSON.parse(rawQueueRow!.blobs_json)).toMatchObject([{ mediaType: "image/png" }])
   expect(rawQueueRow!.blobs_json).not.toContain(image.data)
   expectSlimWindow()
-  // Send now does nothing while the message is on its way.
   await ask(window, { type: "queue.send", tabId: "a", id: tabQueue(window, "a").messages[0]!.id })
   expect(await asked).toBeUndefined()
   expect(agent.calls).toEqual(["send Add tests"])
@@ -1328,7 +1270,6 @@ test("removing a message while its worktree is made cancels it, frees the tab at
   const asked = askWorktree(window, "Add tests", (reply) => replies.push(reply))
   const removed = await ask(window, { type: "queue.remove", tabId: "a", id: tabQueue(window, "a").messages[0]!.id })
   expect(removed).toEqual([{ type: "worktree.waitEnded", tabId: "a", again: true }])
-  // The tab waits for nothing, so the message the user sends instead gets a worktree of its own.
   expect(await askWorktree(window, "Add docs")).toBeUndefined()
   expect(await asked).toMatch(/you removed it. The worktree made for it stays, at .*add-tests/)
   expect(replies).toEqual([])
@@ -1381,7 +1322,6 @@ test("a first message whose worktree was being made when Comet quit waits, and R
   const asked = askWorktree(window, "Add tests")
   await send(window, "a", "And docs")
   window.stop()
-  // Git may finish before the process ends, and what it answers then must not take the message off the queue.
   await asked
   expect(agent.calls).toEqual([])
   const next = restarted()
@@ -1411,7 +1351,6 @@ test("a message that was to start in a new worktree goes out in no other folder,
   await until(() => next.sent.some((message) => message.type === "error" && !!message.detail?.includes("has already started")))
   expect(next.claude.calls).toEqual(["send Plain"])
   expect(tabQueue(next.window, "a")).toMatchObject({ messages: [{ id, text: "Add tests" }], held: true })
-  // A thread that starts over may start in the worktree.
   await ask(next.window, { type: "thread.clear", tabId: "a" })
   await ask(next.window, { type: "queue.send", tabId: "a", id })
   expect(next.claude.sessions[1]!.dir).not.toBe(repo.dir)
@@ -1444,7 +1383,6 @@ test("taking a message that waits for a worktree back to edit keeps the worktree
   const next = restarted()
   const existing = tabQueue(next.window, "a")
   next.window.loopStore.setQueue(tabQueueOwner("a"), [...existing.messages, { id: "plain", text: "And docs" }], existing.held)
-  // Only the message that wanted the worktree ends the wait for one, and one that is gone already ends nothing.
   expect(await ask(next.window, { type: "queue.remove", tabId: "a", id: "plain" })).toEqual([])
   expect(await ask(next.window, { type: "queue.remove", tabId: "a", id: "gone" })).toEqual([])
   const removed = await ask(next.window, { type: "queue.remove", tabId: "a", id: tabQueue(next.window, "a").messages[0]!.id })
@@ -1462,7 +1400,6 @@ test("a tab stays in its folder from the moment its first message is on its way"
   expect(agent.calls).toEqual(["send Go"])
 })
 
-/** Holds the checkpoint of `dir` until it is let go, so a test acts while a thread moves there. `reached` resolves once Git is asked for it. */
 function holdCapture(dir: string) {
   const { promise: reached, resolve: reach } = Promise.withResolvers<void>()
   const { promise: held, resolve: release } = Promise.withResolvers<void>()
@@ -1475,7 +1412,6 @@ function holdCapture(dir: string) {
   })
   return {
     reached,
-    /** Lets Git go on. What waited on it has run by the time this resolves: none of it waits on anything but promises. */
     async letGo() {
       release()
       spy.mockRestore()
@@ -1535,7 +1471,6 @@ test("a tab that moves ends the session it has", async () => {
   const { agent, window } = openInRepo()
   await send(window, "a", "Go")
   agent.sessions[0]!.finish()
-  // A session the agent lost leaves a tab with no thread, whose session still runs in the old folder.
   agent.sessions[0]!.options.onSessionLost!()
   const elsewhere = tempFolder("elsewhere")
   await ask(window, { type: "tab.move", tabId: "a", project: elsewhere })
@@ -1549,7 +1484,6 @@ test("a closed tab ends what ran for it, and an unfinished change of its thread 
   const { window, claude, closed, shownChanges } = openWithAgents({ tabs: [tab("a", project), tab("b", project)], active: "a", threads: { zzz: { sessionId: "orphan" } }, recent: [] })
   await send(window, "a", "Go")
   const before = shownChanges()
-  // A change to a thread is no change to the tabs.
   window.store.updateThread("b", { branch: "main" })
   expect(shownChanges()).toBe(before)
   await saveTabs(window, [tab("b", project)], "b")
@@ -1572,7 +1506,6 @@ test("a reopened tab is told its session and its thread, even when this Comet la
   expect(back).toContainEqual({ type: "thread.session", tabId: "a", sessionId: "c1", agent: "claude" })
   expect(back).toContainEqual({ type: "session.history", tabId: "a", items: [{ type: "user", id: "c1-u1", text: "From claude" }] })
   expect(sent.some((message) => message.type === "error" && message.message.includes("could not read the thread"))).toBe(true)
-  // The folder is the core's, whatever the app's copy says.
   expect(saved().tabs[0].project).toBe(project)
 })
 
@@ -1600,10 +1533,8 @@ test("gives a message back when its worktree cannot be made, or its thread has s
   expect(claude.calls).toEqual([])
 })
 
-/** A permission request of a task, as its session adds it to the thread. */
 const permission = { type: "permission", id: "p1", requestId: "r1", tool: "Bash", summary: "ls", answered: false } as never
 
-/** Hands a task to Codex through the delegate tool of the session in tab "a", and resolves once the task runs. */
 async function delegate({ window, claude, codex, tools }: Awaited<ReturnType<typeof openDelegating>>) {
   await send(window, "a", "Hand this off")
   const offered = tools.toolsFor(claude.sessions[0]!.options.tools!.authorization)!
@@ -1612,7 +1543,6 @@ async function delegate({ window, claude, codex, tools }: Awaited<ReturnType<typ
   return { answer, task: codex.sessions[0]! }
 }
 
-/** A window whose Claude can hand work to a Codex that is ready, with tab "a" on `threads.a`, and the messages it sends. */
 async function openDelegating(threads: object = {}) {
   const [claude, codex] = [fakeAgent("claude", ["steer"]), fakeAgent("codex")]
   const project = tempFolder("delegate")
@@ -1736,7 +1666,6 @@ test("a thread that comes back mid-turn leaves its turn's result to the turn", a
   const history = () => sent.findLast((message): message is Extract<CoreMessage, { type: "session.history" }> => message.type === "session.history")!.items.map((item) => item.id)
   expect(history()).toEqual(["u1"])
   expect(window.store.thread("a").sessionId).toBe("codex-session")
-  // Once the turn has ended, the thread read back keeps its result.
   codex.sessions[0]!.finish()
   await window.sessions.openKey("a", { key: "x.two" })
   await window.sessions.openKey("a", { key: "x.one" })
@@ -1753,7 +1682,6 @@ test("a thread with no context reading gets one, unless it took another thread o
   expect(sent).toContainEqual({ type: "session.event", tabId: "a", event: { kind: "context", reading } })
   await shown(window, "a")
   expect(claude.contextReads).toBe(1)
-  // A plugin's new thread has no session to take a reading of.
   await window.sessions.openKey("a", { key: "x.new" })
   expect(claude.contextReads).toBe(1)
 })
@@ -1799,7 +1727,6 @@ test("Review shows the whole thread from its start and the last turn alone, and 
   codex.sessions[0]!.finish()
   await settled(window, "a")
   expect(window.store.thread("a").branch).toBe("main")
-  // The thread notes the branch each turn ends on, so the tab can offer to switch back to it.
   repo.git("checkout", "-q", "-b", "feature")
   await send(window, "a", "Second")
   repo.write("b.txt", "two\n")
@@ -1877,7 +1804,6 @@ test("a thread that moves into a worktree does not keep why Review could not rea
   const { repo, worktree, agent, window, sent, moved } = openInRepo()
   await send(window, "a", "Work in a worktree")
   agent.sessions[0]!.options.onMoved!(worktree)
-  // Only the old folder's index breaks, so the worktree's checkpoint can be taken.
   writeFileSync(join(repo.dir, ".git", "index"), "not an index")
   agent.sessions[0]!.finish()
   await until(() => !!moved())
@@ -1893,7 +1819,6 @@ test("after a rewind, Review measures the next turn from the files as the rewind
   claude.sessions[0]!.finish()
   await settled(window, "a")
   const { threadStart } = window.store.thread("a")
-  // A rewind to the first message starts a new session, which keeps only what the rewind hands on. The fake agent puts no file back, so a.txt stays as the first turn left it.
   claude.rewound = { empty: true }
   await ask(window, { type: "thread.rewind", tabId: "a", messageId: "u1", restoreFiles: false })
   expect(window.store.thread("a").threadStart).toBe(threadStart)
@@ -1959,12 +1884,10 @@ test("runs a terminal in its tab's folder at the size the app asks, and keeps it
   window.terminals.inputBytes("x2", 'echo "<$(pwd -P)>"; stty size\r')
   await until(() => output().includes("30 100"))
   expect(output()).toContain(`<${two}>`)
-  // Closing one tab ends its shell, and the other tab's goes on.
   await saveTabs(window, [kept], "b")
   await until(() => exited("x1"))
   window.terminals.inputBytes("x2", "echo still-$((40+2))\r")
   await until(() => output().includes("still-42"))
-  // Stopping the window ends every shell.
   window.stop()
   await until(() => exited("x2"))
 })
@@ -1976,7 +1899,6 @@ test("a terminal that printed more than the app has taken goes on once the app t
   await ask(window, { type: "terminal.open", id: "x1", cols: 80, rows: 24 })
   window.terminals.inputBytes("x1", "head -c 1000000 /dev/zero | tr '\\0' a; echo; echo end-$((40+2))\r")
   let taken = 0
-  // The app takes what it is sent as it comes, as it does once it has drawn it.
   await until(() => {
     const now = outputs().reduce((bytes, data) => bytes + Buffer.byteLength(data), 0)
     if (now > taken) window.terminals.taken("x1", now - taken)
@@ -1986,10 +1908,8 @@ test("a terminal that printed more than the app has taken goes on once the app t
   window.stop()
 })
 
-/** How something the test acts on later ends: what it threw, or undefined. A failure before the test looks is no stray one. */
 const failure = (asked: unknown): Promise<string | undefined> => Promise.resolve(asked).then(() => undefined, (error: Error) => error.message)
 
-/** Makes Git run `script` in each worktree it makes, as a repo's own hook does. */
 function postCheckout(repo: { dir: string }, script: string) {
   const hook = join(repo.dir, ".git", "hooks", "post-checkout")
   writeFileSync(hook, `#!/bin/sh\n${script}\n`, { mode: 0o755 })
@@ -2003,7 +1923,6 @@ test("Comet deletes no worktree on its own, and no two messages with the same wo
   for (const [index, { id }] of tabs.entries()) {
     const { project } = window.store.tab(id)
     expect(existsSync(join(project, "a.txt"))).toBe(true)
-    // A message that could not go out left its tab where it was.
     if (asked[index]) expect(project).toBe(repo.dir)
     else expect(repo.git("worktree", "list")).toContain(basename(project))
   }
@@ -2017,7 +1936,6 @@ test("a worktree whose hook broke its checkout stays, with what the hook left in
   await send(window, "a", "And docs")
   expect(await asked).toContain("The worktree stays at")
   expect(existsSync(join(process.env.COMET_HOME!, "worktrees", basename(repo.dir), "add-tests", "left"))).toBe(true)
-  // What waited behind the message waits for the user now.
   expect(tabQueue(window, "a")).toMatchObject({ messages: [{ text: "And docs" }], held: true })
 })
 
@@ -2034,7 +1952,6 @@ test("a message goes out only in the thread it was sent in, while its worktree i
   const replies: CoreMessage[] = []
   const asked = failure(dispatch(window.handlers, { type: "session.send", tabId: "a", text: "Add tests", newWorktree: true }, (reply) => replies.push(reply)))
   await window.sessions.openKey("a", { key: "x.conv", prompt: "Draft a reply" })
-  // What waits in the plugin's thread is not held by what failed in the other.
   await send(window, "a", "Later")
   expect(await asked).toContain("left the tab first")
   expect(replies).toEqual([])
@@ -2042,11 +1959,9 @@ test("a message goes out only in the thread it was sent in, while its worktree i
   expect(agent.calls).toEqual(["send Draft a reply"])
   expect(tabQueue(window, "a")).toMatchObject({ messages: [{ text: "Later" }], held: false })
   expect(window.store.tab("a").project).toBe(repo.dir)
-  // A plugin's thread stays in the folder its key belongs to.
   await expect(ask(window, { type: "tab.move", tabId: "a", project: tempFolder("elsewhere") })).rejects.toThrow("folder its key belongs to")
 })
 
-/** Holds the checkpoint a thread's first turn waits for, until it is let go. */
 function holdBaseline() {
   const { promise: held, resolve: release } = Promise.withResolvers<string>()
   const spy = spyOn(checkpoints, "captureWithin").mockImplementation(() => held)
@@ -2211,10 +2126,8 @@ test("a running session takes its tab's new settings", async () => {
   const project = tempFolder("configure")
   const { window, claude } = openWithAgents({ tabs: [tab("a", project)], threads: {}, recent: [] })
   await send(window, "a", "Go")
-  // A save that changes nothing about how the tab runs leaves the session as it is.
   await saveTabs(window, [{ ...tab("a", project), title: "Renamed", fast: false }], "a")
   expect(claude.calls).toEqual(["send Go"])
-  // Each setting alone reaches the session.
   const changes = [{ model: "new" }, { model: "new", effort: "high" }, { model: "new", effort: "high", fast: true }, { model: "new", effort: "high", fast: true, permissionMode: "auto" }] as const
   for (const change of changes) await saveTabs(window, [{ ...tab("a", project), ...change }], "a")
   expect(claude.calls).toEqual(["send Go", "configure new", "configure new", "configure new", "configure new"])
@@ -2269,13 +2182,11 @@ test("a tab that leaves its agent closes the session there once it is idle, and 
   const project = tempFolder("leaves")
   const { window, claude, codex } = openWithAgents({ tabs: [tab("a", project)], threads: {}, recent: [] })
   await send(window, "a", "Go")
-  // The agent has not named its session, as while it starts or after it could not.
   window.store.updateThread("a", { sessionId: undefined, agent: undefined })
   await saveTabs(window, [codexTab("a", project)], "a")
   expect(claude.calls).toEqual(["send Go"])
   claude.sessions[0]!.finish()
   await settled(window, "a")
-  // Back on the session's own agent, the session stays.
   await saveTabs(window, [tab("a", project)], "a")
   expect(claude.calls).toEqual(["send Go"])
   await saveTabs(window, [codexTab("a", project)], "a")
@@ -2309,12 +2220,10 @@ test("what the user typed comes back when it did not go out, and not when it did
   const replies: CoreMessage[] = []
   expect(await failure(dispatch(window.handlers, { type: "session.send", tabId: "b", text: "Mine" }, (reply) => replies.push(reply)))).toContain("does not run an agent")
   expect(replies).toMatchObject([{ type: "session.unsent", text: "Mine" }])
-  // An agent that fails once it has the message shows it in the thread.
   replies.length = 0
   claude.failSend = true
   expect(await failure(dispatch(window.handlers, { type: "session.send", tabId: "a", text: "Mine" }, (reply) => replies.push(reply)))).toBe("the agent broke")
   expect(replies).toEqual([])
-  // Send now on a queued message says the same.
   await ask(window, { type: "thread.clear", tabId: "a" })
   window.loopStore.setQueue(tabQueueOwner("a"), [{ id: "q", text: "Queued" }], false)
   expect(await failure(ask(window, { type: "queue.send", tabId: "a", id: "q" }))).toBe("the agent broke")
@@ -2409,7 +2318,6 @@ test("a message waits for a turn the agent started itself meanwhile", async () =
   await letGo()
   await typed
   expect(codex.calls).toEqual(["send one", "begin background"])
-  // It was sent with no new worktree, so it waits for none.
   expect(tabQueue(window, "a").messages).toEqual([{ id: expect.any(String), text: "two" }])
 })
 
@@ -2434,7 +2342,6 @@ test("a message sent while a plugin's thread is read back joins the turn that ru
   await back
   expect(codex.calls).toEqual(["send Go"])
   expect(tabQueue(window, "a").messages).toMatchObject([{ text: "More" }])
-  // The turn runs on, so its last message stays in the thread read back.
   expect(sent.findLast((message) => message.type === "session.history")).toEqual({ type: "session.history", tabId: "a", items: [{ type: "user", id: "u1", text: "Go" }] })
 })
 
@@ -2578,12 +2485,10 @@ test("a rewind that restores files leaves alone what the checkpoints left out", 
   expect(claude.calls).toContain("restore u1")
   expect(statSync(secret).mode & 0o777).toBe(0)
   chmodSync(secret, 0o644)
-  // The files go back through the agent alone. Comet's checkpoints are only read.
   expect([secret, inNested, join(repo.dir, "a.txt")].map((file) => readFileSync(file, "utf8"))).toEqual(["secret\n", "draft\n", "two\n"])
   expect(index()).toBe(before)
 })
 
-/** Two tabs in one repo. Tab a's turn changes a.txt, then tab b's turn changes `bChanges`. Tab a's message u1 was sent at `sentAt`. */
 async function twoTabsChanged(bChanges: string, sentAt: number) {
   const repo = gitRepo({ "a.txt": "one\n", "b.txt": "one\n" })
   const opened = openWithAgents({ tabs: [tab("a", repo.dir), codexTab("b", repo.dir)], threads: {}, recent: [] })
@@ -2640,7 +2545,6 @@ test("Review says why the last turn has no changes to show when Git could not re
   expect((await review(window, "a", "turn")).map((file) => file.path)).toEqual(["a.txt"])
 })
 
-/** Gives the test a home folder of its own, so a removal or a shell never reaches the user's. Returns what puts the user's back. */
 function leaveHome() {
   const home = process.env.HOME
   process.env.HOME = tempFolder("user")
@@ -2674,7 +2578,6 @@ test("says what removing a tab's worktree would lose, and refuses while another 
   try {
     const { worktree, window, tabIn } = openInRepo()
     writeFileSync(join(worktree, "new.txt"), "new\n")
-    // A repo of its own inside the worktree, which another tab works in.
     const nested = join(worktree, "nested")
     Bun.spawnSync(["git", "init", "-q", nested])
     await saveTabs(window, [{ ...tabIn(worktree), id: "b" }, { ...tabIn(nested), id: "c" }], "b")
@@ -2690,14 +2593,11 @@ test("says what removing a tab's worktree would lose, and refuses while another 
   }
 })
 
-/** A window with one tab on a real Codex session, over an app-server the test plays. */
 function openWithCodex(state: object) {
   const server = fakeAppServer()
   const turn = { id: "turn-1", items: [], status: "inProgress", error: null, startedAt: 1, completedAt: null, durationMs: null }
   server.answer("model/list", { data: MODELS, nextCursor: null })
   server.answer("thread/start", { thread: { id: "thread-1" }, model: "gpt-6.1-sol" })
-  // Codex records the turn's message as an item once it has taken the turn, and a turn stopped with no such item
-  // lost its message. This Codex reports no message ids, so Comet takes each message it accepts as taken.
   server.answer("turn/start", () => {
     server.notify("item/started", { threadId: "thread-1", turnId: turn.id, item: { type: "userMessage", id: "u-1", clientId: null, content: [] } })
     return { turn }
@@ -2762,7 +2662,6 @@ test("a message a Codex turn refuses while its plugin thread is away waits in th
   resolve()
   await until(() => keyedQueue(window, project, "conv-1").messages.length === 2)
   expect(keyedQueue(window, project, "conv-1").messages).toMatchObject([{ text: "also this" }, { text: "later" }])
-  // The turn still runs, so the queue is not held.
   expect(keyedQueue(window, project, "conv-1").held).toBe(false)
 })
 
@@ -2798,7 +2697,6 @@ test("a steered Codex turn keeps its changed files in the thread read back, and 
   await until(() => server.sent("turn/steer").length === 1)
   await turn(1, "completed")
 
-  // A message sent after Stop opens the next turn.
   await send(window, "a", "Go on")
   await until(() => server.sent("turn/start").length === 2)
   await ask(window, { type: "session.interrupt", tabId: "a" })
@@ -2807,7 +2705,6 @@ test("a steered Codex turn keeps its changed files in the thread read back, and 
   await until(() => server.sent("turn/start").length === 3)
   await turn(3, "completed")
 
-  // The thread as Codex stores it: each message keeps Comet's id, and a steer stays in its turn.
   const [first, steer, second, , held] = users()
   const message = (clientId: string | undefined) => ({ type: "userMessage", id: `codex-${clientId}`, clientId, content: [] })
   const stored = [[first, steer], [second], [held]].map((ids, i) => ({ id: `t${i}`, items: ids.map(message), status: "completed", error: null, startedAt: 1, completedAt: 2, durationMs: 1 }))
@@ -2829,7 +2726,6 @@ test("a steered Claude turn still keeps its changed files in the thread read bac
     emit({ kind: "item", item: { type: "result", id: `sdk-${n}`, durationMs: 1, isError: false } })
     await until(() => changes().length === n)
   }
-  // Claude Code took the first steer into the turn. The second missed it, and moves after its result as the next turn's first message.
   user("u1")
   user("taken", { steered: true, waiting: true })
   user("taken", { steered: true })
@@ -2846,7 +2742,6 @@ test("a steered Claude turn still keeps its changed files in the thread read bac
   expect(after("2.txt")).toMatchObject({ type: "result", id: "sdk-2" })
 })
 
-/** A window whose agent hands back, as each session closes, the messages the test says it never read. */
 function openHandingBack(state: object) {
   const agent = fakeAgent("claude", ["steer", "rewind", "delete"], [], true)
   const unread: { id: string; text: string }[] = []
@@ -2962,7 +2857,6 @@ test("a plugin thread another tab shows takes what its agent never read in the t
   agent.sessions[0]!.finish()
   expect(window.store.thread("b")).toMatchObject({ key: "x.one" })
   expect(tabQueue(window, "b")).toMatchObject({ messages: [STEER], held: true })
-  // The thread is in tab b, so the session saves nothing under its key.
   agent.sessions[0]!.options.onSessionLost!()
   expect(keyedMeta(window, project, "x.one")).toBeUndefined()
 })
@@ -2985,14 +2879,12 @@ test("what waits in a tab's own thread comes back to the composer when a plugin'
   await ask(window, { type: "session.send", tabId: "a", text: "later", images: [image], followUp: "queue" })
   unread.push(STEER)
   await window.sessions.openKey("a", { key: "x.one", prompt: "Draft a reply" })
-  // The app puts each before what the composer holds, so they read in order.
   expect(unsent()).toEqual([
     { type: "session.unsent", tabId: "a", text: "later", images: [image], newWorktree: false },
     { type: "session.unsent", tabId: "a", text: STEER.text, images: [], newWorktree: false },
   ])
   expect(tabQueue(window, "a").messages).toEqual([])
   expect(agent.calls.filter((call) => call.startsWith("send"))).toEqual(["send one", "send Draft a reply"])
-  // A thread with no key is kept under none.
   expect(window.loopStore.listKeyedThreads()).toEqual([])
 })
 
@@ -3022,7 +2914,6 @@ test("a steer handed back as the tab leaves its agent waits, held, in the tab's 
   await send(window, "a", "one")
   agent.sessions[0]!.finish()
   await settled(window, "a")
-  // The agent never named its session, as after a first turn that failed. Only then does the tab leave the agent.
   window.store.updateThread("a", { sessionId: undefined, agent: undefined })
   unread.push(STEER)
   await saveTabs(window, [{ ...tab("a", project), agent: "codex" }], "a")
@@ -3036,7 +2927,6 @@ test("a tab that reopens while another shows its plugin thread with no session t
   const project = tempFolder("shared")
   const waits = { id: "m1", text: "Then check the refund" }
   const { window } = openWithAgents({ tabs: [tab("a", project), tab("b", project)], threads: { a: { key: "conv-1", sessionId: "s1", agent: "claude", queue: [waits], queueHeld: true } }, recent: [] })
-  // A cleared thread keeps its key and its queue, and has no session.
   await ask(window, { type: "thread.clear", tabId: "a" })
   await saveTabs(window, [tab("b", project)], "b")
   await window.sessions.openKey("b", { key: "conv-1" })
@@ -3048,7 +2938,6 @@ test("a tab that reopens while another shows its plugin thread with no session t
   expect(tabQueue(window, "a").messages).toEqual([])
 })
 
-/** Runs a turn that changes a.txt, rewinds it with its files put back, and runs a turn that changes b.txt. `capture` fails once, in the rewind, when `failCapture` is set. */
 async function turnAfterRewind(failCapture: boolean) {
   const repo = gitRepo({ "a.txt": "one\n", "b.txt": "one\n" })
   const { window, claude, sent } = openWithAgents({ tabs: [tab("a", repo.dir)], threads: {}, recent: [] })
@@ -3056,7 +2945,6 @@ async function turnAfterRewind(failCapture: boolean) {
   repo.write("a.txt", "two\n")
   claude.sessions[0]!.finish()
   expect((await review(window, "a", "turn")).map((file) => file.path)).toEqual(["a.txt"])
-  // The fake agent puts no file back, so the test does what a restore would.
   repo.write("a.txt", "one\n")
   if (failCapture) spyOn(checkpoints, "capture").mockImplementationOnce(() => Promise.reject(new Error("index.lock exists")))
   claude.rewound = { empty: false }
@@ -3116,7 +3004,6 @@ test("injects gateway and skill tools, expands /skill prompts with handoffs, and
     claude.sessions[0]!.finish()
     await settled(window, "a")
 
-    // Reserved commands and unknown slash commands pass through unchanged.
     await send(window, "a", "/compact")
     claude.sessions[0]!.finish()
     await settled(window, "a")
@@ -3125,7 +3012,6 @@ test("injects gateway and skill tools, expands /skill prompts with handoffs, and
     await settled(window, "a")
     expect(claude.calls.slice(1, 3)).toEqual(["send /compact", "send /unknown arg"])
 
-    // Handing off to Codex preserves clean user text on both live stream and Transcripts.read().
     await saveTabs(window, [{ ...tab("a", project), agent: "codex" }], "a")
     await send(window, "a", "/review second.ts")
     const rawToCodex = codex.calls[0]!.slice("send ".length)
@@ -3185,7 +3071,6 @@ test("strips expanded /skill wrappers when unread steers return to the queue and
     session.finish()
     await settled(window, "a")
 
-    // The returned steer in the queue must be clean user text so the user can edit it and resend cleanly.
     const returnedText = `/review ${rawSteerArgs}`
     expect(tabQueue(window, "a").messages).toEqual([{ id: "steer-1", text: returnedText }])
     expect(sent.findLast((message) => message.type === "queue")).toMatchObject({
@@ -3363,13 +3248,11 @@ test("defers background tab Space refresh until activating a tab in that project
   await saveTabs(window, [tabA, tabB], "b")
   expect(stale).toEqual([`space ${projectB}`])
 
-  // Switching away and back without another turn does not re-fire stale.
   await saveTabs(window, [tabA, tabB], "a")
   await saveTabs(window, [tabA, tabB], "b")
   expect(stale).toEqual([`space ${projectB}`])
 })
 
-/** Opens a window backed by `comet.db` on disk with a mirror-backed Antigravity agent and a Codex agent using Git-checkpoint file restore. */
 function openWithMirrorAgents(state?: object, offsets: { readonly sessionOffset?: number; readonly messageOffset?: number } = {}) {
   const antigravity = fakeAgent("antigravity", ["steer", "rewind", "restore-files", "fork", "rename", "delete"], [], false, { mirrorBacked: true, ...offsets })
   const codex = fakeAgent("codex", ["steer", "rewind", "live-rewind", "restore-files", "fork", "rename", "delete"], [], false, { nativeRestoreFiles: false })
@@ -3427,7 +3310,6 @@ test("mirror-backed rewind truncates LoopStore, replays context cleanly across r
   firstRun.antigravity.sessions[0]!.emit({ kind: "item", item: { type: "text", id: "a3", text: "Turn three answer", done: true } })
   firstRun.antigravity.sessions[0]!.finish()
 
-  // Rewind once to u3, then again to u2 before sending.
   await ask(firstRun.window, { type: "thread.rewind", tabId: "a", messageId: "u3", restoreFiles: false })
   expect(firstRun.antigravity.calls).toContain("close")
   expect(firstRun.window.loopStore.getItems("antigravity", "antigravity-session-1").map((i) => i.id)).toEqual(["u1", "a1", "r1", "u2", "a2", "r2"])
@@ -3444,7 +3326,6 @@ test("mirror-backed rewind truncates LoopStore, replays context cleanly across r
     ],
   })
 
-  // Flush and simulate Comet restarting before sending the next message.
   saved()
   firstRun.window.stop()
 
@@ -3467,7 +3348,6 @@ test("mirror-backed rewind truncates LoopStore, replays context cleanly across r
   expect(secondRun.antigravity.calls[0]).not.toContain("Turn two ask")
   expect(secondRun.antigravity.calls[0]).toEndWith("\n</comet-context>\n\nTurn two edited")
 
-  // Rekeyed atomically to the new session ID and replay_reason cleared; no handoff divider inserted.
   const firstReboundId = secondRun.window.store.thread("a").sessionId!
   expect(firstReboundId).toBe("antigravity-session-11")
   expect(secondRun.sent).toContainEqual({ type: "thread.session", tabId: "a", sessionId: "antigravity-session-11", agent: "antigravity" })
@@ -3475,7 +3355,6 @@ test("mirror-backed rewind truncates LoopStore, replays context cleanly across r
   expect(secondRun.window.loopStore.getThread("antigravity", firstReboundId)?.replayReason).toBeUndefined()
   secondRun.antigravity.sessions[0]!.finish()
 
-  // Rewinding again in-process (to turn 2 message `u11`) rekeys session-11 -> session-12 and notifies clients.
   await ask(secondRun.window, { type: "thread.rewind", tabId: "a", messageId: "u11", restoreFiles: false })
   await send(secondRun.window, "a", "Turn two edited again")
   const boundId = secondRun.window.store.thread("a").sessionId!
@@ -3486,7 +3365,6 @@ test("mirror-backed rewind truncates LoopStore, replays context cleanly across r
   const finalHistory = await shown(secondRun.window, "a")
   expect((finalHistory[0] as Extract<CoreMessage, { type: "session.history" }>).items.some((i) => i.type === "handoff")).toBe(false)
 
-  // Rewinding to the very first message resets the tab and deletes the empty mirror row.
   secondRun.antigravity.sessions[1]!.finish()
   await ask(secondRun.window, { type: "thread.rewind", tabId: "a", messageId: "u1", restoreFiles: false })
   expect(secondRun.window.store.thread("a").sessionId).toBeUndefined()
@@ -3506,7 +3384,6 @@ test("mirror-backed fork (whole thread and from message) preserves lineage, repl
   antigravity.sessions[0]!.emit({ kind: "item", item: { type: "text", id: "a2", text: "Turn two answer", done: true } })
   antigravity.sessions[0]!.finish()
 
-  // Whole-thread fork + fork-from-u1
   const [wholeReply] = await ask(window, { type: "thread.fork", tabId: "a" })
   const [fromU1Reply] = await ask(window, { type: "thread.fork", tabId: "a", messageId: "u1" })
   if (wholeReply?.type !== "thread.forked" || fromU1Reply?.type !== "thread.forked") throw new Error("expected thread.forked")
@@ -3527,7 +3404,6 @@ test("mirror-backed fork (whole thread and from message) preserves lineage, repl
     }),
   )
 
-  // Can also fork a child of the unsent fork before it binds; parent rekey updates child's forkedFrom!
   const [grandchildReply] = await ask(window, { type: "thread.fork", tabId: "b" })
   if (grandchildReply?.type !== "thread.forked") throw new Error("expected thread.forked")
 
@@ -3543,7 +3419,6 @@ test("mirror-backed fork (whole thread and from message) preserves lineage, repl
   const newForkId = window.store.thread("b").sessionId!
   expect(newForkId).toBe("antigravity-session-2")
   expect(sent).toContainEqual({ type: "thread.session", tabId: "b", sessionId: "antigravity-session-2", agent: "antigravity" })
-  // Immutable threadId keeps the same row and binds the new native session ID in place.
   const origRow = window.loopStore.findByNative("antigravity", "antigravity-session-1")!
   const boundForkRow = window.loopStore.getThreadById(fromU1Reply.threadId)!
   expect(boundForkRow).toMatchObject({ id: fromU1Reply.threadId, nativeSessionId: "antigravity-session-2", forkedFrom: origRow.id })
@@ -3552,7 +3427,6 @@ test("mirror-backed fork (whole thread and from message) preserves lineage, repl
   expect((await window.threads.list(project)).find((entry) => entry.id === grandchildReply.threadId)?.forkedFrom).toBe("antigravity-session-2")
   expectSlimWindow()
 
-  // Also test whole-thread fork in tab c (carries turn 1 + turn 2) and rewinding an unsent fork to u2.
   await ask(window, { type: "thread.resume", tabId: "c", agent: "antigravity", threadId: wholeReply.threadId })
   expect(window.loopStore.getItems("antigravity", wholeReply.threadId).map((i) => i.id)).toEqual(["u1", "a1", "r1", "u2", "a2", "r2"])
   await ask(window, { type: "thread.rewind", tabId: "c", messageId: "u2", restoreFiles: false })
@@ -3579,7 +3453,6 @@ test("Git-checkpoint restore-files enforces whole-checkout safety on non-native 
   antigravity.sessions[0]!.finish()
   await settled(window, "a")
 
-  // Another tab b changes an unrelated file AFTER u1 -> whole-checkout safety refuses restoreFiles: true on a!
   await send(window, "b", "Touch c.txt")
   repo.write("c.txt", "from tab b\n")
   codex.sessions[0]!.finish()
@@ -3593,7 +3466,6 @@ test("Git-checkpoint restore-files restores across turns (even after no-op turn)
   const repo = gitRepo({ "a.txt": "v0\n", ".gitignore": "*.log\n" })
   const { window, sent, stale, antigravity } = openWithMirrorAgents({ tabs: [agyTab("a", repo.dir)], threads: {}, recent: [] })
 
-  // Turn 1 changes nothing (verifies saveTurnCheckpoint runs before early return on 0 changed files).
   await send(window, "a", "No-op turn 1")
   antigravity.sessions[0]!.finish()
   await settled(window, "a")
@@ -3606,7 +3478,6 @@ test("Git-checkpoint restore-files restores across turns (even after no-op turn)
   antigravity.sessions[0]!.finish()
   await settled(window, "a")
 
-  // Rewind to turn 1 (across no-op turn 1 + edit turn 2) with restoreFiles: true.
   await ask(window, { type: "thread.rewind", tabId: "a", messageId: "u1", restoreFiles: true })
   expect(readFileSync(join(repo.dir, "a.txt"), "utf8")).toBe("v0\n")
   expect(existsSync(join(repo.dir, "extra.txt"))).toBe(false)
@@ -3614,7 +3485,6 @@ test("Git-checkpoint restore-files restores across turns (even after no-op turn)
   expect(readFileSync(join(repo.dir, "debug.log"), "utf8")).toBe("keep ignored\n")
   expect(stale).toContain(`space ${repo.dir}`)
 
-  // Pre-restore state was saved under restore-backups, announced via notice, survives releaseCheckpoints, and restores cleanly.
   const backups = await checkpoints.listRestoreBackups(repo.dir)
   expect(backups).toHaveLength(1)
   const backup = backups[0]!
@@ -3643,7 +3513,6 @@ test("Codex live-rewind with Git-checkpoint restore-files keeps live session ali
   codex.sessions[0]!.finish()
   await settled(window, "c")
 
-  // Verify releaseCheckpoints preserves per-turn checkpoint commits in Git!
   await checkpoints.releaseCheckpoints([
     ...window.store.allThreads().map(({ project: p }) => ({ project: p, commits: [] as string[] })),
     ...window.loopStore.allCheckpoints(),
@@ -3652,7 +3521,6 @@ test("Codex live-rewind with Git-checkpoint restore-files keeps live session ali
   expect(readFileSync(join(repo.dir, "x.txt"), "utf8")).toBe("x1\n")
   expect(codex.calls).toContain("live-rewind u2")
 
-  // Outside a Git repo, restoreFiles fails cleanly without truncating the thread.
   const plain = tempFolder("non-git-restore")
   const nonGit = openWithMirrorAgents({ tabs: [agyTab("d", plain)], threads: {}, recent: [] }, { sessionOffset: 10, messageOffset: 10 })
   await send(nonGit.window, "d", "Hello")
@@ -3704,7 +3572,6 @@ test("withContext leaves slash control commands un-wrapped on handoff and mirror
     recent: [],
   })
 
-  // 1. Handoff: /compact skips <comet-handoff>, while normal prompts still receive it.
   await send(window, "a", "Start work")
   claude.sessions[0]!.emit({ kind: "item", item: { type: "text", id: "c1-out", text: "Initial reply", done: true } })
   claude.sessions[0]!.finish()
@@ -3713,7 +3580,6 @@ test("withContext leaves slash control commands un-wrapped on handoff and mirror
   expect(codex.calls.at(-1)).toBe("send /compact")
   expect(codex.calls.at(-1)).not.toContain("<comet-handoff>")
 
-  // Forked handed-off tab receives a normal prompt wrapped in <comet-handoff>.
   await send(window, "h2", "Start second")
   claude.sessions[1]!.emit({ kind: "item", item: { type: "text", id: "c2-out", text: "Second reply", done: true } })
   claude.sessions[1]!.finish()
@@ -3721,7 +3587,6 @@ test("withContext leaves slash control commands un-wrapped on handoff and mirror
   await send(window, "h2", "Normal follow-up")
   expect(codex.calls.at(-1)).toStartWith("send <comet-handoff>")
 
-  // 2. Mirror-replayed fork: /compact skips <comet-context>, while normal prompts still receive it.
   await send(window, "m1", "Mirror one")
   antigravity.sessions[0]!.emit({ kind: "item", item: { type: "text", id: "a1-out", text: "Mirror reply", done: true } })
   antigravity.sessions[0]!.finish()

@@ -1,23 +1,19 @@
-/** What an action the user stopped fails with. The registry knows it by its signal, so the user never reads it. */
 const CANCELLED = "Cancelled."
 
-/** Builds an `AbortError` matching Web/Bun fetch/spawn conventions. */
 export function abortError(what?: string): Error {
   return Object.assign(new Error(what ? `${what} was aborted.` : CANCELLED), { name: "AbortError" })
 }
 
-/** A promise that fails once `signal` aborts, to race against work the user may stop. It never settles otherwise. */
 export function whenAborted(signal: AbortSignal): Promise<never> {
   const aborted = new Promise<never>((_, reject) => {
     if (signal.aborted) return reject(new Error(CANCELLED))
     signal.addEventListener("abort", () => reject(new Error(CANCELLED)), { once: true })
   })
-  // A race that ends first leaves this one unawaited, and its rejection must not surface on its own.
+  // A race that ends first leaves this unawaited, and its rejection must not surface.
   aborted.catch(() => undefined)
   return aborted
 }
 
-/** Resolves with `promise`, or rejects with an `AbortError` as soon as `signal` aborts. */
 export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal, what?: string): Promise<T> {
   if (signal.aborted) return Promise.reject(abortError(what))
   return new Promise<T>((resolve, reject) => {
@@ -33,11 +29,6 @@ interface InFlightEntry<T> {
   waiters: number
 }
 
-/**
- * Deduplicates concurrent async work by key while cancelling the underlying task only when every
- * active waiter aborts. Pass `fresh: true` when the caller must observe state after its own call
- * (e.g. checkpoints or safety backups) rather than joining an earlier in-flight read.
- */
 export class InFlight<T> {
   private readonly active = new Map<string, InFlightEntry<T>>()
 
@@ -64,7 +55,6 @@ export class InFlight<T> {
           if (this.active.get(key) === created) this.active.delete(key)
         }),
       }
-      // Prevent unhandled rejections if every waiter aborts before `work` settles.
       created.promise.catch(() => undefined)
       this.active.set(key, created)
       entry = created

@@ -7,7 +7,6 @@ import { ModelCache } from "./models"
 
 afterEach(() => mock.restore())
 
-/** The modes the CLI has, as Comet names them. */
 const MODES = ["default", "acceptEdits", "auto"] as const
 
 test("lists the account's default first, then each model, and learns thinking levels as models are selected", () => {
@@ -21,12 +20,10 @@ test("lists the account's default first, then each model, and learns thinking le
     { value: "claude-sonnet", label: "Claude Sonnet", description: "", efforts: [], fast: false, permissionModes: MODES },
   ])
 
-  // A session that selected another model says nothing of the account's default, and learns the new model's default effort on first sight.
   const sonnet = FAKE_OPTIONS.map((option) => (option.id === "model" ? { ...option, currentValue: "claude-sonnet" } : { ...option, currentValue: "max", options: [{ value: "max", name: "Max" }] }))
   const learned = cache.learn(sonnet, false)
   expect(learned[0]).toMatchObject({ runs: "Gemini Pro", efforts: ["low", "high"], defaultEffort: "high" })
   expect(learned[2]).toMatchObject({ value: "claude-sonnet", efforts: ["max"], defaultEffort: "max" })
-  // Re-opening or switching effort later when not opened preserves already-learned defaultEffort unless opened.
   const switched = FAKE_OPTIONS.map((option) => (option.id === "model" ? { ...option, currentValue: "gemini-pro" } : { ...option, currentValue: "low" }))
   expect(cache.learn(switched, false)[1]).toMatchObject({ value: "gemini-pro", defaultEffort: "high" })
   expect(cache.learn([], false)).toEqual(learned)
@@ -36,7 +33,6 @@ test("names no default before a session opens, and gives a model without thinkin
   const path = join(tempFolder("antigravity-models"), "models.json")
   const cache = new ModelCache(() => path)
   const [model] = FAKE_OPTIONS
-  // A model setting that names no model says nothing of the models.
   expect(cache.learn([{ ...model!, currentValue: false }], true)).toEqual([{ value: "default", label: "Default", description: "", efforts: [], fast: false, permissionModes: MODES }])
 
   expect(cache.learn([{ ...model!, currentValue: "claude-sonnet" }], false)).toEqual([
@@ -62,12 +58,10 @@ test("adds the id to a model whose name repeats an earlier one, and lists a repe
 test("offers Auto only once a session listed agy's auto mode, and keeps the modes with the models", () => {
   const path = join(tempFolder("antigravity-models"), "models.json")
   const cache = new ModelCache(() => path)
-  // Before any session listed its modes, Comet offers each mode the CLI has.
   expect(cache.modes()).toBeUndefined()
   cache.learn(FAKE_OPTIONS, true)
   const without = cache.learnModes(["default", "accept-edits"])
   expect(without.map((option) => option.permissionModes)).toEqual([["default", "acceptEdits"], ["default", "acceptEdits"], ["default", "acceptEdits"]])
-  // Models a later session reports keep the modes.
   expect(new ModelCache(() => path).learn(FAKE_OPTIONS, false)[0]?.permissionModes).toEqual(["default", "acceptEdits"])
   expect(cache.learnModes(["default", "accept-edits", "auto"])[0]?.permissionModes).toEqual(MODES)
 })

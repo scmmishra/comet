@@ -1,14 +1,9 @@
-//! Box drawing, block elements, Braille and the Powerline separators as vectors, so they meet from cell to cell
-//! whatever the font has.
-//!
 //! Adapted from OpenCode's terminal (`features/terminal-surface/src/draw.rs` in opencode-rune at c028f9f4), MIT.
 //! Its notice is in `THIRD_PARTY_NOTICES.md`.
 
 use super::cell::Cell;
 use rune::{Color, LineCap, Shape};
 
-/// Arm weights of U+2500..=U+257F, up, right, down, left: `0` none, `L` light, `H` heavy, `D`
-/// double; `.` for the dashes, arcs and diagonals drawn on their own.
 const BOX: [&str; 128] = [
     "0L0L", "0H0H", "L0L0", "H0H0", ".", ".", ".", ".", ".", ".", ".", ".", "0LL0", "0HL0", "0LH0", "0HH0",
     "00LL", "00LH", "00HL", "00HH", "LL00", "LH00", "HL00", "HH00", "L00L", "L00H", "H00L", "H00H", "LLL0", "LHL0", "HLL0", "LLH0",
@@ -20,11 +15,6 @@ const BOX: [&str; 128] = [
     ".", ".", ".", ".", "000L", "L000", "0L00", "00L0", "000H", "H000", "0H00", "00H0", "0H0L", "L0H0", "0L0H", "H0L0",
 ];
 
-/// Draws `ch` into `shape` in the cell at column `col` as geometry, for box drawing (U+2500..=U+257F), block elements (U+2580..=U+259F), Braille (U+2800..=U+28FF)
-/// and the Powerline separators: every edge on a whole device pixel and every line a whole
-/// number of pixels thick, centred the same way in every cell, so lines meet cell to cell at any
-/// scale and in any font, as Ghostty's and Windows Terminal's built-in glyphs do. `false` for
-/// any other character.
 pub fn draw(shape: &mut Shape, ch: char, col: usize, cell: Cell, color: Color) -> bool {
     let c = ch as u32;
     let (wp, hp) = (cell.width * cell.scale, cell.height * cell.scale);
@@ -44,7 +34,6 @@ pub fn draw(shape: &mut Shape, ch: char, col: usize, cell: Cell, color: Color) -
     true
 }
 
-/// A cell's drawing in its own device pixels, written into the row's shape in points.
 struct Px<'a> {
     shape: &'a mut Shape,
     x: f32,
@@ -52,7 +41,6 @@ struct Px<'a> {
     color: Color,
 }
 
-/// Where a band `th` thick starts when centred in `len` (whole pixels, the same in every cell).
 fn band(len: f32, th: f32) -> f32 {
     ((len - th) / 2.0).floor()
 }
@@ -83,10 +71,6 @@ impl Px<'_> {
         *self.shape = std::mem::take(self.shape).stroke_with(pts, false, width_px / self.s, cap, self.color);
     }
 
-    /// Lines from the cell's middle to the edges each arm (`[up, right, down, left]`: 0 none,
-    /// 1 light, 2 heavy, 3 double) reaches. Doubles nest as Ghostty draws them: at a corner the
-    /// outer lines meet each other and the inner ones each other; where a double crosses or
-    /// tees into another, the lines stop at the nearer one instead of crossing it.
     fn arms(&mut self, [u, r, d, l]: [u8; 4], wp: f32, hp: f32, light: f32, heavy: f32) {
         let t = |a: u8| match a {
             1 => light,
@@ -97,7 +81,6 @@ impl Px<'_> {
         let (vd, hd) = (u == 3 || d == 3, l == 3 || r == 3);
         let (hya, vxa) = (band(hp, 3.0 * light), band(wp, 3.0 * light));
         let (hyb, vxb) = (hya + 2.0 * light, vxa + 2.0 * light);
-        // Where single and heavy arms reach into the middle: across the other axis's stroke.
         let k = vt.max(ht);
         let (h_end, h_start) = if vd { (vxb + light, vxa) } else { (band(wp, k) + k, band(wp, k)) };
         let (v_end, v_start) = if hd { (hyb + light, hya) } else { (band(hp, k) + k, band(hp, k)) };
@@ -105,7 +88,6 @@ impl Px<'_> {
             match arm {
                 0 => {}
                 3 => {
-                    // Each line's end: [line A (top), line B (bottom)].
                     let (ua, da) = (u == 3, d == 3);
                     let mid = if vt > 0.0 { [band(wp, vt), band(wp, vt) + vt] } else { [(wp / 2.0).floor() - 1.0, (wp / 2.0).ceil() + 1.0] };
                     let ends = if side == 0 {
@@ -166,9 +148,7 @@ impl Px<'_> {
         }
     }
 
-    /// The dashed lines, the rounded corners and the diagonals.
     fn special(&mut self, c: u32, wp: f32, hp: f32, light: f32, heavy: f32) {
-        // (horizontal, heavy, dashes)
         let dashes = match c {
             0x2504 => Some((true, false, 3.0)),
             0x2505 => Some((true, true, 3.0)),
@@ -203,7 +183,6 @@ impl Px<'_> {
             return;
         }
         let (cx, cy) = (band(wp, light) + light / 2.0, band(hp, light) + light / 2.0);
-        // A quarter of the ellipse about corner `o` through the two edge midpoints, `a0`..`a1` in turns.
         let mut arc = |o: [f32; 2], rx: f32, ry: f32, a0: f32, a1: f32| {
             let pts: Vec<[f32; 2]> = (0..=16)
                 .map(|i| {
@@ -227,7 +206,6 @@ impl Px<'_> {
         }
     }
 
-    /// U+2580..=U+259F: halves, eighths, shades and quadrants.
     fn block(&mut self, c: u32, wp: f32, hp: f32) {
         let ey = |k: f32| (hp * k / 8.0).round();
         let ex = |k: f32| (wp * k / 8.0).round();
@@ -244,7 +222,6 @@ impl Px<'_> {
             0x2594 => self.rect(0.0, 0.0, wp, ey(1.0)),
             0x2595 => self.rect(wp - ex(1.0), 0.0, wp, hp),
             _ => {
-                // Quadrants: upper left, upper right, lower left, lower right.
                 let q = match c {
                     0x2596 => [false, false, true, false],
                     0x2597 => [false, false, false, true],
@@ -266,7 +243,6 @@ impl Px<'_> {
         }
     }
 
-    /// A Braille pattern: dots 1-8 (bits 0-7) in two columns of four.
     fn braille(&mut self, bits: u32, wp: f32, hp: f32) {
         let d = (wp / 4.0).round().max(1.0);
         const DOTS: [(f32, f32); 8] = [(0.0, 0.0), (0.0, 1.0), (0.0, 2.0), (1.0, 0.0), (1.0, 1.0), (1.0, 2.0), (0.0, 3.0), (1.0, 3.0)];
@@ -279,7 +255,6 @@ impl Px<'_> {
         }
     }
 
-    /// Powerline's separators: solid and thin triangles, and half circles, the cell's full height.
     fn powerline(&mut self, c: u32, wp: f32, hp: f32, light: f32) {
         let half = |from: f32, left: bool| -> Vec<[f32; 2]> {
             (0..=16)
@@ -316,7 +291,6 @@ mod tests {
             shape.ops
         };
         assert_eq!(rects('\u{2588}', 1), Shape::new().rect([7.0, 0.0, 7.0, 15.0], Color::WHITE).ops, "a full block fills its cell");
-        // A light line is two pixels thick here, and reaches both sides of its cell.
         let ends = |ops: Vec<Op>| {
             ops.into_iter().fold((f32::MAX, 0.0_f32), |(from, to), op| match op {
                 Op::Rect { rect: [x, _, w, h], .. } => {

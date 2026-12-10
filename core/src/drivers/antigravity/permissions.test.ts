@@ -77,7 +77,6 @@ test("never offers or selects allow_always for multiplexed MCP tools, and shows 
   expect(permissionItem(readReq, acpToolReader)).toMatchObject({ allowSession: false, detail: "docs docs://guide" })
   expect(permissionResponse(readReq, "allow-session")).toEqual({ outcome: { outcome: "selected", optionId: "once" } })
 
-  // Non-Comet MCP server keeps its own title as detail.
   const otherMcp: PermissionRequest = {
     sessionId: "s1",
     toolCall: { toolCallId: "mcp-1c", title: "Run mcp_other_mcp_call", kind: "other", rawInput: { server: "docs" } },

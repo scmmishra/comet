@@ -6,20 +6,13 @@ import { claudeCodePath } from "./executable"
 import { spawn } from "../../platform/environment"
 import { isNewer } from "../../platform/versions"
 
-/** Where Anthropic publishes the newest Claude Code version of each update channel, as T3 Code reads it. */
 const RELEASES = "https://downloads.claude.ai/claude-code-releases"
 const CHANNELS = ["latest", "stable"] as const
 const LOOKUP_TIMEOUT_MS = 4000
-/** A slow start of Claude Code can take seconds, so T3 Code waits this long for its version. */
 const VERSION_TIMEOUT_MS = 20_000
 const VERSION = /\d+\.\d+\.\d+/
-/** The native installer keeps each version here, and `claude update` swaps them. */
 const NATIVE_VERSIONS = "/.local/share/claude/versions/"
 
-/**
- * Claude Code's version and the newest on its update channel. Claude Code updates itself only while it
- * runs, so Comet checks for it, after T3 Code. A version that cannot be read, such as offline, is left out.
- */
 export async function claudeCodeVersion(): Promise<AgentVersion> {
   const path = await claudeCodePath().catch(() => undefined)
   if (!path) return { updateAvailable: false, updatable: false }
@@ -32,7 +25,6 @@ export async function claudeCodeVersion(): Promise<AgentVersion> {
   }
 }
 
-/** Updates Claude Code with its own updater. Only the native install has one Comet may run. */
 export async function updateClaudeCode() {
   const path = await claudeCodePath()
   if (!isNativeInstall(path)) throw new Error("Comet updates only Claude Code's native install. Update this one the way you installed it.")
@@ -41,7 +33,6 @@ export async function updateClaudeCode() {
   if (code !== 0) throw new Error(`Claude Code could not update: ${error.trim() || `exit code ${code}`}`)
 }
 
-/** The update channel the user set in Claude Code's settings. Claude Code uses "latest" without one. */
 export function updateChannel(settingsFile = join(configDir(), "settings.json")): (typeof CHANNELS)[number] {
   try {
     const channel = (JSON.parse(readFileSync(settingsFile, "utf8")) as { autoUpdatesChannel?: unknown }).autoUpdatesChannel
@@ -59,7 +50,6 @@ const isNativeInstall = (path: string) => {
   }
 }
 
-/** Reads the installed version. A Claude Code that does not answer in time has none, so an update never waits on it. */
 export async function installedVersion(path: string, timeoutMs = VERSION_TIMEOUT_MS) {
   const child = spawn([path, "--version"], { stdout: "pipe", stderr: "ignore", timeout: timeoutMs })
   return VERSION.exec(await new Response(child.stdout).text())?.[0]

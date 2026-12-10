@@ -8,7 +8,6 @@ import { pendingReply } from "./pending-reply"
 useTempHome()
 
 let sessions = 0
-/** A new session's id, with the folders agy keeps its inbox and transcript in. */
 function session() {
   const id = `00000000-0000-0000-0000-${String(++sessions).padStart(12, "0")}`
   mkdirSync(inbox(id), { recursive: true })
@@ -28,7 +27,6 @@ test("an unread wake in the session's inbox is a reply queued", () => {
   expect(pendingReply(id)).toBe(false)
   message(id, "m2", { id: "m2", sender: "system", priority: "MESSAGE_PRIORITY_HIGH" })
   expect(pendingReply(id)).toBe(true)
-  // agy marks what it read in `read.json`, by the file's name or the message's id.
   writeFileSync(join(inbox(id), "read.json"), JSON.stringify({ m2: true }))
   expect(pendingReply(id)).toBe(false)
   message(id, "file-3", { id: "m3", priority: "MESSAGE_PRIORITY_HIGH" })
@@ -58,7 +56,6 @@ test("says no when it cannot tell: no files, files in a shape it does not know, 
   transcript(broken, ["{ not json", "SYSTEM_MESSAGE"])
   expect(pendingReply(broken)).toBe(false)
 
-  // Read receipts it cannot read prove nothing, so nothing is queued.
   const receipts = session()
   message(receipts, "m1", { id: "m1", priority: "MESSAGE_PRIORITY_HIGH" })
   writeFileSync(join(inbox(receipts), "read.json"), JSON.stringify(["m1"]))

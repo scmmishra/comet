@@ -2,7 +2,6 @@ import { expect, test } from "bun:test"
 import type { DriverHost } from "../../engine/driver"
 import { claudeAgent } from "./index"
 
-// The agent looks for Claude Code before it reads the account. The fake probe never runs it.
 process.env.COMET_CLAUDE ||= "/usr/bin/true"
 
 test("reads the account without claude.ai's connectors, which it has no use for", async () => {
@@ -29,13 +28,10 @@ test("a session that finds the account signed out tells Settings so", async () =
   const host = { publish: (change: unknown) => void published.push(change), compactIdle: () => false } as unknown as DriverHost
   const agent = claudeAgent(host)
   const session = agent.open("/work/app", () => {}, { settings: { agent: "claude", model: "default", permissionMode: "default" }, onSessionId: () => {} })
-  // The session calls this when Claude Code could not authenticate a request. Its own test covers when.
   ;(session as unknown as { options: { onSignedOut: () => void } }).options.onSignedOut()
   expect(published).toEqual([{ state: "signed-out", problem: "Run `claude` in a terminal to sign in." }])
 
-  // Populate usage via session rate-limit event, then verify sign-out clears stale usage too.
   ;(session as unknown as { options: { onRateLimit: (info: unknown) => void } }).options.onRateLimit({ status: "allowed", rateLimitType: "five_hour", utilization: 0.4 })
-  // Seed usage by probing or inspect; here clear() removes usage once usage was populated.
   const seeded = claudeAgent(host, {
     probe: async (_dir, read) =>
       read({

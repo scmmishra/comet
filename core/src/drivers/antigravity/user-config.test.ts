@@ -15,7 +15,6 @@ test("links only global rules into Comet's Gemini folder and unlinks legacy MCP/
   writeFileSync(join(user, "AGENTS.md"), "rules")
   writeFileSync(join(user, "config", "mcp_config.json"), '{"mcpServers":{}}')
 
-  // Simulate legacy symlinks previously created into `userGemini`.
   mkdirSync(join(home, "config"), { recursive: true })
   mkdirSync(join(home, "antigravity-acp"), { recursive: true })
   symlinkSync(join(user, "config", "mcp_config.json"), join(home, "config", "mcp_config.json"))
@@ -29,7 +28,6 @@ test("links only global rules into Comet's Gemini folder and unlinks legacy MCP/
   expect(isLink(join(home, "antigravity-acp", "skills"))).toBe(false)
   expect(existsSync(join(home, "GEMINI.md"))).toBe(false)
 
-  // A second launch keeps rules links and drops rules links whose target is gone.
   rmSync(join(user, "AGENTS.md"))
   linkUserConfig(user, home)
   expect(isLink(join(home, "AGENTS.md"))).toBe(false)

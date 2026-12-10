@@ -11,10 +11,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
-/** Full Desktop tool presenter for driver tests exercising Comet tool labels and visuals. */
 export const testToolPresenter = new ToolRegistry([...ENGINE_TOOLS, LIST_AGENTS, DELEGATE, SHOW, OPEN_FILE, OPEN_DIFF])
 
-/** Waits until `check` passes. It fails after `ms`, which is below the time a test may take, so the failure names the wait. */
 export async function until(check: () => boolean, ms = 4500) {
   const end = Date.now() + ms
   while (!check()) {
@@ -28,19 +26,16 @@ afterAll(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
-/** A temporary folder, removed after the file's tests. */
 export function tempFolder(prefix: string) {
   const dir = mkdtempSync(join(tmpdir(), `comet-${prefix}-`))
   tempDirs.push(dir)
   return dir
 }
 
-/** Points Comet's data folder at a temporary one for the file's tests, so they never touch ~/.comet. */
 export function useTempHome() {
   process.env.COMET_HOME = tempFolder("home")
 }
 
-/** A Git repo whose first commit holds `files`, and a way to run git in it. */
 export function gitRepo(files: Record<string, string>) {
   const dir = tempFolder("repo")
   const git = (...args: string[]) => new TextDecoder().decode(Bun.spawnSync(["git", ...args], { cwd: dir, stdout: "pipe", stderr: "ignore" }).stdout).trim()
@@ -57,11 +52,6 @@ export function gitRepo(files: Record<string, string>) {
   return { dir, git, write }
 }
 
-/**
- * A transport in memory, for a test that plays the peer. `write` gets each line the client writes.
- * `say` sends the client a message, as JSON or as a raw line. `hangUp` ends the lines, as a peer whose
- * process ends does. Closing the transport hangs up too.
- */
 export function memoryTransport(write: (line: string) => void) {
   const queue: string[] = []
   let wake: (() => void) | undefined
@@ -88,7 +78,6 @@ export function memoryTransport(write: (line: string) => void) {
   return { transport, say, hangUp }
 }
 
-/** What a fake agent's sessions and threads were asked to do, in order, such as "send hello" or "rename s1 New name". */
 type FakeCalls = string[]
 
 export interface FakeAgentOptions {
@@ -99,12 +88,6 @@ export interface FakeAgentOptions {
   readonly messageOffset?: number
 }
 
-/**
- * An agent that runs no program, for tests of what the core does around agents. Its sessions record what
- * they are asked, start a session called `<id>-session` on the first message, and stay busy until
- * `finish` ends the turn or a stop does. `threads` lists what the agent has saved, and its optional parts are those `features` names.
- * `movesThreads` says whether its threads can move into worktrees.
- */
 export function fakeAgent(
   id: AgentId,
   features: readonly AgentFeature[] = [],
@@ -113,7 +96,6 @@ export function fakeAgent(
   agentOptions: FakeAgentOptions = {},
 ) {
   const calls: FakeCalls = []
-  /** Each session opened, in order: what it was opened with, a way to add to its thread, and ways to begin a turn of its own and to end its turn. */
   const sessions: { readonly dir: string; readonly options: DriverSessionConfig; emit(event: ThreadEvent): void; begin(text: string): void; finish(): void; oweTurn(): () => void }[] = []
   const has = (feature: AgentFeature) => features.includes(feature)
   const mirrorBacked = !!agentOptions.mirrorBacked
@@ -189,7 +171,6 @@ export function fakeAgent(
           emit({ kind: "item", item: { type: "result", id: `r${agentOptions.messageOffset !== undefined ? lastTurnId : calls.length}`, durationMs: 1, isError: false, stopped: true } })
           emit({ kind: "status", busy: false })
         },
-        // A Force stop ends the turn as stopped, and hands back the messages the test says it never read.
         forceStop: () => {
           if (!busy) return false
           calls.push("forceStop")
@@ -239,10 +220,6 @@ export function fakeAgent(
     ...(has("sign-in") ? { signIn: async () => void calls.push("signIn") } : {}),
     close: () => void calls.push("closed"),
   })
-  /**
-   * `rewound` is what a rewind answers, `unsent` what a Force stop hands back, and `reading` the context a
-   * thread reads at, which `contextReads` counts. `history` is what each thread reads back as, in place of one message. A history read waits for `holdHistory`, and a delete for `holdDelete`. With `failSend`, a session breaks as it gets a message. A test sets them for the case it checks.
-   */
   const fake: { make: typeof make; calls: FakeCalls; sessions: typeof sessions; rewound: Rewound; unsent: QueuedMessage[]; reading?: ContextReading; contextReads: number; history?: ThreadItem[]; holdHistory?: Promise<void>; holdDelete?: Promise<void>; failSend?: boolean } = {
     make,
     calls,

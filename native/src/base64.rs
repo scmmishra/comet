@@ -1,11 +1,7 @@
-//! Standard base64, as images travel to and from the core.
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/// What a byte outside the alphabet stands for. Its top bits are set, which no value's are, so it shows in values put
-/// together with `|`.
 const NONE: u8 = 0xff;
-/// What each byte stands for.
 const VALUES: [u8; 256] = {
     let mut values = [NONE; 256];
     let mut i = 0;
@@ -27,7 +23,6 @@ pub fn encode(bytes: &[u8]) -> String {
     out
 }
 
-/// None when `text` is not base64.
 pub fn decode(text: &str) -> Option<Vec<u8>> {
     let text = text.trim_end_matches('=').as_bytes();
     let mut out = vec![0; text.len() / 4 * 3];

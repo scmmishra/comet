@@ -19,15 +19,12 @@ test("accumulates text.delta and thought.delta into subagent items and final out
   const session = fake.sessions[0]!
   session.emit({ kind: "item", item: { type: "thinking", id: "th1", text: "First ", kind: "thought", label: "First" } })
   session.emit({ kind: "thought.delta", id: "th1", delta: "second line", label: "Heading" })
-  // Orphan delta for unknown id is safely ignored.
   session.emit({ kind: "thought.delta", id: "missing", delta: "ignored", label: "Nope" })
 
   session.emit({ kind: "item", item: { type: "text", id: "tx1", text: "Hello ", done: false } })
   session.emit({ kind: "text.delta", id: "tx1", delta: "world!" })
-  // Type mismatch: text.delta targeting a thinking id must not corrupt the thinking item.
   session.emit({ kind: "text.delta", id: "th1", delta: "corrupt" })
 
-  // Even when stopped mid-stream before a done: true item arrives, accumulated delta text is preserved.
   session.emit({ kind: "item", item: { type: "result", id: "r1", durationMs: 10, isError: false, stopped: true } })
   session.emit({ kind: "status", busy: false })
   const outcome = await task.done
@@ -82,7 +79,6 @@ test("resolves idle delegated task without owedTurn as soon as last background s
   })
   expect(await task.done).toEqual({ status: "completed", answer: "Subagent finished it.", stopReasons: [] })
 
-  // With owedTurn armed (Claude), completing the subagent while idle waits for the owed wake turn.
   let owedResolved = false
   const owedTask = startTask(
     fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => s } }),

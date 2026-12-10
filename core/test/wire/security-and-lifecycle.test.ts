@@ -130,7 +130,6 @@ describe("Wire Protocol v2 black-box security and lifecycle suite", () => {
     expect(initial.servers?.find((s) => s.name === "repoTool")?.status).toBe("disabled")
     expect(existsSync(markerA)).toBe(false)
 
-    // Calling mcp_search before approval never spawns the unapproved repo stdio command.
     client.send({ type: "session.send", tabId: "t1", text: "[call-mcp mcp_search {}]" })
     await client.waitFor(() => {
       const view = client.tab("t1")
@@ -139,7 +138,6 @@ describe("Wire Protocol v2 black-box security and lifecycle suite", () => {
     expect(existsSync(markerA)).toBe(false)
     expect(textMessages(client.tab("t1").items).at(-1)?.text).toContain("No external MCP servers are enabled")
 
-    // Approving via mcp.toggle enables and connects the exact fingerprint.
     const beforeEnable = client.mcpUpdates.length
     client.send({
       type: "mcp.toggle",
@@ -169,7 +167,6 @@ describe("Wire Protocol v2 black-box security and lifecycle suite", () => {
       return !view.busy && textMessages(view.items).some((m) => m.done && m.text.includes("MCP:mcp_call:pong-a"))
     }, 8000, "mcp_call on approved repo server")
 
-    // Modifying .comet/mcp.json revokes approval so core never spawns the new command.
     world.writeRepoFile(
       ".comet/mcp.json",
       JSON.stringify({ mcpServers: { repoTool: { command: process.execPath, args: [scriptB], enabled: true } } }),
@@ -224,7 +221,6 @@ describe("Wire Protocol v2 black-box security and lifecycle suite", () => {
       active: "tA",
     })
 
-    // Toggling off in repoDir disables it only for repoDir, leaving repoB active and preserving unknown fields.
     const beforeDisable = client.mcpUpdates.length
     client.send({
       type: "mcp.toggle",
@@ -250,7 +246,6 @@ describe("Wire Protocol v2 black-box security and lifecycle suite", () => {
       return !view.busy && textMessages(view.items).some((m) => m.done && m.text.includes('MCP server "localhttp" is disabled in Comet.'))
     }, 8000, "disabled server error in repoDir")
 
-    // Switch to tB and verify localhttp is still enabled and callable there.
     client.send({
       type: "tabs.save",
       tabs: [tab({ id: "tA", project: world.repoDir }), tab({ id: "tB", project: repoB })],
@@ -272,7 +267,6 @@ describe("Wire Protocol v2 black-box security and lifecycle suite", () => {
     expect(disk.projects[world.repoDir].disabled).toEqual(["localhttp"])
     expect(disk.projects[otherProject]).toEqual({ customOther: true, disabled: ["localhttp"] })
 
-    // Invalid non-object `arguments` in mcp_call must fail without calling the upstream server.
     const callsBeforeBadArgs = httpMcp.calls[0]!
     client.send({
       type: "session.send",
@@ -285,7 +279,6 @@ describe("Wire Protocol v2 black-box security and lifecycle suite", () => {
     }, 8000, "invalid mcp_call arguments error")
     expect(httpMcp.calls[0]).toBe(callsBeforeBadArgs)
 
-    // Corrupt ~/.comet/mcp.json must return an error and stay untouched on disk.
     const corrupt = "{ broken json"
     writeFileSync(mcpPath, corrupt)
     await expect(
@@ -347,7 +340,6 @@ describe("Wire Protocol v2 black-box security and lifecycle suite", () => {
       return view.busy && textMessages(view.items).some((m) => m.text.includes("Working..."))
     }, 8000, "hold-steer turn streaming")
 
-    // Queue the /skill command, then Send now (queue.send) so expandSkill wraps it and steers it into the running turn.
     const rawSkill = "/echo keep $& and $'"
     client.send({ type: "session.send", tabId: "t1", text: rawSkill })
     await client.waitFor(() => client.tab("t1").queue.length === 1, 5000, "queued /echo message")
@@ -383,7 +375,6 @@ describe("Wire Protocol v2 black-box security and lifecycle suite", () => {
     client.send({ type: "session.send", tabId: "t1", text: "[edit notes.txt=v1]" })
     await client.waitFor(() => !client.tab("t1").busy && changeItems(client.tab("t1").items).length >= 1, 8000, "turn 1 changes")
 
-    // Capture a second turn so rewind to message 2 has a rewindable prior turn.
     client.send({ type: "session.send", tabId: "t1", text: "[edit notes.txt=v2]" })
     await client.waitFor(() => !client.tab("t1").busy && changeItems(client.tab("t1").items).length >= 2, 8000, "turn 2 changes")
 
@@ -493,7 +484,6 @@ describe("Wire Protocol v2 black-box security and lifecycle suite", () => {
       }),
     )
 
-    // First launch after upgrade: core atomically migrates legacy window.json + Antigravity JSON into comet.db.
     await world.restart()
 
     const diskAfterUpgrade = JSON.parse(readFileSync(windowPath, "utf8")) as Record<string, unknown>
@@ -516,7 +506,6 @@ describe("Wire Protocol v2 black-box security and lifecycle suite", () => {
     expect(client.tab("t1").queueHeld).toBe(true)
     expect(client.tab("t1").queue).toEqual([{ id: "q-legacy-1", text: "Continue after upgrade" }])
 
-    // Activating t2 hydrates its migrated history and fork lineage.
     client.send({ type: "tabs.save", tabs: [t1, t2], active: "t2" })
     await client.waitFor(
       () =>
@@ -527,7 +516,6 @@ describe("Wire Protocol v2 black-box security and lifecycle suite", () => {
       "t2 hydrated with fork lineage",
     )
 
-    // Reopening the closed tab restores its held queue from SQLite.
     client.send({ type: "tab.reopen" })
     const reopened = await client.waitFor(
       () => client.received.find((m): m is Extract<CoreMessage, { type: "tab.reopened" }> => m.type === "tab.reopened"),
@@ -542,7 +530,6 @@ describe("Wire Protocol v2 black-box security and lifecycle suite", () => {
     )
     expect(client.tab("tClosed").queue).toEqual([{ id: "q-closed-1", text: "Closed tab draft" }])
 
-    // Resuming t1's migrated held queue runs a live turn and persists it to SQLite.
     client.send({ type: "queue.resume", tabId: "t1" })
     await client.waitFor(
       () => !client.tab("t1").busy && userMessages(client.tab("t1").items).some((m) => m.text.includes("Continue after upgrade")),
@@ -551,7 +538,6 @@ describe("Wire Protocol v2 black-box security and lifecycle suite", () => {
     )
     expect(client.tab("t1").queue).toEqual([])
 
-    // Second restart loads purely from slim window.json + comet.db without re-migrating.
     await world.restart()
     const client2 = await world.connect()
     await client2.waitFor(

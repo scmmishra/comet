@@ -1,10 +1,5 @@
-//! Myers' O(ND) difference algorithm in linear space (divide and conquer on the middle snake),
-//! over any sequence of comparable items: interned lines for a file, tokens for a line.
-
 use std::ops::Range;
 
-/// One run of an edit script, in order: `Equal` advances both sides, `Delete` the old side
-/// and `Insert` the new side.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Op {
     Equal { old: usize, new: usize, len: usize },
@@ -12,12 +7,8 @@ pub(crate) enum Op {
     Insert { new: usize, len: usize },
 }
 
-/// Past this many edits in one subproblem the search stops and splits it where it got
-/// furthest: a file rewritten wholesale costs bounded time, and what it shows is no worse.
 const MAX_D: usize = 1024;
 
-/// The edit script turning `a` into `b`, with each run of equal items, deletions and
-/// insertions coalesced.
 pub(crate) fn diff<T: Eq>(a: &[T], b: &[T]) -> Vec<Op> {
     let mut changed_a = vec![false; a.len()];
     let mut changed_b = vec![false; b.len()];
@@ -27,7 +18,6 @@ pub(crate) fn diff<T: Eq>(a: &[T], b: &[T]) -> Vec<Op> {
     script(&changed_a, &changed_b)
 }
 
-/// The furthest-reaching x per diagonal (`x - y`), forward and backward, indexed from `-off`.
 struct Vs {
     f: Vec<isize>,
     b: Vec<isize>,
@@ -68,11 +58,6 @@ fn conquer<T: Eq>(a: &[T], mut ra: Range<usize>, b: &[T], mut rb: Range<usize>, 
     }
 }
 
-/// A point on an optimal path through `a[ra]` × `b[rb]` that splits it into two smaller
-/// halves; past [`MAX_D`] edits, the furthest point reached on a path from the start.
-/// Both ranges are non-empty and differ at both ends.
-/// Diagonals are `x - y` in absolute indices; each search widens by one diagonal a step until
-/// it meets the box's edge, and a neighbour outside the band reads as never reached.
 fn middle_snake<T: Eq>(a: &[T], ra: Range<usize>, b: &[T], rb: Range<usize>, v: &mut Vs) -> Option<(usize, usize)> {
     let (xoff, xlim, yoff, ylim) = (ra.start as isize, ra.end as isize, rb.start as isize, rb.end as isize);
     let (dmin, dmax) = (xoff - ylim, xlim - yoff);
@@ -148,15 +133,11 @@ fn middle_snake<T: Eq>(a: &[T], ra: Range<usize>, b: &[T], rb: Range<usize>, v: 
             d -= 2;
         }
     }
-    // Too costly to finish: split where the forward search got furthest, as xdiff does, so a
-    // long file with many scattered edits still diffs line by line in bounded time.
     let (x, d) = (fmin..=fmax).step_by(2).map(|d| (v.f[v.i(d)], d)).max_by_key(|&(x, d)| 2 * x - d)?;
     let (x, y) = (x.clamp(xoff, xlim), (x - d).clamp(yoff, ylim));
     ((x, y) != (xlim, ylim) && (x, y) != (xoff, yoff)).then_some((x as usize, y as usize))
 }
 
-/// The runs of an edit script from each side's changed flags. Deletions come before the
-/// insertions they pair with.
 fn script(ca: &[bool], cb: &[bool]) -> Vec<Op> {
     let mut out = Vec::new();
     let (mut i, mut j) = (0, 0);
@@ -184,7 +165,6 @@ fn script(ca: &[bool], cb: &[bool]) -> Vec<Op> {
             out.push(Op::Insert { new: dj, len: j - dj });
         }
         if i == si && j == sj {
-            // Unchanged items left on one side only can't happen in a valid script; stop safely.
             break;
         }
     }
@@ -245,7 +225,6 @@ mod tests {
 
     #[test]
     fn many_scattered_edits_still_diff_line_by_line() {
-        // Far past MAX_D edits: every seventh line changed across 30,000.
         let a: Vec<u32> = (0..30_000).collect();
         let b: Vec<u32> = (0..30_000).map(|i| if i % 7 == 3 { i + 1_000_000 } else { i }).collect();
         let ops = diff(&a, &b);
@@ -256,11 +235,9 @@ mod tests {
 
     #[test]
     fn adversarial_inputs_stay_within_bounds_and_rebuild_the_new_side() {
-        // All equal.
         let eq: Vec<u32> = (0..2_500).collect();
         assert_eq!(diff(&eq, &eq), vec![Op::Equal { old: 0, new: 0, len: 2_500 }]);
 
-        // All different, both below and past MAX_D.
         for n in [50usize, 2_000] {
             let a: Vec<u32> = (0..n as u32).collect();
             let b: Vec<u32> = (n as u32..2 * n as u32).collect();
@@ -270,7 +247,6 @@ mod tests {
             assert_eq!(same, 0);
         }
 
-        // Short side matching inside a much longer side (both within and past MAX_D).
         let short: Vec<u32> = (1..=5).collect();
         for len in [20u32, 2_500] {
             let long: Vec<u32> = (0..len).collect();
@@ -285,7 +261,6 @@ mod tests {
             assert_eq!(same_rev, 5);
         }
 
-        // Repeated identical blocks (classic Myers pathology).
         let mut a: Vec<u32> = (0..400).flat_map(|_| [1, 2, 3, 4]).collect();
         let mut b = a.clone();
         a.splice(800..804, [9, 9]);

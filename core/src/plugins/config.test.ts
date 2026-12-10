@@ -26,7 +26,6 @@ test("reports a list that is not an array, and a plugin name a full id cannot ca
   expect(() => pluginsOn("/work/chatwoot")).toThrow("everywhere as something other than an array")
   turnOn({ projects: { "/work/other": ["my.plugin"] } })
   expect(() => pluginsOn("/work/chatwoot")).toThrow('names a plugin "my.plugin"')
-  // A number reads as a valid name once turned into text, so the type is checked first.
   turnOn({ everywhere: [7 as unknown as string] })
   expect(() => pluginsOn("/work/chatwoot")).toThrow("names a plugin 7 in everywhere")
 })
@@ -86,5 +85,4 @@ test("names no project for a broken file", () => {
   expect(pluginProjects()).toEqual([])
 })
 
-/** The file as it is saved. */
 const readConfig = () => JSON.parse(readFileSync(join(process.env.COMET_HOME!, "plugins.json"), "utf8"))

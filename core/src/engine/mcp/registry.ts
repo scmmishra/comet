@@ -3,10 +3,6 @@ import type { CometToolPresenter } from "../driver"
 import { SERVER_NAME } from "./server"
 import { given, type CometTool } from "./tool"
 
-/**
- * Dynamic registry of Comet's own MCP tools, supplying auto-approval policy and uniform thread-item
- * formatting without coupling `engine/` to feature or UI tool modules.
- */
 export class ToolRegistry implements CometToolPresenter {
   readonly serverName = SERVER_NAME
   private readonly tools = new Map<string, CometTool>()

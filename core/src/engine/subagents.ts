@@ -20,10 +20,6 @@ export interface OpenSubagent {
   readonly startedAt?: number
 }
 
-/**
- * Shared Engine state tracker for native subagents across drivers.
- * Owns canonical subagent snapshots, tool counting, item updates/removals, reopening, and close/stop cleanup.
- */
 export class SubagentTracker {
   private readonly tracked = new Map<string, TrackedSubagent>()
 
@@ -50,7 +46,6 @@ export class SubagentTracker {
     return false
   }
 
-  /** Registers and emits a newly started subagent. No-ops if `id` is already tracked. */
   open(id: string, initial: OpenSubagent): Subagent {
     const existing = this.tracked.get(id)
     if (existing) return existing.subagent
@@ -72,7 +67,6 @@ export class SubagentTracker {
     return subagent
   }
 
-  /** Marks an existing subagent running again (dropping `endedAt`), e.g. when resumed. */
   reopen(id: string, change: Partial<Omit<Subagent, "id">> = {}): boolean {
     const entry = this.tracked.get(id)
     if (!entry) return false
@@ -82,7 +76,6 @@ export class SubagentTracker {
     return true
   }
 
-  /** Applies metadata/progress changes and emits the updated subagent metadata. */
   update(id: string, change: Partial<Omit<Subagent, "id">>): boolean {
     const entry = this.tracked.get(id)
     if (!entry) return false
@@ -91,7 +84,6 @@ export class SubagentTracker {
     return true
   }
 
-  /** Upserts items for a subagent incrementally, optionally counting distinct tool items toward `toolUses`. */
   addItems(id: string, items: readonly ThreadItem[], countTools = false): boolean {
     const entry = this.tracked.get(id)
     if (!entry || !items.length) return false
@@ -106,7 +98,6 @@ export class SubagentTracker {
     return true
   }
 
-  /** Removes items by id from a subagent incrementally if any existed. */
   removeItems(id: string, ids: readonly string[]): boolean {
     const entry = this.tracked.get(id)
     if (!entry || !ids.length) return false
@@ -123,7 +114,6 @@ export class SubagentTracker {
     return true
   }
 
-  /** Marks a subagent ended (`completed`, `failed`, or `stopped`), preserving its first `endedAt`. */
   end(
     id: string,
     status: Exclude<Subagent["status"], "running">,
@@ -140,7 +130,6 @@ export class SubagentTracker {
     })
   }
 
-  /** Marks all still-running subagents as stopped and clears tracking (used when a session/process shuts down). */
   stopRunning(now = Date.now()) {
     for (const entry of this.tracked.values()) {
       if (entry.subagent.status === "running") {

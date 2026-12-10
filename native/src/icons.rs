@@ -1,4 +1,3 @@
-//! Glyphs `@opencode/ui` has no icon for, drawn on a 16-unit grid, Comet's file icons and its disclosure chevron. Everything else comes from the OpenCode catalog.
 
 use rune::Icon;
 
@@ -17,19 +16,14 @@ glyph!(SUN, "sun", "M10.5 8a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0M8 1.75v1.5M8 12.
 glyph!(MOON, "moon", "M13.5 9.6A5.75 5.75 0 1 1 6.4 2.5a4.6 4.6 0 0 0 7.1 7.1");
 glyph!(SHIELD_OFF, "shield-off", "M8 1.5l5 2v4c0 3-2.2 5.3-5 6-2.8-.7-5-3-5-6v-4zM2.5 2.5l11 11");
 
-/// Fast mode's bolt, filled.
 pub static BOLT_FILLED: Icon = Icon { name: "bolt-filled", view: 16.0, body: r#"<path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8z" fill="currentColor"/>"# };
 
-/// Claude's starburst mark: eight lines through the centre make sixteen rays.
 pub static CLAUDE: Icon = Icon {
     name: "claude",
     view: 16.0,
     body: r#"<path d="M8 1.5v13M1.5 8h13M3.4 3.4l9.2 9.2M12.6 3.4l-9.2 9.2M5.3 1.9l5.4 12.2M10.7 1.9 5.3 14.1M1.9 5.3l12.2 5.4M14.1 5.3 1.9 10.7" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>"#,
 };
 
-
-/// Antigravity's mark, the arch Google draws for it, in its own colours: blue, warming to green, orange
-/// and red at the top. The path is the logo the Antigravity app ships. The OpenCode catalog has no mark for it.
 pub static ANTIGRAVITY: Icon = Icon {
     name: "antigravity",
     view: 180.0,
@@ -55,24 +49,16 @@ macro_rules! panel_body {
     };
 }
 
-/// The panel toggle: the catalog's `LAYOUT_RIGHT_PARTIAL` while closed and `LAYOUT_RIGHT_FULL` while open,
-/// redrawn on this 16-unit grid. The catalog draws them on a 20-unit grid, so at the kit's 16 points their
-/// lines fall between pixels and blur. Here every line lands on whole pixels, like the header's other icons.
 pub static PANEL: Icon = Icon { name: "panel", view: 16.0, body: panel_body!("0.16") };
 pub static PANEL_OPEN: Icon = Icon { name: "panel-open", view: 16.0, body: panel_body!("1") };
 
-/// A file's icon from the OpenCode catalog, with one swap: a README is a Markdown file,
-/// so it takes the Markdown mark, not the catalog's info badge.
 pub fn file_icon(path: &str) -> &'static Icon {
     let icon = rune_theme_opencode::file_icons::file(path);
     if icon.name == "readme" { rune_theme_opencode::file_icons::file("file.md") } else { icon }
 }
 
-/// The size every icon draws at, `@opencode/ui`'s 15 points. Comet's design asks some at 12, 13 or 14,
-/// and `@opencode/ui` draws those at 15 too.
 pub const SIZE: f32 = 15.0;
 
-/// Comet's disclosure chevron: it points right, and turns down while open.
 pub fn chevron(k: &rune_kit::Kit, open: bool) -> rune::El {
     rune::icon(&rune_theme_opencode::icons::CHEVRON_RIGHT, SIZE).color(k.c.text_faint).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).motion(k.motion.control)
 }

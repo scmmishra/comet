@@ -103,10 +103,8 @@ test("updates the model's weekly window from a rate-limit event for the limit th
     ["seven_day_opus", 75],
     ["extra_usage", 5],
   ])
-  // Without a model window, the event names no window Comet knows.
   const plain: PlanUsage = { windows: [{ id: "five_hour", label: "Session", percent: 40 }] }
   expect(applyRateLimit(plain, event)).toBe(plain)
-  // A plan window the reading lacked goes before the model's.
   expect(applyRateLimit(before, { status: "allowed", rateLimitType: "seven_day", utilization: 0.5 })?.windows.map((window) => window.id)).toEqual(["five_hour", "seven_day", "seven_day_opus", "extra_usage"])
 })
 
@@ -121,31 +119,26 @@ test("Usage clears cached reading when rate_limits_available is false, keeps it 
   await usage.refresh()
   expect(published).toEqual([{ windows: [{ id: "five_hour", label: "Session", percent: 30 }] }])
 
-  // Probe failure (undefined) preserves last reading.
   laterMinute()
   result = undefined
   await usage.refresh()
   expect(published.at(-1)).toEqual({ windows: [{ id: "five_hour", label: "Session", percent: 30 }] })
 
-  // Ignored limit type must NOT emit a redundant publish.
   const countBefore = published.length
   usage.rateLimit({ status: "allowed", rateLimitType: "unknown_limit", utilization: 0.9 } as never)
   expect(published).toHaveLength(countBefore)
 
-  // Authoritative probe returning rate_limits_available: false clears stale usage.
   laterMinute()
   result = { usage: undefined }
   await usage.refresh()
   expect(published.at(-1)).toBeUndefined()
 
-  // Populate again and test clear() on sign-out.
   laterMinute()
   result = { usage: { windows: [{ id: "five_hour", label: "Session", percent: 50 }] } }
   await usage.refresh()
   expect(published.at(-1)).toBeDefined()
   usage.clear()
   expect(published.at(-1)).toBeUndefined()
-  // Second clear when already undefined does not spam publish.
   const countAfterClear = published.length
   usage.clear()
   expect(published).toHaveLength(countAfterClear)

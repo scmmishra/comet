@@ -1,10 +1,3 @@
-//! The session header's MCP servers and skills, after OpenCode's session details: a button beside the
-//! context ring opens a menu with a row for each capability the active agent supports (`mcp` and/or
-//! `slash-commands`), and a row opens its list beside the menu.
-//!
-//! The list is a `PopupList`, not the menu's own submenu. A submenu takes no height limit, so a long list
-//! would grow as tall as the window, where OpenCode's stops at `LIST_HEIGHT` and scrolls.
-
 use crate::protocol::{ClientMessage, McpServer, Skill, TabInfo};
 use crate::shell::Comet;
 use rune::{Align, El, Side, el, icon};
@@ -13,12 +6,9 @@ use rune_theme_opencode::icons as ic;
 
 const LABEL: &str = "MCP servers and skills";
 const MENU: &str = "extensions";
-/// The width of OpenCode's details card and of its lists.
 const WIDTH: f32 = 280.0;
-/// How tall a list grows before it scrolls, as OpenCode's.
 const LIST_HEIGHT: f32 = 480.0;
 
-/// The list a row opens beside the menu.
 #[derive(Clone, Copy, PartialEq)]
 pub enum List {
     Mcp,
@@ -26,8 +16,6 @@ pub enum List {
 }
 
 impl List {
-    /// The menu row the list opens beside. rune-kit keys a menu's entries by the menu and their place,
-    /// after the group label; when `has_mcp` is false, `Skills` shifts to item 1.
     fn row_key(self, has_mcp: bool) -> String {
         let index = match (self, has_mcp) {
             (List::Mcp, _) | (List::Skills, false) => 1,
@@ -37,7 +25,6 @@ impl List {
     }
 }
 
-/// The tab whose menu is open, the list open beside it, and the list's row under the pointer.
 #[derive(Default)]
 pub struct Extensions {
     open: Option<String>,
@@ -46,8 +33,6 @@ pub struct Extensions {
 }
 
 impl Comet {
-    /// Opens the menu for a tab, reading its agent's servers again, since they connect and fail over
-    /// time. Skills are read here only when none have been. The composer's list reads them again.
     pub fn open_extensions(&mut self, tab: &TabInfo) {
         self.extensions = Extensions { open: Some(tab.id.clone()), ..Extensions::default() };
         if self.account.can(&tab.agent, "mcp") {
@@ -60,7 +45,6 @@ impl Comet {
         }
     }
 
-    /// Opens a list beside the menu, or closes it when it is open.
     pub fn show_extensions_list(&mut self, list: List) {
         self.extensions.list = if self.extensions.list == Some(list) { None } else { Some(list) };
         self.extensions.active = None;
@@ -71,7 +55,6 @@ impl Comet {
     }
 }
 
-/// The header button, and its menu while open. None when an agent has neither `mcp` nor `slash-commands`.
 pub fn button(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
     let has_mcp = s.account.can(&tab.agent, "mcp");
     let has_skills = s.account.can(&tab.agent, "slash-commands");
@@ -126,9 +109,7 @@ pub fn button(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<
     Some(menu)
 }
 
-/// A row of the menu, with how many its list holds once read. It stays lit while its list is open.
 fn list_row(label: &str, mark: &'static rune::Icon, count: Option<usize>, list: List, shown: Option<List>) -> MenuItem {
-    // A closed submenu draws the menu's chevron, which says the row leads to a list.
     let row = MenuItem::new(label).icon(mark).submenu(Vec::new(), false).on_select(move |s: &mut Comet| s.show_extensions_list(list));
     let row = if shown == Some(list) { row.state(State::Hover) } else { row };
     match count {
@@ -137,7 +118,6 @@ fn list_row(label: &str, mark: &'static rune::Icon, count: Option<usize>, list: 
     }
 }
 
-/// Each server: its dot, its name, why it is not connected, and a switch for a server Comet can turn on or off.
 fn mcp_list(popup: PopupList<Comet>, s: &Comet, tab: &TabInfo, read: Option<&Option<Vec<McpServer>>>, k: &Kit) -> PopupList<Comet> {
     match read {
         None => popup.empty_message("Starting the servers…"),
@@ -148,7 +128,6 @@ fn mcp_list(popup: PopupList<Comet>, s: &Comet, tab: &TabInfo, read: Option<&Opt
 
 fn server_item(tab: &TabInfo, server: &McpServer, k: &Kit) -> PopupItem {
     let why = match server.status.as_str() {
-        // An error may carry a process's output over several lines. The row holds one.
         "failed" => server.error.as_deref().map_or_else(|| "Failed".into(), crate::format::one_line),
         "needs-auth" => "Needs sign-in".into(),
         "not-started" => "Starts with a thread".into(),
@@ -169,7 +148,6 @@ fn server_item(tab: &TabInfo, server: &McpServer, k: &Kit) -> PopupItem {
     item.trailing(switch)
 }
 
-/// OpenCode's 6 point status dot, in a 16 point box. A server that is off shows a ring.
 fn dot(server: &McpServer, k: &Kit) -> El {
     let dot = el().size(6.0, 6.0).radius(3.0);
     let dot = match server.status.as_str() {
@@ -182,12 +160,10 @@ fn dot(server: &McpServer, k: &Kit) -> El {
     el().size(16.0, 16.0).center().child(dot)
 }
 
-/// The agent's skills, without its own commands such as /compact.
 fn skills_of(list: &[Skill]) -> impl Iterator<Item = &Skill> {
     list.iter().filter(|x| !x.builtin)
 }
 
-/// Each skill: a file's mark and its name. A skill opens its file in the view pane, when Comet knows the file.
 fn skill_list(popup: PopupList<Comet>, s: &Comet, tab: &TabInfo, read: Option<Option<&[Skill]>>, k: &Kit) -> PopupList<Comet> {
     let list = match read {
         None => return popup.empty_message("Reading skills…"),
@@ -206,7 +182,6 @@ fn skill_list(popup: PopupList<Comet>, s: &Comet, tab: &TabInfo, read: Option<Op
     })
 }
 
-/// The project's own first, each part in the order the core gave.
 fn ordered<'a, T: 'a>(items: impl IntoIterator<Item = &'a T>, own: fn(&T) -> bool) -> impl Iterator<Item = &'a T> {
     let (mine, shared): (Vec<&T>, Vec<&T>) = items.into_iter().partition(|x| own(x));
     mine.into_iter().chain(shared)
@@ -284,7 +259,6 @@ mod tests {
             assert_eq!(super::button(&s, &tab, k, &mut Vec::new()).is_some(), shown, "{agent}");
         }
 
-        // Skills-only agent never sends mcp.get and anchors Skills row at item1.
         let mut skills_only = comet("skills-only");
         let tab = skills_only.workspace.active_tab().unwrap().clone();
         skills_only.open_extensions(&tab);
@@ -294,7 +268,6 @@ mod tests {
         assert_eq!(List::Skills.row_key(false), "extensions-item1");
         assert_eq!(List::Skills.row_key(true), "extensions-item2");
 
-        // Mcp-only agent never sends project.get skills.
         let mut mcp_only = comet("mcp-only");
         let tab = mcp_only.workspace.active_tab().unwrap().clone();
         mcp_only.open_extensions(&tab);

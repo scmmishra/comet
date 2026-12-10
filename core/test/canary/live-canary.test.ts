@@ -39,7 +39,6 @@ test.skipIf(!LIVE)(
       try {
         child.stdin.end()
       } catch {
-        // Ignore already closed stdin
       }
       await Promise.race([child.exited, Bun.sleep(1500)])
       child.kill("SIGKILL")

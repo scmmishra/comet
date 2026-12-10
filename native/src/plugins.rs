@@ -1,6 +1,3 @@
-//! Plugin views. Plugin code runs in
-//! the core and sends its UI as operations on a tree of nodes. The app keeps each plugin's nodes and
-//! draws each node with Comet's own component for its primitive.
 
 use crate::diff_view::{DiffMode, DiffState, DiffView, parse};
 use crate::format;
@@ -16,12 +13,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::OnceLock;
 
-/// The node a view is drawn into, and the node type of a text. Neither is a primitive.
 const ROOT_NODE: &str = "root";
 const TEXT_NODE: &str = "#text";
 const DIFF_NODE: &str = "diff";
 
-/// A plugin's UI node, as the app keeps it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Node {
     pub kind: String,
@@ -31,9 +26,6 @@ pub struct Node {
     parent: Option<u64>,
 }
 
-/// Applies a batch of operations to a plugin's nodes, in place, as the protocol's `applyOps` does. A node
-/// moved to another parent leaves its old one first. A removed node is dropped only if the batch ends
-/// with it out, since Solid removes and inserts a node again in one update.
 pub fn apply_ops(nodes: &mut HashMap<u64, Node>, ops: &[UiOp]) {
     fn detach(nodes: &mut HashMap<u64, Node>, id: u64) {
         let parent = nodes.get_mut(&id).and_then(|n| n.parent.take());
@@ -90,34 +82,22 @@ pub fn apply_ops(nodes: &mut HashMap<u64, Node>, ops: &[UiOp]) {
     }
 }
 
-/// Each plugin's nodes, what plugins show in each tab, and what the user typed into plugin fields.
 #[derive(Default)]
 pub struct Plugins {
     nodes: HashMap<String, HashMap<u64, Node>>,
     pub layouts: HashMap<String, TabLayout>,
-    /// Open tabs whose layout was asked for, so each asks once while it is open.
     asked: HashSet<String>,
     inputs: HashMap<(String, u64), Field>,
-    /// Setups across projects, as last read for the palette.
     pub setups: Vec<crate::protocol::ProjectSetup>,
-    /// Each diff node as drawn, by plugin and node.
     diffs: HashMap<(String, u64), PluginDiff>,
-    /// The pictures each Markdown node shows, by source. Views read the app's state without changing it, so
-    /// they are kept behind a cell.
     pictures: std::cell::RefCell<HashMap<(String, u64), crate::images::Kept>>,
 }
 
-/// How many sent values a field waits to hear back. A plugin that sets none back would otherwise keep every
-/// text ever typed.
 const ECHOES_KEPT: usize = 64;
 
-/// A plugin's text field. What is typed stays in `edit`, so typing never waits on the plugin.
 struct Field {
     edit: TextEdit,
-    /// The text the plugin has, as it last set it or was sent it.
     heard: String,
-    /// What was typed and sent, and has not come back. A plugin that keeps the text in a signal sets each
-    /// one back on the field, after the user may have typed more. That is no change to the text.
     sent: VecDeque<String>,
 }
 
@@ -126,7 +106,6 @@ impl Field {
         Field { edit: TextEdit::new(value), heard: value.to_owned(), sent: VecDeque::new() }
     }
 
-    /// The text to send to the plugin, if it changed since it was last sent.
     fn typed(&mut self) -> Option<String> {
         if self.edit.text == self.heard {
             return None;
@@ -139,7 +118,6 @@ impl Field {
         Some(self.heard.clone())
     }
 
-    /// Takes the value the plugin set, unless it is what was typed, coming back.
     fn set(&mut self, value: &str) {
         if let Some(at) = self.sent.iter().position(|text| text == value) {
             self.sent.drain(..=at);
@@ -153,22 +131,18 @@ impl Field {
     }
 }
 
-/// A diff node as drawn: the props it was made from, so a change parses it again, its sections'
-/// headings, and the files a diff view draws.
 struct PluginDiff {
     source: Value,
     sections: Vec<SectionHeading>,
     state: DiffState,
 }
 
-/// A section's heading, as the plugin sent it: a quiet label, a title and a note.
 struct SectionHeading {
     label: Option<String>,
     title: String,
     note: Option<String>,
 }
 
-/// Whether a diff node's patch and sections match `source` without cloning the JSON values.
 fn diff_source_matches(source: &Value, props: &Map<String, Value>) -> bool {
     let Some(pair) = source.as_array() else { return false };
     let eq = |slot: Option<&Value>, prop: Option<&Value>| match (slot, prop) {
@@ -186,7 +160,6 @@ impl Plugins {
             nodes.clear();
         }
         apply_ops(nodes, ops);
-        // Each value is taken in the order the plugin set it, so one that comes back late is told from a new one.
         for op in ops {
             if let UiOp::Set { id, key, value } = op
                 && key == "value"
@@ -203,7 +176,6 @@ impl Plugins {
         self.layouts.remove(tab);
     }
 
-    /// Diffs draw as Review's do, unified or split.
     pub fn set_diff_mode(&mut self, mode: DiffMode) {
         for diff in self.diffs.values_mut() {
             diff.state.set_mode(mode);
@@ -214,7 +186,6 @@ impl Plugins {
         self.nodes.get(plugin)?.get(&id)
     }
 
-    /// Whether a view drew nothing, such as a card that does not apply.
     pub fn is_empty(&self, view: &DrawnView) -> bool {
         self.node(&view.plugin, view.root).is_none_or(|n| n.children.is_empty())
     }
@@ -229,8 +200,6 @@ fn prop<'a>(props: &'a Map<String, Value>, name: &str) -> Option<&'a str> {
 }
 
 impl Comet {
-    /// Applies a plugin's operations. A diff node whose patch or sections changed is parsed again, which
-    /// resets its folds. A diff node that left keeps no state.
     pub fn take_plugin_ops(&mut self, plugin: &str, ops: &[UiOp], reset: bool) {
         self.plugins.apply(plugin, ops, reset);
         let nodes = self.plugins.nodes.get(plugin);
@@ -250,7 +219,6 @@ impl Comet {
         }
     }
 
-    /// Parses a diff node's patch, or each of its sections' patches, into the files a diff view draws.
     fn plugin_diff(&self, props: &Map<String, Value>) -> PluginDiff {
         let source = serde_json::json!([props.get("patch"), props.get("sections")]);
         let Some(sections) = props.get("sections").and_then(Value::as_array) else {
@@ -263,15 +231,12 @@ impl Comet {
             files.extend(parse(section.get("patch").and_then(Value::as_str).unwrap_or("")));
             headings.push(SectionHeading { label: text("label"), title: text("title").unwrap_or_default(), note: text("note") });
         }
-        // Review folds a long list of files so it reads as an overview. Headings give a split diff its
-        // overview, and its files read in order, so they start open.
         let mut state = DiffState::new(files);
         state.set_mode(self.panel.diff_mode());
         state.set_sections(firsts);
         PluginDiff { source, sections: headings, state }
     }
 
-    /// Asks the core for the active tab's layout, once per tab.
     pub fn load_layout(&mut self) {
         let Some(tab) = self.workspace.active.clone() else { return };
         if self.plugins.asked.insert(tab.clone()) {
@@ -279,17 +244,13 @@ impl Comet {
         }
     }
 
-    /// The core sent the tabs. One that just started holds no drawn views, and it draws none for a tab it did
-    /// not know, so each tab asks again.
     pub fn forget_layouts(&mut self) {
         self.plugins.asked.clear();
     }
 
-    /// Opens a plugin's setup in a tab of its own, in its project. The core lays the tab out once it is saved.
     pub fn open_setup(&mut self, project: &str, setup: &str, title: &str) {
         let tab = self.new_tab(project.to_owned());
         let id = tab.id.clone();
-        // The setup lays the tab out, so its layout is not asked for.
         self.plugins.asked.insert(id.clone());
         self.edit(|w| {
             w.insert(crate::workspace::Place::End, tab);
@@ -298,15 +259,12 @@ impl Comet {
         self.tell(ClientMessage::SetupOpen { tab_id: id, setup: setup.to_owned() });
     }
 
-    /// Runs a handler a plugin's node holds, such as a button's onClick.
     fn fire(&self, plugin: &str, handler: Option<u64>, args: Vec<Value>) {
         if let Some(handler) = handler {
             self.tell(ClientMessage::PluginEvent { plugin: plugin.to_owned(), handler, args });
         }
     }
 
-    /// A panel instance opened, so it comes to the front. The pane opens only in a tab where the user has
-    /// not opened or closed it yet.
     pub fn panel_shown(&mut self, tab: &str, id: &str) {
         let untouched = self.workspace.tab(tab).is_some_and(|t| t.panel_open.is_none());
         let id = id.to_owned();
@@ -320,12 +278,10 @@ impl Comet {
         });
     }
 
-    /// Whether the user types in a plugin's text field.
     pub fn types_in_plugin(&self) -> bool {
         self.plugins.inputs.values().any(|field| field.edit.focused)
     }
 
-    /// Tells plugins what was typed into their fields.
     pub fn sync_plugin_inputs(&mut self) {
         let mut events = Vec::new();
         for ((plugin, id), field) in &mut self.plugins.inputs {
@@ -340,15 +296,12 @@ impl Comet {
     }
 }
 
-/// Where a plugin's view sits. A card's rows take the spacing of Comet's own cards, such as Subagents, so
-/// the stack reads as one. A sidebar's and a panel's take a list's.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Frame {
     Card,
     Pane,
 }
 
-/// A view a plugin drew for a tab. Where it sits gives it its frame.
 pub fn view(s: &Comet, view: &DrawnView, project: &str, frame: Frame, k: &Kit) -> El {
     node_view(s, &view.plugin, view.root, project, frame, k)
 }
@@ -400,7 +353,6 @@ fn node_view(s: &Comet, plugin: &str, id: u64, project: &str, frame: Frame, k: &
         DIFF_NODE => diff_view(s, plugin, id, k),
         "messages" => messages_view(s, plugin, id, props, k),
         "markdown" => {
-            // The node keeps the pictures it shows, and lets them go when it leaves.
             let kept = s.plugins.pictures.borrow_mut().entry((plugin.to_owned(), id)).or_default().clone();
             let text_str = prop(props, "text").unwrap_or("");
             let text_size = s.account.text_size();
@@ -417,18 +369,15 @@ fn node_view(s: &Comet, plugin: &str, id: u64, project: &str, frame: Frame, k: &
     }
 }
 
-/// One row of a list. It is selectable when it has `onSelect`, and opens its `href` in the browser when it has one.
 fn item_view(s: &Comet, props: &Map<String, Value>, plugin: String, frame: Frame, k: &Kit) -> El {
     let selected = props.get("selected").and_then(Value::as_bool) == Some(true);
     let on_select = handler(props, "onSelect");
     let href = prop(props, "href").map(str::to_owned);
-    // An image file draws in place of a catalog icon. A name the catalog lacks draws nothing.
     let image = prop(props, "image").and_then(|path| s.images.file(std::path::Path::new(path)));
     let lead = match image {
         Some(image) => Some(el().size(icons::SIZE, icons::SIZE).pixels_fit(image.pixels(), rune::SurfaceFit::Fit)),
         None => prop(props, "icon").and_then(catalog_icon).map(|found| icon(found, icons::SIZE).color(k.c.text_muted)),
     };
-    // A row's quieter lines stay one line each, so a message with line breaks does not make the row tall.
     let line = |name: &str| prop(props, name).map(|t| text(crate::format::one_line(t)).font(crate::theme::text(12.0)).color(k.c.text_faint).truncate());
     let badge = props.get("badge").map(|b| {
         let words = b.get("text").and_then(Value::as_str).unwrap_or("");
@@ -441,23 +390,15 @@ fn item_view(s: &Comet, props: &Map<String, Value>, plugin: String, frame: Frame
         };
         crate::ui::tinted_badge(words, fill, ink)
     });
-    // A link says it leaves Comet with an arrow after the title.
     let out = href.is_some().then(|| icon(&ic::ARROW_UP_RIGHT, icons::SIZE).color(k.c.text_faint));
     let head = row().w_full().gap(8.0).items_center().child(text(prop(props, "title").unwrap_or("").to_owned()).font(crate::theme::text(13.0)).color(k.c.text_base).truncate().grow(1.0)).children(badge).children(out);
-    // The title and its badge on one line, the quieter lines under it, no gap
-    // between, rounded to 0.5rem of Comet's 13 pixel root.
     let lines = col().grow(1.0).min_w(0.0).child(head).children(line("subtitle")).children(line("detail"));
-    // The icon sits on the title's line, 20 points tall at Comet's 13 point text.
     let lead = lead.map(|lead| el().h(20.0).center().child(lead));
-    // A card's row is one of its lines, as in the Subagents card. A list's row is 0.5rem of Comet's 13 pixel root.
     let (gap, px, py, radius, hover) = match frame {
         Frame::Card => (10.0, 8.0, 7.0, 7.0, k.c.bg_base),
         Frame::Pane => (8.0, 10.0, 8.0, 6.5, k.c.hover),
     };
     let item = match frame {
-        // The card's content sits 8 points in, so its text lines up with the card's title. A row reaches
-        // back out by as much, so its hover fills the card's width, as the Subagents card's rows do. It
-        // stretches to that width, since a full width would not take the margins.
         Frame::Card => row().mx(-px),
         Frame::Pane => row().w_full(),
     };
@@ -482,13 +423,11 @@ fn item_view(s: &Comet, props: &Map<String, Value>, plugin: String, frame: Frame
     }
 }
 
-/// The catalog icon a plugin names, if the catalog has it. `protocol/src/icon-names.ts` lists the names a plugin may use.
 fn catalog_icon(name: &str) -> Option<&'static rune::Icon> {
     static BY_NAME: OnceLock<HashMap<&'static str, &'static rune::Icon>> = OnceLock::new();
     BY_NAME.get_or_init(|| ic::ALL.iter().copied().map(|icon| (icon.name, icon)).collect()).get(name).copied()
 }
 
-/// A plugin's text field.
 fn input_view(s: &Comet, plugin: &str, id: u64, props: &Map<String, Value>, k: &Kit) -> El {
     let key = (plugin.to_owned(), id);
     let edit = s.plugins.inputs.get(&key).map(|f| f.edit.clone()).unwrap_or_else(|| TextEdit::new(prop(props, "value").unwrap_or("")));
@@ -503,7 +442,6 @@ fn input_view(s: &Comet, plugin: &str, id: u64, props: &Map<String, Value>, k: &
         .caret(k.c.text_base, k.selection())
         .on_edit(move |s: &mut Comet| &mut s.plugins.inputs.entry(edit_key.clone()).or_insert_with(|| Field::new(&initial)).edit)
         .on_submit(move |s: &mut Comet, _| {
-            // Enter submits, or ⌘Enter in a multiline field.
             if !multiline || s.cmd_held() {
                 s.sync_plugin_inputs();
                 s.fire(&submit_plugin, on_submit, Vec::new());
@@ -514,8 +452,6 @@ fn input_view(s: &Comet, plugin: &str, id: u64, props: &Map<String, Value>, k: &
     crate::keyboard::returning(field)
 }
 
-/// A patch, drawn by the diff view Review uses, with Review's file headers less the button that opens a
-/// file: a plugin's diff may name files the project does not have, such as a pull request's.
 fn diff_view(s: &Comet, plugin: &str, id: u64, k: &Kit) -> El {
     let key = (plugin.to_owned(), id);
     let Some(diff) = s.plugins.diffs.get(&key) else { return el() };
@@ -540,11 +476,9 @@ fn diff_view(s: &Comet, plugin: &str, id: u64, k: &Kit) -> El {
         .syntax_theme(crate::theme::code_colors(dark))
         .code_font(crate::theme::mono(12.0))
         .build(s, crate::theme::review_kit(dark));
-    // The diff view finds its width by its own key, so it sits in a wrapper that takes the node's key.
     col().w_full().grow(1.0).min_h(0.0).child(view)
 }
 
-/// A section's heading above its files: its label, quiet, then its title and its note.
 fn section_heading(heading: &SectionHeading, k: &Kit) -> El {
     let label = heading.label.clone().map(|t| text(t).font(crate::theme::text(12.0)).color(k.c.text_faint).wrap());
     let title = text(heading.title.clone()).font(crate::theme::medium(14.0)).color(k.c.text_base).wrap();
@@ -552,7 +486,6 @@ fn section_heading(heading: &SectionHeading, k: &Kit) -> El {
     col().w_full().px(12.0).pt(20.0).pb(10.0).gap(2.0).children(label).child(title).children(note.map(|n| n.mt(4.0)))
 }
 
-/// A conversation, oldest first, kept scrolled to its end.
 fn messages_view(s: &Comet, plugin: &str, id: u64, props: &Map<String, Value>, k: &Kit) -> El {
     let items = props.get("items").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
     let now = format::now_ms();
@@ -582,7 +515,6 @@ fn messages_view(s: &Comet, plugin: &str, id: u64, props: &Map<String, Value>, k
             crate::reply::outside(words).style(theme::markdown(k, 13.0)).build(k).shrink().min_w(0.0)
         });
         let bubble = el().shrink().min_w(0.0).radius(10.0).fill(fill).px(12.0).py(8.0).child(body);
-        // `max-w-[90%]`: a spacer keeps a tenth of the row, so the bubble wraps within the rest of the panel.
         let room = el().w_frac(0.1);
         let line = if incoming { row().w_full().child(bubble).child(room) } else { row().w_full().justify_end().child(room).child(bubble) };
         column.child(text(meta).font(crate::theme::text(12.0)).color(k.c.text_faint)).child(line)
@@ -648,7 +580,6 @@ mod tests {
         assert_eq!(s.plugins.diffs[&key].state.files().len(), 1);
         s.plugins.diffs.get_mut(&key).unwrap().state.set_collapsed(0, true);
 
-        // Operations that leave the patch alone keep the state, folds included.
         s.take_plugin_ops("p", &ops(serde_json::json!([{ "op": "create", "id": 3, "type": "text" }, { "op": "insert", "parent": 1, "id": 3 }])), false);
         assert!(s.plugins.diffs[&key].state.collapsed(0));
 
@@ -680,11 +611,9 @@ mod tests {
             (Some("Runtime · 1 of 2"), "Count attempts", Some("A limiter counts them.")),
             (None, "Test the limiter", None),
         ]);
-        // The diff view's rows are its own, so the test reads them by name.
         let headings: Vec<usize> = diff.state.rows.iter().filter(|r| format!("{r:?}").starts_with("Section")).map(|r| r.file()).collect();
         assert_eq!(headings, [0, 2]);
 
-        // New sections parse again.
         s.take_plugin_ops("p", &ops(serde_json::json!([{ "op": "set", "id": 2, "key": "sections", "value": [{ "title": "All", "patch": patch("c.ts") }] }])), false);
         assert_eq!(s.plugins.diffs[&key].state.files().len(), 1);
     }
@@ -704,7 +633,6 @@ mod tests {
         assert!(s.plugins.pictures.borrow().is_empty());
     }
 
-    /// A text field of plugin `p`, focused, as Comet draws and polls it.
     fn field() -> rune::Runtime<Comet> {
         fn view(s: &Comet, _: &mut rune::Cx<Comet>) -> El {
             col().size(400.0, 200.0).child(col().key("field").w_full().child(input_view(s, "p", 1, &s.plugins.node("p", 1).unwrap().props, crate::theme::kit(true))))
@@ -736,7 +664,6 @@ mod tests {
         &rt.state.plugins.inputs[&("p".to_owned(), 1)].edit.text
     }
 
-    /// The texts the plugin was sent since the last call.
     fn heard(rt: &rune::Runtime<Comet>) -> Vec<String> {
         rt.state.sent().iter().filter(|m| m["type"] == "plugin.event" && m["handler"] == 7).map(|m| m["args"][0].as_str().unwrap().to_owned()).collect()
     }

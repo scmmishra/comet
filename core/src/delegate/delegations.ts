@@ -7,65 +7,42 @@ import type { ToolResult } from "../engine/mcp/server"
 import type { ToolGroup } from "../engine/mcp/tool"
 import { DELEGATE, INSTRUCTIONS, LIST_AGENTS, taskWords } from "./tools"
 
-/** A `/` that starts a word that may name a command, after T3 Code. A word that holds a second `/` is a path. */
 const COMMAND_SLASH = /(?<=^|\s)\/(?=[^\s/]+(?:\s|$))/gu
-/** U+2060, which joins the `/` to its word with no visible change. */
 const WORD_JOINER = "\u2060"
 
-/** What Comet reads about the session whose agent hands work off. */
 export interface DelegationHost {
-  /** The folder the session works in. */
   readonly project: string
-  /** How the session's thread runs now. A task runs no broader. */
   settings(): RunSettings
-  /** Adds an event to the session's thread. */
   emit(event: ThreadEvent): void
 }
 
-/** What one session's agent may hand off: the tools that hand a task off, and the tasks that run for it. */
 export interface Handoffs {
   readonly tools: ToolGroup
-  /** Answers a task's permission request. Says whether the request was a task's, so the session itself is not asked. */
   answerPermission(requestId: string, answer: PermissionAnswer): boolean
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined): boolean
-  /** The tasks' requests that still wait for the user, to show again when the session's thread comes back into view. */
   pending(): ThreadItem[]
-  /** Stops the tasks, as stopping the session's turn does. */
   stop(): void
-  /** Stops one task, by the id of the subagent it shows as. Says whether the id was a running task's. */
   stopTask(id: string): boolean
-  /** Ends the tasks, once the session has closed. */
   close(): void
 }
 
-/** One task running for a session: its own session, and the requests of it that wait for the user. */
 interface Child {
-  /** The id of the subagent the task shows as. */
   readonly id: string
   readonly session: DriverSession
   readonly requests: Map<string, ThreadItem>
-  /** Stops the task, which then ends with what it has said so far. */
   stop(): void
-  /** Closes the task at once and settles its completion promise. */
   close(): void
 }
 
-/** A session that may hand work off, with the tasks running for it. */
 interface Caller {
   readonly host: DelegationHost
   readonly children: Set<Child>
 }
 
-/**
- * Work one agent hands another, after T3 Code. A `delegate` call opens a session on the agent it names,
- * in the caller's folder, sends it the task and answers with its final message. The task shows as a subagent of the caller's thread. Its
- * permission requests and questions show in the thread, since only the user can answer them. A task gets
- * no tools of Comet's, so it cannot hand its work on.
- */
+/** A task gets no Comet tools, so it cannot hand its work on. */
 export class Delegations {
   constructor(private readonly agents: Pick<Agents, "get" | "all" | "info">) {}
 
-  /** The tools that let a session hand tasks off, and the tasks it hands off. */
   open(host: DelegationHost): Handoffs {
     const caller: Caller = { host, children: new Set() }
     const answer = (requestId: string, give: (session: DriverSession) => void) => {
@@ -98,7 +75,6 @@ export class Delegations {
     }
   }
 
-  /** Runs a task on the agent it names and resolves with the agent's final message. */
   private async delegate({ host, children }: Caller, input: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
     const task = typeof input.task === "string" ? input.task.trim() : ""
     if (!task) throw new Error("`task` says what the agent should do. It cannot be empty.")
@@ -118,14 +94,12 @@ export class Delegations {
       removeItems: (ids) => {
         tracker.removeItems(id, ids)
       },
-      // Only the user can answer a request, so it shows in the caller's thread, and its answer comes back here.
       request: (item) => {
         if (item.answered) requests.delete(item.requestId)
         else requests.set(item.requestId, item)
         host.emit({ kind: "item", item })
       },
     })
-    // The task shows once its session opened, so a session that fails to open leaves nothing running in the thread.
     tracker.open(id, {
       description: typeof input.title === "string" && input.title.trim() ? input.title.trim() : taskWords(task),
       agent: info.id,
@@ -135,7 +109,6 @@ export class Delegations {
     })
     const child: Child = { id, session: running.session, requests, stop: running.stop, close: running.close }
     children.add(child)
-    // The agent that asked gave up on the call, such as when the user stopped its turn.
     if (signal.aborted) running.stop()
     else signal.addEventListener("abort", running.stop, { once: true })
     let outcome: TaskOutcome
@@ -150,7 +123,6 @@ export class Delegations {
     return { text, isError: outcome.status !== "completed" }
   }
 
-  /** An agent that can take a task now. One that cannot says why, in words the asking agent can pass on to the user. */
   private ready(id: string): AgentInfo {
     const info = this.agents.info(id as AgentId)
     if (!info) throw new Error(`Comet runs no agent called "${id}". Call list_agents to see the agents it runs.`)
@@ -160,37 +132,24 @@ export class Delegations {
   }
 }
 
-/** An agent as `list_agents` answers it. An agent Comet has not read yet is left out. */
 function listed(info: AgentInfo | undefined) {
   if (!info || info.state === "checking") return []
   const models = info.models.map((model) => ({ model: model.value, name: model.runs ?? model.label, ...(model.efforts.length ? { efforts: model.efforts, ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}) } : {}) }))
   return [{ agent: info.id, name: info.name, ready: info.state === "ready", ...(info.state === "ready" ? { models } : { problem: info.problem ?? info.state }) }]
 }
 
-/**
- * A task's text, with each slash command in it kept from running, except one it starts with, which runs on
- * every agent. agy runs a known command found anywhere in a prompt, as T3 Code found in a42329e46, and a
- * task may name a command it does not mean to run.
- */
+// agy runs a known slash command found anywhere in a prompt, so a task must not carry one.
 function inertCommands(task: string): string {
   const lead = isSlashCommand(task) ? /^\s*\S+/.exec(task)![0] : ""
   return lead + task.slice(lead.length).replace(COMMAND_SLASH, `/${WORD_JOINER}`)
 }
 
-/**
- * The permission mode a task runs in: the broadest mode its model takes that is no broader than the mode
- * of the thread that started it. A task never gets more than the user gave the thread.
- */
+/** A task never gets more than the user gave the thread. */
 export function narrowed(parent: PermissionMode, modes: readonly PermissionMode[]): PermissionMode {
   const limit = PERMISSION_MODES.indexOf(parent)
   return PERMISSION_MODES.findLast((mode, rank) => rank <= limit && modes.includes(mode)) ?? PERMISSION_MODES[0]
 }
 
-/**
- * A task's outcome in words the agent that asked reads: its last text when it finished, else why it did
- * not. A task that failed or was stopped after it answered keeps that answer. A task whose turn stopped
- * after it answered adds the reason, so the agent that asked learns of it.
- */
 function taskText(outcome: TaskOutcome): string {
   const report = (end: string) => ("lastAnswer" in outcome && outcome.lastAnswer ? `\n\nIts last report before it ${end}:\n\n${outcome.lastAnswer}` : "")
   if (outcome.status === "failed") return outcome.error ? `The task failed: ${outcome.error}${report("failed")}` : "The task ended without an answer."

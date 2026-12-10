@@ -1,6 +1,3 @@
-//! What the user does with tabs and the threads in them: opening, closing and moving a tab, and continuing a
-//! thread in one. The tabs themselves live in `workspace.rs`.
-
 use crate::account::DEFAULT_MODEL;
 use crate::ids;
 use crate::models::permission_for;
@@ -10,16 +7,12 @@ use crate::workspace::{NEW_TAB_TITLE, Place};
 use rune::Tx;
 use serde_json::Map;
 
-/// The window needs a tab, and has no project to open one in. The caller asks for a folder.
 #[derive(Debug, PartialEq)]
 pub struct NeedsFolder;
 
-/// A folder `comet` asked to open, with the prompt it asked to send there, if any.
 pub type Asked = (String, Option<String>);
 
 impl Comet {
-    /// A tab in `project`, not open yet. Its thread starts on the default agent, with that agent's default run
-    /// settings.
     fn first_tab(&self, project: String) -> TabInfo {
         let tab = TabInfo {
             id: ids::uuid(),
@@ -36,16 +29,12 @@ impl Comet {
         self.on_agent(tab, self.account.default_agent())
     }
 
-    /// A tab in `project`, not open yet, which keeps the speed of the tab in front when both run the same agent
-    /// on a model that has it.
     pub fn new_tab(&self, project: String) -> TabInfo {
         let mut tab = self.first_tab(project);
         tab.fast = self.workspace.active_tab().filter(|t| t.agent == tab.agent).and_then(|t| t.fast).filter(|_| self.account.model(&tab.agent, &tab.model).is_some_and(|m| m.fast));
         tab
     }
 
-    /// A tab on another agent, with the model, effort and permission mode a new tab starts that agent with. Fast
-    /// mode goes, since it belongs to the model the tab ran before.
     pub fn on_agent(&self, mut tab: TabInfo, agent: &str) -> TabInfo {
         let defaults = self.account.defaults(agent);
         let model = defaults.map_or(DEFAULT_MODEL, |d| d.model.as_str());
@@ -58,14 +47,11 @@ impl Comet {
         tab
     }
 
-    /// Opens a tab in `project` and brings it to the front.
     pub fn open_tab(&mut self, place: Place, project: String) {
         let tab = self.new_tab(project);
         self.edit(|w| w.insert(place, tab));
     }
 
-    /// Opens a tab for a new session, in the main checkout of the project the window works in, even when the tab
-    /// in front works in a worktree. It asks for a folder when the window has no project yet.
     pub fn new_session(&mut self, place: Place, tx: &mut Tx) {
         match self.workspace.project() {
             Some(dir) => {
@@ -76,7 +62,6 @@ impl Comet {
         }
     }
 
-    /// Closes a tab. A window keeps at least one, so the last tab gives way to one in the most recent project.
     pub fn close_tab(&mut self, id: &str) -> Result<(), NeedsFolder> {
         let last = matches!(&self.workspace.tabs[..], [only] if only.id == id);
         let next = self.workspace.recent.first().filter(|_| last).map(|dir| self.first_tab(dir.clone()));
@@ -90,15 +75,12 @@ impl Comet {
         if needs_folder { Err(NeedsFolder) } else { Ok(()) }
     }
 
-    /// Closes a tab, as the user asks, and asks for a folder when no tab can take its place.
     pub fn close_tab_in(&mut self, id: &str, tx: &mut Tx) {
         if self.close_tab(id).is_err() {
             shell::open_folder(tx);
         }
     }
 
-    /// Takes the tabs the core saved, then opens what `comet` asked for before they came. An empty window opens
-    /// a tab in the most recent project.
     pub fn restore_tabs(&mut self, tabs: Vec<TabInfo>, active: Option<String>) -> Result<(), NeedsFolder> {
         self.forget_layouts();
         self.take_tabs(tabs, active);
@@ -113,8 +95,6 @@ impl Comet {
         Ok(())
     }
 
-    /// Opens `dir` in a new tab at the end, as `comet` asks, and sends `prompt` there when given. Until the
-    /// saved tabs are back, it waits for them, so restoring them does not drop it.
     pub fn open_asked(&mut self, dir: String, prompt: Option<String>) {
         if !self.workspace.restored() {
             self.asked.push((dir, prompt));
@@ -128,15 +108,12 @@ impl Comet {
         }
     }
 
-    /// Moves a tab to another agent, on that agent's default run settings. The core starts its thread there.
     pub fn set_agent(&mut self, id: &str, agent: &str) {
         let Some(tab) = self.workspace.tab(id).cloned() else { return };
         let tab = self.on_agent(tab, agent);
         self.edit(|w| w.change_tab(id, |t| *t = tab));
     }
 
-    /// Asks the core to move a tab whose thread has not started into another folder. A tab whose worktree is
-    /// being made is on its way there, so it goes nowhere else.
     pub fn move_tab(&mut self, tab: &str, project: String) {
         if !self.worktrees.making(tab) {
             self.tell(ClientMessage::TabMove { tab_id: tab.to_owned(), project });
@@ -148,13 +125,10 @@ impl Comet {
         self.edit(|w| w.change_tab(tab, |t| t.project = project));
     }
 
-    /// Continues a past thread in the folder it runs in: in its tab if one has it open, else in the active tab
-    /// when that tab works in the folder and its thread has not started, else in a new tab.
     pub fn open_thread(&mut self, thread: &ThreadSummary) {
         if let Some(tab) = self.tab_with(thread).map(|t| t.id.clone()) {
             return self.edit(|w| w.show_tab(&tab));
         }
-        // A tab whose first message waits for its worktree is about to start a thread of its own.
         let free = |t: &&TabInfo| t.project == thread.project && !self.threads.shown(&t.id) && !self.worktrees.making(&t.id);
         let tab = match self.workspace.active_tab().filter(free).cloned() {
             Some(tab) => tab,
@@ -163,15 +137,12 @@ impl Comet {
         self.continue_in(tab, Place::End, &thread.agent, &thread.id, &thread.title);
     }
 
-    /// Opens a forked thread in a new tab beside the one it came from, on the same agent.
     pub fn open_fork(&mut self, from: &str, agent: &str, thread: &str, title: &str) {
         let Some(project) = self.workspace.tab(from).map(|t| t.project.clone()) else { return };
         let tab = self.new_tab(project);
         self.continue_in(tab, Place::After(from.to_owned()), agent, thread, title);
     }
 
-    /// Continues a saved thread in a tab that has not started one, on the agent it ran on. A tab that is not
-    /// open yet opens at `place`.
     fn continue_in(&mut self, tab: TabInfo, place: Place, agent: &str, thread: &str, title: &str) {
         let id = tab.id.clone();
         let tab = self.on_agent(tab, agent);
@@ -187,7 +158,6 @@ impl Comet {
         self.tell(ClientMessage::ThreadResume { tab_id: id, agent: agent.to_owned(), thread_id: thread.to_owned() });
     }
 
-    /// The tab that has a thread open, if one does.
     pub fn tab_with(&self, thread: &ThreadSummary) -> Option<&TabInfo> {
         let runs = |t: &&TabInfo| t.agent == thread.agent && self.threads.get(&t.id).is_some_and(|open| open.session_id.as_ref() == Some(&thread.id));
         self.workspace.tabs.iter().find(runs)
@@ -201,7 +171,6 @@ mod tests {
     use crate::protocol::CoreMessage;
     use serde_json::json;
 
-    /// A window with these tabs, the first one active, and nothing left to tell the core.
     fn comet(tabs: &[(&str, &str)]) -> Comet {
         let mut s = Comet::default();
         hear(&mut s, CoreMessage::Recent { projects: vec!["/code/recent".into()] });
@@ -223,12 +192,10 @@ mod tests {
         s.workspace.tabs.iter().map(|t| t.project.as_str()).collect()
     }
 
-    /// A thread that runs in the worktree `/w/side`.
     fn side() -> ThreadSummary {
         serde_json::from_value(json!({ "id": "s1", "agent": "claude", "title": "Side", "updatedAt": 0.0, "project": "/w/side" })).unwrap()
     }
 
-    /// The messages that open a thread, in order: what was saved, then the tab it resumed in.
     fn resumed(s: &mut Comet) -> String {
         let sent = s.sent();
         let kinds: Vec<_> = sent.iter().map(|m| m["type"].as_str().unwrap()).filter(|t| *t != "project.get" && *t != "layout.get").collect();

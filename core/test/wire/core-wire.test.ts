@@ -269,7 +269,6 @@ describe("Wire Protocol v2 black-box suite", () => {
       return !view.busy && textMessages(view.items).some((t) => t.done && t.text.includes("Agy: Start on Antigravity"))
     }, 8000, "initial Antigravity turn")
 
-    // Switching agent to Codex triggers handoff on the next message.
     client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir, agent: "codex" })], active: "t1" })
     client.send({ type: "session.send", tabId: "t1", text: '[call-mcp load_skill {"name":"demo-skill"}]' })
 

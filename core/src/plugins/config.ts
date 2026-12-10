@@ -4,13 +4,6 @@ import { join } from "node:path"
 import { PLUGIN_NAME } from "@comet/protocol"
 import { cometHome, deepFreeze, fileStamp, writeJsonFile } from "../platform/data-files"
 
-/**
- * The plugins on in a project, from `~/.comet/plugins.json`:
- * `{ "everywhere": ["newrelic"], "projects": { "~/Chatwoot/chatwoot": ["support"] } }`.
- * A project is named by its folder. The file is re-read whenever it changes on disk, so an edit applies
- * the next time a project's plugins are read. A missing file turns every plugin off. A broken one turns
- * every plugin off and is reported, so a typo never quietly turns one plugin off.
- */
 export function pluginsOn(project: string): string[] {
   const saved = readConfig()
   const here = Object.entries(saved.projects).flatMap(([folder, list]) => (expandHome(folder) === project ? list : []))
@@ -29,7 +22,6 @@ interface MutableConfig {
 
 let cachedPluginsConfig: { readonly file: string; readonly stamp: string; readonly value: Config } | undefined
 
-/** `plugins.json`, checked. A missing file turns no plugin on. A broken one throws, naming what is wrong. */
 function readConfig(): Config {
   const file = configFile()
   const stamp = fileStamp(file)
@@ -64,10 +56,6 @@ function readConfig(): Config {
   return value
 }
 
-/**
- * Turns `plugin` on or off everywhere, or in `project` when given. A project keeps the key it is saved
- * under, and a new one is saved under `~` when it is in the home folder. A project with no plugin left is dropped.
- */
 export function setPluginOn(plugin: string, on: boolean, project?: string) {
   const current = readConfig()
   const saved: MutableConfig = { everywhere: [...current.everywhere], projects: Object.fromEntries(Object.entries(current.projects).map(([k, v]) => [k, [...v]])) }
@@ -82,7 +70,6 @@ export function setPluginOn(plugin: string, on: boolean, project?: string) {
   cachedPluginsConfig = undefined
 }
 
-/** Takes `plugin` out of every list, as when it is removed. */
 export function forgetPlugin(plugin: string) {
   if (!existsSync(configFile())) return
   const current = readConfig()
@@ -96,13 +83,11 @@ export function forgetPlugin(plugin: string) {
   cachedPluginsConfig = undefined
 }
 
-/** Where `plugin` is on: everywhere, and the project folders, with `~` expanded. */
 export function whereOn(plugin: string): { everywhere: boolean; projects: string[] } {
   const saved = readConfig()
   return { everywhere: saved.everywhere.includes(plugin), projects: Object.entries(saved.projects).flatMap(([folder, list]) => (list.includes(plugin) ? [expandHome(folder)] : [])) }
 }
 
-/** Every plugin name currently enabled everywhere or in at least one project. A missing or broken file lists none. */
 export function enabledPlugins(): Set<string> {
   try {
     const saved = readConfig()
@@ -112,7 +97,6 @@ export function enabledPlugins(): Set<string> {
   }
 }
 
-/** The project folders `plugins.json` turns plugins on for, beyond those on everywhere. A broken file names none. */
 export function pluginProjects(): string[] {
   try {
     return Object.keys(readConfig().projects).map(expandHome)

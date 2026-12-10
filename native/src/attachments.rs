@@ -1,24 +1,15 @@
-//! Images sent with a message: PNG, JPEG, GIF or WebP,
-//! up to the size Claude takes.
-
 use crate::base64;
 use crate::protocol::ImageAttachment;
 use std::path::Path;
 
-/// The largest image Claude takes, in bytes before base64 (`MAX_IMAGE_BYTES` in the protocol).
 pub const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
-/// The most a message's images come to, in bytes before base64 (`MAX_MESSAGE_IMAGE_BYTES` in the protocol).
 const MAX_MESSAGE_IMAGE_BYTES: usize = 12 * 1024 * 1024;
-/// The extensions of the images Claude reads, which the attach dialog offers.
 pub const EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
-/// Whether a file is an image to send, by its extension. A folder is not.
 pub fn is_image(path: &Path) -> bool {
     path.extension().is_some_and(|e| EXTENSIONS.contains(&e.to_string_lossy().to_lowercase().as_str())) && !path.is_dir()
 }
 
-/// The type of an image by its first bytes (`IMAGE_TYPES` in the protocol). A file's name can say otherwise,
-/// and the agent refuses an image whose type is wrong.
 fn sniff(bytes: &[u8]) -> Option<&'static str> {
     match bytes {
         [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, ..] => Some("image/png"),
@@ -29,7 +20,6 @@ fn sniff(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// Reads an image file. The error says why it cannot be sent.
 pub fn read(path: &Path) -> Result<ImageAttachment, String> {
     let name = path.file_name().map_or_else(|| "This file".to_owned(), |n| n.to_string_lossy().into_owned());
     let size = std::fs::metadata(path).map_err(|e| format!("{name} could not be read: {e}"))?.len();
@@ -41,7 +31,6 @@ pub fn read(path: &Path) -> Result<ImageAttachment, String> {
     Ok(ImageAttachment { media_type: media_type.to_owned(), data: base64::encode(&bytes) })
 }
 
-/// A pasted image, such as a screenshot, which the clipboard holds as PNG.
 pub fn from_png(png: &[u8]) -> Result<ImageAttachment, String> {
     if png.len() as u64 > MAX_IMAGE_BYTES {
         return Err(format!("The pasted image is larger than {} MB.", MAX_IMAGE_BYTES / 1024 / 1024));
@@ -49,9 +38,7 @@ pub fn from_png(png: &[u8]) -> Result<ImageAttachment, String> {
     Ok(ImageAttachment { media_type: "image/png".into(), data: base64::encode(png) })
 }
 
-/// Checks that a message's images fit in one message. The error says why they do not.
 pub fn check_total<'a>(images: impl IntoIterator<Item = &'a ImageAttachment>) -> Result<(), String> {
-    // Four base64 characters hold three bytes.
     let total = images.into_iter().map(|image| image.data.len()).sum::<usize>() / 4 * 3;
     if total > MAX_MESSAGE_IMAGE_BYTES {
         return Err(format!("The message's images are larger than {} MB together.", MAX_MESSAGE_IMAGE_BYTES / 1024 / 1024));

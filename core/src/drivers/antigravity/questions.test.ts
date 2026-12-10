@@ -4,7 +4,6 @@ import { readForm } from "./questions"
 
 const OTHER = { type: "string", title: "Other" }
 
-/** A form as agy's `ask_question` sends it: each question a choice `qN`, with an "Other" text field `qN_other`, keys in text order. */
 const form = (properties: Record<string, unknown>, required?: string[]): ElicitationRequest => ({
   sessionId: "s1",
   toolCallId: "call_1",

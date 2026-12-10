@@ -8,11 +8,6 @@ interface TabSlot {
   timer?: ReturnType<typeof setTimeout>
 }
 
-/**
- * Coalesces rapid `text.delta` and `thought.delta` events per tab within `windowMs`.
- * Emits the first delta after an idle gap immediately (0 ms TTFT), batches subsequent deltas,
- * and flushes pending deltas before any non-delta event or different item delta.
- */
 export class DeltaCoalescer {
   private readonly tabs = new Map<string, TabSlot>()
 

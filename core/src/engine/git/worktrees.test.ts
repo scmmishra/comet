@@ -6,17 +6,14 @@ import { createWorktree, listWorktrees, mainCheckout, matchingFolder, removeWork
 
 useTempHome()
 
-// A removal never reaches the user's own folder. Later files' tests read the real one.
 const home = process.env.HOME
 beforeAll(() => void (process.env.HOME = tempFolder("user")))
 afterAll(() => void (process.env.HOME = home))
 
-/** For a repo with no hook to fail. */
 const noHook = (detail: string) => {
   throw new Error(detail)
 }
 
-/** A repo with a subfolder, and a worktree of it on the branch `side`. */
 function repoWithWorktree() {
   const repo = gitRepo({ "app/a.ts": "one\n" })
   const worktree = join(tempFolder("worktree"), "side")
@@ -31,7 +28,6 @@ test("finds the main checkout of a worktree and of a folder in it, and leaves ot
   expect(samePath(mainCheckout(join(worktree, "app")), join(repo.dir, "app"))).toBe(true)
   const plain = tempFolder("plain")
   expect(mainCheckout(plain)).toBe(plain)
-  // A `.git` file that names no Git folder leaves the folder as it is.
   const broken = tempFolder("broken")
   writeFileSync(join(broken, ".git"), "not a link\n")
   expect(mainCheckout(broken)).toBe(broken)
@@ -64,7 +60,6 @@ test("lists the repo's checkouts, the main one first, each at the project's fold
     [false, "side"],
   ])
   expect(samePath(listed[0]!.path, join(repo.dir, "app"))).toBe(true)
-  // The folder asked about keeps its spelling, though the temp folder goes through a link.
   expect(listed[1]!.path).toBe(join(worktree, "app"))
   expect(await listWorktrees(tempFolder("plain"))).toEqual([])
   const broken = tempFolder("broken")
@@ -111,7 +106,6 @@ test("makes no worktree outside a repo, from a folder that is not committed or f
   const repo = gitRepo({ "a.txt": "one\n" })
   repo.write("notes/todo.md", "later\n")
   await expect(createWorktree(join(repo.dir, "notes"), "Try it", noHook)).rejects.toThrow("would not have notes")
-  // Git makes nothing in the folder, so the folder goes and Git's own message reaches the user.
   const unborn = tempFolder("unborn")
   Bun.spawnSync(["git", "init", "-q", "-b", "main"], { cwd: unborn })
   await expect(createWorktree(unborn, "Try it", noHook)).rejects.toThrow(/^git worktree failed/)
@@ -130,7 +124,6 @@ test("says why it cannot make a worktree's folder", async () => {
   }
 })
 
-/** Gives a repo a post-checkout hook that runs `script`. */
 const postCheckout = (dir: string, script: string) => writeFileSync(join(dir, ".git", "hooks", "post-checkout"), `#!/bin/sh\n${script}\n`, { mode: 0o755 })
 
 test("uses a worktree whose post-checkout hook failed, and says what the hook said", async () => {
@@ -221,7 +214,6 @@ test("a removal deletes links, never what they lead to", async () => {
 test("counts what a removal loses in the whole checkout, and says when ignored files go too", async () => {
   const { repo, worktree } = repoWithWorktree()
   expect(await worktreeLosses(worktree)).toEqual({ uncommitted: 0, ignored: false, branch: "side", repos: [] })
-  // The tab may work in a subfolder, and a user may have set status to hide new files.
   repo.git("config", "status.showUntrackedFiles", "no")
   writeFileSync(join(worktree, "new.txt"), "new\n")
   mkdirSync(join(worktree, "folder"))
@@ -247,7 +239,6 @@ test("does not walk an ignored folder to count what a removal loses", async () =
   } finally {
     delete process.env.GIT_TRACE2_PERF
   }
-  // Git visited the root and app, and neither node_modules nor pkg.
   expect(readFileSync(log, "utf8")).toMatch(/directories-visited:2\b/)
 })
 
@@ -257,7 +248,6 @@ test("has no count of what a removal loses when Git cannot say", async () => {
   expect(await worktreeLosses(worktree)).toEqual({ ignored: false, branch: "side" })
 })
 
-/** Commits a change to the worktree's one file, and returns a way to run Git there. */
 function committer(dir: string) {
   const run = (...args: string[]) => Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: dir, env: { ...process.env, GIT_EDITOR: "true" } })
   const commit = (text: string) => {
@@ -276,7 +266,6 @@ test("on a detached HEAD, counts the commits that no branch, tag or remote branc
   commit("two\n")
   commit("three\n")
   expect(await losses()).toEqual({ uncommitted: 0, ignored: false, commits: 2, repos: [] })
-  // Another kind of ref, such as Comet's own checkpoints, keeps nothing the user can find.
   run("update-ref", "refs/other/kept", "HEAD")
   expect(await losses()).toMatchObject({ commits: 2 })
   run("tag", "kept", "HEAD~1")
@@ -297,7 +286,6 @@ test("counts the commits of a detached HEAD when Git cannot count files, and has
   expect(await worktreeLosses(worktree)).toEqual({ ignored: false })
 })
 
-/** Gives `main` a commit that conflicts with the worktree's, and returns the worktree's Git. */
 function diverged() {
   const { repo, worktree } = repoWithWorktree()
   repo.write("other.ts", "main\n")
@@ -311,7 +299,6 @@ test("counts the commits a rebase has made, and those a rebase of a detached HEA
   onBranch.commit("two\n")
   onBranch.commit("three\n")
   onBranch.run("rebase", "--exec", "false", "main")
-  // The branch still has both commits. Only the rebased one is nowhere else.
   expect(await worktreeLosses(onBranch.worktree)).toEqual({ uncommitted: 0, ignored: false, commits: 1, repos: [] })
   const detached = diverged()
   detached.run("switch", "-q", "--detach")
@@ -371,7 +358,6 @@ test("counts the edits a rebase set aside", async () => {
   writeFileSync(join(worktree, "app", "b.ts"), "edited\n")
   run("rebase", "--autostash", "--exec", "false", "main")
   expect(await worktreeLosses(worktree)).toMatchObject({ uncommitted: 1 })
-  // A file set aside and edited again is one file.
   writeFileSync(join(worktree, "app", "b.ts"), "edited again\n")
   expect(await worktreeLosses(worktree)).toMatchObject({ uncommitted: 1 })
 })
@@ -389,7 +375,6 @@ test("names the repos inside the worktree that go with it, and a submodule only 
   const library = gitRepo({ "lib.ts": "one\n" })
   run("-c", "protocol.file.allow=always", "submodule", "add", "-q", library.dir, "sub")
   run("commit", "-qm", "submodule")
-  // A submodule's Git folder is no worktree's.
   expect(mainCheckout(join(worktree, "sub"))).toBe(join(worktree, "sub"))
   expect(await worktreeLosses(worktree)).toEqual({ uncommitted: 0, ignored: false, branch: "side", repos: [] })
   writeFileSync(join(worktree, "app", ".gitignore"), "cache/\n")

@@ -10,9 +10,7 @@ const ALLOWED_ROOT_TEST = new Set(["main.test.ts", "server.test.ts", "cli.test.t
 const ALLOWED_TOP_DIRS = new Set(["platform", "drivers", "engine", "delegate", "visuals", "plugins", "desktop"])
 const ALLOWED_WIRE_PACKAGES = new Set(["@comet/protocol", "bun:test"])
 
-/** What only the desktop window has. The engine is keyed by thread and project, so a client with no tabs can use it. */
 const DESKTOP_NAMES = ["tabId", "TabInfo", "PaneWidths", "PluginLayout", "ThreadRows"]
-/** Claude Code's native types. Only its driver reads them. */
 const CLAUDE_SDK = "@anthropic-ai/claude-agent-sdk"
 
 const LEAF_PLATFORM = new Set(["errors", "text", "environment", "data-files", "shell", "handlers", "clients", "images"])
@@ -61,13 +59,11 @@ function isTestFile(file: string): boolean {
   return base.endsWith(".test.ts") || base.startsWith("test-")
 }
 
-/** Resolves a relative import to a path relative to `core/src` (without `.ts`). */
 function resolveSrcRel(fromFile: string, spec: string): string {
   const raw = resolve(dirname(fromFile), spec)
   return relative(CORE_SRC, raw).replaceAll(sep, "/").replace(/\.ts$/, "")
 }
 
-/** Resolves a relative import to a concrete `.ts` file inside `core/src` for cycle tracing. */
 function resolveSrcFile(fromFile: string, spec: string): string | undefined {
   const raw = resolve(dirname(fromFile), spec)
   const target = existsSync(`${raw}.ts`) ? `${raw}.ts` : existsSync(join(raw, "index.ts")) ? join(raw, "index.ts") : undefined

@@ -1,4 +1,3 @@
-//! A terminal's right-click menu.
 
 use super::key;
 use super::links::shown;
@@ -8,16 +7,13 @@ use alacritty_terminal::term::TermMode;
 use rune::{El, Mods, PointerEvent, PointerPress, Tx, el};
 use rune_kit::{Kit, MenuItem, context_menu};
 
-/// The menu that is open.
 pub struct Menu {
     pub id: String,
     point: PointerPress,
-    /// The link it was opened over.
     link: Option<Link>,
 }
 
 impl Comet {
-    /// A right press opens the menu. A program that tracks the mouse hears it instead, unless Shift is held.
     pub(super) fn open_terminal_menu(&mut self, id: &str, at: PointerEvent, mods: Mods) {
         let Some(mode) = self.terminals.screens.get(id).map(Screen::mode) else { return };
         if mods.shift || !mode.intersects(TermMode::MOUSE_MODE) {
@@ -25,14 +21,12 @@ impl Comet {
         }
     }
 
-    /// Closes the menu. Its terminal takes the keyboard.
     fn close_terminal_menu(&mut self, tx: &mut Tx) -> Option<Menu> {
         let menu = self.terminals.menu.take()?;
         tx.focus(key(&menu.id), false);
         Some(menu)
     }
 
-    /// Closes the menu and does what its item does.
     fn choose(&mut self, tx: &mut Tx, act: impl FnOnce(&mut Comet, Menu, &mut Tx)) {
         if let Some(menu) = self.close_terminal_menu(tx) {
             act(self, menu, tx);
@@ -45,7 +39,6 @@ impl Comet {
     }
 }
 
-/// What Copy Link copies.
 fn words(link: Link) -> String {
     match (link.named, link.target) {
         (Some(named), _) => named,
@@ -54,7 +47,6 @@ fn words(link: Link) -> String {
     }
 }
 
-/// The menu of terminal `id`, while it is open. The terminal holds what this returns, for the menu to belong to.
 pub fn menu(s: &Comet, id: &str, screen: &Screen, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
     let menu = s.terminals.menu.as_ref().filter(|menu| menu.id == id)?;
     let item = |label: &str, act: fn(&mut Comet, Menu, &mut Tx)| MenuItem::new(label).key(label).on_select_tx(move |s: &mut Comet, tx| s.choose(tx, act));
@@ -65,7 +57,6 @@ pub fn menu(s: &Comet, id: &str, screen: &Screen, k: &Kit, layer: &mut Vec<El>) 
                 s.open_terminal_link(&menu.id, &link, tx);
             }
         });
-        // The text does not say where a link of the program's own goes.
         list = list
             .item(match &link.named {
                 Some(target) => open.description(shown(target)),
@@ -91,7 +82,6 @@ pub fn menu(s: &Comet, id: &str, screen: &Screen, k: &Kit, layer: &mut Vec<El>) 
             screen.select_all();
         }
     }));
-    // A full-screen program draws its whole screen, and has no history.
     if !screen.mode().contains(TermMode::ALT_SCREEN) {
         list = list.separator().item(item("Clear", |s, menu, _| {
             if let Some(screen) = s.terminals.screens.get_mut(&menu.id) {
@@ -108,7 +98,6 @@ mod tests {
     use crate::shell::Comet;
     use rune::{Key, Mods, Runtime};
 
-    /// A window with a terminal that shows `output`, right-clicked on its first word.
     fn clicked(output: &str, mods: Mods) -> (Runtime<Comet>, String) {
         let mut rt = window();
         run(&mut rt, crate::shell::commands::new_terminal);

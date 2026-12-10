@@ -1,7 +1,3 @@
-//! The cards beside the thread, stacked in a rail: the subagents of the turn, the
-//! Space card, then plugin cards. The rail shows once the session is wide enough, and the thread's lane
-//! moves aside for it.
-
 use crate::format;
 use crate::icons;
 use crate::protocol::{Changes, ClientMessage, Space, Subagent, TabInfo, ThreadItem};
@@ -12,19 +8,13 @@ use rune_kit::{Badge, BadgeVariant, IconButton, IconButtonVariant, Kit, Placemen
 use rune_theme_opencode::icons as ic;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-/// The rail's width, `w-[264px]`, and its distance from the session's edge.
 pub const RAIL_WIDTH: f32 = 264.0;
 const RAIL_EDGE: f32 = 8.0;
-/// The cards' 264 points, their 8 from the edge, and a 16 point gap to the lane, Comet's `--rail-space`.
 const RAIL_SPACE: f32 = 288.0;
-/// From this session width, the rail shows beside the lane, Comet's `@container session (min-width: 904px)`.
 const RAIL_FROM: f32 = 904.0;
-/// The lane keeps this far from the session's sides, Comet's `--lane-edge`.
 const EDGE: f32 = 16.0;
-/// A subagent's detail, `w-[min(440px,…)]`.
 const DETAIL_WIDTH: f32 = 440.0;
 
-/// Where the thread's lane sits in the session: its left edge and its width.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lane {
     pub left: f32,
@@ -32,8 +22,6 @@ pub struct Lane {
 }
 
 impl Lane {
-    /// The lane for a session `width` wide, as `.comet-lane` places it: centred, unless the rail shows, when it
-    /// moves left as far as it must to keep clear of the cards.
     pub fn for_session(width: f32, column: f32) -> Lane {
         if width >= RAIL_FROM {
             let lane = column.min(width - RAIL_SPACE - EDGE);
@@ -49,14 +37,12 @@ impl Lane {
     }
 }
 
-/// The open subagent's detail, by id, and whether the header chip's cards are open.
 #[derive(Default)]
 pub struct Cards {
     open_subagent: Option<String>,
     chip_open: bool,
 }
 
-/// The rail of cards for a tab, pinned to the session's top right.
 pub fn rail(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
     let subagents = subagents_card(s, tab, k, layer);
     let space = s.projects.get(&tab.project).and_then(|p| p.space.as_ref()).map(|space| space_card(space, &tab.id, k));
@@ -74,12 +60,6 @@ pub fn rail(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
         .children(plugin_cards(s, tab, k))
 }
 
-/// A project's cards folded into a chip in the session header, for when the session is too narrow for the
-/// rail. A click on the chip opens the project's cards and the plugin cards, and a click outside them or Escape closes
-/// them. They do not open on hover: the pointer lost them crossing the gap between the chip and the cards.
-/// Like Comet's other popovers, the cards are a modal. Rune used to light a `.hover()` under the pointer even beneath
-/// an overlay, unless a modal made it inert. Rune 4bd96797 lights only the topmost element and its ancestors. Once that
-/// is checked in the installed app, the popovers need not be modals, unless one relies on the modal for focus or Escape.
 pub fn space_chip(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
     let space = s.projects.get(&tab.project).and_then(|p| p.space.as_ref());
     let words = |w: String, color| text(w).font(crate::theme::text(12.0)).color(color);
@@ -104,7 +84,6 @@ pub fn space_chip(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El 
             .key("space-chip-cards")
             .w(RAIL_WIDTH)
             .gap(8.0)
-            // Without the rail, the commands the agent runs in the background and their Stop buttons would show nowhere.
             .children(background_card(s, &tab.id, k))
             .children(space.map(|space| space_card(space, &tab.id, k)))
             .children(crate::commands_card::card(s, &tab.project, k, layer))
@@ -115,7 +94,6 @@ pub fn space_chip(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El 
     chip
 }
 
-/// The work not yet committed: its line counts, its file count when lines do not count, or None. Work Git could not count is never None.
 fn changes(space: &Space, k: &Kit) -> El {
     let faint = |words: String| text(words).font(crate::theme::text(12.0)).color(k.c.text_muted);
     match &space.changes {
@@ -124,7 +102,6 @@ fn changes(space: &Space, k: &Kit) -> El {
     }
 }
 
-/// The words for work with no line counts to show.
 fn changes_words(changes: Option<&Changes>) -> String {
     match changes {
         None => "Could not count".into(),
@@ -133,14 +110,12 @@ fn changes_words(changes: Option<&Changes>) -> String {
     }
 }
 
-/// Plugin cards, after the project's own. A card that draws nothing is left out.
 fn plugin_cards(s: &Comet, tab: &TabInfo, k: &Kit) -> Vec<El> {
     let Some(layout) = s.plugins.layouts.get(&tab.id) else { return Vec::new() };
     layout
         .cards
         .iter()
         .filter(|view| !s.plugins.is_empty(view))
-        // The title sits as the Subagents card's heading does, and the card's rows line up with its rows.
         .map(|view| {
             card(k, 6.0)
                 .key(format!("card-{}", view.id))
@@ -150,13 +125,11 @@ fn plugin_cards(s: &Comet, tab: &TabInfo, k: &Kit) -> Vec<El> {
         .collect()
 }
 
-/// A card in the rail, `rounded-3xl border border-outline bg-card`, with `padding` inside its border.
 fn card(k: &Kit, padding: f32) -> El {
     // Rune draws a border inside the box without taking room, where CSS sets the content in by its width, so the padding adds it.
     col().w_full().radius(12.0).fill(k.c.layer_01).border(1.0, k.c.border_muted).padding(padding + 1.0)
 }
 
-/// One line of a card: an icon, the words, and quieter words at the end.
 fn line(k: &Kit, mark: &'static rune::Icon, words: String, detail: Option<El>) -> El {
     row()
         .w_full()
@@ -170,8 +143,6 @@ fn line(k: &Kit, mark: &'static rune::Icon, words: String, detail: Option<El>) -
         .children(detail)
 }
 
-/// The Space card: where the session runs and what has changed there. GitHub's pull request and checks sit
-/// below a line, when the branch has one.
 fn space_card(space: &Space, tab: &str, k: &Kit) -> El {
     let faint = |words: String| text(words).font(crate::theme::text(13.0)).color(k.c.text_faint);
     let upstream = space.upstream.as_ref().and_then(|u| {
@@ -179,10 +150,8 @@ fn space_card(space: &Space, tab: &str, k: &Kit) -> El {
         (!parts.is_empty()).then(|| faint(parts.join(" ")))
     });
     let changes = changes(space, k);
-    // A worktree names itself and where it came from, in place of the folder.
     let place = crate::worktrees::space_line(space, tab, k).unwrap_or_else(|| line(k, &ic::FOLDER, format::short_path(&space.root), None));
     let tab = tab.to_owned();
-    // The card counts uncommitted work, so it opens Review on the same changes.
     let changes_line = line(k, &ic::REVIEW, "Changes".into(), Some(changes)).hover(k.c.bg_base).role("button").on_press(move |s: &mut Comet| s.open_review(&tab, "git"));
     let local = col().w_full().padding(6.0).child(place).child(line(k, &ic::BRANCH, space.branch.clone(), upstream)).child(changes_line);
     let pr = space.pr.as_ref().map(|pr| {
@@ -213,7 +182,6 @@ fn space_card(space: &Space, tab: &str, k: &Kit) -> El {
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(2.0)
-                    // `leading-snug`, and the number in the card's 13 point text, set in mono.
                     .child(text(pr.title.clone()).font(crate::theme::text(13.0).lh(17.875)).color(k.c.text_base).wrap())
                     .child(row().w_full().items_center().child(text(format!("#{}", pr.number)).font(crate::theme::mono(13.0)).color(k.c.text_faint).grow(1.0)).child(badge)),
             );
@@ -247,16 +215,12 @@ fn elapsed(subagent: &Subagent, now: f64) -> String {
     format::duration((subagent.ended_at.unwrap_or(now) - subagent.started_at).max(0.0))
 }
 
-/// The mark of the agent that runs the subagent, with a dot for how it stands. An agent's own subagent runs on `thread_agent`.
 fn status_mark(subagent: &Subagent, thread_agent: &str, k: &Kit) -> El {
     el().size(16.0, 16.0)
         .child(crate::agents::mark(subagent.agent.as_deref().unwrap_or(thread_agent), 16.0, k))
-        // A 7 point dot, `-bottom-0.5 -right-0.5`, with `ring-2` in the card's colour drawn outside it.
         .child(row().absolute(9.0, 9.0).size(11.0, 11.0).radius(5.5).center().fill(k.c.layer_01).child(el().size(7.0, 7.0).radius(3.5).fill((status(subagent).1)(k))))
 }
 
-/// The subagents the agent started, at the top of the stack. The card shows while the thread holds any, so a
-/// stopped one stays until the user starts the next turn. A subagent opens beside the card with what it has done so far.
 fn subagents_card(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
     let thread = s.threads.get(&tab.id)?;
     let mut list: Vec<&Subagent> = thread.subagents.iter().collect();
@@ -296,9 +260,6 @@ fn subagents_card(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Opt
     Some(card(k, 6.0).key("subagents-card").role("region").label("Subagents").child(text(heading).font(crate::theme::text(12.0)).color(k.c.text_faint).px(8.0).pb(4.0).pt(6.0)).children(rows.collect::<Vec<_>>()))
 }
 
-/// The commands the agent left running in the background, after T3 Code: what each runs, for how long, and a
-/// Stop for each. Once the turn has ended, the agent picks up again when one finishes, and the card says so.
-/// Subagents have their own card, so they stay out of this one.
 fn background_card(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
     let thread = s.threads.get(tab)?;
     if thread.background.is_empty() {
@@ -339,9 +300,7 @@ fn background_card(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
     )
 }
 
-/// What a subagent was asked, how it stands, and its steps so far.
 fn subagent_detail(s: &Comet, subagent: &Subagent, thread_agent: &str, now: f64, k: &Kit) -> El {
-    // Work handed to another agent names that agent and its model, since neither is the thread's.
     let runs_on = subagent.agent.as_deref().map(|agent| [Some(s.agent_name(agent).to_owned()), subagent.model.clone()].into_iter().flatten().collect::<Vec<_>>().join(" "));
     let facts: Vec<String> = [runs_on, subagent.kind.clone(), Some(status(subagent).0.to_owned()), Some(elapsed(subagent, now)), (subagent.tool_uses > 0).then(|| format::plural(subagent.tool_uses as usize, "tool use"))].into_iter().flatten().collect();
     let header = col()
@@ -433,9 +392,7 @@ mod tests {
     fn the_lane_centres_and_moves_aside_for_the_rail() {
         assert_eq!(Lane::for_session(800.0, 720.0), Lane { left: 40.0, width: 720.0 });
         assert_eq!(Lane::for_session(600.0, 720.0), Lane { left: 16.0, width: 568.0 });
-        // At 1000, the cards take 288 and the lane keeps 16 from the left.
         assert_eq!(Lane::for_session(1000.0, 720.0), Lane { left: 16.0, width: 696.0 });
-        // At 1600 it stays centred, clear of the cards.
         assert_eq!(Lane::for_session(1600.0, 720.0), Lane { left: 440.0, width: 720.0 });
     }
 

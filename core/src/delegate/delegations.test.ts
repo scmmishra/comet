@@ -20,7 +20,6 @@ function openStore() {
 
 const MODES: PermissionMode[] = ["default", "acceptEdits", "auto", "bypassPermissions"]
 
-/** A fake agent that reports itself as `reading` says, on top of one model that takes every mode and two effort levels. */
 function agentThat(id: AgentId, reading: Partial<AgentInfo> = {}, driverProps: Partial<Driver> = {}) {
   const fake = fakeAgent(id)
   const make = (host: DriverHost) => ({
@@ -31,7 +30,6 @@ function agentThat(id: AgentId, reading: Partial<AgentInfo> = {}, driverProps: P
   return { ...fake, make }
 }
 
-/** Delegations for one session, whose thread runs Claude in `mode`, with Codex and Claude to hand work to. */
 async function delegations(mode: PermissionMode = "acceptEdits", codexReading: Partial<AgentInfo> = {}) {
   const codex = agentThat("codex", codexReading)
   const claude = agentThat("claude")
@@ -129,7 +127,6 @@ test("a task that answered before a hook stopped its turn passes on the hook's r
   const { codex, call, last } = await delegations()
   const answer = call({ agent: "codex", task: "Fix the bug." })
   const [session] = codex.sessions
-  // An earlier turn's stop reason, before the last answer, is stale. So is a notice that stopped nothing.
   session!.emit({ kind: "item", item: { type: "notice", id: "hook-stop:t0", text: "Old reason.", warning: true, stopsTurn: true } })
   session!.emit({ kind: "item", item: { type: "text", id: "x1", text: "Fixed the bug.", done: true } })
   session!.emit({ kind: "item", item: { type: "notice", id: "mcp-failed:1", text: "MCP server github did not start.", warning: true } })
@@ -143,7 +140,6 @@ test("a task handed to Claude passes on the reason of a hook that stopped its tu
   const { claude, call } = await delegations()
   const answer = call({ agent: "claude", task: "Fix the bug." })
   const [session] = claude.sessions
-  // Claude Code reports the reply, then the hook's notice, then the turn's result.
   session!.emit({ kind: "item", item: { type: "text", id: "a1", text: "Fixed the bug.", done: true } })
   session!.emit({ kind: "item", item: { type: "notice", id: "n1", text: "Stop says: run the tests first", warning: true, stopsTurn: true } })
   session!.finish()
@@ -264,7 +260,6 @@ test("a closed session ends its tasks", async () => {
 
 const subagentOf = (status: Subagent["status"]): ThreadEvent => ({ kind: "subagent", subagent: { id: "a1", description: "Explore", status, background: true, startedAt: 0, toolUses: 0, items: [] } })
 
-/** Whether a promise has settled yet. */
 const settled = async (promise: Promise<unknown>) => Promise.race([promise.then(() => true), Bun.sleep(0).then(() => false)])
 
 test("a task waits for its background subagent, and answers with the turn Claude Code starts once it ends", async () => {
@@ -277,7 +272,6 @@ test("a task waits for its background subagent, and answers with the turn Claude
   expect(await settled(answer)).toBe(false)
   expect(last().status).toBe("running")
 
-  // The subagent ends before Claude Code starts its own turn (armed via owedTurn). The task waits for that turn.
   const settleOwed = session.oweTurn()
   session.emit(subagentOf("completed"))
   expect(await settled(answer)).toBe(false)
@@ -335,7 +329,6 @@ test("a task whose subagent runs ends at once when it fails, even between turns"
   codex.sessions[0]!.emit({ kind: "status", busy: false })
   expect(await inTurn).toEqual({ text: "The task failed: Claude Code exited before it finished the turn.", isError: true })
 
-  // Claude Code's process exits while no turn runs, so no turn ends. The error ends the task.
   const between = call({ agent: "codex", task: "Explore it." })
   const session = codex.sessions[1]!
   session.emit(subagentOf("running"))
@@ -365,7 +358,6 @@ test("the asking agent giving up on a task that waits for its subagent stops it,
   abort.abort()
   expect(await answer).toEqual({ text: "The task was stopped before it finished.\n\nIts last report before it was stopped:\n\nThe sub-agent is still running.", isError: true })
   expect(last().status).toBe("stopped")
-  // No turn runs, so there is none to interrupt. Closing the session ends the subagent.
   expect(codex.calls.slice(-1)).toEqual(["close"])
 })
 
@@ -373,7 +365,7 @@ test("escapes mid-prompt slash commands only for drivers that execute them", asy
   const { codex, call, last } = await delegations()
   const task = "/review the diff, then explain what /clear does.\nKeep /usr/bin and a/b as they are. /compact"
   void call({ agent: "codex", task })
-  // Codex only runs a leading slash command, so mid-prompt commands stay literal without a word joiner.
+  // Codex runs only a leading slash command, so mid-prompt commands stay literal without a word joiner.
   expect(codex.calls).toEqual([`send ${task}`])
   expect(last().prompt).toBe(task)
 

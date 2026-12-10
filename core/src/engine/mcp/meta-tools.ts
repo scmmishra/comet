@@ -72,7 +72,6 @@ export const MCP_READ_RESOURCE: CometTool = {
   label: (summary, done) => `${done ? "Read" : "Reading"} MCP resource${summary ? ` ${summary}` : ""}`,
 }
 
-/** Progressive-disclosure MCP tools served through Comet's single `/mcp` endpoint. */
 export function mcpGatewayTools(gateway: McpGateway, dir: string): ToolGroup {
   const enabled = gateway.enabledNames(dir)
   const instructions = [

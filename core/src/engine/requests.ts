@@ -4,16 +4,11 @@ import type { Emit } from "./driver"
 export type RequestItem = Extract<ThreadItem, { type: "permission" | "question" }>
 export type QuestionAnswers = Readonly<Record<string, string>> | undefined
 
-/** A request waiting for the user: the item that shows it, and what gives the driver its reply. */
 export interface OpenRequest<Reply> {
   readonly item: RequestItem
   readonly resolve: (reply: Reply) => void
 }
 
-/**
- * Shared Engine broker for open permission and question requests by request id.
- * Tracks items in flight, enforces idempotent single settlement, type-guards answers, and clears open requests on stop/close.
- */
 export class RequestBroker<Reply, R extends OpenRequest<Reply> = OpenRequest<Reply>> {
   private readonly open = new Map<string, R>()
 
@@ -24,7 +19,6 @@ export class RequestBroker<Reply, R extends OpenRequest<Reply> = OpenRequest<Rep
     this.emit({ kind: "item", item: request.item })
   }
 
-  /** Whether any request waits for the user. */
   get waiting(): boolean {
     return this.open.size > 0
   }
@@ -41,7 +35,6 @@ export class RequestBroker<Reply, R extends OpenRequest<Reply> = OpenRequest<Rep
     return [...this.open.values()].find(matches)
   }
 
-  /** Opens a request, awaits its settlement promise, and returns the resolved reply. */
   hold<CustomReply = Reply>(build: (resolve: (reply: CustomReply) => void) => Omit<R, "resolve">): Promise<CustomReply> {
     return new Promise<CustomReply>((resolve) => {
       const request = { ...build(resolve), resolve: resolve as unknown as (reply: Reply) => void } as R
@@ -49,7 +42,6 @@ export class RequestBroker<Reply, R extends OpenRequest<Reply> = OpenRequest<Rep
     })
   }
 
-  /** Gives the driver its reply and marks the request's item answered. Stale or duplicate settles are ignored. */
   settle(request: R, reply: Reply): boolean {
     if (this.open.get(request.item.requestId) !== request) return false
     this.open.delete(request.item.requestId)
@@ -58,7 +50,6 @@ export class RequestBroker<Reply, R extends OpenRequest<Reply> = OpenRequest<Rep
     return true
   }
 
-  /** Answers an open permission request if its id and type match. */
   answerPermission(
     requestId: string,
     answer: PermissionAnswer,
@@ -74,7 +65,6 @@ export class RequestBroker<Reply, R extends OpenRequest<Reply> = OpenRequest<Rep
     return true
   }
 
-  /** Answers an open question request if its id and type match. */
   answerQuestion(
     requestId: string,
     answers: QuestionAnswers,
@@ -90,7 +80,6 @@ export class RequestBroker<Reply, R extends OpenRequest<Reply> = OpenRequest<Rep
     return true
   }
 
-  /** Settles every open request, such as when a turn stops or closes. */
   settleAll(reply: (request: R) => Reply) {
     for (const request of [...this.open.values()]) this.settle(request, reply(request))
   }

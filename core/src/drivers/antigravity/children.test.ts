@@ -12,14 +12,12 @@ const ROOT = "0b1f8d3e-1111-4a5b-8c7d-000000000001"
 let children = 0
 const nextChild = () => `0b1f8d3e-2222-4a5b-8c7d-${String(++children).padStart(12, "0")}`
 
-/** Writes one of agy's records, under a session's `.system_generated` folder. */
 function write(session: string, path: string, body: unknown) {
   const file = join(brainFolder(session), ".system_generated", path)
   mkdirSync(dirname(file), { recursive: true })
   writeFileSync(file, typeof body === "string" ? body : JSON.stringify(body))
 }
 
-/** A child as agy 1.5 records it in the parent's `subagents` folder, with the parent's launch in its own inbox. */
 function child(state = "SUBAGENT_STATE_ALIVE", root = ROOT) {
   const id = nextChild()
   write(root, `subagents/${id}.json`, { conversationId: id, subagentDescriptor: { typeName: "research", role: "Researcher" }, state })
@@ -32,9 +30,7 @@ const call = (title: string, extra: Partial<ToolCall> = {}): ToolCall => ({ tool
 test("knows the calls that start agy's own subagents, as T3 Code names them", () => {
   for (const title of ["Run invoke_subagent", "Running invoke_subagent", "Run invoke_subagent?", "Running start_subagent", "Run start_subagent?"]) expect(startsChildren(call(title))).toBe(true)
   expect(startsChildren(call("Run invoke_subagent", { kind: "execute" }))).toBe(false)
-  // An MCP server's tool of the same name is not agy's.
   expect(startsChildren(call("Run invoke_subagent", { _meta: { is_mcp_tool_call: true } }))).toBe(false)
-  // A swarm call starts workers only when it adds them.
   const swarm = (action: string, meta = true) => call("Run swarm", meta ? { _meta: { antigravity: { swarm: { tool: "swarm", action } } } } : { rawInput: { action } })
   expect(startsChildren(swarm("add"))).toBe(true)
   expect(startsChildren(swarm("Add", false))).toBe(true)
@@ -44,11 +40,9 @@ test("knows the calls that start agy's own subagents, as T3 Code names them", ()
 })
 
 test("names a call that starts a subagent by the role or the task agy gave it", () => {
-  // agy 1.5.24 names the arguments `Prompt`, `Role` and `TypeName`.
   const prompt = "Inspect the repository at `/repo` to see how it signs in.\n\nFind and report the files."
   expect(childCallTitle(call("Run invoke_subagent", { rawInput: { Prompt: prompt, Role: "Auth Researcher", TypeName: "research" } }))).toBe("Started a subagent: Auth Researcher")
   expect(childCallTitle(call("Running start_subagent", { rawInput: { Prompt: prompt } }))).toBe("Started a subagent: Inspect the repository at `/repo` to see how it signs in.")
-  // agy's transcript keeps each argument as JSON text.
   expect(childCallTitle(call("Run invoke_subagent", { rawInput: { Role: '"Auth Researcher"' } }))).toBe("Started a subagent: Auth Researcher")
   expect(childCallTitle(call("Run invoke_subagent?"))).toBe("Started a subagent")
   expect(childCallTitle(call("Run invoke_subagent", { _meta: { is_mcp_tool_call: true } }))).toBeUndefined()
@@ -65,9 +59,7 @@ test("names a swarm call by what it does, as T3 Code does", () => {
   expect(childCallTitle(swarm({ action: "model", name: "a", model: "flash" }))).toBe("Switch @a model to flash")
   expect(childCallTitle(swarm({ action: "channel", op: "create", channel: "#ops" }))).toBe("Swarm channel create #ops")
   expect(childCallTitle(swarm({ action: "dance" }))).toBe("Run swarm")
-  // A release that did not mark the call in `_meta` is known by its title.
   expect(childCallTitle(swarm({ action: "add", n: 3 }, "Running swarm", false))).toBe("Add 3 swarm workers")
-  // A title agy already wrote for a marked call stays.
   expect(childCallTitle(swarm({ action: "add", n: 3 }, "Add workers"))).toBeUndefined()
 })
 
@@ -78,17 +70,14 @@ test("a child works until its report, or the runtime's notice that it went idle,
   write(ROOT, "messages/report.json", { id: "report", sender: reporting, timestamp: "2026-12-01T10:05:00Z", priority: "MESSAGE_PRIORITY_HIGH", content: "42 lines" })
   expect(childrenAtWork(ROOT)).toBe(false)
 
-  // agy 1.5.19 reports a child that ended its turn without a message as a `system` notice that names it.
   const idle = child()
   expect(childrenAtWork(ROOT)).toBe(true)
   write(ROOT, "messages/idle.json", { id: "idle", sender: "system", content: `Subagent ${idle} has gone idle.`, sourceMetadata: { conversationId: idle } })
   expect(childrenAtWork(ROOT)).toBe(false)
 
-  // A kill only rewrites the child's record, and nothing reaches the parent.
   child("SUBAGENT_STATE_KILLED")
   expect(childrenAtWork(ROOT)).toBe(false)
 
-  // A child the parent wrote to after its report works again.
   write(reporting, "messages/follow-up.json", { sender: ROOT, timestamp: "2026-12-01T10:06:00Z", content: "Now count words" })
   expect(childrenAtWork(ROOT)).toBe(true)
 })
@@ -110,7 +99,6 @@ test("the runtime's notice that it stopped every subagent ends each child starte
     })
   notice("n1", "user force cancellation", "2026-12-01T11:00:00Z")
   expect(childrenAtWork(root)).toBe(false)
-  // A child started after the notice works, and so does one the parent revives with a message.
   const later = child(undefined, root)
   write(later, "messages/launch.json", { sender: root, timestamp: "2026-12-01T12:00:00Z", content: "Count words" })
   expect(childrenAtWork(root)).toBe(true)
@@ -118,7 +106,6 @@ test("the runtime's notice that it stopped every subagent ends each child starte
   expect(childrenAtWork(root)).toBe(false)
   write(stopped, "messages/revive.json", { sender: root, timestamp: "2026-12-01T14:00:00Z", content: "Go on" })
   expect(childrenAtWork(root)).toBe(true)
-  // Any other runtime notice says nothing about the children.
   const other = "0b1f8d3e-8888-4a5b-8c7d-000000000001"
   child(undefined, other)
   write(other, "messages/n.json", { sender: "system", priority: "MESSAGE_PRIORITY_LOW", timestamp: "2026-12-01T11:00:00Z", content: "[Notice] Something else happened." })
@@ -240,10 +227,8 @@ test("incrementally parses child transcript JSONL without reading incomplete lin
   ])
   const prevOffset = state.offset
   expect(prevOffset).toBe(Buffer.byteLength(`${line1}\n`, "utf8"))
-  // Re-reading without new newline returns nothing and keeps offset.
   expect(readChildTranscript(childId, state).items).toEqual([])
   expect(state.offset).toBe(prevOffset)
-  // Missing or invalid child ids return empty safely.
   expect(readChildTranscript("../escape", { offset: 0, seq: 0 }).items).toEqual([])
   expect(readChildTranscript("missing-child", { offset: 0, seq: 0 }).items).toEqual([])
 })

@@ -1,7 +1,3 @@
-//! The message box under the thread, after T3 Code: a tall
-//! text area in a card, then a row with the send button. While the agent works, the button stops the turn,
-//! or sends a follow-up once there is one to send.
-
 use crate::answers::Answers;
 use crate::file_search::FileSearch;
 use crate::images::Attached;
@@ -20,37 +16,23 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Instant;
 
-/// The card's corners, `rounded-3xl`.
 const CARD_RADIUS: f32 = 12.0;
-/// The text area grows from two lines to this many, then scrolls.
 const MAX_LINES: usize = 12;
-/// A second Escape within this long stops the agent.
 const STOP_AGAIN: std::time::Duration = std::time::Duration::from_millis(1500);
-/// A click on Stop within this many seconds of a click on Send is ignored. Stop takes Send's place once a send
-/// leaves the field empty, so the second click of a double click would stop the turn it sent.
 const STOP_AFTER_SEND: f64 = 0.4;
 const PLACEHOLDER: &str = "Ask anything, @ to add files, / for commands";
 const ANSWER_PLACEHOLDER: &str = "Type your own answer, or leave this blank to use the selected option";
-/// Options past this many get no number.
 const NUMBERED_OPTIONS: usize = 9;
-/// The queue shows this many messages until the user asks for all of them.
 const QUEUE_SHOWN: usize = 3;
-/// A question scrolls past this height, Comet's `max-h-[40vh]` on a typical window.
 const QUESTION_MAX: f32 = 320.0;
-/// An attached image's thumbnail, `size-14`.
 const THUMB: f32 = 56.0;
-/// The file and command list scrolls past this height, `max-h-[280px]`.
 const LIST_MAX: f32 = 280.0;
-/// Typing writes the drafts to disk after this pause, not on every key.
 const SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
 const DRAFTS_FILE: &str = "drafts.json";
-/// How many closed tabs keep their draft across a restart, as many as ⌘⇧T can bring back (`CLOSED_TABS` in the core).
 const CLOSED_DRAFTS: usize = 10;
 
-/// Comet's own commands, after T3 Code's. They act at once, rather than going to the agent.
 const COMET_COMMANDS: [(&str, &str); 2] = [("model", "Switch the model for this tab"), ("clear", "Start a fresh session; the thread starts empty")];
 
-/// One row of the file and command list.
 #[derive(Clone, Debug, PartialEq)]
 enum Suggestion {
     File(String),
@@ -58,7 +40,6 @@ enum Suggestion {
     Skill(Skill),
 }
 
-/// What a message sent while the agent works does, and the other choice, which ⌘ picks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum FollowUp {
     Steer,
@@ -99,55 +80,35 @@ impl FollowUp {
     }
 }
 
-/// Each tab's unsent message, what the user gave the agent's open questions, and when Escape was last pressed and
-/// Send last clicked.
 #[derive(Default)]
 pub struct Drafts {
     file: Option<std::path::PathBuf>,
     by_tab: HashMap<String, TextEdit>,
-    /// Tabs whose draft was saved or that closed, the one that closed last at the end.
     kept: Vec<String>,
     escaped_at: Option<Instant>,
-    /// On the window's clock, which a headless run steps.
     send_clicked_at: Option<f64>,
-    /// By request id. They last while the app runs.
     questions: HashMap<String, QuestionDraft>,
     pub answers: Answers,
-    /// Question sets the user folded away, by request id.
     folded: HashSet<String>,
-    /// Tabs whose queue shows every message.
     all_queued: HashSet<String>,
-    /// When a draft last changed, until it is saved.
     edited_at: Option<Instant>,
-    /// The highlighted row of the file and command list, and the trigger it was chosen in, by tab, start
-    /// and query. Under another trigger the top row is highlighted, so typing more starts from the top.
     active: usize,
     listed: Option<(String, usize, String)>,
-    /// The trigger the user closed with Escape, by tab, kind and where it starts. The list stays shut until the caret leaves it.
     dismissed: Option<(String, TriggerKind, usize)>,
     files: FileSearch,
-    /// The trigger Enter or Tab was pressed in before the core answered it, as `listed` records one. The pick waits for the answer.
     pick_waiting: Option<(String, usize, String)>,
-    /// Whether the list waited for an answer when it was last drawn.
     waited: bool,
-    /// The project whose commands the list shows now. They were asked for as it opened.
     commands_of: Option<String>,
-    /// Each tab's attached images. They stay in memory only, since one can run to megabytes.
     images: HashMap<String, Vec<Attached>>,
-    /// Each tab's terminal output that goes before its next message.
     pub terminal_outputs: crate::context_chips::TerminalOutputs,
-    /// The prompt ↑ or ↓ last put in a composer from its tab's history.
     pub recalled: Option<crate::prompt_history::Recalled>,
 }
 
 impl Drafts {
-    /// The drafts saved by an earlier run, and their file, which the drafts are saved to from here on. Drafts made
-    /// otherwise, as in a headless run or a test, are never saved.
     pub fn load() -> Drafts {
         Drafts::load_from(crate::instance::home().join(DRAFTS_FILE))
     }
 
-    /// A missing or broken file gives no drafts. Comet 0.3 and earlier wrote an object, with no order.
     fn load_from(file: std::path::PathBuf) -> Drafts {
         let text = std::fs::read_to_string(&file).unwrap_or_default();
         let saved: Vec<(String, String)> =
@@ -156,12 +117,10 @@ impl Drafts {
         Drafts { by_tab: saved.into_iter().map(|(tab, text)| (tab, TextEdit::new(text))).collect(), kept, file: Some(file), ..Drafts::default() }
     }
 
-    /// Marks the active composer file search failed when `req_id` matches.
     pub fn fail_file_search(&mut self, req_id: &str) -> bool {
         self.files.fail(req_id)
     }
 
-    /// Writes the drafts of open tabs and of those that closed last. Drafts are a convenience: if the disk refuses them, they last until the app quits.
     fn save(&self, open: &[String]) {
         let Some(path) = &self.file else { return };
         let written = |tab: &&String| !self.text(tab).is_empty();
@@ -171,20 +130,17 @@ impl Drafts {
         crate::instance::write(path, &drafts);
     }
 
-    /// A tab closed. Its draft stays, for when the tab reopens.
     pub fn tab_closed(&mut self, tab: &str) {
         self.kept.retain(|kept| kept != tab);
         self.kept.push(tab.to_owned());
         self.edited_at = Some(Instant::now());
     }
 
-    /// The tab's message, to change it. Its change is saved after a pause.
     pub fn edit(&mut self, tab: &str) -> &mut TextEdit {
         self.edited_at = Some(Instant::now());
         self.by_tab.entry(tab.to_owned()).or_insert_with(|| TextEdit::new(""))
     }
 
-    /// The tab's message, once it has one.
     pub fn message(&self, tab: &str) -> Option<&TextEdit> {
         self.by_tab.get(tab)
     }
@@ -193,20 +149,17 @@ impl Drafts {
         self.message(tab).map_or("", |e| e.text.as_str())
     }
 
-    /// Puts a message in a tab's composer, before what the user typed there, such as one that could not go out.
     pub fn put_before(&mut self, tab: &str, words: &str, images: &[ImageAttachment]) {
         self.images.entry(tab.to_owned()).or_default().splice(0..0, images.iter().cloned().map(Attached::from));
         self.join(tab, words, |edit| {
             let (anchor, focus, typed) = (edit.anchor, edit.focus, edit.text.len());
             edit.set_caret(0);
             edit.insert(&format!("{words}\n\n"));
-            // The caret stays where the user types.
             let added = edit.text.len() - typed;
             edit.set_selection(anchor + added, focus + added);
         });
     }
 
-    /// Puts a message in a tab's composer to change and send again, after what the user typed there.
     pub fn put_after(&mut self, tab: &str, words: &str, images: &[ImageAttachment]) {
         self.images.entry(tab.to_owned()).or_default().extend(images.iter().cloned().map(Attached::from));
         self.join(tab, words, |edit| {
@@ -215,14 +168,12 @@ impl Drafts {
         });
     }
 
-    /// Forgets what the user did in the file and command list, as the field shows another text.
     pub fn forget_list(&mut self) {
         self.listed = None;
         self.dismissed = None;
         self.pick_waiting = None;
     }
 
-    /// Keeps what is typed for the question that shows, as another comes.
     fn keep_typed(&mut self, request: &str, questions: &[Question]) {
         let draft = self.questions.entry(request.to_owned()).or_default();
         if let Some(q) = questions.get(draft.index).filter(|_| self.answers.in_field(request)) {
@@ -230,8 +181,6 @@ impl Drafts {
         }
     }
 
-    /// Shows what was typed before for the question that came. While the field holds it, the field alone says what
-    /// is typed for it.
     fn show_typed(&mut self, request: &str, questions: &[Question]) {
         let draft = self.questions.entry(request.to_owned()).or_default();
         let Some(q) = questions.get(draft.index) else { return };
@@ -242,8 +191,6 @@ impl Drafts {
         self.forget_list();
     }
 
-    /// Adds words to a tab's message, in a step the user can undo: as `beside` adds them to what is typed there, or
-    /// alone when nothing is.
     fn join(&mut self, tab: &str, words: &str, beside: impl FnOnce(&mut TextEdit)) {
         if words.trim().is_empty() {
             return;
@@ -260,7 +207,6 @@ impl Drafts {
         self.images.get(tab).map_or(&[], Vec::as_slice)
     }
 
-    /// Whether the tab's message has text, images or terminal output to send.
     pub fn has_content(&self, tab: &str) -> bool {
         !self.text(tab).trim().is_empty() || !self.attached(tab).is_empty() || !self.terminal_outputs.of(tab).is_empty()
     }
@@ -276,13 +222,10 @@ impl Comet {
         self.threads.get(tab).is_some_and(|t| t.busy)
     }
 
-    /// The open questions of `tab`, with their request id, owned so the caller may change the window.
     fn question(&self, tab: &str) -> Option<(String, Vec<Question>)> {
         self.threads.get(tab)?.pending_question().map(|(id, qs)| (id.to_owned(), qs.to_vec()))
     }
 
-    /// Moves past the current question, with the answer typed in the field when there is any. After the
-    /// last question, the answers go to the agent.
     fn advance_question(&mut self, tab: &str, request: &str, questions: &[Question]) {
         self.drafts.keep_typed(request, questions);
         match questions::advance(questions, self.drafts.questions.entry(request.to_owned()).or_default()) {
@@ -295,14 +238,12 @@ impl Comet {
         }
     }
 
-    /// Goes back to the question before, as it was left.
     fn back_question(&mut self, request: &str, questions: &[Question]) {
         self.drafts.keep_typed(request, questions);
         questions::back(self.drafts.questions.entry(request.to_owned()).or_default());
         self.drafts.show_typed(request, questions);
     }
 
-    /// Picks an option, in place of what is typed as the answer. A single-choice question moves on at once.
     fn pick(&mut self, tab: &str, request: &str, label: &str) {
         let Some((_, questions)) = self.question(tab) else { return };
         let draft = self.drafts.questions.entry(request.to_owned()).or_default();
@@ -314,20 +255,15 @@ impl Comet {
         }
     }
 
-    /// Sends the active tab's message. While the agent works, it steers or queues, and ⌘ picks the other.
-    /// A tab with no name takes it from the message. While the field holds an answer, it answers the question.
     fn submit(&mut self, alternate: bool) {
         let Some(tab) = self.workspace.active.clone() else { return };
         if let Some((request, questions)) = self.question(&tab).filter(|(request, _)| self.drafts.answers.in_field(request)) {
             return self.advance_question(&tab, &request, &questions);
         }
-        // A message sent now would start the thread in the folder the tab is about to leave. It stays in the composer.
         if self.worktrees.making(&tab) {
             return;
         }
         let text = self.drafts.text(&tab).trim().to_owned();
-        // A draft can grow past the limit without an image added to it, as when a queued message joins it. It stays
-        // until the user takes an image off.
         if let Err(reason) = crate::attachments::check_total(self.drafts.attached(&tab).iter().map(|a| &a.image)) {
             return self.toasts.show(reason, true);
         }
@@ -345,7 +281,6 @@ impl Comet {
         self.drafts.edit(&tab).clear();
     }
 
-    /// Sends what was typed for a tab, as Enter does. A tab with no name takes it from the message.
     pub fn send_typed(&mut self, tab: &str, text: String, images: Vec<ImageAttachment>, alternate: bool) {
         if !text.is_empty() && self.workspace.tab(tab).is_some_and(crate::workspace::is_untitled) {
             self.edit(|w| w.name_tab(tab, &text));
@@ -353,11 +288,8 @@ impl Comet {
         self.send_message(tab, text, images, alternate);
     }
 
-    /// Sends a message in a tab's thread, as the composer does and as a press of a visual's action does.
-    /// While the agent works, it steers or queues, and `alternate` picks the other.
     pub fn send_message(&mut self, tab: &str, text: String, images: Vec<ImageAttachment>, alternate: bool) {
         let follow_up = self.busy(tab).then(|| self.follow_up(alternate).name().to_owned());
-        // A message sent while the agent works joins its turn or waits, so its subagents stay.
         if follow_up.is_none() {
             self.threads.new_turn(tab);
         }
@@ -365,8 +297,6 @@ impl Comet {
         self.tell(ClientMessage::SessionSend { tab_id: tab.to_owned(), text, images, follow_up, new_worktree });
     }
 
-    /// Adds files to what the active tab's field holds, as a drop or a paste gives them. An image goes with the
-    /// message, and one that cannot says why. Any other file or folder goes in by its path.
     pub fn add_files(&mut self, paths: &[std::path::PathBuf]) {
         let (mut images, mut others) = (Vec::new(), Vec::new());
         for path in paths {
@@ -382,7 +312,6 @@ impl Comet {
         }
     }
 
-    /// Puts paths at the caret, as a pick from the `@` list would. One outside the project goes in whole.
     fn insert_paths(&mut self, paths: &[&std::path::PathBuf]) {
         let Some((tab, project)) = self.workspace.active_tab().map(|t| (t.id.clone(), t.project.clone())) else { return };
         let written = paths.iter().map(|path| match path.strip_prefix(&project) {
@@ -391,12 +320,10 @@ impl Comet {
         });
         let words = written.collect::<Vec<_>>().join(" ");
         let edit = self.field_mut(&tab);
-        // What is selected in a field without the keyboard is out of sight, so it stays.
         if !edit.focused {
             edit.set_caret(edit.range().1);
         }
         let start = edit.range().0;
-        // An `@` inside a word is not a mention.
         let space = if edit.text[..start].ends_with(|c: char| !c.is_whitespace()) { " " } else { "" };
         triggers::complete(edit, start, &format!("{space}{words}"));
     }
@@ -412,7 +339,6 @@ impl Comet {
         }
     }
 
-    /// Whether the field holds an answer, which takes no images. A toast says so.
     fn refuses_images(&mut self) -> bool {
         let refuses = self.workspace.active.as_deref().is_some_and(|tab| self.answering(tab).is_some());
         if refuses {
@@ -421,8 +347,6 @@ impl Comet {
         refuses
     }
 
-    /// A paste with files, or an image such as a screenshot, adds them. Text pastes as text. True when the paste
-    /// held something to add.
     pub fn paste(&mut self, content: &rune::ClipboardContent) -> bool {
         if !content.files().is_empty() {
             self.add_files(content.files());
@@ -438,8 +362,6 @@ impl Comet {
         }
     }
 
-    /// The trigger the active tab's caret is in, unless the user closed its list. An answer has no commands, which
-    /// act on the thread or start a message.
     fn trigger(&self, tab: &str) -> Option<Trigger> {
         let found = self.trigger_at_caret(tab).filter(|_| self.field(tab).is_some_and(|e| e.focused))?;
         (self.drafts.dismissed.as_ref() != Some(&(tab.to_owned(), found.kind, found.start))).then_some(found)
@@ -450,7 +372,6 @@ impl Comet {
         triggers::trigger_at(&edit.text, edit.range().1).filter(|t| t.kind == TriggerKind::File || self.answering(tab).is_none())
     }
 
-    /// Escape keeps the list shut for the trigger the caret is in.
     fn dismiss_list(&mut self, tab: &str) {
         self.drafts.dismissed = self.trigger(tab).map(|t| (tab.to_owned(), t.kind, t.start));
     }
@@ -460,7 +381,6 @@ impl Comet {
         let Some(info) = self.workspace.tab(tab) else { return Vec::new() };
         match trigger.kind {
             TriggerKind::File => {
-                // The last answer's files show until the next one arrives, so the list does not empty between keys.
                 let waiting = self.drafts.files.answers_in(&info.project, &trigger.query).is_some();
                 if !waiting && !self.drafts.files.answered(&info.project, &trigger.query) {
                     return Vec::new();
@@ -469,10 +389,8 @@ impl Comet {
                 last.filter(|path| !waiting || triggers::matches_path(path, &trigger.query)).cloned().map(Suggestion::File).collect()
             }
             TriggerKind::Command => {
-                // An agent that does not run skills from a `/` offers none here, such as Codex, which takes `$` and a skill input.
                 let slash = self.account.can(&info.agent, "slash-commands");
                 let skills = self.projects.get(&info.project).and_then(|p| p.skills_of(&info.agent)).filter(|_| slash).unwrap_or(&[]);
-                // A `/` later in the message offers only the agent's, so Enter there never runs a command in place of sending.
                 let comet = COMET_COMMANDS.iter().filter(|_| trigger.starts_message()).map(|(n, d)| Suggestion::Comet(n, d));
                 let all: Vec<Suggestion> = comet.chain(skills.iter().cloned().map(Suggestion::Skill)).collect();
                 triggers::match_commands(&all, &trigger.query, suggestion_name, suggestion_description).into_iter().cloned().collect()
@@ -480,7 +398,6 @@ impl Comet {
         }
     }
 
-    /// Puts the picked row in place of the trigger, or runs one of Comet's own commands.
     fn pick_suggestion(&mut self, tab: &str, index: usize) {
         let (Some(trigger), Some(picked)) = (self.trigger(tab), self.suggestions(tab).into_iter().nth(index)) else { return };
         let inserted = match picked {
@@ -488,7 +405,6 @@ impl Comet {
             Suggestion::Skill(skill) => format!("/{}", skill.name),
             Suggestion::Comet(name, _) => {
                 let edit = self.drafts.edit(tab);
-                // Only what calls the command goes. The message around it stays.
                 edit.set_selection(trigger.start, edit.range().1);
                 edit.insert("");
                 if name == "model" {
@@ -502,33 +418,27 @@ impl Comet {
         triggers::complete(self.field_mut(tab), trigger.start, &inserted);
     }
 
-    /// How much longer the files for what is typed may come. None when the caret is in no file mention, or their time is over.
     fn files_in(&self, tab: &str) -> Option<std::time::Duration> {
         let trigger = self.trigger(tab).filter(|t| t.kind == TriggerKind::File)?;
         self.drafts.files.answers_in(&self.workspace.tab(tab)?.project, &trigger.query)
     }
 
-    /// The trigger the caret is in now, as `listed` records it.
     fn listing(&self, tab: &str) -> Option<(String, usize, String)> {
         self.trigger(tab).map(|t| (tab.to_owned(), t.start, t.query))
     }
 
-    /// The row the arrows chose under this trigger.
     fn chosen_row(&self, tab: &str) -> Option<usize> {
         (self.drafts.listed.is_some() && self.drafts.listed == self.listing(tab)).then_some(self.drafts.active)
     }
 
-    /// The highlighted row: the one chosen under this trigger, else the top.
     fn active_row(&self, tab: &str) -> usize {
         self.chosen_row(tab).unwrap_or(0)
     }
 
-    /// Arrow keys move through the list, Enter and Tab pick, and Escape closes it. Other keys edit.
     fn list_key(&mut self, tab: &str, key: &Key) -> bool {
         let count = self.suggestions(tab).len();
         let chosen = self.chosen_row(tab).is_some() && count > 0;
         match key {
-            // The files listed may be the last query's, so the pick waits for this one's. It must not send what is typed.
             Key::Enter | Key::Tab if !chosen && self.files_in(tab).is_some() => self.drafts.pick_waiting = self.listing(tab),
             Key::Escape if self.drafts.pick_waiting.take().is_some() => self.dismiss_list(tab),
             _ if count == 0 => return false,
@@ -550,9 +460,6 @@ impl Comet {
         }
     }
 
-    /// Escape stops the agent only when pressed twice, so a reflexive Escape does not cut a turn short. `held` is
-    /// a repeat of a key held down, which is no press of its own.
-    /// Says whether the agent works, which the key acts on.
     pub fn escape(&mut self, tab: &str, held: bool) -> bool {
         if !self.busy(tab) {
             return false;
@@ -571,15 +478,12 @@ impl Comet {
     }
 }
 
-/// Where the file and command list opens: above the box, or below it on the start screen, where a list
-/// above would be cut off.
 #[derive(Clone, Copy, PartialEq)]
 pub enum ListAt {
     Above,
     Below,
 }
 
-/// The composer of `tab`, with the queue above it. The caller places it in the thread's lane.
 pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: &Kit, layer: &mut Vec<El>) -> El {
     let tab = info.id.as_str();
     if let Some(list) = suggestion_list(s, tab, k) {
@@ -589,7 +493,6 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: 
     let edit = s.field(tab).cloned().unwrap_or_else(|| TextEdit::new(""));
     let question = s.question(tab);
     let answering = s.answering(tab).is_some();
-    // The images and the chips go with the message, so they show with it.
     let attached = if answering { &[] } else { s.drafts.attached(tab) };
     let chips = if answering { None } else { crate::context_chips::chips(s, tab, k) };
     let empty = edit.text.trim().is_empty() && attached.is_empty() && chips.is_none();
@@ -610,7 +513,6 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: 
         .on_input_paste(|s: &mut Comet, content, _| s.paste(content))
         .on_input_key(|s: &mut Comet, key: &KeyEvent, tx| {
             let Some(tab) = s.workspace.active.clone() else { return false };
-            // ⌘Enter sends with the other follow-up: it queues while Enter steers.
             // Rune's field submits on Enter alone.
             if key.key == Key::Enter && key.mods.cmd && !key.mods.shift && !key.mods.alt {
                 // One press sends once, as Rune's own Enter does. The answer it sent may have given the field
@@ -624,7 +526,6 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: 
                 return false;
             }
             if s.list_key(&tab, &key.key) {
-                // The list scrolls to keep the highlighted row in sight.
                 if matches!(key.key, Key::Up | Key::Down) {
                     tx.scroll_into_view_in("suggestions", format!("suggestion-{}", s.active_row(&tab)));
                 }
@@ -640,7 +541,6 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: 
             true
         });
     let input = col().w_full().px(16.0).pt(14.0).child(auto_grow(field, 2, MAX_LINES));
-    // While the field holds the message, options picked in the question answer it beside the send button.
     let answer = question.as_ref().filter(|(request, questions)| answering || s.answers_picked(request, questions)).map(|(request, questions)| answer_button(s, tab, request, questions, k));
     let send = (!answering).then(|| send_button(s, tab, empty, k));
     let attach = IconButton::new(&ic::PLUS)
@@ -696,8 +596,6 @@ fn suggestion_description(s: &Suggestion) -> &str {
     }
 }
 
-/// The files or commands that complete what was typed, one row each.
-/// A suggestion's mark, label and detail, as its row shows them.
 fn suggestion_row(row: &Suggestion) -> (&'static rune::Icon, String, String) {
     match row {
         Suggestion::File(path) => {
@@ -708,7 +606,6 @@ fn suggestion_row(row: &Suggestion) -> (&'static rune::Icon, String, String) {
         Suggestion::Skill(skill) => (
             if skill.builtin { &ic::OUTLINE_CONSOLE } else { &ic::POST_SKILL },
             format!("/{}{}", skill.name, skill.argument_hint.as_ref().map_or(String::new(), |h| format!(" {h}"))),
-            // A description may span lines, as a YAML block does. The row holds one.
             crate::format::one_line(&skill.description),
         ),
     }
@@ -756,18 +653,14 @@ fn suggestion_list(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
     )
 }
 
-/// Asks the core for what the list needs as the user types, and saves the drafts after a pause.
 pub fn poll(s: &mut Comet, tx: &mut rune::Tx) -> bool {
     if let Some(wait) = sync(s) {
         tx.wake_after(wait);
     }
-    // The last answer's files leave the list once the next one did not come in time.
     let waits = s.workspace.active.clone().is_some_and(|tab| s.files_in(&tab).is_some());
     std::mem::replace(&mut s.drafts.waited, waits) && !waits
 }
 
-/// What `poll` does, without the event loop. Returns how long until it has something to do: the drafts are due to
-/// be saved, or the list gives up on the core's answer.
 fn sync(s: &mut Comet) -> Option<std::time::Duration> {
     let (tab_id, tab_project) = {
         let tab = s.workspace.active_tab()?;
@@ -784,7 +677,6 @@ fn sync(s: &mut Comet) -> Option<std::time::Duration> {
     {
         s.tell(search);
     }
-    // The agents' commands are read each time the list opens on them, since a skill may be new. The last ones show meanwhile.
     let commands_of = trigger.filter(|t| t.kind == TriggerKind::Command).map(|_| tab_project);
     if s.drafts.commands_of != commands_of {
         s.drafts.commands_of = commands_of;
@@ -792,7 +684,6 @@ fn sync(s: &mut Comet) -> Option<std::time::Duration> {
             s.tell(ClientMessage::ProjectGet { project, part: "skills".into() });
         }
     }
-    // A pick does not wait on for a trigger the caret has left.
     if s.drafts.pick_waiting.is_some() && s.drafts.pick_waiting != s.listing(&tab_id) {
         s.drafts.pick_waiting = None;
     }
@@ -800,7 +691,6 @@ fn sync(s: &mut Comet) -> Option<std::time::Duration> {
     files.into_iter().chain(save_due(s)).min()
 }
 
-/// Saves the drafts once typing paused. Returns how long until then.
 fn save_due(s: &mut Comet) -> Option<std::time::Duration> {
     let at = s.drafts.edited_at?;
     if at.elapsed() < SAVE_DELAY {
@@ -810,7 +700,6 @@ fn save_due(s: &mut Comet) -> Option<std::time::Duration> {
     None
 }
 
-/// Saves what the pause in typing has not saved yet, as Comet quits.
 pub fn quitting(s: &mut Comet) {
     if s.drafts.edited_at.is_some() {
         s.save_drafts();
@@ -819,7 +708,6 @@ pub fn quitting(s: &mut Comet) {
 
 impl Comet {
     fn save_drafts(&mut self) {
-        // Until the saved tabs are back no tab is open, and each draft would count as a closed tab's.
         if !self.workspace.restored() {
             return;
         }
@@ -828,8 +716,6 @@ impl Comet {
         self.drafts.edited_at = None;
     }
 
-    /// Takes an answer that changes the file and command list. A row the arrows chose stays highlighted where the
-    /// answer puts it.
     pub fn keeping_row(&mut self, change: impl FnOnce(&mut Comet)) {
         let tab = self.workspace.active.clone().unwrap_or_default();
         let chosen = self.chosen_row(&tab).and_then(|row| self.suggestions(&tab).into_iter().nth(row));
@@ -842,13 +728,11 @@ impl Comet {
         }
     }
 
-    /// Takes the paths the core found, for the query the list asked about, and picks the top one if Enter waited for them.
     #[cfg(test)]
     pub fn found_files(&mut self, project: String, query: String, paths: Vec<String>) {
         self.found_files_req(project, query, paths, None);
     }
 
-    /// Takes `files.found` with optional `req_id` correlation.
     pub fn found_files_req(&mut self, project: String, query: String, paths: Vec<String>, req_id: Option<String>) {
         self.palette_files_req(&project, &query, &paths, req_id.as_deref());
         let tab = self.workspace.active.clone().unwrap_or_default();
@@ -861,7 +745,6 @@ impl Comet {
     }
 }
 
-/// An attached image, with a button to take it off the message.
 fn thumbnail(s: &Comet, tab: &str, index: usize, image: &Attached, k: &Kit) -> El {
     let picture = match image.picture(&s.images) {
         Some(decoded) => el().size(THUMB, THUMB).radius(10.0).clip_rounded(10.0).border(1.0, k.c.border_base).pixels_fit(decoded.pixels(), rune::SurfaceFit::Fill),
@@ -886,7 +769,6 @@ fn thumbnail(s: &Comet, tab: &str, index: usize, image: &Attached, k: &Kit) -> E
     crate::keyboard::returning(el()).key(format!("image-{index}")).size(THUMB, THUMB).hover_group().child(picture).child(remove)
 }
 
-/// "Next question", or "Submit answer(s)" on the last one. It waits for the question to have an answer.
 fn answer_button(s: &Comet, tab: &str, request: &str, questions: &[Question], k: &Kit) -> El {
     let draft = s.drafts.questions.get(request).cloned().unwrap_or_default();
     let answered = !s.drafts.answers.typed(request).is_empty() || questions.get(draft.index).is_some_and(|q| questions::answer_of(q, &draft).is_some());
@@ -907,8 +789,6 @@ fn answer_button(s: &Comet, tab: &str, request: &str, questions: &[Question], k:
         .key("answer")
 }
 
-/// The agent's questions, at the top of the composer, after T3 Code. One question shows at a time with its
-/// options. The header folds the question away, and the cross dismisses it.
 fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k: &Kit) -> El {
     let draft = s.drafts.questions.get(request).cloned().unwrap_or_default();
     let Some(current) = questions.get(draft.index) else { return el() };
@@ -935,7 +815,6 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
             .on_press(move |s: &mut Comet| s.back_question(&request, &questions))
             .build(k)
             .key("question-back");
-        // It leaves as the first question shows.
         crate::keyboard::returning(button)
     });
     let head = row()
@@ -950,7 +829,6 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
                 .gap(8.0)
                 .items_center()
                 .role("button")
-                // Tab reaches it, since a fold hides the rest of the question.
                 .focusable(true)
                 .expanded(!folded)
                 .on_press_tx(fold)
@@ -986,7 +864,6 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
                 )
                 .children((i < NUMBERED_OPTIONS).then(|| Keybind::new(&[(i + 1).to_string()]).build(k)))
         });
-        // While the field holds the message, a row gives it to the answer.
         let own = (!s.drafts.answers.in_field(request) && !s.drafts.answers.sent(request)).then(|| {
             let (tab, request) = (tab.to_owned(), request.to_owned());
             row()
@@ -999,7 +876,6 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
                 .items_center()
                 .hover(k.c.hover)
                 .role("button")
-                // Tab reaches it, so the keyboard alone can answer.
                 .focusable(true)
                 .focus_fill(k.c.hover)
                 .on_press_tx(move |s: &mut Comet, tx: &mut rune::Tx| {
@@ -1015,8 +891,6 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
         let question_md = memo(format!("question-md-{request}"), h.finish(), || {
             crate::reply::document(&current.question).style(theme::markdown(k, text_size)).build(k)
         });
-        // The options' hover fill reaches 6 points past the header's edge, so the scroll area widens by as much
-        // and the question takes it back as padding.
         col()
             .w_full()
             .mx(-6.0)
@@ -1029,7 +903,6 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
     crate::keyboard::returning(col()).key("question").w_full().px(16.0).pt(10.0).pb(9.0).border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_base).child(head).children(body)
 }
 
-/// A radio or checkbox mark, drawn as Comet draws it.
 fn option_mark(checked: bool, multiple: bool, k: &Kit) -> El {
     let mark = el().size(16.0, 16.0).radius(if multiple { 4.0 } else { 8.0 }).center().border(1.0, if checked { k.c.text_base } else { k.c.text_faint });
     if !checked {
@@ -1039,8 +912,6 @@ fn option_mark(checked: bool, multiple: bool, k: &Kit) -> El {
     mark.fill(k.c.text_base).child(inside)
 }
 
-/// A tab's queued messages, above the composer, after T3 Code: dashed bubbles waiting for their turn.
-/// Each can be sent now, edited in the composer, or removed. A paused queue waits for Resume.
 fn queue_view(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
     let thread = s.threads.get(tab)?;
     if thread.queue.is_empty() {
@@ -1082,14 +953,11 @@ fn queued(s: &Comet, tab: &str, message: &QueuedMessage, k: &Kit) -> El {
         .px(13.0)
         .py(9.0)
         .child(
-            // The column shrinks to the bubble's cap too, else it keeps the text's unwrapped width and the text runs past the border.
             col()
                 .shrink()
                 .min_w(0.0)
                 .gap(6.5)
-                // `size-8 rounded-md`: the message's images as small tiles above its text.
                 .children((!message.images.is_empty()).then(|| row().gap(3.25).wrap().children(message.images.iter().enumerate().map(|(index, image)| queued_image(s, tab, &message.id, index, image, k)))))
-                // The text shrinks and wraps inside the bubble's cap, as `max-w-[80%]` lays it out.
                 .children((!message.text.is_empty()).then(|| text(message.text.clone()).wrap_anywhere().shrink().min_w(0.0).font(theme::composer_text(k, s.account.text_size())).color(k.c.text_muted))),
         );
     let (send_tab, send_id) = ids();
@@ -1129,7 +997,6 @@ fn queued(s: &Comet, tab: &str, message: &QueuedMessage, k: &Kit) -> El {
     crate::keyboard::returning(col()).key(message.id.clone()).w_full().items_end().gap(4.0).child(bubble).child(actions)
 }
 
-/// A queued message's image, a 26 point tile. It shows grey until it is decoded.
 fn queued_image(s: &Comet, tab: &str, message: &str, index: usize, image: &ImageAttachment, k: &Kit) -> El {
     const SIZE: f32 = 26.0;
     const RADIUS: f32 = 4.875;
@@ -1141,15 +1008,12 @@ fn queued_image(s: &Comet, tab: &str, message: &str, index: usize, image: &Image
 }
 
 impl Comet {
-    /// Takes a queued message back into the composer to edit, after anything already typed, with its images. The
-    /// field shows it, in place of an answer being typed.
     fn edit_queued(&mut self, tab: &str, id: &str, message: &QueuedMessage) {
         self.tell(ClientMessage::QueueRemove { tab_id: tab.to_owned(), id: id.to_owned() });
         self.drafts.put_after(tab, &message.text, &message.images);
         self.type_message(tab);
     }
 
-    /// Whether the question that shows has options picked, and its answers have not gone out.
     fn answers_picked(&self, request: &str, questions: &[Question]) -> bool {
         let Some(draft) = self.drafts.questions.get(request).filter(|_| !self.drafts.answers.sent(request)) else { return false };
         questions.get(draft.index).is_some_and(|q| questions::answer_of(q, draft).is_some())
@@ -1157,9 +1021,6 @@ impl Comet {
 }
 
 fn send_button(s: &Comet, tab: &str, empty: bool, k: &Kit) -> El {
-    // `size="large" class="size-8 rounded-full"`: a large button, grown to 32 points and round.
-    // A press sends or stops, and the keyboard stays in the field or goes back there. The button it leaves turns
-    // into another, or into none.
     let round = |b: IconButton| b.control_size(ControlSize::Large).build(k).size(32.0, 32.0).radius(16.0).preserve_focus_on_press(true);
     let send = |s: &mut Comet, tx: &mut rune::Tx| {
         s.drafts.send_clicked_at = Some(tx.clock());
@@ -1196,7 +1057,6 @@ mod tests {
     use crate::core::Event;
     use crate::protocol::{CoreMessage, TabInfo, ThreadEvent};
 
-    /// A window with one untitled tab, as restored from the core.
     fn comet() -> Comet {
         let mut s = Comet::default();
         let tab = TabInfo { title: crate::workspace::NEW_TAB_TITLE.into(), ..TabInfo::test("t", "/code/x") };
@@ -1209,7 +1069,6 @@ mod tests {
         s.drafts.edit("t").text = words.into();
     }
 
-    /// Asks the tab one question, whose options the user may pick several of.
     fn ask(s: &mut Comet) {
         let item: crate::protocol::ThreadItem = serde_json::from_value(serde_json::json!({
             "type": "question", "id": "q", "requestId": "r",
@@ -1218,9 +1077,7 @@ mod tests {
         s.receive(Event::Message(CoreMessage::SessionEvent { tab_id: "t".into(), event: ThreadEvent::Item { item } })).unwrap();
     }
 
-    /// A screenshot on the clipboard.
     fn screenshot() -> rune::ClipboardContent {
-        // A 1×1 PNG's signature and header, which is all the clipboard checks.
         let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
         png.extend([0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]);
         rune::ClipboardContent::new("").with_image(rune::ClipboardImage::from_png(png).expect("a PNG"))
@@ -1312,7 +1169,6 @@ mod tests {
         }
     }
 
-    /// A window with these tabs, whose drafts are in `file`.
     fn relaunched(file: &std::path::Path, tabs: &[&str]) -> Comet {
         let mut s = Comet::new(crate::core::Core::default(), Drafts::load_from(file.to_owned()));
         let tabs = tabs.iter().map(|id| crate::protocol::TabInfo::test(id, "/code/x")).collect();
@@ -1365,12 +1221,10 @@ mod tests {
         }
         quit(s);
         let last = rest.last().unwrap();
-        // Closed later, so the one closed first gives way.
         let mut s = relaunched(&file, &[first, last, "open"]);
         s.close_tab(last).unwrap();
         s.close_tab(first).unwrap();
         quit(s);
-        // A run that changes another draft keeps them.
         let mut s = relaunched(&file, &["open"]);
         s.drafts.edit("open").insert("!");
         quit(s);
@@ -1571,7 +1425,6 @@ mod tests {
         s.drafts.edit("t").undo();
     }
 
-    /// Types `words` with the caret at their end, in a focused composer.
     fn type_focused(s: &mut Comet, words: &str) {
         let edit = s.drafts.edit("t");
         edit.replace_text(words);
@@ -1592,12 +1445,10 @@ mod tests {
         assert_eq!(s.drafts.text("t"), "look at @src/logout.ts ");
     }
 
-    /// A project's files for `query`, as the core answers.
     fn find(s: &mut Comet, query: &str, paths: &[&str]) {
         s.found_files("/code/x".into(), query.into(), paths.iter().map(|p| p.to_string()).collect());
     }
 
-    /// Presses Enter as the field does: the list takes it, or it sends.
     fn press_enter(s: &mut Comet) {
         if !s.list_key("t", &Key::Enter) {
             s.submit(false);
@@ -1614,7 +1465,6 @@ mod tests {
         type_focused(&mut s, "see @lo");
         sync(&mut s);
         find(&mut s, "lo", &["src/login.ts", "src/lost.ts"]);
-        // Enter lands in the frame of the last key, before the search for it goes out.
         type_focused(&mut s, "see @log");
         press_enter(&mut s);
         sync(&mut s);
@@ -1913,7 +1763,6 @@ mod tests {
         assert_eq!(s.drafts.attached("t").len(), 2);
         assert_eq!(s.toasts.messages(), ["The message's images are larger than 12 MB together."]);
 
-        // A queued message taken back adds its images to the draft's.
         type_text(&mut s, "look");
         s.drafts.put_after("t", "and this", std::slice::from_ref(&large));
         let _ = s.sent();
@@ -1973,7 +1822,6 @@ mod tests {
 
         const FRAME: f64 = 1.0 / 60.0;
 
-        /// A click, and one frame to draw what it changed. `settle` would run past the window.
         fn quick_click(rt: &mut Runtime<Comet>, at: &str) {
             let (x, y) = rt.find(at).unwrap_or_else(|| panic!("{at} shows"));
             rt.pointer_down(x, y);
@@ -1986,7 +1834,6 @@ mod tests {
             rt.frame(FRAME);
         }
 
-        /// Runs frames until the window after a Send click has passed.
         fn wait_out(rt: &mut Runtime<Comet>) {
             for _ in 0..=(STOP_AFTER_SEND / FRAME).ceil() as usize {
                 rt.frame(FRAME);
@@ -2011,7 +1858,6 @@ mod tests {
             let mut rt = window();
             type_words(&mut rt, "Fix it");
             quick_click(&mut rt, "send");
-            // The core says the agent works as soon as it takes the message.
             busy(&mut rt);
             quick_click(&mut rt, "stop");
             assert!(sent(&rt, "session.interrupt").is_empty());

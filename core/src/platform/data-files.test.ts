@@ -5,7 +5,6 @@ import { instanceHome, instanceName, projectDataPath, writeJsonFile, writeJsonFi
 import { tempFolder, useTempHome } from "../test-support"
 
 useTempHome()
-// A dev Comet's shell sets COMET_INSTANCE, so each test starts without it and the file puts it back.
 const instance = process.env.COMET_INSTANCE
 beforeEach(() => delete process.env.COMET_INSTANCE)
 afterAll(() => (instance === undefined ? delete process.env.COMET_INSTANCE : (process.env.COMET_INSTANCE = instance)))

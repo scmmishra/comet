@@ -1,6 +1,3 @@
-//! How the core last said Comet looks, so the first frame, which draws before the core answers, looks that way.
-//! Each Comet keeps it in a small file of its folder. The core's settings win as soon as they come, and nothing
-//! is ever saved to them from here.
 
 use crate::protocol::AppearanceSettings;
 use crate::shell::Comet;
@@ -9,13 +6,10 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const APPEARANCE_FILE: &str = "appearance.json";
-/// How long after a change it is saved, so the frame that shows the change does not wait for the disk.
 const SAVE_DELAY: Duration = Duration::from_millis(1000);
 
-/// The appearance the file holds, and the newer one until that is saved.
 #[derive(Default)]
 pub struct LastAppearance {
-    /// None in a headless run and in tests, which read and save nothing.
     file: Option<PathBuf>,
     saved: Option<AppearanceSettings>,
     changed: Option<(AppearanceSettings, Instant)>,
@@ -26,18 +20,15 @@ impl LastAppearance {
         LastAppearance::load_from(crate::instance::home().join(APPEARANCE_FILE))
     }
 
-    /// A missing or broken file gives none, so Comet opens as it does the first time.
     fn load_from(file: PathBuf) -> LastAppearance {
         let saved = std::fs::read_to_string(&file).ok().and_then(|text| serde_json::from_str(&text).ok());
         LastAppearance { file: Some(file), saved, changed: None }
     }
 
-    /// The appearance as the file has it.
     pub fn get(&self) -> Option<&AppearanceSettings> {
         self.saved.as_ref()
     }
 
-    /// Notes what the core says.
     pub fn heard(&mut self, now: &AppearanceSettings) {
         self.changed = (self.saved.as_ref() != Some(now)).then(|| (now.clone(), Instant::now()));
     }
@@ -51,7 +42,6 @@ impl LastAppearance {
     }
 }
 
-/// Saves the appearance a while after it changed.
 pub fn poll(s: &mut Comet, tx: &mut Tx) {
     let last = &mut s.account.last_appearance;
     let Some((_, at)) = &last.changed else { return };
@@ -61,7 +51,6 @@ pub fn poll(s: &mut Comet, tx: &mut Tx) {
     }
 }
 
-/// Saves what the delay has not saved yet, as Comet quits.
 pub fn quitting(s: &mut Comet) {
     s.account.last_appearance.save();
 }

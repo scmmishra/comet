@@ -1,30 +1,16 @@
-//! Which removed line sits beside which added line, as Pierre (OpenCode Desktop's diff view)
-//! pairs them: by position, unless a run with more lines on one side matches better shifted
-//! (`realignChangeContentBySimilarity`, which `parsePatchFiles` runs on every file).
-
 use super::model::{Hunk, Line, LineKind};
 use super::words;
 
-/// Pierre's `MAX_ALIGNMENT_COMPARISONS`: a run needing more line comparisons than this pairs
-/// by position.
 const MAX_COMPARISONS: usize = 4096;
-/// Pierre's `MIN_IMPROVEMENT_PER_PAIR`: how much more alike, per pair, a shifted pairing must
-/// be than pairing by position.
 const MIN_GAIN: f64 = 0.5;
 
-/// A row of a hunk in split view, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SplitRow {
-    /// Line `i` of the hunk alone: an unchanged line on both halves, a removed line on the old
-    /// half, an added line on the new half.
     Line(usize),
-    /// Removed line `del` on the old half beside added line `add` on the new half.
     Pair { del: usize, add: usize },
 }
 
 impl Hunk {
-    /// The hunk's rows in split view: each line once, a paired removed line beside its added
-    /// line ([`Line::pair`]), and every other line on a row of its own.
     pub fn split_rows(&self) -> impl Iterator<Item = SplitRow> + '_ {
         self.lines.iter().enumerate().filter_map(|(i, l)| match (l.kind, l.pair) {
             (LineKind::Added, Some(_)) => None,
@@ -34,11 +20,6 @@ impl Hunk {
     }
 }
 
-/// Lays out and pairs every run of changed lines in `hunks` as Pierre does: a run's removed
-/// lines first, then its added ones, the first of each paired in order, and their word changes
-/// marked. A run with more lines on one side pairs where its lines match best instead
-/// ([`blocks`]), which splits it into the unpaired lines before the pairs, the pairs, and the
-/// unpaired lines after them, each laid out removed first. Lines never cross an unchanged one.
 pub(super) fn pair_lines(hunks: &mut [Hunk]) {
     for h in hunks {
         let mut lines = Vec::with_capacity(h.lines.len());
@@ -60,9 +41,6 @@ pub(super) fn pair_lines(hunks: &mut [Hunk]) {
     }
 }
 
-/// Appends a run of removed and added lines to `lines`, block by block, pairing each block's
-/// lines (`iterateOverDiff` pairs a change block's lines by index; `renderDiffWithHighlighter`
-/// marks the word changes of each pair).
 fn push_run(lines: &mut Vec<Line>, run: &mut (Vec<Line>, Vec<Line>)) {
     let blocks = blocks(&run.0, &run.1);
     let (mut removed, mut added) = (std::mem::take(&mut run.0).into_iter(), std::mem::take(&mut run.1).into_iter());
@@ -81,9 +59,6 @@ fn push_run(lines: &mut Vec<Line>, run: &mut (Vec<Line>, Vec<Line>)) {
     }
 }
 
-/// The blocks a run of `removed` and `added` lines splits into, as (removed, added) counts:
-/// the whole run, unless it has more lines on one side and pairing its lines shifted past some
-/// of the longer side's matches better than pairing them in order (`realignChangeBlock`).
 fn blocks(removed: &[Line], added: &[Line]) -> Vec<(usize, usize)> {
     let (d, a) = (removed.len(), added.len());
     let (pairs, surplus) = (d.min(a), d.abs_diff(a));
@@ -110,8 +85,6 @@ fn blocks(removed: &[Line], added: &[Line]) -> Vec<(usize, usize)> {
     blocks.into_iter().filter(|&(d, a)| d + a > 0).collect()
 }
 
-/// A line's text without whitespace, in UTF-16 code units, as Pierre compares lines
-/// (`line.replace(/\s+/g, "")`).
 fn stripped(l: &Line) -> Vec<u16> {
     let mut out = Vec::with_capacity(l.text.len());
     let mut buf = [0; 2];
@@ -121,13 +94,10 @@ fn stripped(l: &Line) -> Vec<u16> {
     out
 }
 
-/// Whether JavaScript's `\s` matches `c`: Unicode white space less U+0085, plus U+FEFF.
 fn js_space(c: char) -> bool {
     (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
 }
 
-/// How alike two lines are, 0 to 1: the share of the longer one their common start and end
-/// cover (`lineSimilarity`).
 fn similarity(a: &[u16], b: &[u16]) -> f64 {
     if a == b {
         return 1.0;

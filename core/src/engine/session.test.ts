@@ -26,7 +26,6 @@ test("sanitizes lone UTF-16 surrogates, allows synchronous onUnsent and items.re
           innerClosed += 1
           emit({ kind: "items.remove", ids: ["m1"] })
           options.onUnsent?.([{ id: "m1", text: "unread" }])
-          // Other events and metadata callbacks during close must still be dropped.
           emit({ kind: "status", busy: false })
           options.onSessionId("late-id")
         },
@@ -63,7 +62,6 @@ test("sanitizes lone UTF-16 surrogates, allows synchronous onUnsent and items.re
   expect(events).toHaveLength(5)
   expect(events[4]).toEqual({ kind: "items.remove", ids: ["m1"] })
 
-  // Post-close late emission or async onUnsent must be suppressed.
   innerEmit({ kind: "status", busy: true })
   innerEmit({ kind: "items.remove", ids: ["m2"] })
   innerOptions.onSessionId("s2")
@@ -97,7 +95,6 @@ test("forwards sanitized events and lifecycle hooks to optional SessionMirror an
         answerPermission() {},
         answerQuestion() {},
         close() {
-          // An unread steer removed during close must reach the mirror, so the store drops it too.
           emit({ kind: "items.remove", ids: ["m1"] })
           emit({ kind: "status", busy: false })
         },
@@ -117,7 +114,6 @@ test("forwards sanitized events and lifecycle hooks to optional SessionMirror an
   runner.close()
   innerEmit({ kind: "status", busy: true })
   innerOptions.onMoved?.("/late")
-  // The mirror never records a move: desktop validates it and commits the folder at turn end.
   expect(moves).toEqual(["/wt"])
   expect(mirrorCalls).toEqual(["take:text.delta:ok\uFFFD", "bind:s1", "renamed:New title", "lost", "flush", "take:items.remove:"])
 })
