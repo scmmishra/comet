@@ -132,6 +132,12 @@ export class BlobStore {
     return { item: { ...rest, blobs }, blobIds: blobs.map((blob) => blob.id) }
   }
 
+  /** Returns the blob IDs referenced by a stored item, keeping item-to-blob ownership inside `BlobStore`. */
+  storedItemBlobIds(item: StoredThreadItem): readonly string[] {
+    if (item.type !== "user" || !("blobs" in item) || !item.blobs?.length) return []
+    return item.blobs.map((blob) => blob.id)
+  }
+
   hydrateItem(stored: StoredThreadItem): ThreadItem {
     if (stored.type !== "user" || !("blobs" in stored) || !stored.blobs?.length) {
       if (stored.type === "user" && "blobs" in stored) {

@@ -1,15 +1,15 @@
-import { existsSync, readFileSync, statSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { PLUGIN_NAME } from "@comet/protocol"
-import { cometHome, writeJsonFile } from "../platform/data-files"
+import { cometHome, deepFreeze, fileStamp, writeJsonFile } from "../platform/data-files"
 
 /**
  * The plugins on in a project, from `~/.comet/plugins.json`:
  * `{ "everywhere": ["newrelic"], "projects": { "~/Chatwoot/chatwoot": ["support"] } }`.
- * A project is named by its folder. The file is read on each ask, so an edit applies the next time a
- * project's plugins are read. A missing file turns every plugin off. A broken one turns every plugin
- * off and is reported, so a typo never quietly turns one plugin off.
+ * A project is named by its folder. The file is re-read whenever it changes on disk, so an edit applies
+ * the next time a project's plugins are read. A missing file turns every plugin off. A broken one turns
+ * every plugin off and is reported, so a typo never quietly turns one plugin off.
  */
 export function pluginsOn(project: string): string[] {
   const saved = readConfig()
@@ -18,26 +18,26 @@ export function pluginsOn(project: string): string[] {
 }
 
 interface Config {
+  readonly everywhere: readonly string[]
+  readonly projects: Readonly<Record<string, readonly string[]>>
+}
+
+interface MutableConfig {
   everywhere: string[]
   projects: Record<string, string[]>
 }
 
 let cachedPluginsConfig: { readonly file: string; readonly stamp: string; readonly value: Config } | undefined
 
-function configStamp(file: string): string {
-  const info = statSync(file, { throwIfNoEntry: false })
-  return info ? `${info.ino}:${info.mtimeMs}:${info.ctimeMs}:${info.size}` : "missing"
-}
-
 /** `plugins.json`, checked. A missing file turns no plugin on. A broken one throws, naming what is wrong. */
 function readConfig(): Config {
   const file = configFile()
-  const stamp = configStamp(file)
+  const stamp = fileStamp(file)
   if (cachedPluginsConfig && cachedPluginsConfig.file === file && cachedPluginsConfig.stamp === stamp) {
     return cachedPluginsConfig.value
   }
   if (stamp === "missing") {
-    const empty: Config = { everywhere: [], projects: {} }
+    const empty: Config = deepFreeze({ everywhere: [], projects: {} })
     cachedPluginsConfig = { file, stamp, value: empty }
     return empty
   }
@@ -56,10 +56,10 @@ function readConfig(): Config {
     return value
   }
   if (saved.projects !== undefined && (typeof saved.projects !== "object" || saved.projects === null || Array.isArray(saved.projects))) throw broken("must map projects to lists")
-  const value: Config = {
+  const value: Config = deepFreeze({
     everywhere: names(saved.everywhere, "everywhere"),
     projects: Object.fromEntries(Object.entries(saved.projects ?? {}).map(([folder, list]) => [folder, names(list, folder)])),
-  }
+  })
   cachedPluginsConfig = { file, stamp, value }
   return value
 }
@@ -70,7 +70,7 @@ function readConfig(): Config {
  */
 export function setPluginOn(plugin: string, on: boolean, project?: string) {
   const current = readConfig()
-  const saved: Config = { everywhere: [...current.everywhere], projects: Object.fromEntries(Object.entries(current.projects).map(([k, v]) => [k, [...v]])) }
+  const saved: MutableConfig = { everywhere: [...current.everywhere], projects: Object.fromEntries(Object.entries(current.projects).map(([k, v]) => [k, [...v]])) }
   const change = (list: string[]) => (on ? [...new Set([...list, plugin])] : list.filter((name) => name !== plugin))
   if (project === undefined) saved.everywhere = change(saved.everywhere)
   else {
@@ -86,7 +86,7 @@ export function setPluginOn(plugin: string, on: boolean, project?: string) {
 export function forgetPlugin(plugin: string) {
   if (!existsSync(configFile())) return
   const current = readConfig()
-  const saved: Config = { everywhere: [...current.everywhere], projects: Object.fromEntries(Object.entries(current.projects).map(([k, v]) => [k, [...v]])) }
+  const saved: MutableConfig = { everywhere: [...current.everywhere], projects: Object.fromEntries(Object.entries(current.projects).map(([k, v]) => [k, [...v]])) }
   saved.everywhere = saved.everywhere.filter((name) => name !== plugin)
   for (const [folder, list] of Object.entries(saved.projects)) {
     saved.projects[folder] = list.filter((name) => name !== plugin)
@@ -115,8 +115,7 @@ export function enabledPlugins(): Set<string> {
 /** The project folders `plugins.json` turns plugins on for, beyond those on everywhere. A broken file names none. */
 export function pluginProjects(): string[] {
   try {
-    const saved = JSON.parse(readFileSync(configFile(), "utf8")) as { projects?: Record<string, unknown> }
-    return Object.keys(saved.projects ?? {}).map(expandHome)
+    return Object.keys(readConfig().projects).map(expandHome)
   } catch {
     return []
   }

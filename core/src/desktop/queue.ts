@@ -41,8 +41,8 @@ export class Queue {
   /** A tab is in the worktree made for its thread, so what waits there goes out in it. */
   worktreeMade(tabId: string) {
     if (!this.store.findTab(tabId)) return
+    // Clearing `newWorktree` changes only internal persistence; the wire `queue` payload strips it.
     this.loopStore.clearQueueWorktreeFlag(tabQueueOwner(tabId))
-    this.store.broadcastQueue(tabId)
   }
 
   /** Puts messages back that a turn ended without, before those that wait. */
@@ -62,8 +62,9 @@ export class Queue {
 
   remove(tabId: string, id: string) {
     if (!this.store.findTab(tabId)) return
-    this.loopStore.removeQueueItem(tabQueueOwner(tabId), id)
-    this.store.broadcastQueue(tabId)
+    const result = this.loopStore.removeQueueItem(tabQueueOwner(tabId), id)
+    if (result === "empty") this.store.broadcastQueue(tabId, { messages: [], held: false })
+    else if (result === "updated") this.store.broadcastQueue(tabId)
   }
 
   hold(tabId: string) {
@@ -73,14 +74,13 @@ export class Queue {
 
   release(tabId: string) {
     if (!this.store.findTab(tabId)) return
-    this.loopStore.setQueueHeld(tabQueueOwner(tabId), false)
-    this.store.broadcastQueue(tabId)
+    if (this.loopStore.setQueueHeld(tabQueueOwner(tabId), false)) this.store.broadcastQueue(tabId)
   }
 
   /** Clears a tab's queue (e.g., when switching from an unkeyed tab thread to a plugin key after returning messages). */
   clear(tabId: string, broadcast = true) {
     const had = this.loopStore.deleteQueue(tabQueueOwner(tabId))
-    if (broadcast && had) this.store.broadcastQueue(tabId, [], false)
+    if (broadcast && had) this.store.broadcastQueue(tabId, { messages: [], held: false })
   }
 
   /** Moves a closing tab's queue into its closed-tab slot (held). */
@@ -120,7 +120,7 @@ export class Queue {
     const queueHeld = held && queue.length > 0
     if (queue.length) this.loopStore.setQueue(owner, queue, queueHeld)
     else this.loopStore.deleteQueue(owner)
-    this.store.broadcastQueue(tabId, queue, queueHeld)
+    this.store.broadcastQueue(tabId, { messages: queue, held: queueHeld })
   }
 }
 

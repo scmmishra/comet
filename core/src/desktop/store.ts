@@ -338,13 +338,13 @@ export class Store {
   }
 
   /** Broadcasts the tab's current queue snapshot from `LoopStore` (or a precomputed in-memory snapshot). */
-  broadcastQueue(tabId: string, precomputedMessages?: readonly WaitingMessage[], precomputedHeld?: boolean) {
-    const snapshot = precomputedMessages !== undefined ? { messages: precomputedMessages, held: !!precomputedHeld } : this.loopStore.getQueue(tabQueueOwner(tabId))
+  broadcastQueue(tabId: string, snapshot?: { readonly messages: readonly WaitingMessage[]; readonly held: boolean }) {
+    const current = snapshot ?? this.loopStore.getQueue(tabQueueOwner(tabId))
     this.hooks.broadcast({
       type: "queue",
       tabId,
-      messages: snapshot.messages.map(({ newWorktree: _, ...message }) => message),
-      held: snapshot.held,
+      messages: current.messages.map(({ newWorktree: _, ...message }) => message),
+      held: current.held,
     })
   }
 
