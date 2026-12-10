@@ -95,3 +95,17 @@ test("asks to approve a plan with the plan itself, whatever its length", () => {
   const plan = `# Plan\n\n1. Read the parser\n2. ${"Fix it. ".repeat(100)}`
   expect(permissionItem("ExitPlanMode", { plan }, options({ title: "Claude wants to exit plan mode" })).detail).toBe(plan)
 })
+
+test("never offers or grants session-wide approval for multiplexed MCP tools", () => {
+  const input = { server: "github", tool: "list_issues", arguments: {} }
+  const suggestion = { type: "addRules" as const, rules: [{ toolName: "mcp__comet__mcp_call" }], behavior: "allow" as const, destination: "localSettings" as const }
+  expect(permissionItem("mcp__comet__mcp_call", input, options()).allowSession).toBe(false)
+  expect(permissionItem("mcp__comet__mcp_read_resource", { server: "docs", uri: "docs://a" }, options()).allowSession).toBe(false)
+  expect(permissionItem("mcp__custom__mcp_call", input, options(), "custom").allowSession).toBe(false)
+  // Non-multiplexed MCP tools keep allowSession unless suppressed.
+  expect(permissionItem("mcp__comet__mcp_search", {}, options()).allowSession).toBe(true)
+
+  expect(permissionResult("allow-session", "mcp__comet__mcp_call", input, [suggestion])).toEqual({ behavior: "allow", updatedInput: input })
+  expect(permissionResult("allow-session", "mcp__comet__mcp_read_resource", input, undefined)).toEqual({ behavior: "allow", updatedInput: input })
+  expect(permissionResult("allow-session", "mcp__custom__mcp_call", input, [suggestion], "custom")).toEqual({ behavior: "allow", updatedInput: input })
+})

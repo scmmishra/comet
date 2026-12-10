@@ -2189,3 +2189,56 @@ test("loads a thread it has not loaded before it rewinds it in place", async () 
   expect(s.codex.sent("thread/resume")).toHaveLength(1)
   expect(s.codex.sent("thread/revert")).toEqual([{ threadId: THREAD, beforeTurnId: "turn-2" }])
 })
+
+test("prompts instead of auto-approving an unparseable Comet elicitation, and blocks allow-session for mcp_call and mcp_read_resource", async () => {
+  const s = setup({
+    tools: {
+      name: "comet",
+      url: "http://127.0.0.1:9/mcp",
+      authorization: "Bearer t",
+      timeoutMs: 60_000,
+      autoApprovedTools: ["list_agents", "mcp_search"],
+      instructions: "",
+    },
+  })
+  await started(s)
+
+  const form = { type: "object", properties: { approve: { type: "boolean" } } }
+  // 1. Unparseable tool name on comet server MUST NOT auto-approve (fail-closed) or allow-session.
+  s.codex.ask(10, "mcpServer/elicitation/request", {
+    threadId: THREAD,
+    turnId: TURN,
+    serverName: "comet",
+    mode: "form",
+    _meta: { persist: "session" },
+    message: "Unusual comet request?",
+    requestedSchema: form,
+  })
+  await until(() => s.last("permission")?.detail === "Unusual comet request?")
+  expect(s.codex.reply(10)).toBeUndefined()
+  expect(s.last("permission")).toMatchObject({ allowSession: false })
+  s.session.answerPermission(s.last("permission")!.requestId, "allow-session")
+  await until(() => s.codex.reply(10) !== undefined)
+  expect(s.codex.reply(10)).toEqual({ id: 10, result: { action: "accept", content: {}, _meta: null } })
+
+  // 2. Multiplexed mcp_call and mcp_read_resource never offer or emit session persistence.
+  for (const [id, toolName] of [
+    [11, "mcp_call"],
+    [12, "mcp_read_resource"],
+  ] as const) {
+    s.codex.ask(id, "mcpServer/elicitation/request", {
+      threadId: THREAD,
+      turnId: TURN,
+      serverName: "comet",
+      mode: "form",
+      _meta: { tool_name: toolName, persist: "session" },
+      message: `Allow comet to run ${toolName}?`,
+      requestedSchema: form,
+    })
+    await until(() => s.last("permission")?.detail === `Allow comet to run ${toolName}?`)
+    expect(s.last("permission")).toMatchObject({ allowSession: false })
+    s.session.answerPermission(s.last("permission")!.requestId, "allow-session")
+    await until(() => s.codex.reply(id) !== undefined)
+    expect(s.codex.reply(id)).toEqual({ id, result: { action: "accept", content: {}, _meta: null } })
+  }
+})

@@ -393,6 +393,26 @@ test("allows a call of Comet's own tools once without asking, unless the request
   expect(await asked).toEqual({ outcome: { outcome: "selected", optionId: "no" } })
 })
 
+test("blocks session-wide approval for multiplexed MCP tools on custom tool server names too", async () => {
+  const run = start({ tools: { ...TOOLS, name: "custom" } })
+  run.session.send("Call an external MCP tool")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  const options = [
+    { optionId: "always", name: "Always", kind: "allow_always" },
+    { optionId: "once", name: "Allow", kind: "allow_once" },
+    { optionId: "no", name: "Deny", kind: "reject_once" },
+  ]
+  const asked = run.agent().request("session/request_permission", {
+    sessionId: "s1",
+    toolCall: { toolCallId: "t-mcp", title: "Run mcp_custom_mcp_call", kind: "other" },
+    options,
+  })
+  await until(() => run.last("permission")?.requestId === "t-mcp")
+  expect(run.last("permission")?.allowSession).toBe(false)
+  run.session.answerPermission("t-mcp", "allow-session")
+  expect(await asked).toEqual({ outcome: { outcome: "selected", optionId: "once" } })
+})
+
 test("fails the turn with the sign-in problem when the agent needs a sign-in, and signs the account out", async () => {
   const run = start({}, { authenticate: () => Promise.reject({ code: -32000, message: "Authentication required" }) })
   run.session.send("Hello")

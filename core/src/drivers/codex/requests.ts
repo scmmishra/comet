@@ -261,13 +261,18 @@ function elicitedCometTool(asked: Elicitation): string | undefined {
 function elicitationRequest(asked: Elicitation, rpcId: RequestId, accept: boolean, tools?: McpEndpoint): CodexRequest | AnsweredRequest {
   if (asked.mode === "url") return { answer: elicitationReply(asked, "cancel") }
   if (accept) return { answer: elicitationReply(asked, "allow") }
-  if (tools && asked.serverName === tools.name) {
-    const toolName = elicitedCometTool(asked)
-    if (!toolName || tools.autoApprovedTools.includes(toolName)) return { answer: elicitationReply(asked, "allow") }
+  const isCometServer = tools !== undefined && asked.serverName === tools.name
+  const toolName = elicitedCometTool(asked)
+  if (isCometServer && toolName && tools.autoApprovedTools.includes(toolName)) {
+    return { answer: elicitationReply(asked, "allow") }
   }
+  const blockSession = isCometServer || toolName === "mcp_call" || toolName === "mcp_read_resource"
   const message = asked.message?.trim() || `Allow ${asked.serverName} to run a tool`
-  const allowSession = keepsForSession(asked) && elicitationReply(asked, "allow-session").action === "accept"
-  return asking({ ...permission(`elicitation:${rpcId}`, asked.serverName, "permission", textStart(message, MAX_DETAIL), undefined), allowSession }, (answer) => elicitationReply(asked, answer))
+  const allowSession = !blockSession && keepsForSession(asked) && elicitationReply(asked, "allow-session").action === "accept"
+  return asking(
+    { ...permission(`elicitation:${rpcId}`, asked.serverName, "permission", textStart(message, MAX_DETAIL), undefined), allowSession },
+    (answer) => elicitationReply(asked, blockSession && answer === "allow-session" ? "allow" : answer),
+  )
 }
 
 /** Whether the server keeps an approval for the session: its `_meta` says so, or its form offers a choice that does. */

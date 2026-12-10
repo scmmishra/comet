@@ -93,8 +93,11 @@ export function mcpGatewayTools(gateway: McpGateway, dir: string): ToolGroup {
           return { text: JSON.stringify(described, null, 2) }
         }
         case MCP_CALL.name: {
-          const args = input.arguments && typeof input.arguments === "object" && !Array.isArray(input.arguments) ? (input.arguments as Record<string, unknown>) : {}
-          return gateway.call(dir, requireStr(input, "server"), requireStr(input, "tool"), args, signal)
+          const rawArgs = input.arguments
+          if (rawArgs !== undefined && (rawArgs === null || typeof rawArgs !== "object" || Array.isArray(rawArgs))) {
+            throw new Error('mcp_call field "arguments" must be a JSON object.')
+          }
+          return gateway.call(dir, requireStr(input, "server"), requireStr(input, "tool"), (rawArgs as Record<string, unknown> | undefined) ?? {}, signal)
         }
         case MCP_READ_RESOURCE.name:
           return { text: await gateway.readResource(dir, requireStr(input, "server"), optionalStr(input.uri), signal) }

@@ -59,3 +59,22 @@ test("asks a question with no title as a choice, and answers by that text", () =
   expect(questionItem(asked).questions[0]?.question).toBe("Choose an option.")
   expect(questionResponse(asked, { "Choose an option.": "Yes" })).toEqual({ outcome: { outcome: "selected", optionId: "a" } })
 })
+
+test("never offers or selects allow_always for multiplexed MCP tools", () => {
+  for (const title of ["Run mcp_comet_mcp_call", "Run mcp_comet_mcp_read_resource"]) {
+    const req: PermissionRequest = {
+      sessionId: "s1",
+      toolCall: { toolCallId: "mcp-1", title, kind: "other" },
+      options: request.options,
+    }
+    expect(permissionItem(req, acpToolReader).allowSession).toBe(false)
+    expect(permissionResponse(req, "allow-session")).toEqual({ outcome: { outcome: "selected", optionId: "once" } })
+  }
+  const customReq: PermissionRequest = {
+    sessionId: "s1",
+    toolCall: { toolCallId: "mcp-2", title: "Run mcp_custom_mcp_call", kind: "other" },
+    options: request.options,
+  }
+  expect(permissionItem(customReq, acpToolReader, "custom").allowSession).toBe(false)
+  expect(permissionResponse(customReq, "allow-session", "custom")).toEqual({ outcome: { outcome: "selected", optionId: "once" } })
+})

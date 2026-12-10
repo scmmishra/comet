@@ -290,7 +290,7 @@ export class ClaudeSession implements AgentSession {
   }
 
   answerPermission(requestId: string, answer: PermissionAnswer) {
-    this.answer(requestId, "permission", (input, tool, suggestions) => permissionResult(answer, tool, input, suggestions))
+    this.answer(requestId, "permission", (input, tool, suggestions) => permissionResult(answer, tool, input, suggestions, this.presenter.serverName))
   }
 
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined) {

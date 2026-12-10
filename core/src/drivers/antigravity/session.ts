@@ -594,7 +594,8 @@ export class AntigravitySession implements AgentSession {
     const own = this.hooks.isCometTool?.(request, this.options.tools) ? permissionResponse(request, "allow") : undefined
     if (own && own !== CANCELLED) return Promise.resolve(own)
     if (this.hooks.isQuestion?.(request)) return this.hold({ item: questionItem(request), reply: (answers) => questionResponse(request, answers), cancelled: CANCELLED })
-    return this.hold({ item: permissionItem(request, this.hooks.tools), permit: (answer) => permissionResponse(request, answer), cancelled: CANCELLED })
+    const serverName = this.options.tools?.name
+    return this.hold({ item: permissionItem(request, this.hooks.tools, serverName), permit: (answer) => permissionResponse(request, answer, serverName), cancelled: CANCELLED })
   }
 
   /** A form shows as a question item, with its call's id when a call asks it. A form the hooks cannot read is declined. */

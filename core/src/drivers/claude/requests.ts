@@ -60,7 +60,7 @@ export function permissionItem(tool: string, input: Record<string, unknown>, opt
     kind: KINDS[tool.toLowerCase()] ?? "permission",
     detail,
     ...(reason && reason !== detail ? { reason } : {}),
-    allowSession: !options.suppressAlwaysAllowRule,
+    allowSession: !options.suppressAlwaysAllowRule && !isMultiplexedMcp(tool, serverName),
   }
 }
 
@@ -84,9 +84,23 @@ function summary(tool: string, input: Record<string, unknown>, serverName: strin
  * What Claude Code gets for an answer. Allowing for the session takes Claude Code's own suggestions as
  * session rules, else allows the tool for the session. Cancelling also stops the turn.
  */
-export function permissionResult(answer: PermissionAnswer, tool: string, input: Record<string, unknown>, suggestions: readonly PermissionUpdate[] | undefined): PermissionResult {
+function isMultiplexedMcp(tool: string, serverName: string): boolean {
+  return tool === `mcp__${serverName}__mcp_call` || tool === `mcp__${serverName}__mcp_read_resource`
+}
+
+export function permissionResult(
+  answer: PermissionAnswer,
+  tool: string,
+  input: Record<string, unknown>,
+  suggestions: readonly PermissionUpdate[] | undefined,
+  serverName = "comet",
+): PermissionResult {
   if (answer === "allow") return { behavior: "allow", updatedInput: input }
-  if (answer === "allow-session") return { behavior: "allow", updatedInput: input, updatedPermissions: sessionRules(tool, suggestions) }
+  if (answer === "allow-session") {
+    return isMultiplexedMcp(tool, serverName)
+      ? { behavior: "allow", updatedInput: input }
+      : { behavior: "allow", updatedInput: input, updatedPermissions: sessionRules(tool, suggestions) }
+  }
   if (answer === "cancel") return { behavior: "deny", message: "The user cancelled this tool call.", interrupt: true }
   return { behavior: "deny", message: "The user declined this tool call." }
 }
