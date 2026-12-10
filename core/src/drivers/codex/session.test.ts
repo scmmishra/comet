@@ -2275,3 +2275,28 @@ test("hangUp while idle emits error only when running subagents were lost", asyn
   await until(() => withSub.items().some((i) => i.type === "error"))
   expect(withSub.last("error")?.message).toContain("subagents")
 })
+
+test("forwards normalized last and total token breakdown when tokenUsage includes them", async () => {
+  const s = setup()
+  await started(s)
+  s.codex.notify("thread/tokenUsage/updated", {
+    threadId: THREAD,
+    turnId: TURN,
+    tokenUsage: {
+      last: { totalTokens: 40_000, inputTokens: 36_000, cachedInputTokens: 28_000, outputTokens: 4_000, reasoningOutputTokens: 1_200 },
+      total: { totalTokens: 120_000, inputTokens: 105_000, cachedInputTokens: 80_000, outputTokens: 15_000, reasoningOutputTokens: 4_500 },
+      modelContextWindow: 200_000,
+    },
+  })
+  await until(() => s.events.some((event) => event.kind === "context"))
+  expect(s.events.findLast((event) => event.kind === "context")).toEqual({
+    kind: "context",
+    reading: {
+      percent: 20,
+      tokens: 40_000,
+      maxTokens: 200_000,
+      last: { inputTokens: 36_000, cachedInputTokens: 28_000, outputTokens: 4_000, reasoningTokens: 1_200 },
+      total: { inputTokens: 105_000, cachedInputTokens: 80_000, outputTokens: 15_000, reasoningTokens: 4_500 },
+    },
+  })
+})

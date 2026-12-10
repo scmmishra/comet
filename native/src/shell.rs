@@ -613,6 +613,9 @@ impl Comet {
     fn window_focus(&mut self, focused: bool) {
         self.notifier.focused = focused;
         self.terminals_window_focus(focused);
+        if !focused {
+            self.meters.clear_context();
+        }
         if self.status == CoreState::Ready {
             self.tell(ClientMessage::WindowFocus { focused });
             if focused {
@@ -721,13 +724,15 @@ fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window:
     crate::rewind::dialog(s, &tab.id, k, layer);
     crate::branch_notice::dialog(s, &tab.id, k, layer);
     crate::worktrees::remove_dialog(s, tab, k, layer);
+    // Keep the context meter at the leftmost edge of the header controls so its appearance or width
+    // changes never shift the icons to its right.
     let end = row()
         .gap(4.0)
         .items_center()
+        .children(s.threads.get(&tab.id).and_then(|t| t.context.as_ref()).map(|reading| crate::meters::context_ring(s, tab, reading, k, layer)))
         .children(width.filter(|w| !crate::cards::Lane::rail(*w)).map(|_| crate::cards::space_chip(s, tab, k, layer)))
         .children(crate::lineage::menu(s, tab, k, layer))
-        .children(crate::extensions::button(s, tab, k, layer))
-        .children(s.threads.get(&tab.id).and_then(|t| t.context.as_ref()).map(|reading| crate::meters::context_ring(reading, k)));
+        .children(crate::extensions::button(s, tab, k, layer));
     let header = row()
         .key("session-header")
         .w_full()

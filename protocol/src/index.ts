@@ -13,10 +13,36 @@ export type AgentId = (typeof AGENTS)[number]
 
 export const DEFAULT_AGENT: AgentId = "claude"
 
+export type ContextCategoryKind = "used" | "buffer" | "free" | "deferred"
+
+export interface ContextCategory {
+  readonly id?: string
+  readonly name: string
+  readonly tokens: number
+  readonly kind: ContextCategoryKind
+}
+
+// `inputTokens` is total input (including cached reads and cache writes), so cache hit rate is
+// `cachedInputTokens / inputTokens`. `reasoningTokens` is a subset of `outputTokens`.
+export interface ContextTokenBreakdown {
+  readonly inputTokens: number
+  readonly cachedInputTokens?: number
+  readonly cacheWriteTokens?: number
+  readonly outputTokens: number
+  readonly reasoningTokens?: number
+  readonly costUsd?: number
+}
+
 export interface ContextReading {
   readonly percent: number
   readonly tokens: number
   readonly maxTokens: number
+  readonly model?: string
+  readonly categories?: readonly ContextCategory[]
+  readonly autoCompactThreshold?: number
+  readonly autoCompactEnabled?: boolean
+  readonly last?: ContextTokenBreakdown
+  readonly total?: ContextTokenBreakdown
 }
 
 export interface TextEdit {

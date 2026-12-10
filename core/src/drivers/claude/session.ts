@@ -1,6 +1,6 @@
 import type { query, CanUseTool, HookCallback, PermissionResult, PermissionUpdate, Query, SDKMessage, SDKRateLimitInfo, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 import type { UUID } from "node:crypto"
-import { PERMISSION_MODES, type ImageAttachment, type PermissionAnswer, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
+import { PERMISSION_MODES, type ContextTokenBreakdown, type ImageAttachment, type PermissionAnswer, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
 import { NULL_PRESENTER, type DriverHost, type DriverSession, type CometToolPresenter, type Emit, type McpEndpoint, type DriverSessionConfig } from "../../engine/driver"
 import { RequestBroker, type OpenRequest } from "../../engine/requests"
 import { SteerBuffer } from "../../engine/steers"
@@ -8,7 +8,7 @@ import { Stop } from "../../engine/stopping"
 import { Silence } from "../../engine/silence"
 import { errorMessage } from "../../platform/errors"
 import { conversationLost, errorItem, forcedStop, resultId, userItem } from "../../engine/turn-items"
-import { readContext } from "./context"
+import { readContext, sessionTotalFromResult } from "./context"
 import { sdkEffort, sdkModel } from "./models"
 import { BackgroundTasks } from "./background-tasks"
 import { OwedTurn, REPORT_STATE } from "./owed-turn"
@@ -102,6 +102,7 @@ export class ClaudeSession implements DriverSession {
   private approvals: PermissionUpdate[] = []
   private scheduled = false
   private startedFrom?: string
+  private sessionTotal?: ContextTokenBreakdown
   private readonly unanswered: Silence
 
   constructor(
@@ -330,6 +331,10 @@ export class ClaudeSession implements DriverSession {
         this.owed.handle(message)
         this.subagents.handle(message)
         this.backgroundTasks.handle(message)
+        if (message.type === "result") {
+          const nextTotal = sessionTotalFromResult(message)
+          if (nextTotal) this.sessionTotal = nextTotal
+        }
         const steer = message.type === "result" ? this.takeSteer(message) : undefined
         if (steer === "cut") {
           const reply = message.type === "result" && message.terminal_reason === "aborted_streaming" ? this.mapper.interruptedReply(Date.now()) : undefined
@@ -399,6 +404,7 @@ export class ClaudeSession implements DriverSession {
     this.lost = true
     this.sessionId = undefined
     this.resumeAt = undefined
+    this.sessionTotal = undefined
     this.options.onSessionLost?.()
     this.emit({ kind: "item", item: errorItem(conversationLost("Claude Code")) })
   }
@@ -524,7 +530,7 @@ export class ClaudeSession implements DriverSession {
 
   private async reportContext(running: Query) {
     try {
-      this.emit({ kind: "context", reading: await readContext(running) })
+      this.emit({ kind: "context", reading: await readContext(running, this.sessionTotal) })
     } catch {
     }
   }

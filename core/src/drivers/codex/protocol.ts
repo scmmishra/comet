@@ -132,8 +132,17 @@ export interface RateLimitSnapshot {
   readonly secondary: RateLimitWindow | null
 }
 
+export interface TokenUsageBucket {
+  readonly totalTokens: number
+  readonly inputTokens?: number
+  readonly cachedInputTokens?: number
+  readonly outputTokens?: number
+  readonly reasoningOutputTokens?: number
+}
+
 export interface TokenUsage {
-  readonly last: { readonly totalTokens: number }
+  readonly last: TokenUsageBucket
+  readonly total?: TokenUsageBucket
   readonly modelContextWindow: number | null
 }
 

@@ -88,7 +88,7 @@ pub fn menu(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> Option<El
     }
     let running = thread.subagents.iter().filter(|subagent| subagent.status == "running").count();
     let heading = if running > 0 { format!("Lineage · {running} running") } else { "Lineage".into() };
-    let trigger = IconButton::new(&ic::FORK)
+    let trigger = IconButton::new(&crate::icons::LINEAGE)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Regular)
         .label("Lineage")
