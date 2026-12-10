@@ -1,6 +1,6 @@
 import type { StepKind, TextEdit, ThreadItem } from "@comet/protocol"
 import { NULL_PRESENTER, type CometToolPresenter } from "../../engine/driver"
-import { commandLabel, cutOutput, editStep, PLAN_UPDATED, relativeTo, tool } from "../../engine/steps"
+import { commandLabel, cutOutput, cutSummary, editStep, PLAN_UPDATED, relativeTo, tool } from "../../engine/steps"
 import type { ToolCall, ToolKind } from "./protocol"
 
 type ToolItem = Extract<ThreadItem, { type: "tool" }>
@@ -67,8 +67,9 @@ export function toolItem(
   const command = reader.command(call)
   const kind: ToolKind = call.kind ?? (command ? "execute" : "other")
   const title = reader.title?.(call) ?? (call.title?.trim() || kind)
+  const shortTitle = cutSummary(title)
   const path = filePath(call)
-  const target = path ? relativeTo(dir, path) : title
+  const target = path ? relativeTo(dir, path) : shortTitle
   const failed = call.status === "failed" || (call.status === "completed" && kind === "execute" && (reader.exitCode?.(call) ?? 0) !== 0)
   const result = unfinished ?? (call.status === "completed" || call.status === "failed" ? { output: cutOutput(reader.output(call) ?? ""), isError: failed } : undefined)
   if (kind !== "execute" && !command) {
@@ -84,10 +85,10 @@ export function toolItem(
     }
   }
   const step = (name: string, stepKind: StepKind, summary: string, label: string) => tool({ type: "tool", id: call.toolCallId, name, summary, ...(result ? { result } : {}) }, stepKind, label)
-  if (reader.updatesPlan?.(call)) return step(title, "other", title, PLAN_UPDATED)
+  if (reader.updatesPlan?.(call)) return step(shortTitle, "other", shortTitle, PLAN_UPDATED)
   switch (kind) {
     case "execute":
-      return step("Bash", "command", command ?? title, commandLabel(command ?? title, result))
+      return step("Bash", "command", command ?? shortTitle, commandLabel(command ?? shortTitle, result))
     case "edit":
     case "delete":
     case "move": {
@@ -97,11 +98,11 @@ export function toolItem(
     case "read":
       return step("Read", "read", target, `Read ${target}`)
     case "search":
-      return step("Search", "search", title, `Searched ${title}`)
+      return step("Search", "search", shortTitle, `Searched ${shortTitle}`)
     case "fetch":
-      return step("Fetch", "web", title, `Fetched ${title}`)
+      return step("Fetch", "web", shortTitle, `Fetched ${shortTitle}`)
     default:
-      return step(title, "other", title, title)
+      return step(shortTitle, "other", shortTitle, shortTitle)
   }
 }
 

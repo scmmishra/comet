@@ -71,22 +71,33 @@ fn in_first_turn(items: &[ThreadItem], message: &str) -> bool {
     items.iter().take_while(|item| !matches!(item, ThreadItem::Result { .. })).any(|item| item.id() == message)
 }
 
-/// Copy shown next to the file-restore checkbox for `agent_id`.
-fn restore_copy(agent_id: &str, agent_name: &str) -> (String, &'static str) {
-    if agent_id == "claude" {
+/// Copy shown next to the file-restore checkbox based on whether the tab's agent restores files natively.
+fn restore_copy(native_restore: bool, agent_name: &str) -> (String, &'static str) {
+    if native_restore {
         (format!("Restore files {agent_name} changed since"), "Changes from commands it ran stay.")
     } else {
         ("Restore files to before this message".to_owned(), "Reverts uncommitted changes in this folder to its Git checkpoint.")
     }
 }
 
+/// Whether `tab` can restore files on rewind: requires `restore-files`, plus either
+/// `native-restore-files` or an active Git checkout (`project.space` loaded).
+fn can_restore_files(s: &Comet, tab: &str) -> bool {
+    if !s.tab_can(tab, "restore-files") {
+        return false;
+    }
+    if s.tab_can(tab, "native-restore-files") {
+        return true;
+    }
+    s.workspace.tab(tab).and_then(|t| s.projects.get(&t.project)).is_some_and(|p| p.space.is_some())
+}
+
 /// The confirmation, for the tab it was asked in.
 pub fn dialog(s: &Comet, tab: &str, k: &Kit, layer: &mut Vec<El>) {
     let Some(ask) = s.rewind.asking.as_ref().filter(|ask| ask.tab == tab) else { return };
     let agent = s.agent_name(s.tab_agent(tab));
-    // Claude Code restores its own file-edit backups natively; other harnesses revert via Comet's Git checkpoints.
-    let restore = s.tab_can(tab, "restore-files").then(|| {
-        let (label, description) = restore_copy(s.tab_agent(tab), agent);
+    let restore = can_restore_files(s, tab).then(|| {
+        let (label, description) = restore_copy(s.tab_can(tab, "native-restore-files"), agent);
         Checkbox::new(ask.restore_files)
             .label(label)
             .description(description)
@@ -120,7 +131,7 @@ pub fn dialog(s: &Comet, tab: &str, k: &Kit, layer: &mut Vec<El>) {
 #[cfg(test)]
 mod tests {
     use crate::core::Event;
-    use crate::protocol::{CoreMessage, ImageAttachment};
+    use crate::protocol::{CoreMessage, ImageAttachment, ProjectData};
     use crate::shell::Comet;
 
     fn comet() -> Comet {
@@ -209,16 +220,45 @@ mod tests {
     }
 
     #[test]
-    fn restore_checkbox_wording_distinguishes_claude_backups_from_git_checkpoints() {
+    fn restore_checkbox_wording_switches_on_native_restore_capability() {
         assert_eq!(
-            super::restore_copy("claude", "Claude Code"),
+            super::restore_copy(true, "Claude Code"),
             ("Restore files Claude Code changed since".to_owned(), "Changes from commands it ran stay."),
         );
-        for (id, name) in [("antigravity", "Antigravity"), ("codex", "Codex")] {
+        for name in ["Antigravity", "Codex"] {
             assert_eq!(
-                super::restore_copy(id, name),
+                super::restore_copy(false, name),
                 ("Restore files to before this message".to_owned(), "Reverts uncommitted changes in this folder to its Git checkpoint."),
             );
         }
+    }
+
+    #[test]
+    fn file_restore_visibility_follows_capabilities_and_git_repo_state() {
+        let mut s = comet();
+        let set_features = |s: &mut Comet, features: &[&str]| {
+            let agents = serde_json::json!({ "type": "agents", "agents": [{ "id": "claude", "name": "Agent", "state": "ready", "features": features, "models": [] }] });
+            s.receive(Event::Message(serde_json::from_value::<CoreMessage>(agents).unwrap())).unwrap();
+        };
+        let space = serde_json::from_value::<ProjectData>(serde_json::json!({
+            "part": "space",
+            "value": { "name": "web", "root": "/code/web", "branch": "main", "changes": {} }
+        }))
+        .unwrap();
+
+        // Native restore shows even outside Git (project.space == None).
+        set_features(&mut s, &["rewind", "restore-files", "native-restore-files"]);
+        assert!(super::can_restore_files(&s, "t"));
+
+        // Non-native (Git-checkpoint) restore stays hidden outside Git, then shows once Space arrives.
+        set_features(&mut s, &["rewind", "restore-files"]);
+        assert!(!super::can_restore_files(&s, "t"));
+        s.projects.read("/code/web".into(), space);
+        assert!(super::can_restore_files(&s, "t"));
+
+        // Missing `restore-files` hides the option even inside Git.
+        set_features(&mut s, &["rewind"]);
+        assert!(!super::can_restore_files(&s, "t"));
+        assert!(!super::can_restore_files(&s, "missing"));
     }
 }

@@ -43,6 +43,7 @@ export function antigravityAgent(host: DriverHost, options: AntigravityOptions =
       { name: "compact", description: "Compact the conversation context", builtin: true, ownProject: false, group: "Antigravity" },
     ],
     drawsVisuals: true,
+    escapesMidPromptSlashCommands: true,
     threads: {
       list: async (dir) => host.mirror?.list("antigravity", dir) ?? [],
       history: async (_dir, threadId) => host.mirror?.history("antigravity", threadId) ?? [],

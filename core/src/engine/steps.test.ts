@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { commandLabel, cutOutput, editStep, relativeTo, thought, tool, unfinishedResult } from "./steps"
+import { commandLabel, cutOutput, cutSummary, editStep, relativeTo, thought, tool, unfinishedResult } from "./steps"
 
 const done = { output: "", isError: false }
 
@@ -148,4 +148,14 @@ test("names a change to a file by how it ended, and drops the diff of a change t
   // A stopped change did not fail, and may have been applied.
   expect(editStep(step(unfinishedResult("stopped")), "delete", "a.ts")).toMatchObject({ label: "Stopped deleting a.ts", edits })
   expect(editStep(step(unfinishedResult("failed")), "move", "a.ts").label).toBe("Failed to move a.ts")
+})
+
+test("caps fallback tool summaries at 200 UTF-16 units with an ellipsis between whole characters", () => {
+  const exact = "x".repeat(200)
+  expect(cutSummary(exact)).toBe(exact)
+  expect(cutSummary("x".repeat(201))).toBe(`${"x".repeat(199)}…`)
+  const emoji = cutSummary(`${"a".repeat(198)}😀😀`)
+  expect(emoji).toBe(`${"a".repeat(198)}…`)
+  expect(emoji.length).toBeLessThanOrEqual(200)
+  expect(JSON.stringify(emoji)).not.toMatch(/\\ud[89a-f][0-9a-f]{2}/i)
 })

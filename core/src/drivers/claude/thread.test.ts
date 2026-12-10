@@ -150,6 +150,26 @@ test("rebuilds a thread from a stored transcript, timing each turn and hiding Cl
   ])
 })
 
+test("history preserves Comet-wrapped user messages while still dropping Claude internal XML tags", () => {
+  const skillText = "<comet-skill>\nSkill: review\n</comet-skill>\n\n/review"
+  const handoffText = "  <comet-handoff>\nTranscript\n</comet-handoff>\n\nContinue"
+  const contextText = "<comet-context>\nContext\n</comet-context>\n\nFork ask"
+  const items = new ThreadMapper(DIR).history([
+    { type: "user", uuid: "u-skill", session_id: "s", parent_tool_use_id: null, message: { role: "user", content: skillText } },
+    { type: "user", uuid: "u-handoff", session_id: "s", parent_tool_use_id: null, message: { role: "user", content: handoffText } },
+    { type: "user", uuid: "u-context", session_id: "s", parent_tool_use_id: null, message: { role: "user", content: [{ type: "text", text: contextText }] } },
+    { type: "user", uuid: "u-xml-1", session_id: "s", parent_tool_use_id: null, message: { role: "user", content: "<local-command-stdout>ok</local-command-stdout>" } },
+    { type: "user", uuid: "u-xml-2", session_id: "s", parent_tool_use_id: null, message: { role: "user", content: "<command-name>/compact</command-name>" } },
+    { type: "user", uuid: "u-xml-3", session_id: "s", parent_tool_use_id: null, message: { role: "user", content: "<comet-other>\nignored</comet-other>" } },
+    { type: "user", uuid: "u-xml-4", session_id: "s", parent_tool_use_id: null, message: { role: "user", content: "<comet-skill>inline</comet-skill>" } },
+  ] as never)
+  expect(items.filter((item) => item.type === "user").map((item) => [item.id, item.text])).toEqual([
+    ["u-skill", skillText],
+    ["u-handoff", handoffText],
+    ["u-context", contextText],
+  ])
+})
+
 test("rebuilds a visual from the show call in a stored transcript", () => {
   const input = { title: "Next", parts: [{ type: "actions", options: ["Go on"] }] }
   const items = new ThreadMapper(DIR, testToolPresenter).history([
@@ -340,6 +360,37 @@ test("shapes a Write or a MultiEdit as its file and edits, and no other tool as 
   expect([unreadable.file, unreadable.edits]).toEqual([undefined, undefined])
   const other = toolItem(DIR, "t4", "Custom", { file_path: `${DIR}/b.ts`, edits: [{ old_string: "a", new_string: "b" }] })
   expect([other.file, other.edits]).toEqual([undefined, undefined])
+})
+
+test("shapes NotebookEdit with notebook_path and new_source edits, and caps fallback JSON summaries at 200 chars", () => {
+  expect(toolItem(DIR, "n1", "NotebookEdit", { notebook_path: `${DIR}/nb.ipynb`, new_source: "print(1)", cell_type: "code" })).toEqual({
+    type: "tool",
+    id: "n1",
+    name: "NotebookEdit",
+    summary: "nb.ipynb",
+    file: "nb.ipynb",
+    edits: [{ before: "", after: "print(1)" }],
+    kind: "edit",
+    label: "Edited nb.ipynb",
+  })
+  const deletedCell = toolItem(DIR, "n2", "NotebookEdit", { notebook_path: `${DIR}/nb.ipynb`, edit_mode: "delete", cell_id: "c1" })
+  expect(deletedCell).toEqual({
+    type: "tool",
+    id: "n2",
+    name: "NotebookEdit",
+    summary: "nb.ipynb",
+    kind: "edit",
+    label: "Edited nb.ipynb",
+  })
+
+  // Fallback JSON summary: 200-char payload passes through untouched, >200 caps to 199 + ellipsis.
+  const exact = toolItem(DIR, "c1", "CustomTool", { q: "a".repeat(192) })
+  expect(exact.summary.length).toBe(200)
+  expect(exact.summary.endsWith("…")).toBe(false)
+  const over = toolItem(DIR, "c2", "CustomTool", { q: "a".repeat(220) })
+  expect(over.summary.length).toBe(200)
+  expect(over.summary.endsWith("…")).toBe(true)
+  expect(over.label).toBe(`CustomTool ${over.summary}`)
 })
 
 test("ends a turn with its result, and its structured output only when it succeeded", () => {

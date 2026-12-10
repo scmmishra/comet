@@ -1,5 +1,5 @@
 import type { TurnOutcome } from "@comet/plugin"
-import { followUpFor, type AgentId, type CoreMessage, type FollowUp, type ImageAttachment, type PermissionAnswer, type ProjectPart, type TabInfo, type ThreadEvent } from "@comet/protocol"
+import { followUpFor, isSlashCommand, type AgentId, type CoreMessage, type FollowUp, type ImageAttachment, type PermissionAnswer, type ProjectPart, type TabInfo, type ThreadEvent } from "@comet/protocol"
 import type { Driver, DriverSession, Rewound } from "../engine/driver"
 import type { Agents } from "../engine/registry"
 import type { LoopStore, MirroredThreadMeta } from "../engine/store"
@@ -259,6 +259,8 @@ export class Sessions {
 
   /** Prepends either cross-agent handoff history or same-agent mirror-backed continuation context for the session's first turn. */
   private async withContext(tabId: string, text: string) {
+    // Control commands (e.g. /compact, /clear) run on the harness directly and must stay un-wrapped at column 0.
+    if (isSlashCommand(text)) return text
     const row = this.store.threadRow(tabId)
     const { handoff, sessionId } = this.store.thread(tabId)
     if (handoff && !sessionId) {

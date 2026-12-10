@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import type { AgentId, AgentInfo, PermissionMode, Subagent, ThreadEvent } from "@comet/protocol"
-import type { DriverHost } from "../engine/driver"
+import type { Driver, DriverHost } from "../engine/driver"
 import { Agents } from "../engine/registry"
 import { LoopStore } from "../engine/store"
 import { fakeAgent } from "../test-support"
@@ -21,10 +21,11 @@ function openStore() {
 const MODES: PermissionMode[] = ["default", "acceptEdits", "auto", "bypassPermissions"]
 
 /** A fake agent that reports itself as `reading` says, on top of one model that takes every mode and two effort levels. */
-function agentThat(id: AgentId, reading: Partial<AgentInfo> = {}) {
+function agentThat(id: AgentId, reading: Partial<AgentInfo> = {}, driverProps: Partial<Driver> = {}) {
   const fake = fakeAgent(id)
   const make = (host: DriverHost) => ({
     ...fake.make(host),
+    ...driverProps,
     inspect: async () => host.publish({ state: "ready", models: [{ value: "default", label: "Default", runs: "GPT-6 Astra", description: "", efforts: ["low", "high"], defaultEffort: "low", fast: false, permissionModes: MODES }], ...reading }),
   })
   return { ...fake, make }
@@ -368,10 +369,24 @@ test("the asking agent giving up on a task that waits for its subagent stops it,
   expect(codex.calls.slice(-1)).toEqual(["close"])
 })
 
-test("sends a task's slash commands inert, except one it starts with, and paths as they are", async () => {
+test("escapes mid-prompt slash commands only for drivers that execute them", async () => {
   const { codex, call, last } = await delegations()
-  void call({ agent: "codex", task: "/review the diff, then explain what /clear does.\nKeep /usr/bin and a/b as they are. /compact" })
-  expect(codex.calls).toEqual(["send /review the diff, then explain what /⁠clear does.\nKeep /usr/bin and a/b as they are. /⁠compact"])
-  // The user reads the task as the agent wrote it.
-  expect(last().prompt).toBe("/review the diff, then explain what /clear does.\nKeep /usr/bin and a/b as they are. /compact")
+  const task = "/review the diff, then explain what /clear does.\nKeep /usr/bin and a/b as they are. /compact"
+  void call({ agent: "codex", task })
+  // Codex only runs a leading slash command, so mid-prompt commands stay literal without a word joiner.
+  expect(codex.calls).toEqual([`send ${task}`])
+  expect(last().prompt).toBe(task)
+
+  const antigravity = agentThat("antigravity", {}, { escapesMidPromptSlashCommands: true })
+  const claude = agentThat("claude")
+  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make, antigravity: antigravity.make }, { store: openStore() })
+  agents.send(() => {})
+  await Bun.sleep(0)
+  const events: ThreadEvent[] = []
+  const service = new Delegations(agents)
+  const handoffs = service.open({ project: "/work/app", settings: () => ({ agent: "claude", model: "default", permissionMode: "acceptEdits" }), emit: (e) => void events.push(e) })
+  void handoffs.tools.call("delegate", { agent: "antigravity", task }, new AbortController().signal)
+  expect(antigravity.calls).toEqual(["send /review the diff, then explain what /⁠clear does.\nKeep /usr/bin and a/b as they are. /⁠compact"])
+  const emitted = events.find((e) => e.kind === "subagent" || e.kind === "subagent.meta")
+  expect(emitted && "subagent" in emitted ? emitted.subagent.prompt : undefined).toBe(task)
 })

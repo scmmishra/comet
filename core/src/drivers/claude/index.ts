@@ -20,7 +20,7 @@ export function claudeAgent(host: DriverHost, options: { readonly probe?: typeof
   return {
     id: "claude",
     name: "Claude Code",
-    features: ["steer", "rewind", "restore-files", "fork", "rename", "delete", "compact-idle", "mcp", "slash-commands", "structured-output", "background-wake", "stop-subagents"],
+    features: ["steer", "rewind", "restore-files", "native-restore-files", "fork", "rename", "delete", "compact-idle", "mcp", "slash-commands", "structured-output", "background-wake", "stop-subagents"],
     builtinCommands: [
       { name: "compact", description: "Compact the conversation context", builtin: true, ownProject: false, group: "Claude Code" },
       { name: "rename", description: "Rename this conversation", argumentHint: "<name>", builtin: true, ownProject: false, group: "Claude Code" },
@@ -29,7 +29,6 @@ export function claudeAgent(host: DriverHost, options: { readonly probe?: typeof
     movesThreads: true,
     listsRepoThreads: true,
     drawsVisuals: true,
-    nativeRestoreFiles: true,
     threads: claudeThreads(host.presenter),
 
     /** The models come as soon as the probe starts, then again with each model's default effort, which takes seconds to read. */

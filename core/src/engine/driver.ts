@@ -180,8 +180,8 @@ export interface Driver {
   /** True when `threads.list(dir)` already returns threads across all worktrees of the repo, avoiding redundant per-worktree scans. */
   readonly listsRepoThreads?: boolean
   readonly drawsVisuals?: boolean
-  /** Whether sessions restore files natively via `session.restoreFiles` instead of Comet's Git checkpoints. */
-  readonly nativeRestoreFiles?: boolean
+  /** True when the harness executes known slash commands found anywhere inside a prompt rather than only at the start. */
+  readonly escapesMidPromptSlashCommands?: boolean
   inspect(): Promise<void>
   refreshUsage(): Promise<void>
   open(dir: string, emit: Emit, options: DriverSessionConfig): DriverSession

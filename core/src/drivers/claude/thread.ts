@@ -1,7 +1,7 @@
 import type { SDKAPIRetryMessage, SDKAssistantMessage, SDKMessage, SDKMessageOrigin, SDKPartialAssistantMessage, SDKResultMessage, SessionMessage } from "@anthropic-ai/claude-agent-sdk"
 import { IMAGE_TYPES, type ImageAttachment, type TextEdit, type ThreadEvent, type ThreadItem } from "@comet/protocol"
 import { NULL_PRESENTER, type CometToolPresenter } from "../../engine/driver"
-import { cutOutput, planText, relativeTo, thought, unfinishedResult } from "../../engine/steps"
+import { cutOutput, cutSummary, planText, relativeTo, thought, unfinishedResult } from "../../engine/steps"
 import { textStart } from "../../platform/text"
 import { errorItem, resultId, selfStartedItem } from "../../engine/turn-items"
 import { modelLabel } from "./models"
@@ -39,7 +39,9 @@ const AGENT_ID_TRAILER = /(?:^|\n)agentId: ([\w-]+) \(use SendMessage with to: '
 const REPORT_INDENT = /^ {2}/gm
 
 /** Inputs that say in short what a tool call does, in the order a summary prefers them. */
-const SUMMARY_FIELDS = ["command", "file_path", "pattern", "path", "url", "query", "description", "skill"]
+const SUMMARY_FIELDS = ["command", "file_path", "notebook_path", "pattern", "path", "url", "query", "description", "skill"]
+/** Leading tags Comet wraps user messages in (`handoff.ts` / `skills/expand.ts`), stripped later by `unwrapUserItem`. */
+const COMET_WRAPPER = /^<comet-(?:skill|handoff|context)>\n/
 
 /**
  * Claude Code's plugin errors name paths and URLs of its own and are not bounded. The notice drops control and
@@ -457,20 +459,22 @@ export function toolItem(
   const edits = toolEdits(name, input)
   const field = SUMMARY_FIELDS.find((found) => typeof input[found] === "string")
   const comet = cometTool(name, presenter.serverName)
-  const summary = (comet && presenter.summary(comet, input)) ?? proposedPlan(name, input) ?? (field ? relativeTo(dir, String(input[field])) : JSON.stringify(input))
+  const summary = (comet && presenter.summary(comet, input)) ?? proposedPlan(name, input) ?? (field ? relativeTo(dir, String(input[field])) : cutSummary(JSON.stringify(input)))
+  const filePath = name === "NotebookEdit" ? (input.notebook_path ?? input.file_path) : input.file_path
   return toolStep({
     type: "tool",
     id,
     name,
     summary,
-    ...(edits ? { file: relativeTo(dir, String(input.file_path ?? "")), edits } : {}),
+    ...(edits ? { file: relativeTo(dir, String(filePath ?? "")), edits } : {}),
   }, presenter)
 }
 
-/** The edits of an Edit, MultiEdit or Write call, as Claude Code names their inputs. Other tools make none. */
+/** The edits of an Edit, MultiEdit, Write or NotebookEdit call, as Claude Code names their inputs. Other tools make none. */
 function toolEdits(name: string, input: Record<string, unknown>): TextEdit[] | undefined {
   if (name === "Edit") return [{ before: String(input.old_string ?? ""), after: String(input.new_string ?? "") }]
   if (name === "Write") return [{ before: "", after: String(input.content ?? "") }]
+  if (name === "NotebookEdit") return input.edit_mode === "delete" ? undefined : [{ before: "", after: String(input.new_source ?? "") }]
   if (name === "MultiEdit" && Array.isArray(input.edits)) {
     return input.edits.map((edit: Record<string, unknown>) => ({ before: String(edit.old_string ?? ""), after: String(edit.new_string ?? "") }))
   }
@@ -563,5 +567,6 @@ function userText(content: unknown): string | undefined {
         ? content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n")
         : undefined
   if (text === undefined) return undefined
-  return text.trimStart().startsWith("<") ? undefined : text
+  const trimmed = text.trimStart()
+  return trimmed.startsWith("<") && !COMET_WRAPPER.test(trimmed) ? undefined : text
 }

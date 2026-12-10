@@ -656,6 +656,11 @@ export class LoopStore implements ThreadMirror {
     return this.db.query<{ found: number }, [string]>("SELECT 1 AS found FROM items WHERE thread_id = ? LIMIT 1").get(threadId) !== null
   }
 
+  hasMessageById(threadId: string, messageId: string): boolean {
+    if (this.closed) return false
+    return this.db.query<{ found: number }, [string, string]>("SELECT 1 AS found FROM items WHERE thread_id = ? AND id = ? AND kind = 'user' LIMIT 1").get(threadId, messageId) !== null
+  }
+
   getItemsById(threadId: string): ThreadItem[] {
     if (this.closed) return []
     const rows = this.db

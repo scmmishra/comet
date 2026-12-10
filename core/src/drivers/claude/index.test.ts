@@ -17,6 +17,13 @@ test("reads the account without claude.ai's connectors, which it has no use for"
   expect(probes).toEqual([{ skipConnectors: true }])
 })
 
+test("declares native-restore-files capability in features without driver flag duplication", () => {
+  const host = { publish: () => {}, compactIdle: () => false } as unknown as DriverHost
+  const agent = claudeAgent(host)
+  expect(agent.features).toContain("native-restore-files")
+  expect("nativeRestoreFiles" in agent).toBe(false)
+})
+
 test("a session that finds the account signed out tells Settings so", async () => {
   const published: unknown[] = []
   const host = { publish: (change: unknown) => void published.push(change), compactIdle: () => false } as unknown as DriverHost

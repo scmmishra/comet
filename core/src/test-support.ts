@@ -94,6 +94,7 @@ type FakeCalls = string[]
 export interface FakeAgentOptions {
   readonly mirrorBacked?: boolean
   readonly nativeRestoreFiles?: boolean
+  readonly escapesMidPromptSlashCommands?: boolean
   readonly sessionOffset?: number
   readonly messageOffset?: number
 }
@@ -116,7 +117,12 @@ export function fakeAgent(
   const sessions: { readonly dir: string; readonly options: DriverSessionConfig; emit(event: ThreadEvent): void; begin(text: string): void; finish(): void; oweTurn(): () => void }[] = []
   const has = (feature: AgentFeature) => features.includes(feature)
   const mirrorBacked = !!agentOptions.mirrorBacked
-  const nativeRestore = agentOptions.nativeRestoreFiles ?? (has("restore-files") && !mirrorBacked)
+  const nativeRestore = agentOptions.nativeRestoreFiles ?? (has("native-restore-files") || (has("restore-files") && !mirrorBacked))
+  const driverFeatures: readonly AgentFeature[] = nativeRestore
+    ? has("native-restore-files")
+      ? features
+      : [...features, "native-restore-files"]
+    : features.filter((feature) => feature !== "native-restore-files")
   let sessionSeq = agentOptions.sessionOffset ?? 0
   let msgSeq = agentOptions.messageOffset ?? 0
   let lastTurnId = 0
@@ -124,9 +130,9 @@ export function fakeAgent(
   const make = (host: DriverHost): Driver => ({
     id,
     name: `Fake ${id}`,
-    features,
+    features: driverFeatures,
     ...(movesThreads ? { movesThreads } : {}),
-    ...(nativeRestore ? { nativeRestoreFiles: true } : {}),
+    ...(agentOptions.escapesMidPromptSlashCommands ? { escapesMidPromptSlashCommands: true } : {}),
     inspect: async () => host.publish({ state: "ready", models: [{ value: "default", label: "Default", description: "", efforts: [], fast: false, permissionModes: ["default"] }] }),
     refreshUsage: async () => host.publish({ usage: { windows: [{ id: "week", label: "This week", percent: 10 }] } }),
     open(dir, origEmit, options): DriverSession {

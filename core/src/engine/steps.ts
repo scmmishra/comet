@@ -47,6 +47,11 @@ export function planText(items: readonly PlanItem[], note?: string): { readonly 
 
 /** Tool output beyond this many characters is cut. The thread shows a summary, not a log. */
 const MAX_TOOL_OUTPUT = 4000
+/** Fallback tool summaries beyond this many UTF-16 units are cut with an ellipsis so raw inputs stay compact in the thread. */
+export const MAX_TOOL_SUMMARY = 200
+
+/** Cuts a fallback tool summary at `MAX_TOOL_SUMMARY` UTF-16 units with a trailing ellipsis, preserving whole characters. */
+export const cutSummary = (text: string): string => (text.length > MAX_TOOL_SUMMARY ? `${textStart(text, MAX_TOOL_SUMMARY - 1)}…` : text)
 
 /** How much of a tool's output is read for the text to keep. Escape codes and redrawn lines take room there too. */
 const OUTPUT_READS = 8 * MAX_TOOL_OUTPUT

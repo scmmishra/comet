@@ -502,3 +502,18 @@ test("sweepBlobs derives live references from items and queues without blob_refs
   expect(await store.sweepBlobs(60 * 60_000)).toBe(1)
   expect(existsSync(join(blobsDir(), queueRef!.id))).toBe(false)
 })
+
+test("hasMessageById distinguishes user turns from non-user items, unknown IDs, and closed stores", () => {
+  const store = openStore()
+  const id = store.createThread({ project: "/repo", driver: "codex" })
+  store.upsertItemById(id, { type: "user", id: "u1", text: "Hi" })
+  store.upsertItemById(id, { type: "text", id: "a1", text: "Hello", done: true })
+
+  expect(store.hasMessageById(id, "u1")).toBe(true)
+  expect(store.hasMessageById(id, "a1")).toBe(false)
+  expect(store.hasMessageById(id, "missing")).toBe(false)
+  expect(store.hasMessageById("unknown-thread", "u1")).toBe(false)
+
+  store.close()
+  expect(store.hasMessageById(id, "u1")).toBe(false)
+})

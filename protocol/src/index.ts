@@ -427,6 +427,7 @@ export interface ModelOption {
  * core refuses the rest.
  * - `steer`: a message joins the running turn. Without it, every message sent meanwhile waits in the queue.
  * - `rewind`: a thread goes back to before a message. `restore-files` also takes its file changes back.
+ * - `native-restore-files`: the agent restores files natively via `session.restoreFiles` rather than Comet's Git checkpoints.
  * - `live-rewind`: a rewind keeps the running session, so the commands and agents it runs go on. Without it, a
  *   rewind closes the session, and they stop. A rewind to the first message always starts a new session.
  * - `fork`, `rename`, `delete`: what the session menu does to a thread.
@@ -437,7 +438,7 @@ export interface ModelOption {
  * - `background-wake`: the agent wakes automatically when a background command ends after its turn.
  * - `stop-subagents`: Comet can interrupt individual running native subagents of a turn.
  */
-export const AGENT_FEATURES = ["steer", "rewind", "live-rewind", "restore-files", "fork", "rename", "delete", "compact-idle", "sign-in", "install", "mcp", "slash-commands", "structured-output", "background-wake", "stop-subagents"] as const
+export const AGENT_FEATURES = ["steer", "rewind", "live-rewind", "restore-files", "native-restore-files", "fork", "rename", "delete", "compact-idle", "sign-in", "install", "mcp", "slash-commands", "structured-output", "background-wake", "stop-subagents"] as const
 export type AgentFeature = (typeof AGENT_FEATURES)[number]
 
 /** An agent's version on this Mac, and whether a newer one is out. A version that could not be read is absent. */

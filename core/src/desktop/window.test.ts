@@ -3660,3 +3660,81 @@ test("Codex live-rewind with Git-checkpoint restore-files keeps live session ali
   await expect(ask(nonGit.window, { type: "thread.rewind", tabId: "d", messageId: "u11", restoreFiles: true })).rejects.toThrow("no Git checkpoint")
   expect(nonGit.window.loopStore.getItems("antigravity", "antigravity-session-11")).toHaveLength(2)
 })
+
+test("partial native fork copies LoopStore items, turn_changes, and turn_checkpoints up to the forked turn, and native restore invalidates Space", async () => {
+  const repo = gitRepo({ "a.txt": "v0\n", "b.txt": "b0\n" })
+  const { window, stale, claude } = openWithMirrorAgents({ tabs: [tab("a", repo.dir)], threads: {}, recent: [] })
+
+  await send(window, "a", "Turn one edit a")
+  repo.write("a.txt", "v1\n")
+  claude.sessions[0]!.emit({ kind: "item", item: { type: "text", id: "r1-text", text: "Edited a", done: true } })
+  claude.sessions[0]!.finish()
+  await settled(window, "a")
+
+  await send(window, "a", "Turn two edit b")
+  repo.write("b.txt", "b1\n")
+  claude.sessions[0]!.emit({ kind: "item", item: { type: "text", id: "r2-text", text: "Edited b", done: true } })
+  claude.sessions[0]!.finish()
+  await settled(window, "a")
+
+  const [forked] = await ask(window, { type: "thread.fork", tabId: "a", messageId: "u1" })
+  expect(forked).toMatchObject({ type: "thread.forked", agent: "claude", threadId: "claude-session-fork" })
+  expect(claude.calls).toContain("fork claude-session u1")
+
+  const forkRow = window.loopStore.findByNative("claude", "claude-session-fork")!
+  expect(window.loopStore.getItemsById(forkRow.id).map((item) => item.id)).toEqual(["u1", "r1-text", "r1"])
+  const copiedChanges = window.loopStore.getTurnChangesById(forkRow.id).byMessage
+  expect(Object.keys(copiedChanges)).toEqual(["u1"])
+  expect(copiedChanges["u1"]).toMatchObject([{ path: "a.txt" }])
+  expect(window.loopStore.changedByOthers([repo.dir], window.store.threadIdOf("a")!, 0)).toEqual([])
+  expect(window.loopStore.getTurnCheckpointById(forkRow.id, "u1")).toBeTruthy()
+  expect(window.loopStore.getTurnCheckpointById(forkRow.id, "u2")).toBeUndefined()
+
+  stale.length = 0
+  await ask(window, { type: "thread.rewind", tabId: "a", messageId: "u1", restoreFiles: true })
+  expect(claude.calls).toContain("restore u1")
+  expect(stale).toContain(`space ${repo.dir}`)
+})
+
+test("withContext leaves slash control commands un-wrapped on handoff and mirror-replayed fork threads", async () => {
+  const project = tempFolder("ctx-slash")
+  const { window, antigravity, claude, codex } = openWithMirrorAgents({
+    tabs: [tab("a", project), tab("h2", project), agyTab("m1", project), agyTab("m2", project), agyTab("m3", project)],
+    threads: {},
+    recent: [],
+  })
+
+  // 1. Handoff: /compact skips <comet-handoff>, while normal prompts still receive it.
+  await send(window, "a", "Start work")
+  claude.sessions[0]!.emit({ kind: "item", item: { type: "text", id: "c1-out", text: "Initial reply", done: true } })
+  claude.sessions[0]!.finish()
+  await saveTabs(window, [{ ...tab("a", project), agent: "codex" }, tab("h2", project), agyTab("m1", project), agyTab("m2", project), agyTab("m3", project)], "a")
+  await send(window, "a", "/compact")
+  expect(codex.calls.at(-1)).toBe("send /compact")
+  expect(codex.calls.at(-1)).not.toContain("<comet-handoff>")
+
+  // Forked handed-off tab receives a normal prompt wrapped in <comet-handoff>.
+  await send(window, "h2", "Start second")
+  claude.sessions[1]!.emit({ kind: "item", item: { type: "text", id: "c2-out", text: "Second reply", done: true } })
+  claude.sessions[1]!.finish()
+  await saveTabs(window, [{ ...tab("a", project), agent: "codex" }, { ...tab("h2", project), agent: "codex" }, agyTab("m1", project), agyTab("m2", project), agyTab("m3", project)], "h2")
+  await send(window, "h2", "Normal follow-up")
+  expect(codex.calls.at(-1)).toStartWith("send <comet-handoff>")
+
+  // 2. Mirror-replayed fork: /compact skips <comet-context>, while normal prompts still receive it.
+  await send(window, "m1", "Mirror one")
+  antigravity.sessions[0]!.emit({ kind: "item", item: { type: "text", id: "a1-out", text: "Mirror reply", done: true } })
+  antigravity.sessions[0]!.finish()
+  const [f1] = await ask(window, { type: "thread.fork", tabId: "m1" })
+  const [f2] = await ask(window, { type: "thread.fork", tabId: "m1" })
+  if (f1?.type !== "thread.forked" || f2?.type !== "thread.forked") throw new Error("expected thread.forked")
+  await ask(window, { type: "thread.resume", tabId: "m2", agent: "antigravity", threadId: f1.threadId })
+  await ask(window, { type: "thread.resume", tabId: "m3", agent: "antigravity", threadId: f2.threadId })
+
+  await send(window, "m2", "/compact")
+  expect(antigravity.calls.at(-1)).toBe("send /compact")
+  expect(antigravity.calls.at(-1)).not.toContain("<comet-context>")
+
+  await send(window, "m3", "Continue from mirror")
+  expect(antigravity.calls.at(-1)).toStartWith("send <comet-context>\n")
+})

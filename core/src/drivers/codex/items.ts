@@ -1,13 +1,11 @@
 import type { ThreadItem } from "@comet/protocol"
 import { NULL_PRESENTER, type CometToolPresenter } from "../../engine/driver"
-import { firstLine, textStart } from "../../platform/text"
-import { commandLabel, cutOutput, editStep, PLAN_UPDATED, planText, relativeTo, thought, tool, unfinishedResult } from "../../engine/steps"
+import { firstLine } from "../../platform/text"
+import { commandLabel, cutOutput, cutSummary, editStep, PLAN_UPDATED, planText, relativeTo, thought, tool, unfinishedResult } from "../../engine/steps"
 import { fileEdits } from "./diff"
 import type { CodexItem, CodexTurn, FileUpdate, PlanUpdate } from "./protocol"
 import { shellScript } from "./shell"
 
-/** A tool call's arguments beyond this many characters are cut in its summary. */
-const MAX_SUMMARY = 200
 /** The collab tool that starts one of Codex's own agents. Its other tools, such as waiting for one, are not shown. */
 export const SPAWN_AGENT = "spawnAgent"
 
@@ -175,7 +173,7 @@ export const agentName = (path: string) => path.split("/").filter(Boolean).at(-1
 
 function argumentsSummary(args: unknown): string {
   const text = args === null || args === undefined ? "" : JSON.stringify(args)
-  return text.length > MAX_SUMMARY ? `${textStart(text, MAX_SUMMARY - 1)}…` : text
+  return cutSummary(text)
 }
 
 /** An MCP result's text. Content that is not text shows as its type. */

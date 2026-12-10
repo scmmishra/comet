@@ -110,7 +110,8 @@ export class Delegations {
     const tracker = new SubagentTracker(host.emit)
     const id = `delegated:${crypto.randomUUID()}`
     const requests = new Map<string, ThreadItem>()
-    const running = startTask(this.agents.get(info.id), host.project, { settings }, inertCommands(task), {
+    const driver = this.agents.get(info.id)
+    const running = startTask(driver, host.project, { settings }, driver.escapesMidPromptSlashCommands ? inertCommands(task) : task, {
       item: (item) => {
         tracker.addItems(id, [item], true)
       },

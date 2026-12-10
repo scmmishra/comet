@@ -105,7 +105,7 @@ export class Threads {
         forkedFrom: row.id,
         handoff,
       })
-      if (!upTo) this.loopStore.copyItemsById(row.id, forkId)
+      if (!upTo || this.loopStore.hasMessageById(row.id, upTo)) this.loopStore.copyItemsById(row.id, forkId, upTo)
       publicForkId = nativeForkId
     } else {
       await this.transcripts.readThread(row.id, agent.id, project, row.nativeSessionId)
@@ -167,13 +167,14 @@ export class Threads {
       cutIndex = mirrorItems.findIndex((item) => item.id === messageId && item.type === "user")
       if (cutIndex < 0) throw new Error("Comet could not find that message in the thread's transcript.")
     }
-    const nativeRestore = !!agent.nativeRestoreFiles
+    const nativeRestore = agent.features.includes("native-restore-files")
     if (restoreFiles) {
       await this.requireOwnFiles(tabId, messageId, !nativeRestore)
       requireStill()
       // The files go back first, while the transcript still holds the messages that changed them.
       if (nativeRestore) {
         await this.sessions.restoreFiles(tabId, messageId)
+        this.hooks.stale(project, "space")
       } else {
         const checkpoint = this.turns.checkpointBefore(tabId, messageId)
         if (!checkpoint) throw new Error("Comet has no Git checkpoint from before that message, so it cannot restore files. Rewind without restoring files instead.")

@@ -325,7 +325,7 @@ fn agents(s: &mut Comet) {
                 "id": "claude", "name": "Claude Code", "state": "ready",
                 "version": { "installed": "2.5.1", "latest": "2.5.3", "updateAvailable": true, "updatable": true },
                 "account": { "email": "me@example.com", "organization": "Example", "plan": "max" },
-                "features": ["steer", "rewind", "restore-files", "fork", "rename", "delete", "compact-idle"],
+                "features": ["steer", "rewind", "restore-files", "native-restore-files", "fork", "rename", "delete", "compact-idle"],
                 "usage": { "windows": [{ "id": "five_hour", "label": "Session", "percent": 42, "resetsAt": "2030-01-01T10:00:00Z" }, { "id": "seven_day", "label": "This week", "percent": 18 }] },
                 "models": [
                     { "value": "default", "label": "Default", "description": "The recommended model", "runs": "Opus 5.5", "efforts": ["low", "medium", "high", "xhigh", "max"], "defaultEffort": "high", "fast": true, "permissionModes": modes },
