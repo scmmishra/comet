@@ -1,0 +1,34 @@
+import type { CoreMessage } from "@comet/protocol"
+import { errorMessage } from "../../platform/errors"
+import { addSkills, listSkills, removeSkill, updateSkills, type SkillsCli } from "./library"
+
+type Send = (message: CoreMessage) => void
+
+// One change runs at a time, since each one rewrites the same skill folders and lock file.
+export function skillManager(broadcast: Send, cli?: SkillsCli) {
+  let queue = Promise.resolve()
+  const listing = async (): Promise<CoreMessage> => {
+    try {
+      return { type: "skills", skills: await listSkills(cli) }
+    } catch (error) {
+      return { type: "skills", skills: [], problem: errorMessage(error) }
+    }
+  }
+  const run = (failure: string, change: () => Promise<string>) => {
+    queue = queue.then(async () => {
+      try {
+        broadcast({ type: "notice", message: await change() })
+      } catch (error) {
+        broadcast({ type: "error", message: failure, detail: errorMessage(error) })
+      }
+      broadcast(await listing())
+    })
+    return queue
+  }
+  return {
+    list: async (reply: Send) => reply(await listing()),
+    add: (source: string) => run(`Comet could not install ${source}`, () => addSkills(source, cli)),
+    remove: (name: string) => run(`Comet could not remove ${name}`, () => removeSkill(name, cli)),
+    update: (source?: string) => run(source ? `Comet could not update the skills from ${source}` : "Comet could not update the skills", () => updateSkills(source, cli)),
+  }
+}

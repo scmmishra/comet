@@ -7,6 +7,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 ### New
 
 - Hovering or clicking the context meter in the session header opens a breakdown of the context window, showing category usage and auto-compaction thresholds on Claude Code along with last-turn cache hit rates and session totals across Claude Code, Codex and Antigravity.
+- Settings has a Skills page. It lists the skills in your global skill folders by the repo they came from, and installs, updates and removes them with `npx skills`. A skill you install there goes to Claude Code, Codex and Antigravity at once.
 
 ### Fixes and polish
 

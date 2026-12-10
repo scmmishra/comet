@@ -393,6 +393,7 @@ impl Comet {
             }
             CoreMessage::Notice { message } => self.toasts.show(message, false),
             CoreMessage::Plugins { plugins } => self.take_plugins(plugins),
+            CoreMessage::Skills { skills, problem } => self.take_skills(skills, problem),
             CoreMessage::Other => changed = false,
         }
         (changed, result)

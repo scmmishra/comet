@@ -231,6 +231,15 @@ pub struct PluginListing {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+pub struct SkillListing {
+    pub name: String,
+    pub description: String,
+    pub source: Option<String>,
+    pub path: String,
+    pub agents: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 pub struct PluginSetting {
     pub key: String,
     pub title: String,
@@ -1050,6 +1059,8 @@ pub enum CoreMessage {
     Notice { message: String },
     #[serde(rename = "plugins")]
     Plugins { plugins: Vec<PluginListing> },
+    #[serde(rename = "skills")]
+    Skills { skills: Vec<SkillListing>, problem: Option<String> },
     #[serde(other)]
     Other,
 }
@@ -1200,6 +1211,17 @@ pub enum ClientMessage {
         on: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         project: Option<String>,
+    },
+    #[serde(rename = "skills.get")]
+    SkillsGet,
+    #[serde(rename = "skill.add")]
+    SkillAdd { source: String },
+    #[serde(rename = "skill.remove")]
+    SkillRemove { name: String },
+    #[serde(rename = "skills.update")]
+    SkillsUpdate {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
     },
     #[serde(rename = "terminal.open")]
     TerminalOpen { id: String, cols: usize, rows: usize },
@@ -1453,6 +1475,11 @@ mod tests {
             ClientMessage::PluginsUpdate { names: Some(vec!["reviews".into()]) },
             ClientMessage::PluginToggle { name: "reviews".into(), on: true, project: Some("/Users/me/code/web".into()) },
             ClientMessage::PluginSetting { name: "reviews".into(), key: "repo".into(), value: "chatwoot/chatwoot".into() },
+            ClientMessage::SkillsGet,
+            ClientMessage::SkillAdd { source: "emilkowalski/skills@animate".into() },
+            ClientMessage::SkillRemove { name: "animate".into() },
+            ClientMessage::SkillsUpdate { source: Some("emilkowalski/skills".into()) },
+            ClientMessage::SkillsUpdate { source: None },
             ClientMessage::FilesSearch { project: "/Users/me/code/web".into(), query: "login".into(), req_id: Some("req-1".into()) },
             ClientMessage::FileFind { project: "/Users/me/code/web".into(), path: "login.ts".into(), req_id: Some("req-2".into()) },
             ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "src/login.ts".into(), req_id: Some("req-3".into()) },

@@ -2,20 +2,22 @@
 use crate::agents::{mark, state_label, status_line};
 use crate::format;
 use crate::models::{effort_label, permission, permission_for, permission_modes};
-use crate::protocol::{AgentDefaults, AgentInfo, AgentState, AgentVersion, ClientMessage, ColorTheme, PluginKind, PluginListing, ProjectSettings, ThemeChoice};
+use crate::protocol::{AgentDefaults, AgentInfo, AgentState, AgentVersion, ClientMessage, ColorTheme, PluginKind, PluginListing, ProjectSettings, SkillListing, ThemeChoice};
 use crate::shell::Comet;
 use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, col, el, icon, row, text};
 use rune_kit::{Badge, BadgeVariant, ButtonVariant, Kit, Select, Switch, TextInput};
 use rune_theme_opencode::icons as ic;
 use serde_json::json;
 
-pub const PAGES: [(&str, &str, &rune::Icon); 4] = [
+pub const PAGES: [(&str, &str, &rune::Icon); 5] = [
     ("providers", "Providers", &ic::PROVIDERS),
     ("appearance", "Appearance", &ic::APPEARANCE),
     ("projects", "Projects", &ic::FOLDER),
+    ("skills", "Skills", &ic::GRADUATION_CAP),
     ("plugins", "Plugins", &ic::EXTENSIONS),
 ];
 const PLUGIN_SOURCE: &str = "plugin-source";
+const SKILL_SOURCE: &str = "skill-source";
 const NAV_HOVER: rune::Anim = rune::Anim::new(rune::Curve::tween(0.12, rune::Easing::EASE_IN_OUT));
 const FONT_SIZES: std::ops::RangeInclusive<u32> = 11..=20;
 const PROJECT_COLORS: [&str; 9] = ["orange", "yellow", "cyan", "green", "red", "pink", "blue", "purple", "gray"];
@@ -29,6 +31,9 @@ pub struct SettingsUi {
     plugins: Option<Vec<PluginListing>>,
     plugin_busy: Option<String>,
     install_link: Option<String>,
+    skills: Option<Vec<SkillListing>>,
+    skill_problem: Option<String>,
+    skill_busy: Option<String>,
 }
 
 impl Comet {
@@ -44,6 +49,29 @@ impl Comet {
         if page == "plugins" {
             self.tell(ClientMessage::PluginsGet);
         }
+        if page == "skills" {
+            self.tell(ClientMessage::SkillsGet);
+        }
+    }
+
+    pub fn take_skills(&mut self, skills: Vec<SkillListing>, problem: Option<String>) {
+        self.settings.skills = Some(skills);
+        self.settings.skill_problem = problem;
+        self.settings.skill_busy = None;
+    }
+
+    fn manage_skills(&mut self, busy: &str, message: ClientMessage) {
+        self.settings.skill_busy = Some(busy.to_owned());
+        self.tell(message);
+    }
+
+    fn install_skill(&mut self) {
+        let source = self.settings.fields.get(SKILL_SOURCE).map(|e| e.text.trim().to_owned()).unwrap_or_default();
+        if source.is_empty() || self.settings.skill_busy.is_some() {
+            return;
+        }
+        self.settings.fields.insert(SKILL_SOURCE.into(), TextEdit::new(""));
+        self.manage_skills(&format!("Installing {source}…"), ClientMessage::SkillAdd { source });
     }
 
     pub fn take_plugins(&mut self, plugins: Vec<PluginListing>) {
@@ -156,6 +184,7 @@ pub fn screen(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
         "appearance" => appearance(s, k, layer),
         "projects" => projects(s, k, layer),
         "plugins" => plugins(s, k, layer),
+        "skills" => skills(s, k),
         _ => providers(s, k, layer),
     };
     // `.settings-panel` keeps 4 points each side for the lists' shadows. Each page is its own element:
@@ -525,6 +554,102 @@ fn projects(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
         )
     });
     col().w_full().child(header(k, "Projects", "How each project shows in tabs and menus.")).child(body(sections.collect()))
+}
+
+fn skills(s: &Comet, k: &Kit) -> El {
+    let busy = s.settings.skill_busy.is_some();
+    let install = crate::theme::small_button("Install").variant(ButtonVariant::Contrast).disabled(busy).on_press(|s: &mut Comet| s.install_skill()).build(k);
+    let source = field(s, k, SKILL_SOURCE.into(), String::new(), "owner/repo", "Skill source", |s, _| s.install_skill());
+    let install_row = setting(
+        k,
+        title(k, "Install skills"),
+        Some("A GitHub owner/repo or a git URL. Add @name to install one skill of it. Every agent gets it.".into()),
+        Some(row().gap(8.0).items_center().child(source).child(install)),
+    );
+    let update_all = crate::theme::small_button("Update all")
+        .variant(ButtonVariant::Ghost)
+        .disabled(busy)
+        .on_press(|s: &mut Comet| s.manage_skills("Updating the skills…", ClientMessage::SkillsUpdate { source: None }))
+        .build(k);
+    let update_row = setting(k, title(k, "Update skills"), Some("Takes the newest version of each installed skill from its repo.".into()), Some(update_all));
+    let mut sections = vec![list(k, vec![install_row, update_row])];
+    if let Some(doing) = &s.settings.skill_busy {
+        sections.push(text(doing.clone()).font(crate::theme::text(13.0)).color(k.c.text_muted));
+    }
+    if let Some(problem) = &s.settings.skill_problem {
+        sections.push(text(problem.clone()).font(crate::theme::text(13.0)).color(k.c.text_muted).wrap());
+    }
+    match &s.settings.skills {
+        None => sections.push(text("Reading the skills…").font(crate::theme::text(13.0)).color(k.c.text_faint)),
+        Some(listed) if listed.is_empty() && s.settings.skill_problem.is_none() => sections.push(text("No skills yet.").font(crate::theme::text(13.0)).color(k.c.text_faint)),
+        Some(listed) => sections.extend(skill_groups(listed).into_iter().map(|(source, group)| skill_section(s, source, &group, busy, k))),
+    }
+    col()
+        .w_full()
+        .child(header(k, "Skills", "The skills in your global skill folders. Each agent loads them itself, inside Comet and out."))
+        .child(body(sections))
+}
+
+/// By source, in name order, with the skills made by hand last.
+fn skill_groups(skills: &[SkillListing]) -> Vec<(Option<&str>, Vec<&SkillListing>)> {
+    let mut groups: std::collections::BTreeMap<(bool, &str), Vec<&SkillListing>> = std::collections::BTreeMap::new();
+    for skill in skills {
+        groups.entry((skill.source.is_none(), skill.source.as_deref().unwrap_or(""))).or_default().push(skill);
+    }
+    groups
+        .into_iter()
+        .map(|((by_hand, source), mut group)| {
+            group.sort_by(|a, b| a.name.cmp(&b.name));
+            ((!by_hand).then_some(source), group)
+        })
+        .collect()
+}
+
+fn skill_section(s: &Comet, source: Option<&str>, skills: &[&SkillListing], busy: bool, k: &Kit) -> El {
+    let heading = match source {
+        Some(source) => {
+            let from = source.to_owned();
+            let update = crate::theme::small_button("Update")
+                .variant(ButtonVariant::Ghost)
+                .disabled(busy)
+                .on_press(move |s: &mut Comet| s.manage_skills(&format!("Updating the skills from {from}…"), ClientMessage::SkillsUpdate { source: Some(from.clone()) }))
+                .build(k);
+            row().w_full().gap(12.0).items_center().child(col().grow(1.0).min_w(0.0).child(title(k, source))).child(update)
+        }
+        None => heading(k, "Made by hand", "Comet does not change these. Edit or remove them in their folders."),
+    };
+    let rows = skills.iter().map(|skill| skill_row(s, skill, source.is_some(), busy, k)).collect();
+    section_with(heading, list(k, rows))
+}
+
+fn skill_row(s: &Comet, skill: &SkillListing, installed: bool, busy: bool, k: &Kit) -> El {
+    let agents = skill.agents.iter().map(|agent| s.agent_name(agent)).collect::<Vec<_>>().join(", ");
+    let seen_by = if agents.is_empty() { "No agent loads it".to_owned() } else { agents };
+    let detail = if installed { seen_by } else { format!("{seen_by} · {}", format::short_path(&skill.path)) };
+    let name = skill.name.clone();
+    let remove = installed.then(|| {
+        crate::theme::small_button("Remove")
+            .variant(ButtonVariant::Ghost)
+            .disabled(busy)
+            .on_press(move |s: &mut Comet| s.manage_skills(&format!("Removing {name}…"), ClientMessage::SkillRemove { name: name.clone() }))
+            .build(k)
+    });
+    row()
+        .key(format!("skill-{}", skill.path))
+        .w_full()
+        .gap(16.0)
+        .items_center()
+        .py(14.0)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(4.0)
+                .child(title(k, &skill.name))
+                .children((!skill.description.is_empty()).then(|| text(skill.description.clone()).font(crate::theme::text(13.0)).color(k.c.text_muted).truncate().min_w(0.0)))
+                .child(text(detail).font(crate::theme::text(12.0)).color(k.c.text_faint).truncate().min_w(0.0)),
+        )
+        .children(remove)
 }
 
 fn plugins(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {

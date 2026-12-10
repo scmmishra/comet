@@ -269,6 +269,14 @@ export const CORE_MESSAGES = [
   { type: "review.show", tabId: "tab-1", scope: "git", path: "src/login.ts" },
   { type: "setups", setups: [{ project: "/Users/me/code/web", id: "support.triage", title: "Triage" }] },
   {
+    type: "skills",
+    skills: [
+      { name: "animate", description: "Build an animation from scratch.", source: "emilkowalski/skills", path: "/Users/me/.agents/skills/animate", agents: ["claude", "codex", "antigravity"] },
+      { name: "clove", description: "", path: "/Users/me/.claude/skills/clove", agents: ["claude"] },
+    ],
+  },
+  { type: "skills", skills: [], problem: "Comet manages skills with `npx skills`. Install Node.js, then try again." },
+  {
     type: "plugins",
     plugins: [
       {
@@ -394,6 +402,11 @@ export const CLIENT_MESSAGES = [
   { type: "plugins.update", names: ["reviews"] },
   { type: "plugin.toggle", name: "reviews", on: true, project: "/Users/me/code/web" },
   { type: "plugin.setting", name: "reviews", key: "repo", value: "chatwoot/chatwoot" },
+  { type: "skills.get" },
+  { type: "skill.add", source: "emilkowalski/skills@animate" },
+  { type: "skill.remove", name: "animate" },
+  { type: "skills.update", source: "emilkowalski/skills" },
+  { type: "skills.update" },
   { type: "files.search", project: "/Users/me/code/web", query: "login", reqId: "req-1" },
   { type: "file.find", project: "/Users/me/code/web", path: "login.ts", reqId: "req-2" },
   { type: "file.read", project: "/Users/me/code/web", path: "src/login.ts", reqId: "req-3" },

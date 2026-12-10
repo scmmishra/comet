@@ -723,6 +723,12 @@ export type ClientMessage =
   | { readonly type: "plugins.update"; readonly names?: readonly string[] }
   | { readonly type: "plugin.toggle"; readonly name: string; readonly on: boolean; readonly project?: string }
   | { readonly type: "plugin.setting"; readonly name: string; readonly key: string; readonly value: PluginSettingValue }
+  | { readonly type: "skills.get" }
+  /** A repo as `owner/repo` or a URL. `owner/repo@skill` installs one skill of it. */
+  | { readonly type: "skill.add"; readonly source: string }
+  | { readonly type: "skill.remove"; readonly name: string }
+  /** Updates the skills from one source, or all without one. */
+  | { readonly type: "skills.update"; readonly source?: string }
 
 export const PLUGIN_SETTING_TYPES = ["string", "text", "boolean", "select"] as const
 
@@ -733,6 +739,16 @@ export type PluginSetting = { readonly key: string; readonly title: string; read
 )
 
 export type PluginSettingValue = string | boolean
+
+/** A skill in the user's global skill folders, as Settings lists it. */
+export interface SkillListing {
+  readonly name: string
+  readonly description: string
+  /** The repo it was installed from, such as "emilkowalski/skills". Absent for a skill made by hand. */
+  readonly source?: string
+  readonly path: string
+  readonly agents: readonly AgentId[]
+}
 
 export interface PluginListing {
   readonly name: string
@@ -790,5 +806,7 @@ export type CoreMessage =
   | { readonly type: "error"; readonly message: string; readonly detail?: string; readonly reqId?: string }
   | { readonly type: "notice"; readonly message: string }
   | { readonly type: "plugins"; readonly plugins: readonly PluginListing[] }
+  /** `problem` says why Comet could not list them. */
+  | { readonly type: "skills"; readonly skills: readonly SkillListing[]; readonly problem?: string }
 
 export { PTY_INPUT, PTY_OUTPUT, PTY_TAKEN, decodePtyFrame, encodePtyInput, encodePtyOutput, encodePtyTaken, type PtyFrame } from "./pty-frame"

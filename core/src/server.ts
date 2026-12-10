@@ -20,6 +20,7 @@ import { startPlugins } from "./plugins"
 import { runForPlugin } from "./plugins/runs"
 import { watchInstalls, watchSettings } from "./plugins/watch"
 import { pluginManager } from "./plugins/manage"
+import { skillManager } from "./engine/skills/manage"
 import { searchFiles } from "./engine/project/project-files"
 import { sendThreads } from "./engine/git/pull-requests"
 import { findIconFiles, iconFile } from "./engine/project/project-icons"
@@ -95,6 +96,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
   })
   const { plugins, layouts } = ui
   const manager = pluginManager(broadcast)
+  const skillLibrary = skillManager(broadcast)
   const stopWatching = watchInstalls((reason) => void (reason === "config" ? ui.configChanged() : ui.reload()).catch(report))
   const stopWatchingSettings = watchSettings((plugin) => void plugins.settingsChanged(plugin).catch(report))
 
@@ -161,6 +163,10 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     "plugins.update": (message) => manager.update(message.names),
     "plugin.toggle": (message) => manager.toggle(message.name, message.on, message.project),
     "plugin.setting": (message) => manager.setting(message.name, message.key, message.value),
+    "skills.get": (_, reply) => skillLibrary.list(reply),
+    "skill.add": (message) => skillLibrary.add(message.source),
+    "skill.remove": (message) => skillLibrary.remove(message.name),
+    "skills.update": (message) => skillLibrary.update(message.source),
     cancel: () => undefined,
   }
 

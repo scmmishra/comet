@@ -5,7 +5,7 @@ use crate::shell::{CoreState, Comet};
 
 type Scene = (&'static str, fn(&mut Comet));
 
-pub const SCENES: &[Scene] = &[("thread", thread), ("context-popover", context_popover), ("models", models), ("models-other-agent", models_other_agent), ("models-missing-agent", models_missing_agent), ("models-new-tab", models_new_tab), ("start", start), ("worktree", worktree), ("review", review), ("terminal", terminal), ("composer-chips", composer_chips), ("palette", palette), ("plugin", plugin), ("panes", panes), ("settings", settings), ("settings-codex", settings_codex), ("settings-antigravity", settings_antigravity), ("settings-signing-in", settings_signing_in), ("models-signing-in", models_signing_in), ("settings-projects", settings_projects), ("settings-plugins", settings_plugins), ("settings-appearance", settings_appearance), ("settings-verdigris", settings_verdigris), ("settings-dracula", settings_dracula), ("extensions", extensions), ("extensions-skills", extensions_skills), ("stop-notice", stop_notice), ("branch-notice", branch_notice), ("branch-confirm", branch_confirm), ("markdown", markdown), ("file", file)];
+pub const SCENES: &[Scene] = &[("thread", thread), ("context-popover", context_popover), ("models", models), ("models-other-agent", models_other_agent), ("models-missing-agent", models_missing_agent), ("models-new-tab", models_new_tab), ("start", start), ("worktree", worktree), ("review", review), ("terminal", terminal), ("composer-chips", composer_chips), ("palette", palette), ("plugin", plugin), ("panes", panes), ("settings", settings), ("settings-codex", settings_codex), ("settings-antigravity", settings_antigravity), ("settings-signing-in", settings_signing_in), ("models-signing-in", models_signing_in), ("settings-projects", settings_projects), ("settings-plugins", settings_plugins), ("settings-skills", settings_skills), ("settings-appearance", settings_appearance), ("settings-verdigris", settings_verdigris), ("settings-dracula", settings_dracula), ("extensions", extensions), ("extensions-skills", extensions_skills), ("stop-notice", stop_notice), ("branch-notice", branch_notice), ("branch-confirm", branch_confirm), ("markdown", markdown), ("file", file)];
 
 fn file(s: &mut Comet) {
     let path = std::env::var("COMET_SCENE_FILE").expect("COMET_SCENE_FILE names the scene's file");
@@ -70,6 +70,18 @@ fn settings_plugins(s: &mut Comet) {
         { "name": "support", "kind": "local", "everywhere": true, "projects": [], "settings": [], "values": {}, "missing": [], "error": "support needs Comet's plugin API ^2.0.0, and this Comet has 0.2.0. Update Comet or the plugin." }
     ]);
     s.take_plugins(serde_json::from_value(plugins).expect("the scene's plugins decode"));
+}
+
+fn settings_skills(s: &mut Comet) {
+    settings(s);
+    s.open_settings("skills");
+    let skills = serde_json::json!([
+        { "name": "animate", "description": "Build an animation from scratch, making the decisions in the order that determines whether it feels right.", "source": "emilkowalski/skills", "path": "/Users/me/.agents/skills/animate", "agents": ["claude", "codex", "antigravity"] },
+        { "name": "review-animations", "description": "Reviews animation and motion code against a high craft bar.", "source": "emilkowalski/skills", "path": "/Users/me/.agents/skills/review-animations", "agents": ["claude", "codex"] },
+        { "name": "agent-browser", "description": "Browser automation CLI for AI agents.", "source": "vercel-labs/agent-browser", "path": "/Users/me/.agents/skills/agent-browser", "agents": ["claude", "codex"] },
+        { "name": "clove", "description": "Make worktrees with dependencies installed.", "path": "/Users/me/.claude/skills/clove", "agents": ["claude"] }
+    ]);
+    s.take_skills(serde_json::from_value(skills).expect("the scene's skills decode"), None);
 }
 
 fn settings_appearance(s: &mut Comet) {
