@@ -39,12 +39,27 @@ export class Turns {
     },
   }
 
+  /** Deferred startup checkpoint GC timer. */
+  private releaseTimer?: ReturnType<typeof setTimeout>
+
   constructor(
     private readonly store: Store,
     private readonly broadcast: Send,
     private readonly loopStore: LoopStore,
   ) {
-    void this.releaseCheckpoints()
+    // Defer stale checkpoint GC to the next macrotask so it runs after WS bind without delaying startup.
+    this.releaseTimer = setTimeout(() => {
+      this.releaseTimer = undefined
+      void this.releaseCheckpoints()
+    }, 0)
+    this.releaseTimer.unref()
+  }
+
+  stop() {
+    if (this.releaseTimer) {
+      clearTimeout(this.releaseTimer)
+      this.releaseTimer = undefined
+    }
   }
 
   /**

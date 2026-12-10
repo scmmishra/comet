@@ -51,14 +51,14 @@ export function antigravityAgent(host: DriverHost, options: AntigravityOptions =
 
     /** Reads the install and whether the keychain holds the agent's sign-in, then asks Google for a newer release of the CLI that runs. */
     async inspect() {
-      await askPathRuntime()
+      const [, isSignedIn] = await Promise.all([askPathRuntime(), signedIn()])
       const runtime = resolveRuntime()
       if (!runtime) return host.publish({ state: "missing", problem: missingProblem() })
       // Comet updates only its own install.
       const installed = runtime.version
       const updatable = !!runtime.own
       const version = { ...(installed ? { installed } : {}), updateAvailable: false, updatable }
-      if (!(await signedIn())) host.publish({ state: "signed-out", problem: SIGN_IN_PROBLEM, version })
+      if (!isSignedIn) host.publish({ state: "signed-out", problem: SIGN_IN_PROBLEM, version })
       else host.publish({ state: "ready", problem: undefined, version, models: models.options() })
       if (installed) void check(installed, updatable).then((checked) => host.publish({ version: checked }))
     },

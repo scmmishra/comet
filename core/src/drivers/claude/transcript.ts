@@ -1,4 +1,5 @@
-import { getSessionMessages, type SessionMessage } from "@anthropic-ai/claude-agent-sdk"
+import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk"
+import { claudeSdk } from "./sdk"
 import { ThreadMapper } from "./thread"
 
 /**
@@ -14,6 +15,7 @@ export class Transcript {
   ) {}
 
   static async read(dir: string, sessionId: string): Promise<Transcript> {
+    const { getSessionMessages } = await claudeSdk()
     const messages = (await getSessionMessages(sessionId, { dir, includeSystemMessages: true })).filter((message) => !message.parent_tool_use_id)
     const prompts = new ThreadMapper(dir).history(messages).flatMap((item) => (item.type === "user" ? [item.id] : []))
     return new Transcript(messages, new Set(prompts))

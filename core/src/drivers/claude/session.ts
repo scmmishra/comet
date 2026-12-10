@@ -1,4 +1,4 @@
-import { query, type CanUseTool, type HookCallback, type PermissionResult, type PermissionUpdate, type Query, type SDKMessage, type SDKRateLimitInfo, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
+import type { query, CanUseTool, HookCallback, PermissionResult, PermissionUpdate, Query, SDKMessage, SDKRateLimitInfo, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 import type { UUID } from "node:crypto"
 import { PERMISSION_MODES, type ImageAttachment, type PermissionAnswer, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
 import { NULL_PRESENTER, type DriverHost, type DriverSession, type CometToolPresenter, type Emit, type McpEndpoint, type DriverSessionConfig } from "../../engine/driver"
@@ -16,6 +16,7 @@ import { claudeCodeFile, claudeCodePath } from "./executable"
 import { Subagents } from "./subagents"
 import { ASK_USER_QUESTION, keptApprovals, permissionItem, permissionResult, questionItem, questionResult } from "./requests"
 import { mcpOptions } from "./probe"
+import { claudeSdk } from "./sdk"
 import { cometToolPrefix, toolStep } from "./steps"
 import { CONVERSATION_NOT_FOUND, signsOut, ThreadMapper } from "./thread"
 
@@ -146,7 +147,7 @@ export class ClaudeSession implements DriverSession {
     private readonly dir: string,
     private readonly emit: Emit,
     private readonly options: ClaudeSessionOptions,
-    private readonly runQuery: typeof query = query,
+    private readonly runQuery?: typeof query,
     private readonly idleMs = IDLE_CLOSE_MS,
     requestLimitMs = REQUEST_LIMIT_MS,
     /** Reads the file Claude Code runs from. */
@@ -322,8 +323,11 @@ export class ClaudeSession implements DriverSession {
     const allowedTools = [...(tools ? tools.autoApprovedTools.map((name) => `${cometToolPrefix(tools.name)}${name}`) : []), ...approved.allowedTools]
     const env: Record<string, string | undefined> = { ...process.env, ENABLE_CLAUDEAI_MCP_SERVERS: "false", ...(this.options.ephemeral ? REPORT_STATE : {}) }
     let executable: string
+    let runQuery: typeof query
     try {
-      executable = await claudeCodePath()
+      const [found, sdk] = await Promise.all([claudeCodePath(), this.runQuery ? undefined : claudeSdk()])
+      executable = found
+      runQuery = this.runQuery ?? sdk!.query
     } catch (error) {
       return this.fail(error)
     }
@@ -331,7 +335,7 @@ export class ClaudeSession implements DriverSession {
     // The session closed meanwhile, and its inbox still holds the message.
     if (this.closed) return
     this.reportedMode = this.settings.permissionMode
-    this.query = this.runQuery({
+    this.query = runQuery({
       prompt: inbox,
       options: {
         pathToClaudeCodeExecutable: executable,
@@ -432,7 +436,7 @@ export class ClaudeSession implements DriverSession {
           }
         }
         // Any frame may end the work that kept the process up, such as a background command.
-        this.waitIdle()
+        if (!this.running || this.idleTimer) this.waitIdle()
       }
       this.streamEnded(running)
     } catch (error) {
