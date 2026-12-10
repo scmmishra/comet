@@ -168,7 +168,7 @@ struct SectionHeading {
     note: Option<String>,
 }
 
-/// Whether a diff node's patch or sections differ from `had` without cloning the JSON values.
+/// Whether a diff node's patch and sections match `source` without cloning the JSON values.
 fn diff_source_matches(source: &Value, props: &Map<String, Value>) -> bool {
     let Some(pair) = source.as_array() else { return false };
     let eq = |slot: Option<&Value>, prop: Option<&Value>| match (slot, prop) {

@@ -418,7 +418,7 @@ impl Threads {
         self.get_mut(tab).set_rows(rows, revision);
     }
 
-    /// Replaces the tail suffix of `tab`'s rows starting at `from` in place without cloning the prefix.
+    /// Replaces `tab`'s rows from `from` onward in place.
     pub fn patch_rows(&mut self, tab: &str, from: usize, tail: Vec<ThreadRow>) {
         let revision = self.next();
         self.get_mut(tab).patch_rows(from, tail, revision);

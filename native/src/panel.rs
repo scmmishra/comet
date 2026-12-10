@@ -61,14 +61,6 @@ struct ShownFile {
 impl ShownFile {
     #[cfg(test)]
     fn new(path: &str, file: FileView) -> ShownFile {
-        let text = file.text.as_deref().unwrap_or("");
-        let mut lines = Vec::new();
-        let mut start = 0;
-        for line in text.split_inclusive('\n') {
-            let end = start + line.trim_end_matches(['\n', '\r']).len();
-            lines.push(start..end);
-            start += line.len();
-        }
         let modified = if file.image { std::fs::metadata(&file.path).and_then(|m| m.modified()).ok() } else { None };
         Self::new_with_modified(path, file, modified)
     }
@@ -261,7 +253,7 @@ impl Comet {
         }
         let modified = if file.image { std::fs::metadata(&file.path).and_then(|m| m.modified()).ok() } else { None };
         let key = (project, path);
-        // Check equality BEFORE running full-file syntax highlighting in `ShownFile::new`.
+        // Check equality before running full-file syntax highlighting in `ShownFile::new_with_modified`.
         if let Some(old) = self.panel.files.get(&key)
             && old.file == file
             && old.modified == modified
