@@ -38,6 +38,9 @@
     },
     "protocol": {
       "name": "@comet/protocol",
+      "devDependencies": {
+        "@anomaly/tear": "0.3.1",
+      },
     },
   },
   "packages": {
