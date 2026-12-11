@@ -1,5 +1,5 @@
 import type { ImageAttachment, ThreadItem } from "@comet/protocol"
-import { LRUCache } from "lru-cache"
+import QuickLRU from "quick-lru"
 import { createHash } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { readdir, rm, stat } from "node:fs/promises"
@@ -15,7 +15,7 @@ const EXTENSIONS: Record<ImageAttachment["mediaType"], string> = { "image/png": 
 const MAX_CACHED_BYTES = 2 * 1024 * 1024
 
 export class BlobStore {
-  private readonly base64Cache = new LRUCache<string, string>({ max: 64 })
+  private readonly base64Cache = new QuickLRU<string, string>({ maxSize: 64 })
 
   constructor(private readonly dir: () => string = blobsDir) {}
 

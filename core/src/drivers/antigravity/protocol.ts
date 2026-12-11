@@ -1,10 +1,9 @@
-export { PROTOCOL_VERSION } from "@agentclientprotocol/sdk"
+export const PROTOCOL_VERSION = 1
 export type {
   AvailableCommand, ContentBlock, PermissionOption, PermissionOptionKind, StopReason, ToolKind,
   Implementation as ClientInfo, RequestPermissionRequest as PermissionRequest, RequestPermissionResponse as PermissionResponse,
   SessionConfigSelectOption as SelectChoice, ToolCallContent as ToolContent, ToolCallStatus as ToolStatus, ToolCallUpdate as ToolCall,
 } from "@agentclientprotocol/sdk"
-import { PROTOCOL_VERSION } from "@agentclientprotocol/sdk"
 import type { AvailableCommand, CompactionSummaryChunk, CompactionUpdate, ContentBlock, CurrentModeUpdate, Implementation, InitializeResponse, McpServerHttp, RequestPermissionRequest, RequestPermissionResponse, SessionConfigSelectOption, StopReason, ToolCallUpdate, UsageUpdate } from "@agentclientprotocol/sdk"
 import { withTimeout } from "../../platform/abort"
 import { JsonRpc, METHOD_NOT_FOUND, RpcError } from "../../platform/json-rpc"

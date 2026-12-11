@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { LRUCache } from "lru-cache"
+import QuickLRU from "quick-lru"
 import { z } from "zod"
 import { cometHome, deepFreeze, fileStamp, readJsonFile, writeJsonFile } from "../../platform/data-files"
 import { errorMessage } from "../../platform/errors"
@@ -28,7 +28,7 @@ export const mcpEntryFingerprint = (entry: McpServerEntry) =>
   createHash("sha256").update(JSON.stringify(isHttpServer(entry) ? { type: "http", url: entry.url, headers: sortedEntries(entry.headers) } : { type: "stdio", command: entry.command, args: entry.args ?? [], env: sortedEntries(entry.env), cwd: entry.cwd ?? "" })).digest("hex")
 
 let cachedConfig: { readonly path: string; readonly stamp: string; readonly value: McpConfigFile } | undefined
-const cachedProjectServers = new LRUCache<string, { readonly stamp: string; readonly value: Readonly<Record<string, McpServerEntry>> }>({ max: 32 })
+const cachedProjectServers = new QuickLRU<string, { readonly stamp: string; readonly value: Readonly<Record<string, McpServerEntry>> }>({ maxSize: 32 })
 const ArgsSchema = z.array(z.string())
 const StringList = z.array(z.unknown()).transform((list) => [...new Set(list.filter((s): s is string => typeof s === "string" && s !== SERVER_NAME))])
 const nonEmpty = <T>(v: T | undefined): T | undefined => (v === undefined ? undefined : Array.isArray(v) ? (v.length ? v : undefined) : Object.keys(v as object).length ? v : undefined)

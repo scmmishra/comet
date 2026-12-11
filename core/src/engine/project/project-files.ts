@@ -1,8 +1,8 @@
-import { LRUCache } from "lru-cache"
+import QuickLRU from "quick-lru"
 import { abortError, InFlight } from "../../platform/abort"
 import { git } from "../git/git"
 
-const lists = new LRUCache<string, { readonly at: number; readonly files: string[] }>({ max: 16 }), inflightLists = new InFlight<string[]>()
+const lists = new QuickLRU<string, { readonly at: number; readonly files: string[] }>({ maxSize: 16 }), inflightLists = new InFlight<string[]>()
 
 export function projectFiles(dir: string, signal?: AbortSignal): Promise<string[]> {
   if (signal?.aborted) return Promise.reject(abortError("projectFiles"))

@@ -1,5 +1,5 @@
 import type { Space } from "@comet/protocol"
-import { LRUCache } from "lru-cache"
+import QuickLRU from "quick-lru"
 import { basename } from "node:path"
 import { InFlight } from "../../platform/abort"
 import { uncommittedCounts } from "./checkpoints"
@@ -11,7 +11,7 @@ const PASSED = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]), FAILED = new Set(["FA
 // A slow `gh` PR lookup must never overwrite newer Space counts.
 type LatestSpace = { readonly gen: number; readonly branch?: string; readonly space: Space | null; readonly reply: (space: Space | null) => void; readonly pr?: NonNullable<Space["pr"]> }
 const prCache = new Map<string, { readonly pr?: NonNullable<Space["pr"]>; readonly at: number }>(), prFailed = new Map<string, number>()
-const prInFlight = new InFlight<NonNullable<Space["pr"]> | undefined>(), latestSpaces = new LRUCache<string, LatestSpace>({ max: 64 })
+const prInFlight = new InFlight<NonNullable<Space["pr"]> | undefined>(), latestSpaces = new QuickLRU<string, LatestSpace>({ maxSize: 64 })
 let nextSpaceGen = 0
 
 export function forgetSpacePullRequests() { prCache.clear(); prFailed.clear(); prInFlight.clear(); latestSpaces.clear() }
