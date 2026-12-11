@@ -260,6 +260,8 @@ export class CodexSession implements DriverSession, ThreadOwner {
     turn.model = chosen.model ?? this.threadModel
     if (turn.compacts) {
       turn.phase = "starting"
+      // Ids buffered before this request belong to earlier turns. resumeCompaction must not adopt one.
+      this.seenStarted.clear(); this.seenCompleted.clear()
       const compacted = await this.server.request<{ turn?: { id?: string } } | undefined>("thread/compact/start", { threadId })
       if (this.closed) return this.leave(turn)
       if (this.turn !== turn) return
@@ -308,7 +310,8 @@ export class CodexSession implements DriverSession, ThreadOwner {
     // `turn/started` may advance `turn.phase` to `"running"` while awaiting `turn/start`.
     if (this.closed) { if ((turn.phase as TurnPhase) === "running" || this.turn !== turn || earlyCompleted) return this.leave(turn); this.stopTurn(turn); return }
     if (this.turn !== turn) { this.rememberAbandoned(started.id); this.seenStarted.delete(started.id); this.seenCompleted.delete(started.id); this.stopTurn(turn); this.resumeCompaction(); return }
-    if (started.startedAt !== null || this.seenStarted.delete(started.id) || earlyCompleted) this.started(started.id)
+    const seenStart = this.seenStarted.delete(started.id)
+    if (started.startedAt !== null || seenStart || earlyCompleted) this.started(started.id)
     if (earlyCompleted && this.turn === turn) this.finishTurn(turn, earlyCompleted)
   }
   private async steerInto(turn: Turn, id: string) {

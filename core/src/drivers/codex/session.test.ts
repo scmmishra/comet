@@ -2663,6 +2663,41 @@ test("/compact finishes while an abandoned turn/start is pending and drains afte
   expect(s2.codex.sent("turn/interrupt")).toEqual([{ threadId: THREAD, turnId: "late-turn-1" }])
 })
 
+test("/compact does not adopt a finished retry's buffered turn id once the abandoned start settles", async () => {
+  const s = setup()
+  s.server.own("other-tab", { notify: () => {}, request: () => undefined, lost: () => {} })
+  const late = held()
+  const retryStart = held()
+  let tries = 0
+  s.codex.answer("turn/start", () => (tries++ === 0 ? late.answer() : retryStart.answer()))
+  s.codex.answer("thread/compact/start", {})
+  await fakeTime(async () => {
+    s.session.send("First")
+    await spin(() => s.codex.sent("turn/start").length === 1)
+    jest.advanceTimersByTime(2 * MINUTE)
+    await flush()
+  })
+
+  s.session.send("Retry")
+  await until(() => s.codex.sent("turn/start").length === 2)
+  s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress", { id: "turn-2" }) })
+  retryStart.give({ turn: turn("inProgress", { id: "turn-2" }) })
+  await until(() => s.codex.sent("turn/start").length === 2 && tries === 2)
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed", { id: "turn-2" }) })
+  await until(() => !s.session.busy)
+
+  s.session.send("/compact")
+  await until(() => s.codex.sent("thread/compact/start").length === 1)
+  late.give({ turn: turn("inProgress", { id: "late-turn-1", startedAt: null }) })
+  await until(() => s.codex.sent("turn/interrupt").length === 1)
+  s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress", { id: "compact-1" }) })
+  s.codex.notify("item/completed", { threadId: THREAD, turnId: "compact-1", item: { type: "contextCompaction", id: "c-1" } })
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed", { id: "compact-1" }) })
+  await until(() => !s.session.busy)
+  expect(s.last("compaction")).toEqual({ type: "compaction", id: "c-1", status: "done" })
+  expect(s.codex.sent("turn/interrupt")).toEqual([{ threadId: THREAD, turnId: "late-turn-1" }])
+})
+
 test("user interrupt propagates turn/interrupt errors while still terminating terminals", async () => {
   const s = setup()
   s.codex.answer("turn/interrupt", () => Promise.reject(new Error("interrupt RPC failed")))
