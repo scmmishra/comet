@@ -128,12 +128,12 @@ test("migrates a full legacy window.json atomically into LoopStore and rewrites 
   expect(store.getItemsById(preId)).toEqual([{ type: "user", id: "u1", text: "Existing history" }])
   expect(store.getThreadById(preId)).toMatchObject({
     id: preId,
-    driver: "antigravity",
+    agent: "antigravity",
     nativeSessionId: "agy-1",
     branch: "feat/single-store",
-    threadStartSha: "sha-0",
-    turnFromSha: "sha-1",
-    turnToSha: "sha-2",
+    threadStart: "sha-0",
+    turnFrom: "sha-1",
+    turnTo: "sha-2",
     context: { used: 1200, limit: 200_000, percent: 1 },
   })
   expect(store.getTurnChangesById(preId).byMessage).toEqual({
@@ -149,13 +149,13 @@ test("migrates a full legacy window.json atomically into LoopStore and rewrites 
   const parentMeta = store.findByNative("claude", "c-parent")!
   const originMeta = store.findByNative("codex", "x-origin")!
   expect(t2Meta).toMatchObject({
-    driver: "claude",
+    agent: "claude",
     nativeSessionId: "c-child",
     project: "/work/app-wt",
     forkedFrom: parentMeta.id,
     handoff: { from: originMeta.id, fromModel: "gpt-5", toModel: "opus" },
     rewind: { at: "a0", from: "u2" },
-    movedAtMsgId: "u1",
+    movedAt: "u1",
   })
   expect(store.getQueue(tabQueueOwner("t2"))).toEqual({
     messages: [{ id: "q2", text: "Queued inline image", images: [png], newWorktree: true }],
@@ -163,14 +163,14 @@ test("migrates a full legacy window.json atomically into LoopStore and rewrites 
   })
 
   const parked = store.getKeyedThread("/work/app", "conv-1")!
-  expect(parked).toMatchObject({ driver: "codex", nativeSessionId: "x-parked", pluginKey: "conv-1" })
+  expect(parked).toMatchObject({ agent: "codex", nativeSessionId: "x-parked", pluginKey: "conv-1" })
   expect(store.getQueue(keyedQueueOwner("/work/app", "conv-1"))).toEqual({
     messages: [{ id: "qk1", text: "Parked message" }],
     held: true,
   })
 
   const closedThread = store.getThreadById(state.closed[0]!.threadId!)!
-  expect(closedThread).toMatchObject({ driver: "codex", nativeSessionId: "x-closed", branch: "old-branch" })
+  expect(closedThread).toMatchObject({ agent: "codex", nativeSessionId: "x-closed", branch: "old-branch" })
   expect(store.getQueue(closedQueueOwner("t-closed"))).toEqual({
     messages: [{ id: "qc1", text: "Closed tab queue" }],
     held: true,
@@ -194,7 +194,7 @@ test("migrates ancient `keys` and pre-commit `threadStart` objects, and is idemp
 
   const first = loadAndMigrateWindowState(path, store)
   expect(first.migrated).toBe(true)
-  expect(store.getThreadById(first.state.tabThreads.t1!)?.threadStartSha).toBeUndefined()
+  expect(store.getThreadById(first.state.tabThreads.t1!)?.threadStart).toBeUndefined()
   expect(store.getKeyedThread("/work/app", "conv-old")).toMatchObject({ nativeSessionId: "c-keyed", pluginKey: "conv-old" })
 
   writeFileSync(path, legacyRaw)

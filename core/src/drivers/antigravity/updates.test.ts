@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test"
 import type { ThreadEvent } from "@comet/protocol"
-import { acpToolReader } from "./tools"
-import { UpdateMapper } from "./updates"
+import { acpToolReader, UpdateMapper } from "./tools"
 
 const items = (events: ThreadEvent[]) => events.flatMap((event) => (event.kind === "item" ? [event.item] : []))
 

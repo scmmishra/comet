@@ -4,8 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSyn
 import { join } from "node:path"
 import { tempFolder, useTempHome } from "../../test-support"
 import { antigravityHome, EXECUTABLE, isInstalled, markInstalled, runtimeFolder, serverTemp } from "./home"
-import { fetchTo, installRuntime } from "./install"
-import type { Release } from "./release"
+import { fetchTo, installRuntime, type Release } from "./runtime"
 
 useTempHome()
 

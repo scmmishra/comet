@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { Query, SDKResultMessage } from "@anthropic-ai/claude-agent-sdk"
-import { readContext, sessionTotalFromResult } from "./context"
+import { readContext, sessionTotalFromResult } from "./usage"
 
 function queryWith(response: object): Query {
   return { getContextUsage: async () => response } as unknown as Query

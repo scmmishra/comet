@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { appendFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder } from "../../test-support"
-import { TranscriptUsageReader } from "./transcript-usage"
+import { TranscriptUsageReader } from "./brain"
 
 test("returns undefined when the transcript file is missing", () => {
   const reader = new TranscriptUsageReader(join(tempFolder("agy-usage-missing"), "transcript.jsonl"))

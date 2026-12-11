@@ -1,7 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import type { Subagent, ThreadEvent, ThreadItem } from "@comet/protocol"
-import type { ChildSnapshot, ChildTranscriptState } from "./children"
-import { AntigravitySubagents } from "./subagents"
+import { AntigravitySubagents, type ChildSnapshot, type ChildTranscriptState } from "./children"
 
 let active: AntigravitySubagents[] = []
 afterEach(() => {

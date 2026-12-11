@@ -1,132 +1,84 @@
-
 export const PROTOCOL_VERSION = 1
+export type {
+  AvailableCommand, ContentBlock, PermissionOption, PermissionOptionKind, StopReason, ToolKind,
+  Implementation as ClientInfo, RequestPermissionRequest as PermissionRequest, RequestPermissionResponse as PermissionResponse,
+  SessionConfigSelectOption as SelectChoice, ToolCallContent as ToolContent, ToolCallStatus as ToolStatus, ToolCallUpdate as ToolCall,
+} from "@agentclientprotocol/sdk"
+import type { AvailableCommand, CompactionSummaryChunk, CompactionUpdate, ContentBlock, CurrentModeUpdate, Implementation, InitializeResponse, McpServerHttp, RequestPermissionRequest, RequestPermissionResponse, SessionConfigSelectOption, StopReason, ToolCallUpdate, UsageUpdate } from "@agentclientprotocol/sdk"
+import { withTimeout } from "../../platform/abort"
+import { JsonRpc, METHOD_NOT_FOUND, RpcError } from "../../platform/json-rpc"
+import type { Process } from "../../platform/process"
 
-export const AUTH_REQUIRED = -32000
-
-export type ContentBlock =
-  | { readonly type: "text"; readonly text: string }
-  | { readonly type: "image"; readonly data: string; readonly mimeType: string }
-  | { readonly type: "resource_link" | "resource" | "audio" }
-
-export interface ClientInfo {
-  readonly name: string
-  readonly version: string
-}
-
-export interface InitializeResult {
-  readonly agentCapabilities?: { readonly _meta?: Readonly<Record<string, unknown>> | null } | null
-}
-
-export interface McpServer {
-  readonly type: "http"
-  readonly name: string
-  readonly url: string
-  readonly headers: readonly { readonly name: string; readonly value: string }[]
-}
-
-export interface SelectChoice {
-  readonly value: string
-  readonly name: string
-  readonly description?: string | null
-}
-
+export const AUTH_REQUIRED = -32000, START_TIMEOUT_MS = 90_000
+export type InitializeResult = Partial<InitializeResponse>
+export type McpServer = McpServerHttp & { readonly type: "http" }
 export interface ConfigOption {
-  readonly id: string
-  readonly name: string
-  readonly category?: string | null
-  readonly type: "select" | "boolean"
-  readonly currentValue: string | boolean
-  readonly options?: readonly (SelectChoice | { readonly group: string; readonly options: readonly SelectChoice[] })[]
+  readonly id: string; readonly name: string; readonly category?: string | null; readonly type: "select" | "boolean"; readonly currentValue: string | boolean
+  readonly options?: readonly (SessionConfigSelectOption | { readonly group: string; readonly options: readonly SessionConfigSelectOption[] })[]
 }
-
 export interface SessionSetup {
-  readonly sessionId?: string
-  readonly configOptions?: readonly ConfigOption[] | null
+  readonly sessionId?: string; readonly configOptions?: readonly ConfigOption[] | null
   readonly modes?: { readonly currentModeId: string; readonly availableModes?: readonly { readonly id: string }[] | null } | null
 }
-
-export type StopReason = "end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled"
-
-export type ToolKind = "read" | "edit" | "delete" | "move" | "search" | "execute" | "think" | "fetch" | "switch_mode" | "other"
-export type ToolStatus = "pending" | "in_progress" | "completed" | "failed"
-
-export type ToolContent =
-  | { readonly type: "content"; readonly content: ContentBlock }
-  | { readonly type: "diff"; readonly path: string; readonly oldText?: string | null; readonly newText: string }
-  | { readonly type: "terminal"; readonly terminalId: string }
-
-export interface ToolCall {
-  readonly toolCallId: string
-  readonly title?: string | null
-  readonly kind?: ToolKind | null
-  readonly status?: ToolStatus | null
-  readonly content?: readonly ToolContent[] | null
-  readonly locations?: readonly { readonly path: string }[] | null
-  readonly rawInput?: unknown
-  readonly rawOutput?: unknown
-  readonly _meta?: Readonly<Record<string, unknown>> | null
-}
-
-export interface AvailableCommand {
-  readonly name: string
-  readonly description: string
-  readonly input?: { readonly hint: string } | null
-}
-
 export type SessionUpdate =
   | { readonly sessionUpdate: "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk"; readonly content: ContentBlock }
-  | ({ readonly sessionUpdate: "tool_call" | "tool_call_update" } & ToolCall)
-  | {
-      readonly sessionUpdate: "compaction_update"
-      readonly compactionId: string
-      readonly status: string
-      readonly summary?: readonly ContentBlock[] | null
-      readonly error?: string | null
-      readonly _meta?: Readonly<Record<string, unknown>> | null
-    }
-  | {
-      readonly sessionUpdate: "compaction_summary_chunk"
-      readonly compactionId: string
-      readonly content: ContentBlock
-      readonly _meta?: Readonly<Record<string, unknown>> | null
-    }
-  | { readonly sessionUpdate: "usage_update"; readonly used: number; readonly size: number }
+  | ({ readonly sessionUpdate: "tool_call" | "tool_call_update" } & ToolCallUpdate)
+  | ({ readonly sessionUpdate: "compaction_update" } & CompactionUpdate)
+  | ({ readonly sessionUpdate: "compaction_summary_chunk" } & CompactionSummaryChunk)
+  | ({ readonly sessionUpdate: "usage_update" } & UsageUpdate)
   | { readonly sessionUpdate: "config_option_update"; readonly configOptions: readonly ConfigOption[] }
-  | { readonly sessionUpdate: "current_mode_update"; readonly currentModeId: string }
+  | ({ readonly sessionUpdate: "current_mode_update" } & CurrentModeUpdate)
   | { readonly sessionUpdate: "available_commands_update"; readonly availableCommands: readonly AvailableCommand[] }
   | { readonly sessionUpdate: "plan" | "session_info_update" }
-
-export interface SessionNotification {
-  readonly sessionId: string
-  readonly update: SessionUpdate
-}
-
-export type PermissionOptionKind = "allow_once" | "allow_always" | "reject_once" | "reject_always"
-
-export interface PermissionOption {
-  readonly optionId: string
-  readonly name: string
-  readonly kind: PermissionOptionKind
-}
-
-export interface PermissionRequest {
-  readonly sessionId: string
-  readonly toolCall: ToolCall
-  readonly options: readonly PermissionOption[]
-}
-
-export interface PermissionResponse {
-  readonly outcome: { readonly outcome: "cancelled" } | { readonly outcome: "selected"; readonly optionId: string }
-}
-
-export interface ElicitationRequest {
-  readonly sessionId?: string
-  readonly toolCallId?: string | null
-  readonly mode: string
-  readonly message: string
-  readonly requestedSchema?: { readonly properties?: Readonly<Record<string, unknown>> | null; readonly required?: readonly string[] | null } | null
-}
-
+export interface SessionNotification { readonly sessionId: string; readonly update: SessionUpdate }
 export type ElicitationValue = string | number | boolean | readonly string[]
-
+export interface ElicitationRequest { readonly sessionId?: string; readonly toolCallId?: string | null; readonly mode: string; readonly message: string; readonly requestedSchema?: { readonly properties?: Readonly<Record<string, unknown>> | null; readonly required?: readonly string[] | null } | null }
 export type ElicitationResponse = { readonly action: "accept"; readonly content: Readonly<Record<string, ElicitationValue>> } | { readonly action: "decline" | "cancel" }
+export interface ConnectOptions { readonly clientInfo: Implementation; readonly authMethod?: string }
+export interface SessionParams { readonly cwd: string; readonly mcpServers: readonly McpServer[]; readonly _meta?: Readonly<Record<string, unknown>> }
+export interface AcpClient {
+  readonly update: (notification: SessionNotification) => void; readonly permission: (request: RequestPermissionRequest) => Promise<RequestPermissionResponse>
+  readonly elicit?: (request: ElicitationRequest) => Promise<ElicitationResponse>; readonly closed: (error: Error) => void; readonly stray?: (line: string) => void
+}
+export class StartTimeout extends Error {
+  constructor(method: string) { super(`The agent did not answer ${method} in ${START_TIMEOUT_MS / 1000} seconds, so Comet stopped it.`) }
+}
+
+// An agent that never answers would leave its turn starting for good. Closing happens after StartTimeout wins the race.
+const answerInTime = <T>(rpc: JsonRpc, method: string, params: unknown): Promise<T> =>
+  withTimeout(rpc.request<T>(method, params), START_TIMEOUT_MS, () => new StartTimeout(method)).catch((err) => { if (err instanceof StartTimeout) rpc.close(); throw err })
+
+export class AcpConnection {
+  private constructor(private readonly rpc: JsonRpc, readonly agent: InitializeResult) {}
+
+  static async open(process: Process, client: AcpClient, options: ConnectOptions): Promise<AcpConnection> {
+    if (client.stray) process.onStderrLine(client.stray)
+    const rpc = new JsonRpc(process, {
+      notification: (method, params) => method === "session/update" && client.update(params as SessionNotification),
+      request: (method, params) => {
+        if (method === "session/request_permission") return client.permission(params as RequestPermissionRequest)
+        if (method === "elicitation/create" && client.elicit) return client.elicit(params as ElicitationRequest)
+        throw new RpcError(`Comet does not handle ${method}.`, METHOD_NOT_FOUND)
+      },
+      closed: client.closed,
+    }, { versioned: true, ...(client.stray ? { stray: client.stray } : {}) })
+    try {
+      const agent = await answerInTime<InitializeResult | null>(rpc, "initialize", {
+        protocolVersion: PROTOCOL_VERSION,
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, session: { compaction: {} }, ...(client.elicit ? { elicitation: { form: {} } } : {}) },
+        clientInfo: options.clientInfo,
+      })
+      if (options.authMethod) await rpc.request("authenticate", { methodId: options.authMethod })
+      return new AcpConnection(rpc, agent ?? {})
+    } catch (error) { rpc.close(); throw error }
+  }
+
+  newSession = (params: SessionParams): Promise<SessionSetup> => answerInTime(this.rpc, "session/new", params)
+  resumeSession = (sessionId: string, params: SessionParams): Promise<SessionSetup> => answerInTime(this.rpc, "session/resume", { sessionId, ...params })
+  loadSession = (sessionId: string, params: SessionParams): Promise<SessionSetup> => answerInTime(this.rpc, "session/load", { sessionId, ...params })
+  prompt = async (sessionId: string, prompt: readonly ContentBlock[]): Promise<StopReason> => (await this.rpc.request<{ stopReason: StopReason }>("session/prompt", { sessionId, prompt })).stopReason
+  cancel = (sessionId: string) => this.rpc.notify("session/cancel", { sessionId })
+  setMode = async (sessionId: string, modeId: string) => { await this.rpc.request("session/set_mode", { sessionId, modeId }) }
+  setConfigOption = async (sessionId: string, configId: string, value: string): Promise<readonly ConfigOption[] | undefined> => (await this.rpc.request<{ configOptions?: ConfigOption[] } | null>("session/set_config_option", { sessionId, configId, value }))?.configOptions
+  close = () => this.rpc.close()
+}

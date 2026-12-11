@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder } from "../../test-support"
-import { Transcript } from "./transcript"
+import { Transcript } from "./threads"
 
 function writeTranscript(lines: readonly Record<string, unknown>[]) {
   process.env.CLAUDE_CONFIG_DIR ??= tempFolder("claude")

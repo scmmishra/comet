@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { checkForUpdate } from "./version"
+import { checkForUpdate } from "./runtime"
 
 test("says a newer Codex is on npm, and that Comet does not update it", async () => {
   const asked: string[] = []

@@ -1,34 +1,19 @@
-import { DEFAULT_MODEL, type AgentInfo, type ModelOption, type ThreadEvent, type ThreadItem } from "@comet/protocol"
+import { DEFAULT_MODEL, type AgentId, type AgentInfo, type ModelOption, type ThreadEvent, type ThreadItem } from "@comet/protocol"
 import type { Driver, DriverSession, DriverSessionConfig } from "./driver"
+import type { Agents } from "./registry"
 
 export type TaskRequest = Extract<ThreadItem, { readonly type: "permission" | "question" }>
-
-export interface TaskWatch {
-  readonly item?: (item: ThreadItem) => void
-  readonly removeItems?: (ids: readonly string[]) => void
-  readonly request: (item: TaskRequest, session: DriverSession) => void
-}
-
+export interface TaskWatch { readonly item?: (item: ThreadItem) => void; readonly removeItems?: (ids: readonly string[]) => void; readonly request: (item: TaskRequest, session: DriverSession) => void }
 export type TaskOutcome =
   | { readonly status: "completed"; readonly answer: string; readonly stopReasons: readonly string[]; readonly output?: unknown }
   | { readonly status: "failed"; readonly error?: string; readonly lastAnswer?: string }
   | { readonly status: "stopped"; readonly lastAnswer?: string }
-
-export interface Task {
-  readonly session: DriverSession
-  readonly done: Promise<TaskOutcome>
-  stop(): void
-  close(): void
-}
+export interface Task { readonly session: DriverSession; readonly done: Promise<TaskOutcome>; stop(): void; close(): void }
 
 export function startTask(agent: Pick<Driver, "open">, dir: string, run: Pick<DriverSessionConfig, "settings" | "outputSchema">, prompt: string, watch: TaskWatch): Task {
-  const items = new Map<string, ThreadItem>()
-  const runningSubagents = new Set<string>()
-  let failed = false
-  let stopping = false
-  let ended = false
-  let resolve!: (outcome: TaskOutcome) => void
-  const done = new Promise<TaskOutcome>((settle) => (resolve = settle))
+  const items = new Map<string, ThreadItem>(), runningSubagents = new Set<string>()
+  let failed = false, stopping = false, ended = false
+  const { promise: done, resolve } = Promise.withResolvers<TaskOutcome>()
 
   const finish = (stopped = false) => {
     if (ended) return
@@ -43,75 +28,43 @@ export function startTask(agent: Pick<Driver, "open">, dir: string, run: Pick<Dr
     if (!owed) return finish()
     void owed.then(() => session.busy || finish())
   }
+  const setItem = (item: ThreadItem) => { items.set(item.id, item); watch.item?.(item) }
   const emit = (event: ThreadEvent) => {
     if (ended) return
-    if (event.kind === "status") {
-      if (event.busy) failed = false
-      if (!event.busy) turnEnded()
-      return
-    }
+    if (event.kind === "status") { if (event.busy) failed = false; else turnEnded(); return }
     if (event.kind === "subagent" || event.kind === "subagent.meta") {
-      if (event.subagent.status === "running") {
-        runningSubagents.add(event.subagent.id)
-      } else {
-        runningSubagents.delete(event.subagent.id)
-        if (!runningSubagents.size && !session.busy) turnEnded()
-      }
+      if (event.subagent.status === "running") runningSubagents.add(event.subagent.id)
+      else { runningSubagents.delete(event.subagent.id); if (!runningSubagents.size && !session.busy) turnEnded() }
       return
     }
-    if (event.kind === "items.remove") {
-      event.ids.forEach((id) => items.delete(id))
-      watch.removeItems?.(event.ids)
-      return
-    }
-    if (event.kind === "text.delta") {
+    if (event.kind === "items.remove") { event.ids.forEach((id) => items.delete(id)); watch.removeItems?.(event.ids); return }
+    if (event.kind === "text.delta" || event.kind === "thought.delta") {
       const current = items.get(event.id)
-      if (current?.type !== "text") return
-      const next: ThreadItem = { ...current, text: current.text + event.delta }
-      items.set(next.id, next)
-      watch.item?.(next)
-      return
-    }
-    if (event.kind === "thought.delta") {
-      const current = items.get(event.id)
-      if (current?.type !== "thinking") return
-      const next: ThreadItem = { ...current, text: current.text + event.delta, ...(event.label !== undefined ? { label: event.label } : {}) }
-      items.set(next.id, next)
-      watch.item?.(next)
+      if (event.kind === "text.delta" && current?.type === "text") setItem({ ...current, text: current.text + event.delta })
+      else if (event.kind === "thought.delta" && current?.type === "thinking") setItem({ ...current, text: current.text + event.delta, ...(event.label !== undefined ? { label: event.label } : {}) })
       return
     }
     if (event.kind !== "item") return
     if (event.item.type === "permission" || event.item.type === "question") return watch.request(event.item, session)
     if (event.item.type === "user") return
-    items.set(event.item.id, event.item)
-    watch.item?.(event.item)
-    if (event.item.type !== "error") return
-    failed = true
-    if (!session.busy) finish()
+    setItem(event.item)
+    if (event.item.type === "error") { failed = true; if (!session.busy) finish() }
   }
   const session = agent.open(dir, emit, { ...run, onSessionId: () => {}, ephemeral: true })
   session.send(prompt)
   return {
-    session,
-    done,
-    stop: () => {
-      if (ended) return
-      if (!session.busy) return finish(true)
-      stopping = true
-      void session.interrupt().catch(() => undefined)
-    },
+    session, done,
+    stop: () => { if (!ended) { if (!session.busy) finish(true); else { stopping = true; void session.interrupt().catch(() => undefined) } } },
     close: () => finish(true),
   }
 }
 
-export function notReady(info: AgentInfo): string | undefined {
-  return info.state === "ready" ? undefined : `${info.name} is not ready: ${(info.problem ?? info.state).replace(/\.$/, "")}.`
-}
+export const notReady = (info: AgentInfo) => (info.state === "ready" ? undefined : `${info.name} is not ready: ${(info.problem ?? info.state).replace(/\.$/, "")}.`)
 
 export function chosenModel(info: AgentInfo, asked: unknown): ModelOption {
   const wanted = typeof asked === "string" && asked.trim() ? asked.trim().toLowerCase() : DEFAULT_MODEL
-  const model = info.models.find((found) => [found.value, found.label, found.runs].some((name) => name?.toLowerCase() === wanted))
-  if (!model) throw new Error(`${info.name} has no model called "${String(asked)}". Its models are: ${info.models.map((found) => found.value).join(", ")}.`)
+  const model = info.models.find((m) => [m.value, m.label, m.runs].some((name) => name?.toLowerCase() === wanted))
+  if (!model) throw new Error(`${info.name} has no model called "${String(asked)}". Its models are: ${info.models.map((m) => m.value).join(", ")}.`)
   return model
 }
 
@@ -122,21 +75,25 @@ export function chosenEffort(info: AgentInfo, model: ModelOption, asked: unknown
   return effort
 }
 
+export function resolveTaskAgent(agents: Pick<Agents, "get" | "info">, id: AgentId, model?: unknown, effort?: unknown) {
+  const agent = agents.get(id), info = agents.info(id)!
+  const blocked = notReady(info)
+  if (blocked) throw new Error(blocked)
+  const picked = chosenModel(info, model)
+  return { agent, info, model: picked, effort: chosenEffort(info, picked, effort) }
+}
+
 function outcomeOf(items: readonly ThreadItem[], stopped: boolean): TaskOutcome {
-  const answerAt = (among: readonly ThreadItem[]) => among.findLastIndex((item) => item.type === "text" && item.text.trim())
-  const lastAnswer = (among: readonly ThreadItem[]) => {
-    const answer = among[answerAt(among)]
-    return answer?.type === "text" ? { lastAnswer: answer.text } : {}
-  }
-  const errorAt = items.findLastIndex((item) => item.type === "error")
+  const answerAt = (list: readonly ThreadItem[]) => list.findLastIndex((i) => i.type === "text" && i.text.trim())
+  const lastAnswer = (list: readonly ThreadItem[]) => { const a = list[answerAt(list)]; return a?.type === "text" ? { lastAnswer: a.text } : {} }
+  const errorAt = items.findLastIndex((i) => i.type === "error")
   const error = items[errorAt]
   if (error?.type === "error") return { status: "failed", error: error.message, ...lastAnswer(items.slice(0, errorAt)) }
-  const result = items.findLast((item) => item.type === "result")
+  const result = items.findLast((i) => i.type === "result")
   if (stopped || (result?.type === "result" && result.stopped)) return { status: "stopped", ...lastAnswer(items) }
   const output = result?.type === "result" && result.output !== undefined ? { output: result.output } : undefined
-  const answeredAt = answerAt(items)
-  const answer = items[answeredAt]
+  const answeredAt = answerAt(items), answer = items[answeredAt]
   if (answer?.type !== "text" && !output) return { status: "failed" }
-  const stopReasons = items.slice(answeredAt + 1).flatMap((item) => (item.type === "notice" && item.stopsTurn ? [item.text] : []))
+  const stopReasons = items.slice(answeredAt + 1).flatMap((i) => (i.type === "notice" && i.stopsTurn ? [i.text] : []))
   return { status: "completed", answer: answer?.type === "text" ? answer.text : "", stopReasons, ...output }
 }

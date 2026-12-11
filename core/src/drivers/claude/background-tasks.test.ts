@@ -1,6 +1,6 @@
 import type { ThreadEvent } from "@comet/protocol"
 import { expect, test } from "bun:test"
-import { BackgroundTasks } from "./background-tasks"
+import { BackgroundTasks } from "./subagents"
 
 const changed = (tasks: object[]) => ({ type: "system", subtype: "background_tasks_changed", tasks, uuid: "u", session_id: "s" }) as never
 

@@ -1,117 +1,60 @@
-import { firstLine, textStart } from "../../platform/text"
-import type { CometTool, ToolGroup } from "./tool"
+import { firstLine, isRecord, textStart, trimString } from "../../platform/text"
 import type { McpGateway } from "./gateway"
+import type { CometTool, ToolGroup } from "./tool"
+
+const str = (description: string) => ({ type: "string", description })
+const schema = (properties: Record<string, unknown>, required?: readonly string[]) => ({ type: "object", properties, ...(required ? { required } : {}), additionalProperties: false })
+const serverTool = (i: Record<string, unknown>) => [trimString(i.server), trimString(i.tool)].filter(Boolean).join("/")
 
 export const MCP_SEARCH: CometTool = {
-  name: "mcp_search",
-  autoApproved: true,
+  name: "mcp_search", autoApproved: true,
   description: "Lists enabled external MCP servers and searches their tools and resources. Call this before `mcp_describe` or `mcp_call`.",
-  inputSchema: {
-    type: "object",
-    properties: {
-      query: { type: "string", description: "Optional keywords to filter tool and resource names or descriptions." },
-      server: { type: "string", description: "Optional server name to inspect." },
-    },
-    additionalProperties: false,
-  },
-  summary: (input) => {
-    const query = str(input.query)
-    if (query) return textStart(firstLine(query), 60)
-    return str(input.server)
-  },
-  label: (summary, done) => (summary ? `${done ? "Searched" : "Searching"} MCP for ${summary}` : done ? "Listed MCP tools" : "Listing MCP tools"),
+  inputSchema: schema({ query: str("Optional keywords to filter tool and resource names or descriptions."), server: str("Optional server name to inspect.") }),
+  summary: (i) => (trimString(i.query) ? textStart(firstLine(trimString(i.query)!), 60) : (trimString(i.server) ?? "")),
+  label: (s, done) => (s ? `${done ? "Searched" : "Searching"} MCP for ${s}` : done ? "Listed MCP tools" : "Listing MCP tools"),
 }
-
 export const MCP_DESCRIBE: CometTool = {
-  name: "mcp_describe",
-  autoApproved: true,
+  name: "mcp_describe", autoApproved: true,
   description: "Returns the full description and input schema of one tool on an enabled external MCP server.",
-  inputSchema: {
-    type: "object",
-    properties: {
-      server: { type: "string", description: "The MCP server name from `mcp_search`." },
-      tool: { type: "string", description: "The tool name to inspect." },
-    },
-    required: ["server", "tool"],
-    additionalProperties: false,
-  },
-  summary: (input) => serverToolSummary(input),
-  label: (summary, done) => `${done ? "Described" : "Describing"} ${summary || "MCP tool"}`,
+  inputSchema: schema({ server: str("The MCP server name from `mcp_search`."), tool: str("The tool name to inspect.") }, ["server", "tool"]),
+  summary: serverTool,
+  label: (s, done) => `${done ? "Described" : "Describing"} ${s || "MCP tool"}`,
 }
-
 export const MCP_CALL: CometTool = {
   name: "mcp_call",
   description: "Invokes a tool on an enabled external MCP server. Call `mcp_describe` first if you need its schema.",
-  inputSchema: {
-    type: "object",
-    properties: {
-      server: { type: "string", description: "The MCP server name." },
-      tool: { type: "string", description: "The tool name." },
-      arguments: { type: "object", description: "JSON arguments object for the tool.", additionalProperties: true },
-    },
-    required: ["server", "tool"],
-    additionalProperties: false,
-  },
-  summary: (input) => serverToolSummary(input),
-  label: (summary, done) => `${done ? "Called" : "Calling"} ${summary || "MCP tool"}`,
+  inputSchema: schema({ server: str("The MCP server name."), tool: str("The tool name."), arguments: { type: "object", description: "JSON arguments object for the tool.", additionalProperties: true } }, ["server", "tool"]),
+  summary: serverTool,
+  label: (s, done) => `${done ? "Called" : "Calling"} ${s || "MCP tool"}`,
 }
-
 export const MCP_READ_RESOURCE: CometTool = {
   name: "mcp_read_resource",
   description: "Lists or reads an MCP resource on an enabled external MCP server.",
-  inputSchema: {
-    type: "object",
-    properties: {
-      server: { type: "string", description: "The MCP server name." },
-      uri: { type: "string", description: "Optional resource URI to read. Leave out to list available resources." },
-    },
-    required: ["server"],
-    additionalProperties: false,
-  },
-  summary: (input) => [str(input.server), str(input.uri)].filter(Boolean).join(" "),
-  label: (summary, done) => `${done ? "Read" : "Reading"} MCP resource${summary ? ` ${summary}` : ""}`,
+  inputSchema: schema({ server: str("The MCP server name."), uri: str("Optional resource URI to read. Leave out to list available resources.") }, ["server"]),
+  summary: (i) => [trimString(i.server), trimString(i.uri)].filter(Boolean).join(" "),
+  label: (s, done) => `${done ? "Read" : "Reading"} MCP resource${s ? ` ${s}` : ""}`,
 }
 
 export function mcpGatewayTools(gateway: McpGateway, dir: string): ToolGroup {
   const enabled = gateway.enabledNames(dir)
-  const instructions = [
-    "Comet manages external MCP servers through progressive disclosure (`mcp_search`, `mcp_describe`, `mcp_call`, `mcp_read_resource`).",
-    "Call `mcp_search` to discover external tools or resources, `mcp_describe` to inspect a tool's input schema, and `mcp_call` or `mcp_read_resource` to invoke it.",
-    ...(enabled.length ? [`Enabled external MCP servers: ${enabled.join(", ")}.`] : []),
-  ].join("\n")
-
   return {
-    instructions,
+    instructions: [
+      "Comet manages external MCP servers through progressive disclosure (`mcp_search`, `mcp_describe`, `mcp_call`, `mcp_read_resource`).",
+      "Call `mcp_search` to discover external tools or resources, `mcp_describe` to inspect a tool's input schema, and `mcp_call` or `mcp_read_resource` to invoke it.",
+      ...(enabled.length ? [`Enabled external MCP servers: ${enabled.join(", ")}.`] : []),
+    ].join("\n"),
     tools: [MCP_SEARCH, MCP_DESCRIBE, MCP_CALL, MCP_READ_RESOURCE],
     async call(name, input, signal) {
-      switch (name) {
-        case MCP_SEARCH.name:
-          return { text: await gateway.search(dir, optionalStr(input.query), optionalStr(input.server)) }
-        case MCP_DESCRIBE.name: {
-          const described = await gateway.describe(dir, requireStr(input, "server"), requireStr(input, "tool"))
-          return { text: JSON.stringify(described, null, 2) }
-        }
-        case MCP_CALL.name: {
-          const rawArgs = input.arguments
-          if (rawArgs !== undefined && (rawArgs === null || typeof rawArgs !== "object" || Array.isArray(rawArgs))) {
-            throw new Error('mcp_call field "arguments" must be a JSON object.')
-          }
-          return gateway.call(dir, requireStr(input, "server"), requireStr(input, "tool"), (rawArgs as Record<string, unknown> | undefined) ?? {}, signal)
-        }
-        case MCP_READ_RESOURCE.name:
-          return { text: await gateway.readResource(dir, requireStr(input, "server"), optionalStr(input.uri), signal) }
-        default:
-          throw new Error(`Unknown MCP gateway tool: ${name}`)
+      if (name === MCP_SEARCH.name) return { text: await gateway.search(dir, trimString(input.query), trimString(input.server)) }
+      if (name === MCP_DESCRIBE.name) return { text: JSON.stringify(await gateway.describe(dir, req(input, "server"), req(input, "tool")), null, 2) }
+      if (name === MCP_CALL.name) {
+        if (input.arguments !== undefined && !isRecord(input.arguments)) throw new Error('mcp_call field "arguments" must be a JSON object.')
+        return gateway.call(dir, req(input, "server"), req(input, "tool"), input.arguments ?? {}, signal)
       }
+      if (name === MCP_READ_RESOURCE.name) return { text: await gateway.readResource(dir, req(input, "server"), trimString(input.uri), signal) }
+      throw new Error(`Unknown MCP gateway tool: ${name}`)
     },
   }
 }
 
-const str = (value: unknown) => (typeof value === "string" ? value.trim() : "")
-const optionalStr = (value: unknown) => str(value) || undefined
-const requireStr = (input: Record<string, unknown>, field: string) => {
-  const value = str(input[field])
-  if (!value) throw new Error(`\`${field}\` is required.`)
-  return value
-}
-const serverToolSummary = (input: Record<string, unknown>) => [str(input.server), str(input.tool)].filter(Boolean).join("/")
+const req = (input: Record<string, unknown>, field: string) => { const v = trimString(input[field]); if (!v) throw new Error(`\`${field}\` is required.`); return v }

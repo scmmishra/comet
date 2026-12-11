@@ -16,23 +16,9 @@ export class ToolRegistry implements CometToolPresenter {
     return this
   }
 
-  autoApprovedNames(): string[] {
-    return [...this.tools.values()].filter((tool) => tool.autoApproved === true).map((tool) => tool.name)
-  }
-
-  isAutoApproved(name: string): boolean {
-    return this.tools.get(name)?.autoApproved === true
-  }
-
-  visual(id: string, tool: string, input: unknown): Extract<ThreadItem, { type: "visual" }> | undefined {
-    return this.tools.get(tool)?.visual?.(id, input)
-  }
-
-  summary(tool: string, input: unknown): string | undefined {
-    return this.tools.get(tool)?.summary(given(input))
-  }
-
-  label(tool: string, summary: string, done: boolean): string {
-    return this.tools.get(tool)?.label(summary, done) ?? `${tool} ${summary}`.trim()
-  }
+  autoApprovedNames = (): string[] => [...this.tools.values()].filter((t) => t.autoApproved === true).map((t) => t.name)
+  isAutoApproved = (name: string): boolean => this.tools.get(name)?.autoApproved === true
+  visual = (id: string, tool: string, input: unknown): Extract<ThreadItem, { type: "visual" }> | undefined => this.tools.get(tool)?.visual?.(id, input)
+  summary = (tool: string, input: unknown): string | undefined => this.tools.get(tool)?.summary(given(input))
+  label = (tool: string, summary: string, done: boolean): string => this.tools.get(tool)?.label(summary, done) ?? `${tool} ${summary}`.trim()
 }

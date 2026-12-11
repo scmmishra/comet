@@ -3,7 +3,7 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, useTempHome } from "../../test-support"
 import { brainFolder } from "./home"
-import { pendingReply } from "./pending-reply"
+import { pendingReply } from "./brain"
 
 useTempHome()
 

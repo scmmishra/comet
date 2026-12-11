@@ -1,7 +1,7 @@
+import type { PluginSetting, PluginSettingValue } from "@comet/protocol"
 import { resolve } from "node:path"
 import { listRestoreBackups, restoreFromBackup } from "./engine/git/checkpoints"
 import { setPluginOn, whereOn } from "./plugins/config"
-import type { PluginSetting, PluginSettingValue } from "@comet/protocol"
 import { addPlugin, findPlugin, linkPlugin, listPlugins, removePlugin, updatePlugins, type PluginInfo } from "./plugins/install"
 import { hasPluginSettings, missingSettings, pluginSettingsFile, pluginSettingValues, savePluginSetting } from "./plugins/settings"
 
@@ -30,20 +30,16 @@ const USAGE_RESTORE = `Usage: comet restore <command>
   Both work on this folder's repo unless --project names another folder.`
 
 const OPTIONS: Record<string, readonly string[]> = { add: ["--no-input"], remove: ["--purge"], on: ["--everywhere", "--project"], off: ["--everywhere", "--project"] }
+const here = () => process.env.PWD ?? process.cwd()
+const shownValue = (v: PluginSettingValue | undefined) => (v === undefined ? "not set" : typeof v === "boolean" ? (v ? "yes" : "no") : JSON.stringify(v))
 
 function describe(plugin: PluginInfo): string {
-  const { manifest } = plugin
+  const { manifest } = plugin, where = whereOn(plugin.name), settings = manifest?.settings ?? []
   const head = [plugin.name, manifest?.title && manifest.title !== plugin.name ? `(${manifest.title})` : undefined, manifest?.version].filter(Boolean).join(" ")
   const from = plugin.kind === "local" ? "made by hand" : `${plugin.kind} from ${plugin.source}`
-  const where = whereOn(plugin.name)
   const on = where.everywhere ? "on everywhere" : where.projects.length ? `on in ${where.projects.join(", ")}` : "off"
-  const missing = missingSettings(manifest?.settings ?? [], pluginSettingValues(plugin.name, manifest?.settings ?? []))
-  return [
-    `${head}`,
-    `  ${from}, ${on}`,
-    ...(missing.length ? [`  needs setup: ${missing.map((setting) => setting.title).join(", ")}. Run \`comet plugin set ${plugin.name}\`.`] : []),
-    ...(plugin.error ? [`  cannot run: ${plugin.error}`] : []),
-  ].join("\n")
+  const missing = missingSettings(settings, pluginSettingValues(plugin.name, settings))
+  return [head, `  ${from}, ${on}`, ...(missing.length ? [`  needs setup: ${missing.map((s) => s.title).join(", ")}. Run \`comet plugin set ${plugin.name}\`.`] : []), ...(plugin.error ? [`  cannot run: ${plugin.error}`] : [])].join("\n")
 }
 
 function typedValue(setting: PluginSetting, typed: string): PluginSettingValue {
@@ -53,19 +49,23 @@ function typedValue(setting: PluginSetting, typed: string): PluginSettingValue {
   throw new Error(`${setting.title} is a switch: answer yes or no.`)
 }
 
-const shownValue = (value: PluginSettingValue | undefined) => (value === undefined ? "not set" : typeof value === "boolean" ? (value ? "yes" : "no") : JSON.stringify(value))
-
 function askSettings(name: string, settings: readonly PluginSetting[]) {
-  if (settings.length === 0) return
+  if (!settings.length) return
   console.log(`${name} has settings. Press Enter to keep what is shown, or Ctrl-C to skip the rest.`)
   // Bun's prompt answers null on Ctrl-C, then the signal arrives. Without a handler, it would end the process.
   const ignore = () => {}
   process.on("SIGINT", ignore)
   try {
     for (const setting of settings) {
-      if (!askSetting(name, settings, setting)) {
-        console.log(`\nSkipped the rest. ${name} is installed. Set its settings with \`comet plugin set ${name}\`.`)
-        return
+      const now = pluginSettingValues(name, settings)[setting.key]
+      const hint = [setting.description, setting.type === "select" ? `One of ${setting.options.join(", ")}.` : undefined, setting.type === "boolean" ? "Yes or no." : undefined].filter(Boolean).join(" ")
+      if (hint) console.log(`  ${hint}`)
+      for (;;) {
+        const answer = prompt(`${setting.title}${setting.required ? " (required)" : ""} [${shownValue(now)}]:`)
+        if (answer === null) return console.log(`\nSkipped the rest. ${name} is installed. Set its settings with \`comet plugin set ${name}\`.`)
+        const typed = answer.trim()
+        if (!typed) break
+        try { savePluginSetting(name, settings, setting.key, typedValue(setting, typed)); break } catch (error) { console.log(`  ${(error as Error).message}`) }
       }
     }
   } finally {
@@ -73,76 +73,42 @@ function askSettings(name: string, settings: readonly PluginSetting[]) {
   }
 }
 
-function askSetting(name: string, settings: readonly PluginSetting[], setting: PluginSetting): boolean {
-  const now = pluginSettingValues(name, settings)[setting.key]
-  const hint = [setting.description, setting.type === "select" ? `One of ${setting.options.join(", ")}.` : undefined, setting.type === "boolean" ? "Yes or no." : undefined].filter(Boolean).join(" ")
-  if (hint) console.log(`  ${hint}`)
-  for (;;) {
-    const answer = prompt(`${setting.title}${setting.required ? " (required)" : ""} [${shownValue(now)}]:`)
-    if (answer === null) return false
-    const typed = answer.trim()
-    if (!typed) return true
-    try {
-      savePluginSetting(name, settings, setting.key, typedValue(setting, typed))
-      return true
-    } catch (error) {
-      console.log(`  ${(error as Error).message}`)
-    }
-  }
+function parseArgs(args: string[], allowed: readonly string[], label: string, usage: string) {
+  const unknown = args.filter((a) => a.startsWith("--") && !allowed.includes(a))
+  if (unknown.length) throw new Error(`${label} takes no ${unknown.join(" or ")}.\n\n${usage}`)
+  return args.filter((a, i) => !a.startsWith("--") && args[i - 1] !== "--project")
 }
-
-function projectOf(args: string[]): string | undefined {
-  if (args.includes("--everywhere")) return undefined
-  const at = args.indexOf("--project")
-  return resolve(at >= 0 && args[at + 1] ? args[at + 1]! : here())
-}
-
-const here = () => process.env.PWD ?? process.cwd()
 
 async function plugin([command, ...args]: string[]): Promise<string> {
-  const unknown = args.filter((arg) => arg.startsWith("--") && !(OPTIONS[command ?? ""] ?? []).includes(arg))
-  if (unknown.length) throw new Error(`${command} takes no ${unknown.join(" or ")}.\n\n${USAGE}`)
-  const names = args.filter((arg, i) => !arg.startsWith("--") && args[i - 1] !== "--project")
-  const one = (what: string) => {
-    if (!names[0]) throw new Error(`Name ${what}.\n\n${USAGE}`)
-    return names[0]
-  }
+  const names = parseArgs(args, OPTIONS[command ?? ""] ?? [], command ?? "", USAGE)
+  const one = (what: string) => { if (!names[0]) throw new Error(`Name ${what}.\n\n${USAGE}`); return names[0] }
   switch (command) {
     case "add": {
-      const added = await addPlugin(one("what to install"))
+      const added = await addPlugin(one("what to install")), settings = added.manifest?.settings ?? []
       console.log(`Installed ${added.name}${added.manifest?.version ? ` ${added.manifest.version}` : ""}.`)
-      const settings = added.manifest?.settings ?? []
       if (process.stdin.isTTY && !args.includes("--no-input")) askSettings(added.name, settings)
       else if (settings.length) console.log(`Set its settings with \`comet plugin set ${added.name}\`.`)
       return `Turn it on with \`comet plugin on ${added.name}\`.`
     }
     case "set": {
-      const found = findPlugin(one("the plugin whose settings to show or set"))
-      const name = found.name
-      const settings = found.manifest?.settings ?? []
-      const [, key, ...words] = names
+      const found = findPlugin(one("the plugin whose settings to show or set")), settings = found.manifest?.settings ?? [], [, key, ...words] = names
       if (!key) {
-        if (!settings.length) return `${name} has no settings.`
-        const values = pluginSettingValues(name, settings)
-        return settings
-          .map((setting) => `${setting.key}  ${setting.title}${setting.required ? " (required)" : ""}: ${shownValue(values[setting.key])}${setting.description ? `\n  ${setting.description}` : ""}`)
-          .join("\n")
+        if (!settings.length) return `${found.name} has no settings.`
+        const values = pluginSettingValues(found.name, settings)
+        return settings.map((s) => `${s.key}  ${s.title}${s.required ? " (required)" : ""}: ${shownValue(values[s.key])}${s.description ? `\n  ${s.description}` : ""}`).join("\n")
       }
-      const setting = settings.find((found) => found.key === key)
-      savePluginSetting(name, settings, key, setting ? typedValue(setting, words.join(" ")) : words.join(" "))
-      return `Saved ${setting?.title ?? key} for ${name}.`
+      const setting = settings.find((f) => f.key === key)
+      savePluginSetting(found.name, settings, key, setting ? typedValue(setting, words.join(" ")) : words.join(" "))
+      return `Saved ${setting?.title ?? key} for ${found.name}.`
     }
     case "remove": {
-      const { name } = findPlugin(one("the plugin to remove"))
-      const purge = args.includes("--purge")
+      const { name } = findPlugin(one("the plugin to remove")), purge = args.includes("--purge")
       await removePlugin(name, { purge })
-      if (purge || !hasPluginSettings(name)) return `Removed ${name}.`
-      return `Removed ${name}. Its settings stay in ${pluginSettingsFile(name)}, for a reinstall. Remove them too with \`comet plugin remove ${name} --purge\`.`
+      return purge || !hasPluginSettings(name) ? `Removed ${name}.` : `Removed ${name}. Its settings stay in ${pluginSettingsFile(name)}, for a reinstall. Remove them too with \`comet plugin remove ${name} --purge\`.`
     }
     case "update": {
       const updated = await updatePlugins(names.length ? names : undefined)
-      if (updated.length === 0) return "No plugin was installed by Comet, so none was updated."
-      return updated.map(({ name, from, to }) => (from === to ? `${name} is up to date${to ? ` at ${to}` : ""}.` : `${name}: ${from ?? "?"} → ${to ?? "?"}`)).join("\n")
+      return updated.length ? updated.map(({ name, from, to }) => (from === to ? `${name} is up to date${to ? ` at ${to}` : ""}.` : `${name}: ${from ?? "?"} → ${to ?? "?"}`)).join("\n") : "No plugin was installed by Comet, so none was updated."
     }
     case "list": {
       const plugins = listPlugins()
@@ -150,8 +116,8 @@ async function plugin([command, ...args]: string[]): Promise<string> {
     }
     case "on":
     case "off": {
-      const { name } = findPlugin(one(`the plugin to turn ${command}`))
-      const project = projectOf(args)
+      const { name } = findPlugin(one(`the plugin to turn ${command}`)), at = args.indexOf("--project")
+      const project = args.includes("--everywhere") ? undefined : resolve(at >= 0 && args[at + 1] ? args[at + 1]! : here())
       setPluginOn(name, command === "on", project)
       return `${name} is ${command} ${project ? `in ${project}` : "everywhere"}.`
     }
@@ -159,31 +125,20 @@ async function plugin([command, ...args]: string[]): Promise<string> {
       const linked = linkPlugin(names[0] ?? here())
       return `Linked ${linked.name} to ${linked.source}. Turn it on with \`comet plugin on ${linked.name}\`.`
     }
-    default:
-      return USAGE
+    default: return USAGE
   }
 }
 
 async function restore([command, ...args]: string[]): Promise<string> {
-  const unknown = args.filter((arg) => arg.startsWith("--") && arg !== "--project")
-  if (unknown.length) throw new Error(`restore takes no ${unknown.join(" or ")}.\n\n${USAGE_RESTORE}`)
-  const at = args.indexOf("--project")
+  const words = parseArgs(args, ["--project"], "restore", USAGE_RESTORE), at = args.indexOf("--project")
   if (at >= 0 && !args[at + 1]) throw new Error(`Name the folder after --project.\n\n${USAGE_RESTORE}`)
   const dir = resolve(at >= 0 ? args[at + 1]! : here())
-  const words = args.filter((arg, i) => !arg.startsWith("--") && args[i - 1] !== "--project")
-  switch (command) {
-    case "list": {
-      const backups = await listRestoreBackups(dir)
-      if (!backups.length) return "No pre-restore backups found."
-      return [...backups].reverse().map((backup) => `${backup.commit.slice(0, 8)}  ${backup.ref}`).join("\n")
-    }
-    case "undo": {
-      const { commit } = await restoreFromBackup(dir, words[0])
-      return `Restored files from pre-restore backup ${commit.slice(0, 8)} in ${dir}.`
-    }
-    default:
-      return USAGE_RESTORE
+  if (command === "list") {
+    const backups = await listRestoreBackups(dir)
+    return backups.length ? [...backups].reverse().map((b) => `${b.commit.slice(0, 8)}  ${b.ref}`).join("\n") : "No pre-restore backups found."
   }
+  if (command === "undo") return `Restored files from pre-restore backup ${(await restoreFromBackup(dir, words[0])).commit.slice(0, 8)} in ${dir}.`
+  return USAGE_RESTORE
 }
 
 const [group, ...rest] = process.argv.slice(2)

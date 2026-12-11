@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { ElicitationRequest } from "./protocol"
-import { readForm } from "./questions"
+import { readForm } from "./permissions"
 
 const OTHER = { type: "string", title: "Other" }
 

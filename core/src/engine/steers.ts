@@ -7,46 +7,20 @@ export class SteerBuffer {
   private readonly pending = new Map<string, UserItem>()
   private readonly acceptedIds = new Set<string>()
 
-  constructor(
-    private readonly emit: Emit,
-    private readonly onUnsent?: (messages: readonly QueuedMessage[]) => void,
-  ) {}
+  constructor(private readonly emit: Emit, private readonly onUnsent?: (messages: readonly QueuedMessage[]) => void) {}
 
-  get size(): number {
-    return this.pending.size
-  }
-
-  get empty(): boolean {
-    return this.pending.size === 0
-  }
-
-  has(id: string): boolean {
-    return this.pending.has(id)
-  }
-
-  get(id: string): UserItem | undefined {
-    return this.pending.get(id)
-  }
-
-  ids(): string[] {
-    return [...this.pending.keys()]
-  }
-
-  values(): UserItem[] {
-    return [...this.pending.values()]
-  }
+  get size() { return this.pending.size }
+  get empty() { return this.pending.size === 0 }
+  has = (id: string) => this.pending.has(id)
+  get = (id: string) => this.pending.get(id)
+  ids = () => [...this.pending.keys()]
+  values = () => [...this.pending.values()]
+  markAccepted = (id: string) => { if (this.pending.has(id)) this.acceptedIds.add(id) }
+  isAccepted = (id: string) => this.acceptedIds.has(id)
 
   add(item: UserItem) {
     this.pending.set(item.id, item)
     this.emit({ kind: "item", item })
-  }
-
-  markAccepted(id: string) {
-    if (this.pending.has(id)) this.acceptedIds.add(id)
-  }
-
-  isAccepted(id: string): boolean {
-    return this.acceptedIds.has(id)
   }
 
   setWaiting(id: string) {
@@ -57,27 +31,25 @@ export class SteerBuffer {
     this.emit({ kind: "item", item: updated })
   }
 
+  private clearWaiting(item: UserItem) {
+    if (!item.waiting) return
+    const { waiting: _, ...clean } = item
+    this.emit({ kind: "item", item: clean })
+  }
+
   take(id: string, reemit = true): UserItem | undefined {
     const existing = this.pending.get(id)
     if (!existing) return undefined
     this.pending.delete(id)
     this.acceptedIds.delete(id)
-    if (reemit && existing.waiting) {
-      const { waiting: _, ...clean } = existing
-      this.emit({ kind: "item", item: clean })
-    }
+    if (reemit) this.clearWaiting(existing)
     return existing
   }
 
   takeAll(): UserItem[] {
     const taken = [...this.pending.values()]
-    this.pending.clear()
-    this.acceptedIds.clear()
-    for (const item of taken) {
-      if (!item.waiting) continue
-      const { waiting: _, ...clean } = item
-      this.emit({ kind: "item", item: clean })
-    }
+    this.clear()
+    for (const item of taken) this.clearWaiting(item)
     return taken
   }
 
@@ -88,19 +60,13 @@ export class SteerBuffer {
   }
 
   returnToQueue(predicate?: (item: UserItem) => boolean): UserItem[] {
-    const entries = [...this.pending.values()].filter((item) => (predicate ? predicate(item) : true))
+    const entries = [...this.pending.values()].filter((i) => !predicate || predicate(i))
     if (!entries.length) return []
-    for (const item of entries) {
-      this.pending.delete(item.id)
-      this.acceptedIds.delete(item.id)
-    }
-    this.emit({ kind: "items.remove", ids: entries.map((item) => item.id) })
+    for (const item of entries) { this.pending.delete(item.id); this.acceptedIds.delete(item.id) }
+    this.emit({ kind: "items.remove", ids: entries.map((i) => i.id) })
     this.onUnsent?.(entries.map(({ id, text, images }) => ({ id, text, ...(images?.length ? { images } : {}) })))
     return entries
   }
 
-  clear() {
-    this.pending.clear()
-    this.acceptedIds.clear()
-  }
+  clear() { this.pending.clear(); this.acceptedIds.clear() }
 }

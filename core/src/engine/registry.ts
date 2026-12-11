@@ -1,13 +1,11 @@
 import { AGENTS, type AgentId, type AgentInfo, type AgentPatch, type CoreMessage, type Skill } from "@comet/protocol"
 import { version as coreVersion } from "../../package.json"
 import { errorMessage } from "../platform/errors"
-import { CommandLists } from "./command-lists"
-import { NULL_PRESENTER, type Driver, type DriverHost, type DriverReading, type CometToolPresenter } from "./driver"
+import { NULL_PRESENTER, type CometToolPresenter, type Driver, type DriverHost, type DriverReading } from "./driver"
 import { SessionRunner } from "./session"
 import type { LoopStore } from "./store"
 
 type Send = (message: CoreMessage) => void
-
 type AgentAction = "update" | "install" | "signIn"
 
 const ACTIONS: Record<AgentAction, { readonly name: string; readonly state: AgentInfo["state"]; readonly stoppable: boolean; readonly run: (agent: Driver, signal: AbortSignal) => Promise<void> | undefined }> = {
@@ -16,12 +14,30 @@ const ACTIONS: Record<AgentAction, { readonly name: string; readonly state: Agen
   signIn: { name: "sign-in", state: "signing-in", stoppable: true, run: (agent, signal) => agent.signIn?.(signal) },
 }
 
-export type AgentSettings = Omit<DriverHost, "publish" | "coreVersion" | "presenter" | "mirror">
+// The app asks each time its `/` list opens, and a read may start a process, as Claude Code's does.
+const FRESH_MS = 30_000
 
-export interface AgentsOptions {
-  readonly store: LoopStore
-  readonly presenter?: CometToolPresenter
+// At most one read runs at a time for an agent in a folder. A failed read is not kept.
+export class CommandLists {
+  private readonly reads = new Map<string, { readonly list: Promise<Skill[] | null>; at?: number }>()
+
+  of(agent: Driver, dir: string): Promise<Skill[] | null> {
+    if (!agent.commands) return Promise.resolve([])
+    const key = `${agent.id}\n${dir}`
+    const last = this.reads.get(key)
+    if (last && (last.at === undefined || Date.now() - last.at < FRESH_MS)) return last.list
+    const read: { readonly list: Promise<Skill[] | null>; at?: number } = { list: agent.commands(dir) }
+    this.reads.set(key, read)
+    const failed = () => { if (this.reads.get(key) === read) this.reads.delete(key) }
+    read.list.then((list) => (list ? (read.at = Date.now()) : failed()), failed)
+    return read.list
+  }
+
+  forget() { this.reads.clear() }
 }
+
+export type AgentSettings = Omit<DriverHost, "publish" | "coreVersion" | "presenter" | "mirror">
+export interface AgentsOptions { readonly store: LoopStore; readonly presenter?: CometToolPresenter }
 
 export class Agents {
   readonly store: LoopStore
@@ -31,38 +47,16 @@ export class Agents {
   private inspected = false
   private readonly commandLists = new CommandLists()
 
-  constructor(
-    private readonly broadcast: Send,
-    settings: AgentSettings,
-    makers: Partial<Record<AgentId, (host: DriverHost) => Driver>> = {},
-    options: AgentsOptions,
-  ) {
+  constructor(private readonly broadcast: Send, settings: AgentSettings, makers: Partial<Record<AgentId, (host: DriverHost) => Driver>> = {}, options: AgentsOptions) {
     this.store = options.store
     const made = AGENTS.flatMap((id): Driver[] => {
       const make = makers[id]
       if (!make) return []
-      const driver = make({
-        ...settings,
-        coreVersion,
-        presenter: options.presenter ?? NULL_PRESENTER,
-        mirror: this.store,
-        publish: (reading) => this.learn(id, reading),
-      })
-      return [
-        {
-          ...driver,
-          open: (dir, emit, sessionOptions) =>
-            new SessionRunner(
-              (e, o) => driver.open(dir, e, o),
-              emit,
-              sessionOptions,
-              this.store.recorder(id, dir, sessionOptions),
-            ),
-        },
-      ]
+      const driver = make({ ...settings, coreVersion, presenter: options.presenter ?? NULL_PRESENTER, mirror: this.store, publish: (reading) => this.learn(id, reading) })
+      return [{ ...driver, open: (dir, emit, opts) => new SessionRunner((e, o) => driver.open(dir, e, o), emit, opts, this.store.recorder(id, dir, opts)) }]
     })
-    this.agents = new Map(made.map((agent) => [agent.id, agent]))
-    this.known = new Map(made.map((agent) => [agent.id, { id: agent.id, name: agent.name, state: "checking", models: [], features: agent.features }]))
+    this.agents = new Map(made.map((a) => [a.id, a]))
+    this.known = new Map(made.map((a) => [a.id, { id: a.id, name: a.name, state: "checking", models: [], features: a.features }]))
   }
 
   get(id: AgentId): Driver {
@@ -71,16 +65,14 @@ export class Agents {
     return agent
   }
 
-  all(): readonly Driver[] {
-    return [...this.agents.values()]
-  }
-
-  info(id: AgentId): AgentInfo | undefined {
-    return this.known.get(id)
-  }
+  all = (): readonly Driver[] => [...this.agents.values()]
+  info = (id: AgentId) => this.known.get(id)
+  forgetCommands = () => this.commandLists.forget()
+  refreshUsage = () => { for (const a of this.agents.values()) void a.refreshUsage().catch(() => undefined) }
+  close = () => { for (const a of this.agents.values()) a.close() }
 
   send(reply: Send) {
-    reply(this.message())
+    reply({ type: "agents", agents: [...this.known.values()] })
     if (this.inspected) return
     this.inspected = true
     for (const agent of this.agents.values()) void this.inspect(agent)
@@ -90,27 +82,14 @@ export class Agents {
     return Object.fromEntries(await Promise.all(this.all().map(async (agent) => [agent.id, await this.commandLists.of(agent, dir)] as const)))
   }
 
-  forgetCommands() {
-    this.commandLists.forget()
-  }
-
-  refreshUsage() {
-    for (const agent of this.agents.values()) void agent.refreshUsage().catch(() => undefined)
-  }
-
   async run(id: AgentId, action: AgentAction) {
-    const agent = this.get(id)
-    const { name, state, run } = ACTIONS[action]
+    const agent = this.get(id), { name, state, run } = ACTIONS[action]
     if (!agent[action]) throw new Error(`${agent.name} has no ${name} Comet can run.`)
     if (this.running.has(id)) return
     const abort = new AbortController()
     this.running.set(id, { action, abort })
     this.learn(id, { state, problem: undefined })
-    try {
-      await run(agent, abort.signal)
-    } catch (error) {
-      if (!abort.signal.aborted) throw error
-    } finally {
+    try { await run(agent, abort.signal) } catch (error) { if (!abort.signal.aborted) throw error } finally {
       this.running.delete(id)
       if (this.known.get(id)?.signInLink) this.learn(id, { signInLink: undefined })
       await this.inspect(agent)
@@ -122,31 +101,19 @@ export class Agents {
     if (running && ACTIONS[running.action].stoppable) running.abort.abort()
   }
 
-  close() {
-    for (const agent of this.agents.values()) agent.close()
-  }
-
-  private async inspect(agent: Driver) {
-    await agent.inspect().catch((error) => this.learn(agent.id, { state: "signed-out", problem: errorMessage(error) }))
+  private inspect(agent: Driver) {
+    return agent.inspect().catch((error) => this.learn(agent.id, { state: "signed-out", problem: errorMessage(error) }))
   }
 
   private learn(id: AgentId, reading: DriverReading) {
     this.known.set(id, { ...this.known.get(id)!, ...reading })
-    this.broadcast({ type: "agent.patch", ...toAgentPatch(id, reading) })
-  }
-
-  private message(): CoreMessage {
-    return { type: "agents", agents: [...this.known.values()] }
+    const patch: Record<string, unknown> = { id }
+    for (const [k, v] of Object.entries(reading)) {
+      if (v !== undefined) patch[k] = v
+      else if (CLEARABLE.has(k as keyof DriverReading)) patch[k] = null
+    }
+    this.broadcast({ type: "agent.patch", ...(patch as unknown as AgentPatch) })
   }
 }
 
-const CLEARABLE: ReadonlySet<keyof DriverReading> = new Set(["problem", "version", "account", "usage", "usageProblem", "signInLink"])
-
-function toAgentPatch(id: AgentId, reading: DriverReading): AgentPatch {
-  const patch: Record<string, unknown> = { id }
-  for (const [key, value] of Object.entries(reading)) {
-    if (value !== undefined) patch[key] = value
-    else if (CLEARABLE.has(key as keyof DriverReading)) patch[key] = null
-  }
-  return patch as unknown as AgentPatch
-}
+const CLEARABLE = new Set<keyof DriverReading>(["problem", "version", "account", "usage", "usageProblem", "signInLink"])

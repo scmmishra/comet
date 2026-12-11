@@ -1,147 +1,81 @@
 import type { AgentId, CoreMessage, HandoffEnd, ThreadItem } from "@comet/protocol"
 import type { Agents } from "../engine/registry"
-import type { LoopStore, MirroredThreadMeta } from "../engine/store"
+import type { MirroredThreadMeta } from "../engine/store"
 import { errorMessage } from "../platform/errors"
 import type { Send } from "../platform/handlers"
-import { unwrapUserItem } from "../engine/prompt-wrappers"
+import { unwrapUserItem } from "../engine/handoff"
 import { refAgent, refSession, type Handoff } from "./state"
 import { publicSessionId, rowToTabThread, type Store } from "./store"
 import type { Turns } from "./turns"
 
+const kept = (items: readonly ThreadItem[], rewind: Handoff["rewind"]) => {
+  const cut = rewind ? items.findIndex((i) => i.id === rewind.from) : -1
+  return (cut < 0 ? items : items.slice(0, cut)).map(unwrapUserItem)
+}
+const end = (agent: AgentId, model: string | undefined): HandoffEnd => ({ agent, ...(model ? { model } : {}) })
+
 export class Transcripts {
-  constructor(
-    private readonly store: Store,
-    private readonly agents: Pick<Agents, "get">,
-    private readonly turns: Turns,
-    private readonly broadcast: Send,
-    private readonly loopStore: LoopStore,
-  ) {}
+  constructor(private readonly store: Store, private readonly agents: Pick<Agents, "get">, private readonly turns: Turns, private readonly broadcast: Send) {}
 
-  async readThread(threadId: string, agentId: AgentId, project: string, nativeSessionId?: string): Promise<ThreadItem[]> {
-    const mirrored = this.loopStore.getItemsById(threadId)
-    if (mirrored.length) return mirrored
-    if (!nativeSessionId) return []
+  async readThread(threadId: string | undefined, agentId: AgentId, project: string, nativeSessionId?: string): Promise<ThreadItem[]> {
+    const ls = this.store.loopStore, mirrored = threadId ? ls.getItemsById(threadId) : []
+    if (mirrored.length || !nativeSessionId) return mirrored
     const items = await this.agents.get(agentId).threads.history(project, nativeSessionId)
-    if (items.length) this.loopStore.importItemsById(threadId, items)
+    if (items.length) ls.importItemsById(threadId ?? ls.ensureByNative(agentId, nativeSessionId, project), items)
     return items
   }
-
-  async readSession(agentId: AgentId, project: string, sessionId: string): Promise<ThreadItem[]> {
-    const row = this.loopStore.resolveThread(agentId, sessionId)
-    if (row) return this.readThread(row.id, agentId, project, row.nativeSessionId)
-    const items = await this.agents.get(agentId).threads.history(project, sessionId)
-    if (items.length) {
-      const id = this.loopStore.ensureByNative(agentId, sessionId, project)
-      this.loopStore.importItemsById(id, items)
-    }
-    return items
-  }
-
   resolveHandoffSource(from: string): MirroredThreadMeta | undefined {
-    const byId = this.loopStore.getThreadById(from)
-    if (byId) return byId
-    if (from.includes("\n")) return this.loopStore.findByNative(refAgent(from), refSession(from))
-    return undefined
+    const ls = this.store.loopStore
+    return ls.getThreadById(from) ?? (from.includes("\n") ? ls.resolveThread(refAgent(from), refSession(from)) : undefined)
   }
-
-  handoffSourceAgent(handoff: Handoff): AgentId {
-    const source = this.resolveHandoffSource(handoff.from)
-    return source?.driver ?? refAgent(handoff.from)
+  handoffSourceAgent(handoff: Handoff): AgentId { return this.resolveHandoffSource(handoff.from)?.agent ?? refAgent(handoff.from) }
+  async handedOver(tabId: string) { const h = this.store.threadRow(tabId)?.handoff; return h ? this.before(this.store.projectOf(tabId), h) : [] }
+  message(tabId: string, items: readonly ThreadItem[]): CoreMessage {
+    const row = this.store.threadRow(tabId), forkedFrom = row?.forkedFrom ? this.store.resolvePublicId(row.forkedFrom) : undefined
+    return { type: "session.history", tabId, items, ...(row?.context ? { context: row.context } : {}), ...(forkedFrom ? { forkedFrom } : {}) }
   }
 
   async show(tabId: string, send: Send) {
     const { sessionId, handoff } = this.store.thread(tabId)
     if (!sessionId && !handoff) return
-    const still = this.store.watch(tabId)
-    const items = await this.read(tabId)
+    const still = this.store.watch(tabId), items = await this.read(tabId)
     if (!still()) return
-    send(this.message(tabId, items))
-    this.fillContext(tabId)
+    send(this.message(tabId, items)); this.fillContext(tabId)
   }
 
   async read(tabId: string): Promise<ThreadItem[]> {
-    const tab = this.store.tab(tabId)
-    const row = this.store.threadRow(tabId)
+    const tab = this.store.tab(tabId), row = this.store.threadRow(tabId)
     const { sessionId, rewind, handoff, agent = tab.agent } = rowToTabThread(row)
     if (!sessionId && !handoff) return []
     try {
-      const rawOwn =
-        sessionId && row
-          ? kept(await this.readThread(row.id, agent, tab.project, row.nativeSessionId), rewind)
-          : []
-      const own = sessionId ? this.turns.withSummaries(row?.id, rawOwn) : []
-      return handoff
-        ? [...(await this.before(tab.project, handoff)), this.handoffItem(handoff, end(agent, sessionId ? handoff.toModel : tab.model)), ...own]
-        : own
+      const own = sessionId && row ? this.turns.withSummaries(row.id, kept(await this.readThread(row.id, agent, tab.project, row.nativeSessionId), rewind)) : []
+      return handoff ? [...(await this.before(tab.project, handoff)), this.handoffItem(handoff, end(agent, sessionId ? handoff.toModel : tab.model)), ...own] : own
     } catch (error) {
       this.broadcast({ type: "error", message: `Comet could not read the thread in “${tab.title}”`, detail: errorMessage(error) })
       return []
     }
   }
 
-  async handedOver(tabId: string): Promise<ThreadItem[]> {
-    const handoff = this.store.handoffOf(tabId)
-    return handoff ? this.before(this.store.projectOf(tabId), handoff) : []
-  }
-
   private async before(project: string, handoff: Handoff): Promise<ThreadItem[]> {
-    const source = this.resolveHandoffSource(handoff.from)
-    const agent = source?.driver ?? refAgent(handoff.from)
-    const raw = source
-      ? kept(await this.readThread(source.id, agent, source.project || project, source.nativeSessionId), handoff.rewind)
-      : kept(await this.readSession(agent, project, refSession(handoff.from)), handoff.rewind)
-    const items = this.turns.withSummaries(source?.id, raw)
-    const earlier = source?.handoff
-    return earlier
-      ? [...(await this.before(source?.project || project, earlier)), this.handoffItem(earlier, end(agent, earlier.toModel)), ...items]
-      : items
-  }
-
-  message(tabId: string, items: readonly ThreadItem[]): CoreMessage {
-    const row = this.store.threadRow(tabId)
-    const context = row?.context
-    const forkedFrom = row?.forkedFrom ? this.resolvePublicId(row.forkedFrom) : undefined
-    return { type: "session.history", tabId, items, ...(context ? { context } : {}), ...(forkedFrom ? { forkedFrom } : {}) }
+    const source = this.resolveHandoffSource(handoff.from), agent = source?.agent ?? refAgent(handoff.from)
+    const raw = await this.readThread(source?.id, agent, source?.project || project, source ? source.nativeSessionId : refSession(handoff.from))
+    const items = this.turns.withSummaries(source?.id, kept(raw, handoff.rewind)), earlier = source?.handoff
+    return earlier ? [...(await this.before(source?.project || project, earlier)), this.handoffItem(earlier, end(agent, earlier.toModel)), ...items] : items
   }
 
   fillContext(tabId: string) {
-    const tab = this.store.findTab(tabId)
-    const row = this.store.threadRow(tabId)
-    const still = this.store.watch(tabId)
+    const tab = this.store.findTab(tabId), row = this.store.threadRow(tabId), still = this.store.watch(tabId)
     if (!tab || !row?.nativeSessionId || row.context || row.rewind) return
-    const nativeSessionId = row.nativeSessionId
-    const read = async () => this.agents.get(this.store.agentOf(tabId)).threads.context(tab.project, nativeSessionId)
-    void read()
-      .catch(() => undefined)
-      .then((context) => {
-        if (!context || !still() || this.store.thread(tabId).context) return
-        this.store.updateThread(tabId, { context })
-        this.broadcast({ type: "session.event", tabId, event: { kind: "context", reading: context } })
-      })
-  }
-
-  private resolvePublicId(ref: string): string {
-    if (ref.includes("\n")) return refSession(ref)
-    const parent = this.loopStore.getThreadById(ref)
-    return parent ? (publicSessionId(parent) ?? parent.id) : ref
+    const nativeId = row.nativeSessionId
+    void Promise.resolve().then(() => this.agents.get(this.store.agentOf(tabId)).threads.context(tab.project, nativeId)).catch(() => undefined).then((context) => {
+      if (!context || !still() || this.store.threadRow(tabId)?.context) return
+      this.store.updateThread(tabId, { context })
+      this.broadcast({ type: "session.event", tabId, event: { kind: "context", reading: context } })
+    })
   }
 
   private handoffItem(handoff: Handoff, to: HandoffEnd): ThreadItem {
-    const source = this.resolveHandoffSource(handoff.from)
-    const fromAgent = source?.driver ?? refAgent(handoff.from)
-    const fromPublicId = source ? (publicSessionId(source) ?? source.id) : refSession(handoff.from)
-    return {
-      type: "handoff",
-      id: `handoff:${fromAgent}:${fromPublicId}`,
-      from: end(fromAgent, handoff.fromModel),
-      to,
-    }
+    const source = this.resolveHandoffSource(handoff.from), fromAgent = source?.agent ?? refAgent(handoff.from)
+    return { type: "handoff", id: `handoff:${fromAgent}:${source ? (publicSessionId(source) ?? source.id) : refSession(handoff.from)}`, from: end(fromAgent, handoff.fromModel), to }
   }
 }
-
-function kept(items: readonly ThreadItem[], rewind: Handoff["rewind"]): ThreadItem[] {
-  const cut = rewind ? items.findIndex((item) => item.id === rewind.from) : -1
-  return (cut < 0 ? items : items.slice(0, cut)).map(unwrapUserItem)
-}
-
-const end = (agent: AgentId, model: string | undefined): HandoffEnd => ({ agent, ...(model ? { model } : {}) })

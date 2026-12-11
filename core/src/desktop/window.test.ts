@@ -235,7 +235,7 @@ test("reopens the tab closed last, in its place, with its thread and layout, and
   expect(reopened).toEqual({ type: "tab.reopened", tab: { ...tab("b", one), terminals: [] }, index: 1 })
   await saveTabs(window, [tab("a", one)], "a")
   await saveTabs(window, [tab("a", one), tab("b", one)], "b")
-  expect(window.store.thread("b")).toMatchObject({ threadStart: "abc", key: "conv-1" })
+  expect(window.store.thread("b")).toMatchObject({ threadStart: "abc", pluginKey: "conv-1" })
   expect(saved().layouts.b).toEqual({ sidebar: "support.inbox", panels: [], hiddenCards: [] })
   expectSlimWindow()
   expect(saved().closed.map((found: { tab: TabInfo }) => found.tab.id)).toEqual(["c"])
@@ -286,7 +286,7 @@ test("keeps a plugin thread's queue with the thread when the tab switches to ano
   sent.length = 0
   await window.sessions.openKey("a", { key: "conv-1" })
   expect(sent).toContainEqual({ type: "queue", tabId: "a", messages: [queued], held: true })
-  expect(window.store.thread("a")).toMatchObject({ key: "conv-1" })
+  expect(window.store.thread("a")).toMatchObject({ pluginKey: "conv-1" })
   expect(tabQueue(window, "a")).toEqual({ messages: [queued], held: true })
   expect(window.loopStore.listKeyedThreads().map((entry) => entry.pluginKey)).toEqual(["conv-2"])
 })
@@ -296,7 +296,7 @@ test("a cleared plugin thread keeps its key and its queue, and nothing else", as
   const queued = { id: "m1", text: "Then check the refund" }
   const { window } = open({ tabs: [tab("a", project)], threads: { a: { key: "conv-1", sessionId: "s1", agent: "claude", branch: "main", queue: [queued], queueHeld: true } }, recent: [] })
   await ask(window, { type: "thread.clear", tabId: "a" })
-  expect(window.store.thread("a")).toEqual({ id: expect.any(String), key: "conv-1" })
+  expect(window.store.thread("a")).toEqual({ id: expect.any(String), pluginKey: "conv-1" })
   expect(tabQueue(window, "a")).toEqual({ messages: [queued], held: true })
 })
 
@@ -307,7 +307,7 @@ test("tells plugins when a tab moves to another key, and not when it opens the k
 
   await window.sessions.openKey("a", { key: "inbox.conv-1" })
   expect(shown).toEqual([])
-  expect(window.store.thread("a")).toMatchObject({ key: "inbox.conv-1", sessionId: "s1" })
+  expect(window.store.thread("a")).toMatchObject({ pluginKey: "inbox.conv-1", sessionId: "s1" })
   expect(window.loopStore.listKeyedThreads()).toEqual([])
   const before = sent.length
   window.store.updateThread("a", { branch: "main" })
@@ -337,7 +337,7 @@ test("keeps a closed tab's plugin thread under its key, and gives it back when t
   await ask(window, { type: "tab.reopen" })
   await saveTabs(window, [tab("a", project), tab("b", project)], "a")
   expect(window.loopStore.listKeyedThreads()).toEqual([])
-  expect(window.store.thread("a")).toMatchObject({ key: "conv-1", sessionId: "s1" })
+  expect(window.store.thread("a")).toMatchObject({ pluginKey: "conv-1", sessionId: "s1" })
 })
 
 test("refuses to rename, fork or delete a thread that has not started", async () => {
@@ -1460,7 +1460,7 @@ test("a thread another took the place of while it moved stays where it was", asy
   await ask(window, { type: "thread.resume", tabId: "a", agent: "claude", threadId: "other" })
   await capture.letGo()
   expect(moved()).toBeUndefined()
-  expect(window.loopStore.findByNative("claude", "claude-session")?.movedAtMsgId).toBeUndefined()
+  expect(window.loopStore.findByNative("claude", "claude-session")?.movedAt).toBeUndefined()
   expect(window.store.tab("a").project).toBe(repo.dir)
   expect(window.store.thread("a")).toMatchObject({ sessionId: "other", agent: "claude" })
   expect(window.store.thread("a").movedAt).toBeUndefined()
@@ -1639,7 +1639,7 @@ test("a second tab on a plugin's key resumes the session the first one runs", as
   const project = tempFolder("shared")
   const { window } = openWithAgents({ tabs: [tab("a", project), tab("b", project)], threads: { a: { key: "x.conv", sessionId: "c1", agent: "claude", queue: [{ id: "q", text: "Wait" }] } }, recent: [] })
   await window.sessions.openKey("b", { key: "x.conv" })
-  expect(window.store.thread("b")).toMatchObject({ key: "x.conv", sessionId: "c1", agent: "claude" })
+  expect(window.store.thread("b")).toMatchObject({ pluginKey: "x.conv", sessionId: "c1", agent: "claude" })
   expect(tabQueue(window, "b").messages).toEqual([])
 })
 
@@ -2084,7 +2084,7 @@ test("a move back to the tab's own folder cancels the move, so the thread keeps 
   await until(() => agent.calls.includes("send Then this"))
   expect(agent.calls).toEqual(["send Work in a worktree", "send Then this"])
   expect(moved()).toBeUndefined()
-  expect(window.loopStore.findByNative("claude", "claude-session")?.movedAtMsgId).toBeUndefined()
+  expect(window.loopStore.findByNative("claude", "claude-session")?.movedAt).toBeUndefined()
 })
 
 test("a thread whose new folder is gone stays, and the user hears why", async () => {
@@ -2106,7 +2106,7 @@ test("a tab that comes back shows a plugin's thread as another tab left it", asy
   await send(window, "b", "Hello")
   await window.sessions.openKey("b", { key: "x.other" })
   await saveTabs(window, [tab("a", project), tab("b", project)], "a")
-  expect(window.store.thread("a")).toMatchObject({ key: "x.conv", sessionId: "claude-session" })
+  expect(window.store.thread("a")).toMatchObject({ pluginKey: "x.conv", sessionId: "claude-session" })
 })
 
 test("a thread read back does not show in a tab that has cleared it meanwhile", async () => {
@@ -2136,7 +2136,7 @@ test("a plugin's key opened in another project starts a thread of its own", asyn
   const [one, two] = [tempFolder("one"), tempFolder("two")]
   const { window } = openWithAgents({ tabs: [tab("a", one), tab("b", two)], threads: { a: { key: "x.conv", sessionId: "c1", agent: "claude" } }, recent: [] })
   await window.sessions.openKey("b", { key: "x.conv" })
-  expect(window.store.thread("b")).toEqual({ id: expect.any(String), key: "x.conv" })
+  expect(window.store.thread("b")).toEqual({ id: expect.any(String), pluginKey: "x.conv" })
 })
 
 test("a thread rewound before its agent resumes it shows only the messages before the rewind", async () => {
@@ -2398,7 +2398,7 @@ test("a rewind touches no thread but its own, and what is sent meanwhile goes ou
   held.resolve(undefined)
   expect(await Promise.all(rewinds)).toEqual([undefined, "The thread left the tab before it was rewound."])
   expect(replies).toEqual([{ type: "thread.rewound", tabId: "a", messageId: "c1-u1" }])
-  expect(window.store.thread("b")).toMatchObject({ key: "x.two", sessionId: "two" })
+  expect(window.store.thread("b")).toMatchObject({ pluginKey: "x.two", sessionId: "two" })
   await until(() => claude.calls.includes("send Again"))
   expect(claude.sessions[0]!.options.resume).toBeUndefined()
   mock.restore()
@@ -2854,7 +2854,7 @@ test("a plugin thread another tab shows takes what its agent never read in the t
   await window.sessions.openKey("b", { key: "x.one" })
   unread.push(STEER)
   agent.sessions[0]!.finish()
-  expect(window.store.thread("b")).toMatchObject({ key: "x.one" })
+  expect(window.store.thread("b")).toMatchObject({ pluginKey: "x.one" })
   expect(tabQueue(window, "b")).toMatchObject({ messages: [STEER], held: true })
   agent.sessions[0]!.options.onSessionLost!()
   expect(keyedMeta(window, project, "x.one")).toBeUndefined()
@@ -2931,9 +2931,9 @@ test("a tab that reopens while another shows its plugin thread with no session t
   await window.sessions.openKey("b", { key: "conv-1" })
   await ask(window, { type: "tab.reopen" })
   await saveTabs(window, [tab("a", project), tab("b", project)], "a")
-  expect(window.store.thread("b")).toMatchObject({ key: "conv-1" })
+  expect(window.store.thread("b")).toMatchObject({ pluginKey: "conv-1" })
   expect(tabQueue(window, "b")).toEqual({ messages: [waits], held: true })
-  expect(window.store.thread("a")).toMatchObject({ key: "conv-1" })
+  expect(window.store.thread("a")).toMatchObject({ pluginKey: "conv-1" })
   expect(tabQueue(window, "a").messages).toEqual([])
 })
 

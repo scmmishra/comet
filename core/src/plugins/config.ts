@@ -1,112 +1,51 @@
+import { PLUGIN_NAME } from "@comet/protocol"
 import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { PLUGIN_NAME } from "@comet/protocol"
 import { cometHome, deepFreeze, fileStamp, writeJsonFile } from "../platform/data-files"
+import { isRecord } from "../platform/text"
 
-export function pluginsOn(project: string): string[] {
-  const saved = readConfig()
-  const here = Object.entries(saved.projects).flatMap(([folder, list]) => (expandHome(folder) === project ? list : []))
-  return [...new Set([...saved.everywhere, ...here])]
-}
-
-interface Config {
-  readonly everywhere: readonly string[]
-  readonly projects: Readonly<Record<string, readonly string[]>>
-}
-
-interface MutableConfig {
-  everywhere: string[]
-  projects: Record<string, string[]>
-}
-
-let cachedPluginsConfig: { readonly file: string; readonly stamp: string; readonly value: Config } | undefined
+type Config = { readonly everywhere: readonly string[]; readonly projects: Readonly<Record<string, readonly string[]>> }
+type MutableConfig = { everywhere: string[]; projects: Record<string, string[]> }
+const configFile = () => join(cometHome(), "plugins.json")
+const abbreviateHome = (d: string) => (d === homedir() || d.startsWith(`${homedir()}/`) ? `~${d.slice(homedir().length)}` : d)
+const expandHome = (d: string) => (d === "~" || d.startsWith("~/") ? join(homedir(), d.slice(1)) : d).replace(/(.)\/+$/, "$1")
+let cached: { readonly file: string; readonly stamp: string; readonly value: Config } | undefined
 
 function readConfig(): Config {
-  const file = configFile()
-  const stamp = fileStamp(file)
-  if (cachedPluginsConfig && cachedPluginsConfig.file === file && cachedPluginsConfig.stamp === stamp) {
-    return cachedPluginsConfig.value
-  }
-  if (stamp === "missing") {
-    const empty: Config = deepFreeze({ everywhere: [], projects: {} })
-    cachedPluginsConfig = { file, stamp, value: empty }
-    return empty
-  }
-  let saved: { everywhere?: unknown; projects?: Record<string, unknown> } | null
-  try {
-    saved = JSON.parse(readFileSync(file, "utf8"))
-  } catch {
-    throw new Error(`${file} is not valid JSON, so no plugin is on.`)
-  }
+  const file = configFile(), stamp = fileStamp(file)
+  if (cached?.file === file && cached.stamp === stamp) return cached.value
+  if (stamp === "missing") return (cached = { file, stamp, value: deepFreeze({ everywhere: [], projects: {} }) }).value
+  let saved: unknown
+  try { saved = JSON.parse(readFileSync(file, "utf8")) } catch { throw new Error(`${file} is not valid JSON, so no plugin is on.`) }
   const broken = (why: string) => new Error(`${file} ${why}, so no plugin is on.`)
-  if (typeof saved !== "object" || saved === null || Array.isArray(saved)) throw broken("must hold an object")
-  const names = (value: unknown, where: string): string[] => {
-    if (value === undefined) return []
-    if (!Array.isArray(value)) throw broken(`lists ${where} as something other than an array`)
-    for (const name of value) if (typeof name !== "string" || !PLUGIN_NAME.test(name)) throw broken(`names a plugin ${JSON.stringify(name)} in ${where}. A name is lowercase letters, digits, - and _`)
-    return value
+  if (!isRecord(saved)) throw broken("must hold an object")
+  if (saved.projects !== undefined && !isRecord(saved.projects)) throw broken("must map projects to lists")
+  const names = (v: unknown, where: string): string[] => {
+    if (v === undefined) return []
+    if (!Array.isArray(v)) throw broken(`lists ${where} as something other than an array`)
+    for (const n of v) if (typeof n !== "string" || !PLUGIN_NAME.test(n)) throw broken(`names a plugin ${JSON.stringify(n)} in ${where}. A name is lowercase letters, digits, - and _`)
+    return v
   }
-  if (saved.projects !== undefined && (typeof saved.projects !== "object" || saved.projects === null || Array.isArray(saved.projects))) throw broken("must map projects to lists")
-  const value: Config = deepFreeze({
-    everywhere: names(saved.everywhere, "everywhere"),
-    projects: Object.fromEntries(Object.entries(saved.projects ?? {}).map(([folder, list]) => [folder, names(list, folder)])),
-  })
-  cachedPluginsConfig = { file, stamp, value }
-  return value
+  const projects = Object.fromEntries(Object.entries((saved.projects as Record<string, unknown>) ?? {}).map(([f, l]) => [f, names(l, f)]))
+  return (cached = { file, stamp, value: deepFreeze({ everywhere: names(saved.everywhere, "everywhere"), projects }) }).value
 }
 
+function mutateConfig(mutate: (saved: MutableConfig) => void) {
+  const cur = readConfig(), saved: MutableConfig = { everywhere: [...cur.everywhere], projects: Object.fromEntries(Object.entries(cur.projects).map(([k, v]) => [k, [...v]])) }
+  mutate(saved)
+  for (const [f, l] of Object.entries(saved.projects)) if (l.length === 0) delete saved.projects[f]
+  writeJsonFile(configFile(), saved); cached = undefined
+}
+
+export const pluginsOn = (project: string): string[] => { const s = readConfig(); return [...new Set([...s.everywhere, ...Object.entries(s.projects).flatMap(([f, l]) => (expandHome(f) === project ? l : []))])] }
 export function setPluginOn(plugin: string, on: boolean, project?: string) {
-  const current = readConfig()
-  const saved: MutableConfig = { everywhere: [...current.everywhere], projects: Object.fromEntries(Object.entries(current.projects).map(([k, v]) => [k, [...v]])) }
-  const change = (list: string[]) => (on ? [...new Set([...list, plugin])] : list.filter((name) => name !== plugin))
-  if (project === undefined) saved.everywhere = change(saved.everywhere)
-  else {
-    const key = Object.keys(saved.projects).find((folder) => expandHome(folder) === project) ?? abbreviateHome(project)
-    saved.projects[key] = change(saved.projects[key] ?? [])
-    if (saved.projects[key].length === 0) delete saved.projects[key]
-  }
-  writeJsonFile(configFile(), saved)
-  cachedPluginsConfig = undefined
+  const change = (list: string[]) => (on ? [...new Set([...list, plugin])] : list.filter((n) => n !== plugin))
+  mutateConfig((s) => { if (project === undefined) s.everywhere = change(s.everywhere); else { const k = Object.keys(s.projects).find((f) => expandHome(f) === project) ?? abbreviateHome(project); s.projects[k] = change(s.projects[k] ?? []) } })
 }
-
 export function forgetPlugin(plugin: string) {
-  if (!existsSync(configFile())) return
-  const current = readConfig()
-  const saved: MutableConfig = { everywhere: [...current.everywhere], projects: Object.fromEntries(Object.entries(current.projects).map(([k, v]) => [k, [...v]])) }
-  saved.everywhere = saved.everywhere.filter((name) => name !== plugin)
-  for (const [folder, list] of Object.entries(saved.projects)) {
-    saved.projects[folder] = list.filter((name) => name !== plugin)
-    if (saved.projects[folder].length === 0) delete saved.projects[folder]
-  }
-  writeJsonFile(configFile(), saved)
-  cachedPluginsConfig = undefined
+  if (existsSync(configFile())) mutateConfig((s) => { s.everywhere = s.everywhere.filter((n) => n !== plugin); for (const [f, l] of Object.entries(s.projects)) s.projects[f] = l.filter((n) => n !== plugin) })
 }
-
-export function whereOn(plugin: string): { everywhere: boolean; projects: string[] } {
-  const saved = readConfig()
-  return { everywhere: saved.everywhere.includes(plugin), projects: Object.entries(saved.projects).flatMap(([folder, list]) => (list.includes(plugin) ? [expandHome(folder)] : [])) }
-}
-
-export function enabledPlugins(): Set<string> {
-  try {
-    const saved = readConfig()
-    return new Set([...saved.everywhere, ...Object.values(saved.projects).flat()])
-  } catch {
-    return new Set()
-  }
-}
-
-export function pluginProjects(): string[] {
-  try {
-    return Object.keys(readConfig().projects).map(expandHome)
-  } catch {
-    return []
-  }
-}
-
-const configFile = () => join(cometHome(), "plugins.json")
-
-const abbreviateHome = (folder: string) => (folder === homedir() || folder.startsWith(`${homedir()}/`) ? `~${folder.slice(homedir().length)}` : folder)
-
-const expandHome = (folder: string) => (folder === "~" || folder.startsWith("~/") ? join(homedir(), folder.slice(1)) : folder).replace(/(.)\/+$/, "$1")
+export const whereOn = (plugin: string) => { const s = readConfig(); return { everywhere: s.everywhere.includes(plugin), projects: Object.entries(s.projects).flatMap(([f, l]) => (l.includes(plugin) ? [expandHome(f)] : [])) } }
+export const enabledPlugins = (): Set<string> => { try { const s = readConfig(); return new Set([...s.everywhere, ...Object.values(s.projects).flat()]) } catch { return new Set() } }
+export const pluginProjects = (): string[] => { try { return Object.keys(readConfig().projects).map(expandHome) } catch { return [] } }

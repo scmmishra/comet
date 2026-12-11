@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { Skill } from "@comet/protocol"
-import { CommandLists } from "./command-lists"
+import { CommandLists } from "./registry"
 import type { Driver } from "./driver"
 
 const REVIEW: Skill = { name: "review", description: "", ownProject: false, group: "User" }
