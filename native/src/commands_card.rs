@@ -282,7 +282,8 @@ fn group_row(s: &Comet, project: &str, name: &str, members: &[&CommandInfo], k: 
     let owned: Vec<CommandInfo> = members.iter().map(|m| (*m).clone()).collect();
     let target = Target { project: project.to_owned(), name: name.to_owned(), members: owned };
     let head = with_menu(s, format!("group-{name}"), target, head, k, layer);
-    let list = open.then(|| col().w_full().ml(15.0).pl(7.0).border_sides([0.0, 0.0, 0.0, 1.0], k.c.border_base).children(members.iter().map(|m| command_row(s, project, m, k, layer)).collect::<Vec<_>>()));
+    let members = col().w_full().pl(7.0).border_sides([0.0, 0.0, 0.0, 1.0], k.c.border_base).children(members.iter().map(|m| command_row(s, project, m, k, layer)).collect::<Vec<_>>());
+    let list = open.then(|| col().w_full().pl(15.0).child(members));
     col().w_full().child(head).children(list)
 }
 
