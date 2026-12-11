@@ -45,7 +45,8 @@ echo $name $value $core > report.tmp; mv report.tmp report
   ws.send(JSON.stringify({ type: "commands.save", project, name: "Look", processes: [{ name: "", command: "sh look.sh" }], replacing: [] }))
   const saved = await new Promise<readonly { id: string }[]>((resolve) => {
     ws.onmessage = ({ data }) => {
-      const message = JSON.parse(String(data))
+      if (typeof data !== "string") return
+      const message = JSON.parse(data)
       if (message.type === "project" && message.part === "commands") resolve(message.value)
     }
   })

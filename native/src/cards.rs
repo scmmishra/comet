@@ -43,6 +43,12 @@ pub struct Cards {
     chip_open: bool,
 }
 
+impl Cards {
+    pub fn close_chip(&mut self) {
+        self.chip_open = false;
+    }
+}
+
 pub fn rail(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
     let subagents = subagents_card(s, tab, k, layer);
     let space = s.projects.get(&tab.project).and_then(|p| p.space.as_ref()).map(|space| space_card(space, &tab.id, k));

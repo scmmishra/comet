@@ -1,4 +1,4 @@
-import { decodePtyFrame, type AgentId, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
+import { decodePtyFrame, encodePtyOutput, type AgentId, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
 import { join } from "node:path"
 import { Delegations } from "./delegate/delegations"
 import { DELEGATE, LIST_AGENTS } from "./delegate/tools"
@@ -48,11 +48,11 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
   engine.registerTools(LIST_AGENTS, DELEGATE, SHOW, OPEN_FILE, OPEN_DIFF)
   const { agents, mcp: mcpGateway, tools, store: loopStore } = engine
   const delegations = new Delegations(agents)
-  const commands = new CommandsByFolder((dir, list) => broadcast(project(dir, "commands", list)))
+  const commands = new CommandsByFolder({ changed: (dir, list) => broadcast(project(dir, "commands", list)), output: (terminal, data) => clients.broadcastBinary(encodePtyOutput(terminal, data)) })
   let ui: ReturnType<typeof startPlugins> | undefined
 
   const desktop = openDesktop({
-    broadcast, broadcastBinary: clients.broadcastBinary, agents, loopStore, delegations, tools, mcpGateway,
+    broadcast, broadcastBinary: clients.broadcastBinary, commands, agents, loopStore, delegations, tools, mcpGateway,
     tabClosed: (tabId) => { clients.forget(tabId); ui?.dropTab(tabId) },
     projectClosed: (dir) => mcpGateway.releaseProject(dir),
     worktreeGoing: (root) => commands.stopInside(root),
