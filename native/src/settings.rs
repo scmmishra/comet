@@ -564,7 +564,7 @@ fn projects(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
             .items_center()
             .child(crate::shell::project_mark(s, dir, k))
             .child(text(s.account.project_label(dir)).font(crate::theme::medium(13.0)).color(k.c.text_base))
-            .child(text(format::short_path(dir)).font(crate::theme::text(13.0)).color(k.c.text_faint).truncate().min_w(0.0));
+            .child(text(s.short_path(dir)).font(crate::theme::text(13.0)).color(k.c.text_faint).truncate().min_w(0.0));
         section_with(
             heading,
             list(k, vec![
@@ -695,7 +695,7 @@ pub(crate) fn compact_list(k: &Kit, rows: Vec<El>) -> El {
 fn skill_row(s: &Comet, skill: &SkillListing, k: &Kit) -> El {
     let job = s.settings.skill_job.as_ref();
     let leaving = matches!(job, Some(ClientMessage::SkillRemove { names }) if names.contains(&skill.name));
-    let about = if skill.description.is_empty() { format::short_path(&skill.path) } else { skill.description.clone() };
+    let about = if skill.description.is_empty() { s.short_path(&skill.path) } else { skill.description.clone() };
     let remove = if leaving && matches!(job, Some(ClientMessage::SkillRemove { names }) if names.len() == 1) {
         row().size(TRASH_SLOT, TRASH_SLOT).center().child(Spinner::new().size(SPINNER).color(k.c.icon_muted).build(k))
     } else if skill.source.is_some() {
@@ -813,7 +813,7 @@ fn plugin_section(s: &Comet, plugin: &PluginListing, busy: bool, k: &Kit, layer:
     };
     let from = match plugin.kind {
         PluginKind::Installed => format!("Installed from {}", plugin.source.as_deref().unwrap_or("?")),
-        PluginKind::Linked => format!("Linked to {}", plugin.source.as_deref().map(format::short_path).unwrap_or_default()),
+        PluginKind::Linked => format!("Linked to {}", plugin.source.as_deref().map(|p| s.short_path(p)).unwrap_or_default()),
         PluginKind::Local => "Made by hand in ~/.comet/plugins. Comet does not change it.".into(),
     };
     let named = [plugin.title.as_deref().unwrap_or(&plugin.name), plugin.version.as_deref().unwrap_or("")].join(" ");
@@ -883,7 +883,7 @@ fn runs_in(s: &Comet, plugin: &PluginListing, busy: bool, k: &Kit) -> El {
             .items_center()
             .child(crate::shell::project_mark(s, dir, k))
             .child(text(label).font(crate::theme::medium(13.0)).color(k.c.text_base))
-            .child(text(format::short_path(dir)).font(crate::theme::text(13.0)).color(k.c.text_faint).truncate().min_w(0.0).shrink())
+            .child(text(s.short_path(dir)).font(crate::theme::text(13.0)).color(k.c.text_faint).truncate().min_w(0.0).shrink())
             .child(row().grow(1.0))
             .child(switch)
     });

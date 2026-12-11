@@ -369,7 +369,7 @@ mod tests {
     #[test]
     fn approving_a_repo_server_shows_its_details_and_sends_its_fingerprint_only_after_allow() {
         let mut s = comet("claude");
-        s.receive(Event::Ready).unwrap();
+        s.receive(Event::Ready(Default::default())).unwrap();
         let _ = s.sent();
         let approval = serde_json::json!({
             "fingerprint": "fp-repo-1",
@@ -433,7 +433,7 @@ mod tests {
         );
 
         let mut s_url = comet("claude");
-        s_url.receive(Event::Ready).unwrap();
+        s_url.receive(Event::Ready(Default::default())).unwrap();
         let tab_url = s_url.workspace.active_tab().unwrap().clone();
         let url_approval = crate::protocol::McpServerApproval::Url {
             fingerprint: "fp-url-1".into(),

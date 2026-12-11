@@ -34,6 +34,7 @@ pub enum CoreState {
     #[default]
     Starting,
     Ready,
+    Incompatible(String),
     Failed(String),
 }
 
@@ -110,6 +111,7 @@ pub struct Comet {
     pub panes: crate::panes::Panes,
     pub keyboard: crate::keyboard::Keyboard,
     pub window_frame: crate::window_frame::WindowFrame,
+    pub core_info: Option<crate::protocol::CoreInfo>,
     req_seq: u64,
 }
 
@@ -118,9 +120,27 @@ impl Comet {
         Comet { core, drafts, ..Comet::default() }
     }
 
+    fn connected(&mut self, info: crate::protocol::CoreInfo) {
+        self.core_info = Some(info);
+        self.status = CoreState::Ready;
+    }
+
+    pub fn core_home(&self) -> Option<&str> {
+        self.core_info.as_ref().map(|c| c.home.as_str()).filter(|h| !h.is_empty())
+    }
+
+    pub fn core_hostname(&self) -> Option<&str> {
+        self.core_info.as_ref().map(|c| c.hostname.as_str()).filter(|h| !h.is_empty())
+    }
+
+    pub fn short_path(&self, path: &str) -> String {
+        crate::format::short_path_with_home(path, self.core_home())
+    }
+
     pub fn receive(&mut self, event: Event) -> Result<(), NeedsFolder> {
         match event {
-            Event::Ready => self.status = CoreState::Ready,
+            Event::Ready(info) => self.connected(info),
+            Event::Incompatible(reason) => self.status = CoreState::Incompatible(reason),
             Event::Failed(reason) => self.status = CoreState::Failed(reason),
             Event::Message(message) => return self.apply_batch(vec![message], None).1,
             Event::Batch(messages) => return self.apply_batch(messages, None).1,
@@ -130,8 +150,12 @@ impl Comet {
 
     pub fn receive_if(&mut self, event: Event, tx: &mut Tx) -> bool {
         match event {
-            Event::Ready => {
-                self.status = CoreState::Ready;
+            Event::Ready(info) => {
+                self.connected(info);
+                true
+            }
+            Event::Incompatible(reason) => {
+                self.status = CoreState::Incompatible(reason);
                 true
             }
             Event::Failed(reason) => {
@@ -272,6 +296,8 @@ impl Comet {
         let mut result = Ok(());
         let mut changed = true;
         match message {
+            // The handshake in `core/link.rs` reads the only Welcome a connection carries.
+            CoreMessage::Welcome { .. } => changed = false,
             CoreMessage::Settings { settings } => self.account.take_settings(settings),
             CoreMessage::Agents { agents } => self.account.agents = agents,
             CoreMessage::AgentPatch { patch } => self.account.patch_agent(patch),
@@ -673,6 +699,12 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
         (status, _) => {
             let words = match status {
                 CoreState::Starting => line("Starting…".into()),
+                CoreState::Incompatible(reason) => col()
+                    .items_center()
+                    .gap(6.0)
+                    .max_w(420.0)
+                    .child(text("Version mismatch").font(crate::theme::medium(14.0)).color(k.c.text_base))
+                    .child(line(reason.clone()).wrap()),
                 CoreState::Failed(reason) => text(reason.clone()).font(crate::theme::text(13.0)).color(k.c.danger.fg),
                 CoreState::Ready if !s.workspace.restored() => rune::el(),
                 CoreState::Ready => line("No tabs".into()),
@@ -1138,7 +1170,7 @@ mod tests {
         let mut rt = Runtime::new(Comet::default(), view, (1280.0, 820.0), Env { system_dark: true, scale: 2.0 });
         polled(&mut rt, 0.0);
         assert!(rt.state.sent().iter().all(|m| m["type"] != "usage.get"), "not while it starts");
-        rt.update(|s, tx| s.receive_in(Event::Ready, tx));
+        rt.update(|s, tx| s.receive_in(Event::Ready(Default::default()), tx));
         polled(&mut rt, 0.0);
         assert_eq!(rt.state.sent().iter().filter(|m| m["type"] == "usage.get").count(), 1);
     }

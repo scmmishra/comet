@@ -1,5 +1,6 @@
-import { decodePtyFrame, encodePtyOutput, type AgentId, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
+import { decodePtyFrame, encodePtyOutput, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, type AgentId, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
 import { join } from "node:path"
+import { version } from "../package.json"
 import { Delegations } from "./delegate/delegations"
 import { DELEGATE, LIST_AGENTS } from "./delegate/tools"
 import { openDesktop } from "./desktop"
@@ -27,6 +28,7 @@ import { loadSettings, saveSettings, updateSettings } from "./engine/project/set
 import { skillManager } from "./engine/skills/manage"
 import { errorMessage } from "./platform/errors"
 import { dispatch, type Handlers, type Send } from "./platform/handlers"
+import { answerHello, CLOSE_NO_HELLO, HANDSHAKE_TIMEOUT_MS, NO_HELLO, type CoreVersions } from "./platform/handshake"
 import { startPlugins } from "./plugins"
 import { pluginManager } from "./plugins/manage"
 import { runForPlugin } from "./plugins/runs"
@@ -39,8 +41,16 @@ const CORRELATED = new Set<CoreMessage["type"]>(["review", "file", "file.found",
 
 export interface CoreServer { readonly port: number; stop(): void }
 
+export interface CoreOptions {
+  readonly token: string
+  readonly protocolVersion?: number
+  readonly minProtocolVersion?: number
+  readonly coreVersion?: string
+}
+
 // Any local process can reach a loopback port, so only a client that presents the token may connect.
-export function startCore({ token }: { readonly token: string }): CoreServer {
+export function startCore({ token, protocolVersion = PROTOCOL_VERSION, minProtocolVersion = MIN_PROTOCOL_VERSION, coreVersion = version }: CoreOptions): CoreServer {
+  const versions: CoreVersions = { min: minProtocolVersion, max: protocolVersion, coreVersion }
   const clients = new DesktopClients(), broadcast = clients.broadcast
   const project = <K extends ProjectPart>(dir: string, part: K, value: ProjectParts[K]) => ({ type: "project", project: dir, part, value }) as CoreMessage
   let settings = loadSettings()
@@ -135,10 +145,12 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     "mcp.server.signOut": (m) => mcpServers.signOut(m.name),
     "mcp.server.cancel": (m) => mcpServers.cancel(m.name),
     "mcp.server.start": (m) => mcpServers.start(m.name),
+    hello: () => { throw new Error("The handshake already happened on this connection.") },
     cancel: () => undefined,
   }
 
   const wsState = new Map<unknown, { readonly reply: Send; readonly requests: Map<string, AbortController> }>()
+  const awaitingHello = new Map<unknown, ReturnType<typeof setTimeout>>()
   const handle = async (message: ClientMessage, reply: Send, signal?: AbortSignal) => {
     if ("project" in message && message.type !== "plugin.toggle") requireProjectFolder(message.project)
     return dispatch(handlers, message, reply, signal)
@@ -161,15 +173,20 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     websocket: {
       maxPayloadLength: 256 * 1024 * 1024,
       backpressureLimit: 0,
+      // A client gets nothing, and may send nothing else, until its hello names a protocol this core speaks.
       open(ws) {
-        clients.add(ws)
-        const reply = clients.replyTo(ws)
-        wsState.set(ws, { reply, requests: new Map() })
-        reply({ type: "settings", settings })
-        plugins.resend(reply)
-        void desktop.tabs.greet(reply)
+        awaitingHello.set(ws, setTimeout(() => {
+          awaitingHello.delete(ws)
+          ws.close(CLOSE_NO_HELLO, NO_HELLO)
+        }, HANDSHAKE_TIMEOUT_MS))
       },
       close(ws) {
+        const timer = awaitingHello.get(ws)
+        if (timer !== undefined) {
+          clearTimeout(timer)
+          awaitingHello.delete(ws)
+          return
+        }
         const state = wsState.get(ws)
         if (state) {
           desktop.tabs.forgetClient(state.reply)
@@ -180,7 +197,25 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
         if (clients.empty) terminals.unwatchAll()
       },
       message(ws, raw) {
-        const state = wsState.get(ws), reply = state?.reply ?? clients.replyTo(ws)
+        const timer = awaitingHello.get(ws)
+        if (timer !== undefined) {
+          clearTimeout(timer)
+          awaitingHello.delete(ws)
+          const { welcome, close } = answerHello(typeof raw === "string" ? raw : undefined, versions)
+          ws.send(JSON.stringify(welcome))
+          if (close) return ws.close(close.code, close.reason)
+          clients.add(ws)
+          const reply = clients.replyTo(ws)
+          wsState.set(ws, { reply, requests: new Map() })
+          reply({ type: "settings", settings })
+          plugins.resend(reply)
+          void desktop.tabs.greet(reply)
+          return
+        }
+        // A message can race in after a refused hello while the close finishes. It must never reach a handler.
+        const state = wsState.get(ws)
+        if (!state) return
+        const reply = state.reply
         if (typeof raw !== "string") {
           try {
             const frame = decodePtyFrame(raw)
@@ -192,21 +227,21 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
         let message: ClientMessage
         try { message = JSON.parse(String(raw)) } catch { return reply({ type: "error", message: "The message is not valid JSON." }) }
         if (message.type === "cancel") {
-          const controller = state?.requests.get(message.reqId)
-          if (controller) { state!.requests.delete(message.reqId); controller.abort() }
+          const controller = state.requests.get(message.reqId)
+          if (controller) { state.requests.delete(message.reqId); controller.abort() }
           return
         }
         const reqId = "reqId" in message && typeof message.reqId === "string" ? message.reqId : undefined
         if (!reqId) return void handle(message, reply).catch((error) => reply({ type: "error", message: errorMessage(error) }))
         const controller = new AbortController()
-        state?.requests.set(reqId, controller)
+        state.requests.set(reqId, controller)
         const scopedReply: Send = (msg) => {
           if (controller.signal.aborted) return
           reply(CORRELATED.has(msg.type) && !("reqId" in msg && msg.reqId !== undefined) ? ({ ...msg, reqId } as CoreMessage) : msg)
         }
         handle(message, scopedReply, controller.signal)
           .catch((error) => { if (!controller.signal.aborted) reply({ type: "error", message: errorMessage(error), reqId }) })
-          .finally(() => { if (state?.requests.get(reqId) === controller) state.requests.delete(reqId) })
+          .finally(() => { if (state.requests.get(reqId) === controller) state.requests.delete(reqId) })
       },
     },
   })
@@ -214,6 +249,10 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
   engine.setToolsUrl(`http://127.0.0.1:${server.port}${MCP_PATH}`)
   return {
     port: server.port!,
-    stop() { desktop.stop(); mcpServers.close(); engine.close(); stopWatching(); stopWatchingSettings(); plugins.stop(); terminals.closeAll(); server.stop(true) },
+    stop() {
+      for (const timer of awaitingHello.values()) clearTimeout(timer)
+      awaitingHello.clear()
+      desktop.stop(); mcpServers.close(); engine.close(); stopWatching(); stopWatchingSettings(); plugins.stop(); terminals.closeAll(); server.stop(true)
+    },
   }
 }

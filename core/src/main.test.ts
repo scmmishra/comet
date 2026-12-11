@@ -1,4 +1,4 @@
-import type { CoreReady } from "@comet/protocol"
+import { MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, type CoreReady } from "@comet/protocol"
 import { describe, expect, test } from "bun:test"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -33,6 +33,7 @@ describe.skipIf(process.platform !== "darwin")("macOS main env isolation", () =>
 
   const ws = new WebSocket(`ws://127.0.0.1:${ready.port}/?token=${ready.token}`)
   await new Promise((resolve, reject) => ((ws.onopen = resolve), (ws.onerror = reject)))
+  ws.send(JSON.stringify({ type: "hello", protocol: PROTOCOL_VERSION, minProtocol: MIN_PROTOCOL_VERSION, appVersion: "test" }))
   const report = join(project, "report")
   const script = join(project, "look.sh")
   writeFileSync(join(project, "token"), ready.token)

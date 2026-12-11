@@ -53,11 +53,11 @@ impl Comet {
     }
 
     pub(super) fn terminal_link(&self, id: &str, x: f32, y: f32) -> Option<Link> {
-        let link = self.terminals.screens.get(id)?.link_at(self.terminals.spot(x, y))?;
+        let link = self.terminals.screens.get(id)?.link_at(self.terminals.spot(x, y), self.core_hostname())?;
         let there = match &link.target {
             Target::Address(_) => true,
             Target::File(file) => {
-                let path = match (file.path.strip_prefix("~/"), crate::format::home_dir()) {
+                let path = match (file.path.strip_prefix("~/"), self.core_home()) {
                     (Some(rest), Some(home)) => format!("{home}/{rest}"),
                     _ => self.absolute(&self.workspace.tab_of_terminal(id)?.id, &file.path)?,
                 };

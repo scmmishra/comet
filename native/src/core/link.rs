@@ -1,10 +1,11 @@
-use crate::protocol::{CoreMessage, CoreReady};
+use crate::protocol::{ClientMessage, CoreInfo, CoreMessage, CoreReady, PROTOCOL_FEATURES, check_welcome};
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
 use tungstenite::error::ProtocolError;
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Error, Message, WebSocket};
@@ -64,6 +65,49 @@ pub fn connect(ready: &CoreReady) -> Result<WebSocket<TcpStream>, String> {
     let (socket, _) = tungstenite::client::client_with_config(format!("ws://127.0.0.1:{port}/?token={token}"), stream, Some(config)).map_err(|e| e.to_string())?;
     socket.get_ref().set_nonblocking(true).map_err(|e| e.to_string())?;
     Ok(socket)
+}
+
+#[derive(Debug, PartialEq)]
+pub enum HandshakeError {
+    Incompatible(String),
+    Transport(String),
+}
+
+pub fn handshake(socket: &mut WebSocket<TcpStream>, app_version: &str, client_min: u32, client_max: u32, timeout: Duration) -> Result<CoreInfo, HandshakeError> {
+    let transport = |e: std::io::Error| HandshakeError::Transport(e.to_string());
+    let stream = socket.get_ref();
+    stream.set_nonblocking(false).map_err(transport)?;
+    stream.set_read_timeout(Some(timeout)).map_err(transport)?;
+    stream.set_write_timeout(Some(timeout)).map_err(transport)?;
+    let hello = ClientMessage::Hello {
+        protocol: client_max,
+        min_protocol: client_min,
+        app_version: app_version.to_owned(),
+        features: PROTOCOL_FEATURES.iter().map(|&f| f.to_owned()).collect(),
+    };
+    let hello = serde_json::to_string(&hello).map_err(|e| HandshakeError::Transport(e.to_string()))?;
+    socket.send(Message::text(hello)).map_err(|e| HandshakeError::Transport(e.to_string()))?;
+    let info = loop {
+        match socket.read() {
+            Ok(Message::Text(text)) => match serde_json::from_str::<CoreMessage>(&text) {
+                Ok(welcome @ CoreMessage::Welcome { .. }) => break check_welcome(welcome, client_min, client_max).map_err(HandshakeError::Incompatible)?,
+                Ok(_) => return Err(HandshakeError::Transport("Expected welcome from core.".into())),
+                Err(e) => return Err(HandshakeError::Transport(format!("The core's welcome did not decode: {e}"))),
+            },
+            Ok(Message::Ping(payload)) => socket.send(Message::Pong(payload)).map_err(|e| HandshakeError::Transport(e.to_string()))?,
+            Ok(Message::Close(frame)) => return Err(HandshakeError::Transport(stopped(frame.map(|f| f.reason.to_string())))),
+            Ok(_) => {}
+            Err(Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                return Err(HandshakeError::Transport("The core did not answer the handshake in time.".into()));
+            }
+            Err(e) => return Err(HandshakeError::Transport(stopped(cause(e)))),
+        }
+    };
+    let stream = socket.get_ref();
+    stream.set_read_timeout(None).map_err(transport)?;
+    stream.set_write_timeout(None).map_err(transport)?;
+    stream.set_nonblocking(true).map_err(transport)?;
+    Ok(info)
 }
 
 const MAX_BATCH: usize = 64;
@@ -174,6 +218,7 @@ fn wait(socket: &TcpStream, woken: &UnixStream, write: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
     use std::net::TcpListener;
     use std::thread;
     use std::time::{Duration, Instant};
@@ -366,6 +411,84 @@ mod tests {
         let input = crate::core::pty_frame::encode_input("t-99", b"pwd\r");
         l.outbox.send_binary(input.clone());
         assert_eq!(l.core.read().unwrap(), Message::binary(input));
+    }
+
+    const WELCOME: &str = r#"{"type":"welcome","ok":true,"protocol":1,"minProtocol":1,"maxProtocol":2,"coreVersion":"0.9.0","features":["binary-pty"],"home":"/Users/me","hostname":"studio.local","uid":501,"instance":"main"}"#;
+
+    fn shake(timeout: Duration, core: impl FnOnce(&mut WebSocket<TcpStream>) + Send + 'static) -> Result<CoreInfo, HandshakeError> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ready = CoreReady { port: listener.local_addr().unwrap().port(), token: "test".into() };
+        let served = thread::spawn(move || {
+            let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+            socket.get_ref().set_read_timeout(Some(LATE)).unwrap();
+            let Message::Text(hello) = socket.read().unwrap() else { panic!("hello first") };
+            let hello: Value = serde_json::from_str(&hello).unwrap();
+            assert_eq!(hello, serde_json::json!({ "type": "hello", "protocol": 1, "minProtocol": 1, "appVersion": "9.9.9", "features": ["binary-pty"] }));
+            core(&mut socket);
+            socket
+        });
+        let mut socket = connect(&ready).unwrap();
+        let result = handshake(&mut socket, "9.9.9", 1, 1, timeout);
+        if result.is_ok() {
+            assert!(matches!(socket.read(), Err(e) if blocked(&e)), "the link reads without blocking again");
+        }
+        drop(served.join().unwrap());
+        result
+    }
+
+    #[test]
+    fn a_handshake_returns_what_the_core_said() {
+        let info = shake(LATE, |s| s.send(Message::text(WELCOME)).unwrap()).unwrap();
+        assert_eq!(
+            info,
+            CoreInfo {
+                protocol: 1,
+                min_protocol: 1,
+                max_protocol: 2,
+                core_version: "0.9.0".into(),
+                features: vec!["binary-pty".into()],
+                home: "/Users/me".into(),
+                hostname: "studio.local".into(),
+                uid: Some(501),
+                instance: "main".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_ping_before_the_welcome_is_answered() {
+        let info = shake(LATE, |s| {
+            s.send(Message::Ping("p".into())).unwrap();
+            assert_eq!(s.read().unwrap(), Message::Pong("p".into()));
+            s.send(Message::text(WELCOME)).unwrap();
+        });
+        assert_eq!(info.unwrap().hostname, "studio.local");
+    }
+
+    #[test]
+    fn a_refusal_gives_the_core_s_reason() {
+        let refusal = r#"{"type":"welcome","ok":false,"protocol":1,"minProtocol":2,"maxProtocol":2,"coreVersion":"1.0.0","reason":"Update Comet."}"#;
+        assert_eq!(shake(LATE, move |s| s.send(Message::text(refusal)).unwrap()), Err(HandshakeError::Incompatible("Update Comet.".into())));
+    }
+
+    #[test]
+    fn a_protocol_outside_the_app_s_range_is_incompatible() {
+        let welcome = WELCOME.replace(r#""protocol":1"#, r#""protocol":2"#);
+        assert_eq!(
+            shake(LATE, move |s| s.send(Message::text(welcome)).unwrap()),
+            Err(HandshakeError::Incompatible("Core negotiated protocol v2, which this app does not support (supports v1..=v1).".into()))
+        );
+    }
+
+    #[test]
+    fn another_message_before_the_welcome_fails_the_handshake() {
+        assert_eq!(shake(LATE, |s| s.send(Message::text(MESSAGE)).unwrap()), Err(HandshakeError::Transport("Expected welcome from core.".into())));
+    }
+
+    #[test]
+    fn a_silent_core_times_the_handshake_out() {
+        let result = shake(Duration::from_millis(100), |_| thread::sleep(Duration::from_millis(400)));
+        assert_eq!(result, Err(HandshakeError::Transport("The core did not answer the handshake in time.".into())));
     }
 
     #[test]

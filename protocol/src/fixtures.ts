@@ -371,6 +371,9 @@ export const CORE_MESSAGES = [
   { type: "files.found", project: "/Users/me/code/web", query: "login", paths: ["src/login.ts"], reqId: "req-1" },
   { type: "error", message: "The folder does not exist.", reqId: "req-2" },
   { type: "review", tabId: "tab-1", scope: "git", rev: "a:b", unchanged: true, files: [], reqId: "req-4" },
+  { type: "welcome", ok: true, protocol: 1, minProtocol: 1, maxProtocol: 2, coreVersion: "0.0.1", features: ["binary-pty"], home: "/Users/me", hostname: "studio.local", uid: 501, instance: "main" },
+  { type: "welcome", ok: true, protocol: 1, minProtocol: 1, maxProtocol: 1, coreVersion: "0.0.1", features: [], home: "/home/me", hostname: "box", instance: "native" },
+  { type: "welcome", ok: false, protocol: 1, minProtocol: 1, maxProtocol: 1, coreVersion: "0.0.1", reason: "Comet app (requires protocol v2+) is newer than the running core (supports up to v1). Restart or update the core." },
 ] satisfies CoreMessage[]
 
 export const CLIENT_MESSAGES = [
@@ -469,4 +472,5 @@ export const CLIENT_MESSAGES = [
   { type: "setups.get", project: "/Users/me/code/web", reqId: "req-6" },
   { type: "cancel", reqId: "req-1" },
   { type: "review.get", tabId: "tab-1", scope: "git", rev: "a:b", reqId: "req-4" },
+  { type: "hello", protocol: 1, minProtocol: 1, appVersion: "0.7.1", features: ["binary-pty"] },
 ] satisfies ClientMessage[]

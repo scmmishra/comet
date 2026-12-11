@@ -1,6 +1,9 @@
 import { expect } from "bun:test"
 import {
   decodePtyFrame,
+  MIN_PROTOCOL_VERSION,
+  PROTOCOL_FEATURES,
+  PROTOCOL_VERSION,
   type AgentId,
   type AgentInfo,
   type AgentPatch,
@@ -12,6 +15,7 @@ import {
   type Subagent,
   type TabInfo,
   type ThreadEvent,
+  type Welcome,
   type ThreadItem,
   type ThreadRow,
 } from "@comet/protocol"
@@ -38,6 +42,8 @@ export class ReferenceWireClient {
   private readonly pendingRequests = new Map<string, { resolve: (msg: CoreMessage) => void; reject: (err: Error) => void }>()
   private reqSeq = 1
   closed = false
+  closeCode?: number
+  welcome?: Extract<Welcome, { ok: true }>
 
   readonly received: CoreMessage[] = []
   settings?: CometSettings
@@ -82,8 +88,9 @@ export class ReferenceWireClient {
       }
       this.notify()
     }
-    this.ws.onclose = () => {
+    this.ws.onclose = ({ code }) => {
       this.closed = true
+      this.closeCode = code
       for (const [reqId, pending] of this.pendingRequests) {
         pending.reject(new Error(`WebSocket closed before ${reqId} answered`))
       }
@@ -92,7 +99,21 @@ export class ReferenceWireClient {
     }
   }
 
-  static async connect(port: number, token: string): Promise<ReferenceWireClient> {
+  static async connect(port: number, token: string, hello: Partial<Extract<ClientMessage, { type: "hello" }>> = {}): Promise<ReferenceWireClient> {
+    const client = await ReferenceWireClient.open(port, token)
+    client.send({ type: "hello", protocol: PROTOCOL_VERSION, minProtocol: MIN_PROTOCOL_VERSION, appVersion: "0.0.0-wire", features: PROTOCOL_FEATURES, ...hello })
+    const welcome = await client.waitFor(() => client.received.find((m) => m.type === "welcome") ?? (client.closed && "closed"), 8000, "welcome")
+    if (welcome === "closed") throw new Error(`WebSocket closed before welcome (code ${client.closeCode})`)
+    if (!welcome.ok) {
+      client.close()
+      throw new Error(`Handshake refused: ${welcome.reason}`)
+    }
+    client.welcome = welcome
+    return client
+  }
+
+  // Opens a socket and sends nothing, so a test can write its own first frames.
+  static async open(port: number, token: string): Promise<ReferenceWireClient> {
     const ws = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`)
     const client = new ReferenceWireClient(ws)
     await new Promise<void>((resolve, reject) => {
@@ -112,6 +133,10 @@ export class ReferenceWireClient {
       ws.addEventListener("error", onError)
     })
     return client
+  }
+
+  sendRaw(data: string | Uint8Array) {
+    this.ws.send(typeof data === "string" ? data : new Uint8Array(data))
   }
 
   send(message: ClientMessage) {

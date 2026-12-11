@@ -92,7 +92,7 @@ export interface WireTestWorld {
   readonly repoDir: string
   readonly port: number
   readonly token: string
-  connect(): Promise<ReferenceWireClient>
+  connect(hello?: Parameters<typeof ReferenceWireClient.connect>[2]): Promise<ReferenceWireClient>
   restart(): Promise<void>
   writeRepoFile(relPath: string, content: string): void
   readRepoFile(relPath: string): string
@@ -156,8 +156,8 @@ export async function startWireWorld(initialFiles: Record<string, string> = { "R
     get token() {
       return core.token
     },
-    async connect() {
-      const client = await ReferenceWireClient.connect(core.port, core.token)
+    async connect(hello) {
+      const client = await ReferenceWireClient.connect(core.port, core.token, hello)
       clients.add(client)
       return client
     },

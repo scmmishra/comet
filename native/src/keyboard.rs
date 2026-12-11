@@ -164,7 +164,7 @@ pub mod tests {
 
     pub fn window() -> Runtime<Comet> {
         let mut s = Comet::default();
-        s.receive(Event::Ready).unwrap();
+        s.receive(Event::Ready(Default::default())).unwrap();
         s.receive(message(json!({ "type": "settings", "settings": { "appearance": { "theme": "dark", "fontSize": 14 }, "threads": { "agent": "claude", "followUp": "steer" }, "agents": {}, "projects": {} } }))).unwrap();
         s.receive(Event::Message(CoreMessage::Tabs { tabs: vec![TabInfo::test("t", "/code/x"), TabInfo::test("u", "/code/y")], active: Some("t".into()) })).unwrap();
         for core in [

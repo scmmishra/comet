@@ -1409,7 +1409,7 @@ mod tests {
     #[test]
     fn options_picked_while_the_field_holds_a_message_are_answered_beside_send() {
         let mut s = comet();
-        s.receive(Event::Ready).unwrap();
+        s.receive(Event::Ready(Default::default())).unwrap();
         type_text(&mut s, "half a thought");
         ask(&mut s);
         let mut rt = rune::Runtime::new(s, crate::shell::view, (1280.0, 820.0), rune::Env { system_dark: true, scale: 2.0 });

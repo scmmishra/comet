@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { createConnection } from "node:net"
 import { tmpdir } from "node:os"
 import { basename, join, relative } from "node:path"
-import { decodePtyFrame, encodePtyInput, encodePtyTaken, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts, type PtyFrame } from "@comet/protocol"
+import { decodePtyFrame, encodePtyInput, encodePtyTaken, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts, type PtyFrame } from "@comet/protocol"
 import { Layouts } from "./plugins/layouts"
 import { startCore, type CoreServer } from "./server"
 import { gitRepo, tempFolder, until } from "./test-support"
@@ -15,6 +15,8 @@ afterEach(() => {
   core?.stop()
   rmSync(process.env.COMET_HOME!, { recursive: true, force: true })
 })
+
+const HELLO = JSON.stringify({ type: "hello", protocol: PROTOCOL_VERSION, minProtocol: MIN_PROTOCOL_VERSION, appVersion: "test" })
 
 async function connect() {
   core = startCore({ token: "secret" })
@@ -30,6 +32,7 @@ async function connect() {
   let closed = false
   ws.onclose = () => (closed = true)
   await new Promise((resolve) => (ws.onopen = resolve))
+  ws.send(HELLO)
   const next = <T extends CoreMessage["type"]>(type: T) =>
     new Promise<Extract<CoreMessage, { type: T }>>((resolve) => {
       const take = () => {
@@ -50,6 +53,13 @@ async function connect() {
   }
 }
 
+// A client frame must be masked. A zero mask leaves the bytes as they are.
+const maskedText = (text: string) => {
+  const body = Buffer.from(text)
+  if (body.length >= 126) throw new Error("maskedText writes short frames only")
+  return Buffer.concat([Buffer.from([0x81, 0x80 | body.length, 0, 0, 0, 0]), body])
+}
+
 const tab = (project: string) => ({ id: "t1", title: "New session", project, terminals: [], agent: "claude" as const, model: "default", permissionMode: "default" as const })
 
 test("greets a client with the settings, the saved tabs and the recent folders", async () => {
@@ -58,6 +68,66 @@ test("greets a client with the settings, the saved tabs and the recent folders",
   expect(await client.next("tabs")).toMatchObject({ tabs: [] })
   expect(await client.next("recent")).toEqual({ type: "recent", projects: [] })
   client.close()
+})
+
+async function handshake(options: Partial<Parameters<typeof startCore>[0]>, ...frames: (string | Uint8Array)[]) {
+  core = startCore({ token: "secret", ...options })
+  const ws = new WebSocket(`ws://127.0.0.1:${core.port}/?token=secret`)
+  const messages: CoreMessage[] = []
+  let code: number | undefined
+  ws.onmessage = (event) => void messages.push(JSON.parse(String(event.data)))
+  ws.onclose = (event) => (code = event.code)
+  await new Promise((resolve) => (ws.onopen = resolve))
+  for (const frame of frames) ws.send(typeof frame === "string" ? frame : new Uint8Array(frame))
+  return { ws, messages, code: () => code }
+}
+
+const hello = (minProtocol: number, protocol: number) => JSON.stringify({ type: "hello", protocol, minProtocol, appVersion: "test" })
+
+test("refuses a first message that is not a hello, and handles nothing sent after it", async () => {
+  const client = await handshake({}, JSON.stringify({ type: "agents.get" }), JSON.stringify({ type: "agents.get" }))
+  await until(() => client.code() !== undefined)
+  expect(client.code()).toBe(4001)
+  expect(client.messages).toEqual([expect.objectContaining({ type: "welcome", ok: false })])
+})
+
+test("refuses a binary first frame", async () => {
+  const client = await handshake({}, encodePtyInput("t1", new Uint8Array([1])))
+  await until(() => client.code() !== undefined)
+  expect(client.code()).toBe(4001)
+  expect(client.messages).toEqual([expect.objectContaining({ type: "welcome", ok: false })])
+})
+
+test("answers a second hello with an error and keeps the connection", async () => {
+  const client = await handshake({}, HELLO, HELLO)
+  await until(() => client.messages.some((m) => m.type === "error"))
+  expect(client.messages[0]).toMatchObject({ type: "welcome", ok: true })
+  expect(client.code()).toBeUndefined()
+  client.ws.close()
+})
+
+test.each([
+  ["a core that needs a newer app", { protocolVersion: 2, minProtocolVersion: 2 }, hello(1, 1)],
+  ["an app that needs a newer core", { protocolVersion: 1, minProtocolVersion: 1 }, hello(2, 2)],
+])("refuses %s and names the versions", async (_, options, first) => {
+  const client = await handshake(options, first)
+  await until(() => client.code() !== undefined)
+  expect(client.code()).toBe(4000)
+  const [welcome] = client.messages
+  expect(welcome).toMatchObject({ type: "welcome", ok: false })
+  expect(welcome?.type === "welcome" && !welcome.ok && welcome.reason).toMatch(/v\d/)
+})
+
+test.each([
+  [hello(2, 3), 2],
+  [hello(1, 1), 1],
+])("agrees on the highest protocol both speak for %s", async (first, protocol) => {
+  const client = await handshake({ protocolVersion: 2, minProtocolVersion: 1 }, first)
+  await until(() => client.messages.some((m) => m.type === "tabs"))
+  const [welcome, settings] = client.messages
+  expect(welcome).toMatchObject({ type: "welcome", ok: true, protocol, coreVersion: expect.any(String), home: expect.any(String), hostname: expect.any(String), instance: expect.any(String), features: expect.any(Array) })
+  expect(settings?.type).toBe("settings")
+  client.ws.close()
 })
 
 test("rejects a client without the token", async () => {
@@ -81,11 +151,13 @@ test("keeps every message for a client that does not read", async () => {
   const bytes = () => received.reduce((sum, chunk) => sum + chunk.length, 0)
   socket.write("GET /?token=secret HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
   await new Promise((resolve) => socket.once("data", resolve))
+  socket.write(maskedText(HELLO))
   socket.on("data", (chunk: Buffer) => void received.push(chunk))
   socket.pause()
   const font = "f".repeat(6 * 1024 * 1024)
   const other = new WebSocket(`ws://127.0.0.1:${core.port}/?token=secret`)
   await new Promise((resolve) => (other.onopen = resolve))
+  other.send(HELLO)
   let answered = 0
   other.onmessage = ({ data }) => void (answered += String(data).includes(font) ? 1 : 0)
   for (let sent = 0; sent < 8; sent++) other.send(JSON.stringify({ type: "settings.update", change: { appearance: { uiFont: font } } }))

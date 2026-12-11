@@ -1,8 +1,8 @@
 mod link;
 mod pty_frame;
 
-use crate::protocol::{ClientMessage, CoreMessage, CoreReady};
-use link::{Inbox, Outbox};
+use crate::protocol::{ClientMessage, CoreInfo, CoreMessage, CoreReady, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION};
+use link::{HandshakeError, Inbox, Outbox};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_GRACE: Duration = Duration::from_secs(1);
 const DEV_INSTANCE: &str = "native";
 
@@ -40,7 +41,8 @@ fn setup_for(exe: &Path, bun: Option<std::ffi::OsString>) -> Setup {
 #[expect(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum Event {
-    Ready,
+    Ready(CoreInfo),
+    Incompatible(String),
     Message(CoreMessage),
     Batch(Vec<CoreMessage>),
     Failed(String),
@@ -169,8 +171,15 @@ fn run(mut command: Command, process: &Mutex<Option<(Child, ChildStdin)>>, queue
     *process.lock().unwrap() = Some((child, stdin));
 
     let ready = ready(stdout)?;
-    let socket = link::connect(&ready).map_err(|e| format!("Could not connect to the core: {e}"))?;
-    on_event(Event::Ready);
+    let mut socket = link::connect(&ready).map_err(|e| format!("Could not connect to the core: {e}"))?;
+    match link::handshake(&mut socket, env!("CARGO_PKG_VERSION"), MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, HANDSHAKE_TIMEOUT) {
+        Ok(info) => on_event(Event::Ready(info)),
+        Err(HandshakeError::Incompatible(reason)) => {
+            on_event(Event::Incompatible(reason));
+            return Ok(());
+        }
+        Err(HandshakeError::Transport(reason)) => return Err(format!("Could not connect to the core: {reason}")),
+    }
     Err(link::run(socket, queued, &|mut batch| {
         if batch.len() == 1 {
             on_event(Event::Message(batch.pop().unwrap()));
@@ -267,7 +276,8 @@ mod tests {
 
     fn messages_of(event: Event) -> Result<(bool, Vec<CoreMessage>), String> {
         match event {
-            Event::Ready => Ok((true, Vec::new())),
+            Event::Ready(_) => Ok((true, Vec::new())),
+            Event::Incompatible(reason) => Err(reason),
             Event::Message(message) => Ok((false, vec![message])),
             Event::Batch(messages) => Ok((false, messages)),
             Event::Failed(reason) => Err(reason),

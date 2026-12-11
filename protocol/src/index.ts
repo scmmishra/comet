@@ -8,6 +8,27 @@ export interface CoreReady {
   readonly token: string
 }
 
+export const PROTOCOL_VERSION = 1
+export const MIN_PROTOCOL_VERSION = 1
+export const PROTOCOL_FEATURES = ["binary-pty"] as const
+
+export interface ProtocolRange {
+  readonly min: number
+  readonly max: number
+}
+
+export type Negotiation = { readonly ok: true; readonly protocol: number } | { readonly ok: false; readonly reason: string }
+
+const validRange = ({ min, max }: ProtocolRange) => Number.isInteger(min) && Number.isInteger(max) && min > 0 && min <= max
+
+export function negotiateProtocol(server: ProtocolRange, client: ProtocolRange): Negotiation {
+  if (!validRange(server) || !validRange(client)) return { ok: false, reason: "Invalid protocol version range." }
+  const protocol = Math.min(server.max, client.max)
+  if (protocol >= server.min && protocol >= client.min) return { ok: true, protocol }
+  if (client.max < server.min) return { ok: false, reason: `Comet app (protocol v${client.max}) is too old for the running core (requires v${server.min}+). Update Comet.` }
+  return { ok: false, reason: `Comet app (requires protocol v${client.min}+) is newer than the running core (supports up to v${server.max}). Restart or update the core.` }
+}
+
 export const AGENTS = ["claude", "codex", "antigravity"] as const
 export type AgentId = (typeof AGENTS)[number]
 
@@ -683,6 +704,7 @@ export function applyOps(nodes: Record<number, UiNode>, ops: readonly UiOp[]) {
 }
 
 export type ClientMessage =
+  | { readonly type: "hello"; readonly protocol: number; readonly minProtocol: number; readonly appVersion: string; readonly features?: readonly string[] }
   | { readonly type: "settings.update"; readonly change: SettingsChange }
   | { readonly type: "project.get"; readonly project: string; readonly part: ProjectPart }
   | { readonly type: "mcp.get"; readonly project: string; readonly agent: AgentId }
@@ -826,7 +848,20 @@ export interface PluginListing {
   readonly missing: readonly string[]
 }
 
+interface WelcomeVersions {
+  readonly type: "welcome"
+  readonly protocol: number
+  readonly minProtocol: number
+  readonly maxProtocol: number
+  readonly coreVersion: string
+}
+
+export type Welcome =
+  | (WelcomeVersions & { readonly ok: true; readonly features: readonly string[]; readonly home: string; readonly hostname: string; readonly uid?: number; readonly instance: string })
+  | (WelcomeVersions & { readonly ok: false; readonly reason: string })
+
 export type CoreMessage =
+  | Welcome
   | { readonly type: "settings"; readonly settings: CometSettings }
   | { readonly type: "tabs"; readonly tabs: readonly TabInfo[]; readonly active?: string }
   | { readonly type: "widths"; readonly widths: PaneWidths }

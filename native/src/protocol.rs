@@ -3,6 +3,23 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 
+pub const PROTOCOL_VERSION: u32 = 1;
+pub const MIN_PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty"];
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CoreInfo {
+    pub protocol: u32,
+    pub min_protocol: u32,
+    pub max_protocol: u32,
+    pub core_version: String,
+    pub features: Vec<String>,
+    pub home: String,
+    pub hostname: String,
+    pub uid: Option<u32>,
+    pub instance: String,
+}
+
 fn deserialize_patch<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(de: D) -> Result<Option<Option<T>>, D::Error> {
     Option::<T>::deserialize(de).map(Some)
 }
@@ -936,6 +953,26 @@ pub struct BackgroundTask {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type")]
 pub enum CoreMessage {
+    #[serde(rename = "welcome", rename_all = "camelCase")]
+    Welcome {
+        ok: bool,
+        protocol: u32,
+        min_protocol: u32,
+        max_protocol: u32,
+        core_version: String,
+        #[serde(default)]
+        features: Vec<String>,
+        #[serde(default)]
+        home: String,
+        #[serde(default)]
+        hostname: String,
+        #[serde(default)]
+        uid: Option<u32>,
+        #[serde(default)]
+        instance: String,
+        #[serde(default)]
+        reason: Option<String>,
+    },
     #[serde(rename = "settings")]
     Settings { settings: CometSettings },
     #[serde(rename = "tabs")]
@@ -1177,6 +1214,14 @@ impl<'de> Deserialize<'de> for ProjectData {
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type")]
 pub enum ClientMessage {
+    #[serde(rename = "hello", rename_all = "camelCase")]
+    Hello {
+        protocol: u32,
+        min_protocol: u32,
+        app_version: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        features: Vec<String>,
+    },
     #[serde(rename = "agents.get")]
     AgentsGet,
     #[serde(rename = "usage.get")]
@@ -1411,6 +1456,20 @@ pub enum ClientMessage {
     WidthsSave { widths: PaneWidths },
 }
 
+/// Accepts a `welcome` only if the core agreed and picked a protocol inside `client_min..=client_max`.
+pub fn check_welcome(welcome: CoreMessage, client_min: u32, client_max: u32) -> Result<CoreInfo, String> {
+    let CoreMessage::Welcome { ok, protocol, min_protocol, max_protocol, core_version, features, home, hostname, uid, instance, reason } = welcome else {
+        return Err("Expected welcome from core.".into());
+    };
+    if !ok {
+        return Err(reason.unwrap_or_else(|| format!("Incompatible protocol version (core supports v{min_protocol}..=v{max_protocol}).")));
+    }
+    if !(client_min..=client_max).contains(&protocol) {
+        return Err(format!("Core negotiated protocol v{protocol}, which this app does not support (supports v{client_min}..=v{client_max})."));
+    }
+    Ok(CoreInfo { protocol, min_protocol, max_protocol, core_version, features, home, hostname, uid, instance })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1422,6 +1481,10 @@ mod tests {
     }
 
     fn printed(module: &str, name: &str) -> Vec<Value> {
+        serde_json::from_value(printed_value(module, name)).expect("the fixtures print as a JSON array")
+    }
+
+    fn printed_value(module: &str, name: &str) -> Value {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let script = format!("import {{ {name} }} from './protocol/src/{module}.ts'; console.log(JSON.stringify({name}))");
         let out = Command::new(std::env::var("COMET_BUN").unwrap_or_else(|_| "bun".into()))
@@ -1606,9 +1669,66 @@ mod tests {
             ClientMessage::SetupsGet { project: "/Users/me/code/web".into(), req_id: Some("req-6".into()) },
             ClientMessage::Cancel { req_id: "req-1".into() },
             ClientMessage::ReviewGet { tab_id: "tab-1".into(), scope: "git".into(), rev: Some("a:b".into()), req_id: Some("req-4".into()) },
+            ClientMessage::Hello { protocol: 1, min_protocol: 1, app_version: "0.7.1".into(), features: vec!["binary-pty".into()] },
         ];
         let encoded: Vec<Value> = ours.iter().map(|m| serde_json::to_value(m).unwrap()).collect();
         assert_eq!(encoded, fixtures("CLIENT_MESSAGES"));
+    }
+
+    #[test]
+    fn mirrors_the_core_protocol_constants() {
+        assert_eq!(printed_value("index", "PROTOCOL_VERSION"), Value::from(PROTOCOL_VERSION));
+        assert_eq!(printed_value("index", "MIN_PROTOCOL_VERSION"), Value::from(MIN_PROTOCOL_VERSION));
+        assert_eq!(printed("index", "PROTOCOL_FEATURES"), PROTOCOL_FEATURES.iter().map(|&f| Value::from(f)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn checks_welcome_fixtures() {
+        let welcomes: Vec<CoreMessage> = core_messages().into_iter().filter(|m| matches!(m, CoreMessage::Welcome { .. })).collect();
+        assert_eq!(welcomes.len(), 3);
+        let mut it = welcomes.into_iter();
+        let info = check_welcome(it.next().unwrap(), 1, 1).expect("first welcome accepted");
+        assert_eq!(
+            info,
+            CoreInfo {
+                protocol: 1,
+                min_protocol: 1,
+                max_protocol: 2,
+                core_version: "0.0.1".into(),
+                features: vec!["binary-pty".into()],
+                home: "/Users/me".into(),
+                hostname: "studio.local".into(),
+                uid: Some(501),
+                instance: "main".into(),
+            }
+        );
+        let info = check_welcome(it.next().unwrap(), 1, 1).expect("second welcome accepted");
+        assert_eq!((info.uid, info.home.as_str(), info.hostname.as_str(), info.instance.as_str()), (None, "/home/me", "box", "native"));
+        let refused = check_welcome(it.next().unwrap(), 1, 1).unwrap_err();
+        assert!(refused.starts_with("Comet app (requires protocol v2+)"), "{refused}");
+    }
+
+    #[test]
+    fn refuses_a_welcome_outside_the_app_range() {
+        let welcome = |ok: bool, protocol: u32, reason: Option<&str>| CoreMessage::Welcome {
+            ok,
+            protocol,
+            min_protocol: 1,
+            max_protocol: 3,
+            core_version: "1.0.0".into(),
+            features: vec![],
+            home: String::new(),
+            hostname: String::new(),
+            uid: None,
+            instance: String::new(),
+            reason: reason.map(str::to_owned),
+        };
+        assert_eq!(check_welcome(welcome(true, 2, None), 2, 2).map(|i| i.protocol), Ok(2));
+        assert_eq!(check_welcome(welcome(true, 1, None), 2, 3), Err("Core negotiated protocol v1, which this app does not support (supports v2..=v3).".into()));
+        assert_eq!(check_welcome(welcome(true, 4, None), 2, 3), Err("Core negotiated protocol v4, which this app does not support (supports v2..=v3).".into()));
+        assert_eq!(check_welcome(welcome(false, 1, None), 1, 1), Err("Incompatible protocol version (core supports v1..=v3).".into()));
+        assert_eq!(check_welcome(welcome(false, 1, Some("Too old.")), 1, 1), Err("Too old.".into()));
+        assert!(check_welcome(CoreMessage::Other, 1, 1).is_err());
     }
 
     #[test]

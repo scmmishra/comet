@@ -33,6 +33,8 @@ mod opening;
 mod palette;
 mod panes;
 mod panel;
+#[cfg(test)]
+mod perf;
 mod plugins;
 mod projects;
 mod prompt_history;

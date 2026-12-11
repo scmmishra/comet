@@ -179,14 +179,14 @@ pub fn project_name(project: &str) -> &str {
     project.trim_end_matches('/').rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(project)
 }
 
-pub fn home_dir() -> Option<&'static str> {
-    static HOME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    HOME.get_or_init(|| std::env::var("HOME").ok().filter(|h| !h.is_empty())).as_deref()
-}
-
-pub fn short_path(path: &str) -> String {
-    match home_dir() {
-        Some(home) if path.starts_with(home) => format!("~{}", &path[home.len()..]),
+pub fn short_path_with_home(path: &str, home: Option<&str>) -> String {
+    let Some(home) = home.filter(|h| !h.is_empty()) else { return path.to_owned() };
+    let home = if home == "/" { home } else { home.trim_end_matches('/') };
+    if path == home {
+        return "~".into();
+    }
+    match path.strip_prefix(home) {
+        Some(rest) if rest.starts_with('/') => format!("~{rest}"),
         _ => path.to_owned(),
     }
 }
@@ -240,6 +240,20 @@ mod tests {
         for text in ["no link", "xhttps://example.com", "https://", "httpx://a", "ftp://example.com", "Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED"] {
             assert!(bare_links(text).is_empty(), "{text}");
         }
+    }
+
+    #[test]
+    fn short_path_puts_a_tilde_only_for_the_home_folder_and_inside_it() {
+        let home = Some("/Users/bob");
+        assert_eq!(short_path_with_home("/Users/bob", home), "~");
+        assert_eq!(short_path_with_home("/Users/bob/a/b", home), "~/a/b");
+        assert_eq!(short_path_with_home("/Users/bob2/x", home), "/Users/bob2/x");
+        assert_eq!(short_path_with_home("/Users/bob/a/b", None), "/Users/bob/a/b");
+        assert_eq!(short_path_with_home("/Users/bob/a/b", Some("")), "/Users/bob/a/b");
+        assert_eq!(short_path_with_home("/Users/bob/a", Some("/Users/bob/")), "~/a");
+        assert_eq!(short_path_with_home("/Users/bob", Some("/Users/bob/")), "~");
+        assert_eq!(short_path_with_home("/srv", Some("/")), "/srv");
+        assert_eq!(short_path_with_home("/", Some("/")), "~");
     }
 
     #[test]
