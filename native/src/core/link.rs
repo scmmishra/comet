@@ -190,7 +190,7 @@ pub fn run<S: SocketStream>(mut socket: WebSocket<S>, inbox: &Inbox, on_batch: &
                     Err(e) => eprintln!("comet: a core message did not decode: {e}"),
                 },
                 Ok(Message::Binary(bytes)) => match crate::core::pty_frame::decode_output(&bytes) {
-                    Ok((id, data)) => batch.push(CoreMessage::TerminalBytes { id, data }),
+                    Ok((id, data, replay)) => batch.push(CoreMessage::TerminalBytes { id, data, replay }),
                     Err(e) => eprintln!("comet: a binary core message did not decode: {e}"),
                 },
                 Ok(Message::Ping(_)) => {
@@ -466,7 +466,7 @@ mod tests {
         bin.extend_from_slice(b"\x1b[32mok");
         l.core.send(Message::binary(bin)).unwrap();
         let decoded = l.messages.recv_timeout(LATE).unwrap();
-        assert!(matches!(decoded, CoreMessage::TerminalBytes { ref id, ref data } if id == "t-99" && data == b"\x1b[32mok"));
+        assert!(matches!(decoded, CoreMessage::TerminalBytes { ref id, ref data, replay: false } if id == "t-99" && data == b"\x1b[32mok"));
 
         let input = crate::core::pty_frame::encode_input("t-99", b"pwd\r");
         l.outbox.send_binary(input.clone());

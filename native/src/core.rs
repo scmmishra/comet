@@ -325,52 +325,75 @@ fn connect_or_spawn(setup: &Setup, home_override: Option<&Path>, socket: &Path, 
     if external {
         return Err(ConnectError::Connect(format!("Could not connect to the core at {}: {first}", socket.display())));
     }
-    let launched = launch_agent_plist(setup, home_override, external).is_some_and(|plist| start_via_launchd(&plist));
-    if !launched {
-        spawn_detached(setup, home_override, socket)?;
-    }
+    let launched = launch_agent_plist(setup, socket, external).is_some_and(|plist| start_via_launchd(&plist));
+    let mut spawned = if launched { None } else { Some(spawn_detached(setup, home_override, socket)?) };
     let deadline = Instant::now() + START_TIMEOUT;
     loop {
         std::thread::sleep(START_POLL);
-        match link::connect_unix(socket) {
-            Ok(ws) => return Ok(ws),
-            Err(e) if Instant::now() >= deadline => return Err(ConnectError::Connect(format!("The core did not start in time: {e}"))),
-            Err(_) => {}
+        let e = match link::connect_unix(socket) {
+            Ok(ws) => {
+                reap(spawned.take());
+                return Ok(ws);
+            }
+            Err(e) => e,
+        };
+        if let Some((child, log_path)) = &mut spawned
+            && let Ok(Some(status)) = child.try_wait()
+        {
+            // A core that lost the socket to one already starting exits at once, so the socket may serve now.
+            if let Ok(ws) = link::connect_unix(socket) {
+                return Ok(ws);
+            }
+            return Err(ConnectError::Spawn(format!("The core exited before it started ({status}). Its log is {}.", log_path.display())));
+        }
+        if Instant::now() >= deadline {
+            reap(spawned.take());
+            let log_path = socket.parent().unwrap_or(Path::new(".")).join(LOG_FILE);
+            return Err(ConnectError::Connect(format!("The core did not start in time: {e}. Its log is {}.", log_path.display())));
         }
     }
 }
 
-fn spawn_detached(setup: &Setup, home_override: Option<&Path>, socket: &Path) -> Result<(), ConnectError> {
-    let run_dir = socket.parent().unwrap_or(Path::new("."));
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(run_dir);
+// The core outlives the app. This thread only reaps it if it exits while the app runs.
+fn reap(spawned: Option<(std::process::Child, PathBuf)>) {
+    if let Some((mut child, _)) = spawned {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
     }
+}
+
+fn spawn_detached(setup: &Setup, home_override: Option<&Path>, socket: &Path) -> Result<(std::process::Child, PathBuf), ConnectError> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let run_dir = socket.parent().unwrap_or(Path::new("."));
+    let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(run_dir);
     let mut command = command(setup, home_override, socket);
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(run_dir.join(LOG_FILE));
+    let log_path = run_dir.join(LOG_FILE);
+    let log = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(&log_path);
     let (out, err) = match log.and_then(|log| Ok((log.try_clone()?, log))) {
         Ok((out, err)) => (Stdio::from(out), Stdio::from(err)),
         Err(_) => (Stdio::null(), Stdio::null()),
     };
-    let mut child = command.stdin(Stdio::null()).stdout(out).stderr(err).spawn().map_err(|e| ConnectError::Spawn(format!("Could not start the core with {}: {e}", setup.bun.display())))?;
-    // The core outlives the app. This thread only reaps it if it exits while the app runs.
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+    let child = command.stdin(Stdio::null()).stdout(out).stderr(err).spawn().map_err(|e| ConnectError::Spawn(format!("Could not start the core with {}: {e}", setup.bun.display())))?;
+    Ok((child, log_path))
 }
 
 // The installed core runs under launchd once its LaunchAgent is installed, so launchd must start it.
 // A core the app spawned itself would hold the socket and make launchd's copy exit.
-fn launch_agent_plist(setup: &Setup, home_override: Option<&Path>, external: bool) -> Option<PathBuf> {
-    launch_agent_plist_in(setup, home_override, external, std::env::var_os("HOME").map(PathBuf::from).as_deref())
+fn launch_agent_plist(setup: &Setup, socket: &Path, external: bool) -> Option<PathBuf> {
+    launch_agent_plist_in(setup, socket, external, std::env::var_os("HOME").map(PathBuf::from).as_deref())
 }
 
-fn launch_agent_plist_in(setup: &Setup, home_override: Option<&Path>, external: bool, user_home: Option<&Path>) -> Option<PathBuf> {
-    if setup.instance.is_some() || home_override.is_some() || external {
+fn launch_agent_plist_in(setup: &Setup, socket: &Path, external: bool, user_home: Option<&Path>) -> Option<PathBuf> {
+    if external || setup.instance.is_some() {
         return None;
     }
-    let plist = user_home?.join("Library/LaunchAgents").join(format!("{LAUNCH_AGENT_LABEL}.plist"));
+    let home = user_home?;
+    // The LaunchAgent serves only this socket. A core for another COMET_HOME must be spawned.
+    if socket != home.join(".comet").join(RUN_FOLDER).join(SOCKET_FILE) {
+        return None;
+    }
+    let plist = home.join("Library/LaunchAgents").join(format!("{LAUNCH_AGENT_LABEL}.plist"));
     plist.is_file().then_some(plist)
 }
 
@@ -462,15 +485,30 @@ mod tests {
         std::fs::create_dir_all(&agents).unwrap();
         let bundled = Setup { bun: "bun".into(), dir: repo(), instance: None };
         let dev = Setup { bun: "bun".into(), dir: repo(), instance: Some(DEV_INSTANCE) };
-        assert_eq!(launch_agent_plist_in(&bundled, None, false, Some(&user)), None, "no plist, no launch agent");
-        assert_eq!(launch_agent_plist_in(&bundled, None, false, None), None);
+        let own = user.join(".comet").join(RUN_FOLDER).join(SOCKET_FILE);
+        assert_eq!(launch_agent_plist_in(&bundled, &own, false, Some(&user)), None, "no plist, no launch agent");
+        assert_eq!(launch_agent_plist_in(&bundled, &own, false, None), None);
         let plist = agents.join("app.comet.core.plist");
         std::fs::write(&plist, "").unwrap();
-        assert_eq!(launch_agent_plist_in(&bundled, None, false, Some(&user)), Some(plist.clone()));
-        assert_eq!(launch_agent_plist_in(&dev, None, false, Some(&user)), None, "a dev instance spawns its own core");
-        assert_eq!(launch_agent_plist_in(&bundled, Some(Path::new("/h")), false, Some(&user)), None, "another home spawns its own core");
-        assert_eq!(launch_agent_plist_in(&bundled, None, true, Some(&user)), None, "an external socket is never started");
+        assert_eq!(launch_agent_plist_in(&bundled, &own, false, Some(&user)), Some(plist.clone()));
+        assert_eq!(launch_agent_plist_in(&dev, &own, false, Some(&user)), None, "a dev instance spawns its own core");
+        let custom = Path::new("/h").join(RUN_FOLDER).join(SOCKET_FILE);
+        assert_eq!(launch_agent_plist_in(&bundled, &custom, false, Some(&user)), None, "another COMET_HOME spawns its own core");
+        assert_eq!(launch_agent_plist_in(&bundled, &own, true, Some(&user)), None, "an external socket is never started");
         let _ = std::fs::remove_dir_all(&user);
+    }
+
+    #[test]
+    fn a_core_that_exits_at_start_fails_fast_and_names_its_log() {
+        let home = std::env::temp_dir().join(format!("comet-native-early-exit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let setup = Setup { bun: PathBuf::from("/usr/bin/false"), dir: std::env::temp_dir(), instance: None };
+        let (socket, external) = target_socket(&setup, Some(&home), None);
+        let started = Instant::now();
+        let result = connect_or_spawn(&setup, Some(&home), &socket, external);
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(matches!(&result, Err(ConnectError::Spawn(reason)) if reason.contains("core.log")));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     fn fake_core(listener: &std::os::unix::net::UnixListener) -> WebSocket<UnixStream> {
@@ -668,7 +706,7 @@ mod tests {
             if let Ok(event) = receive.recv_timeout(Duration::from_millis(200)) {
                 for message in messages_of(event).unwrap_or_else(|reason| panic!("{reason}")).1 {
                     match message {
-                        CoreMessage::TerminalBytes { id, data } if id == "term" => drop(screen.feed(&data)),
+                        CoreMessage::TerminalBytes { id, data, .. } if id == "term" => drop(screen.feed(&data)),
                         _ => {}
                     }
                 }

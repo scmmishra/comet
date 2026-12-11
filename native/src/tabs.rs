@@ -95,7 +95,7 @@ impl Comet {
     }
 
     pub fn open_asked(&mut self, dir: String, prompt: Option<String>) {
-        if !self.workspace.restored() {
+        if !self.can_open_asked() {
             self.asked.push((dir, prompt));
             return;
         }

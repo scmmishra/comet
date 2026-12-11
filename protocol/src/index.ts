@@ -937,4 +937,4 @@ export type CoreMessage =
   /** `error` says why Comet did not save the server. */
   | { readonly type: "mcp.server.saved"; readonly error?: string }
 
-export { PTY_INPUT, PTY_OUTPUT, PTY_TAKEN, decodePtyFrame, encodePtyInput, encodePtyOutput, encodePtyTaken, type PtyFrame } from "./pty-frame"
+export { PTY_INPUT, PTY_OUTPUT, PTY_REPLAY, PTY_TAKEN, decodePtyFrame, encodePtyInput, encodePtyOutput, encodePtyReplay, encodePtyTaken, type PtyFrame } from "./pty-frame"

@@ -2,6 +2,7 @@
 pub const PTY_OUTPUT: u8 = 1;
 pub const PTY_INPUT: u8 = 2;
 pub const PTY_TAKEN: u8 = 3;
+pub const PTY_REPLAY: u8 = 4;
 
 fn encode(kind: u8, id: &str, payload: &[u8]) -> Vec<u8> {
     let id_bytes = id.as_bytes();
@@ -22,19 +23,21 @@ pub fn encode_taken(id: &str, bytes: u32) -> Vec<u8> {
     encode(PTY_TAKEN, id, &bytes.to_be_bytes())
 }
 
-pub fn decode_output(frame: &[u8]) -> Result<(String, Vec<u8>), String> {
+pub fn decode_output(frame: &[u8]) -> Result<(String, Vec<u8>, bool), String> {
     if frame.len() < 2 {
         return Err(format!("truncated PTY frame ({} bytes)", frame.len()));
     }
-    if frame[0] != PTY_OUTPUT {
-        return Err(format!("unexpected binary PTY frame kind {}", frame[0]));
-    }
+    let replay = match frame[0] {
+        PTY_OUTPUT => false,
+        PTY_REPLAY => true,
+        kind => return Err(format!("unexpected binary PTY frame kind {kind}")),
+    };
     let id_len = frame[1] as usize;
     if id_len == 0 || 2 + id_len > frame.len() {
         return Err(format!("invalid terminal id length {id_len}"));
     }
     let id = std::str::from_utf8(&frame[2..2 + id_len]).map_err(|e| format!("invalid terminal id utf8: {e}"))?.to_owned();
-    Ok((id, frame[2 + id_len..].to_vec()))
+    Ok((id, frame[2 + id_len..].to_vec(), replay))
 }
 
 #[cfg(test)]
@@ -68,7 +71,9 @@ mod tests {
         let mut out = vec![PTY_OUTPUT, 6];
         out.extend_from_slice(b"term-1");
         out.extend_from_slice(b"\x1b[31mhi");
-        assert_eq!(decode_output(&out).unwrap(), ("term-1".to_owned(), b"\x1b[31mhi".to_vec()));
+        assert_eq!(decode_output(&out).unwrap(), ("term-1".to_owned(), b"\x1b[31mhi".to_vec(), false));
+        out[0] = PTY_REPLAY;
+        assert_eq!(decode_output(&out).unwrap(), ("term-1".to_owned(), b"\x1b[31mhi".to_vec(), true));
 
         let input = encode_input("t", b"ls\r");
         assert_eq!(decode_client_for_test(&input), serde_json::json!({ "type": "terminal.input", "id": "t", "data": "ls\r" }));

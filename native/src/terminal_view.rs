@@ -190,10 +190,10 @@ impl Comet {
         self.send_terminal_input(id, data.as_bytes());
     }
 
-    pub fn take_output_bytes(&mut self, id: &str, data: &[u8], tx: &mut Tx) -> bool {
+    pub fn take_output_bytes(&mut self, id: &str, data: &[u8], replay: bool, tx: &mut Tx) -> bool {
         let title = |s: &Comet| s.terminals.screens.get(id).and_then(|screen| screen.title.clone());
         let before = title(self);
-        self.terminal_output_bytes(id, data);
+        self.terminal_output_bytes(id, data, replay);
         self.terminal_shows(id) | (title(self) != before) | self.end_updates(tx)
     }
 
@@ -202,10 +202,10 @@ impl Comet {
     }
 
     pub fn terminal_output(&mut self, id: &str, data: &str) {
-        self.terminal_output_bytes(id, data.as_bytes());
+        self.terminal_output_bytes(id, data.as_bytes(), false);
     }
 
-    pub fn terminal_output_bytes(&mut self, id: &str, data: &[u8]) {
+    pub fn terminal_output_bytes(&mut self, id: &str, data: &[u8], replay: bool) {
         let host = self.terminals.host(self.account.theme() != ThemeChoice::Light);
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
         screen.set_host(host);
@@ -217,7 +217,10 @@ impl Comet {
             let bytes = std::mem::take(taken);
             self.send_terminal_taken(id, bytes.min(u32::MAX as usize) as u32);
         }
-        self.reply_to_program(id, reply);
+        // Replayed bytes asked their questions before this app saw them, and the program heard back then.
+        if !replay {
+            self.reply_to_program(id, reply);
+        }
     }
 
     fn reply_to_program(&mut self, id: &str, data: String) {
@@ -563,6 +566,16 @@ mod tests {
     }
 
     #[test]
+    fn replayed_output_draws_but_never_answers_the_program() {
+        let mut s = comet(b"");
+        s.terminal_output_bytes("t", b"hi\x1b[6n", true);
+        assert!(s.terminals.row_text("t", 0).is_some_and(|r| r.contains("hi")), "a replay still draws");
+        assert!(sent(&s).is_empty(), "the program heard back when it first asked");
+        s.terminal_output_bytes("t", b"\x1b[6n", false);
+        assert_eq!(sent(&s), ["\x1b[1;3R"]);
+    }
+
+    #[test]
     fn the_core_hears_how_much_output_was_taken_in_as_utf_8() {
         let mut s = comet(b"");
         s.terminal_output("t", &"é".repeat(TAKEN_STEP / 4));
@@ -659,7 +672,7 @@ mod tests {
         let ids: Vec<String> = rt.state.workspace.tabs[0].terminals.iter().map(|t| t.id.clone()).collect();
         let names = |rt: &rune::Runtime<Comet>| rt.state.terminals.names(&rt.state.workspace.tabs[0]);
         let output = |rt: &mut rune::Runtime<Comet>, at: usize, data: &str| {
-            let event = crate::core::Event::Message(crate::protocol::CoreMessage::TerminalBytes { id: ids[at].clone(), data: data.as_bytes().to_vec() });
+            let event = crate::core::Event::Message(crate::protocol::CoreMessage::TerminalBytes { id: ids[at].clone(), data: data.as_bytes().to_vec(), replay: false });
             let drawn = rt.update_if(|s, tx| s.receive_if(event, tx));
             settle(rt);
             drawn
@@ -716,7 +729,7 @@ mod tests {
         run(&mut rt, crate::shell::commands::new_terminal);
         let id = rt.state.workspace.tabs[0].terminals[0].id.clone();
         let output = |rt: &mut rune::Runtime<Comet>, data: &str| {
-            let event = crate::core::Event::Message(crate::protocol::CoreMessage::TerminalBytes { id: id.clone(), data: data.as_bytes().to_vec() });
+            let event = crate::core::Event::Message(crate::protocol::CoreMessage::TerminalBytes { id: id.clone(), data: data.as_bytes().to_vec(), replay: false });
             rt.update_if(|s, tx| s.receive_if(event, tx))
         };
         assert!(output(&mut rt, "seen\r\n"));

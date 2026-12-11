@@ -1,4 +1,4 @@
-import { encodePtyOutput } from "@comet/protocol"
+import { encodePtyReplay } from "@comet/protocol"
 import type { Terminals } from "../engine/terminal/terminals"
 import type { Handlers, Send } from "../platform/handlers"
 import { Sessions, type SessionHooks } from "./sessions"
@@ -23,7 +23,7 @@ export function openDesktop(hooks: DesktopHooks) {
     "terminal.open": ({ id, cols, rows }, reply) => {
       const tab = store.saved.tabs.find((t) => t.terminals.some((term) => term.id === id))
       if (!tab) throw new Error("Comet could not find the tab this terminal belongs to.")
-      const binary = hooks.binaryFor?.(reply), replay = binary && ((data: Uint8Array) => binary(encodePtyOutput(id, data)))
+      const binary = hooks.binaryFor?.(reply), replay = binary && ((data: Uint8Array) => binary(encodePtyReplay(id, data)))
       if (tab.terminals.find((term) => term.id === id)?.command) pty.attach(id, cols, rows, replay)
       else pty.open(id, tab.project, cols, rows, replay)
     },

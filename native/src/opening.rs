@@ -1,5 +1,7 @@
 
 
+use std::path::Path;
+
 const OPEN: &str = "comet://open?";
 const INSTALL: &str = "comet://plugin/install?";
 
@@ -10,7 +12,27 @@ pub fn folder_from_url(url: &str) -> Option<String> {
 
 pub fn prompt_id_from_url(url: &str) -> Option<String> {
     let id = query_value(url, "prompt=")?;
-    (!id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).then(|| id.to_owned())
+    plain_id(id).then(|| id.to_owned())
+}
+
+fn plain_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+// bin/comet writes the prompt on this Mac. A core under another user or HOME cannot read it.
+pub fn take_prompt(id: &str) -> Option<String> {
+    take_prompt_in(&crate::instance::comet_home().join("launch"), id)
+}
+
+fn take_prompt_in(launch_dir: &Path, id: &str) -> Option<String> {
+    if !plain_id(id) {
+        return None;
+    }
+    let file = launch_dir.join(format!("{id}.txt"));
+    let text = std::fs::read_to_string(&file).ok()?;
+    let _ = std::fs::remove_file(&file);
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 fn query_value<'a>(url: &'a str, key: &str) -> Option<&'a str> {
@@ -86,5 +108,37 @@ mod tests {
         for url in ["comet://open?dir=%2Ftmp", "comet://open?prompt=", "comet://open?prompt=a/b", "comet://open?prompt=..%2Fsecret", "comet://open?prompt=secret.txt", long.as_str(), "https://open?prompt=abc"] {
             assert_eq!(prompt_id_from_url(url), None, "{url}");
         }
+    }
+
+    fn launch_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("comet-launch-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_launch_prompt_is_read_trimmed_once() {
+        let dir = launch_dir("read");
+        std::fs::write(dir.join("ab-12.txt"), "  What's up\n").unwrap();
+        assert_eq!(take_prompt_in(&dir, "ab-12").as_deref(), Some("What's up"));
+        assert!(!dir.join("ab-12.txt").exists(), "the prompt is taken once");
+        assert_eq!(take_prompt_in(&dir, "ab-12"), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_launch_prompt_needs_a_plain_id_and_some_text() {
+        let dir = launch_dir("bad");
+        std::fs::write(dir.join("secret.txt"), "keep").unwrap();
+        std::fs::write(dir.join("blank.txt"), " \n").unwrap();
+        for id in ["", "secret.txt", "../secret", "a/b", &"x".repeat(65)] {
+            assert_eq!(take_prompt_in(&dir.join("sub"), id), None, "{id}");
+        }
+        assert_eq!(take_prompt_in(&dir, "../secret"), None);
+        assert!(dir.join("secret.txt").exists(), "a bad id touches no file");
+        assert_eq!(take_prompt_in(&dir, "blank"), None, "a blank prompt is no prompt");
+        assert_eq!(take_prompt_in(&dir, "missing"), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

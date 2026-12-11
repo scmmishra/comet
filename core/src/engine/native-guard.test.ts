@@ -32,6 +32,7 @@ export const NATIVE_RULES: Readonly<Record<NativeRule, RuleSpec>> = {
       "ids.rs", // the device id kept on this Mac
       "scenes.rs", // headless scenes read their data file
       "core.rs", // finds and starts the local core
+      "opening.rs", // reads and removes a device-local launch prompt written by bin/comet
     ]),
   },
   "os-dialog": {

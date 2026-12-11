@@ -2,7 +2,7 @@ import type { PluginSetting, PluginSettingValue } from "@comet/protocol"
 import { existsSync, rmSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { listRestoreBackups, restoreFromBackup } from "./engine/git/checkpoints"
-import { defaultSocketPath, standardSocketPath } from "./platform/socket"
+import { defaultSocketPath, serviceSocketPath } from "./platform/socket"
 import { coreLogPath, launchAgentPath, loadLaunchAgent, queryCoreStatus, startDetachedCore, startServiceCore, stopCoreOverSocket, unloadLaunchAgent, waitForCoreStop, writeLaunchAgent, type CoreStatus } from "./platform/service"
 import { setPluginOn, whereOn } from "./plugins/config"
 import { addPlugin, findPlugin, linkPlugin, listPlugins, removePlugin, updatePlugins, type PluginInfo } from "./plugins/install"
@@ -171,7 +171,7 @@ class Exit extends Error {
 
 // launchd runs the core on the standard socket. A core on another socket or instance, as in a test, starts detached.
 async function startCore(socket: string) {
-  const viaService = !process.env.COMET_INSTANCE && socket === standardSocketPath() && existsSync(launchAgentPath())
+  const viaService = socket === serviceSocketPath() && existsSync(launchAgentPath())
   return viaService ? startServiceCore(socket) : startDetachedCore({ mainScript: MAIN_SCRIPT, cwd: CORE_ROOT, socketPath: socket })
 }
 
@@ -220,17 +220,17 @@ async function core([command, ...args]: string[]): Promise<string> {
       return startedStatus(socket)
     }
     case "install-service": {
-      const plist = launchAgentPath()
-      writeLaunchAgent({ plistPath: plist, bun: process.execPath, coreDir: CORE_ROOT, mainScript: MAIN_SCRIPT, logPath: coreLogPath(standardSocketPath()) })
+      const plist = launchAgentPath(), serviceSocket = serviceSocketPath()
+      writeLaunchAgent({ plistPath: plist, bun: process.execPath, coreDir: CORE_ROOT, mainScript: MAIN_SCRIPT, logPath: coreLogPath(serviceSocket) })
       // Loading the job starts a core. With one running already, the second would exit, so the job loads at the next start.
-      if (await queryCoreStatus(standardSocketPath())) return `Wrote ${plist}. launchd takes it over the next time the core starts.`
+      if (await queryCoreStatus(serviceSocket)) return `Wrote ${plist}. launchd takes it over the next time the core starts.`
       loadLaunchAgent(plist)
       return `Installed ${plist} and started Comet core.`
     }
     case "uninstall-service": {
       const plist = launchAgentPath()
       if (!existsSync(plist)) return "The Comet core service is not installed."
-      const found = await queryCoreStatus(standardSocketPath())
+      const found = await queryCoreStatus(serviceSocketPath())
       if (found && found.status.activeTurns > 0 && !force) throw new Exit(`Comet core has ${plural(found.status.activeTurns, "active turn")}, and removing the service may stop it. Pass --force to remove it anyway.`, EXIT_REFUSED)
       unloadLaunchAgent()
       rmSync(plist, { force: true })

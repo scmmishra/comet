@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs"
+import { chmodSync, lstatSync, mkdirSync, rmSync } from "node:fs"
+import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { instanceHome, writeFileAtomic } from "./data-files"
 
@@ -17,6 +18,8 @@ export interface CoreMeta {
 export class CoreAlreadyRunningError extends Error {}
 
 export const standardSocketPath = () => join(instanceHome(), "run", "core.sock")
+// The LaunchAgent runs the core with no COMET_SOCKET, COMET_HOME or COMET_INSTANCE, so its socket ignores them too.
+export const serviceSocketPath = (home = homedir()) => join(home, ".comet", "run", "core.sock")
 export const defaultSocketPath = () => process.env.COMET_SOCKET || standardSocketPath()
 export const coreMetaPath = (socketPath: string) => `${socketPath}.json`
 
@@ -49,7 +52,9 @@ export async function prepareSocketPath(socketPath: string): Promise<void> {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   // mkdir leaves an existing folder's mode alone. Only Comet's own run folder is tightened, never a shared one like /tmp.
   if (basename(dir) === "run") chmodSync(dir, 0o700)
-  if (!existsSync(socketPath)) return
+  let stat
+  try { stat = lstatSync(socketPath) } catch { return }
+  if (!stat.isSocket()) throw new Error(`Refusing to overwrite non-socket path: ${socketPath}`)
   if (await probeUnixSocket(socketPath)) throw new CoreAlreadyRunningError(`Comet core is already running at ${socketPath}.`)
   rmSync(socketPath, { force: true })
 }

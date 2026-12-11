@@ -50,8 +50,15 @@ test("starts at home, and expands ~", async () => {
     expect(listing.home).toBe(home)
   }
   expect((await listFolders("~/comet-missing-folder")).path).toBe(join(home, "comet-missing-folder"))
-  expect((await listFolders("~code")).path).toBe(join(process.cwd(), "~code"))
   expect((await listFolders(join(root, "delta", ".."))).path).toBe(root)
+})
+
+test("refuses a relative path instead of reading the core's working folder", async () => {
+  for (const path of ["~code", "projects", " projects "]) {
+    const listing = await listFolders(path)
+    expect(listing).toEqual({ path: path.trim(), home, entries: [], error: "Enter a path starting with / or ~." })
+    expect(JSON.stringify(listing)).not.toContain(process.cwd())
+  }
 })
 
 test("the root has no parent", async () => {

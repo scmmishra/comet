@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
-import { createServer, type Server } from "node:net"
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
 import { join } from "node:path"
-import { applySocketMode, cleanupSocketFiles, CoreAlreadyRunningError, coreMetaPath, defaultSocketPath, prepareSocketPath, probeUnixSocket, socketPathFromArgs, standardSocketPath, writeCoreMeta } from "./socket"
+import { applySocketMode, cleanupSocketFiles, CoreAlreadyRunningError, coreMetaPath, defaultSocketPath, prepareSocketPath, probeUnixSocket, serviceSocketPath, socketPathFromArgs, standardSocketPath, writeCoreMeta } from "./socket"
 
 const roots: string[] = []
 const servers: { stop(): void }[] = []
@@ -30,12 +30,14 @@ function listen(path: string) {
 }
 
 // A socket file with nothing listening, as a core that crashed leaves behind.
+// Bun and Node remove the file on a clean stop, so a child binds it and is killed.
 async function staleSocket(path: string) {
-  const server: Server = createServer()
-  await new Promise<void>((resolve) => server.listen(path, resolve))
-  // Node removes its socket file on close, so the file is put back by hand.
-  await new Promise<void>((resolve) => server.close(() => resolve()))
-  if (!existsSync(path)) writeFileSync(path, "")
+  const child = Bun.spawn([process.execPath, "-e", `Bun.listen({ unix: ${JSON.stringify(path)}, socket: { data() {} } }); console.log("ready")`], { stdout: "pipe" })
+  const reader = child.stdout.getReader()
+  await reader.read()
+  child.kill("SIGKILL")
+  await child.exited
+  expect(lstatSync(path).isSocket()).toBe(true)
 }
 
 test("prepareSocketPath makes the run folder only its owner may open", async () => {
@@ -65,6 +67,13 @@ test("prepareSocketPath removes a stale socket file", async () => {
   expect(existsSync(path)).toBe(false)
 })
 
+test("prepareSocketPath refuses to delete a file that is not a socket", async () => {
+  const path = join(root(), "core.sock")
+  writeFileSync(path, "keep me")
+  await expect(prepareSocketPath(path)).rejects.toThrow(`Refusing to overwrite non-socket path: ${path}`)
+  expect(readFileSync(path, "utf8")).toBe("keep me")
+})
+
 test("prepareSocketPath refuses a socket a live core listens on", async () => {
   const path = join(root(), "core.sock")
   listen(path)
@@ -91,6 +100,22 @@ test("standardSocketPath ignores COMET_SOCKET, and defaultSocketPath follows it"
   expect(defaultSocketPath()).toBe("/tmp/other.sock")
   process.env.COMET_SOCKET = ""
   expect(defaultSocketPath()).toBe(standard)
+})
+
+test("serviceSocketPath ignores COMET_SOCKET, COMET_HOME and COMET_INSTANCE", () => {
+  const saved = { home: process.env.COMET_HOME, instance: process.env.COMET_INSTANCE }
+  try {
+    process.env.COMET_SOCKET = "/tmp/other.sock"
+    process.env.COMET_HOME = "/tmp/other-home"
+    process.env.COMET_INSTANCE = "dev"
+    expect(serviceSocketPath()).toBe(join(homedir(), ".comet", "run", "core.sock"))
+    expect(serviceSocketPath("/Users/x")).toBe("/Users/x/.comet/run/core.sock")
+  } finally {
+    for (const [key, value] of [["COMET_HOME", saved.home], ["COMET_INSTANCE", saved.instance]] as const) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
 })
 
 test("socketPathFromArgs reads --socket in both forms and ignores one with no value", () => {

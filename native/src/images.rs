@@ -22,9 +22,10 @@ const PNG_START: &[u8] = b"\x89PNG\r\n\x1a\n";
 const WEBP_ANIMATES: u8 = 0x02;
 // A missing image may appear later, as a turn writes it, so it is asked for again after this.
 const MISSING_TTL: Duration = Duration::from_secs(3);
-// Keep decoded full-size reply pictures bounded across long sessions; small project icons stay cached.
+// Keep decoded full-size reply pictures bounded across long sessions. Project icons and small images stay cached.
 const MAX_READY_IMAGES: usize = 64;
-const IMAGE_KEY_PREFIX: &str = "image@";
+const REPLY_IMAGE_KEY_PREFIX: &str = "image@720pt:";
+const _: () = assert!(PICTURE_POINTS as u32 == 720);
 
 enum AssetEntry {
     Pending { points: f32 },
@@ -153,7 +154,7 @@ fn next_tick(clock: &Cell<u64>) -> u64 {
 }
 
 fn evict_ready_images(assets: &mut HashMap<String, AssetEntry>, limit: usize) {
-    let ready_images = assets.iter().filter(|(k, v)| k.starts_with(IMAGE_KEY_PREFIX) && matches!(v, AssetEntry::Ready { .. })).count();
+    let ready_images = assets.iter().filter(|(k, v)| k.starts_with(REPLY_IMAGE_KEY_PREFIX) && matches!(v, AssetEntry::Ready { .. })).count();
     if ready_images <= limit {
         return;
     }
@@ -161,7 +162,7 @@ fn evict_ready_images(assets: &mut HashMap<String, AssetEntry>, limit: usize) {
     let mut candidates: Vec<(u64, String)> = assets
         .iter()
         .filter_map(|(k, v)| match v {
-            AssetEntry::Ready { used, .. } if k.starts_with(IMAGE_KEY_PREFIX) => Some((*used, k.clone())),
+            AssetEntry::Ready { used, .. } if k.starts_with(REPLY_IMAGE_KEY_PREFIX) => Some((*used, k.clone())),
             _ => None,
         })
         .collect();
@@ -576,13 +577,15 @@ pub mod tests {
         images.setup(std::sync::Arc::new(|| {}));
         let png = base64::encode(include_bytes!("../assets/Comet.icon/Assets/logo.png"));
         images.take_asset("project-icon:/repo\0icon.png".into(), Some(png.clone()), false);
+        images.take_asset("image@32pt:/plugin-item.png".into(), Some(png.clone()), false);
         for i in 0..(MAX_READY_IMAGES + 4) {
             images.take_asset(format!("image@720pt:/shot-{i}.png"), Some(png.clone()), false);
         }
         let assets = images.assets.borrow();
-        let ready_images = assets.iter().filter(|(k, v)| k.starts_with(IMAGE_KEY_PREFIX) && matches!(v, AssetEntry::Ready { .. })).count();
+        let ready_images = assets.iter().filter(|(k, v)| k.starts_with(REPLY_IMAGE_KEY_PREFIX) && matches!(v, AssetEntry::Ready { .. })).count();
         assert_eq!(ready_images, MAX_READY_IMAGES);
         assert!(assets.contains_key("project-icon:/repo\0icon.png"), "project icons stay cached");
+        assert!(assets.contains_key("image@32pt:/plugin-item.png"), "small plugin item images stay cached");
         assert!(!assets.contains_key("image@720pt:/shot-0.png"), "oldest image was evicted");
         assert!(assets.contains_key(&format!("image@720pt:/shot-{}.png", MAX_READY_IMAGES + 3)), "newest image stays");
     }

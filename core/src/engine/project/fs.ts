@@ -1,7 +1,7 @@
 import type { FsEntry } from "@comet/protocol"
 import { readdir, stat } from "node:fs/promises"
 import { homedir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { dirname, isAbsolute, join, resolve } from "node:path"
 import { errorMessage } from "../../platform/errors"
 import { clientPath, isFile } from "./files"
 import { isProjectFolder } from "./project-path"
@@ -17,7 +17,13 @@ export interface FolderListing {
 // A client on another machine picks a folder from this list, since it cannot open a dialog on the core's disk.
 export async function listFolders(rawPath?: string, includeHidden = false): Promise<FolderListing> {
   const home = homedir()
-  const dir = !rawPath?.trim() || rawPath === "~" ? home : rawPath.startsWith("~/") ? join(home, rawPath.slice(2)) : resolve(rawPath)
+  const trimmed = rawPath?.trim() ?? ""
+  let dir: string
+  if (!trimmed || trimmed === "~") dir = home
+  else if (trimmed.startsWith("~/")) dir = join(home, trimmed.slice(2))
+  else if (isAbsolute(trimmed)) dir = resolve(trimmed)
+  // The core's working folder means nothing to a client, so a relative path is refused, not resolved against it.
+  else return { path: trimmed, home, entries: [], error: "Enter a path starting with / or ~." }
   const up = dirname(dir), parent = up !== dir ? { parent: up } : {}
   let found
   try { found = await readdir(dir, { withFileTypes: true }) } catch (error) { return { path: dir, ...parent, home, entries: [], error: errorMessage(error) } }

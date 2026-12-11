@@ -300,7 +300,7 @@ export class Sessions {
     const early: (() => void)[] = []
     const onceReady = (run: (live: Live) => void) => (created ? run(created) : void early.push(() => run(created!)))
     const current = () => !!created && this.sessions.get(tab.id) === created
-    const handoffs = this.hooks.delegations.open({ project: tab.project, settings: () => this.store.findTab(tab.id) ?? tab, emit: (e) => onceReady(() => { created!.liveState.take(e); if (current()) this.coalescer.push(tab.id, e) }) })
+    const handoffs = this.hooks.delegations.open({ project: tab.project, settings: () => this.store.findTab(tab.id) ?? tab, emit: (e) => onceReady(() => { created!.liveState.take(e); if (e.kind === "subagent" || e.kind === "subagent.meta") this.notifyActiveTurns(); if (current()) this.coalescer.push(tab.id, e) }) })
     const tools = this.hooks.tools.open([handoffs.tools, ...this.tools(tab, agent, key, () => created!)])
     const followEvent = this.follow(tab, key, () => created!)
     let handing = !row.nativeSessionId ? handoff : undefined, wasReplaying = !!row.replayReason, advertisedId = publicSessionId(row), advertisedAgent = row.agent

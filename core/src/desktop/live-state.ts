@@ -21,25 +21,32 @@ export class LiveState {
 
   take(event: ThreadEvent) {
     switch (event.kind) {
-      case "status":
+      case "status": {
+        const wasBusy = this.busy
         this.busy = event.busy
         this.stopping = undefined
         this.retry = undefined
-        if (event.busy) {
+        // A status that repeats busy mid-turn must keep the turn's finished subagents. Only a new turn drops them.
+        if (event.busy && !wasBusy) {
           for (const [id, s] of this.subagents) if (s.status !== "running") this.subagents.delete(id)
-        } else {
+        }
+        if (!event.busy) {
           this.items = []
           this.removed.clear()
         }
         return
+      }
       case "item":
+        this.retry = undefined
         this.removed.delete(event.item.id)
         upsert(this.items, event.item)
         return
       case "text.delta":
+        this.retry = undefined
         this.items = this.items.map((i) => (i.id === event.id && i.type === "text" ? { ...i, text: i.text + event.delta } : i))
         return
       case "thought.delta":
+        this.retry = undefined
         this.items = this.items.map((i) => (i.id === event.id && i.type === "thinking" ? { ...i, text: (i.text ?? "") + event.delta, ...(event.label !== undefined ? { label: event.label } : {}) } : i))
         return
       case "items.remove": {
@@ -93,7 +100,17 @@ export class LiveState {
   mergeItems(persisted: readonly ThreadItem[]): ThreadItem[] {
     if (!this.items.length && !this.removed.size) return [...persisted]
     const merged = persisted.filter((i) => !this.removed.has(i.id))
-    for (const item of this.items) upsert(merged, item)
+    // A live item new to the store goes after the live item before it, so an answered request the store
+    // already holds keeps its place ahead of the text that followed it.
+    this.items.forEach((item, idx) => {
+      const found = merged.findIndex((i) => i.id === item.id)
+      if (found >= 0) { merged[found] = item; return }
+      for (let before = idx - 1; before >= 0; before--) {
+        const at = merged.findIndex((i) => i.id === this.items[before]!.id)
+        if (at >= 0) { merged.splice(at + 1, 0, item); return }
+      }
+      merged.push(item)
+    })
     return merged
   }
 

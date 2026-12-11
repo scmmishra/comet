@@ -1098,7 +1098,7 @@ pub enum CoreMessage {
     #[serde(rename = "mcp")]
     Mcp { project: String, agent: String, servers: Option<Vec<McpServer>> },
     #[serde(skip)]
-    TerminalBytes { id: String, data: Vec<u8> },
+    TerminalBytes { id: String, data: Vec<u8>, replay: bool },
     #[serde(rename = "terminal.exit")]
     TerminalExit {
         id: String,

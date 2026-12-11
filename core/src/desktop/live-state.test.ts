@@ -127,6 +127,35 @@ describe("LiveState.take", () => {
     busy(s)
     expect(s.catchUpEvents([])).toEqual([{ kind: "status", busy: true }, { kind: "subagent", subagent: subagent("running") }])
   })
+
+  test("a busy status mid-turn keeps the turn's finished subagents", () => {
+    const s = new LiveState()
+    busy(s)
+    s.take({ kind: "subagent", subagent: subagent("done", "completed") })
+    busy(s)
+    expect(subagents(s)).toEqual([subagent("done", "completed")])
+    s.take({ kind: "status", busy: false })
+    busy(s)
+    expect(subagents(s)).toEqual([])
+  })
+
+  test("an item, text.delta or thought.delta clears the retry", () => {
+    const retry = { kind: "retry", attempt: 1, delayMs: 1, error: "e" } as const
+    const retried = (s: LiveState) => s.catchUpEvents([]).some((e) => e.kind === "retry")
+    const s = new LiveState()
+    s.take({ kind: "item", item: text("a", "") })
+    s.take({ kind: "item", item: thinking("t") })
+    for (const next of [
+      { kind: "item", item: text("b", "x") },
+      { kind: "text.delta", id: "a", delta: "x" },
+      { kind: "thought.delta", id: "t", delta: "x" },
+    ] as const) {
+      s.take(retry)
+      expect(retried(s)).toBe(true)
+      s.take(next)
+      expect(retried(s)).toBe(false)
+    }
+  })
 })
 
 describe("LiveState.active", () => {
@@ -159,14 +188,28 @@ describe("LiveState.mergeItems", () => {
     expect(merged).not.toBe(persisted)
   })
 
-  test("replaces persisted items in place, drops removed ids, and appends new live items once", () => {
+  test("replaces persisted items in place, drops removed ids, and puts new live items after the live item before them", () => {
     const s = new LiveState()
     s.take({ kind: "item", item: text("a", "live a") })
     s.take({ kind: "item", item: text("n", "new") })
     s.take({ kind: "items.remove", ids: ["b"] })
     const persisted = [user("u", "hi"), text("a", "old a"), text("b", "old b"), text("c", "c")]
-    expect(s.mergeItems(persisted)).toEqual([user("u", "hi"), text("a", "live a"), text("c", "c"), text("n", "new")])
+    expect(s.mergeItems(persisted)).toEqual([user("u", "hi"), text("a", "live a"), text("n", "new"), text("c", "c")])
     expect(persisted.map((i) => i.id)).toEqual(["u", "a", "b", "c"])
+  })
+
+  test("an answered permission the store holds stays before the text that followed it", () => {
+    const s = new LiveState()
+    const perm: ThreadItem = { type: "permission", id: "p", requestId: "r", tool: "Bash", kind: "command", detail: "ls", allowSession: false, answered: true }
+    s.take({ kind: "item", item: perm })
+    s.take({ kind: "item", item: text("b", "after") })
+    expect(s.mergeItems([user("u", "hi"), perm, text("z", "stored later")])).toEqual([user("u", "hi"), perm, text("b", "after"), text("z", "stored later")])
+  })
+
+  test("a live item with no live item before it in the store goes to the end", () => {
+    const s = new LiveState()
+    s.take({ kind: "item", item: text("n", "new") })
+    expect(s.mergeItems([user("u", "hi"), text("z", "z")])).toEqual([user("u", "hi"), text("z", "z"), text("n", "new")])
   })
 
   test("only removals still filter the persisted items", () => {
@@ -184,8 +227,8 @@ describe("LiveState.catchUpEvents", () => {
     s.take({ kind: "subagent", subagent: subagent("s2") })
     s.take({ kind: "background", tasks: [{ id: "b", label: "b", startedAt: 1 }] })
     s.take({ kind: "stopping", since: 2, unresponsive: false })
-    s.take({ kind: "retry", attempt: 1, delayMs: 3, error: "e" })
     s.take({ kind: "item", item: text("dup", "live") })
+    s.take({ kind: "retry", attempt: 1, delayMs: 3, error: "e" })
     expect(s.catchUpEvents([text("dup", "pending"), text("h", "handoff")])).toEqual([
       { kind: "status", busy: true },
       { kind: "subagent", subagent: subagent("s1") },

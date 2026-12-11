@@ -360,9 +360,18 @@ impl Comet {
         self.threads.keep(|id| workspace.tab(id).is_some());
     }
 
+    fn core_reachable(&self) -> bool {
+        !matches!(self.status, CoreState::Reconnecting { .. } | CoreState::Incompatible(_) | CoreState::Failed(_) | CoreState::Stopped)
+    }
+
+    // A tab opened offline would be lost when the core's tab list comes back, so it waits for that list.
+    pub fn can_open_asked(&self) -> bool {
+        self.workspace.restored() && !self.workspace.awaiting_core_tabs && self.core_reachable()
+    }
+
     fn settle(&mut self) {
         // A save queued with no core is dropped on reconnect. The core's tab list wins then.
-        if !matches!(self.status, CoreState::Reconnecting { .. } | CoreState::Incompatible(_) | CoreState::Failed(_) | CoreState::Stopped)
+        if self.core_reachable()
             && let Some(save) = self.workspace.unsaved()
         {
             self.tell(save);
@@ -534,9 +543,9 @@ impl Comet {
                 let updated = self.take_review_req(tab_id, scope, rev, unchanged, files, req_id);
                 changed = is_active && updated;
             }
-            CoreMessage::TerminalBytes { id, data } => match tx {
-                Some(tx) => changed = self.take_output_bytes(&id, &data, tx),
-                None => self.terminal_output_bytes(&id, &data),
+            CoreMessage::TerminalBytes { id, data, replay } => match tx {
+                Some(tx) => changed = self.take_output_bytes(&id, &data, replay, tx),
+                None => self.terminal_output_bytes(&id, &data, replay),
             },
             CoreMessage::TerminalExit { id, code, killed, stopped } => self.terminal_exit(&id, code, killed, stopped),
             CoreMessage::File { project, path, file, req_id } => {
@@ -762,10 +771,19 @@ pub fn open_url(s: &mut Comet, url: &str, _: &mut Tx) {
         return;
     }
     let Some(dir) = crate::opening::folder_from_url(url) else { return };
-    match crate::opening::prompt_id_from_url(url) {
-        Some(id) if s.status == CoreState::Ready => s.consume_launch(dir, id),
-        Some(id) => s.pending_launches.push((dir, id)),
-        None => s.open_asked(dir, None),
+    let Some(id) = crate::opening::prompt_id_from_url(url) else {
+        s.open_asked(dir, None);
+        return;
+    };
+    if let Some(prompt) = crate::opening::take_prompt(&id) {
+        s.open_asked(dir, Some(prompt));
+        return;
+    }
+    // A launch file a remote caller wrote lives with the core.
+    if s.status == CoreState::Ready {
+        s.consume_launch(dir, id);
+    } else {
+        s.pending_launches.push((dir, id));
     }
 }
 
@@ -1208,7 +1226,7 @@ mod tests {
         rt.update(|s, _| s.edit(|w| { w.new_terminal("a"); }));
         let term_id = rt.state.workspace.tabs[0].terminals[0].id.clone();
         let session: CoreMessage = serde_json::from_value(serde_json::json!({ "type": "thread.session", "tabId": "a", "sessionId": "s-batch", "agent": "claude" })).unwrap();
-        let bytes = CoreMessage::TerminalBytes { id: term_id.clone(), data: b"batch-ok\r\n".to_vec() };
+        let bytes = CoreMessage::TerminalBytes { id: term_id.clone(), data: b"batch-ok\r\n".to_vec(), replay: false };
         let event: CoreMessage = serde_json::from_value(serde_json::json!({ "type": "session.event", "tabId": "a", "event": { "kind": "item", "item": { "type": "text", "id": "m1", "text": "hello", "done": false } } })).unwrap();
         let mut drawn = false;
         rt.update(|s, tx| drawn = s.receive_if(Event::Batch(vec![session, bytes, event]), tx));
@@ -1238,6 +1256,19 @@ mod tests {
         assert!(rt.state.sent().iter().all(|m| m["type"] != "tabs.save"), "the app agrees with the core's list");
         rt.update(|s, _| s.edit(|w| w.active = Some("a".into())));
         assert!(rt.state.sent().iter().any(|m| m["type"] == "tabs.save"), "a change after the reconnect is saved");
+    }
+
+    #[test]
+    fn a_folder_link_with_no_core_opens_once_the_core_s_tabs_are_back() {
+        let mut rt = runtime(vec![tab("a", "First")], "a");
+        lose_core(&mut rt);
+        rt.update(|s, tx| open_url(s, "comet://open?dir=%2Fcode%2Fqueued", tx));
+        assert_eq!(rt.state.workspace.tabs.len(), 1, "nothing opens while the core is away");
+        rt.update(|s, tx| s.receive_in(Event::Ready(crate::shell::local_core()), tx));
+        assert_eq!(rt.state.workspace.tabs.len(), 1, "nothing opens before the core's tabs");
+        rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::Tabs { tabs: vec![tab("a", "First")], active: Some("a".into()) }), tx));
+        let projects: Vec<_> = rt.state.workspace.tabs.iter().map(|t| t.project.as_str()).collect();
+        assert_eq!(projects, ["/code/a", "/code/queued"]);
     }
 
     #[test]

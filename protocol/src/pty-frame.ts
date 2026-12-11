@@ -4,11 +4,13 @@ const decoder = new TextDecoder("utf-8", { fatal: true })
 export const PTY_OUTPUT = 1
 export const PTY_INPUT = 2
 export const PTY_TAKEN = 3
+export const PTY_REPLAY = 4
 
 export type PtyFrame =
   | { readonly type: "terminal.output"; readonly id: string; readonly data: Uint8Array }
   | { readonly type: "terminal.input"; readonly id: string; readonly data: Uint8Array }
   | { readonly type: "terminal.taken"; readonly id: string; readonly bytes: number }
+  | { readonly type: "terminal.replay"; readonly id: string; readonly data: Uint8Array }
 
 function encodeFrame(kind: number, id: string, payload: Uint8Array): Uint8Array {
   const idBytes = encoder.encode(id)
@@ -25,6 +27,10 @@ function encodeFrame(kind: number, id: string, payload: Uint8Array): Uint8Array 
 
 export function encodePtyOutput(id: string, data: Uint8Array): Uint8Array {
   return encodeFrame(PTY_OUTPUT, id, data)
+}
+
+export function encodePtyReplay(id: string, data: Uint8Array): Uint8Array {
+  return encodeFrame(PTY_REPLAY, id, data)
 }
 
 export function encodePtyInput(id: string, data: Uint8Array | string): Uint8Array {
@@ -61,6 +67,8 @@ export function decodePtyFrame(frame: Uint8Array): PtyFrame {
       const bytes = new DataView(payload.buffer, payload.byteOffset, 4).getUint32(0, false)
       return { type: "terminal.taken", id, bytes }
     }
+    case PTY_REPLAY:
+      return { type: "terminal.replay", id, data: payload }
     default:
       throw new Error(`Unknown PTY binary frame kind: ${kind}`)
   }
