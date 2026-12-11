@@ -46,6 +46,7 @@ function threadNews(tabId: string, before: TabThread, after: TabThread): CoreMes
 
 export class Store {
   private readonly shown = new Map<string, symbol>()
+  private readonly turnEnds = new Map<string, number>()
   private readonly staleSpace = new Set<string>()
   private readonly path = windowStatePath()
   readonly loopStore: LoopStore
@@ -93,6 +94,7 @@ export class Store {
     this.scheduleSave()
     if (!change.tabs) return
     for (const id of this.shown.keys()) if (!this.findTab(id)) this.shown.delete(id)
+    for (const id of this.turnEnds.keys()) if (!this.findTab(id)) this.turnEnds.delete(id)
     for (const p of this.staleSpace) if (!this.state.tabs.some((t) => t.project === p)) this.staleSpace.delete(p)
     this.hooks.tabsChanged()
     const left = [...new Set(prevTabs!.map((t) => t.project))].filter((p) => !this.state.tabs.some((t) => t.project === p))
@@ -129,6 +131,8 @@ export class Store {
     const p = this.loopStore.getThreadById(ref)
     return p ? (publicSessionId(p) ?? p.id) : ref
   }
+  turnEnded(tabId: string) { this.turnEnds.set(tabId, this.turnsEnded(tabId) + 1) }
+  turnsEnded(tabId: string) { return this.turnEnds.get(tabId) ?? 0 }
   watch(tabId: string): () => boolean {
     const shown = this.shown.get(tabId) ?? Symbol(); this.shown.set(tabId, shown)
     return () => !!this.findTab(tabId) && this.shown.get(tabId) === shown

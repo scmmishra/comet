@@ -567,6 +567,21 @@ test("sends a thread's history with the reading that arrived while its transcrip
   expect(window.store.thread("a").context).toEqual(reading)
 })
 
+test("reads a tab again when a turn ends while its transcript is read, so the history keeps that turn", async () => {
+  const project = tempFolder("agents")
+  const { window, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
+  let release = () => {}
+  claude.holdHistory = new Promise<void>((resolve) => (release = resolve))
+  const replies: CoreMessage[] = []
+  const greeted = window.tabs.greet((message) => replies.push(message))
+  await send(window, "a", "Go on")
+  claude.sessions[0]!.finish()
+  release()
+  await greeted
+  const history = replies.findLast((message) => message.type === "session.history")
+  expect(history?.type === "session.history" && history.items.map((item) => item.id)).toEqual(expect.arrayContaining(["u1", "r1"]))
+})
+
 test("shows a plugin thread that comes back with the reading it kept, so its ring shows", async () => {
   const project = tempFolder("agents")
   const keyed = { [`${project}\nconv-2`]: { key: "conv-2", sessionId: "c1", agent: "claude", context: reading } }

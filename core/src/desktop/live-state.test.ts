@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test"
+import { gen, property } from "@anomaly/tear/pbt"
+import { propTest } from "@anomaly/tear/pbt/bun"
 import type { Subagent, ThreadItem } from "@comet/protocol"
 import { LiveState } from "./live-state"
 
@@ -265,3 +267,30 @@ describe("LiveState.catchUpEvents", () => {
     ])
   })
 })
+
+// A small pool of ids, so live items and removals often land on items the store holds.
+const ids = gen.constantFrom("a", "b", "c", "d", "e", "f")
+const version = (id: string, v: string): ThreadItem => ({ type: "text", id, text: v, done: true })
+const stored = gen.uniqueArray(ids, { maxLength: 6 }).map((list) => list.map((id) => version(id, "stored")))
+const liveEvents = gen.array(gen.oneOf(
+  gen.tuple(ids, gen.int({ min: 1, max: 3 })).map(([id, n]) => ({ kind: "item" as const, item: version(id, `live ${n}`) })),
+  gen.array(ids, { minLength: 1, maxLength: 2 }).map((removed) => ({ kind: "items.remove" as const, ids: removed })),
+), { maxLength: 10 })
+
+propTest("merging a turn's live items keeps each item once, at its latest value, and drops what the turn removed", property(stored, liveEvents, (persisted, events) => {
+  const live = new LiveState()
+  live.take({ kind: "status", busy: true })
+  const latest = new Map<string, ThreadItem | null>()
+  for (const event of events) {
+    live.take(event)
+    if (event.kind === "item") latest.set(event.item.id, event.item)
+    else for (const id of event.ids) latest.set(id, null)
+  }
+  const merged = live.mergeItems(persisted)
+  const mergedIds = merged.map((i) => i.id)
+  expect(new Set(mergedIds).size).toBe(mergedIds.length)
+  for (const [id, item] of latest) expect(merged.find((i) => i.id === id) ?? null).toEqual(item)
+  const kept = persisted.filter((i) => latest.get(i.id) !== null).map((i) => i.id)
+  expect(mergedIds.filter((id) => kept.includes(id))).toEqual(kept)
+  for (const item of persisted) if (!latest.has(item.id)) expect(merged).toContainEqual(item)
+}))

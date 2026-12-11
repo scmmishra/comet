@@ -9,3 +9,5 @@ notes/
 
 # The native app's Cargo builds
 native/target
+
+.tear-failures/

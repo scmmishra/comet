@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { memoryTransport, until } from "../test-support"
+import { memoryTransport } from "./memory-transport"
+import { until } from "../test-support"
 import { JsonRpc, RpcError, type LateSettlement } from "./json-rpc"
 
 function peer() {

@@ -1,4 +1,4 @@
-import { memoryTransport } from "../../test-support"
+import { memoryTransport } from "../../platform/memory-transport"
 import type { Transport } from "../../platform/json-rpc"
 import type { CodexModel } from "./protocol"
 

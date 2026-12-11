@@ -38,8 +38,14 @@ export class Transcripts {
   async show(tabId: string, send: Send, merge?: (items: readonly ThreadItem[]) => ThreadItem[], hasLive = false) {
     const { sessionId, handoff } = this.store.thread(tabId)
     if (!sessionId && !handoff && !hasLive) return
-    const still = this.store.watch(tabId), items = await this.read(tabId)
-    if (!still()) return
+    const still = this.store.watch(tabId)
+    let items: ThreadItem[], ends: number
+    // A turn that ends during the read moves its items from the live state into the store after the read took it.
+    do {
+      ends = this.store.turnsEnded(tabId)
+      items = await this.read(tabId)
+      if (!still()) return
+    } while (ends !== this.store.turnsEnded(tabId))
     send(this.message(tabId, merge ? merge(items) : items)); this.fillContext(tabId)
   }
 

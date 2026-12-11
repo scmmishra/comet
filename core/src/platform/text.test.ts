@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test"
+import { assume, gen, property } from "@anomaly/tear/pbt"
+import { propTest } from "@anomaly/tear/pbt/bun"
 import { firstLine, textEnd, textStart } from "./text"
 
 const HALF_PAIR = /\\ud[89a-f][0-9a-f]{2}/i
@@ -41,4 +43,38 @@ test("cuts the end of a text on a whole code point", () => {
 
 test("reads the first line of a text, trimmed", () => {
   expect(firstLine("\n  Fix the build  \nIt fails on main.")).toBe("Fix the build")
+})
+
+// Characters that cut badly: accents that join the letter before them, emoji in surrogate pairs and ZWJ sequences, and
+// flags, whose regional indicators pair up only counted from the start of the run.
+const pieces = gen.constantFrom("a", " ", "\n", "é", "́", "😀", "👩", "‍", "🇺", "🇸", "🇺🇸".repeat(8), "\u{101FD}")
+const texts = gen.stringOf(pieces, { maxLength: 60 })
+const limits = gen.int({ min: 0, max: 120 })
+const boundaries = (text: string) => new Set([...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)].map((s) => s.index).concat(text.length))
+const longestCluster = (text: string) => Math.max(0, ...[...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)].map((s) => s.segment.length))
+
+propTest("textStart keeps a whole-character prefix within the limit", property(texts, limits, (text, limit) => {
+  const cut = textStart(text, limit)
+  expect(text.startsWith(cut)).toBe(true)
+  expect(cut.length).toBeLessThanOrEqual(limit)
+  expect(cut.isWellFormed()).toBe(true)
+  if (text.length <= limit) expect(cut).toBe(text)
+}))
+
+propTest("textStart cuts between graphemes when no grapheme is longer than its window", property(texts, limits, (text, limit) => {
+  assume(longestCluster(text) <= 16)
+  expect(boundaries(text).has(textStart(text, limit).length)).toBe(true)
+}))
+
+propTest("textEnd keeps a whole-character suffix within the limit", property(texts, limits, (text, limit) => {
+  const cut = textEnd(text, limit)
+  expect(text.endsWith(cut)).toBe(true)
+  expect(cut.length).toBeLessThanOrEqual(limit)
+  expect(cut.isWellFormed()).toBe(true)
+}))
+
+test("pairs a run of flags from its start when the cut lands inside it", () => {
+  const flags = `🇺${"🇺🇸".repeat(8)}`
+  expect(textStart(flags, 33)).toBe(flags.slice(0, 32))
+  expect(textStart(`ab${"🇺🇸".repeat(30)}`, 37)).toBe(`ab${"🇺🇸".repeat(8)}`)
 })

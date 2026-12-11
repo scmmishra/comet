@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import type { Process } from "../../platform/process"
-import { memoryTransport, until } from "../../test-support"
+import { memoryTransport } from "../../platform/memory-transport"
+import { until } from "../../test-support"
 import { connectHttpMcp, connectStdioMcp, isSessionExpiredError, McpAuthError } from "./client"
 
 function fakeStdioProcess(onMessage: (message: { id?: number | string; method?: string; params?: Record<string, unknown> }, say: (msg: object) => void, close: () => void) => void) {
