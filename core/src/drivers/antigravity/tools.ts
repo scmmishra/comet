@@ -10,6 +10,7 @@ import type { SessionUpdate, ToolCall, ToolKind } from "./protocol"
 const SIMPLE_KINDS: Partial<Record<ToolKind, readonly [string, StepKind, string, boolean]>> = {
   read: ["Read", "read", "Read", true], search: ["Search", "search", "Searched", false], fetch: ["Fetch", "web", "Fetched", false],
 }
+const PROXIED_TITLE = /^MCP Tool (\w+)\??$/
 const mcpPatterns = new Map<string, RegExp>()
 export const mcpToolPattern = (serverName: string): RegExp =>
   mcpPatterns.get(serverName) ?? mcpPatterns.set(serverName, new RegExp(`^Run mcp_${serverName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}_(\\w+)\\??$`)).get(serverName)!
@@ -40,17 +41,17 @@ export const antigravityTools: ToolReader = {
   title: childCallTitle,
 }
 export interface CometCall { readonly tool?: string; readonly input: unknown }
-// agy 1.5.26 and newer call a client's MCP tools through call_mcp_tool, whose rawInput names the server and the tool.
+// agy 1.5.26 and newer call a client's MCP tools through call_mcp_tool, titled "MCP Tool <tool>", whose rawInput names the server and the tool.
 // Older agy, and a server agy loads eagerly, title the call "Run mcp_<server>_<tool>".
 export function cometCall(call: ToolCall, serverName: string): CometCall | undefined {
-  const server = argument(call.rawInput, "ServerName")
-  if (server !== undefined) {
-    if (server !== serverName) return undefined
-    const tool = argument(call.rawInput, "ToolName"), input = isRecord(call.rawInput) ? call.rawInput.Arguments : undefined
-    return { ...(tool && /^\w+$/.test(tool) ? { tool } : {}), input: typeof input === "string" ? (parseJson(input) ?? input) : input }
+  const title = call.title?.trim() ?? "", proxied = PROXIED_TITLE.exec(title)?.[1]
+  if (antigravityTools.command(call) !== undefined) return undefined
+  if (proxied !== undefined) {
+    if (argument(call.rawInput, "ServerName") !== serverName || argument(call.rawInput, "ToolName") !== proxied) return undefined
+    const input = isRecord(call.rawInput) ? call.rawInput.Arguments : undefined
+    return { tool: proxied, input: typeof input === "string" ? (parseJson(input) ?? input) : input }
   }
-  const title = call.title?.trim() ?? ""
-  if (call.kind === "execute" || antigravityTools.command(call) !== undefined || !title.startsWith(`Run mcp_${serverName}_`)) return undefined
+  if (call.kind === "execute" || !title.startsWith(`Run mcp_${serverName}_`)) return undefined
   const tool = mcpToolPattern(serverName).exec(title)?.[1]
   return { ...(tool ? { tool } : {}), input: call.rawInput }
 }

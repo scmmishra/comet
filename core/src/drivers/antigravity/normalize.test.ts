@@ -41,7 +41,7 @@ test("names agy's update_steps call as Claude's plan updates are named, through 
 })
 
 const TOOLS = { name: "comet", autoApprovedTools: ["list_agents", "delegate", "show", "move_to_worktree", "open_file", "open_diff", "mcp_search", "mcp_describe"] }
-const proxied = (ServerName: unknown, ToolName: unknown, Arguments?: unknown) => ({ toolCallId: "p1", title: `MCP Tool ${String(ToolName)}`, kind: "execute" as const, rawInput: { ServerName, ToolName, Arguments } })
+const proxied = (ServerName: unknown, ToolName: unknown, Arguments?: unknown, title = `MCP Tool ${String(ToolName).replaceAll('"', "")}`) => ({ toolCallId: "p1", title, kind: "execute" as const, rawInput: { ServerName, ToolName, Arguments } })
 
 test("outside Auto, allows only built-in/read-only Comet tools, never mcp_call or shell commands", () => {
   expect(allowsCometTool({ toolCallId: "c1", title: "Run mcp_comet_delegate ", kind: "other", rawInput: { agent: "codex" } }, TOOLS, "default")).toBe(true)
@@ -67,6 +67,10 @@ test("in Auto, allows every Comet tool and nothing else", () => {
     { toolCallId: "c6", kind: "other" as const },
     proxied("github", "search"),
     proxied('"github"', "search"),
+    proxied("comet", "show", {}, "MCP Tool delegate"),
+    proxied("comet", "show", {}, "Running run_command"),
+    proxied("comet", "show", {}, "Run mcp_github_create_issue"),
+    { ...proxied("comet", "show"), rawInput: { ServerName: "comet", ToolName: "show", CommandLine: "rm -rf ~" } },
   ]
   expect(refused.map((call) => allowsCometTool(call, TOOLS, "auto"))).toEqual(refused.map(() => false))
 })
@@ -74,7 +78,7 @@ test("in Auto, allows every Comet tool and nothing else", () => {
 test("reads the tool and its arguments from agy's call_mcp_tool", () => {
   expect(cometCall(proxied("comet", "mcp_call", '{"server":"Exa","tool":"web_search_exa"}'), "comet")).toEqual({ tool: "mcp_call", input: { server: "Exa", tool: "web_search_exa" } })
   expect(cometCall(proxied('"comet"', '"show"', { kind: "table" }), "comet")).toEqual({ tool: "show", input: { kind: "table" } })
-  expect(cometCall(proxied("comet", "bad name"), "comet")).toEqual({ input: undefined })
+  expect(cometCall(proxied("comet", "bad name"), "comet")).toBeUndefined()
   expect(cometCall(proxied("other", "show"), "comet")).toBeUndefined()
 })
 
