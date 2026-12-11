@@ -33,6 +33,8 @@ jobs:
 
       - run: bun test core protocol
 
+      - run: bun run --cwd core tear
+
   native-test:
     runs-on: avrea-macos-26-8-vcpu
     steps:

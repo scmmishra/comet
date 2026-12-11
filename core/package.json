@@ -4,7 +4,8 @@
   "type": "module",
   "version": "0.0.1",
   "scripts": {
-    "start": "bun src/main.ts"
+    "start": "bun src/main.ts",
+    "tear": "cd test/invariants && tear test --runs 200"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.325",

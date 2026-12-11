@@ -11,6 +11,7 @@ Always build code cleanly, modularly, and with proper architecture and separatio
 - Keep Comet minimal and easy to understand. Do not add features or dependencies without a clear need.
 - Performance is a requirement. Opening a tab, switching tabs and toggling a pane must feel instant.
 - Commit in small steps with conventional commit messages.
+- When a change touches state that events can race on, such as turns, queues, tabs or a client's catch-up, add or extend a Tear model test in `core/test/invariants/`. Run a round's actions a macrotask apart, as `desktop-engine.tear.ts` does, so a failure is a race production can reach.
 - Comment only what the code cannot say. If code must handle a quirk in macOS, Rune or an agent that Comet cannot fix, say why in a short comment. Also comment a rule that breaks something if removed, and add a `SAFETY:` note on `unsafe`. Do not write doc comments that repeat a name or a type, section dividers, history, or comments that describe what a test does.
 
 ## Structure
@@ -49,7 +50,7 @@ Build the UI from `rune-kit`. Its components match `@opencode/ui` by name, varia
 - One Comet runs at a time, with one window. Its tabs are saved in `~/.comet/window.json`.
 - `mise run dev` runs Comet from the repo with `cargo run`. It keeps its tabs and plugin builds in `~/.comet/native`, so it runs beside the installed Comet. Settings, commands and plugins are shared. `COMET_DIR=<folder> mise run dev` opens a folder in it.
 - A Comet run from the repo starts the core with `bun` from `PATH`. Set `COMET_BUN` to use another binary. The core needs Bun 1.4 or newer.
-- `mise run test` runs the core, protocol and native tests. Core also has four integration layers under `core/test/` (`wire/` black-box Wire Protocol v2 suite — never allowed to import `core/src/`, enforced by `dag.test.ts`; `contract/` shared driver contract suite; `golden/` recorded trace replays; `invariants/` stateful fuzzer; plus the opt-in live `canary/`). `mise run check` typechecks, lints and runs every test.
+- `mise run test` runs the core, protocol and native tests. Core also has four integration layers under `core/test/` (`wire/` black-box Wire Protocol v2 suite — never allowed to import `core/src/`, enforced by `dag.test.ts`; `contract/` shared driver contract suite; `golden/` recorded trace replays; `invariants/` Tear model tests; plus the opt-in live `canary/`). `mise run tear` runs the Tear tests. A failure shrinks to its fewest steps and prints a `tear test … --replay <token>` command that repeats it. `mise run check` typechecks, lints and runs every test.
 - `mise run mutants` tests the native tests, with `cargo-mutants`. It makes one small change at a time to the lines changed since the last commit, and lists each change no test notices. `mise run mutants <commit>` takes the lines changed since that commit. Other arguments go to `cargo-mutants`, as in `mise run mutants -- --file src/tabs.rs`. It works in a copy of the repo, so no change reaches the files being worked on. The copy takes about a minute, and each change about 9 seconds. It fails when a change goes unnoticed. The core has no such task.
 - `assets/logo.svg` is the logo, which is black in light and dark mode alike. `mise run icons` renders it into `native/assets/Comet.icon`. Commit what it writes.
 

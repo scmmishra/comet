@@ -7,11 +7,15 @@ run = "cargo run --manifest-path native/Cargo.toml"
 
 [tasks.test]
 description = "Test the core and the native Comet"
-run = "bun test core protocol && cargo test --manifest-path native/Cargo.toml"
+run = "bun test core protocol && bun run --cwd core tear && cargo test --manifest-path native/Cargo.toml"
+
+[tasks.tear]
+description = "Run the core's Tear model tests"
+run = "bun run --cwd core tear"
 
 [tasks.check]
 description = "Typecheck, lint and test"
-run = "bun run typecheck && bun test core protocol && cargo clippy --manifest-path native/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path native/Cargo.toml"
+run = "bun run typecheck && bun test core protocol && bun run --cwd core tear && cargo clippy --manifest-path native/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path native/Cargo.toml"
 
 [tasks.mutants]
 description = "List the changes to the native code that no test notices, in the lines changed since the last commit"
