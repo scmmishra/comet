@@ -1,5 +1,5 @@
 import type { PermissionAnswer, PermissionKind, PermissionMode, ThreadItem } from "@comet/protocol"
-import { cometToolPolicy, type McpEndpoint } from "../../engine/driver"
+import { clampCometAnswer, cometToolPolicy, type McpEndpoint } from "../../engine/driver"
 import { relativeTo } from "../../engine/steps"
 import type { RequestId } from "../../platform/json-rpc"
 import { textStart } from "../../platform/text"
@@ -93,7 +93,7 @@ function elicitationRequest(asked: Elicitation, rpcId: RequestId, accept: boolea
   const blockSession = policy === "prompt-once", persist = asked._meta?.persist
   const offered = [...(typeof persist === "string" ? [persist] : (persist ?? [])), ...Object.values(asked.requestedSchema?.properties ?? {}).flatMap(choices)]
   const allowSession = !blockSession && offered.some(forSession) && elicitationReply(asked, "allow-session").action === "accept"
-  return ask(`elicitation:${rpcId}`, asked.serverName, "permission", textStart(asked.message?.trim() || `Allow ${asked.serverName} to run a tool`, 400), undefined, (a) => elicitationReply(asked, blockSession && a === "allow-session" ? "allow" : a), { interruptsOnCancel: true, allowSession })
+  return ask(`elicitation:${rpcId}`, asked.serverName, "permission", textStart(asked.message?.trim() || `Allow ${asked.serverName} to run a tool`, 400), undefined, (a) => elicitationReply(asked, clampCometAnswer(blockSession, a)), { interruptsOnCancel: true, allowSession })
 }
 
 function elicitationReply(asked: Elicitation, answer: PermissionAnswer): { action: string; content: Record<string, unknown> | null; _meta: { persist: string } | null } {

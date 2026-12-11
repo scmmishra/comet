@@ -27,10 +27,41 @@ export interface McpEndpoint {
 }
 
 export type CometToolPolicy = "auto-approve" | "prompt-once"
+export type ToolPolicyScope = Pick<McpEndpoint, "name" | "autoApprovedTools">
+
+const DEFAULT_TOOLS: ToolPolicyScope = { name: "comet", autoApprovedTools: [] }
+export const cometToolScope = (tools?: ToolPolicyScope | string): ToolPolicyScope =>
+  typeof tools === "string" ? { name: tools, autoApprovedTools: [] } : (tools ?? DEFAULT_TOOLS)
 
 // Every Comet tool not in `autoApprovedTools` prompts per call and never allows session-wide approval.
 export const cometToolPolicy = (tools: Pick<McpEndpoint, "autoApprovedTools"> | undefined, toolName: string | undefined): CometToolPolicy =>
   toolName && tools?.autoApprovedTools.includes(toolName) ? "auto-approve" : "prompt-once"
+
+export const clampCometAnswer = (blocked: boolean, answer: PermissionAnswer): PermissionAnswer =>
+  blocked && answer === "allow-session" ? "allow" : answer
+
+export function presentCometTool(
+  presenter: CometToolPresenter,
+  id: string,
+  toolName: string,
+  input: unknown,
+  done: boolean,
+  result?: Extract<ThreadItem, { type: "tool" }>["result"],
+): ThreadItem | undefined {
+  const visual = presenter.visual(id, toolName, input)
+  if (visual) return visual
+  const summary = presenter.summary(toolName, input)
+  if (summary === undefined) return undefined
+  return {
+    type: "tool",
+    id,
+    name: `${presenter.serverName}.${toolName}`,
+    summary,
+    kind: "other",
+    label: presenter.label(toolName, summary, done).replace(/\s+/g, " ").trim(),
+    ...(result ? { result } : {}),
+  }
+}
 
 export function cometToolDetail(toolName: string | undefined, input: unknown, maxLength = 400): string | undefined {
   if (!toolName || !input || typeof input !== "object") return undefined

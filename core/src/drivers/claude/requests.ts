@@ -1,10 +1,9 @@
 import type { PermissionAnswer, PermissionKind, Question, ThreadItem } from "@comet/protocol"
 import type { CanUseTool, PermissionResult, PermissionUpdate } from "@anthropic-ai/claude-agent-sdk"
 import { stripVTControlCharacters } from "node:util"
-import { cometToolDetail, cometToolPolicy, type McpEndpoint } from "../../engine/driver"
+import { clampCometAnswer, cometToolDetail, cometToolPolicy, cometToolScope, type ToolPolicyScope } from "../../engine/driver"
 import { isRecord, textStart, trimString } from "../../platform/text"
 
-type ToolPolicyScope = Pick<McpEndpoint, "name" | "autoApprovedTools">
 export const ASK_USER_QUESTION = "AskUserQuestion", EXIT_PLAN_MODE = "ExitPlanMode"
 export const cometToolPrefix = (serverName = "comet") => `mcp__${serverName}__`
 export const cometTool = (name: string, serverName = "comet") => (name.startsWith(cometToolPrefix(serverName)) ? name.slice(cometToolPrefix(serverName).length) : undefined)
@@ -13,12 +12,11 @@ export const proposedPlan = (tool: string, input: Record<string, unknown>) => (t
 const COMMAND_TOOLS = new Set(["agent", "bash", "monitor", "sendmessage", "task", "taskstop", "todowrite", "toolsearch", "webfetch", "websearch"])
 const FILE_CHANGE_TOOLS = new Set(["edit", "multiedit", "notebookedit", "write"])
 const FILE_READ_TOOLS = new Set(["glob", "grep", "ls", "read"])
-const DEFAULT_TOOLS: ToolPolicyScope = { name: "comet", autoApprovedTools: [] }, SUMMARY_LENGTH = 400
-const scope = (tools: ToolPolicyScope | string): ToolPolicyScope => (typeof tools === "string" ? { name: tools, autoApprovedTools: [] } : tools)
+const SUMMARY_LENGTH = 400
 const blocksSession = (tool: string, tools: ToolPolicyScope) => { const p = cometTool(tool, tools.name); return p !== undefined && cometToolPolicy(tools, p || undefined) === "prompt-once" }
 
-export function permissionItem(tool: string, input: Record<string, unknown>, options: Parameters<CanUseTool>[2], tools: ToolPolicyScope | string = DEFAULT_TOOLS): Extract<ThreadItem, { type: "permission" }> {
-  const server = scope(tools), key = tool.toLowerCase(), comet = cometTool(tool, server.name)
+export function permissionItem(tool: string, input: Record<string, unknown>, options: Parameters<CanUseTool>[2], tools?: ToolPolicyScope | string): Extract<ThreadItem, { type: "permission" }> {
+  const server = cometToolScope(tools), key = tool.toLowerCase(), comet = cometTool(tool, server.name)
   const kind: PermissionKind = COMMAND_TOOLS.has(key) ? "command" : FILE_CHANGE_TOOLS.has(key) ? "file-change" : FILE_READ_TOOLS.has(key) ? "file-read" : "permission"
   const command = typeof input.command === "string" && input.command.trim() ? input.command : undefined
   const raw = ["file_path", "path", "filename"].map((k) => input[k]).find((v): v is string => typeof v === "string") ?? JSON.stringify(input)
@@ -32,14 +30,14 @@ export function permissionItem(tool: string, input: Record<string, unknown>, opt
   }
 }
 
-export function permissionResult(answer: PermissionAnswer, tool: string, input: Record<string, unknown>, suggestions: readonly PermissionUpdate[] | undefined, tools: ToolPolicyScope | string = DEFAULT_TOOLS): PermissionResult {
-  if (answer === "allow") return { behavior: "allow", updatedInput: input }
-  if (answer === "allow-session") {
-    if (blocksSession(tool, scope(tools))) return { behavior: "allow", updatedInput: input }
+export function permissionResult(answer: PermissionAnswer, tool: string, input: Record<string, unknown>, suggestions: readonly PermissionUpdate[] | undefined, tools?: ToolPolicyScope | string): PermissionResult {
+  const effective = clampCometAnswer(blocksSession(tool, cometToolScope(tools)), answer)
+  if (effective === "allow") return { behavior: "allow", updatedInput: input }
+  if (effective === "allow-session") {
     const rules = (suggestions ?? []).map((s) => ({ ...s, destination: "session" as const }))
     return { behavior: "allow", updatedInput: input, updatedPermissions: rules.length ? rules : [{ type: "addRules", rules: [{ toolName: tool }], behavior: "allow", destination: "session" }] }
   }
-  return answer === "cancel" ? { behavior: "deny", message: "The user cancelled this tool call.", interrupt: true } : { behavior: "deny", message: "The user declined this tool call." }
+  return effective === "cancel" ? { behavior: "deny", message: "The user cancelled this tool call.", interrupt: true } : { behavior: "deny", message: "The user declined this tool call." }
 }
 
 export const keptApprovals = (approvals: readonly PermissionUpdate[]) => ({

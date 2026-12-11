@@ -1,5 +1,5 @@
 import { IMAGE_TYPES, type ImageAttachment, type TextEdit, type ThreadItem } from "@comet/protocol"
-import { NULL_PRESENTER, type CometToolPresenter } from "../../engine/driver"
+import { NULL_PRESENTER, presentCometTool, type CometToolPresenter } from "../../engine/driver"
 import { commandLabel, cutOutput, cutSummary, editStep, PLAN_UPDATED, planText, relativeTo, thought, tool, unfinishedResult } from "../../engine/steps"
 import { firstLine } from "../../platform/text"
 import type { CodexItem, CodexSkill, CodexTurn, FileUpdate, PlanUpdate, UserInput } from "./protocol"
@@ -53,13 +53,12 @@ export function threadItems(dir: string, item: CodexItem, done: boolean, at?: nu
         return editStep({ type: "tool", id: `${item.id}:${i}`, name: "Edit", summary: target, file: relativeTo(dir, moved || c.path), edits: fileEdits(c), ...fin(item.status !== "completed") }, kind, target)
       })
     case "mcpToolCall": {
-      const isComet = item.server === presenter.serverName, visual = isComet ? presenter.visual(item.id, item.tool, item.arguments) : undefined
-      if (visual) return [visual]
       const out = item.error ? item.error.message : (item.result?.content ?? []).map((p) => (isText(p) ? p.text : `[${(p as { type?: string })?.type ?? "content"}]`)).join("\n")
       const result = done ? { output: cutOutput(out), isError: !!item.error || item.status === "failed" } : undefined
-      const name = `${item.server}.${item.tool}`, comet = isComet ? presenter.summary(item.tool, item.arguments) : undefined
-      const summary = comet ?? cutSummary(item.arguments == null ? "" : JSON.stringify(item.arguments))
-      return [tool({ type: "tool", id: item.id, name, summary, ...(result ? { result } : {}) }, "other", comet === undefined ? `${name} ${summary}` : presenter.label(item.tool, summary, done))]
+      const presented = item.server === presenter.serverName ? presentCometTool(presenter, item.id, item.tool, item.arguments, done, result) : undefined
+      if (presented) return [presented]
+      const name = `${item.server}.${item.tool}`, summary = cutSummary(item.arguments == null ? "" : JSON.stringify(item.arguments))
+      return [tool({ type: "tool", id: item.id, name, summary, ...(result ? { result } : {}) }, "other", `${name} ${summary}`)]
     }
     case "webSearch": { const s = webSearch(item); return [tool({ type: "tool", id: item.id, name: "WebSearch", summary: s.summary, ...fin(false) }, "web", s.done)] }
     case "imageView": { const file = relativeTo(dir, item.path); return [tool({ type: "tool", id: item.id, name: "Read", summary: file, file, ...fin(false) }, "read", `Read ${file}`)] }

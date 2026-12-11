@@ -1,5 +1,5 @@
 import type { StepKind, ThreadEvent, ThreadItem } from "@comet/protocol"
-import { cometToolPolicy, NULL_PRESENTER, type CometToolPresenter } from "../../engine/driver"
+import { cometToolPolicy, NULL_PRESENTER, presentCometTool, type CometToolPresenter } from "../../engine/driver"
 import { commandLabel, cutOutput, cutSummary, editStep, PLAN_UPDATED, relativeTo, thought, thoughtLine, thoughtLineSettled, tool, unfinishedResult } from "../../engine/steps"
 import { clampPercent } from "../../engine/usage"
 import { isRecord, stringField } from "../../platform/text"
@@ -54,12 +54,8 @@ export function toolItem(dir: string, call: ToolCall, reader: ToolReader, unfini
   const step = (name: string, stepKind: StepKind, summary: string, label: string) => tool({ type: "tool", id: call.toolCallId, name, summary, ...(result ? { result } : {}) }, stepKind, label)
   if (kind !== "execute" && !command) {
     const cometTool = mcpToolPattern(presenter.serverName).exec(call.title?.trim() ?? "")?.[1]
-    if (cometTool) {
-      const visual = presenter.visual(call.toolCallId, cometTool, call.rawInput)
-      if (visual) return visual
-      const summary = presenter.summary(cometTool, call.rawInput)
-      if (summary !== undefined) return step(`${presenter.serverName}.${cometTool}`, "other", summary, presenter.label(cometTool, summary, !!result))
-    }
+    const presented = cometTool ? presentCometTool(presenter, call.toolCallId, cometTool, call.rawInput, !!result, result) : undefined
+    if (presented) return presented
   }
   if (reader.updatesPlan?.(call)) return step(shortTitle, "other", shortTitle, PLAN_UPDATED)
   if (kind === "execute") return step("Bash", "command", command ?? shortTitle, commandLabel(command ?? shortTitle, result))
