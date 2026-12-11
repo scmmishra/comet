@@ -25,9 +25,15 @@ export async function claudeCodePath(): Promise<string> {
 }
 export const updateChannel = (settingsFile = join(configDir(), "settings.json")): (typeof CHANNELS)[number] =>
   CHANNELS.find((known) => known === readJsonFile<{ autoUpdatesChannel?: unknown }>(settingsFile)?.autoUpdatesChannel) ?? "latest"
-export const installedVersion = async (path: string, timeoutMs = 20_000) => /\d+\.\d+\.\d+/.exec((await execOutput([path, "--version"], { timeout: timeoutMs })).stdout)?.[0]
-export async function claudeCodeVersion(): Promise<AgentVersion> {
-  const path = await claudeCodePath().catch(() => undefined)
+export const installedVersion = async (path: string, timeoutMs = 20_000) => {
+  try {
+    return /\d+\.\d+\.\d+/.exec((await execOutput([path, "--version"], { timeout: timeoutMs })).stdout)?.[0]
+  } catch {
+    return undefined
+  }
+}
+export async function claudeCodeVersion(resolvePath = claudeCodePath): Promise<AgentVersion> {
+  const path = await resolvePath().catch(() => undefined)
   if (!path) return { updateAvailable: false, updatable: false }
   const latestPromise = fetch(`https://downloads.claude.ai/claude-code-releases/${updateChannel()}`, { signal: AbortSignal.timeout(4000) })
     .then(async (res) => { const t = res.ok ? (await res.text()).trim() : ""; return /^\d+\.\d+\.\d+$/.test(t) ? t : undefined }).catch(() => undefined)

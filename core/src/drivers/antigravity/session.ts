@@ -113,7 +113,7 @@ export class AntigravitySession implements DriverSession {
     this.requests.settleAll((r) => r.cancelled); this.endTurn(this.turn, { isError: false, stopped: true }); return true
   }
   async configure(settings: RunSettings) { this.settings = settings; this.applyDirty = true; if (this.live) await this.syncSettings(this.live) }
-  answerPermission(id: string, answer: PermissionAnswer) { this.requests.answerPermission(id, answer, (o, a) => o.permit?.(a), () => { if (answer === "cancel") void this.interrupt(); else this.answered() }) }
+  answerPermission(id: string, answer: PermissionAnswer) { this.requests.answerPermission(id, answer, (o, a) => o.permit?.(a), () => { if (answer === "cancel") void this.interrupt().catch(() => undefined); else this.answered() }) }
   answerQuestion(id: string, answers: Readonly<Record<string, string>> | undefined) { this.requests.answerQuestion(id, answers, (o, a) => o.reply?.(a), () => this.answered()) }
   close() {
     if (this.closed) return

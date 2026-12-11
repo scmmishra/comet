@@ -2276,6 +2276,29 @@ test("cancel on permissions and elicitation requests interrupts turn while decli
   await until(() => s.codex.reply(3) !== undefined && s.codex.sent("turn/interrupt").length === 2)
 })
 
+test("cancel on permission still terminates terminals without an unhandled rejection when turn/interrupt fails", async () => {
+  const s = setup()
+  const unhandled: unknown[] = []
+  const onUnhandled = (reason: unknown) => void unhandled.push(reason)
+  process.on("unhandledRejection", onUnhandled)
+  try {
+    s.codex.answer("turn/interrupt", () => Promise.reject(new Error("turn already ended")))
+    s.codex.answer("thread/backgroundTerminals/terminate", { terminated: true })
+    s.codex.answer("thread/backgroundTerminals/list", { data: [], nextCursor: null })
+    await started(s)
+    s.codex.notify(...item("item/started", runningCommand("cmd-1", "p-1")))
+    s.codex.ask(1, "item/permissions/requestApproval", { threadId: THREAD, turnId: TURN, itemId: "perm-fail", cwd: DIR, reason: null, permissions: { network: { enabled: true } } })
+    await until(() => s.last("permission")?.requestId === "perm-fail")
+    s.session.answerPermission("perm-fail", "cancel")
+    await until(() => s.codex.sent("thread/backgroundTerminals/terminate").length === 1)
+    await Bun.sleep(10)
+    expect(unhandled).toEqual([])
+    expect(commandResults(s, "cmd-1")).toEqual([expect.objectContaining({ result: expect.objectContaining({ stopped: true }) })])
+  } finally {
+    process.off("unhandledRejection", onUnhandled)
+  }
+})
+
 test("hangUp while idle emits error only when running subagents were lost", async () => {
   const quiet = setup()
   await started(quiet)

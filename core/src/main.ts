@@ -1,8 +1,13 @@
 import { randomBytes } from "node:crypto"
 import type { CoreReady } from "@comet/protocol"
 import { bundledCommand, linkCommand } from "./platform/command-line-tool"
+import { errorMessage } from "./platform/errors"
 import { takeLoginEnvironment } from "./platform/login-environment"
 import { startCore } from "./server"
+
+process.on("unhandledRejection", (reason) => {
+  console.error(`Unhandled rejection in Comet core: ${errorMessage(reason)}`)
+})
 
 const environment = takeLoginEnvironment(undefined, 2_000)
 const token = randomBytes(24).toString("hex")

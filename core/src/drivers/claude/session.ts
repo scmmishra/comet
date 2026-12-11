@@ -152,7 +152,26 @@ export class ClaudeSession implements DriverSession {
       },
     })
     // Register Comet MCP tools after start so the auth token never lands on Claude Code's command line.
-    if (tools) void this.query.initializationResult().then(() => this.query!.setMcpServers({ [tools.name]: { type: "http", url: tools.url, headers: { Authorization: tools.authorization }, timeout: tools.timeoutMs } })).catch(() => undefined).finally(connected.resolve)
+    if (tools) {
+      const running = this.query
+      const warnTools = (why: string) => {
+        if (this.query === running && !this.state.closed) {
+          this.emit({ kind: "item", item: { type: "notice", id: `comet-tools:${crypto.randomUUID()}`, text: `Comet could not connect its tools to Claude Code: ${why}`, warning: true } })
+        }
+      }
+      void running.initializationResult()
+        .then(
+          () =>
+            running
+              .setMcpServers({ [tools.name]: { type: "http", url: tools.url, headers: { Authorization: tools.authorization }, timeout: tools.timeoutMs } })
+              .then(
+                (result) => { const err = result?.errors?.[tools.name]; if (err) warnTools(err) },
+                (error) => warnTools(errorMessage(error)),
+              ),
+          () => undefined,
+        )
+        .finally(connected.resolve)
+    }
     void this.pump(this.query)
   }
 

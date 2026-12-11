@@ -83,7 +83,7 @@ export class CodexSession implements DriverSession, ThreadOwner {
     if (turn.backoff) { const { failed, timer } = turn.backoff; clearTimeout(timer); turn.backoff = undefined; return this.complete(failed) }
     const turnId = await turn.started, threadId = this.threadId
     if (turnId === undefined || this.turn !== turn || !threadId) return
-    await Promise.all([this.server.request("turn/interrupt", { threadId, turnId }), ...this.stopAgents()])
+    await Promise.all([this.interruptTurn(threadId, turnId), ...this.stopAgents()])
     const terminals = [...[...turn.terminals].map((p) => [threadId, p] as const), ...[...this.children].flatMap(([id, c]) => [...(c.turn?.terminals ?? [])].map((p) => [id, p] as const))]
     if (!terminals.length) return
     await Promise.all(terminals.map(([id, processId]) => this.terminate(id, processId).catch(() => undefined)))
@@ -110,7 +110,7 @@ export class CodexSession implements DriverSession, ThreadOwner {
     return revert(this.server, this.threadId, message, async () => this.loading ?? this.load((this.models = await this.catalog.get()), await this.readConfig()))
   }
   answerPermission(requestId: string, answer: PermissionAnswer) {
-    this.requests.answerPermission(requestId, answer, (r, a) => (asksApproval(r) ? r.reply(a) : undefined), (r) => { if (answer === "cancel" && asksApproval(r) && r.interruptsOnCancel) void this.interrupt() })
+    this.requests.answerPermission(requestId, answer, (r, a) => (asksApproval(r) ? r.reply(a) : undefined), (r) => { if (answer === "cancel" && asksApproval(r) && r.interruptsOnCancel) void this.interrupt().catch(() => undefined) })
   }
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined) {
     this.requests.answerQuestion(requestId, answers, (r, a) => (!asksApproval(r) ? r.reply(a) : undefined))
