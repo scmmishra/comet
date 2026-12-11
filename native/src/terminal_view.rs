@@ -275,8 +275,8 @@ impl Comet {
             return tx.focus(crate::keyboard::COMPOSER, false);
         }
         let Some(tab) = self.workspace.active_tab() else { return };
-        let of_tab = |id: &&String| tab.terminals.iter().any(|t| t.id == **id);
-        let last = self.terminals.used.iter().rev().find(of_tab).or_else(|| tab.panel_active.as_ref().filter(of_tab)).or_else(|| tab.terminals.last().map(|t| &t.id));
+        let shell = |id: &&String| tab.terminals.iter().any(|t| t.id == **id && !t.command);
+        let last = self.terminals.used.iter().rev().find(shell).or_else(|| tab.panel_active.as_ref().filter(shell)).or_else(|| tab.terminals.iter().rev().find(|t| !t.command).map(|t| &t.id));
         let Some(id) = last.cloned() else { return self.new_terminal(tx) };
         let tab = tab.id.clone();
         self.edit(|w| w.show_terminal(&tab, &id));
