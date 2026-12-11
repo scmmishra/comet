@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test"
-import { realpathSync } from "node:fs"
+import { mkdirSync, realpathSync } from "node:fs"
 import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { type Exit, locale } from "./pty"
-import { Terminals } from "./terminals"
+import { type Ended, Terminals } from "./terminals"
 import { tempFolder, until } from "../../test-support"
 
 const first = realpathSync(tempFolder("first"))
@@ -99,6 +100,83 @@ test("a shell's exit comes after all it printed, with its code", async () => {
     expect(output).not.toContain("\ufffd")
     expect(output).toContain("=42=")
   }
+})
+
+test("a shell that could not start opens once its folder is back", async () => {
+  let output = ""
+  const terminals = new Terminals({ output: (_, data) => (output += new TextDecoder().decode(data)), exit: () => {} })
+  const folder = join(tempFolder("gone"), "later")
+  expect(() => terminals.open("t1", folder, 80, 24)).toThrow()
+  mkdirSync(folder)
+  terminals.open("t1", folder, 80, 24)
+  terminals.input("t1", "echo back-$((40+2))\r")
+  await until(() => output.includes("back-42"))
+  terminals.closeAll()
+})
+
+test("a run keeps what it printed for a view that opens later, takes keys, and tells the view how it ended", async () => {
+  const seen: string[] = []
+  const exits: Ended[] = []
+  const endings: Ended[] = []
+  const dec = new TextDecoder()
+  const terminals = new Terminals({ output: (_, data) => seen.push(dec.decode(data)), exit: (_, ended) => exits.push(ended) })
+  const run = { command: ["/bin/sh", "-c", `[ -t 0 ] && echo on-a-tty; read line; echo "got $line"; exit 4`], cwd: tmpdir(), ended: (e: Ended) => endings.push(e) }
+  terminals.start("r1", run)
+  await Bun.sleep(300)
+  expect(seen).toEqual([])
+  await until(() => {
+    seen.length = 0
+    terminals.attach("r1", 90, 20)
+    return seen.join("").includes("on-a-tty")
+  })
+  terminals.input("r1", "hello\r")
+  await until(() => endings.length === 1)
+  expect(seen.join("")).toContain("got hello")
+  expect(endings).toEqual([{ code: 4, killed: false }])
+  expect(exits).toEqual([{ code: 4, killed: false }])
+  expect(terminals.running("r1")).toBe(false)
+
+  seen.length = 0
+  terminals.start("r1", { ...run, command: ["/bin/sh", "-c", "echo again; sleep 30"] })
+  await until(() => seen.join("").includes("again"))
+  expect(seen[0]).toBe("\x1bc")
+  terminals.retain(new Set())
+  seen.length = 0
+  terminals.stop("r1")
+  await until(() => endings.length === 2)
+  expect(seen).toEqual([])
+  expect(endings[1]).toMatchObject({ stopped: true })
+  terminals.attach("r1", 90, 20)
+  expect(seen.join("")).toContain("again")
+  expect(seen.join("")).not.toContain("got hello")
+  expect(exits.at(-1)).toMatchObject({ stopped: true })
+  terminals.closeAll()
+})
+
+test("a run that cannot start says why in its terminal", () => {
+  const seen: string[] = []
+  const exits: Ended[] = []
+  const terminals = new Terminals({ output: (_, data) => seen.push(new TextDecoder().decode(data)), exit: (_, ended) => exits.push(ended) })
+  expect(terminals.start("r1", { command: [join(tmpdir(), "no-such-program")], cwd: tmpdir(), ended: () => {} })).toBe(false)
+  terminals.attach("r1", 80, 24)
+  expect(seen.join("")).toContain("Comet could not start the command")
+  expect(exits).toEqual([{ code: 127, killed: false }])
+})
+
+test("forgetting a run ends it and drops what it kept", async () => {
+  const seen: string[] = []
+  const terminals = new Terminals({ output: (_, data) => seen.push(new TextDecoder().decode(data)), exit: () => {} })
+  let ended = false
+  terminals.start("r1", { command: ["/bin/sh", "-c", "echo $$; sleep 30"], cwd: tmpdir(), ended: () => (ended = true) })
+  terminals.attach("r1", 80, 24)
+  await until(() => /\d+/.test(seen.join("")))
+  const pid = Number(/\d+/.exec(seen.join(""))![0])
+  terminals.forget("r1")
+  await until(() => { try { process.kill(pid, 0); return false } catch { return true } })
+  expect(ended).toBe(false)
+  seen.length = 0
+  terminals.attach("r1", 80, 24)
+  expect(seen).toEqual([])
 })
 
 test("a shell gets the region's locale only when nothing sets one", () => {

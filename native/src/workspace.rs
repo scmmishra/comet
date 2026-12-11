@@ -181,6 +181,10 @@ impl Workspace {
         }
     }
 
+    pub fn is_command_terminal(&self, id: &str) -> bool {
+        self.tabs.iter().any(|t| t.terminals.iter().any(|x| x.id == id && x.command))
+    }
+
     pub fn tab_of_terminal(&self, id: &str) -> Option<&TabInfo> {
         self.tabs.iter().find(|t| t.terminals.iter().any(|x| x.id == id))
     }

@@ -461,6 +461,23 @@ mod tests {
     }
 
     #[test]
+    fn a_command_s_terminal_ends_without_a_shell_and_the_terminal_key_still_opens_one() {
+        use crate::keyboard::tests::{click, get, message, run, window};
+        let mut rt = window();
+        let web = serde_json::json!({ "id": "c1", "terminal": "command-c1", "name": "web", "command": "bun run dev", "run": { "state": "running" } });
+        get(&mut rt, message(serde_json::json!({ "type": "project", "project": "/code/x", "part": "commands", "value": [web] })));
+        click(&mut rt, "command-c1-output");
+        get(&mut rt, message(serde_json::json!({ "type": "terminal.exit", "id": "command-c1", "code": 143, "killed": true, "stopped": true })));
+        let shown: String = (0..40).filter_map(|row| rt.state.terminals.row_text("command-c1", row)).collect::<Vec<_>>().join("\n");
+        assert!(shown.contains("[Stopped]"), "{shown}");
+        assert!(!shown.contains("Press Return"), "{shown}");
+        run(&mut rt, |s, tx| s.go_to_terminal(tx));
+        let tab = rt.state.workspace.tab("t").unwrap();
+        let shell = tab.terminals.iter().find(|t| !t.command).expect("a shell opens beside the command's terminal");
+        assert_eq!(tab.panel_active.as_deref(), Some(shell.id.as_str()));
+    }
+
+    #[test]
     fn groups_take_their_first_member_s_place_and_run_together() {
         let commands = [command("a", None, "idle"), command("b", Some("Dev"), "exited"), command("c", None, "idle"), command("d", Some("Dev"), "running")];
         let rows = entries(&commands);

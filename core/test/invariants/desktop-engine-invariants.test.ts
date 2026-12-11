@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import type { AgentId, ClientMessage, CoreMessage, TabInfo, ThreadEvent, ThreadItem, ThreadRow } from "@comet/protocol"
+import { encodePtyOutput, type AgentId, type ClientMessage, type CoreMessage, type TabInfo, type ThreadEvent, type ThreadItem, type ThreadRow } from "@comet/protocol"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -9,6 +9,7 @@ import { openDesktop, type Desktop } from "../../src/desktop"
 import { threadRows } from "../../src/desktop/thread-rows"
 import type { Driver, DriverHost, DriverSession, Rewound, DriverSessionConfig } from "../../src/engine/driver"
 import { Agents } from "../../src/engine/registry"
+import { Terminals } from "../../src/engine/terminal/terminals"
 import { LoopStore, loopDbPath } from "../../src/engine/store"
 import { Delegations } from "../../src/delegate/delegations"
 import { dispatch } from "../../src/platform/handlers"
@@ -426,7 +427,7 @@ test("Desktop + Engine + LoopStore + DesktopClients uphold all state invariants 
       )
       desktop = openDesktop({
         broadcast: clients.broadcast,
-        broadcastBinary: clients.broadcastBinary,
+        terminals: new Terminals({ output: (id, data) => clients.broadcastBinary(encodePtyOutput(id, data)), exit: (id, ended) => clients.broadcast({ type: "terminal.exit", id, ...ended }) }),
         agents,
         loopStore: store,
         delegations: new Delegations(agents),

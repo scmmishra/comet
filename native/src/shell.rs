@@ -370,7 +370,7 @@ impl Comet {
                 Some(tx) => changed = self.take_output_bytes(&id, &data, tx),
                 None => self.terminal_output_bytes(&id, &data),
             },
-            CoreMessage::TerminalExit { id, code, killed } => self.terminal_exit(&id, code, killed),
+            CoreMessage::TerminalExit { id, code, killed, stopped } => self.terminal_exit(&id, code, killed, stopped),
             CoreMessage::File { project, path, file, req_id } => {
                 changed = self.take_file_req(project, path, file, req_id);
             }

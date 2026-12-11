@@ -241,15 +241,21 @@ impl Comet {
         !late.is_empty()
     }
 
-    pub fn terminal_exit(&mut self, id: &str, code: i32, killed: bool) {
+    pub fn terminal_exit(&mut self, id: &str, code: i32, killed: bool, stopped: bool) {
+        let command = self.workspace.is_command_terminal(id);
         let used = self.terminals.shells.get(id) == Some(&Shell::Used);
-        if used && !killed && let Some(tab) = self.workspace.tab_of_terminal(id).map(|t| t.id.clone()) {
+        if !command && used && !killed && let Some(tab) = self.workspace.tab_of_terminal(id).map(|t| t.id.clone()) {
             return self.edit(|w| w.close_terminal(&tab, id));
         }
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
         screen.end_update();
-        screen.feed(format!("{LEFT_ON}\r\n\x1b[2m[Process exited with code {code}]\x1b[0m\r\nPress Return to start a new shell.\x1b[?25l").as_bytes());
-        self.terminals.shells.insert(id.to_owned(), Shell::Ended);
+        let end = if stopped { "[Stopped]".to_owned() } else { format!("[Process exited with code {code}]") };
+        let next = if command { "" } else { "\r\nPress Return to start a new shell." };
+        screen.feed(format!("{LEFT_ON}\r\n\x1b[2m{end}\x1b[0m{next}\x1b[?25l").as_bytes());
+        // A command's terminal runs the command again from its card, never a shell, so it stays open to the next run.
+        if !command {
+            self.terminals.shells.insert(id.to_owned(), Shell::Ended);
+        }
     }
 
     pub fn new_terminal(&mut self, tx: &mut Tx) {
@@ -269,8 +275,8 @@ impl Comet {
             return tx.focus(crate::keyboard::COMPOSER, false);
         }
         let Some(tab) = self.workspace.active_tab() else { return };
-        let of_tab = |id: &&String| tab.terminals.iter().any(|t| t.id == **id);
-        let last = self.terminals.used.iter().rev().find(of_tab).or_else(|| tab.panel_active.as_ref().filter(of_tab)).or_else(|| tab.terminals.last().map(|t| &t.id));
+        let shell = |id: &&String| tab.terminals.iter().any(|t| t.id == **id && !t.command);
+        let last = self.terminals.used.iter().rev().find(shell).or_else(|| tab.panel_active.as_ref().filter(shell)).or_else(|| tab.terminals.iter().rev().find(|t| !t.command).map(|t| &t.id));
         let Some(id) = last.cloned() else { return self.new_terminal(tx) };
         let tab = tab.id.clone();
         self.edit(|w| w.show_terminal(&tab, &id));
@@ -514,7 +520,7 @@ mod tests {
         assert_eq!(sent(&rt.state), ["\x1b[1;5R"]);
         rt.update(|s, _| s.terminal_output("t", "\x1b[?2026h!"));
         rt.frame(0.0);
-        rt.update(|s, _| s.terminal_exit("t", 1, false));
+        rt.update(|s, _| s.terminal_exit("t", 1, false, false));
         assert_eq!(text(&rt), "held back!", "nothing ends it once the program has ended");
         assert!(rt.state.terminals.screens["t"].shown().rows[1].text.contains("[Process exited wit"));
     }
@@ -607,7 +613,7 @@ mod tests {
             s.terminals.screens.insert(id.clone(), Screen::new(START));
             s.terminals.built.get_mut().clear();
             s.terminal_output(&id, "what it printed");
-            s.terminal_exit(&id, 1, false);
+            s.terminal_exit(&id, 1, false, false);
         });
         run(&mut rt, crate::shell::commands::terminal);
         let draws = |rt: &rune::Runtime<Comet>| rt.accessibility_tree().nodes.iter().any(|(_, n)| n.value().is_some_and(|text| text.contains("what it printed")));
