@@ -3,7 +3,7 @@ import { chmodSync } from "node:fs"
 import { join } from "node:path"
 import { z } from "zod"
 import { cometHome, parseJson, readJsonFile, writeJsonFile } from "../../platform/data-files"
-import { spawn } from "../../platform/environment"
+import { execOutput } from "../../platform/environment"
 import { isRecord } from "../../platform/text"
 
 const SERVICE = "Comet MCP sign-in key", ACCOUNT = "comet", KEY_BYTES = 32, CIPHER = "aes-256-gcm"
@@ -94,10 +94,4 @@ const writeSealed = (path: string, sealed: Record<string, Sealed>) => { writeJso
 const mutateSealed = (path: string, mutate: (sealed: Record<string, Sealed>) => boolean | void) => { const s = readSealed(path); if (mutate(s) !== false) writeSealed(path, s) }
 const securityError = (action: string, r: SecurityResult) => new Error(`Comet could not ${action} the MCP sign-in in the Keychain${r.stderr.trim() ? `: ${r.stderr.trim()}` : "."}`)
 
-async function runSecurity(args: readonly string[], input?: string): Promise<SecurityResult> {
-  const child = spawn(["/usr/bin/security", ...args], { stdin: "pipe", stdout: "pipe", stderr: "pipe" })
-  if (input) child.stdin.write(input)
-  child.stdin.end()
-  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
-  return { code, stdout, stderr }
-}
+const runSecurity: SecurityRunner = (args, stdin) => execOutput(["/usr/bin/security", ...args], { stdin })

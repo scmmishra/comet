@@ -1,8 +1,7 @@
 import type { Subprocess } from "bun"
-import { spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
 import { constants } from "node:os"
-import { spawn } from "../../platform/environment"
+import { spawn, spawnSync } from "../../platform/environment"
 import { loginShell } from "../../platform/shell"
 import { shellTty, TerminalFlow } from "./terminal-flow"
 import { TerminalOutput } from "./terminal-output"
@@ -13,7 +12,7 @@ export interface Exit { readonly code: number; readonly killed: boolean }
 const exitOf = ({ exitCode, signalCode }: Subprocess): Exit =>
   exitCode !== null ? { code: exitCode, killed: false } : { code: 128 + (typeof signalCode === "string" ? constants.signals[signalCode] : (signalCode ?? 0)), killed: true }
 let region: string | undefined
-const userRegion = () => (region ??= spawnSync("/usr/bin/defaults", ["read", "-g", "AppleLocale"], { encoding: "utf8" }).stdout ?? "")
+const userRegion = () => (region ??= spawnSync(["/usr/bin/defaults", "read", "-g", "AppleLocale"]).stdout?.toString() ?? "")
 
 export function locale(env: NodeJS.ProcessEnv, readRegion: () => string = userRegion): Record<string, string> {
   if (env.LANG || env.LC_ALL || env.LC_CTYPE) return {}

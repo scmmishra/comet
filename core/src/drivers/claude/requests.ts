@@ -1,6 +1,5 @@
 import type { PermissionAnswer, PermissionKind, Question, ThreadItem } from "@comet/protocol"
 import type { CanUseTool, PermissionResult, PermissionUpdate } from "@anthropic-ai/claude-agent-sdk"
-import { stripVTControlCharacters } from "node:util"
 import { clampCometAnswer, cometToolDetail, cometToolPolicy, cometToolScope, type ToolPolicyScope } from "../../engine/driver"
 import { isRecord, textStart, trimString } from "../../platform/text"
 
@@ -23,7 +22,7 @@ export function permissionItem(tool: string, input: Record<string, unknown>, opt
   const detail = command ?? proposedPlan(tool, input) ?? options.title ?? options.description ?? options.decisionReason
     ?? (comet !== undefined ? cometToolDetail(comet, input, SUMMARY_LENGTH) : undefined)
     ?? `${tool}: ${raw.length > SUMMARY_LENGTH ? `${textStart(raw, SUMMARY_LENGTH - 3)}...` : raw}`
-  const reason = stripVTControlCharacters(options.decisionReason ?? "").trim()
+  const reason = Bun.stripANSI(options.decisionReason ?? "").trim()
   return {
     type: "permission", id: `permission:${options.toolUseID}`, requestId: options.toolUseID, tool, kind, detail,
     ...(reason && reason !== detail ? { reason } : {}), allowSession: !options.suppressAlwaysAllowRule && !blocksSession(tool, server),

@@ -1,5 +1,4 @@
 import { AGENTS, type AgentId, type SkillListing } from "@comet/protocol"
-import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { execOutput } from "../../platform/environment"
@@ -19,7 +18,7 @@ export const skillsNamed = (names: readonly string[]) => (names.length === 1 ? n
 export async function listSkills(cli: SkillsCli = skillsCli): Promise<SkillListing[]> {
   const listed = JSON.parse(await cli(["ls", "-g", "--json", "-a", ...AGENT_LIST])) as { name: string; path: string; agents: string[]; source?: string | null }[]
   return Promise.all(listed.map(async (s) => ({
-    name: s.name, description: await readFile(join(s.path, "SKILL.md"), "utf8").then(skillDescription, () => ""),
+    name: s.name, description: await Bun.file(join(s.path, "SKILL.md")).text().then(skillDescription, () => ""),
     ...(s.source ? { source: s.source } : {}), path: s.path, agents: s.agents.flatMap((n) => (AGENT_NAMES[n] ? [AGENT_NAMES[n]] : [])),
   })))
 }

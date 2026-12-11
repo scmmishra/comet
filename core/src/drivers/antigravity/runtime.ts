@@ -1,5 +1,4 @@
 import type { AgentVersion, PlanUsage, UsageWindow } from "@comet/protocol"
-import { createHash } from "node:crypto"
 import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, rmdirSync, statSync, symlinkSync, unlinkSync } from "node:fs"
 import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
@@ -179,7 +178,7 @@ export async function installRuntime({ signal = new AbortController().signal, re
   let replacing = false
   try {
     await download(chosen.url, archive, signal)
-    const hash = createHash("sha512")
+    const hash = new Bun.CryptoHasher("sha512")
     for await (const chunk of Bun.file(archive).stream()) hash.update(chunk)
     if (hash.digest("hex") !== chosen.sha512) throw failInstall("The Antigravity download failed its SHA-512 check.")
     const members = (await tar(["-tvzf", archive])).trim().split("\n"), names = (await tar(["-tzf", archive])).trim()

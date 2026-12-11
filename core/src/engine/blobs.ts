@@ -1,6 +1,5 @@
 import type { ImageAttachment, ThreadItem } from "@comet/protocol"
 import QuickLRU from "quick-lru"
-import { createHash } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { readdir, rm, stat } from "node:fs/promises"
 import { join } from "node:path"
@@ -21,7 +20,7 @@ export class BlobStore {
 
   put(image: ImageAttachment): BlobRef {
     const bytes = Buffer.from(image.data, "base64")
-    const id = `${createHash("sha256").update(bytes).digest("hex")}.${EXTENSIONS[image.mediaType]}`
+    const id = `${Bun.CryptoHasher.hash("sha256", bytes, "hex")}.${EXTENSIONS[image.mediaType]}`
     const path = join(this.dir(), id)
     if (!existsSync(path)) writeFileAtomic(path, bytes)
     if (bytes.byteLength <= MAX_CACHED_BYTES) this.base64Cache.set(id, image.data)

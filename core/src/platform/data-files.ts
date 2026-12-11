@@ -1,6 +1,5 @@
-import { createHash } from "node:crypto"
 import { closeSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
-import { mkdir, rename, rm, writeFile } from "node:fs/promises"
+import { mkdir, rename, rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 
@@ -9,7 +8,7 @@ export const instanceHome = () => (process.env.COMET_INSTANCE ? join(cometHome()
 export const instanceName = () => process.env.COMET_INSTANCE ?? "main"
 
 export function projectDataPath(kind: string, dir: string): string {
-  const hash = createHash("sha256").update(dir).digest("hex").slice(0, 8)
+  const hash = Bun.CryptoHasher.hash("sha256", dir, "hex").slice(0, 8)
   return join(cometHome(), kind, `${basename(dir)}-${hash}.json`)
 }
 
@@ -33,7 +32,7 @@ export async function writeJsonFileAsync(path: string, value: unknown): Promise<
   await mkdir(dirname(path), { recursive: true })
   const temporary = tempPath(path)
   try {
-    await writeFile(temporary, JSON.stringify(value, null, 2))
+    await Bun.write(temporary, JSON.stringify(value, null, 2))
     await rename(temporary, path)
   } catch (error) {
     await rm(temporary, { force: true }).catch(() => undefined)

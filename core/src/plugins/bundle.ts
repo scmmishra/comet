@@ -1,12 +1,12 @@
 import type { BunPlugin } from "bun"
-import { access, mkdir, stat } from "node:fs/promises"
+import { mkdir } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { instanceHome, readJsonFile, writeJsonFileAsync } from "../platform/data-files"
 
 type Built = { readonly plugin: string; readonly bun: string; readonly read: Readonly<Record<string, readonly [number, number]>>; readonly wrote: readonly string[] }
 let packagesPromise: Promise<Record<string, string>> | undefined
 const inFlight = new Map<string, Promise<string>>()
-const fileMeta = async (p: string): Promise<readonly [number, number]> => { const { size, mtimeMs } = await stat(p); return [size, mtimeMs] }
+const fileMeta = async (p: string): Promise<readonly [number, number]> => { const { size, mtimeMs } = await Bun.file(p).stat(); return [size, mtimeMs] }
 
 const getPackages = (): Promise<Record<string, string>> => (packagesPromise ??= (async () => {
   const solid = dirname(Bun.resolveSync("solid-js/package.json", import.meta.dir)), pkg = dirname(Bun.resolveSync("@comet/plugin/package.json", import.meta.dir))
@@ -50,5 +50,5 @@ async function buildPlugin(outdir: string, name: string, plugin: string): Promis
 async function isCurrent(builtFile: string, plugin: string): Promise<boolean> {
   const built = readJsonFile<Built>(builtFile)
   if (!built || built.plugin !== plugin || built.bun !== Bun.version) return false
-  return Promise.all([...built.wrote.map((f) => access(f)), ...Object.entries(built.read).map(async ([p, [s0, m0]]) => { const [s, m] = await fileMeta(p); if (s !== s0 || m !== m0) throw 0 })]).then(() => true, () => false)
+  return Promise.all([...built.wrote.map(async (f) => { if (!(await Bun.file(f).exists())) throw 0 }), ...Object.entries(built.read).map(async ([p, [s0, m0]]) => { const [s, m] = await fileMeta(p); if (s !== s0 || m !== m0) throw 0 })]).then(() => true, () => false)
 }

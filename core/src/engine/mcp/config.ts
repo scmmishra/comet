@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -25,7 +24,7 @@ export const targetOf = (entry: McpServerEntry) => (isHttpServer(entry) ? entry.
 export const mcpConfigPath = () => join(cometHome(), "mcp.json")
 const sortedEntries = (r?: Readonly<Record<string, string>>) => (r ? Object.entries(r).sort(([a], [b]) => a.localeCompare(b)) : [])
 export const mcpEntryFingerprint = (entry: McpServerEntry) =>
-  createHash("sha256").update(JSON.stringify(isHttpServer(entry) ? { type: "http", url: entry.url, headers: sortedEntries(entry.headers) } : { type: "stdio", command: entry.command, args: entry.args ?? [], env: sortedEntries(entry.env), cwd: entry.cwd ?? "" })).digest("hex")
+  Bun.CryptoHasher.hash("sha256", JSON.stringify(isHttpServer(entry) ? { type: "http", url: entry.url, headers: sortedEntries(entry.headers) } : { type: "stdio", command: entry.command, args: entry.args ?? [], env: sortedEntries(entry.env), cwd: entry.cwd ?? "" }), "hex")
 
 let cachedConfig: { readonly path: string; readonly stamp: string; readonly value: McpConfigFile } | undefined
 const cachedProjectServers = new QuickLRU<string, { readonly stamp: string; readonly value: Readonly<Record<string, McpServerEntry>> }>({ maxSize: 32 })
