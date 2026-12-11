@@ -32,6 +32,7 @@ pub struct FolderPicker {
     pub loading: bool,
     pub error: Option<String>,
     pub req_id: Option<String>,
+    pub requested_path: Option<String>,
     pub input: TextEdit,
     pub selected: usize,
     pub purpose: Purpose,
@@ -57,10 +58,21 @@ impl Comet {
         let req_id = self.next_req_id();
         let picker = &mut self.folder_picker;
         picker.req_id = Some(req_id.clone());
+        picker.requested_path = path.clone();
         picker.loading = true;
         picker.error = None;
         let include_hidden = picker.include_hidden;
         self.tell(ClientMessage::FsList { path, include_hidden, req_id: Some(req_id) });
+    }
+
+    pub fn resync_folder_picker(&mut self) {
+        if !self.folder_picker.open || self.folder_picker.req_id.is_none() {
+            return;
+        }
+        // Clear the dead connection's req_id before re-asking so no Cancel goes to the new core.
+        self.folder_picker.req_id = None;
+        let path = self.folder_picker.requested_path.clone();
+        self.browse_folder(path);
     }
 
     fn cancel_folder_listing(&mut self) {
@@ -421,5 +433,19 @@ mod tests {
         rt.update(|s, _| s.core_info = Some(crate::protocol::CoreInfo { uid: Some(99999), ..Default::default() }));
         settle(&mut rt);
         assert!(rt.find("folder-picker-system").is_none(), "another user's core does not");
+    }
+
+    #[test]
+    fn reconnecting_while_a_listing_is_in_flight_asks_again_without_cancelling_the_dead_request() {
+        let mut rt = window();
+        let _ = open(&mut rt);
+        rt.update(|s, _| s.browse_folder(Some("/remote/dir".into())));
+        let _ = rt.state.sent();
+        rt.update(|s, _| s.resync_folder_picker());
+        let sent = rt.state.sent();
+        assert!(sent.iter().all(|m| m["type"] != "cancel"), "old req_id must not be cancelled on new core");
+        let lists: Vec<_> = sent.into_iter().filter(|m| m["type"] == "fs.list").collect();
+        assert_eq!(lists.len(), 1);
+        assert_eq!(lists[0]["path"], "/remote/dir");
     }
 }

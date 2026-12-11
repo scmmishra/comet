@@ -209,8 +209,10 @@ async function core([command, ...args]: string[]): Promise<string> {
       if (found) {
         const busy = found.status.activeTurns
         if (busy > 0 && !whenIdle && !force) throw new Exit(`Comet core has ${plural(busy, "active turn")}. Pass --when-idle to wait for them, or --force to cut them off.`, EXIT_REFUSED)
-        const stopped = await stopCoreOverSocket(socket, { whenIdle })
+        // Without --force, stop when idle so a turn that starts after the status check is never cut off.
+        const stopped = await stopCoreOverSocket(socket, { whenIdle: !force })
         if (stopped && !stopped.stopped) {
+          if (!whenIdle && !force) throw new Exit(`Comet core has ${plural(stopped.activeTurns, "active turn")} and is draining cleanly once they finish.`, EXIT_REFUSED)
           if (whenIdle) console.log(`Waiting for ${plural(stopped.activeTurns, "active turn")} to finish…`)
           if (!(await waitForCoreStop(socket, whenIdle ? undefined : 5_000))) throw new Error(`Comet core did not stop in time. Its log is ${coreLogPath(socket)}.`)
         }

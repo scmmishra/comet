@@ -22,10 +22,13 @@ const PNG_START: &[u8] = b"\x89PNG\r\n\x1a\n";
 const WEBP_ANIMATES: u8 = 0x02;
 // A missing image may appear later, as a turn writes it, so it is asked for again after this.
 const MISSING_TTL: Duration = Duration::from_secs(3);
+// Keep decoded full-size reply pictures bounded across long sessions; small project icons stay cached.
+const MAX_READY_IMAGES: usize = 64;
+const IMAGE_KEY_PREFIX: &str = "image@";
 
 enum AssetEntry {
     Pending { points: f32 },
-    Ready(Image),
+    Ready { image: Image, used: u64 },
     Missing(Instant),
 }
 
@@ -34,6 +37,7 @@ pub struct Images {
     cache: Option<Rc<ImageCache>>,
     core: Option<Core>,
     assets: Assets,
+    use_clock: Rc<Cell<u64>>,
     version: Cell<u64>,
     decoding: Rc<RefCell<Vec<Image>>>,
 }
@@ -77,11 +81,11 @@ impl Images {
 
     pub fn project_icon(&self, project: &str, path: &str) -> Option<Image> {
         let fetch = Fetch { key: format!("{PROJECT_ICON}:{project}\0{path}"), kind: PROJECT_ICON, project: Some(project.to_owned()), path: path.to_owned(), points: FILE_POINTS };
-        fetch.run(&self.assets, self.core.as_ref())
+        fetch.run(&self.assets, &self.use_clock, self.core.as_ref())
     }
 
     pub fn image_asset(&self, project: Option<&str>, path: &str, points: f32) -> Option<Image> {
-        Fetch::image(project, path, points).run(&self.assets, self.core.as_ref())
+        Fetch::image(project, path, points).run(&self.assets, &self.use_clock, self.core.as_ref())
     }
 
     pub fn take_asset(&self, key: String, data: Option<String>, missing: bool) -> bool {
@@ -90,18 +94,35 @@ impl Images {
             _ => PICTURE_POINTS,
         };
         let picture = if missing { None } else { data.and_then(|data| self.decode_base64(&data, points)) };
-        self.assets.borrow_mut().insert(key, picture.map_or(AssetEntry::Missing(Instant::now()), AssetEntry::Ready));
+        let entry = match picture {
+            Some(image) => AssetEntry::Ready { image, used: next_tick(&self.use_clock) },
+            None => AssetEntry::Missing(Instant::now()),
+        };
+        let mut assets = self.assets.borrow_mut();
+        assets.insert(key, entry);
+        evict_ready_images(&mut assets, MAX_READY_IMAGES);
+        drop(assets);
         self.version.set(self.version.get() + 1);
         true
     }
 
     pub fn clear_missing(&self) {
-        self.assets.borrow_mut().retain(|_, entry| !matches!(entry, AssetEntry::Missing(_)));
+        let mut assets = self.assets.borrow_mut();
+        let before = assets.len();
+        assets.retain(|_, entry| !matches!(entry, AssetEntry::Missing(_)));
+        if assets.len() < before {
+            self.version.set(self.version.get() + 1);
+        }
     }
 
     // A reconnected core never answers what the old connection asked, so those ask again.
     pub fn reset_pending(&self) {
-        self.assets.borrow_mut().retain(|_, entry| !matches!(entry, AssetEntry::Pending { .. }));
+        let mut assets = self.assets.borrow_mut();
+        let before = assets.len();
+        assets.retain(|_, entry| !matches!(entry, AssetEntry::Pending { .. }));
+        if assets.len() < before {
+            self.version.set(self.version.get() + 1);
+        }
     }
 
     pub fn file_loader(&self, project: Option<String>, kept: Kept) -> impl Fn(&str) -> Option<Image> + 'static {
@@ -113,15 +134,40 @@ impl Images {
     }
 
     fn loader(&self, project: Option<String>, kept: Kept, image_path: fn(&str) -> Option<String>) -> impl Fn(&str) -> Option<Image> + 'static {
-        let (assets, core) = (self.assets.clone(), self.core.clone());
+        let (assets, clock, core) = (self.assets.clone(), self.use_clock.clone(), self.core.clone());
         move |src: &str| {
             if let Some(picture) = kept.borrow().get(src) {
                 return Some(picture.clone());
             }
-            let picture = Fetch::image(project.as_deref(), &image_path(src)?, PICTURE_POINTS).run(&assets, core.as_ref())?;
+            let picture = Fetch::image(project.as_deref(), &image_path(src)?, PICTURE_POINTS).run(&assets, &clock, core.as_ref())?;
             kept.borrow_mut().insert(src.to_owned(), picture.clone());
             Some(picture)
         }
+    }
+}
+
+fn next_tick(clock: &Cell<u64>) -> u64 {
+    let next = clock.get() + 1;
+    clock.set(next);
+    next
+}
+
+fn evict_ready_images(assets: &mut HashMap<String, AssetEntry>, limit: usize) {
+    let ready_images = assets.iter().filter(|(k, v)| k.starts_with(IMAGE_KEY_PREFIX) && matches!(v, AssetEntry::Ready { .. })).count();
+    if ready_images <= limit {
+        return;
+    }
+    let to_drop = ready_images - limit;
+    let mut candidates: Vec<(u64, String)> = assets
+        .iter()
+        .filter_map(|(k, v)| match v {
+            AssetEntry::Ready { used, .. } if k.starts_with(IMAGE_KEY_PREFIX) => Some((*used, k.clone())),
+            _ => None,
+        })
+        .collect();
+    candidates.sort_by_key(|(used, _)| *used);
+    for (_, key) in candidates.into_iter().take(to_drop) {
+        assets.remove(&key);
     }
 }
 
@@ -144,12 +190,18 @@ impl Fetch {
         Fetch { key, kind: IMAGE, project, path: path.to_owned(), points }
     }
 
-    fn run(self, assets: &Assets, core: Option<&Core>) -> Option<Image> {
-        match assets.borrow().get(&self.key) {
-            Some(AssetEntry::Ready(picture)) => return Some(picture.clone()),
-            Some(AssetEntry::Missing(at)) if at.elapsed() >= MISSING_TTL => {}
-            Some(_) => return None,
-            None => {}
+    fn run(self, assets: &Assets, clock: &Cell<u64>, core: Option<&Core>) -> Option<Image> {
+        {
+            let mut map = assets.borrow_mut();
+            match map.get_mut(&self.key) {
+                Some(AssetEntry::Ready { image, used }) => {
+                    *used = next_tick(clock);
+                    return Some(image.clone());
+                }
+                Some(AssetEntry::Missing(at)) if at.elapsed() >= MISSING_TTL => {}
+                Some(_) => return None,
+                None => {}
+            }
         }
         let core = core?;
         assets.borrow_mut().insert(self.key.clone(), AssetEntry::Pending { points: self.points });
@@ -493,5 +545,45 @@ pub mod tests {
         let image = attached.image.clone();
         drop(attached);
         assert_eq!(load_id(&pictures.load(&images, "u1", 0, &image).unwrap()), first);
+    }
+
+    #[test]
+    fn clear_missing_and_reset_pending_bump_version_only_when_entries_are_removed() {
+        let mut images = Images::default();
+        images.setup(std::sync::Arc::new(|| {}));
+        images.attach_core(Core::default());
+        let v0 = images.version();
+        images.clear_missing();
+        images.reset_pending();
+        assert_eq!(images.version(), v0, "no entries removed, version stays put");
+
+        let _ = images.image_asset(None, "/a.png", PICTURE_POINTS);
+        images.reset_pending();
+        let v1 = images.version();
+        assert!(v1 > v0, "removing a pending entry bumps version");
+        images.reset_pending();
+        assert_eq!(images.version(), v1, "second reset is a no-op");
+
+        images.take_asset("image@720pt:/missing.png".into(), None, true);
+        let v2 = images.version();
+        images.clear_missing();
+        assert!(images.version() > v2, "clearing a missing entry bumps version so memoized rows re-ask");
+    }
+
+    #[test]
+    fn ready_image_cache_evicts_oldest_images_and_keeps_project_icons() {
+        let mut images = Images::default();
+        images.setup(std::sync::Arc::new(|| {}));
+        let png = base64::encode(include_bytes!("../assets/Comet.icon/Assets/logo.png"));
+        images.take_asset("project-icon:/repo\0icon.png".into(), Some(png.clone()), false);
+        for i in 0..(MAX_READY_IMAGES + 4) {
+            images.take_asset(format!("image@720pt:/shot-{i}.png"), Some(png.clone()), false);
+        }
+        let assets = images.assets.borrow();
+        let ready_images = assets.iter().filter(|(k, v)| k.starts_with(IMAGE_KEY_PREFIX) && matches!(v, AssetEntry::Ready { .. })).count();
+        assert_eq!(ready_images, MAX_READY_IMAGES);
+        assert!(assets.contains_key("project-icon:/repo\0icon.png"), "project icons stay cached");
+        assert!(!assets.contains_key("image@720pt:/shot-0.png"), "oldest image was evicted");
+        assert!(assets.contains_key(&format!("image@720pt:/shot-{}.png", MAX_READY_IMAGES + 3)), "newest image stays");
     }
 }

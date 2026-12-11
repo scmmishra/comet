@@ -30,7 +30,6 @@ export class LiveState {
         } else {
           this.items = []
           this.removed.clear()
-          this.background = []
         }
         return
       case "item":
@@ -84,6 +83,11 @@ export class LiveState {
 
   get active(): boolean {
     return this.busy || this.items.length > 0 || this.subagents.size > 0 || this.background.length > 0 || this.stopping !== undefined
+  }
+
+  hasRunningSubagents(): boolean {
+    for (const s of this.subagents.values()) if (s.status === "running") return true
+    return false
   }
 
   mergeItems(persisted: readonly ThreadItem[]): ThreadItem[] {

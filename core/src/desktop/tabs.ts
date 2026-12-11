@@ -41,7 +41,11 @@ export class Tabs {
   async greet(reply: Send) {
     const { widths, tabs } = this.store.saved, front = this.store.frontTab()
     reply({ type: "widths", widths }); this.send(reply)
-    for (const tab of tabs) for (const fact of this.store.threadFacts(tab.id)) reply(fact)
+    for (const tab of tabs) {
+      for (const fact of this.store.threadFacts(tab.id)) reply(fact)
+      // Background tabs load their transcript lazily, so send their live turn state now.
+      if (tab.id !== front?.id) this.sessions.catchUp(tab.id, reply)
+    }
     const state: ClientHydration = { hydrated: new Set(), pending: new Set((front ? tabs.filter((o) => o.id !== front.id) : tabs).map((t) => t.id)), inFlight: new Map() }
     this.clients.set(reply, state)
     if (front) await this.hydrateOne(reply, state, front.id)
@@ -126,7 +130,10 @@ export class Tabs {
       if (other === from) continue
       for (const tab of opened) if (!state.hydrated.has(tab.id)) state.pending.add(tab.id)
       this.send(other)
-      for (const tab of opened) for (const fact of this.store.threadFacts(tab.id)) other(fact)
+      for (const tab of opened) {
+        for (const fact of this.store.threadFacts(tab.id)) other(fact)
+        this.sessions.catchUp(tab.id, other)
+      }
     }
   }
 

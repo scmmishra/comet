@@ -191,7 +191,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     "mcp.server.save": (m, reply) => mcpServers.save(m.previous, m.name, m.form, reply),
     "mcp.server.remove": (m) => mcpServers.remove(m.name),
     "mcp.server.enable": (m) => mcpServers.enable(m.name, m.enabled),
-    "mcp.server.signIn": (m) => mcpServers.signIn(m.name, m.redirectUri),
+    "mcp.server.signIn": (m, reply) => mcpServers.signIn(m.name, m.redirectUri, reply),
     "mcp.server.signInComplete": (m) => mcpServers.completeSignIn(m.name, m.state, m.code, m.error),
     "mcp.server.signOut": (m) => mcpServers.signOut(m.name),
     "mcp.server.cancel": (m) => mcpServers.cancel(m.name),
@@ -239,6 +239,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
         const state = wsState.get(ws)
         if (state) {
           desktop.tabs.forgetClient(state.reply)
+          mcpServers.forgetClient(state.reply)
           for (const controller of state.requests.values()) controller.abort()
           wsState.delete(ws)
         }

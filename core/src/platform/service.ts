@@ -189,13 +189,20 @@ export function loadLaunchAgent(plistPath = launchAgentPath()): void {
   if (!loaded.ok) throw new Error(`launchctl could not load ${plistPath}: ${loaded.out}`)
 }
 
+// kickstart leaves an already-starting job alone; bootstrap loads it only if launchd does not have it yet.
+export function startLaunchAgent(plistPath = launchAgentPath()): void {
+  if (launchctl("kickstart", `${domain()}/${LAUNCH_AGENT_LABEL}`).ok) return
+  const loaded = launchctl("bootstrap", domain(), plistPath)
+  if (!loaded.ok) throw new Error(`launchctl could not start ${plistPath}: ${loaded.out}`)
+}
+
 export function unloadLaunchAgent(): void {
   launchctl("bootout", `${domain()}/${LAUNCH_AGENT_LABEL}`)
 }
 
 export async function startServiceCore(socketPath = defaultSocketPath(), plistPath = launchAgentPath(), timeoutMs = 10_000): Promise<{ started: boolean; alreadyRunning: boolean }> {
   if (await probeUnixSocket(socketPath)) return { started: false, alreadyRunning: true }
-  loadLaunchAgent(plistPath)
+  startLaunchAgent(plistPath)
   if (!(await until(() => probeUnixSocket(socketPath), timeoutMs))) throw new Error(`Comet core did not start. Its log is ${coreLogPath(socketPath)}.`)
   return { started: true, alreadyRunning: false }
 }

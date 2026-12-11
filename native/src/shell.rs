@@ -45,6 +45,8 @@ pub enum CoreState {
 pub struct Tabs {
     list: Workspace,
     saved: Option<(Vec<TabInfo>, Option<String>)>,
+    // After a disconnect, the core's next `tabs` frame is the baseline. Offline edits never overwrite it.
+    awaiting_core_tabs: bool,
 }
 
 impl Tabs {
@@ -53,6 +55,9 @@ impl Tabs {
     }
 
     fn unsaved(&mut self) -> Option<ClientMessage> {
+        if self.awaiting_core_tabs {
+            return None;
+        }
         let Workspace { tabs, active, .. } = &self.list;
         let saved = self.saved.as_mut().filter(|(had, front)| had != tabs || front != active)?;
         *saved = (tabs.clone(), active.clone());
@@ -194,6 +199,7 @@ impl Comet {
 
     // A new connection never answers what the old one asked, so everything asked is asked again. Drafts stay.
     fn resync(&mut self) {
+        self.workspace.awaiting_core_tabs = true;
         self.images.reset_pending();
         self.images.clear_missing();
         self.threads.reset_live();
@@ -201,6 +207,7 @@ impl Comet {
         self.panel.mark_stale();
         self.plugins.forget_asked();
         self.start.forget_read();
+        self.resync_folder_picker();
         self.sync_panel();
         self.sync_start();
         self.tell(ClientMessage::AgentsGet);
@@ -222,6 +229,12 @@ impl Comet {
     fn core_stopped(&mut self) {
         self.status = CoreState::Stopped;
         self.core_status = None;
+        self.workspace.awaiting_core_tabs = true;
+    }
+
+    fn core_reconnecting(&mut self, reason: String, attempt: u32) {
+        self.status = CoreState::Reconnecting { reason, attempt };
+        self.workspace.awaiting_core_tabs = true;
     }
 
     fn consume_launch(&mut self, dir: String, id: String) {
@@ -250,7 +263,7 @@ impl Comet {
             Event::Ready(info) => self.connected(info),
             Event::Incompatible(reason) => self.status = CoreState::Incompatible(reason),
             Event::Failed(reason) => self.status = CoreState::Failed(reason),
-            Event::Reconnecting { reason, attempt } => self.status = CoreState::Reconnecting { reason, attempt },
+            Event::Reconnecting { reason, attempt } => self.core_reconnecting(reason, attempt),
             Event::Stopped => self.core_stopped(),
             Event::Message(message) => return self.apply_batch(vec![message], None).1,
             Event::Batch(messages) => return self.apply_batch(messages, None).1,
@@ -273,7 +286,7 @@ impl Comet {
                 true
             }
             Event::Reconnecting { reason, attempt } => {
-                self.status = CoreState::Reconnecting { reason, attempt };
+                self.core_reconnecting(reason, attempt);
                 true
             }
             Event::Stopped => {
@@ -319,6 +332,7 @@ impl Comet {
         self.change(|all| {
             all.list.restore(tabs, active);
             all.saved = Some((all.list.tabs.clone(), all.list.active.clone()));
+            all.awaiting_core_tabs = false;
         });
     }
 
@@ -1538,5 +1552,31 @@ mod tests {
             let sent = crate::keyboard::tests::sent(&rt, "window.focus");
             assert_eq!(sent.iter().map(|m| m["focused"].as_bool().unwrap()).collect::<Vec<_>>(), [focused]);
         }
+    }
+
+    #[test]
+    fn offline_tab_edits_do_not_save_between_reconnect_ready_and_core_tabs() {
+        let mut rt = runtime(vec![tab("a", "First"), tab("b", "Second")], "a");
+        let _ = rt.state.sent();
+        rt.update(|s, _| {
+            let _ = s.receive(Event::Ready(crate::protocol::CoreInfo::default()));
+            let _ = s.receive(Event::Reconnecting { reason: "lost".into(), attempt: 1 });
+            s.open_tab(Place::End, "/code/offline".into());
+        });
+        assert!(rt.state.sent().iter().all(|m| m["type"] != "tabs.save"), "offline edits stay local");
+        // Reconnect Ready followed by a settings batch (before tabs arrives) must still not push offline edits.
+        rt.update(|s, _| {
+            let _ = s.receive(Event::Ready(crate::protocol::CoreInfo::default()));
+            let _ = s.receive(Event::Message(CoreMessage::Recent { projects: vec![] }));
+        });
+        assert!(rt.state.sent().iter().all(|m| m["type"] != "tabs.save"), "must wait for core tabs before saving");
+        // Once core's tabs arrive, normal edits save again.
+        rt.update(|s, _| {
+            let _ = s.receive(Event::Message(CoreMessage::Tabs { tabs: vec![tab("a", "First")], active: Some("a".into()) }));
+        });
+        assert_eq!(rt.state.workspace.tabs.len(), 1);
+        let _ = rt.state.sent();
+        rt.update(|s, _| s.open_tab(Place::End, "/code/after".into()));
+        assert!(rt.state.sent().iter().any(|m| m["type"] == "tabs.save"));
     }
 }

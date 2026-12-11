@@ -95,7 +95,11 @@ export class Terminals {
   private watch(id: string, session: Session, cols: number, rows: number, replay?: Replay) {
     this.resize(id, cols, rows)
     session.watched = true
-    if (session.process && !session.flow) session.flow = flowOf(session.process)
+    if (session.process) {
+      // Reset flow control on reattach so unacknowledged bytes from a dropped client never leave the tty stopped.
+      release(session)
+      session.flow = flowOf(session.process)
+    }
     if (replay) {
       // The gathered tail still goes to every view, and write() already counted it, so the replay stops before it.
       const data = Buffer.concat(session.kept).subarray(0, Math.max(0, session.bytes - session.output.pendingBytes()))

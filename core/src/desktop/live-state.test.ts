@@ -88,7 +88,7 @@ describe("LiveState.take", () => {
     expect(s.catchUpEvents([]).at(-1)).toEqual({ kind: "retry", attempt: 3, maxRetries: 5, delayMs: 200, error: "again" })
   })
 
-  test("the end of a turn clears its items, removals, background, stopping and retry, and keeps subagents", () => {
+  test("the end of a turn clears its items, removals, stopping and retry, and keeps subagents and background tasks", () => {
     const s = new LiveState()
     busy(s)
     expect(s.busy).toBe(true)
@@ -101,8 +101,23 @@ describe("LiveState.take", () => {
     s.take({ kind: "status", busy: false })
     expect(s.busy).toBe(false)
     expect(s.mergeItems([text("gone", "kept")])).toEqual([text("gone", "kept")])
-    expect(s.catchUpEvents([])).toEqual([{ kind: "subagent", subagent: subagent("done", "completed") }])
+    expect(s.catchUpEvents([])).toEqual([
+      { kind: "subagent", subagent: subagent("done", "completed") },
+      { kind: "background", tasks: [{ id: "b1", label: "x", startedAt: 1 }] },
+    ])
     expect(s.active).toBe(true)
+    s.take({ kind: "background", tasks: [] })
+    expect(s.catchUpEvents([])).toEqual([{ kind: "subagent", subagent: subagent("done", "completed") }])
+  })
+
+  test("hasRunningSubagents reports only subagents currently running", () => {
+    const s = new LiveState()
+    expect(s.hasRunningSubagents()).toBe(false)
+    s.take({ kind: "subagent", subagent: subagent("s1", "running") })
+    expect(s.hasRunningSubagents()).toBe(true)
+    const { items: _, ...meta } = subagent("s1", "completed")
+    s.take({ kind: "subagent.meta", subagent: meta })
+    expect(s.hasRunningSubagents()).toBe(false)
   })
 
   test("the start of a turn drops finished subagents and keeps running ones", () => {

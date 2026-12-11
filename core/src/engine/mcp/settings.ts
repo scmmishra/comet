@@ -9,7 +9,7 @@ import type { McpGateway } from "./gateway"
 
 type Send = (message: CoreMessage) => void
 // `code` is set when the client catches the browser's answer and sends it back with `completeSignIn`.
-type Waiting = { readonly abort: AbortController; link?: string; state?: string; readonly code?: PromiseWithResolvers<string> }
+type Waiting = { readonly abort: AbortController; link?: string; state?: string; readonly code?: PromiseWithResolvers<string>; readonly owner?: Send }
 export type McpSettingsOptions = { readonly open?: (link: string) => void; readonly fetch?: typeof fetch }
 
 // Settings changes the servers in `~/.comet/mcp.json`. A project's own servers and its switches stay with the project.
@@ -22,24 +22,30 @@ export function mcpSettings(gateway: McpGateway, broadcast: Send, options: McpSe
     if (!entry) throw new Error(`Comet has no MCP server named "${name}".`)
     return entry
   }
-  const listing = async (): Promise<Extract<CoreMessage, { type: "mcp.servers" }>> => {
+  const listing = async (viewer?: Send): Promise<Extract<CoreMessage, { type: "mcp.servers" }>> => {
     try {
       const servers = await Promise.all(
         userServers().map(async ([name, entry]): Promise<McpServerListing> => {
           const enabled = entry.enabled !== false, wait = waiting.get(name), state = gateway.stateOf(name, enabled)
+          const showLink = wait?.link && (!wait.owner || wait.owner === viewer)
           return {
             name, form: formOf(entry), target: targetOf(entry), enabled, ...state,
             tools: state.tools.map((t) => ({ name: t.name, description: firstLine(t.description) })),
             signedIn: isHttpServer(entry) ? (await gateway.credentials.get(entry.url)) !== undefined : false,
             signingIn: wait !== undefined,
-            ...(wait?.link ? { signInLink: wait.link } : {}),
+            ...(showLink ? { signInLink: wait.link } : {}),
           }
         }),
       )
       return { type: "mcp.servers", servers }
     } catch (error) { return { type: "mcp.servers", servers: [], problem: errorMessage(error) } }
   }
-  const publish = async () => broadcast(await listing())
+  const publish = async () => {
+    broadcast(await listing())
+    const owners = new Set<Send>()
+    for (const wait of waiting.values()) if (wait.owner && wait.link) owners.add(wait.owner)
+    for (const owner of owners) owner(await listing(owner))
+  }
   // A server at a URL starts by itself to show whether it works. A command runs in a project's folder, so it waits for a thread or for Start.
   const check = async (name: string) => {
     const entry = loadMcpConfig().mcpServers?.[name]
@@ -57,7 +63,7 @@ export function mcpSettings(gateway: McpGateway, broadcast: Send, options: McpSe
 
   return {
     list: async (reply: Send) => {
-      const msg = await listing()
+      const msg = await listing(reply)
       reply(msg)
       if (!msg.problem) await Promise.all(msg.servers.filter((s) => s.enabled && s.status !== "connected").map((s) => check(s.name)))
     },
@@ -81,11 +87,11 @@ export function mcpSettings(gateway: McpGateway, broadcast: Send, options: McpSe
       await run(`Comet could not turn ${name} ${enabled ? "on" : "off"}`, () => { enableUserMcpServer(name, enabled); if (!enabled) gateway.forget(name) })
       if (enabled) await check(name)
     },
-    signIn: async (name: string, redirectUri?: string) => {
+    signIn: async (name: string, redirectUri?: string, owner?: Send) => {
       if (waiting.has(name)) return
       const code = redirectUri === undefined ? undefined : Promise.withResolvers<string>()
       code?.promise.catch(() => undefined)
-      const wait: Waiting = { abort: new AbortController(), ...(code ? { code } : {}) }
+      const wait: Waiting = { abort: new AbortController(), ...(code ? { code, ...(owner ? { owner } : {}) } : {}) }
       try {
         const entry = userServer(name)
         if (!isHttpServer(entry)) throw new Error(`${name} runs as a command, so it has no sign-in.`)
@@ -117,6 +123,13 @@ export function mcpSettings(gateway: McpGateway, broadcast: Send, options: McpSe
       await check(name)
     },
     start: (name: string) => run(`Comet could not start ${name}`, async () => { const started = gateway.start(name, userServer(name)); await publish(); await started }),
+    forgetClient: (client: Send) => {
+      let dropped = false
+      for (const [name, wait] of [...waiting.entries()]) {
+        if (wait.owner === client) { cancel(name); dropped = true }
+      }
+      if (dropped) void publish()
+    },
     close: () => { for (const name of [...waiting.keys()]) cancel(name) },
   }
 }

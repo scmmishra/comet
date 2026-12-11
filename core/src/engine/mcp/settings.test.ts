@@ -240,3 +240,27 @@ test("an answer for a sign-in that is not waiting does nothing", async () => {
   expect(() => settings.completeSignIn("linear", "any", "code-1")).not.toThrow()
   expect(sent).toEqual([])
 })
+
+test("a client-owned sign-in sends its link only to that client and cancels when that client disconnects", async () => {
+  writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: { linear: { url: LINEAR } } }))
+  const { sent, gateway, server } = setup()
+  const ownerGot: CoreMessage[] = []
+  const owner = (message: CoreMessage) => { ownerGot.push(message) }
+  const settings = mcpSettings(gateway, (message) => sent.push(message), { fetch: linearAuth(), open: () => undefined })
+  const signing = settings.signIn("linear", LOOPBACK, owner)
+  const ownerLink = () => ownerGot.findLast((m) => m.type === "mcp.servers")?.servers[0]?.signInLink
+  const deadline = Date.now() + 2000
+  while (!ownerLink()) {
+    if (Date.now() > deadline) throw new Error("Owner never received sign-in link.")
+    await Bun.sleep(5)
+  }
+  expect(ownerLink()).toContain("https://linear.test/authorize")
+  // Broadcast to other clients shows signingIn: true without the owner's loopback link.
+  expect(server("linear")).toMatchObject({ signingIn: true })
+  expect(server("linear")?.signInLink).toBeUndefined()
+
+  settings.forgetClient(owner)
+  await signing
+  expect(server("linear")?.signingIn).toBe(false)
+  expect(sent.some((m) => m.type === "error")).toBe(false)
+})

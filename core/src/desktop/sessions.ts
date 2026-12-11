@@ -88,12 +88,18 @@ export class Sessions {
     for (const l of [...this.sessions.values(), ...[...this.parked.values()].map((p) => p.live)]) end(l)
     this.notifyActiveTurns()
   }
-  // A message that is still starting counts as a turn, so a core that stops when idle waits for it. A pause holds no message.
+  // A message still starting or a session with running subagents counts as active, so a drain waits for them.
+  // Long-lived background shell tasks do not block an idle drain indefinitely.
   activeTurnCount(): number {
     const running = new Set<DriverSession>()
-    for (const l of [...this.sessions.values(), ...[...this.parked.values()].map((p) => p.live)]) if (l.session.busy) running.add(l.session)
+    for (const l of [...this.sessions.values(), ...[...this.parked.values()].map((p) => p.live)]) {
+      if (l.session.busy || l.liveState.hasRunningSubagents()) running.add(l.session)
+    }
     let starting = 0
-    for (const [tabId, entry] of this.starting) if (!entry.pause && !this.sessions.get(tabId)?.session.busy) starting++
+    for (const [tabId, entry] of this.starting) {
+      const live = this.sessions.get(tabId)
+      if (!entry.pause && !(live && running.has(live.session))) starting++
+    }
     return running.size + starting
   }
   private notifyActiveTurns() {
@@ -345,7 +351,7 @@ export class Sessions {
       // A parked session keeps its live state, so the thread shows the turn so far when it comes back.
       const shown: ThreadEvent = event.kind === "item" ? { ...event, item: unwrapUserItem(event.item) } : event
       live().liveState.take(shown)
-      if (event.kind === "status" || ended) this.notifyActiveTurns()
+      if (event.kind === "status" || event.kind === "subagent" || event.kind === "subagent.meta" || ended) this.notifyActiveTurns()
       if (!current()) { if (ended) { for (const [id, p] of this.parked) if (p.live === live()) { this.parked.delete(id); end(p.live); this.releaseProjectIfUnused(p.project) }; this.notifyActiveTurns() }; return }
       if (event.kind === "context") this.store.updateThread(tab.id, { context: event.reading ?? undefined })
       if (event.kind === "item") {

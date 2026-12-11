@@ -4,6 +4,14 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 ## Unreleased
 
+### New
+
+- Comet's core now runs as its own long-lived process over a private local socket. Quitting the app leaves running turns going, and reopening picks them up.
+- The titlebar shows the core's status, active turns and connected clients, with actions to stop or start it, and `comet core` manages the core and its launchd service from the terminal.
+- Dropping the connection or restarting the core keeps the app usable, preserves drafts, and catches up on in-flight turns and terminal output when it reconnects.
+- Folder browsing, icons, images, file checks, launch prompts and MCP sign-ins go through the core's single WebSocket connection, so the app no longer reads the core's disk directly.
+- Updates through `mise run install` wait for running turns before moving the core to the new version.
+
 ### Fixed
 
 - Antigravity runs Comet's own tools without asking again, as it did before agy 1.5.26. In Auto, it runs every Comet tool without asking, including calls to your MCP servers.
