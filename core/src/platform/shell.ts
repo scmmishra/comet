@@ -7,7 +7,7 @@ export function loginShell(command?: string): string[] {
   return command === undefined ? [shell, "-l"] : [shell, "-l", "-c", command]
 }
 
-// Tools such as mise and nvm put themselves on PATH in ~/.zshrc or ~/.bashrc, which only an interactive shell reads.
+// Tools such as mise and nvm put themselves on PATH in ~/.zshrc, which only an interactive shell reads.
 // That shell hands the command to a plain one: an interactive shell ignores SIGTERM and gives the command its own process group, so Stop would miss it.
 // fish reads config.fish without -i.
 export function interactiveShell(command: string): string[] {

@@ -6,7 +6,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 ### Fixed
 
-- Space commands find the tools your `~/.zshrc` or `~/.bashrc` sets up, such as node from mise or nvm, as the terminal does.
+- Space commands find the tools your `~/.zshrc` sets up, such as node from mise or nvm, as the terminal does.
 
 ## 0.7.0
 

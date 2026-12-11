@@ -140,19 +140,18 @@ test("reports a run whose shell cannot start as failed", async () => {
   expect(run("Dev")).toEqual({ state: "failed", code: 127 })
 })
 
-const withZsh = (zshrc: string, start: () => void) => {
-  const zdotdir = tempFolder("zdotdir")
-  writeFileSync(join(zdotdir, ".zshrc"), zshrc)
-  const { SHELL, ZDOTDIR } = process.env
-  Object.assign(process.env, { SHELL: "/bin/zsh", ZDOTDIR: zdotdir })
-  try { start() } finally { Object.assign(process.env, { SHELL, ZDOTDIR }); if (ZDOTDIR === undefined) delete process.env.ZDOTDIR }
+const withShell = (shell: string, env: Record<string, string>, start: () => void) => {
+  const saved = { ...process.env }
+  Object.assign(process.env, { SHELL: shell, ...env })
+  try { start() } finally { for (const name of ["SHELL", ...Object.keys(env)]) if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name] }
 }
 
-test("finds a tool that .zshrc puts on PATH", async () => {
+test.skipIf(!existsSync("/bin/zsh"))("finds a tool that .zshrc puts on PATH", async () => {
   const { dir, commands, run, ids } = project()
-  const tools = tempFolder("tools")
+  const tools = tempFolder("tools"), zdotdir = tempFolder("zdotdir")
   writeFileSync(join(tools, "only-in-zshrc"), `#!/bin/sh\ntouch "${join(dir, "ran")}"\n`, { mode: 0o755 })
-  withZsh(`export PATH="${tools}:$PATH"\n`, () => {
+  writeFileSync(join(zdotdir, ".zshrc"), `export PATH="${tools}:$PATH"\n`)
+  withShell("/bin/zsh", { ZDOTDIR: zdotdir }, () => {
     commands.save("Tool", [{ name: "", command: "only-in-zshrc" }], [])
     commands.run(ids())
   })
@@ -161,16 +160,18 @@ test("finds a tool that .zshrc puts on PATH", async () => {
   expect(existsSync(join(dir, "ran"))).toBe(true)
 })
 
-test("stops the program an interactive shell runs in front", async () => {
+test.each(["/bin/zsh", "/bin/bash"].filter((shell) => existsSync(shell)))("%s: Stop ends the running program and the rest of the command", async (shell) => {
   const { dir, commands, ids } = project()
-  const file = join(dir, "program.pid")
-  withZsh("", () => {
-    commands.save("Server", [{ name: "", command: `/bin/sh -c 'echo $$ > "${file}"; exec sleep 30'; true` }], [])
+  const file = join(dir, "program.pid"), after = join(dir, "after")
+  withShell(shell, {}, () => {
+    commands.save("Server", [{ name: "", command: `/bin/sh -c 'echo $$ > "${file}"; exec sleep 30'; touch "${after}"` }], [])
     commands.run(ids())
   })
   const pid = await pidIn(file)
   commands.stop(ids())
   await until(() => !alive(pid))
+  await Bun.sleep(300)
+  expect(existsSync(after)).toBe(false)
 })
 
 test("ignores a run of a command that is gone, and a stop of one that is not running", () => {
