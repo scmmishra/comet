@@ -186,3 +186,25 @@ test("maps ACP compaction_update and compaction_summary_chunk into compaction it
     { type: "compaction", id: "compaction:c4", status: "stopped" },
   ])
 })
+
+test("clearClosed prunes completed/failed tools and finished compactions while preserving open ones", () => {
+  const mapper = new UpdateMapper("/repo", acpToolReader)
+  mapper.map({ sessionUpdate: "tool_call", toolCallId: "done", title: "Done", kind: "execute", status: "completed" }, 1)
+  mapper.map({ sessionUpdate: "tool_call", toolCallId: "err", title: "Err", kind: "execute", status: "failed" }, 2)
+  mapper.map({ sessionUpdate: "tool_call", toolCallId: "open", title: "Open", kind: "execute", status: "in_progress" }, 3)
+  mapper.map({ sessionUpdate: "compaction_update", compactionId: "c-done", status: "completed" }, 4)
+  mapper.map({ sessionUpdate: "compaction_update", compactionId: "c-run", status: "in_progress" }, 5)
+
+  mapper.clearClosed()
+  expect(mapper.call("done")).toBeUndefined()
+  expect(mapper.call("err")).toBeUndefined()
+  expect(mapper.call("open")?.toolCallId).toBe("open")
+
+  expect(items(mapper.endTools("stopped"))).toMatchObject([{ id: "open" }])
+  expect(mapper.endTools("stopped")).toEqual([])
+  expect(items(mapper.endCompactions("stopped"))).toMatchObject([{ id: "compaction:c-run", status: "stopped" }])
+
+  mapper.clearClosed()
+  expect(mapper.call("open")).toBeUndefined()
+  expect(mapper.endCompactions("stopped")).toEqual([])
+})

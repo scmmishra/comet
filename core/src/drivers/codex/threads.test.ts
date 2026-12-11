@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, jest, test } from "bun:test"
 import { RpcError } from "../../platform/json-rpc"
 import { fakeAppServer } from "./test-app-server"
 import { AppServer } from "./server"
@@ -151,4 +151,54 @@ test("a rewind waits until Codex has closed a thread a session just let go of", 
   expect(codex.sent("thread/resume")).toHaveLength(1)
   codex.notify("thread/closed", { threadId: THREAD })
   await resumed
+})
+
+test("unsubscribes a forked or rewound thread even when naming or reverting fails, and skips unsubscribe when resume fails or rewinding the first turn", async () => {
+  const forkFail = setup()
+  forkFail.codex.answer("thread/fork", { thread: { id: "copy-fail" } })
+  forkFail.codex.answer("thread/name/set", () => {
+    throw new Error("rename failed")
+  })
+  await expect(forkFail.threads.fork!(DIR, THREAD, { title: "Fork" })).rejects.toThrow("rename failed")
+  expect(forkFail.codex.sent("thread/unsubscribe")).toEqual([{ threadId: "copy-fail" }])
+
+  const rewindFail = setup()
+  rewindFail.codex.answer("thread/resume", { thread: { id: THREAD } })
+  rewindFail.codex.answer("thread/revert", () => {
+    throw new Error("revert failed")
+  })
+  await expect(rewindFail.threads.rewind!(DIR, THREAD, "u4")).rejects.toThrow("revert failed")
+  expect(rewindFail.codex.sent("thread/unsubscribe")).toEqual([{ threadId: THREAD }])
+
+  const resumeFail = setup()
+  resumeFail.codex.answer("thread/resume", () => {
+    throw new Error("resume failed")
+  })
+  await expect(resumeFail.threads.rewind!(DIR, THREAD, "u4")).rejects.toThrow("resume failed")
+  await expect(resumeFail.threads.rewind!(DIR, THREAD, "comet-1")).resolves.toEqual({ empty: true })
+  expect(resumeFail.codex.sent("thread/unsubscribe")).toEqual([])
+})
+
+test("unsubscribes a late rewind resume only when the thread is still unowned", async () => {
+  const { codex, threads, server } = setup()
+  let finish!: (value: unknown) => void
+  codex.answer("thread/resume", () => new Promise((resolve) => (finish = resolve)))
+  server.own("other", { notify: () => {}, request: () => undefined, lost: () => {} })
+  await server.version()
+
+  jest.useFakeTimers()
+  let err: Error | undefined
+  try {
+    const rewinding = threads.rewind!(DIR, THREAD, "u4").catch((e: Error) => (err = e))
+    for (let i = 0; i < 40 && codex.sent("thread/resume").length === 0; i++) await Promise.resolve()
+    await Promise.resolve()
+    jest.advanceTimersByTime(2 * 60_000)
+    await rewinding
+  } finally {
+    jest.useRealTimers()
+  }
+  expect(err?.message).toContain("did not answer thread/resume")
+  finish({ thread: { id: THREAD } })
+  await Bun.sleep(15)
+  expect(codex.sent("thread/unsubscribe")).toEqual([{ threadId: THREAD }])
 })

@@ -14,7 +14,7 @@ export const QUOTA_REACHED = "You have reached your Antigravity quota for this p
 export const VERIFY_ACCOUNT = "Google asks you to verify your Google account. Verify it, then send again."
 export const STOPPED_BY_ERROR = "Antigravity stopped this turn because of an error."
 
-const REPLY_STEP = 15, ERROR_STEP = 17, CHECKPOINT_STEP = 23, DONE_STATUS = 3
+const REPLY_STEP = 15, ERROR_STEP = 17, CHECKPOINT_STEP = 23, DONE_STATUS = 3, BUSY_TIMEOUT_MS = 15
 const SIGNATURE = /\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)/
 const QUOTA = /\breason"?\s*:\s*"?QUOTA_EXHAUSTED\b/, RESET_TIME = /\bquotaResetTimeStamp"?\s*:\s*"?([^\s\]",}]+)/
 // Go durations use either U+00B5 (µs) or U+03BC (μs) for microseconds.
@@ -61,14 +61,28 @@ export function watchCompaction(sessionId: string): CompactionCheck {
 }
 
 const hasSteps = (db: Database) => db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps'").get() !== null
+
 function readLog<T>(path: string, read: (db: Database) => T): T | undefined {
-  try { const db = new Database(path, { readonly: true }); try { db.exec("PRAGMA busy_timeout = 100"); return read(db) } finally { db.close() } } catch { return undefined }
+  if (!existsSync(path)) return undefined
+  let db: Database | undefined
+  try {
+    db = new Database(path, { readonly: true })
+    db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`)
+    return read(db)
+  } catch {
+    return undefined
+  } finally {
+    try { db?.close() } catch {}
+  }
 }
+
 function watchLog(sessionId: string) {
   if (!/^[\w-]+$/.test(sessionId)) return undefined
   const path = sessionLog(sessionId)
-  const start = existsSync(path) ? readLog(path, (db) => (hasSteps(db) ? db.query<{ idx: number | null }, []>("SELECT max(idx) AS idx FROM steps").get()?.idx ?? -1 : -1)) : -1
-  return start === undefined ? undefined : { start, read: <T>(read: (db: Database, start: number) => T): T | undefined => (existsSync(path) ? readLog(path, (db) => (hasSteps(db) ? read(db, start) : undefined)) : undefined) }
+  const start = existsSync(path)
+    ? readLog(path, (db) => (hasSteps(db) ? db.query<{ idx: number | null }, []>("SELECT max(idx) AS idx FROM steps").get()?.idx ?? -1 : -1))
+    : -1
+  return start === undefined ? undefined : { start, read: <T>(read: (db: Database, start: number) => T): T | undefined => readLog(path, (db) => (hasSteps(db) ? read(db, start) : undefined)) }
 }
 
 function failure(text: string, replied: boolean): PromptFailure {

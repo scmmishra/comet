@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto"
 import { chmodSync } from "node:fs"
 import { join } from "node:path"
 import { z } from "zod"
-import { cometHome, parseJson, readJsonFile, writeJsonFile } from "../../platform/data-files"
+import { cometHome, fileStamp, parseJson, readJsonFile, writeJsonFile } from "../../platform/data-files"
 import { execOutput } from "../../platform/environment"
 import { isRecord } from "../../platform/text"
 
@@ -32,27 +32,48 @@ export function memoryCredentials(): CredentialStore {
 // sign-ins sit in a file sealed with it.
 export function keychainCredentials(runner: SecurityRunner = runSecurity, path = join(cometHome(), "mcp-sign-ins.json")): CredentialStore {
   let key: Promise<Buffer | undefined> | undefined
+  let cacheStamp = ""
   const cache = new Map<string, McpCredentials | undefined>()
+  const syncCache = () => {
+    const now = fileStamp(path)
+    if (now !== cacheStamp) { cache.clear(); cacheStamp = now }
+  }
   const readKey = () => (key ??= findKey(runner).catch((err) => { key = undefined; throw err }))
   // Two sign-ins at once wait on one new key. A new key cannot open what an old one sealed, so it starts the file again.
   const ensureKey = () => {
-    const next = readKey().then(async (found) => {
+    let next!: Promise<Buffer>
+    next = readKey().then(async (found) => {
       if (found) return found
       const made = randomBytes(KEY_BYTES)
-      await saveKey(runner, made); writeSealed(path, {}); cache.clear()
+      await saveKey(runner, made); writeSealed(path, {}); cache.clear(); cacheStamp = fileStamp(path)
       return made
+    }).catch((err) => {
+      if (key === next) key = undefined
+      throw err
     })
     return (key = next), next
   }
   return {
     async get(url) {
+      syncCache()
       if (cache.has(url)) return cache.get(url)
       const sealed = readSealed(path)[url], found = sealed ? await readKey() : undefined
       const value = sealed && found ? openCredentials(sealed, found, url) : undefined
       return cache.set(url, value), value
     },
-    async set(url, value) { const found = await ensureKey(); mutateSealed(path, (s) => { s[url] = sealCredentials(value, found, url) }); cache.set(url, value) },
-    async delete(url) { mutateSealed(path, (s) => (url in s ? void delete s[url] : false)); cache.set(url, undefined) },
+    async set(url, value) {
+      const found = await ensureKey()
+      syncCache()
+      mutateSealed(path, (s) => { s[url] = sealCredentials(value, found, url) })
+      cacheStamp = fileStamp(path)
+      cache.set(url, value)
+    },
+    async delete(url) {
+      syncCache()
+      mutateSealed(path, (s) => (url in s ? void delete s[url] : false))
+      cacheStamp = fileStamp(path)
+      cache.set(url, undefined)
+    },
   }
 }
 

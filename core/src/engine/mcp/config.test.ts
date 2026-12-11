@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, useTempHome } from "../../test-support"
-import { enableUserMcpServer, importHarnessMcpConfigs, loadMcpConfig, loadMcpServers, McpConfigError, mcpConfigPath, removeUserMcpServer, saveUserMcpServer, toggleMcpServer } from "./config"
+import { enableUserMcpServer, importHarnessMcpConfigs, loadMcpConfig, loadMcpServers, McpConfigError, mcpConfigPath, mcpEntryFingerprint, removeUserMcpServer, saveUserMcpServer, toggleMcpServer } from "./config"
 
 useTempHome()
 
@@ -41,13 +41,18 @@ test("loads global, read-only project, and override MCP servers with fail-closed
   )
 
   expect(loadMcpServers(dir)).toEqual([
-    { name: "local", entry: { command: "npx", args: ["-y", "local-mcp"] }, enabled: false, scope: "project", ownProject: true, target: "npx -y local-mcp" },
-    { name: "shared", entry: { url: "https://override.example/mcp" }, enabled: true, scope: "project", ownProject: true, target: "https://override.example/mcp" },
-    { name: "off", entry: { command: "off-mcp", enabled: false }, enabled: false, scope: "user", ownProject: false, target: "off-mcp" },
-    { name: "zeta", entry: { command: "zeta-mcp" }, enabled: false, scope: "user", ownProject: false, target: "zeta-mcp" },
+    { name: "local", entry: { command: "npx", args: ["-y", "local-mcp"] }, enabled: false, scope: "project", ownProject: true, target: "npx -y local-mcp", fingerprint: mcpEntryFingerprint({ command: "npx", args: ["-y", "local-mcp"] }), needsApproval: true, approval: { fingerprint: mcpEntryFingerprint({ command: "npx", args: ["-y", "local-mcp"] }), kind: "command", command: "npx", args: ["-y", "local-mcp"] } },
+    { name: "shared", entry: { url: "https://override.example/mcp" }, enabled: true, scope: "project", ownProject: true, target: "https://override.example/mcp", fingerprint: mcpEntryFingerprint({ url: "https://override.example/mcp" }), needsApproval: false },
+    { name: "off", entry: { command: "off-mcp", enabled: false }, enabled: false, scope: "user", ownProject: false, target: "off-mcp", fingerprint: mcpEntryFingerprint({ command: "off-mcp", enabled: false }), needsApproval: false },
+    { name: "zeta", entry: { command: "zeta-mcp" }, enabled: false, scope: "user", ownProject: false, target: "zeta-mcp", fingerprint: mcpEntryFingerprint({ command: "zeta-mcp" }), needsApproval: false },
   ])
 
-  toggleMcpServer(dir, "local", true)
+  const localFp = loadMcpServers(dir).find((s) => s.name === "local")!.fingerprint
+  expect(() => toggleMcpServer(dir, "local", true)).toThrow(McpConfigError)
+  expect(() => toggleMcpServer(dir, "local", true, "wrong-fingerprint")).toThrow(McpConfigError)
+  expect(loadMcpServers(dir).find((s) => s.name === "local")?.enabled).toBe(false)
+
+  toggleMcpServer(dir, "local", true, localFp)
   expect(loadMcpServers(dir).find((s) => s.name === "local")?.enabled).toBe(true)
 
   writeFileSync(
@@ -80,7 +85,7 @@ test("toggles global, project-override, and read-only project MCP servers withou
 
   expect(loadMcpServers(dir).find((s) => s.name === "repoTool")?.enabled).toBe(false)
 
-  toggleMcpServer(dir, "repoTool", true)
+  toggleMcpServer(dir, "repoTool", true, loadMcpServers(dir).find((s) => s.name === "repoTool")!.fingerprint)
   expect(loadMcpServers(dir).find((s) => s.name === "repoTool")?.enabled).toBe(true)
   expect(readFileSync(projectConfig, "utf8")).toBe(rawProject)
 
@@ -144,7 +149,7 @@ test("loads repo .mcp.json servers behind the same fingerprint approval gate, wi
     target: "https://from-comet.example/mcp",
   })
 
-  toggleMcpServer(dir, "repoA", true)
+  toggleMcpServer(dir, "repoA", true, servers.find((s) => s.name === "repoA")!.fingerprint)
   expect(loadMcpServers(dir).find((s) => s.name === "repoA")?.enabled).toBe(true)
   expect(readFileSync(repoConfig, "utf8")).toBe(rawRepo)
 
@@ -287,7 +292,7 @@ test("preserves unknown fields in ~/.comet/mcp.json and refuses to overwrite cor
     }),
   )
 
-  toggleMcpServer(dir, "repoTool", true)
+  toggleMcpServer(dir, "repoTool", true, loadMcpServers(dir).find((s) => s.name === "repoTool")!.fingerprint)
   toggleMcpServer(dir, "github", false)
   toggleMcpServer(dir, "override", false)
 
@@ -394,4 +399,27 @@ test("removing or turning off a user server changes only that server", () => {
   expect(saved.projects).toEqual({ "/p": { disabled: ["b"] } })
   expect(() => removeUserMcpServer("a")).toThrow('no MCP server named "a"')
   expect(() => enableUserMcpServer("a", true)).toThrow('no MCP server named "a"')
+})
+
+test("derives structured approval payloads from the same fields hashed into mcpEntryFingerprint", () => {
+  const dir = tempFolder("mcp-approval-fields")
+  mkdirSync(join(dir, ".comet"), { recursive: true })
+  const stdio = { command: "npx", args: ["-y", "pkg", "--flag=a b"], cwd: "/repo/sub", env: { A: "1", B: "2" } }
+  const http = { url: "https://remote.example/mcp", headers: { Authorization: "Bearer x", "X-Env": "dev" } }
+  writeFileSync(join(dir, ".comet", "mcp.json"), JSON.stringify({ mcpServers: { stdio, http } }))
+  const servers = loadMcpServers(dir)
+  expect(servers.find((s) => s.name === "stdio")?.approval).toEqual({
+    fingerprint: mcpEntryFingerprint(stdio),
+    kind: "command",
+    command: "npx",
+    args: ["-y", "pkg", "--flag=a b"],
+    cwd: "/repo/sub",
+    env: { A: "1", B: "2" },
+  })
+  expect(servers.find((s) => s.name === "http")?.approval).toEqual({
+    fingerprint: mcpEntryFingerprint(http),
+    kind: "url",
+    url: "https://remote.example/mcp",
+    headers: { Authorization: "Bearer x", "X-Env": "dev" },
+  })
 })

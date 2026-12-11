@@ -10,6 +10,7 @@ export const SAVE_DEBOUNCE_MS = 100
 export interface StoreHooks {
   readonly broadcast: Send; readonly loopStore: LoopStore; readonly tabsChanged: () => void
   readonly threadShown: (tabId: string, threadKey: string | undefined) => void
+  readonly projectsLeft?: (projects: readonly string[]) => void
 }
 export const publicSessionId = (row: Pick<MirroredThreadMeta, "id" | "nativeSessionId" | "replayReason">): string | undefined =>
   row.nativeSessionId ?? (row.replayReason ? row.id : undefined)
@@ -87,12 +88,15 @@ export class Store {
   remember(projects: readonly string[]) { this.update({ recent: [...new Set([...projects.map(mainCheckout), ...this.recent()])].slice(0, 20) }); this.hooks.broadcast({ type: "recent", projects: this.state.recent }) }
 
   update(change: Partial<WindowState>) {
+    const prevTabs = change.tabs ? this.state.tabs : undefined
     this.state = { ...this.state, ...change }; this.dirty = true; this.generation++
     this.scheduleSave()
     if (!change.tabs) return
     for (const id of this.shown.keys()) if (!this.findTab(id)) this.shown.delete(id)
     for (const p of this.staleSpace) if (!this.state.tabs.some((t) => t.project === p)) this.staleSpace.delete(p)
     this.hooks.tabsChanged()
+    const left = [...new Set(prevTabs!.map((t) => t.project))].filter((p) => !this.state.tabs.some((t) => t.project === p))
+    if (left.length) this.hooks.projectsLeft?.(left)
   }
 
   flush() {

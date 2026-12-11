@@ -1,13 +1,14 @@
 import { lstatSync, readdirSync } from "node:fs"
+import { lstat, readdir } from "node:fs/promises"
 import { join } from "node:path"
 import type { StepKind, ThreadItem } from "@comet/protocol"
 import type { Emit } from "../../engine/driver"
 import { commandLabel, thought, tool } from "../../engine/steps"
 import { SubagentTracker } from "../../engine/subagents"
-import { parseJson, readNewJsonlLines, type JsonlCursor } from "../../platform/data-files"
+import { parseJson, readNewJsonlLines, readNewJsonlLinesAsync, type JsonlCursor } from "../../platform/data-files"
 import { firstLine, isRecord, stringField, trimString } from "../../platform/text"
 import type { ToolCall } from "./protocol"
-import { inbox, isSessionId, present, record, recordsOf, type InboxMessage } from "./brain"
+import { inbox, inboxAsync, isSessionId, present, record, recordAsync, recordsOf, type InboxMessage } from "./brain"
 
 const SUBAGENT_TITLES = new Set(["Running start_subagent", "Run start_subagent?", "Running invoke_subagent", "Run invoke_subagent?", "Run invoke_subagent"])
 const SWARM_TITLES = new Set(["Running swarm", "Run swarm?", "Run swarm"]), STOPPED_STATES = new Set(["KILLED", "STOPPED"])
@@ -18,6 +19,9 @@ const ALL_STOPPED = "[Notice] All your subagents and background tasks have been 
 export interface ChildSnapshot { readonly id: string; readonly description: string; readonly type?: string; readonly status: "running" | "completed" | "stopped"; readonly endedAt?: number; readonly summary?: string }
 export interface ChildLaunch { readonly description?: string; readonly type?: string; readonly prompt?: string; readonly ids: readonly string[] }
 export interface ChildTranscriptState extends JsonlCursor { seq: number }
+export interface ChildTranscriptDelta { readonly items: readonly ThreadItem[]; readonly model?: string }
+export type MaybePromise<T> = T | Promise<T>
+const isPromise = <T>(v: MaybePromise<T>): v is Promise<T> => typeof v === "object" && v !== null && "then" in v
 
 function childCall(call: ToolCall): { readonly tool: "subagent" } | { readonly tool: "swarm"; readonly action?: string } | undefined {
   if (call.kind && call.kind !== "other") return undefined
@@ -80,12 +84,10 @@ export function extractChildLaunch(call: ToolCall): ChildLaunch | undefined {
   return { ...(description ? { description } : {}), ...(type ? { type } : {}), ...(prompt ? { prompt } : {}), ids: [...ids] }
 }
 
-export function readChildTranscript(childId: string, state: ChildTranscriptState): { readonly items: ThreadItem[]; readonly model?: string } {
-  const records = recordsOf(childId), file = records && join(records, "logs", "transcript.jsonl")
-  if (!file || !lstatSync(file, { throwIfNoEntry: false })?.isFile()) return { items: [] }
+function parseChildTranscriptLines(childId: string, state: ChildTranscriptState, lines: readonly string[]): { readonly items: ThreadItem[]; readonly model?: string } {
   const items: ThreadItem[] = []
   let model: string | undefined
-  for (const line of readNewJsonlLines(file, state)) {
+  for (const line of lines) {
     const entry = parseJson<{ model?: unknown; thinking?: unknown; content?: unknown; tool_calls?: unknown }>(line.trim())
     if (!isRecord(entry)) continue
     model = trimString(entry.model) ?? model
@@ -105,45 +107,27 @@ export function readChildTranscript(childId: string, state: ChildTranscriptState
   return { items, ...(model ? { model } : {}) }
 }
 
-const timeOf = (m: InboxMessage, missing: number) => { const t = typeof m.timestamp === "string" ? Date.parse(m.timestamp) : NaN; return Number.isNaN(t) ? missing : t }
-
-export function readChildren(sessionId: string): ChildSnapshot[] | undefined {
-  const records = recordsOf(sessionId)
-  if (!records) return undefined
-  try {
-    const roster = swarmRoster(join(records, "swarm", "members.json")), subDir = join(records, "subagents")
-    const names = present(subDir) ? readdirSync(subDir).flatMap((n) => (n.endsWith(".json") && isSessionId(n.slice(0, -5)) ? [n.slice(0, -5)] : [])) : []
-    if (!roster || names.length > 64) return undefined
-    const children = names.filter((c) => !roster.has(c)).sort(), snapshots: ChildSnapshot[] = [...roster.values()].map((m) => ({ ...m, type: "swarm" }))
-    if (!children.length) return snapshots
-    const messages = inbox(records)
-    if (!messages) return undefined
-    const reported = new Map<string, { readonly time: number; readonly status: "completed" | "stopped"; readonly summary?: string }>()
-    const take = (k: string, r: { readonly time: number; readonly status: "completed" | "stopped"; readonly summary?: string }) => { const prev = reported.get(k); if (!prev || r.time >= prev.time) reported.set(k, r) }
-    for (const m of messages) {
-      if (m.sender === "system" && typeof m.content === "string" && m.content.startsWith(ALL_STOPPED)) { take("*", { time: timeOf(m, Infinity), status: "stopped" }); continue }
-      const child = m.sender === "system" ? m.sourceMetadata?.conversationId : m.sender
-      if (typeof child !== "string") continue
-      const summary = m.sender !== "system" && trimString(m.content) ? firstLine(m.content as string) : undefined
-      take(child, { time: timeOf(m, Infinity), status: "completed", ...(summary ? { summary } : {}) })
-    }
-    for (const child of children) {
-      const state = record(join(records, "subagents", `${child}.json`)) as { conversationId?: unknown; state?: unknown; subagentDescriptor?: { typeName?: unknown; role?: unknown } } | undefined
-      const type = trimString(state?.subagentDescriptor?.typeName), base = { id: child, description: trimString(state?.subagentDescriptor?.role) ?? type ?? "Subagent", ...(type ? { type } : {}) }
-      if (state?.state === "SUBAGENT_STATE_KILLED" && (state.conversationId === undefined || state.conversationId === child)) { snapshots.push({ ...base, status: "stopped" }); continue }
-      const direct = reported.get(child), all = reported.get("*"), latest = direct && all ? (direct.time >= all.time ? direct : all) : direct ?? all
-      const childRecords = latest ? recordsOf(child) : undefined, sent = childRecords ? inbox(childRecords) : undefined
-      if (!latest || sent?.some((m) => m.sender === sessionId && timeOf(m, -Infinity) > latest.time)) snapshots.push({ ...base, status: "running" })
-      else snapshots.push({ ...base, status: latest.status, ...(Number.isFinite(latest.time) ? { endedAt: latest.time } : {}), ...(latest.summary ? { summary: latest.summary } : {}) })
-    }
-    return snapshots
-  } catch { return undefined }
+export function readChildTranscript(childId: string, state: ChildTranscriptState): { readonly items: ThreadItem[]; readonly model?: string } {
+  const records = recordsOf(childId), file = records && join(records, "logs", "transcript.jsonl")
+  if (!file || !lstatSync(file, { throwIfNoEntry: false })?.isFile()) return { items: [] }
+  return parseChildTranscriptLines(childId, state, readNewJsonlLines(file, state))
 }
-export const childrenAtWork = (sessionId: string): boolean => readChildren(sessionId)?.some((c) => c.status === "running") ?? false
 
-function swarmRoster(path: string): Map<string, Omit<ChildSnapshot, "type">> | undefined {
-  if (!present(path)) return new Map()
-  const members = (record(path) as { members?: unknown } | undefined)?.members
+export async function readChildTranscriptAsync(childId: string, state: ChildTranscriptState): Promise<{ readonly items: ThreadItem[]; readonly model?: string }> {
+  const records = recordsOf(childId), file = records && join(records, "logs", "transcript.jsonl")
+  if (!file) return { items: [] }
+  const lines = await readNewJsonlLinesAsync(file, state)
+  return lines.length ? parseChildTranscriptLines(childId, state, lines) : { items: [] }
+}
+
+const timeOf = (m: InboxMessage, missing: number) => { const t = typeof m.timestamp === "string" ? Date.parse(m.timestamp) : NaN; return Number.isNaN(t) ? missing : t }
+type ReportedOutcome = { readonly time: number; readonly status: "completed" | "stopped"; readonly summary?: string }
+type ChildStateRecord = { conversationId?: unknown; state?: unknown; subagentDescriptor?: { typeName?: unknown; role?: unknown } }
+
+const childNames = (entries: readonly string[]) => entries.flatMap((n) => (n.endsWith(".json") && isSessionId(n.slice(0, -5)) ? [n.slice(0, -5)] : []))
+
+function parseSwarmRoster(raw: object | undefined): Map<string, Omit<ChildSnapshot, "type">> | undefined {
+  const members = (raw as { members?: unknown } | undefined)?.members
   if (!isRecord(members)) return undefined
   const roster = new Map<string, Omit<ChildSnapshot, "type">>()
   for (const [key, m] of Object.entries(members)) {
@@ -154,12 +138,90 @@ function swarmRoster(path: string): Map<string, Omit<ChildSnapshot, "type">> | u
   return roster
 }
 
+function summarizeInbox(messages: readonly InboxMessage[]) {
+  const reported = new Map<string, ReportedOutcome>()
+  const take = (k: string, r: ReportedOutcome) => { const prev = reported.get(k); if (!prev || r.time >= prev.time) reported.set(k, r) }
+  for (const m of messages) {
+    if (m.sender === "system" && typeof m.content === "string" && m.content.startsWith(ALL_STOPPED)) { take("*", { time: timeOf(m, Infinity), status: "stopped" }); continue }
+    const child = m.sender === "system" ? m.sourceMetadata?.conversationId : m.sender
+    if (typeof child !== "string") continue
+    const summary = m.sender !== "system" && trimString(m.content) ? firstLine(m.content as string) : undefined
+    take(child, { time: timeOf(m, Infinity), status: "completed", ...(summary ? { summary } : {}) })
+  }
+  return reported
+}
+
+function latestOutcome(child: string, reported: ReadonlyMap<string, ReportedOutcome>): ReportedOutcome | undefined {
+  const direct = reported.get(child), all = reported.get("*")
+  return direct && all ? (direct.time >= all.time ? direct : all) : direct ?? all
+}
+
+function resolveChildSnapshot(child: string, state: ChildStateRecord | undefined, latest: ReportedOutcome | undefined, sessionId: string, sent: readonly InboxMessage[] | undefined): ChildSnapshot {
+  const type = trimString(state?.subagentDescriptor?.typeName), base = { id: child, description: trimString(state?.subagentDescriptor?.role) ?? type ?? "Subagent", ...(type ? { type } : {}) }
+  if (state?.state === "SUBAGENT_STATE_KILLED" && (state.conversationId === undefined || state.conversationId === child)) return { ...base, status: "stopped" }
+  if (!latest || sent?.some((m) => m.sender === sessionId && timeOf(m, -Infinity) > latest.time)) return { ...base, status: "running" }
+  return { ...base, status: latest.status, ...(Number.isFinite(latest.time) ? { endedAt: latest.time } : {}), ...(latest.summary ? { summary: latest.summary } : {}) }
+}
+
+export function readChildren(sessionId: string): ChildSnapshot[] | undefined {
+  const records = recordsOf(sessionId)
+  if (!records) return undefined
+  try {
+    const rosterPath = join(records, "swarm", "members.json"), roster = present(rosterPath) ? parseSwarmRoster(record(rosterPath)) : new Map()
+    const subDir = join(records, "subagents"), names = present(subDir) ? childNames(readdirSync(subDir)) : []
+    if (!roster) return undefined
+    const children = names.filter((c) => !roster.has(c)).sort(), snapshots: ChildSnapshot[] = [...roster.values()].map((m) => ({ ...m, type: "swarm" }))
+    if (!children.length) return snapshots
+    const messages = inbox(records)
+    if (!messages) return undefined
+    const reported = summarizeInbox(messages)
+    for (const child of children) {
+      const state = record(join(records, "subagents", `${child}.json`)) as ChildStateRecord | undefined
+      const latest = latestOutcome(child, reported), childRecords = latest ? recordsOf(child) : undefined
+      snapshots.push(resolveChildSnapshot(child, state, latest, sessionId, childRecords ? inbox(childRecords) : undefined))
+    }
+    return snapshots
+  } catch { return undefined }
+}
+
+export async function readChildrenAsync(sessionId: string): Promise<ChildSnapshot[] | undefined> {
+  const records = recordsOf(sessionId)
+  if (!records) return undefined
+  try {
+    const rosterPath = join(records, "swarm", "members.json")
+    const hasRoster = await lstat(rosterPath).then(() => true, () => false)
+    const roster = hasRoster ? parseSwarmRoster(await recordAsync(rosterPath)) : new Map()
+    if (!roster) return undefined
+    const subDir = join(records, "subagents")
+    const entries = await readdir(subDir).catch(() => undefined)
+    const children = (entries ? childNames(entries) : []).filter((c) => !roster.has(c)).sort()
+    const snapshots: ChildSnapshot[] = [...roster.values()].map((m) => ({ ...m, type: "swarm" }))
+    if (!children.length) return snapshots
+    const messages = await inboxAsync(records)
+    if (!messages) return undefined
+    const reported = summarizeInbox(messages)
+    for (const child of children) {
+      const state = (await recordAsync(join(records, "subagents", `${child}.json`))) as ChildStateRecord | undefined
+      const latest = latestOutcome(child, reported), childRecords = latest ? recordsOf(child) : undefined
+      snapshots.push(resolveChildSnapshot(child, state, latest, sessionId, childRecords ? await inboxAsync(childRecords) : undefined))
+    }
+    return snapshots
+  } catch { return undefined }
+}
+export const childrenAtWork = (sessionId: string): boolean => readChildren(sessionId)?.some((c) => c.status === "running") ?? false
+
 interface RecordedLaunch extends ChildLaunch { readonly startedAt: number }
 export class AntigravitySubagents {
   private readonly tracker: SubagentTracker; private readonly launches = new Map<string, RecordedLaunch>()
   private readonly pending = new Map<string, RecordedLaunch>(); private readonly transcripts = new Map<string, ChildTranscriptState>()
-  private timer?: ReturnType<typeof setInterval>; private sessionId?: string
-  constructor(emit: Emit, private readonly readChildrenFn: (id: string) => readonly ChildSnapshot[] | undefined, private readonly readTranscriptFn: (id: string, state: ChildTranscriptState) => { readonly items: readonly ThreadItem[]; readonly model?: string }, private readonly pollMs = 2_000) { this.tracker = new SubagentTracker(emit) }
+  private timer?: ReturnType<typeof setInterval>; private sessionId?: string; private syncGen = 0; private syncing = false
+  private queuedSync?: { readonly sessionId: string; readonly now: number }
+  constructor(
+    emit: Emit,
+    private readonly readChildrenFn: (id: string) => MaybePromise<readonly ChildSnapshot[] | undefined>,
+    private readonly readTranscriptFn: (id: string, state: ChildTranscriptState) => MaybePromise<ChildTranscriptDelta>,
+    private readonly pollMs = 2_000,
+  ) { this.tracker = new SubagentTracker(emit) }
   get running() { return this.tracker.running }
 
   onToolCall(call: ToolCall, sessionId: string, now = Date.now()) {
@@ -180,23 +242,104 @@ export class AntigravitySubagents {
 
   sync(sessionId: string, now = Date.now()) {
     this.sessionId = sessionId
-    for (const snap of this.readChildrenFn(sessionId) ?? []) {
-      const tracked = this.tracker.get(snap.id)
-      if (!tracked) {
-        const l = this.claimLaunch(snap)
-        this.tracker.open(snap.id, { description: snap.description || l?.description || "Subagent", type: snap.type ?? l?.type, background: true, prompt: l?.prompt, startedAt: l?.startedAt ?? now })
-      } else if (snap.status === "running" && tracked.status !== "running") this.tracker.reopen(snap.id, { description: snap.description, ...(snap.type ? { type: snap.type } : {}) })
-      const cursor = this.transcripts.get(snap.id) ?? this.transcripts.set(snap.id, { offset: 0, seq: 0 }).get(snap.id)!
-      const delta = this.readTranscriptFn(snap.id, cursor)
-      if (delta.model && delta.model !== this.tracker.get(snap.id)?.model) this.tracker.update(snap.id, { model: delta.model })
-      if (delta.items.length > 0) this.tracker.addItems(snap.id, delta.items, true)
-      if (snap.status !== "running" && this.tracker.get(snap.id)?.status === "running") this.tracker.end(snap.id, snap.status, snap.endedAt ?? now, { ...(snap.summary !== undefined ? { summary: snap.summary } : {}) })
+    if (this.syncing) { this.queuedSync = { sessionId, now }; return }
+    const gen = this.syncGen, fetched = this.readChildrenFn(sessionId)
+    if (isPromise(fetched)) {
+      this.syncing = true
+      void this.syncAsync(gen, sessionId, fetched, now)
+      return
     }
+    this.syncSnapshots(gen, sessionId, fetched ?? [], now)
+  }
+
+  private endAsyncSync(gen: number) {
+    if (gen !== this.syncGen) return
+    this.syncing = false
+    const next = this.queuedSync
+    this.queuedSync = undefined
+    if (next && this.sessionId === next.sessionId) this.sync(next.sessionId, next.now)
+  }
+
+  private async syncAsync(gen: number, _sessionId: string, pendingSnaps: Promise<readonly ChildSnapshot[] | undefined>, now: number) {
+    try {
+      const snaps = (await pendingSnaps) ?? []
+      if (gen !== this.syncGen) return
+      for (const snap of snaps) {
+        if (gen !== this.syncGen) return
+        const cursor = this.prepareSnap(snap, now)
+        if (!cursor) continue
+        const delta = await this.readTranscriptFn(snap.id, cursor)
+        if (gen !== this.syncGen) return
+        this.applySnap(snap, delta, now)
+      }
+      this.updateTimer()
+    } catch {} finally {
+      this.endAsyncSync(gen)
+    }
+  }
+
+  private syncSnapshots(gen: number, sessionId: string, snaps: readonly ChildSnapshot[], now: number) {
+    for (let i = 0; i < snaps.length; i++) {
+      const snap = snaps[i]!, cursor = this.prepareSnap(snap, now)
+      if (!cursor) continue
+      const delta = this.readTranscriptFn(snap.id, cursor)
+      if (isPromise(delta)) {
+        this.syncing = true
+        void this.finishAsync(gen, sessionId, snaps, i, snap, delta, now)
+        return
+      }
+      this.applySnap(snap, delta, now)
+    }
+    this.updateTimer()
+  }
+
+  private async finishAsync(
+    gen: number, _sessionId: string, snaps: readonly ChildSnapshot[], index: number,
+    snap: ChildSnapshot, firstDelta: Promise<ChildTranscriptDelta>, now: number,
+  ) {
+    try {
+      const delta = await firstDelta
+      if (gen !== this.syncGen) return
+      this.applySnap(snap, delta, now)
+      for (let i = index + 1; i < snaps.length; i++) {
+        if (gen !== this.syncGen) return
+        const next = snaps[i]!, cursor = this.prepareSnap(next, now)
+        if (!cursor) continue
+        const nextDelta = await this.readTranscriptFn(next.id, cursor)
+        if (gen !== this.syncGen) return
+        this.applySnap(next, nextDelta, now)
+      }
+      this.updateTimer()
+    } catch {} finally {
+      this.endAsyncSync(gen)
+    }
+  }
+
+  private prepareSnap(snap: ChildSnapshot, now: number): ChildTranscriptState | undefined {
+    const tracked = this.tracker.get(snap.id)
+    if (!tracked) {
+      const l = this.claimLaunch(snap)
+      this.tracker.open(snap.id, { description: snap.description || l?.description || "Subagent", type: snap.type ?? l?.type, background: true, prompt: l?.prompt, startedAt: l?.startedAt ?? now })
+    } else if (snap.status === "running" && tracked.status !== "running") {
+      this.tracker.reopen(snap.id, { description: snap.description, ...(snap.type ? { type: snap.type } : {}) })
+    }
+    // Skip re-reading transcripts for already-settled subagents.
+    if (tracked && tracked.status !== "running" && snap.status !== "running") return undefined
+    return this.transcripts.get(snap.id) ?? this.transcripts.set(snap.id, { offset: 0, seq: 0 }).get(snap.id)!
+  }
+
+  private applySnap(snap: ChildSnapshot, delta: ChildTranscriptDelta, now: number) {
+    if (delta.model && delta.model !== this.tracker.get(snap.id)?.model) this.tracker.update(snap.id, { model: delta.model })
+    if (delta.items.length > 0) this.tracker.addItems(snap.id, delta.items, true)
+    if (snap.status !== "running" && this.tracker.get(snap.id)?.status === "running") this.tracker.end(snap.id, snap.status, snap.endedAt ?? now, { ...(snap.summary !== undefined ? { summary: snap.summary } : {}) })
+  }
+
+  private updateTimer() {
     if (!this.tracker.running || !this.sessionId) { clearInterval(this.timer); this.timer = undefined }
     else if (!this.timer) { this.timer = setInterval(() => { if (this.sessionId) this.sync(this.sessionId) }, this.pollMs); this.timer.unref?.() }
   }
 
-  stopRunning(now = Date.now()) { clearInterval(this.timer); this.timer = this.sessionId = undefined; this.pending.clear(); this.launches.clear(); this.transcripts.clear(); this.tracker.stopRunning(now) }
+  stopRunning(now = Date.now()) { this.syncGen++; this.syncing = false; this.queuedSync = undefined; clearInterval(this.timer); this.timer = this.sessionId = undefined; this.pending.clear(); this.launches.clear(); this.transcripts.clear(); this.tracker.stopRunning(now) }
 
   private claimLaunch(snap: ChildSnapshot): RecordedLaunch | undefined {
     const known = this.launches.get(snap.id)

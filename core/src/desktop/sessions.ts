@@ -33,6 +33,7 @@ export interface SessionHooks {
   readonly broadcast: Send; readonly agents: Pick<Agents, "get" | "all"> & { readonly store?: LoopStore }
   readonly delegations: Pick<Delegations, "open">; readonly tools: Pick<ToolSessions, "open">; readonly mcpGateway?: McpGateway
   readonly stale: (project: string, part: ProjectPart) => void; readonly turnEnded: (tabId: string, threadKey: string, outcome: TurnOutcome) => void
+  readonly projectClosed?: (project: string) => void
 }
 
 const THREAD_GONE = new Error("The message was not sent, since its thread left the tab first.")
@@ -41,7 +42,7 @@ const end = (live: Live) => { live.closing = true; live.session.close(); live.ha
 
 export class Sessions {
   private readonly sessions = new Map<string, Live>()
-  private readonly parked = new Map<string, { readonly tabId: string; readonly live: Live }>()
+  private readonly parked = new Map<string, { readonly tabId: string; readonly project: string; readonly live: Live }>()
   private readonly starting = new Map<string, Starting>()
   private readonly coalescer: DeltaCoalescer
 
@@ -73,6 +74,14 @@ export class Sessions {
   closeSession(tabId: string) { this.coalescer.flush(tabId); const l = this.sessions.get(tabId); if (l) end(l); this.sessions.delete(tabId) }
   closeAll() { this.coalescer.close(); this.starting.clear(); for (const l of [...this.sessions.values(), ...[...this.parked.values()].map((p) => p.live)]) end(l) }
   private agent(tabId: string): Driver { return this.hooks.agents.get(this.store.agentOf(tabId)) }
+  releaseProjectIfUnused(project: string) {
+    if (!this.store.saved.tabs.some((t) => t.project === project) && ![...this.parked.values()].some((p) => p.project === project)) {
+      this.hooks.projectClosed?.(project)
+    }
+  }
+  closeParkedFor(project: string) {
+    for (const [id, p] of [...this.parked.entries()]) if (p.project === project) { this.parked.delete(id); end(p.live) }
+  }
   private steers(tabId: string, running: DriverSession) { return this.agent(tabId).features.includes("steer") && !running.refusesSteers }
   private started(tabId: string) { const r = this.store.threadRow(tabId); return !!(r && (publicSessionId(r) || r.handoff)) || !!this.sessions.get(tabId)?.session.busy }
   private requireWorktreeAhead(tabId: string) { if (this.started(tabId)) throw new Error("The message was to start a thread in a new worktree, but the tab’s thread has already started. Edit the message to send it here.") }
@@ -203,7 +212,7 @@ export class Sessions {
     if (leaving?.pluginKey === key) return
     const { project } = this.store.tab(tabId), starting = this.starting.get(tabId), liveOld = this.sessions.get(tabId)
     this.starting.delete(tabId)
-    if (liveOld?.session.busy && leaving?.pluginKey) { this.sessions.delete(tabId); this.parked.set(keyedId(project, leaving.pluginKey), { tabId, live: liveOld }) } else this.closeSession(tabId)
+    if (liveOld?.session.busy && leaving?.pluginKey) { this.sessions.delete(tabId); this.parked.set(keyedId(project, leaving.pluginKey), { tabId, project, live: liveOld }) } else this.closeSession(tabId)
     const beforeQ = this.store.queue(tabId)
     if (!leaving?.pluginKey) {
       for (const { id, text, images = [] } of beforeQ.messages.toReversed()) { if (starting?.id === id) starting.settled = "returned"; this.hooks.broadcast({ type: "session.unsent", tabId, text, images, newWorktree: false }) }
@@ -248,41 +257,47 @@ export class Sessions {
     const found = this.sessions.get(tab.id)
     if (found) return found
     const ls = this.store.loopStore, threadId = this.store.ensureThreadId(tab.id), row = ls.getThreadById(threadId)!
-    const { pluginKey: key, rewind, handoff } = row, agent = this.agent(tab.id), current = () => this.sessions.get(tab.id) === created
-    const handoffs = this.hooks.delegations.open({ project: tab.project, settings: () => this.store.findTab(tab.id) ?? tab, emit: (e) => current() && this.coalescer.push(tab.id, e) })
-    const tools = this.hooks.tools.open([handoffs.tools, ...this.tools(tab, agent, key, () => created)])
+    const { pluginKey: key, rewind, handoff } = row, agent = this.agent(tab.id)
+    let created: Live | undefined
+    const early: (() => void)[] = []
+    const onceReady = (run: (live: Live) => void) => (created ? run(created) : void early.push(() => run(created!)))
+    const current = () => !!created && this.sessions.get(tab.id) === created
+    const handoffs = this.hooks.delegations.open({ project: tab.project, settings: () => this.store.findTab(tab.id) ?? tab, emit: (e) => onceReady(() => current() && this.coalescer.push(tab.id, e)) })
+    const tools = this.hooks.tools.open([handoffs.tools, ...this.tools(tab, agent, key, () => created!)])
+    const followEvent = this.follow(tab, key, () => created!)
     let handing = !row.nativeSessionId ? handoff : undefined, wasReplaying = !!row.replayReason, advertisedId = publicSessionId(row), advertisedAgent = row.agent
-    const session = agent.open(tab.project, this.follow(tab, key, () => created), {
+    const session = agent.open(tab.project, (event) => onceReady(() => followEvent(event)), {
       threadId, resume: row.replayReason ? undefined : row.nativeSessionId, settings: tab, tools: tools.server,
-      ...(rewind ? { resumeAt: rewind.at, onResumedAt: () => current() && this.store.updateThread(tab.id, { rewind: undefined }) } : {}),
-      onSessionId: (id) => {
-        if (created.closing) return
+      ...(rewind ? { resumeAt: rewind.at, onResumedAt: () => onceReady(() => current() && this.store.updateThread(tab.id, { rewind: undefined })) } : {}),
+      onSessionId: (id) => onceReady((live) => {
+        if (live.closing) return
         const changed = id !== advertisedId || agent.id !== advertisedAgent
         advertisedId = id; advertisedAgent = agent.id
         const nextHandoff = handing ? { ...handing, toModel: tab.model } : undefined; handing = undefined
         this.store.bindNativeSession(threadId, agent.id, id, tab.project, nextHandoff ? { handoff: nextHandoff } : undefined, changed)
         if (wasReplaying) { wasReplaying = false; this.hooks.stale(tab.project, "threads") }
-      },
-      onSessionLost: () => {
-        if (created.closing) return
+      }),
+      onSessionLost: () => onceReady((live) => {
+        if (live.closing) return
         const cur = ls.getThreadById(threadId), hadSession = !!cur?.nativeSessionId || !!advertisedId
         advertisedId = undefined
         ls.updateThreadById(threadId, { nativeSessionId: null, rewind: null, ...(cur?.handoff ? { handoff: handOffAgain(cur.handoff) } : {}) })
         if (current() && hadSession) this.hooks.broadcast({ type: "thread.session", tabId: tab.id })
-      },
-      onRenamed: (title) => { if (current()) { this.store.patchTab(tab.id, { title }); this.hooks.broadcast({ type: "tab.title", tabId: tab.id, title }) } },
-      onModeChanged: (permissionMode) => { if (current()) { this.store.patchTab(tab.id, { permissionMode }); this.hooks.broadcast({ type: "tab.mode", tabId: tab.id, permissionMode }) } },
-      ...(movable(agent, key) ? { onMoved: (dir: string) => void (current() && this.askMove(tab.id, created, dir)) } : {}),
-      onUnsent: (messages) => {
+      }),
+      onRenamed: (title) => onceReady(() => { if (current()) { this.store.patchTab(tab.id, { title }); this.hooks.broadcast({ type: "tab.title", tabId: tab.id, title }) } }),
+      onModeChanged: (permissionMode) => onceReady(() => { if (current()) { this.store.patchTab(tab.id, { permissionMode }); this.hooks.broadcast({ type: "tab.mode", tabId: tab.id, permissionMode }) } }),
+      ...(movable(agent, key) ? { onMoved: (dir: string) => onceReady((live) => void (current() && this.askMove(tab.id, live, dir))) } : {}),
+      onUnsent: (messages) => onceReady((live) => {
         const restored = messages.map((m) => ({ ...m, text: stripPromptWrappers(m.text) }))
         const shows = current() ? tab.id : key ? this.store.findTabShowingKey(tab.project, key)?.id : undefined
-        if (!shows) return void (key && this.store.putFirstKeyedQueue(tab.project, key, restored, created.closing ? true : undefined))
+        if (!shows) return void (key && this.store.putFirstKeyedQueue(tab.project, key, restored, live.closing ? true : undefined))
         this.store.setQueue(shows, [...restored, ...this.store.queue(shows).messages])
-        if (created.closing) this.store.setQueueHeld(shows, true)
-      },
+        if (live.closing) this.store.setQueueHeld(shows, true)
+      }),
     })
-    const created: Live = { agent: agent.id, session, handoffs, tools }
+    created = { agent: agent.id, session, handoffs, tools }
     this.sessions.set(tab.id, created)
+    for (const run of early.splice(0)) run()
     return created
   }
 
@@ -295,7 +310,7 @@ export class Sessions {
         if (key) this.hooks.turnEnded(tab.id, key, ended.outcome)
         if (this.store.frontTab()?.project === tab.project) { this.store.clearSpaceStale(tab.project); this.hooks.stale(tab.project, "space") } else this.store.markSpaceStale(tab.project)
       }
-      if (!current()) { if (ended) for (const [id, p] of this.parked) if (p.live === live()) { this.parked.delete(id); end(p.live) }; return }
+      if (!current()) { if (ended) for (const [id, p] of this.parked) if (p.live === live()) { this.parked.delete(id); end(p.live); this.releaseProjectIfUnused(p.project) }; return }
       if (event.kind === "context") this.store.updateThread(tab.id, { context: event.reading ?? undefined })
       if (event.kind === "item") {
         const { item } = event

@@ -77,6 +77,7 @@ export class UpdateMapper {
   private thinking?: { readonly id: string; text: string; label: string; settled: boolean }
   private replyEnded = false; private lastTokens?: number
   private tools = new Map<string, ToolCall>()
+  private readonly openTools = new Set<string>()
   private compactions = new Map<string, { status: CompactionState; readonly preTokens?: number }>()
   constructor(private readonly dir: string, private readonly reader: ToolReader, private readonly presenter: CometToolPresenter = NULL_PRESENTER) {}
 
@@ -90,6 +91,8 @@ export class UpdateMapper {
         const prior = this.tools.has(update.toolCallId) ? [] : this.finish(at), { sessionUpdate: _, ...patch } = update
         const call: ToolCall = { ...this.tools.get(patch.toolCallId), ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== null && v !== undefined)), toolCallId: patch.toolCallId }
         this.tools.set(call.toolCallId, call)
+        if (call.status === "completed" || call.status === "failed") this.openTools.delete(call.toolCallId)
+        else this.openTools.add(call.toolCallId)
         return [...prior, item(toolItem(this.dir, call, this.reader, undefined, this.presenter))]
       }
       case "compaction_update": {
@@ -112,8 +115,22 @@ export class UpdateMapper {
   dropText(matches: (text: string) => boolean): ThreadEvent[] { if (!this.text || !matches(this.text.text)) return []; const id = this.text.id; this.text = undefined; return [{ kind: "items.remove", ids: [id] }] }
   // A live agent may finish calls it started, so `pendingOnly` ends only the unstarted ones.
   endTools(end: "failed" | "stopped", pendingOnly = false): ThreadEvent[] {
-    return [...this.tools.values()].filter((c) => (pendingOnly ? (c.status ?? "pending") === "pending" : c.status !== "completed" && c.status !== "failed"))
-      .map((known) => { const call: ToolCall = { ...known, status: "failed" }; this.tools.set(call.toolCallId, call); return item(toolItem(this.dir, call, this.reader, unfinishedResult(end), this.presenter)) })
+    const out: ThreadEvent[] = []
+    for (const id of [...this.openTools]) {
+      const known = this.tools.get(id)
+      if (!known || (pendingOnly && (known.status ?? "pending") !== "pending")) continue
+      const call: ToolCall = { ...known, status: "failed" }
+      this.tools.set(id, call)
+      this.openTools.delete(id)
+      out.push(item(toolItem(this.dir, call, this.reader, unfinishedResult(end), this.presenter)))
+    }
+    return out
+  }
+  clearClosed() {
+    for (const [id, call] of this.tools) {
+      if (call.status === "completed" || call.status === "failed") { this.tools.delete(id); this.openTools.delete(id) }
+    }
+    for (const [id, c] of this.compactions) if (c.status !== "running") this.compactions.delete(id)
   }
   endCompactions(end: "failed" | "stopped"): ThreadEvent[] {
     return [...this.compactions.entries()].flatMap(([id, e]) => e.status !== "running" ? [] : ((e.status = end), [item({ type: "compaction", id: `compaction:${id}`, status: end, ...(e.preTokens !== undefined ? { preTokens: e.preTokens } : {}) })]))

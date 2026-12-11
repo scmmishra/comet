@@ -1,5 +1,5 @@
 import { beforeEach, expect, test } from "bun:test"
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, until, useTempHome } from "../test-support"
 import { pluginsOn, setPluginOn, whereOn } from "./config"
@@ -136,6 +136,13 @@ test("refuses a source, a folder or a name it cannot use, before it runs Bun", a
   writeFileSync(join(badly, "index.tsx"), "export default 1")
   expect(() => linkPlugin(badly)).toThrow("Bad Name is not a plugin name")
   expect(existsSync(join(home(), "plugins", "Bad Name"))).toBe(false)
+
+  mkdirSync(join(home(), "plugins"), { recursive: true })
+  const target = tempFolder("outside-target")
+  const outsideLink = join(home(), "outside-link")
+  symlinkSync(target, outsideLink)
+  await expect(removePlugin("../outside-link")).rejects.toThrow("is not a plugin name")
+  expect(lstatSync(outsideLink).isSymbolicLink()).toBe(true)
 })
 
 test("links a folder with no manifest under its own name, and keeps its settings unless removed with purge", async () => {

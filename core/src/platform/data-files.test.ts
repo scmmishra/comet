@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, expect, test } from "bun:test"
-import { existsSync, readdirSync, readFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { instanceHome, instanceName, projectDataPath, writeJsonFile, writeJsonFileAsync } from "./data-files"
+import { instanceHome, instanceName, projectDataPath, readNewJsonlLinesAsync, writeJsonFile, writeJsonFileAsync, type JsonlCursor } from "./data-files"
 import { tempFolder, useTempHome } from "../test-support"
 
 useTempHome()
@@ -39,4 +39,38 @@ test("writes JSON asynchronously and handles concurrent writes without temp file
   const written = JSON.parse(readFileSync(target, "utf8")) as { step: number }
   expect(typeof written.step).toBe("number")
   expect(readdirSync(folder)).toEqual(["window.json"])
+})
+
+test("readNewJsonlLinesAsync reads multi-chunk >256 KiB lines linearly, preserves UTF-8 boundaries, resets on truncation, and tolerates unreadable files", async () => {
+  const dir = tempFolder("jsonl-async")
+  const path = join(dir, "transcript.jsonl")
+  const cursor: JsonlCursor = { offset: 0 }
+  let resets = 0
+
+  expect(await readNewJsonlLinesAsync(path, cursor)).toEqual([])
+
+  const pad = 65_534
+  const hugeLine = `${"a".repeat(pad)}🚀${"b".repeat(140_000)}`
+  const secondLine = "short-line"
+  writeFileSync(path, `${hugeLine}\n${secondLine}\n{"partial":`)
+
+  const first = await readNewJsonlLinesAsync(path, cursor, { onReset: () => void resets++ })
+  expect(resets).toBe(0)
+  expect(first).toEqual([hugeLine, secondLine])
+  expect(cursor.offset).toBe(Buffer.byteLength(`${hugeLine}\n${secondLine}\n`, "utf8"))
+
+  writeFileSync(path, "after-truncate\n")
+  expect(await readNewJsonlLinesAsync(path, cursor, { onReset: () => void resets++ })).toEqual(["after-truncate"])
+  expect(resets).toBe(1)
+
+  chmodSync(path, 0o000)
+  try {
+    expect(await readNewJsonlLinesAsync(path, cursor)).toEqual([])
+  } finally {
+    chmodSync(path, 0o644)
+  }
+
+  const folder = join(dir, "subdir")
+  mkdirSync(folder)
+  expect(await readNewJsonlLinesAsync(folder, cursor)).toEqual([])
 })

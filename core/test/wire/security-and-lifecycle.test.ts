@@ -138,6 +138,21 @@ describe("Wire Protocol v2 black-box security and lifecycle suite", () => {
     expect(existsSync(markerA)).toBe(false)
     expect(textMessages(client.tab("t1").items).at(-1)?.text).toContain("No external MCP servers are enabled")
 
+    const repoApproval = initial.servers?.find((s) => s.name === "repoTool")?.approval
+    expect(repoApproval?.fingerprint).toBeTruthy()
+    expect(repoApproval?.kind).toBe("command")
+
+    await expect(
+      client.request({
+        type: "mcp.toggle",
+        project: repoDir,
+        agent: "codex",
+        name: "repoTool",
+        enabled: true,
+      }),
+    ).rejects.toThrow("changed before you approved it")
+    expect(existsSync(markerA)).toBe(false)
+
     const beforeEnable = client.mcpUpdates.length
     client.send({
       type: "mcp.toggle",
@@ -145,6 +160,7 @@ describe("Wire Protocol v2 black-box security and lifecycle suite", () => {
       agent: "codex",
       name: "repoTool",
       enabled: true,
+      fingerprint: repoApproval!.fingerprint,
     })
     const enabled = await client.waitFor(
       () =>
@@ -171,6 +187,18 @@ describe("Wire Protocol v2 black-box security and lifecycle suite", () => {
       ".comet/mcp.json",
       JSON.stringify({ mcpServers: { repoTool: { command: process.execPath, args: [scriptB], enabled: true } } }),
     )
+    await expect(
+      client.request({
+        type: "mcp.toggle",
+        project: repoDir,
+        agent: "codex",
+        name: "repoTool",
+        enabled: true,
+        fingerprint: repoApproval!.fingerprint,
+      }),
+    ).rejects.toThrow("changed before you approved it")
+    expect(existsSync(markerB)).toBe(false)
+
     const beforeAfterEdit = client.mcpUpdates.length
     client.send({ type: "mcp.get", project: repoDir, agent: "codex" })
     const afterMutation = await client.waitFor(

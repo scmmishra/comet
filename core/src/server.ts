@@ -56,6 +56,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
   const desktop = openDesktop({
     broadcast, terminals, agents, loopStore, delegations, tools, mcpGateway,
     tabClosed: (tabId) => { clients.forget(tabId); ui?.dropTab(tabId) },
+    projectClosed: (dir) => mcpGateway.releaseProject(dir),
     worktreeGoing: (root) => commands.stopInside(root),
     turnEnded: (tabId, threadKey, outcome) => ui?.plugins.turnEnded(tabId, threadKey, outcome),
     tabsChanged: () => ui?.layouts.sendVisible(),
@@ -91,7 +92,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     "settings.update": (m) => { settings = updateSettings(settings, m.change); saveSettings(settings); return broadcast({ type: "settings", settings }) },
     "project.get": (m, reply, signal) => read(m.project, m.part, reply, signal),
     "mcp.get": (m, reply) => mcpGateway.read(m.project, (servers) => reply({ type: "mcp", project: m.project, agent: m.agent, servers })),
-    "mcp.toggle": (m, reply) => mcpGateway.toggle(m.project, m.name, m.enabled, (servers) => reply({ type: "mcp", project: m.project, agent: m.agent, servers })),
+    "mcp.toggle": (m, reply) => mcpGateway.toggle(m.project, m.name, m.enabled, (servers) => reply({ type: "mcp", project: m.project, agent: m.agent, servers }), m.fingerprint),
     "file.open": (m) => { const file = openableFile(m.project, m.path); if (!file) throw new Error(`Comet can only open a file that exists: ${m.path}`); return openInEditor(file, m.line) },
     "file.find": async (m, reply, signal) => reply({ type: "file.found", project: m.project, path: m.path, file: await findNamedFile(m.project, m.path, signal) }),
     "file.read": async (m, reply) => reply({ type: "file", project: m.project, path: m.path, file: await readForView(m.project, m.path) }),

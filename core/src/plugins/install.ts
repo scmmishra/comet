@@ -4,7 +4,7 @@ import { access, lstat, mkdir, readFile, realpath, rm, symlink, unlink, writeFil
 import { basename, join, relative, resolve } from "node:path"
 import { cometHome, readJsonFile, writeJsonFileAsync } from "../platform/data-files"
 import { execOutput } from "../platform/environment"
-import { forgetPlugin } from "./config"
+import { forgetPlugin, requirePluginName } from "./config"
 import { checkPlugin, readManifest, type Manifest } from "./manifest"
 import { forgetPluginSettings } from "./settings"
 
@@ -57,7 +57,7 @@ export function findPlugin(named: string): PluginInfo {
   throw new Error(`No plugin named ${named} is installed. ${known.length ? `There are: ${known.join(", ")}.` : "There are none."}`)
 }
 function checkFree(name: string) {
-  if (!PLUGIN_NAME.test(name)) throw new Error(`${name} is not a plugin name. A name is lowercase letters, digits, - and _.`)
+  requirePluginName(name)
   if (lstatSync(pluginPath(name), { throwIfNoEntry: false })) throw new Error(`A plugin named ${name} is already in ${pluginsFolder()}.`)
 }
 async function withRollback<T>(change: () => Promise<T>): Promise<T> {
@@ -102,6 +102,7 @@ export function linkPlugin(folder: string): PluginInfo {
 }
 
 export async function removePlugin(name: string, { purge = false } = {}) {
+  requirePluginName(name)
   const link = pluginPath(name), stat = await lstat(link).catch(() => undefined)
   if (!stat) throw new Error(`No plugin named ${name} is in ${pluginsFolder()}.`)
   if (!stat.isSymbolicLink()) throw new Error(`Comet did not install ${name}, so it leaves ${link} alone. Delete the folder yourself to remove it.`)
