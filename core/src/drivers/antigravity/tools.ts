@@ -1,9 +1,10 @@
-import type { StepKind, ThreadEvent, ThreadItem } from "@comet/protocol"
-import { cometToolPolicy, NULL_PRESENTER, presentCometTool, type CometToolPresenter } from "../../engine/driver"
+import type { PermissionMode, StepKind, ThreadEvent, ThreadItem } from "@comet/protocol"
+import { cometToolPolicy, NULL_PRESENTER, presentCometTool, type CometToolPresenter, type ToolPolicyScope } from "../../engine/driver"
 import { commandLabel, cutOutput, cutSummary, editStep, PLAN_UPDATED, relativeTo, thought, thoughtLine, thoughtLineSettled, tool, unfinishedResult } from "../../engine/steps"
 import { clampPercent } from "../../engine/usage"
+import { parseJson } from "../../platform/data-files"
 import { isRecord, stringField } from "../../platform/text"
-import { childCallTitle } from "./children"
+import { argument, childCallTitle } from "./children"
 import type { SessionUpdate, ToolCall, ToolKind } from "./protocol"
 
 const SIMPLE_KINDS: Partial<Record<ToolKind, readonly [string, StepKind, string, boolean]>> = {
@@ -38,12 +39,26 @@ export const antigravityTools: ToolReader = {
   },
   title: childCallTitle,
 }
-export const isCometServerCall = (call: ToolCall, serverName: string) =>
-  call.kind !== "execute" && antigravityTools.command(call) === undefined && (call.title?.trim() ?? "").startsWith(`Run mcp_${serverName}_`)
-export const cometToolName = (call: ToolCall, serverName: string) =>
-  isCometServerCall(call, serverName) ? mcpToolPattern(serverName).exec(call.title?.trim() ?? "")?.[1] : undefined
-export const isCometTool = (call: ToolCall, serverName: string, autoApproved: Iterable<string>) =>
-  cometToolPolicy({ autoApprovedTools: [...autoApproved] }, cometToolName(call, serverName)) === "auto-approve"
+export interface CometCall { readonly tool?: string; readonly input: unknown }
+// agy 1.5.26 and newer call a client's MCP tools through call_mcp_tool, whose rawInput names the server and the tool.
+// Older agy, and a server agy loads eagerly, title the call "Run mcp_<server>_<tool>".
+export function cometCall(call: ToolCall, serverName: string): CometCall | undefined {
+  const server = argument(call.rawInput, "ServerName")
+  if (server !== undefined) {
+    if (server !== serverName) return undefined
+    const tool = argument(call.rawInput, "ToolName"), input = isRecord(call.rawInput) ? call.rawInput.Arguments : undefined
+    return { ...(tool && /^\w+$/.test(tool) ? { tool } : {}), input: typeof input === "string" ? (parseJson(input) ?? input) : input }
+  }
+  const title = call.title?.trim() ?? ""
+  if (call.kind === "execute" || antigravityTools.command(call) !== undefined || !title.startsWith(`Run mcp_${serverName}_`)) return undefined
+  const tool = mcpToolPattern(serverName).exec(title)?.[1]
+  return { ...(tool ? { tool } : {}), input: call.rawInput }
+}
+// agy asks before every MCP call, even one its Auto review has cleared. So in Auto, Comet lets all of its own tools through.
+export const allowsCometTool = (call: ToolCall, tools: ToolPolicyScope, mode: PermissionMode) => {
+  const own = cometCall(call, tools.name)
+  return own !== undefined && (mode === "auto" || cometToolPolicy(tools, own.tool) === "auto-approve")
+}
 
 export function toolItem(dir: string, call: ToolCall, reader: ToolReader, unfinished?: Extract<ThreadItem, { type: "tool" }>["result"], presenter: CometToolPresenter = NULL_PRESENTER): ThreadItem {
   const command = reader.command(call), kind: ToolKind = call.kind ?? (command ? "execute" : "other")
@@ -52,11 +67,9 @@ export function toolItem(dir: string, call: ToolCall, reader: ToolReader, unfini
   const failed = call.status === "failed" || (call.status === "completed" && kind === "execute" && (reader.exitCode?.(call) ?? 0) !== 0)
   const result = unfinished ?? (call.status === "completed" || call.status === "failed" ? { output: cutOutput(reader.output(call) ?? ""), isError: failed } : undefined)
   const step = (name: string, stepKind: StepKind, summary: string, label: string) => tool({ type: "tool", id: call.toolCallId, name, summary, ...(result ? { result } : {}) }, stepKind, label)
-  if (kind !== "execute" && !command) {
-    const cometTool = mcpToolPattern(presenter.serverName).exec(call.title?.trim() ?? "")?.[1]
-    const presented = cometTool ? presentCometTool(presenter, call.toolCallId, cometTool, call.rawInput, !!result, result) : undefined
-    if (presented) return presented
-  }
+  const own = cometCall(call, presenter.serverName)
+  const presented = own?.tool ? presentCometTool(presenter, call.toolCallId, own.tool, own.input, !!result, result) : undefined
+  if (presented) return presented
   if (reader.updatesPlan?.(call)) return step(shortTitle, "other", shortTitle, PLAN_UPDATED)
   if (kind === "execute") return step("Bash", "command", command ?? shortTitle, commandLabel(command ?? shortTitle, result))
   if (kind === "edit" || kind === "delete" || kind === "move") {

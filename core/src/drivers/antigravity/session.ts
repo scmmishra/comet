@@ -16,14 +16,14 @@ import { CANCELLED, permissionItem, permissionResponse, questionItem, questionRe
 import { watchCompaction, watchPrompt, watchReply, type CompactionCheck, type PromptCheck, type PromptFailure } from "./prompt-outcome"
 import { AcpConnection, AUTH_REQUIRED, StartTimeout, type AvailableCommand, type ConfigOption, type ConnectOptions, type ContentBlock, type ElicitationRequest, type ElicitationResponse, type InitializeResult, type McpServer, type PermissionRequest, type PermissionResponse, type SessionNotification, type SessionParams, type StopReason } from "./protocol"
 import { launchAntigravity, SIGN_IN_PROBLEM, signInLink } from "./runtime"
-import { antigravityTools, isCometTool, UpdateMapper, type ToolReader } from "./tools"
+import { allowsCometTool, antigravityTools, UpdateMapper, type ToolReader } from "./tools"
 
 export interface AntigravityHooks {
   launch(dir: string): Process; readonly connect: ConnectOptions; loaded?(process: Process): Promise<void>
   modeId(mode: PermissionMode): string; resolveMode?(mode: PermissionMode): ResolvedMode; readonly tools: ToolReader
   instructionsMeta?(agent: InitializeResult, instructions: string): Readonly<Record<string, unknown>> | undefined
   isQuestion?(request: PermissionRequest): boolean; readForm?(request: ElicitationRequest): FormQuestions | undefined
-  isCometTool?(request: PermissionRequest, tools?: McpEndpoint): boolean; sessionGone?(error: RpcError, sessionId: string): boolean
+  allowsCometTool?(request: PermissionRequest, mode: PermissionMode, tools?: McpEndpoint): boolean; sessionGone?(error: RpcError, sessionId: string): boolean
   needsSignIn?(line: string): boolean; watchPrompt?(sessionId: string, turn?: PromptCheck): PromptCheck | undefined
   watchCompaction?(sessionId: string): CompactionCheck | undefined; readonly silence?: SilenceWatch; readonly background?: BackgroundWork
   signedOut(): string; learn(options: readonly ConfigOption[], opened: boolean): void; learnModes?(modes: readonly string[]): void
@@ -52,7 +52,7 @@ export const antigravityHooks = (host: DriverHost, models: ModelCache, commands?
   tools: antigravityTools, readForm, watchPrompt, watchCompaction, readChildren: readChildrenAsync, readChildTranscript: readChildTranscriptAsync,
   instructionsMeta: (agent, append) => ((agent.agentCapabilities?._meta?.antigravity as { systemPrompt?: { append?: unknown } } | undefined)?.systemPrompt?.append === true ? { antigravity: { systemPrompt: { append } } } : undefined),
   isQuestion: (r) => r.toolCall.toolCallId.startsWith("interaction_"),
-  isCometTool: (r, tools) => !!tools && isCometTool(r.toolCall, tools.name, tools.autoApprovedTools),
+  allowsCometTool: (r, mode, tools) => !!tools && allowsCometTool(r.toolCall, tools, mode),
   sessionGone: (e, id) => e.code === -32002 && e.reason === `Session not found: ${id}`,
   needsSignIn: (line) => signInLink(line) !== undefined,
   silence: { limitMs: 15 * 60_000, watchReply }, background: antigravityBackground,
@@ -304,7 +304,7 @@ export class AntigravitySession implements DriverSession {
   }
 
   private ask = (request: PermissionRequest): Promise<PermissionResponse> => {
-    const own = this.hooks.isCometTool?.(request, this.options.tools) ? permissionResponse(request, "allow") : undefined
+    const own = this.hooks.allowsCometTool?.(request, this.settings.permissionMode, this.options.tools) ? permissionResponse(request, "allow") : undefined
     if (own && own !== CANCELLED) return Promise.resolve(own)
     if (this.hooks.isQuestion?.(request)) return this.hold({ item: questionItem(request), reply: (a) => questionResponse(request, a), cancelled: CANCELLED })
     const tools = this.options.tools

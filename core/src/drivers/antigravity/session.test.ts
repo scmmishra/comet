@@ -40,7 +40,7 @@ function start(options: Partial<DriverSessionConfig> = {}, handlers: Parameters<
     modeId: (mode) => (mode === "bypassPermissions" ? "never-ask" : "default"),
     tools: acpToolReader,
     isQuestion: (request) => request.toolCall.toolCallId.startsWith("question_"),
-    isCometTool: (request) => request.toolCall.title === "Run comet",
+    allowsCometTool: (request, mode) => request.toolCall.title === "Run comet" || (mode === "auto" && request.toolCall.title === "Run comet in Auto"),
     needsSignIn: (line) => line.startsWith("SIGN IN "),
     signedOut: () => {
       signedOut++
@@ -385,6 +385,24 @@ test("allows a call of Comet's own tools once without asking, unless the request
   await until(() => !!run.last("permission"))
   expect(run.last("permission")).toMatchObject({ requestId: "t2" })
   run.session.answerPermission("t2", "decline")
+  expect(await asked).toEqual({ outcome: { outcome: "selected", optionId: "no" } })
+})
+
+test("lets the tab's mode decide which of Comet's own tools run without asking", async () => {
+  const options = [{ optionId: "once", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Deny", kind: "reject_once" }]
+  const toolCall = { toolCallId: "t1", title: "Run comet in Auto", kind: "other" }
+  const auto = start({ settings: { ...SETTINGS, permissionMode: "auto" } })
+  auto.session.send("Search the web")
+  await until(() => auto.agent().sent("session/prompt").length === 1)
+  expect(await auto.agent().request("session/request_permission", { sessionId: "s1", toolCall, options })).toEqual({ outcome: { outcome: "selected", optionId: "once" } })
+  expect(auto.last("permission")).toBeUndefined()
+
+  const asking = start({ settings: { ...SETTINGS, permissionMode: "default" } })
+  asking.session.send("Search the web")
+  await until(() => asking.agent().sent("session/prompt").length === 1)
+  const asked = asking.agent().request("session/request_permission", { sessionId: "s1", toolCall, options })
+  await until(() => !!asking.last("permission"))
+  asking.session.answerPermission("t1", "decline")
   expect(await asked).toEqual({ outcome: { outcome: "selected", optionId: "no" } })
 })
 

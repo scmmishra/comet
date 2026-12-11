@@ -34,7 +34,7 @@ function childCall(call: ToolCall): { readonly tool: "subagent" } | { readonly t
   return { tool: kind, ...(action ? { action } : {}) }
 }
 export const startsChildren = (call: ToolCall) => { const c = childCall(call); return c?.tool === "subagent" || c?.action?.toLowerCase() === "add" }
-const argument = (raw: unknown, key: string) => { const v = stringField(raw, key); if (!v?.startsWith('"')) return v; const p = parseJson(v); return p === undefined ? v : trimString(p) }
+export const argument = (raw: unknown, key: string) => { const v = stringField(raw, key); if (!v?.startsWith('"')) return v; const p = parseJson(v); return p === undefined ? v : trimString(p) }
 
 const SWARM_ACTIONS: Record<string, (i: Record<string, unknown>, n: string) => string> = {
   add: (i, n) => { const k = Math.max(Array.isArray(i.tasks) ? i.tasks.length : 0, typeof i.n === "number" && Number.isFinite(i.n) ? Math.trunc(i.n) : 0); return k > 1 ? (n ? `Add ${k} swarm workers (@${n}-1..${k})` : `Add ${k} swarm workers`) : n ? `Add swarm worker @${n}` : "Add swarm worker" },

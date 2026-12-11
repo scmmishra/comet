@@ -65,14 +65,19 @@ test("asks the questions of agy's forms", () => {
   expect(hooks.readForm?.(form)?.questions).toEqual([{ header: "Question 1", question: "Which?", options: [{ label: "A" }, { label: "B" }], multiSelect: false }])
 })
 
-test("knows a permission request for one of Comet's own tools by the server its title names", () => {
+test("allows a permission request for Comet's own tools by the server it names, and in Auto for every one of them", () => {
   const request = (toolCall: Omit<ToolCall, "toolCallId">): PermissionRequest => ({ sessionId: "s1", toolCall: { toolCallId: "call_1", ...toolCall }, options: [] })
-  expect(hooks.isCometTool?.(request({ title: "Run mcp_comet_delegate", kind: "other", rawInput: { toolSummary: "Delegate", agent: "codex" } }), TOOLS)).toBe(true)
-  expect(hooks.isCometTool?.(request({ title: "Run mcp_comet_list_agents?", kind: "other" }), TOOLS)).toBe(true)
-  expect(hooks.isCometTool?.(request({ title: "Run mcp_github_create_issue", kind: "other" }), TOOLS)).toBe(false)
-  expect(hooks.isCometTool?.(request({ title: "Running delegate", kind: "other" }), TOOLS)).toBe(false)
-  expect(hooks.isCometTool?.(request({ title: "Run mcp_comet_delegate", kind: "execute" }), TOOLS)).toBe(false)
-  expect(hooks.isCometTool?.(request({ title: "Run mcp_comet_delegate", rawInput: { CommandLine: "Run mcp_comet_delegate" } }), TOOLS)).toBe(false)
+  const allows = (toolCall: Omit<ToolCall, "toolCallId">, mode: PermissionMode = "default") => hooks.allowsCometTool?.(request(toolCall), mode, TOOLS)
+  expect(allows({ title: "Run mcp_comet_delegate", kind: "other", rawInput: { toolSummary: "Delegate", agent: "codex" } })).toBe(true)
+  expect(allows({ title: "Run mcp_comet_list_agents?", kind: "other" })).toBe(true)
+  expect(allows({ title: "MCP Tool list_agents", kind: "execute", rawInput: { ServerName: "comet", ToolName: "list_agents", Arguments: {} } })).toBe(true)
+  expect(allows({ title: "MCP Tool mcp_call", kind: "execute", rawInput: { ServerName: "comet", ToolName: "mcp_call", Arguments: {} } })).toBe(false)
+  expect(allows({ title: "MCP Tool mcp_call", kind: "execute", rawInput: { ServerName: "comet", ToolName: "mcp_call", Arguments: {} } }, "auto")).toBe(true)
+  expect(allows({ title: "Run mcp_github_create_issue", kind: "other" }, "auto")).toBe(false)
+  expect(allows({ title: "Running delegate", kind: "other" }, "auto")).toBe(false)
+  expect(allows({ title: "Run mcp_comet_delegate", kind: "execute" }, "auto")).toBe(false)
+  expect(allows({ title: "Run mcp_comet_delegate", rawInput: { CommandLine: "Run mcp_comet_delegate" } }, "auto")).toBe(false)
+  expect(hooks.allowsCometTool?.(request({ title: "Run mcp_comet_delegate", kind: "other" }), "auto", undefined)).toBe(false)
 })
 
 test("holds a turn for a command or a scheduled wake that runs past the prompt, but not for a daemon", () => {
