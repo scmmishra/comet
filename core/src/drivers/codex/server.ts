@@ -33,8 +33,21 @@ export class AppServer {
 
   request<T>(method: string, params?: unknown): Promise<T> {
     return this.using(async () => {
-      const { rpc } = await this.connect(), asked = rpc.request<T>(method, params)
-      return DEADLINE_METHODS.has(method) ? deadline(rpc, asked, REQUEST_TIMEOUT_MS, `Codex did not answer ${method} in ${REQUEST_TIMEOUT_MS / 60_000} minutes, so Comet stopped it. The next request starts it again.`) : asked
+      const { rpc } = await this.connect()
+      if (!DEADLINE_METHODS.has(method)) return rpc.request<T>(method, params)
+      const abort = new AbortController()
+      const asked = rpc.request<T>(method, params, { signal: abort.signal })
+      return withTimeout(asked, REQUEST_TIMEOUT_MS, () => {
+        // Close the app-server only if nothing else uses it; otherwise fail only this request so other tabs keep running.
+        if (this.owners.size === 0 && this.busy === 1) {
+          const err = new Error(`Codex did not answer ${method} in ${REQUEST_TIMEOUT_MS / 60_000} minutes, so Comet stopped it. The next request starts it again.`)
+          rpc.close(err)
+          return err
+        }
+        const err = new Error(`Codex did not answer ${method} in ${REQUEST_TIMEOUT_MS / 60_000} minutes.`)
+        abort.abort(err)
+        return err
+      })
     })
   }
   async paginate<T>(method: string, params: Record<string, unknown> = {}, visit?: (page: { data: readonly T[]; nextCursor?: string | null }) => boolean | void): Promise<T[]> {

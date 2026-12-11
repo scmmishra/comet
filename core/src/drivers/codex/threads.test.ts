@@ -152,3 +152,29 @@ test("a rewind waits until Codex has closed a thread a session just let go of", 
   codex.notify("thread/closed", { threadId: THREAD })
   await resumed
 })
+
+test("unsubscribes a forked or rewound thread even when naming or reverting fails, and skips unsubscribe when resume fails or rewinding the first turn", async () => {
+  const forkFail = setup()
+  forkFail.codex.answer("thread/fork", { thread: { id: "copy-fail" } })
+  forkFail.codex.answer("thread/name/set", () => {
+    throw new Error("rename failed")
+  })
+  await expect(forkFail.threads.fork!(DIR, THREAD, { title: "Fork" })).rejects.toThrow("rename failed")
+  expect(forkFail.codex.sent("thread/unsubscribe")).toEqual([{ threadId: "copy-fail" }])
+
+  const rewindFail = setup()
+  rewindFail.codex.answer("thread/resume", { thread: { id: THREAD } })
+  rewindFail.codex.answer("thread/revert", () => {
+    throw new Error("revert failed")
+  })
+  await expect(rewindFail.threads.rewind!(DIR, THREAD, "u4")).rejects.toThrow("revert failed")
+  expect(rewindFail.codex.sent("thread/unsubscribe")).toEqual([{ threadId: THREAD }])
+
+  const resumeFail = setup()
+  resumeFail.codex.answer("thread/resume", () => {
+    throw new Error("resume failed")
+  })
+  await expect(resumeFail.threads.rewind!(DIR, THREAD, "u4")).rejects.toThrow("resume failed")
+  await expect(resumeFail.threads.rewind!(DIR, THREAD, "comet-1")).resolves.toEqual({ empty: true })
+  expect(resumeFail.codex.sent("thread/unsubscribe")).toEqual([])
+})

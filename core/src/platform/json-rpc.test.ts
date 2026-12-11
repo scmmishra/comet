@@ -164,3 +164,25 @@ test("fails every waiting request once the peer is gone, and says so once", asyn
   expect(await rpc.request("turn/start").catch((error: Error) => error.message)).toBe("The agent's process ended.")
   expect(closed).toEqual(["The agent's process ended."])
 })
+
+test("aborts a request by signal without closing the connection, and ignores a late response", async () => {
+  const { transport, written, say } = peer()
+  const closed: string[] = []
+  const rpc = new JsonRpc(transport, { ...noHandlers, closed: (error) => void closed.push(error.message) }, { versioned: false })
+
+  const pre = new AbortController()
+  pre.abort(new Error("already aborted"))
+  await expect(rpc.request("turn/start", {}, { signal: pre.signal })).rejects.toThrow("already aborted")
+  expect(written).toEqual([])
+
+  const abort = new AbortController()
+  const timedOut = rpc.request("turn/start", { threadId: "t1" }, { signal: abort.signal })
+  const kept = rpc.request("thread/read", { threadId: "t1" })
+  abort.abort(new Error("timed out"))
+  await expect(timedOut).rejects.toThrow("timed out")
+
+  say({ id: 1, result: { turn: { id: "late" } } })
+  say({ id: 2, result: { thread: { id: "t1" } } })
+  expect(await kept).toEqual({ thread: { id: "t1" } })
+  expect(closed).toEqual([])
+})

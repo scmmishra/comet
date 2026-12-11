@@ -29,18 +29,28 @@ interface Options { readonly versioned: boolean; readonly stray?: (line: string)
 
 export class JsonRpc {
   private nextId = 1
-  private readonly waiting = new Map<RequestId, { resolve(value: unknown): void; reject(error: Error): void }>()
+  private readonly waiting = new Map<RequestId, { resolve(value: unknown): void; reject(error: Error): void; cleanup?: () => void }>()
   private ended?: Error
 
   constructor(private readonly transport: Transport, private readonly handlers: Handlers, private readonly options: Options) {
     void this.read()
   }
 
-  request<T = unknown>(method: string, params?: unknown): Promise<T> {
+  request<T = unknown>(method: string, params?: unknown, options?: { readonly signal?: AbortSignal }): Promise<T> {
     if (this.ended) return Promise.reject(this.ended)
+    const signal = options?.signal
+    if (signal?.aborted) return Promise.reject(abortError(signal))
     const id = this.nextId++
     return new Promise<T>((resolve, reject) => {
-      this.waiting.set(id, { resolve: resolve as (value: unknown) => void, reject })
+      const entry: { resolve(value: unknown): void; reject(error: Error): void; cleanup?: () => void } = { resolve: resolve as (value: unknown) => void, reject }
+      if (signal) {
+        const onAbort = () => {
+          if (this.waiting.delete(id)) reject(abortError(signal))
+        }
+        entry.cleanup = () => signal.removeEventListener("abort", onAbort)
+        signal.addEventListener("abort", onAbort, { once: true })
+      }
+      this.waiting.set(id, entry)
       this.write({ id, method, ...(params === undefined ? {} : { params }) })
     })
   }
@@ -88,6 +98,7 @@ export class JsonRpc {
     const waiting = message.id === undefined ? undefined : this.waiting.get(message.id)
     if (!waiting) return
     this.waiting.delete(message.id!)
+    waiting.cleanup?.()
     if (message.error) waiting.reject(new RpcError(message.error.message ?? "The agent answered with an error.", message.error.code, errorDetail(message.error.data)))
     else waiting.resolve(message.result)
   }
@@ -95,8 +106,13 @@ export class JsonRpc {
   private end(error: Error) {
     if (this.ended) return
     this.ended = error
-    for (const { reject } of this.waiting.values()) reject(error)
+    for (const { reject, cleanup } of this.waiting.values()) {
+      cleanup?.()
+      reject(error)
+    }
     this.waiting.clear()
     this.handlers.closed(error)
   }
 }
+
+const abortError = (signal: AbortSignal) => (signal.reason instanceof Error ? signal.reason : new Error("The request was aborted."))

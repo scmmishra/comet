@@ -29,7 +29,7 @@ function createTurn(message: string, text: string, images: readonly ImageAttachm
   const turn = {
     message, text, images, compacts,
     // Codex records no message for a compaction, so a Stop does not drop one.
-    recorded: compacts, begun: false, refusesSteers: false, reportsMessages: false, attempt: 0, capacityRetries: 0,
+    recorded: compacts, sent: false, abandonedStart: false, begun: false, refusesSteers: false, reportsMessages: false, attempt: 0, capacityRetries: 0,
     id: undefined as string | undefined, model: undefined as string | undefined, answer: undefined as string | undefined,
     hookStop: undefined as string | undefined, failure: undefined as string | undefined, retryError: undefined as string | undefined,
     backoff: undefined as { readonly failed: CodexTurn; readonly timer: ReturnType<typeof setTimeout> } | undefined,
@@ -53,9 +53,9 @@ interface HookRun { readonly eventName: string; readonly status: string; readonl
 
 export class CodexSession implements DriverSession, ThreadOwner {
   private threadId?: string; private loading?: Promise<string>; private threadModel?: string; private release?: () => void
-  private models: readonly CodexModel[] = []; private loaded = false; private closed = false; private turn?: Turn; private settings: RunSettings; private announced?: string
+  private models: readonly CodexModel[] = []; private loaded = false; private closed = false; private turn?: Turn; private startingTurn?: Turn; private abandonedStarts = 0; private settings: RunSettings; private announced?: string
   private readonly emit: Emit; private readonly stop: Stop; private readonly requests: RequestBroker<unknown, WaitingRequest>
-  private readonly untaken: SteerBuffer; private readonly subagents: CodexSubagents
+  private readonly untaken: SteerBuffer; private readonly subagents: CodexSubagents; private readonly abandonedTurns = new Set<string>()
   private readonly children = new Map<string, Child>(); private readonly files = new Map<string, readonly string[]>()
   private readonly failedServers = new Set<string>(); private readonly commands = new Map<string, Command>(); private readonly background = new Map<string, BackgroundTask>()
 
@@ -80,7 +80,7 @@ export class CodexSession implements DriverSession, ThreadOwner {
   async interrupt() {
     const turn = this.turn
     if (!turn || !this.stop.begin()) return
-    if (turn.backoff) { const { failed, timer } = turn.backoff; clearTimeout(timer); turn.backoff = undefined; return this.complete(failed) }
+    if (turn.backoff) { const { failed, timer } = turn.backoff; clearTimeout(timer); turn.backoff = undefined; turn.sent = true; return this.complete(failed) }
     const turnId = await turn.started, threadId = this.threadId
     if (turnId === undefined || this.turn !== turn || !threadId) return
     await Promise.all([this.interruptTurn(threadId, turnId), ...this.stopAgents()])
@@ -92,6 +92,7 @@ export class CodexSession implements DriverSession, ThreadOwner {
   }
   forceStop(): boolean {
     if (!this.stop.pending) return false
+    if (this.turn) this.abandon(this.turn)
     this.dismissRequests(); this.subagents.stopRunning()
     const turnCommands = [...this.commands].filter(([, c]) => !c.processId || this.turn?.terminals.has(c.processId)).map(([id]) => id)
     if (turnCommands.length) this.settleCommands(turnCommands, "interrupted")
@@ -117,7 +118,7 @@ export class CodexSession implements DriverSession, ThreadOwner {
   }
   close() {
     this.untaken.returnToQueue(); this.dismissRequests(); this.stop.clear(); this.closed = true
-    if (!this.turn || this.turn.begun || this.turn.backoff) this.leave(this.turn)
+    if (!this.startingTurn && (!this.turn || this.turn.begun || this.turn.backoff)) this.leave(this.turn)
   }
 
   notify(method: string, params: ThreadParams) {
@@ -150,6 +151,7 @@ export class CodexSession implements DriverSession, ThreadOwner {
   }
   lost(error: Error) {
     this.loading = this.release = undefined; this.loaded = false; this.children.clear()
+    this.abandonedTurns.clear(); this.abandonedStarts = 0; this.startingTurn = undefined
     const hadSubagents = this.subagents.running
     this.subagents.stopRunning(); this.settleCommands([...this.commands.keys()], "failed")
     if (this.turn) return this.fail(error)
@@ -176,7 +178,19 @@ export class CodexSession implements DriverSession, ThreadOwner {
   private leaveBackground(ids: readonly string[]) { if (ids.filter((id) => this.background.delete(id)).length) this.emitBg() }
   private fail(error: unknown) { this.dismissRequests(); this.settleOpen("failed"); this.emitItem(errorItem(error)); this.untaken.returnToQueue(); this.endTurn() }
   private begin = (turn: Turn, input: readonly object[] | Promise<readonly object[]>, message?: string) => void this.startTurn(turn, input, message).catch((e) => { if (this.closed) this.leave(turn); else if (this.turn === turn) this.fail(e) })
-  private started(turnId: string) { const t = this.turn; if (!t) return; t.start(turnId); if (this.closed) return this.leave(t); if (t.model) this.announce(t.model) }
+  private rememberAbandoned(id: string) {
+    this.abandonedTurns.add(id)
+    if (this.abandonedTurns.size > 64) this.abandonedTurns.delete(this.abandonedTurns.values().next().value!)
+  }
+  private abandon(turn: Turn) {
+    if (turn.id) this.rememberAbandoned(turn.id)
+    else if (this.startingTurn === turn && !turn.abandonedStart) { turn.abandonedStart = true; this.abandonedStarts++ }
+  }
+  private started(turnId: string) {
+    const t = this.turn
+    if (!t || !t.sent || this.abandonedTurns.has(turnId) || (this.abandonedStarts > 0 && t.id !== turnId) || (t.begun && t.id !== turnId)) return
+    t.start(turnId); if (this.closed) return this.leave(t); if (t.model) this.announce(t.model)
+  }
   private leave(turn: Turn | undefined) {
     turn?.end(); if (turn) this.stopTurn(turn)
     if (this.loaded && this.threadId) void this.server.unsubscribe(this.threadId)
@@ -196,19 +210,31 @@ export class CodexSession implements DriverSession, ThreadOwner {
     const [config, models] = await Promise.all([this.readConfig(), this.catalog.get()])
     this.models = models
     if (this.closed) return this.leave(turn)
+    if (this.turn !== turn) return
     const threadId = await this.load(models, config)
     if (this.closed) return this.leave(turn)
+    if (this.turn !== turn) return
     const chosen = turnModel(models, this.settings, config)
     turn.model = chosen.model ?? this.threadModel
-    if (turn.compacts) return void (await this.server.request("thread/compact/start", { threadId }))
+    if (turn.compacts) { turn.sent = true; return void (await this.server.request("thread/compact/start", { threadId })) }
     const sent = await input
     if (this.closed) return this.leave(turn)
-    const { turn: started } = await this.server.request<{ turn: CodexTurn }>("turn/start", {
-      threadId, ...(message ? { clientUserMessageId: message } : {}), input: sent, summary: config?.model_reasoning_summary ?? "auto",
-      ...runPolicy(this.settings.permissionMode), ...chosen, ...(this.options.outputSchema ? { outputSchema: this.options.outputSchema } : {}),
-    })
+    if (this.turn !== turn) return
+    turn.sent = true
+    this.startingTurn = turn
+    let started: CodexTurn
+    try {
+      ;({ turn: started } = await this.server.request<{ turn: CodexTurn }>("turn/start", {
+        threadId, ...(message ? { clientUserMessageId: message } : {}), input: sent, summary: config?.model_reasoning_summary ?? "auto",
+        ...runPolicy(this.settings.permissionMode), ...chosen, ...(this.options.outputSchema ? { outputSchema: this.options.outputSchema } : {}),
+      }))
+    } finally {
+      if (this.startingTurn === turn) this.startingTurn = undefined
+      if (turn.abandonedStart) { turn.abandonedStart = false; this.abandonedStarts-- }
+    }
     turn.id ??= started.id
-    if (this.closed) { if (turn.begun || this.turn !== turn) return this.leave(turn); this.stopTurn(turn) }
+    if (this.closed) { if (turn.begun || this.turn !== turn) return this.leave(turn); this.stopTurn(turn); return }
+    if (this.turn !== turn) { this.rememberAbandoned(started.id); this.stopTurn(turn); return }
     if (started.startedAt !== null) this.started(started.id)
   }
   private async steerInto(turn: Turn, id: string) {
@@ -323,13 +349,14 @@ export class CodexSession implements DriverSession, ThreadOwner {
     for (const id of turn.replies) if (!turn.retriedReplies.has(id)) turn.retriedReplies.set(id, false)
     turn.retried(error.message, () => {
       if (this.turn !== turn || this.stop.pending) return
-      this.stopTurn(turn); this.fail(new Error(`Codex did not recover from a failed request in ${RETRY_STALL_MS / 60_000} minutes, so the turn was stopped. Codex said: ${turn.retryError}`))
+      this.abandon(turn); this.stopTurn(turn); this.fail(new Error(`Codex did not recover from a failed request in ${RETRY_STALL_MS / 60_000} minutes, so the turn was stopped. Codex said: ${turn.retryError}`))
     })
     this.emit({ kind: "retry", attempt: turn.attempt, ...(progress ? { maxRetries: Number(progress[2]) } : {}), delayMs: 0, error: error.message })
   }
   private complete(ended: CodexTurn) {
+    if (this.abandonedTurns.delete(ended.id)) return
     const turn = this.turn
-    if (!turn || turn.backoff || (turn.id !== undefined && turn.id !== ended.id)) return
+    if (!turn || turn.backoff || !turn.sent || (turn.id === undefined && this.abandonedStarts > 0) || (turn.id !== undefined && turn.id !== ended.id)) return
     if (this.closed) return this.leave(turn)
     this.dismissRequests(); this.settleOpen(ended.status)
     if (this.goesOnAtCapacity(turn, ended)) return

@@ -168,18 +168,18 @@ test("closes an app-server that answers initialize with an error, so the next re
   expect(codex.running).toBe(0)
 })
 
-test.each(["thread/start", "thread/resume", "turn/start", "config/read"])("closes an app-server that does not answer %s in 2 minutes, and starts a new one on the next request", async (method) => {
+test.each(["thread/start", "thread/resume", "turn/start", "config/read"])("closes an idle unowned app-server that does not answer %s in 2 minutes, and starts a new one", async (method) => {
   const codex = fakeAppServer()
   codex.answer(method, () => new Promise(() => {}))
   const server = new AppServer(codex.launch)
   await server.version()
-  const lost: string[] = []
-  server.own("t1", { notify: () => {}, request: () => undefined, lost: (error: Error) => void lost.push(error.message) })
   jest.useFakeTimers()
   let failure: Error | undefined
   try {
     const waiting = server.request(method, { threadId: "t1" }).catch((error: Error) => (failure = error))
+    for (let i = 0; i < 20 && codex.sent(method).length === 0; i++) await Promise.resolve()
     await Promise.resolve()
+    expect(codex.sent(method)).toHaveLength(1)
     jest.advanceTimersByTime(2 * 60_000 - 1)
     expect(failure).toBeUndefined()
     jest.advanceTimersByTime(1)
@@ -189,10 +189,67 @@ test.each(["thread/start", "thread/resume", "turn/start", "config/read"])("close
   }
   const said = `Codex did not answer ${method} in 2 minutes, so Comet stopped it. The next request starts it again.`
   expect(failure?.message).toBe(said)
-  expect(lost).toEqual([said])
   expect(codex.running).toBe(0)
   await server.version()
   expect(codex.launches).toBe(2)
+})
+
+test.each(["thread/start", "thread/resume", "turn/start", "config/read"])("fails only the slow %s request when another tab owns the app-server or another request is running", async (method) => {
+  const codex = fakeAppServer()
+  codex.answer(method, () => new Promise(() => {}))
+  codex.answer("account/read", { account: null, requiresOpenaiAuth: false })
+  const server = new AppServer(codex.launch)
+  await server.version()
+  const lost: string[] = []
+  server.own("t1", { notify: () => {}, request: () => undefined, lost: (error: Error) => void lost.push(error.message) })
+  jest.useFakeTimers()
+  let failure: Error | undefined
+  try {
+    const waiting = server.request(method, { threadId: "t2" }).catch((error: Error) => (failure = error))
+    for (let i = 0; i < 20 && codex.sent(method).length === 0; i++) await Promise.resolve()
+    await Promise.resolve()
+    expect(codex.sent(method)).toHaveLength(1)
+    jest.advanceTimersByTime(2 * 60_000 - 1)
+    expect(failure).toBeUndefined()
+    jest.advanceTimersByTime(1)
+    await waiting
+  } finally {
+    jest.useRealTimers()
+  }
+  expect(failure?.message).toBe(`Codex did not answer ${method} in 2 minutes.`)
+  expect(lost).toEqual([])
+  expect(codex.running).toBe(1)
+  expect(codex.launches).toBe(1)
+  expect(await server.request("account/read")).toEqual({ account: null, requiresOpenaiAuth: false })
+})
+
+test("keeps an unowned app-server alive on a slow request while another request is in flight", async () => {
+  const codex = fakeAppServer()
+  let finishRead!: (value: unknown) => void
+  codex.answer("thread/read", () => new Promise((resolve) => (finishRead = resolve)))
+  codex.answer("turn/start", () => new Promise(() => {}))
+  const server = new AppServer(codex.launch)
+  await server.version()
+  jest.useFakeTimers()
+  let failure: Error | undefined
+  let readDone: unknown
+  try {
+    const other = server.request("thread/read", { threadId: "t1" }).then((r) => (readDone = r))
+    const slow = server.request("turn/start", { threadId: "t2" }).catch((error: Error) => (failure = error))
+    for (let i = 0; i < 20 && codex.sent("turn/start").length === 0; i++) await Promise.resolve()
+    await Promise.resolve()
+    expect(codex.sent("turn/start")).toHaveLength(1)
+    jest.advanceTimersByTime(2 * 60_000)
+    await slow
+    expect(failure?.message).toBe("Codex did not answer turn/start in 2 minutes.")
+    expect(codex.running).toBe(1)
+    expect(readDone).toBeUndefined()
+    finishRead({ thread: { id: "t1" } })
+    await other
+    expect(readDone).toEqual({ thread: { id: "t1" } })
+  } finally {
+    jest.useRealTimers()
+  }
 })
 
 test("waits as long as Codex takes for a request with no deadline", async () => {
