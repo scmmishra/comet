@@ -40,7 +40,9 @@ export const codexThreads = (server: AppServer, presenter: CometToolPresenter = 
     let loaded = false
     try {
       return await revert(server, threadId, message, async () => {
-        await server.reopen("thread/resume", { threadId, cwd: dir, excludeTurns: true })
+        await server.reopen("thread/resume", { threadId, cwd: dir, excludeTurns: true }, {
+          onLate: (r) => { if (r.ok && !server.isOwned(threadId)) void server.unsubscribe(threadId) },
+        })
         loaded = true
       })
     } finally {

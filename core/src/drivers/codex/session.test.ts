@@ -2440,3 +2440,142 @@ test("forwards normalized last and total token breakdown when tokenUsage include
     },
   })
 })
+
+const spin = async (ready: () => boolean) => {
+  for (let i = 0; i < 200 && !ready(); i++) await Promise.resolve()
+  expect(ready()).toBe(true)
+}
+
+test("restarts a hung app-server on turn/start timeout when a single tab owns it", async () => {
+  const s = setup()
+  const retryStart = held()
+  let tries = 0
+  s.codex.answer("turn/start", () => (tries++ === 0 ? new Promise(() => {}) : retryStart.answer()))
+  await fakeTime(async () => {
+    s.session.send("Hello")
+    await spin(() => s.codex.sent("turn/start").length === 1)
+    jest.advanceTimersByTime(2 * MINUTE)
+    await flush()
+  })
+  expect(s.session.busy).toBe(false)
+  expect(s.codex.running).toBe(0)
+  expect(s.last("error")?.message).toContain("Comet stopped it")
+
+  s.session.send("Retry")
+  await until(() => s.codex.sent("turn/start").length === 2)
+  expect(s.codex.launches).toBe(2)
+  // An early turn/started before turn/start resolves proves abandonedStarts stayed empty after sole-owner restart.
+  s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress", { id: "turn-2" }) })
+  await until(() => s.events.filter((e) => e.kind === "init").length >= 1)
+  retryStart.give({ turn: turn("inProgress", { id: "turn-2", startedAt: null }) })
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed", { id: "turn-2" }) })
+  await until(() => !s.session.busy)
+  expect(s.last("result")?.isError).toBe(false)
+})
+
+test("on a shared app-server, late turn/start answers after timeout interrupt the leaked turn and never hijack the next turn", async () => {
+  const s = setup()
+  s.server.own("other-tab", { notify: () => {}, request: () => undefined, lost: () => {} })
+  const late1 = held()
+  const start2 = held()
+  const lateErr = held()
+  const start3 = held()
+  let tries = 0
+  s.codex.answer("turn/start", () => {
+    tries++
+    if (tries === 1) return late1.answer()
+    if (tries === 2) return start2.answer()
+    if (tries === 3) return lateErr.answer()
+    return start3.answer()
+  })
+  await fakeTime(async () => {
+    s.session.send("First")
+    await spin(() => s.codex.sent("turn/start").length === 1)
+    jest.advanceTimersByTime(2 * MINUTE)
+    await flush()
+  })
+  expect(s.session.busy).toBe(false)
+  expect(s.codex.running).toBe(1)
+
+  s.session.send("Second")
+  await until(() => s.codex.sent("turn/start").length === 2)
+  // Late turn/started & turn/completed before late turn/start response arrives.
+  s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress", { id: "late-turn-1" }) })
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed", { id: "late-turn-1" }) })
+  await Bun.sleep(10)
+  expect(s.session.busy).toBe(true)
+
+  late1.give({ turn: turn("inProgress", { id: "late-turn-1", startedAt: null }) })
+  await until(() => s.codex.sent("turn/interrupt").length === 1)
+  expect(s.codex.sent("turn/interrupt")).toEqual([{ threadId: THREAD, turnId: "late-turn-1" }])
+  expect(s.session.busy).toBe(true)
+
+  start2.give({ turn: turn("inProgress", { id: "turn-2", startedAt: null }) })
+  s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress", { id: "turn-2" }) })
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed", { id: "turn-2" }) })
+  await until(() => !s.session.busy)
+  expect(s.last("result")?.isError).toBe(false)
+
+  // A late RPC error on turn/start also clears abandonedStarts so the subsequent turn still accepts turn/started.
+  await fakeTime(async () => {
+    s.session.send("Third")
+    await spin(() => s.codex.sent("turn/start").length === 3)
+    jest.advanceTimersByTime(2 * MINUTE)
+    await flush()
+  })
+  s.session.send("Fourth")
+  await until(() => s.codex.sent("turn/start").length === 4)
+  lateErr.give(Promise.reject(new Error("late failure")))
+  await Bun.sleep(10)
+  start3.give({ turn: turn("inProgress", { id: "turn-4", startedAt: null }) })
+  s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress", { id: "turn-4" }) })
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed", { id: "turn-4" }) })
+  await until(() => !s.session.busy)
+  expect(s.last("result")?.isError).toBe(false)
+})
+
+test("late thread/start and thread/resume replies after shared-server timeout unsubscribe only unowned threads", async () => {
+  const s = setup()
+  s.server.own("other-tab", { notify: () => {}, request: () => undefined, lost: () => {} })
+  const open1 = held()
+  const open2 = held()
+  let tries = 0
+  s.codex.answer("thread/start", () => (tries++ === 0 ? open1.answer() : open2.answer()))
+  await fakeTime(async () => {
+    s.session.send("First")
+    await spin(() => s.codex.sent("thread/start").length === 1)
+    jest.advanceTimersByTime(2 * MINUTE)
+    await flush()
+  })
+  open1.give({ thread: { id: "leaked-thread" }, model: "gpt-6.1-sol" })
+  await until(() => s.codex.sent("thread/unsubscribe").length === 1)
+  expect(s.codex.sent("thread/unsubscribe")).toEqual([{ threadId: "leaked-thread" }])
+
+  // If another attempt later took ownership of the resumed thread id before the late reply arrived, keep it subscribed.
+  const resumed = setup({ resume: THREAD })
+  resumed.server.own("other-tab", { notify: () => {}, request: () => undefined, lost: () => {} })
+  const lateResume = held()
+  resumed.codex.answer("thread/resume", lateResume.answer)
+  await fakeTime(async () => {
+    resumed.session.send("First")
+    await spin(() => resumed.codex.sent("thread/resume").length === 1)
+    jest.advanceTimersByTime(2 * MINUTE)
+    await flush()
+  })
+  resumed.server.own(THREAD, { notify: () => {}, request: () => undefined, lost: () => {} })
+  lateResume.give({ thread: { id: THREAD }, model: "gpt-6.1-sol" })
+  await Bun.sleep(15)
+  expect(resumed.codex.sent("thread/unsubscribe")).toEqual([])
+})
+
+test("user interrupt propagates turn/interrupt errors while still terminating terminals", async () => {
+  const s = setup()
+  s.codex.answer("turn/interrupt", () => Promise.reject(new Error("interrupt RPC failed")))
+  s.codex.answer("thread/backgroundTerminals/terminate", { terminated: true })
+  s.codex.answer("thread/backgroundTerminals/list", { data: [], nextCursor: null })
+  await started(s)
+  s.codex.notify(...item("item/started", runningCommand("cmd-1", "p-1")))
+  await expect(s.session.interrupt()).rejects.toThrow("interrupt RPC failed")
+  expect(s.codex.sent("thread/backgroundTerminals/terminate")).toEqual([{ threadId: THREAD, processId: "p-1" }])
+  expect(commandResults(s, "cmd-1")).toEqual([expect.objectContaining({ result: expect.objectContaining({ stopped: true }) })])
+})

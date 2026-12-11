@@ -1,11 +1,13 @@
 import { withTimeout } from "../../platform/abort"
-import { JsonRpc, METHOD_NOT_FOUND, RpcError, type RequestId, type Transport } from "../../platform/json-rpc"
+import { JsonRpc, METHOD_NOT_FOUND, RpcError, type LateSettlement, type RequestId, type Transport } from "../../platform/json-rpc"
 import { explainEnd, run } from "../../platform/process"
 import { codexBinary, codexPath, CodexMissing } from "./runtime"
 
 export type Launch = (() => Transport) & { readonly binary?: () => string | undefined }
 export type ThreadParams = { readonly threadId?: string; readonly conversationId?: string } & Record<string, unknown>
 export interface ThreadOwner { notify(method: string, params: ThreadParams): void; request(method: string, params: ThreadParams, id: RequestId): Promise<unknown> | undefined; lost(error: Error): void }
+export class RequestTimeoutError extends Error {}
+export interface RequestOptions<T = unknown> { readonly owner?: ThreadOwner; readonly onLate?: (settlement: LateSettlement<T>) => void }
 
 const IGNORED = ["turn/diff/updated", "item/commandExecution/outputDelta", "item/fileChange/outputDelta", "item/reasoning/summaryTextDelta", "item/reasoning/summaryPartAdded", "item/reasoning/textDelta", "item/plan/delta"]
 const DEADLINE_METHODS = new Set(["thread/start", "thread/resume", "turn/start", "config/read"])
@@ -31,20 +33,20 @@ export class AppServer {
   async version() { await this.renew(); return (await this.connect()).version }
   whileRunning<T>(work: () => Promise<T>) { return this.using(async () => Promise.race([work(), (await this.connect()).ended])) }
 
-  request<T>(method: string, params?: unknown): Promise<T> {
+  request<T>(method: string, params?: unknown, options?: RequestOptions<T>): Promise<T> {
     return this.using(async () => {
       const { rpc } = await this.connect()
       if (!DEADLINE_METHODS.has(method)) return rpc.request<T>(method, params)
       const abort = new AbortController()
-      const asked = rpc.request<T>(method, params, { signal: abort.signal })
+      const asked = rpc.request<T>(method, params, { signal: abort.signal, ...(options?.onLate ? { onLate: options.onLate } : {}) })
       return withTimeout(asked, REQUEST_TIMEOUT_MS, () => {
         // Close the app-server only if nothing else uses it; otherwise fail only this request so other tabs keep running.
-        if (this.owners.size === 0 && this.busy === 1) {
+        if (this.soleUser(options?.owner)) {
           const err = new Error(`Codex did not answer ${method} in ${REQUEST_TIMEOUT_MS / 60_000} minutes, so Comet stopped it. The next request starts it again.`)
           rpc.close(err)
           return err
         }
-        const err = new Error(`Codex did not answer ${method} in ${REQUEST_TIMEOUT_MS / 60_000} minutes.`)
+        const err = new RequestTimeoutError(`Codex did not answer ${method} in ${REQUEST_TIMEOUT_MS / 60_000} minutes.`)
         abort.abort(err)
         return err
       })
@@ -60,14 +62,14 @@ export class AppServer {
     } while (cursor)
     return items
   }
-  async reopen<T>(method: "thread/resume" | "thread/fork", params: { readonly threadId: string } & Record<string, unknown>): Promise<T> {
+  async reopen<T>(method: "thread/resume" | "thread/fork", params: { readonly threadId: string } & Record<string, unknown>, options?: RequestOptions<T>): Promise<T> {
     const { threadId } = params
     if (method === "thread/resume") await this.closed(threadId)
-    try { return await this.request<T>(method, params) } catch (error) {
+    try { return await this.request<T>(method, params, options) } catch (error) {
       if (archived(error, threadId)) await this.request("thread/unarchive", { threadId })
       else if (method === "thread/resume" && stillClosing(error, threadId)) await this.closed(threadId, true)
       else throw error
-      return this.request<T>(method, params)
+      return this.request<T>(method, params, options)
     }
   }
   async unsubscribe(threadId: string): Promise<void> {
@@ -76,6 +78,7 @@ export class AppServer {
     const status = await this.request<{ status: string }>("thread/unsubscribe", { threadId }).then((r) => r.status, () => undefined)
     if (status === undefined || status === "notLoaded" || (status === "notSubscribed" && !pending)) this.forgetClosing(threadId, closing)
   }
+  isOwned(threadId: string) { return this.owners.has(threadId) }
   own(threadId: string, owner: ThreadOwner) { this.owners.set(threadId, owner); return () => this.owners.get(threadId) === owner && this.owners.delete(threadId) }
   on<T>(method: string, listener: (params: T) => void) {
     const set = this.listeners.get(method) ?? new Set()
@@ -83,6 +86,7 @@ export class AppServer {
     return () => set.delete(listener as Listener)
   }
 
+  private soleUser = (owner?: ThreadOwner) => this.busy === 1 && [...this.owners.values()].every((current) => current === owner)
   private idle = () => this.busy === 0 && this.owners.size === 0 && this.closings.size === 0
   private connect = () => (this.connection ??= this.open().catch((error) => { this.connection = undefined; throw error }))
   private forgetClosing(threadId: string, closing: PromiseWithResolvers<void>) { closing.resolve(); if (this.closings.get(threadId) === closing) this.closings.delete(threadId) }

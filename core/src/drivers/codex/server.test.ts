@@ -223,6 +223,54 @@ test.each(["thread/start", "thread/resume", "turn/start", "config/read"])("fails
   expect(await server.request("account/read")).toEqual({ account: null, requiresOpenaiAuth: false })
 })
 
+test("restarts a hung app-server on timeout when the caller is the sole owner, and keeps it alive when another owner shares it", async () => {
+  const codex = fakeAppServer()
+  codex.answer("turn/start", () => new Promise(() => {}))
+  const server = new AppServer(codex.launch)
+  await server.version()
+  const lost1: string[] = []
+  const owner1 = { notify: () => {}, request: () => undefined, lost: (e: Error) => void lost1.push(e.message) }
+  const release1 = server.own("t1", owner1)
+
+  jest.useFakeTimers()
+  let soleError: Error | undefined
+  try {
+    const req = server.request("turn/start", { threadId: "t1" }, { owner: owner1 }).catch((e: Error) => (soleError = e))
+    for (let i = 0; i < 20 && codex.sent("turn/start").length === 0; i++) await Promise.resolve()
+    await Promise.resolve()
+    jest.advanceTimersByTime(2 * 60_000)
+    await req
+  } finally {
+    jest.useRealTimers()
+  }
+  expect(soleError?.message).toBe("Codex did not answer turn/start in 2 minutes, so Comet stopped it. The next request starts it again.")
+  expect(lost1).toEqual([soleError!.message])
+  expect(codex.running).toBe(0)
+  release1()
+
+  await server.version()
+  expect(codex.launches).toBe(2)
+  const lost2: string[] = []
+  const owner2 = { notify: () => {}, request: () => undefined, lost: (e: Error) => void lost2.push(e.message) }
+  server.own("t1", owner1)
+  server.own("t2", owner2)
+  jest.useFakeTimers()
+  let sharedError: Error | undefined
+  try {
+    const req = server.request("turn/start", { threadId: "t1" }, { owner: owner1 }).catch((e: Error) => (sharedError = e))
+    for (let i = 0; i < 20 && codex.sent("turn/start").length === 1; i++) await Promise.resolve()
+    await Promise.resolve()
+    jest.advanceTimersByTime(2 * 60_000)
+    await req
+  } finally {
+    jest.useRealTimers()
+  }
+  expect(sharedError?.message).toBe("Codex did not answer turn/start in 2 minutes.")
+  expect(lost2).toEqual([])
+  expect(codex.running).toBe(1)
+  expect(codex.launches).toBe(2)
+})
+
 test("keeps an unowned app-server alive on a slow request while another request is in flight", async () => {
   const codex = fakeAppServer()
   let finishRead!: (value: unknown) => void

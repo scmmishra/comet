@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { memoryTransport, until } from "../test-support"
-import { JsonRpc, RpcError } from "./json-rpc"
+import { JsonRpc, RpcError, type LateSettlement } from "./json-rpc"
 
 function peer() {
   const written: Record<string, unknown>[] = []
@@ -185,4 +185,54 @@ test("aborts a request by signal without closing the connection, and ignores a l
   say({ id: 2, result: { thread: { id: "t1" } } })
   expect(await kept).toEqual({ thread: { id: "t1" } })
   expect(closed).toEqual([])
+})
+
+test("invokes onLate synchronously before subsequent notifications, isolates throws, and clears on close", async () => {
+  const { transport, say } = peer()
+  const trace: string[] = []
+  const rpc = new JsonRpc(transport, { ...noHandlers, notification: (m) => void trace.push(`notif:${m}`) }, { versioned: false })
+  const lateEvents: LateSettlement<unknown>[] = []
+
+  const abortOk = new AbortController()
+  const pOk = rpc.request("turn/start", {}, {
+    signal: abortOk.signal,
+    onLate: (s) => {
+      lateEvents.push(s)
+      trace.push("late:1")
+    },
+  })
+  abortOk.abort(new Error("timeout-1"))
+  await expect(pOk).rejects.toThrow("timeout-1")
+
+  const abortErr = new AbortController()
+  const pErr = rpc.request("turn/start", {}, {
+    signal: abortErr.signal,
+    onLate: (s) => {
+      lateEvents.push(s)
+      trace.push("late:2")
+      throw new Error("sync boom")
+    },
+  })
+  abortErr.abort(new Error("timeout-2"))
+  await expect(pErr).rejects.toThrow("timeout-2")
+
+  const abortClose = new AbortController()
+  const pClose = rpc.request("turn/start", {}, { signal: abortClose.signal, onLate: (s) => void lateEvents.push(s) })
+  abortClose.abort(new Error("timeout-3"))
+  await expect(pClose).rejects.toThrow("timeout-3")
+
+  say({ id: 1, result: { turn: { id: "late-1" } } })
+  say({ method: "turn/started", params: {} })
+  say({ id: 2, error: { code: -32000, message: "Late failure" } })
+  await until(() => trace.length === 3)
+  expect(trace).toEqual(["late:1", "notif:turn/started", "late:2"])
+  expect(lateEvents).toHaveLength(2)
+  expect(lateEvents[0]).toEqual({ ok: true, result: { turn: { id: "late-1" } } })
+  expect(lateEvents[1]).toMatchObject({ ok: false })
+  if (!lateEvents[1]!.ok) expect(lateEvents[1]!.error.message).toBe("Late failure")
+
+  rpc.close()
+  say({ id: 3, result: { turn: { id: "late-3" } } })
+  await Bun.sleep(10)
+  expect(lateEvents).toHaveLength(2)
 })
