@@ -28,13 +28,14 @@ export class Terminals {
 
   open(id: string, dir: string, cols: number, rows: number) {
     if (this.sessions.has(id)) return
-    const session = this.session(id, false, { cols, rows })
-    session.watched = true
+    let session!: Session
     const shell = spawnPty(loginShell(), {
       cwd: dir, cols, rows,
       data: (bytes) => this.receive(session, shell, bytes),
       exit: (exit) => { if (this.sessions.get(id) === session) { this.sessions.delete(id); session.output.end() } this.events.exit(id, exit) },
     })
+    session = this.session(id, false, { cols, rows })
+    session.watched = true
     session.process = shell
     session.flow = flowOf(shell)
   }
@@ -57,7 +58,7 @@ export class Terminals {
         },
       })
     } catch (error) {
-      session.process = undefined; session.flow = undefined
+      session.process = undefined
       this.write(session, encoder.encode(`Comet could not start the command: ${errorMessage(error)}\r\n`))
       this.finish(id, session, { code: 127, killed: false })
       return false
@@ -73,6 +74,8 @@ export class Terminals {
     const session = this.sessions.get(id)
     if (!session?.process || session.stopping) return
     session.stopping = true
+    // A run that stops may print as it ends, and must not wait on a paused terminal to do it.
+    release(session)
     end(session.process)
   }
 
@@ -95,7 +98,7 @@ export class Terminals {
   forget(id: string) {
     const session = this.sessions.get(id)
     if (!session) return
-    this.sessions.delete(id); session.output.drop()
+    this.sessions.delete(id); session.output.drop(); release(session)
     if (session.process) end(session.process)
     session.process = undefined
   }
@@ -117,12 +120,12 @@ export class Terminals {
         const shell = session.process
         session.process = undefined
         shell?.terminal?.close(); shell?.kill()
-      } else if (session.watched) {
-        session.watched = false; session.output.drop()
-        session.flow?.release(); session.flow = undefined
-      }
+      } else unwatch(session)
     }
   }
+
+  // With no app left to take their output, runs that paused for one would wait forever.
+  unwatchAll() { for (const session of this.sessions.values()) if (session.keeps) unwatch(session) }
 
   closeAll() {
     this.retain(new Set())
@@ -155,6 +158,8 @@ export class Terminals {
   private pty(id: string) { const pty = this.sessions.get(id)?.process?.terminal; return pty?.closed ? undefined : pty }
 }
 
+const release = (session: Session) => { session.flow?.release(); session.flow = undefined }
+const unwatch = (session: Session) => { session.watched = false; session.output.drop(); release(session) }
 const flowOf = (child: Subprocess) => new TerminalFlow(shellTty(child.pid, () => child.terminal?.closed === false))
 
 function end(child: Subprocess) {

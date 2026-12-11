@@ -177,6 +177,7 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
           wsState.delete(ws)
         }
         clients.remove(ws)
+        if (clients.empty) terminals.unwatchAll()
       },
       message(ws, raw) {
         const state = wsState.get(ws), reply = state?.reply ?? clients.replyTo(ws)

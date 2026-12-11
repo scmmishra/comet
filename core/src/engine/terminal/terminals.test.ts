@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { realpathSync } from "node:fs"
+import { mkdirSync, realpathSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Exit, locale } from "./pty"
@@ -100,6 +100,18 @@ test("a shell's exit comes after all it printed, with its code", async () => {
     expect(output).not.toContain("\ufffd")
     expect(output).toContain("=42=")
   }
+})
+
+test("a shell that could not start opens once its folder is back", async () => {
+  let output = ""
+  const terminals = new Terminals({ output: (_, data) => (output += new TextDecoder().decode(data)), exit: () => {} })
+  const folder = join(tempFolder("gone"), "later")
+  expect(() => terminals.open("t1", folder, 80, 24)).toThrow()
+  mkdirSync(folder)
+  terminals.open("t1", folder, 80, 24)
+  terminals.input("t1", "echo back-$((40+2))\r")
+  await until(() => output.includes("back-42"))
+  terminals.closeAll()
 })
 
 test("a run keeps what it printed for a view that opens later, takes keys, and tells the view how it ended", async () => {

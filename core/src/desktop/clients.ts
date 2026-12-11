@@ -10,6 +10,7 @@ export class DesktopClients {
   })
   add(socket: Socket) { this.rows.set(socket, new ThreadRows()); this.inner.add(socket) }
   remove(socket: Socket) { this.rows.delete(socket); this.inner.remove(socket) }
+  get empty() { return this.rows.size === 0 }
   readonly broadcast = (message: CoreMessage) => this.inner.broadcast(message)
   readonly broadcastBinary = (data: Uint8Array) => this.inner.broadcastBinary(data)
   replyTo(socket: Socket) { return this.inner.replyTo(socket) }

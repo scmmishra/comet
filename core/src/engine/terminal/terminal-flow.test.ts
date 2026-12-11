@@ -67,26 +67,45 @@ test("a terminal the app falls behind on prints nothing more until the app takes
   terminals.closeAll()
 })
 
-test("a watched run waits for the app to take its output, and a run no view watches never waits", async () => {
+const stalled = async (count: () => number) => {
+  let seen = -1
+  let still = 0
+  await until(() => {
+    still = count() > LIMIT && count() === seen ? still + 1 : 0
+    seen = count()
+    return still >= 10
+  })
+}
+
+for (const [how, leave] of [["no tab lists it", (t: Terminals) => t.retain(new Set())], ["the app goes", (t: Terminals) => t.unwatchAll()]] as const) {
+  test(`a watched run waits for the app to take its output, and runs on once ${how}`, async () => {
+    let byteCount = 0
+    let ended: Ended | undefined
+    const terminals = new Terminals({ output: (_, data) => (byteCount += data.byteLength), exit: () => {} })
+    terminals.attach("r1", 80, 24)
+    terminals.start("r1", { command: ["/bin/sh", "-c", "yes | head -c 4000000"], cwd: tmpdir(), ended: (e) => (ended = e) })
+    await stalled(() => byteCount)
+    expect(ended).toBeUndefined()
+    terminals.taken("r1", byteCount)
+    const taken = byteCount
+    await until(() => byteCount > taken)
+    leave(terminals)
+    await until(() => ended !== undefined)
+    expect(ended).toEqual({ code: 0, killed: false })
+    terminals.closeAll()
+  })
+}
+
+test("a stopped run that prints as it stops still ends, though the app took nothing", async () => {
   let byteCount = 0
   let ended: Ended | undefined
   const terminals = new Terminals({ output: (_, data) => (byteCount += data.byteLength), exit: () => {} })
   terminals.attach("r1", 80, 24)
-  terminals.start("r1", { command: ["/bin/sh", "-c", "yes | head -c 4000000"], cwd: tmpdir(), ended: (e) => (ended = e) })
-  let seen = -1
-  let still = 0
-  await until(() => {
-    still = byteCount > LIMIT && byteCount === seen ? still + 1 : 0
-    seen = byteCount
-    return still >= 10
-  })
-  expect(ended).toBeUndefined()
-  terminals.taken("r1", byteCount)
-  const taken = byteCount
-  await until(() => byteCount > taken)
-  terminals.retain(new Set())
+  terminals.start("r1", { command: ["/bin/sh", "-c", `trap 'head -c 1000000 /dev/zero | tr "\\0" a; exit 0' TERM; yes`], cwd: tmpdir(), ended: (e) => (ended = e) })
+  await stalled(() => byteCount)
+  terminals.stop("r1")
   await until(() => ended !== undefined)
-  expect(ended).toEqual({ code: 0, killed: false })
+  expect(ended).toMatchObject({ stopped: true })
   terminals.closeAll()
 })
 
