@@ -108,6 +108,7 @@ test("gives up on an agent that does not answer a call that starts a session, an
     let failure: Error | undefined
     try {
       const waiting = call().catch((error: Error) => (failure = error))
+      for (let i = 0; i < 10 && agent.sent(method).length === 0; i++) await Promise.resolve()
       jest.advanceTimersByTime(START_TIMEOUT_MS - 1)
       await Promise.resolve()
       expect(failure).toBeUndefined()
@@ -120,4 +121,54 @@ test("gives up on an agent that does not answer a call that starts a session, an
     expect(failure?.message).toBe(`The agent did not answer ${method} in 90 seconds, so Comet stopped it.`)
     await agent.process.exited
   }
+})
+
+test("times out hung authenticate, session/set_mode, and session/set_config_option unless authTimeoutMs is null", async () => {
+  const silent = () => new Promise(() => {})
+  const hungAuth = fakeAcpAgent({ authenticate: silent })
+  const hungMode = fakeAcpAgent({ "session/set_mode": silent })
+  const modeConn = await AcpConnection.open(hungMode.process, client, { clientInfo: CLIENT_INFO })
+  const hungOpt = fakeAcpAgent({ "session/set_config_option": silent })
+  const optConn = await AcpConnection.open(hungOpt.process, client, { clientInfo: CLIENT_INFO })
+
+  for (const [method, agent, call] of [
+    ["authenticate", hungAuth, () => AcpConnection.open(hungAuth.process, client, { clientInfo: CLIENT_INFO, authMethod: "oauth" })],
+    ["session/set_mode", hungMode, () => modeConn.setMode("s1", "plan")],
+    ["session/set_config_option", hungOpt, () => optConn.setConfigOption("s1", "model", "flash")],
+  ] as const) {
+    jest.useFakeTimers()
+    let failure: Error | undefined
+    try {
+      const waiting = call().catch((error: Error) => (failure = error))
+      for (let i = 0; i < 10 && agent.sent(method).length === 0; i++) await Promise.resolve()
+      jest.advanceTimersByTime(START_TIMEOUT_MS - 1)
+      await Promise.resolve()
+      expect(failure).toBeUndefined()
+      jest.advanceTimersByTime(1)
+      await waiting
+    } finally {
+      jest.useRealTimers()
+    }
+    expect(agent.sent(method).length).toBe(1)
+    expect(failure?.message).toBe(`The agent did not answer ${method} in 90 seconds, so Comet stopped it.`)
+    await agent.process.exited
+  }
+
+  let finishAuth!: () => void
+  const interactive = fakeAcpAgent({ authenticate: () => new Promise<void>((resolve) => (finishAuth = resolve)) })
+  jest.useFakeTimers()
+  let settled = false
+  try {
+    const opening = AcpConnection.open(interactive.process, client, { clientInfo: CLIENT_INFO, authMethod: "oauth", authTimeoutMs: null }).then((c) => { settled = true; return c })
+    for (let i = 0; i < 10 && interactive.sent("authenticate").length === 0; i++) await Promise.resolve()
+    jest.advanceTimersByTime(START_TIMEOUT_MS + 60_000)
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    finishAuth()
+    const conn = await opening
+    conn.close()
+  } finally {
+    jest.useRealTimers()
+  }
+  await interactive.process.exited
 })

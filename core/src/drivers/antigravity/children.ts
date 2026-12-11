@@ -113,7 +113,7 @@ export function readChildren(sessionId: string): ChildSnapshot[] | undefined {
   try {
     const roster = swarmRoster(join(records, "swarm", "members.json")), subDir = join(records, "subagents")
     const names = present(subDir) ? readdirSync(subDir).flatMap((n) => (n.endsWith(".json") && isSessionId(n.slice(0, -5)) ? [n.slice(0, -5)] : [])) : []
-    if (!roster || names.length > 64) return undefined
+    if (!roster) return undefined
     const children = names.filter((c) => !roster.has(c)).sort(), snapshots: ChildSnapshot[] = [...roster.values()].map((m) => ({ ...m, type: "swarm" }))
     if (!children.length) return snapshots
     const messages = inbox(records)

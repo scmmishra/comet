@@ -232,3 +232,18 @@ test("incrementally parses child transcript JSONL without reading incomplete lin
   expect(readChildTranscript("../escape", { offset: 0, seq: 0 }).items).toEqual([])
   expect(readChildTranscript("missing-child", { offset: 0, seq: 0 }).items).toEqual([])
 })
+
+test("tracks subagents even when subagents/ has more than 64 records or messages/ has more than 256 files", () => {
+  const manyRoot = "0b1f8d3e-dddd-4a5b-8c7d-000000000001"
+  for (let i = 0; i < 69; i++) child("SUBAGENT_STATE_KILLED", manyRoot)
+  for (let i = 0; i < 260; i++) write(manyRoot, `messages/msg-${i}.json`, { id: `m-${i}`, sender: "system", priority: "MESSAGE_PRIORITY_LOW", content: "chatter" })
+  const activeId = child("SUBAGENT_STATE_ALIVE", manyRoot)
+
+  const snapshots = readChildren(manyRoot)
+  expect(snapshots).toHaveLength(70)
+  expect(childrenAtWork(manyRoot)).toBe(true)
+
+  write(manyRoot, `messages/idle-${activeId}.json`, { id: `idle-${activeId}`, sender: "system", content: `Subagent ${activeId} has gone idle.`, sourceMetadata: { conversationId: activeId } })
+  expect(readChildren(manyRoot)).toHaveLength(70)
+  expect(childrenAtWork(manyRoot)).toBe(false)
+})

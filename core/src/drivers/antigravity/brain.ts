@@ -1,12 +1,13 @@
 import type { ContextTokenBreakdown } from "@comet/protocol"
-import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs"
+import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync } from "node:fs"
+import { open, stat } from "node:fs/promises"
 import { join } from "node:path"
 import { makeTokenBreakdown, nonNegative } from "../../engine/usage"
-import { parseJson, readNewJsonlLines, type JsonlCursor } from "../../platform/data-files"
+import { parseJson } from "../../platform/data-files"
 import { isRecord, trimString } from "../../platform/text"
 import { brainFolder } from "./home"
 
-const SESSION_ID = /^[A-Za-z0-9-]{1,64}$/, HIGH = "MESSAGE_PRIORITY_HIGH", PLANNER_RESPONSE = "PLANNER_RESPONSE"
+const SESSION_ID = /^[A-Za-z0-9-]{1,64}$/, HIGH = "MESSAGE_PRIORITY_HIGH", PLANNER_RESPONSE = "PLANNER_RESPONSE", USAGE_CHUNK_BYTES = 64 * 1024
 const recordCache = new Map<string, { readonly stamp: string; readonly value: object | undefined }>()
 
 export const READ_RECEIPTS = "read.json"
@@ -21,7 +22,7 @@ export function inboxFiles(records: string): string[] | undefined {
   if (!stat) return []
   if (!stat.isDirectory()) return undefined
   const names = readdirSync(dir).filter((name) => name.endsWith(".json") && name !== READ_RECEIPTS)
-  return names.length > 256 ? undefined : names
+  return names
 }
 export function inbox(records: string): InboxMessage[] | undefined {
   const names = inboxFiles(records)
@@ -41,7 +42,7 @@ export function record(path: string): object | undefined {
   if (cached?.stamp === stamp) { recordCache.delete(path); recordCache.set(path, cached); return cached.value }
   const raw = parseJson(readFileSync(path, "utf8")), value = isRecord(raw) ? raw : undefined
   recordCache.delete(path)
-  if (recordCache.size >= 512) recordCache.delete(recordCache.keys().next().value!)
+  if (recordCache.size >= 4096) recordCache.delete(recordCache.keys().next().value!)
   recordCache.set(path, { stamp, value })
   return value
 }
@@ -72,31 +73,59 @@ export function pendingReply(sessionId: string): boolean {
 }
 
 export class TranscriptUsageReader {
-  private cursor: JsonlCursor = { offset: 0 }
+  private offset = 0; private ino?: number; private clearGen = 0; private pending: Promise<void> = Promise.resolve()
   private model?: string; private last?: ContextTokenBreakdown; private hasTotal = false
   private total = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 }
   constructor(private readonly transcriptPath: string) {}
   static forSession(sessionId: string) { const r = recordsOf(sessionId); return r ? new TranscriptUsageReader(join(r, "logs", "transcript.jsonl")) : undefined }
-  clearLast() { this.last = undefined }
+  clearLast() { this.last = undefined; this.clearGen++ }
 
-  read(): TranscriptUsageSnapshot | undefined {
-    const info = statSync(this.transcriptPath, { throwIfNoEntry: false })
+  read(): Promise<TranscriptUsageSnapshot | undefined> {
+    const startGen = this.clearGen
+    const next = this.pending.then(() => this.readOnce(startGen))
+    this.pending = next.then(() => undefined, () => undefined)
+    return next
+  }
+
+  private async readOnce(startGen: number): Promise<TranscriptUsageSnapshot | undefined> {
+    const info = await stat(this.transcriptPath).catch(() => undefined)
     if (!info?.isFile()) return undefined
-    if ((this.cursor.ino !== undefined && this.cursor.ino !== info.ino) || info.size < this.cursor.offset) {
-      this.cursor = { offset: 0, ino: info.ino }; this.model = this.last = undefined; this.hasTotal = false
+    if ((this.ino !== undefined && this.ino !== info.ino) || info.size < this.offset) {
+      this.offset = 0; this.ino = info.ino; this.model = this.last = undefined; this.hasTotal = false
       this.total = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 }
+    } else this.ino ??= info.ino
+    if (info.size > this.offset) {
+      const handle = await open(this.transcriptPath, "r")
+      try {
+        const buf = Buffer.allocUnsafe(USAGE_CHUNK_BYTES)
+        let carry: Buffer<ArrayBufferLike> = Buffer.alloc(0), pos = this.offset
+        while (true) {
+          const { bytesRead } = await handle.read(buf, 0, buf.length, pos)
+          if (!bytesRead) break
+          pos += bytesRead
+          const combined = carry.length ? Buffer.concat([carry, buf.subarray(0, bytesRead)]) : buf.subarray(0, bytesRead)
+          const lastNl = combined.lastIndexOf(0x0a)
+          if (lastNl === -1) { carry = Buffer.from(combined); continue }
+          const complete = combined.subarray(0, lastNl + 1)
+          this.offset += complete.length
+          carry = Buffer.from(combined.subarray(lastNl + 1))
+          for (const line of complete.toString("utf8").split("\n")) {
+            if (!line || !line.includes(PLANNER_RESPONSE)) continue
+            const e = parseJson<{ type?: unknown; model?: unknown; input_tokens?: unknown; cache_read_tokens?: unknown; output_tokens?: unknown }>(line)
+            if (e?.type !== PLANNER_RESPONSE) continue
+            this.model = trimString(e.model) ?? this.model
+            // Antigravity's `transcript.jsonl` records `input_tokens` excluding `cache_read_tokens`.
+            const cached = nonNegative(e.cache_read_tokens), input = nonNegative(e.input_tokens) + cached, output = nonNegative(e.output_tokens)
+            const last = makeTokenBreakdown({ inputTokens: input, cachedInputTokens: cached, outputTokens: output })
+            if (!last) continue
+            this.last = last; this.hasTotal = true; this.total.inputTokens += input; this.total.cachedInputTokens += cached; this.total.outputTokens += output
+          }
+        }
+      } finally {
+        await handle.close()
+      }
     }
-    for (const line of readNewJsonlLines(this.transcriptPath, this.cursor)) {
-      if (!line.includes(PLANNER_RESPONSE)) continue
-      const e = parseJson<{ type?: unknown; model?: unknown; input_tokens?: unknown; cache_read_tokens?: unknown; output_tokens?: unknown }>(line)
-      if (e?.type !== PLANNER_RESPONSE) continue
-      this.model = trimString(e.model) ?? this.model
-      // Antigravity's `transcript.jsonl` records `input_tokens` excluding `cache_read_tokens`.
-      const cached = nonNegative(e.cache_read_tokens), input = nonNegative(e.input_tokens) + cached, output = nonNegative(e.output_tokens)
-      const last = makeTokenBreakdown({ inputTokens: input, cachedInputTokens: cached, outputTokens: output })
-      if (!last) continue
-      this.last = last; this.hasTotal = true; this.total.inputTokens += input; this.total.cachedInputTokens += cached; this.total.outputTokens += output
-    }
+    if (this.clearGen !== startGen) this.last = undefined
     const total = this.hasTotal ? makeTokenBreakdown(this.total) : undefined
     return this.model || this.last || total ? { ...(this.model ? { model: this.model } : {}), ...(this.last ? { last: this.last } : {}), ...(total ? { total } : {}) } : undefined
   }

@@ -1,4 +1,4 @@
-import { DEFAULT_MODEL, isCompactCommand, isSlashCommand, PERMISSION_MODES, type ImageAttachment, type PermissionAnswer, type PermissionMode, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
+import { DEFAULT_MODEL, isCompactCommand, isSlashCommand, PERMISSION_MODES, type ContextReading, type ImageAttachment, type PermissionAnswer, type PermissionMode, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
 import { NULL_PRESENTER, type CometToolPresenter, type DriverHost, type DriverSession, type DriverSessionConfig, type Emit, type McpEndpoint } from "../../engine/driver"
 import { RequestBroker, type OpenRequest } from "../../engine/requests"
 import { SteerBuffer } from "../../engine/steers"
@@ -81,7 +81,7 @@ export class AntigravitySession implements DriverSession {
   private settings: RunSettings; private configOptions: readonly ConfigOption[] = []
   private sessionId?: string; private process?: Process; private starting?: Promise<Live>; private live?: Live
   private turn?: Turn; private nextCheck?: PromptCheck; private commands?: ReadonlySet<string>; private defaultModel?: string
-  private instruct: boolean; private metaInstructed = false; private signInNeeded = false; private closed = false
+  private instruct: boolean; private metaInstructed = false; private signInNeeded = false; private closed = false; private contextGen = 0
   private applying?: Promise<void>; private applyDirty = false
   private transcriptUsage?: { readonly sessionId: string; readonly reader: TranscriptUsageReader }
 
@@ -120,7 +120,7 @@ export class AntigravitySession implements DriverSession {
     this.closed = true
     const ephemeralId = this.options.ephemeral ? this.sessionId : undefined, exited = this.process?.exited
     this.turn?.steers.returnToQueue(); this.clearTurn()
-    this.requests.settleAll((r) => r.cancelled); this.subagents.stopRunning(); this.process?.close()
+    this.requests.settleAll((r) => r.cancelled); this.subagents.stopRunning(); this.mapper.clearClosed(); this.process?.close()
     if (ephemeralId) void Promise.resolve(exited).then(() => removeSessionFiles(ephemeralId)).catch(() => undefined)
   }
 
@@ -280,8 +280,10 @@ export class AntigravitySession implements DriverSession {
     }
     if (!this.turn && this.hooks.background && opensTurn(update)) this.selfStart()
     for (const event of this.mapper.map(update, Date.now())) {
-      if (event.kind === "context" && event.reading) { const extra = this.readTranscriptUsage(); this.emit(extra ? { kind: "context", reading: { ...event.reading, ...extra } } : event) }
-      else { if (event.kind === "context") this.transcriptUsage?.reader.clearLast(); this.emit(event) }
+      if (event.kind === "context") {
+        if (event.reading) void this.emitContext(event.reading)
+        else { this.contextGen++; this.transcriptUsage?.reader.clearLast(); this.emit(event) }
+      } else this.emit(event)
     }
     if ((update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") && this.live) {
       const call = this.mapper.call(update.toolCallId); if (call) this.subagents.onToolCall(call, this.live.sessionId)
@@ -364,7 +366,7 @@ export class AntigravitySession implements DriverSession {
     const checked = turn.compactionCheck?.()
     if (checked?.compacted === true || ((!checked || !checked.readable) && turn.compacts && !!this.commands?.has("compact") && !turn.producedOutput)) {
       this.emitItem(compactionItem(turn.compactionId ?? `compaction:${turn.id}`, "done", this.mapper.takeLastTokens(true) ?? turn.compactionPreTokens))
-      this.transcriptUsage?.reader.clearLast(); this.emit({ kind: "context", reading: null })
+      this.contextGen++; this.transcriptUsage?.reader.clearLast(); this.emit({ kind: "context", reading: null })
       if (!this.metaInstructed && this.options.tools) this.instruct = true
     } else if (turn.compactionId) this.emit({ kind: "items.remove", ids: [turn.compactionId] })
     clear()
@@ -397,13 +399,20 @@ export class AntigravitySession implements DriverSession {
     this.emitAll(this.mapper.finish(now))
     if (result) this.emitItem({ type: "result", id: resultId(turn.id), durationMs: now - turn.start, isError: result.isError, ...(result.stopped ? { stopped: true } : {}) })
     this.clearTurn()
+    this.mapper.clearClosed()
     if (turn.after) this.nextCheck = this.live ? this.hooks.watchPrompt?.(this.live.sessionId) : undefined
     this.emit({ kind: "status", busy: false })
   }
+  private async emitContext(reading: ContextReading) {
+    const gen = ++this.contextGen
+    const extra = await this.readTranscriptUsage()
+    if (this.closed || gen !== this.contextGen) return
+    this.emit(extra ? { kind: "context", reading: { ...reading, ...extra } } : { kind: "context", reading })
+  }
   private readTranscriptUsage() {
     const sid = this.live?.sessionId
-    if (!sid) return undefined
-    if (this.transcriptUsage?.sessionId !== sid) { const reader = TranscriptUsageReader.forSession(sid); if (!reader) return undefined; this.transcriptUsage = { sessionId: sid, reader } }
+    if (!sid) return Promise.resolve(undefined)
+    if (this.transcriptUsage?.sessionId !== sid) { const reader = TranscriptUsageReader.forSession(sid); if (!reader) return Promise.resolve(undefined); this.transcriptUsage = { sessionId: sid, reader } }
     return this.transcriptUsage.reader.read()
   }
 }

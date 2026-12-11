@@ -1940,3 +1940,23 @@ test("enriches usage_update context readings from transcript.jsonl when present"
   run.agent().endTurn()
   await until(() => !run.session.busy)
 })
+
+test("drops stale async transcript usage read if compaction clears context mid-read", async () => {
+  const sid = "0b1f8d3e-aaaa-4a5b-8c7d-000000000003"
+  const transcriptPath = join(brainFolder(sid), ".system_generated", "logs", "transcript.jsonl")
+  mkdirSync(dirname(transcriptPath), { recursive: true })
+  writeFileSync(
+    transcriptPath,
+    JSON.stringify({ type: "PLANNER_RESPONSE", model: "gemini-4-neon-high", input_tokens: 1_000, cache_read_tokens: 0, output_tokens: 100 }) + "\n",
+  )
+
+  const run = start({}, { "session/new": () => ({ sessionId: sid, configOptions: FAKE_OPTIONS, modes: { currentModeId: "default" } }) })
+  run.session.send("Hello")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update({ sessionUpdate: "usage_update", used: 20_500, size: 200_000 })
+  run.agent().update({ sessionUpdate: "compaction_update", compactionId: "c1", status: "completed" })
+  await Bun.sleep(25)
+  expect(run.events.filter((event) => event.kind === "context")).toEqual([{ kind: "context", reading: null }])
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+})
