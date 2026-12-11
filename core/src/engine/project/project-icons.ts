@@ -21,3 +21,8 @@ export function iconFile(dir: string, path: string): { path: string; type: strin
   const stat = file && type ? statSync(file, { throwIfNoEntry: false }) : undefined
   return stat?.isFile() && stat.size <= 1024 * 1024 ? { path: file!, type: type! } : undefined
 }
+
+export async function readIconAsset(dir: string, path: string): Promise<{ readonly mediaType: string; readonly data: string } | undefined> {
+  const icon = iconFile(dir, path)
+  return icon ? { mediaType: icon.type, data: Buffer.from(await Bun.file(icon.path).bytes()).toString("base64") } : undefined
+}

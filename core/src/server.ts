@@ -20,9 +20,9 @@ import { mcpSettings } from "./engine/mcp/settings"
 import { discoverCommands } from "./engine/project/command-sources"
 import { CommandsByFolder } from "./engine/project/commands"
 import { Terminals } from "./engine/terminal/terminals"
-import { findNamedFile, openableFile, openInEditor, readForView } from "./engine/project/files"
+import { findNamedFile, openableFile, openInEditor, readForView, readImageAsset } from "./engine/project/files"
 import { searchFiles } from "./engine/project/project-files"
-import { findIconFiles, iconFile } from "./engine/project/project-icons"
+import { findIconFiles, readIconAsset } from "./engine/project/project-icons"
 import { isProjectFolder, requireProjectFolder } from "./engine/project/project-path"
 import { loadSettings, saveSettings, updateSettings } from "./engine/project/settings"
 import { skillManager } from "./engine/skills/manage"
@@ -37,7 +37,7 @@ import { SHOW } from "./visuals/show"
 
 const MCP_PATH = "/mcp"
 const MAKERS: Record<AgentId, (host: DriverHost) => Driver> = { claude: claudeAgent, codex: codexAgent, antigravity: antigravityAgent }
-const CORRELATED = new Set<CoreMessage["type"]>(["review", "file", "file.found", "files.found", "worktree.losses", "setups", "error"])
+const CORRELATED = new Set<CoreMessage["type"]>(["review", "file", "asset", "file.found", "files.found", "worktree.losses", "setups", "error"])
 
 export interface CoreServer { readonly port: number; stop(): void }
 
@@ -105,7 +105,19 @@ export function startCore({ token, protocolVersion = PROTOCOL_VERSION, minProtoc
     "mcp.toggle": (m, reply) => mcpGateway.toggle(m.project, m.name, m.enabled, (servers) => reply({ type: "mcp", project: m.project, agent: m.agent, servers }), m.fingerprint),
     "file.open": (m) => { const file = openableFile(m.project, m.path); if (!file) throw new Error(`Comet can only open a file that exists: ${m.path}`); return openInEditor(file, m.line) },
     "file.find": async (m, reply, signal) => reply({ type: "file.found", project: m.project, path: m.path, file: await findNamedFile(m.project, m.path, signal) }),
-    "file.read": async (m, reply) => reply({ type: "file", project: m.project, path: m.path, file: await readForView(m.project, m.path) }),
+    "file.read": async (m, reply) => reply({ type: "file", project: m.project, path: m.path, file: await readForView(m.project, m.path, m.stamp) }),
+    "asset.get": async (m, reply) => {
+      // A gone folder or an unreadable file answers missing, so the asking view stops waiting.
+      const project = m.project && isProjectFolder(m.project) ? m.project : undefined
+      let asset: { readonly mediaType: string; readonly data: string } | undefined
+      try {
+        if (m.kind === "project-icon") asset = project ? await readIconAsset(project, m.path) : undefined
+        else asset = await readImageAsset(m.path, project)
+      } catch {
+        asset = undefined
+      }
+      reply({ type: "asset", key: m.key, ...(asset ? asset : { missing: true }) })
+    },
     "commands.save": (m) => commands.of(m.project).save(m.name, m.processes, m.replacing),
     "commands.remove": (m) => commands.of(m.project).remove(m.ids),
     "commands.run": (m) => commands.of(m.project).run(m.ids),
@@ -152,7 +164,7 @@ export function startCore({ token, protocolVersion = PROTOCOL_VERSION, minProtoc
   const wsState = new Map<unknown, { readonly reply: Send; readonly requests: Map<string, AbortController> }>()
   const awaitingHello = new Map<unknown, ReturnType<typeof setTimeout>>()
   const handle = async (message: ClientMessage, reply: Send, signal?: AbortSignal) => {
-    if ("project" in message && message.type !== "plugin.toggle") requireProjectFolder(message.project)
+    if ("project" in message && message.project !== undefined && message.type !== "plugin.toggle" && message.type !== "asset.get") requireProjectFolder(message.project)
     return dispatch(handlers, message, reply, signal)
   }
 
@@ -164,10 +176,6 @@ export function startCore({ token, protocolVersion = PROTOCOL_VERSION, minProtoc
       // A tool call can run another agent's whole task, longer than Bun's idle request timeout.
       if (url.pathname === MCP_PATH) { server.timeout(request, 0); return serveMcp(request, (auth) => tools.toolsFor(auth)) }
       if (url.searchParams.get("token") !== token) return new Response("Forbidden", { status: 403 })
-      if (url.pathname === "/project-icon") {
-        const dir = url.searchParams.get("dir") ?? "", icon = isProjectFolder(dir) ? iconFile(dir, url.searchParams.get("path") ?? "") : undefined
-        return icon ? new Response(Bun.file(icon.path), { headers: { "content-type": icon.type, "cache-control": "no-cache" } }) : new Response("Not found", { status: 404 })
-      }
       return server.upgrade(request) ? undefined : new Response("Expected a WebSocket", { status: 426 })
     },
     websocket: {

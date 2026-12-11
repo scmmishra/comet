@@ -423,7 +423,7 @@ mod tests {
             socket.get_ref().set_read_timeout(Some(LATE)).unwrap();
             let Message::Text(hello) = socket.read().unwrap() else { panic!("hello first") };
             let hello: Value = serde_json::from_str(&hello).unwrap();
-            assert_eq!(hello, serde_json::json!({ "type": "hello", "protocol": 1, "minProtocol": 1, "appVersion": "9.9.9", "features": ["binary-pty"] }));
+            assert_eq!(hello, serde_json::json!({ "type": "hello", "protocol": 1, "minProtocol": 1, "appVersion": "9.9.9", "features": crate::protocol::PROTOCOL_FEATURES }));
             core(&mut socket);
             socket
         });

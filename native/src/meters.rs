@@ -31,6 +31,7 @@ impl Comet {
     pub fn refresh_outside(&mut self) {
         self.tell(ClientMessage::UsageGet);
         self.meters.asked_at = Some(Instant::now());
+        self.images.clear_missing();
         if let Some(tab) = self.workspace.active_tab().cloned() {
             self.tell(ClientMessage::ProjectGet { project: tab.project, part: "space".into() });
             self.pane_stale(&tab.id);

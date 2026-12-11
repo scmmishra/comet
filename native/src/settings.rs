@@ -979,7 +979,7 @@ fn icon_picker(s: &Comet, dir: &str, current: Option<&str>, k: &Kit, layer: &mut
             let tiles: Vec<El> = files
                 .iter()
                 .map(|file| {
-                    let image = s.images.file(&std::path::Path::new(dir).join(file));
+                    let image = s.images.project_icon(dir, file);
                     let tile = row()
                         .key(format!("icon-{file}"))
                         .size(44.0, 44.0)

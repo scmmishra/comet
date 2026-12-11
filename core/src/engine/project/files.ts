@@ -2,11 +2,15 @@ import type { FileView } from "@comet/protocol"
 import { statSync } from "node:fs"
 import { stat } from "node:fs/promises"
 import { homedir } from "node:os"
-import { extname, join, resolve, sep } from "node:path"
+import { extname, isAbsolute, join, resolve, sep } from "node:path"
 import { spawn } from "../../platform/environment"
 import { projectFiles } from "./project-files"
 
 const MAX_VIEW_BYTES = 1_000_000, IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico"])
+const MAX_IMAGE_VIEW_BYTES = 12 * 1024 * 1024
+const IMAGE_MIME: Readonly<Record<string, string>> = {
+  ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp", ".ico": "image/x-icon", ".svg": "image/svg+xml",
+}
 const namedPath = (dir: string, path: string) => resolve(dir, path.startsWith("~/") ? join(homedir(), path.slice(2)) : path)
 // Only a regular file is opened: the path comes from model output.
 const isFile = (file: string) => statSync(file, { throwIfNoEntry: false })?.isFile() === true
@@ -26,16 +30,35 @@ export async function findNamedFile(dir: string, path: string, signal?: AbortSig
   return matches.length === 1 ? matches[0]! : literal
 }
 
-export async function readForView(dir: string, path: string): Promise<FileView> {
+export async function readForView(dir: string, path: string, previousStamp?: string): Promise<FileView> {
   const file = namedPath(dir, path), info = await stat(file).catch(() => undefined)
   if (!info?.isFile()) return { path: file, missing: true }
-  if (IMAGE_EXTENSIONS.has(extname(file).toLowerCase())) return { path: file, image: true }
+  const ext = extname(file).toLowerCase()
+  if (IMAGE_EXTENSIONS.has(ext)) {
+    // The stamp lets a client keep a decoded image until the file changes.
+    const stamp = `${info.ino}:${info.mtimeMs}:${info.size}`
+    if (previousStamp === stamp) return { path: file, image: true, stamp, unchanged: true }
+    if (info.size > MAX_IMAGE_VIEW_BYTES) return { path: file, image: true, stamp, truncated: true }
+    const data = Buffer.from(await Bun.file(file).bytes()).toString("base64")
+    return { path: file, image: true, stamp, mediaType: IMAGE_MIME[ext]!, data }
+  }
   const bytes = await Bun.file(file).slice(0, MAX_VIEW_BYTES).bytes()
   if (bytes.subarray(0, 8000).includes(0)) return { path: file, binary: true }
   const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes, { stream: info.size > MAX_VIEW_BYTES })
   if (info.size <= MAX_VIEW_BYTES) return { path: file, text }
   const cut = text.lastIndexOf("\n")
   return { path: file, text: cut >= 0 ? text.slice(0, cut + 1) : text, truncated: true }
+}
+
+export async function readImageAsset(path: string, project?: string): Promise<{ readonly mediaType: string; readonly data: string } | undefined> {
+  if (!path || path.includes("\0")) return undefined
+  const resolved = path.startsWith("~/") ? join(homedir(), path.slice(2)) : isAbsolute(path) ? resolve(path) : project ? resolve(project, path) : undefined
+  if (!resolved) return undefined
+  const mediaType = IMAGE_MIME[extname(resolved).toLowerCase()]
+  if (!mediaType) return undefined
+  const info = await stat(resolved).catch(() => undefined)
+  if (!info?.isFile() || info.size > MAX_IMAGE_VIEW_BYTES) return undefined
+  return { mediaType, data: Buffer.from(await Bun.file(resolved).bytes()).toString("base64") }
 }
 
 export function openInEditor(file: string, line?: number) {

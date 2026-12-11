@@ -10,7 +10,7 @@ export interface CoreReady {
 
 export const PROTOCOL_VERSION = 1
 export const MIN_PROTOCOL_VERSION = 1
-export const PROTOCOL_FEATURES = ["binary-pty"] as const
+export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets"] as const
 
 export interface ProtocolRange {
   readonly min: number
@@ -584,7 +584,13 @@ export interface FileView {
   readonly image?: boolean
   readonly missing?: boolean
   readonly truncated?: boolean
+  readonly mediaType?: string
+  readonly data?: string
+  readonly stamp?: string
+  readonly unchanged?: boolean
 }
+
+export type AssetKind = "project-icon" | "image"
 
 export interface TabInfo extends RunSettings {
   readonly id: string
@@ -729,7 +735,8 @@ export type ClientMessage =
   | { readonly type: "window.focus"; readonly focused: boolean }
   | { readonly type: "file.open"; readonly project: string; readonly path: string; readonly line?: number }
   | { readonly type: "file.find"; readonly project: string; readonly path: string; readonly reqId?: string }
-  | { readonly type: "file.read"; readonly project: string; readonly path: string; readonly reqId?: string }
+  | { readonly type: "file.read"; readonly project: string; readonly path: string; readonly stamp?: string; readonly reqId?: string }
+  | { readonly type: "asset.get"; readonly key: string; readonly kind: AssetKind; readonly project?: string; readonly path: string; readonly reqId?: string }
   | { readonly type: "session.send"; readonly tabId: string; readonly text: string; readonly images?: readonly ImageAttachment[]; readonly followUp?: FollowUp; readonly newWorktree?: boolean }
   | { readonly type: "queue.send"; readonly tabId: string; readonly id: string }
   | { readonly type: "queue.remove"; readonly tabId: string; readonly id: string }
@@ -875,6 +882,7 @@ export type CoreMessage =
   | { readonly type: "tab.reopened"; readonly tab: TabInfo; readonly index: number }
   | { readonly type: "queue"; readonly tabId: string; readonly messages: readonly QueuedMessage[]; readonly held: boolean }
   | { readonly type: "file"; readonly project: string; readonly path: string; readonly file: FileView; readonly reqId?: string }
+  | { readonly type: "asset"; readonly key: string; readonly mediaType?: string; readonly data?: string; readonly missing?: boolean; readonly reqId?: string }
   | { readonly type: "file.found"; readonly project: string; readonly path: string; readonly file: string; readonly reqId?: string }
   | { readonly type: "thread.branch"; readonly tabId: string; readonly branch?: string }
   | { readonly type: "session.unsent"; readonly tabId: string; readonly text: string; readonly images: readonly ImageAttachment[]; readonly newWorktree: boolean }

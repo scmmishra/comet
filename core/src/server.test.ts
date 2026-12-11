@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { createConnection } from "node:net"
-import { tmpdir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { basename, join, relative } from "node:path"
 import { decodePtyFrame, encodePtyInput, encodePtyTaken, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts, type PtyFrame } from "@comet/protocol"
 import { Layouts } from "./plugins/layouts"
@@ -256,17 +256,90 @@ test("stops a command it started in a project", async () => {
   client.close()
 })
 
-test("serves a project's icon and refuses a path outside it", async () => {
+const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex")
+
+test("no longer serves a project icon over plain HTTP", async () => {
   core = startCore({ token: "secret" })
   const project = tempFolder("icon")
   await Bun.write(`${project}/logo.svg`, "<svg/>")
-  const url = (path: string, token = "secret") => `http://127.0.0.1:${core!.port}/project-icon?token=${token}&dir=${encodeURIComponent(project)}&path=${encodeURIComponent(path)}`
-  const found = await fetch(url("logo.svg"))
-  expect(found.status).toBe(200)
-  expect(found.headers.get("content-type")).toBe("image/svg+xml")
-  expect((await fetch(url("../etc/hosts"))).status).toBe(404)
-  expect((await fetch(url("logo.svg", "wrong"))).status).toBe(403)
-  expect((await fetch(`http://127.0.0.1:${core.port}/project-icon?token=secret&dir=${encodeURIComponent(relative(process.cwd(), project))}&path=logo.svg`)).status).toBe(404)
+  const url = (token: string) => `http://127.0.0.1:${core!.port}/project-icon?token=${token}&dir=${encodeURIComponent(project)}&path=logo.svg`
+  expect((await fetch(url("secret"))).status).toBe(426)
+  expect((await fetch(url("wrong"))).status).toBe(403)
+})
+
+test("sends a project's icon over the socket and refuses a path outside it", async () => {
+  const root = tempFolder("icon"), project = join(root, "web")
+  await Bun.write(`${project}/logo.svg`, "<svg/>")
+  await Bun.write(`${project}/notes.txt`, "hello")
+  await Bun.write(`${root}/secret.png`, PNG)
+  const client = await connect()
+  const ask = async (path: string) => {
+    client.send({ type: "asset.get", key: path, kind: "project-icon", project, path })
+    return client.next("asset")
+  }
+  expect(await ask("logo.svg")).toEqual({ type: "asset", key: "logo.svg", mediaType: "image/svg+xml", data: Buffer.from("<svg/>").toString("base64") })
+  expect(await ask("../secret.png")).toEqual({ type: "asset", key: "../secret.png", missing: true })
+  expect(await ask("notes.txt")).toEqual({ type: "asset", key: "notes.txt", missing: true })
+  expect(await ask("gone.png")).toEqual({ type: "asset", key: "gone.png", missing: true })
+  client.send({ type: "asset.get", key: "no-project", kind: "project-icon", path: "logo.svg", reqId: "r1" })
+  expect(await client.next("asset")).toEqual({ type: "asset", key: "no-project", missing: true, reqId: "r1" })
+  client.close()
+})
+
+test("answers missing, with no error, for an asset of a project folder that is gone", async () => {
+  const root = tempFolder("gone"), project = join(root, "web")
+  await Bun.write(`${root}/shot.png`, PNG)
+  const client = await connect()
+  client.send({ type: "asset.get", key: "icon", kind: "project-icon", project, path: "logo.svg", reqId: "r1" })
+  expect(await client.next("asset")).toEqual({ type: "asset", key: "icon", missing: true, reqId: "r1" })
+  client.send({ type: "asset.get", key: "near", kind: "image", project, path: "shot.png", reqId: "r2" })
+  expect(await client.next("asset")).toEqual({ type: "asset", key: "near", missing: true, reqId: "r2" })
+  client.send({ type: "asset.get", key: "abs", kind: "image", project, path: `${root}/shot.png`, reqId: "r3" })
+  expect(await client.next("asset")).toEqual({ type: "asset", key: "abs", mediaType: "image/png", data: PNG.toString("base64"), reqId: "r3" })
+  expect(client.messages.filter((m) => m.type === "error")).toEqual([])
+  client.close()
+})
+
+test("sends an image file over the socket by absolute, project or home path", async () => {
+  const project = tempFolder("image")
+  await Bun.write(`${project}/shots/one.png`, PNG)
+  await Bun.write(`${project}/code.ts`, "export {}")
+  const client = await connect()
+  const ask = async (path: string, inProject?: string) => {
+    client.send({ type: "asset.get", key: path, kind: "image", path, ...(inProject ? { project: inProject } : {}), reqId: path })
+    return client.next("asset")
+  }
+  const found = (key: string) => ({ type: "asset" as const, key, mediaType: "image/png", data: PNG.toString("base64"), reqId: key })
+  const missing = (key: string) => ({ type: "asset" as const, key, missing: true, reqId: key })
+  // Bun reads HOME once, so the test reaches its temp folder from the real home instead of moving HOME.
+  const fromHome = `~/${relative(homedir(), join(project, "shots/one.png"))}`
+  expect(await ask(`${project}/shots/one.png`)).toEqual(found(`${project}/shots/one.png`))
+  expect(await ask("shots/one.png", project)).toEqual(found("shots/one.png"))
+  expect(await ask(fromHome)).toEqual(found(fromHome))
+  expect(await ask("shots/one.png")).toEqual(missing("shots/one.png"))
+  expect(await ask(`${project}/code.ts`)).toEqual(missing(`${project}/code.ts`))
+  expect(await ask(`${project}/gone.png`)).toEqual(missing(`${project}/gone.png`))
+  client.close()
+})
+
+test("reads an image for the view with its bytes and a stamp that changes with the file", async () => {
+  const project = tempFolder("view")
+  await Bun.write(`${project}/shot.png`, PNG)
+  const client = await connect()
+  client.send({ type: "file.read", project, path: "shot.png" })
+  const first = (await client.next("file")).file
+  expect(first).toMatchObject({ path: join(project, "shot.png"), image: true, mediaType: "image/png", data: PNG.toString("base64") })
+  expect(first.stamp).toBeString()
+  await Bun.write(`${project}/shot.png`, Buffer.concat([PNG, PNG]))
+  client.send({ type: "file.read", project, path: "shot.png" })
+  const second = (await client.next("file")).file
+  expect(second.data).toBe(Buffer.concat([PNG, PNG]).toString("base64"))
+  expect(second.stamp).not.toBe(first.stamp)
+  client.send({ type: "file.read", project, path: "shot.png", stamp: second.stamp })
+  expect((await client.next("file")).file).toEqual({ path: join(project, "shot.png"), image: true, stamp: second.stamp, unchanged: true })
+  client.send({ type: "file.read", project, path: "shot.png", stamp: first.stamp })
+  expect((await client.next("file")).file).toMatchObject({ data: second.data, stamp: second.stamp })
+  client.close()
 })
 
 test("answers a plain request that holds the token with no WebSocket", async () => {

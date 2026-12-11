@@ -72,7 +72,6 @@ impl std::ops::Deref for Tabs {
     }
 }
 
-#[derive(Default)]
 pub struct Comet {
     core: Core,
     pub status: CoreState,
@@ -115,9 +114,57 @@ pub struct Comet {
     req_seq: u64,
 }
 
+impl Default for Comet {
+    fn default() -> Comet {
+        Comet::new(Core::default(), Drafts::default())
+    }
+}
+
 impl Comet {
     pub fn new(core: Core, drafts: Drafts) -> Comet {
-        Comet { core, drafts, ..Comet::default() }
+        let mut comet = Comet {
+            core,
+            drafts,
+            status: Default::default(),
+            account: Default::default(),
+            workspace: Default::default(),
+            asked: Default::default(),
+            threads: Default::default(),
+            picker: Default::default(),
+            projects: Default::default(),
+            start: Default::default(),
+            images: Default::default(),
+            panel: Default::default(),
+            terminals: Default::default(),
+            copied: Default::default(),
+            now_ms: Default::default(),
+            toasts: Default::default(),
+            palette: Default::default(),
+            cards: Default::default(),
+            commands_card: Default::default(),
+            meters: Default::default(),
+            extensions: Default::default(),
+            minimap: Default::default(),
+            plugins: Default::default(),
+            settings: Default::default(),
+            notifier: Default::default(),
+            cmd_held: Default::default(),
+            tab_bar: Default::default(),
+            tab_numbers: Default::default(),
+            session_menu: Default::default(),
+            lineage: Default::default(),
+            new_menu: Default::default(),
+            rewind: Default::default(),
+            branch_notices: Default::default(),
+            worktrees: Default::default(),
+            panes: Default::default(),
+            keyboard: Default::default(),
+            window_frame: Default::default(),
+            core_info: Default::default(),
+            req_seq: Default::default(),
+        };
+        comet.images.attach_core(comet.core.clone());
+        comet
     }
 
     fn connected(&mut self, info: crate::protocol::CoreInfo) {
@@ -355,6 +402,7 @@ impl Comet {
                     && matches!(item, crate::protocol::ThreadItem::Result { .. })
                 {
                     self.pane_stale(&tab_id);
+                    self.images.clear_missing();
                 }
                 if let Some(tab) = self.workspace.tab(&tab_id) {
                     self.notifier.event(tab, self.threads.get(&tab_id), &event);
@@ -400,6 +448,7 @@ impl Comet {
             CoreMessage::File { project, path, file, req_id } => {
                 changed = self.take_file_req(project, path, file, req_id);
             }
+            CoreMessage::Asset { key, data, missing, .. } => changed = self.images.take_asset(key, data, missing),
             CoreMessage::FileFound { project, path, file, req_id } => self.file_found_req(&project, &path, &file, req_id.as_deref()),
             CoreMessage::PluginOps { plugin, ops, reset } => self.take_plugin_ops(&plugin, &ops, reset),
             CoreMessage::Layout { tab_id, layout } => {
@@ -864,7 +913,7 @@ pub fn tab_mark(s: &Comet, project: &str, number: Option<usize>, numbered: bool,
 }
 
 fn project_icon(s: &Comet, project: &str) -> Option<El> {
-    let image = s.account.project_icon(project).and_then(|path| s.images.file(&std::path::Path::new(project).join(path)))?;
+    let image = s.account.project_icon(project).and_then(|path| s.images.project_icon(project, path))?;
     Some(rune::el().size(PROJECT_MARK, PROJECT_MARK).pixels_fit(image.pixels(), rune::SurfaceFit::Fit))
 }
 

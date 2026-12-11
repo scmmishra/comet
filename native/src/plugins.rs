@@ -330,7 +330,7 @@ fn node_view(s: &Comet, plugin: &str, id: u64, project: &str, frame: Frame, k: &
             text(words).font(font).color(color).wrap()
         }
         "list" => col().w_full().grow(1.0).min_h(0.0).gap(1.0).scroll(ScrollSpec { stick_bottom: false }).children(children(s, plugin, node, project, frame, k)),
-        "item" => item_view(s, props, plugin_owned, frame, k),
+        "item" => item_view(s, props, plugin_owned, project, frame, k),
         "button" => {
             let variant = match prop(props, "variant") {
                 Some("primary") => ButtonVariant::Contrast,
@@ -354,9 +354,9 @@ fn node_view(s: &Comet, plugin: &str, id: u64, project: &str, frame: Frame, k: &
             let text_size = s.account.text_size();
             let landed = kept.borrow().values().filter(|img| img.is_ready()).count();
             let mut h = DefaultHasher::new();
-            (text_str, theme::look_key(k, s.account.color_theme(), text_size), landed).hash(&mut h);
+            (text_str, theme::look_key(k, s.account.color_theme(), text_size), landed, s.images.version()).hash(&mut h);
             let built = memo(format!("plugin-md-{plugin}-{id}"), h.finish(), || {
-                let markdown = crate::reply::outside(text_str).images(s.images.file_loader(kept));
+                let markdown = crate::reply::outside(text_str).images(s.images.file_loader(Some(project.to_owned()), kept));
                 markdown.style(theme::markdown(k, text_size)).build(k)
             });
             col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(built)
@@ -365,11 +365,11 @@ fn node_view(s: &Comet, plugin: &str, id: u64, project: &str, frame: Frame, k: &
     }
 }
 
-fn item_view(s: &Comet, props: &Map<String, Value>, plugin: String, frame: Frame, k: &Kit) -> El {
+fn item_view(s: &Comet, props: &Map<String, Value>, plugin: String, project: &str, frame: Frame, k: &Kit) -> El {
     let selected = props.get("selected").and_then(Value::as_bool) == Some(true);
     let on_select = handler(props, "onSelect");
     let href = prop(props, "href").map(str::to_owned);
-    let image = prop(props, "image").and_then(|path| s.images.file(std::path::Path::new(path)));
+    let image = prop(props, "image").and_then(|path| s.images.image_asset(Some(project), path, crate::images::FILE_POINTS));
     let lead = match image {
         Some(image) => Some(el().size(icons::SIZE, icons::SIZE).pixels_fit(image.pixels(), rune::SurfaceFit::Fit)),
         None => prop(props, "icon").and_then(catalog_icon).map(|found| icon(found, icons::SIZE).color(k.c.text_muted)),

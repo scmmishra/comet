@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MIN_PROTOCOL_VERSION: u32 = 1;
-pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty"];
+pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets"];
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CoreInfo {
@@ -730,6 +730,7 @@ pub struct FileChange {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct FileView {
     pub path: String,
     pub text: Option<String>,
@@ -741,6 +742,14 @@ pub struct FileView {
     pub truncated: bool,
     #[serde(default)]
     pub missing: bool,
+    #[serde(default)]
+    pub media_type: Option<String>,
+    #[serde(default)]
+    pub data: Option<String>,
+    #[serde(default)]
+    pub stamp: Option<String>,
+    #[serde(default)]
+    pub unchanged: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -1102,6 +1111,14 @@ pub enum CoreMessage {
         #[serde(default, rename = "reqId")]
         req_id: Option<String>,
     },
+    #[serde(rename = "asset", rename_all = "camelCase")]
+    Asset {
+        key: String,
+        #[serde(default)]
+        data: Option<String>,
+        #[serde(default)]
+        missing: bool,
+    },
     #[serde(rename = "file.found")]
     FileFound {
         project: String,
@@ -1396,7 +1413,19 @@ pub enum ClientMessage {
     FileRead {
         project: String,
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stamp: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none", rename = "reqId")]
+        req_id: Option<String>,
+    },
+    #[serde(rename = "asset.get", rename_all = "camelCase")]
+    AssetGet {
+        key: String,
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         req_id: Option<String>,
     },
     #[serde(rename = "file.open")]
@@ -1636,7 +1665,7 @@ mod tests {
             ClientMessage::TerminalResize { id: "term-1".into(), cols: 100, rows: 30 },
             ClientMessage::ReviewGet { tab_id: "tab-1".into(), scope: "git".into(), rev: None, req_id: None },
             ClientMessage::FileFind { project: "/Users/me/code/web".into(), path: "login.ts".into(), req_id: None },
-            ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "src/login.ts".into(), req_id: None },
+            ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "src/login.ts".into(), stamp: None, req_id: None },
             ClientMessage::FileOpen { project: "/Users/me/code/web".into(), path: "src/login.ts".into(), line: Some(12) },
             ClientMessage::WindowFocus { focused: false },
             ClientMessage::PluginsGet,
@@ -1666,7 +1695,10 @@ mod tests {
             ClientMessage::McpServerStart { name: "github".into() },
             ClientMessage::FilesSearch { project: "/Users/me/code/web".into(), query: "login".into(), req_id: Some("req-1".into()) },
             ClientMessage::FileFind { project: "/Users/me/code/web".into(), path: "login.ts".into(), req_id: Some("req-2".into()) },
-            ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "src/login.ts".into(), req_id: Some("req-3".into()) },
+            ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "src/login.ts".into(), stamp: None, req_id: Some("req-3".into()) },
+            ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "shot.png".into(), stamp: Some("1234:1700000000000:8".into()), req_id: Some("req-9".into()) },
+            ClientMessage::AssetGet { key: "icon:/Users/me/code/web:logo.png".into(), kind: "project-icon".into(), project: Some("/Users/me/code/web".into()), path: "logo.png".into(), req_id: Some("req-7".into()) },
+            ClientMessage::AssetGet { key: "image:/Users/me/gone.png".into(), kind: "image".into(), project: None, path: "/Users/me/gone.png".into(), req_id: Some("req-8".into()) },
             ClientMessage::ReviewGet { tab_id: "tab-1".into(), scope: "git".into(), rev: None, req_id: Some("req-4".into()) },
             ClientMessage::WorktreeCheck { tab_id: "tab-2".into(), req_id: Some("req-5".into()) },
             ClientMessage::SetupsGet { project: "/Users/me/code/web".into(), req_id: Some("req-6".into()) },
