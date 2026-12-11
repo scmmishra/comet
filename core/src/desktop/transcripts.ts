@@ -28,7 +28,7 @@ export class Transcripts {
     const ls = this.store.loopStore
     return ls.getThreadById(from) ?? (from.includes("\n") ? ls.resolveThread(refAgent(from), refSession(from)) : undefined)
   }
-  handoffSourceAgent(handoff: Handoff): AgentId { return this.resolveHandoffSource(handoff.from)?.driver ?? refAgent(handoff.from) }
+  handoffSourceAgent(handoff: Handoff): AgentId { return this.resolveHandoffSource(handoff.from)?.agent ?? refAgent(handoff.from) }
   async handedOver(tabId: string) { const h = this.store.threadRow(tabId)?.handoff; return h ? this.before(this.store.projectOf(tabId), h) : [] }
   message(tabId: string, items: readonly ThreadItem[]): CoreMessage {
     const row = this.store.threadRow(tabId), forkedFrom = row?.forkedFrom ? this.store.resolvePublicId(row.forkedFrom) : undefined
@@ -57,7 +57,7 @@ export class Transcripts {
   }
 
   private async before(project: string, handoff: Handoff): Promise<ThreadItem[]> {
-    const source = this.resolveHandoffSource(handoff.from), agent = source?.driver ?? refAgent(handoff.from)
+    const source = this.resolveHandoffSource(handoff.from), agent = source?.agent ?? refAgent(handoff.from)
     const raw = await this.readThread(source?.id, agent, source?.project || project, source ? source.nativeSessionId : refSession(handoff.from))
     const items = this.turns.withSummaries(source?.id, kept(raw, handoff.rewind)), earlier = source?.handoff
     return earlier ? [...(await this.before(source?.project || project, earlier)), this.handoffItem(earlier, end(agent, earlier.toModel)), ...items] : items
@@ -75,7 +75,7 @@ export class Transcripts {
   }
 
   private handoffItem(handoff: Handoff, to: HandoffEnd): ThreadItem {
-    const source = this.resolveHandoffSource(handoff.from), fromAgent = source?.driver ?? refAgent(handoff.from)
+    const source = this.resolveHandoffSource(handoff.from), fromAgent = source?.agent ?? refAgent(handoff.from)
     return { type: "handoff", id: `handoff:${fromAgent}:${source ? (publicSessionId(source) ?? source.id) : refSession(handoff.from)}`, from: end(fromAgent, handoff.fromModel), to }
   }
 }

@@ -8,10 +8,8 @@ export { closedQueueOwner, keyedQueueOwner, tabQueueOwner }
 
 const LEGACY_KEYS = ["threads", "keyed", "keys", "moved", "forks", "handoffs"] as const
 const THREAD_STATE_KEYS = ["sessionId", "agent", "threadStart", "turnFrom", "turnTo", "context", "branch", "key", "rewind", "movedAt", "handoff"] as const
-const DIRECT_COPY: readonly [keyof TabThread, keyof UpdateThreadPatch][] = [
-  ["branch", "branch"], ["key", "pluginKey"], ["movedAt", "movedAtMsgId"], ["threadStart", "threadStart"], ["turnFrom", "turnFrom"], ["turnTo", "turnTo"], ["context", "context"],
-]
-type LegacyThread = TabThread & { readonly queue?: readonly unknown[]; readonly turnChanges?: Readonly<Record<string, readonly ChangedFile[]>>; readonly turnEnded?: Readonly<Record<string, number>> }
+const DIRECT_COPY = ["branch", "movedAt", "threadStart", "turnFrom", "turnTo", "context"] as const
+type LegacyThread = Omit<TabThread, "pluginKey"> & { readonly key?: string; readonly queue?: readonly unknown[]; readonly turnChanges?: Readonly<Record<string, readonly ChangedFile[]>>; readonly turnEnded?: Readonly<Record<string, number>> }
 
 function hydrateQueue(raw: unknown, loopStore: LoopStore): StoredQueueMessage[] {
   if (!Array.isArray(raw)) return []
@@ -54,19 +52,19 @@ export function loadAndMigrateWindowState(path: string, loopStore: LoopStore): {
     const queue = hydrateQueue(thread.queue, loopStore)
     if (!queue.length && !(isRecord(thread.turnChanges) && Object.keys(thread.turnChanges).length) && !THREAD_STATE_KEYS.some((k) => thread[k])) return existingId
 
-    const driver = thread.agent ?? (thread.sessionId ? fallbackAgent : undefined)
-    const id = thread.sessionId && driver
-      ? loopStore.ensureByNative(driver, thread.sessionId, project, { updatedAt: 0 })
+    const agent = thread.agent ?? (thread.sessionId ? fallbackAgent : undefined)
+    const id = thread.sessionId && agent
+      ? loopStore.ensureByNative(agent, thread.sessionId, project, { updatedAt: 0 })
       : existingId && loopStore.getThreadById(existingId) ? existingId
-      : loopStore.createThread({ project, updatedAt: 0, ...(thread.agent ? { driver: thread.agent } : {}), ...(thread.sessionId ? { nativeSessionId: thread.sessionId } : {}), ...(thread.key ? { pluginKey: thread.key } : {}) })
+      : loopStore.createThread({ project, updatedAt: 0, ...(thread.agent ? { agent: thread.agent } : {}), ...(thread.sessionId ? { nativeSessionId: thread.sessionId } : {}), ...(thread.key ? { pluginKey: thread.key } : {}) })
 
     const existing = loopStore.getThreadById(id), handoff = resolveHandoff(thread.handoff, project)
     const rewind = isRecord(thread.rewind) && typeof thread.rewind.at === "string" && typeof thread.rewind.from === "string" ? (thread.rewind as StoredRewind) : undefined
     const patch: Record<string, unknown> = {
       updatedAt: existing?.updatedAt ?? 0, ...(!existing?.project && project ? { project } : {}), ...(!existing?.originProject && project ? { originProject: project } : {}),
-      ...(driver ? { driver } : {}), ...(handoff ? { handoff } : {}), ...(rewind ? { rewind } : {}),
+      ...(agent ? { agent } : {}), ...(thread.key ? { pluginKey: thread.key } : {}), ...(handoff ? { handoff } : {}), ...(rewind ? { rewind } : {}),
     }
-    for (const [src, dst] of DIRECT_COPY) if (thread[src]) patch[dst] = thread[src]
+    for (const k of DIRECT_COPY) if (thread[k]) patch[k] = thread[k]
     loopStore.updateThreadById(id, patch as UpdateThreadPatch)
     if (isRecord(thread.turnChanges)) {
       const ended = isRecord(thread.turnEnded) ? thread.turnEnded : {}

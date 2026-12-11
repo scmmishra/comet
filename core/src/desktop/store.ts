@@ -14,21 +14,19 @@ export interface StoreHooks {
 export const publicSessionId = (row: Pick<MirroredThreadMeta, "id" | "nativeSessionId" | "replayReason">): string | undefined =>
   row.nativeSessionId ?? (row.replayReason ? row.id : undefined)
 
-const TAB_FIELDS = ["agent", "threadStart", "turnFrom", "turnTo", "context", "branch", "key", "rewind", "movedAt", "handoff"] as const
-const ROW_KEY: Record<string, string> = { agent: "driver", threadStart: "threadStartSha", turnFrom: "turnFromSha", turnTo: "turnToSha", key: "pluginKey", movedAt: "movedAtMsgId" }
-const PATCH_KEY: Record<string, string> = { sessionId: "nativeSessionId", agent: "driver", key: "pluginKey", movedAt: "movedAtMsgId" }
+const TAB_FIELDS = ["agent", "threadStart", "turnFrom", "turnTo", "context", "branch", "pluginKey", "rewind", "movedAt", "handoff"] as const
 
 export function rowToTabThread(row: MirroredThreadMeta | undefined): TabThread {
   if (!row) return {}
   const out: Record<string, unknown> = { id: row.id }, sessionId = publicSessionId(row)
   if (sessionId) out.sessionId = sessionId
-  for (const k of TAB_FIELDS) { const v = (row as unknown as Record<string, unknown>)[ROW_KEY[k] ?? k]; if (v !== undefined) out[k] = v }
+  for (const k of TAB_FIELDS) if (row[k] !== undefined) out[k] = row[k]
   return out as TabThread
 }
 
 function toUpdatePatch(change: Partial<Omit<TabThread, "id">>): UpdateThreadPatch {
   const patch: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(change)) patch[PATCH_KEY[k] ?? k] = v ?? null
+  for (const [k, v] of Object.entries(change)) patch[k === "sessionId" ? "nativeSessionId" : k] = v ?? null
   return patch as UpdateThreadPatch
 }
 
@@ -76,7 +74,7 @@ export class Store {
   threadRow(tabId: string) { const id = this.state.tabThreads[tabId]; return id ? this.loopStore.getThreadById(id) : undefined }
   threadIdOf(tabId: string) { return this.threadRow(tabId)?.id }
   thread(tabId: string) { return rowToTabThread(this.threadRow(tabId)) }
-  agentOf(tabId: string): AgentId { return this.threadRow(tabId)?.driver ?? this.tab(tabId).agent }
+  agentOf(tabId: string): AgentId { return this.threadRow(tabId)?.agent ?? this.tab(tabId).agent }
   threadKeyOf(tabId: string) { return this.threadRow(tabId)?.pluginKey }
   findTabShowingKey(project: string, key: string) { return this.state.tabs.find((t) => t.project === project && this.threadKeyOf(t.id) === key) }
   queue(tabId: string) { return this.loopStore.getQueue(tabQueueOwner(tabId)) }
@@ -141,12 +139,12 @@ export class Store {
   threadsIn(project: string) { const root = checkoutRoot(project) ?? project; return this.allThreads().filter((e) => samePath(checkoutRoot(e.project) ?? e.project, root)) }
   private emitThreadNews(tabId: string, before: TabThread, after: TabThread) {
     for (const m of threadNews(tabId, before, after)) this.hooks.broadcast(m)
-    if (after.key !== before.key) this.hooks.threadShown(tabId, after.key)
+    if (after.pluginKey !== before.pluginKey) this.hooks.threadShown(tabId, after.pluginKey)
   }
 
   updateThread(tabId: string, change: Partial<Omit<TabThread, "id">>) {
     if (!this.findTab(tabId) || this.loopStore.isClosed) return
-    const mayEmit = "branch" in change || "sessionId" in change || "agent" in change || "key" in change
+    const mayEmit = "branch" in change || "sessionId" in change || "agent" in change || "pluginKey" in change
     const before = mayEmit ? this.thread(tabId) : undefined
     this.loopStore.updateThreadById(this.ensureThreadId(tabId), toUpdatePatch(change))
     if (mayEmit) this.emitThreadNews(tabId, before!, this.thread(tabId))

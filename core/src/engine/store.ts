@@ -19,20 +19,14 @@ export interface StoredRewind { readonly at: string; readonly from: string }
 export interface StoredHandoff { readonly from: string; readonly fromModel?: string; readonly toModel?: string; readonly rewind?: StoredRewind }
 
 export interface MirroredThreadMeta {
-  readonly id: string; readonly driver?: AgentId; readonly nativeSessionId?: string; readonly project: string; readonly originProject: string; readonly title: string
+  readonly id: string; readonly agent?: AgentId; readonly nativeSessionId?: string; readonly project: string; readonly originProject: string; readonly title: string
   readonly branch?: string; readonly pluginKey?: string; readonly forkedFrom?: string; readonly handoff?: StoredHandoff; readonly handoffFrom?: string
-  readonly rewind?: StoredRewind; readonly movedAtMsgId?: string; readonly threadStartSha?: string; readonly turnFromSha?: string; readonly turnToSha?: string
+  readonly rewind?: StoredRewind; readonly movedAt?: string; readonly threadStart?: string; readonly turnFrom?: string; readonly turnTo?: string
   readonly context?: ContextReading; readonly replayReason?: ReplayReason; readonly updatedAt: number
 }
 
-export interface CreateThreadOptions {
-  readonly id?: string; readonly project: string; readonly originProject?: string; readonly driver?: AgentId; readonly nativeSessionId?: string
-  readonly title?: string; readonly branch?: string; readonly pluginKey?: string; readonly forkedFrom?: string; readonly handoff?: StoredHandoff
-  readonly rewind?: StoredRewind; readonly movedAtMsgId?: string; readonly threadStart?: string; readonly turnFrom?: string; readonly turnTo?: string
-  readonly context?: ContextReading; readonly replayReason?: ReplayReason; readonly updatedAt?: number
-}
-
-type NullablePatchKeys = "driver" | "nativeSessionId" | "branch" | "pluginKey" | "forkedFrom" | "handoff" | "rewind" | "movedAtMsgId" | "threadStart" | "turnFrom" | "turnTo" | "context" | "replayReason"
+export type CreateThreadOptions = { readonly project: string } & Partial<Omit<MirroredThreadMeta, "project" | "handoffFrom">>
+type NullablePatchKeys = Exclude<keyof CreateThreadOptions, "id" | "project" | "originProject" | "title" | "updatedAt">
 export type UpdateThreadPatch = Partial<Pick<CreateThreadOptions, "project" | "originProject" | "title" | "updatedAt">> & { readonly [K in NullablePatchKeys]?: CreateThreadOptions[K] | null }
 type ThreadRow = Record<string, string | number | null>
 
@@ -43,14 +37,14 @@ const THREAD_COLS = "id, project, origin_project, driver, native_session_id, tit
 const THREADS_DDL = `CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, project TEXT NOT NULL DEFAULT '', origin_project TEXT NOT NULL DEFAULT '', driver TEXT, native_session_id TEXT, title TEXT NOT NULL DEFAULT '', branch TEXT, plugin_key TEXT, forked_from TEXT, handoff_from TEXT, handoff_json TEXT, rewind_json TEXT, moved_at_msg_id TEXT, thread_start_sha TEXT, turn_from_sha TEXT, turn_to_sha TEXT, context_json TEXT, replay_reason TEXT, updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);`
 
 const STR_FIELDS: readonly [keyof MirroredThreadMeta, string][] = [
-  ["driver", "driver"], ["nativeSessionId", "native_session_id"], ["branch", "branch"], ["pluginKey", "plugin_key"],
-  ["forkedFrom", "forked_from"], ["movedAtMsgId", "moved_at_msg_id"], ["threadStartSha", "thread_start_sha"], ["turnFromSha", "turn_from_sha"], ["turnToSha", "turn_to_sha"],
+  ["agent", "driver"], ["nativeSessionId", "native_session_id"], ["branch", "branch"], ["pluginKey", "plugin_key"],
+  ["forkedFrom", "forked_from"], ["movedAt", "moved_at_msg_id"], ["threadStart", "thread_start_sha"], ["turnFrom", "turn_from_sha"], ["turnTo", "turn_to_sha"],
 ]
 const PATCH_COLS: readonly [key: keyof UpdateThreadPatch, col: string, flags?: number][] = [
   // bit 1 = nonNull, bit 2 = json, bit 4 = touchesUpdatedAt
-  ["project", "project", 5], ["originProject", "origin_project", 1], ["driver", "driver"], ["nativeSessionId", "native_session_id", 4],
+  ["project", "project", 5], ["originProject", "origin_project", 1], ["agent", "driver"], ["nativeSessionId", "native_session_id", 4],
   ["title", "title", 5], ["branch", "branch"], ["pluginKey", "plugin_key"], ["forkedFrom", "forked_from", 4],
-  ["handoff", "handoff_json", 6], ["rewind", "rewind_json", 2], ["movedAtMsgId", "moved_at_msg_id", 4],
+  ["handoff", "handoff_json", 6], ["rewind", "rewind_json", 2], ["movedAt", "moved_at_msg_id", 4],
   ["threadStart", "thread_start_sha"], ["turnFrom", "turn_from_sha"], ["turnTo", "turn_to_sha"], ["context", "context_json", 2], ["replayReason", "replay_reason", 4],
 ]
 
@@ -148,11 +142,11 @@ export class LoopStore implements ThreadMirror {
     this.assertOpen()
     const id = opts.id ?? newThreadId()
     this.tx(() => {
-      if (opts.driver && opts.nativeSessionId) this.clearNativeConflicts(opts.driver, opts.nativeSessionId, id)
+      if (opts.agent && opts.nativeSessionId) this.clearNativeConflicts(opts.agent, opts.nativeSessionId, id)
       this.q(`INSERT INTO threads (${THREAD_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`).run(
-        id, opts.project, opts.originProject ?? opts.project, opts.driver ?? null, opts.nativeSessionId ?? null, opts.title ?? "", opts.branch ?? null,
+        id, opts.project, opts.originProject ?? opts.project, opts.agent ?? null, opts.nativeSessionId ?? null, opts.title ?? "", opts.branch ?? null,
         opts.pluginKey ?? null, opts.forkedFrom ?? null, opts.handoff?.from ?? null, opts.handoff ? JSON.stringify(opts.handoff) : null,
-        opts.rewind ? JSON.stringify(opts.rewind) : null, opts.movedAtMsgId ?? null, opts.threadStart ?? null, opts.turnFrom ?? null,
+        opts.rewind ? JSON.stringify(opts.rewind) : null, opts.movedAt ?? null, opts.threadStart ?? null, opts.turnFrom ?? null,
         opts.turnTo ?? null, opts.context ? JSON.stringify(opts.context) : null, opts.replayReason ?? null, opts.updatedAt ?? Date.now(),
       )
     })
@@ -171,7 +165,7 @@ export class LoopStore implements ThreadMirror {
     this.assertOpen()
     const existing = this.findByNative(driver, nativeSessionId), origin = extra.originProject ?? project
     if (existing) { this.touchExisting(existing.id, project, origin, extra.title ?? "", extra.updatedAt ?? Date.now()); return existing.id }
-    return this.createThread({ project, originProject: origin, driver, nativeSessionId, title: extra.title, updatedAt: extra.updatedAt })
+    return this.createThread({ project, originProject: origin, agent: driver, nativeSessionId, title: extra.title, updatedAt: extra.updatedAt })
   }
 
   updateThreadById(threadId: string, patch: UpdateThreadPatch) {
@@ -269,7 +263,7 @@ export class LoopStore implements ThreadMirror {
     else this.q("UPDATE threads SET updated_at = ? WHERE id = ?").run(now, threadId)
   }
 
-  createFork(sourceThreadId: string, opts: { readonly driver: AgentId; readonly nativeSessionId?: string; readonly project: string; readonly title: string; readonly upToMessageId?: string; readonly replayReason?: ReplayReason; readonly handoff?: StoredHandoff }): string {
+  createFork(sourceThreadId: string, opts: { readonly agent: AgentId; readonly nativeSessionId?: string; readonly project: string; readonly title: string; readonly upToMessageId?: string; readonly replayReason?: ReplayReason; readonly handoff?: StoredHandoff }): string {
     this.assertOpen()
     const forkId = this.createThread({ ...opts, branch: this.getThreadById(sourceThreadId)?.branch, forkedFrom: sourceThreadId })
     this.copyItemsById(sourceThreadId, forkId, opts.upToMessageId)
@@ -469,7 +463,7 @@ export class LoopStore implements ThreadMirror {
   }
   truncateFrom = (driver: AgentId, sessionId: string, messageId: string) => this.truncateFromById(this.resolveThreadId(driver, sessionId), messageId)
   setReplayReason = (driver: AgentId, sessionId: string, reason: ReplayReason | undefined) => { if (!this.closed) this.q("UPDATE threads SET replay_reason = ?, updated_at = ? WHERE id = ?").run(reason ?? null, Date.now(), this.resolveThreadId(driver, sessionId)) }
-  moveThread = (driver: AgentId, sessionId: string, project: string, movedAtMsgId?: string) => { if (!this.closed) this.q("UPDATE threads SET project = ?, moved_at_msg_id = COALESCE(?, moved_at_msg_id), updated_at = ? WHERE id = ?").run(project, movedAtMsgId ?? null, Date.now(), this.ensureThread(driver, sessionId, project)) }
+  moveThread = (driver: AgentId, sessionId: string, project: string, movedAt?: string) => { if (!this.closed) this.q("UPDATE threads SET project = ?, moved_at_msg_id = COALESCE(?, moved_at_msg_id), updated_at = ? WHERE id = ?").run(project, movedAt ?? null, Date.now(), this.ensureThread(driver, sessionId, project)) }
   setCheckpoints = (driver: AgentId, sessionId: string, project: string, cp: { readonly threadStart?: string; readonly turnFrom?: string; readonly turnTo?: string; readonly branch?: string }) => {
     if (!this.closed) this.q("UPDATE threads SET thread_start_sha = COALESCE(?, thread_start_sha), turn_from_sha = COALESCE(?, turn_from_sha), turn_to_sha = COALESCE(?, turn_to_sha), branch = COALESCE(?, branch), updated_at = ? WHERE id = ?").run(cp.threadStart ?? null, cp.turnFrom ?? null, cp.turnTo ?? null, cp.branch ?? null, Date.now(), this.ensureThread(driver, sessionId, project))
   }

@@ -98,11 +98,11 @@ export class Threads {
     let publicForkId: string
     if (agent.threads.fork && row.nativeSessionId) {
       publicForkId = await agent.threads.fork(project, row.nativeSessionId, { title, ...(upTo ? { messageId: upTo } : {}) })
-      const forkId = ls.createThread({ project, driver: agent.id, nativeSessionId: publicForkId, title, branch: row.branch, forkedFrom: row.id, handoff: row.handoff })
+      const forkId = ls.createThread({ project, agent: agent.id, nativeSessionId: publicForkId, title, branch: row.branch, forkedFrom: row.id, handoff: row.handoff })
       if (!upTo || ls.hasMessageById(row.id, upTo)) ls.copyItemsById(row.id, forkId, upTo)
     } else {
       await this.transcripts.readThread(row.id, agent.id, project, row.nativeSessionId)
-      publicForkId = ls.createFork(row.id, { driver: agent.id, project, title, upToMessageId: upTo, replayReason: "fork", handoff: row.handoff })
+      publicForkId = ls.createFork(row.id, { agent: agent.id, project, title, upToMessageId: upTo, replayReason: "fork", handoff: row.handoff })
     }
     this.listsStale(project)
     reply({ type: "thread.forked", tabId, agent: agent.id, threadId: publicForkId, title })
@@ -122,8 +122,8 @@ export class Threads {
     let cachedItems: ThreadItem[] | undefined
     const readItems = async () => (cachedItems ??= await this.transcripts.readThread(row.id, agent.id, project, row.nativeSessionId))
     await this.requireSinceHandoff(tabId, messageId, "rewind", readItems)
-    if (row.movedAtMsgId) {
-      const ids = (await readItems()).map((i) => i.id), moved = ids.indexOf(row.movedAtMsgId)
+    if (row.movedAt) {
+      const ids = (await readItems()).map((i) => i.id), moved = ids.indexOf(row.movedAt)
       if (moved >= 0 && ids.indexOf(messageId) <= moved) throw new Error("The thread moved into this worktree after that message, so it can rewind only to a message sent here.")
     }
     const nativeRewind = (!!agent.threads.rewind && !!row.nativeSessionId) || agent.features.includes("live-rewind")
@@ -160,8 +160,8 @@ export class Threads {
     if (mirrorRewind) { if (rewound.empty) { ls.deleteById(row.id); this.listsStale(project) } else ls.updateThreadById(row.id, { replayReason: "rewind" }) }
     const thread = this.store.thread(tabId), threadStart = turnTo && thread.threadStart
     if (rewound.empty) {
-      const h = row.handoff, needsRow = Boolean(thread.key || h || threadStart || turnTo)
-      this.store.bindThread(tabId, needsRow ? ls.createThread({ project, ...(thread.key ? { pluginKey: thread.key } : {}), ...(threadStart ? { threadStart } : {}), ...(turnTo ? { turnTo } : {}), ...(h ? { handoff: handOffAgain(h) } : {}) }) : undefined)
+      const h = row.handoff, needsRow = Boolean(thread.pluginKey || h || threadStart || turnTo)
+      this.store.bindThread(tabId, needsRow ? ls.createThread({ project, ...(thread.pluginKey ? { pluginKey: thread.pluginKey } : {}), ...(threadStart ? { threadStart } : {}), ...(turnTo ? { turnTo } : {}), ...(h ? { handoff: handOffAgain(h) } : {}) }) : undefined)
     } else this.store.updateThread(tabId, { threadStart, turnFrom: undefined, turnTo, rewind: rewound.resumeAt ? { at: rewound.resumeAt, from: messageId } : undefined, context: undefined })
     reply({ type: "thread.rewound", tabId, messageId })
     this.hooks.broadcast(this.transcripts.message(tabId, await this.transcripts.read(tabId)))
@@ -173,7 +173,7 @@ export class Threads {
     const realOf = memo(realPath), isFolder = memo(isProjectFolder), folderByReal = new Map<string, string>(), queryFolders = new Set<string>([project, realOf(project)])
     for (const f of folders) { const r = realOf(f); if (!folderByReal.has(r)) folderByReal.set(r, f); queryFolders.add(f); queryFolders.add(r) }
     const ours = (dir: string | undefined) => (dir ? folderByReal.get(realOf(dir)) : undefined), mirroredRows = ls.listInFolders([...queryFolders])
-    const mirroredByRef = new Map(mirroredRows.flatMap((r) => { const pid = r.driver ? publicSessionId(r) : undefined; return pid ? [[threadRef(r.driver!, pid), r] as const] : [] }))
+    const mirroredByRef = new Map(mirroredRows.flatMap((r) => { const pid = r.agent ? publicSessionId(r) : undefined; return pid ? [[threadRef(r.agent!, pid), r] as const] : [] }))
     const agents = this.hooks.agents.all(), found = new Map<string, ThreadSummary>()
     const byAgent = await Promise.all(agents.map(async (agent) => ({
       agent, lists: await Promise.all((agent.listsRepoThreads ? [folders[0]!] : folders).map(async (folder) => ({ folder, threads: await agent.threads.list(folder).catch(() => []) }))),
@@ -186,12 +186,12 @@ export class Threads {
     }
     const available = new Set(agents.map((a) => a.id))
     for (const row of mirroredRows) {
-      const pid = row.driver && available.has(row.driver) ? publicSessionId(row) : undefined
-      if (!pid || this.deleting.has(threadRef(row.driver!, pid))) continue
-      const ref = threadRef(row.driver!, pid), forkedFrom = row.forkedFrom ? this.store.resolvePublicId(row.forkedFrom) : undefined, existing = found.get(ref)
+      const pid = row.agent && available.has(row.agent) ? publicSessionId(row) : undefined
+      if (!pid || this.deleting.has(threadRef(row.agent!, pid))) continue
+      const ref = threadRef(row.agent!, pid), forkedFrom = row.forkedFrom ? this.store.resolvePublicId(row.forkedFrom) : undefined, existing = found.get(ref)
       found.set(ref, existing
         ? { ...existing, updatedAt: Math.max(existing.updatedAt, row.updatedAt), ...(existing.title || !row.title ? {} : { title: row.title }), ...(existing.forkedFrom || !forkedFrom ? {} : { forkedFrom }) }
-        : { id: pid, title: row.title, updatedAt: row.updatedAt, agent: row.driver!, project: ours(row.project) ?? (isFolder(row.project) ? row.project : undefined) ?? ours(row.originProject) ?? folders[0]!, ...(row.branch ? { branch: row.branch } : {}), ...(forkedFrom ? { forkedFrom } : {}) })
+        : { id: pid, title: row.title, updatedAt: row.updatedAt, agent: row.agent!, project: ours(row.project) ?? (isFolder(row.project) ? row.project : undefined) ?? ours(row.originProject) ?? folders[0]!, ...(row.branch ? { branch: row.branch } : {}), ...(forkedFrom ? { forkedFrom } : {}) })
     }
     return [...found.values()].sort((a, b) => b.updatedAt - a.updatedAt)
   }

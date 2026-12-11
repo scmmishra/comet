@@ -117,10 +117,10 @@ test("supports truncateFrom, turn_changes, changedByOthers, copyItems, checkpoin
   expect(store.getThread("claude", "c1")).toMatchObject({
     project: "/repo-wt",
     originProject: "/repo",
-    movedAtMsgId: "m1",
-    threadStartSha: "sha0",
-    turnFromSha: "sha0",
-    turnToSha: "sha1",
+    movedAt: "m1",
+    threadStart: "sha0",
+    turnFrom: "sha0",
+    turnTo: "sha1",
     branch: "feat",
   })
   expect(store.listInFolders(["/repo-wt"]).map((t) => t.nativeSessionId)).toEqual(["c1"])
@@ -246,14 +246,14 @@ test("supports createFork, in-place recorder threadId binding, sliced copyItems,
   expect(store.changedByOthers(["/repo"], origId, 20)).toEqual(["unrelated.ts"])
 
   const forkId = store.createFork(origId, {
-    driver: "antigravity",
+    agent: "antigravity",
     project: "/repo",
     title: "Turn 1 (fork)",
     upToMessageId: "u1",
     replayReason: "fork",
   })
-  const childOfFork = store.createThread({ project: "/repo", driver: "antigravity", nativeSessionId: "child-of-fork", forkedFrom: forkId })
-  const handed = store.createThread({ project: "/repo", driver: "claude", nativeSessionId: "handed", handoff: { from: forkId } })
+  const childOfFork = store.createThread({ project: "/repo", agent: "antigravity", nativeSessionId: "child-of-fork", forkedFrom: forkId })
+  const handed = store.createThread({ project: "/repo", agent: "claude", nativeSessionId: "handed", handoff: { from: forkId } })
 
   expect(store.getItemsById(forkId).map((i) => i.id)).toEqual(["u1", "u1-steer", "a1", "r1"])
   expect(Object.keys(store.getTurnChangesById(forkId).byMessage)).toEqual(["u1"])
@@ -386,12 +386,12 @@ test("migrates a v1 comet.db schema to v2 preserving threads, items, checkpoints
   const meta = store.getThreadById(v1Id)
   expect(meta).toMatchObject({
     id: v1Id,
-    driver: "codex",
+    agent: "codex",
     nativeSessionId: "s-v1",
     title: "Legacy v1",
     branch: "main",
     handoff: { from: "claude\nc-prev" },
-    threadStartSha: "sha-0",
+    threadStart: "sha-0",
   })
   expect(store.getItemsById(v1Id)).toEqual([{ type: "user", id: "u1", text: "Hello v1" }])
   expect(store.getTurnCheckpointById(v1Id, "u1")).toBe("sha-pre")
@@ -400,9 +400,9 @@ test("migrates a v1 comet.db schema to v2 preserving threads, items, checkpoints
 test("supports first-class immutable threadId lifecycle, bindNativeSession, createFork, keyed_threads, and moveQueue", () => {
   const store = openStore(":memory:")
 
-  const id = store.createThread({ project: "/repo", driver: "antigravity", threadStart: "sha-start", branch: "main", pluginKey: "conv-1" })
+  const id = store.createThread({ project: "/repo", agent: "antigravity", threadStart: "sha-start", branch: "main", pluginKey: "conv-1" })
   expect(id.startsWith("thr_")).toBe(true)
-  expect(store.getThreadById(id)).toMatchObject({ id, project: "/repo", driver: "antigravity", threadStartSha: "sha-start", branch: "main", pluginKey: "conv-1" })
+  expect(store.getThreadById(id)).toMatchObject({ id, project: "/repo", agent: "antigravity", threadStart: "sha-start", branch: "main", pluginKey: "conv-1" })
   expect(store.getThreadById(id)?.nativeSessionId).toBeUndefined()
 
   store.saveTurnCheckpointById(id, "/repo", "u1", "sha-start")
@@ -425,7 +425,7 @@ test("supports first-class immutable threadId lifecycle, bindNativeSession, crea
   expect(store.getItemsById(id).map((i) => i.id)).toEqual(["u1", "a1"])
 
   const forkId = store.createFork(id, {
-    driver: "antigravity",
+    agent: "antigravity",
     project: "/repo",
     title: "Start (fork)",
     upToMessageId: "u1",
@@ -465,7 +465,7 @@ test("sweepBlobs derives live references from items and queues without blob_refs
   const queueImg: ImageAttachment = { mediaType: "image/png", data: Buffer.from([137, 80, 78, 71, 2, 2, 2, 2]).toString("base64") }
   const orphanImg: ImageAttachment = { mediaType: "image/png", data: Buffer.from([137, 80, 78, 71, 3, 3, 3, 3]).toString("base64") }
 
-  const id = store.createThread({ project: "/repo", driver: "codex" })
+  const id = store.createThread({ project: "/repo", agent: "codex" })
   store.upsertItemById(id, { type: "user", id: "u1", text: "with image", images: [itemImg] })
   store.setQueue("tab:1", [{ id: "q1", text: "queued", images: [queueImg] }], false)
   store.moveQueue("tab:1", "tab:2", true)
@@ -486,7 +486,7 @@ test("sweepBlobs derives live references from items and queues without blob_refs
 
 test("hasMessageById distinguishes user turns from non-user items, unknown IDs, and closed stores", () => {
   const store = openStore()
-  const id = store.createThread({ project: "/repo", driver: "codex" })
+  const id = store.createThread({ project: "/repo", agent: "codex" })
   store.upsertItemById(id, { type: "user", id: "u1", text: "Hi" })
   store.upsertItemById(id, { type: "text", id: "a1", text: "Hello", done: true })
 

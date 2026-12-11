@@ -1,19 +1,18 @@
-import { DEFAULT_AGENT, type AgentId, type ContextReading, type PaneWidths, type PluginLayout, type TabInfo } from "@comet/protocol"
+import { DEFAULT_AGENT, type AgentId, type PaneWidths, type PluginLayout, type TabInfo } from "@comet/protocol"
 import { realpathSync } from "node:fs"
 import { join } from "node:path"
-import type { StoredHandoff, StoredQueueMessage, StoredRewind } from "../engine/store"
+import type { MirroredThreadMeta, StoredHandoff, StoredQueueMessage } from "../engine/store"
 import { instanceHome, readJsonFile, writeJsonFile, writeJsonFileAsync } from "../platform/data-files"
 
 export type WaitingMessage = StoredQueueMessage
 export type Handoff = StoredHandoff
 
-export interface TabThread {
-  readonly id?: string; readonly sessionId?: string; readonly agent?: AgentId
-  readonly threadStart?: string; readonly turnFrom?: string; readonly turnTo?: string
-  /** A restored session is not live until its next message, so it cannot be asked. */
-  readonly context?: ContextReading; readonly branch?: string; readonly key?: string
-  readonly rewind?: StoredRewind; readonly movedAt?: string; readonly handoff?: Handoff
-}
+export type TabThreadFields = Pick<
+  MirroredThreadMeta,
+  "agent" | "threadStart" | "turnFrom" | "turnTo" | "context" | "branch" | "pluginKey" | "rewind" | "movedAt" | "handoff"
+>
+/** `sessionId` is the public session ID (`nativeSessionId`, or `id` for mirror-replayed threads). */
+export interface TabThread extends TabThreadFields { readonly id?: string; readonly sessionId?: string }
 export interface ClosedTab { readonly tab: TabInfo; readonly index: number; readonly threadId?: string; readonly layout?: PluginLayout }
 export interface WindowState {
   readonly tabs: readonly TabInfo[]; readonly active?: string; readonly tabThreads: Readonly<Record<string, string>>

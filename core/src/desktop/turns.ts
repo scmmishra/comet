@@ -34,12 +34,12 @@ export class Turns {
   /** A Git failure, such as a diff too large to read, reaches the user and never reads as no changes. */
   async review(tabId: string, scope: ReviewScope): Promise<FileChange[]> { return (await this.reviewWithRev(tabId, scope)).files }
   begin(tabId: string): Promise<void> | undefined {
-    if (this.store.threadRow(tabId)?.threadStartSha) return undefined
+    if (this.store.threadRow(tabId)?.threadStart) return undefined
     const still = this.store.watch(tabId)
     return captureWithin(this.store.projectOf(tabId), 5_000).then((threadStart) => { if (threadStart && still()) this.store.updateThread(tabId, { threadStart }) })
   }
   noteTurnStart(tabId: string, messageId: string) {
-    const tab = this.store.findTab(tabId), row = tab ? this.store.threadRow(tabId) : undefined, pre = row?.turnToSha ?? row?.threadStartSha
+    const tab = this.store.findTab(tabId), row = tab ? this.store.threadRow(tabId) : undefined, pre = row?.turnTo ?? row?.threadStart
     if (tab && pre) this.store.loopStore.saveTurnCheckpointById(this.store.ensureThreadId(tabId), tab.project, messageId, pre)
   }
   async recordBranch(tabId: string) {
@@ -56,14 +56,14 @@ export class Turns {
     const still = this.store.watch(tabId)
     const to = await capture(tab.project).catch((error) => {
       if (!current()) return undefined
-      const detail = errorMessage(error), turnTo = this.store.threadRow(tabId)?.turnToSha
+      const detail = errorMessage(error), turnTo = this.store.threadRow(tabId)?.turnTo
       this.broadcast({ type: "error", message: `Comet could not record what the turn in “${tab.title}” changed`, detail })
-      this.failures.set(tabId, { why: detail, current: () => still() && this.store.threadRow(tabId)?.turnToSha === turnTo })
+      this.failures.set(tabId, { why: detail, current: () => still() && this.store.threadRow(tabId)?.turnTo === turnTo })
       return undefined
     })
     if (!to || !current()) return
     this.failures.delete(tabId)
-    const row = this.store.threadRow(tabId), from = row?.turnToSha ?? row?.threadStartSha
+    const row = this.store.threadRow(tabId), from = row?.turnTo ?? row?.threadStart
     this.store.updateThread(tabId, { turnTo: to, ...(from ? { turnFrom: from } : { threadStart: to }) })
     await this.recordBranch(tabId)
     const id = this.store.threadIdOf(tabId)
@@ -104,7 +104,7 @@ export class Turns {
       if (signal?.aborted) throw reviewAborted()
       const failure = this.failures.get(tabId)
       if (failure?.current()) throw new Error(`Review could not read the changes. ${failure.why}`)
-      const row = this.store.threadRow(tabId), from = scope === "thread" ? row?.threadStartSha : row?.turnFromSha, to = row?.turnToSha
+      const row = this.store.threadRow(tabId), from = scope === "thread" ? row?.threadStart : row?.turnFrom, to = row?.turnTo
       const rev = from && to ? `${from}:${to}` : "empty"
       if (knownRev && knownRev === rev) return { rev, unchanged: true, files: [] }
       return { rev, unchanged: false, files: from && to ? await read(checkpointChanges(project, from, to, signal)) : [] }

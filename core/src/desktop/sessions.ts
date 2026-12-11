@@ -173,16 +173,16 @@ export class Sessions {
   leaveAgent(tabId: string, left: TabInfo) {
     const live = this.sessions.get(tabId), ls = this.store.loopStore
     if (live && !live.session.busy && live.agent !== this.store.agentOf(tabId)) this.closeSession(tabId)
-    const row = this.store.threadRow(tabId), sessionId = row ? publicSessionId(row) : undefined, agent = row?.driver ?? left.agent
+    const row = this.store.threadRow(tabId), sessionId = row ? publicSessionId(row) : undefined, agent = row?.agent ?? left.agent
     if (live?.session.busy || this.starting.has(tabId)) return void (sessionId && this.hooks.broadcast({ type: "thread.session", tabId, sessionId, agent }))
     if (sessionId && row && agent === left.agent) {
       this.closeSession(tabId)
       this.store.bindThread(tabId, ls.createThread({
-        project: this.store.projectOf(tabId), branch: row.branch, pluginKey: row.pluginKey, threadStart: row.threadStartSha, turnFrom: row.turnFromSha, turnTo: row.turnToSha,
+        project: this.store.projectOf(tabId), branch: row.branch, pluginKey: row.pluginKey, threadStart: row.threadStart, turnFrom: row.turnFrom, turnTo: row.turnTo,
         handoff: { from: row.id, fromModel: left.model, ...(row.rewind ? { rewind: row.rewind } : {}) },
       }))
     } else if (row?.handoff && !sessionId) {
-      const h = row.handoff, source = this.transcripts.resolveHandoffSource(h.from), sourceAgent = source?.driver ?? refAgent(h.from)
+      const h = row.handoff, source = this.transcripts.resolveHandoffSource(h.from), sourceAgent = source?.agent ?? refAgent(h.from)
       if (sourceAgent === this.store.tab(tabId).agent) {
         const pendingId = this.store.threadIdOf(tabId), targetId = source?.id ?? ls.ensureByNative(sourceAgent, refSession(h.from), this.store.projectOf(tabId))
         if (h.rewind) ls.updateThreadById(targetId, { rewind: h.rewind })
@@ -240,7 +240,7 @@ export class Sessions {
     if (this.sessions.get(tabId) !== live || live.move !== to || live.session.busy || this.starting.has(tabId)) return
     live.move = undefined; this.store.moveTab(tabId, to)
     const movedAt = lastMessage()
-    this.store.loopStore.updateThreadById(row.id, { project: to, ...(movedAt ? { movedAtMsgId: movedAt } : {}) })
+    this.store.loopStore.updateThreadById(row.id, { project: to, ...(movedAt ? { movedAt } : {}) })
     this.store.updateThread(tabId, { ...startsOver, ...(movedAt ? { movedAt } : {}) }); this.closeSession(tabId)
   }
 
@@ -251,7 +251,7 @@ export class Sessions {
     const { pluginKey: key, rewind, handoff } = row, agent = this.agent(tab.id), current = () => this.sessions.get(tab.id) === created
     const handoffs = this.hooks.delegations.open({ project: tab.project, settings: () => this.store.findTab(tab.id) ?? tab, emit: (e) => current() && this.coalescer.push(tab.id, e) })
     const tools = this.hooks.tools.open([handoffs.tools, ...this.tools(tab, agent, key, () => created)])
-    let handing = !row.nativeSessionId ? handoff : undefined, wasReplaying = !!row.replayReason, advertisedId = publicSessionId(row), advertisedAgent = row.driver
+    let handing = !row.nativeSessionId ? handoff : undefined, wasReplaying = !!row.replayReason, advertisedId = publicSessionId(row), advertisedAgent = row.agent
     const session = agent.open(tab.project, this.follow(tab, key, () => created), {
       threadId, resume: row.replayReason ? undefined : row.nativeSessionId, settings: tab, tools: tools.server,
       ...(rewind ? { resumeAt: rewind.at, onResumedAt: () => current() && this.store.updateThread(tab.id, { rewind: undefined }) } : {}),
