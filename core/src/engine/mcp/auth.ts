@@ -73,7 +73,7 @@ export function storedAuth(url: string, store: CredentialStore, fetchImpl: typeo
   const doRefresh = async (): Promise<string | undefined> => {
     const creds = await store.get(url)
     if (!creds?.refreshToken) return creds ? (await store.delete(url), undefined) : undefined
-    if (!isSecureUrl(creds.tokenEndpoint)) throw new Error("The saved token endpoint is not HTTPS.")
+    if (!isSecureUrl(creds.tokenEndpoint)) return await store.delete(url), undefined
     try {
       const abort = new AbortController()
       const tokens = await withTimeout(

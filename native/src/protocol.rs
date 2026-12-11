@@ -324,17 +324,32 @@ pub struct AgentPatch {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct McpServerApproval {
-    pub fingerprint: String,
-    pub kind: String,
-    pub target: String,
-    #[serde(default)]
-    pub cwd: Option<String>,
-    #[serde(default)]
-    pub env: BTreeMap<String, String>,
-    #[serde(default)]
-    pub headers: BTreeMap<String, String>,
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum McpServerApproval {
+    Command {
+        fingerprint: String,
+        command: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        cwd: Option<String>,
+        #[serde(default)]
+        env: BTreeMap<String, String>,
+    },
+    Url {
+        fingerprint: String,
+        url: String,
+        #[serde(default)]
+        headers: BTreeMap<String, String>,
+    },
+}
+
+impl McpServerApproval {
+    pub fn fingerprint(&self) -> &str {
+        match self {
+            Self::Command { fingerprint, .. } | Self::Url { fingerprint, .. } => fingerprint,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

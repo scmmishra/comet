@@ -4,8 +4,8 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { McpServer } from "@comet/protocol"
 import { tempFolder, useTempHome } from "../../test-support"
-import { McpAuthError, type UpstreamClient } from "./client"
-import { loadMcpServers, McpConfigError, mcpConfigPath } from "./config"
+import { connectHttpMcp, McpAuthError, type UpstreamClient } from "./client"
+import { isHttpServer, loadMcpServers, McpConfigError, mcpConfigPath } from "./config"
 import { McpGateway } from "./gateway"
 
 useTempHome()
@@ -151,7 +151,7 @@ test("never spawns unapproved repo .comet/mcp.json servers during read/search/de
     expect(connects).toBe(0)
     const fp = snapshots.at(-1)![0]!.approval!.fingerprint
     expect(fp).toMatch(/^[0-9a-f]{64}$/)
-    expect(snapshots.at(-1)).toMatchObject([{ name: "repoExec", status: "disabled", ownProject: true, scope: "project", approval: { kind: "command", target: "sh -c echo safe" } }])
+    expect(snapshots.at(-1)).toMatchObject([{ name: "repoExec", status: "disabled", ownProject: true, scope: "project", approval: { kind: "command", command: "sh", args: ["-c", "echo safe"] } }])
 
     expect(gateway.enabledNames(dir)).toEqual([])
     expect(await gateway.search(dir)).toBe("No external MCP servers are enabled in Comet.")
@@ -325,11 +325,19 @@ test("reconnects automatically when a remote session returns 404 and marks post-
       const attempt = connects
       return fakeClient([{ name: "ping", description: "Ping." }], {
         callTool: async () => {
-          if (attempt === 1) throw new StreamableHTTPError(404, "Session expired")
+          if (attempt === 1) {
+            const err = new StreamableHTTPError(404, "Session expired")
+            opts?.onClosed?.(err)
+            throw err
+          }
           return { text: "recovered" }
         },
         readResource: async () => {
-          if (attempt === 2) throw new StreamableHTTPError(404, "Session expired again")
+          if (attempt === 2) {
+            const err = new StreamableHTTPError(404, "Session expired again")
+            opts?.onClosed?.(err)
+            throw err
+          }
           return "resource-recovered"
         },
       })
@@ -349,6 +357,52 @@ test("reconnects automatically when a remote session returns 404 and marks post-
     nextBehavior = "fail-connect"
     await gateway.read(dir, () => {})
     expect(gateway.stateOf("docs", true)).toMatchObject({ status: "failed", error: "server still down" })
+  } finally {
+    gateway.close()
+  }
+})
+
+test("reconnects end-to-end through real connectHttpMcp when an HTTP MCP session expires with 404", async () => {
+  const dir = tempFolder("gw-real-404")
+  writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: { docs: { url: "https://docs.example/mcp" } } }))
+  let sessionSeq = 0
+  let activeSession = ""
+  const fakeFetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+    const method = (init?.method ?? "GET").toUpperCase()
+    if (method === "DELETE") return new Response(null, { status: 204 })
+    const msg = JSON.parse(String(init?.body ?? "{}")) as { id?: number | string; method?: string }
+    const reqSession = new Headers(init?.headers).get("mcp-session-id")
+    if (msg.method === "initialize") {
+      activeSession = `sess-${++sessionSeq}`
+      return Response.json(
+        { jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "fake-http", version: "1" } } },
+        { headers: { "mcp-session-id": activeSession } },
+      )
+    }
+    if (msg.method === "notifications/initialized") return new Response(null, { status: 202 })
+    if (msg.method === "tools/list") {
+      return Response.json({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "ping", description: "Ping.", inputSchema: { type: "object", properties: {} } }] } })
+    }
+    if (msg.method === "tools/call") {
+      if (reqSession === "sess-1" && sessionSeq === 1) {
+        activeSession = "expired"
+        return new Response("Session not found", { status: 404 })
+      }
+      return Response.json({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: `ok:${reqSession}` }] } })
+    }
+    return new Response("Not found", { status: 404 })
+  }) as typeof fetch
+
+  const gateway = new McpGateway({
+    autoImport: false,
+    connect: (entry, _cwd, opts) => {
+      if (!isHttpServer(entry)) throw new Error("expected HTTP server")
+      return connectHttpMcp(entry, { ...opts, fetch: fakeFetch })
+    },
+  })
+  try {
+    expect(await gateway.call(dir, "docs", "ping", {}, new AbortController().signal)).toEqual({ text: "ok:sess-2" })
+    expect(sessionSeq).toBe(2)
   } finally {
     gateway.close()
   }

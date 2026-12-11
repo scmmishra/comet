@@ -391,14 +391,21 @@ export interface ProjectSettings {
   readonly icon?: string
 }
 
-export interface McpServerApproval {
-  readonly fingerprint: string
-  readonly kind: "command" | "url"
-  readonly target: string
-  readonly cwd?: string
-  readonly env?: Readonly<Record<string, string>>
-  readonly headers?: Readonly<Record<string, string>>
-}
+export type McpServerApproval =
+  | {
+      readonly fingerprint: string
+      readonly kind: "command"
+      readonly command: string
+      readonly args?: readonly string[]
+      readonly cwd?: string
+      readonly env?: Readonly<Record<string, string>>
+    }
+  | {
+      readonly fingerprint: string
+      readonly kind: "url"
+      readonly url: string
+      readonly headers?: Readonly<Record<string, string>>
+    }
 
 /** `not-started`: the agent starts the server only inside a thread, so Comet cannot see it connect. */
 export interface McpServer {

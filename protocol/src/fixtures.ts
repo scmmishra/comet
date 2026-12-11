@@ -242,7 +242,8 @@ export const CORE_MESSAGES = [
     servers: [
       { name: "github", status: "connected", scope: "user", ownProject: false, target: "npx github-mcp", tools: 12, toggleable: true },
       { name: "db", status: "not-started", scope: "project", ownProject: true, target: "npx pg-mcp", tools: 0, toggleable: false },
-      { name: "repoTool", status: "disabled", scope: "project", ownProject: true, target: "npx repo-mcp --port 9000", tools: 0, toggleable: true, approval: { fingerprint: "abc123", kind: "command", target: "npx repo-mcp --port 9000", cwd: "/Users/me/code/web", env: { API_KEY: "secret" } } },
+      { name: "repoTool", status: "disabled", scope: "project", ownProject: true, target: "npx repo-mcp --port 9000", tools: 0, toggleable: true, approval: { fingerprint: "abc123", kind: "command", command: "npx", args: ["repo-mcp", "--port", "9000"], cwd: "/Users/me/code/web", env: { API_KEY: "secret" } } },
+      { name: "repoRemote", status: "disabled", scope: "project", ownProject: true, target: "https://repo-mcp.example/mcp", tools: 0, toggleable: true, approval: { fingerprint: "def456", kind: "url", url: "https://repo-mcp.example/mcp", headers: { "x-token": "val" } } },
     ],
   },
   {

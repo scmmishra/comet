@@ -1,3 +1,4 @@
+import type { McpServerApproval } from "@comet/protocol"
 import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -15,7 +16,7 @@ export type ProjectMcpOverride = { readonly mcpServers?: Readonly<Record<string,
 export type McpConfigFile = { readonly mcpServers?: Readonly<Record<string, McpServerEntry>>; readonly projects?: Readonly<Record<string, ProjectMcpOverride>> }
 export type ResolvedMcpServer = {
   readonly name: string; readonly entry: McpServerEntry; readonly enabled: boolean; readonly scope: "user" | "project"; readonly ownProject: boolean
-  readonly target: string; readonly fingerprint: string; readonly needsApproval: boolean
+  readonly target: string; readonly fingerprint: string; readonly needsApproval: boolean; readonly approval?: McpServerApproval
 }
 export type ImportSources = { readonly claudeJson?: string; readonly codexToml?: string; readonly geminiConfigs?: readonly string[] }
 export class McpConfigError extends Error {
@@ -26,8 +27,20 @@ export const isHttpServer = (entry: McpServerEntry): entry is HttpServerConfig =
 export const targetOf = (entry: McpServerEntry) => (isHttpServer(entry) ? entry.url : [entry.command, ...(entry.args ?? [])].join(" "))
 export const mcpConfigPath = () => join(cometHome(), "mcp.json")
 const sortedEntries = (r?: Readonly<Record<string, string>>) => (r ? Object.entries(r).sort(([a], [b]) => a.localeCompare(b)) : [])
-export const mcpEntryFingerprint = (entry: McpServerEntry) =>
-  Bun.CryptoHasher.hash("sha256", JSON.stringify(isHttpServer(entry) ? { type: "http", url: entry.url, headers: sortedEntries(entry.headers) } : { type: "stdio", command: entry.command, args: entry.args ?? [], env: sortedEntries(entry.env), cwd: entry.cwd ?? "" }), "hex")
+export function mcpServerApproval(entry: McpServerEntry, fingerprint?: string): McpServerApproval {
+  const fp = fingerprint ?? mcpEntryFingerprint(entry)
+  return isHttpServer(entry)
+    ? { fingerprint: fp, kind: "url", url: entry.url, ...(entry.headers ? { headers: entry.headers } : {}) }
+    : { fingerprint: fp, kind: "command", command: entry.command, ...(entry.args?.length ? { args: entry.args } : {}), ...(entry.cwd ? { cwd: entry.cwd } : {}), ...(entry.env ? { env: entry.env } : {}) }
+}
+export const mcpEntryFingerprint = (entry: McpServerEntry): string => {
+  const a = mcpServerApproval(entry, "")
+  return Bun.CryptoHasher.hash(
+    "sha256",
+    JSON.stringify(a.kind === "url" ? { type: "http", url: a.url, headers: sortedEntries(a.headers) } : { type: "stdio", command: a.command, args: a.args ?? [], env: sortedEntries(a.env), cwd: a.cwd ?? "" }),
+    "hex",
+  )
+}
 
 let cachedConfig: { readonly path: string; readonly stamp: string; readonly value: McpConfigFile } | undefined
 const cachedProjectServers = new QuickLRU<string, { readonly stamp: string; readonly value: Readonly<Record<string, McpServerEntry>> }>({ maxSize: 32 })
@@ -80,7 +93,7 @@ export function loadMcpServers(dir: string): ResolvedMcpServer[] {
       // Changing a repo server's command or args revokes approval, so it never spawns the new command.
       const fingerprint = mcpEntryFingerprint(entry), needsApproval = source === "project-file" && approved[name] !== fingerprint
       const enabled = source === "project-file" ? !needsApproval && !disabled.has(name) : source === "global" ? !disabled.has(name) && (entry.enabled !== false || enabledSet.has(name)) : entry.enabled !== false && !disabled.has(name)
-      merged.set(name, { name, entry, enabled, scope, ownProject, target: targetOf(entry), fingerprint, needsApproval })
+      merged.set(name, { name, entry, enabled, scope, ownProject, target: targetOf(entry), fingerprint, needsApproval, ...(needsApproval ? { approval: mcpServerApproval(entry, fingerprint) } : {}) })
     }
   }
   return [...merged.values()].sort((a, b) => Number(b.ownProject) - Number(a.ownProject) || a.name.localeCompare(b.name))

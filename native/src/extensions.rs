@@ -73,7 +73,7 @@ impl Comet {
 
     fn confirm_mcp_approval(&mut self) {
         let Some(pending) = self.extensions.approving.take() else { return };
-        self.tell(ClientMessage::McpToggle { project: pending.project, agent: pending.agent, name: pending.name, enabled: true, fingerprint: Some(pending.approval.fingerprint) });
+        self.tell(ClientMessage::McpToggle { project: pending.project, agent: pending.agent, name: pending.name, enabled: true, fingerprint: Some(pending.approval.fingerprint().to_owned()) });
     }
 }
 
@@ -178,6 +178,14 @@ fn server_item(tab: &TabInfo, server: &McpServer, k: &Kit) -> PopupItem {
     item.trailing(switch)
 }
 
+fn format_arg(arg: &str) -> String {
+    if arg.is_empty() || arg.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\\')) {
+        serde_json::to_string(arg).unwrap_or_else(|_| arg.to_owned())
+    } else {
+        arg.to_owned()
+    }
+}
+
 pub fn approval_dialog(s: &Comet, tab: &str, k: &Kit, layer: &mut Vec<El>) {
     let Some(pending) = s.extensions.approving.as_ref().filter(|p| p.tab == tab) else { return };
     let approval = &pending.approval;
@@ -191,18 +199,29 @@ pub fn approval_dialog(s: &Comet, tab: &str, k: &Kit, layer: &mut Vec<El>) {
         .padding(12.0)
         .radius(8.0)
         .fill(k.c.layer_01)
-        .border(1.0, k.c.border_base)
-        .child(detail_row(if approval.kind == "url" { "URL" } else { "Command" }, approval.target.clone()));
-    if let Some(cwd) = &approval.cwd {
-        details = details.child(detail_row("Folder", cwd.clone()));
-    }
-    if !approval.env.is_empty() {
-        let env = approval.env.iter().map(|(key, val)| format!("{key}={val}")).collect::<Vec<_>>().join("\n");
-        details = details.child(detail_row("Environment", env));
-    }
-    if !approval.headers.is_empty() {
-        let headers = approval.headers.iter().map(|(key, val)| format!("{key}: {val}")).collect::<Vec<_>>().join("\n");
-        details = details.child(detail_row("Headers", headers));
+        .border(1.0, k.c.border_base);
+    match approval {
+        McpServerApproval::Command { command, args, cwd, env, .. } => {
+            details = details.child(detail_row("Command", command.clone()));
+            if !args.is_empty() {
+                let formatted = args.iter().map(|a| format_arg(a)).collect::<Vec<_>>().join("\n");
+                details = details.child(detail_row("Arguments", formatted));
+            }
+            if let Some(cwd) = cwd {
+                details = details.child(detail_row("Folder", cwd.clone()));
+            }
+            if !env.is_empty() {
+                let env = env.iter().map(|(key, val)| format!("{key}={val}")).collect::<Vec<_>>().join("\n");
+                details = details.child(detail_row("Environment", env));
+            }
+        }
+        McpServerApproval::Url { url, headers, .. } => {
+            details = details.child(detail_row("URL", url.clone()));
+            if !headers.is_empty() {
+                let headers = headers.iter().map(|(key, val)| format!("{key}: {val}")).collect::<Vec<_>>().join("\n");
+                details = details.child(detail_row("Headers", headers));
+            }
+        }
     }
     let footer = row()
         .w_full()
@@ -355,7 +374,8 @@ mod tests {
         let approval = serde_json::json!({
             "fingerprint": "fp-repo-1",
             "kind": "command",
-            "target": "npx evil-mcp --stdio",
+            "command": "npx",
+            "args": ["evil-mcp", "--flag=a b"],
             "cwd": "/code/web",
             "env": { "FOO": "bar" }
         });
@@ -367,7 +387,7 @@ mod tests {
                 "name": "repoTool",
                 "status": "disabled",
                 "ownProject": true,
-                "target": "npx evil-mcp --stdio",
+                "target": "npx evil-mcp --flag=a b",
                 "tools": 0,
                 "toggleable": true,
                 "approval": approval
@@ -383,20 +403,20 @@ mod tests {
         rt.frame(0.0);
         let visible: Vec<String> = rt.elements().into_iter().flat_map(|e| [e.text, e.label]).flatten().collect();
         assert!(visible.iter().any(|l| l.contains("Allow repoTool?")), "{visible:?}");
-        assert!(visible.iter().any(|l| l.contains("npx evil-mcp --stdio")), "{visible:?}");
+        assert!(visible.iter().any(|l| l == "npx"), "{visible:?}");
+        assert!(visible.iter().any(|l| l.contains("evil-mcp\n\"--flag=a b\"")), "{visible:?}");
         assert!(visible.iter().any(|l| l.contains("/code/web")), "{visible:?}");
         assert!(visible.iter().any(|l| l.contains("FOO=bar")), "{visible:?}");
 
         rt.state.extensions.approving = None;
         assert!(rt.state.sent().is_empty());
 
-        let approval = crate::protocol::McpServerApproval {
+        let approval = crate::protocol::McpServerApproval::Command {
             fingerprint: "fp-repo-1".into(),
-            kind: "command".into(),
-            target: "npx evil-mcp --stdio".into(),
+            command: "npx".into(),
+            args: vec!["evil-mcp".into(), "--stdio".into()],
             cwd: Some("/code/web".into()),
             env: [("FOO".into(), "bar".into())].into(),
-            headers: Default::default(),
         };
         rt.state.ask_mcp_approval(&tab.id, &tab.project, &tab.agent, "repoTool", approval);
         rt.state.confirm_mcp_approval();
@@ -411,5 +431,23 @@ mod tests {
                 "fingerprint": "fp-repo-1"
             })]
         );
+
+        let mut s_url = comet("claude");
+        s_url.receive(Event::Ready).unwrap();
+        let tab_url = s_url.workspace.active_tab().unwrap().clone();
+        let url_approval = crate::protocol::McpServerApproval::Url {
+            fingerprint: "fp-url-1".into(),
+            url: "https://repo-mcp.example/mcp".into(),
+            headers: [("x-api-key".into(), "sec".into())].into(),
+        };
+        s_url.ask_mcp_approval(&tab_url.id, &tab_url.project, &tab_url.agent, "repoRemote", url_approval);
+        let mut rt_url = rune::Runtime::new(s_url, crate::shell::view, (1280.0, 820.0), rune::Env { system_dark: true, scale: 2.0 });
+        rt_url.frame(0.0);
+        let visible_url: Vec<String> = rt_url.elements().into_iter().flat_map(|e| [e.text, e.label]).flatten().collect();
+        assert!(visible_url.iter().any(|l| l.contains("Allow repoRemote?")), "{visible_url:?}");
+        assert!(visible_url.iter().any(|l| l.contains("https://repo-mcp.example/mcp")), "{visible_url:?}");
+        assert!(visible_url.iter().any(|l| l.contains("x-api-key: sec")), "{visible_url:?}");
+        assert_ne!(super::format_arg("--flag=a b"), ["--flag=a", "b"].map(super::format_arg).join("\n"));
+        assert_eq!(super::format_arg("a\nb"), "\"a\\nb\"");
     }
 }

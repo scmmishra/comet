@@ -354,3 +354,19 @@ test("storedAuth preserves credentials rotated by another instance and recovers 
   expect(await store.get(MCP)).toEqual(saved)
   expect(await auth.refresh()).toBe("access-after-timeout")
 })
+
+test("storedAuth clears legacy non-loopback http:// token endpoints cleanly while keeping loopback http://", async () => {
+  const store = memoryCredentials()
+  const fake = fakeFetch({ "http://127.0.0.1:8788/token": tokenRoute({ access_token: "local-fresh", expires_in: 3600 }) })
+  await store.set(MCP, { ...saved, tokenEndpoint: "http://auth.test/token", expiresAt: Date.now() - 1000 })
+
+  const auth = storedAuth(MCP, store, fake.fetch)
+  expect(await auth.token()).toBeUndefined()
+  expect(fake.seen).toHaveLength(0)
+  expect(await store.get(MCP)).toBeUndefined()
+
+  const localMcp = "http://127.0.0.1:8787/mcp"
+  await store.set(localMcp, { ...saved, tokenEndpoint: "http://127.0.0.1:8788/token", resource: localMcp, expiresAt: Date.now() - 1000 })
+  expect(await storedAuth(localMcp, store, fake.fetch).token()).toBe("local-fresh")
+  expect(fake.seen).toHaveLength(1)
+})

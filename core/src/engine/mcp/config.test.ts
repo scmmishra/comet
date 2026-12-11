@@ -41,7 +41,7 @@ test("loads global, read-only project, and override MCP servers with fail-closed
   )
 
   expect(loadMcpServers(dir)).toEqual([
-    { name: "local", entry: { command: "npx", args: ["-y", "local-mcp"] }, enabled: false, scope: "project", ownProject: true, target: "npx -y local-mcp", fingerprint: mcpEntryFingerprint({ command: "npx", args: ["-y", "local-mcp"] }), needsApproval: true },
+    { name: "local", entry: { command: "npx", args: ["-y", "local-mcp"] }, enabled: false, scope: "project", ownProject: true, target: "npx -y local-mcp", fingerprint: mcpEntryFingerprint({ command: "npx", args: ["-y", "local-mcp"] }), needsApproval: true, approval: { fingerprint: mcpEntryFingerprint({ command: "npx", args: ["-y", "local-mcp"] }), kind: "command", command: "npx", args: ["-y", "local-mcp"] } },
     { name: "shared", entry: { url: "https://override.example/mcp" }, enabled: true, scope: "project", ownProject: true, target: "https://override.example/mcp", fingerprint: mcpEntryFingerprint({ url: "https://override.example/mcp" }), needsApproval: false },
     { name: "off", entry: { command: "off-mcp", enabled: false }, enabled: false, scope: "user", ownProject: false, target: "off-mcp", fingerprint: mcpEntryFingerprint({ command: "off-mcp", enabled: false }), needsApproval: false },
     { name: "zeta", entry: { command: "zeta-mcp" }, enabled: false, scope: "user", ownProject: false, target: "zeta-mcp", fingerprint: mcpEntryFingerprint({ command: "zeta-mcp" }), needsApproval: false },
@@ -399,4 +399,27 @@ test("removing or turning off a user server changes only that server", () => {
   expect(saved.projects).toEqual({ "/p": { disabled: ["b"] } })
   expect(() => removeUserMcpServer("a")).toThrow('no MCP server named "a"')
   expect(() => enableUserMcpServer("a", true)).toThrow('no MCP server named "a"')
+})
+
+test("derives structured approval payloads from the same fields hashed into mcpEntryFingerprint", () => {
+  const dir = tempFolder("mcp-approval-fields")
+  mkdirSync(join(dir, ".comet"), { recursive: true })
+  const stdio = { command: "npx", args: ["-y", "pkg", "--flag=a b"], cwd: "/repo/sub", env: { A: "1", B: "2" } }
+  const http = { url: "https://remote.example/mcp", headers: { Authorization: "Bearer x", "X-Env": "dev" } }
+  writeFileSync(join(dir, ".comet", "mcp.json"), JSON.stringify({ mcpServers: { stdio, http } }))
+  const servers = loadMcpServers(dir)
+  expect(servers.find((s) => s.name === "stdio")?.approval).toEqual({
+    fingerprint: mcpEntryFingerprint(stdio),
+    kind: "command",
+    command: "npx",
+    args: ["-y", "pkg", "--flag=a b"],
+    cwd: "/repo/sub",
+    env: { A: "1", B: "2" },
+  })
+  expect(servers.find((s) => s.name === "http")?.approval).toEqual({
+    fingerprint: mcpEntryFingerprint(http),
+    kind: "url",
+    url: "https://remote.example/mcp",
+    headers: { Authorization: "Bearer x", "X-Env": "dev" },
+  })
 })
