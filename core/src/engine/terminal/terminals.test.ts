@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { realpathSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { type Exit, locale, Terminals } from "./terminals"
+import { type Exit, locale } from "./pty"
+import { Terminals } from "./terminals"
 import { tempFolder, until } from "../../test-support"
 
 const first = realpathSync(tempFolder("first"))
