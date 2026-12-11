@@ -20,6 +20,7 @@ export class Clients {
 
   add(socket: Socket) { this.sockets.add(socket) }
   remove(socket: Socket) { this.sockets.delete(socket) }
+  get size(): number { return this.sockets.size }
 
   readonly broadcast: Send = (message) => {
     let shared: string | undefined

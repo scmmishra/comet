@@ -8,7 +8,7 @@ const tooNew = (clientMin: number, serverMax: number) => `Comet app (requires pr
 test("this build speaks protocol 1 with its remote features", () => {
   expect(PROTOCOL_VERSION).toBe(1)
   expect(MIN_PROTOCOL_VERSION).toBe(1)
-  expect(PROTOCOL_FEATURES).toEqual(["binary-pty", "remote-assets", "fs-browse", "remote-oauth"])
+  expect(PROTOCOL_FEATURES).toEqual(["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control"])
 })
 
 test("two sides on one version agree on it", () => {

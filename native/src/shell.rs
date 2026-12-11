@@ -28,6 +28,7 @@ const PROJECT_MARK: f32 = 16.0;
 const NUMBER_SWAP: rune::Anim = rune::Anim::new(rune::Curve::tween(0.16, rune::Easing::CubicBezier(rune::CubicBezier::new(0.0, 0.0, 0.58, 1.0))));
 const NUMBER_RISE: f32 = 6.0;
 const NUMBER_BLUR: f32 = 1.0;
+const CORE_STOPPED: &str = "Core is stopped.";
 
 #[derive(Debug, Default, PartialEq)]
 pub enum CoreState {
@@ -37,6 +38,7 @@ pub enum CoreState {
     Reconnecting { reason: String, attempt: u32 },
     Incompatible(String),
     Failed(String),
+    Stopped,
 }
 
 #[derive(Default)]
@@ -113,6 +115,8 @@ pub struct Comet {
     pub keyboard: crate::keyboard::Keyboard,
     pub window_frame: crate::window_frame::WindowFrame,
     pub core_info: Option<crate::protocol::CoreInfo>,
+    pub core_status: Option<crate::protocol::CoreStatus>,
+    pub core_popover_open: bool,
     connected_once: bool,
     pending_launches: Vec<(String, String)>,
     req_seq: u64,
@@ -166,6 +170,8 @@ impl Comet {
             keyboard: Default::default(),
             window_frame: Default::default(),
             core_info: Default::default(),
+            core_status: Default::default(),
+            core_popover_open: Default::default(),
             connected_once: Default::default(),
             pending_launches: Default::default(),
             req_seq: Default::default(),
@@ -204,6 +210,20 @@ impl Comet {
         self.core.retry_now();
     }
 
+    pub fn stop_core(&mut self, when_idle: bool) {
+        self.core.request_stop(when_idle);
+    }
+
+    pub fn start_core(&mut self) {
+        self.status = CoreState::Starting;
+        self.core.start_again();
+    }
+
+    fn core_stopped(&mut self) {
+        self.status = CoreState::Stopped;
+        self.core_status = None;
+    }
+
     fn consume_launch(&mut self, dir: String, id: String) {
         let req_id = Some(self.next_req_id());
         self.tell(ClientMessage::LaunchConsume { id, dir, req_id });
@@ -231,6 +251,7 @@ impl Comet {
             Event::Incompatible(reason) => self.status = CoreState::Incompatible(reason),
             Event::Failed(reason) => self.status = CoreState::Failed(reason),
             Event::Reconnecting { reason, attempt } => self.status = CoreState::Reconnecting { reason, attempt },
+            Event::Stopped => self.core_stopped(),
             Event::Message(message) => return self.apply_batch(vec![message], None).1,
             Event::Batch(messages) => return self.apply_batch(messages, None).1,
         }
@@ -253,6 +274,10 @@ impl Comet {
             }
             Event::Reconnecting { reason, attempt } => {
                 self.status = CoreState::Reconnecting { reason, attempt };
+                true
+            }
+            Event::Stopped => {
+                self.core_stopped();
                 true
             }
             Event::Message(message) => self.apply_batch(vec![message], Some(tx)).0,
@@ -323,7 +348,7 @@ impl Comet {
 
     fn settle(&mut self) {
         // A save queued with no core is dropped on reconnect. The core's tab list wins then.
-        if !matches!(self.status, CoreState::Reconnecting { .. } | CoreState::Incompatible(_) | CoreState::Failed(_))
+        if !matches!(self.status, CoreState::Reconnecting { .. } | CoreState::Incompatible(_) | CoreState::Failed(_) | CoreState::Stopped)
             && let Some(save) = self.workspace.unsaved()
         {
             self.tell(save);
@@ -398,6 +423,7 @@ impl Comet {
         match message {
             // The handshake in `core/link.rs` reads the only Welcome a connection carries.
             CoreMessage::Welcome { .. } => changed = false,
+            CoreMessage::CoreStatus(status) => self.core_status = Some(status),
             CoreMessage::Settings { settings } => self.account.take_settings(settings),
             CoreMessage::Agents { agents } => self.account.agents = agents,
             CoreMessage::AgentPatch { patch } => self.account.patch_agent(patch),
@@ -598,6 +624,13 @@ pub mod commands {
         s.tell(ClientMessage::PluginsReload);
     }
 
+    pub fn stop_core(s: &mut Comet, _: &mut Tx) {
+        if s.status == CoreState::Ready {
+            let has_active = s.core_status.as_ref().is_some_and(|st| st.active_turns > 0);
+            s.stop_core(has_active);
+        }
+    }
+
     pub const SHOW_TAB: [fn(&mut Comet, &mut Tx); crate::workspace::NUMBERED_TABS] =
         [show_tab::<0>, show_tab::<1>, show_tab::<2>, show_tab::<3>, show_tab::<4>, show_tab::<5>, show_tab::<6>, show_tab::<7>, show_tab::<8>];
 
@@ -780,18 +813,16 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
     let insets = cx.chrome_insets();
     let leading = if insets.leading > 0.0 { 8.0 } else { PANEL_INSET - crate::tab_bar::GAP };
     let titlebar = WindowTitlebar::from_insets(insets).leading_padding(leading).trailing_padding(10.0).gap(4.0).tabs(crate::tab_bar::tab_bar(s, k));
-    let titlebar = match crate::meters::usage_button(s, k, &mut layer) {
-        Some(usage) => titlebar.trailing(usage),
-        None => titlebar,
-    }
-    .build(k);
+    let usage = crate::meters::usage_button(s, k, &mut layer);
+    let core = crate::core_status::button(s, k, &mut layer);
+    let titlebar = titlebar.trailing(row().gap(4.0).items_center().children(usage).child(core)).build(k);
 
     let dark = s.dark(cx);
     let line = |words: String| text(words).font(crate::theme::text(13.0)).color(k.c.text_muted);
     let card = |key: &str, child: El| col().key(key.to_owned()).w_frac(1.0).grow(1.0).shrink().min_w(0.0).h_full().min_h(0.0).fill(k.c.bg_base).radius(PANEL_RADIUS).clip_rounded(PANEL_RADIUS).border(1.0, k.c.border_muted).padding(1.0).child(child);
     let settings_open = s.status == CoreState::Ready && w.settings_page.is_some();
     let cards = match (&s.status, w.active_tab()) {
-        (CoreState::Ready | CoreState::Reconnecting { .. }, Some(tab)) => {
+        (CoreState::Ready | CoreState::Reconnecting { .. } | CoreState::Stopped, Some(tab)) => {
             let mut covered = Vec::new();
             let layer = if settings_open { &mut covered } else { &mut layer };
             let size = cx.layout_size("session-body");
@@ -827,6 +858,7 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
                     .child(text("Version mismatch").font(crate::theme::medium(14.0)).color(k.c.text_base))
                     .child(line(reason.clone()).wrap()),
                 CoreState::Failed(reason) => text(reason.clone()).font(crate::theme::text(13.0)).color(k.c.danger.fg),
+                CoreState::Stopped => col().items_center().gap(6.0).child(text(CORE_STOPPED).font(crate::theme::medium(14.0)).color(k.c.text_base)).child(start_button(k)),
                 CoreState::Ready if !s.workspace.restored() => rune::el(),
                 CoreState::Ready => line("No tabs".into()),
             };
@@ -849,6 +881,7 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
     });
     let banner = match &s.status {
         CoreState::Reconnecting { reason, attempt } if w.active_tab().is_some() => Some(reconnect_banner(reason, *attempt, k)),
+        CoreState::Stopped if w.active_tab().is_some() => Some(stopped_banner(k)),
         _ => None,
     };
     let main = col().key("main").w_full().grow(1.0).min_h(0.0).px(PANEL_INSET).pb(PANEL_INSET).children(banner).child(cards).children(settings);
@@ -887,6 +920,27 @@ fn reconnect_banner(reason: &str, attempt: u32, k: &rune_kit::Kit) -> El {
         .child(text(reason.to_owned()).font(crate::theme::text(13.0)).color(k.c.text_muted).truncate().shrink().min_w(0.0))
         .child(row().grow(1.0))
         .child(retry_button(k))
+}
+
+fn stopped_banner(k: &rune_kit::Kit) -> El {
+    row()
+        .key("core-stopped-banner")
+        .w_full()
+        .mb(PANEL_INSET)
+        .px(12.0)
+        .py(6.0)
+        .gap(8.0)
+        .items_center()
+        .fill(k.c.layer_02)
+        .radius(PANEL_RADIUS)
+        .border(1.0, k.c.border_muted)
+        .child(text(CORE_STOPPED).font(crate::theme::medium(13.0)).color(k.c.text_base))
+        .child(row().grow(1.0))
+        .child(start_button(k))
+}
+
+fn start_button(k: &rune_kit::Kit) -> El {
+    crate::theme::small_button("Start Core").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut Comet| s.start_core()).build(k).key("core-start-button")
 }
 
 fn retry_button(k: &rune_kit::Kit) -> El {

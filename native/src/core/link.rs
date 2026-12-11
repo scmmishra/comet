@@ -1,8 +1,10 @@
-use crate::protocol::{ClientMessage, CoreInfo, CoreMessage, CoreReady, PROTOCOL_FEATURES, check_welcome};
+use crate::protocol::{ClientMessage, CoreInfo, CoreMessage, PROTOCOL_FEATURES, check_welcome};
 use std::io::{ErrorKind, Read, Write};
+#[cfg(test)]
 use std::net::TcpStream;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
@@ -57,12 +59,50 @@ impl Inbox {
     }
 }
 
-pub fn connect(ready: &CoreReady) -> Result<WebSocket<TcpStream>, String> {
-    let CoreReady { port, token } = ready;
-    let stream = TcpStream::connect(("127.0.0.1", *port)).map_err(|e| e.to_string())?;
+pub(crate) trait SocketStream: Read + Write + AsRawFd {
+    fn set_nonblocking(&self, nonblocking: bool) -> std::io::Result<()>;
+    fn set_read_timeout(&self, dur: Option<Duration>) -> std::io::Result<()>;
+    fn set_write_timeout(&self, dur: Option<Duration>) -> std::io::Result<()>;
+}
+
+macro_rules! socket_stream {
+    ($stream:ty) => {
+        impl SocketStream for $stream {
+            fn set_nonblocking(&self, nonblocking: bool) -> std::io::Result<()> {
+                <$stream>::set_nonblocking(self, nonblocking)
+            }
+
+            fn set_read_timeout(&self, dur: Option<Duration>) -> std::io::Result<()> {
+                <$stream>::set_read_timeout(self, dur)
+            }
+
+            fn set_write_timeout(&self, dur: Option<Duration>) -> std::io::Result<()> {
+                <$stream>::set_write_timeout(self, dur)
+            }
+        }
+    };
+}
+
+socket_stream!(UnixStream);
+#[cfg(test)]
+socket_stream!(TcpStream);
+
+fn config() -> WebSocketConfig {
+    WebSocketConfig::default().max_message_size(None).max_frame_size(None)
+}
+
+pub fn connect_unix(path: &Path) -> Result<WebSocket<UnixStream>, String> {
+    let stream = UnixStream::connect(path).map_err(|e| e.to_string())?;
+    let (socket, _) = tungstenite::client::client_with_config("ws://localhost/", stream, Some(config())).map_err(|e| e.to_string())?;
+    socket.get_ref().set_nonblocking(true).map_err(|e| e.to_string())?;
+    Ok(socket)
+}
+
+#[cfg(test)]
+fn connect_tcp(port: u16) -> Result<WebSocket<TcpStream>, String> {
+    let stream = TcpStream::connect(("127.0.0.1", port)).map_err(|e| e.to_string())?;
     stream.set_nodelay(true).map_err(|e| e.to_string())?;
-    let config = WebSocketConfig::default().max_message_size(None).max_frame_size(None);
-    let (socket, _) = tungstenite::client::client_with_config(format!("ws://127.0.0.1:{port}/?token={token}"), stream, Some(config)).map_err(|e| e.to_string())?;
+    let (socket, _) = tungstenite::client::client_with_config(format!("ws://127.0.0.1:{port}/"), stream, Some(config())).map_err(|e| e.to_string())?;
     socket.get_ref().set_nonblocking(true).map_err(|e| e.to_string())?;
     Ok(socket)
 }
@@ -73,7 +113,7 @@ pub enum HandshakeError {
     Transport(String),
 }
 
-pub fn handshake(socket: &mut WebSocket<TcpStream>, app_version: &str, client_min: u32, client_max: u32, timeout: Duration) -> Result<CoreInfo, HandshakeError> {
+pub fn handshake<S: SocketStream>(socket: &mut WebSocket<S>, app_version: &str, client_min: u32, client_max: u32, timeout: Duration) -> Result<CoreInfo, HandshakeError> {
     let transport = |e: std::io::Error| HandshakeError::Transport(e.to_string());
     let stream = socket.get_ref();
     stream.set_nonblocking(false).map_err(transport)?;
@@ -112,7 +152,7 @@ pub fn handshake(socket: &mut WebSocket<TcpStream>, app_version: &str, client_mi
 
 const MAX_BATCH: usize = 64;
 
-pub fn run(mut socket: WebSocket<TcpStream>, inbox: &Inbox, on_batch: &dyn Fn(Vec<CoreMessage>)) -> String {
+pub fn run<S: SocketStream>(mut socket: WebSocket<S>, inbox: &Inbox, on_batch: &dyn Fn(Vec<CoreMessage>)) -> String {
     let mut unsent = false;
     loop {
         for data in inbox.take() {
@@ -193,7 +233,7 @@ fn cause(error: Error) -> Option<String> {
     }
 }
 
-fn last_words(socket: &mut WebSocket<TcpStream>, error: Error) -> Option<String> {
+fn last_words<S: SocketStream>(socket: &mut WebSocket<S>, error: Error) -> Option<String> {
     loop {
         match socket.read() {
             Ok(Message::Close(frame)) => return frame.map(|f| f.reason.to_string()),
@@ -207,7 +247,7 @@ fn blocked(error: &Error) -> bool {
     matches!(error, Error::Io(e) if e.kind() == ErrorKind::WouldBlock)
 }
 
-fn wait(socket: &TcpStream, woken: &UnixStream, write: bool) {
+fn wait<S: AsRawFd>(socket: &S, woken: &UnixStream, write: bool) {
     let watch = |fd, events| libc::pollfd { fd, events, revents: 0 };
     let mut fds = [watch(socket.as_raw_fd(), if write { libc::POLLIN | libc::POLLOUT } else { libc::POLLIN }), watch(woken.as_raw_fd(), libc::POLLIN)];
     // SAFETY: the array outlives the call, and its length goes with it. A signal ends the wait early, and the
@@ -249,12 +289,12 @@ mod tests {
 
     fn linked() -> Linked {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let ready = CoreReady { port: listener.local_addr().unwrap().port(), token: "test".into() };
+        let port = listener.local_addr().unwrap().port();
         let (outbox, inbox) = queue();
         let (on_message, messages) = mpsc::channel();
         let (on_end, ended) = mpsc::channel();
         thread::spawn(move || {
-            let socket = connect(&ready).unwrap();
+            let socket = connect_tcp(port).unwrap();
             let _ = on_end.send(run(socket, &inbox, &|batch| {
                 for m in batch {
                     let _ = on_message.send(m);
@@ -386,9 +426,9 @@ mod tests {
     #[test]
     fn the_core_s_reason_is_told_when_a_write_finds_the_link_gone() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let ready = CoreReady { port: listener.local_addr().unwrap().port(), token: "test".into() };
+        let port = listener.local_addr().unwrap().port();
         let accepted = thread::spawn(move || tungstenite::accept(listener.accept().unwrap().0).unwrap());
-        let mut socket = connect(&ready).unwrap();
+        let mut socket = connect_tcp(port).unwrap();
         let core = accepted.join().unwrap();
         core.get_ref().write_all(&[0x88, 6, 0x03, 0xf3, b'g', b'o', b'n', b'e']).unwrap();
         drop(core);
@@ -417,7 +457,7 @@ mod tests {
 
     fn shake(timeout: Duration, core: impl FnOnce(&mut WebSocket<TcpStream>) + Send + 'static) -> Result<CoreInfo, HandshakeError> {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let ready = CoreReady { port: listener.local_addr().unwrap().port(), token: "test".into() };
+        let port = listener.local_addr().unwrap().port();
         let served = thread::spawn(move || {
             let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
             socket.get_ref().set_read_timeout(Some(LATE)).unwrap();
@@ -427,7 +467,7 @@ mod tests {
             core(&mut socket);
             socket
         });
-        let mut socket = connect(&ready).unwrap();
+        let mut socket = connect_tcp(port).unwrap();
         let result = handshake(&mut socket, "9.9.9", 1, 1, timeout);
         if result.is_ok() {
             assert!(matches!(socket.read(), Err(e) if blocked(&e)), "the link reads without blocking again");
@@ -494,11 +534,11 @@ mod tests {
     #[test]
     fn ready_frames_arrive_in_batches() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let ready = CoreReady { port: listener.local_addr().unwrap().port(), token: "test".into() };
+        let port = listener.local_addr().unwrap().port();
         let (_outbox, inbox) = queue();
         let (on_batch, batches) = mpsc::channel();
         thread::spawn(move || {
-            let socket = connect(&ready).unwrap();
+            let socket = connect_tcp(port).unwrap();
             let _ = run(socket, &inbox, &|batch| {
                 let _ = on_batch.send(batch.len());
             });
@@ -513,5 +553,38 @@ mod tests {
         }
         assert_eq!(total, 50);
         assert!(calls < 50, "expected fewer batched callbacks than 50, got {calls}");
+    }
+
+    #[test]
+    fn a_unix_socket_link_shakes_hands_and_carries_messages_both_ways() {
+        let path = std::path::PathBuf::from(format!("/tmp/cn-link-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let served = thread::spawn(move || {
+            let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+            socket.get_ref().set_read_timeout(Some(LATE)).unwrap();
+            let Message::Text(hello) = socket.read().unwrap() else { panic!("hello first") };
+            assert_eq!(serde_json::from_str::<Value>(&hello).unwrap()["type"], "hello");
+            socket.send(Message::text(WELCOME)).unwrap();
+            socket.send(Message::text(MESSAGE)).unwrap();
+            assert_eq!(socket.read().unwrap(), Message::text("ping"));
+        });
+        let mut socket = connect_unix(&path).unwrap();
+        let info = handshake(&mut socket, "9.9.9", 1, 1, LATE).unwrap();
+        assert_eq!(info.hostname, "studio.local");
+        let (outbox, inbox) = queue();
+        let (on_message, messages) = mpsc::channel();
+        let ran = thread::spawn(move || {
+            run(socket, &inbox, &|batch| {
+                for m in batch {
+                    let _ = on_message.send(m);
+                }
+            })
+        });
+        assert!(matches!(messages.recv_timeout(LATE).unwrap(), CoreMessage::Error { message, .. } if message == "hello"));
+        outbox.send("ping".into());
+        served.join().unwrap();
+        assert_eq!(ran.join().unwrap(), "The core stopped.");
+        let _ = std::fs::remove_file(&path);
     }
 }

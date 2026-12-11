@@ -33,7 +33,7 @@ export function openDesktop(hooks: DesktopHooks) {
   const terminals = { handlers: terminalHandlers, inputBytes: (id: string, data: Uint8Array | string) => pty.input(id, data), taken: (id: string, bytes: number) => pty.taken(id, bytes) }
   const tabs = new Tabs(store, sessions, turns, transcripts, retain, hooks)
   return {
-    store, loopStore, sessions, threads, tabs, terminals,
+    store, loopStore, sessions, threads, tabs, terminals, turns,
     handlers: { ...tabs.handlers, ...sessions.handlers, ...threads.handlers, ...turns.handlers, ...terminalHandlers },
     stop() { turns.stop(); tabs.close(); sessions.closeAll(); pty.retain(new Set()); store.flush() },
   }

@@ -5,6 +5,7 @@ import type { ClientMessage, CoreMessage, ThreadEvent, ThreadItem } from "./inde
 const REQUIRED_CORE_TYPES: Record<CoreMessage["type"], true> = {
   "agent.patch": true,
   agents: true,
+  "core.status": true,
   asset: true,
   error: true,
   file: true,
@@ -61,6 +62,8 @@ const REQUIRED_CLIENT_TYPES: Record<ClientMessage["type"], true> = {
   "asset.get": true,
   "branch.restore": true,
   cancel: true,
+  "core.status": true,
+  "core.stop": true,
   "commands.remove": true,
   "commands.run": true,
   "commands.save": true,

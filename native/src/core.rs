@@ -1,19 +1,23 @@
 mod link;
 mod pty_frame;
 
-use crate::protocol::{ClientMessage, CoreInfo, CoreMessage, CoreReady, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION};
+use crate::protocol::{ClientMessage, CoreInfo, CoreMessage, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION};
 use link::{HandshakeError, Inbox, Outbox};
-use std::io::{BufRead, BufReader, Read};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tungstenite::WebSocket;
 
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+const START_POLL: Duration = Duration::from_millis(50);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
-const STOP_GRACE: Duration = Duration::from_secs(1);
 const DEV_INSTANCE: &str = "native";
+const SOCKET_FILE: &str = "core.sock";
+const RUN_FOLDER: &str = "run";
+const LOG_FILE: &str = "core.log";
+const LAUNCH_AGENT_LABEL: &str = "app.comet.core";
 
 #[derive(Debug, PartialEq)]
 pub struct Setup {
@@ -38,6 +42,18 @@ fn setup_for(exe: &Path, bun: Option<std::ffi::OsString>) -> Setup {
     }
 }
 
+pub fn target_socket(setup: &Setup, home_override: Option<&Path>, socket_override: Option<&Path>) -> (PathBuf, bool) {
+    if let Some(socket) = socket_override {
+        return (socket.to_owned(), true);
+    }
+    let base = match (home_override, setup.instance) {
+        (Some(home), Some(instance)) => home.join(instance),
+        (Some(home), None) => home.to_owned(),
+        (None, _) => crate::instance::home(),
+    };
+    (base.join(RUN_FOLDER).join(SOCKET_FILE), false)
+}
+
 #[expect(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum Event {
@@ -47,6 +63,7 @@ pub enum Event {
     Batch(Vec<CoreMessage>),
     Failed(String),
     Reconnecting { reason: String, attempt: u32 },
+    Stopped,
 }
 
 enum RunOutcome {
@@ -58,6 +75,10 @@ enum RunOutcome {
 #[derive(Default)]
 struct ControlState {
     stopped: bool,
+    // The user stopped the core, so the app waits for Start Core instead of starting another.
+    paused: bool,
+    // The user asked the core to stop once idle, so its exit pauses the app instead of starting another.
+    stop_when_idle: bool,
     retry_seq: u64,
 }
 
@@ -76,30 +97,32 @@ fn reconnect_delay(attempt: u32) -> Duration {
 fn wait_retry(control: &Control, delay: Duration, seen_seq: u64) -> bool {
     let (state, woken) = control;
     let state = state.lock().unwrap();
-    let (state, _) = woken.wait_timeout_while(state, delay, |s| !s.stopped && s.retry_seq == seen_seq).unwrap();
+    let (state, _) = woken.wait_timeout_while(state, delay, |s| !s.stopped && !s.paused && s.retry_seq == seen_seq).unwrap();
     !state.stopped
 }
 
 #[derive(Clone)]
 pub struct Core {
-    process: Arc<Mutex<Option<(Child, ChildStdin)>>>,
     control: Arc<Control>,
     outgoing: Outbox,
     queued: Arc<Mutex<Option<Inbox>>>,
     #[cfg(test)]
     home: Option<PathBuf>,
+    #[cfg(test)]
+    socket: Option<PathBuf>,
 }
 
 impl Default for Core {
     fn default() -> Self {
         let (outgoing, queued) = link::queue();
         Core {
-            process: Arc::default(),
             control: Arc::default(),
             outgoing,
             queued: Arc::new(Mutex::new(Some(queued))),
             #[cfg(test)]
             home: None,
+            #[cfg(test)]
+            socket: None,
         }
     }
 }
@@ -142,33 +165,64 @@ impl Core {
             .expect("the core thread starts");
     }
 
-    fn command(&self, setup: &Setup) -> Command {
-        #[allow(unused_mut)]
-        let mut command = command(setup);
+    fn home_override(&self) -> Option<PathBuf> {
         #[cfg(test)]
-        command.envs(self.home.as_ref().map(|home| ("COMET_HOME", home)));
-        command
+        return self.home.clone();
+        #[cfg(not(test))]
+        None
+    }
+
+    fn socket_target(&self, setup: &Setup, home: Option<&Path>) -> (PathBuf, bool) {
+        #[cfg(test)]
+        if let Some(socket) = &self.socket {
+            return (socket.clone(), false);
+        }
+        let env_socket = std::env::var_os("COMET_SOCKET").map(PathBuf::from);
+        target_socket(setup, home, env_socket.as_deref())
     }
 
     fn supervise(&self, setup: &Setup, queued: &Inbox, on_event: &dyn Fn(Event)) {
+        let home = self.home_override();
+        let (socket, external) = self.socket_target(setup, home.as_deref());
         let mut attempt = 0;
         loop {
-            let reason = match connect_and_run(self.command(setup), &self.process, &self.control, queued, &mut attempt, on_event) {
+            {
+                let (state, woken) = &*self.control;
+                let mut state = state.lock().unwrap();
+                if state.stopped {
+                    return;
+                }
+                if state.paused {
+                    drop(state);
+                    on_event(Event::Stopped);
+                    state = woken.wait_while(self.control.0.lock().unwrap(), |s| s.paused && !s.stopped).unwrap();
+                    if state.stopped {
+                        return;
+                    }
+                    attempt = 0;
+                }
+            }
+            let reason = match connect_and_run(setup, home.as_deref(), &socket, external, queued, &mut attempt, on_event) {
                 RunOutcome::Incompatible(reason) => return on_event(Event::Incompatible(reason)),
                 RunOutcome::Failed(reason) => return on_event(Event::Failed(reason)),
                 RunOutcome::Disconnected(reason) => reason,
             };
             let seen_seq = {
-                let state = self.control.0.lock().unwrap();
+                let mut state = self.control.0.lock().unwrap();
                 if state.stopped {
                     return;
                 }
+                if state.paused || state.stop_when_idle {
+                    state.paused = true;
+                    state.stop_when_idle = false;
+                    drop(state);
+                    drain_unsent(queued, on_event);
+                    continue;
+                }
                 state.retry_seq
             };
-            // The app hears first, so the composer stops sending while the old core gets its grace to exit.
             attempt += 1;
             on_event(Event::Reconnecting { reason, attempt });
-            self.end_process();
             drain_unsent(queued, on_event);
             if !wait_retry(&self.control, reconnect_delay(attempt), seen_seq) {
                 return;
@@ -176,51 +230,50 @@ impl Core {
         }
     }
 
+    pub fn request_stop(&self, when_idle: bool) {
+        {
+            let mut state = self.control.0.lock().unwrap();
+            if when_idle {
+                state.stop_when_idle = true;
+            } else {
+                state.paused = true;
+                state.stop_when_idle = false;
+            }
+        }
+        self.control.1.notify_all();
+        self.send(&ClientMessage::CoreStop { when_idle });
+    }
+
+    pub fn start_again(&self) {
+        let mut state = self.control.0.lock().unwrap();
+        state.paused = false;
+        state.stop_when_idle = false;
+        state.retry_seq += 1;
+        drop(state);
+        self.control.1.notify_all();
+    }
+
     pub fn retry_now(&self) {
         self.control.0.lock().unwrap().retry_seq += 1;
         self.control.1.notify_all();
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn stop(&self) {
         self.control.0.lock().unwrap().stopped = true;
         self.control.1.notify_all();
-        self.end_process();
     }
 
-    fn end_process(&self) {
-        let Some((child, stdin)) = self.process.lock().unwrap().take() else { return };
-        end(child, stdin, STOP_GRACE);
-    }
-
-    pub fn stop_at_quit(&self) {
-        if QUITTING.set(self.clone()).is_ok() {
-            rune::fast_exit(stop_quitting);
+    #[cfg(test)]
+    pub fn stop_and_shutdown(&self) {
+        self.send(&ClientMessage::CoreStop { when_idle: false });
+        self.stop();
+        let Some(socket) = &self.socket else { return };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while socket.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
-}
-
-static QUITTING: std::sync::OnceLock<Core> = std::sync::OnceLock::new();
-
-fn stop_quitting() {
-    if let Some(core) = QUITTING.get() {
-        core.stop();
-    }
-}
-
-fn end(mut child: Child, stdin: ChildStdin, grace: Duration) {
-    drop(stdin);
-    let pid = child.id() as libc::pid_t;
-    let (exited, exit) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = child.wait();
-        let _ = exited.send(());
-    });
-    if exit.recv_timeout(grace).is_ok() {
-        return;
-    }
-    // SAFETY: kill takes no pointers. The waiting thread has not reaped the process, so its pid is still its own.
-    unsafe { libc::kill(pid, libc::SIGKILL) };
-    let _ = exit.recv();
 }
 
 // What was queued for the lost connection would reach the new core out of context.
@@ -243,32 +296,83 @@ fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
-fn connect_and_run(mut command: Command, process: &Mutex<Option<(Child, ChildStdin)>>, control: &Control, queued: &Inbox, attempt: &mut u32, on_event: &dyn Fn(Event)) -> RunOutcome {
-    let bun = command.get_program().to_string_lossy().into_owned();
-    let mut child = match command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn() {
-        Ok(child) => child,
-        Err(e) => return RunOutcome::Failed(format!("Could not start the core with {bun}: {e}")),
-    };
-    let stdin = child.stdin.take().expect("stdin is piped");
-    let stdout = child.stdout.take().expect("stdout is piped");
-    {
-        // A stop that came while the core spawned found no process to end, so this one ends here.
-        let state = control.0.lock().unwrap();
-        if state.stopped {
-            drop(state);
-            end(child, stdin, STOP_GRACE);
-            return RunOutcome::Disconnected("The core stopped.".into());
-        }
-        *process.lock().unwrap() = Some((child, stdin));
-    }
+enum ConnectError {
+    Spawn(String),
+    Connect(String),
+}
 
-    let ready = match ready(stdout) {
-        Ok(ready) => ready,
-        Err(reason) => return RunOutcome::Disconnected(reason),
+fn connect_or_spawn(setup: &Setup, home_override: Option<&Path>, socket: &Path, external: bool) -> Result<WebSocket<UnixStream>, ConnectError> {
+    let first = match link::connect_unix(socket) {
+        Ok(ws) => return Ok(ws),
+        Err(e) => e,
     };
-    let mut socket = match link::connect(&ready) {
+    if external {
+        return Err(ConnectError::Connect(format!("Could not connect to the core at {}: {first}", socket.display())));
+    }
+    let launched = launch_agent_plist(setup, home_override, external).is_some_and(|plist| start_via_launchd(&plist));
+    if !launched {
+        spawn_detached(setup, home_override, socket)?;
+    }
+    let deadline = Instant::now() + START_TIMEOUT;
+    loop {
+        std::thread::sleep(START_POLL);
+        match link::connect_unix(socket) {
+            Ok(ws) => return Ok(ws),
+            Err(e) if Instant::now() >= deadline => return Err(ConnectError::Connect(format!("The core did not start in time: {e}"))),
+            Err(_) => {}
+        }
+    }
+}
+
+fn spawn_detached(setup: &Setup, home_override: Option<&Path>, socket: &Path) -> Result<(), ConnectError> {
+    let run_dir = socket.parent().unwrap_or(Path::new("."));
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(run_dir);
+    }
+    let mut command = command(setup, home_override, socket);
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(run_dir.join(LOG_FILE));
+    let (out, err) = match log.and_then(|log| Ok((log.try_clone()?, log))) {
+        Ok((out, err)) => (Stdio::from(out), Stdio::from(err)),
+        Err(_) => (Stdio::null(), Stdio::null()),
+    };
+    let mut child = command.stdin(Stdio::null()).stdout(out).stderr(err).spawn().map_err(|e| ConnectError::Spawn(format!("Could not start the core with {}: {e}", setup.bun.display())))?;
+    // The core outlives the app. This thread only reaps it if it exits while the app runs.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+// The installed core runs under launchd once its LaunchAgent is installed, so launchd must start it.
+// A core the app spawned itself would hold the socket and make launchd's copy exit.
+fn launch_agent_plist(setup: &Setup, home_override: Option<&Path>, external: bool) -> Option<PathBuf> {
+    launch_agent_plist_in(setup, home_override, external, std::env::var_os("HOME").map(PathBuf::from).as_deref())
+}
+
+fn launch_agent_plist_in(setup: &Setup, home_override: Option<&Path>, external: bool, user_home: Option<&Path>) -> Option<PathBuf> {
+    if setup.instance.is_some() || home_override.is_some() || external {
+        return None;
+    }
+    let plist = user_home?.join("Library/LaunchAgents").join(format!("{LAUNCH_AGENT_LABEL}.plist"));
+    plist.is_file().then_some(plist)
+}
+
+fn start_via_launchd(plist: &Path) -> bool {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let domain = format!("gui/{uid}");
+    let target = format!("{domain}/{LAUNCH_AGENT_LABEL}");
+    let launchctl = |args: &[&std::ffi::OsStr]| Command::new("/bin/launchctl").args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|status| status.success());
+    // kickstart fails when the agent is not loaded, as after a logout or `launchctl bootout`.
+    launchctl(&["kickstart".as_ref(), target.as_ref()]) || launchctl(&["bootstrap".as_ref(), domain.as_ref(), plist.as_os_str()])
+}
+
+fn connect_and_run(setup: &Setup, home_override: Option<&Path>, socket: &Path, external: bool, queued: &Inbox, attempt: &mut u32, on_event: &dyn Fn(Event)) -> RunOutcome {
+    let mut socket = match connect_or_spawn(setup, home_override, socket, external) {
         Ok(socket) => socket,
-        Err(e) => return RunOutcome::Disconnected(format!("Could not connect to the core: {e}")),
+        Err(ConnectError::Spawn(reason)) => return RunOutcome::Failed(reason),
+        Err(ConnectError::Connect(reason)) => return RunOutcome::Disconnected(reason),
     };
     match link::handshake(&mut socket, env!("CARGO_PKG_VERSION"), MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, HANDSHAKE_TIMEOUT) {
         Ok(info) => {
@@ -287,58 +391,26 @@ fn connect_and_run(mut command: Command, process: &Mutex<Option<(Child, ChildStd
     }))
 }
 
-fn command(setup: &Setup) -> Command {
+fn command(setup: &Setup, home_override: Option<&Path>, socket: &Path) -> Command {
+    use std::os::unix::process::CommandExt;
     let mut command = Command::new(&setup.bun);
-    command.arg("core/src/main.ts").current_dir(&setup.dir).env_remove("COMET_TOKEN").env_remove("COMET_INSTANCE");
+    command.arg("core/src/main.ts").current_dir(&setup.dir).arg("--socket").arg(socket).env_remove("COMET_TOKEN").env_remove("COMET_INSTANCE").env_remove("COMET_SOCKET");
     if let Some(instance) = setup.instance {
         command.env("COMET_INSTANCE", instance);
     }
+    if let Some(home) = home_override {
+        command.env("COMET_HOME", home);
+    }
+    // A Ctrl-C in the terminal that ran the app signals its whole process group. The core must outlive it.
+    command.process_group(0);
     command
-}
-
-fn ready(stdout: impl Read + Send + 'static) -> Result<CoreReady, String> {
-    let (send, receive) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut line = String::new();
-        let read = BufReader::new(stdout).read_line(&mut line);
-        let _ = send.send(read.map(|_| line));
-    });
-    let line = match receive.recv_timeout(START_TIMEOUT) {
-        Ok(Ok(line)) if !line.is_empty() => line,
-        Ok(_) => return Err("The core exited before it started.".into()),
-        Err(_) => return Err("The core did not start in time.".into()),
-    };
-    serde_json::from_str(&line).map_err(|_| "The core's first line is not where it listens.".into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::protocol::{ClientMessage, CoreMessage};
-    use std::time::Instant;
-
-    fn spawn_piped(program: &str, args: &[&str]) -> (Child, ChildStdin) {
-        let mut child = Command::new(program).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
-        let stdin = child.stdin.take().unwrap();
-        (child, stdin)
-    }
-
-    #[test]
-    fn ending_a_process_returns_once_it_exits_and_kills_one_that_outlasts_its_grace() {
-        let (child, stdin) = spawn_piped("cat", &[]);
-        let started = Instant::now();
-        end(child, stdin, Duration::from_secs(5));
-        assert!(started.elapsed() < Duration::from_millis(500), "cat exits when its stdin closes: {:?}", started.elapsed());
-
-        let (child, stdin) = spawn_piped("sleep", &["30"]);
-        let pid = child.id() as libc::pid_t;
-        let started = Instant::now();
-        end(child, stdin, Duration::from_millis(100));
-        let took = started.elapsed();
-        assert!(took >= Duration::from_millis(100) && took < Duration::from_secs(5), "sleep ignores its stdin, so it is killed: {took:?}");
-        // SAFETY: kill takes no pointers. Signal 0 only asks whether the pid is in use.
-        assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "the killed process is gone");
-    }
+    use std::sync::mpsc;
 
     #[test]
     fn a_bundled_comet_runs_the_core_in_its_resources_and_one_from_the_repo_runs_its_own() {
@@ -351,13 +423,98 @@ mod tests {
     }
 
     #[test]
-    fn a_core_takes_no_token_or_instance_from_the_comet_whose_terminal_started_it() {
+    fn a_core_takes_no_token_instance_or_socket_from_the_comet_whose_terminal_started_it() {
+        let socket = Path::new("/tmp/cn-env.sock");
         let removed = |instance| {
-            let command = command(&Setup { bun: "bun".into(), dir: repo(), instance });
-            ["COMET_TOKEN", "COMET_INSTANCE"].map(|name| command.get_envs().find(|(key, _)| *key == name).map(|(_, value)| value.map(|v| v.to_string_lossy().into_owned())))
+            let command = command(&Setup { bun: "bun".into(), dir: repo(), instance }, None, socket);
+            let args = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>();
+            assert_eq!(args, ["core/src/main.ts", "--socket", "/tmp/cn-env.sock"]);
+            ["COMET_TOKEN", "COMET_INSTANCE", "COMET_SOCKET"].map(|name| command.get_envs().find(|(key, _)| *key == name).map(|(_, value)| value.map(|v| v.to_string_lossy().into_owned())))
         };
-        assert_eq!(removed(None), [Some(None), Some(None)], "the installed Comet keeps ~/.comet");
-        assert_eq!(removed(Some(DEV_INSTANCE)), [Some(None), Some(Some(DEV_INSTANCE.into()))]);
+        assert_eq!(removed(None), [Some(None), Some(None), Some(None)], "the installed Comet keeps ~/.comet");
+        assert_eq!(removed(Some(DEV_INSTANCE)), [Some(None), Some(Some(DEV_INSTANCE.into())), Some(None)]);
+    }
+
+    #[test]
+    fn only_the_installed_comet_on_its_own_socket_starts_the_core_through_its_launch_agent() {
+        let user = std::env::temp_dir().join(format!("comet-native-launch-agent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&user);
+        let agents = user.join("Library/LaunchAgents");
+        std::fs::create_dir_all(&agents).unwrap();
+        let bundled = Setup { bun: "bun".into(), dir: repo(), instance: None };
+        let dev = Setup { bun: "bun".into(), dir: repo(), instance: Some(DEV_INSTANCE) };
+        assert_eq!(launch_agent_plist_in(&bundled, None, false, Some(&user)), None, "no plist, no launch agent");
+        assert_eq!(launch_agent_plist_in(&bundled, None, false, None), None);
+        let plist = agents.join("app.comet.core.plist");
+        std::fs::write(&plist, "").unwrap();
+        assert_eq!(launch_agent_plist_in(&bundled, None, false, Some(&user)), Some(plist.clone()));
+        assert_eq!(launch_agent_plist_in(&dev, None, false, Some(&user)), None, "a dev instance spawns its own core");
+        assert_eq!(launch_agent_plist_in(&bundled, Some(Path::new("/h")), false, Some(&user)), None, "another home spawns its own core");
+        assert_eq!(launch_agent_plist_in(&bundled, None, true, Some(&user)), None, "an external socket is never started");
+        let _ = std::fs::remove_dir_all(&user);
+    }
+
+    fn fake_core(listener: &std::os::unix::net::UnixListener) -> WebSocket<UnixStream> {
+        use tungstenite::Message;
+        let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+        let Message::Text(_hello) = socket.read().unwrap() else { panic!("hello first") };
+        let welcome = serde_json::json!({ "type": "welcome", "ok": true, "protocol": PROTOCOL_VERSION, "minProtocol": MIN_PROTOCOL_VERSION, "maxProtocol": PROTOCOL_VERSION, "coreVersion": "0.0.0", "features": [], "home": "/h", "hostname": "h", "instance": "main" });
+        socket.send(Message::text(welcome.to_string())).unwrap();
+        socket
+    }
+
+    #[test]
+    fn a_core_stopped_when_idle_leaves_the_app_stopped_until_it_starts_again() {
+        use std::os::unix::net::UnixListener;
+        use tungstenite::Message;
+        let core = Core { socket: Some(short_socket("stop-idle")), ..Core::default() };
+        let listener = UnixListener::bind(core.socket.as_ref().unwrap()).unwrap();
+        let (send, receive) = mpsc::channel();
+        core.start(move |event| {
+            let _ = send.send(event);
+        });
+        let mut first = fake_core(&listener);
+        assert!(matches!(receive.recv_timeout(START_TIMEOUT), Ok(Event::Ready(_))));
+
+        core.request_stop(true);
+        let stop = loop {
+            let Message::Text(text) = first.read().unwrap() else { continue };
+            break serde_json::from_str::<serde_json::Value>(&text).unwrap();
+        };
+        assert_eq!(stop, serde_json::json!({ "type": "core.stop", "whenIdle": true }));
+        drop(first);
+        assert!(matches!(receive.recv_timeout(START_TIMEOUT), Ok(Event::Stopped)), "the drained core's exit pauses the app");
+        listener.set_nonblocking(true).unwrap();
+        std::thread::sleep(reconnect_delay(1) * 2);
+        assert!(listener.accept().is_err(), "the app does not connect again on its own");
+        listener.set_nonblocking(false).unwrap();
+
+        core.start_again();
+        let _second = fake_core(&listener);
+        assert!(matches!(receive.recv_timeout(START_TIMEOUT), Ok(Event::Ready(_))), "Start Core connects again");
+        assert!(!core.control.0.lock().unwrap().stop_when_idle);
+        core.stop();
+        let _ = std::fs::remove_file(core.socket.as_ref().unwrap());
+    }
+
+    #[test]
+    fn a_socket_from_the_environment_is_external_and_otherwise_it_lives_in_the_instance_run_folder() {
+        let dev = Setup { bun: "bun".into(), dir: repo(), instance: Some(DEV_INSTANCE) };
+        let home = Path::new("/h");
+        assert_eq!(target_socket(&dev, Some(home), Some(Path::new("/s.sock"))), (PathBuf::from("/s.sock"), true));
+        assert_eq!(target_socket(&dev, Some(home), None), (home.join(DEV_INSTANCE).join("run").join("core.sock"), false));
+        let bundled = Setup { instance: None, ..dev };
+        assert_eq!(target_socket(&bundled, Some(home), None), (home.join("run").join("core.sock"), false));
+    }
+
+    fn short_socket(test: &str) -> PathBuf {
+        let socket = PathBuf::from(format!("/tmp/cn-{test}-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&socket);
+        socket
+    }
+
+    fn test_core(test: &str, home: &Path) -> Core {
+        Core { home: Some(home.to_owned()), socket: Some(short_socket(test)), ..Core::default() }
     }
 
     fn seeded_home(test: &str) -> PathBuf {
@@ -380,6 +537,7 @@ mod tests {
             Event::Batch(messages) => Ok((false, messages)),
             Event::Failed(reason) => Err(reason),
             Event::Reconnecting { reason, .. } => Err(reason),
+            Event::Stopped => Err("The core stopped.".into()),
         }
     }
 
@@ -435,7 +593,7 @@ mod tests {
     #[ignore]
     fn a_real_turn_streams_its_answer_and_ends() {
         let home = seeded_home("real-turn");
-        let core = Core { home: Some(home.clone()), ..Core::default() };
+        let core = test_core("real-turn", &home);
         let (send, receive) = mpsc::channel();
         core.start(move |event| {
             let _ = send.send(event);
@@ -462,7 +620,7 @@ mod tests {
                 }
             }
         }
-        core.stop();
+        core.stop_and_shutdown();
         let _ = std::fs::remove_dir_all(&home);
         assert!(text.to_lowercase().contains("pong"), "the answer: {text:?}");
         assert!(rows > 0, "rows follow the turn");
@@ -471,7 +629,7 @@ mod tests {
     #[test]
     fn a_terminal_runs_a_shell_in_the_core_and_its_output_fills_the_screen() {
         let home = seeded_home("terminal");
-        let core = Core { home: Some(home.clone()), ..Core::default() };
+        let core = test_core("terminal", &home);
         let (send, receive) = mpsc::channel();
         core.start(move |event| {
             let _ = send.send(event);
@@ -497,7 +655,7 @@ mod tests {
                 }
             }
         };
-        core.stop();
+        core.stop_and_shutdown();
         let _ = std::fs::remove_dir_all(&home);
         assert!(shown, "the shell's answer shows: {:?}", screen.shown().rows.iter().map(|r| r.text.trim_end()).collect::<Vec<_>>());
     }
@@ -509,7 +667,7 @@ mod tests {
         std::fs::create_dir_all(&plugins).unwrap();
         std::fs::copy(repo().join("examples/plugins/support/index.tsx"), plugins.join("index.tsx")).unwrap();
         std::fs::write(home.join("plugins.json"), r#"{ "everywhere": ["support"] }"#).unwrap();
-        let core = Core { home: Some(home.clone()), ..Core::default() };
+        let core = test_core("plugin", &home);
         let (send, receive) = mpsc::channel();
         core.start(move |event| {
             let _ = send.send(event);
@@ -528,7 +686,7 @@ mod tests {
                 }
             }
         }
-        core.stop();
+        core.stop_and_shutdown();
         let _ = std::fs::remove_dir_all(&home);
         assert_eq!(sidebar.map(|s| s.id).as_deref(), Some("support.inbox"));
         assert!(nodes > 0, "the sidebar's nodes arrive");
@@ -537,7 +695,7 @@ mod tests {
     #[test]
     fn a_settings_change_comes_back_from_the_core_as_settings() {
         let home = seeded_home("settings-update");
-        let core = Core { home: Some(home.clone()), ..Core::default() };
+        let core = test_core("settings-update", &home);
         let (send, receive) = mpsc::channel();
         core.start(move |event| {
             let _ = send.send(event);
@@ -555,7 +713,7 @@ mod tests {
                 }
             }
         };
-        core.stop();
+        core.stop_and_shutdown();
         let _ = std::fs::remove_dir_all(&home);
         assert_eq!(settings.projects[&project].name.as_deref(), Some("Web"));
         assert_eq!(settings.projects[&project].color.as_deref(), Some("blue"));
@@ -568,7 +726,7 @@ mod tests {
         let other = home.join("other");
         std::fs::create_dir_all(&other).unwrap();
         let other = other.to_string_lossy().into_owned();
-        let core = Core { home: Some(home.clone()), ..Core::default() };
+        let core = test_core("tab-move", &home);
         let (send, receive) = mpsc::channel();
         core.start(move |event| {
             let _ = send.send(event);
@@ -594,7 +752,7 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(20));
         };
-        core.stop();
+        core.stop_and_shutdown();
         let _ = std::fs::remove_dir_all(&home);
         assert_eq!(window["active"], "a", "the save arrived");
         assert_eq!(window["tabs"][0]["project"], other.as_str());
@@ -603,7 +761,7 @@ mod tests {
     #[test]
     fn a_real_core_sends_the_saved_tabs() {
         let home = seeded_home("saved-tabs");
-        let core = Core { home: Some(home.clone()), ..Core::default() };
+        let core = test_core("saved-tabs", &home);
         let (send, receive) = mpsc::channel();
         core.start(move |event| {
             let _ = send.send(event);
@@ -636,9 +794,56 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         };
         let window = saved(Instant::now() + Duration::from_secs(2));
-        core.stop();
+        core.stop_and_shutdown();
         let _ = std::fs::remove_dir_all(&home);
         assert_eq!(window["active"], "a");
         assert_eq!(window["tabs"][0]["id"], "b");
+    }
+
+    fn status_pid(socket: &mut WebSocket<UnixStream>) -> u32 {
+        use tungstenite::Message;
+        socket.get_ref().set_nonblocking(false).unwrap();
+        socket.get_ref().set_read_timeout(Some(START_TIMEOUT)).unwrap();
+        socket.send(Message::text(serde_json::to_string(&ClientMessage::CoreStatus).unwrap())).unwrap();
+        loop {
+            if let Message::Text(text) = socket.read().expect("the core answers its status")
+                && let Ok(CoreMessage::CoreStatus(status)) = serde_json::from_str(&text)
+            {
+                return status.pid;
+            }
+        }
+    }
+
+    #[test]
+    fn a_standalone_core_outlives_its_client_and_a_second_client_reaches_the_same_pid() {
+        let home = seeded_home("outlives");
+        let core = test_core("outlives", &home);
+        let socket = core.socket.clone().unwrap();
+        let setup = setup();
+        let mut first = connect_or_spawn(&setup, Some(&home), &socket, false).unwrap_or_else(|_| panic!("the first client starts the core"));
+        link::handshake(&mut first, env!("CARGO_PKG_VERSION"), MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, HANDSHAKE_TIMEOUT).unwrap();
+        let pid = status_pid(&mut first);
+        drop(first);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(socket.exists(), "the core keeps listening after its client leaves");
+
+        let (send, receive) = mpsc::channel();
+        core.start(move |event| {
+            let _ = send.send(event);
+        });
+        core.send(&ClientMessage::CoreStatus);
+        let deadline = Instant::now() + START_TIMEOUT;
+        let second = 'outer: loop {
+            let event = receive.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the second client hears the status in time");
+            for message in messages_of(event).unwrap_or_else(|reason| panic!("{reason}")).1 {
+                if let CoreMessage::CoreStatus(status) = message {
+                    break 'outer status.pid;
+                }
+            }
+        };
+        core.stop_and_shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(second, pid, "the second client reaches the same core");
+        assert!(!socket.exists(), "a stop shuts the core down");
     }
 }

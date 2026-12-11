@@ -10,6 +10,7 @@ mod commands_card;
 mod composer;
 mod context_chips;
 mod core;
+mod core_status;
 mod diff;
 #[allow(dead_code)]
 mod diff_view;
@@ -84,6 +85,7 @@ const COMMANDS: &[Command] = &[
     ("Close Tab", "cmd+w", "File", commands::close_tab),
     ("Reopen Closed Tab", "cmd+shift+t", "File", commands::reopen_tab),
     ("Settings…", "cmd+,", APP_MENU, commands::settings),
+    ("Stop Core", NO_KEYS, APP_MENU, commands::stop_core),
     ("Terminal", "ctrl+`", "View", commands::terminal),
     ("Toggle Panel", "cmd+\\", "View", commands::toggle_panel),
     ("Command Palette…", "cmd+k", "View", commands::palette),
@@ -169,7 +171,6 @@ fn main() {
         let handle = app.handle();
         core.send(&protocol::ClientMessage::AgentsGet);
         core.start(move |event| handle.update_if(move |s: &mut Comet, tx| s.receive_if(event, tx)));
-        core.stop_at_quit();
         notifications::on_click(app.handle());
     }
     // Rune ends the process when the app quits, so code after this line does not run.

@@ -4,13 +4,13 @@ import type { IconName } from "./icon-names"
 export { ICON_NAMES, type IconName } from "./icon-names"
 
 export interface CoreReady {
-  readonly port: number
-  readonly token: string
+  readonly socket: string
+  readonly pid: number
 }
 
 export const PROTOCOL_VERSION = 1
 export const MIN_PROTOCOL_VERSION = 1
-export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth"] as const
+export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control"] as const
 
 export interface ProtocolRange {
   readonly min: number
@@ -749,6 +749,9 @@ export type ClientMessage =
   | { readonly type: "file.check"; readonly project?: string; readonly path: string; readonly reqId?: string }
   /** Reads and deletes the prompt that `comet "<prompt>"` left in `~/.comet/launch/<id>.txt`. */
   | { readonly type: "launch.consume"; readonly id: string; readonly dir: string; readonly reqId?: string }
+  | { readonly type: "core.status" }
+  /** With `whenIdle`, the core waits for running turns to end before it stops. */
+  | { readonly type: "core.stop"; readonly whenIdle?: boolean }
   | { readonly type: "session.send"; readonly tabId: string; readonly text: string; readonly images?: readonly ImageAttachment[]; readonly followUp?: FollowUp; readonly newWorktree?: boolean }
   | { readonly type: "queue.send"; readonly tabId: string; readonly id: string }
   | { readonly type: "queue.remove"; readonly tabId: string; readonly id: string }
@@ -899,6 +902,7 @@ export type CoreMessage =
   | { readonly type: "asset"; readonly key: string; readonly mediaType?: string; readonly data?: string; readonly missing?: boolean; readonly reqId?: string }
   | { readonly type: "fs.entries"; readonly path: string; readonly parent?: string; readonly home: string; readonly entries: readonly FsEntry[]; readonly error?: string; readonly reqId?: string }
   | { readonly type: "file.checked"; readonly project?: string; readonly path: string; readonly exists: boolean; readonly reqId?: string }
+  | { readonly type: "core.status"; readonly pid: number; readonly version: string; readonly startedAt: number; readonly activeTurns: number; readonly clients: number; readonly draining: boolean }
   | { readonly type: "launch.consumed"; readonly dir: string; readonly prompt?: string; readonly error?: string; readonly reqId?: string }
   | { readonly type: "file.found"; readonly project: string; readonly path: string; readonly file: string; readonly reqId?: string }
   | { readonly type: "thread.branch"; readonly tabId: string; readonly branch?: string }

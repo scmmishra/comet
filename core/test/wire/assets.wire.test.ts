@@ -26,7 +26,7 @@ async function assetWorld() {
 describe("wire: assets", () => {
   test("the project icon HTTP side channel is gone", async () => {
     world = await startWireWorld({ "README.md": "# Comet\n", "logo.svg": "<svg/>" })
-    const response = await fetch(`http://127.0.0.1:${world.port}/project-icon?token=${world.token}&dir=${encodeURIComponent(world.repoDir)}&path=logo.svg`)
+    const response = await fetch(`http://localhost/project-icon?dir=${encodeURIComponent(world.repoDir)}&path=logo.svg`, { unix: world.socket })
     expect(response.status).toBe(426)
   })
 

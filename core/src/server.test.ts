@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { createConnection } from "node:net"
 import { homedir, tmpdir } from "node:os"
-import { basename, join, relative } from "node:path"
+import { basename, join, relative, resolve } from "node:path"
 import { decodePtyFrame, encodePtyInput, encodePtyTaken, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts, type PtyFrame } from "@comet/protocol"
+import * as checkpoints from "./engine/git/checkpoints"
 import { Layouts } from "./plugins/layouts"
-import { startCore, type CoreServer } from "./server"
+import { startCore, type CoreOptions, type CoreServer } from "./server"
 import { gitRepo, tempFolder, until } from "./test-support"
 
 beforeEach(() => (process.env.COMET_HOME = mkdtempSync(join(tmpdir(), "comet-home-"))))
@@ -16,11 +17,16 @@ afterEach(() => {
   rmSync(process.env.COMET_HOME!, { recursive: true, force: true })
 })
 
+// A socket path must stay under macOS's 103 bytes, which a test temp folder can pass.
+const socketPath = () => `/tmp/cs-${process.pid}-${crypto.randomUUID().slice(0, 8)}.sock`
+const begin = (options: Partial<CoreOptions> = {}) => startCore({ unix: socketPath(), ...options })
+const wsUrl = (server: CoreServer) => `ws+unix://${server.socket}`
+
 const HELLO = JSON.stringify({ type: "hello", protocol: PROTOCOL_VERSION, minProtocol: MIN_PROTOCOL_VERSION, appVersion: "test" })
 
 async function connect(join = false) {
-  if (!join || !core) core = startCore({ token: "secret" })
-  const ws = new WebSocket(`ws://127.0.0.1:${core.port}/?token=secret`)
+  if (!join || !core) core = begin()
+  const ws = new WebSocket(wsUrl(core))
   ws.binaryType = "arraybuffer"
   const messages: CoreMessage[] = []
   const binary: PtyFrame[] = []
@@ -70,9 +76,9 @@ test("greets a client with the settings, the saved tabs and the recent folders",
   client.close()
 })
 
-async function handshake(options: Partial<Parameters<typeof startCore>[0]>, ...frames: (string | Uint8Array)[]) {
-  core = startCore({ token: "secret", ...options })
-  const ws = new WebSocket(`ws://127.0.0.1:${core.port}/?token=secret`)
+async function handshake(options: Partial<CoreOptions>, ...frames: (string | Uint8Array)[]) {
+  core = begin(options)
+  const ws = new WebSocket(wsUrl(core))
   const messages: CoreMessage[] = []
   let code: number | undefined
   ws.onmessage = (event) => void messages.push(JSON.parse(String(event.data)))
@@ -130,9 +136,13 @@ test.each([
   client.ws.close()
 })
 
-test("rejects a client without the token", async () => {
-  core = startCore({ token: "secret" })
-  expect((await fetch(`http://127.0.0.1:${core.port}/?token=wrong`)).status).toBe(403)
+test("listens on a socket only its owner may open, unless COMET_SOCKET_MODE says otherwise", () => {
+  core = begin()
+  expect(statSync(core.socket).mode & 0o777).toBe(0o600)
+  core.stop()
+  process.env.COMET_SOCKET_MODE = "0660"
+  try { core = begin() } finally { delete process.env.COMET_SOCKET_MODE }
+  expect(statSync(core.socket).mode & 0o777).toBe(0o660)
 })
 
 test("takes a message over 16 MiB, and gives it back when it cannot go out", async () => {
@@ -145,17 +155,17 @@ test("takes a message over 16 MiB, and gives it back when it cannot go out", asy
 })
 
 test("keeps every message for a client that does not read", async () => {
-  core = startCore({ token: "secret" })
-  const socket = createConnection(core.port, "127.0.0.1")
+  core = begin()
+  const socket = createConnection({ path: core.socket })
   const received: Buffer[] = []
   const bytes = () => received.reduce((sum, chunk) => sum + chunk.length, 0)
-  socket.write("GET /?token=secret HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+  socket.write("GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
   await new Promise((resolve) => socket.once("data", resolve))
   socket.write(maskedText(HELLO))
   socket.on("data", (chunk: Buffer) => void received.push(chunk))
   socket.pause()
   const font = "f".repeat(6 * 1024 * 1024)
-  const other = new WebSocket(`ws://127.0.0.1:${core.port}/?token=secret`)
+  const other = new WebSocket(wsUrl(core))
   await new Promise((resolve) => (other.onopen = resolve))
   other.send(HELLO)
   let answered = 0
@@ -259,12 +269,12 @@ test("stops a command it started in a project", async () => {
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex")
 
 test("no longer serves a project icon over plain HTTP", async () => {
-  core = startCore({ token: "secret" })
+  core = begin()
   const project = tempFolder("icon")
   await Bun.write(`${project}/logo.svg`, "<svg/>")
-  const url = (token: string) => `http://127.0.0.1:${core!.port}/project-icon?token=${token}&dir=${encodeURIComponent(project)}&path=logo.svg`
-  expect((await fetch(url("secret"))).status).toBe(426)
-  expect((await fetch(url("wrong"))).status).toBe(403)
+  const url = `http://localhost/project-icon?dir=${encodeURIComponent(project)}&path=logo.svg`
+  expect((await fetch(url, { unix: core.socket })).status).toBe(426)
+  expect((await fetch(`http://127.0.0.1:${core.mcpPort}/project-icon?dir=${encodeURIComponent(project)}&path=logo.svg`)).status).toBe(404)
 })
 
 test("sends a project's icon over the socket and refuses a path outside it", async () => {
@@ -342,9 +352,9 @@ test("reads an image for the view with its bytes and a stamp that changes with t
   client.close()
 })
 
-test("answers a plain request that holds the token with no WebSocket", async () => {
-  core = startCore({ token: "secret" })
-  expect((await fetch(`http://127.0.0.1:${core.port}/?token=secret`)).status).toBe(426)
+test("answers a plain request on its socket with no WebSocket", async () => {
+  core = begin()
+  expect((await fetch("http://localhost/", { unix: core.socket })).status).toBe(426)
 })
 
 test("answers what the app asks about a project and its files", async () => {
@@ -426,21 +436,133 @@ test("turns a plugin off in a project that is gone", async () => {
   client.close()
 })
 
-test("closes its clients and stops listening when it stops", async () => {
+test("closes its clients, stops listening and removes its socket when it stops", async () => {
   const client = await connect()
-  const port = core!.port
+  const { socket, mcpPort } = core!
+  core!.stop()
   core!.stop()
   core = undefined
   await until(client.closed)
-  await expect(fetch(`http://127.0.0.1:${port}/?token=secret`)).rejects.toThrow()
+  expect(existsSync(socket)).toBe(false)
+  await expect(fetch("http://localhost/", { unix: socket })).rejects.toThrow()
+  await expect(fetch(`http://127.0.0.1:${mcpPort}/mcp`)).rejects.toThrow()
 })
 
 test("refuses a caller of Comet's tools that has no session's token", async () => {
   await connect()
-  const ask = (authorization: string) => fetch(`http://127.0.0.1:${core!.port}/mcp`, { method: "POST", headers: { authorization, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })
+  const ask = (authorization: string) => fetch(`http://127.0.0.1:${core!.mcpPort}/mcp`, { method: "POST", headers: { authorization, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })
   expect((await ask("Bearer secret")).status).toBe(401)
   expect((await ask("")).status).toBe(401)
 })
+
+test("serves only /mcp on the tools port, and never takes a client there", async () => {
+  core = begin()
+  expect((await fetch(`http://127.0.0.1:${core.mcpPort}/`)).status).toBe(404)
+  const upgrade = await fetch(`http://127.0.0.1:${core.mcpPort}/`, { headers: { upgrade: "websocket", connection: "Upgrade", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", "sec-websocket-version": "13" } })
+  expect(upgrade.status).toBe(404)
+  const ws = new WebSocket(`ws://127.0.0.1:${core.mcpPort}/`)
+  const outcome = await new Promise<string>((resolve) => { ws.onopen = () => resolve("open"); ws.onerror = () => resolve("error"); ws.onclose = () => resolve("closed") })
+  expect(outcome).not.toBe("open")
+})
+
+test("sends its status to a client after the welcome, and to every client as clients come and go", async () => {
+  const first = await connect()
+  const own = await first.next("core.status")
+  expect(own).toEqual({ type: "core.status", pid: process.pid, version: expect.any(String), startedAt: expect.any(Number), activeTurns: 0, clients: 1, draining: false })
+  const second = await connect(true)
+  expect((await second.next("core.status")).clients).toBe(2)
+  expect((await first.next("core.status")).clients).toBe(2)
+  second.close()
+  expect((await first.next("core.status")).clients).toBe(1)
+  first.send({ type: "core.status" })
+  expect((await first.next("core.status")).clients).toBe(1)
+  first.close()
+})
+
+test("stops at once on core.stop, after telling its clients it drains", async () => {
+  let shutdowns = 0
+  core = begin({ onShutdown: () => { shutdowns++; core?.stop() } })
+  const client = await connect(true)
+  await client.next("core.status")
+  client.send({ type: "core.stop" })
+  expect((await client.next("core.status")).draining).toBe(true)
+  await until(client.closed)
+  expect(shutdowns).toBe(1)
+  core = undefined
+})
+
+const FAKE_CODEX = resolve(import.meta.dir, "..", "test", "wire", "fakes", "codex.ts")
+
+async function withFakeCodex(work: () => Promise<void>) {
+  const bin = tempFolder("bin"), shim = join(bin, "codex")
+  writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CODEX}" "$@"\n`)
+  chmodSync(shim, 0o755)
+  const previous = process.env.COMET_CODEX
+  process.env.COMET_CODEX = shim
+  try {
+    await work()
+  } finally {
+    if (previous === undefined) delete process.env.COMET_CODEX
+    else process.env.COMET_CODEX = previous
+  }
+}
+
+test("on core.stop with whenIdle, waits for the running turn to end", () =>
+  withFakeCodex(async () => {
+    let shutdowns = 0
+    core = begin({ onShutdown: () => void shutdowns++ })
+    const client = await connect(true)
+    await client.next("core.status")
+    const { dir } = gitRepo({ "README.md": "# Comet\n" })
+    client.send({ type: "tabs.save", tabs: [{ ...tab(dir), agent: "codex" }], active: "t1" })
+    client.send({ type: "session.send", tabId: "t1", text: "[slow]", newWorktree: false })
+    await until(() => client.messages.some((m) => m.type === "core.status" && m.activeTurns === 1), 8000)
+    client.messages.length = 0
+    client.send({ type: "core.stop", whenIdle: true })
+    expect(await client.next("core.status")).toMatchObject({ activeTurns: 1, draining: true })
+    await Bun.sleep(100)
+    expect(shutdowns).toBe(0)
+    client.send({ type: "session.interrupt", tabId: "t1" })
+    expect(await client.next("core.status")).toMatchObject({ activeTurns: 0, draining: true })
+    await until(() => shutdowns === 1, 8000)
+    client.close()
+  }), 15_000)
+
+test("on core.stop with whenIdle, waits for the ended turn's Git capture before it stops", () =>
+  withFakeCodex(async () => {
+    const original = checkpoints.capture
+    const held = Promise.withResolvers<void>()
+    let holding = false, reached = false
+    const spy = spyOn(checkpoints, "capture").mockImplementation(async (dir) => {
+      if (holding) { reached = true; await held.promise }
+      return original(dir)
+    })
+    try {
+      let shutdowns = 0
+      core = begin({ onShutdown: () => void shutdowns++ })
+      const client = await connect(true)
+      await client.next("core.status")
+      const { dir } = gitRepo({ "README.md": "# Comet\n" })
+      client.send({ type: "tabs.save", tabs: [{ ...tab(dir), agent: "codex" }], active: "t1" })
+      client.send({ type: "session.send", tabId: "t1", text: "[slow]", newWorktree: false })
+      await until(() => client.messages.some((m) => m.type === "core.status" && m.activeTurns === 1), 8000)
+      holding = true
+      client.messages.length = 0
+      client.send({ type: "core.stop", whenIdle: true })
+      expect(await client.next("core.status")).toMatchObject({ activeTurns: 1, draining: true })
+      client.send({ type: "session.interrupt", tabId: "t1" })
+      expect(await client.next("core.status")).toMatchObject({ activeTurns: 0, draining: true })
+      await until(() => reached, 8000)
+      await Bun.sleep(80)
+      expect(shutdowns).toBe(0)
+      held.resolve()
+      await until(() => shutdowns === 1, 8000)
+      expect(client.messages.filter((m) => m.type === "error")).toEqual([])
+      client.close()
+    } finally {
+      spy.mockRestore()
+    }
+  }), 15_000)
 
 test("removing a worktree stops the commands that run in it, and no others", async () => {
   const home = process.env.HOME

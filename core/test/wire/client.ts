@@ -44,6 +44,7 @@ export class ReferenceWireClient {
   closed = false
   closeCode?: number
   welcome?: Extract<Welcome, { ok: true }>
+  coreStatus?: Extract<CoreMessage, { type: "core.status" }>
 
   readonly received: CoreMessage[] = []
   settings?: CometSettings
@@ -99,8 +100,8 @@ export class ReferenceWireClient {
     }
   }
 
-  static async connect(port: number, token: string, hello: Partial<Extract<ClientMessage, { type: "hello" }>> = {}): Promise<ReferenceWireClient> {
-    const client = await ReferenceWireClient.open(port, token)
+  static async connect(socketPath: string, hello: Partial<Extract<ClientMessage, { type: "hello" }>> = {}): Promise<ReferenceWireClient> {
+    const client = await ReferenceWireClient.connectRaw(socketPath)
     client.send({ type: "hello", protocol: PROTOCOL_VERSION, minProtocol: MIN_PROTOCOL_VERSION, appVersion: "0.0.0-wire", features: PROTOCOL_FEATURES, ...hello })
     const welcome = await client.waitFor(() => client.received.find((m) => m.type === "welcome") ?? (client.closed && "closed"), 8000, "welcome")
     if (welcome === "closed") throw new Error(`WebSocket closed before welcome (code ${client.closeCode})`)
@@ -113,8 +114,8 @@ export class ReferenceWireClient {
   }
 
   // Opens a socket and sends nothing, so a test can write its own first frames.
-  static async open(port: number, token: string): Promise<ReferenceWireClient> {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`)
+  static async connectRaw(socketPath: string): Promise<ReferenceWireClient> {
+    const ws = new WebSocket(`ws+unix://${socketPath}`)
     const client = new ReferenceWireClient(ws)
     await new Promise<void>((resolve, reject) => {
       const cleanup = () => {
@@ -127,7 +128,7 @@ export class ReferenceWireClient {
       }
       const onError = () => {
         cleanup()
-        reject(new Error(`Failed to connect WebSocket to 127.0.0.1:${port}`))
+        reject(new Error(`Failed to connect WebSocket to ${socketPath}`))
       }
       ws.addEventListener("open", onOpen)
       ws.addEventListener("error", onError)
@@ -320,6 +321,9 @@ export class ReferenceWireClient {
         view.queueHeld = message.held
         break
       }
+      case "core.status":
+        this.coreStatus = message
+        break
       case "error":
         this.errors.push(message)
         break

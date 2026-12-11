@@ -30,6 +30,7 @@ import { loadSettings, saveSettings, updateSettings } from "./engine/project/set
 import { skillManager } from "./engine/skills/manage"
 import { errorMessage } from "./platform/errors"
 import { dispatch, type Handlers, type Send } from "./platform/handlers"
+import { applySocketMode, cleanupSocketFiles } from "./platform/socket"
 import { answerHello, CLOSE_NO_HELLO, HANDSHAKE_TIMEOUT_MS, NO_HELLO, type CoreVersions } from "./platform/handshake"
 import { startPlugins } from "./plugins"
 import { pluginManager } from "./plugins/manage"
@@ -41,17 +42,24 @@ const MCP_PATH = "/mcp"
 const MAKERS: Record<AgentId, (host: DriverHost) => Driver> = { claude: claudeAgent, codex: codexAgent, antigravity: antigravityAgent }
 const CORRELATED = new Set<CoreMessage["type"]>(["review", "file", "asset", "file.found", "files.found", "worktree.losses", "setups", "error", "fs.entries", "file.checked", "launch.consumed"])
 
-export interface CoreServer { readonly port: number; stop(): void }
+const STOP_DELAY_MS = 20
+
+export interface CoreServer {
+  readonly socket: string
+  readonly mcpPort: number
+  stop(): void
+}
 
 export interface CoreOptions {
-  readonly token: string
+  readonly unix: string
   readonly protocolVersion?: number
   readonly minProtocolVersion?: number
   readonly coreVersion?: string
+  readonly onShutdown?: () => void
 }
 
-// Any local process can reach a loopback port, so only a client that presents the token may connect.
-export function startCore({ token, protocolVersion = PROTOCOL_VERSION, minProtocolVersion = MIN_PROTOCOL_VERSION, coreVersion = version }: CoreOptions): CoreServer {
+// Clients reach the core only through the Unix socket, whose file mode decides who may connect.
+export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtocolVersion = MIN_PROTOCOL_VERSION, coreVersion = version, onShutdown }: CoreOptions): CoreServer {
   const versions: CoreVersions = { min: minProtocolVersion, max: protocolVersion, coreVersion }
   const clients = new DesktopClients(), broadcast = clients.broadcast
   const project = <K extends ProjectPart>(dir: string, part: K, value: ProjectParts[K]) => ({ type: "project", project: dir, part, value }) as CoreMessage
@@ -65,6 +73,27 @@ export function startCore({ token, protocolVersion = PROTOCOL_VERSION, minProtoc
   const commands = new CommandsByFolder((dir, list) => broadcast(project(dir, "commands", list)), terminals)
   let ui: ReturnType<typeof startPlugins> | undefined
   const binaryReplies = new WeakMap<Send, (frame: Uint8Array) => void>()
+  const startedAt = Date.now()
+  let draining = false, stopped = false, shutdownRequested = false, drainWaiting = false
+  const activeWorkCount = () => desktop.sessions.activeTurnCount() + (ui?.plugins.activeRunCount() ?? 0)
+  const statusMessage = (): CoreMessage => ({ type: "core.status", pid: process.pid, version: coreVersion, startedAt, activeTurns: activeWorkCount(), clients: clients.size, draining })
+  const publishStatus = () => broadcast(statusMessage())
+  const requestShutdown = () => {
+    if (shutdownRequested) return
+    shutdownRequested = true
+    if (onShutdown) onShutdown()
+    else core.stop()
+  }
+  // A turn's Git capture runs after the turn ends. Draining waits for it, then checks that no work started meanwhile.
+  const maybeFinishDrain = () => {
+    if (stopped || !draining || drainWaiting || activeWorkCount() > 0) return
+    drainWaiting = true
+    void desktop.turns.whenSettled(10_000).finally(() => {
+      drainWaiting = false
+      if (!stopped && draining && activeWorkCount() === 0) requestShutdown()
+    })
+  }
+  const onWorkChanged = () => { if (stopped) return; publishStatus(); maybeFinishDrain() }
 
   const desktop = openDesktop({
     broadcast, terminals, agents, loopStore, delegations, tools, mcpGateway,
@@ -76,11 +105,13 @@ export function startCore({ token, protocolVersion = PROTOCOL_VERSION, minProtoc
     stale: (dir, part) => void Promise.resolve(read(dir, part, broadcast)).catch(report),
     threadShown: (tabId, threadKey) => ui?.plugins.threadShown(tabId, threadKey),
     binaryFor: (reply) => binaryReplies.get(reply),
+    onActiveTurnsChanged: onWorkChanged,
   })
   ui = startPlugins({
     broadcast, store: desktop.store, report,
     openThread: (tabId, thread) => void desktop.sessions.openKey(tabId, thread).catch(report),
     run: (tabId, prompt, options) => runForPlugin(agents, desktop.store.tab(tabId), prompt, options),
+    onActiveRunsChanged: onWorkChanged,
   })
   const { plugins, layouts } = ui
   const manager = pluginManager(broadcast)
@@ -165,6 +196,13 @@ export function startCore({ token, protocolVersion = PROTOCOL_VERSION, minProtoc
     "mcp.server.signOut": (m) => mcpServers.signOut(m.name),
     "mcp.server.cancel": (m) => mcpServers.cancel(m.name),
     "mcp.server.start": (m) => mcpServers.start(m.name),
+    "core.status": (_, reply) => reply(statusMessage()),
+    "core.stop": (m) => {
+      draining = true
+      publishStatus()
+      if (!m.whenIdle) setTimeout(requestShutdown, STOP_DELAY_MS)
+      else if (activeWorkCount() === 0) setTimeout(maybeFinishDrain, STOP_DELAY_MS)
+    },
     hello: () => { throw new Error("The handshake already happened on this connection.") },
     cancel: () => undefined,
   }
@@ -177,13 +215,8 @@ export function startCore({ token, protocolVersion = PROTOCOL_VERSION, minProtoc
   }
 
   const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
+    unix,
     fetch(request, server) {
-      const url = new URL(request.url)
-      // A tool call can run another agent's whole task, longer than Bun's idle request timeout.
-      if (url.pathname === MCP_PATH) { server.timeout(request, 0); return serveMcp(request, (auth) => tools.toolsFor(auth)) }
-      if (url.searchParams.get("token") !== token) return new Response("Forbidden", { status: 403 })
       return server.upgrade(request) ? undefined : new Response("Expected a WebSocket", { status: 426 })
     },
     websocket: {
@@ -211,6 +244,7 @@ export function startCore({ token, protocolVersion = PROTOCOL_VERSION, minProtoc
         }
         clients.remove(ws)
         if (clients.empty) terminals.unwatchAll()
+        else if (!stopped) publishStatus()
       },
       message(ws, raw) {
         const timer = awaitingHello.get(ws)
@@ -228,6 +262,7 @@ export function startCore({ token, protocolVersion = PROTOCOL_VERSION, minProtoc
           plugins.resend(reply)
           void desktop.tabs.greet(reply)
           agents.send(reply)
+          publishStatus()
           return
         }
         // A message can race in after a refused hello while the close finishes. It must never reach a handler.
@@ -264,13 +299,32 @@ export function startCore({ token, protocolVersion = PROTOCOL_VERSION, minProtoc
     },
   })
 
-  engine.setToolsUrl(`http://127.0.0.1:${server.port}${MCP_PATH}`)
-  return {
-    port: server.port!,
+  applySocketMode(unix)
+
+  // Agents call Comet's tools over loopback HTTP, with a per-session bearer token. This port never takes a client.
+  const mcpServer = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request, srv) {
+      // A tool call can run another agent's whole task, longer than Bun's idle request timeout.
+      if (new URL(request.url).pathname === MCP_PATH) { srv.timeout(request, 0); return serveMcp(request, (auth) => tools.toolsFor(auth)) }
+      return new Response("Not found", { status: 404 })
+    },
+  })
+  engine.setToolsUrl(`http://127.0.0.1:${mcpServer.port}${MCP_PATH}`)
+
+  const core: CoreServer = {
+    socket: unix,
+    mcpPort: mcpServer.port!,
     stop() {
+      if (stopped) return
+      stopped = true
       for (const timer of awaitingHello.values()) clearTimeout(timer)
       awaitingHello.clear()
-      desktop.stop(); mcpServers.close(); engine.close(); stopWatching(); stopWatchingSettings(); plugins.stop(); terminals.closeAll(); server.stop(true)
+      desktop.stop(); mcpServers.close(); engine.close(); stopWatching(); stopWatchingSettings(); plugins.stop(); terminals.closeAll()
+      server.stop(true); mcpServer.stop(true)
+      cleanupSocketFiles(unix)
     },
   }
+  return core
 }

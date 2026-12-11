@@ -14,7 +14,7 @@ afterEach(async () => {
 
 async function firstFrame(frame: string) {
   world = await startWireWorld()
-  const client = await ReferenceWireClient.open(world.port, world.token)
+  const client = await ReferenceWireClient.connectRaw(world.socket)
   raw.push(client)
   client.sendRaw(frame)
   await client.waitFor(() => client.closed, 8000, "close")

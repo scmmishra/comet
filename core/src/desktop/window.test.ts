@@ -366,7 +366,7 @@ test("stops the tasks a tab's agent delegated by their ids, and asks its session
   expect(claude.calls).toEqual(["send Work", "tasks b1"])
 })
 
-function openWithAgents(state: object) {
+function openWithAgents(state: object, hooks: Pick<DesktopHooks, "onActiveTurnsChanged"> = {}) {
   const claude = fakeAgent("claude", ["steer", "rewind", "restore-files", "fork", "rename", "delete"], [{ id: "c1", title: "Older", updatedAt: 1 }])
   const codex = fakeAgent("codex", [], [{ id: "x1", title: "Newer", updatedAt: 2 }])
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify(state))
@@ -387,6 +387,7 @@ function openWithAgents(state: object) {
     stale: (project, part) => stale.push(`${part} ${project}`),
     turnEnded: (tabId, threadKey, outcome) => ended.push([tabId, threadKey, outcome]),
     threadShown: () => {},
+    ...hooks,
   })
   return { window, sent, ended, stale, closed, shownChanges: () => shownChanges, claude, codex }
 }
@@ -2026,6 +2027,23 @@ function holdBaseline() {
     await Bun.sleep(0)
   }
 }
+
+test("a message that waits for its checkpoint counts as a turn until it fails, and a pause never counts", async () => {
+  let changes = 0
+  const { window, claude } = openWithAgents({ tabs: [tab("a", tempFolder("drain"))], threads: {}, recent: [] }, { onActiveTurnsChanged: () => void changes++ })
+  const held = Promise.withResolvers<string>()
+  spyOn(checkpoints, "captureWithin").mockImplementation(() => held.promise)
+  claude.failSend = true
+  const sent = failure(send(window, "a", "hello"))
+  await until(() => window.sessions.activeTurnCount() === 1)
+  expect(changes).toBe(1)
+  held.resolve("checkpoint")
+  expect(await sent).toBe("the agent broke")
+  expect(window.sessions.activeTurnCount()).toBe(0)
+  expect(changes).toBe(2)
+  await window.sessions.pause("a", async () => expect(window.sessions.activeTurnCount()).toBe(0))
+  expect(changes).toBe(2)
+})
 
 test("a message that waits for its checkpoint does not go out in a thread that took the tab", async () => {
   const project = tempFolder("baseline")

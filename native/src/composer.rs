@@ -271,7 +271,7 @@ impl Comet {
             return self.toasts.show(reason, true);
         }
         // Starting still sends: the message waits in the queue for the first connection.
-        if matches!(self.status, crate::shell::CoreState::Reconnecting { .. } | crate::shell::CoreState::Incompatible(_) | crate::shell::CoreState::Failed(_)) {
+        if matches!(self.status, crate::shell::CoreState::Reconnecting { .. } | crate::shell::CoreState::Incompatible(_) | crate::shell::CoreState::Failed(_) | crate::shell::CoreState::Stopped) {
             if !text.is_empty() || !self.drafts.attached(&tab).is_empty() {
                 self.toasts.error(NOT_CONNECTED.into(), Some(DRAFT_KEPT.into()));
             }

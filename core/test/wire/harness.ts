@@ -1,5 +1,6 @@
 import type { CoreReady } from "@comet/protocol"
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { randomBytes } from "node:crypto"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { ReferenceWireClient } from "./client"
@@ -8,9 +9,12 @@ const MAIN_TS = resolve(import.meta.dir, "..", "..", "src", "main.ts")
 const FAKE_CODEX_SCRIPT = resolve(import.meta.dir, "fakes", "codex.ts")
 const FAKE_AGY_SCRIPT = resolve(import.meta.dir, "fakes", "antigravity.ts")
 
+const STOP_GRACE_MS = 2000
+
 interface ChildHandle {
-  readonly port: number
-  readonly token: string
+  readonly socket: string
+  readonly pid: number
+  readonly exited: Promise<number>
   readonly stderr: () => string
   stop(): Promise<void>
 }
@@ -64,19 +68,19 @@ async function spawnCore(env: Record<string, string | undefined>): Promise<Child
   let stopped = false
 
   return {
-    port: ready.port,
-    token: ready.token,
+    socket: ready.socket,
+    pid: ready.pid,
+    exited: child.exited,
     stderr: () => stderrText,
+    // A standalone core outlives its stdin, so only a signal stops it.
     async stop() {
       if (stopped) return
       stopped = true
-      try {
-        child.stdin.end()
-      } catch {
-      }
+      if (child.exitCode !== null || child.signalCode !== null) return
+      child.kill("SIGTERM")
       const exited = await Promise.race([
         child.exited.then(() => true),
-        Bun.sleep(1500).then(() => false),
+        Bun.sleep(STOP_GRACE_MS).then(() => false),
       ])
       if (!exited) {
         child.kill("SIGKILL")
@@ -90,9 +94,11 @@ export interface WireTestWorld {
   readonly home: string
   readonly cometHome: string
   readonly repoDir: string
-  readonly port: number
-  readonly token: string
-  connect(hello?: Parameters<typeof ReferenceWireClient.connect>[2]): Promise<ReferenceWireClient>
+  readonly socket: string
+  readonly pid: number
+  /** Settles with the exit code once the current core process ends. */
+  readonly exited: Promise<number>
+  connect(hello?: Parameters<typeof ReferenceWireClient.connect>[1]): Promise<ReferenceWireClient>
   restart(): Promise<void>
   writeRepoFile(relPath: string, content: string): void
   readRepoFile(relPath: string): string
@@ -131,6 +137,9 @@ export async function startWireWorld(initialFiles: Record<string, string> = { "R
   git("add", ".")
   git("commit", "-q", "-m", "init")
 
+  // macOS caps a socket path at 103 bytes, and the system temp folder alone can take half of that.
+  const socketRoot = `/tmp/cw-${randomBytes(4).toString("hex")}`
+  const socketPath = join(socketRoot, "run", "core.sock")
   const codexShim = writeShim(binDir, "codex", FAKE_CODEX_SCRIPT)
   const agyShim = writeShim(binDir, "agy", FAKE_AGY_SCRIPT)
   const env: Record<string, string | undefined> = {
@@ -140,6 +149,7 @@ export async function startWireWorld(initialFiles: Record<string, string> = { "R
     COMET_CODEX: codexShim,
     COMET_ANTIGRAVITY: agyShim,
     COMET_CLAUDE: join(binDir, "missing-claude"),
+    COMET_SOCKET: socketPath,
     SHELL: "/bin/sh",
   }
 
@@ -150,14 +160,17 @@ export async function startWireWorld(initialFiles: Record<string, string> = { "R
     home,
     cometHome,
     repoDir,
-    get port() {
-      return core.port
+    get socket() {
+      return core.socket
     },
-    get token() {
-      return core.token
+    get pid() {
+      return core.pid
+    },
+    get exited() {
+      return core.exited
     },
     async connect(hello) {
-      const client = await ReferenceWireClient.connect(core.port, core.token, hello)
+      const client = await ReferenceWireClient.connect(core.socket, hello)
       clients.add(client)
       return client
     },
@@ -175,6 +188,7 @@ export async function startWireWorld(initialFiles: Record<string, string> = { "R
       clients.clear()
       await core.stop()
       rmSync(root, { recursive: true, force: true })
+      rmSync(socketRoot, { recursive: true, force: true })
     },
   }
 }

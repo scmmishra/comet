@@ -46,7 +46,12 @@ Each device keeps this state. It never goes through the core.
 
 ## Connection and versions
 
-- The client connects over one loopback WebSocket with the session token.
+- The core runs on its own, apart from the app. Quitting the app leaves it running. launchd starts it at login once `comet core install-service` has run.
+- The client connects with a WebSocket over a Unix domain socket. The installed Comet uses `~/.comet/run/core.sock`. Dev Comet uses `~/.comet/native/run/core.sock`. `COMET_SOCKET` names another socket.
+- The socket has mode `0600`, in a `run` folder with mode `0700`. Only this user can connect, so the connection carries no token.
+- If no core answers on the socket, the app starts one.
+- Every request goes over this one connection. That includes `asset.get` for project icons and images, `fs.list` for the folder browser, `file.check`, and `launch.consume` for a prompt from `comet "<prompt>"`.
+- MCP sign-in also goes over it. The client sends `mcp.server.signIn` with a `redirectUri`, opens the browser, catches the answer and sends `mcp.server.signInComplete`.
 - Its first message must be `hello`, with `minProtocol`, `protocol` and `appVersion`.
 - The core picks the highest protocol both sides speak, and answers `welcome` with `ok: true`. The welcome also carries the core version, home folder, hostname, instance and features.
 - After the welcome, the core sends `settings`, the plugin state, `widths`, `recent`, `tabs`, the thread facts of each tab and `agents`.
@@ -54,3 +59,12 @@ Each device keeps this state. It never goes through the core.
 - If no protocol fits, the core sends `welcome` with `ok: false` and a reason that names the versions. It then closes with code 4000.
 - If the first message is not a valid `hello`, or no `hello` comes in time, the core closes with code 4001. It handles nothing sent before the `hello`.
 - A second `hello` gets an error, and the connection stays open.
+
+## Core lifecycle
+
+- A welcome with the `core-control` feature accepts `core.status` and `core.stop`. `comet core` uses them.
+- `core.status` answers with the core's pid, version, start time, active turns, connected clients and whether it drains.
+- `core.stop` stops the core. Running turns end.
+- `core.stop` with `whenIdle: true` makes the core drain. It sends `core.status` with `draining: true`, lets the running turns finish, then exits.
+- A core that `core.stop` ended exits with code 0, and launchd leaves it stopped. launchd restarts a core that crashed.
+- `scripts/install.sh` never cuts off a turn unless asked. With no turns running, it restarts the core on the new code. With turns running, it drains the core, or asks in a terminal: wait, keep the old core, or force a restart.

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MIN_PROTOCOL_VERSION: u32 = 1;
-pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth"];
+pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control"];
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct FsEntry {
@@ -34,10 +34,15 @@ fn deserialize_patch<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(de: 
     Option::<T>::deserialize(de).map(Some)
 }
 
-#[derive(Deserialize)]
-pub struct CoreReady {
-    pub port: u16,
-    pub token: String,
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CoreStatus {
+    pub pid: u32,
+    pub version: String,
+    pub started_at: f64,
+    pub active_turns: u32,
+    pub clients: u32,
+    pub draining: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -992,6 +997,8 @@ pub enum CoreMessage {
         #[serde(default)]
         reason: Option<String>,
     },
+    #[serde(rename = "core.status")]
+    CoreStatus(CoreStatus),
     #[serde(rename = "settings")]
     Settings { settings: CometSettings },
     #[serde(rename = "tabs")]
@@ -1279,6 +1286,14 @@ pub enum ClientMessage {
     },
     #[serde(rename = "agents.get")]
     AgentsGet,
+    #[allow(dead_code)]
+    #[serde(rename = "core.status")]
+    CoreStatus,
+    #[serde(rename = "core.stop", rename_all = "camelCase")]
+    CoreStop {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        when_idle: bool,
+    },
     #[serde(rename = "usage.get")]
     UsageGet,
     #[serde(rename = "settings.update")]
@@ -1780,6 +1795,9 @@ mod tests {
             ClientMessage::FsList { path: Some("~/code".into()), include_hidden: true, req_id: Some("req-11".into()) },
             ClientMessage::FileCheck { project: Some("/Users/me/code/web".into()), path: "src/login.ts".into(), req_id: Some("req-12".into()) },
             ClientMessage::FileCheck { project: None, path: "/Users/me/gone.txt".into(), req_id: Some("req-13".into()) },
+            ClientMessage::CoreStatus,
+            ClientMessage::CoreStop { when_idle: false },
+            ClientMessage::CoreStop { when_idle: true },
             ClientMessage::LaunchConsume { id: "0b5c1d2e-3f40-4a5b-8c6d-7e8f9a0b1c2d".into(), dir: "/Users/me/code/web".into(), req_id: Some("req-14".into()) },
             ClientMessage::ReviewGet { tab_id: "tab-1".into(), scope: "git".into(), rev: None, req_id: Some("req-4".into()) },
             ClientMessage::WorktreeCheck { tab_id: "tab-2".into(), req_id: Some("req-5".into()) },
