@@ -57,8 +57,10 @@ test("renders a launch agent that restarts a crashed core and leaves a stopped o
   expect(plist).toContain("<key>StandardOutPath</key>\n  <string>/logs/core.log</string>")
   expect(plist).toContain("<key>StandardErrorPath</key>\n  <string>/logs/core.log</string>")
   expect(plist).not.toContain("A&B")
-  const lint = Bun.spawnSync(["/usr/bin/plutil", "-lint", "-"], { stdin: new TextEncoder().encode(plist), stdout: "pipe" })
-  expect(lint.exitCode).toBe(0)
+  if (process.platform === "darwin") {
+    const lint = Bun.spawnSync(["/usr/bin/plutil", "-lint", "-"], { stdin: new TextEncoder().encode(plist), stdout: "pipe" })
+    expect(lint.exitCode).toBe(0)
+  }
 })
 
 test("puts the launch agent and the core log where launchd and the user look", () => {
@@ -119,7 +121,9 @@ test("writeLaunchAgent makes the plist's folder and a log folder only its owner 
   expect(existsSync(logPath)).toBe(false)
   const written = readFileSync(plistPath, "utf8")
   expect(written).toBe(renderLaunchAgentPlist(plist))
-  expect(Bun.spawnSync(["/usr/bin/plutil", "-lint", plistPath], { stdout: "pipe" }).exitCode).toBe(0)
+  if (process.platform === "darwin") {
+    expect(Bun.spawnSync(["/usr/bin/plutil", "-lint", plistPath], { stdout: "pipe" }).exitCode).toBe(0)
+  }
 })
 
 // A stand-in for main.ts: it records how it was started, then listens on the socket it was given.

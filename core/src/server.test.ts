@@ -516,6 +516,7 @@ test("on core.stop with whenIdle, waits for the running turn to end", () =>
     const { dir } = gitRepo({ "README.md": "# Comet\n" })
     client.send({ type: "tabs.save", tabs: [{ ...tab(dir), agent: "codex" }], active: "t1" })
     client.send({ type: "session.send", tabId: "t1", text: "[slow]", newWorktree: false })
+    await until(() => client.messages.some((m) => m.type === "session.event" && m.event.kind === "status" && m.event.busy), 8000)
     await until(() => client.messages.some((m) => m.type === "core.status" && m.activeTurns === 1), 8000)
     client.messages.length = 0
     client.send({ type: "core.stop", whenIdle: true })
@@ -545,7 +546,8 @@ test("on core.stop with whenIdle, waits for the ended turn's Git capture before 
       const { dir } = gitRepo({ "README.md": "# Comet\n" })
       client.send({ type: "tabs.save", tabs: [{ ...tab(dir), agent: "codex" }], active: "t1" })
       client.send({ type: "session.send", tabId: "t1", text: "[slow]", newWorktree: false })
-      await until(() => client.messages.some((m) => m.type === "core.status" && m.activeTurns === 1), 8000)
+      // Wait until the driver actually starts the turn, after turns.begin's captureWithin has finished.
+      await until(() => client.messages.some((m) => m.type === "session.event" && m.event.kind === "status" && m.event.busy), 8000)
       holding = true
       client.messages.length = 0
       client.send({ type: "core.stop", whenIdle: true })
