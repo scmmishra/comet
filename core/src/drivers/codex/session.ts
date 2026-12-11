@@ -136,7 +136,7 @@ export class CodexSession implements DriverSession, ThreadOwner {
     switch (method) {
       case "turn/started": return this.started((params.turn as CodexTurn).id)
       case "model/rerouted": { const m = String(params.toModel); if (this.turn) this.turn.model = m; return this.announce(m) }
-      case "item/started": case "item/completed": return this.item(params.item as CodexItem, method === "item/completed")
+      case "item/started": case "item/completed": return this.item(params.item as CodexItem, method === "item/completed", typeof params.turnId === "string" ? params.turnId : undefined)
       case "item/agentMessage/delta": { const id = String(params.itemId), delta = String(params.delta); if (this.turn) this.turn.streamingText.set(id, (this.turn.streamingText.get(id) ?? "") + delta); return this.emit({ kind: "text.delta", id, delta }) }
       case "turn/plan/updated": return this.emitItem(planStep(params as ThreadParams & PlanUpdate))
       case "thread/tokenUsage/updated": return this.context(params.tokenUsage as TokenUsage)
@@ -199,6 +199,20 @@ export class CodexSession implements DriverSession, ThreadOwner {
     this.seenCompleted.set(ended.id, ended)
     if (this.seenCompleted.size > 64) this.seenCompleted.delete(this.seenCompleted.keys().next().value!)
   }
+  private adoptCompaction(turn: Turn, turnId: string) {
+    if (this.turn !== turn || !turn.compacts || turn.phase !== "starting" || turn.id !== undefined || this.abandonedTurns.has(turnId)) return
+    turn.id = turnId
+    const earlyCompleted = this.seenCompleted.get(turnId)
+    if (earlyCompleted) this.seenCompleted.delete(turnId)
+    this.seenStarted.delete(turnId)
+    this.started(turnId)
+    if (earlyCompleted && this.turn === turn) this.finishTurn(turn, earlyCompleted)
+  }
+  private resumeCompaction() {
+    if (this.abandonedStarts.size > 0 || !this.turn?.compacts || this.turn.phase !== "starting" || this.turn.id !== undefined) return
+    const id = [...this.seenCompleted.keys(), ...this.seenStarted].find((cand) => !this.abandonedTurns.has(cand))
+    if (id) this.adoptCompaction(this.turn, id)
+  }
   private matchTurn(turnId: string, forStart = false): Turn | undefined {
     const turn = this.turn
     if (!turn || (turn.phase !== "starting" && turn.phase !== "running") || this.abandonedTurns.has(turnId)) return undefined
@@ -244,7 +258,14 @@ export class CodexSession implements DriverSession, ThreadOwner {
     if (this.turn !== turn) return
     const chosen = turnModel(models, this.settings, config)
     turn.model = chosen.model ?? this.threadModel
-    if (turn.compacts) { turn.phase = "starting"; await this.server.request("thread/compact/start", { threadId }); if (this.closed) this.leave(turn); return }
+    if (turn.compacts) {
+      turn.phase = "starting"
+      const compacted = await this.server.request<{ turn?: { id?: string } } | undefined>("thread/compact/start", { threadId })
+      if (this.closed) return this.leave(turn)
+      if (this.turn !== turn) return
+      if (compacted?.turn?.id && turn.id === undefined) this.adoptCompaction(turn, compacted.turn.id)
+      return
+    }
     const sent = await input
     if (this.closed) return this.leave(turn)
     if (this.turn !== turn) return
@@ -262,17 +283,19 @@ export class CodexSession implements DriverSession, ThreadOwner {
         owner: this,
         onLate: (settlement) => {
           this.abandonedStarts.delete(startToken)
-          if (!settlement.ok || !settlement.result.turn?.id) return
+          if (!settlement.ok || !settlement.result.turn?.id) { this.resumeCompaction(); return }
           const lateId = settlement.result.turn.id
           this.seenStarted.delete(lateId)
           this.seenCompleted.delete(lateId)
           this.rememberAbandoned(lateId)
+          this.resumeCompaction()
           void this.interruptTurn(threadId, lateId)
           if (this.closed && this.loaded && !this.server.isOwned(threadId)) void this.server.unsubscribe(threadId)
         },
       }))
     } catch (error) {
       if (error instanceof RequestTimeoutError) { this.abandonedStarts.add(startToken); handedToLate = true }
+      else { this.abandonedStarts.delete(startToken); if (this.turn !== turn) this.resumeCompaction() }
       throw error
     } finally {
       this.inFlightStarts.delete(startToken)
@@ -284,7 +307,7 @@ export class CodexSession implements DriverSession, ThreadOwner {
     if (earlyCompleted) this.seenCompleted.delete(started.id)
     // `turn/started` may advance `turn.phase` to `"running"` while awaiting `turn/start`.
     if (this.closed) { if ((turn.phase as TurnPhase) === "running" || this.turn !== turn || earlyCompleted) return this.leave(turn); this.stopTurn(turn); return }
-    if (this.turn !== turn) { this.rememberAbandoned(started.id); this.seenStarted.delete(started.id); this.stopTurn(turn); return }
+    if (this.turn !== turn) { this.rememberAbandoned(started.id); this.seenStarted.delete(started.id); this.seenCompleted.delete(started.id); this.stopTurn(turn); this.resumeCompaction(); return }
     if (started.startedAt !== null || this.seenStarted.delete(started.id) || earlyCompleted) this.started(started.id)
     if (earlyCompleted && this.turn === turn) this.finishTurn(turn, earlyCompleted)
   }
@@ -340,10 +363,15 @@ export class CodexSession implements DriverSession, ThreadOwner {
     return res.thread.id
   }
 
-  private item(item: CodexItem, done: boolean) {
+  private item(item: CodexItem, done: boolean, turnId?: string) {
     if (this.threadId) this.claimAgents(item, this.threadId)
     this.subagents.item(item)
     const turn = this.turn
+    if (item.type === "contextCompaction" && turnId && turn?.compacts && turn.phase === "starting" && turn.id === undefined && !this.abandonedTurns.has(turnId)) {
+      turn.id = turnId
+      this.seenStarted.delete(turnId)
+      this.started(turnId)
+    }
     if (item.type === "userMessage") {
       if (turn && (item.clientId === null || item.clientId === turn.message)) turn.recorded = true
       if (item.clientId) { if (turn?.message === item.clientId) turn.reportsMessages = true; this.untaken.take(item.clientId, false) }
@@ -362,6 +390,10 @@ export class CodexSession implements DriverSession, ThreadOwner {
     const denial = item.type === "commandExecution" && item.status === "declined" ? turn?.denials.get(item.id) : undefined
     for (const found of threadItems(this.dir, denial && item.type === "commandExecution" ? { ...item, aggregatedOutput: denial } : item, done, done ? Date.now() : undefined, this.presenter)) this.emitItem(found)
     if (done && item.type === "contextCompaction") this.emit({ kind: "context", reading: null })
+    if (item.type === "contextCompaction" && turnId && this.turn === turn && turn?.id === turnId) {
+      const early = this.seenCompleted.get(turnId)
+      if (early) { this.seenCompleted.delete(turnId); this.finishTurn(turn, early) }
+    }
   }
   private notifyChild(method: string, params: ThreadParams) {
     const { threadId } = params
@@ -418,6 +450,13 @@ export class CodexSession implements DriverSession, ThreadOwner {
     }
     const turn = this.matchTurn(ended.id)
     if (!turn) {
+      if (this.turn?.compacts && this.turn.phase === "starting" && this.turn.id === undefined && ended.items.some((i) => i.type === "contextCompaction")) {
+        this.turn.id = ended.id
+        this.seenStarted.delete(ended.id)
+        this.started(ended.id)
+        if (this.turn?.id === ended.id) this.finishTurn(this.turn, ended)
+        return
+      }
       if (this.abandonedStarts.size > 0) this.rememberSeenCompleted(ended)
       return
     }
