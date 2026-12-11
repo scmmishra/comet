@@ -2,19 +2,19 @@ import type { PermissionAnswer, PermissionKind, Question, ThreadItem } from "@co
 import { clampCometAnswer, cometToolDetail, cometToolPolicy, cometToolScope, type ToolPolicyScope } from "../../engine/driver"
 import { isRecord, trimString } from "../../platform/text"
 import type { ElicitationRequest, ElicitationResponse, ElicitationValue, PermissionOptionKind, PermissionRequest, PermissionResponse, ToolCall, ToolKind } from "./protocol"
-import { cometToolName, isCometServerCall, type ToolReader } from "./tools"
+import { cometCall, type ToolReader } from "./tools"
 
 export const CANCELLED: PermissionResponse = { outcome: { outcome: "cancelled" } }
 const KINDS: Partial<Record<ToolKind, PermissionKind>> = { execute: "command", edit: "file-change", delete: "file-change", move: "file-change", read: "file-read", search: "file-read" }
 const ANSWER_OPTIONS: Record<Exclude<PermissionAnswer, "cancel">, readonly PermissionOptionKind[]> = { allow: ["allow_once"], "allow-session": ["allow_always", "allow_once"], decline: ["reject_once"] }
-const blocksSession = (call: ToolCall, tools: ToolPolicyScope) => isCometServerCall(call, tools.name) && cometToolPolicy(tools, cometToolName(call, tools.name)) === "prompt-once"
+const blocksSession = (call: ToolCall, tools: ToolPolicyScope) => { const own = cometCall(call, tools.name); return own !== undefined && cometToolPolicy(tools, own.tool) === "prompt-once" }
 const selected = (option: PermissionRequest["options"][number] | undefined): PermissionResponse => (option ? { outcome: { outcome: "selected", optionId: option.optionId } } : CANCELLED)
 const questionText = (r: PermissionRequest) => r.toolCall.title?.trim() || "Choose an option."
 const choiceLabel = (o: PermissionRequest["options"][number]) => o.name.trim() || o.optionId
 
 export function permissionItem(request: PermissionRequest, reader: ToolReader, tools?: ToolPolicyScope | string): Extract<ThreadItem, { type: "permission" }> {
   const call = request.toolCall, title = call.title?.trim() || "Run a tool", server = cometToolScope(tools)
-  const ownDetail = isCometServerCall(call, server.name) ? cometToolDetail(cometToolName(call, server.name), call.rawInput) : undefined
+  const own = cometCall(call, server.name), ownDetail = own ? cometToolDetail(own.tool, own.input) : undefined
   return {
     type: "permission", id: `permission:${call.toolCallId}`, requestId: call.toolCallId, tool: title,
     kind: (call.kind && KINDS[call.kind]) ?? "permission", detail: ownDetail ?? reader.command(call) ?? call.locations?.[0]?.path ?? title,
