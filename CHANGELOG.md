@@ -1,21 +1,20 @@
 # Changelog
 
-All notable changes to Comet are listed here. Changes go under `## Unreleased` until they ship. The release workflow publishes the section for the version in `native/Cargo.toml` as that release's notes.
-
-## Unreleased
+All notable changes to Comet are listed here. Changes go under `## 0.7.0
 
 ### New
 
-- Space commands run in a terminal. Click a command's row to see its output in the view pane, live, with what it printed before you opened it. Running a command does not open the pane. When the command ends, its terminal shows the exit code.
+- Space commands run in a terminal. Click a command's row to see its live output in the view pane, with what it printed before you opened it. When the command ends, its terminal shows the exit code.
 
 ### Fixed
 
-- Prevented unhandled promise rejections in core, Codex cancel/interrupt handling, Claude version checks, and Antigravity permissions from shutting down all tabs.
-- Stopped Codex force-stop and timeout races from leaving turns running, leaking stale turn events into subsequent turns, failing unrelated Codex tabs, or keeping failed forks/rewinds loaded.
-- Kept the plugin manager queue working after broadcast errors and rejected invalid plugin names on socket commands.
-- Fixed Keychain key retries on save failure, synced MCP sign-ins between dev and installed builds, added timeouts and token-rotation checks to OAuth refreshes, enforced HTTPS/resource validation in MCP OAuth, required fingerprint-verified approval with command/URL/env/header details for repo MCP servers, reconnected remote MCP sessions on 404, and released project MCP servers when their last tab closes or moves.
-- Removed Antigravity's 64-subagent and 256-message caps, added RPC timeouts to `authenticate`, `session/set_mode`, and `session/set_config_option`, replaced synchronous transcript and subagent polling stalls with chunked async JSONL reads, async subagent polling, and bounded 15ms SQLite busy timeouts, and pruned closed tool calls.
-- Eliminated O(n^2) row rebuilds during streaming by applying incremental live thread-row updates and deferred driver `open()` callbacks until session state is initialized.
+- An error in one agent no longer closes every tab.
+- A Stop or a timeout in Codex no longer leaves a turn running or leaks its events into the next turn. A failing Codex tab no longer fails the other Codex tabs. `/compact` in Codex no longer gets stuck behind an earlier turn.
+- MCP sign-ins refresh with a timeout, retry a failed Keychain save, and are shared between the dev and installed Comet. Approving a repo's MCP server shows its command, URL, environment and headers. Remote servers reconnect when their session expires. A project's servers stop when its last tab closes.
+- Antigravity tracks any number of subagents and messages. Reading its logs no longer stalls other tabs.
+- Long threads no longer slow down as they stream.
+- The plugin manager keeps working after an error, and rejects invalid plugin names.
+
 ## 0.6.0
 
 ### New
