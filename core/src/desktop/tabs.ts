@@ -1,4 +1,4 @@
-import type { ProjectPart, RunSettings, TabInfo } from "@comet/protocol"
+import type { ProjectPart, RunSettings, TabInfo, ThreadItem } from "@comet/protocol"
 import type { Handlers, Send } from "../platform/handlers"
 import { isProjectFolder, notAFolder } from "../engine/project/project-path"
 import { isInside, removeWorktree, requireRemovable, worktreeLosses } from "../engine/git/worktrees"
@@ -59,7 +59,11 @@ export class Tabs {
     const existing = state.inFlight.get(tabId); if (existing) return existing
     if (!this.store.findTab(tabId) || state.hydrated.has(tabId)) return Promise.resolve()
     state.hydrated.add(tabId); state.pending.delete(tabId)
-    const running = Promise.resolve(this.transcripts.show(tabId, reply)).finally(() => { if (state.inFlight.get(tabId) === running) state.inFlight.delete(tabId) })
+    // Deltas still in the coalescer would reach this client twice: once in the merged items and again when they flush.
+    const merge = (items: readonly ThreadItem[]) => { this.sessions.flush(tabId); return this.sessions.mergeLiveItems(tabId, items) }
+    const shown = this.transcripts.show(tabId, reply, merge, this.sessions.hasLive(tabId))
+      .then(() => { if (this.clients.get(reply) === state && this.store.findTab(tabId)) this.sessions.catchUp(tabId, reply) })
+    const running = shown.finally(() => { if (state.inFlight.get(tabId) === running) state.inFlight.delete(tabId) })
     state.inFlight.set(tabId, running); return running
   }
   private send(reply: Send) { const { tabs, active } = this.store.saved; reply({ type: "recent", projects: this.store.recent() }); reply({ type: "tabs", tabs, active }) }

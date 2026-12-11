@@ -64,6 +64,7 @@ export function startCore({ token, protocolVersion = PROTOCOL_VERSION, minProtoc
   const terminals = new Terminals({ output: (id, data) => clients.broadcastBinary(encodePtyOutput(id, data)), exit: (id, ended) => broadcast({ type: "terminal.exit", id, ...ended }) })
   const commands = new CommandsByFolder((dir, list) => broadcast(project(dir, "commands", list)), terminals)
   let ui: ReturnType<typeof startPlugins> | undefined
+  const binaryReplies = new WeakMap<Send, (frame: Uint8Array) => void>()
 
   const desktop = openDesktop({
     broadcast, terminals, agents, loopStore, delegations, tools, mcpGateway,
@@ -74,6 +75,7 @@ export function startCore({ token, protocolVersion = PROTOCOL_VERSION, minProtoc
     tabsChanged: () => ui?.layouts.sendVisible(),
     stale: (dir, part) => void Promise.resolve(read(dir, part, broadcast)).catch(report),
     threadShown: (tabId, threadKey) => ui?.plugins.threadShown(tabId, threadKey),
+    binaryFor: (reply) => binaryReplies.get(reply),
   })
   ui = startPlugins({
     broadcast, store: desktop.store, report,
@@ -220,6 +222,7 @@ export function startCore({ token, protocolVersion = PROTOCOL_VERSION, minProtoc
           if (close) return ws.close(close.code, close.reason)
           clients.add(ws)
           const reply = clients.replyTo(ws)
+          binaryReplies.set(reply, clients.replyBinaryTo(ws))
           wsState.set(ws, { reply, requests: new Map() })
           reply({ type: "settings", settings })
           plugins.resend(reply)

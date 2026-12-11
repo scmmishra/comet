@@ -110,6 +110,12 @@ pub struct Start {
     read_for: Option<(String, String)>,
 }
 
+impl Start {
+    pub fn forget_read(&mut self) {
+        self.read_for = None;
+    }
+}
+
 impl Comet {
     pub fn sync_start(&mut self) {
         let Some(tab) = self.workspace.active_tab() else { return };

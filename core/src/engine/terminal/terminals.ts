@@ -7,6 +7,7 @@ import { TerminalOutput } from "./terminal-output"
 
 const START_SIZE = { cols: 120, rows: 30 }
 const KEPT_BYTES = 1024 * 1024
+const SHELL_KEPT_BYTES = 256 * 1024
 const RESET = "\x1bc"
 const encoder = new TextEncoder()
 
@@ -21,13 +22,17 @@ interface Session {
   kept: Uint8Array[]; bytes: number; ended?: Ended
 }
 
+type Replay = (data: Uint8Array) => void
+
 // A shell lives only while a tab lists it. A run keeps its output and goes on with no view, and a view attaches to it.
+// Both keep their recent output, so a client that connects later sees what the terminal printed.
 export class Terminals {
   private readonly sessions = new Map<string, Session>()
   constructor(private readonly events: TerminalEvents) {}
 
-  open(id: string, dir: string, cols: number, rows: number) {
-    if (this.sessions.has(id)) return
+  open(id: string, dir: string, cols: number, rows: number, replay?: Replay) {
+    const running = this.sessions.get(id)
+    if (running) return this.watch(id, running, cols, rows, replay)
     let session!: Session
     const shell = spawnPty(loginShell(), {
       cwd: dir, cols, rows,
@@ -80,19 +85,30 @@ export class Terminals {
   }
 
   // A view that opens a run sees what it printed so far, then the rest as it comes.
-  attach(id: string, cols: number, rows: number) {
+  attach(id: string, cols: number, rows: number, replay?: Replay) {
     const session = this.sessions.get(id) ?? this.session(id, true, { cols, rows })
+    this.watch(id, session, cols, rows, replay)
+    if (session.ended) this.events.exit(id, session.ended)
+  }
+
+  // Only the view that opens gets the replay. Other views already drew those bytes.
+  private watch(id: string, session: Session, cols: number, rows: number, replay?: Replay) {
     this.resize(id, cols, rows)
-    // The gathered output is already among the kept bytes, so it must not reach the new view twice.
-    session.output.drop()
     session.watched = true
     if (session.process && !session.flow) session.flow = flowOf(session.process)
-    if (session.bytes) {
-      const replay = Buffer.concat(session.kept)
-      session.flow?.came(replay)
-      this.events.output(id, replay)
+    if (replay) {
+      // The gathered tail still goes to every view, and write() already counted it, so the replay stops before it.
+      const data = Buffer.concat(session.kept).subarray(0, Math.max(0, session.bytes - session.output.pendingBytes()))
+      if (!data.byteLength) return
+      session.flow?.came(data)
+      return replay(data)
     }
-    if (session.ended) this.events.exit(id, session.ended)
+    // The gathered output is already among the kept bytes, so it must not reach the views twice.
+    session.output.drop()
+    if (!session.bytes) return
+    const data = Buffer.concat(session.kept)
+    session.flow?.came(data)
+    this.events.output(id, data)
   }
 
   forget(id: string) {
@@ -124,8 +140,8 @@ export class Terminals {
     }
   }
 
-  // With no app left to take their output, runs that paused for one would wait forever.
-  unwatchAll() { for (const session of this.sessions.values()) if (session.keeps) unwatch(session) }
+  // With no app left to take their output, terminals that paused for one would wait forever.
+  unwatchAll() { for (const session of this.sessions.values()) unwatch(session) }
 
   closeAll() {
     this.retain(new Set())
@@ -143,10 +159,9 @@ export class Terminals {
   }
 
   private write(session: Session, bytes: Uint8Array) {
-    if (session.keeps) {
-      session.kept.push(bytes); session.bytes += bytes.byteLength
-      while (session.bytes > KEPT_BYTES && session.kept.length > 1) session.bytes -= session.kept.shift()!.byteLength
-    }
+    const limit = session.keeps ? KEPT_BYTES : SHELL_KEPT_BYTES
+    session.kept.push(bytes); session.bytes += bytes.byteLength
+    while (session.bytes > limit && session.kept.length > 1) session.bytes -= session.kept.shift()!.byteLength
     if (session.watched) { session.flow?.came(bytes); session.output.push(bytes) }
   }
 

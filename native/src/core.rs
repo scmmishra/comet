@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -46,11 +46,44 @@ pub enum Event {
     Message(CoreMessage),
     Batch(Vec<CoreMessage>),
     Failed(String),
+    Reconnecting { reason: String, attempt: u32 },
+}
+
+enum RunOutcome {
+    Incompatible(String),
+    Failed(String),
+    Disconnected(String),
+}
+
+#[derive(Default)]
+struct ControlState {
+    stopped: bool,
+    retry_seq: u64,
+}
+
+type Control = (Mutex<ControlState>, Condvar);
+
+fn reconnect_delay(attempt: u32) -> Duration {
+    Duration::from_millis(match attempt {
+        0 | 1 => 200,
+        2 => 400,
+        3 => 800,
+        4 => 1500,
+        _ => 3000,
+    })
+}
+
+fn wait_retry(control: &Control, delay: Duration, seen_seq: u64) -> bool {
+    let (state, woken) = control;
+    let state = state.lock().unwrap();
+    let (state, _) = woken.wait_timeout_while(state, delay, |s| !s.stopped && s.retry_seq == seen_seq).unwrap();
+    !state.stopped
 }
 
 #[derive(Clone)]
 pub struct Core {
     process: Arc<Mutex<Option<(Child, ChildStdin)>>>,
+    control: Arc<Control>,
     outgoing: Outbox,
     queued: Arc<Mutex<Option<Inbox>>>,
     #[cfg(test)]
@@ -62,6 +95,7 @@ impl Default for Core {
         let (outgoing, queued) = link::queue();
         Core {
             process: Arc::default(),
+            control: Arc::default(),
             outgoing,
             queued: Arc::new(Mutex::new(Some(queued))),
             #[cfg(test)]
@@ -101,24 +135,59 @@ impl Core {
     pub fn start(&self, on_event: impl Fn(Event) + Send + 'static) {
         let core = self.clone();
         let Some(queued) = self.queued.lock().unwrap().take() else { return };
-        let command = command(&setup());
-        #[cfg(test)]
-        let command = {
-            let mut command = command;
-            command.envs(self.home.as_ref().map(|home| ("COMET_HOME", home)));
-            command
-        };
+        let setup = setup();
         std::thread::Builder::new()
             .name("comet-core".into())
-            .spawn(move || {
-                if let Err(reason) = run(command, &core.process, &queued, &on_event) {
-                    on_event(Event::Failed(reason));
-                }
-            })
+            .spawn(move || core.supervise(&setup, &queued, &on_event))
             .expect("the core thread starts");
     }
 
+    fn command(&self, setup: &Setup) -> Command {
+        #[allow(unused_mut)]
+        let mut command = command(setup);
+        #[cfg(test)]
+        command.envs(self.home.as_ref().map(|home| ("COMET_HOME", home)));
+        command
+    }
+
+    fn supervise(&self, setup: &Setup, queued: &Inbox, on_event: &dyn Fn(Event)) {
+        let mut attempt = 0;
+        loop {
+            let reason = match connect_and_run(self.command(setup), &self.process, &self.control, queued, &mut attempt, on_event) {
+                RunOutcome::Incompatible(reason) => return on_event(Event::Incompatible(reason)),
+                RunOutcome::Failed(reason) => return on_event(Event::Failed(reason)),
+                RunOutcome::Disconnected(reason) => reason,
+            };
+            let seen_seq = {
+                let state = self.control.0.lock().unwrap();
+                if state.stopped {
+                    return;
+                }
+                state.retry_seq
+            };
+            // The app hears first, so the composer stops sending while the old core gets its grace to exit.
+            attempt += 1;
+            on_event(Event::Reconnecting { reason, attempt });
+            self.end_process();
+            drain_unsent(queued, on_event);
+            if !wait_retry(&self.control, reconnect_delay(attempt), seen_seq) {
+                return;
+            }
+        }
+    }
+
+    pub fn retry_now(&self) {
+        self.control.0.lock().unwrap().retry_seq += 1;
+        self.control.1.notify_all();
+    }
+
     pub fn stop(&self) {
+        self.control.0.lock().unwrap().stopped = true;
+        self.control.1.notify_all();
+        self.end_process();
+    }
+
+    fn end_process(&self) {
         let Some((child, stdin)) = self.process.lock().unwrap().take() else { return };
         end(child, stdin, STOP_GRACE);
     }
@@ -154,33 +223,62 @@ fn end(mut child: Child, stdin: ChildStdin, grace: Duration) {
     let _ = exit.recv();
 }
 
+// What was queued for the lost connection would reach the new core out of context.
+// A message the user sent goes back to its composer instead.
+fn drain_unsent(queued: &Inbox, on_event: &dyn Fn(Event)) {
+    for outgoing in queued.take() {
+        let link::Outgoing::Text(data) = outgoing else { continue };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&data) else { continue };
+        if value["type"] != "session.send" {
+            continue;
+        }
+        let (Some(tab_id), Some(text)) = (value["tabId"].as_str(), value["text"].as_str()) else { continue };
+        let images = serde_json::from_value(value["images"].clone()).unwrap_or_default();
+        let new_worktree = value["newWorktree"].as_bool().unwrap_or(false);
+        on_event(Event::Message(CoreMessage::SessionUnsent { tab_id: tab_id.into(), text: text.into(), images, new_worktree }));
+    }
+}
+
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
-fn run(mut command: Command, process: &Mutex<Option<(Child, ChildStdin)>>, queued: &Inbox, on_event: &dyn Fn(Event)) -> Result<(), String> {
+fn connect_and_run(mut command: Command, process: &Mutex<Option<(Child, ChildStdin)>>, control: &Control, queued: &Inbox, attempt: &mut u32, on_event: &dyn Fn(Event)) -> RunOutcome {
     let bun = command.get_program().to_string_lossy().into_owned();
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .map_err(|e| format!("Could not start the core with {bun}: {e}"))?;
+    let mut child = match command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn() {
+        Ok(child) => child,
+        Err(e) => return RunOutcome::Failed(format!("Could not start the core with {bun}: {e}")),
+    };
     let stdin = child.stdin.take().expect("stdin is piped");
     let stdout = child.stdout.take().expect("stdout is piped");
-    *process.lock().unwrap() = Some((child, stdin));
-
-    let ready = ready(stdout)?;
-    let mut socket = link::connect(&ready).map_err(|e| format!("Could not connect to the core: {e}"))?;
-    match link::handshake(&mut socket, env!("CARGO_PKG_VERSION"), MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, HANDSHAKE_TIMEOUT) {
-        Ok(info) => on_event(Event::Ready(info)),
-        Err(HandshakeError::Incompatible(reason)) => {
-            on_event(Event::Incompatible(reason));
-            return Ok(());
+    {
+        // A stop that came while the core spawned found no process to end, so this one ends here.
+        let state = control.0.lock().unwrap();
+        if state.stopped {
+            drop(state);
+            end(child, stdin, STOP_GRACE);
+            return RunOutcome::Disconnected("The core stopped.".into());
         }
-        Err(HandshakeError::Transport(reason)) => return Err(format!("Could not connect to the core: {reason}")),
+        *process.lock().unwrap() = Some((child, stdin));
     }
-    Err(link::run(socket, queued, &|mut batch| {
+
+    let ready = match ready(stdout) {
+        Ok(ready) => ready,
+        Err(reason) => return RunOutcome::Disconnected(reason),
+    };
+    let mut socket = match link::connect(&ready) {
+        Ok(socket) => socket,
+        Err(e) => return RunOutcome::Disconnected(format!("Could not connect to the core: {e}")),
+    };
+    match link::handshake(&mut socket, env!("CARGO_PKG_VERSION"), MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, HANDSHAKE_TIMEOUT) {
+        Ok(info) => {
+            *attempt = 0;
+            on_event(Event::Ready(info));
+        }
+        Err(HandshakeError::Incompatible(reason)) => return RunOutcome::Incompatible(reason),
+        Err(HandshakeError::Transport(reason)) => return RunOutcome::Disconnected(format!("Could not connect to the core: {reason}")),
+    }
+    RunOutcome::Disconnected(link::run(socket, queued, &|mut batch| {
         if batch.len() == 1 {
             on_event(Event::Message(batch.pop().unwrap()));
         } else {
@@ -281,7 +379,56 @@ mod tests {
             Event::Message(message) => Ok((false, vec![message])),
             Event::Batch(messages) => Ok((false, messages)),
             Event::Failed(reason) => Err(reason),
+            Event::Reconnecting { reason, .. } => Err(reason),
         }
+    }
+
+    #[test]
+    fn a_dropped_connection_returns_each_unsent_message_to_its_composer_and_drops_the_rest() {
+        use crate::protocol::ImageAttachment;
+        let (outbox, inbox) = link::queue();
+        let image = ImageAttachment { media_type: "image/png".into(), data: "iVBORw==".into() };
+        let send = ClientMessage::SessionSend { tab_id: "t".into(), text: "Add tests".into(), images: vec![image.clone()], follow_up: None, new_worktree: true };
+        outbox.send(serde_json::to_string(&send).unwrap());
+        outbox.send(serde_json::to_string(&ClientMessage::AgentsGet).unwrap());
+        outbox.send_binary(vec![1, 2, 3]);
+        let events = Mutex::new(Vec::new());
+        drain_unsent(&inbox, &|event| events.lock().unwrap().push(event));
+        let events = events.into_inner().unwrap();
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], Event::Message(CoreMessage::SessionUnsent { tab_id, text, images, new_worktree: true }) if tab_id == "t" && text == "Add tests" && images == &vec![image.clone()]));
+        assert_eq!(inbox.take().count(), 0, "nothing stale is left for the next core");
+    }
+
+    #[test]
+    fn a_reconnect_waits_longer_after_each_failed_attempt_up_to_three_seconds() {
+        let schedule = [1, 2, 3, 4, 5, 20].map(|attempt| reconnect_delay(attempt).as_millis());
+        assert_eq!(schedule, [200, 400, 800, 1500, 3000, 3000]);
+    }
+
+    #[test]
+    fn a_retry_ends_the_wait_at_once_and_a_stop_ends_it_for_good() {
+        let core = Core::default();
+        let seen = core.control.0.lock().unwrap().retry_seq;
+        let waiting = core.clone();
+        let started = Instant::now();
+        let waited = std::thread::spawn(move || wait_retry(&waiting.control, Duration::from_secs(30), seen));
+        std::thread::sleep(Duration::from_millis(50));
+        core.retry_now();
+        assert!(waited.join().unwrap(), "a retry goes on to connect");
+        assert!(started.elapsed() < Duration::from_secs(5), "it took {:?}", started.elapsed());
+
+        let seen = core.control.0.lock().unwrap().retry_seq;
+        assert!(wait_retry(&core.control, Duration::from_millis(20), seen), "the delay passing goes on to connect");
+
+        let waiting = core.clone();
+        let started = Instant::now();
+        let waited = std::thread::spawn(move || wait_retry(&waiting.control, Duration::from_secs(30), seen));
+        std::thread::sleep(Duration::from_millis(50));
+        core.stop();
+        assert!(!waited.join().unwrap(), "a stop ends the loop");
+        assert!(started.elapsed() < Duration::from_secs(5), "it took {:?}", started.elapsed());
+        assert!(!wait_retry(&core.control, Duration::from_secs(30), seen), "a stopped core does not wait");
     }
 
     #[test]

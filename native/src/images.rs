@@ -100,7 +100,6 @@ impl Images {
     }
 
     // A reconnected core never answers what the old connection asked, so those ask again.
-    #[allow(dead_code)]
     pub fn reset_pending(&self) {
         self.assets.borrow_mut().retain(|_, entry| !matches!(entry, AssetEntry::Pending { .. }));
     }

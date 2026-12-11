@@ -19,6 +19,8 @@ use std::time::Instant;
 const CARD_RADIUS: f32 = 12.0;
 const MAX_LINES: usize = 12;
 const STOP_AGAIN: std::time::Duration = std::time::Duration::from_millis(1500);
+const NOT_CONNECTED: &str = "Not connected to the core yet.";
+const DRAFT_KEPT: &str = "Your draft is saved and will stay here until Comet reconnects.";
 const STOP_AFTER_SEND: f64 = 0.4;
 const PLACEHOLDER: &str = "Ask anything, @ to add files, / for commands";
 const ANSWER_PLACEHOLDER: &str = "Type your own answer, or leave this blank to use the selected option";
@@ -267,6 +269,13 @@ impl Comet {
         let text = self.drafts.text(&tab).trim().to_owned();
         if let Err(reason) = crate::attachments::check_total(self.drafts.attached(&tab).iter().map(|a| &a.image)) {
             return self.toasts.show(reason, true);
+        }
+        // Starting still sends: the message waits in the queue for the first connection.
+        if matches!(self.status, crate::shell::CoreState::Reconnecting { .. } | crate::shell::CoreState::Incompatible(_) | crate::shell::CoreState::Failed(_)) {
+            if !text.is_empty() || !self.drafts.attached(&tab).is_empty() {
+                self.toasts.error(NOT_CONNECTED.into(), Some(DRAFT_KEPT.into()));
+            }
+            return;
         }
         let text = match self.take_context(&tab) {
             Some(context) if text.is_empty() => context,

@@ -64,7 +64,7 @@ impl Comet {
 
     fn hears_stray_keys(&self, tx: &Tx) -> Option<String> {
         let free = tx.focused().is_none() && self.workspace.settings_page.is_none() && !self.keyboard.let_go;
-        self.workspace.active.clone().filter(|_| free && self.status == CoreState::Ready)
+        self.workspace.active.clone().filter(|_| free && matches!(self.status, CoreState::Ready | CoreState::Reconnecting { .. }))
     }
 
     fn take_up_field(&mut self, tab: &str, tx: &mut Tx) -> &mut TextEdit {

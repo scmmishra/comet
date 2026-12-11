@@ -77,6 +77,15 @@ pub fn id(key: &str) -> Option<&str> {
 }
 
 impl Terminals {
+    // A new core has none of the old one's shells, so each one opens again.
+    pub fn on_reconnect(&mut self) {
+        self.screens.clear();
+        self.shells.clear();
+        self.taken.clear();
+        self.built.get_mut().clear();
+        self.pointed.clear_checks();
+    }
+
     fn host(&self, dark: bool) -> Host {
         Host { colors: crate::theme::terminal_colors(self.drawn_dark.get().unwrap_or(dark)), cell: self.cell.pixels() }
     }

@@ -14,5 +14,6 @@ export class DesktopClients {
   readonly broadcast = (message: CoreMessage) => this.inner.broadcast(message)
   readonly broadcastBinary = (data: Uint8Array) => this.inner.broadcastBinary(data)
   replyTo(socket: Socket) { return this.inner.replyTo(socket) }
+  replyBinaryTo(socket: Socket) { return this.inner.replyBinaryTo(socket) }
   forget(tabId: string) { for (const rows of this.rows.values()) rows.forget(tabId) }
 }

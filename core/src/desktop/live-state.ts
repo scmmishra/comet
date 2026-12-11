@@ -1,0 +1,107 @@
+import type { BackgroundTask, Subagent, ThreadEvent, ThreadItem } from "@comet/protocol"
+
+type Retry = Omit<Extract<ThreadEvent, { kind: "retry" }>, "kind">
+type Stopping = Omit<Extract<ThreadEvent, { kind: "stopping" }>, "kind">
+
+const upsert = (list: ThreadItem[], item: ThreadItem) => {
+  const at = list.findIndex((i) => i.id === item.id)
+  if (at < 0) list.push(item)
+  else list[at] = item
+}
+
+// The store mirrors a turn's items only when it ends, so a client that connects mid-turn reads the rest from here.
+export class LiveState {
+  busy = false
+  private items: ThreadItem[] = []
+  private readonly removed = new Set<string>()
+  private readonly subagents = new Map<string, Subagent>()
+  private background: readonly BackgroundTask[] = []
+  private stopping?: Stopping
+  private retry?: Retry
+
+  take(event: ThreadEvent) {
+    switch (event.kind) {
+      case "status":
+        this.busy = event.busy
+        this.stopping = undefined
+        this.retry = undefined
+        if (event.busy) {
+          for (const [id, s] of this.subagents) if (s.status !== "running") this.subagents.delete(id)
+        } else {
+          this.items = []
+          this.removed.clear()
+          this.background = []
+        }
+        return
+      case "item":
+        this.removed.delete(event.item.id)
+        upsert(this.items, event.item)
+        return
+      case "text.delta":
+        this.items = this.items.map((i) => (i.id === event.id && i.type === "text" ? { ...i, text: i.text + event.delta } : i))
+        return
+      case "thought.delta":
+        this.items = this.items.map((i) => (i.id === event.id && i.type === "thinking" ? { ...i, text: (i.text ?? "") + event.delta, ...(event.label !== undefined ? { label: event.label } : {}) } : i))
+        return
+      case "items.remove": {
+        const ids = new Set(event.ids)
+        this.items = this.items.filter((i) => !ids.has(i.id))
+        for (const id of ids) this.removed.add(id)
+        return
+      }
+      case "subagent":
+        this.subagents.set(event.subagent.id, event.subagent)
+        return
+      case "subagent.meta":
+        this.subagents.set(event.subagent.id, { ...event.subagent, items: this.subagents.get(event.subagent.id)?.items ?? [] })
+        return
+      case "subagent.items": {
+        const existing = this.subagents.get(event.id)
+        if (!existing) return
+        const items = [...existing.items]
+        for (const item of event.items) upsert(items, item)
+        this.subagents.set(event.id, { ...existing, items, ...(event.toolUses !== undefined ? { toolUses: event.toolUses } : {}) })
+        return
+      }
+      case "subagent.items.remove": {
+        const existing = this.subagents.get(event.id)
+        if (!existing) return
+        const ids = new Set(event.ids)
+        this.subagents.set(event.id, { ...existing, items: existing.items.filter((i) => !ids.has(i.id)) })
+        return
+      }
+      case "background":
+        this.background = [...event.tasks]
+        return
+      case "stopping":
+        this.stopping = { since: event.since, unresponsive: event.unresponsive }
+        return
+      case "retry":
+        this.retry = { attempt: event.attempt, ...(event.maxRetries !== undefined ? { maxRetries: event.maxRetries } : {}), delayMs: event.delayMs, error: event.error }
+        return
+    }
+  }
+
+  get active(): boolean {
+    return this.busy || this.items.length > 0 || this.subagents.size > 0 || this.background.length > 0 || this.stopping !== undefined
+  }
+
+  mergeItems(persisted: readonly ThreadItem[]): ThreadItem[] {
+    if (!this.items.length && !this.removed.size) return [...persisted]
+    const merged = persisted.filter((i) => !this.removed.has(i.id))
+    for (const item of this.items) upsert(merged, item)
+    return merged
+  }
+
+  catchUpEvents(pendingHandoffs: readonly ThreadItem[]): ThreadEvent[] {
+    const events: ThreadEvent[] = []
+    if (this.busy) events.push({ kind: "status", busy: true })
+    for (const subagent of this.subagents.values()) events.push({ kind: "subagent", subagent })
+    if (this.background.length) events.push({ kind: "background", tasks: this.background })
+    if (this.stopping) events.push({ kind: "stopping", ...this.stopping })
+    if (this.retry) events.push({ kind: "retry", ...this.retry })
+    const shown = new Set(this.items.map((i) => i.id))
+    for (const item of pendingHandoffs) if (!shown.has(item.id)) events.push({ kind: "item", item })
+    return events
+  }
+}

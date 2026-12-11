@@ -154,6 +154,10 @@ fn diff_source_matches(source: &Value, props: &Map<String, Value>) -> bool {
 }
 
 impl Plugins {
+    pub fn forget_asked(&mut self) {
+        self.asked.clear();
+    }
+
     pub fn apply(&mut self, plugin: &str, ops: &[UiOp], reset: bool) {
         let nodes = self.nodes.entry(plugin.to_owned()).or_default();
         if reset {

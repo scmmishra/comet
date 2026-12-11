@@ -542,9 +542,9 @@ test("lists a project's threads across agents, newest first, each with its agent
 
 test("resumes a past thread on the agent it ran on, and reads its history from that agent", async () => {
   const project = tempFolder("agents")
-  const { window } = openWithAgents({ tabs: [tab("a", project)], threads: {}, recent: [] })
-  const replies = await ask(window, { type: "thread.resume", tabId: "a", agent: "codex", threadId: "x1" })
-  expect(replies).toEqual([{ type: "session.history", tabId: "a", items: [{ type: "user", id: "x1-u1", text: "From codex" }] }])
+  const { window, sent } = openWithAgents({ tabs: [tab("a", project)], threads: {}, recent: [] })
+  await ask(window, { type: "thread.resume", tabId: "a", agent: "codex", threadId: "x1" })
+  expect(sent.findLast((m) => m.type === "session.history")).toEqual({ type: "session.history", tabId: "a", items: [{ type: "user", id: "x1-u1", text: "From codex" }] })
   expect(window.store.thread("a")).toMatchObject({ sessionId: "x1", agent: "codex" })
 })
 
@@ -633,12 +633,12 @@ test("forks a thread under the tab's name, from a message when given, and answer
 
 test("a fork remembers the thread it came from, and keeps it through a stop and a rewind", async () => {
   const project = tempFolder("agents")
-  const { window, claude } = openWithAgents({ tabs: [tab("a", project), tab("b", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
+  const { window, sent, claude } = openWithAgents({ tabs: [tab("a", project), tab("b", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
   await ask(window, { type: "thread.fork", tabId: "a", messageId: "u1" })
   const c1Id = window.loopStore.findByNative("claude", "c1")!.id
   expect(window.loopStore.findByNative("claude", "c1-fork")?.forkedFrom).toBe(c1Id)
-  const opened = await ask(window, { type: "thread.resume", tabId: "b", agent: "claude", threadId: "c1-fork" })
-  expect(opened).toContainEqual(expect.objectContaining({ type: "session.history", tabId: "b", forkedFrom: "c1" }))
+  await ask(window, { type: "thread.resume", tabId: "b", agent: "claude", threadId: "c1-fork" })
+  expect(sent).toContainEqual(expect.objectContaining({ type: "session.history", tabId: "b", forkedFrom: "c1" }))
   expect((await shown(window, "a"))[0]).not.toHaveProperty("forkedFrom")
   await send(window, "b", "Go on")
   await ask(window, { type: "session.interrupt", tabId: "b" })
@@ -942,6 +942,37 @@ test("a thread that comes back mid-turn shows as running, on the session that ke
   codex.sessions[0]!.finish()
   expect(codex.calls).toEqual(["send Draft a reply"])
   expect(sent).toContainEqual({ type: "session.event", tabId: "a", event: { kind: "status", busy: false } })
+})
+
+test("a thread that comes back mid-turn shows what its turn did while it was away", async () => {
+  const project = tempFolder("parked")
+  const { window, sent, codex } = openWithAgents({ tabs: [codexTab("a", project)], threads: {}, recent: [] })
+  await window.sessions.openKey("a", { key: "inbox.conv-1", prompt: "Draft a reply" })
+  await window.sessions.openKey("a", { key: "inbox.conv-2" })
+  const away = codex.sessions[0]!
+  const helper = { id: "s1", description: "Look", status: "running", background: false, startedAt: 1, toolUses: 0, items: [] } as const
+  away.emit({ kind: "item", item: { type: "text", id: "t1", text: "Hel", done: false } })
+  away.emit({ kind: "text.delta", id: "t1", delta: "lo" })
+  away.emit({ kind: "subagent", subagent: helper })
+  away.emit({ kind: "background", tasks: [{ id: "b1", label: "npm test", startedAt: 5 }] })
+  sent.length = 0
+  await window.sessions.openKey("a", { key: "inbox.conv-1" })
+  expect(sent).toContainEqual({ type: "session.history", tabId: "a", items: [{ type: "user", id: "u1", text: "Draft a reply" }, { type: "text", id: "t1", text: "Hello", done: false }] })
+  const events = sent.flatMap((message) => (message.type === "session.event" ? [message.event] : []))
+  expect(events).toEqual([{ kind: "status", busy: true }, { kind: "subagent", subagent: helper }, { kind: "background", tasks: [{ id: "b1", label: "npm test", startedAt: 5 }] }])
+})
+
+test("a tab whose first message is still starting has no live turn to catch a client up on", async () => {
+  const project = tempFolder("starting")
+  const { window, codex } = openWithAgents({ tabs: [codexTab("a", project)], threads: {}, recent: [] })
+  const going = send(window, "a", "one")
+  expect(window.sessions.working("a")).toBe(true)
+  expect(window.sessions.hasLive("a")).toBe(false)
+  const caught: unknown[] = []
+  window.sessions.catchUp("a", (message) => caught.push(message))
+  expect(caught).toEqual([])
+  await going
+  expect(codex.calls).toEqual(["send one"])
 })
 
 test("lists the files a turn changed under its answer, and again when the thread is read back", async () => {
@@ -3337,8 +3368,8 @@ test("mirror-backed fork (whole thread and from message) preserves lineage, repl
   expect(wholeReply.title).toBe("Explore feature (fork)")
   expect(fromU1Reply.title).toBe("Explore feature (fork)")
 
-  const resumedFromU1 = await ask(window, { type: "thread.resume", tabId: "b", agent: "antigravity", threadId: fromU1Reply.threadId })
-  expect(resumedFromU1).toContainEqual(
+  await ask(window, { type: "thread.resume", tabId: "b", agent: "antigravity", threadId: fromU1Reply.threadId })
+  expect(sent).toContainEqual(
     expect.objectContaining({
       type: "session.history",
       tabId: "b",

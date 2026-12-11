@@ -1,5 +1,5 @@
 import type { TurnOutcome } from "@comet/plugin"
-import { followUpFor, isSlashCommand, type AgentId, type CoreMessage, type FollowUp, type ImageAttachment, type ProjectPart, type TabInfo, type ThreadEvent } from "@comet/protocol"
+import { followUpFor, isSlashCommand, type AgentId, type CoreMessage, type FollowUp, type ImageAttachment, type ProjectPart, type TabInfo, type ThreadEvent, type ThreadItem } from "@comet/protocol"
 import type { Driver, DriverSession, Rewound } from "../engine/driver"
 import type { Agents } from "../engine/registry"
 import type { LoopStore } from "../engine/store"
@@ -18,6 +18,7 @@ import type { ToolGroup } from "../engine/mcp/tool"
 import { SHOW_TOOLS } from "../visuals/show"
 import { createWorktree, matchingFolder, samePath } from "../engine/git/worktrees"
 import { DeltaCoalescer } from "./coalescer"
+import { LiveState } from "./live-state"
 import { handOffAgain, keyedId, refAgent, refSession, tabQueueOwner } from "./state"
 import { publicSessionId, type Store } from "./store"
 import type { Transcripts } from "./transcripts"
@@ -25,7 +26,7 @@ import { TurnWatch } from "./turn"
 import type { Turns } from "./turns"
 import { viewPaneTools } from "./view-pane"
 
-interface Live { readonly agent: AgentId; readonly session: DriverSession; readonly handoffs: Handoffs; readonly tools: SessionTools; move?: string; closing?: boolean }
+interface Live { readonly agent: AgentId; readonly session: DriverSession; readonly handoffs: Handoffs; readonly tools: SessionTools; readonly liveState: LiveState; move?: string; closing?: boolean }
 interface Message { readonly text: string; readonly images?: readonly ImageAttachment[]; readonly id?: string; readonly newWorktree?: boolean }
 interface Starting extends Message { newWorktree?: boolean; settled?: "removed" | "returned" }
 class Unsent extends Error { constructor(override readonly cause: unknown, readonly settled?: "waits" | Starting["settled"]) { super(errorMessage(cause)) } }
@@ -66,6 +67,14 @@ export class Sessions {
   }
 
   flush(tabId: string) { this.coalescer.flush(tabId) }
+  hasLive(tabId: string) { return !!this.sessions.get(tabId)?.liveState.active }
+  mergeLiveItems(tabId: string, persisted: readonly ThreadItem[]): ThreadItem[] { const l = this.sessions.get(tabId); return l ? l.liveState.mergeItems(persisted) : [...persisted] }
+  // A client that connects mid-turn gets the turn's state that no item carries.
+  catchUp(tabId: string, send: Send) {
+    const l = this.sessions.get(tabId)
+    if (!l) return
+    for (const event of l.liveState.catchUpEvents(l.handoffs.pending())) send({ type: "session.event", tabId, event })
+  }
   working(tabId: string) { return !!this.sessions.get(tabId)?.session.busy || this.starting.has(tabId) }
   requireIdle(tabId: string, action: string) { if (this.working(tabId)) throw new Error(`Stop ${this.agent(tabId).name} before you ${action}.`) }
   restoreFiles(tabId: string, messageId: string) { return this.live(this.store.tab(tabId)).session.restoreFiles!(messageId) }
@@ -227,10 +236,10 @@ export class Sessions {
     if (title) this.hooks.broadcast({ type: "tab.title", tabId, title })
     const items = await this.transcripts.read(tabId)
     if (!still()) return
-    const running = live?.session.busy ?? false, sendEvent = (event: ThreadEvent) => this.hooks.broadcast({ type: "session.event", tabId, event })
-    this.hooks.broadcast(this.transcripts.message(tabId, running && items.at(-1)?.type === "result" ? items.slice(0, -1) : items))
-    if (running) sendEvent({ kind: "status", busy: true })
-    for (const item of live?.handoffs.pending() ?? []) sendEvent({ kind: "item", item })
+    this.coalescer.flush(tabId)
+    const merged = this.mergeLiveItems(tabId, items), running = live?.session.busy ?? false
+    this.hooks.broadcast(this.transcripts.message(tabId, running && merged.at(-1)?.type === "result" ? merged.slice(0, -1) : merged))
+    this.catchUp(tabId, this.hooks.broadcast)
     this.transcripts.fillContext(tabId)
     if (!running) this.sendNextQueued(tabId)
     if (!this.store.thread(tabId).sessionId && prompt) await this.send(tabId, { text: prompt }).catch((e) => { if (!(e instanceof Unsent && e.cause === THREAD_GONE)) throw e })
@@ -262,7 +271,7 @@ export class Sessions {
     const early: (() => void)[] = []
     const onceReady = (run: (live: Live) => void) => (created ? run(created) : void early.push(() => run(created!)))
     const current = () => !!created && this.sessions.get(tab.id) === created
-    const handoffs = this.hooks.delegations.open({ project: tab.project, settings: () => this.store.findTab(tab.id) ?? tab, emit: (e) => onceReady(() => current() && this.coalescer.push(tab.id, e)) })
+    const handoffs = this.hooks.delegations.open({ project: tab.project, settings: () => this.store.findTab(tab.id) ?? tab, emit: (e) => onceReady(() => { created!.liveState.take(e); if (current()) this.coalescer.push(tab.id, e) }) })
     const tools = this.hooks.tools.open([handoffs.tools, ...this.tools(tab, agent, key, () => created!)])
     const followEvent = this.follow(tab, key, () => created!)
     let handing = !row.nativeSessionId ? handoff : undefined, wasReplaying = !!row.replayReason, advertisedId = publicSessionId(row), advertisedAgent = row.agent
@@ -295,7 +304,7 @@ export class Sessions {
         if (live.closing) this.store.setQueueHeld(shows, true)
       }),
     })
-    created = { agent: agent.id, session, handoffs, tools }
+    created = { agent: agent.id, session, handoffs, tools, liveState: new LiveState() }
     this.sessions.set(tab.id, created)
     for (const run of early.splice(0)) run()
     return created
@@ -310,14 +319,17 @@ export class Sessions {
         if (key) this.hooks.turnEnded(tab.id, key, ended.outcome)
         if (this.store.frontTab()?.project === tab.project) { this.store.clearSpaceStale(tab.project); this.hooks.stale(tab.project, "space") } else this.store.markSpaceStale(tab.project)
       }
+      // A parked session keeps its live state, so the thread shows the turn so far when it comes back.
+      const shown: ThreadEvent = event.kind === "item" ? { ...event, item: unwrapUserItem(event.item) } : event
+      live().liveState.take(shown)
       if (!current()) { if (ended) for (const [id, p] of this.parked) if (p.live === live()) { this.parked.delete(id); end(p.live); this.releaseProjectIfUnused(p.project) }; return }
       if (event.kind === "context") this.store.updateThread(tab.id, { context: event.reading ?? undefined })
       if (event.kind === "item") {
         const { item } = event
         if (item.type === "user" && !item.steered && !item.selfStarted) this.turns.noteTurnStart(tab.id, item.id)
-        this.coalescer.push(tab.id, { ...event, item: unwrapUserItem(item) })
+        this.coalescer.push(tab.id, shown)
         if (item.type === "result" && turn.message) summary = this.turns.end(tab.id, turn.message, current, item.id)
-      } else this.coalescer.push(tab.id, event)
+      } else this.coalescer.push(tab.id, shown)
       if (!ended) return
       if (ended.held) this.store.setQueueHeld(tab.id, true)
       void summary.then(async () => {

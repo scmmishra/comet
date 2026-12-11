@@ -376,6 +376,10 @@ fn review_in_pane(w: &mut Workspace, tab: &str, scope: &str) {
 }
 
 impl Panel {
+    pub fn mark_stale(&mut self) {
+        self.stale = true;
+    }
+
     pub fn forget_tab(&mut self, tab: &str) {
         self.shown.take_if(|shown| shown.tab == tab);
         self.reviews.remove(tab);

@@ -33,6 +33,10 @@ export class Clients {
     for (const socket of [...this.sockets]) this.sendOrDrop(socket, data)
   }
 
+  replyBinaryTo(socket: Socket): (data: Uint8Array) => void {
+    return (data) => { if (this.sockets.has(socket)) this.sendOrDrop(socket, data) }
+  }
+
   replyTo(socket: Socket): Send {
     return (message) => {
       if (!this.sockets.has(socket)) return

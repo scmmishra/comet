@@ -34,6 +34,7 @@ pub enum CoreState {
     #[default]
     Starting,
     Ready,
+    Reconnecting { reason: String, attempt: u32 },
     Incompatible(String),
     Failed(String),
 }
@@ -112,6 +113,7 @@ pub struct Comet {
     pub keyboard: crate::keyboard::Keyboard,
     pub window_frame: crate::window_frame::WindowFrame,
     pub core_info: Option<crate::protocol::CoreInfo>,
+    connected_once: bool,
     pending_launches: Vec<(String, String)>,
     req_seq: u64,
 }
@@ -164,6 +166,7 @@ impl Comet {
             keyboard: Default::default(),
             window_frame: Default::default(),
             core_info: Default::default(),
+            connected_once: Default::default(),
             pending_launches: Default::default(),
             req_seq: Default::default(),
         };
@@ -172,11 +175,33 @@ impl Comet {
     }
 
     fn connected(&mut self, info: crate::protocol::CoreInfo) {
+        let reconnected = std::mem::replace(&mut self.connected_once, true);
         self.core_info = Some(info);
         self.status = CoreState::Ready;
         for (dir, id) in std::mem::take(&mut self.pending_launches) {
             self.consume_launch(dir, id);
         }
+        if reconnected {
+            self.resync();
+        }
+    }
+
+    // A new connection never answers what the old one asked, so everything asked is asked again. Drafts stay.
+    fn resync(&mut self) {
+        self.images.reset_pending();
+        self.images.clear_missing();
+        self.threads.reset_live();
+        self.terminals.on_reconnect();
+        self.panel.mark_stale();
+        self.plugins.forget_asked();
+        self.start.forget_read();
+        self.sync_panel();
+        self.sync_start();
+        self.tell(ClientMessage::AgentsGet);
+    }
+
+    pub fn retry_core(&self) {
+        self.core.retry_now();
     }
 
     fn consume_launch(&mut self, dir: String, id: String) {
@@ -205,6 +230,7 @@ impl Comet {
             Event::Ready(info) => self.connected(info),
             Event::Incompatible(reason) => self.status = CoreState::Incompatible(reason),
             Event::Failed(reason) => self.status = CoreState::Failed(reason),
+            Event::Reconnecting { reason, attempt } => self.status = CoreState::Reconnecting { reason, attempt },
             Event::Message(message) => return self.apply_batch(vec![message], None).1,
             Event::Batch(messages) => return self.apply_batch(messages, None).1,
         }
@@ -223,6 +249,10 @@ impl Comet {
             }
             Event::Failed(reason) => {
                 self.status = CoreState::Failed(reason);
+                true
+            }
+            Event::Reconnecting { reason, attempt } => {
+                self.status = CoreState::Reconnecting { reason, attempt };
                 true
             }
             Event::Message(message) => self.apply_batch(vec![message], Some(tx)).0,
@@ -292,7 +322,10 @@ impl Comet {
     }
 
     fn settle(&mut self) {
-        if let Some(save) = self.workspace.unsaved() {
+        // A save queued with no core is dropped on reconnect. The core's tab list wins then.
+        if !matches!(self.status, CoreState::Reconnecting { .. } | CoreState::Incompatible(_) | CoreState::Failed(_))
+            && let Some(save) = self.workspace.unsaved()
+        {
             self.tell(save);
         }
         if self.workspace.settings_page.is_none()
@@ -758,7 +791,7 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
     let card = |key: &str, child: El| col().key(key.to_owned()).w_frac(1.0).grow(1.0).shrink().min_w(0.0).h_full().min_h(0.0).fill(k.c.bg_base).radius(PANEL_RADIUS).clip_rounded(PANEL_RADIUS).border(1.0, k.c.border_muted).padding(1.0).child(child);
     let settings_open = s.status == CoreState::Ready && w.settings_page.is_some();
     let cards = match (&s.status, w.active_tab()) {
-        (CoreState::Ready, Some(tab)) => {
+        (CoreState::Ready | CoreState::Reconnecting { .. }, Some(tab)) => {
             let mut covered = Vec::new();
             let layer = if settings_open { &mut covered } else { &mut layer };
             let size = cx.layout_size("session-body");
@@ -780,6 +813,13 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
         (status, _) => {
             let words = match status {
                 CoreState::Starting => line("Starting…".into()),
+                CoreState::Reconnecting { reason, .. } => col()
+                    .items_center()
+                    .gap(6.0)
+                    .max_w(420.0)
+                    .child(text("Reconnecting to core…").font(crate::theme::medium(14.0)).color(k.c.text_base))
+                    .child(line(reason.clone()).wrap())
+                    .child(retry_button(k)),
                 CoreState::Incompatible(reason) => col()
                     .items_center()
                     .gap(6.0)
@@ -807,7 +847,11 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
             .focus_return(s.keyboard_home())
             .child(crate::settings::screen(s, k, &mut layer))
     });
-    let main = col().key("main").w_full().grow(1.0).min_h(0.0).px(PANEL_INSET).pb(PANEL_INSET).child(cards).children(settings);
+    let banner = match &s.status {
+        CoreState::Reconnecting { reason, attempt } if w.active_tab().is_some() => Some(reconnect_banner(reason, *attempt, k)),
+        _ => None,
+    };
+    let main = col().key("main").w_full().grow(1.0).min_h(0.0).px(PANEL_INSET).pb(PANEL_INSET).children(banner).child(cards).children(settings);
     crate::terminal_view::paste_dialog(s, k, &mut layer);
     let window_height = cx.layout_size("window").map_or(820.0, |size| size[1]);
     crate::folder_picker::modal(s, window_height, k, &mut layer);
@@ -825,6 +869,28 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
         .on_paste_content(crate::keyboard::on_paste)
         // Rune tells the root alone.
         .on_window_focus(|s: &mut Comet, focused, _| s.window_focus(focused))
+}
+
+fn reconnect_banner(reason: &str, attempt: u32, k: &rune_kit::Kit) -> El {
+    row()
+        .key("reconnect-banner")
+        .w_full()
+        .mb(PANEL_INSET)
+        .px(12.0)
+        .py(6.0)
+        .gap(8.0)
+        .items_center()
+        .fill(k.c.layer_02)
+        .radius(PANEL_RADIUS)
+        .border(1.0, k.c.border_muted)
+        .child(text(format!("Connection lost — reconnecting (attempt {attempt})…")).font(crate::theme::medium(13.0)).color(k.c.text_base))
+        .child(text(reason.to_owned()).font(crate::theme::text(13.0)).color(k.c.text_muted).truncate().shrink().min_w(0.0))
+        .child(row().grow(1.0))
+        .child(retry_button(k))
+}
+
+fn retry_button(k: &rune_kit::Kit) -> El {
+    crate::theme::small_button("Retry now").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut Comet| s.retry_core()).build(k).key("reconnect-retry")
 }
 
 fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window: Option<[f32; 2]>, layer: &mut Vec<El>) -> El {
@@ -1082,6 +1148,63 @@ mod tests {
         assert_eq!(rt.state.threads.get("a").unwrap().session_id.as_deref(), Some("s-batch"));
         assert!(rt.state.terminals.row_text(&term_id, 0).is_some_and(|r| r.contains("batch-ok")));
         assert!(matches!(rt.state.threads.get("a").and_then(|t| t.item("m1")), Some(crate::protocol::ThreadItem::Text { text, .. }) if text == "hello"));
+    }
+
+    fn lose_core(rt: &mut Runtime<Comet>) {
+        rt.update(|s, tx| s.receive_in(Event::Reconnecting { reason: "The core stopped.".into(), attempt: 1 }, tx));
+    }
+
+    #[test]
+    fn a_tab_change_with_no_core_is_not_saved_and_the_core_s_list_wins_on_reconnect() {
+        let mut rt = runtime(vec![tab("a", "First"), tab("b", "Second")], "b");
+        rt.state.connected_once = true;
+        let _ = rt.state.sent();
+        lose_core(&mut rt);
+        rt.update(|s, _| s.edit(|w| w.active = Some("a".into())));
+        assert_eq!(rt.state.workspace.active.as_deref(), Some("a"), "the user still reads another tab");
+        assert!(rt.state.sent().iter().all(|m| m["type"] != "tabs.save"), "no save goes to a lost core");
+        rt.update(|s, tx| s.receive_in(Event::Ready(crate::shell::local_core()), tx));
+        rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::Tabs { tabs: vec![tab("a", "First"), tab("b", "Second")], active: Some("b".into()) }), tx));
+        assert_eq!(rt.state.workspace.active.as_deref(), Some("b"));
+        rt.update(|s, _| s.edit(|_| {}));
+        assert!(rt.state.sent().iter().all(|m| m["type"] != "tabs.save"), "the app agrees with the core's list");
+        rt.update(|s, _| s.edit(|w| w.active = Some("a".into())));
+        assert!(rt.state.sent().iter().any(|m| m["type"] == "tabs.save"), "a change after the reconnect is saved");
+    }
+
+    #[test]
+    fn a_reconnect_clears_what_each_thread_had_live_until_the_core_sends_it_again() {
+        let mut rt = runtime(vec![tab("a", "First"), tab("b", "Second")], "a");
+        rt.state.connected_once = true;
+        let question = |tab: &str| -> CoreMessage {
+            serde_json::from_value(serde_json::json!({
+                "type": "session.event", "tabId": tab,
+                "event": { "kind": "item", "item": { "type": "question", "id": "q", "requestId": "r", "questions": [] } }
+            }))
+            .unwrap()
+        };
+        for id in ["a", "b"] {
+            let message = question(id);
+            rt.update(move |s, tx| s.receive_in(Event::Message(message), tx));
+        }
+        let subagent: crate::protocol::Subagent = serde_json::from_value(serde_json::json!({ "id": "s", "description": "Explore", "status": "running", "startedAt": 0.0, "items": [] })).unwrap();
+        for id in ["a", "b"] {
+            let thread = rt.state.threads.get_mut(id);
+            thread.busy = true;
+            thread.stopping = Some(crate::threads::Stopping { since: 0.0, unresponsive: true, forcing: false });
+            thread.retry = Some(crate::protocol::Retry { attempt: 1, max_retries: None, delay_ms: 0.0, error: "busy".into() });
+            thread.background = vec![crate::protocol::BackgroundTask { id: "bg".into(), label: "npm test".into(), started_at: 0.0 }];
+            thread.subagents = vec![subagent.clone()];
+            assert_eq!(thread.state(), Some(crate::threads::ThreadState::Waiting));
+        }
+        lose_core(&mut rt);
+        rt.update(|s, tx| s.receive_in(Event::Ready(crate::shell::local_core()), tx));
+        for id in ["a", "b"] {
+            let thread = rt.state.threads.get(id).unwrap();
+            assert!(!thread.busy && thread.stopping.is_none() && thread.retry.is_none(), "{id}");
+            assert!(thread.background.is_empty() && thread.subagents.is_empty(), "{id}");
+            assert!(thread.pending_question().is_none() && thread.state().is_none(), "{id}");
+        }
     }
 
     #[test]
