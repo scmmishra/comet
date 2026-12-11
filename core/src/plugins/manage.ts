@@ -1,7 +1,7 @@
 import type { CoreMessage, PluginListing, PluginSettingValue } from "@comet/protocol"
 import { requireProjectFolder } from "../engine/project/project-path"
 import { actionQueue, type Send } from "../platform/handlers"
-import { setPluginOn, whereOn } from "./config"
+import { requirePluginName, setPluginOn, whereOn } from "./config"
 import { addPlugin, availableUpdate, listPlugins, removePlugin, updatePlugins } from "./install"
 import { missingSettings, pluginSettingValues, savePluginSetting } from "./settings"
 
@@ -29,9 +29,9 @@ export function pluginManager(broadcast: Send) {
     if (changed) broadcast(listing())
   })().finally(() => (checking = undefined)))
   return {
-    list: (reply: Send) => { reply(listing()); void checkUpdates() },
+    list: (reply: Send) => { reply(listing()); void checkUpdates().catch(() => undefined) },
     add: (source: string) => run(`Comet could not install ${source}`, async () => `Installed ${(await addPlugin(source)).name}.`),
-    remove: (name: string) => run(`Comet could not remove ${name}`, async () => { await removePlugin(name); checked.delete(name); return `Removed ${name}.` }),
+    remove: (name: string) => run(`Comet could not remove ${name}`, async () => { requirePluginName(name); await removePlugin(name); checked.delete(name); return `Removed ${name}.` }),
     update: (names?: readonly string[]) => run("Comet could not update the plugins", async () => {
       const updated = await updatePlugins(names); for (const { name } of updated) checked.delete(name)
       const changed = updated.filter(({ from, to }) => from !== to)
@@ -43,6 +43,7 @@ export function pluginManager(broadcast: Send) {
       savePluginSetting(name, plugin.manifest?.settings ?? [], key, value); return undefined
     }),
     toggle: (name: string, on: boolean, project?: string) => run(`Comet could not turn ${name} ${on ? "on" : "off"}`, () => {
+      requirePluginName(name)
       if (on && project !== undefined) requireProjectFolder(project)
       setPluginOn(name, on, project); return `${name} is ${on ? "on" : "off"} ${project ? `in ${project}` : "everywhere"}.`
     }),
