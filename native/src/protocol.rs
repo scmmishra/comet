@@ -1005,7 +1005,13 @@ pub enum CoreMessage {
     #[serde(skip)]
     TerminalBytes { id: String, data: Vec<u8> },
     #[serde(rename = "terminal.exit")]
-    TerminalExit { id: String, code: i32, killed: bool },
+    TerminalExit {
+        id: String,
+        code: i32,
+        killed: bool,
+        #[serde(default)]
+        stopped: bool,
+    },
     #[serde(rename = "review")]
     Review {
         #[serde(rename = "tabId")]

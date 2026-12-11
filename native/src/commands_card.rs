@@ -461,6 +461,19 @@ mod tests {
     }
 
     #[test]
+    fn a_command_s_terminal_ends_without_a_shell() {
+        use crate::keyboard::tests::{click, get, message, window};
+        let mut rt = window();
+        let web = serde_json::json!({ "id": "c1", "terminal": "command-c1", "name": "web", "command": "bun run dev", "run": { "state": "running" } });
+        get(&mut rt, message(serde_json::json!({ "type": "project", "project": "/code/x", "part": "commands", "value": [web] })));
+        click(&mut rt, "command-c1-output");
+        get(&mut rt, message(serde_json::json!({ "type": "terminal.exit", "id": "command-c1", "code": 143, "killed": true, "stopped": true })));
+        let shown: String = (0..40).filter_map(|row| rt.state.terminals.row_text("command-c1", row)).collect::<Vec<_>>().join("\n");
+        assert!(shown.contains("[Stopped]"), "{shown}");
+        assert!(!shown.contains("Press Return"), "{shown}");
+    }
+
+    #[test]
     fn groups_take_their_first_member_s_place_and_run_together() {
         let commands = [command("a", None, "idle"), command("b", Some("Dev"), "exited"), command("c", None, "idle"), command("d", Some("Dev"), "running")];
         let rows = entries(&commands);

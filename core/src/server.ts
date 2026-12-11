@@ -18,6 +18,7 @@ import { serveMcp } from "./engine/mcp/server"
 import { mcpSettings } from "./engine/mcp/settings"
 import { discoverCommands } from "./engine/project/command-sources"
 import { CommandsByFolder } from "./engine/project/commands"
+import { Terminals } from "./engine/terminal/terminals"
 import { findNamedFile, openableFile, openInEditor, readForView } from "./engine/project/files"
 import { searchFiles } from "./engine/project/project-files"
 import { findIconFiles, iconFile } from "./engine/project/project-icons"
@@ -48,11 +49,12 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
   engine.registerTools(LIST_AGENTS, DELEGATE, SHOW, OPEN_FILE, OPEN_DIFF)
   const { agents, mcp: mcpGateway, tools, store: loopStore } = engine
   const delegations = new Delegations(agents)
-  const commands = new CommandsByFolder({ changed: (dir, list) => broadcast(project(dir, "commands", list)), output: (terminal, data) => clients.broadcastBinary(encodePtyOutput(terminal, data)) })
+  const terminals = new Terminals({ output: (id, data) => clients.broadcastBinary(encodePtyOutput(id, data)), exit: (id, ended) => broadcast({ type: "terminal.exit", id, ...ended }) })
+  const commands = new CommandsByFolder((dir, list) => broadcast(project(dir, "commands", list)), terminals)
   let ui: ReturnType<typeof startPlugins> | undefined
 
   const desktop = openDesktop({
-    broadcast, broadcastBinary: clients.broadcastBinary, commands, agents, loopStore, delegations, tools, mcpGateway,
+    broadcast, terminals, agents, loopStore, delegations, tools, mcpGateway,
     tabClosed: (tabId) => { clients.forget(tabId); ui?.dropTab(tabId) },
     worktreeGoing: (root) => commands.stopInside(root),
     turnEnded: (tabId, threadKey, outcome) => ui?.plugins.turnEnded(tabId, threadKey, outcome),
@@ -210,6 +212,6 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
   engine.setToolsUrl(`http://127.0.0.1:${server.port}${MCP_PATH}`)
   return {
     port: server.port!,
-    stop() { desktop.stop(); mcpServers.close(); engine.close(); stopWatching(); stopWatchingSettings(); plugins.stop(); commands.stopAll(); server.stop(true) },
+    stop() { desktop.stop(); mcpServers.close(); engine.close(); stopWatching(); stopWatchingSettings(); plugins.stop(); terminals.closeAll(); server.stop(true) },
   }
 }

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test"
-import { decodePtyFrame, type ClientMessage, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
+import { decodePtyFrame, encodePtyOutput, type ClientMessage, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { fakeAgent, gitRepo, tempFolder, until } from "../test-support"
@@ -21,6 +21,7 @@ import * as checkpoints from "../engine/git/checkpoints"
 import * as space from "../engine/git/space"
 import { samePath } from "../engine/git/worktrees"
 import { CommandsByFolder } from "../engine/project/commands"
+import { Terminals } from "../engine/terminal/terminals"
 
 const windows: Desktop[] = []
 const stores: LoopStore[] = []
@@ -30,8 +31,9 @@ const openDb = (): LoopStore => {
   return store
 }
 type DesktopHooks = Parameters<typeof openDesktop>[0]
-const trackWindow = (hooks: Omit<DesktopHooks, "loopStore"> & { readonly loopStore?: LoopStore }): Desktop => {
-  const window = openDesktop({ ...hooks, loopStore: hooks.loopStore ?? hooks.agents.store ?? openDb() })
+const trackWindow = (hooks: Omit<DesktopHooks, "loopStore" | "terminals"> & { readonly loopStore?: LoopStore; readonly terminals?: Terminals }): Desktop => {
+  const terminals = hooks.terminals ?? new Terminals({ output: () => {}, exit: () => {} })
+  const window = openDesktop({ ...hooks, terminals, loopStore: hooks.loopStore ?? hooks.agents.store ?? openDb() })
   windows.push(window)
   return window
 }
@@ -79,10 +81,11 @@ const saved = () => {
   return JSON.parse(readFileSync(join(process.env.COMET_HOME!, "window.json"), "utf8"))
 }
 
-function open(state: object, more: Partial<DesktopHooks> = {}) {
+function open(state: object) {
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify(state))
   const sent: CoreMessage[] = []
   const binary: Uint8Array[] = []
+  const terminals = new Terminals({ output: (id, data) => binary.push(encodePtyOutput(id, data)), exit: (id, ended) => sent.push({ type: "terminal.exit", id, ...ended }) })
   const stale: string[] = []
   const shown: [string, string | undefined][] = []
   const agents = new Agents(
@@ -93,7 +96,7 @@ function open(state: object, more: Partial<DesktopHooks> = {}) {
   )
   const window = trackWindow({
     broadcast: (message) => sent.push(message),
-    broadcastBinary: (frame) => binary.push(frame),
+    terminals,
     agents,
     delegations: new Delegations(agents),
     tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"),
@@ -103,9 +106,8 @@ function open(state: object, more: Partial<DesktopHooks> = {}) {
     stale: (project, part) => stale.push(`${part} ${project}`),
     turnEnded: () => {},
     threadShown: (tabId, threadKey) => shown.push([tabId, threadKey]),
-    ...more,
   })
-  return { window, sent, binary, shown, stale }
+  return { window, sent, binary, shown, stale, terminals }
 }
 
 function terminalOutputs(binary: readonly Uint8Array[], id?: string): string[] {
@@ -1893,23 +1895,24 @@ test("runs a terminal in its tab's folder at the size the app asks, and keeps it
   await until(() => exited("x2"))
 })
 
-test("hands a command's terminal to the command, at the size the app asks, opens no shell for it, and stops sending once no tab lists it", async () => {
+test("hands a command's terminal to its run, at the size the app asks, opens no shell for it, and stops sending once no tab lists it", async () => {
   const project = realpathSync(tempFolder("commands"))
-  let printed = ""
-  const commands = new CommandsByFolder({ changed: () => {}, output: (_, data) => (printed += Buffer.from(data).toString("utf8")) })
-  const folder = commands.of(project)
+  const { window, sent, binary, terminals } = open({ tabs: [tab("a", project)], threads: {}, recent: [] })
+  const folder = new CommandsByFolder(() => {}, terminals).of(project)
   folder.save("Size", [{ name: "", command: "read line; stty size; sleep 30" }], [])
   const [size] = folder.list()
-  const { window, sent } = open({ tabs: [{ ...tab("a", project), terminals: [{ id: size!.terminal, title: "Size", command: true }] }], threads: {}, recent: [] }, { commands })
+  const printed = () => terminalOutputs(binary, size!.terminal).join("")
+  await saveTabs(window, [{ ...tab("a", project), terminals: [{ id: size!.terminal, title: "Size", command: true }] }], "a")
   folder.run([size!.id])
   await ask(window, { type: "terminal.open", id: size!.terminal, cols: 70, rows: 20 })
   await ask(window, { type: "terminal.resize", id: size!.terminal, cols: 90, rows: 25 })
   window.terminals.inputBytes(size!.terminal, "\r")
-  await until(() => printed.includes("25 90"))
+  await until(() => printed().includes("25 90"))
   await saveTabs(window, [tab("a", project)], "a")
+  const before = binary.length
   folder.stop([size!.id])
   await Bun.sleep(300)
-  expect(printed).not.toContain("[Stopped]")
+  expect(binary.length).toBe(before)
   expect(sent.some((message) => message.type === "terminal.exit")).toBe(false)
 })
 

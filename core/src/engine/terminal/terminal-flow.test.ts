@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { tmpdir } from "node:os"
 import { LIMIT, TerminalFlow } from "./terminal-flow"
-import { Terminals } from "./terminals"
+import { type Ended, Terminals } from "./terminals"
 import { until } from "../../test-support"
 
 describe.skipIf(process.platform !== "darwin")("macOS tcflow terminal flow control", () => {
@@ -24,6 +24,18 @@ test("stops a terminal the app falls behind on, and starts it once the app caugh
   flow.taken(LIMIT)
   flow.came("x".repeat(LIMIT))
   expect(heard.length).toBe(3)
+})
+
+test("a released flow starts its terminal and counts from nothing", () => {
+  const heard: string[] = []
+  const flow = new TerminalFlow({ stop: () => heard.push("stop"), start: () => heard.push("start") })
+  flow.release()
+  expect(heard).toEqual([])
+  flow.came("x".repeat(LIMIT + 1))
+  flow.release()
+  expect(heard).toEqual(["stop", "start"])
+  flow.came("x".repeat(LIMIT))
+  expect(heard).toEqual(["stop", "start"])
 })
 
 test("starts a stopped terminal once no more than half the limit waits", () => {
@@ -52,6 +64,29 @@ test("a terminal the app falls behind on prints nothing more until the app takes
   const taken = byteCount
   await until(() => byteCount > taken)
   terminals.input("t1", "\x03")
+  terminals.closeAll()
+})
+
+test("a watched run waits for the app to take its output, and a run no view watches never waits", async () => {
+  let byteCount = 0
+  let ended: Ended | undefined
+  const terminals = new Terminals({ output: (_, data) => (byteCount += data.byteLength), exit: () => {} })
+  terminals.attach("r1", 80, 24)
+  terminals.start("r1", { command: ["/bin/sh", "-c", "yes | head -c 4000000"], cwd: tmpdir(), ended: (e) => (ended = e) })
+  let seen = -1
+  let still = 0
+  await until(() => {
+    still = byteCount > LIMIT && byteCount === seen ? still + 1 : 0
+    seen = byteCount
+    return still >= 10
+  })
+  expect(ended).toBeUndefined()
+  terminals.taken("r1", byteCount)
+  const taken = byteCount
+  await until(() => byteCount > taken)
+  terminals.retain(new Set())
+  await until(() => ended !== undefined)
+  expect(ended).toEqual({ code: 0, killed: false })
   terminals.closeAll()
 })
 

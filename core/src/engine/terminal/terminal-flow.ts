@@ -11,6 +11,7 @@ export class TerminalFlow {
   constructor(private readonly tty: Tty) {}
   came(data: Uint8Array | string) { this.waiting += typeof data === "string" ? Buffer.byteLength(data) : data.byteLength; if (this.waiting > LIMIT) { this.stopped = true; this.tty.stop() } }
   taken(bytes: number) { this.waiting = Math.max(0, this.waiting - bytes); if (this.stopped && this.waiting <= LIMIT / 2) { this.stopped = false; this.tty.start() } }
+  release() { this.waiting = 0; if (this.stopped) { this.stopped = false; this.tty.start() } }
 }
 
 let libc: { tcflow(fd: number, action: number): number } | undefined

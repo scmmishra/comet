@@ -221,6 +221,7 @@ export const CORE_MESSAGES = [
   { type: "file", project: "/Users/me/code/web", path: "logo.png", file: { path: "/Users/me/code/web/logo.png", image: true } },
   { type: "file.found", project: "/Users/me/code/web", path: "login.ts", file: "/Users/me/code/web/src/login.ts" },
   { type: "terminal.exit", id: "term-1", code: 129, killed: true },
+  { type: "terminal.exit", id: "command-1", code: 143, killed: true, stopped: true },
   {
     type: "project",
     project: "/Users/me/code/web",

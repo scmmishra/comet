@@ -831,7 +831,7 @@ export type CoreMessage =
   | { readonly type: "worktree.removed"; readonly tabId: string }
   | { readonly type: "tab.moved"; readonly tabId: string; readonly project: string }
   | { readonly type: "files.found"; readonly project: string; readonly query: string; readonly paths: readonly string[]; readonly reqId?: string }
-  | { readonly type: "terminal.exit"; readonly id: string; readonly code: number; readonly killed: boolean }
+  | { readonly type: "terminal.exit"; readonly id: string; readonly code: number; readonly killed: boolean; readonly stopped?: boolean }
   | { readonly type: "session.event"; readonly tabId: string; readonly event: ThreadEvent }
   | { readonly type: "session.rows"; readonly tabId: string; readonly rows: readonly ThreadRow[] }
   | { readonly type: "session.rows.patch"; readonly tabId: string; readonly from: number; readonly rows: readonly ThreadRow[] }
