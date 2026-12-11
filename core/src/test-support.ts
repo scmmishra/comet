@@ -5,7 +5,6 @@ import { OPEN_DIFF, OPEN_FILE } from "./desktop/view-pane"
 import { ENGINE_TOOLS } from "./engine"
 import type { Driver, DriverHost, DriverSession, Rewound, DriverSessionConfig } from "./engine/driver"
 import { ToolRegistry } from "./engine/mcp/registry"
-import type { Transport } from "./platform/json-rpc"
 import { SHOW } from "./visuals/show"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -50,32 +49,6 @@ export function gitRepo(files: Record<string, string>) {
   git("add", ".")
   git("commit", "-q", "-m", "init")
   return { dir, git, write }
-}
-
-export function memoryTransport(write: (line: string) => void) {
-  const queue: string[] = []
-  let wake: (() => void) | undefined
-  let closed = false
-  const say = (message: object | string) => {
-    queue.push(typeof message === "string" ? message : JSON.stringify(message))
-    wake?.()
-  }
-  const hangUp = () => {
-    closed = true
-    wake?.()
-  }
-  const transport: Transport = {
-    lines: (async function* () {
-      while (true) {
-        while (queue.length) yield queue.shift()!
-        if (closed) return
-        await new Promise<void>((resolve) => (wake = resolve))
-      }
-    })(),
-    write,
-    close: hangUp,
-  }
-  return { transport, say, hangUp }
 }
 
 type FakeCalls = string[]

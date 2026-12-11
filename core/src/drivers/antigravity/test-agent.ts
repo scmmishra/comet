@@ -1,4 +1,4 @@
-import { memoryTransport } from "../../test-support"
+import { memoryTransport } from "../../platform/memory-transport"
 import { explainEnd, type Process, type Spawned } from "../../platform/process"
 import type { ConfigOption, SessionUpdate } from "./protocol"
 
