@@ -210,6 +210,7 @@ export function startCore({ token, protocolVersion = PROTOCOL_VERSION, minProtoc
           reply({ type: "settings", settings })
           plugins.resend(reply)
           void desktop.tabs.greet(reply)
+          agents.send(reply)
           return
         }
         // A message can race in after a refused hello while the close finishes. It must never reach a handler.

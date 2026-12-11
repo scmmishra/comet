@@ -113,6 +113,7 @@ fn main() {
     let placement = frame.placement();
     let last_appearance = if headless { appearance::LastAppearance::default() } else { appearance::LastAppearance::load() };
     let account = account::Account { last_appearance, ..Default::default() };
+    let panes = if headless { panes::Panes::default() } else { panes::Panes::load() };
     let (sans, mono) = account.font_families();
     let color_scheme = account.color_scheme();
     let mut app = rune::App::new(AppSpec {
@@ -128,6 +129,7 @@ fn main() {
         let mut comet = Comet::new(state.clone(), if headless { composer::Drafts::default() } else { composer::Drafts::load() });
         comet.window_frame = frame;
         comet.account = account;
+        comet.panes = panes;
         comet.notifier = notifications::Notifier::new(!headless);
         if let Some(dir) = opening::folder_from_env() {
             comet.open_asked(dir, None);

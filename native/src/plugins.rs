@@ -244,10 +244,6 @@ impl Comet {
         }
     }
 
-    pub fn forget_layouts(&mut self) {
-        self.plugins.asked.clear();
-    }
-
     pub fn open_setup(&mut self, project: &str, setup: &str, title: &str) {
         let tab = self.new_tab(project.to_owned());
         let id = tab.id.clone();

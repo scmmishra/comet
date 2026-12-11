@@ -1,12 +1,16 @@
 //! rune-kit's resize grip lives inside its `SplitView`, a whole window of another shape, so the handle
 //! here is Comet's own, after `@opencode/ui`'s `ResizeHandle`.
 
-use crate::protocol::{ClientMessage, PaneWidths};
+use crate::protocol::PaneWidths;
 use crate::shell::Comet;
 use rune::{Anim, CubicBezier, Curve, Cursor, Drag, Easing, El, Phase, Tx, col, el};
 use rune_kit::Kit;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 pub const GAP: f32 = 8.0;
+const PANES_FILE: &str = "panes.json";
+const SAVE_DELAY: Duration = Duration::from_millis(1000);
 const SIDEBAR_WIDTH: f32 = 320.0;
 const SIDEBAR_MIN: f32 = 136.0;
 const SIDEBAR_MAX: f32 = 640.0;
@@ -27,6 +31,11 @@ pub enum Edge {
 pub struct Panes {
     widths: PaneWidths,
     held: Option<(Edge, PaneWidths)>,
+    file: Option<PathBuf>,
+    // True once the device holds its own widths, so the core's legacy copy may no longer seed them.
+    from_disk: bool,
+    saved: PaneWidths,
+    changed: Option<Instant>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,8 +46,42 @@ pub struct Placed {
 }
 
 impl Panes {
-    pub fn restore(&mut self, widths: PaneWidths) {
+    pub fn load() -> Panes {
+        Panes::load_from(crate::instance::home().join(PANES_FILE))
+    }
+
+    fn load_from(file: PathBuf) -> Panes {
+        let read: PaneWidths = std::fs::read_to_string(&file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        let widths = usable(read);
+        Panes { widths, saved: widths, from_disk: file.is_file(), file: Some(file), ..Panes::default() }
+    }
+
+    pub fn seed_legacy(&mut self, widths: PaneWidths) -> bool {
+        if self.file.is_none() || self.from_disk || self.widths != PaneWidths::default() {
+            return false;
+        }
+        self.from_disk = true;
+        let widths = usable(widths);
+        if widths == PaneWidths::default() {
+            return false;
+        }
         self.widths = widths;
+        self.note_changed();
+        true
+    }
+
+    fn note_changed(&mut self) {
+        self.changed = (self.widths != self.saved).then(Instant::now);
+    }
+
+    fn save(&mut self) {
+        if self.changed.take().is_none() {
+            return;
+        }
+        if let Some(file) = &self.file {
+            crate::instance::write(file, &self.widths);
+        }
+        self.saved = self.widths;
     }
 
     pub fn place(&self, row: Option<f32>, sidebar: bool, pane: bool) -> Placed {
@@ -85,14 +128,14 @@ impl Panes {
             .hover_group()
             .hover_motion(show, hide)
             .on_drag(move |s: &mut Comet, d: &mut Drag, _: &mut Tx| {
-                if let Some(widths) = s.panes.drag(edge, d, width, min, max) {
-                    s.tell(ClientMessage::WidthsSave { widths });
+                if s.panes.drag(edge, d, width, min, max) {
+                    s.panes.note_changed();
                 }
             })
             .child(pill)
     }
 
-    fn drag(&mut self, edge: Edge, d: &mut Drag, start: f32, min: f32, max: f32) -> Option<PaneWidths> {
+    fn drag(&mut self, edge: Edge, d: &mut Drag, start: f32, min: f32, max: f32) -> bool {
         match d.phase {
             Phase::Down => {
                 self.held = Some((edge, self.widths));
@@ -106,23 +149,185 @@ impl Panes {
                 }
             }
             Phase::Up => {
-                let (_, before) = self.held.take()?;
+                let Some((_, before)) = self.held.take() else { return false };
                 if d.cancelled() {
                     self.widths = before;
                 }
-                return (self.widths != before).then_some(self.widths);
+                return true;
             }
         }
-        None
+        false
     }
+}
+
+fn usable(widths: PaneWidths) -> PaneWidths {
+    let usable = |w: Option<f32>| w.filter(|w| w.is_finite() && *w > 0.0);
+    PaneWidths { sidebar: usable(widths.sidebar), session: usable(widths.session) }
+}
+
+pub fn poll(s: &mut Comet, tx: &mut Tx) {
+    let Some(at) = s.panes.changed else { return };
+    match SAVE_DELAY.checked_sub(at.elapsed()) {
+        Some(left) if !left.is_zero() => tx.wake_after(left),
+        _ => s.panes.save(),
+    }
+}
+
+pub fn quitting(s: &mut Comet) {
+    s.panes.save();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::Event;
+    use crate::protocol::{CoreMessage, TabInfo};
+    use crate::shell::CoreState;
+    use rune::{Env, Runtime};
 
     fn panes(sidebar: Option<f32>, session: Option<f32>) -> Panes {
-        Panes { widths: PaneWidths { sidebar, session }, held: None }
+        Panes { widths: PaneWidths { sidebar, session }, ..Panes::default() }
+    }
+
+    fn folder(test: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("comet-panes-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn loaded(file: &std::path::Path, text: &str) -> PaneWidths {
+        std::fs::write(file, text).unwrap();
+        Panes::load_from(file.to_owned()).widths
+    }
+
+    fn opened(panes: Panes) -> Runtime<Comet> {
+        let mut s = Comet::default();
+        s.status = CoreState::Ready;
+        s.panes = panes;
+        let mut rt = Runtime::new(s, crate::shell::view, (1280.0, 820.0), Env { system_dark: true, scale: 2.0 });
+        let tab = TabInfo { panel_open: Some(true), ..TabInfo::test("a", "/code/a") };
+        rt.update(move |s, tx| s.receive_in(Event::Message(CoreMessage::Tabs { tabs: vec![tab], active: Some("a".into()) }), tx));
+        for at in [0.0, 1.0, 1.0] {
+            rt.frame(at);
+        }
+        let _ = rt.state.sent();
+        rt
+    }
+
+    fn drag(rt: &mut Runtime<Comet>, dx: f32) {
+        let before = rt.state.panes.changed;
+        let (x, y) = rt.find("session-handle").expect("the session's edge");
+        rt.pointer_down(x, y);
+        rt.pointer_move(x + dx, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.panes.changed, before, "nothing is marked while it drags");
+        rt.pointer_up(x + dx, y);
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn on_disk(file: &std::path::Path) -> PaneWidths {
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn widths_load_from_the_device_and_a_bad_one_reads_as_unset() {
+        let dir = folder("load");
+        let file = dir.join(PANES_FILE);
+        assert_eq!(Panes::load_from(file.clone()).widths, PaneWidths::default(), "missing");
+        assert_eq!(loaded(&file, "{ broken"), PaneWidths::default());
+        assert_eq!(loaded(&file, r#"{ "sidebar": 280.5, "session": 640.0 }"#), PaneWidths { sidebar: Some(280.5), session: Some(640.0) });
+        assert_eq!(loaded(&file, r#"{ "sidebar": -10, "session": 0 }"#), PaneWidths::default());
+        assert_eq!(loaded(&file, r#"{ "sidebar": 0.5, "session": 1e39 }"#), PaneWidths { sidebar: Some(0.5), session: None }, "too big for f32");
+        assert_eq!(loaded(&file, r#"{ "sidebar": NaN }"#), PaneWidths::default());
+        let panes = Panes::load_from(file.clone());
+        assert_eq!(panes.saved, panes.widths);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_drag_is_saved_on_the_device_a_while_after_it_ends_and_never_told_to_the_core() {
+        let dir = folder("drag");
+        let file = dir.join(PANES_FILE);
+        let mut rt = opened(Panes::load_from(file.clone()));
+        let tx = &mut Tx::default();
+        drag(&mut rt, -30.0);
+        let dragged = rt.state.panes.widths;
+        assert!(dragged.session.is_some());
+        assert!(rt.state.sent().iter().all(|m| m["type"] != "widths.save"));
+        assert!(rt.state.panes.changed.is_some());
+        poll(&mut rt.state, tx);
+        assert!(!file.exists(), "it waits");
+        *rt.state.panes.changed.as_mut().unwrap() -= SAVE_DELAY;
+        poll(&mut rt.state, tx);
+        assert_eq!(on_disk(&file), dragged);
+        assert!(rt.state.panes.changed.is_none());
+
+        drag(&mut rt, 20.0);
+        drag(&mut rt, -20.0);
+        assert!(rt.state.panes.changed.is_none(), "it is back where it was saved");
+        drag(&mut rt, -40.0);
+        let last = rt.state.panes.widths;
+        assert_ne!(last, dragged);
+        quitting(&mut rt.state);
+        assert_eq!(on_disk(&file), last, "quitting saves at once");
+        assert_eq!(Panes::load_from(file).widths, last);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn core_widths(s: &mut Comet, sidebar: f32, session: f32) {
+        let widths = serde_json::json!({ "type": "widths", "widths": { "sidebar": sidebar, "session": session } });
+        s.receive(Event::Message(serde_json::from_value(widths).unwrap())).unwrap();
+    }
+
+    #[test]
+    fn the_core_s_widths_leave_the_device_s_alone() {
+        let dir = folder("core");
+        let file = dir.join(PANES_FILE);
+        std::fs::write(&file, r#"{ "sidebar": 300 }"#).unwrap();
+        let mut s = Comet::default();
+        s.panes = Panes::load_from(file.clone());
+        core_widths(&mut s, 200.0, 500.0);
+        assert_eq!(s.panes.widths, PaneWidths { sidebar: Some(300.0), session: None });
+        assert!(s.panes.changed.is_none());
+        assert_eq!(on_disk(&file), PaneWidths { sidebar: Some(300.0), session: None });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_device_with_no_widths_takes_the_core_s_once() {
+        let dir = folder("seed");
+        let file = dir.join(PANES_FILE);
+        let mut s = Comet::default();
+        s.panes = Panes::load_from(file.clone());
+        core_widths(&mut s, 280.0, -5.0);
+        let seeded = PaneWidths { sidebar: Some(280.0), session: None };
+        assert_eq!(s.panes.widths, seeded, "a bad width reads as unset");
+        assert!(s.panes.changed.is_some());
+        quitting(&mut s);
+        assert_eq!(on_disk(&file), seeded);
+
+        core_widths(&mut s, 200.0, 500.0);
+        assert_eq!(s.panes.widths, seeded, "only the first seeds");
+        assert!(s.panes.changed.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_headless_run_takes_no_widths_from_the_core() {
+        let mut s = Comet::default();
+        core_widths(&mut s, 200.0, 500.0);
+        assert_eq!(s.panes.widths, PaneWidths::default());
+        assert!(s.panes.changed.is_none());
+    }
+
+    #[test]
+    fn a_headless_run_saves_nothing() {
+        let mut rt = opened(Panes::default());
+        drag(&mut rt, -30.0);
+        quitting(&mut rt.state);
+        assert!(rt.state.panes.file.is_none());
+        assert_eq!(rt.state.panes.saved, rt.state.panes.widths);
+        assert!(rt.state.sent().iter().all(|m| m["type"] != "widths.save"));
     }
 
     #[test]

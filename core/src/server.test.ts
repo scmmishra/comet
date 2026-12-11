@@ -18,8 +18,8 @@ afterEach(() => {
 
 const HELLO = JSON.stringify({ type: "hello", protocol: PROTOCOL_VERSION, minProtocol: MIN_PROTOCOL_VERSION, appVersion: "test" })
 
-async function connect() {
-  core = startCore({ token: "secret" })
+async function connect(join = false) {
+  if (!join || !core) core = startCore({ token: "secret" })
   const ws = new WebSocket(`ws://127.0.0.1:${core.port}/?token=secret`)
   ws.binaryType = "arraybuffer"
   const messages: CoreMessage[] = []
@@ -484,4 +484,46 @@ test("streams terminal input, output, and taken over binary WebSocket frames", a
   })
   client.sendBinary(encodePtyTaken("term-bin", output.length))
   client.close()
+})
+
+test("sends the agents to a client right after the welcome", async () => {
+  const client = await connect()
+  await client.next("agents")
+  client.close()
+})
+
+async function twoClients() {
+  const a = await connect(), b = await connect(true)
+  await Promise.all([a.next("tabs"), b.next("tabs"), a.next("recent"), b.next("recent")])
+  return { a, b }
+}
+
+test("mirrors a save from one client to the others, and does not echo it back", async () => {
+  const { a, b } = await twoClients()
+  const project = tempFolder("mirror")
+  const two = [tab(project), { ...tab(project), id: "t2" }]
+  a.send({ type: "tabs.save", tabs: two, active: "t2" })
+  expect(await b.next("tabs")).toEqual({ type: "tabs", tabs: two, active: "t2" })
+  a.send({ type: "tabs.save", tabs: two, active: "t1" })
+  expect(await b.next("tabs")).toEqual({ type: "tabs", tabs: two, active: "t1" })
+  a.send({ type: "tabs.save", tabs: two, active: "t1" })
+  a.send({ type: "tabs.save", tabs: [tab(project)], active: "t1" })
+  expect(await b.next("tabs")).toEqual({ type: "tabs", tabs: [tab(project)], active: "t1" })
+  expect(b.messages.filter((m) => m.type === "tabs")).toEqual([])
+  expect(a.messages.filter((m) => m.type === "tabs")).toEqual([])
+  a.close(); b.close()
+})
+
+test("reverts only the client whose save it refuses, when nothing else changed", async () => {
+  const { a, b } = await twoClients()
+  const project = tempFolder("refused")
+  a.send({ type: "tabs.save", tabs: [tab(project)], active: "t1" })
+  await b.next("tabs")
+  a.send({ type: "tabs.save", tabs: [tab(project), { ...tab("/no/such/folder"), id: "gone" }], active: "gone" })
+  expect(await a.next("tabs")).toEqual({ type: "tabs", tabs: [tab(project)], active: "t1" })
+  await a.next("error")
+  a.send({ type: "tabs.save", tabs: [], active: undefined })
+  expect(await b.next("tabs")).toEqual({ type: "tabs", tabs: [] })
+  expect(b.messages.filter((m) => m.type === "tabs" || m.type === "error")).toEqual([])
+  a.close(); b.close()
 })

@@ -979,6 +979,7 @@ pub enum CoreMessage {
     Tabs { tabs: Vec<TabInfo>, active: Option<String> },
     #[serde(rename = "recent")]
     Recent { projects: Vec<String> },
+    // Pane widths live on the device in `panes.json`. The core's copy only seeds a device that has none yet.
     #[serde(rename = "widths")]
     Widths { widths: PaneWidths },
     #[serde(rename = "agents")]
@@ -1452,6 +1453,8 @@ pub enum ClientMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         active: Option<String>,
     },
+    // Kept for protocol v1 wire compatibility; pane widths now live locally on each device.
+    #[allow(dead_code)]
     #[serde(rename = "widths.save")]
     WidthsSave { widths: PaneWidths },
 }

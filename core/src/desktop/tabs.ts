@@ -9,6 +9,7 @@ import type { Transcripts } from "./transcripts"
 import type { Turns } from "./turns"
 
 const CLOSED_TABS = 10
+const sameTabs = (a: readonly TabInfo[], b: readonly TabInfo[]) => a.length === b.length && a.every((t, i) => JSON.stringify(t) === JSON.stringify(b[i]))
 const sameRunSettings = (a: RunSettings, b: RunSettings) => a.model === b.model && a.effort === b.effort && !!a.fast === !!b.fast && a.permissionMode === b.permissionMode
 
 export interface TabHooks { readonly tabClosed: (tabId: string) => void; readonly projectClosed?: (project: string) => void; readonly worktreeGoing: (root: string) => void; readonly stale?: (project: string, part: ProjectPart) => void }
@@ -110,8 +111,19 @@ export class Tabs {
       for (const fact of this.store.threadFacts(tab.id)) reply(fact)
       this.clients.get(reply)?.hydrated.add(tab.id); void this.transcripts.show(tab.id, reply)
     }
+    if (active !== saved.active || !sameTabs(tabs, saved.tabs)) this.mirror(reply, [...tabs.filter((t) => !before.has(t.id)), ...back.map(({ tab }) => tab)])
     if (active) { this.sessions.flush(active); for (const [c, s] of this.clients) if (s.pending.has(active)) void this.hydrateOne(c, s, active) }
     if (refused.length) { this.send(reply); throw notAFolder(refused[0]!.project) }
+  }
+
+  // Every client shows the same tabs, so a save from one reaches the others. A tab new to a client waits to load until it is in front.
+  private mirror(from: Send, opened: readonly TabInfo[]) {
+    for (const [other, state] of this.clients) {
+      if (other === from) continue
+      for (const tab of opened) if (!state.hydrated.has(tab.id)) state.pending.add(tab.id)
+      this.send(other)
+      for (const tab of opened) for (const fact of this.store.threadFacts(tab.id)) other(fact)
+    }
   }
 
   private async requireRemovable(tabId: string) {

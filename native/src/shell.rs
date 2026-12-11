@@ -302,7 +302,7 @@ impl Comet {
             CoreMessage::Agents { agents } => self.account.agents = agents,
             CoreMessage::AgentPatch { patch } => self.account.patch_agent(patch),
             CoreMessage::Recent { projects } => self.workspace.list.recent = projects,
-            CoreMessage::Widths { widths } => self.panes.restore(widths),
+            CoreMessage::Widths { widths } => changed = self.panes.seed_legacy(widths),
             CoreMessage::Tabs { tabs, active } => result = self.restore_tabs(tabs, active),
             CoreMessage::TabReopened { tab, index } => self.edit(|w| w.reopened(tab, index)),
             CoreMessage::TabTitle { tab_id, title } => self.workspace.take_from_core(|w| w.name_tab(&tab_id, &title)),
@@ -549,6 +549,7 @@ pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     crate::keyboard::poll(s, tx);
     crate::window_frame::poll(s, tx);
     crate::appearance::poll(s, tx);
+    crate::panes::poll(s, tx);
     let composed = composer::poll(s, tx) | s.copied.state.poll(clock) | toasts_poll(s, tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | s.images.landed() | tab_numbers_poll(s, clock, tx);
     if s.status == CoreState::Ready {
         let next = s.refresh_usage();
@@ -568,6 +569,7 @@ pub fn quitting(s: &mut Comet, _: &mut Tx) {
     composer::quitting(s);
     crate::window_frame::quitting(s);
     crate::appearance::quitting(s);
+    crate::panes::quitting(s);
 }
 
 fn toasts_poll(s: &mut Comet, tx: &mut Tx) -> bool {
@@ -1043,24 +1045,6 @@ mod tests {
         rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::ThreadSession { tab_id: "b".into(), session_id: Some("s1".into()), agent: Some("claude".into()) }), tx));
         rt.frame(1.0);
         assert!(rt.find("thread-s1").is_none());
-    }
-
-    #[test]
-    fn a_drag_of_a_pane_s_edge_saves_the_widths_when_it_ends() {
-        let mut open = tab("a", "First");
-        open.panel_open = Some(true);
-        let mut rt = runtime(vec![open], "a");
-        rt.frame(1.0);
-        rt.frame(1.0);
-        let _ = rt.state.sent();
-        let (x, y) = rt.find("session-handle").expect("the session's edge");
-        rt.pointer_down(x, y);
-        rt.pointer_move(x - 30.0, y);
-        rt.frame(1.0 / 60.0);
-        assert!(rt.state.sent().iter().all(|m| m["type"] != "widths.save"), "nothing saves while it drags");
-        rt.pointer_up(x - 30.0, y);
-        rt.frame(1.0 / 60.0);
-        assert!(rt.state.sent().iter().any(|m| m["type"] == "widths.save"));
     }
 
     #[test]
