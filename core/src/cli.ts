@@ -42,7 +42,7 @@ const USAGE_CORE = `Usage: comet core <command>
   install-service                    Have launchd start the core at login and restart it after a crash.
   uninstall-service [--force]        Remove that. It stops a core launchd runs, and with running turns it needs --force.`
 
-const CORE_OPTIONS: Record<string, readonly string[]> = { status: ["--json"], stop: ["--when-idle"], restart: ["--when-idle", "--force"], "uninstall-service": ["--force"] }
+const CORE_OPTIONS: Record<string, readonly string[]> = { status: ["--json"], stop: ["--when-idle", "--restart"], restart: ["--when-idle", "--force"], "uninstall-service": ["--force"] }
 // Exit code for a refusal that protects running turns, so a script can tell it from a failure.
 const EXIT_REFUSED = 2
 const NOT_RUNNING = "Comet core is not running."
@@ -184,7 +184,7 @@ async function startedStatus(socket: string) {
 
 async function core([command, ...args]: string[]): Promise<string> {
   parseArgs(args, CORE_OPTIONS[command ?? ""] ?? [], command ?? "", USAGE_CORE)
-  const socket = defaultSocketPath(), whenIdle = args.includes("--when-idle"), force = args.includes("--force")
+  const socket = defaultSocketPath(), whenIdle = args.includes("--when-idle"), force = args.includes("--force"), forRestart = args.includes("--restart")
   switch (command) {
     case "status": {
       const found = await queryCoreStatus(socket)
@@ -198,7 +198,7 @@ async function core([command, ...args]: string[]): Promise<string> {
     }
     case "start": return startedStatus(socket)
     case "stop": {
-      const stopped = await stopCoreOverSocket(socket, { whenIdle })
+      const stopped = await stopCoreOverSocket(socket, { whenIdle, restart: forRestart })
       if (!stopped) return NOT_RUNNING
       if (!stopped.stopped && whenIdle) return `Comet core stops once its ${plural(stopped.activeTurns, "active turn")} finish.`
       if (!stopped.stopped) throw new Error(`Comet core did not stop in time. Its log is ${coreLogPath(socket)}.`)
@@ -210,7 +210,7 @@ async function core([command, ...args]: string[]): Promise<string> {
         const busy = found.status.activeTurns
         if (busy > 0 && !whenIdle && !force) throw new Exit(`Comet core has ${plural(busy, "active turn")}. Pass --when-idle to wait for them, or --force to cut them off.`, EXIT_REFUSED)
         // Without --force, stop when idle so a turn that starts after the status check is never cut off.
-        const stopped = await stopCoreOverSocket(socket, { whenIdle: !force })
+        const stopped = await stopCoreOverSocket(socket, { whenIdle: !force, restart: true })
         if (stopped && !stopped.stopped) {
           if (!whenIdle && !force) throw new Exit(`Comet core has ${plural(stopped.activeTurns, "active turn")} and is draining cleanly once they finish.`, EXIT_REFUSED)
           if (whenIdle) console.log(`Waiting for ${plural(stopped.activeTurns, "active turn")} to finish…`)

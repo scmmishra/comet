@@ -132,11 +132,11 @@ export async function queryCoreStatus(socketPath = defaultSocketPath(), timeoutM
   }
 }
 
-export async function stopCoreOverSocket(socketPath = defaultSocketPath(), options: { whenIdle?: boolean; waitMs?: number } = {}): Promise<{ stopped: boolean; draining: boolean; activeTurns: number } | undefined> {
+export async function stopCoreOverSocket(socketPath = defaultSocketPath(), options: { whenIdle?: boolean; restart?: boolean; waitMs?: number } = {}): Promise<{ stopped: boolean; draining: boolean; activeTurns: number } | undefined> {
   const waitMs = options.waitMs ?? 5_000
   const link = await connect(socketPath, waitMs)
   if (!link) return undefined
-  link.send({ type: "core.stop", ...(options.whenIdle ? { whenIdle: true } : {}) })
+  link.send({ type: "core.stop", ...(options.whenIdle ? { whenIdle: true } : {}), ...(options.restart ? { restart: true } : {}) })
   const status = (await link.next((m) => m.type === "core.status" && m.draining, waitMs)) as CoreStatus | undefined
   const activeTurns = status?.activeTurns ?? 0
   if (options.whenIdle && activeTurns > 0) {

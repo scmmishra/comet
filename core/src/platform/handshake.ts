@@ -5,6 +5,8 @@ import { instanceName } from "./data-files"
 export const HANDSHAKE_TIMEOUT_MS = 5_000
 export const CLOSE_INCOMPATIBLE = 4000
 export const CLOSE_NO_HELLO = 4001
+export const CLOSE_CORE_STOPPED = 4002
+export const CORE_STOPPED = "Core stopped"
 export const NO_HELLO = "Expected hello handshake"
 // A close reason holds at most 123 bytes, so the full reason travels in the welcome.
 export const INCOMPATIBLE = "Incompatible protocol version"

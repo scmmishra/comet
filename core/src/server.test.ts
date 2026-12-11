@@ -49,6 +49,7 @@ async function connect(join = false) {
       take()
     })
   return {
+    ws,
     next,
     messages,
     binary,
@@ -483,11 +484,25 @@ test("stops at once on core.stop, after telling its clients it drains", async ()
   let shutdowns = 0
   core = begin({ onShutdown: () => { shutdowns++; core?.stop() } })
   const client = await connect(true)
+  const closed = new Promise<number>((resolve) => client.ws.addEventListener("close", (e) => resolve(e.code), { once: true }))
   await client.next("core.status")
   client.send({ type: "core.stop" })
   expect((await client.next("core.status")).draining).toBe(true)
-  await until(client.closed)
-  expect(shutdowns).toBe(1)
+  expect(await closed).toBe(4002)
+  await until(() => shutdowns === 1)
+  core = undefined
+})
+
+test("core.stop with restart closes clients without the intentional-stop code so they reconnect", async () => {
+  let shutdowns = 0
+  core = begin({ onShutdown: () => { shutdowns++; core?.stop() } })
+  const client = await connect(true)
+  const closed = new Promise<number>((resolve) => client.ws.addEventListener("close", (e) => resolve(e.code), { once: true }))
+  await client.next("core.status")
+  client.send({ type: "core.stop", restart: true })
+  expect((await client.next("core.status")).draining).toBe(true)
+  expect(await closed).not.toBe(4002)
+  await until(() => shutdowns === 1)
   core = undefined
 })
 

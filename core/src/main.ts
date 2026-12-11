@@ -22,6 +22,8 @@ try {
   console.error(error.message)
   process.exit(0)
 }
+// Wait for the login shell's PATH before opening the socket, so the first client does not see agents as missing.
+await environment.ready
 
 let core: CoreServer | undefined
 let shuttingDown = false
@@ -37,7 +39,6 @@ core = startCore({ unix: socket, onShutdown: () => shutdown(0) })
 writeCoreMeta(socket, { pid: process.pid, socket, version, startedAt })
 process.on("SIGTERM", () => shutdown(0))
 process.on("SIGINT", () => shutdown(0))
-await environment.ready
 console.log(JSON.stringify({ socket, pid: process.pid } satisfies CoreReady))
 
 setTimeout(() => {

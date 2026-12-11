@@ -97,14 +97,23 @@ export class LiveState {
     return merged
   }
 
-  catchUpEvents(pendingHandoffs: readonly ThreadItem[]): ThreadEvent[] {
+  catchUpEvents(pendingHandoffs: readonly ThreadItem[], includeRequests = false): ThreadEvent[] {
     const events: ThreadEvent[] = []
     if (this.busy) events.push({ kind: "status", busy: true })
     for (const subagent of this.subagents.values()) events.push({ kind: "subagent", subagent })
     if (this.background.length) events.push({ kind: "background", tasks: this.background })
     if (this.stopping) events.push({ kind: "stopping", ...this.stopping })
     if (this.retry) events.push({ kind: "retry", ...this.retry })
-    const shown = new Set(this.items.map((i) => i.id))
+    const emitted = new Set<string>()
+    if (includeRequests) {
+      for (const item of this.items) {
+        if ((item.type === "permission" || item.type === "question") && !item.answered) {
+          emitted.add(item.id)
+          events.push({ kind: "item", item })
+        }
+      }
+    }
+    const shown = includeRequests ? emitted : new Set(this.items.map((i) => i.id))
     for (const item of pendingHandoffs) if (!shown.has(item.id)) events.push({ kind: "item", item })
     return events
   }

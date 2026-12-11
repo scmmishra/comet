@@ -750,8 +750,8 @@ export type ClientMessage =
   /** Reads and deletes the prompt that `comet "<prompt>"` left in `~/.comet/launch/<id>.txt`. */
   | { readonly type: "launch.consume"; readonly id: string; readonly dir: string; readonly reqId?: string }
   | { readonly type: "core.status" }
-  /** With `whenIdle`, the core waits for running turns to end before it stops. */
-  | { readonly type: "core.stop"; readonly whenIdle?: boolean }
+  /** With `whenIdle`, the core waits for running turns to end before it stops. With `restart`, clients reconnect instead of staying stopped. */
+  | { readonly type: "core.stop"; readonly whenIdle?: boolean; readonly restart?: boolean }
   | { readonly type: "session.send"; readonly tabId: string; readonly text: string; readonly images?: readonly ImageAttachment[]; readonly followUp?: FollowUp; readonly newWorktree?: boolean }
   | { readonly type: "queue.send"; readonly tabId: string; readonly id: string }
   | { readonly type: "queue.remove"; readonly tabId: string; readonly id: string }

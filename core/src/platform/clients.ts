@@ -20,6 +20,12 @@ export class Clients {
 
   add(socket: Socket) { this.sockets.add(socket) }
   remove(socket: Socket) { this.sockets.delete(socket) }
+  closeAll(code: number, reason: string) {
+    for (const socket of [...this.sockets]) {
+      try { socket.close(code, reason) } catch {}
+    }
+    this.sockets.clear()
+  }
   get size(): number { return this.sockets.size }
 
   readonly broadcast: Send = (message) => {

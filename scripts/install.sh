@@ -47,13 +47,13 @@ apply_core_step() {
   case "$CORE_STEP" in
     start) "$cli" core start ;;
     # A turn may have started since the check. restart refuses then, and the core drains instead.
-    restart) "$cli" core restart || "$cli" core stop --when-idle ;;
+    restart) "$cli" core restart || "$cli" core stop --when-idle --restart ;;
     force) "$cli" core restart --force ;;
     keep) echo "Leaving current core running until you restart it." ;;
     drain)
       echo "Comet core has $ACTIVE active turn(s); draining cleanly once turns finish."
       # The core exits once its turns end. The app starts the new core when it reconnects.
-      "$cli" core stop --when-idle
+      "$cli" core stop --when-idle --restart
       ;;
   esac
 }

@@ -151,8 +151,15 @@ pub fn handshake<S: SocketStream>(socket: &mut WebSocket<S>, app_version: &str, 
 }
 
 const MAX_BATCH: usize = 64;
+const CLOSE_CORE_STOPPED: u16 = 4002;
 
-pub fn run<S: SocketStream>(mut socket: WebSocket<S>, inbox: &Inbox, on_batch: &dyn Fn(Vec<CoreMessage>)) -> String {
+#[derive(Debug, PartialEq)]
+pub enum LinkEnd {
+    Stopped,
+    Disconnected(String),
+}
+
+pub fn run<S: SocketStream>(mut socket: WebSocket<S>, inbox: &Inbox, on_batch: &dyn Fn(Vec<CoreMessage>)) -> LinkEnd {
     let mut unsent = false;
     loop {
         for data in inbox.take() {
@@ -164,14 +171,14 @@ pub fn run<S: SocketStream>(mut socket: WebSocket<S>, inbox: &Inbox, on_batch: &
             match socket.write(frame) {
                 Ok(()) => {}
                 Err(e) if blocked(&e) => {}
-                Err(e) => return stopped(last_words(&mut socket, e)),
+                Err(e) => return end_from_error(&mut socket, e),
             }
         }
         if unsent {
             match socket.flush() {
                 Ok(()) => unsent = false,
                 Err(e) if blocked(&e) => {}
-                Err(e) => return stopped(last_words(&mut socket, e)),
+                Err(e) => return end_from_error(&mut socket, e),
             }
         }
         let mut batch = Vec::new();
@@ -194,7 +201,7 @@ pub fn run<S: SocketStream>(mut socket: WebSocket<S>, inbox: &Inbox, on_batch: &
                     if !batch.is_empty() {
                         on_batch(batch);
                     }
-                    return stopped(frame.map(|f| f.reason.to_string()));
+                    return end_from_close(frame);
                 }
                 Ok(_) => {}
                 Err(e) if blocked(&e) => {
@@ -205,7 +212,7 @@ pub fn run<S: SocketStream>(mut socket: WebSocket<S>, inbox: &Inbox, on_batch: &
                     if !batch.is_empty() {
                         on_batch(batch);
                     }
-                    return stopped(cause(e));
+                    return LinkEnd::Disconnected(stopped(cause(e)));
                 }
             }
         }
@@ -214,6 +221,26 @@ pub fn run<S: SocketStream>(mut socket: WebSocket<S>, inbox: &Inbox, on_batch: &
         }
         if should_wait {
             wait(socket.get_ref(), &inbox.woken, unsent);
+        }
+    }
+}
+
+fn end_from_close(frame: Option<tungstenite::protocol::CloseFrame>) -> LinkEnd {
+    if let Some(frame) = frame {
+        if u16::from(frame.code) == CLOSE_CORE_STOPPED {
+            return LinkEnd::Stopped;
+        }
+        return LinkEnd::Disconnected(stopped(Some(frame.reason.to_string())));
+    }
+    LinkEnd::Disconnected(stopped(None))
+}
+
+fn end_from_error<S: SocketStream>(socket: &mut WebSocket<S>, error: Error) -> LinkEnd {
+    loop {
+        match socket.read() {
+            Ok(Message::Close(frame)) => return end_from_close(frame),
+            Ok(_) => {}
+            Err(_) => return LinkEnd::Disconnected(stopped(cause(error))),
         }
     }
 }
@@ -230,16 +257,6 @@ fn cause(error: Error) -> Option<String> {
         Error::ConnectionClosed | Error::AlreadyClosed | Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => None,
         Error::Io(e) if matches!(e.kind(), ErrorKind::ConnectionReset | ErrorKind::BrokenPipe) => None,
         error => Some(error.to_string()),
-    }
-}
-
-fn last_words<S: SocketStream>(socket: &mut WebSocket<S>, error: Error) -> Option<String> {
-    loop {
-        match socket.read() {
-            Ok(Message::Close(frame)) => return frame.map(|f| f.reason.to_string()),
-            Ok(_) => {}
-            Err(_) => return cause(error),
-        }
     }
 }
 
@@ -295,11 +312,14 @@ mod tests {
         let (on_end, ended) = mpsc::channel();
         thread::spawn(move || {
             let socket = connect_tcp(port).unwrap();
-            let _ = on_end.send(run(socket, &inbox, &|batch| {
+            let _ = on_end.send(match run(socket, &inbox, &|batch| {
                 for m in batch {
                     let _ = on_message.send(m);
                 }
-            }));
+            }) {
+                LinkEnd::Stopped => "The core stopped.".into(),
+                LinkEnd::Disconnected(reason) => reason,
+            });
         });
         let core = tungstenite::accept(listener.accept().unwrap().0).unwrap();
         core.get_ref().set_read_timeout(Some(LATE)).unwrap();
@@ -435,7 +455,7 @@ mod tests {
         thread::sleep(Duration::from_millis(50));
         socket.get_ref().shutdown(std::net::Shutdown::Write).unwrap();
         let error = socket.send(Message::text("x")).unwrap_err();
-        assert_eq!(stopped(last_words(&mut socket, error)), "The core stopped. gone");
+        assert_eq!(end_from_error(&mut socket, error), LinkEnd::Disconnected("The core stopped. gone".into()));
     }
 
     #[test]
@@ -584,7 +604,19 @@ mod tests {
         assert!(matches!(messages.recv_timeout(LATE).unwrap(), CoreMessage::Error { message, .. } if message == "hello"));
         outbox.send("ping".into());
         served.join().unwrap();
-        assert_eq!(ran.join().unwrap(), "The core stopped.");
+        assert_eq!(ran.join().unwrap(), LinkEnd::Disconnected("The core stopped.".into()));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn close_code_4002_reports_an_intentional_stop() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (_outbox, inbox) = queue();
+        let ran = thread::spawn(move || run(connect_tcp(port).unwrap(), &inbox, &|_| {}));
+        let mut core = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+        core.close(Some(tungstenite::protocol::CloseFrame { code: tungstenite::protocol::frame::coding::CloseCode::Library(CLOSE_CORE_STOPPED), reason: "Core stopped".into() })).unwrap();
+        let _ = core.flush();
+        assert_eq!(ran.join().unwrap(), LinkEnd::Stopped);
     }
 }

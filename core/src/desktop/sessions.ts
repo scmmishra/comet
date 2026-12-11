@@ -72,10 +72,10 @@ export class Sessions {
   hasLive(tabId: string) { return !!this.sessions.get(tabId)?.liveState.active }
   mergeLiveItems(tabId: string, persisted: readonly ThreadItem[]): ThreadItem[] { const l = this.sessions.get(tabId); return l ? l.liveState.mergeItems(persisted) : [...persisted] }
   // A client that connects mid-turn gets the turn's state that no item carries.
-  catchUp(tabId: string, send: Send) {
+  catchUp(tabId: string, send: Send, includeRequests = false) {
     const l = this.sessions.get(tabId)
     if (!l) return
-    for (const event of l.liveState.catchUpEvents(l.handoffs.pending())) send({ type: "session.event", tabId, event })
+    for (const event of l.liveState.catchUpEvents(l.handoffs.pending(), includeRequests)) send({ type: "session.event", tabId, event })
   }
   working(tabId: string) { return !!this.sessions.get(tabId)?.session.busy || this.starting.has(tabId) }
   requireIdle(tabId: string, action: string) { if (this.working(tabId)) throw new Error(`Stop ${this.agent(tabId).name} before you ${action}.`) }

@@ -43,8 +43,8 @@ export class Tabs {
     reply({ type: "widths", widths }); this.send(reply)
     for (const tab of tabs) {
       for (const fact of this.store.threadFacts(tab.id)) reply(fact)
-      // Background tabs load their transcript lazily, so send their live turn state now.
-      if (tab.id !== front?.id) this.sessions.catchUp(tab.id, reply)
+      // Background tabs load their transcript lazily, so send their live turn state and pending approvals now.
+      if (tab.id !== front?.id) this.sessions.catchUp(tab.id, reply, true)
     }
     const state: ClientHydration = { hydrated: new Set(), pending: new Set((front ? tabs.filter((o) => o.id !== front.id) : tabs).map((t) => t.id)), inFlight: new Map() }
     this.clients.set(reply, state)
@@ -132,7 +132,7 @@ export class Tabs {
       this.send(other)
       for (const tab of opened) {
         for (const fact of this.store.threadFacts(tab.id)) other(fact)
-        this.sessions.catchUp(tab.id, other)
+        this.sessions.catchUp(tab.id, other, true)
       }
     }
   }

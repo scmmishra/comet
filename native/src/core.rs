@@ -69,6 +69,7 @@ pub enum Event {
 enum RunOutcome {
     Incompatible(String),
     Failed(String),
+    Stopped,
     Disconnected(String),
 }
 
@@ -209,6 +210,17 @@ impl Core {
             let reason = match connect_and_run(setup, home.as_deref(), &socket, external, queued, &mut attempt, on_event) {
                 RunOutcome::Incompatible(reason) => return on_event(Event::Incompatible(reason)),
                 RunOutcome::Failed(reason) => return on_event(Event::Failed(reason)),
+                RunOutcome::Stopped => {
+                    let mut state = self.control.0.lock().unwrap();
+                    if state.stopped {
+                        return;
+                    }
+                    state.paused = true;
+                    state.stop_when_idle = false;
+                    drop(state);
+                    drain_unsent(queued, on_event);
+                    continue;
+                }
                 RunOutcome::Disconnected(reason) => reason,
             };
             let seen_seq = {
@@ -245,7 +257,7 @@ impl Core {
             }
         }
         self.control.1.notify_all();
-        self.send(&ClientMessage::CoreStop { when_idle });
+        self.send(&ClientMessage::CoreStop { when_idle, restart: false });
     }
 
     pub fn start_again(&self) {
@@ -270,7 +282,7 @@ impl Core {
 
     #[cfg(test)]
     pub fn stop_and_shutdown(&self) {
-        self.send(&ClientMessage::CoreStop { when_idle: false });
+        self.send(&ClientMessage::CoreStop { when_idle: false, restart: false });
         self.stop();
         let Some(socket) = &self.socket else { return };
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -386,13 +398,16 @@ fn connect_and_run(setup: &Setup, home_override: Option<&Path>, socket: &Path, e
         Err(HandshakeError::Incompatible(reason)) => return RunOutcome::Incompatible(reason),
         Err(HandshakeError::Transport(reason)) => return RunOutcome::Disconnected(format!("Could not connect to the core: {reason}")),
     }
-    RunOutcome::Disconnected(link::run(socket, queued, &|mut batch| {
+    match link::run(socket, queued, &|mut batch| {
         if batch.len() == 1 {
             on_event(Event::Message(batch.pop().unwrap()));
         } else {
             on_event(Event::Batch(batch));
         }
-    }))
+    }) {
+        link::LinkEnd::Stopped => RunOutcome::Stopped,
+        link::LinkEnd::Disconnected(reason) => RunOutcome::Disconnected(reason),
+    }
 }
 
 fn command(setup: &Setup, home_override: Option<&Path>, socket: &Path) -> Command {
@@ -933,5 +948,33 @@ mod tests {
         assert_eq!(Path::new(&home), isolated_home);
         assert!(alive, "the external core outlives its client");
         assert!(listening, "the external core still listens on its socket");
+    }
+
+    #[test]
+    fn an_intentional_stop_from_another_client_pauses_instead_of_respawning() {
+        use std::os::unix::net::UnixListener;
+        use tungstenite::protocol::CloseFrame;
+        use tungstenite::protocol::frame::coding::CloseCode;
+
+        let socket = short_socket("cli-stop");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let core = Core { socket: Some(socket.clone()), ..Core::default() };
+        let (send, receive) = mpsc::channel();
+        core.start(move |event| {
+            let _ = send.send(event);
+        });
+
+        let mut ws = fake_core(&listener);
+        assert!(matches!(receive.recv_timeout(START_TIMEOUT), Ok(Event::Ready(_))));
+        ws.close(Some(CloseFrame { code: CloseCode::Library(4002), reason: "Core stopped".into() })).unwrap();
+        let _ = ws.flush();
+        assert!(matches!(receive.recv_timeout(START_TIMEOUT), Ok(Event::Stopped)));
+        // Must stay paused and never emit Reconnecting or respawn another core.
+        listener.set_nonblocking(true).unwrap();
+        assert!(receive.recv_timeout(reconnect_delay(1) * 2).is_err());
+        assert!(listener.accept().is_err(), "the app does not reconnect or respawn after an intentional stop");
+
+        core.stop();
+        let _ = std::fs::remove_file(&socket);
     }
 }

@@ -31,7 +31,7 @@ import { skillManager } from "./engine/skills/manage"
 import { errorMessage } from "./platform/errors"
 import { dispatch, type Handlers, type Send } from "./platform/handlers"
 import { applySocketMode, cleanupSocketFiles } from "./platform/socket"
-import { answerHello, CLOSE_NO_HELLO, HANDSHAKE_TIMEOUT_MS, NO_HELLO, type CoreVersions } from "./platform/handshake"
+import { answerHello, CLOSE_CORE_STOPPED, CLOSE_NO_HELLO, CORE_STOPPED, HANDSHAKE_TIMEOUT_MS, NO_HELLO, type CoreVersions } from "./platform/handshake"
 import { startPlugins } from "./plugins"
 import { pluginManager } from "./plugins/manage"
 import { runForPlugin } from "./plugins/runs"
@@ -74,15 +74,19 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   let ui: ReturnType<typeof startPlugins> | undefined
   const binaryReplies = new WeakMap<Send, (frame: Uint8Array) => void>()
   const startedAt = Date.now()
-  let draining = false, stopped = false, shutdownRequested = false, drainWaiting = false
+  let draining = false, stopped = false, shutdownRequested = false, drainWaiting = false, intentionalStop = false
   const activeWorkCount = () => desktop.sessions.activeTurnCount() + (ui?.plugins.activeRunCount() ?? 0)
   const statusMessage = (): CoreMessage => ({ type: "core.status", pid: process.pid, version: coreVersion, startedAt, activeTurns: activeWorkCount(), clients: clients.size, draining })
   const publishStatus = () => broadcast(statusMessage())
   const requestShutdown = () => {
     if (shutdownRequested) return
     shutdownRequested = true
-    if (onShutdown) onShutdown()
-    else core.stop()
+    const finish = () => { if (onShutdown) onShutdown(); else core.stop() }
+    // Flush the 4002 close frame before tearing down the socket, so every client stays stopped instead of respawning.
+    if (intentionalStop && clients.size > 0) {
+      clients.closeAll(CLOSE_CORE_STOPPED, CORE_STOPPED)
+      setTimeout(finish, STOP_DELAY_MS)
+    } else finish()
   }
   // A turn's Git capture runs after the turn ends. Draining waits for it, then checks that no work started meanwhile.
   const maybeFinishDrain = () => {
@@ -199,6 +203,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     "core.status": (_, reply) => reply(statusMessage()),
     "core.stop": (m) => {
       draining = true
+      intentionalStop = !m.restart
       publishStatus()
       if (!m.whenIdle) setTimeout(requestShutdown, STOP_DELAY_MS)
       else if (activeWorkCount() === 0) setTimeout(maybeFinishDrain, STOP_DELAY_MS)
@@ -322,6 +327,8 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
       stopped = true
       for (const timer of awaitingHello.values()) clearTimeout(timer)
       awaitingHello.clear()
+      // Tell connected clients whether this stop was intentional (4002) before tearing down the server.
+      if (intentionalStop) clients.closeAll(CLOSE_CORE_STOPPED, CORE_STOPPED)
       desktop.stop(); mcpServers.close(); engine.close(); stopWatching(); stopWatchingSettings(); plugins.stop(); terminals.closeAll()
       server.stop(true); mcpServer.stop(true)
       cleanupSocketFiles(unix)

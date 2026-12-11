@@ -1293,6 +1293,8 @@ pub enum ClientMessage {
     CoreStop {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         when_idle: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        restart: bool,
     },
     #[serde(rename = "usage.get")]
     UsageGet,
@@ -1796,8 +1798,9 @@ mod tests {
             ClientMessage::FileCheck { project: Some("/Users/me/code/web".into()), path: "src/login.ts".into(), req_id: Some("req-12".into()) },
             ClientMessage::FileCheck { project: None, path: "/Users/me/gone.txt".into(), req_id: Some("req-13".into()) },
             ClientMessage::CoreStatus,
-            ClientMessage::CoreStop { when_idle: false },
-            ClientMessage::CoreStop { when_idle: true },
+            ClientMessage::CoreStop { when_idle: false, restart: false },
+            ClientMessage::CoreStop { when_idle: true, restart: false },
+            ClientMessage::CoreStop { when_idle: true, restart: true },
             ClientMessage::LaunchConsume { id: "0b5c1d2e-3f40-4a5b-8c6d-7e8f9a0b1c2d".into(), dir: "/Users/me/code/web".into(), req_id: Some("req-14".into()) },
             ClientMessage::ReviewGet { tab_id: "tab-1".into(), scope: "git".into(), rev: None, req_id: Some("req-4".into()) },
             ClientMessage::WorktreeCheck { tab_id: "tab-2".into(), req_id: Some("req-5".into()) },

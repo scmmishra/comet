@@ -200,4 +200,25 @@ describe("LiveState.catchUpEvents", () => {
   test("sends nothing for an idle state", () => {
     expect(new LiveState().catchUpEvents([])).toEqual([])
   })
+
+  test("includeRequests emits only unanswered permission and question items for unhydrated background tabs", () => {
+    const s = new LiveState()
+    const openPerm: ThreadItem = { type: "permission", id: "p1", requestId: "r1", tool: "Bash", kind: "command", detail: "ls", allowSession: false }
+    const answeredPerm: ThreadItem = { type: "permission", id: "p2", requestId: "r2", tool: "Bash", kind: "command", detail: "pwd", allowSession: false, answered: true }
+    const openQuestion: ThreadItem = { type: "question", id: "q1", requestId: "rq1", questions: [{ header: "Pick", question: "Which?", multiSelect: false, options: [{ label: "A", description: "Option A" }] }] }
+    const answeredQuestion: ThreadItem = { type: "question", id: "q2", requestId: "rq2", questions: [{ header: "Pick", question: "Which?", multiSelect: false, options: [{ label: "A", description: "Option A" }] }], answered: true }
+    busy(s)
+    s.take({ kind: "item", item: text("t1", "working") })
+    s.take({ kind: "item", item: openPerm })
+    s.take({ kind: "item", item: answeredPerm })
+    s.take({ kind: "item", item: openQuestion })
+    s.take({ kind: "item", item: answeredQuestion })
+
+    expect(s.catchUpEvents([], false)).toEqual([{ kind: "status", busy: true }])
+    expect(s.catchUpEvents([], true)).toEqual([
+      { kind: "status", busy: true },
+      { kind: "item", item: openPerm },
+      { kind: "item", item: openQuestion },
+    ])
+  })
 })
