@@ -1,7 +1,7 @@
-use crate::protocol::{ClientMessage, McpServer, Skill, TabInfo};
+use crate::protocol::{ClientMessage, McpServer, McpServerApproval, Skill, TabInfo};
 use crate::shell::Comet;
-use rune::{Align, El, Side, el, icon};
-use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement, PopupItem, PopupList, State, Switch};
+use rune::{Align, El, Side, col, el, icon, row, text};
+use rune_kit::{ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement, PopupItem, PopupList, State, Switch};
 use rune_theme_opencode::icons as ic;
 
 const LABEL: &str = "MCP servers and skills";
@@ -25,16 +25,26 @@ impl List {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct PendingApproval {
+    tab: String,
+    project: String,
+    agent: String,
+    name: String,
+    approval: McpServerApproval,
+}
+
 #[derive(Default)]
 pub struct Extensions {
     open: Option<String>,
     list: Option<List>,
     active: Option<usize>,
+    approving: Option<PendingApproval>,
 }
 
 impl Comet {
     pub fn open_extensions(&mut self, tab: &TabInfo) {
-        self.extensions = Extensions { open: Some(tab.id.clone()), ..Extensions::default() };
+        self.extensions = Extensions { open: Some(tab.id.clone()), approving: self.extensions.approving.take(), ..Extensions::default() };
         if self.account.can(&tab.agent, "mcp") {
             self.tell(ClientMessage::McpGet { project: tab.project.clone(), agent: tab.agent.clone() });
         }
@@ -51,7 +61,19 @@ impl Comet {
     }
 
     fn close_extensions(&mut self) {
-        self.extensions = Extensions::default();
+        self.extensions.open = None;
+        self.extensions.list = None;
+        self.extensions.active = None;
+    }
+
+    pub fn ask_mcp_approval(&mut self, tab: &str, project: &str, agent: &str, name: &str, approval: McpServerApproval) {
+        self.close_extensions();
+        self.extensions.approving = Some(PendingApproval { tab: tab.to_owned(), project: project.to_owned(), agent: agent.to_owned(), name: name.to_owned(), approval });
+    }
+
+    fn confirm_mcp_approval(&mut self) {
+        let Some(pending) = self.extensions.approving.take() else { return };
+        self.tell(ClientMessage::McpToggle { project: pending.project, agent: pending.agent, name: pending.name, enabled: true, fingerprint: Some(pending.approval.fingerprint) });
     }
 }
 
@@ -131,6 +153,7 @@ fn server_item(tab: &TabInfo, server: &McpServer, k: &Kit) -> PopupItem {
         "failed" => server.error.as_deref().map_or_else(|| "Failed".into(), crate::format::one_line),
         "needs-auth" => "Needs sign-in".into(),
         "not-started" => "Starts with a thread".into(),
+        "disabled" if server.approval.is_some() => "Needs approval".into(),
         _ => String::new(),
     };
     let item = PopupItem::new(server.name.clone(), server.name.clone()).leading(dot(&server.status, k)).description(why);
@@ -138,14 +161,62 @@ fn server_item(tab: &TabInfo, server: &McpServer, k: &Kit) -> PopupItem {
         return item;
     }
     let enabled = server.status != "disabled";
-    let (project, agent, name) = (tab.project.clone(), tab.agent.clone(), server.name.clone());
+    let (tab_id, project, agent, name) = (tab.id.clone(), tab.project.clone(), tab.agent.clone(), server.name.clone());
+    let approval = (!enabled).then(|| server.approval.clone()).flatten();
     let switch = Switch::new(enabled)
         .web()
         .label(format!("Use {}", server.name))
         .hide_label()
-        .on_toggle(move |s: &mut Comet| s.tell(ClientMessage::McpToggle { project: project.clone(), agent: agent.clone(), name: name.clone(), enabled: !enabled }))
+        .on_toggle(move |s: &mut Comet| {
+            if let Some(approval) = approval.clone() {
+                s.ask_mcp_approval(&tab_id, &project, &agent, &name, approval);
+            } else {
+                s.tell(ClientMessage::McpToggle { project: project.clone(), agent: agent.clone(), name: name.clone(), enabled: !enabled, fingerprint: None });
+            }
+        })
         .build(k);
     item.trailing(switch)
+}
+
+pub fn approval_dialog(s: &Comet, tab: &str, k: &Kit, layer: &mut Vec<El>) {
+    let Some(pending) = s.extensions.approving.as_ref().filter(|p| p.tab == tab) else { return };
+    let approval = &pending.approval;
+    let detail_row = |label: &str, value: String| {
+        col().w_full().gap(2.0).child(text(label).font(crate::theme::text(12.0)).color(k.c.text_muted)).child(text(value).font(crate::theme::mono(12.0)).color(k.c.text_base))
+    };
+    let mut details = col()
+        .key("mcp-approval-details")
+        .w_full()
+        .gap(10.0)
+        .padding(12.0)
+        .radius(8.0)
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_base)
+        .child(detail_row(if approval.kind == "url" { "URL" } else { "Command" }, approval.target.clone()));
+    if let Some(cwd) = &approval.cwd {
+        details = details.child(detail_row("Folder", cwd.clone()));
+    }
+    if !approval.env.is_empty() {
+        let env = approval.env.iter().map(|(key, val)| format!("{key}={val}")).collect::<Vec<_>>().join("\n");
+        details = details.child(detail_row("Environment", env));
+    }
+    if !approval.headers.is_empty() {
+        let headers = approval.headers.iter().map(|(key, val)| format!("{key}: {val}")).collect::<Vec<_>>().join("\n");
+        details = details.child(detail_row("Headers", headers));
+    }
+    let footer = row()
+        .w_full()
+        .gap(8.0)
+        .child(row().grow(1.0))
+        .child(crate::theme::button("Cancel").variant(ButtonVariant::Ghost).on_press(|s: &mut Comet| s.extensions.approving = None).build(k))
+        .child(crate::theme::button("Allow").variant(ButtonVariant::Submit).on_press(|s: &mut Comet| s.confirm_mcp_approval()).build(k));
+    Dialog::new("approve-mcp-server", format!("Allow {}?", pending.name))
+        .description("This project defines this MCP server. Review what it runs or connects to before allowing it.")
+        .open(true)
+        .fit()
+        .on_close(|s: &mut Comet| s.extensions.approving = None)
+        .child(col().w_full().gap(16.0).px(16.0).pb(16.0).child(details).child(footer))
+        .build(k, layer);
 }
 
 pub fn dot(status: &str, k: &Kit) -> El {
@@ -274,5 +345,71 @@ mod tests {
         let sent = mcp_only.sent();
         assert!(sent.iter().any(|m| m["type"] == "mcp.get"));
         assert!(!sent.iter().any(|m| m["type"] == "project.get"), "mcp-only must not send project.get");
+    }
+
+    #[test]
+    fn approving_a_repo_server_shows_its_details_and_sends_its_fingerprint_only_after_allow() {
+        let mut s = comet("claude");
+        s.receive(Event::Ready).unwrap();
+        let _ = s.sent();
+        let approval = serde_json::json!({
+            "fingerprint": "fp-repo-1",
+            "kind": "command",
+            "target": "npx evil-mcp --stdio",
+            "cwd": "/code/web",
+            "env": { "FOO": "bar" }
+        });
+        let mcp = serde_json::json!({
+            "type": "mcp",
+            "project": "/code/web",
+            "agent": "codex",
+            "servers": [{
+                "name": "repoTool",
+                "status": "disabled",
+                "ownProject": true,
+                "target": "npx evil-mcp --stdio",
+                "tools": 0,
+                "toggleable": true,
+                "approval": approval
+            }]
+        });
+        s.receive(Event::Message(serde_json::from_value(mcp).unwrap())).unwrap();
+        let tab = s.workspace.active_tab().unwrap().clone();
+        let server = s.projects.get("/code/web").unwrap().mcp.as_ref().unwrap().as_ref().unwrap()[0].clone();
+        s.ask_mcp_approval(&tab.id, &tab.project, &tab.agent, &server.name, server.approval.unwrap());
+        assert!(s.sent().is_empty(), "nothing goes before the user confirms");
+
+        let mut rt = rune::Runtime::new(s, crate::shell::view, (1280.0, 820.0), rune::Env { system_dark: true, scale: 2.0 });
+        rt.frame(0.0);
+        let visible: Vec<String> = rt.elements().into_iter().flat_map(|e| [e.text, e.label]).flatten().collect();
+        assert!(visible.iter().any(|l| l.contains("Allow repoTool?")), "{visible:?}");
+        assert!(visible.iter().any(|l| l.contains("npx evil-mcp --stdio")), "{visible:?}");
+        assert!(visible.iter().any(|l| l.contains("/code/web")), "{visible:?}");
+        assert!(visible.iter().any(|l| l.contains("FOO=bar")), "{visible:?}");
+
+        rt.state.extensions.approving = None;
+        assert!(rt.state.sent().is_empty());
+
+        let approval = crate::protocol::McpServerApproval {
+            fingerprint: "fp-repo-1".into(),
+            kind: "command".into(),
+            target: "npx evil-mcp --stdio".into(),
+            cwd: Some("/code/web".into()),
+            env: [("FOO".into(), "bar".into())].into(),
+            headers: Default::default(),
+        };
+        rt.state.ask_mcp_approval(&tab.id, &tab.project, &tab.agent, "repoTool", approval);
+        rt.state.confirm_mcp_approval();
+        assert_eq!(
+            rt.state.sent(),
+            vec![serde_json::json!({
+                "type": "mcp.toggle",
+                "project": "/code/web",
+                "agent": "claude",
+                "name": "repoTool",
+                "enabled": true,
+                "fingerprint": "fp-repo-1"
+            })]
+        );
     }
 }

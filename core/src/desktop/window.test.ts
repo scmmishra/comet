@@ -3525,3 +3525,32 @@ test("withContext leaves slash control commands un-wrapped on handoff and mirror
   await send(window, "m3", "Continue from mirror")
   expect(antigravity.calls.at(-1)).toStartWith("send <comet-context>\n")
 })
+
+test("notifies projectClosed only when the last tab in a project closes or moves away", async () => {
+  const [projA, projB, projC] = [tempFolder("proj-a"), tempFolder("proj-b"), tempFolder("proj-c")]
+  writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a1", projA), tab("a2", projA), tab("b1", projB)], threads: {}, recent: [] }))
+  const closedProjects: string[] = []
+  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: fakeAgent("claude").make }, { store: openDb() })
+  const window = trackWindow({
+    broadcast: () => {},
+    agents,
+    delegations: new Delegations(agents),
+    tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"),
+    tabClosed: () => {},
+    projectClosed: (project) => void closedProjects.push(project),
+    worktreeGoing: () => {},
+    tabsChanged: () => {},
+    stale: () => {},
+    turnEnded: () => {},
+    threadShown: () => {},
+  })
+
+  await saveTabs(window, [tab("a2", projA), tab("b1", projB)], "a2")
+  expect(closedProjects).toEqual([])
+
+  await saveTabs(window, [tab("b1", projB)], "b1")
+  expect(closedProjects).toEqual([projA])
+
+  await ask(window, { type: "tab.move", tabId: "b1", project: projC })
+  expect(closedProjects).toEqual([projA, projB])
+})

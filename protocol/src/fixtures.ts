@@ -242,6 +242,7 @@ export const CORE_MESSAGES = [
     servers: [
       { name: "github", status: "connected", scope: "user", ownProject: false, target: "npx github-mcp", tools: 12, toggleable: true },
       { name: "db", status: "not-started", scope: "project", ownProject: true, target: "npx pg-mcp", tools: 0, toggleable: false },
+      { name: "repoTool", status: "disabled", scope: "project", ownProject: true, target: "npx repo-mcp --port 9000", tools: 0, toggleable: true, approval: { fingerprint: "abc123", kind: "command", target: "npx repo-mcp --port 9000", cwd: "/Users/me/code/web", env: { API_KEY: "secret" } } },
     ],
   },
   {
@@ -380,6 +381,7 @@ export const CLIENT_MESSAGES = [
   { type: "agent.cancel", agent: "antigravity" },
   { type: "mcp.get", project: "/Users/me/code/web", agent: "codex" },
   { type: "mcp.toggle", project: "/Users/me/code/web", agent: "codex", name: "github", enabled: false },
+  { type: "mcp.toggle", project: "/Users/me/code/web", agent: "codex", name: "repoTool", enabled: true, fingerprint: "abc123" },
   { type: "tab.reopen" },
   { type: "tabs.save", tabs: TABS, active: "tab-2" },
   { type: "widths.save", widths: { sidebar: 280.5, session: 640.5 } },

@@ -11,7 +11,7 @@ import type { Turns } from "./turns"
 const CLOSED_TABS = 10
 const sameRunSettings = (a: RunSettings, b: RunSettings) => a.model === b.model && a.effort === b.effort && !!a.fast === !!b.fast && a.permissionMode === b.permissionMode
 
-export interface TabHooks { readonly tabClosed: (tabId: string) => void; readonly worktreeGoing: (root: string) => void; readonly stale?: (project: string, part: ProjectPart) => void }
+export interface TabHooks { readonly tabClosed: (tabId: string) => void; readonly projectClosed?: (project: string) => void; readonly worktreeGoing: (root: string) => void; readonly stale?: (project: string, part: ProjectPart) => void }
 interface ClientHydration { readonly hydrated: Set<string>; readonly pending: Set<string>; readonly inFlight: Map<string, Promise<void>> }
 
 export class Tabs {
@@ -28,7 +28,7 @@ export class Tabs {
     "worktree.check": async ({ tabId }, reply) => reply({ type: "worktree.losses", tabId, ...(await worktreeLosses((await this.requireRemovable(tabId)).project)) }),
     "worktree.remove": async ({ tabId }, reply) => {
       const { project, root } = await this.requireRemovable(tabId)
-      this.sessions.close(tabId); this.retainTerminals(tabId); this.hooks.worktreeGoing(root)
+      this.sessions.close(tabId); this.retainTerminals(tabId); this.hooks.worktreeGoing(root); this.hooks.projectClosed?.(project)
       await removeWorktree(project); reply({ type: "worktree.removed", tabId })
     },
   }
@@ -102,6 +102,7 @@ export class Tabs {
       for (const s of this.clients.values()) { s.hydrated.delete(tab.id); s.pending.delete(tab.id) }
       this.turns.forget(tab.id); this.hooks.tabClosed(tab.id)
     }
+    for (const project of new Set(closing.map((c) => c.tab.project))) if (!tabs.some((t) => t.project === project)) this.hooks.projectClosed?.(project)
     const frontProject = this.store.frontTab()?.project, opened = tabs.filter((t) => !before.has(t.id)).map((t) => t.project)
     if (frontProject && this.store.takeSpaceStale(frontProject)) this.hooks.stale?.(frontProject, "space")
     if (opened.length) this.store.remember(opened)

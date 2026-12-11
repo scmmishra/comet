@@ -727,6 +727,7 @@ fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window:
     crate::rewind::dialog(s, &tab.id, k, layer);
     crate::branch_notice::dialog(s, &tab.id, k, layer);
     crate::worktrees::remove_dialog(s, tab, k, layer);
+    crate::extensions::approval_dialog(s, &tab.id, k, layer);
     // Keep the context meter at the leftmost edge of the header controls so its appearance or width
     // changes never shift the icons to its right.
     let end = row()

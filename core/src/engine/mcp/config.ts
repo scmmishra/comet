@@ -13,7 +13,10 @@ export type HttpServerConfig = { readonly url: string; readonly headers?: Readon
 export type McpServerEntry = StdioServerConfig | HttpServerConfig
 export type ProjectMcpOverride = { readonly mcpServers?: Readonly<Record<string, McpServerEntry>>; readonly disabled?: readonly string[]; readonly enabled?: readonly string[]; readonly approved?: Readonly<Record<string, string>> }
 export type McpConfigFile = { readonly mcpServers?: Readonly<Record<string, McpServerEntry>>; readonly projects?: Readonly<Record<string, ProjectMcpOverride>> }
-export type ResolvedMcpServer = { readonly name: string; readonly entry: McpServerEntry; readonly enabled: boolean; readonly scope: "user" | "project"; readonly ownProject: boolean; readonly target: string }
+export type ResolvedMcpServer = {
+  readonly name: string; readonly entry: McpServerEntry; readonly enabled: boolean; readonly scope: "user" | "project"; readonly ownProject: boolean
+  readonly target: string; readonly fingerprint: string; readonly needsApproval: boolean
+}
 export type ImportSources = { readonly claudeJson?: string; readonly codexToml?: string; readonly geminiConfigs?: readonly string[] }
 export class McpConfigError extends Error {
   constructor(message: string) { super(message); this.name = "McpConfigError" }
@@ -75,8 +78,9 @@ export function loadMcpServers(dir: string): ResolvedMcpServer[] {
     for (const [name, entry] of Object.entries(map ?? {})) {
       if (name === SERVER_NAME) continue
       // Changing a repo server's command or args revokes approval, so it never spawns the new command.
-      const enabled = source === "project-file" ? approved[name] === mcpEntryFingerprint(entry) && !disabled.has(name) : source === "global" ? !disabled.has(name) && (entry.enabled !== false || enabledSet.has(name)) : entry.enabled !== false && !disabled.has(name)
-      merged.set(name, { name, entry, enabled, scope, ownProject, target: targetOf(entry) })
+      const fingerprint = mcpEntryFingerprint(entry), needsApproval = source === "project-file" && approved[name] !== fingerprint
+      const enabled = source === "project-file" ? !needsApproval && !disabled.has(name) : source === "global" ? !disabled.has(name) && (entry.enabled !== false || enabledSet.has(name)) : entry.enabled !== false && !disabled.has(name)
+      merged.set(name, { name, entry, enabled, scope, ownProject, target: targetOf(entry), fingerprint, needsApproval })
     }
   }
   return [...merged.values()].sort((a, b) => Number(b.ownProject) - Number(a.ownProject) || a.name.localeCompare(b.name))
@@ -89,7 +93,7 @@ const requireObject = (container: Record<string, unknown>, key: string, label: s
   return value ? { ...value } : {}
 }
 
-export function toggleMcpServer(dir: string, name: string, enabled: boolean): void {
+export function toggleMcpServer(dir: string, name: string, enabled: boolean, fingerprint?: string): void {
   updateConfig((root) => {
     if (!loadMcpServers(dir).some((s) => s.name === name)) throw new Error(`Comet has no MCP server named "${name}".`)
     const config = loadMcpConfig(), local = loadProjectFileServers(dir)
@@ -104,8 +108,11 @@ export function toggleMcpServer(dir: string, name: string, enabled: boolean): vo
       rawServers[name] = { ...(isRecord(rawServers[name]) ? rawServers[name] : {}), enabled }
       nextProject.mcpServers = rawServers
     } else if (Object.hasOwn(local, name)) {
-      if (enabled) nextApproved[name] = mcpEntryFingerprint(local[name]!)
-      else delete nextApproved[name]
+      if (enabled) {
+        const current = mcpEntryFingerprint(local[name]!)
+        if (nextApproved[name] !== current && fingerprint !== current) throw new McpConfigError(`The config for "${name}" changed before you approved it. Review it again.`)
+        nextApproved[name] = current
+      } else delete nextApproved[name]
     } else {
       const globalEntry = config.mcpServers?.[name]
       if (!globalEntry) throw missingServer(name)

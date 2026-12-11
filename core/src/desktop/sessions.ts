@@ -33,6 +33,7 @@ export interface SessionHooks {
   readonly broadcast: Send; readonly agents: Pick<Agents, "get" | "all"> & { readonly store?: LoopStore }
   readonly delegations: Pick<Delegations, "open">; readonly tools: Pick<ToolSessions, "open">; readonly mcpGateway?: McpGateway
   readonly stale: (project: string, part: ProjectPart) => void; readonly turnEnded: (tabId: string, threadKey: string, outcome: TurnOutcome) => void
+  readonly projectClosed?: (project: string) => void
 }
 
 const THREAD_GONE = new Error("The message was not sent, since its thread left the tab first.")
@@ -48,7 +49,7 @@ export class Sessions {
   readonly handlers: Handlers<
     "tab.move" | "session.send" | "session.interrupt" | "session.forceStop" | "queue.send" | "queue.remove" | "queue.resume" | "tasks.stop" | "permission.answer" | "question.answer"
   > = {
-    "tab.move": ({ tabId, project }) => { this.requireUnstarted(tabId); this.closeSession(tabId); this.store.moveTab(tabId, project) },
+    "tab.move": ({ tabId, project }) => { this.requireUnstarted(tabId); const leaving = this.store.projectOf(tabId); this.closeSession(tabId); this.store.moveTab(tabId, project); this.releaseIfUnused(leaving, project) },
     "session.send": ({ tabId, text, images = [], followUp, newWorktree = false }, reply) => this.sendTyped(tabId, { text, images }, { followUp, newWorktree }, reply),
     "session.interrupt": ({ tabId }) => { const l = this.sessions.get(tabId); l?.handoffs.stop(); return l?.session.interrupt() },
     "session.forceStop": ({ tabId }) => { if (this.sessions.get(tabId)?.session.forceStop()) this.close(tabId) },
@@ -238,10 +239,15 @@ export class Sessions {
     if (!to || !row?.nativeSessionId) return
     const startsOver = await this.turns.startIn(to)
     if (this.sessions.get(tabId) !== live || live.move !== to || live.session.busy || this.starting.has(tabId)) return
+    const leaving = this.store.projectOf(tabId)
     live.move = undefined; this.store.moveTab(tabId, to)
+    this.releaseIfUnused(leaving, to)
     const movedAt = lastMessage()
     this.store.loopStore.updateThreadById(row.id, { project: to, ...(movedAt ? { movedAt } : {}) })
     this.store.updateThread(tabId, { ...startsOver, ...(movedAt ? { movedAt } : {}) }); this.closeSession(tabId)
+  }
+  private releaseIfUnused(leaving: string, next: string) {
+    if (leaving !== next && !this.store.saved.tabs.some((t) => t.project === leaving)) this.hooks.projectClosed?.(leaving)
   }
 
   private live(tab: TabInfo): Live {

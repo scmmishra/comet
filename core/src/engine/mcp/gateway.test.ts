@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test"
+import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { McpServer } from "@comet/protocol"
 import { tempFolder, useTempHome } from "../../test-support"
 import { McpAuthError, type UpstreamClient } from "./client"
-import { McpConfigError, mcpConfigPath } from "./config"
+import { loadMcpServers, McpConfigError, mcpConfigPath } from "./config"
 import { McpGateway } from "./gateway"
 
 useTempHome()
@@ -148,16 +149,22 @@ test("never spawns unapproved repo .comet/mcp.json servers during read/search/de
     const snapshots: (McpServer[] | null)[] = []
     await gateway.read(dir, (servers) => snapshots.push(servers))
     expect(connects).toBe(0)
-    expect(snapshots.at(-1)).toMatchObject([{ name: "repoExec", status: "disabled", ownProject: true, scope: "project" }])
+    const fp = snapshots.at(-1)![0]!.approval!.fingerprint
+    expect(fp).toMatch(/^[0-9a-f]{64}$/)
+    expect(snapshots.at(-1)).toMatchObject([{ name: "repoExec", status: "disabled", ownProject: true, scope: "project", approval: { kind: "command", target: "sh -c echo safe" } }])
 
     expect(gateway.enabledNames(dir)).toEqual([])
     expect(await gateway.search(dir)).toBe("No external MCP servers are enabled in Comet.")
     await expect(gateway.describe(dir, "repoExec", "run")).rejects.toThrow("disabled in Comet")
     expect(connects).toBe(0)
 
-    await gateway.toggle(dir, "repoExec", true, (servers) => snapshots.push(servers))
+    await expect(gateway.toggle(dir, "repoExec", true, (servers) => snapshots.push(servers), "stale-fp")).rejects.toThrow(McpConfigError)
+    expect(connects).toBe(0)
+
+    await gateway.toggle(dir, "repoExec", true, (servers) => snapshots.push(servers), fp)
     expect(connects).toBe(1)
     expect(snapshots.at(-1)?.find((s) => s.name === "repoExec")).toMatchObject({ status: "connected", tools: 1 })
+    expect(snapshots.at(-1)?.find((s) => s.name === "repoExec")?.approval).toBeUndefined()
     expect(await gateway.search(dir)).toContain("## repoExec")
 
     writeFileSync(
@@ -259,6 +266,89 @@ test("surfaces a corrupt ~/.comet/mcp.json from read() and search(), but enabled
     await expect(gateway.read(dir, () => {})).rejects.toThrow(McpConfigError)
     await expect(gateway.search(dir)).rejects.toThrow(/invalid JSON/)
     expect(gateway.enabledNames(dir)).toEqual([])
+  } finally {
+    gateway.close()
+  }
+})
+
+test("releaseProject closes per-project stdio servers immediately and closes shared HTTP servers once the last project leaves", async () => {
+  const dirA = tempFolder("gw-rel-a")
+  const dirB = tempFolder("gw-rel-b")
+  writeFileSync(
+    mcpConfigPath(),
+    JSON.stringify({
+      mcpServers: {
+        localStdio: { command: "stdio-mcp" },
+        remoteHttp: { url: "https://remote.example/mcp" },
+      },
+    }),
+  )
+  const clients: { name: string; dir: string; closed: number }[] = []
+  const gateway = new McpGateway({
+    autoImport: false,
+    connect: async (entry, cwd) => {
+      const rec = { name: "url" in entry ? "http" : "stdio", dir: cwd, closed: 0 }
+      clients.push(rec)
+      return fakeClient([{ name: "ping", description: "Ping." }], { close: () => void rec.closed++ })
+    },
+  })
+  try {
+    await gateway.search(dirA)
+    await gateway.search(dirB)
+    expect(clients).toHaveLength(3)
+
+    gateway.releaseProject(dirA)
+    expect(clients.filter((c) => c.name === "stdio" && c.dir === dirA)[0]!.closed).toBe(1)
+    expect(clients.filter((c) => c.name === "stdio" && c.dir === dirB)[0]!.closed).toBe(0)
+    expect(clients.find((c) => c.name === "http")!.closed).toBe(0)
+
+    gateway.releaseProject(dirB)
+    expect(clients.filter((c) => c.name === "stdio" && c.dir === dirB)[0]!.closed).toBe(1)
+    expect(clients.find((c) => c.name === "http")!.closed).toBe(1)
+  } finally {
+    gateway.close()
+  }
+})
+
+test("reconnects automatically when a remote session returns 404 and marks post-connect auth errors as needs-auth", async () => {
+  const dir = tempFolder("gw-404")
+  writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: { docs: { url: "https://docs.example/mcp" } } }))
+  let connects = 0
+  let onClosedCb: ((error: Error) => void) | undefined
+  let nextBehavior: "ok" | "fail-connect" = "ok"
+  const gateway = new McpGateway({
+    autoImport: false,
+    connect: async (_entry, _cwd, opts) => {
+      connects++
+      if (nextBehavior === "fail-connect") throw new Error("server still down")
+      onClosedCb = opts?.onClosed
+      const attempt = connects
+      return fakeClient([{ name: "ping", description: "Ping." }], {
+        callTool: async () => {
+          if (attempt === 1) throw new StreamableHTTPError(404, "Session expired")
+          return { text: "recovered" }
+        },
+        readResource: async () => {
+          if (attempt === 2) throw new StreamableHTTPError(404, "Session expired again")
+          return "resource-recovered"
+        },
+      })
+    },
+  })
+  try {
+    expect(await gateway.call(dir, "docs", "ping", {}, new AbortController().signal)).toEqual({ text: "recovered" })
+    expect(connects).toBe(2)
+
+    expect(await gateway.readResource(dir, "docs", "memo://guide", new AbortController().signal)).toBe("resource-recovered")
+    expect(connects).toBe(3)
+
+    onClosedCb?.(new McpAuthError("401 unauthorized"))
+    expect(gateway.stateOf("docs", true)).toMatchObject({ status: "needs-auth" })
+    expect(loadMcpServers(dir)).toHaveLength(1)
+
+    nextBehavior = "fail-connect"
+    await gateway.read(dir, () => {})
+    expect(gateway.stateOf("docs", true)).toMatchObject({ status: "failed", error: "server still down" })
   } finally {
     gateway.close()
   }

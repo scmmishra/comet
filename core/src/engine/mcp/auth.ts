@@ -7,17 +7,33 @@ import { isRecord } from "../../platform/text"
 import { INITIALIZE_PARAMS, type HttpAuth } from "./client"
 import { TOKEN_AUTH, type CredentialStore, type McpCredentials, type TokenAuth } from "./credentials"
 
-const SIGN_IN_TIMEOUT_MS = 10 * 60_000, REFRESH_MARGIN_MS = 60_000, CALLBACK_PATH = "/callback"
+const SIGN_IN_TIMEOUT_MS = 10 * 60_000, REFRESH_MARGIN_MS = 60_000, REFRESH_TIMEOUT_MS = 30_000, REVOKE_TIMEOUT_MS = 10_000, CALLBACK_PATH = "/callback"
 const trimSlash = (text: string) => text.replace(/\/+$/, "")
+const isLoopback = (host: string) => host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1"
+const isSecureUrl = (raw: string): boolean => {
+  if (!URL.canParse(raw)) return false
+  const parsed = new URL(raw)
+  return parsed.protocol === "https:" || (parsed.protocol === "http:" && isLoopback(parsed.hostname))
+}
+
+function isAllowedResource(serverUrl: string, configuredResource: string): boolean {
+  if (!isSecureUrl(configuredResource)) return false
+  const requested = new URL(serverUrl), configured = new URL(configuredResource)
+  if (configured.hash || configured.username || configured.password || requested.origin !== configured.origin) return false
+  if (configured.search && configured.search !== requested.search) return false
+  const requestedPath = requested.pathname.endsWith("/") ? requested.pathname : `${requested.pathname}/`
+  const configuredPath = configured.pathname.endsWith("/") ? configured.pathname : `${configured.pathname}/`
+  return requestedPath.startsWith(configuredPath)
+}
 
 export type SignInOptions = { readonly open: (link: string) => void; readonly signal: AbortSignal; readonly fetch?: typeof fetch; readonly timeoutMs?: number }
 class OAuthError extends Error {
   constructor(message: string, readonly status: number) { super(message) }
 }
 
-const HttpUrl = z.string().refine((s) => URL.canParse(s) && /^https?:$/.test(new URL(s).protocol)), NonEmpty = z.string().min(1)
-const ResourceMeta = z.object({ authorization_servers: z.array(HttpUrl).min(1), resource: NonEmpty.optional().catch(undefined), scopes_supported: z.array(z.unknown()).optional() })
-const ServerMeta = z.object({ authorization_endpoint: HttpUrl, token_endpoint: HttpUrl, registration_endpoint: HttpUrl.optional(), revocation_endpoint: HttpUrl.optional() })
+const SecureUrl = z.string().refine(isSecureUrl), NonEmpty = z.string().min(1)
+const ResourceMeta = z.object({ authorization_servers: z.array(SecureUrl).min(1), resource: NonEmpty.optional(), scopes_supported: z.array(z.unknown()).optional() })
+const ServerMeta = z.object({ authorization_endpoint: SecureUrl, token_endpoint: SecureUrl, registration_endpoint: SecureUrl.optional(), revocation_endpoint: SecureUrl.optional() })
 const ClientReg = z.object({ client_id: NonEmpty, client_secret: NonEmpty.optional().catch(undefined), token_endpoint_auth_method: z.unknown().optional() })
 const TokenRes = z.object({ access_token: NonEmpty, token_type: z.string().optional(), refresh_token: NonEmpty.optional().catch(undefined), expires_in: z.number().positive().optional().catch(undefined) })
 
@@ -45,23 +61,36 @@ export async function signIn(url: string, store: CredentialStore, options: SignI
 
 export async function signOut(url: string, store: CredentialStore, fetchImpl: typeof fetch = globalThis.fetch): Promise<void> {
   const creds = await store.get(url)
-  if (creds?.revocationEndpoint) await postForm(creds.revocationEndpoint, creds, { token: creds.refreshToken ?? creds.accessToken, token_type_hint: creds.refreshToken ? "refresh_token" : "access_token" }, fetchImpl).then((r) => r.body?.cancel()).catch(() => undefined)
+  if (creds?.revocationEndpoint && isSecureUrl(creds.revocationEndpoint)) {
+    await postForm(creds.revocationEndpoint, creds, { token: creds.refreshToken ?? creds.accessToken, token_type_hint: creds.refreshToken ? "refresh_token" : "access_token" }, fetchImpl, AbortSignal.timeout(REVOKE_TIMEOUT_MS)).then((r) => r.body?.cancel()).catch(() => undefined)
+  }
   await store.delete(url)
 }
 
 const refreshes = new WeakMap<CredentialStore, Map<string, Promise<string | undefined>>>()
 
-export function storedAuth(url: string, store: CredentialStore, fetchImpl: typeof fetch = globalThis.fetch): HttpAuth {
+export function storedAuth(url: string, store: CredentialStore, fetchImpl: typeof fetch = globalThis.fetch, refreshTimeoutMs = REFRESH_TIMEOUT_MS): HttpAuth {
   const doRefresh = async (): Promise<string | undefined> => {
     const creds = await store.get(url)
     if (!creds?.refreshToken) return creds ? (await store.delete(url), undefined) : undefined
+    if (!isSecureUrl(creds.tokenEndpoint)) throw new Error("The saved token endpoint is not HTTPS.")
     try {
-      const tokens = await requestTokens(creds, { grant_type: "refresh_token", refresh_token: creds.refreshToken, resource: creds.resource }, fetchImpl)
+      const abort = new AbortController()
+      const tokens = await withTimeout(
+        requestTokens(creds, { grant_type: "refresh_token", refresh_token: creds.refreshToken, resource: creds.resource }, fetchImpl, abort.signal),
+        refreshTimeoutMs,
+        () => { const err = new Error("Refreshing the MCP sign-in timed out."); abort.abort(err); return err },
+      )
       const { expiresAt: _, ...rest } = creds
       await store.set(url, { ...rest, ...tokens, refreshToken: tokens.refreshToken ?? creds.refreshToken })
       return tokens.accessToken
     } catch (error) {
-      if (error instanceof OAuthError && (error.status === 400 || error.status === 401)) return await store.delete(url), undefined
+      if (error instanceof OAuthError && (error.status === 400 || error.status === 401)) {
+        // Another Comet instance sharing mcp-sign-ins.json may have already rotated this refresh token.
+        const latest = await store.get(url)
+        if (latest && (latest.refreshToken !== creds.refreshToken || latest.accessToken !== creds.accessToken)) return latest.accessToken
+        return await store.delete(url), undefined
+      }
       throw error
     }
   }
@@ -74,18 +103,26 @@ export function storedAuth(url: string, store: CredentialStore, fetchImpl: typeo
 }
 
 async function discover(url: string, fetchImpl: typeof fetch, signal: AbortSignal) {
-  const server = new URL(url)
+  if (!isSecureUrl(url)) throw new Error("Comet signs in only to https:// MCP servers (or http:// on localhost).")
+  const server = new URL(url), defaultResource = Object.assign(new URL(url), { hash: "" }).href
   const probe = await fetchImpl(url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: INITIALIZE_PARAMS }), signal })
   await probe.body?.cancel().catch(() => undefined)
   const challenge = extractWWWAuthenticateParams(probe)
-  const prmUrls = [...(challenge.resourceMetadataUrl ? [challenge.resourceMetadataUrl.href] : []), ...(server.pathname !== "/" ? [`${server.origin}/.well-known/oauth-protected-resource${trimSlash(server.pathname)}`] : []), `${server.origin}/.well-known/oauth-protected-resource`]
+  const prmUrls = [
+    ...(challenge.resourceMetadataUrl && isSecureUrl(challenge.resourceMetadataUrl.href) ? [challenge.resourceMetadataUrl.href] : []),
+    ...(server.pathname !== "/" ? [`${server.origin}/.well-known/oauth-protected-resource${trimSlash(server.pathname)}`] : []),
+    `${server.origin}/.well-known/oauth-protected-resource`,
+  ]
   const prm = await firstJson(prmUrls, ResourceMeta, (u) => `${u} names no valid authorization server.`, fetchImpl, signal)
+  if (prm?.resource !== undefined && !isAllowedResource(defaultResource, prm.resource)) {
+    throw new Error(`Protected resource metadata names "${prm.resource}", which does not match ${server.origin}.`)
+  }
   const issuer = prm?.authorization_servers[0] ?? server.origin, base = trimSlash(issuer)
   // MCP 2025-03-26 servers without metadata serve OAuth at fixed paths under the issuer.
   const meta = (await firstJson(buildDiscoveryUrls(issuer).map((d) => d.url.href), ServerMeta, (u, e) => `${u} has no valid ${String(e.issues[0]?.path[0] ?? "metadata")}.`, fetchImpl, signal)) ?? { authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, registration_endpoint: `${base}/register` }
   const prmScopes = (prm?.scopes_supported ?? []).filter((s): s is string => typeof s === "string")
   const scope = challenge.scope ?? (prmScopes.length ? prmScopes.join(" ") : undefined)
-  return { ...meta, issuer, resource: prm?.resource ?? Object.assign(new URL(url), { hash: "" }).href, ...(scope ? { scope } : {}) }
+  return { ...meta, issuer, resource: prm?.resource ?? defaultResource, ...(scope ? { scope } : {}) }
 }
 
 async function firstJson<T>(urls: readonly string[], schema: z.ZodType<T>, onBad: (from: string, err: z.ZodError) => string, fetchImpl: typeof fetch, signal: AbortSignal): Promise<T | undefined> {

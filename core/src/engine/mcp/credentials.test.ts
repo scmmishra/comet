@@ -92,3 +92,29 @@ test("a locked Keychain fails the read, and the next read asks again", async () 
   locked = false
   expect(await store.get("https://a.test")).toEqual(credentials)
 })
+
+test("a failed Keychain save does not wedge later sign-ins, and instances reload external writes without extra Keychain reads", async () => {
+  const path = join(tempFolder("sign-ins"), "mcp-sign-ins.json")
+  const keychain = fakeKeychain()
+  let denySave = true
+  const runner: SecurityRunner = async (args, input) => {
+    if (args[0] === "-i" && denySave) return { code: 1, stdout: "", stderr: "user denied" }
+    return keychain.runner(args, input)
+  }
+
+  const appA = keychainCredentials(runner, path)
+  await expect(appA.set("https://a.test", credentials)).rejects.toThrow(/user denied/)
+  denySave = false
+  await appA.set("https://a.test", credentials)
+  expect(await appA.get("https://a.test")).toEqual(credentials)
+
+  const appB = keychainCredentials(runner, path)
+  expect(await appB.get("https://a.test")).toEqual(credentials)
+  const callsBeforeExternalWrite = keychain.calls.length
+
+  const rotated = { ...credentials, accessToken: "a2", refreshToken: "r2" }
+  await appB.set("https://a.test", rotated)
+  expect(await appA.get("https://a.test")).toEqual(rotated)
+  expect(await appA.get("https://a.test")).toEqual(rotated)
+  expect(keychain.calls.length).toBe(callsBeforeExternalWrite)
+})
