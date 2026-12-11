@@ -366,8 +366,8 @@ test("reports unreadable compaction log when missing, invalid, or without a stat
   expect(watchCompaction("corrupt-cp")()).toEqual({ compacted: false, readable: false })
 })
 
-test("fails fast without waiting when locked, and observes committed writes within the same tick", () => {
-  const id = "pooled-lock"
+test("waits briefly with a bounded busy timeout when locked, and recovers on commit", () => {
+  const id = "bounded-lock"
   const log = new Database(sessionLog((sessionWith(), id)))
   log.exec("CREATE TABLE `steps` (`idx` integer, `step_type` integer NOT NULL DEFAULT 0, `status` integer, `step_payload` blob, PRIMARY KEY (`idx`))")
   log.query("INSERT INTO steps (step_type, status, step_payload) VALUES (?, ?, ?)").run(USER_STEP, DONE, null)
@@ -379,9 +379,12 @@ test("fails fast without waiting when locked, and observes committed writes with
   log.exec("BEGIN EXCLUSIVE")
   const t0 = performance.now()
   expect(check()).toBeUndefined()
+  const singleElapsed = performance.now() - t0
+  expect(singleElapsed).toBeGreaterThanOrEqual(10)
+  expect(singleElapsed).toBeLessThan(80)
   expect(replied()).toBe(false)
   expect(compact()).toEqual({ compacted: false, readable: false })
-  expect(performance.now() - t0).toBeLessThan(50)
+  expect(performance.now() - t0).toBeLessThan(200)
   log.exec("COMMIT")
 
   log.query("INSERT INTO steps (step_type, status, step_payload) VALUES (?, ?, ?)").run(CHECKPOINT_STEP, DONE, null)

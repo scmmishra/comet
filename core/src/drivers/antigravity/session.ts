@@ -9,7 +9,7 @@ import type { Process } from "../../platform/process"
 import { isRecord } from "../../platform/text"
 import { AfterPrompt, isOutput, opensTurn, PromptSilence, type BackgroundWork, type SilenceWatch } from "./after-prompt"
 import { pendingReply, TranscriptUsageReader } from "./brain"
-import { AntigravitySubagents, childrenAtWork, readChildren, readChildTranscript, startsChildren, type ChildSnapshot, type ChildTranscriptState } from "./children"
+import { AntigravitySubagents, childrenAtWork, readChildrenAsync, readChildTranscriptAsync, startsChildren, type ChildSnapshot, type ChildTranscriptDelta, type ChildTranscriptState, type MaybePromise } from "./children"
 import { removeSessionFiles } from "./home"
 import { choices, currentName, modeId, modelOption, resolvedMode, thoughtOption, type CommandCache, type ModelCache, type ResolvedMode } from "./models"
 import { CANCELLED, permissionItem, permissionResponse, questionItem, questionResponse, readForm, type FormQuestions } from "./permissions"
@@ -28,8 +28,8 @@ export interface AntigravityHooks {
   watchCompaction?(sessionId: string): CompactionCheck | undefined; readonly silence?: SilenceWatch; readonly background?: BackgroundWork
   signedOut(): string; learn(options: readonly ConfigOption[], opened: boolean): void; learnModes?(modes: readonly string[]): void
   learnCommands?(dir: string, commands: readonly AvailableCommand[]): void; readonly childPollMs?: number
-  readonly readChildren?: (sessionId: string) => readonly ChildSnapshot[] | undefined
-  readonly readChildTranscript?: (childId: string, state: ChildTranscriptState) => { readonly items: readonly ThreadItem[]; readonly model?: string }
+  readonly readChildren?: (sessionId: string) => MaybePromise<readonly ChildSnapshot[] | undefined>
+  readonly readChildTranscript?: (childId: string, state: ChildTranscriptState) => MaybePromise<ChildTranscriptDelta>
 }
 
 export const CANCEL_EXIT_GRACE_MS = 3_000
@@ -49,7 +49,7 @@ export const antigravityHooks = (host: DriverHost, models: ModelCache, commands?
   launch: (dir) => launchAntigravity(dir),
   connect: { clientInfo: { name: "comet", version: host.coreVersion }, authMethod: "oauth-personal" },
   modeId: (mode) => modeId(mode, models.modes()), resolveMode: (mode) => resolvedMode(mode, models.modes()),
-  tools: antigravityTools, readForm, watchPrompt, watchCompaction, readChildren, readChildTranscript,
+  tools: antigravityTools, readForm, watchPrompt, watchCompaction, readChildren: readChildrenAsync, readChildTranscript: readChildTranscriptAsync,
   instructionsMeta: (agent, append) => ((agent.agentCapabilities?._meta?.antigravity as { systemPrompt?: { append?: unknown } } | undefined)?.systemPrompt?.append === true ? { antigravity: { systemPrompt: { append } } } : undefined),
   isQuestion: (r) => r.toolCall.toolCallId.startsWith("interaction_"),
   isCometTool: (r, tools) => !!tools && isCometTool(r.toolCall, tools.name, tools.autoApprovedTools),
@@ -405,7 +405,7 @@ export class AntigravitySession implements DriverSession {
   }
   private async emitContext(reading: ContextReading) {
     const gen = ++this.contextGen
-    const extra = await this.readTranscriptUsage()
+    const extra = await this.readTranscriptUsage().catch(() => undefined)
     if (this.closed || gen !== this.contextGen) return
     this.emit(extra ? { kind: "context", reading: { ...reading, ...extra } } : { kind: "context", reading })
   }

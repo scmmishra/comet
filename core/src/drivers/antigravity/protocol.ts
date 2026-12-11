@@ -34,7 +34,7 @@ export interface SessionNotification { readonly sessionId: string; readonly upda
 export type ElicitationValue = string | number | boolean | readonly string[]
 export interface ElicitationRequest { readonly sessionId?: string; readonly toolCallId?: string | null; readonly mode: string; readonly message: string; readonly requestedSchema?: { readonly properties?: Readonly<Record<string, unknown>> | null; readonly required?: readonly string[] | null } | null }
 export type ElicitationResponse = { readonly action: "accept"; readonly content: Readonly<Record<string, ElicitationValue>> } | { readonly action: "decline" | "cancel" }
-export interface ConnectOptions { readonly clientInfo: Implementation; readonly authMethod?: string; readonly authTimeoutMs?: number | null }
+export interface ConnectOptions { readonly clientInfo: Implementation; readonly authMethod?: string; readonly interactiveAuth?: boolean }
 export interface SessionParams { readonly cwd: string; readonly mcpServers: readonly McpServer[]; readonly _meta?: Readonly<Record<string, unknown>> }
 export interface AcpClient {
   readonly update: (notification: SessionNotification) => void; readonly permission: (request: RequestPermissionRequest) => Promise<RequestPermissionResponse>
@@ -69,9 +69,9 @@ export class AcpConnection {
         clientInfo: options.clientInfo,
       })
       if (options.authMethod) {
-        await (options.authTimeoutMs === null
+        await (options.interactiveAuth
           ? rpc.request("authenticate", { methodId: options.authMethod })
-          : answerInTime(rpc, "authenticate", { methodId: options.authMethod }, options.authTimeoutMs ?? START_TIMEOUT_MS))
+          : answerInTime(rpc, "authenticate", { methodId: options.authMethod }))
       }
       return new AcpConnection(rpc, agent ?? {})
     } catch (error) { rpc.close(); throw error }

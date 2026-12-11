@@ -123,7 +123,7 @@ test("gives up on an agent that does not answer a call that starts a session, an
   }
 })
 
-test("times out hung authenticate, session/set_mode, and session/set_config_option unless authTimeoutMs is null", async () => {
+test("times out hung authenticate, session/set_mode, and session/set_config_option unless interactiveAuth is true", async () => {
   const silent = () => new Promise(() => {})
   const hungAuth = fakeAcpAgent({ authenticate: silent })
   const hungMode = fakeAcpAgent({ "session/set_mode": silent })
@@ -159,7 +159,7 @@ test("times out hung authenticate, session/set_mode, and session/set_config_opti
   jest.useFakeTimers()
   let settled = false
   try {
-    const opening = AcpConnection.open(interactive.process, client, { clientInfo: CLIENT_INFO, authMethod: "oauth", authTimeoutMs: null }).then((c) => { settled = true; return c })
+    const opening = AcpConnection.open(interactive.process, client, { clientInfo: CLIENT_INFO, authMethod: "oauth", interactiveAuth: true }).then((c) => { settled = true; return c })
     for (let i = 0; i < 10 && interactive.sent("authenticate").length === 0; i++) await Promise.resolve()
     jest.advanceTimersByTime(START_TIMEOUT_MS + 60_000)
     await Promise.resolve()

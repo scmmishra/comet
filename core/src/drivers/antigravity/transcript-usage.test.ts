@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { appendFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, chmodSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder } from "../../test-support"
 import { TranscriptUsageReader } from "./brain"
@@ -76,4 +76,29 @@ test("streams >64 KiB chunks with split UTF-8 characters, serializes concurrent 
     model: "gemini-4",
     total: { inputTokens: 1_100, cachedInputTokens: 500, outputTokens: 70 },
   })
+})
+
+test("tolerates unreadable transcript files and handles >256 KiB single lines cleanly", async () => {
+  const path = join(tempFolder("agy-usage-err"), "transcript.jsonl")
+  const reader = new TranscriptUsageReader(path)
+
+  const huge = JSON.stringify({ type: "USER_INPUT", content: "x".repeat(260 * 1024) })
+  const planner = JSON.stringify({ type: "PLANNER_RESPONSE", model: "gemini-4", input_tokens: 400, cache_read_tokens: 100, output_tokens: 40 })
+  writeFileSync(path, `${huge}\n${planner}\n`)
+  expect(await reader.read()).toEqual({
+    model: "gemini-4",
+    last: { inputTokens: 500, cachedInputTokens: 100, outputTokens: 40 },
+    total: { inputTokens: 500, cachedInputTokens: 100, outputTokens: 40 },
+  })
+
+  chmodSync(path, 0o000)
+  try {
+    await expect(reader.read()).resolves.toEqual({
+      model: "gemini-4",
+      last: { inputTokens: 500, cachedInputTokens: 100, outputTokens: 40 },
+      total: { inputTokens: 500, cachedInputTokens: 100, outputTokens: 40 },
+    })
+  } finally {
+    chmodSync(path, 0o644)
+  }
 })

@@ -131,7 +131,7 @@ export async function signInWithGoogle(process: Process, options: SignInOptions)
       permission: async () => CANCELLED, closed: () => {},
       stray: (line) => { const link = signInLink(line); if (!link || opened) return; opened = true; clearTimeout(hint); options.open(link) },
     // Google sign-in waits up to signInWithGoogle's overall timeout for the user to finish browser auth.
-    }, { ...options.connect, authTimeoutMs: null })
+    }, { ...options.connect, interactiveAuth: true })
     const setup = await connection.newSession({ cwd: options.cwd, mcpServers: [] }).catch((e: unknown) => {
       throw e instanceof RpcError && e.code === -32603 && !e.message.includes("SUBSCRIPTION_REQUIRED") ? new Error("Antigravity signed you in, but could not load your account's models. Start sign-in again.") : e
     })

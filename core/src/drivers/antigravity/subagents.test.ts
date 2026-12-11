@@ -149,3 +149,54 @@ test("consumes pending launch metadata when tool_call_update delivers conversati
   expect(h.byId(id2)?.prompt).toBeUndefined()
   expect(h.byId(id2)?.startedAt).toBe(300)
 })
+
+test("supports async hooks, skips transcript re-reads for settled subagents, queues mid-flight syncs, and drops results after stopRunning", async () => {
+  const childId = "0b1f8d3e-5555-4a5b-8c7d-000000000001"
+  const events: ThreadEvent[] = []
+  let status: "running" | "completed" = "running"
+  let transcriptReads = 0
+  let releaseSecondChildren!: (snaps: ChildSnapshot[]) => void
+  let childrenCalls = 0
+  const subagents = new AntigravitySubagents(
+    (e) => events.push(e),
+    async () => {
+      childrenCalls++
+      if (childrenCalls === 2) {
+        return new Promise<ChildSnapshot[]>((resolve) => (releaseSecondChildren = resolve))
+      }
+      return [{ id: childId, description: "Worker", status }]
+    },
+    async () => {
+      transcriptReads++
+      return { items: transcriptReads === 1 ? [{ type: "text", id: "t-1", text: "Working", done: true }] : [] }
+    },
+    50,
+  )
+  active.push(subagents)
+
+  subagents.sync("root-async", 100)
+  await Bun.sleep(10)
+  expect(transcriptReads).toBe(1)
+
+  // Queue another sync while children poll #2 is suspended, then settle and verify post-stop ignores stale resolves.
+  status = "completed"
+  subagents.sync("root-async", 200)
+  subagents.sync("root-async", 250)
+  releaseSecondChildren([{ id: childId, description: "Worker", status: "completed", endedAt: 220 }])
+  await Bun.sleep(15)
+  expect(transcriptReads).toBe(2)
+
+  // Already settled subagent skips readTranscript on subsequent syncs.
+  subagents.sync("root-async", 300)
+  await Bun.sleep(10)
+  expect(transcriptReads).toBe(2)
+
+  // Stale async response arriving after stopRunning is ignored.
+  childrenCalls = 1
+  status = "running"
+  subagents.sync("root-async", 400)
+  const countAtStop = (subagents.stopRunning(450), events.length)
+  releaseSecondChildren([{ id: "late-subagent", description: "Ghost", status: "running" }])
+  await Bun.sleep(15)
+  expect(events.length).toBe(countAtStop)
+})
