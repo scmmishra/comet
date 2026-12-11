@@ -197,7 +197,10 @@ const deskHost = host<DesktopWorld, Act, Reply, unknown>({
     return Promise.all(replies)
   },
   settle: (world) => world.takeFresh(),
-  observe: (world) => Object.fromEntries(world.tabs().map((t) => [t.id, { busy: world.busy(t.id), session: world.sessionOf(t.id) ?? null, items: world.live.tab(t.id).items.length }]).concat([["refused", world.refused.length]])),
+  observe: (world) => ({
+    tabs: Object.fromEntries(world.tabs().map((t) => [t.id, { busy: world.busy(t.id), session: world.sessionOf(t.id) ?? null, items: world.live.tab(t.id).items.length }])),
+    refused: world.refused.length,
+  }),
   close: (world) => world.close(),
 })
 
