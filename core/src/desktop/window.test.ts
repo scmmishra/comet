@@ -20,6 +20,7 @@ import { closedQueueOwner, keyedQueueOwner, tabQueueOwner } from "./state"
 import * as checkpoints from "../engine/git/checkpoints"
 import * as space from "../engine/git/space"
 import { samePath } from "../engine/git/worktrees"
+import { CommandsByFolder } from "../engine/project/commands"
 
 const windows: Desktop[] = []
 const stores: LoopStore[] = []
@@ -78,7 +79,7 @@ const saved = () => {
   return JSON.parse(readFileSync(join(process.env.COMET_HOME!, "window.json"), "utf8"))
 }
 
-function open(state: object) {
+function open(state: object, more: Partial<DesktopHooks> = {}) {
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify(state))
   const sent: CoreMessage[] = []
   const binary: Uint8Array[] = []
@@ -102,6 +103,7 @@ function open(state: object) {
     stale: (project, part) => stale.push(`${part} ${project}`),
     turnEnded: () => {},
     threadShown: (tabId, threadKey) => shown.push([tabId, threadKey]),
+    ...more,
   })
   return { window, sent, binary, shown, stale }
 }
@@ -1889,6 +1891,24 @@ test("runs a terminal in its tab's folder at the size the app asks, and keeps it
   await until(() => output().includes("still-42"))
   window.stop()
   await until(() => exited("x2"))
+})
+
+test("hands a command's terminal to the command, at the size the app asks, and opens no shell for it", async () => {
+  const project = realpathSync(tempFolder("commands"))
+  let printed = ""
+  const commands = new CommandsByFolder({ changed: () => {}, output: (_, data) => (printed += Buffer.from(data).toString("utf8")) })
+  const folder = commands.of(project)
+  folder.save("Size", [{ name: "", command: "read line; stty size; sleep 30" }], [])
+  const [size] = folder.list()
+  const { window, sent } = open({ tabs: [{ ...tab("a", project), terminals: [{ id: size!.terminal, title: "Size", command: true }] }], threads: {}, recent: [] }, { commands })
+  folder.run([size!.id])
+  await ask(window, { type: "terminal.open", id: size!.terminal, cols: 70, rows: 20 })
+  await ask(window, { type: "terminal.resize", id: size!.terminal, cols: 90, rows: 25 })
+  window.terminals.inputBytes(size!.terminal, "\r")
+  await until(() => printed.includes("25 90"))
+  folder.stop([size!.id])
+  await until(() => printed.includes("[Stopped]"))
+  expect(sent.some((message) => message.type === "terminal.exit")).toBe(false)
 })
 
 test("a terminal that printed more than the app has taken goes on once the app takes it", async () => {

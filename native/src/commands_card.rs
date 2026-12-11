@@ -131,6 +131,15 @@ impl Comet {
         self.tell(ClientMessage::CommandsSave { project: draft.project, name, processes, replacing: draft.original });
     }
 
+    fn show_command(&mut self, command: &CommandInfo) {
+        let Some(tab) = self.workspace.active.clone() else { return };
+        self.cards.close_chip();
+        self.edit(|w| {
+            w.settings_page = None;
+            w.show_command(&tab, command);
+        });
+    }
+
     fn command_message(&self, project: &str, ids: Vec<String>, run: bool) {
         let project = project.to_owned();
         self.tell(if run { ClientMessage::CommandsRun { project, ids } } else { ClientMessage::CommandsStop { project, ids } });
@@ -224,10 +233,21 @@ fn line(k: &Kit) -> El {
 }
 
 fn command_row(s: &Comet, project: &str, command: &CommandInfo, k: &Kit, layer: &mut Vec<El>) -> El {
+    let shown = command.clone();
+    let opener = row()
+        .key(format!("command-{}-output", command.id))
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(10.0)
+        .items_center()
+        .role("button")
+        .label(format!("Show the output of {}", command.name))
+        .on_press(move |s: &mut Comet| s.show_command(&shown))
+        .child(run_dot(&command.run, k))
+        .child(text(command.name.clone()).font(crate::theme::text(13.0)).color(k.c.text_base).truncate());
     let content = line(k)
         .key(format!("command-{}", command.id))
-        .child(run_dot(&command.run, k))
-        .child(text(command.name.clone()).font(crate::theme::text(13.0)).color(k.c.text_base).truncate().grow(1.0))
+        .child(opener)
         .child(run_button(&command.name, command.run.state == "running", project, vec![command.id.clone()], k));
     let target = Target { project: project.to_owned(), name: command.name.clone(), members: vec![command.clone()] };
     with_menu(s, format!("command-{}", command.id), target, content, k, layer)
@@ -410,7 +430,33 @@ mod tests {
     use super::*;
 
     fn command(id: &str, group: Option<&str>, state: &str) -> CommandInfo {
-        CommandInfo { id: id.into(), name: id.into(), command: "x".into(), group: group.map(Into::into), run: CommandRun { state: state.into(), code: None } }
+        CommandInfo { id: id.into(), name: id.into(), command: "x".into(), group: group.map(Into::into), run: CommandRun { state: state.into(), code: None }, terminal: format!("command-{id}") }
+    }
+
+    #[test]
+    fn a_run_leaves_the_pane_alone_and_a_tap_on_the_row_shows_the_output_until_the_command_goes() {
+        use crate::keyboard::tests::{click, get, message, sent, window};
+        let commands = |list: serde_json::Value| message(serde_json::json!({ "type": "project", "project": "/code/x", "part": "commands", "value": list }));
+        let web = serde_json::json!({ "id": "c1", "terminal": "command-c1", "name": "web", "command": "bun run dev", "run": { "state": "idle" } });
+        let mut rt = window();
+        get(&mut rt, commands(serde_json::json!([web])));
+        rt.update(|s, _| s.command_message("/code/x", vec!["c1".into()], true));
+        let tab = |rt: &rune::Runtime<Comet>| rt.state.workspace.tab("t").unwrap().clone();
+        assert_eq!((tab(&rt).panel_open, tab(&rt).terminals.len()), (None, 0), "running a command opens no pane");
+        click(&mut rt, "command-c1-output");
+        let shown = tab(&rt);
+        assert_eq!((shown.panel_open, shown.panel_active.as_deref()), (Some(true), Some("command-c1")));
+        assert_eq!(shown.terminals, [crate::protocol::TerminalInfo { id: "command-c1".into(), title: "web".into(), command: true }]);
+        assert_eq!(sent(&rt, "terminal.open").last().map(|m| m["id"].clone()), Some(serde_json::json!("command-c1")));
+        click(&mut rt, "space-chip");
+        click(&mut rt, "command-c1-output");
+        assert!(rt.find("space-chip-cards").is_none(), "the cards make way for the pane");
+        assert_eq!(tab(&rt).terminals.len(), 1, "a second tap shows the same terminal");
+        let renamed = serde_json::json!({ "id": "c1", "terminal": "command-c1", "name": "Web server", "command": "bun run dev", "run": { "state": "idle" } });
+        get(&mut rt, commands(serde_json::json!([renamed])));
+        assert_eq!(tab(&rt).terminals[0].title, "Web server");
+        get(&mut rt, commands(serde_json::json!([])));
+        assert!(tab(&rt).terminals.is_empty(), "a removed command takes its terminal with it");
     }
 
     #[test]
