@@ -14,7 +14,7 @@ export function turnOn(config: { everywhere?: string[]; projects?: Record<string
   writeFileSync(join(process.env.COMET_HOME!, "plugins.json"), JSON.stringify(config))
 }
 
-export function harness(options: { readonly startTimeoutMs?: number; readonly showTimeoutMs?: number } = {}) {
+export function harness(options: { readonly startTimeoutMs?: number; readonly showTimeoutMs?: number; readonly onActiveRunsChanged?: () => void } = {}) {
   const project = tempFolder("project")
   const saved: Record<string, PluginLayout> = {}
   const sent: CoreMessage[] = []

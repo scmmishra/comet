@@ -1,6 +1,9 @@
 import { expect } from "bun:test"
 import {
   decodePtyFrame,
+  MIN_PROTOCOL_VERSION,
+  PROTOCOL_FEATURES,
+  PROTOCOL_VERSION,
   type AgentId,
   type AgentInfo,
   type AgentPatch,
@@ -12,6 +15,7 @@ import {
   type Subagent,
   type TabInfo,
   type ThreadEvent,
+  type Welcome,
   type ThreadItem,
   type ThreadRow,
 } from "@comet/protocol"
@@ -35,9 +39,14 @@ export class ReferenceWireClient {
   private readonly ws: WebSocket
   private readonly decoder = new TextDecoder()
   private readonly waiters: (() => void)[] = []
+  private readonly deferred: (() => void)[] = []
+  private flushScheduled = false
   private readonly pendingRequests = new Map<string, { resolve: (msg: CoreMessage) => void; reject: (err: Error) => void }>()
   private reqSeq = 1
   closed = false
+  closeCode?: number
+  welcome?: Extract<Welcome, { ok: true }>
+  coreStatus?: Extract<CoreMessage, { type: "core.status" }>
 
   readonly received: CoreMessage[] = []
   settings?: CometSettings
@@ -62,7 +71,7 @@ export class ReferenceWireClient {
       if (typeof data !== "string") {
         const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data as ArrayBufferLike)
         const frame = decodePtyFrame(bytes)
-        if (frame.type === "terminal.output") {
+        if (frame.type === "terminal.output" || frame.type === "terminal.replay") {
           const prev = this.ptyOutput.get(frame.id) ?? ""
           this.ptyOutput.set(frame.id, prev + this.decoder.decode(frame.data, { stream: true }))
         }
@@ -76,24 +85,39 @@ export class ReferenceWireClient {
         const pending = this.pendingRequests.get(message.reqId)
         if (pending) {
           this.pendingRequests.delete(message.reqId)
-          if (message.type === "error") pending.reject(new Error(message.message))
-          else pending.resolve(message)
+          if (message.type === "error") this.defer(() => pending.reject(new Error(message.message)))
+          else this.defer(() => pending.resolve(message))
         }
       }
       this.notify()
     }
-    this.ws.onclose = () => {
+    this.ws.onclose = ({ code }) => {
       this.closed = true
+      this.closeCode = code
       for (const [reqId, pending] of this.pendingRequests) {
-        pending.reject(new Error(`WebSocket closed before ${reqId} answered`))
+        this.defer(() => pending.reject(new Error(`WebSocket closed before ${reqId} answered`)))
       }
       this.pendingRequests.clear()
       this.notify()
     }
   }
 
-  static async connect(port: number, token: string): Promise<ReferenceWireClient> {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`)
+  static async connect(socketPath: string, hello: Partial<Extract<ClientMessage, { type: "hello" }>> = {}): Promise<ReferenceWireClient> {
+    const client = await ReferenceWireClient.connectRaw(socketPath)
+    client.send({ type: "hello", protocol: PROTOCOL_VERSION, minProtocol: MIN_PROTOCOL_VERSION, appVersion: "0.0.0-wire", features: PROTOCOL_FEATURES, ...hello })
+    const welcome = await client.waitFor(() => client.received.find((m) => m.type === "welcome") ?? (client.closed && "closed"), 8000, "welcome")
+    if (welcome === "closed") throw new Error(`WebSocket closed before welcome (code ${client.closeCode})`)
+    if (!welcome.ok) {
+      client.close()
+      throw new Error(`Handshake refused: ${welcome.reason}`)
+    }
+    client.welcome = welcome
+    return client
+  }
+
+  // Opens a socket and sends nothing, so a test can write its own first frames.
+  static async connectRaw(socketPath: string): Promise<ReferenceWireClient> {
+    const ws = new WebSocket(`ws+unix://${socketPath}`)
     const client = new ReferenceWireClient(ws)
     await new Promise<void>((resolve, reject) => {
       const cleanup = () => {
@@ -106,12 +130,16 @@ export class ReferenceWireClient {
       }
       const onError = () => {
         cleanup()
-        reject(new Error(`Failed to connect WebSocket to 127.0.0.1:${port}`))
+        reject(new Error(`Failed to connect WebSocket to ${socketPath}`))
       }
       ws.addEventListener("open", onOpen)
       ws.addEventListener("error", onError)
     })
     return client
+  }
+
+  sendRaw(data: string | Uint8Array) {
+    this.ws.send(typeof data === "string" ? data : new Uint8Array(data))
   }
 
   send(message: ClientMessage) {
@@ -153,28 +181,35 @@ export class ReferenceWireClient {
   }
 
   async waitFor<T>(predicate: () => T | undefined | false, timeoutMs = 8000, label = "condition"): Promise<T> {
-    const deadline = Date.now() + timeoutMs
-    while (true) {
-      const value = predicate()
-      if (value) return value
-      const remaining = deadline - Date.now()
-      if (remaining <= 0) {
-        const recentErrors = this.errors.map((e) => e.message).join("; ")
-        throw new Error(`Timed out after ${timeoutMs}ms waiting for ${label}${recentErrors ? ` (errors: ${recentErrors})` : ""}`)
+    const immediate = predicate()
+    if (immediate) return immediate
+    return new Promise<T>((resolve, reject) => {
+      const done = (fn: () => void) => {
+        clearTimeout(timer)
+        clearInterval(poll)
+        const idx = this.waiters.indexOf(check)
+        if (idx >= 0) this.waiters.splice(idx, 1)
+        fn()
       }
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(() => {
-          const idx = this.waiters.indexOf(wake)
-          if (idx >= 0) this.waiters.splice(idx, 1)
-          resolve()
-        }, Math.min(remaining, 100))
-        const wake = () => {
-          clearTimeout(timer)
-          resolve()
-        }
-        this.waiters.push(wake)
-      })
-    }
+      const check = () => {
+        const value = predicate()
+        if (value) done(() => this.defer(() => resolve(value)))
+      }
+      const poll = setInterval(check, Math.min(timeoutMs, 100))
+      const timer = setTimeout(() => {
+        done(() => {
+          const value = predicate()
+          if (value) return resolve(value)
+          const recentErrors = this.errors.map((e) => e.message).join("; ")
+          reject(
+            new Error(
+              `Timed out after ${timeoutMs}ms waiting for ${label} (closed=${this.closed} code=${this.closeCode}${recentErrors ? `, errors: ${recentErrors}` : ""})`,
+            ),
+          )
+        })
+      }, timeoutMs)
+      this.waiters.push(check)
+    })
   }
 
   assertConsistent(tabId: string) {
@@ -207,8 +242,20 @@ export class ReferenceWireClient {
     this.ws.close()
   }
 
+  // Bun's WebSocket client drains microtasks between frames inside its receive loop while still holding a slice into its read buffer;
+  // settling promises in a macrotask keeps bun:test's expect().rejects from re-entering the event loop and overwriting trailing frames.
+  private defer(fn: () => void) {
+    this.deferred.push(fn)
+    if (this.flushScheduled) return
+    this.flushScheduled = true
+    setImmediate(() => {
+      this.flushScheduled = false
+      for (const cb of this.deferred.splice(0)) cb()
+    })
+  }
+
   private notify() {
-    for (const wake of this.waiters.splice(0)) wake()
+    for (const check of [...this.waiters]) check()
   }
 
   private apply(message: CoreMessage) {
@@ -295,6 +342,9 @@ export class ReferenceWireClient {
         view.queueHeld = message.held
         break
       }
+      case "core.status":
+        this.coreStatus = message
+        break
       case "error":
         this.errors.push(message)
         break

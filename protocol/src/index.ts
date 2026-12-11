@@ -4,8 +4,29 @@ import type { IconName } from "./icon-names"
 export { ICON_NAMES, type IconName } from "./icon-names"
 
 export interface CoreReady {
-  readonly port: number
-  readonly token: string
+  readonly socket: string
+  readonly pid: number
+}
+
+export const PROTOCOL_VERSION = 1
+export const MIN_PROTOCOL_VERSION = 1
+export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control"] as const
+
+export interface ProtocolRange {
+  readonly min: number
+  readonly max: number
+}
+
+export type Negotiation = { readonly ok: true; readonly protocol: number } | { readonly ok: false; readonly reason: string }
+
+const validRange = ({ min, max }: ProtocolRange) => Number.isInteger(min) && Number.isInteger(max) && min > 0 && min <= max
+
+export function negotiateProtocol(server: ProtocolRange, client: ProtocolRange): Negotiation {
+  if (!validRange(server) || !validRange(client)) return { ok: false, reason: "Invalid protocol version range." }
+  const protocol = Math.min(server.max, client.max)
+  if (protocol >= server.min && protocol >= client.min) return { ok: true, protocol }
+  if (client.max < server.min) return { ok: false, reason: `Comet app (protocol v${client.max}) is too old for the running core (requires v${server.min}+). Update Comet.` }
+  return { ok: false, reason: `Comet app (requires protocol v${client.min}+) is newer than the running core (supports up to v${server.max}). Restart or update the core.` }
 }
 
 export const AGENTS = ["claude", "codex", "antigravity"] as const
@@ -563,7 +584,13 @@ export interface FileView {
   readonly image?: boolean
   readonly missing?: boolean
   readonly truncated?: boolean
+  readonly mediaType?: string
+  readonly data?: string
+  readonly stamp?: string
+  readonly unchanged?: boolean
 }
+
+export type AssetKind = "project-icon" | "image"
 
 export interface TabInfo extends RunSettings {
   readonly id: string
@@ -682,7 +709,15 @@ export function applyOps(nodes: Record<number, UiNode>, ops: readonly UiOp[]) {
   for (const id of removed) if (nodes[id] && nodes[id].parent === undefined) drop(id)
 }
 
+export interface FsEntry {
+  readonly name: string
+  readonly path: string
+  readonly git?: boolean
+  readonly hidden?: boolean
+}
+
 export type ClientMessage =
+  | { readonly type: "hello"; readonly protocol: number; readonly minProtocol: number; readonly appVersion: string; readonly features?: readonly string[] }
   | { readonly type: "settings.update"; readonly change: SettingsChange }
   | { readonly type: "project.get"; readonly project: string; readonly part: ProjectPart }
   | { readonly type: "mcp.get"; readonly project: string; readonly agent: AgentId }
@@ -707,7 +742,16 @@ export type ClientMessage =
   | { readonly type: "window.focus"; readonly focused: boolean }
   | { readonly type: "file.open"; readonly project: string; readonly path: string; readonly line?: number }
   | { readonly type: "file.find"; readonly project: string; readonly path: string; readonly reqId?: string }
-  | { readonly type: "file.read"; readonly project: string; readonly path: string; readonly reqId?: string }
+  | { readonly type: "file.read"; readonly project: string; readonly path: string; readonly stamp?: string; readonly reqId?: string }
+  | { readonly type: "asset.get"; readonly key: string; readonly kind: AssetKind; readonly project?: string; readonly path: string; readonly reqId?: string }
+  /** Lists the folders inside a folder on the core's machine. No path means the home folder. */
+  | { readonly type: "fs.list"; readonly path?: string; readonly includeHidden?: boolean; readonly reqId?: string }
+  | { readonly type: "file.check"; readonly project?: string; readonly path: string; readonly reqId?: string }
+  /** Reads and deletes the prompt that `comet "<prompt>"` left in `~/.comet/launch/<id>.txt`. */
+  | { readonly type: "launch.consume"; readonly id: string; readonly dir: string; readonly reqId?: string }
+  | { readonly type: "core.status" }
+  /** With `whenIdle`, the core waits for running turns to end before it stops. With `restart`, clients reconnect instead of staying stopped. */
+  | { readonly type: "core.stop"; readonly whenIdle?: boolean; readonly restart?: boolean }
   | { readonly type: "session.send"; readonly tabId: string; readonly text: string; readonly images?: readonly ImageAttachment[]; readonly followUp?: FollowUp; readonly newWorktree?: boolean }
   | { readonly type: "queue.send"; readonly tabId: string; readonly id: string }
   | { readonly type: "queue.remove"; readonly tabId: string; readonly id: string }
@@ -754,7 +798,9 @@ export type ClientMessage =
   | { readonly type: "mcp.server.save"; readonly previous?: string; readonly name: string; readonly form: McpServerForm }
   | { readonly type: "mcp.server.remove"; readonly name: string }
   | { readonly type: "mcp.server.enable"; readonly name: string; readonly enabled: boolean }
-  | { readonly type: "mcp.server.signIn"; readonly name: string }
+  /** With `redirectUri`, the client opens the browser and catches the answer, then sends `mcp.server.signInComplete`. */
+  | { readonly type: "mcp.server.signIn"; readonly name: string; readonly redirectUri?: string }
+  | { readonly type: "mcp.server.signInComplete"; readonly name: string; readonly state: string; readonly code?: string; readonly error?: string }
   | { readonly type: "mcp.server.signOut"; readonly name: string }
   /** Starts a server that no thread has started, so Settings can list its tools. */
   | { readonly type: "mcp.server.start"; readonly name: string }
@@ -826,7 +872,20 @@ export interface PluginListing {
   readonly missing: readonly string[]
 }
 
+interface WelcomeVersions {
+  readonly type: "welcome"
+  readonly protocol: number
+  readonly minProtocol: number
+  readonly maxProtocol: number
+  readonly coreVersion: string
+}
+
+export type Welcome =
+  | (WelcomeVersions & { readonly ok: true; readonly features: readonly string[]; readonly home: string; readonly hostname: string; readonly uid?: number; readonly instance: string })
+  | (WelcomeVersions & { readonly ok: false; readonly reason: string })
+
 export type CoreMessage =
+  | Welcome
   | { readonly type: "settings"; readonly settings: CometSettings }
   | { readonly type: "tabs"; readonly tabs: readonly TabInfo[]; readonly active?: string }
   | { readonly type: "widths"; readonly widths: PaneWidths }
@@ -840,6 +899,11 @@ export type CoreMessage =
   | { readonly type: "tab.reopened"; readonly tab: TabInfo; readonly index: number }
   | { readonly type: "queue"; readonly tabId: string; readonly messages: readonly QueuedMessage[]; readonly held: boolean }
   | { readonly type: "file"; readonly project: string; readonly path: string; readonly file: FileView; readonly reqId?: string }
+  | { readonly type: "asset"; readonly key: string; readonly mediaType?: string; readonly data?: string; readonly missing?: boolean; readonly reqId?: string }
+  | { readonly type: "fs.entries"; readonly path: string; readonly parent?: string; readonly home: string; readonly entries: readonly FsEntry[]; readonly error?: string; readonly reqId?: string }
+  | { readonly type: "file.checked"; readonly project?: string; readonly path: string; readonly exists: boolean; readonly reqId?: string }
+  | { readonly type: "core.status"; readonly pid: number; readonly version: string; readonly startedAt: number; readonly activeTurns: number; readonly clients: number; readonly draining: boolean }
+  | { readonly type: "launch.consumed"; readonly dir: string; readonly prompt?: string; readonly error?: string; readonly reqId?: string }
   | { readonly type: "file.found"; readonly project: string; readonly path: string; readonly file: string; readonly reqId?: string }
   | { readonly type: "thread.branch"; readonly tabId: string; readonly branch?: string }
   | { readonly type: "session.unsent"; readonly tabId: string; readonly text: string; readonly images: readonly ImageAttachment[]; readonly newWorktree: boolean }
@@ -873,4 +937,4 @@ export type CoreMessage =
   /** `error` says why Comet did not save the server. */
   | { readonly type: "mcp.server.saved"; readonly error?: string }
 
-export { PTY_INPUT, PTY_OUTPUT, PTY_TAKEN, decodePtyFrame, encodePtyInput, encodePtyOutput, encodePtyTaken, type PtyFrame } from "./pty-frame"
+export { PTY_INPUT, PTY_OUTPUT, PTY_REPLAY, PTY_TAKEN, decodePtyFrame, encodePtyInput, encodePtyOutput, encodePtyReplay, encodePtyTaken, type PtyFrame } from "./pty-frame"

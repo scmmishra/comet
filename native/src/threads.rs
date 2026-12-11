@@ -245,6 +245,16 @@ impl Thread {
         self.context = context;
     }
 
+    // The core sends back what is still live once it reconnects.
+    fn reset_live(&mut self) {
+        self.busy = false;
+        self.stopping = None;
+        self.retry = None;
+        self.background.clear();
+        self.subagents.clear();
+        self.requests.clear();
+    }
+
     fn set_rows(&mut self, rows: Vec<ThreadRow>, revision: u64) {
         let keeps = keeps_ids(&self.rows, &rows);
         self.rows = rows;
@@ -335,6 +345,10 @@ impl Threads {
     fn next(&mut self) -> u64 {
         self.revision += 1;
         self.revision
+    }
+
+    pub fn reset_live(&mut self) {
+        self.by_tab.values_mut().for_each(Thread::reset_live);
     }
 
     pub fn history(&mut self, tab: &str, items: Vec<ThreadItem>, context: Option<ContextReading>) {

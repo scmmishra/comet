@@ -1,0 +1,92 @@
+import { afterEach, describe, expect, test } from "bun:test"
+import type { TabInfo, ThreadItem } from "@comet/protocol"
+import { startWireWorld, type WireTestWorld } from "./harness"
+
+let world: WireTestWorld | undefined
+
+afterEach(async () => {
+  await world?.stop()
+  world = undefined
+})
+
+const tab = (overrides: Partial<TabInfo> & Pick<TabInfo, "id" | "project">): TabInfo => ({
+  title: "New session",
+  terminals: [],
+  agent: "codex",
+  model: "default",
+  permissionMode: "default",
+  ...overrides,
+})
+
+type Permission = Extract<ThreadItem, { type: "permission" }>
+const permission = (items: readonly ThreadItem[], id?: string) => items.find((i): i is Permission => i.type === "permission" && (id === undefined || i.id === id))
+const tabsCount = (client: { received: readonly { type: string }[] }) => client.received.filter((m) => m.type === "tabs").length
+
+describe("wire: several clients on one core", () => {
+  test("both clients get the agents, mirror the tabs, and share one permission prompt", async () => {
+    world = await startWireWorld()
+    const clientA = await world.connect()
+    const clientB = await world.connect()
+    for (const client of [clientA, clientB]) await client.waitFor(() => client.agents.size > 0 && tabsCount(client) > 0, 8000, "agents and tabs")
+
+    const tabs = [tab({ id: "t1", project: world.repoDir }), tab({ id: "t2", project: world.repoDir })]
+    const aTabs = tabsCount(clientA)
+    clientA.send({ type: "tabs.save", tabs, active: "t2" })
+    await clientB.waitFor(() => clientB.activeTabId === "t2", 8000, "B mirrors the open")
+    clientA.send({ type: "tabs.save", tabs, active: "t1" })
+    await clientB.waitFor(() => clientB.activeTabId === "t1", 8000, "B mirrors the switch")
+    expect(clientB.tabs).toEqual(tabs)
+    expect(tabsCount(clientA)).toBe(aTabs)
+
+    clientA.send({ type: "session.send", tabId: "t1", text: "[ask-permission]" })
+    const [askedA, askedB] = await Promise.all([clientA, clientB].map((client) =>
+      client.waitFor(() => { const p = permission(client.tab("t1").items); return p && !p.answered && p }, 8000, "permission prompt")))
+    expect(askedB!.requestId).toBe(askedA!.requestId)
+
+    clientB.send({ type: "permission.answer", tabId: "t1", requestId: askedB!.requestId, answer: "allow" })
+    for (const client of [clientA, clientB]) {
+      await client.waitFor(() => {
+        const view = client.tab("t1")
+        return !view.busy && view.items.some((i) => i.type === "text" && i.done && i.text.includes("Decision: accept"))
+      }, 8000, "turn completes after B allows")
+      expect(permission(client.tab("t1").items, askedA!.id)?.answered).toBe(true)
+    }
+
+    clientA.send({ type: "permission.answer", tabId: "t1", requestId: askedA!.requestId, answer: "decline" })
+    clientA.send({ type: "agents.get" })
+    const agentsSeen = clientA.received.filter((m) => m.type === "agents").length
+    await clientA.waitFor(() => clientA.received.filter((m) => m.type === "agents").length > agentsSeen, 8000, "a reply after the late answer")
+    expect(clientA.errors).toEqual([])
+    expect(clientB.errors).toEqual([])
+    expect(clientA.tab("t1").items.some((i) => i.type === "text" && i.text.includes("Decision: decline"))).toBe(false)
+    clientA.assertConsistent("t1")
+    clientB.assertConsistent("t1")
+  }, 30_000)
+
+  test("a thread one client resumes in a new tab reaches the other client's transcript", async () => {
+    world = await startWireWorld()
+    const clientA = await world.connect()
+    const clientB = await world.connect()
+    for (const client of [clientA, clientB]) await client.waitFor(() => client.agents.size > 0 && tabsCount(client) > 0, 8000, "agents and tabs")
+
+    const first = tab({ id: "t1", project: world.repoDir })
+    clientA.send({ type: "tabs.save", tabs: [first], active: "t1" })
+    clientA.send({ type: "session.send", tabId: "t1", text: "Hello again" })
+    await clientA.waitFor(() => {
+      const view = clientA.tab("t1")
+      return !view.busy && view.items.some((i) => i.type === "text" && i.done && i.text.includes("Reply: Hello again"))
+    }, 8000, "the first turn")
+    const threadId = clientA.tab("t1").sessionId!
+    expect(threadId).toBeTruthy()
+
+    const opened = tab({ id: "t2", project: world.repoDir })
+    clientA.send({ type: "tabs.save", tabs: [first, opened], active: "t2" })
+    await clientB.waitFor(() => clientB.activeTabId === "t2", 8000, "B mirrors the new tab")
+    clientA.send({ type: "thread.resume", tabId: "t2", agent: "codex", threadId })
+    for (const client of [clientA, clientB]) {
+      await client.waitFor(() => client.tab("t2").items.some((i) => i.type === "user" && i.text === "Hello again"), 8000, "the resumed transcript")
+    }
+    expect(clientA.errors).toEqual([])
+    expect(clientB.errors).toEqual([])
+  }, 30_000)
+})

@@ -62,13 +62,7 @@ fn project_switcher(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> E
     menu.separator()
         .item(MenuItem::new("Open folder…").on_select_tx(move |s: &mut Comet, tx| {
             s.start.project_menu = false;
-            let id = id.clone();
-            tx.open_folder(rune::FileDialogOptions { title: "Open Folder".into(), ..Default::default() }, move |s: &mut Comet, result, _| {
-                if let Ok(Some(dir)) = result {
-                    let dir = dir.to_string_lossy().into_owned();
-                    s.move_tab(&id, dir);
-                }
-            });
+            s.open_folder_picker(crate::folder_picker::Purpose::MoveTab(id.clone()), tx);
         }))
         .build(k, layer)
 }
@@ -114,6 +108,12 @@ fn recent_threads(s: &Comet, tab: &TabInfo, k: &Kit) -> Option<El> {
 pub struct Start {
     project_menu: bool,
     read_for: Option<(String, String)>,
+}
+
+impl Start {
+    pub fn forget_read(&mut self) {
+        self.read_for = None;
+    }
 }
 
 impl Comet {

@@ -9,14 +9,14 @@ use alacritty_terminal::term::cell::LineLength;
 pub type Clicked = (Point, Point);
 
 impl Screen {
-    pub fn select_from(&mut self, spot: Spot, clicks: u32) {
+    pub fn select_from(&mut self, spot: Spot, clicks: u32, host: Option<&str>) {
         let kind = match clicks {
             2 => SelectionType::Semantic,
             3.. => SelectionType::Lines,
             _ => SelectionType::Simple,
         };
         self.start(spot, kind);
-        if clicks == 2 && let Some((start, end)) = self.written_link(spot).and_then(|link| Some((*link.cells.first()?, *link.cells.last()?))) {
+        if clicks == 2 && let Some((start, end)) = self.written_link(spot, host).and_then(|link| Some((*link.cells.first()?, *link.cells.last()?))) {
             let at = |row, col| self.point(Spot { col, row, right: false }).0;
             let link = (at(start.row, start.from), at(end.row, end.to));
             self.select_between((link.0, Side::Left), (link.1, Side::Right));
@@ -117,11 +117,11 @@ mod tests {
         let mut screen = Screen::new(Size { cols: 20, rows: 3 });
         screen.feed(b"one two\r\nthree four");
         let at = |col, row| Spot { col, row, right: false };
-        screen.select_from(at(4, 0), 1);
+        screen.select_from(at(4, 0), 1, None);
         screen.select_to(at(5, 1));
         assert_eq!(screen.selected_text().as_deref(), Some("two\nthree"));
         assert_eq!(screen.shown().selection, [(0, 4, 19), (1, 0, 4)]);
-        screen.select_from(at(7, 1), 2);
+        screen.select_from(at(7, 1), 2, None);
         assert_eq!(screen.selected_text().as_deref(), Some("four"));
     }
 
@@ -129,7 +129,7 @@ mod tests {
     fn a_click_without_a_drag_leaves_no_selection() {
         let mut screen = Screen::new(Size { cols: 10, rows: 2 });
         screen.feed(b"hello");
-        screen.select_from(Spot { col: 2, row: 0, right: false }, 1);
+        screen.select_from(Spot { col: 2, row: 0, right: false }, 1, None);
         screen.end_selecting();
         assert_eq!(screen.selected_text(), None);
         assert!(screen.shown().selection.is_empty());
@@ -154,7 +154,7 @@ mod tests {
     fn a_double_click_takes_a_whole_address_or_path_and_a_drag_goes_on_from_it() {
         let mut screen = Screen::new(Size { cols: 40, rows: 3 });
         screen.feed(b"see https://a.b/c?d=1 and src/a.rs:12:5: no");
-        screen.select_from(at(9, 0), 2);
+        screen.select_from(at(9, 0), 2, None);
         assert_eq!(screen.selected_text().as_deref(), Some("https://a.b/c?d=1"));
         screen.select_to(at(6, 0));
         assert_eq!(screen.selected_text().as_deref(), Some("https://a.b/c?d=1"), "a drag in it");
@@ -163,9 +163,9 @@ mod tests {
         screen.select_to(at(1, 0));
         assert_eq!(screen.selected_text().as_deref(), Some("ee https://a.b/c?d=1"));
         screen.end_selecting();
-        screen.select_from(at(30, 0), 2);
+        screen.select_from(at(30, 0), 2, None);
         assert_eq!(screen.selected_text().as_deref(), Some("src/a.rs:12:5"));
-        screen.select_from(at(1, 0), 2);
+        screen.select_from(at(1, 0), 2, None);
         assert_eq!(screen.selected_text().as_deref(), Some("see"));
     }
 
@@ -173,7 +173,7 @@ mod tests {
     fn a_selection_stays_on_its_text_as_output_arrives_and_the_height_changes() {
         let mut screen = Screen::new(Size { cols: 20, rows: 4 });
         screen.feed(b"one\r\ntwo\r\nthree");
-        screen.select_from(at(0, 1), 3);
+        screen.select_from(at(0, 1), 3, None);
         let two = screen.selected_text();
         screen.feed(b"\r\nfour\r\nfive\r\nsix");
         assert_eq!(screen.selected_text(), two);

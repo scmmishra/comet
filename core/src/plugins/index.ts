@@ -7,14 +7,14 @@ export function startPlugins(host: {
   readonly broadcast: Send; readonly openThread: (tabId: string, thread: KeyedThread) => void
   readonly run: (tabId: string, prompt: string, options: RunOptions) => PluginRun
   readonly store: LayoutStore; readonly report: (error: unknown) => void
-  readonly startTimeoutMs?: number; readonly showTimeoutMs?: number
+  readonly startTimeoutMs?: number; readonly showTimeoutMs?: number; readonly onActiveRunsChanged?: () => void
 }) {
-  const { broadcast, openThread, run, store, report, startTimeoutMs, showTimeoutMs } = host
+  const { broadcast, openThread, run, store, report, startTimeoutMs, showTimeoutMs, onActiveRunsChanged } = host
   const plugins: Plugins = new Plugins({
     broadcast, openThread, run,
     openPanel: (tabId, panel, params) => void layouts.openPanel(tabId, panel, params).catch(report),
     closePanel: (tabId, id) => void layouts.closePanel(tabId, id).catch(report),
-    stopped: () => void layouts.resendAll().catch(report),
+    stopped: () => void layouts.resendAll().catch(report), onActiveRunsChanged,
     ...(startTimeoutMs !== undefined ? { startTimeoutMs } : {}), ...(showTimeoutMs !== undefined ? { showTimeoutMs } : {}),
   })
   const layouts = new Layouts(plugins, store, broadcast)

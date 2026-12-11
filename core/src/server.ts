@@ -1,5 +1,6 @@
-import { decodePtyFrame, encodePtyOutput, type AgentId, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
+import { decodePtyFrame, encodePtyOutput, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, type AgentId, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
 import { join } from "node:path"
+import { version } from "../package.json"
 import { Delegations } from "./delegate/delegations"
 import { DELEGATE, LIST_AGENTS } from "./delegate/tools"
 import { openDesktop } from "./desktop"
@@ -19,14 +20,18 @@ import { mcpSettings } from "./engine/mcp/settings"
 import { discoverCommands } from "./engine/project/command-sources"
 import { CommandsByFolder } from "./engine/project/commands"
 import { Terminals } from "./engine/terminal/terminals"
-import { findNamedFile, openableFile, openInEditor, readForView } from "./engine/project/files"
+import { findNamedFile, openableFile, openInEditor, readForView, readImageAsset } from "./engine/project/files"
 import { searchFiles } from "./engine/project/project-files"
-import { findIconFiles, iconFile } from "./engine/project/project-icons"
+import { checkFileExists, listFolders } from "./engine/project/fs"
+import { consumeLaunch } from "./engine/project/launch"
+import { findIconFiles, readIconAsset } from "./engine/project/project-icons"
 import { isProjectFolder, requireProjectFolder } from "./engine/project/project-path"
 import { loadSettings, saveSettings, updateSettings } from "./engine/project/settings"
 import { skillManager } from "./engine/skills/manage"
 import { errorMessage } from "./platform/errors"
 import { dispatch, type Handlers, type Send } from "./platform/handlers"
+import { applySocketMode, cleanupSocketFiles } from "./platform/socket"
+import { answerHello, CLOSE_CORE_STOPPED, CLOSE_NO_HELLO, CORE_STOPPED, HANDSHAKE_TIMEOUT_MS, NO_HELLO, type CoreVersions } from "./platform/handshake"
 import { startPlugins } from "./plugins"
 import { pluginManager } from "./plugins/manage"
 import { runForPlugin } from "./plugins/runs"
@@ -35,12 +40,27 @@ import { SHOW } from "./visuals/show"
 
 const MCP_PATH = "/mcp"
 const MAKERS: Record<AgentId, (host: DriverHost) => Driver> = { claude: claudeAgent, codex: codexAgent, antigravity: antigravityAgent }
-const CORRELATED = new Set<CoreMessage["type"]>(["review", "file", "file.found", "files.found", "worktree.losses", "setups", "error"])
+const CORRELATED = new Set<CoreMessage["type"]>(["review", "file", "asset", "file.found", "files.found", "worktree.losses", "setups", "error", "fs.entries", "file.checked", "launch.consumed"])
 
-export interface CoreServer { readonly port: number; stop(): void }
+const STOP_DELAY_MS = 20
 
-// Any local process can reach a loopback port, so only a client that presents the token may connect.
-export function startCore({ token }: { readonly token: string }): CoreServer {
+export interface CoreServer {
+  readonly socket: string
+  readonly mcpPort: number
+  stop(): void
+}
+
+export interface CoreOptions {
+  readonly unix: string
+  readonly protocolVersion?: number
+  readonly minProtocolVersion?: number
+  readonly coreVersion?: string
+  readonly onShutdown?: () => void
+}
+
+// Clients reach the core only through the Unix socket, whose file mode decides who may connect.
+export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtocolVersion = MIN_PROTOCOL_VERSION, coreVersion = version, onShutdown }: CoreOptions): CoreServer {
+  const versions: CoreVersions = { min: minProtocolVersion, max: protocolVersion, coreVersion }
   const clients = new DesktopClients(), broadcast = clients.broadcast
   const project = <K extends ProjectPart>(dir: string, part: K, value: ProjectParts[K]) => ({ type: "project", project: dir, part, value }) as CoreMessage
   let settings = loadSettings()
@@ -52,6 +72,32 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
   const terminals = new Terminals({ output: (id, data) => clients.broadcastBinary(encodePtyOutput(id, data)), exit: (id, ended) => broadcast({ type: "terminal.exit", id, ...ended }) })
   const commands = new CommandsByFolder((dir, list) => broadcast(project(dir, "commands", list)), terminals)
   let ui: ReturnType<typeof startPlugins> | undefined
+  const binaryReplies = new WeakMap<Send, (frame: Uint8Array) => void>()
+  const startedAt = Date.now()
+  let draining = false, stopped = false, shutdownRequested = false, drainWaiting = false, intentionalStop = false
+  const activeWorkCount = () => desktop.sessions.activeTurnCount() + (ui?.plugins.activeRunCount() ?? 0)
+  const statusMessage = (): CoreMessage => ({ type: "core.status", pid: process.pid, version: coreVersion, startedAt, activeTurns: activeWorkCount(), clients: clients.size, draining })
+  const publishStatus = () => broadcast(statusMessage())
+  const requestShutdown = () => {
+    if (shutdownRequested) return
+    shutdownRequested = true
+    const finish = () => { if (onShutdown) onShutdown(); else core.stop() }
+    // Flush the 4002 close frame before tearing down the socket, so every client stays stopped instead of respawning.
+    if (intentionalStop && clients.size > 0) {
+      clients.closeAll(CLOSE_CORE_STOPPED, CORE_STOPPED)
+      setTimeout(finish, STOP_DELAY_MS)
+    } else finish()
+  }
+  // A turn's Git capture runs after the turn ends. Draining waits for it, then checks that no work started meanwhile.
+  const maybeFinishDrain = () => {
+    if (stopped || !draining || drainWaiting || activeWorkCount() > 0) return
+    drainWaiting = true
+    void desktop.turns.whenSettled(10_000).finally(() => {
+      drainWaiting = false
+      if (!stopped && draining && activeWorkCount() === 0) requestShutdown()
+    })
+  }
+  const onWorkChanged = () => { if (stopped) return; publishStatus(); maybeFinishDrain() }
 
   const desktop = openDesktop({
     broadcast, terminals, agents, loopStore, delegations, tools, mcpGateway,
@@ -62,11 +108,14 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     tabsChanged: () => ui?.layouts.sendVisible(),
     stale: (dir, part) => void Promise.resolve(read(dir, part, broadcast)).catch(report),
     threadShown: (tabId, threadKey) => ui?.plugins.threadShown(tabId, threadKey),
+    binaryFor: (reply) => binaryReplies.get(reply),
+    onActiveTurnsChanged: onWorkChanged,
   })
   ui = startPlugins({
     broadcast, store: desktop.store, report,
     openThread: (tabId, thread) => void desktop.sessions.openKey(tabId, thread).catch(report),
     run: (tabId, prompt, options) => runForPlugin(agents, desktop.store.tab(tabId), prompt, options),
+    onActiveRunsChanged: onWorkChanged,
   })
   const { plugins, layouts } = ui
   const manager = pluginManager(broadcast)
@@ -95,7 +144,22 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     "mcp.toggle": (m, reply) => mcpGateway.toggle(m.project, m.name, m.enabled, (servers) => reply({ type: "mcp", project: m.project, agent: m.agent, servers }), m.fingerprint),
     "file.open": (m) => { const file = openableFile(m.project, m.path); if (!file) throw new Error(`Comet can only open a file that exists: ${m.path}`); return openInEditor(file, m.line) },
     "file.find": async (m, reply, signal) => reply({ type: "file.found", project: m.project, path: m.path, file: await findNamedFile(m.project, m.path, signal) }),
-    "file.read": async (m, reply) => reply({ type: "file", project: m.project, path: m.path, file: await readForView(m.project, m.path) }),
+    "file.read": async (m, reply) => reply({ type: "file", project: m.project, path: m.path, file: await readForView(m.project, m.path, m.stamp) }),
+    "asset.get": async (m, reply) => {
+      // A gone folder or an unreadable file answers missing, so the asking view stops waiting.
+      const project = m.project && isProjectFolder(m.project) ? m.project : undefined
+      let asset: { readonly mediaType: string; readonly data: string } | undefined
+      try {
+        if (m.kind === "project-icon") asset = project ? await readIconAsset(project, m.path) : undefined
+        else asset = await readImageAsset(m.path, project)
+      } catch {
+        asset = undefined
+      }
+      reply({ type: "asset", key: m.key, ...(asset ? asset : { missing: true }) })
+    },
+    "fs.list": async (m, reply) => reply({ type: "fs.entries", ...(await listFolders(m.path, m.includeHidden)) }),
+    "file.check": (m, reply) => reply({ type: "file.checked", ...(m.project ? { project: m.project } : {}), path: m.path, exists: checkFileExists(m.path, m.project) }),
+    "launch.consume": (m, reply) => reply({ type: "launch.consumed", ...consumeLaunch(m.dir, m.id) }),
     "commands.save": (m) => commands.of(m.project).save(m.name, m.processes, m.replacing),
     "commands.remove": (m) => commands.of(m.project).remove(m.ids),
     "commands.run": (m) => commands.of(m.project).run(m.ids),
@@ -131,56 +195,86 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
     "mcp.server.save": (m, reply) => mcpServers.save(m.previous, m.name, m.form, reply),
     "mcp.server.remove": (m) => mcpServers.remove(m.name),
     "mcp.server.enable": (m) => mcpServers.enable(m.name, m.enabled),
-    "mcp.server.signIn": (m) => mcpServers.signIn(m.name),
+    "mcp.server.signIn": (m, reply) => mcpServers.signIn(m.name, m.redirectUri, reply),
+    "mcp.server.signInComplete": (m) => mcpServers.completeSignIn(m.name, m.state, m.code, m.error),
     "mcp.server.signOut": (m) => mcpServers.signOut(m.name),
     "mcp.server.cancel": (m) => mcpServers.cancel(m.name),
     "mcp.server.start": (m) => mcpServers.start(m.name),
+    "core.status": (_, reply) => reply(statusMessage()),
+    "core.stop": (m) => {
+      draining = true
+      intentionalStop = !m.restart
+      publishStatus()
+      if (!m.whenIdle) setTimeout(requestShutdown, STOP_DELAY_MS)
+      else if (activeWorkCount() === 0) setTimeout(maybeFinishDrain, STOP_DELAY_MS)
+    },
+    hello: () => { throw new Error("The handshake already happened on this connection.") },
     cancel: () => undefined,
   }
 
   const wsState = new Map<unknown, { readonly reply: Send; readonly requests: Map<string, AbortController> }>()
+  const awaitingHello = new Map<unknown, ReturnType<typeof setTimeout>>()
   const handle = async (message: ClientMessage, reply: Send, signal?: AbortSignal) => {
-    if ("project" in message && message.type !== "plugin.toggle") requireProjectFolder(message.project)
+    if ("project" in message && message.project !== undefined && message.type !== "plugin.toggle" && message.type !== "asset.get" && message.type !== "file.check") requireProjectFolder(message.project)
     return dispatch(handlers, message, reply, signal)
   }
 
   const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
+    unix,
     fetch(request, server) {
-      const url = new URL(request.url)
-      // A tool call can run another agent's whole task, longer than Bun's idle request timeout.
-      if (url.pathname === MCP_PATH) { server.timeout(request, 0); return serveMcp(request, (auth) => tools.toolsFor(auth)) }
-      if (url.searchParams.get("token") !== token) return new Response("Forbidden", { status: 403 })
-      if (url.pathname === "/project-icon") {
-        const dir = url.searchParams.get("dir") ?? "", icon = isProjectFolder(dir) ? iconFile(dir, url.searchParams.get("path") ?? "") : undefined
-        return icon ? new Response(Bun.file(icon.path), { headers: { "content-type": icon.type, "cache-control": "no-cache" } }) : new Response("Not found", { status: 404 })
-      }
       return server.upgrade(request) ? undefined : new Response("Expected a WebSocket", { status: 426 })
     },
     websocket: {
       maxPayloadLength: 256 * 1024 * 1024,
       backpressureLimit: 0,
+      // A client gets nothing, and may send nothing else, until its hello names a protocol this core speaks.
       open(ws) {
-        clients.add(ws)
-        const reply = clients.replyTo(ws)
-        wsState.set(ws, { reply, requests: new Map() })
-        reply({ type: "settings", settings })
-        plugins.resend(reply)
-        void desktop.tabs.greet(reply)
+        awaitingHello.set(ws, setTimeout(() => {
+          awaitingHello.delete(ws)
+          ws.close(CLOSE_NO_HELLO, NO_HELLO)
+        }, HANDSHAKE_TIMEOUT_MS))
       },
       close(ws) {
+        const timer = awaitingHello.get(ws)
+        if (timer !== undefined) {
+          clearTimeout(timer)
+          awaitingHello.delete(ws)
+          return
+        }
         const state = wsState.get(ws)
         if (state) {
           desktop.tabs.forgetClient(state.reply)
+          mcpServers.forgetClient(state.reply)
           for (const controller of state.requests.values()) controller.abort()
           wsState.delete(ws)
         }
         clients.remove(ws)
         if (clients.empty) terminals.unwatchAll()
+        else if (!stopped) publishStatus()
       },
       message(ws, raw) {
-        const state = wsState.get(ws), reply = state?.reply ?? clients.replyTo(ws)
+        const timer = awaitingHello.get(ws)
+        if (timer !== undefined) {
+          clearTimeout(timer)
+          awaitingHello.delete(ws)
+          const { welcome, close } = answerHello(typeof raw === "string" ? raw : undefined, versions)
+          ws.send(JSON.stringify(welcome))
+          if (close) return ws.close(close.code, close.reason)
+          clients.add(ws)
+          const reply = clients.replyTo(ws)
+          binaryReplies.set(reply, clients.replyBinaryTo(ws))
+          wsState.set(ws, { reply, requests: new Map() })
+          reply({ type: "settings", settings })
+          plugins.resend(reply)
+          void desktop.tabs.greet(reply)
+          agents.send(reply)
+          publishStatus()
+          return
+        }
+        // A message can race in after a refused hello while the close finishes. It must never reach a handler.
+        const state = wsState.get(ws)
+        if (!state) return
+        const reply = state.reply
         if (typeof raw !== "string") {
           try {
             const frame = decodePtyFrame(raw)
@@ -192,28 +286,53 @@ export function startCore({ token }: { readonly token: string }): CoreServer {
         let message: ClientMessage
         try { message = JSON.parse(String(raw)) } catch { return reply({ type: "error", message: "The message is not valid JSON." }) }
         if (message.type === "cancel") {
-          const controller = state?.requests.get(message.reqId)
-          if (controller) { state!.requests.delete(message.reqId); controller.abort() }
+          const controller = state.requests.get(message.reqId)
+          if (controller) { state.requests.delete(message.reqId); controller.abort() }
           return
         }
         const reqId = "reqId" in message && typeof message.reqId === "string" ? message.reqId : undefined
         if (!reqId) return void handle(message, reply).catch((error) => reply({ type: "error", message: errorMessage(error) }))
         const controller = new AbortController()
-        state?.requests.set(reqId, controller)
+        state.requests.set(reqId, controller)
         const scopedReply: Send = (msg) => {
           if (controller.signal.aborted) return
           reply(CORRELATED.has(msg.type) && !("reqId" in msg && msg.reqId !== undefined) ? ({ ...msg, reqId } as CoreMessage) : msg)
         }
         handle(message, scopedReply, controller.signal)
           .catch((error) => { if (!controller.signal.aborted) reply({ type: "error", message: errorMessage(error), reqId }) })
-          .finally(() => { if (state?.requests.get(reqId) === controller) state.requests.delete(reqId) })
+          .finally(() => { if (state.requests.get(reqId) === controller) state.requests.delete(reqId) })
       },
     },
   })
 
-  engine.setToolsUrl(`http://127.0.0.1:${server.port}${MCP_PATH}`)
-  return {
-    port: server.port!,
-    stop() { desktop.stop(); mcpServers.close(); engine.close(); stopWatching(); stopWatchingSettings(); plugins.stop(); terminals.closeAll(); server.stop(true) },
+  applySocketMode(unix)
+
+  // Agents call Comet's tools over loopback HTTP, with a per-session bearer token. This port never takes a client.
+  const mcpServer = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request, srv) {
+      // A tool call can run another agent's whole task, longer than Bun's idle request timeout.
+      if (new URL(request.url).pathname === MCP_PATH) { srv.timeout(request, 0); return serveMcp(request, (auth) => tools.toolsFor(auth)) }
+      return new Response("Not found", { status: 404 })
+    },
+  })
+  engine.setToolsUrl(`http://127.0.0.1:${mcpServer.port}${MCP_PATH}`)
+
+  const core: CoreServer = {
+    socket: unix,
+    mcpPort: mcpServer.port!,
+    stop() {
+      if (stopped) return
+      stopped = true
+      for (const timer of awaitingHello.values()) clearTimeout(timer)
+      awaitingHello.clear()
+      // Tell connected clients whether this stop was intentional (4002) before tearing down the server.
+      if (intentionalStop) clients.closeAll(CLOSE_CORE_STOPPED, CORE_STOPPED)
+      desktop.stop(); mcpServers.close(); engine.close(); stopWatching(); stopWatchingSettings(); plugins.stop(); terminals.closeAll()
+      server.stop(true); mcpServer.stop(true)
+      cleanupSocketFiles(unix)
+    },
   }
+  return core
 }

@@ -1,39 +1,72 @@
 use crate::base64;
-use crate::protocol::ImageAttachment;
+use crate::core::Core;
+use crate::protocol::{ClientMessage, ImageAttachment};
 use rune::{Image, ImageCache, Waker};
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 pub type Kept = Rc<RefCell<HashMap<String, Image>>>;
+type Assets = Rc<RefCell<HashMap<String, AssetEntry>>>;
 
-#[derive(Default)]
-pub struct Images {
-    cache: Option<Rc<ImageCache>>,
-    waker: Option<Waker>,
-    files: RefCell<HashMap<PathBuf, Image>>,
-    decoding: Rc<RefCell<Vec<Image>>>,
-}
-
-const FILE_POINTS: f32 = 32.0;
+pub const FILE_POINTS: f32 = 32.0;
 const FILE_SCALE: f32 = 2.0;
-const PICTURE_POINTS: f32 = 720.0;
+pub const PICTURE_POINTS: f32 = 720.0;
 pub const ATTACHED_POINTS: f32 = 240.0;
+const PROJECT_ICON: &str = "project-icon";
+const IMAGE: &str = "image";
 
 const GIF_START: &[u8] = b"GIF8";
 const PNG_START: &[u8] = b"\x89PNG\r\n\x1a\n";
 const WEBP_ANIMATES: u8 = 0x02;
+// A missing image may appear later, as a turn writes it, so it is asked for again after this.
+const MISSING_TTL: Duration = Duration::from_secs(3);
+// Keep decoded full-size reply pictures bounded across long sessions. Project icons and small images stay cached.
+const MAX_READY_IMAGES: usize = 64;
+const REPLY_IMAGE_KEY_PREFIX: &str = "image@720pt:";
+const _: () = assert!(PICTURE_POINTS as u32 == 720);
+
+enum AssetEntry {
+    Pending { points: f32 },
+    Ready { image: Image, used: u64 },
+    Missing(Instant),
+}
+
+#[derive(Default)]
+pub struct Images {
+    cache: Option<Rc<ImageCache>>,
+    core: Option<Core>,
+    assets: Assets,
+    use_clock: Rc<Cell<u64>>,
+    version: Cell<u64>,
+    decoding: Rc<RefCell<Vec<Image>>>,
+}
 
 impl Images {
     pub fn setup(&mut self, waker: Waker) {
-        self.cache = Some(Rc::new(ImageCache::new(waker.clone())));
-        self.waker = Some(waker);
+        self.cache = Some(Rc::new(ImageCache::new(waker)));
+    }
+
+    pub fn attach_core(&mut self, core: Core) {
+        self.core = Some(core);
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version.get()
     }
 
     fn attached(&self, image: &ImageAttachment) -> Option<Image> {
-        let (cache, bytes) = (self.cache.as_ref()?, base64::decode(&image.data)?);
-        let picture = if animates(&bytes) { cache.load(bytes) } else { cache.load_scaled(bytes, ATTACHED_POINTS, FILE_SCALE) };
+        self.decode_base64(&image.data, ATTACHED_POINTS)
+    }
+
+    pub fn decode_base64(&self, data: &str, points: f32) -> Option<Image> {
+        self.decode_bytes(base64::decode(data)?, points)
+    }
+
+    fn decode_bytes(&self, bytes: Vec<u8>, points: f32) -> Option<Image> {
+        let cache = self.cache.as_ref()?;
+        let picture = if animates(&bytes) { cache.load(bytes) } else { cache.load_scaled(bytes, points, FILE_SCALE) };
         if !picture.is_ready() {
             self.decoding.borrow_mut().push(picture.clone());
         }
@@ -47,41 +80,134 @@ impl Images {
         decoding.len() < before
     }
 
-    pub fn file(&self, path: &std::path::Path) -> Option<Image> {
-        if let Some(cached) = self.files.borrow().get(path) {
-            return Some(cached.clone());
+    pub fn project_icon(&self, project: &str, path: &str) -> Option<Image> {
+        let fetch = Fetch { key: format!("{PROJECT_ICON}:{project}\0{path}"), kind: PROJECT_ICON, project: Some(project.to_owned()), path: path.to_owned(), points: FILE_POINTS };
+        fetch.run(&self.assets, &self.use_clock, self.core.as_ref())
+    }
+
+    pub fn image_asset(&self, project: Option<&str>, path: &str, points: f32) -> Option<Image> {
+        Fetch::image(project, path, points).run(&self.assets, &self.use_clock, self.core.as_ref())
+    }
+
+    pub fn take_asset(&self, key: String, data: Option<String>, missing: bool) -> bool {
+        let points = match self.assets.borrow().get(&key) {
+            Some(AssetEntry::Pending { points }) => *points,
+            _ => PICTURE_POINTS,
+        };
+        let picture = if missing { None } else { data.and_then(|data| self.decode_base64(&data, points)) };
+        let entry = match picture {
+            Some(image) => AssetEntry::Ready { image, used: next_tick(&self.use_clock) },
+            None => AssetEntry::Missing(Instant::now()),
+        };
+        let mut assets = self.assets.borrow_mut();
+        assets.insert(key, entry);
+        evict_ready_images(&mut assets, MAX_READY_IMAGES);
+        drop(assets);
+        self.version.set(self.version.get() + 1);
+        true
+    }
+
+    pub fn clear_missing(&self) {
+        let mut assets = self.assets.borrow_mut();
+        let before = assets.len();
+        assets.retain(|_, entry| !matches!(entry, AssetEntry::Missing(_)));
+        if assets.len() < before {
+            self.version.set(self.version.get() + 1);
         }
-        let cache = self.cache.as_ref()?;
-        let image = cache.file(path, FILE_POINTS, FILE_SCALE);
-        self.files.borrow_mut().insert(path.to_owned(), image.clone());
-        Some(image)
     }
 
-    pub fn picture(&self, path: &std::path::Path) -> Option<Image> {
-        let picture = ImageCache::new(self.waker.clone()?).file(path, FILE_POINTS, FILE_SCALE);
-        self.decoding.borrow_mut().push(picture.clone());
-        Some(picture)
+    // A reconnected core never answers what the old connection asked, so those ask again.
+    pub fn reset_pending(&self) {
+        let mut assets = self.assets.borrow_mut();
+        let before = assets.len();
+        assets.retain(|_, entry| !matches!(entry, AssetEntry::Pending { .. }));
+        if assets.len() < before {
+            self.version.set(self.version.get() + 1);
+        }
     }
 
-    pub fn file_loader(&self, kept: Kept) -> impl Fn(&str) -> Option<Image> + 'static {
-        self.loader(kept, |src| Some(PathBuf::from(src)).filter(|path| path.is_absolute()))
+    pub fn file_loader(&self, project: Option<String>, kept: Kept) -> impl Fn(&str) -> Option<Image> + 'static {
+        self.loader(project, kept, |src| (src.starts_with('/') || src.starts_with("~/")).then(|| src.to_owned()))
     }
 
-    pub fn reply_loader(&self, kept: Kept) -> impl Fn(&str) -> Option<Image> + 'static {
-        self.loader(kept, crate::reply::image_file)
+    pub fn reply_loader(&self, project: Option<String>, kept: Kept) -> impl Fn(&str) -> Option<Image> + 'static {
+        self.loader(project, kept, crate::reply::image_path)
     }
 
-    fn loader(&self, kept: Kept, file: fn(&str) -> Option<PathBuf>) -> impl Fn(&str) -> Option<Image> + 'static {
-        let (cache, decoding) = (self.cache.clone(), self.decoding.clone());
+    fn loader(&self, project: Option<String>, kept: Kept, image_path: fn(&str) -> Option<String>) -> impl Fn(&str) -> Option<Image> + 'static {
+        let (assets, clock, core) = (self.assets.clone(), self.use_clock.clone(), self.core.clone());
         move |src: &str| {
             if let Some(picture) = kept.borrow().get(src) {
                 return Some(picture.clone());
             }
-            let picture = cache.as_ref()?.file(file(src)?, PICTURE_POINTS, FILE_SCALE);
-            decoding.borrow_mut().push(picture.clone());
+            let picture = Fetch::image(project.as_deref(), &image_path(src)?, PICTURE_POINTS).run(&assets, &clock, core.as_ref())?;
             kept.borrow_mut().insert(src.to_owned(), picture.clone());
             Some(picture)
         }
+    }
+}
+
+fn next_tick(clock: &Cell<u64>) -> u64 {
+    let next = clock.get() + 1;
+    clock.set(next);
+    next
+}
+
+fn evict_ready_images(assets: &mut HashMap<String, AssetEntry>, limit: usize) {
+    let ready_images = assets.iter().filter(|(k, v)| k.starts_with(REPLY_IMAGE_KEY_PREFIX) && matches!(v, AssetEntry::Ready { .. })).count();
+    if ready_images <= limit {
+        return;
+    }
+    let to_drop = ready_images - limit;
+    let mut candidates: Vec<(u64, String)> = assets
+        .iter()
+        .filter_map(|(k, v)| match v {
+            AssetEntry::Ready { used, .. } if k.starts_with(REPLY_IMAGE_KEY_PREFIX) => Some((*used, k.clone())),
+            _ => None,
+        })
+        .collect();
+    candidates.sort_by_key(|(used, _)| *used);
+    for (_, key) in candidates.into_iter().take(to_drop) {
+        assets.remove(&key);
+    }
+}
+
+struct Fetch {
+    key: String,
+    kind: &'static str,
+    project: Option<String>,
+    path: String,
+    points: f32,
+}
+
+impl Fetch {
+    fn image(project: Option<&str>, path: &str, points: f32) -> Fetch {
+        // The key holds the size, since the same file decodes at each size a view asks for.
+        let size = points as u32;
+        let (key, project) = match project {
+            Some(p) if !path.starts_with('/') && !path.starts_with("~/") => (format!("{IMAGE}@{size}pt:{p}\0{path}"), Some(p.to_owned())),
+            _ => (format!("{IMAGE}@{size}pt:{path}"), None),
+        };
+        Fetch { key, kind: IMAGE, project, path: path.to_owned(), points }
+    }
+
+    fn run(self, assets: &Assets, clock: &Cell<u64>, core: Option<&Core>) -> Option<Image> {
+        {
+            let mut map = assets.borrow_mut();
+            match map.get_mut(&self.key) {
+                Some(AssetEntry::Ready { image, used }) => {
+                    *used = next_tick(clock);
+                    return Some(image.clone());
+                }
+                Some(AssetEntry::Missing(at)) if at.elapsed() >= MISSING_TTL => {}
+                Some(_) => return None,
+                None => {}
+            }
+        }
+        let core = core?;
+        assets.borrow_mut().insert(self.key.clone(), AssetEntry::Pending { points: self.points });
+        core.send(&ClientMessage::AssetGet { key: self.key, kind: self.kind.into(), project: self.project, path: self.path, req_id: None });
+        None
     }
 }
 
@@ -175,18 +301,148 @@ impl Pictures {
 pub mod tests {
     use super::*;
 
-    #[test]
-    fn a_view_loads_an_image_file_by_absolute_path_and_keeps_it() {
-        let mut images = Images::default();
+    const LOGO: &[u8] = include_bytes!("../assets/Comet.icon/Assets/logo.png");
+
+    fn connected() -> (Images, Core) {
+        let (mut images, core) = (Images::default(), Core::default());
         images.setup(std::sync::Arc::new(|| {}));
-        let kept = Rc::new(std::cell::RefCell::new(HashMap::new()));
-        let load = images.file_loader(kept.clone());
-        let png = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/Comet.icon/Assets/logo.png");
-        let image = load(png).expect("an absolute path loads");
-        assert!(image.wait().is_ok(), "{:?}", image.wait().err());
-        assert_eq!(kept.borrow().len(), 1, "the view keeps what it loaded");
-        assert!(load("relative/picture.png").is_none(), "a relative path does not load");
-        assert!(load("https://example.com/picture.png").is_none(), "the app fetches nothing");
+        images.attach_core(core.clone());
+        (images, core)
+    }
+
+    fn asked(core: &Core) -> Vec<String> {
+        core.sent().into_iter().map(|m| {
+            assert_eq!(m["type"], "asset.get");
+            m["key"].as_str().unwrap().to_owned()
+        }).collect()
+    }
+
+    #[test]
+    fn a_project_icon_is_asked_for_once_and_kept_once_it_comes() {
+        let (images, core) = connected();
+        assert!(images.project_icon("/code/x", "logo.png").is_none(), "nothing shows while the core reads it");
+        assert!(images.project_icon("/code/x", "logo.png").is_none());
+        let sent = core.sent();
+        assert_eq!(sent, [serde_json::json!({ "type": "asset.get", "key": "project-icon:/code/x\u{0}logo.png", "kind": "project-icon", "project": "/code/x", "path": "logo.png" })]);
+        let version = images.version();
+        assert!(images.take_asset("project-icon:/code/x\0logo.png".into(), Some(base64::encode(LOGO)), false));
+        assert_eq!(images.version(), version + 1);
+        let icon = images.project_icon("/code/x", "logo.png").expect("it shows once it came");
+        assert_eq!(icon.wait(), Ok([64, 64]), "an icon decodes at its small size");
+        assert!(images.project_icon("/code/x", "logo.png").is_some());
+        assert!(asked(&core).is_empty(), "it is not asked for again");
+        images.project_icon("/code/x", "gone.png");
+        images.take_asset("project-icon:/code/x\0gone.png".into(), None, true);
+        assert!(images.project_icon("/code/x", "gone.png").is_none());
+        assert_eq!(asked(&core), ["project-icon:/code/x\0gone.png"], "a missing icon is asked for once");
+    }
+
+    #[test]
+    fn an_image_by_a_projects_path_is_keyed_by_the_project_and_one_by_an_absolute_path_is_not() {
+        let (images, core) = connected();
+        images.image_asset(Some("/code/x"), "shot.png", FILE_POINTS);
+        images.image_asset(Some("/code/x"), "/tmp/shot.png", FILE_POINTS);
+        images.image_asset(Some("/code/x"), "~/shot.png", FILE_POINTS);
+        images.image_asset(None, "/tmp/shot.png", FILE_POINTS);
+        let sent = core.sent();
+        let keys: Vec<_> = sent.iter().map(|m| m["key"].as_str().unwrap()).collect();
+        assert_eq!(keys, ["image@32pt:/code/x\0shot.png", "image@32pt:/tmp/shot.png", "image@32pt:~/shot.png"]);
+        let projects: Vec<_> = sent.iter().map(|m| m.get("project").cloned()).collect();
+        assert_eq!(projects, [Some("/code/x".into()), None, None], "an absolute path does not depend on the project folder");
+    }
+
+    #[test]
+    fn an_image_asked_for_at_two_sizes_decodes_at_each() {
+        let (images, core) = connected();
+        images.image_asset(None, "/tmp/logo.png", FILE_POINTS);
+        images.image_asset(None, "/tmp/logo.png", PICTURE_POINTS);
+        let keys = asked(&core);
+        assert_eq!(keys, ["image@32pt:/tmp/logo.png", "image@720pt:/tmp/logo.png"]);
+        for key in keys {
+            images.take_asset(key, Some(base64::encode(LOGO)), false);
+        }
+        assert_eq!(images.image_asset(None, "/tmp/logo.png", FILE_POINTS).unwrap().wait(), Ok([64, 64]));
+        assert_eq!(images.image_asset(None, "/tmp/logo.png", PICTURE_POINTS).unwrap().wait(), Ok([1024, 1024]));
+    }
+
+    #[test]
+    fn a_missing_image_is_asked_for_again_only_after_a_while_or_a_clear() {
+        let (images, core) = connected();
+        let key = "image@32pt:/tmp/later.png";
+        images.image_asset(None, "/tmp/later.png", FILE_POINTS);
+        images.take_asset(key.into(), None, true);
+        assert!(images.image_asset(None, "/tmp/later.png", FILE_POINTS).is_none());
+        assert_eq!(asked(&core), [key], "a missing image is not asked for on every frame");
+        images.clear_missing();
+        assert!(images.image_asset(None, "/tmp/later.png", FILE_POINTS).is_none());
+        assert_eq!(asked(&core), [key], "a clear asks again");
+        images.take_asset(key.into(), None, true);
+        images.assets.borrow_mut().insert(key.into(), AssetEntry::Missing(Instant::now() - MISSING_TTL));
+        images.image_asset(None, "/tmp/later.png", FILE_POINTS);
+        assert_eq!(asked(&core), [key], "an old miss asks again");
+        images.take_asset(key.into(), Some(base64::encode(LOGO)), false);
+        assert!(images.image_asset(None, "/tmp/later.png", FILE_POINTS).is_some(), "it shows once it exists");
+        assert!(asked(&core).is_empty());
+    }
+
+    #[test]
+    fn data_that_is_not_base64_reads_as_missing() {
+        let (images, core) = connected();
+        images.image_asset(None, "/tmp/a.png", FILE_POINTS);
+        images.take_asset("image@32pt:/tmp/a.png".into(), Some("not base64!".into()), false);
+        assert!(images.image_asset(None, "/tmp/a.png", FILE_POINTS).is_none());
+        images.image_asset(None, "/tmp/b.png", FILE_POINTS);
+        images.take_asset("image@32pt:/tmp/b.png".into(), None, false);
+        assert!(images.image_asset(None, "/tmp/b.png", FILE_POINTS).is_none());
+        assert_eq!(asked(&core).len(), 2, "neither is asked for again");
+        assert!(images.decode_base64("not base64!", PICTURE_POINTS).is_none());
+    }
+
+    #[test]
+    fn a_reconnect_asks_again_for_what_had_not_come() {
+        let (images, core) = connected();
+        images.image_asset(None, "/tmp/a.png", FILE_POINTS);
+        images.image_asset(None, "/tmp/b.png", FILE_POINTS);
+        images.take_asset("image@32pt:/tmp/b.png".into(), Some(base64::encode(LOGO)), false);
+        let _ = core.sent();
+        images.reset_pending();
+        images.image_asset(None, "/tmp/a.png", FILE_POINTS);
+        images.image_asset(None, "/tmp/b.png", FILE_POINTS);
+        assert_eq!(asked(&core), ["image@32pt:/tmp/a.png"]);
+    }
+
+    #[test]
+    fn a_view_asks_for_an_image_by_absolute_or_home_path_and_keeps_it() {
+        for reply in [false, true] {
+            let (images, core) = connected();
+            let kept = Rc::new(std::cell::RefCell::new(HashMap::new()));
+            let project = Some("/code/x".to_owned());
+            type Loader = Box<dyn Fn(&str) -> Option<Image>>;
+            let load: Loader = if reply { Box::new(images.reply_loader(project, kept.clone())) } else { Box::new(images.file_loader(project, kept.clone())) };
+            for other in ["relative/picture.png", "https://example.com/picture.png", "http://example.com/picture.png"] {
+                assert!(load(other).is_none(), "{other}");
+            }
+            assert!(asked(&core).is_empty(), "the app fetches nothing by a relative path or a URL");
+            assert!(load("/tmp/shot.png").is_none(), "nothing shows while the core reads it");
+            assert!(load("~/shot.png").is_none());
+            assert!(load("/tmp/shot.png").is_none());
+            assert_eq!(asked(&core), ["image@720pt:/tmp/shot.png", "image@720pt:~/shot.png"]);
+            assert!(kept.borrow().is_empty());
+            images.take_asset("image@720pt:/tmp/shot.png".into(), Some(base64::encode(LOGO)), false);
+            let image = load("/tmp/shot.png").expect("it shows once it came");
+            assert_eq!(image.wait(), Ok([1024, 1024]), "a picture decodes at up to its full size");
+            assert_eq!(kept.borrow().len(), 1, "the view keeps what it loaded");
+            assert_eq!(load_id(&load("/tmp/shot.png").unwrap()), load_id(&image));
+        }
+    }
+
+    #[test]
+    fn the_view_runs_once_an_image_that_came_decoded() {
+        let (images, _core) = connected();
+        let picture = images.decode_base64(&base64::encode(LOGO), PICTURE_POINTS).unwrap();
+        picture.wait().unwrap();
+        assert!(images.landed());
+        assert!(!images.landed());
     }
 
     pub fn load_id(picture: &Image) -> u64 {
@@ -246,9 +502,11 @@ pub mod tests {
     fn the_view_runs_once_an_open_image_decoded() {
         let mut images = Images::default();
         images.setup(std::sync::Arc::new(|| {}));
-        let picture = images.picture(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/Comet.icon/Assets/logo.png"))).unwrap();
+        let png = include_bytes!("../assets/Comet.icon/Assets/logo.png");
+        let picture = images.decode_base64(&base64::encode(png), PICTURE_POINTS).unwrap();
+        let waited = !images.decoding.borrow().is_empty();
         picture.wait().unwrap();
-        assert!(images.landed());
+        assert_eq!(images.landed(), waited);
         assert!(!images.landed());
     }
 
@@ -288,5 +546,47 @@ pub mod tests {
         let image = attached.image.clone();
         drop(attached);
         assert_eq!(load_id(&pictures.load(&images, "u1", 0, &image).unwrap()), first);
+    }
+
+    #[test]
+    fn clear_missing_and_reset_pending_bump_version_only_when_entries_are_removed() {
+        let mut images = Images::default();
+        images.setup(std::sync::Arc::new(|| {}));
+        images.attach_core(Core::default());
+        let v0 = images.version();
+        images.clear_missing();
+        images.reset_pending();
+        assert_eq!(images.version(), v0, "no entries removed, version stays put");
+
+        let _ = images.image_asset(None, "/a.png", PICTURE_POINTS);
+        images.reset_pending();
+        let v1 = images.version();
+        assert!(v1 > v0, "removing a pending entry bumps version");
+        images.reset_pending();
+        assert_eq!(images.version(), v1, "second reset is a no-op");
+
+        images.take_asset("image@720pt:/missing.png".into(), None, true);
+        let v2 = images.version();
+        images.clear_missing();
+        assert!(images.version() > v2, "clearing a missing entry bumps version so memoized rows re-ask");
+    }
+
+    #[test]
+    fn ready_image_cache_evicts_oldest_images_and_keeps_project_icons() {
+        let mut images = Images::default();
+        images.setup(std::sync::Arc::new(|| {}));
+        let png = base64::encode(include_bytes!("../assets/Comet.icon/Assets/logo.png"));
+        images.take_asset("project-icon:/repo\0icon.png".into(), Some(png.clone()), false);
+        images.take_asset("image@32pt:/plugin-item.png".into(), Some(png.clone()), false);
+        for i in 0..(MAX_READY_IMAGES + 4) {
+            images.take_asset(format!("image@720pt:/shot-{i}.png"), Some(png.clone()), false);
+        }
+        let assets = images.assets.borrow();
+        let ready_images = assets.iter().filter(|(k, v)| k.starts_with(REPLY_IMAGE_KEY_PREFIX) && matches!(v, AssetEntry::Ready { .. })).count();
+        assert_eq!(ready_images, MAX_READY_IMAGES);
+        assert!(assets.contains_key("project-icon:/repo\0icon.png"), "project icons stay cached");
+        assert!(assets.contains_key("image@32pt:/plugin-item.png"), "small plugin item images stay cached");
+        assert!(!assets.contains_key("image@720pt:/shot-0.png"), "oldest image was evicted");
+        assert!(assets.contains_key(&format!("image@720pt:/shot-{}.png", MAX_READY_IMAGES + 3)), "newest image stays");
     }
 }

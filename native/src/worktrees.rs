@@ -28,8 +28,8 @@ struct Removal {
 }
 
 impl Removal {
-    fn words(&self, root: &str) -> String {
-        let mut words = format!("Comet deletes {} and closes this tab.", format::short_path(root));
+    fn words(&self, place: &str) -> String {
+        let mut words = format!("Comet deletes {place} and closes this tab.");
         match (&self.losses.branch, self.losses.commits) {
             (Some(branch), _) => words.push_str(&format!(" The branch {branch} stays.")),
             (None, None) => words.push_str(" Comet could not check for commits that no branch or tag has. Any it has will be lost."),
@@ -222,7 +222,7 @@ pub fn space_line(space: &Space, tab: &str, k: &Kit) -> Option<El> {
 pub fn remove_dialog(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) {
     let Some(removal) = s.worktrees.removing.as_ref().filter(|r| r.tab == tab.id) else { return };
     let Some(space) = s.projects.get(&tab.project).and_then(|p| p.space.as_ref()) else { return };
-    let words = removal.words(&space.root);
+    let words = removal.words(&s.short_path(&space.root));
     let footer = row()
         .w_full()
         .gap(8.0)

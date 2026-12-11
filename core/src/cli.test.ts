@@ -2,9 +2,19 @@ import { beforeEach, expect, test } from "bun:test"
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { captureRestoreBackup, restoreCheckpoint } from "./engine/git/checkpoints"
+import { startCore } from "./server"
 import { gitRepo, tempFolder, useTempHome } from "./test-support"
 
 beforeEach(() => useTempHome())
+
+// The core under test may run in this process, so the CLI must run without blocking it.
+async function cometAsync(env: Record<string, string>, ...args: string[]) {
+  const run = Bun.spawn([process.execPath, join(import.meta.dir, "cli.ts"), ...args], { env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe" })
+  const [stdout, stderr, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited])
+  return { out: `${stdout}${stderr}`.trim(), code }
+}
+
+const socketPath = () => `/tmp/cs-${process.pid}-${crypto.randomUUID().slice(0, 8)}.sock`
 
 function comet(cwd: string, ...args: string[]) {
   const run = Bun.spawnSync([process.execPath, join(import.meta.dir, "cli.ts"), ...args], { cwd, env: { ...process.env, PWD: cwd }, stdout: "pipe", stderr: "pipe" })
@@ -95,4 +105,55 @@ test("lists pre-restore backups and undoes a restore from one", async () => {
   expect(comet(tempFolder("elsewhere"), "restore", "undo", backup.slice(0, 8), "--project", repo.dir)).toEqual({ out: `Restored files from pre-restore backup ${backup.slice(0, 8)} in ${repo.dir}.`, code: 0 })
   expect(readFileSync(join(repo.dir, "tracked.txt"), "utf8")).toBe("hand edit\n")
   expect(readFileSync(join(repo.dir, "notes.md"), "utf8")).toBe("keep me\n")
+}, 60_000)
+
+test("reports a running core's status and stops it, and says when none runs", async () => {
+  const socket = socketPath(), env = { COMET_SOCKET: socket }
+  const core = startCore({ unix: socket })
+  try {
+    const status = await cometAsync(env, "core", "status", "--json")
+    expect(status.code).toBe(0)
+    expect(JSON.parse(status.out)).toEqual({ running: true, socket, pid: process.pid, version: expect.any(String), startedAt: expect.any(Number), activeTurns: 0, clients: 0, draining: false })
+    expect(await cometAsync(env, "core", "status")).toEqual({ out: expect.stringMatching(new RegExp(`^Running \\(pid ${process.pid}, v[^,]+, 0 active turns, 0 clients, socket ${socket}\\)$`)), code: 0 })
+    expect(await cometAsync(env, "core", "stop")).toEqual({ out: "Stopped Comet core.", code: 0 })
+    expect(existsSync(socket)).toBe(false)
+    expect(await cometAsync(env, "core", "status", "--json")).toEqual({ out: '{"running":false}', code: 1 })
+    expect(await cometAsync(env, "core", "status")).toEqual({ out: "Comet core is not running.", code: 1 })
+    expect(await cometAsync(env, "core", "stop")).toEqual({ out: "Comet core is not running.", code: 0 })
+    expect((await cometAsync(env, "core", "stop", "--force")).code).toBe(1)
+  } finally {
+    core.stop()
+  }
+}, 30_000)
+
+// queryCoreStatus once left a 3-second timer running after the status came back, which held the command open.
+test("core status exits as soon as it has the status", async () => {
+  const socket = socketPath()
+  const core = startCore({ unix: socket })
+  try {
+    const began = performance.now()
+    const status = await cometAsync({ COMET_SOCKET: socket }, "core", "status", "--json")
+    const took = performance.now() - began
+    expect(status.code).toBe(0)
+    expect(JSON.parse(status.out)).toMatchObject({ running: true, socket })
+    expect(took).toBeLessThan(1_500)
+  } finally {
+    core.stop()
+  }
+}, 15_000)
+
+test("starts a standalone core that outlives the command, and restarts an idle one", async () => {
+  const socket = socketPath(), env = { COMET_SOCKET: socket, HOME: tempFolder("user") }
+  try {
+    const started = await cometAsync(env, "core", "start")
+    expect(started.out).toMatch(/^Running \(pid \d+, /)
+    const pid = JSON.parse((await cometAsync(env, "core", "status", "--json")).out).pid
+    expect(pid).not.toBe(process.pid)
+    const restarted = await cometAsync(env, "core", "restart")
+    expect(restarted.code).toBe(0)
+    expect(JSON.parse((await cometAsync(env, "core", "status", "--json")).out).pid).not.toBe(pid)
+  } finally {
+    await cometAsync(env, "core", "stop")
+  }
+  expect(existsSync(socket)).toBe(false)
 }, 60_000)

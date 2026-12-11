@@ -10,11 +10,13 @@ mod commands_card;
 mod composer;
 mod context_chips;
 mod core;
+mod core_status;
 mod diff;
 #[allow(dead_code)]
 mod diff_view;
 mod extensions;
 mod file_search;
+mod folder_picker;
 mod format;
 mod icons;
 mod ids;
@@ -29,10 +31,13 @@ mod model_picker;
 mod models;
 mod new_menu;
 mod notifications;
+mod oauth;
 mod opening;
 mod palette;
 mod panes;
 mod panel;
+#[cfg(test)]
+mod perf;
 mod plugins;
 mod projects;
 mod prompt_history;
@@ -80,6 +85,7 @@ const COMMANDS: &[Command] = &[
     ("Close Tab", "cmd+w", "File", commands::close_tab),
     ("Reopen Closed Tab", "cmd+shift+t", "File", commands::reopen_tab),
     ("Settings…", "cmd+,", APP_MENU, commands::settings),
+    ("Stop Core", NO_KEYS, APP_MENU, commands::stop_core),
     ("Terminal", "ctrl+`", "View", commands::terminal),
     ("Toggle Panel", "cmd+\\", "View", commands::toggle_panel),
     ("Command Palette…", "cmd+k", "View", commands::palette),
@@ -111,6 +117,7 @@ fn main() {
     let placement = frame.placement();
     let last_appearance = if headless { appearance::LastAppearance::default() } else { appearance::LastAppearance::load() };
     let account = account::Account { last_appearance, ..Default::default() };
+    let panes = if headless { panes::Panes::default() } else { panes::Panes::load() };
     let (sans, mono) = account.font_families();
     let color_scheme = account.color_scheme();
     let mut app = rune::App::new(AppSpec {
@@ -126,6 +133,7 @@ fn main() {
         let mut comet = Comet::new(state.clone(), if headless { composer::Drafts::default() } else { composer::Drafts::load() });
         comet.window_frame = frame;
         comet.account = account;
+        comet.panes = panes;
         comet.notifier = notifications::Notifier::new(!headless);
         if let Some(dir) = opening::folder_from_env() {
             comet.open_asked(dir, None);
@@ -163,7 +171,6 @@ fn main() {
         let handle = app.handle();
         core.send(&protocol::ClientMessage::AgentsGet);
         core.start(move |event| handle.update_if(move |s: &mut Comet, tx| s.receive_if(event, tx)));
-        core.stop_at_quit();
         notifications::on_click(app.handle());
     }
     // Rune ends the process when the app quits, so code after this line does not run.

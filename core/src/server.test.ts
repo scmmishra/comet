@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { createConnection } from "node:net"
-import { tmpdir } from "node:os"
-import { basename, join, relative } from "node:path"
-import { decodePtyFrame, encodePtyInput, encodePtyTaken, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts, type PtyFrame } from "@comet/protocol"
+import { homedir, tmpdir } from "node:os"
+import { basename, join, relative, resolve } from "node:path"
+import { decodePtyFrame, encodePtyInput, encodePtyTaken, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts, type PtyFrame } from "@comet/protocol"
+import * as checkpoints from "./engine/git/checkpoints"
 import { Layouts } from "./plugins/layouts"
-import { startCore, type CoreServer } from "./server"
+import { startCore, type CoreOptions, type CoreServer } from "./server"
 import { gitRepo, tempFolder, until } from "./test-support"
 
 beforeEach(() => (process.env.COMET_HOME = mkdtempSync(join(tmpdir(), "comet-home-"))))
@@ -16,9 +17,16 @@ afterEach(() => {
   rmSync(process.env.COMET_HOME!, { recursive: true, force: true })
 })
 
-async function connect() {
-  core = startCore({ token: "secret" })
-  const ws = new WebSocket(`ws://127.0.0.1:${core.port}/?token=secret`)
+// A socket path must stay under macOS's 103 bytes, which a test temp folder can pass.
+const socketPath = () => `/tmp/cs-${process.pid}-${crypto.randomUUID().slice(0, 8)}.sock`
+const begin = (options: Partial<CoreOptions> = {}) => startCore({ unix: socketPath(), ...options })
+const wsUrl = (server: CoreServer) => `ws+unix://${server.socket}`
+
+const HELLO = JSON.stringify({ type: "hello", protocol: PROTOCOL_VERSION, minProtocol: MIN_PROTOCOL_VERSION, appVersion: "test" })
+
+async function connect(join = false) {
+  if (!join || !core) core = begin()
+  const ws = new WebSocket(wsUrl(core))
   ws.binaryType = "arraybuffer"
   const messages: CoreMessage[] = []
   const binary: PtyFrame[] = []
@@ -30,6 +38,7 @@ async function connect() {
   let closed = false
   ws.onclose = () => (closed = true)
   await new Promise((resolve) => (ws.onopen = resolve))
+  ws.send(HELLO)
   const next = <T extends CoreMessage["type"]>(type: T) =>
     new Promise<Extract<CoreMessage, { type: T }>>((resolve) => {
       const take = () => {
@@ -40,6 +49,7 @@ async function connect() {
       take()
     })
   return {
+    ws,
     next,
     messages,
     binary,
@@ -48,6 +58,13 @@ async function connect() {
     close: () => ws.close(),
     closed: () => closed,
   }
+}
+
+// A client frame must be masked. A zero mask leaves the bytes as they are.
+const maskedText = (text: string) => {
+  const body = Buffer.from(text)
+  if (body.length >= 126) throw new Error("maskedText writes short frames only")
+  return Buffer.concat([Buffer.from([0x81, 0x80 | body.length, 0, 0, 0, 0]), body])
 }
 
 const tab = (project: string) => ({ id: "t1", title: "New session", project, terminals: [], agent: "claude" as const, model: "default", permissionMode: "default" as const })
@@ -60,9 +77,73 @@ test("greets a client with the settings, the saved tabs and the recent folders",
   client.close()
 })
 
-test("rejects a client without the token", async () => {
-  core = startCore({ token: "secret" })
-  expect((await fetch(`http://127.0.0.1:${core.port}/?token=wrong`)).status).toBe(403)
+async function handshake(options: Partial<CoreOptions>, ...frames: (string | Uint8Array)[]) {
+  core = begin(options)
+  const ws = new WebSocket(wsUrl(core))
+  const messages: CoreMessage[] = []
+  let code: number | undefined
+  ws.onmessage = (event) => void messages.push(JSON.parse(String(event.data)))
+  ws.onclose = (event) => (code = event.code)
+  await new Promise((resolve) => (ws.onopen = resolve))
+  for (const frame of frames) ws.send(typeof frame === "string" ? frame : new Uint8Array(frame))
+  return { ws, messages, code: () => code }
+}
+
+const hello = (minProtocol: number, protocol: number) => JSON.stringify({ type: "hello", protocol, minProtocol, appVersion: "test" })
+
+test("refuses a first message that is not a hello, and handles nothing sent after it", async () => {
+  const client = await handshake({}, JSON.stringify({ type: "agents.get" }), JSON.stringify({ type: "agents.get" }))
+  await until(() => client.code() !== undefined)
+  expect(client.code()).toBe(4001)
+  expect(client.messages).toEqual([expect.objectContaining({ type: "welcome", ok: false })])
+})
+
+test("refuses a binary first frame", async () => {
+  const client = await handshake({}, encodePtyInput("t1", new Uint8Array([1])))
+  await until(() => client.code() !== undefined)
+  expect(client.code()).toBe(4001)
+  expect(client.messages).toEqual([expect.objectContaining({ type: "welcome", ok: false })])
+})
+
+test("answers a second hello with an error and keeps the connection", async () => {
+  const client = await handshake({}, HELLO, HELLO)
+  await until(() => client.messages.some((m) => m.type === "error"))
+  expect(client.messages[0]).toMatchObject({ type: "welcome", ok: true })
+  expect(client.code()).toBeUndefined()
+  client.ws.close()
+})
+
+test.each([
+  ["a core that needs a newer app", { protocolVersion: 2, minProtocolVersion: 2 }, hello(1, 1)],
+  ["an app that needs a newer core", { protocolVersion: 1, minProtocolVersion: 1 }, hello(2, 2)],
+])("refuses %s and names the versions", async (_, options, first) => {
+  const client = await handshake(options, first)
+  await until(() => client.code() !== undefined)
+  expect(client.code()).toBe(4000)
+  const [welcome] = client.messages
+  expect(welcome).toMatchObject({ type: "welcome", ok: false })
+  expect(welcome?.type === "welcome" && !welcome.ok && welcome.reason).toMatch(/v\d/)
+})
+
+test.each([
+  [hello(2, 3), 2],
+  [hello(1, 1), 1],
+])("agrees on the highest protocol both speak for %s", async (first, protocol) => {
+  const client = await handshake({ protocolVersion: 2, minProtocolVersion: 1 }, first)
+  await until(() => client.messages.some((m) => m.type === "tabs"))
+  const [welcome, settings] = client.messages
+  expect(welcome).toMatchObject({ type: "welcome", ok: true, protocol, coreVersion: expect.any(String), home: expect.any(String), hostname: expect.any(String), instance: expect.any(String), features: expect.any(Array) })
+  expect(settings?.type).toBe("settings")
+  client.ws.close()
+})
+
+test("listens on a socket only its owner may open, unless COMET_SOCKET_MODE says otherwise", () => {
+  core = begin()
+  expect(statSync(core.socket).mode & 0o777).toBe(0o600)
+  core.stop()
+  process.env.COMET_SOCKET_MODE = "0660"
+  try { core = begin() } finally { delete process.env.COMET_SOCKET_MODE }
+  expect(statSync(core.socket).mode & 0o777).toBe(0o660)
 })
 
 test("takes a message over 16 MiB, and gives it back when it cannot go out", async () => {
@@ -75,17 +156,19 @@ test("takes a message over 16 MiB, and gives it back when it cannot go out", asy
 })
 
 test("keeps every message for a client that does not read", async () => {
-  core = startCore({ token: "secret" })
-  const socket = createConnection(core.port, "127.0.0.1")
+  core = begin()
+  const socket = createConnection({ path: core.socket })
   const received: Buffer[] = []
   const bytes = () => received.reduce((sum, chunk) => sum + chunk.length, 0)
-  socket.write("GET /?token=secret HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+  socket.write("GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
   await new Promise((resolve) => socket.once("data", resolve))
+  socket.write(maskedText(HELLO))
   socket.on("data", (chunk: Buffer) => void received.push(chunk))
   socket.pause()
   const font = "f".repeat(6 * 1024 * 1024)
-  const other = new WebSocket(`ws://127.0.0.1:${core.port}/?token=secret`)
+  const other = new WebSocket(wsUrl(core))
   await new Promise((resolve) => (other.onopen = resolve))
+  other.send(HELLO)
   let answered = 0
   other.onmessage = ({ data }) => void (answered += String(data).includes(font) ? 1 : 0)
   for (let sent = 0; sent < 8; sent++) other.send(JSON.stringify({ type: "settings.update", change: { appearance: { uiFont: font } } }))
@@ -184,22 +267,95 @@ test("stops a command it started in a project", async () => {
   client.close()
 })
 
-test("serves a project's icon and refuses a path outside it", async () => {
-  core = startCore({ token: "secret" })
+const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex")
+
+test("no longer serves a project icon over plain HTTP", async () => {
+  core = begin()
   const project = tempFolder("icon")
   await Bun.write(`${project}/logo.svg`, "<svg/>")
-  const url = (path: string, token = "secret") => `http://127.0.0.1:${core!.port}/project-icon?token=${token}&dir=${encodeURIComponent(project)}&path=${encodeURIComponent(path)}`
-  const found = await fetch(url("logo.svg"))
-  expect(found.status).toBe(200)
-  expect(found.headers.get("content-type")).toBe("image/svg+xml")
-  expect((await fetch(url("../etc/hosts"))).status).toBe(404)
-  expect((await fetch(url("logo.svg", "wrong"))).status).toBe(403)
-  expect((await fetch(`http://127.0.0.1:${core.port}/project-icon?token=secret&dir=${encodeURIComponent(relative(process.cwd(), project))}&path=logo.svg`)).status).toBe(404)
+  const url = `http://localhost/project-icon?dir=${encodeURIComponent(project)}&path=logo.svg`
+  expect((await fetch(url, { unix: core.socket })).status).toBe(426)
+  expect((await fetch(`http://127.0.0.1:${core.mcpPort}/project-icon?dir=${encodeURIComponent(project)}&path=logo.svg`)).status).toBe(404)
 })
 
-test("answers a plain request that holds the token with no WebSocket", async () => {
-  core = startCore({ token: "secret" })
-  expect((await fetch(`http://127.0.0.1:${core.port}/?token=secret`)).status).toBe(426)
+test("sends a project's icon over the socket and refuses a path outside it", async () => {
+  const root = tempFolder("icon"), project = join(root, "web")
+  await Bun.write(`${project}/logo.svg`, "<svg/>")
+  await Bun.write(`${project}/notes.txt`, "hello")
+  await Bun.write(`${root}/secret.png`, PNG)
+  const client = await connect()
+  const ask = async (path: string) => {
+    client.send({ type: "asset.get", key: path, kind: "project-icon", project, path })
+    return client.next("asset")
+  }
+  expect(await ask("logo.svg")).toEqual({ type: "asset", key: "logo.svg", mediaType: "image/svg+xml", data: Buffer.from("<svg/>").toString("base64") })
+  expect(await ask("../secret.png")).toEqual({ type: "asset", key: "../secret.png", missing: true })
+  expect(await ask("notes.txt")).toEqual({ type: "asset", key: "notes.txt", missing: true })
+  expect(await ask("gone.png")).toEqual({ type: "asset", key: "gone.png", missing: true })
+  client.send({ type: "asset.get", key: "no-project", kind: "project-icon", path: "logo.svg", reqId: "r1" })
+  expect(await client.next("asset")).toEqual({ type: "asset", key: "no-project", missing: true, reqId: "r1" })
+  client.close()
+})
+
+test("answers missing, with no error, for an asset of a project folder that is gone", async () => {
+  const root = tempFolder("gone"), project = join(root, "web")
+  await Bun.write(`${root}/shot.png`, PNG)
+  const client = await connect()
+  client.send({ type: "asset.get", key: "icon", kind: "project-icon", project, path: "logo.svg", reqId: "r1" })
+  expect(await client.next("asset")).toEqual({ type: "asset", key: "icon", missing: true, reqId: "r1" })
+  client.send({ type: "asset.get", key: "near", kind: "image", project, path: "shot.png", reqId: "r2" })
+  expect(await client.next("asset")).toEqual({ type: "asset", key: "near", missing: true, reqId: "r2" })
+  client.send({ type: "asset.get", key: "abs", kind: "image", project, path: `${root}/shot.png`, reqId: "r3" })
+  expect(await client.next("asset")).toEqual({ type: "asset", key: "abs", mediaType: "image/png", data: PNG.toString("base64"), reqId: "r3" })
+  expect(client.messages.filter((m) => m.type === "error")).toEqual([])
+  client.close()
+})
+
+test("sends an image file over the socket by absolute, project or home path", async () => {
+  const project = tempFolder("image")
+  await Bun.write(`${project}/shots/one.png`, PNG)
+  await Bun.write(`${project}/code.ts`, "export {}")
+  const client = await connect()
+  const ask = async (path: string, inProject?: string) => {
+    client.send({ type: "asset.get", key: path, kind: "image", path, ...(inProject ? { project: inProject } : {}), reqId: path })
+    return client.next("asset")
+  }
+  const found = (key: string) => ({ type: "asset" as const, key, mediaType: "image/png", data: PNG.toString("base64"), reqId: key })
+  const missing = (key: string) => ({ type: "asset" as const, key, missing: true, reqId: key })
+  // Bun reads HOME once, so the test reaches its temp folder from the real home instead of moving HOME.
+  const fromHome = `~/${relative(homedir(), join(project, "shots/one.png"))}`
+  expect(await ask(`${project}/shots/one.png`)).toEqual(found(`${project}/shots/one.png`))
+  expect(await ask("shots/one.png", project)).toEqual(found("shots/one.png"))
+  expect(await ask(fromHome)).toEqual(found(fromHome))
+  expect(await ask("shots/one.png")).toEqual(missing("shots/one.png"))
+  expect(await ask(`${project}/code.ts`)).toEqual(missing(`${project}/code.ts`))
+  expect(await ask(`${project}/gone.png`)).toEqual(missing(`${project}/gone.png`))
+  client.close()
+})
+
+test("reads an image for the view with its bytes and a stamp that changes with the file", async () => {
+  const project = tempFolder("view")
+  await Bun.write(`${project}/shot.png`, PNG)
+  const client = await connect()
+  client.send({ type: "file.read", project, path: "shot.png" })
+  const first = (await client.next("file")).file
+  expect(first).toMatchObject({ path: join(project, "shot.png"), image: true, mediaType: "image/png", data: PNG.toString("base64") })
+  expect(first.stamp).toBeString()
+  await Bun.write(`${project}/shot.png`, Buffer.concat([PNG, PNG]))
+  client.send({ type: "file.read", project, path: "shot.png" })
+  const second = (await client.next("file")).file
+  expect(second.data).toBe(Buffer.concat([PNG, PNG]).toString("base64"))
+  expect(second.stamp).not.toBe(first.stamp)
+  client.send({ type: "file.read", project, path: "shot.png", stamp: second.stamp })
+  expect((await client.next("file")).file).toEqual({ path: join(project, "shot.png"), image: true, stamp: second.stamp, unchanged: true })
+  client.send({ type: "file.read", project, path: "shot.png", stamp: first.stamp })
+  expect((await client.next("file")).file).toMatchObject({ data: second.data, stamp: second.stamp })
+  client.close()
+})
+
+test("answers a plain request on its socket with no WebSocket", async () => {
+  core = begin()
+  expect((await fetch("http://localhost/", { unix: core.socket })).status).toBe(426)
 })
 
 test("answers what the app asks about a project and its files", async () => {
@@ -281,21 +437,149 @@ test("turns a plugin off in a project that is gone", async () => {
   client.close()
 })
 
-test("closes its clients and stops listening when it stops", async () => {
+test("closes its clients, stops listening and removes its socket when it stops", async () => {
   const client = await connect()
-  const port = core!.port
+  const { socket, mcpPort } = core!
+  core!.stop()
   core!.stop()
   core = undefined
   await until(client.closed)
-  await expect(fetch(`http://127.0.0.1:${port}/?token=secret`)).rejects.toThrow()
+  expect(existsSync(socket)).toBe(false)
+  await expect(fetch("http://localhost/", { unix: socket })).rejects.toThrow()
+  await expect(fetch(`http://127.0.0.1:${mcpPort}/mcp`)).rejects.toThrow()
 })
 
 test("refuses a caller of Comet's tools that has no session's token", async () => {
   await connect()
-  const ask = (authorization: string) => fetch(`http://127.0.0.1:${core!.port}/mcp`, { method: "POST", headers: { authorization, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })
+  const ask = (authorization: string) => fetch(`http://127.0.0.1:${core!.mcpPort}/mcp`, { method: "POST", headers: { authorization, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })
   expect((await ask("Bearer secret")).status).toBe(401)
   expect((await ask("")).status).toBe(401)
 })
+
+test("serves only /mcp on the tools port, and never takes a client there", async () => {
+  core = begin()
+  expect((await fetch(`http://127.0.0.1:${core.mcpPort}/`)).status).toBe(404)
+  const upgrade = await fetch(`http://127.0.0.1:${core.mcpPort}/`, { headers: { upgrade: "websocket", connection: "Upgrade", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", "sec-websocket-version": "13" } })
+  expect(upgrade.status).toBe(404)
+  const ws = new WebSocket(`ws://127.0.0.1:${core.mcpPort}/`)
+  const outcome = await new Promise<string>((resolve) => { ws.onopen = () => resolve("open"); ws.onerror = () => resolve("error"); ws.onclose = () => resolve("closed") })
+  expect(outcome).not.toBe("open")
+})
+
+test("sends its status to a client after the welcome, and to every client as clients come and go", async () => {
+  const first = await connect()
+  const own = await first.next("core.status")
+  expect(own).toEqual({ type: "core.status", pid: process.pid, version: expect.any(String), startedAt: expect.any(Number), activeTurns: 0, clients: 1, draining: false })
+  const second = await connect(true)
+  expect((await second.next("core.status")).clients).toBe(2)
+  expect((await first.next("core.status")).clients).toBe(2)
+  second.close()
+  expect((await first.next("core.status")).clients).toBe(1)
+  first.send({ type: "core.status" })
+  expect((await first.next("core.status")).clients).toBe(1)
+  first.close()
+})
+
+test("stops at once on core.stop, after telling its clients it drains", async () => {
+  let shutdowns = 0
+  core = begin({ onShutdown: () => { shutdowns++; core?.stop() } })
+  const client = await connect(true)
+  const closed = new Promise<number>((resolve) => client.ws.addEventListener("close", (e) => resolve(e.code), { once: true }))
+  await client.next("core.status")
+  client.send({ type: "core.stop" })
+  expect((await client.next("core.status")).draining).toBe(true)
+  expect(await closed).toBe(4002)
+  await until(() => shutdowns === 1)
+  core = undefined
+})
+
+test("core.stop with restart closes clients without the intentional-stop code so they reconnect", async () => {
+  let shutdowns = 0
+  core = begin({ onShutdown: () => { shutdowns++; core?.stop() } })
+  const client = await connect(true)
+  const closed = new Promise<number>((resolve) => client.ws.addEventListener("close", (e) => resolve(e.code), { once: true }))
+  await client.next("core.status")
+  client.send({ type: "core.stop", restart: true })
+  expect((await client.next("core.status")).draining).toBe(true)
+  expect(await closed).not.toBe(4002)
+  await until(() => shutdowns === 1)
+  core = undefined
+})
+
+const FAKE_CODEX = resolve(import.meta.dir, "..", "test", "wire", "fakes", "codex.ts")
+
+async function withFakeCodex(work: () => Promise<void>) {
+  const bin = tempFolder("bin"), shim = join(bin, "codex")
+  writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CODEX}" "$@"\n`)
+  chmodSync(shim, 0o755)
+  const previous = process.env.COMET_CODEX
+  process.env.COMET_CODEX = shim
+  try {
+    await work()
+  } finally {
+    if (previous === undefined) delete process.env.COMET_CODEX
+    else process.env.COMET_CODEX = previous
+  }
+}
+
+test("on core.stop with whenIdle, waits for the running turn to end", () =>
+  withFakeCodex(async () => {
+    let shutdowns = 0
+    core = begin({ onShutdown: () => void shutdowns++ })
+    const client = await connect(true)
+    await client.next("core.status")
+    const { dir } = gitRepo({ "README.md": "# Comet\n" })
+    client.send({ type: "tabs.save", tabs: [{ ...tab(dir), agent: "codex" }], active: "t1" })
+    client.send({ type: "session.send", tabId: "t1", text: "[slow]", newWorktree: false })
+    await until(() => client.messages.some((m) => m.type === "session.event" && m.event.kind === "status" && m.event.busy), 8000)
+    await until(() => client.messages.some((m) => m.type === "core.status" && m.activeTurns === 1), 8000)
+    client.messages.length = 0
+    client.send({ type: "core.stop", whenIdle: true })
+    expect(await client.next("core.status")).toMatchObject({ activeTurns: 1, draining: true })
+    await Bun.sleep(100)
+    expect(shutdowns).toBe(0)
+    client.send({ type: "session.interrupt", tabId: "t1" })
+    expect(await client.next("core.status")).toMatchObject({ activeTurns: 0, draining: true })
+    await until(() => shutdowns === 1, 8000)
+    client.close()
+  }), 15_000)
+
+test("on core.stop with whenIdle, waits for the ended turn's Git capture before it stops", () =>
+  withFakeCodex(async () => {
+    const original = checkpoints.capture
+    const held = Promise.withResolvers<void>()
+    let holding = false, reached = false
+    const spy = spyOn(checkpoints, "capture").mockImplementation(async (dir) => {
+      if (holding) { reached = true; await held.promise }
+      return original(dir)
+    })
+    try {
+      let shutdowns = 0
+      core = begin({ onShutdown: () => void shutdowns++ })
+      const client = await connect(true)
+      await client.next("core.status")
+      const { dir } = gitRepo({ "README.md": "# Comet\n" })
+      client.send({ type: "tabs.save", tabs: [{ ...tab(dir), agent: "codex" }], active: "t1" })
+      client.send({ type: "session.send", tabId: "t1", text: "[slow]", newWorktree: false })
+      // Wait until the driver actually starts the turn, after turns.begin's captureWithin has finished.
+      await until(() => client.messages.some((m) => m.type === "session.event" && m.event.kind === "status" && m.event.busy), 8000)
+      holding = true
+      client.messages.length = 0
+      client.send({ type: "core.stop", whenIdle: true })
+      expect(await client.next("core.status")).toMatchObject({ activeTurns: 1, draining: true })
+      client.send({ type: "session.interrupt", tabId: "t1" })
+      expect(await client.next("core.status")).toMatchObject({ activeTurns: 0, draining: true })
+      await until(() => reached, 8000)
+      await Bun.sleep(80)
+      expect(shutdowns).toBe(0)
+      held.resolve()
+      await until(() => shutdowns === 1, 8000)
+      expect(client.messages.filter((m) => m.type === "error")).toEqual([])
+      client.close()
+    } finally {
+      spy.mockRestore()
+    }
+  }), 15_000)
 
 test("removing a worktree stops the commands that run in it, and no others", async () => {
   const home = process.env.HOME
@@ -412,4 +696,46 @@ test("streams terminal input, output, and taken over binary WebSocket frames", a
   })
   client.sendBinary(encodePtyTaken("term-bin", output.length))
   client.close()
+})
+
+test("sends the agents to a client right after the welcome", async () => {
+  const client = await connect()
+  await client.next("agents")
+  client.close()
+})
+
+async function twoClients() {
+  const a = await connect(), b = await connect(true)
+  await Promise.all([a.next("tabs"), b.next("tabs"), a.next("recent"), b.next("recent")])
+  return { a, b }
+}
+
+test("mirrors a save from one client to the others, and does not echo it back", async () => {
+  const { a, b } = await twoClients()
+  const project = tempFolder("mirror")
+  const two = [tab(project), { ...tab(project), id: "t2" }]
+  a.send({ type: "tabs.save", tabs: two, active: "t2" })
+  expect(await b.next("tabs")).toEqual({ type: "tabs", tabs: two, active: "t2" })
+  a.send({ type: "tabs.save", tabs: two, active: "t1" })
+  expect(await b.next("tabs")).toEqual({ type: "tabs", tabs: two, active: "t1" })
+  a.send({ type: "tabs.save", tabs: two, active: "t1" })
+  a.send({ type: "tabs.save", tabs: [tab(project)], active: "t1" })
+  expect(await b.next("tabs")).toEqual({ type: "tabs", tabs: [tab(project)], active: "t1" })
+  expect(b.messages.filter((m) => m.type === "tabs")).toEqual([])
+  expect(a.messages.filter((m) => m.type === "tabs")).toEqual([])
+  a.close(); b.close()
+})
+
+test("reverts only the client whose save it refuses, when nothing else changed", async () => {
+  const { a, b } = await twoClients()
+  const project = tempFolder("refused")
+  a.send({ type: "tabs.save", tabs: [tab(project)], active: "t1" })
+  await b.next("tabs")
+  a.send({ type: "tabs.save", tabs: [tab(project), { ...tab("/no/such/folder"), id: "gone" }], active: "gone" })
+  expect(await a.next("tabs")).toEqual({ type: "tabs", tabs: [tab(project)], active: "t1" })
+  await a.next("error")
+  a.send({ type: "tabs.save", tabs: [], active: undefined })
+  expect(await b.next("tabs")).toEqual({ type: "tabs", tabs: [] })
+  expect(b.messages.filter((m) => m.type === "tabs" || m.type === "error")).toEqual([])
+  a.close(); b.close()
 })

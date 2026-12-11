@@ -174,3 +174,93 @@ test("Start runs a command server in the home folder and lists the first line of
   const last = sent.findLast((m) => m.type === "mcp.servers")
   expect(last).toMatchObject({ servers: [{ name: "github", tools: [{ name: "search_issues", description: "Searches issues." }] }] })
 })
+
+const LOOPBACK = "http://127.0.0.1:43210/callback"
+
+// The client opens the browser itself, so the local `open` must stay unused.
+async function clientSignIn() {
+  writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: { linear: { url: LINEAR } } }))
+  const { sent, gateway, server } = setup()
+  const opened: string[] = []
+  const settings = mcpSettings(gateway, (message) => sent.push(message), { fetch: linearAuth(), open: (link) => opened.push(link) })
+  const signing = settings.signIn("linear", LOOPBACK)
+  const deadline = Date.now() + 2000
+  const published = () => sent.some((m) => m.type === "mcp.servers") && server("linear")?.signInLink
+  while (!published()) {
+    if (Date.now() > deadline) throw new Error("No sign-in link was published.")
+    await Bun.sleep(5)
+  }
+  const link = new URL(server("linear")!.signInLink!)
+  return { settings, sent, gateway, server, opened, signing, link, state: link.searchParams.get("state")! }
+}
+
+test("a sign-in with a client redirect publishes the link instead of opening it, and takes the client's code", async () => {
+  const { settings, sent, gateway, server, opened, signing, link, state } = await clientSignIn()
+  expect(opened).toEqual([])
+  expect(link.origin + link.pathname).toBe("https://linear.test/authorize")
+  expect(link.searchParams.get("redirect_uri")).toBe(LOOPBACK)
+  expect(server("linear")).toMatchObject({ signingIn: true })
+
+  expect(() => settings.completeSignIn("linear", "forged", "code-1")).toThrow("The sign-in answer did not match Comet's request.")
+  expect(() => settings.completeSignIn("linear", "", "code-1")).toThrow("The sign-in answer did not match Comet's request.")
+  await Bun.sleep(20)
+  expect(server("linear")).toMatchObject({ signingIn: true, signInLink: link.href })
+  expect(await gateway.credentials.get(LINEAR)).toBeUndefined()
+
+  settings.completeSignIn("linear", state, "code-1")
+  await signing
+  expect(opened).toEqual([])
+  expect(await gateway.credentials.get(LINEAR)).toMatchObject({ clientId: "comet-1", accessToken: "token-1" })
+  expect(sent).toContainEqual({ type: "notice", message: "Signed in to linear." })
+  expect(sent.some((m) => m.type === "error")).toBe(false)
+  expect(server("linear")).toMatchObject({ status: "connected", signedIn: true, signingIn: false })
+  expect(server("linear")?.signInLink).toBeUndefined()
+})
+
+test("a client's error answer fails the sign-in and stops waiting", async () => {
+  const { settings, sent, gateway, server, signing, state } = await clientSignIn()
+  settings.completeSignIn("linear", state, undefined, "access_denied")
+  await signing
+  expect(sent).toContainEqual({ type: "error", message: "Comet could not sign in to linear", detail: "access_denied" })
+  expect(server("linear")).toMatchObject({ signingIn: false, signedIn: false })
+  expect(await gateway.credentials.get(LINEAR)).toBeUndefined()
+})
+
+test("a client's answer without a code fails the sign-in", async () => {
+  const { settings, sent, server, signing, state } = await clientSignIn()
+  settings.completeSignIn("linear", state)
+  await signing
+  expect(sent).toContainEqual({ type: "error", message: "Comet could not sign in to linear", detail: "The sign-in answer had no authorization code." })
+  expect(server("linear")?.signingIn).toBe(false)
+})
+
+test("an answer for a sign-in that is not waiting does nothing", async () => {
+  writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: { linear: { url: LINEAR } } }))
+  const { settings, sent } = setup()
+  expect(() => settings.completeSignIn("linear", "any", "code-1")).not.toThrow()
+  expect(sent).toEqual([])
+})
+
+test("a client-owned sign-in sends its link only to that client and cancels when that client disconnects", async () => {
+  writeFileSync(mcpConfigPath(), JSON.stringify({ mcpServers: { linear: { url: LINEAR } } }))
+  const { sent, gateway, server } = setup()
+  const ownerGot: CoreMessage[] = []
+  const owner = (message: CoreMessage) => { ownerGot.push(message) }
+  const settings = mcpSettings(gateway, (message) => sent.push(message), { fetch: linearAuth(), open: () => undefined })
+  const signing = settings.signIn("linear", LOOPBACK, owner)
+  const ownerLink = () => ownerGot.findLast((m) => m.type === "mcp.servers")?.servers[0]?.signInLink
+  const deadline = Date.now() + 2000
+  while (!ownerLink()) {
+    if (Date.now() > deadline) throw new Error("Owner never received sign-in link.")
+    await Bun.sleep(5)
+  }
+  expect(ownerLink()).toContain("https://linear.test/authorize")
+  // Broadcast to other clients shows signingIn: true without the owner's loopback link.
+  expect(server("linear")).toMatchObject({ signingIn: true })
+  expect(server("linear")?.signInLink).toBeUndefined()
+
+  settings.forgetClient(owner)
+  await signing
+  expect(server("linear")?.signingIn).toBe(false)
+  expect(sent.some((m) => m.type === "error")).toBe(false)
+})

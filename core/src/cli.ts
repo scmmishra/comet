@@ -1,6 +1,9 @@
 import type { PluginSetting, PluginSettingValue } from "@comet/protocol"
-import { resolve } from "node:path"
+import { existsSync, rmSync } from "node:fs"
+import { join, resolve } from "node:path"
 import { listRestoreBackups, restoreFromBackup } from "./engine/git/checkpoints"
+import { defaultSocketPath, serviceSocketPath } from "./platform/socket"
+import { coreLogPath, launchAgentPath, loadLaunchAgent, queryCoreStatus, startDetachedCore, startServiceCore, stopCoreOverSocket, unloadLaunchAgent, waitForCoreStop, writeLaunchAgent, type CoreStatus } from "./platform/service"
 import { setPluginOn, whereOn } from "./plugins/config"
 import { addPlugin, findPlugin, linkPlugin, listPlugins, removePlugin, updatePlugins, type PluginInfo } from "./plugins/install"
 import { hasPluginSettings, missingSettings, pluginSettingsFile, pluginSettingValues, savePluginSetting } from "./plugins/settings"
@@ -28,6 +31,24 @@ const USAGE_RESTORE = `Usage: comet restore <command>
                                       A commit may be shortened, as \`list\` shows it.
 
   Both work on this folder's repo unless --project names another folder.`
+
+const USAGE_CORE = `Usage: comet core <command>
+
+  status [--json]                    Show whether the core runs, with its pid, version, turns and clients.
+  start                              Start the core if it does not run.
+  stop [--when-idle]                 Stop the core. --when-idle lets running turns finish first.
+  restart [--when-idle | --force]    Stop the core and start it again. With running turns, it needs
+                                     --when-idle to wait for them or --force to cut them off.
+  install-service                    Have launchd start the core at login and restart it after a crash.
+  uninstall-service [--force]        Remove that. It stops a core launchd runs, and with running turns it needs --force.`
+
+const CORE_OPTIONS: Record<string, readonly string[]> = { status: ["--json"], stop: ["--when-idle", "--restart"], restart: ["--when-idle", "--force"], "uninstall-service": ["--force"] }
+// Exit code for a refusal that protects running turns, so a script can tell it from a failure.
+const EXIT_REFUSED = 2
+const NOT_RUNNING = "Comet core is not running."
+// The app starts the core with this folder as its working directory, and so does launchd.
+const CORE_ROOT = resolve(import.meta.dir, "../..")
+const MAIN_SCRIPT = join(import.meta.dir, "main.ts")
 
 const OPTIONS: Record<string, readonly string[]> = { add: ["--no-input"], remove: ["--purge"], on: ["--everywhere", "--project"], off: ["--everywhere", "--project"] }
 const here = () => process.env.PWD ?? process.cwd()
@@ -141,12 +162,95 @@ async function restore([command, ...args]: string[]): Promise<string> {
   return USAGE_RESTORE
 }
 
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
+const describeCore = (s: CoreStatus, socket: string) => `Running (pid ${s.pid}, v${s.version}, ${plural(s.activeTurns, "active turn")}, ${plural(s.clients, "client")}, socket ${socket})${s.draining ? ", draining" : ""}`
+
+class Exit extends Error {
+  constructor(message: string, readonly code: number) { super(message) }
+}
+
+// launchd runs the core on the standard socket. A core on another socket or instance, as in a test, starts detached.
+async function startCore(socket: string) {
+  const viaService = socket === serviceSocketPath() && existsSync(launchAgentPath())
+  return viaService ? startServiceCore(socket) : startDetachedCore({ mainScript: MAIN_SCRIPT, cwd: CORE_ROOT, socketPath: socket })
+}
+
+async function startedStatus(socket: string) {
+  await startCore(socket)
+  const now = await queryCoreStatus(socket)
+  if (!now) throw new Error(`Comet core did not answer after it started. Its log is ${coreLogPath(socket)}.`)
+  return describeCore(now.status, socket)
+}
+
+async function core([command, ...args]: string[]): Promise<string> {
+  parseArgs(args, CORE_OPTIONS[command ?? ""] ?? [], command ?? "", USAGE_CORE)
+  const socket = defaultSocketPath(), whenIdle = args.includes("--when-idle"), force = args.includes("--force"), forRestart = args.includes("--restart")
+  switch (command) {
+    case "status": {
+      const found = await queryCoreStatus(socket)
+      if (args.includes("--json")) {
+        if (!found) throw new Exit(JSON.stringify({ running: false }), 1)
+        const { type: _, ...status } = found.status
+        return JSON.stringify({ running: true, socket, ...status })
+      }
+      if (!found) throw new Exit(NOT_RUNNING, 1)
+      return describeCore(found.status, socket)
+    }
+    case "start": return startedStatus(socket)
+    case "stop": {
+      const stopped = await stopCoreOverSocket(socket, { whenIdle, restart: forRestart })
+      if (!stopped) return NOT_RUNNING
+      if (!stopped.stopped && whenIdle) return `Comet core stops once its ${plural(stopped.activeTurns, "active turn")} finish.`
+      if (!stopped.stopped) throw new Error(`Comet core did not stop in time. Its log is ${coreLogPath(socket)}.`)
+      return "Stopped Comet core."
+    }
+    case "restart": {
+      const found = await queryCoreStatus(socket)
+      if (found) {
+        const busy = found.status.activeTurns
+        if (busy > 0 && !whenIdle && !force) throw new Exit(`Comet core has ${plural(busy, "active turn")}. Pass --when-idle to wait for them, or --force to cut them off.`, EXIT_REFUSED)
+        // Without --force, stop when idle so a turn that starts after the status check is never cut off.
+        const stopped = await stopCoreOverSocket(socket, { whenIdle: !force, restart: true })
+        if (stopped && !stopped.stopped) {
+          if (!whenIdle && !force) throw new Exit(`Comet core has ${plural(stopped.activeTurns, "active turn")} and is draining cleanly once they finish.`, EXIT_REFUSED)
+          if (whenIdle) console.log(`Waiting for ${plural(stopped.activeTurns, "active turn")} to finish…`)
+          if (!(await waitForCoreStop(socket, whenIdle ? undefined : 5_000))) throw new Error(`Comet core did not stop in time. Its log is ${coreLogPath(socket)}.`)
+        }
+      }
+      return startedStatus(socket)
+    }
+    case "install-service": {
+      const plist = launchAgentPath(), serviceSocket = serviceSocketPath()
+      writeLaunchAgent({ plistPath: plist, bun: process.execPath, coreDir: CORE_ROOT, mainScript: MAIN_SCRIPT, logPath: coreLogPath(serviceSocket) })
+      // Loading the job starts a core. With one running already, the second would exit, so the job loads at the next start.
+      if (await queryCoreStatus(serviceSocket)) return `Wrote ${plist}. launchd takes it over the next time the core starts.`
+      loadLaunchAgent(plist)
+      return `Installed ${plist} and started Comet core.`
+    }
+    case "uninstall-service": {
+      const plist = launchAgentPath()
+      if (!existsSync(plist)) return "The Comet core service is not installed."
+      const found = await queryCoreStatus(serviceSocketPath())
+      if (found && found.status.activeTurns > 0 && !force) throw new Exit(`Comet core has ${plural(found.status.activeTurns, "active turn")}, and removing the service may stop it. Pass --force to remove it anyway.`, EXIT_REFUSED)
+      unloadLaunchAgent()
+      rmSync(plist, { force: true })
+      return `Removed ${plist}.`
+    }
+    default: return USAGE_CORE
+  }
+}
+
 const [group, ...rest] = process.argv.slice(2)
 try {
   if (group === "plugin") console.log(await plugin(rest))
   else if (group === "restore") console.log(await restore(rest))
-  else throw new Error(`${USAGE}\n\n${USAGE_RESTORE}`)
+  else if (group === "core") console.log(await core(rest))
+  else throw new Error(`${USAGE}\n\n${USAGE_RESTORE}\n\n${USAGE_CORE}`)
 } catch (error) {
+  if (error instanceof Exit) {
+    console.log(error.message)
+    process.exit(error.code)
+  }
   console.error(error instanceof Error ? error.message : String(error))
   process.exit(1)
 }

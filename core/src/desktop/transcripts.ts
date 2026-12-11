@@ -35,12 +35,12 @@ export class Transcripts {
     return { type: "session.history", tabId, items, ...(row?.context ? { context: row.context } : {}), ...(forkedFrom ? { forkedFrom } : {}) }
   }
 
-  async show(tabId: string, send: Send) {
+  async show(tabId: string, send: Send, merge?: (items: readonly ThreadItem[]) => ThreadItem[], hasLive = false) {
     const { sessionId, handoff } = this.store.thread(tabId)
-    if (!sessionId && !handoff) return
+    if (!sessionId && !handoff && !hasLive) return
     const still = this.store.watch(tabId), items = await this.read(tabId)
     if (!still()) return
-    send(this.message(tabId, items)); this.fillContext(tabId)
+    send(this.message(tabId, merge ? merge(items) : items)); this.fillContext(tabId)
   }
 
   async read(tabId: string): Promise<ThreadItem[]> {
