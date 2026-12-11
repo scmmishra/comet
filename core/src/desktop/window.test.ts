@@ -3555,6 +3555,110 @@ test("notifies projectClosed only when the last tab in a project closes or moves
   expect(closedProjects).toEqual([projA, projB])
 })
 
+test("notifies projectClosed when the last tab moves into a new worktree", async () => {
+  const repo = gitRepo({ "a.txt": "one\n" })
+  const closedProjects: string[] = []
+  const claude = fakeAgent("claude")
+  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make }, { store: openDb() })
+  writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a1", repo.dir)], threads: {}, recent: [] }))
+  const window = trackWindow({
+    broadcast: () => {},
+    agents,
+    delegations: new Delegations(agents),
+    tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"),
+    tabClosed: () => {},
+    projectClosed: (project) => void closedProjects.push(project),
+    worktreeGoing: () => {},
+    tabsChanged: () => {},
+    stale: () => {},
+    turnEnded: () => {},
+    threadShown: () => {},
+  })
+
+  await ask(window, { type: "session.send", tabId: "a1", text: "Fix bug in new worktree", newWorktree: true })
+  expect(closedProjects).toEqual([repo.dir])
+})
+
+test("defers projectClosed while a parked plugin session is busy and releases once it ends unless another tab reopened the project", async () => {
+  const [projA, projB] = [tempFolder("park-a"), tempFolder("park-b")]
+  const closedProjects: string[] = []
+  const claude = fakeAgent("claude")
+  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make }, { store: openDb() })
+  writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a1", projA), tab("b1", projB)], threads: {}, recent: [] }))
+  const window = trackWindow({
+    broadcast: () => {},
+    agents,
+    delegations: new Delegations(agents),
+    tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"),
+    tabClosed: () => {},
+    projectClosed: (project) => void closedProjects.push(project),
+    worktreeGoing: () => {},
+    tabsChanged: () => {},
+    stale: () => {},
+    turnEnded: () => {},
+    threadShown: () => {},
+  })
+
+  // Park busy conv-1 inside projA, then close a1 while conv-1 is still busy.
+  await window.sessions.openKey("a1", { key: "conv-1", prompt: "Keep working" })
+  const parkedSession = claude.sessions[0]!
+  await window.sessions.openKey("a1", { key: "conv-2" })
+  await saveTabs(window, [tab("b1", projB)], "b1")
+  expect(closedProjects).toEqual([])
+
+  // When the parked session finishes and no tab uses projA, projectClosed fires.
+  parkedSession.finish()
+  await until(() => closedProjects.includes(projA))
+  expect(closedProjects).toEqual([projA])
+
+  // Now test reopening a tab in projA before another parked session finishes.
+  closedProjects.length = 0
+  await saveTabs(window, [tab("a2", projA), tab("b1", projB)], "a2")
+  await window.sessions.openKey("a2", { key: "conv-3", prompt: "Still running" })
+  const parkedAgain = claude.sessions[1]!
+  await window.sessions.openKey("a2", { key: "conv-4" })
+  await saveTabs(window, [tab("b1", projB)], "b1")
+  expect(closedProjects).toEqual([])
+  await saveTabs(window, [tab("a3", projA), tab("b1", projB)], "a3")
+  parkedAgain.finish()
+  await Bun.sleep(15)
+  expect(closedProjects).toEqual([])
+})
+
+test("worktree.remove closes parked plugin sessions in that worktree before removing it", async () => {
+  const repo = gitRepo({ "a.txt": "one\n" })
+  const side = join(tempFolder("wt-park"), "side")
+  repo.git("worktree", "add", "-q", "-b", "side", side)
+  const closedProjects: string[] = []
+  const claude = fakeAgent("claude")
+  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make }, { store: openDb() })
+  writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a1", repo.dir), tab("w1", side)], threads: {}, recent: [] }))
+  const window = trackWindow({
+    broadcast: () => {},
+    agents,
+    delegations: new Delegations(agents),
+    tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"),
+    tabClosed: () => {},
+    projectClosed: (project) => void closedProjects.push(project),
+    worktreeGoing: () => {},
+    tabsChanged: () => {},
+    stale: () => {},
+    turnEnded: () => {},
+    threadShown: () => {},
+  })
+
+  await window.sessions.openKey("w1", { key: "conv-wt", prompt: "Busy in worktree" })
+  const parkedInWt = claude.sessions[0]!
+  await window.sessions.openKey("w1", { key: "conv-wt-2" })
+  expect(claude.calls).not.toContain("close")
+  await ask(window, { type: "worktree.remove", tabId: "w1" })
+  expect(closedProjects).toEqual([side])
+  expect(claude.calls.filter((c) => c === "close")).toHaveLength(1)
+  parkedInWt.finish()
+  await Bun.sleep(10)
+  expect(closedProjects).toEqual([side])
+})
+
 test("defers synchronous callbacks fired during agent.open() until live session is registered", async () => {
   const dir = tempFolder("early-open-desktop")
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("t1", dir)], threads: {}, recent: [] }))

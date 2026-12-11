@@ -13,8 +13,11 @@ export type Desktop = ReturnType<typeof openDesktop>
 
 export function openDesktop(hooks: DesktopHooks) {
   const { loopStore, broadcast, broadcastBinary } = hooks
-  const store = new Store(hooks), turns = new Turns(store, broadcast), transcripts = new Transcripts(store, hooks.agents, turns, broadcast)
-  const sessions = new Sessions(store, turns, transcripts, hooks), threads = new Threads(store, sessions, turns, transcripts, hooks)
+  let sessions!: Sessions
+  const store = new Store({ ...hooks, projectsLeft: (projects) => { for (const project of projects) sessions.releaseProjectIfUnused(project) } })
+  const turns = new Turns(store, broadcast), transcripts = new Transcripts(store, hooks.agents, turns, broadcast)
+  sessions = new Sessions(store, turns, transcripts, hooks)
+  const threads = new Threads(store, sessions, turns, transcripts, hooks)
   const pty = new Terminals({ output: (id, data) => broadcastBinary?.(encodePtyOutput(id, data)), exit: (id, exit) => broadcast({ type: "terminal.exit", id, ...exit }) })
   const terminalHandlers: Handlers<"terminal.open" | "terminal.resize"> = {
     "terminal.open": ({ id, cols, rows }) => {

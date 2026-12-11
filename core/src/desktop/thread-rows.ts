@@ -1,12 +1,14 @@
 import { isCompactCommand, isStep, type CoreMessage, type ItemRow, type Step, type StepGroup, type StepKind, type ThreadItem, type ThreadRow } from "@comet/protocol"
 
-interface LiveGroup {
-  readonly rowIndex: number
+interface GroupAccumulator {
   readonly id: string
   steps: string[]
   readonly counts: Map<StepKind, number>
   readonly files: Map<"read" | "edit", Set<string>>
   stepCount: number
+}
+interface LiveGroup extends GroupAccumulator {
+  readonly rowIndex: number
 }
 interface LiveTail {
   readonly openerId?: string
@@ -14,6 +16,7 @@ interface LiveTail {
   bodyCount: number
   lastGroup?: LiveGroup
 }
+type LiveAppend = { readonly kind: "fallback" } | { readonly kind: "noop" } | { readonly kind: "patch"; readonly fromIndex: number; readonly rows: ThreadRow[] }
 interface TabState {
   items: ThreadItem[]
   indexById: Map<string, number>
@@ -57,22 +60,57 @@ function sameLiveShape(prev: ThreadItem, next: ThreadItem): boolean {
   return prev.kind === other.kind && ((prev.kind !== "read" && prev.kind !== "edit") || (prev.file ?? prev.summary) === (other.file ?? other.summary))
 }
 
-function buildLiveTail(tailItems: readonly ThreadItem[], tailRows: readonly ThreadRow[]): LiveTail | undefined {
-  const first = tailItems[0], opener = first?.type === "user" ? first : undefined, isCompact = !!opener && isCompactCommand(opener.text)
-  const rest = tailItems.slice(first && isBoundary(first) ? 1 : 0).filter(shown)
-  const body = rest.filter((i) => i.type !== "result" && i.type !== "changes")
-  if (rest.some((i) => i.type === "changes") || (isCompact && body.some((i) => i.type === "compaction"))) return undefined
-  let lastGroup: LiveGroup | undefined
-  const lastRow = tailRows.at(-1)
-  if (lastRow?.type === "group") {
-    const run: Step[] = []
-    for (let i = body.length - 1; i >= 0 && isStep(body[i]!); i--) run.push(body[i] as Step)
-    run.reverse()
-    const counts = new Map<StepKind, number>(), files = new Map<"read" | "edit", Set<string>>([["read", new Set()], ["edit", new Set()]])
-    for (const s of run) addStepCounts(counts, files, s)
-    lastGroup = { rowIndex: tailRows.length - 1, id: lastRow.id, steps: [...lastRow.steps], counts, files, stepCount: run.length }
+const isBodyItem = (i: ThreadItem) => i.type !== "result" && i.type !== "changes"
+const isCompactTurn = (opener: Extract<ThreadItem, { type: "user" }> | undefined, body: readonly ThreadItem[]) =>
+  !!opener && isCompactCommand(opener.text) && body.some((i) => i.type === "compaction")
+const rowsMessage = (tabId: string, prefixLen: number, offset: number, rows: ThreadRow[], fullTail = rows): CoreMessage => {
+  const from = prefixLen + offset
+  return from > 0 ? { type: "session.rows.patch", tabId, from, rows } : { type: "session.rows", tabId, rows: [...fullTail] }
+}
+
+function createGroup(first: Step): GroupAccumulator {
+  const counts = new Map<StepKind, number>(), files = new Map<"read" | "edit", Set<string>>([["read", new Set()], ["edit", new Set()]])
+  const group: GroupAccumulator = { id: `group:${first.id}`, steps: [first.id], counts, files, stepCount: 1 }
+  addStepCounts(counts, files, first)
+  return group
+}
+
+function pushStep(group: GroupAccumulator, step: Step, copySteps = false) {
+  group.steps = copySteps ? [...group.steps, step.id] : (group.steps.push(step.id), group.steps)
+  group.stepCount++
+  addStepCounts(group.counts, group.files, step)
+}
+
+const toGroupRow = (group: GroupAccumulator, live: boolean): StepGroup => ({
+  type: "group", id: group.id, steps: group.steps, live, summary: summaryFromCounts(group.counts, group.files, group.stepCount),
+})
+
+function appendBodyItem(tailRows: ThreadRow[], live: LiveTail, next: ThreadItem): { readonly fromIndex: number; readonly rows: ThreadRow[] } {
+  if (isStep(next)) {
+    if (live.lastGroup) {
+      pushStep(live.lastGroup, next, true)
+      const row = toGroupRow(live.lastGroup, true)
+      tailRows[live.lastGroup.rowIndex] = row
+      return { fromIndex: live.lastGroup.rowIndex, rows: [row] }
+    }
+    const rowIndex = tailRows.length, g: LiveGroup = { rowIndex, ...createGroup(next) }, row = toGroupRow(g, true)
+    live.lastGroup = g
+    tailRows.push(row)
+    return { fromIndex: rowIndex, rows: [row] }
   }
-  return { openerId: opener?.id, isCompact, bodyCount: body.length, lastGroup }
+  const rows: ThreadRow[] = []
+  let fromIndex = tailRows.length
+  if (live.lastGroup) {
+    const prev = live.lastGroup, closedGroup = toGroupRow(prev, false)
+    tailRows[prev.rowIndex] = closedGroup
+    fromIndex = prev.rowIndex
+    rows.push(closedGroup)
+    live.lastGroup = undefined
+  }
+  const added = itemRow(next)
+  tailRows.push(added)
+  rows.push(added)
+  return { fromIndex, rows }
 }
 
 function answerBefore(body: readonly ThreadItem[]): ThreadItem | undefined {
@@ -92,27 +130,57 @@ function answerBefore(body: readonly ThreadItem[]): ThreadItem | undefined {
   return undefined
 }
 
-function grouped(items: readonly ThreadItem[], live: boolean): (ItemRow | StepGroup)[] {
-  const out: (ItemRow | Step[])[] = []
-  for (const item of items) { const last = out.at(-1); if (!isStep(item)) out.push(itemRow(item)); else if (Array.isArray(last)) last.push(item); else out.push([item]) }
-  return out.map((row, idx) => Array.isArray(row) ? { type: "group", id: `group:${row[0]!.id}`, steps: row.map((s) => s.id), live: live && idx === out.length - 1, summary: groupSummary(row) } : row)
+function grouped(items: readonly ThreadItem[], live: boolean): { readonly rows: (ItemRow | StepGroup)[]; readonly lastGroup?: LiveGroup } {
+  const out: (ItemRow | GroupAccumulator)[] = []
+  for (const item of items) {
+    const last = out.at(-1)
+    if (!isStep(item)) out.push(itemRow(item))
+    else if (last && !("type" in last)) pushStep(last, item)
+    else out.push(createGroup(item))
+  }
+  let lastGroup: LiveGroup | undefined
+  const rows = out.map((entry, idx) => {
+    if ("type" in entry) return entry
+    const rowLive = live && idx === out.length - 1
+    if (rowLive) lastGroup = { rowIndex: idx, ...entry }
+    return toGroupRow(entry, rowLive)
+  })
+  return { rows, lastGroup }
+}
+
+function pushOpenTurn(out: ThreadRow[], opener: Extract<ThreadItem, { type: "user" }> | undefined, turn: readonly ThreadItem[]): LiveTail | undefined {
+  const summary = turn.filter((i) => i.type === "changes").map(itemRow), body = turn.filter(isBodyItem), id = opener?.id ?? body[0]?.id ?? "start"
+  if (isCompactTurn(opener, body)) { out.pop(); out.push(...body.filter((i) => !isStep(i)).map(itemRow), ...summary); return undefined }
+  out.push({ type: "working", id: `working:${id}`, ...(opener?.at ? { since: opener.at } : {}) })
+  const startIdx = out.length, bodyRows = grouped(body, true)
+  out.push(...bodyRows.rows, ...summary)
+  if (summary.length) return undefined
+  const lastGroup = bodyRows.lastGroup ? { ...bodyRows.lastGroup, rowIndex: startIdx + bodyRows.lastGroup.rowIndex } : undefined
+  return { openerId: opener?.id, isCompact: !!opener && isCompactCommand(opener.text), bodyCount: body.length, ...(lastGroup ? { lastGroup } : {}) }
+}
+
+function buildOpenTurn(tailItems: readonly ThreadItem[]): { readonly rows: ThreadRow[]; readonly liveTail: LiveTail | undefined } {
+  const out: ThreadRow[] = [], first = tailItems[0]
+  let opener: Extract<ThreadItem, { type: "user" }> | undefined
+  const rest = first && isBoundary(first) ? (opener = first.type === "user" ? first : undefined, out.push(itemRow(first)), tailItems.slice(1)) : tailItems
+  return { rows: out, liveTail: pushOpenTurn(out, opener, rest.filter(shown)) }
 }
 
 export function threadRows(items: readonly ThreadItem[], busy: boolean): ThreadRow[] {
   const out: ThreadRow[] = []
   let opener: Extract<ThreadItem, { type: "user" }> | undefined, turn: ThreadItem[] = []
   const close = (finished: boolean) => {
-    const result = turn.find((i): i is Extract<ThreadItem, { type: "result" }> => i.type === "result")
-    const summary = turn.filter((i) => i.type === "changes").map(itemRow)
-    const body = turn.filter((i) => i.type !== "result" && i.type !== "changes")
-    const id = opener?.id ?? body[0]?.id ?? "start"
+    const activeTurn = turn
     turn = []
-    if (opener && isCompactCommand(opener.text) && body.some((i) => i.type === "compaction")) { out.pop(); return out.push(...body.filter((i) => !isStep(i)).map(itemRow), ...summary) }
-    if (!finished) return out.push({ type: "working", id: `working:${id}`, ...(opener?.at ? { since: opener.at } : {}) }, ...grouped(body, true), ...summary)
+    if (!finished) { pushOpenTurn(out, opener, activeTurn); return }
+    const result = activeTurn.find((i): i is Extract<ThreadItem, { type: "result" }> => i.type === "result")
+    const summary = activeTurn.filter((i) => i.type === "changes").map(itemRow)
+    const body = activeTurn.filter(isBodyItem), id = opener?.id ?? body[0]?.id ?? "start"
+    if (isCompactTurn(opener, body)) { out.pop(); return out.push(...body.filter((i) => !isStep(i)).map(itemRow), ...summary) }
     let end = body.length
     while (end > 0 && (body[end - 1]!.type === "text" || body[end - 1]!.type === "visual" || body[end - 1]!.type === "compaction")) end--
     const answer = answerBefore(body), inView = (i: ThreadItem) => i === answer || staysOut(i), work = body.slice(0, end).filter((i) => !inView(i))
-    if (work.length) out.push({ type: "fold", id: `fold:${id}`, rows: grouped(work, false), ...(result ? { durationMs: result.durationMs } : {}), stopped: !!result?.stopped })
+    if (work.length) out.push({ type: "fold", id: `fold:${id}`, rows: grouped(work, false).rows, ...(result ? { durationMs: result.durationMs } : {}), stopped: !!result?.stopped })
     out.push(...body.slice(0, end).filter(inView).map(itemRow), ...body.slice(end).map(itemRow), ...summary)
   }
   for (const item of items.filter(shown)) {
@@ -136,8 +204,11 @@ export class ThreadRows {
       const idx = thread.indexById.get(event.item.id)
       if (idx === undefined) {
         if (thread.busy && !thread.prefixDirty && thread.liveTail && !isBoundary(event.item)) {
-          const applied = this.appendLive(tabId, thread, event.item)
-          if (applied) { thread.indexById.set(event.item.id, thread.items.length); thread.items.push(event.item); return applied.message }
+          const applied = this.appendLive(thread, event.item)
+          if (applied.kind !== "fallback") {
+            thread.indexById.set(event.item.id, thread.items.length); thread.items.push(event.item)
+            return applied.kind === "noop" ? undefined : rowsMessage(tabId, thread.prefixRows.length, applied.fromIndex, applied.rows, thread.tailRows)
+          }
         }
         thread.liveTail = undefined; thread.indexById.set(event.item.id, thread.items.length); thread.items.push(event.item)
       } else {
@@ -165,46 +236,14 @@ export class ThreadRows {
     return this.diff(tabId, thread)
   }
 
-  private appendLive(tabId: string, thread: TabState, next: ThreadItem): { readonly message: CoreMessage | undefined } | undefined {
+  private appendLive(thread: TabState, next: ThreadItem): LiveAppend {
     const live = thread.liveTail!
-    if (next.type === "changes" || (next.type === "compaction" && live.isCompact)) return undefined
-    if (!shown(next) || next.type === "result") return { message: undefined }
-    if (live.openerId === undefined && live.bodyCount === 0) return undefined
+    if (next.type === "changes" || (next.type === "compaction" && live.isCompact)) return { kind: "fallback" }
+    if (!shown(next) || next.type === "result") return { kind: "noop" }
+    if (live.openerId === undefined && live.bodyCount === 0) return { kind: "fallback" }
     live.bodyCount++
-    if (isStep(next)) {
-      if (live.lastGroup) {
-        const g = live.lastGroup
-        g.steps = [...g.steps, next.id]
-        g.stepCount++
-        addStepCounts(g.counts, g.files, next)
-        const row: StepGroup = { type: "group", id: g.id, steps: g.steps, live: true, summary: summaryFromCounts(g.counts, g.files, g.stepCount) }
-        thread.tailRows[g.rowIndex] = row
-        const from = thread.prefixRows.length + g.rowIndex
-        return { message: from > 0 ? { type: "session.rows.patch", tabId, from, rows: [row] } : { type: "session.rows", tabId, rows: [...thread.tailRows] } }
-      }
-      const counts = new Map<StepKind, number>(), files = new Map<"read" | "edit", Set<string>>([["read", new Set()], ["edit", new Set()]])
-      addStepCounts(counts, files, next)
-      const rowIndex = thread.tailRows.length, g: LiveGroup = { rowIndex, id: `group:${next.id}`, steps: [next.id], counts, files, stepCount: 1 }
-      const row: StepGroup = { type: "group", id: g.id, steps: g.steps, live: true, summary: summaryFromCounts(counts, files, 1) }
-      live.lastGroup = g
-      thread.tailRows.push(row)
-      const from = thread.prefixRows.length + rowIndex
-      return { message: from > 0 ? { type: "session.rows.patch", tabId, from, rows: [row] } : { type: "session.rows", tabId, rows: [...thread.tailRows] } }
-    }
-    const rows: ThreadRow[] = []
-    let fromIndex = thread.tailRows.length
-    if (live.lastGroup) {
-      const prev = live.lastGroup, closedGroup: StepGroup = { ...(thread.tailRows[prev.rowIndex] as StepGroup), live: false }
-      thread.tailRows[prev.rowIndex] = closedGroup
-      fromIndex = prev.rowIndex
-      rows.push(closedGroup)
-      live.lastGroup = undefined
-    }
-    const added = itemRow(next)
-    thread.tailRows.push(added)
-    rows.push(added)
-    const from = thread.prefixRows.length + fromIndex
-    return { message: from > 0 ? { type: "session.rows.patch", tabId, from, rows } : { type: "session.rows", tabId, rows: [...thread.tailRows] } }
+    const { fromIndex, rows } = appendBodyItem(thread.tailRows, live, next)
+    return { kind: "patch", fromIndex, rows }
   }
 
   private seed(tabId: string, source: readonly ThreadItem[]) {
@@ -224,16 +263,16 @@ export class ThreadRows {
       thread.prefixRows.push(...newlyClosed); thread.tailStart = nextTail
     }
     const tailItems = thread.items.slice(thread.tailStart)
-    const tailRows = threadRows(tailItems, thread.busy)
+    const { rows: tailRows, liveTail } = thread.busy ? buildOpenTurn(tailItems) : { rows: threadRows(tailItems, false), liveTail: undefined }
     thread.tailRows = tailRows
-    thread.liveTail = thread.busy ? buildLiveTail(tailItems, tailRows) : undefined
+    thread.liveTail = liveTail
     if (thread.prefixDirty) { thread.prefixDirty = false; return { type: "session.rows", tabId, rows: thread.prefixRows.length ? [...thread.prefixRows, ...tailRows] : [...tailRows] } }
     const nextSuffixRows = newlyClosed ? [...newlyClosed, ...tailRows] : tailRows
     let offset = 0
     while (offset < prevTailRows.length && offset < nextSuffixRows.length && sameRow(prevTailRows[offset]!, nextSuffixRows[offset]!)) offset++
     if (offset === prevTailRows.length && offset === nextSuffixRows.length) return undefined
-    const from = prevPrefixLen + offset, rows = offset === 0 ? [...nextSuffixRows] : nextSuffixRows.slice(offset)
-    return from > 0 ? { type: "session.rows.patch", tabId, from, rows } : { type: "session.rows", tabId, rows }
+    const rows = offset === 0 ? [...nextSuffixRows] : nextSuffixRows.slice(offset)
+    return rowsMessage(tabId, prevPrefixLen, offset, rows)
   }
 }
 
@@ -256,10 +295,4 @@ function summaryFromCounts(counts: ReadonlyMap<StepKind, number>, files: Readonl
   if (others) parts.push(others === 1 ? "performed 1 other action" : `performed ${others} other actions`)
   const joined = parts.length < 3 ? parts.join(" and ") : `${parts.slice(0, -1).join(", ")}, and ${parts.at(-1)}`
   return joined.charAt(0).toUpperCase() + joined.slice(1)
-}
-
-function groupSummary(steps: readonly Step[]): string {
-  const counts = new Map<StepKind, number>(), files = new Map<"read" | "edit", Set<string>>([["read", new Set()], ["edit", new Set()]])
-  for (const s of steps) addStepCounts(counts, files, s)
-  return summaryFromCounts(counts, files, steps.length)
 }
