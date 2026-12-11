@@ -263,3 +263,105 @@ describe("a short sign-off after an answer", () => {
     expect(last(said("end", "Pushed."), visual)).toEqual(["user", "fold", "text", "visual"])
   })
 })
+
+test("live incremental updates never mutate previously emitted StepGroup objects and skip non-structural updates", () => {
+  const rows = new ThreadRows()
+  const history = rows.after({ type: "session.history", tabId: "t", items: [user("u1", 1000)] })
+  expect(history).toEqual({ type: "session.rows", tabId: "t", rows: [{ type: "item", id: "u1" }] })
+  const working = rows.after({ type: "session.event", tabId: "t", event: { kind: "status", busy: true } })
+  expect(working).toEqual({ type: "session.rows.patch", tabId: "t", from: 1, rows: [{ type: "working", id: "working:u1", since: 1000 }] })
+
+  const step1 = rows.after({ type: "session.event", tabId: "t", event: { kind: "item", item: tool("cmd1", false, "command") } }) as Extract<import("@comet/protocol").CoreMessage, { type: "session.rows.patch" }>
+  expect(step1.type).toBe("session.rows.patch")
+  expect(step1.from).toBe(2)
+  const firstGroupSnapshot = step1.rows[0] as Extract<ThreadRow, { type: "group" }>
+  expect(firstGroupSnapshot).toEqual({ type: "group", id: "group:cmd1", steps: ["cmd1"], live: true, summary: "Ran a command" })
+
+  // Non-structural tool completion (no change to kind or file/summary) returns undefined.
+  const noOp = rows.after({ type: "session.event", tabId: "t", event: { kind: "item", item: tool("cmd1", true, "command") } })
+  expect(noOp).toBeUndefined()
+
+  const step2 = rows.after({ type: "session.event", tabId: "t", event: { kind: "item", item: did("read", "src/a.ts", "r1") } }) as Extract<import("@comet/protocol").CoreMessage, { type: "session.rows.patch" }>
+  expect(step2.from).toBe(2)
+  const secondGroupSnapshot = step2.rows[0] as Extract<ThreadRow, { type: "group" }>
+  expect(secondGroupSnapshot).toEqual({ type: "group", id: "group:cmd1", steps: ["cmd1", "r1"], live: true, summary: "Ran a command and read a file" })
+  expect(firstGroupSnapshot).toEqual({ type: "group", id: "group:cmd1", steps: ["cmd1"], live: true, summary: "Ran a command" })
+
+  const afterStep = rows.after({ type: "session.event", tabId: "t", event: { kind: "item", item: text("txt1") } }) as Extract<import("@comet/protocol").CoreMessage, { type: "session.rows.patch" }>
+  expect(afterStep.from).toBe(2)
+  expect(afterStep.rows).toEqual([
+    { type: "group", id: "group:cmd1", steps: ["cmd1", "r1"], live: false, summary: "Ran a command and read a file" },
+    { type: "item", id: "txt1" },
+  ])
+  expect(secondGroupSnapshot).toEqual({ type: "group", id: "group:cmd1", steps: ["cmd1", "r1"], live: true, summary: "Ran a command and read a file" })
+})
+
+test("incremental ThreadRows matches threadRows(items, busy) after every single event across 350 randomized operations", () => {
+  let seed = 0x51a7beef
+  const rand = (n: number) => {
+    seed = (seed * 1664525 + 1013904223) >>> 0
+    return seed % n
+  }
+  const KINDS: readonly StepKind[] = ["command", "edit", "read", "search", "web", "other"]
+  const tracker = new ThreadRows()
+  let truthItems: ThreadItem[] = []
+  let truthBusy = false
+  let clientRows: ThreadRow[] = []
+  let nextId = 0
+
+  const applyMessage = (msg: ReturnType<ThreadRows["after"]>) => {
+    if (!msg) return
+    if (msg.type === "session.rows") clientRows = msg.rows.map((r) => structuredClone(r))
+    else if (msg.type === "session.rows.patch") clientRows = [...clientRows.slice(0, msg.from), ...msg.rows.map((r) => structuredClone(r))]
+  }
+
+  applyMessage(tracker.after({ type: "session.history", tabId: "fuzz", items: [] }))
+
+  const makeItem = (id: string, kindRoll = rand(12)): ThreadItem => {
+    switch (kindRoll) {
+      case 0: return rand(4) === 0 ? { type: "user", id, text: "/compact keep state", at: 1000 + nextId } : user(id, rand(2) ? 1000 + nextId : undefined)
+      case 1: return { type: "handoff", id, from: { agent: "codex", model: "gpt" }, to: { agent: "claude", model: "sonnet" } }
+      case 2: return thoughtStep(id, `Thinking ${id}`)
+      case 3:
+      case 4:
+      case 5: {
+        const k = KINDS[rand(KINDS.length)]!
+        const file = k === "read" || k === "edit" ? `file-${rand(3)}.ts` : undefined
+        return toolStep({ type: "tool", id, name: k, summary: file ?? `cmd-${rand(4)}`, ...(file ? { file } : {}), ...(rand(2) ? { result: { output: "ok", isError: false } } : {}) }, k, file ?? `cmd-${rand(4)}`)
+      }
+      case 6: return { type: "text", id, text: rand(3) === 0 ? "word ".repeat(50) : `reply ${id}`, done: rand(2) === 1 }
+      case 7: return { type: "visual", id, parts: [{ type: "actions", options: ["ok"] }] }
+      case 8: return rand(2) === 0 ? { type: "error", id, message: `err ${id}` } : { type: "notice", id, text: `note ${id}`, warning: rand(2) === 1 }
+      case 9: return rand(2) === 0
+        ? { type: "permission", id, requestId: id, tool: "Bash", kind: "command", detail: "ls", allowSession: false, ...(rand(2) ? { answered: true } : {}) }
+        : { type: "question", id, requestId: id, questions: [] }
+      case 10: return { type: "compaction", id, status: rand(2) ? "done" : "running" }
+      default: return rand(2) === 0 ? { type: "result", id, durationMs: 42, isError: false, ...(rand(2) ? { stopped: true } : {}) } : { type: "changes", id, files: [{ path: "a.ts", additions: 1, deletions: 0, status: "modified" }] }
+    }
+  }
+
+  for (let step = 0; step < 350; step++) {
+    const op = rand(10)
+    if (op < 5 || truthItems.length === 0) {
+      const id = `item-${++nextId}`
+      const item = makeItem(id)
+      truthItems.push(item)
+      applyMessage(tracker.after({ type: "session.event", tabId: "fuzz", event: { kind: "item", item } }))
+    } else if (op < 7) {
+      const idx = rand(truthItems.length)
+      const prev = truthItems[idx]!
+      const updated = makeItem(prev.id, prev.type === "tool" ? 3 : prev.type === "permission" ? 9 : rand(12))
+      truthItems[idx] = updated
+      applyMessage(tracker.after({ type: "session.event", tabId: "fuzz", event: { kind: "item", item: updated } }))
+    } else if (op === 7) {
+      const idx = rand(truthItems.length)
+      const dropId = truthItems[idx]!.id
+      truthItems = truthItems.filter((i) => i.id !== dropId)
+      applyMessage(tracker.after({ type: "session.event", tabId: "fuzz", event: { kind: "items.remove", ids: [dropId] } }))
+    } else {
+      truthBusy = !truthBusy
+      applyMessage(tracker.after({ type: "session.event", tabId: "fuzz", event: { kind: "status", busy: truthBusy } }))
+    }
+    expect(clientRows).toEqual(threadRows(truthItems, truthBusy))
+  }
+})

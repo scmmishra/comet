@@ -12,25 +12,28 @@ export interface Task { readonly session: DriverSession; readonly done: Promise<
 
 export function startTask(agent: Pick<Driver, "open">, dir: string, run: Pick<DriverSessionConfig, "settings" | "outputSchema">, prompt: string, watch: TaskWatch): Task {
   const items = new Map<string, ThreadItem>(), runningSubagents = new Set<string>()
+  const early: ThreadEvent[] = []
+  let session: DriverSession | undefined
   let failed = false, stopping = false, ended = false
   const { promise: done, resolve } = Promise.withResolvers<TaskOutcome>()
 
   const finish = (stopped = false) => {
     if (ended) return
     ended = true
-    session.close()
+    session?.close()
     resolve(outcomeOf([...items.values()], stopped))
   }
   const turnEnded = () => {
     if (stopping || failed) return finish(stopping)
     if (runningSubagents.size) return
-    const owed = session.owedTurn?.()
+    const owed = session?.owedTurn?.()
     if (!owed) return finish()
-    void owed.then(() => session.busy || finish())
+    void owed.then(() => session?.busy || finish())
   }
   const setItem = (item: ThreadItem) => { items.set(item.id, item); watch.item?.(item) }
   const emit = (event: ThreadEvent) => {
     if (ended) return
+    if (!session) return void early.push(event)
     if (event.kind === "status") { if (event.busy) failed = false; else turnEnded(); return }
     if (event.kind === "subagent" || event.kind === "subagent.meta") {
       if (event.subagent.status === "running") runningSubagents.add(event.subagent.id)
@@ -50,8 +53,9 @@ export function startTask(agent: Pick<Driver, "open">, dir: string, run: Pick<Dr
     setItem(event.item)
     if (event.item.type === "error") { failed = true; if (!session.busy) finish() }
   }
-  const session = agent.open(dir, emit, { ...run, onSessionId: () => {}, ephemeral: true })
-  session.send(prompt)
+  session = agent.open(dir, emit, { ...run, onSessionId: () => {}, ephemeral: true })
+  for (const event of early.splice(0)) emit(event)
+  if (!ended) session.send(prompt)
   return {
     session, done,
     stop: () => { if (!ended) { if (!session.busy) finish(true); else { stopping = true; void session.interrupt().catch(() => undefined) } } },

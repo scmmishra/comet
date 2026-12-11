@@ -254,41 +254,47 @@ export class Sessions {
     const found = this.sessions.get(tab.id)
     if (found) return found
     const ls = this.store.loopStore, threadId = this.store.ensureThreadId(tab.id), row = ls.getThreadById(threadId)!
-    const { pluginKey: key, rewind, handoff } = row, agent = this.agent(tab.id), current = () => this.sessions.get(tab.id) === created
-    const handoffs = this.hooks.delegations.open({ project: tab.project, settings: () => this.store.findTab(tab.id) ?? tab, emit: (e) => current() && this.coalescer.push(tab.id, e) })
-    const tools = this.hooks.tools.open([handoffs.tools, ...this.tools(tab, agent, key, () => created)])
+    const { pluginKey: key, rewind, handoff } = row, agent = this.agent(tab.id)
+    let created: Live | undefined
+    const early: (() => void)[] = []
+    const onceReady = (run: (live: Live) => void) => (created ? run(created) : void early.push(() => run(created!)))
+    const current = () => !!created && this.sessions.get(tab.id) === created
+    const handoffs = this.hooks.delegations.open({ project: tab.project, settings: () => this.store.findTab(tab.id) ?? tab, emit: (e) => onceReady(() => current() && this.coalescer.push(tab.id, e)) })
+    const tools = this.hooks.tools.open([handoffs.tools, ...this.tools(tab, agent, key, () => created!)])
+    const followEvent = this.follow(tab, key, () => created!)
     let handing = !row.nativeSessionId ? handoff : undefined, wasReplaying = !!row.replayReason, advertisedId = publicSessionId(row), advertisedAgent = row.agent
-    const session = agent.open(tab.project, this.follow(tab, key, () => created), {
+    const session = agent.open(tab.project, (event) => onceReady(() => followEvent(event)), {
       threadId, resume: row.replayReason ? undefined : row.nativeSessionId, settings: tab, tools: tools.server,
-      ...(rewind ? { resumeAt: rewind.at, onResumedAt: () => current() && this.store.updateThread(tab.id, { rewind: undefined }) } : {}),
-      onSessionId: (id) => {
-        if (created.closing) return
+      ...(rewind ? { resumeAt: rewind.at, onResumedAt: () => onceReady(() => current() && this.store.updateThread(tab.id, { rewind: undefined })) } : {}),
+      onSessionId: (id) => onceReady((live) => {
+        if (live.closing) return
         const changed = id !== advertisedId || agent.id !== advertisedAgent
         advertisedId = id; advertisedAgent = agent.id
         const nextHandoff = handing ? { ...handing, toModel: tab.model } : undefined; handing = undefined
         this.store.bindNativeSession(threadId, agent.id, id, tab.project, nextHandoff ? { handoff: nextHandoff } : undefined, changed)
         if (wasReplaying) { wasReplaying = false; this.hooks.stale(tab.project, "threads") }
-      },
-      onSessionLost: () => {
-        if (created.closing) return
+      }),
+      onSessionLost: () => onceReady((live) => {
+        if (live.closing) return
         const cur = ls.getThreadById(threadId), hadSession = !!cur?.nativeSessionId || !!advertisedId
         advertisedId = undefined
         ls.updateThreadById(threadId, { nativeSessionId: null, rewind: null, ...(cur?.handoff ? { handoff: handOffAgain(cur.handoff) } : {}) })
         if (current() && hadSession) this.hooks.broadcast({ type: "thread.session", tabId: tab.id })
-      },
-      onRenamed: (title) => { if (current()) { this.store.patchTab(tab.id, { title }); this.hooks.broadcast({ type: "tab.title", tabId: tab.id, title }) } },
-      onModeChanged: (permissionMode) => { if (current()) { this.store.patchTab(tab.id, { permissionMode }); this.hooks.broadcast({ type: "tab.mode", tabId: tab.id, permissionMode }) } },
-      ...(movable(agent, key) ? { onMoved: (dir: string) => void (current() && this.askMove(tab.id, created, dir)) } : {}),
-      onUnsent: (messages) => {
+      }),
+      onRenamed: (title) => onceReady(() => { if (current()) { this.store.patchTab(tab.id, { title }); this.hooks.broadcast({ type: "tab.title", tabId: tab.id, title }) } }),
+      onModeChanged: (permissionMode) => onceReady(() => { if (current()) { this.store.patchTab(tab.id, { permissionMode }); this.hooks.broadcast({ type: "tab.mode", tabId: tab.id, permissionMode }) } }),
+      ...(movable(agent, key) ? { onMoved: (dir: string) => onceReady((live) => void (current() && this.askMove(tab.id, live, dir))) } : {}),
+      onUnsent: (messages) => onceReady((live) => {
         const restored = messages.map((m) => ({ ...m, text: stripPromptWrappers(m.text) }))
         const shows = current() ? tab.id : key ? this.store.findTabShowingKey(tab.project, key)?.id : undefined
-        if (!shows) return void (key && this.store.putFirstKeyedQueue(tab.project, key, restored, created.closing ? true : undefined))
+        if (!shows) return void (key && this.store.putFirstKeyedQueue(tab.project, key, restored, live.closing ? true : undefined))
         this.store.setQueue(shows, [...restored, ...this.store.queue(shows).messages])
-        if (created.closing) this.store.setQueueHeld(shows, true)
-      },
+        if (live.closing) this.store.setQueueHeld(shows, true)
+      }),
     })
-    const created: Live = { agent: agent.id, session, handoffs, tools }
+    created = { agent: agent.id, session, handoffs, tools }
     this.sessions.set(tab.id, created)
+    for (const run of early.splice(0)) run()
     return created
   }
 

@@ -2,6 +2,17 @@
 
 All notable changes to Comet are listed here. Changes go under `## Unreleased` until they ship. The release workflow publishes the section for the version in `native/Cargo.toml` as that release's notes.
 
+## Unreleased
+
+### Fixed
+
+- Prevented unhandled promise rejections in core, Codex cancel/interrupt handling, Claude version checks, and Antigravity permissions from shutting down all tabs.
+- Stopped Codex force-stop and timeout races from leaving turns running, leaking stale turn events into subsequent turns, failing unrelated Codex tabs, or keeping failed forks/rewinds loaded.
+- Kept the plugin manager queue working after broadcast errors and rejected invalid plugin names on socket commands.
+- Fixed Keychain key retries on save failure, synced MCP sign-ins between dev and installed builds, added timeouts and token-rotation checks to OAuth refreshes, enforced HTTPS/resource validation in MCP OAuth, required fingerprint-verified approval with command/URL/env/header details for repo MCP servers, reconnected remote MCP sessions on 404, and released project MCP servers when their last tab closes or moves.
+- Removed Antigravity's 64-subagent and 256-message caps, added RPC timeouts to `authenticate`, `session/set_mode`, and `session/set_config_option`, replaced synchronous transcript/SQLite stalls with chunked async reads and zero-wait pooled DB handles, and pruned closed tool calls.
+- Eliminated O(n^2) row rebuilds during streaming by applying incremental live thread-row updates and deferred driver `open()` callbacks until session state is initialized.
+
 ## 0.6.0
 
 ### New

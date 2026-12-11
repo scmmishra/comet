@@ -3554,3 +3554,57 @@ test("notifies projectClosed only when the last tab in a project closes or moves
   await ask(window, { type: "tab.move", tabId: "b1", project: projC })
   expect(closedProjects).toEqual([projA, projB])
 })
+
+test("defers synchronous callbacks fired during agent.open() until live session is registered", async () => {
+  const dir = tempFolder("early-open-desktop")
+  writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("t1", dir)], threads: {}, recent: [] }))
+  const sent: CoreMessage[] = []
+  const eagerMake = (host: DriverHost): Driver => ({
+    ...fakeAgent("claude").make(host),
+    inspect: async () => host.publish({ state: "ready", models: [{ value: "default", label: "Default", description: "", efforts: [], fast: false, permissionModes: ["default", "acceptEdits"] }] }),
+    refreshUsage: async () => {},
+    open(_dir, emit, options) {
+      let busy = false
+      options.onSessionId("native-early-1")
+      options.onModeChanged?.("acceptEdits")
+      emit({ kind: "item", item: { type: "notice", id: "n-early", text: "Early notice", warning: false } })
+      return {
+        get busy() { return busy },
+        send(text) {
+          busy = true
+          emit({ kind: "status", busy: true })
+          emit({ kind: "item", item: { type: "user", id: "u1", text } })
+          emit({ kind: "item", item: { type: "result", id: "r1", durationMs: 1, isError: false } })
+          busy = false
+          emit({ kind: "status", busy: false })
+        },
+        interrupt: async () => {},
+        forceStop: () => false,
+        configure: async () => {},
+        answerPermission: () => {},
+        answerQuestion: () => {},
+        close: () => {},
+      }
+    },
+  })
+  const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: eagerMake }, { store: openDb() })
+  const window = trackWindow({
+    broadcast: (m) => void sent.push(m),
+    agents,
+    delegations: new Delegations(agents),
+    tools: new ToolSessions(() => "http://127.0.0.1:0/mcp"),
+    tabClosed: () => {},
+    worktreeGoing: () => {},
+    tabsChanged: () => {},
+    stale: () => {},
+    turnEnded: () => {},
+    threadShown: () => {},
+  })
+
+  await send(window, "t1", "Hello early")
+  await until(() => sent.some((m) => m.type === "tab.mode" && m.tabId === "t1"))
+  expect(sent).toContainEqual({ type: "tab.mode", tabId: "t1", permissionMode: "acceptEdits" })
+  expect(sent.some((m) => m.type === "session.event" && m.tabId === "t1" && m.event.kind === "item" && m.event.item.id === "n-early")).toBe(true)
+  const tid = window.store.threadIdOf("t1")!
+  expect(window.loopStore.getThreadById(tid)?.nativeSessionId).toBe("native-early-1")
+})
