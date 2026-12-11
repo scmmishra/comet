@@ -140,6 +140,39 @@ test("reports a run whose shell cannot start as failed", async () => {
   expect(run("Dev")).toEqual({ state: "failed", code: 127 })
 })
 
+const withZsh = (zshrc: string, start: () => void) => {
+  const zdotdir = tempFolder("zdotdir")
+  writeFileSync(join(zdotdir, ".zshrc"), zshrc)
+  const { SHELL, ZDOTDIR } = process.env
+  Object.assign(process.env, { SHELL: "/bin/zsh", ZDOTDIR: zdotdir })
+  try { start() } finally { Object.assign(process.env, { SHELL, ZDOTDIR }); if (ZDOTDIR === undefined) delete process.env.ZDOTDIR }
+}
+
+test("finds a tool that .zshrc puts on PATH", async () => {
+  const { dir, commands, run, ids } = project()
+  const tools = tempFolder("tools")
+  writeFileSync(join(tools, "only-in-zshrc"), `#!/bin/sh\ntouch "${join(dir, "ran")}"\n`, { mode: 0o755 })
+  withZsh(`export PATH="${tools}:$PATH"\n`, () => {
+    commands.save("Tool", [{ name: "", command: "only-in-zshrc" }], [])
+    commands.run(ids())
+  })
+  await until(() => run("Tool")?.state !== "running")
+  expect(run("Tool")).toEqual({ state: "exited" })
+  expect(existsSync(join(dir, "ran"))).toBe(true)
+})
+
+test("stops the program an interactive shell runs in front", async () => {
+  const { dir, commands, ids } = project()
+  const file = join(dir, "program.pid")
+  withZsh("", () => {
+    commands.save("Server", [{ name: "", command: `/bin/sh -c 'echo $$ > "${file}"; exec sleep 30'; true` }], [])
+    commands.run(ids())
+  })
+  const pid = await pidIn(file)
+  commands.stop(ids())
+  await until(() => !alive(pid))
+})
+
 test("ignores a run of a command that is gone, and a stop of one that is not running", () => {
   const { commands, run, ids } = project()
   commands.save("Dev", [{ name: "", command: "bun run dev" }], [])

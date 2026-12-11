@@ -2,6 +2,12 @@
 
 All notable changes to Comet are listed here. Changes go under `## Unreleased` until they ship. The release workflow publishes the section for the version in `native/Cargo.toml` as that release's notes.
 
+## Unreleased
+
+### Fixed
+
+- Space commands find the tools your `~/.zshrc` or `~/.bashrc` sets up, such as node from mise or nvm, as the terminal does.
+
 ## 0.7.0
 
 ### New

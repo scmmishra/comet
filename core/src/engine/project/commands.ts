@@ -1,6 +1,6 @@
 import type { CommandInfo, CommandProcess, CommandRun, SpaceCommand } from "@comet/protocol"
 import { projectDataPath, readJsonFile, writeJsonFile } from "../../platform/data-files"
-import { loginShell } from "../../platform/shell"
+import { interactiveShell } from "../../platform/shell"
 import { isRecord } from "../../platform/text"
 import { isInside, mainCheckout } from "../git/worktrees"
 import type { Terminals } from "../terminal/terminals"
@@ -41,7 +41,7 @@ export class CommandsByFolder {
       const command = saved().find((c) => c.id === id), terminal = terminalOf(dir, id)
       if (!command || this.terminals.running(terminal)) return
       const started = this.terminals.start(terminal, {
-        command: loginShell(command.command), cwd: dir, env: { COMET_SPACE_ROOT: dir },
+        command: interactiveShell(command.command), cwd: dir, env: { COMET_SPACE_ROOT: dir },
         ended: ({ code, stopped }) => { if (!stopped) setRun(id, code === 0 ? { state: "exited" } : { state: "failed", code }) },
       })
       setRun(id, started ? { state: "running" } : { state: "failed", code: 127 })
