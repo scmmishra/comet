@@ -110,6 +110,8 @@ pub struct Core {
     home: Option<PathBuf>,
     #[cfg(test)]
     socket: Option<PathBuf>,
+    #[cfg(test)]
+    external: bool,
 }
 
 impl Default for Core {
@@ -123,6 +125,8 @@ impl Default for Core {
             home: None,
             #[cfg(test)]
             socket: None,
+            #[cfg(test)]
+            external: false,
         }
     }
 }
@@ -175,7 +179,7 @@ impl Core {
     fn socket_target(&self, setup: &Setup, home: Option<&Path>) -> (PathBuf, bool) {
         #[cfg(test)]
         if let Some(socket) = &self.socket {
-            return (socket.clone(), false);
+            return (socket.clone(), self.external);
         }
         let env_socket = std::env::var_os("COMET_SOCKET").map(PathBuf::from);
         target_socket(setup, home, env_socket.as_deref())
@@ -845,5 +849,89 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         assert_eq!(second, pid, "the second client reaches the same core");
         assert!(!socket.exists(), "a stop shuts the core down");
+    }
+
+    #[test]
+    fn an_external_core_under_another_home_reports_its_home_and_outlives_the_client() {
+        use std::io::BufRead;
+        let root = std::env::temp_dir().join(format!("comet-native-external-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let isolated_home = root.join("isolated_home");
+        std::fs::create_dir_all(&isolated_home).unwrap();
+        // The core reports `homedir()`, which is HOME as given, while macOS's temp folder sits behind /private.
+        let isolated_home = isolated_home.canonicalize().unwrap();
+        let socket = short_socket("external");
+        let setup = setup();
+        let mut command = Command::new(&setup.bun);
+        command.arg("core/src/main.ts").arg("--socket").arg(&socket).current_dir(&setup.dir);
+        for (key, _) in std::env::vars_os() {
+            let key = key.to_string_lossy();
+            if key.starts_with("COMET_") || key == "CLAUDECODE" || key.starts_with("CLAUDE_CODE_") {
+                command.env_remove(&*key);
+            }
+        }
+        command.env("HOME", &isolated_home).env("COMET_HOME", isolated_home.join(".comet")).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = command.spawn().expect("bun starts the standalone core");
+        let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        let ready = loop {
+            line.clear();
+            assert!(stdout.read_line(&mut line).unwrap() > 0, "the core prints its ready line before it exits");
+            if let Ok(ready) = serde_json::from_str::<serde_json::Value>(&line)
+                && ready["socket"].is_string()
+            {
+                break ready;
+            }
+        };
+        assert_eq!(ready["socket"].as_str(), socket.to_str());
+
+        let core = Core { socket: Some(socket.clone()), external: true, ..Core::default() };
+        let (send, receive) = mpsc::channel();
+        core.start(move |event| {
+            let _ = send.send(event);
+        });
+        core.send(&ClientMessage::FsList { path: None, include_hidden: false, req_id: Some("r1".into()) });
+        let deadline = Instant::now() + START_TIMEOUT;
+        let mut info = None;
+        let (path, home) = 'outer: loop {
+            match receive.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the core lists its home in time") {
+                Event::Ready(ready) => info = Some(ready),
+                event => {
+                    for message in messages_of(event).unwrap_or_else(|reason| panic!("{reason}")).1 {
+                        if let CoreMessage::FsEntries { path, home, req_id, .. } = message
+                            && req_id.as_deref() == Some("r1")
+                        {
+                            break 'outer (path, home);
+                        }
+                    }
+                }
+            }
+        };
+        let info = info.expect("Ready comes before any message");
+
+        core.stop();
+        std::thread::sleep(Duration::from_millis(200));
+        let alive = child.try_wait().unwrap().is_none();
+        let listening = link::connect_unix(&socket).is_ok();
+
+        // SAFETY: `kill` only sends a signal to the child this test spawned.
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while child.try_wait().unwrap().is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if child.try_wait().unwrap().is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = std::fs::remove_file(&socket);
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(Path::new(&info.home), isolated_home, "the client takes the core's home, not its own");
+        assert!(info.uid.is_some());
+        assert_eq!(Path::new(&path), isolated_home);
+        assert_eq!(Path::new(&home), isolated_home);
+        assert!(alive, "the external core outlives its client");
+        assert!(listening, "the external core still listens on its socket");
     }
 }
