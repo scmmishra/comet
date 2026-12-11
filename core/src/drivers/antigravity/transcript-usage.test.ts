@@ -54,7 +54,6 @@ test("streams >64 KiB chunks with split UTF-8 characters, serializes concurrent 
   const path = join(tempFolder("agy-usage-chunk"), "transcript.jsonl")
   const reader = new TranscriptUsageReader(path)
 
-  // Place a 4-byte UTF-8 sequence across the 65,536-byte chunk boundary.
   const lineStart = '{"type":"USER_INPUT","content":"'
   const padBytes = 65_534 - Buffer.byteLength(lineStart, "utf8")
   const bigUserLine = `${lineStart}${"a".repeat(padBytes)}🚀"}\n`

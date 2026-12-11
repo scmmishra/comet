@@ -277,7 +277,6 @@ test("live incremental updates never mutate previously emitted StepGroup objects
   const firstGroupSnapshot = step1.rows[0] as Extract<ThreadRow, { type: "group" }>
   expect(firstGroupSnapshot).toEqual({ type: "group", id: "group:cmd1", steps: ["cmd1"], live: true, summary: "Ran a command" })
 
-  // Non-structural tool completion (no change to kind or file/summary) returns undefined.
   const noOp = rows.after({ type: "session.event", tabId: "t", event: { kind: "item", item: tool("cmd1", true, "command") } })
   expect(noOp).toBeUndefined()
 

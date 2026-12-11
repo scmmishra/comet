@@ -2464,13 +2464,16 @@ test("restarts a hung app-server on turn/start timeout when a single tab owns it
   s.session.send("Retry")
   await until(() => s.codex.sent("turn/start").length === 2)
   expect(s.codex.launches).toBe(2)
-  // An early turn/started before turn/start resolves proves abandonedStarts stayed empty after sole-owner restart.
   s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress", { id: "turn-2" }) })
   await until(() => s.events.filter((e) => e.kind === "init").length >= 1)
   retryStart.give({ turn: turn("inProgress", { id: "turn-2", startedAt: null }) })
   s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed", { id: "turn-2" }) })
   await until(() => !s.session.busy)
   expect(s.last("result")?.isError).toBe(false)
+
+  s.session.close()
+  await until(() => s.codex.sent("thread/unsubscribe").length === 1)
+  expect(s.codex.sent("thread/unsubscribe")).toEqual([{ threadId: THREAD }])
 })
 
 test("on a shared app-server, late turn/start answers after timeout interrupt the leaked turn and never hijack the next turn", async () => {
@@ -2499,7 +2502,6 @@ test("on a shared app-server, late turn/start answers after timeout interrupt th
 
   s.session.send("Second")
   await until(() => s.codex.sent("turn/start").length === 2)
-  // Late turn/started & turn/completed before late turn/start response arrives.
   s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress", { id: "late-turn-1" }) })
   s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed", { id: "late-turn-1" }) })
   await Bun.sleep(10)
@@ -2516,7 +2518,6 @@ test("on a shared app-server, late turn/start answers after timeout interrupt th
   await until(() => !s.session.busy)
   expect(s.last("result")?.isError).toBe(false)
 
-  // A late RPC error on turn/start also clears abandonedStarts so the subsequent turn still accepts turn/started.
   await fakeTime(async () => {
     s.session.send("Third")
     await spin(() => s.codex.sent("turn/start").length === 3)
@@ -2551,7 +2552,6 @@ test("late thread/start and thread/resume replies after shared-server timeout un
   await until(() => s.codex.sent("thread/unsubscribe").length === 1)
   expect(s.codex.sent("thread/unsubscribe")).toEqual([{ threadId: "leaked-thread" }])
 
-  // If another attempt later took ownership of the resumed thread id before the late reply arrived, keep it subscribed.
   const resumed = setup({ resume: THREAD })
   resumed.server.own("other-tab", { notify: () => {}, request: () => undefined, lost: () => {} })
   const lateResume = held()
@@ -2566,6 +2566,41 @@ test("late thread/start and thread/resume replies after shared-server timeout un
   lateResume.give({ thread: { id: THREAD }, model: "gpt-6.1-sol" })
   await Bun.sleep(15)
   expect(resumed.codex.sent("thread/unsubscribe")).toEqual([])
+})
+
+test("retry turn finishes when turn/completed arrives before turn/start resolves while an earlier turn is abandoned", async () => {
+  const s = setup()
+  s.server.own("other-tab", { notify: () => {}, request: () => undefined, lost: () => {} })
+  const late1 = held()
+  const retryStart = held()
+  let tries = 0
+  s.codex.answer("turn/start", () => (tries++ === 0 ? late1.answer() : retryStart.answer()))
+  await fakeTime(async () => {
+    s.session.send("First")
+    await spin(() => s.codex.sent("turn/start").length === 1)
+    jest.advanceTimersByTime(2 * MINUTE)
+    await flush()
+  })
+  expect(s.session.busy).toBe(false)
+
+  s.session.send("Retry")
+  await until(() => s.codex.sent("turn/start").length === 2)
+  s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress", { id: "late-turn-1" }) })
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("interrupted", { id: "late-turn-1" }) })
+  s.codex.notify("turn/started", { threadId: THREAD, turn: turn("inProgress", { id: "turn-2" }) })
+  s.codex.notify(...item("item/completed", { type: "agentMessage", id: "m-2", phase: "final_answer", text: "Finished early" }))
+  s.codex.notify("turn/completed", { threadId: THREAD, turn: turn("completed", { id: "turn-2" }) })
+  await Bun.sleep(10)
+  expect(s.session.busy).toBe(true)
+
+  retryStart.give({ turn: turn("inProgress", { id: "turn-2", startedAt: null }) })
+  await until(() => !s.session.busy)
+  expect(s.last("text")?.text).toBe("Finished early")
+  expect(s.last("result")).toMatchObject({ id: `result:${s.items().findLast((i) => i.type === "user")!.id}`, isError: false })
+
+  late1.give({ turn: turn("inProgress", { id: "late-turn-1", startedAt: null }) })
+  await until(() => s.codex.sent("turn/interrupt").length === 1)
+  expect(s.codex.sent("turn/interrupt")).toEqual([{ threadId: THREAD, turnId: "late-turn-1" }])
 })
 
 test("user interrupt propagates turn/interrupt errors while still terminating terminals", async () => {

@@ -55,10 +55,11 @@ interface HookRun { readonly eventName: string; readonly status: string; readonl
 
 export class CodexSession implements DriverSession, ThreadOwner {
   private threadId?: string; private loading?: Promise<string>; private threadModel?: string; private release?: () => void
-  private models: readonly CodexModel[] = []; private loaded = false; private closed = false; private turn?: Turn; private inFlightStarts = 0; private settings: RunSettings; private announced?: string
+  private models: readonly CodexModel[] = []; private loaded = false; private closed = false; private turn?: Turn; private settings: RunSettings; private announced?: string
   private readonly emit: Emit; private readonly stop: Stop; private readonly requests: RequestBroker<unknown, WaitingRequest>
   private readonly untaken: SteerBuffer; private readonly subagents: CodexSubagents; private readonly abandonedTurns = new Set<string>()
-  private readonly abandonedStarts = new Set<symbol>(); private readonly seenStarted = new Set<string>()
+  private readonly abandonedStarts = new Set<symbol>(); private readonly inFlightStarts = new Set<symbol>(); private readonly seenStarted = new Set<string>()
+  private readonly seenCompleted = new Map<string, CodexTurn>()
   private readonly children = new Map<string, Child>(); private readonly files = new Map<string, readonly string[]>()
   private readonly failedServers = new Set<string>(); private readonly commands = new Map<string, Command>(); private readonly background = new Map<string, BackgroundTask>()
 
@@ -126,7 +127,7 @@ export class CodexSession implements DriverSession, ThreadOwner {
   }
   close() {
     this.untaken.returnToQueue(); this.dismissRequests(); this.stop.clear(); this.closed = true
-    if (this.inFlightStarts === 0 && (!this.turn || this.turn.phase === "running" || this.turn.phase === "backoff")) this.leave(this.turn)
+    if (this.inFlightStarts.size === 0 && (!this.turn || this.turn.phase === "running" || this.turn.phase === "backoff")) this.leave(this.turn)
   }
 
   notify(method: string, params: ThreadParams) {
@@ -159,7 +160,7 @@ export class CodexSession implements DriverSession, ThreadOwner {
   }
   lost(error: Error) {
     this.loading = this.release = undefined; this.loaded = false; this.children.clear()
-    this.abandonedTurns.clear(); this.abandonedStarts.clear(); this.seenStarted.clear(); this.inFlightStarts = 0
+    this.abandonedTurns.clear(); this.abandonedStarts.clear(); this.seenStarted.clear(); this.seenCompleted.clear(); this.inFlightStarts.clear()
     const hadSubagents = this.subagents.running
     this.subagents.stopRunning(); this.settleCommands([...this.commands.keys()], "failed")
     if (this.turn) return this.fail(error)
@@ -193,6 +194,10 @@ export class CodexSession implements DriverSession, ThreadOwner {
   private rememberSeenStarted(id: string) {
     this.seenStarted.add(id)
     if (this.seenStarted.size > 64) this.seenStarted.delete(this.seenStarted.values().next().value!)
+  }
+  private rememberSeenCompleted(ended: CodexTurn) {
+    this.seenCompleted.set(ended.id, ended)
+    if (this.seenCompleted.size > 64) this.seenCompleted.delete(this.seenCompleted.keys().next().value!)
   }
   private matchTurn(turnId: string, forStart = false): Turn | undefined {
     const turn = this.turn
@@ -246,7 +251,7 @@ export class CodexSession implements DriverSession, ThreadOwner {
     turn.phase = "starting"
     const startToken = Symbol()
     turn.startToken = startToken
-    this.inFlightStarts++
+    this.inFlightStarts.add(startToken)
     let handedToLate = false
     let started: CodexTurn
     try {
@@ -260,6 +265,7 @@ export class CodexSession implements DriverSession, ThreadOwner {
           if (!settlement.ok || !settlement.result.turn?.id) return
           const lateId = settlement.result.turn.id
           this.seenStarted.delete(lateId)
+          this.seenCompleted.delete(lateId)
           this.rememberAbandoned(lateId)
           void this.interruptTurn(threadId, lateId)
           if (this.closed && this.loaded && !this.server.isOwned(threadId)) void this.server.unsubscribe(threadId)
@@ -269,15 +275,18 @@ export class CodexSession implements DriverSession, ThreadOwner {
       if (error instanceof RequestTimeoutError) { this.abandonedStarts.add(startToken); handedToLate = true }
       throw error
     } finally {
-      this.inFlightStarts--
+      this.inFlightStarts.delete(startToken)
       if (!handedToLate) this.abandonedStarts.delete(startToken)
       turn.startToken = undefined
     }
     turn.id ??= started.id
+    const earlyCompleted = this.seenCompleted.get(started.id)
+    if (earlyCompleted) this.seenCompleted.delete(started.id)
     // `turn/started` may advance `turn.phase` to `"running"` while awaiting `turn/start`.
-    if (this.closed) { if ((turn.phase as TurnPhase) === "running" || this.turn !== turn) return this.leave(turn); this.stopTurn(turn); return }
-    if (this.turn !== turn) { this.rememberAbandoned(started.id); this.stopTurn(turn); return }
-    if (started.startedAt !== null || this.seenStarted.delete(started.id)) this.started(started.id)
+    if (this.closed) { if ((turn.phase as TurnPhase) === "running" || this.turn !== turn || earlyCompleted) return this.leave(turn); this.stopTurn(turn); return }
+    if (this.turn !== turn) { this.rememberAbandoned(started.id); this.seenStarted.delete(started.id); this.stopTurn(turn); return }
+    if (started.startedAt !== null || this.seenStarted.delete(started.id) || earlyCompleted) this.started(started.id)
+    if (earlyCompleted && this.turn === turn) this.finishTurn(turn, earlyCompleted)
   }
   private async steerInto(turn: Turn, id: string) {
     const turnId = await turn.started, item = this.untaken.get(id)
@@ -402,9 +411,16 @@ export class CodexSession implements DriverSession, ThreadOwner {
     this.emit({ kind: "retry", attempt: turn.attempt, ...(progress ? { maxRetries: Number(progress[2]) } : {}), delayMs: 0, error: error.message })
   }
   private complete(ended: CodexTurn) {
-    if (this.abandonedTurns.delete(ended.id)) return
+    if (this.abandonedTurns.delete(ended.id)) {
+      this.seenStarted.delete(ended.id)
+      this.seenCompleted.delete(ended.id)
+      return
+    }
     const turn = this.matchTurn(ended.id)
-    if (!turn) return
+    if (!turn) {
+      if (this.abandonedStarts.size > 0) this.rememberSeenCompleted(ended)
+      return
+    }
     this.finishTurn(turn, ended)
   }
   private finishTurn(turn: Turn, ended: CodexTurn) {

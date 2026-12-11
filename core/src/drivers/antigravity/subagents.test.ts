@@ -178,7 +178,6 @@ test("supports async hooks, skips transcript re-reads for settled subagents, que
   await Bun.sleep(10)
   expect(transcriptReads).toBe(1)
 
-  // Queue another sync while children poll #2 is suspended, then settle and verify post-stop ignores stale resolves.
   status = "completed"
   subagents.sync("root-async", 200)
   subagents.sync("root-async", 250)
@@ -186,12 +185,10 @@ test("supports async hooks, skips transcript re-reads for settled subagents, que
   await Bun.sleep(15)
   expect(transcriptReads).toBe(2)
 
-  // Already settled subagent skips readTranscript on subsequent syncs.
   subagents.sync("root-async", 300)
   await Bun.sleep(10)
   expect(transcriptReads).toBe(2)
 
-  // Stale async response arriving after stopRunning is ignored.
   childrenCalls = 1
   status = "running"
   subagents.sync("root-async", 400)

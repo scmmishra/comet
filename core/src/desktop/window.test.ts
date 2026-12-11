@@ -3621,19 +3621,16 @@ test("defers projectClosed while a parked plugin session is busy and releases on
     threadShown: () => {},
   })
 
-  // Park busy conv-1 inside projA, then close a1 while conv-1 is still busy.
   await window.sessions.openKey("a1", { key: "conv-1", prompt: "Keep working" })
   const parkedSession = claude.sessions[0]!
   await window.sessions.openKey("a1", { key: "conv-2" })
   await saveTabs(window, [tab("b1", projB)], "b1")
   expect(closedProjects).toEqual([])
 
-  // When the parked session finishes and no tab uses projA, projectClosed fires.
   parkedSession.finish()
   await until(() => closedProjects.includes(projA))
   expect(closedProjects).toEqual([projA])
 
-  // Now test reopening a tab in projA before another parked session finishes.
   closedProjects.length = 0
   await saveTabs(window, [tab("a2", projA), tab("b1", projB)], "a2")
   await window.sessions.openKey("a2", { key: "conv-3", prompt: "Still running" })

@@ -49,7 +49,6 @@ test("readNewJsonlLinesAsync reads multi-chunk >256 KiB lines linearly, preserve
 
   expect(await readNewJsonlLinesAsync(path, cursor)).toEqual([])
 
-  // Build one ~200 KiB line spanning multiple 64 KiB chunks with a 4-byte emoji split across the 65,536-byte boundary.
   const pad = 65_534
   const hugeLine = `${"a".repeat(pad)}🚀${"b".repeat(140_000)}`
   const secondLine = "short-line"
@@ -60,12 +59,10 @@ test("readNewJsonlLinesAsync reads multi-chunk >256 KiB lines linearly, preserve
   expect(first).toEqual([hugeLine, secondLine])
   expect(cursor.offset).toBe(Buffer.byteLength(`${hugeLine}\n${secondLine}\n`, "utf8"))
 
-  // Truncation invokes onReset and resets offset.
   writeFileSync(path, "after-truncate\n")
   expect(await readNewJsonlLinesAsync(path, cursor, { onReset: () => void resets++ })).toEqual(["after-truncate"])
   expect(resets).toBe(1)
 
-  // Unreadable file (EACCES on open) returns empty without rejecting.
   chmodSync(path, 0o000)
   try {
     expect(await readNewJsonlLinesAsync(path, cursor)).toEqual([])
@@ -73,7 +70,6 @@ test("readNewJsonlLinesAsync reads multi-chunk >256 KiB lines linearly, preserve
     chmodSync(path, 0o644)
   }
 
-  // Non-file path returns empty without rejecting.
   const folder = join(dir, "subdir")
   mkdirSync(folder)
   expect(await readNewJsonlLinesAsync(folder, cursor)).toEqual([])
