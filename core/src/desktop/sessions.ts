@@ -345,6 +345,7 @@ export class Sessions {
     return (event: ThreadEvent) => {
       const ended = turn.take(event)
       if (ended) {
+        this.store.turnEnded(tab.id)
         if (key) this.hooks.turnEnded(tab.id, key, ended.outcome)
         if (this.store.frontTab()?.project === tab.project) { this.store.clearSpaceStale(tab.project); this.hooks.stale(tab.project, "space") } else this.store.markSpaceStale(tab.project)
       }
