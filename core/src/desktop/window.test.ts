@@ -1893,7 +1893,7 @@ test("runs a terminal in its tab's folder at the size the app asks, and keeps it
   await until(() => exited("x2"))
 })
 
-test("hands a command's terminal to the command, at the size the app asks, and opens no shell for it", async () => {
+test("hands a command's terminal to the command, at the size the app asks, opens no shell for it, and stops sending once no tab lists it", async () => {
   const project = realpathSync(tempFolder("commands"))
   let printed = ""
   const commands = new CommandsByFolder({ changed: () => {}, output: (_, data) => (printed += Buffer.from(data).toString("utf8")) })
@@ -1906,8 +1906,10 @@ test("hands a command's terminal to the command, at the size the app asks, and o
   await ask(window, { type: "terminal.resize", id: size!.terminal, cols: 90, rows: 25 })
   window.terminals.inputBytes(size!.terminal, "\r")
   await until(() => printed.includes("25 90"))
+  await saveTabs(window, [tab("a", project)], "a")
   folder.stop([size!.id])
-  await until(() => printed.includes("[Stopped]"))
+  await Bun.sleep(300)
+  expect(printed).not.toContain("[Stopped]")
   expect(sent.some((message) => message.type === "terminal.exit")).toBe(false)
 })
 

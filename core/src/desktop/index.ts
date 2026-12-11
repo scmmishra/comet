@@ -26,7 +26,11 @@ export function openDesktop(hooks: DesktopHooks) {
     },
     "terminal.resize": ({ id, cols, rows }) => (commands?.owns(id) ? commands.resize(id, cols, rows) : pty.resize(id, cols, rows)),
   }
-  const retain = (leaving?: string) => pty.retain(new Set(store.saved.tabs.filter((t) => t.id !== leaving).flatMap((t) => t.terminals.map((term) => term.id))))
+  const retain = (leaving?: string) => {
+    const listed = new Set(store.saved.tabs.filter((t) => t.id !== leaving).flatMap((t) => t.terminals.map((term) => term.id)))
+    pty.retain(listed)
+    commands?.watching(listed)
+  }
   const terminals = { handlers: terminalHandlers, inputBytes: (id: string, data: Uint8Array | string) => (commands?.owns(id) ? commands.input(id, data) : pty.input(id, data)), taken: (id: string, bytes: number) => pty.taken(id, bytes), retain, closeAll: () => pty.closeAll() }
   const tabs = new Tabs(store, sessions, turns, transcripts, retain, hooks)
   return {

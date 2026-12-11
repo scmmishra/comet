@@ -22,7 +22,7 @@ const lastLine = (text: string) => encoder.encode(`${LEFT_ON}\r\n\x1b[2m[${text}
 
 interface Screen {
   readonly dir: string; readonly command: string; readonly output: TerminalOutput
-  size: { cols: number; rows: number }; kept: Uint8Array[]; bytes: number; process?: Subprocess
+  size: { cols: number; rows: number }; kept: Uint8Array[]; bytes: number; watched: boolean; process?: Subprocess
 }
 interface Run { readonly child: Subprocess; stopped: boolean }
 
@@ -60,7 +60,7 @@ export class CommandsByFolder {
       if (!command || processes.has(id)) return
       const screen = this.screen(dir, id)
       screen.kept = []; screen.bytes = 0
-      screen.output.push(encoder.encode(RESET))
+      if (screen.watched) screen.output.push(encoder.encode(RESET))
       let run: Run
       try {
         const child = spawnPty(loginShell(command.command), {
@@ -114,7 +114,13 @@ export class CommandsByFolder {
     this.resize(terminal, cols, rows)
     // The gathered output is already among the kept bytes, so it must not reach the new view twice.
     screen.output.drop()
+    screen.watched = true
     if (screen.kept.length) this.events.output(terminal, Buffer.concat(screen.kept))
+  }
+
+  // The app keeps a screen for a terminal only while a tab lists it, so output for any other only costs it work.
+  watching(terminals: ReadonlySet<string>) {
+    for (const [terminal, screen] of this.screens) if (screen.watched && !terminals.has(terminal)) { screen.watched = false; screen.output.drop() }
   }
 
   owns(terminal: string) { return this.screens.has(terminal) }
@@ -136,7 +142,7 @@ export class CommandsByFolder {
   private screen(dir: string, command: string): Screen {
     const terminal = terminalOf(dir, command), existing = this.screens.get(terminal)
     if (existing) return existing
-    const screen: Screen = { dir, command, output: new TerminalOutput((data) => this.events.output(terminal, data)), size: START_SIZE, kept: [], bytes: 0 }
+    const screen: Screen = { dir, command, output: new TerminalOutput((data) => this.events.output(terminal, data)), size: START_SIZE, kept: [], bytes: 0, watched: false }
     this.screens.set(terminal, screen)
     return screen
   }
@@ -144,7 +150,7 @@ export class CommandsByFolder {
   private write(screen: Screen, bytes: Uint8Array) {
     screen.kept.push(bytes); screen.bytes += bytes.byteLength
     while (screen.bytes > KEPT_BYTES && screen.kept.length > 1) screen.bytes -= screen.kept.shift()!.byteLength
-    screen.output.push(bytes)
+    if (screen.watched) screen.output.push(bytes)
   }
 }
 
