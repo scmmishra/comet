@@ -18,7 +18,7 @@ fn get(s: &mut Comet, value: serde_json::Value) {
 
 fn window() -> Runtime<Comet> {
     let mut s = Comet::default();
-    s.receive(Event::Ready(Default::default())).unwrap();
+    s.receive(Event::Ready(crate::shell::local_core())).unwrap();
     get(&mut s, json!({ "type": "settings", "settings": { "appearance": { "theme": "dark", "fontSize": 14 }, "threads": { "agent": "claude", "followUp": "steer" }, "agents": {}, "projects": {} } }));
     get(&mut s, json!({ "type": "agents", "agents": [{ "id": "claude", "name": "Claude Code", "state": "ready", "features": ["mcp"], "models": [{ "value": "default", "label": "Default", "description": "", "efforts": [], "fast": false, "permissionModes": ["default", "auto"] }] }] }));
     let ids: Vec<String> = (0..TABS).map(|n| format!("t{n}")).collect();

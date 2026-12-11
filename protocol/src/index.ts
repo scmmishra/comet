@@ -10,7 +10,7 @@ export interface CoreReady {
 
 export const PROTOCOL_VERSION = 1
 export const MIN_PROTOCOL_VERSION = 1
-export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets"] as const
+export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth"] as const
 
 export interface ProtocolRange {
   readonly min: number
@@ -709,6 +709,13 @@ export function applyOps(nodes: Record<number, UiNode>, ops: readonly UiOp[]) {
   for (const id of removed) if (nodes[id] && nodes[id].parent === undefined) drop(id)
 }
 
+export interface FsEntry {
+  readonly name: string
+  readonly path: string
+  readonly git?: boolean
+  readonly hidden?: boolean
+}
+
 export type ClientMessage =
   | { readonly type: "hello"; readonly protocol: number; readonly minProtocol: number; readonly appVersion: string; readonly features?: readonly string[] }
   | { readonly type: "settings.update"; readonly change: SettingsChange }
@@ -737,6 +744,11 @@ export type ClientMessage =
   | { readonly type: "file.find"; readonly project: string; readonly path: string; readonly reqId?: string }
   | { readonly type: "file.read"; readonly project: string; readonly path: string; readonly stamp?: string; readonly reqId?: string }
   | { readonly type: "asset.get"; readonly key: string; readonly kind: AssetKind; readonly project?: string; readonly path: string; readonly reqId?: string }
+  /** Lists the folders inside a folder on the core's machine. No path means the home folder. */
+  | { readonly type: "fs.list"; readonly path?: string; readonly includeHidden?: boolean; readonly reqId?: string }
+  | { readonly type: "file.check"; readonly project?: string; readonly path: string; readonly reqId?: string }
+  /** Reads and deletes the prompt that `comet "<prompt>"` left in `~/.comet/launch/<id>.txt`. */
+  | { readonly type: "launch.consume"; readonly id: string; readonly dir: string; readonly reqId?: string }
   | { readonly type: "session.send"; readonly tabId: string; readonly text: string; readonly images?: readonly ImageAttachment[]; readonly followUp?: FollowUp; readonly newWorktree?: boolean }
   | { readonly type: "queue.send"; readonly tabId: string; readonly id: string }
   | { readonly type: "queue.remove"; readonly tabId: string; readonly id: string }
@@ -783,7 +795,9 @@ export type ClientMessage =
   | { readonly type: "mcp.server.save"; readonly previous?: string; readonly name: string; readonly form: McpServerForm }
   | { readonly type: "mcp.server.remove"; readonly name: string }
   | { readonly type: "mcp.server.enable"; readonly name: string; readonly enabled: boolean }
-  | { readonly type: "mcp.server.signIn"; readonly name: string }
+  /** With `redirectUri`, the client opens the browser and catches the answer, then sends `mcp.server.signInComplete`. */
+  | { readonly type: "mcp.server.signIn"; readonly name: string; readonly redirectUri?: string }
+  | { readonly type: "mcp.server.signInComplete"; readonly name: string; readonly state: string; readonly code?: string; readonly error?: string }
   | { readonly type: "mcp.server.signOut"; readonly name: string }
   /** Starts a server that no thread has started, so Settings can list its tools. */
   | { readonly type: "mcp.server.start"; readonly name: string }
@@ -883,6 +897,9 @@ export type CoreMessage =
   | { readonly type: "queue"; readonly tabId: string; readonly messages: readonly QueuedMessage[]; readonly held: boolean }
   | { readonly type: "file"; readonly project: string; readonly path: string; readonly file: FileView; readonly reqId?: string }
   | { readonly type: "asset"; readonly key: string; readonly mediaType?: string; readonly data?: string; readonly missing?: boolean; readonly reqId?: string }
+  | { readonly type: "fs.entries"; readonly path: string; readonly parent?: string; readonly home: string; readonly entries: readonly FsEntry[]; readonly error?: string; readonly reqId?: string }
+  | { readonly type: "file.checked"; readonly project?: string; readonly path: string; readonly exists: boolean; readonly reqId?: string }
+  | { readonly type: "launch.consumed"; readonly dir: string; readonly prompt?: string; readonly error?: string; readonly reqId?: string }
   | { readonly type: "file.found"; readonly project: string; readonly path: string; readonly file: string; readonly reqId?: string }
   | { readonly type: "thread.branch"; readonly tabId: string; readonly branch?: string }
   | { readonly type: "session.unsent"; readonly tabId: string; readonly text: string; readonly images: readonly ImageAttachment[]; readonly newWorktree: boolean }

@@ -13,7 +13,14 @@ const IMAGE_MIME: Readonly<Record<string, string>> = {
 }
 const namedPath = (dir: string, path: string) => resolve(dir, path.startsWith("~/") ? join(homedir(), path.slice(2)) : path)
 // Only a regular file is opened: the path comes from model output.
-const isFile = (file: string) => statSync(file, { throwIfNoEntry: false })?.isFile() === true
+export function isFile(file: string): boolean {
+  try { return statSync(file).isFile() } catch { return false }
+}
+// A client names a file by absolute path, by `~/` path, or relative to a project it has open.
+export function clientPath(path: string, project?: string): string | undefined {
+  if (!path || path.includes("\0")) return undefined
+  return path.startsWith("~/") ? join(homedir(), path.slice(2)) : isAbsolute(path) ? resolve(path) : project ? resolve(project, path) : undefined
+}
 export const openableFile = (dir: string, path: string): string | undefined => { const file = namedPath(dir, path); return isFile(file) ? file : undefined }
 
 export async function findNamedFile(dir: string, path: string, signal?: AbortSignal): Promise<string> {
@@ -51,8 +58,7 @@ export async function readForView(dir: string, path: string, previousStamp?: str
 }
 
 export async function readImageAsset(path: string, project?: string): Promise<{ readonly mediaType: string; readonly data: string } | undefined> {
-  if (!path || path.includes("\0")) return undefined
-  const resolved = path.startsWith("~/") ? join(homedir(), path.slice(2)) : isAbsolute(path) ? resolve(path) : project ? resolve(project, path) : undefined
+  const resolved = clientPath(path, project)
   if (!resolved) return undefined
   const mediaType = IMAGE_MIME[extname(resolved).toLowerCase()]
   if (!mediaType) return undefined

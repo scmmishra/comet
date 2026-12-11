@@ -98,7 +98,7 @@ fn settings_mcp(s: &mut Comet) {
         { "name": "sentry", "form": url("https://mcp.sentry.dev/mcp"), "target": "https://mcp.sentry.dev/mcp", "enabled": true, "status": "failed", "error": "MCP HTTP 502: Bad Gateway", "signedIn": false, "signingIn": false },
         { "name": "playwright", "form": { "kind": "command", "command": "npx @playwright/mcp", "env": "" }, "target": "npx @playwright/mcp", "enabled": false, "status": "disabled", "signedIn": false, "signingIn": false }
     ]);
-    s.take_mcp_servers(serde_json::from_value(servers).expect("the scene's servers decode"), None);
+    s.take_mcp_servers(serde_json::from_value(servers).expect("the scene's servers decode"), None, None);
 }
 
 fn settings_mcp_tools(s: &mut Comet) {

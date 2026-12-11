@@ -26,7 +26,24 @@ function isAllowedResource(serverUrl: string, configuredResource: string): boole
   return requestedPath.startsWith(configuredPath)
 }
 
-export type SignInOptions = { readonly open: (link: string) => void; readonly signal: AbortSignal; readonly fetch?: typeof fetch; readonly timeoutMs?: number }
+// A client on another machine catches the browser's answer itself, so it may only name a page on its own machine or a Comet link.
+export function isAllowedRedirectUri(raw: string): boolean {
+  if (!URL.canParse(raw)) return false
+  const parsed = new URL(raw)
+  if (parsed.protocol === "comet:") return true
+  return parsed.protocol === "http:" && isLoopback(parsed.hostname) && !parsed.username && !parsed.password && !parsed.hash
+}
+
+export type SignInOptions = {
+  readonly open: (link: string) => void
+  readonly signal: AbortSignal
+  readonly fetch?: typeof fetch
+  readonly timeoutMs?: number
+  /** The client catches the browser's answer at this address and hands its code over through `code`. */
+  readonly redirectUri?: string
+  readonly onState?: (state: string) => void
+  readonly code?: Promise<string>
+}
 class OAuthError extends Error {
   constructor(message: string, readonly status: number) { super(message) }
 }
@@ -39,9 +56,13 @@ const TokenRes = z.object({ access_token: NonEmpty, token_type: z.string().optio
 
 export async function signIn(url: string, store: CredentialStore, options: SignInOptions): Promise<void> {
   const fetchImpl = options.fetch ?? globalThis.fetch, { signal } = options
+  if (options.redirectUri !== undefined && !isAllowedRedirectUri(options.redirectUri)) throw new Error("Comet allows sign-in redirects only to localhost or a comet:// link.")
+  if (options.redirectUri !== undefined && !options.code) throw new Error("A sign-in with a client redirect needs the client's answer.")
   const discovery = await discover(url, fetchImpl, signal)
   if (!discovery.registration_endpoint) throw new Error(`${new URL(url).host} does not let Comet register as a client, so Comet cannot sign in to it.`)
-  const state = randomBytes(16).toString("base64url"), callback = listen(state)
+  const state = randomBytes(16).toString("base64url")
+  const callback = options.redirectUri !== undefined ? { redirectUri: options.redirectUri, code: options.code!, stop: () => undefined } : listen(state)
+  options.onState?.(state)
   try {
     const regRes = await fetchImpl(discovery.registration_endpoint, { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ client_name: "Comet", redirect_uris: [callback.redirectUri], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" }), signal })
     const reg = ClientReg.safeParse(await readJson(regRes, "register Comet as a client"))

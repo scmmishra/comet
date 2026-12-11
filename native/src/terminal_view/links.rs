@@ -1,9 +1,11 @@
 
 use super::PAD;
+use crate::protocol::ClientMessage;
 use crate::shell::Comet;
 use crate::terminal::{Link, Spot, Target};
 use rune::{Drag, El, Phase, PointerButton, Tx, el};
 use rune_kit::Kit;
+use std::collections::HashMap;
 
 const UNDERLINE: f32 = 1.0;
 const SHOWN: usize = 100;
@@ -14,6 +16,8 @@ pub struct Pointed {
     checked: Option<(String, Spot, u64)>,
     link: Option<(String, Link)>,
     pressed: Option<Link>,
+    // A file link underlines only once the core says the file is there. `None` waits for its answer.
+    file_checks: HashMap<(Option<String>, String), Option<bool>>,
 }
 
 impl Pointed {
@@ -21,6 +25,11 @@ impl Pointed {
         self.at.take_if(|(id, _)| !listed(id));
         self.checked.take_if(|(id, _, _)| !listed(id));
         self.link.take_if(|(id, _)| !listed(id));
+    }
+
+    pub fn clear_checks(&mut self) {
+        self.file_checks.clear();
+        self.checked = None;
     }
 }
 
@@ -52,19 +61,27 @@ impl Comet {
         changed
     }
 
-    pub(super) fn terminal_link(&self, id: &str, x: f32, y: f32) -> Option<Link> {
+    pub(super) fn terminal_link(&mut self, id: &str, x: f32, y: f32) -> Option<Link> {
         let link = self.terminals.screens.get(id)?.link_at(self.terminals.spot(x, y), self.core_hostname())?;
-        let there = match &link.target {
-            Target::Address(_) => true,
-            Target::File(file) => {
-                let path = match (file.path.strip_prefix("~/"), self.core_home()) {
-                    (Some(rest), Some(home)) => format!("{home}/{rest}"),
-                    _ => self.absolute(&self.workspace.tab_of_terminal(id)?.id, &file.path)?,
-                };
-                std::path::Path::new(&path).is_file()
+        let Target::File(file) = &link.target else { return Some(link) };
+        let project = if file.path.starts_with('/') || file.path.starts_with("~/") { None } else { Some(self.workspace.tab_of_terminal(id)?.project.clone()) };
+        let key = (project, file.path.clone());
+        match self.terminals.pointed.file_checks.get(&key) {
+            Some(Some(true)) => Some(link),
+            Some(_) => None,
+            None => {
+                self.terminals.pointed.file_checks.insert(key.clone(), None);
+                let (project, path) = key;
+                self.tell(ClientMessage::FileCheck { project, path, req_id: None });
+                None
             }
-        };
-        there.then_some(link)
+        }
+    }
+
+    pub fn take_file_checked(&mut self, project: Option<String>, path: String, exists: bool) -> bool {
+        self.terminals.pointed.file_checks.insert((project, path), Some(exists));
+        self.terminals.pointed.checked = None;
+        self.follow_link()
     }
 
     pub(super) fn open_terminal_link(&mut self, id: &str, link: &Link, tx: &mut Tx) {
@@ -82,7 +99,7 @@ impl Comet {
         match d.phase {
             Phase::Down => {
                 let presses = self.cmd_held() && tx.button() == PointerButton::Primary;
-                self.terminals.pointed.pressed = presses.then(|| self.terminal_link(id, d.x, d.y)).flatten();
+                self.terminals.pointed.pressed = if presses { self.terminal_link(id, d.x, d.y) } else { None };
                 self.terminals.pointed.pressed.is_some()
             }
             Phase::Move => self.terminals.pointed.pressed.is_some(),
@@ -123,22 +140,20 @@ pub fn shown(target: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::keyboard::tests::{run, sent, settle, window};
+    use crate::core::Event;
+    use crate::keyboard::tests::{get, run, sent, settle, window};
+    use crate::protocol::CoreMessage;
     use crate::shell::Comet;
     use rune::{Mods, Runtime};
 
     fn shown(output: &str) -> (Runtime<Comet>, (f32, f32)) {
-        let dir = std::env::temp_dir().join("comet terminal links");
-        std::fs::create_dir_all(dir.join("src")).unwrap();
-        std::fs::write(dir.join("src/a.rs"), "").unwrap();
         let mut rt = window();
         run(&mut rt, crate::shell::commands::new_terminal);
         let id = rt.state.workspace.tabs[0].terminals[0].id.clone();
-        let project = dir.to_str().unwrap().to_owned();
-        rt.update(move |s: &mut Comet, _| s.edit(|w| w.change_tab(&w.tabs[0].id.clone(), |t| t.project = project)));
         let (of, output) = (id.clone(), output.to_owned());
         rt.update(move |s: &mut Comet, _| s.terminal_output(&of, &output));
         settle(&mut rt);
+        let _ = rt.state.sent();
         let [x, y, ..] = rt.presented(&super::super::key(&id)).unwrap().0;
         (rt, (x, y))
     }
@@ -148,14 +163,24 @@ mod tests {
         settle(rt);
     }
 
+    fn checked(rt: &mut Runtime<Comet>, project: Option<&str>, path: &str, exists: bool) {
+        get(rt, Event::Message(CoreMessage::FileChecked { project: project.map(str::to_owned), path: path.to_owned(), exists }));
+        settle(rt);
+    }
+
     #[test]
-    fn a_file_that_is_there_underlines_under_command_and_a_click_opens_it() {
+    fn a_file_the_core_finds_underlines_under_command_and_a_click_opens_it() {
         let (mut rt, (x, y)) = shown("src/a.rs:4 src/b.rs:4");
         let (x, y) = (x + 30.0, y + 5.0);
         rt.pointer_move(x, y);
         settle(&mut rt);
         assert!(rt.find("link-0").is_none());
+        assert!(sent(&rt, "file.check").is_empty(), "no check before command is held");
         hold(&mut rt, true);
+        let asked = sent(&rt, "file.check");
+        assert_eq!((asked.len(), asked[0]["project"].as_str(), asked[0]["path"].as_str()), (1, Some("/code/x"), Some("src/a.rs")));
+        assert!(rt.find("link-0").is_none(), "a file waits for the core");
+        checked(&mut rt, Some("/code/x"), "src/a.rs", true);
         assert!(rt.find("link-0").is_some());
         rt.pointer_down(x, y);
         settle(&mut rt);
@@ -167,16 +192,40 @@ mod tests {
         hold(&mut rt, false);
         assert!(rt.find("link-0").is_none());
         hold(&mut rt, true);
+        assert!(rt.find("link-0").is_some());
+        assert!(sent(&rt, "file.check").is_empty(), "an answer is kept");
         rt.pointer_move(x + 80.0, y);
         settle(&mut rt);
+        assert_eq!(sent(&rt, "file.check")[0]["path"].as_str(), Some("src/b.rs"));
+        checked(&mut rt, Some("/code/x"), "src/b.rs", false);
         assert!(rt.find("link-0").is_none(), "no file is there");
+    }
+
+    #[test]
+    fn a_turn_that_ends_asks_again() {
+        let (mut rt, (x, y)) = shown("/abs/a.rs");
+        rt.pointer_move(x + 30.0, y + 5.0);
+        hold(&mut rt, true);
+        let asked = sent(&rt, "file.check");
+        assert_eq!((asked[0].get("project"), asked[0]["path"].as_str()), (None, Some("/abs/a.rs")), "an absolute path needs no project");
+        checked(&mut rt, None, "/abs/a.rs", false);
+        assert!(rt.find("link-0").is_none());
+        rt.update(|s, _| s.terminals.pointed.clear_checks());
+        hold(&mut rt, false);
+        hold(&mut rt, true);
+        assert_eq!(sent(&rt, "file.check").len(), 1);
+        checked(&mut rt, None, "/abs/a.rs", true);
+        assert!(rt.find("link-0").is_some());
     }
 
     #[test]
     fn a_program_that_tracks_the_mouse_hears_no_command_click_on_a_link() {
         let (mut rt, (x, y)) = shown("\x1b[?1000h\x1b[?1006hsrc/a.rs");
-        let _ = rt.state.sent();
         hold(&mut rt, true);
+        rt.pointer_move(x + 30.0, y + 5.0);
+        settle(&mut rt);
+        checked(&mut rt, Some("/code/x"), "src/a.rs", true);
+        let _ = rt.state.sent();
         rt.pointer_down(x + 30.0, y + 5.0);
         settle(&mut rt);
         rt.pointer_up(x + 30.0, y + 5.0);

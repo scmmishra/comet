@@ -57,7 +57,7 @@ pub struct Terminals {
     edge: Option<pointer::Edge>,
     menu: Option<menu::Menu>,
     find: Option<find::FindBar>,
-    pointed: links::Pointed,
+    pub(crate) pointed: links::Pointed,
     scroll_bar: scroll_bar::ScrollBar,
     focused: Option<String>,
     used: Vec<String>,

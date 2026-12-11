@@ -22,6 +22,8 @@ import { CommandsByFolder } from "./engine/project/commands"
 import { Terminals } from "./engine/terminal/terminals"
 import { findNamedFile, openableFile, openInEditor, readForView, readImageAsset } from "./engine/project/files"
 import { searchFiles } from "./engine/project/project-files"
+import { checkFileExists, listFolders } from "./engine/project/fs"
+import { consumeLaunch } from "./engine/project/launch"
 import { findIconFiles, readIconAsset } from "./engine/project/project-icons"
 import { isProjectFolder, requireProjectFolder } from "./engine/project/project-path"
 import { loadSettings, saveSettings, updateSettings } from "./engine/project/settings"
@@ -37,7 +39,7 @@ import { SHOW } from "./visuals/show"
 
 const MCP_PATH = "/mcp"
 const MAKERS: Record<AgentId, (host: DriverHost) => Driver> = { claude: claudeAgent, codex: codexAgent, antigravity: antigravityAgent }
-const CORRELATED = new Set<CoreMessage["type"]>(["review", "file", "asset", "file.found", "files.found", "worktree.losses", "setups", "error"])
+const CORRELATED = new Set<CoreMessage["type"]>(["review", "file", "asset", "file.found", "files.found", "worktree.losses", "setups", "error", "fs.entries", "file.checked", "launch.consumed"])
 
 export interface CoreServer { readonly port: number; stop(): void }
 
@@ -118,6 +120,9 @@ export function startCore({ token, protocolVersion = PROTOCOL_VERSION, minProtoc
       }
       reply({ type: "asset", key: m.key, ...(asset ? asset : { missing: true }) })
     },
+    "fs.list": async (m, reply) => reply({ type: "fs.entries", ...(await listFolders(m.path, m.includeHidden)) }),
+    "file.check": (m, reply) => reply({ type: "file.checked", ...(m.project ? { project: m.project } : {}), path: m.path, exists: checkFileExists(m.path, m.project) }),
+    "launch.consume": (m, reply) => reply({ type: "launch.consumed", ...consumeLaunch(m.dir, m.id) }),
     "commands.save": (m) => commands.of(m.project).save(m.name, m.processes, m.replacing),
     "commands.remove": (m) => commands.of(m.project).remove(m.ids),
     "commands.run": (m) => commands.of(m.project).run(m.ids),
@@ -153,7 +158,8 @@ export function startCore({ token, protocolVersion = PROTOCOL_VERSION, minProtoc
     "mcp.server.save": (m, reply) => mcpServers.save(m.previous, m.name, m.form, reply),
     "mcp.server.remove": (m) => mcpServers.remove(m.name),
     "mcp.server.enable": (m) => mcpServers.enable(m.name, m.enabled),
-    "mcp.server.signIn": (m) => mcpServers.signIn(m.name),
+    "mcp.server.signIn": (m) => mcpServers.signIn(m.name, m.redirectUri),
+    "mcp.server.signInComplete": (m) => mcpServers.completeSignIn(m.name, m.state, m.code, m.error),
     "mcp.server.signOut": (m) => mcpServers.signOut(m.name),
     "mcp.server.cancel": (m) => mcpServers.cancel(m.name),
     "mcp.server.start": (m) => mcpServers.start(m.name),
@@ -164,7 +170,7 @@ export function startCore({ token, protocolVersion = PROTOCOL_VERSION, minProtoc
   const wsState = new Map<unknown, { readonly reply: Send; readonly requests: Map<string, AbortController> }>()
   const awaitingHello = new Map<unknown, ReturnType<typeof setTimeout>>()
   const handle = async (message: ClientMessage, reply: Send, signal?: AbortSignal) => {
-    if ("project" in message && message.project !== undefined && message.type !== "plugin.toggle" && message.type !== "asset.get") requireProjectFolder(message.project)
+    if ("project" in message && message.project !== undefined && message.type !== "plugin.toggle" && message.type !== "asset.get" && message.type !== "file.check") requireProjectFolder(message.project)
     return dispatch(handlers, message, reply, signal)
   }
 

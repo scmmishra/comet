@@ -9,7 +9,7 @@ use crate::thread_view;
 use crate::threads::Threads;
 use crate::tabs::NeedsFolder;
 use crate::workspace::{Place, Workspace};
-use rune::{Color, Cx, El, FileDialogOptions, Tx, col, row, text};
+use rune::{Color, Cx, El, Tx, col, row, text};
 use std::time::Duration;
 use rune_kit::CopyButtonState;
 use rune_kit::shell::WindowTitlebar;
@@ -90,6 +90,7 @@ pub struct Comet {
     pub now_ms: f64,
     pub toasts: crate::toasts::Toasts,
     pub palette: crate::palette::Palette,
+    pub folder_picker: crate::folder_picker::FolderPicker,
     pub cards: crate::cards::Cards,
     pub commands_card: crate::commands_card::CommandsCard,
     pub meters: crate::meters::Meters,
@@ -111,6 +112,7 @@ pub struct Comet {
     pub keyboard: crate::keyboard::Keyboard,
     pub window_frame: crate::window_frame::WindowFrame,
     pub core_info: Option<crate::protocol::CoreInfo>,
+    pending_launches: Vec<(String, String)>,
     req_seq: u64,
 }
 
@@ -140,6 +142,7 @@ impl Comet {
             now_ms: Default::default(),
             toasts: Default::default(),
             palette: Default::default(),
+            folder_picker: Default::default(),
             cards: Default::default(),
             commands_card: Default::default(),
             meters: Default::default(),
@@ -161,6 +164,7 @@ impl Comet {
             keyboard: Default::default(),
             window_frame: Default::default(),
             core_info: Default::default(),
+            pending_launches: Default::default(),
             req_seq: Default::default(),
         };
         comet.images.attach_core(comet.core.clone());
@@ -170,6 +174,18 @@ impl Comet {
     fn connected(&mut self, info: crate::protocol::CoreInfo) {
         self.core_info = Some(info);
         self.status = CoreState::Ready;
+        for (dir, id) in std::mem::take(&mut self.pending_launches) {
+            self.consume_launch(dir, id);
+        }
+    }
+
+    fn consume_launch(&mut self, dir: String, id: String) {
+        let req_id = Some(self.next_req_id());
+        self.tell(ClientMessage::LaunchConsume { id, dir, req_id });
+    }
+
+    pub fn is_same_user_local(&self) -> bool {
+        std::env::var_os("COMET_SOCKET").is_none() && self.core_info.as_ref().is_none_or(|c| c.uid == Some(local_uid()))
     }
 
     pub fn core_home(&self) -> Option<&str> {
@@ -217,6 +233,10 @@ impl Comet {
     #[cfg(test)]
     pub fn receive_in(&mut self, event: Event, tx: &mut Tx) {
         let _ = self.receive_if(event, tx);
+    }
+
+    pub fn core_clone(&self) -> Core {
+        self.core.clone()
     }
 
     pub fn tell(&self, message: ClientMessage) {
@@ -322,7 +342,7 @@ impl Comet {
         }
         if let Some(tx) = tx {
             if needs_folder.is_err() {
-                open_folder(tx);
+                self.open_folder_picker(crate::folder_picker::Purpose::OpenTab, tx);
             }
             if saw_files {
                 self.pick_waiting_file(tx);
@@ -403,6 +423,7 @@ impl Comet {
                 {
                     self.pane_stale(&tab_id);
                     self.images.clear_missing();
+                    self.terminals.pointed.clear_checks();
                 }
                 if let Some(tab) = self.workspace.tab(&tab_id) {
                     self.notifier.event(tab, self.threads.get(&tab_id), &event);
@@ -449,6 +470,12 @@ impl Comet {
                 changed = self.take_file_req(project, path, file, req_id);
             }
             CoreMessage::Asset { key, data, missing, .. } => changed = self.images.take_asset(key, data, missing),
+            CoreMessage::FileChecked { project, path, exists, .. } => changed = self.take_file_checked(project, path, exists),
+            CoreMessage::LaunchConsumed { dir, prompt, error, .. } => match error {
+                Some(error) => self.toasts.error(error, None),
+                None => self.open_asked(dir, prompt),
+            },
+            CoreMessage::FsEntries { path, parent, home, entries, error, req_id } => changed = self.take_fs_entries(path, parent, home, entries, error, req_id),
             CoreMessage::FileFound { project, path, file, req_id } => self.file_found_req(&project, &path, &file, req_id.as_deref()),
             CoreMessage::PluginOps { plugin, ops, reset } => self.take_plugin_ops(&plugin, &ops, reset),
             CoreMessage::Layout { tab_id, layout } => {
@@ -466,13 +493,14 @@ impl Comet {
                     self.fail_panel_req(id);
                     self.fail_worktree_check(id);
                     self.fail_setups_req(id);
+                    self.fail_folder_listing(id, &message);
                 }
                 self.toasts.error(message, detail);
             }
             CoreMessage::Notice { message } => self.toasts.show(message, false),
             CoreMessage::Plugins { plugins } => self.take_plugins(plugins),
             CoreMessage::Skills { skills, problem } => self.take_skills(skills, problem),
-            CoreMessage::McpServers { servers, problem } => self.take_mcp_servers(servers, problem),
+            CoreMessage::McpServers { servers, problem } => self.take_mcp_servers(servers, problem, tx),
             CoreMessage::McpServerSaved { error } => self.mcp_saved(error),
             CoreMessage::Other => changed = false,
         }
@@ -506,17 +534,6 @@ impl Comet {
     }
 }
 
-pub fn open_folder(tx: &mut Tx) {
-    let options = FileDialogOptions { title: "Open Folder".into(), ..Default::default() };
-    tx.open_folder(options, |s: &mut Comet, result, _| match result {
-        Ok(Some(dir)) => {
-            s.open_tab(Place::End, dir.to_string_lossy().into_owned());
-        }
-        Ok(None) => {}
-        Err(e) => s.toasts.show(e.to_string(), true),
-    });
-}
-
 pub mod commands {
     use super::*;
 
@@ -524,8 +541,8 @@ pub mod commands {
         s.new_session(Place::End, tx);
     }
 
-    pub fn open_folder(_: &mut Comet, tx: &mut Tx) {
-        super::open_folder(tx);
+    pub fn open_folder(s: &mut Comet, tx: &mut Tx) {
+        s.open_folder_picker(crate::folder_picker::Purpose::OpenTab, tx);
     }
 
     pub fn close_tab(s: &mut Comet, tx: &mut Tx) {
@@ -665,8 +682,21 @@ pub fn open_url(s: &mut Comet, url: &str, _: &mut Tx) {
         return;
     }
     let Some(dir) = crate::opening::folder_from_url(url) else { return };
-    let prompt = crate::opening::prompt_from_url(url);
-    s.open_asked(dir, prompt);
+    match crate::opening::prompt_id_from_url(url) {
+        Some(id) if s.status == CoreState::Ready => s.consume_launch(dir, id),
+        Some(id) => s.pending_launches.push((dir, id)),
+        None => s.open_asked(dir, None),
+    }
+}
+
+fn local_uid() -> u32 {
+    // SAFETY: geteuid takes no pointers and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+#[cfg(test)]
+pub fn local_core() -> crate::protocol::CoreInfo {
+    crate::protocol::CoreInfo { uid: Some(local_uid()), ..Default::default() }
 }
 
 pub fn ime(s: &mut Comet, event: &rune::Ime, _: &mut Tx) -> bool {
@@ -779,7 +809,9 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
     });
     let main = col().key("main").w_full().grow(1.0).min_h(0.0).px(PANEL_INSET).pb(PANEL_INSET).child(cards).children(settings);
     crate::terminal_view::paste_dialog(s, k, &mut layer);
-    crate::palette::palette(s, cx.layout_size("window").map_or(820.0, |size| size[1]), k, &mut layer);
+    let window_height = cx.layout_size("window").map_or(820.0, |size| size[1]);
+    crate::folder_picker::modal(s, window_height, k, &mut layer);
+    crate::palette::palette(s, window_height, k, &mut layer);
     layer.extend(crate::toasts::region(s, k));
     let window = col()
         .key("window")
@@ -1137,10 +1169,8 @@ mod tests {
     fn an_empty_window_with_no_project_asks_for_a_folder() {
         let mut rt = runtime(vec![], "none");
         rt.frame(1.0 / 60.0);
-        assert!(rt.file_dialog().is_some(), "a folder dialog opens");
-        rt.resolve_file_dialog(Some("/code/picked".into())).expect("the dialog was open");
-        rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.workspace.tabs.iter().map(|t| t.project.as_str()).collect::<Vec<_>>(), ["/code/picked"]);
+        assert!(rt.state.folder_picker.open, "the folder picker opens");
+        assert!(rt.state.sent().iter().any(|m| m["type"] == "fs.list"));
     }
 
     fn get(rt: &mut Runtime<Comet>, value: serde_json::Value) {
@@ -1203,7 +1233,7 @@ mod tests {
         let mut rt = Runtime::new(Comet::default(), view, (1280.0, 820.0), Env { system_dark: true, scale: 2.0 });
         polled(&mut rt, 0.0);
         assert!(rt.state.sent().iter().all(|m| m["type"] != "usage.get"), "not while it starts");
-        rt.update(|s, tx| s.receive_in(Event::Ready(Default::default()), tx));
+        rt.update(|s, tx| s.receive_in(Event::Ready(crate::shell::local_core()), tx));
         polled(&mut rt, 0.0);
         assert_eq!(rt.state.sent().iter().filter(|m| m["type"] == "usage.get").count(), 1);
     }
@@ -1278,9 +1308,9 @@ mod tests {
     fn open_folder_asks_for_a_folder_and_opens_a_tab_in_the_one_picked() {
         let mut rt = runtime(vec![tab("a", "First")], "a");
         rt.update(commands::open_folder);
-        let (_, options) = rt.file_dialog().expect("a folder dialog opens");
-        assert_eq!(options.title, "Open Folder");
-        rt.resolve_file_dialog(Some("/code/picked".into())).unwrap();
+        let req_id = rt.state.sent().into_iter().find(|m| m["type"] == "fs.list").expect("the core lists folders")["reqId"].as_str().unwrap().to_owned();
+        get(&mut rt, serde_json::json!({ "type": "fs.entries", "path": "/code/picked", "home": "/Users/me", "entries": [], "reqId": req_id }));
+        rt.update(|s, tx| s.pick_folder(s.folder_picker.path.clone(), tx));
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.workspace.tabs.iter().map(|t| t.project.as_str()).collect::<Vec<_>>(), ["/code/a", "/code/picked"]);
     }

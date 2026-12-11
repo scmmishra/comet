@@ -8,6 +8,8 @@ use std::path::PathBuf;
 const LINES_MAX: f32 = 220.0;
 const LINES_SHOWN: usize = 200;
 const CHARS_SHOWN: usize = 2000;
+// A path on this Mac means nothing to a shell that runs on another core.
+const REMOTE_DROP: &str = "Files cannot be dropped into a terminal when connected to a remote core.";
 
 pub struct Asked {
     pub id: String,
@@ -23,6 +25,10 @@ impl Comet {
     }
 
     pub(super) fn drop_into_terminal(&mut self, id: &str, files: &[PathBuf], tx: &mut Tx) {
+        if !self.is_same_user_local() {
+            self.toasts.show(REMOTE_DROP, false);
+            return;
+        }
         self.paste_into_terminal(id, &path_words(files));
         self.type_in_terminal(id, tx);
     }

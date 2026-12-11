@@ -166,7 +166,7 @@ mod tests {
 
     fn window() -> Runtime<Comet> {
         let mut s = Comet::default();
-        s.receive(Event::Ready(Default::default())).unwrap();
+        s.receive(Event::Ready(crate::shell::local_core())).unwrap();
         s.receive(Event::Message(CoreMessage::Tabs { tabs: vec![TabInfo::test("t", "/code/x")], active: Some("t".into()) })).unwrap();
         s.receive(message(json!({ "type": "session.history", "tabId": "t", "items": [{ "type": "user", "id": "u", "text": "Fix it" }] }))).unwrap();
         s.receive(message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "status", "busy": true } }))).unwrap();

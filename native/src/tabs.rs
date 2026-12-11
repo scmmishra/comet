@@ -2,7 +2,7 @@ use crate::account::DEFAULT_MODEL;
 use crate::ids;
 use crate::models::permission_for;
 use crate::protocol::{ClientMessage, TabInfo, ThreadSummary};
-use crate::shell::{self, Comet};
+use crate::shell::Comet;
 use crate::workspace::{NEW_TAB_TITLE, Place};
 use rune::Tx;
 use serde_json::Map;
@@ -58,7 +58,7 @@ impl Comet {
                 let home = self.projects.home(&dir).to_owned();
                 self.open_tab(place, home);
             }
-            None => shell::open_folder(tx),
+            None => self.open_folder_picker(crate::folder_picker::Purpose::OpenTab, tx),
         }
     }
 
@@ -77,7 +77,7 @@ impl Comet {
 
     pub fn close_tab_in(&mut self, id: &str, tx: &mut Tx) {
         if self.close_tab(id).is_err() {
-            shell::open_folder(tx);
+            self.open_folder_picker(crate::folder_picker::Purpose::OpenTab, tx);
         }
     }
 

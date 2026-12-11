@@ -5,7 +5,17 @@ use std::collections::{BTreeMap, HashMap};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MIN_PROTOCOL_VERSION: u32 = 1;
-pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets"];
+pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth"];
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct FsEntry {
+    pub name: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub git: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CoreInfo {
@@ -1119,6 +1129,33 @@ pub enum CoreMessage {
         #[serde(default)]
         missing: bool,
     },
+    #[serde(rename = "fs.entries", rename_all = "camelCase")]
+    FsEntries {
+        path: String,
+        #[serde(default)]
+        parent: Option<String>,
+        home: String,
+        entries: Vec<FsEntry>,
+        #[serde(default)]
+        error: Option<String>,
+        #[serde(default)]
+        req_id: Option<String>,
+    },
+    #[serde(rename = "file.checked", rename_all = "camelCase")]
+    FileChecked {
+        #[serde(default)]
+        project: Option<String>,
+        path: String,
+        exists: bool,
+    },
+    #[serde(rename = "launch.consumed", rename_all = "camelCase")]
+    LaunchConsumed {
+        dir: String,
+        #[serde(default)]
+        prompt: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+    },
     #[serde(rename = "file.found")]
     FileFound {
         project: String,
@@ -1381,8 +1418,21 @@ pub enum ClientMessage {
     McpServerRemove { name: String },
     #[serde(rename = "mcp.server.enable")]
     McpServerEnable { name: String, enabled: bool },
-    #[serde(rename = "mcp.server.signIn")]
-    McpServerSignIn { name: String },
+    #[serde(rename = "mcp.server.signIn", rename_all = "camelCase")]
+    McpServerSignIn {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        redirect_uri: Option<String>,
+    },
+    #[serde(rename = "mcp.server.signInComplete", rename_all = "camelCase")]
+    McpServerSignInComplete {
+        name: String,
+        state: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     #[serde(rename = "mcp.server.signOut")]
     McpServerSignOut { name: String },
     #[serde(rename = "mcp.server.cancel")]
@@ -1425,6 +1475,30 @@ pub enum ClientMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<String>,
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        req_id: Option<String>,
+    },
+    #[serde(rename = "fs.list", rename_all = "camelCase")]
+    FsList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_hidden: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        req_id: Option<String>,
+    },
+    #[serde(rename = "file.check", rename_all = "camelCase")]
+    FileCheck {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        req_id: Option<String>,
+    },
+    #[serde(rename = "launch.consume", rename_all = "camelCase")]
+    LaunchConsume {
+        id: String,
+        dir: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         req_id: Option<String>,
     },
@@ -1689,7 +1763,10 @@ mod tests {
             },
             ClientMessage::McpServerRemove { name: "github".into() },
             ClientMessage::McpServerEnable { name: "github".into(), enabled: false },
-            ClientMessage::McpServerSignIn { name: "linear".into() },
+            ClientMessage::McpServerSignIn { name: "linear".into(), redirect_uri: None },
+            ClientMessage::McpServerSignIn { name: "linear".into(), redirect_uri: Some("comet://oauth/callback".into()) },
+            ClientMessage::McpServerSignInComplete { name: "linear".into(), state: "c3RhdGU".into(), code: Some("auth-code".into()), error: None },
+            ClientMessage::McpServerSignInComplete { name: "linear".into(), state: "c3RhdGU".into(), code: None, error: Some("access_denied".into()) },
             ClientMessage::McpServerSignOut { name: "linear".into() },
             ClientMessage::McpServerCancel { name: "linear".into() },
             ClientMessage::McpServerStart { name: "github".into() },
@@ -1699,6 +1776,11 @@ mod tests {
             ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "shot.png".into(), stamp: Some("1234:1700000000000:8".into()), req_id: Some("req-9".into()) },
             ClientMessage::AssetGet { key: "icon:/Users/me/code/web:logo.png".into(), kind: "project-icon".into(), project: Some("/Users/me/code/web".into()), path: "logo.png".into(), req_id: Some("req-7".into()) },
             ClientMessage::AssetGet { key: "image:/Users/me/gone.png".into(), kind: "image".into(), project: None, path: "/Users/me/gone.png".into(), req_id: Some("req-8".into()) },
+            ClientMessage::FsList { path: None, include_hidden: false, req_id: Some("req-10".into()) },
+            ClientMessage::FsList { path: Some("~/code".into()), include_hidden: true, req_id: Some("req-11".into()) },
+            ClientMessage::FileCheck { project: Some("/Users/me/code/web".into()), path: "src/login.ts".into(), req_id: Some("req-12".into()) },
+            ClientMessage::FileCheck { project: None, path: "/Users/me/gone.txt".into(), req_id: Some("req-13".into()) },
+            ClientMessage::LaunchConsume { id: "0b5c1d2e-3f40-4a5b-8c6d-7e8f9a0b1c2d".into(), dir: "/Users/me/code/web".into(), req_id: Some("req-14".into()) },
             ClientMessage::ReviewGet { tab_id: "tab-1".into(), scope: "git".into(), rev: None, req_id: Some("req-4".into()) },
             ClientMessage::WorktreeCheck { tab_id: "tab-2".into(), req_id: Some("req-5".into()) },
             ClientMessage::SetupsGet { project: "/Users/me/code/web".into(), req_id: Some("req-6".into()) },

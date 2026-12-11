@@ -26,6 +26,7 @@ const NUMBERED_OPTIONS: usize = 9;
 const QUEUE_SHOWN: usize = 3;
 const QUESTION_MAX: f32 = 320.0;
 const THUMB: f32 = 56.0;
+const REMOTE_DROP: &str = "Only images can be dropped when connected to a remote core.";
 const LIST_MAX: f32 = 280.0;
 const SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
 const DRAFTS_FILE: &str = "drafts.json";
@@ -307,8 +308,13 @@ impl Comet {
                 self.attach_image(crate::attachments::read(path));
             }
         }
-        if !others.is_empty() {
+        if others.is_empty() {
+            return;
+        }
+        if self.is_same_user_local() {
             self.insert_paths(&others);
+        } else {
+            self.toasts.show(REMOTE_DROP, false);
         }
     }
 
@@ -1409,7 +1415,7 @@ mod tests {
     #[test]
     fn options_picked_while_the_field_holds_a_message_are_answered_beside_send() {
         let mut s = comet();
-        s.receive(Event::Ready(Default::default())).unwrap();
+        s.receive(Event::Ready(crate::shell::local_core())).unwrap();
         type_text(&mut s, "half a thought");
         ask(&mut s);
         let mut rt = rune::Runtime::new(s, crate::shell::view, (1280.0, 820.0), rune::Env { system_dark: true, scale: 2.0 });
