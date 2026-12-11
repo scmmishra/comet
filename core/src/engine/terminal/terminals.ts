@@ -1,24 +1,10 @@
 import type { Subprocess } from "bun"
-import { existsSync } from "node:fs"
-import { constants } from "node:os"
-import { spawn, spawnSync } from "../../platform/environment"
 import { loginShell } from "../../platform/shell"
+import { type Exit, spawnPty } from "./pty"
 import { shellTty, TerminalFlow } from "./terminal-flow"
 import { TerminalOutput } from "./terminal-output"
 
 interface Running { readonly process: Subprocess; readonly output: TerminalOutput; readonly flow: TerminalFlow }
-export interface Exit { readonly code: number; readonly killed: boolean }
-
-const exitOf = ({ exitCode, signalCode }: Subprocess): Exit =>
-  exitCode !== null ? { code: exitCode, killed: false } : { code: 128 + (typeof signalCode === "string" ? constants.signals[signalCode] : (signalCode ?? 0)), killed: true }
-let region: string | undefined
-const userRegion = () => (region ??= spawnSync(["/usr/bin/defaults", "read", "-g", "AppleLocale"]).stdout?.toString() ?? "")
-
-export function locale(env: NodeJS.ProcessEnv, readRegion: () => string = userRegion): Record<string, string> {
-  if (env.LANG || env.LC_ALL || env.LC_CTYPE) return {}
-  const [, language, country] = /^([a-z]+)(?:-\w+)?_([A-Z]+)/.exec(readRegion()) ?? [], name = `${language}_${country}.UTF-8`
-  return existsSync(`/usr/share/locale/${name}`) ? { LANG: name } : { LC_CTYPE: "UTF-8" }
-}
 
 export class Terminals {
   private running = new Map<string, Running>()
@@ -27,15 +13,10 @@ export class Terminals {
   open(id: string, dir: string, cols: number, rows: number) {
     if (this.running.has(id)) return
     const output = new TerminalOutput((data) => this.events.output(id, data))
-    const shell = spawn(loginShell(), {
-      cwd: dir, env: { TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "Comet", ...locale(process.env) },
-      terminal: {
-        cols, rows,
-        // Copy incoming bytes because Bun may reuse the underlying PTY read buffer across `data` callbacks.
-        data: (_, bytes) => { const cur = this.running.get(id); if (!cur || !bytes.byteLength) return; const copy = new Uint8Array(bytes); cur.flow.came(copy); cur.output.push(copy) },
-        // The PTY closes before Bun has the exit code.
-        exit: () => void shell.exited.then(() => { if (this.running.get(id) === entry) { this.running.delete(id); entry.output.end() } this.events.exit(id, exitOf(entry.process)) }),
-      },
+    const shell = spawnPty(loginShell(), {
+      cwd: dir, cols, rows,
+      data: (bytes) => { const cur = this.running.get(id); if (!cur) return; cur.flow.came(bytes); cur.output.push(bytes) },
+      exit: (exit) => { if (this.running.get(id) === entry) { this.running.delete(id); entry.output.end() } this.events.exit(id, exit) },
     })
     const entry: Running = { process: shell, output, flow: new TerminalFlow(shellTty(shell.pid, () => shell.terminal?.closed === false)) }
     this.running.set(id, entry)

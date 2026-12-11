@@ -354,6 +354,9 @@ impl Comet {
                 if matches!(data, crate::protocol::ProjectData::Space(_)) {
                     self.branch_notices.space_read(&project);
                 }
+                if let crate::protocol::ProjectData::Commands(commands) = &data {
+                    self.edit(|w| w.sync_commands(&project, commands));
+                }
                 self.keeping_row(|s| s.projects.read(project, data));
             }
             CoreMessage::Mcp { project, agent, servers } => self.projects.read_mcp(project, agent, servers),

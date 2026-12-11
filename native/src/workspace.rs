@@ -1,5 +1,5 @@
 use crate::ids;
-use crate::protocol::TabInfo;
+use crate::protocol::{CommandInfo, TabInfo};
 
 pub const NEW_TAB_TITLE: &str = "New session";
 const TITLE_LENGTH: usize = 40;
@@ -146,7 +146,7 @@ impl Workspace {
         self.change_tab(id, |t| {
             let mut names = std::iter::once("Terminal".to_owned()).chain((2..).map(|n| format!("Terminal {n}")));
             let title = names.find(|name| t.terminals.iter().all(|x| x.title != *name)).expect("a number is free");
-            t.terminals.push(crate::protocol::TerminalInfo { id: terminal.clone(), title });
+            t.terminals.push(crate::protocol::TerminalInfo { id: terminal.clone(), title, command: false });
             t.panel_active = Some(terminal.clone());
             t.panel_open = Some(true);
         });
@@ -156,6 +156,29 @@ impl Workspace {
     pub fn show_terminal(&mut self, id: &str, terminal: &str) {
         self.show_panel_tab(id, Some(terminal.to_owned()));
         self.set_panel_open(id, true);
+    }
+
+    pub fn show_command(&mut self, id: &str, command: &CommandInfo) {
+        self.change_tab(id, |t| {
+            if !t.terminals.iter().any(|x| x.id == command.terminal) {
+                t.terminals.push(crate::protocol::TerminalInfo { id: command.terminal.clone(), title: command.name.clone(), command: true });
+            }
+            t.panel_active = Some(command.terminal.clone());
+            t.panel_open = Some(true);
+        });
+    }
+
+    pub fn sync_commands(&mut self, project: &str, commands: &[CommandInfo]) {
+        for tab in self.tabs.iter_mut().filter(|t| t.project == project) {
+            tab.terminals.retain_mut(|terminal| {
+                if !terminal.command {
+                    return true;
+                }
+                let Some(command) = commands.iter().find(|c| c.terminal == terminal.id) else { return false };
+                terminal.title.clone_from(&command.name);
+                true
+            });
+        }
     }
 
     pub fn tab_of_terminal(&self, id: &str) -> Option<&TabInfo> {

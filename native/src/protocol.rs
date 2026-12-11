@@ -17,6 +17,8 @@ pub struct CoreReady {
 pub struct TerminalInfo {
     pub id: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub command: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -635,6 +637,7 @@ pub struct CommandInfo {
     pub command: String,
     pub group: Option<String>,
     pub run: CommandRun,
+    pub terminal: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

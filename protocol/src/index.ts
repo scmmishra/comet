@@ -459,6 +459,7 @@ export interface CommandProcess {
 
 export interface CommandInfo extends SpaceCommand {
   readonly run: CommandRun
+  readonly terminal: string
 }
 
 export interface CommandSource {
@@ -529,6 +530,7 @@ export interface TabLayout {
 export interface TerminalInfo {
   readonly id: string
   readonly title: string
+  readonly command?: boolean
 }
 
 export interface FileTabInfo {
