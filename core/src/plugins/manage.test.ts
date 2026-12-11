@@ -1,6 +1,6 @@
 import { beforeEach, expect, test } from "bun:test"
 import type { CoreMessage } from "@comet/protocol"
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs"
+import { lstatSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tempFolder, until, useTempHome } from "../test-support"
 import { pluginManager } from "./manage"
@@ -154,3 +154,34 @@ test("answers a list at once, then sends it again when a check finds an update",
   await until(() => broadcast.length > 0)
   expect((broadcast[0] as Extract<CoreMessage, { type: "plugins" }>).plugins[0]!.update).toMatch(/^[0-9a-f]{7}$/)
 }, 60_000)
+
+test("keeps processing later plugin actions after after() fails on corrupt plugins.json, and blocks bad names over the socket", async () => {
+  mkdirSync(join(process.env.COMET_HOME!, "plugins", "demo"), { recursive: true })
+  writeFileSync(join(process.env.COMET_HOME!, "plugins", "demo", "package.json"), JSON.stringify({ comet: { name: "demo", api: "^0.2.0" } }))
+  writeFileSync(join(process.env.COMET_HOME!, "plugins", "demo", "index.tsx"), "export default 1\n")
+
+  const target = tempFolder("outside-target")
+  const outsideLink = join(process.env.COMET_HOME!, "outside-link")
+  symlinkSync(target, outsideLink)
+
+  const sent: CoreMessage[] = []
+  const manager = pluginManager((message) => sent.push(message))
+
+  writeFileSync(join(process.env.COMET_HOME!, "plugins.json"), "{ not json")
+  await manager.toggle("demo", true)
+  expect(sent.filter((m) => m.type === "error")).toHaveLength(2)
+
+  writeFileSync(join(process.env.COMET_HOME!, "plugins.json"), JSON.stringify({ everywhere: [] }))
+  sent.length = 0
+  await manager.remove("../outside-link")
+  await manager.toggle("../bad", true)
+  expect(lstatSync(outsideLink).isSymbolicLink()).toBe(true)
+  expect(sent.filter((m) => m.type === "error")).toHaveLength(2)
+
+  sent.length = 0
+  await manager.toggle("demo", true)
+  expect(sent).toEqual([
+    { type: "notice", message: "demo is on everywhere." },
+    { type: "plugins", plugins: [expect.objectContaining({ name: "demo", everywhere: true })] },
+  ])
+})

@@ -99,3 +99,57 @@ test("resolves idle delegated task without owedTurn as soon as last background s
   settleOwed()
   expect(await owedTask.done).toEqual({ status: "completed", answer: "Before wake", stopReasons: [] })
 })
+
+test("defers events emitted synchronously during driver.open() until session is assigned", async () => {
+  const requests: { id: string; session: unknown }[] = []
+  let sentPrompts = 0
+  const eagerDriver = {
+    open(_dir: string, emit: (event: any) => void) {
+      let busy = false
+      const session = {
+        get busy() { return busy },
+        send() { sentPrompts++; emit({ kind: "item", item: { type: "text", id: "tx-after", text: "Done", done: true } }); emit({ kind: "status", busy: false }) },
+        interrupt: async () => {},
+        forceStop: () => false,
+        configure: async () => {},
+        answerPermission: () => {},
+        answerQuestion: () => {},
+        close: () => {},
+      }
+      emit({ kind: "status", busy: true })
+      emit({ kind: "item", item: { type: "thinking", id: "th0", text: "Boot", kind: "thought", label: "Boot" } })
+      emit({ kind: "item", item: { type: "permission", id: "p0", requestId: "r0", tool: "Bash", kind: "command", detail: "ls", allowSession: false } })
+      busy = true
+      return session
+    },
+  }
+  const seen: ThreadItem[] = []
+  const task = startTask(eagerDriver, "/repo", { settings: { agent: "codex", model: "default", permissionMode: "default" } }, "Go", {
+    item: (item) => seen.push(item),
+    request: (item, sess) => requests.push({ id: item.id, session: sess }),
+  })
+  expect(sentPrompts).toBe(1)
+  expect(seen.map((i) => i.id)).toEqual(["th0", "tx-after"])
+  expect(requests).toEqual([{ id: "p0", session: task.session }])
+  expect(await task.done).toEqual({ status: "completed", answer: "Done", stopReasons: [] })
+
+  let fatalSent = 0
+  const failDuringOpen = {
+    open(_dir: string, emit: (event: any) => void) {
+      emit({ kind: "item", item: { type: "error", id: "e0", message: "boom" } })
+      return {
+        get busy() { return false },
+        send() { fatalSent++ },
+        interrupt: async () => {},
+        forceStop: () => false,
+        configure: async () => {},
+        answerPermission: () => {},
+        answerQuestion: () => {},
+        close: () => {},
+      }
+    },
+  }
+  const failedTask = startTask(failDuringOpen, "/repo", { settings: { agent: "codex", model: "default", permissionMode: "default" } }, "Go", { request: () => {} })
+  expect(fatalSent).toBe(0)
+  expect(await failedTask.done).toEqual({ status: "failed", error: "boom" })
+})

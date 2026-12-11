@@ -7,8 +7,9 @@ export interface Transport {
 }
 
 export type RequestId = number | string
+export type LateSettlement<T = unknown> = { readonly ok: true; readonly result: T } | { readonly ok: false; readonly error: Error }
 export const METHOD_NOT_FOUND = -32601
-const INTERNAL_ERROR = -32603
+const INTERNAL_ERROR = -32603, MAX_LATE = 128
 
 export class RpcError extends Error {
   readonly reason: string
@@ -29,18 +30,34 @@ interface Options { readonly versioned: boolean; readonly stray?: (line: string)
 
 export class JsonRpc {
   private nextId = 1
-  private readonly waiting = new Map<RequestId, { resolve(value: unknown): void; reject(error: Error): void }>()
+  private readonly waiting = new Map<RequestId, { resolve(value: unknown): void; reject(error: Error): void; cleanup?: () => void }>()
+  private readonly late = new Map<RequestId, (settlement: LateSettlement<unknown>) => void>()
   private ended?: Error
 
   constructor(private readonly transport: Transport, private readonly handlers: Handlers, private readonly options: Options) {
     void this.read()
   }
 
-  request<T = unknown>(method: string, params?: unknown): Promise<T> {
+  request<T = unknown>(method: string, params?: unknown, options?: { readonly signal?: AbortSignal; readonly onLate?: (settlement: LateSettlement<T>) => void }): Promise<T> {
     if (this.ended) return Promise.reject(this.ended)
+    const signal = options?.signal
+    if (signal?.aborted) return Promise.reject(abortError(signal))
     const id = this.nextId++
     return new Promise<T>((resolve, reject) => {
-      this.waiting.set(id, { resolve: resolve as (value: unknown) => void, reject })
+      const entry: { resolve(value: unknown): void; reject(error: Error): void; cleanup?: () => void } = { resolve: resolve as (value: unknown) => void, reject }
+      if (signal) {
+        const onAbort = () => {
+          if (!this.waiting.delete(id)) return
+          if (options?.onLate) {
+            if (this.late.size >= MAX_LATE) this.late.delete(this.late.keys().next().value!)
+            this.late.set(id, options.onLate as (settlement: LateSettlement<unknown>) => void)
+          }
+          reject(abortError(signal))
+        }
+        entry.cleanup = () => signal.removeEventListener("abort", onAbort)
+        signal.addEventListener("abort", onAbort, { once: true })
+      }
+      this.waiting.set(id, entry)
       this.write({ id, method, ...(params === undefined ? {} : { params }) })
     })
   }
@@ -86,8 +103,18 @@ export class JsonRpc {
 
   private settle(message: Message) {
     const waiting = message.id === undefined ? undefined : this.waiting.get(message.id)
-    if (!waiting) return
+    if (!waiting) {
+      const late = message.id === undefined ? undefined : this.late.get(message.id)
+      if (!late) return
+      this.late.delete(message.id!)
+      const settlement: LateSettlement<unknown> = message.error
+        ? { ok: false, error: new RpcError(message.error.message ?? "The agent answered with an error.", message.error.code, errorDetail(message.error.data)) }
+        : { ok: true, result: message.result }
+      try { void Promise.resolve(late(settlement)).catch(() => undefined) } catch {}
+      return
+    }
     this.waiting.delete(message.id!)
+    waiting.cleanup?.()
     if (message.error) waiting.reject(new RpcError(message.error.message ?? "The agent answered with an error.", message.error.code, errorDetail(message.error.data)))
     else waiting.resolve(message.result)
   }
@@ -95,8 +122,14 @@ export class JsonRpc {
   private end(error: Error) {
     if (this.ended) return
     this.ended = error
-    for (const { reject } of this.waiting.values()) reject(error)
+    for (const { reject, cleanup } of this.waiting.values()) {
+      cleanup?.()
+      reject(error)
+    }
     this.waiting.clear()
+    this.late.clear()
     this.handlers.closed(error)
   }
 }
+
+const abortError = (signal: AbortSignal) => (signal.reason instanceof Error ? signal.reason : new Error("The request was aborted."))

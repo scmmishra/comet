@@ -83,7 +83,9 @@ class FakeQuery implements AsyncIterable<SDKMessage> {
     return this.backgroundReply.promise
   }
   readonly mcpReply = Promise.withResolvers<McpSetServersResult>()
+  initFailure?: Error
   async initializationResult() {
+    if (this.initFailure) throw this.initFailure
     return {}
   }
   async setMcpServers(servers: object) {
@@ -115,13 +117,15 @@ interface SetupOptions {
   requestLimitMs?: number
   backgroundMoveMs?: number
   codeFile?: () => Promise<string | undefined>
+  initError?: Error
 }
 
-function setup(resume?: string, onUnsent?: DriverSessionConfig["onUnsent"], { idleMs, ephemeral, outputSchema, tools, settings = SETTINGS, resumeAt, compactIdle = false, requestLimitMs, backgroundMoveMs, codeFile = async () => "/versions/1" }: SetupOptions = {}) {
+function setup(resume?: string, onUnsent?: DriverSessionConfig["onUnsent"], { idleMs, ephemeral, outputSchema, tools, settings = SETTINGS, resumeAt, compactIdle = false, requestLimitMs, backgroundMoveMs, codeFile = async () => "/versions/1", initError }: SetupOptions = {}) {
   const events: ThreadEvent[] = []
   const queries: FakeQuery[] = []
   const run = ({ prompt, options }: { prompt?: AsyncIterable<SDKUserMessage>; options?: Options }) => {
     const running = new FakeQuery(options ?? {}, prompt)
+    if (initError) running.initFailure = initError
     queries.push(running)
     return running as unknown as Query
   }
@@ -218,6 +222,34 @@ test("connects Claude Code to Comet's tools, with time for a handed-off task, be
   expect(running.options.allowedTools).not.toContain("mcp__comet__mcp_call")
   expect(running.options.allowedTools).not.toContain("mcp__comet__mcp_read_resource")
   expect(running.options.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: "Hand work to other agents." })
+})
+
+test("warns when connecting Comet's tools fails or reports server errors, and still unblocks the prompt", async () => {
+  const tools = { name: "comet", url: "http://127.0.0.1:4000/mcp", authorization: "Bearer t", timeoutMs: 3_900_000, autoApprovedTools: ["show"], instructions: "" }
+
+  const rejected = setup(undefined, undefined, { tools })
+  const rQuery = await started(rejected)
+  rQuery.mcpReply.reject(new Error("socket closed"))
+  expect(await inbox(rQuery, 1)).toHaveLength(1)
+  expect(rejected.items().find((i) => i.type === "notice")).toMatchObject({ type: "notice", warning: true, text: "Comet could not connect its tools to Claude Code: socket closed" })
+
+  const errored = setup(undefined, undefined, { tools })
+  const eQuery = await started(errored)
+  eQuery.mcpReply.resolve({ added: [], removed: [], errors: { comet: "connection refused" } })
+  expect(await inbox(eQuery, 1)).toHaveLength(1)
+  expect(errored.items().find((i) => i.type === "notice")).toMatchObject({ type: "notice", warning: true, text: "Comet could not connect its tools to Claude Code: connection refused" })
+
+  const closed = setup(undefined, undefined, { tools })
+  const cQuery = await started(closed)
+  closed.session.close()
+  cQuery.mcpReply.reject(new Error("after close"))
+  await Bun.sleep(10)
+  expect(closed.items().filter((i) => i.type === "notice")).toEqual([])
+
+  const initFailed = setup(undefined, undefined, { tools, initError: new Error("cli crashed") })
+  const fQuery = await started(initFailed)
+  expect(await inbox(fQuery, 1)).toHaveLength(1)
+  expect(initFailed.items().filter((i) => i.type === "notice")).toEqual([])
 })
 
 test("starts Claude Code with streamed replies, subagent text, file copies and every permission mode on offer", async () => {

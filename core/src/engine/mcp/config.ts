@@ -1,3 +1,4 @@
+import type { McpServerApproval } from "@comet/protocol"
 import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -13,7 +14,10 @@ export type HttpServerConfig = { readonly url: string; readonly headers?: Readon
 export type McpServerEntry = StdioServerConfig | HttpServerConfig
 export type ProjectMcpOverride = { readonly mcpServers?: Readonly<Record<string, McpServerEntry>>; readonly disabled?: readonly string[]; readonly enabled?: readonly string[]; readonly approved?: Readonly<Record<string, string>> }
 export type McpConfigFile = { readonly mcpServers?: Readonly<Record<string, McpServerEntry>>; readonly projects?: Readonly<Record<string, ProjectMcpOverride>> }
-export type ResolvedMcpServer = { readonly name: string; readonly entry: McpServerEntry; readonly enabled: boolean; readonly scope: "user" | "project"; readonly ownProject: boolean; readonly target: string }
+export type ResolvedMcpServer = {
+  readonly name: string; readonly entry: McpServerEntry; readonly enabled: boolean; readonly scope: "user" | "project"; readonly ownProject: boolean
+  readonly target: string; readonly fingerprint: string; readonly needsApproval: boolean; readonly approval?: McpServerApproval
+}
 export type ImportSources = { readonly claudeJson?: string; readonly codexToml?: string; readonly geminiConfigs?: readonly string[] }
 export class McpConfigError extends Error {
   constructor(message: string) { super(message); this.name = "McpConfigError" }
@@ -23,8 +27,20 @@ export const isHttpServer = (entry: McpServerEntry): entry is HttpServerConfig =
 export const targetOf = (entry: McpServerEntry) => (isHttpServer(entry) ? entry.url : [entry.command, ...(entry.args ?? [])].join(" "))
 export const mcpConfigPath = () => join(cometHome(), "mcp.json")
 const sortedEntries = (r?: Readonly<Record<string, string>>) => (r ? Object.entries(r).sort(([a], [b]) => a.localeCompare(b)) : [])
-export const mcpEntryFingerprint = (entry: McpServerEntry) =>
-  Bun.CryptoHasher.hash("sha256", JSON.stringify(isHttpServer(entry) ? { type: "http", url: entry.url, headers: sortedEntries(entry.headers) } : { type: "stdio", command: entry.command, args: entry.args ?? [], env: sortedEntries(entry.env), cwd: entry.cwd ?? "" }), "hex")
+export function mcpServerApproval(entry: McpServerEntry, fingerprint?: string): McpServerApproval {
+  const fp = fingerprint ?? mcpEntryFingerprint(entry)
+  return isHttpServer(entry)
+    ? { fingerprint: fp, kind: "url", url: entry.url, ...(entry.headers ? { headers: entry.headers } : {}) }
+    : { fingerprint: fp, kind: "command", command: entry.command, ...(entry.args?.length ? { args: entry.args } : {}), ...(entry.cwd ? { cwd: entry.cwd } : {}), ...(entry.env ? { env: entry.env } : {}) }
+}
+export const mcpEntryFingerprint = (entry: McpServerEntry): string => {
+  const a = mcpServerApproval(entry, "")
+  return Bun.CryptoHasher.hash(
+    "sha256",
+    JSON.stringify(a.kind === "url" ? { type: "http", url: a.url, headers: sortedEntries(a.headers) } : { type: "stdio", command: a.command, args: a.args ?? [], env: sortedEntries(a.env), cwd: a.cwd ?? "" }),
+    "hex",
+  )
+}
 
 let cachedConfig: { readonly path: string; readonly stamp: string; readonly value: McpConfigFile } | undefined
 const cachedProjectServers = new QuickLRU<string, { readonly stamp: string; readonly value: Readonly<Record<string, McpServerEntry>> }>({ maxSize: 32 })
@@ -75,8 +91,9 @@ export function loadMcpServers(dir: string): ResolvedMcpServer[] {
     for (const [name, entry] of Object.entries(map ?? {})) {
       if (name === SERVER_NAME) continue
       // Changing a repo server's command or args revokes approval, so it never spawns the new command.
-      const enabled = source === "project-file" ? approved[name] === mcpEntryFingerprint(entry) && !disabled.has(name) : source === "global" ? !disabled.has(name) && (entry.enabled !== false || enabledSet.has(name)) : entry.enabled !== false && !disabled.has(name)
-      merged.set(name, { name, entry, enabled, scope, ownProject, target: targetOf(entry) })
+      const fingerprint = mcpEntryFingerprint(entry), needsApproval = source === "project-file" && approved[name] !== fingerprint
+      const enabled = source === "project-file" ? !needsApproval && !disabled.has(name) : source === "global" ? !disabled.has(name) && (entry.enabled !== false || enabledSet.has(name)) : entry.enabled !== false && !disabled.has(name)
+      merged.set(name, { name, entry, enabled, scope, ownProject, target: targetOf(entry), fingerprint, needsApproval, ...(needsApproval ? { approval: mcpServerApproval(entry, fingerprint) } : {}) })
     }
   }
   return [...merged.values()].sort((a, b) => Number(b.ownProject) - Number(a.ownProject) || a.name.localeCompare(b.name))
@@ -89,7 +106,7 @@ const requireObject = (container: Record<string, unknown>, key: string, label: s
   return value ? { ...value } : {}
 }
 
-export function toggleMcpServer(dir: string, name: string, enabled: boolean): void {
+export function toggleMcpServer(dir: string, name: string, enabled: boolean, fingerprint?: string): void {
   updateConfig((root) => {
     if (!loadMcpServers(dir).some((s) => s.name === name)) throw new Error(`Comet has no MCP server named "${name}".`)
     const config = loadMcpConfig(), local = loadProjectFileServers(dir)
@@ -104,8 +121,11 @@ export function toggleMcpServer(dir: string, name: string, enabled: boolean): vo
       rawServers[name] = { ...(isRecord(rawServers[name]) ? rawServers[name] : {}), enabled }
       nextProject.mcpServers = rawServers
     } else if (Object.hasOwn(local, name)) {
-      if (enabled) nextApproved[name] = mcpEntryFingerprint(local[name]!)
-      else delete nextApproved[name]
+      if (enabled) {
+        const current = mcpEntryFingerprint(local[name]!)
+        if (nextApproved[name] !== current && fingerprint !== current) throw new McpConfigError(`The config for "${name}" changed before you approved it. Review it again.`)
+        nextApproved[name] = current
+      } else delete nextApproved[name]
     } else {
       const globalEntry = config.mcpServers?.[name]
       if (!globalEntry) throw missingServer(name)

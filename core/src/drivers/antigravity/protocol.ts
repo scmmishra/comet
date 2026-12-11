@@ -34,19 +34,19 @@ export interface SessionNotification { readonly sessionId: string; readonly upda
 export type ElicitationValue = string | number | boolean | readonly string[]
 export interface ElicitationRequest { readonly sessionId?: string; readonly toolCallId?: string | null; readonly mode: string; readonly message: string; readonly requestedSchema?: { readonly properties?: Readonly<Record<string, unknown>> | null; readonly required?: readonly string[] | null } | null }
 export type ElicitationResponse = { readonly action: "accept"; readonly content: Readonly<Record<string, ElicitationValue>> } | { readonly action: "decline" | "cancel" }
-export interface ConnectOptions { readonly clientInfo: Implementation; readonly authMethod?: string }
+export interface ConnectOptions { readonly clientInfo: Implementation; readonly authMethod?: string; readonly interactiveAuth?: boolean }
 export interface SessionParams { readonly cwd: string; readonly mcpServers: readonly McpServer[]; readonly _meta?: Readonly<Record<string, unknown>> }
 export interface AcpClient {
   readonly update: (notification: SessionNotification) => void; readonly permission: (request: RequestPermissionRequest) => Promise<RequestPermissionResponse>
   readonly elicit?: (request: ElicitationRequest) => Promise<ElicitationResponse>; readonly closed: (error: Error) => void; readonly stray?: (line: string) => void
 }
 export class StartTimeout extends Error {
-  constructor(method: string) { super(`The agent did not answer ${method} in ${START_TIMEOUT_MS / 1000} seconds, so Comet stopped it.`) }
+  constructor(method: string, timeoutMs = START_TIMEOUT_MS) { super(`The agent did not answer ${method} in ${timeoutMs / 1000} seconds, so Comet stopped it.`) }
 }
 
 // An agent that never answers would leave its turn starting for good. Closing happens after StartTimeout wins the race.
-const answerInTime = <T>(rpc: JsonRpc, method: string, params: unknown): Promise<T> =>
-  withTimeout(rpc.request<T>(method, params), START_TIMEOUT_MS, () => new StartTimeout(method)).catch((err) => { if (err instanceof StartTimeout) rpc.close(); throw err })
+const answerInTime = <T>(rpc: JsonRpc, method: string, params: unknown, timeoutMs = START_TIMEOUT_MS): Promise<T> =>
+  withTimeout(rpc.request<T>(method, params), timeoutMs, () => new StartTimeout(method, timeoutMs)).catch((err) => { if (err instanceof StartTimeout) rpc.close(); throw err })
 
 export class AcpConnection {
   private constructor(private readonly rpc: JsonRpc, readonly agent: InitializeResult) {}
@@ -68,7 +68,11 @@ export class AcpConnection {
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, session: { compaction: {} }, ...(client.elicit ? { elicitation: { form: {} } } : {}) },
         clientInfo: options.clientInfo,
       })
-      if (options.authMethod) await rpc.request("authenticate", { methodId: options.authMethod })
+      if (options.authMethod) {
+        await (options.interactiveAuth
+          ? rpc.request("authenticate", { methodId: options.authMethod })
+          : answerInTime(rpc, "authenticate", { methodId: options.authMethod }))
+      }
       return new AcpConnection(rpc, agent ?? {})
     } catch (error) { rpc.close(); throw error }
   }
@@ -78,7 +82,8 @@ export class AcpConnection {
   loadSession = (sessionId: string, params: SessionParams): Promise<SessionSetup> => answerInTime(this.rpc, "session/load", { sessionId, ...params })
   prompt = async (sessionId: string, prompt: readonly ContentBlock[]): Promise<StopReason> => (await this.rpc.request<{ stopReason: StopReason }>("session/prompt", { sessionId, prompt })).stopReason
   cancel = (sessionId: string) => this.rpc.notify("session/cancel", { sessionId })
-  setMode = async (sessionId: string, modeId: string) => { await this.rpc.request("session/set_mode", { sessionId, modeId }) }
-  setConfigOption = async (sessionId: string, configId: string, value: string): Promise<readonly ConfigOption[] | undefined> => (await this.rpc.request<{ configOptions?: ConfigOption[] } | null>("session/set_config_option", { sessionId, configId, value }))?.configOptions
+  setMode = async (sessionId: string, modeId: string) => { await answerInTime(this.rpc, "session/set_mode", { sessionId, modeId }) }
+  setConfigOption = async (sessionId: string, configId: string, value: string): Promise<readonly ConfigOption[] | undefined> =>
+    (await answerInTime<{ configOptions?: ConfigOption[] } | null>(this.rpc, "session/set_config_option", { sessionId, configId, value }))?.configOptions
   close = () => this.rpc.close()
 }

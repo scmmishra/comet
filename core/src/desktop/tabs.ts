@@ -11,7 +11,7 @@ import type { Turns } from "./turns"
 const CLOSED_TABS = 10
 const sameRunSettings = (a: RunSettings, b: RunSettings) => a.model === b.model && a.effort === b.effort && !!a.fast === !!b.fast && a.permissionMode === b.permissionMode
 
-export interface TabHooks { readonly tabClosed: (tabId: string) => void; readonly worktreeGoing: (root: string) => void; readonly stale?: (project: string, part: ProjectPart) => void }
+export interface TabHooks { readonly tabClosed: (tabId: string) => void; readonly projectClosed?: (project: string) => void; readonly worktreeGoing: (root: string) => void; readonly stale?: (project: string, part: ProjectPart) => void }
 interface ClientHydration { readonly hydrated: Set<string>; readonly pending: Set<string>; readonly inFlight: Map<string, Promise<void>> }
 
 export class Tabs {
@@ -28,7 +28,7 @@ export class Tabs {
     "worktree.check": async ({ tabId }, reply) => reply({ type: "worktree.losses", tabId, ...(await worktreeLosses((await this.requireRemovable(tabId)).project)) }),
     "worktree.remove": async ({ tabId }, reply) => {
       const { project, root } = await this.requireRemovable(tabId)
-      this.sessions.close(tabId); this.retainTerminals(tabId); this.hooks.worktreeGoing(root)
+      this.sessions.close(tabId); this.sessions.closeParkedFor(project); this.retainTerminals(tabId); this.hooks.worktreeGoing(root); this.hooks.projectClosed?.(project)
       await removeWorktree(project); reply({ type: "worktree.removed", tabId })
     },
   }

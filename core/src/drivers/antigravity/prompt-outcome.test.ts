@@ -365,3 +365,34 @@ test("reports unreadable compaction log when missing, invalid, or without a stat
   writeFileSync(sessionLog("corrupt-cp"), "garbage")
   expect(watchCompaction("corrupt-cp")()).toEqual({ compacted: false, readable: false })
 })
+
+test("waits briefly with a bounded busy timeout when locked, and recovers on commit", () => {
+  const id = "bounded-lock"
+  const log = new Database(sessionLog((sessionWith(), id)))
+  log.exec("CREATE TABLE `steps` (`idx` integer, `step_type` integer NOT NULL DEFAULT 0, `status` integer, `step_payload` blob, PRIMARY KEY (`idx`))")
+  log.query("INSERT INTO steps (step_type, status, step_payload) VALUES (?, ?, ?)").run(USER_STEP, DONE, null)
+
+  const check = watchPrompt(id)
+  const replied = watchReply(id)
+  const compact = watchCompaction(id)
+
+  log.exec("BEGIN EXCLUSIVE")
+  const t0 = performance.now()
+  expect(check()).toBeUndefined()
+  const singleElapsed = performance.now() - t0
+  expect(singleElapsed).toBeGreaterThanOrEqual(10)
+  expect(singleElapsed).toBeLessThan(80)
+  expect(replied()).toBe(false)
+  expect(compact()).toEqual({ compacted: false, readable: false })
+  expect(performance.now() - t0).toBeLessThan(200)
+  log.exec("COMMIT")
+
+  log.query("INSERT INTO steps (step_type, status, step_payload) VALUES (?, ?, ?)").run(CHECKPOINT_STEP, DONE, null)
+  log.query("INSERT INTO steps (step_type, status, step_payload) VALUES (?, ?, ?)").run(REPLY_STEP, DONE, null)
+  expect(compact()).toEqual({ compacted: true, stepIndex: 2 })
+  expect(replied()).toBe(true)
+
+  log.query("INSERT INTO steps (step_type, status, step_payload) VALUES (?, ?, ?)").run(ERROR_STEP, DONE, errorPayload(SIGNATURE_LINE))
+  expect(check()?.message).toBe(SIGNATURE_REJECTED)
+  log.close()
+})

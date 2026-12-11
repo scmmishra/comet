@@ -38,12 +38,20 @@ function mutateConfig(mutate: (saved: MutableConfig) => void) {
   writeJsonFile(configFile(), saved); cached = undefined
 }
 
+export function requirePluginName(name: string) {
+  if (typeof name !== "string" || !PLUGIN_NAME.test(name)) {
+    throw new Error(`${String(name)} is not a plugin name. A name is lowercase letters, digits, - and _.`)
+  }
+}
+
 export const pluginsOn = (project: string): string[] => { const s = readConfig(); return [...new Set([...s.everywhere, ...Object.entries(s.projects).flatMap(([f, l]) => (expandHome(f) === project ? l : []))])] }
 export function setPluginOn(plugin: string, on: boolean, project?: string) {
+  requirePluginName(plugin)
   const change = (list: string[]) => (on ? [...new Set([...list, plugin])] : list.filter((n) => n !== plugin))
   mutateConfig((s) => { if (project === undefined) s.everywhere = change(s.everywhere); else { const k = Object.keys(s.projects).find((f) => expandHome(f) === project) ?? abbreviateHome(project); s.projects[k] = change(s.projects[k] ?? []) } })
 }
 export function forgetPlugin(plugin: string) {
+  requirePluginName(plugin)
   if (existsSync(configFile())) mutateConfig((s) => { s.everywhere = s.everywhere.filter((n) => n !== plugin); for (const [f, l] of Object.entries(s.projects)) s.projects[f] = l.filter((n) => n !== plugin) })
 }
 export const whereOn = (plugin: string) => { const s = readConfig(); return { everywhere: s.everywhere.includes(plugin), projects: Object.entries(s.projects).flatMap(([f, l]) => (l.includes(plugin) ? [expandHome(f)] : [])) } }

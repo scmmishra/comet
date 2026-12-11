@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import type { Process } from "../../platform/process"
 import { memoryTransport, until } from "../../test-support"
-import { connectHttpMcp, connectStdioMcp, McpAuthError } from "./client"
+import { connectHttpMcp, connectStdioMcp, isSessionExpiredError, McpAuthError } from "./client"
 
 function fakeStdioProcess(onMessage: (message: { id?: number | string; method?: string; params?: Record<string, unknown> }, say: (msg: object) => void, close: () => void) => void) {
   const exited = Promise.withResolvers<number>()
@@ -209,5 +209,44 @@ test("HTTP MCP client skips OAuth when the config sets an Authorization header",
     client.close()
   } finally {
     fake.server.stop(true)
+  }
+})
+
+test("HTTP MCP client closes and surfaces session expiry (404) and auth failure (401) during tool calls", async () => {
+  let expire = false
+  let unauthorized = false
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      if (unauthorized) return new Response("Unauthorized", { status: 401 })
+      if (request.method === "DELETE") return new Response(null, { status: 200 })
+      const msg = (await request.json()) as { id?: number; method: string }
+      if (msg.method === "notifications/initialized") return new Response(null, { status: 202 })
+      if (expire && msg.method === "tools/call") return new Response("Session not found", { status: 404 })
+      const result = msg.method === "initialize" ? { capabilities: { tools: {} } } : msg.method === "tools/list" ? { tools: [{ name: "ping", description: "Ping", inputSchema: {} }] } : { content: [{ type: "text", text: "ok" }] }
+      return Response.json({ jsonrpc: "2.0", id: msg.id, result }, { headers: { "mcp-session-id": "sess-1" } })
+    },
+  })
+
+  try {
+    const url = `http://127.0.0.1:${server.port}/mcp`
+    const closedErrors: Error[] = []
+    const client = await connectHttpMcp({ url }, { onClosed: (err) => closedErrors.push(err) })
+    expire = true
+    const err404 = await client.callTool("ping", {}, new AbortController().signal).catch((e) => e)
+    expect(isSessionExpiredError(err404)).toBe(true)
+    expect(closedErrors).toHaveLength(1)
+    expect(isSessionExpiredError(closedErrors[0])).toBe(true)
+
+    expire = false
+    const closedAuth: Error[] = []
+    const authed = await connectHttpMcp({ url }, { onClosed: (err) => closedAuth.push(err) })
+    unauthorized = true
+    await expect(authed.readResource("memo://a", new AbortController().signal)).rejects.toBeInstanceOf(McpAuthError)
+    expect(closedAuth).toHaveLength(1)
+    expect(closedAuth[0]).toBeInstanceOf(McpAuthError)
+  } finally {
+    server.stop(true)
   }
 })

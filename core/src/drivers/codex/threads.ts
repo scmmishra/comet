@@ -32,13 +32,21 @@ export const codexThreads = (server: AppServer, presenter: CometToolPresenter = 
   async fork(_dir, threadId, { title, messageId: message }) {
     const lastTurnId = message ? (await turnOf(server, threadId, message)).id : undefined
     const { thread } = await server.reopen<{ thread: { id: string } }>("thread/fork", { threadId, ...(lastTurnId ? { lastTurnId } : {}), excludeTurns: true })
-    await server.request("thread/name/set", { threadId: thread.id, name: title }); await server.unsubscribe(thread.id)
+    try { await server.request("thread/name/set", { threadId: thread.id, name: title }) } finally { await server.unsubscribe(thread.id) }
     return thread.id
   },
   delete: async (_dir, threadId) => void (await server.request("thread/delete", { threadId })),
   async rewind(dir, threadId, message) {
-    const rewound = await revert(server, threadId, message, () => server.reopen("thread/resume", { threadId, cwd: dir, excludeTurns: true }))
-    if (!rewound.empty) await server.unsubscribe(threadId)
-    return rewound
+    let loaded = false
+    try {
+      return await revert(server, threadId, message, async () => {
+        await server.reopen("thread/resume", { threadId, cwd: dir, excludeTurns: true }, {
+          onLate: (r) => { if (r.ok && !server.isOwned(threadId)) void server.unsubscribe(threadId) },
+        })
+        loaded = true
+      })
+    } finally {
+      if (loaded) await server.unsubscribe(threadId)
+    }
   },
 })

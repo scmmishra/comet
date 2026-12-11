@@ -1,7 +1,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 fn deserialize_patch<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(de: D) -> Result<Option<Option<T>>, D::Error> {
     Option::<T>::deserialize(de).map(Some)
@@ -326,6 +326,35 @@ pub struct AgentPatch {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum McpServerApproval {
+    Command {
+        fingerprint: String,
+        command: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        cwd: Option<String>,
+        #[serde(default)]
+        env: BTreeMap<String, String>,
+    },
+    Url {
+        fingerprint: String,
+        url: String,
+        #[serde(default)]
+        headers: BTreeMap<String, String>,
+    },
+}
+
+impl McpServerApproval {
+    pub fn fingerprint(&self) -> &str {
+        match self {
+            Self::Command { fingerprint, .. } | Self::Url { fingerprint, .. } => fingerprint,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServer {
     pub name: String,
@@ -336,6 +365,8 @@ pub struct McpServer {
     pub tools: u32,
     pub error: Option<String>,
     pub toggleable: bool,
+    #[serde(default)]
+    pub approval: Option<McpServerApproval>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1157,7 +1188,14 @@ pub enum ClientMessage {
     #[serde(rename = "mcp.get")]
     McpGet { project: String, agent: String },
     #[serde(rename = "mcp.toggle")]
-    McpToggle { project: String, agent: String, name: String, enabled: bool },
+    McpToggle {
+        project: String,
+        agent: String,
+        name: String,
+        enabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fingerprint: Option<String>,
+    },
     #[serde(rename = "tab.reopen")]
     TabReopen,
     #[serde(rename = "session.send", rename_all = "camelCase")]
@@ -1475,7 +1513,8 @@ mod tests {
             ClientMessage::AgentSignIn { agent: "antigravity".into() },
             ClientMessage::AgentCancel { agent: "antigravity".into() },
             ClientMessage::McpGet { project: "/Users/me/code/web".into(), agent: "codex".into() },
-            ClientMessage::McpToggle { project: "/Users/me/code/web".into(), agent: "codex".into(), name: "github".into(), enabled: false },
+            ClientMessage::McpToggle { project: "/Users/me/code/web".into(), agent: "codex".into(), name: "github".into(), enabled: false, fingerprint: None },
+            ClientMessage::McpToggle { project: "/Users/me/code/web".into(), agent: "codex".into(), name: "repoTool".into(), enabled: true, fingerprint: Some("abc123".into()) },
             ClientMessage::TabReopen,
             ClientMessage::TabsSave { tabs, active },
             ClientMessage::WidthsSave { widths: PaneWidths { sidebar: Some(280.5), session: Some(640.5) } },

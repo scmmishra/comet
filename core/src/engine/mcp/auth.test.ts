@@ -272,3 +272,101 @@ test("signOut revokes the refresh token, ignores a failed revocation, and delete
   await signOut(MCP, store, fake.fetch)
   expect(fake.seen).toHaveLength(1)
 })
+
+test("signIn validates protected resource origin/path and rejects remote plain-http URLs while allowing loopback http", async () => {
+  for (const [resource, allowed] of [
+    ["https://mcp.test/mcp", true],
+    ["https://mcp.test", true],
+    ["https://other.test/mcp", false],
+    ["https://mcp.test/mcp2", false],
+    ["https://mcp.test/mcp/sub", false],
+    ["https://mcp.test/mcp#frag", false],
+    ["not-a-url", false],
+    ["", false],
+  ] as const) {
+    const fake = fakeFetch({
+      [MCP]: unauthorized(),
+      "https://mcp.test/.well-known/oauth-protected-resource/mcp": () => Response.json({ resource, authorization_servers: ["https://auth.test"] }),
+      "https://auth.test/.well-known/oauth-authorization-server": () =>
+        Response.json({ authorization_endpoint: "https://auth.test/authorize", token_endpoint: "https://auth.test/token", registration_endpoint: "https://auth.test/register" }),
+      "https://auth.test/register": registerRoute(),
+      "https://auth.test/token": tokenRoute(),
+    })
+    const run = signIn(MCP, memoryCredentials(), { open: approve().open, signal: new AbortController().signal, fetch: fake.fetch })
+    if (allowed) await expect(run).resolves.toBeUndefined()
+    else await expect(run).rejects.toThrow()
+  }
+
+  const httpPrm = fakeFetch({
+    [MCP]: unauthorized(),
+    "https://mcp.test/.well-known/oauth-protected-resource/mcp": () => Response.json({ resource: MCP, authorization_servers: ["http://auth.test"] }),
+  })
+  await expect(signIn(MCP, memoryCredentials(), { open: () => {}, signal: new AbortController().signal, fetch: httpPrm.fetch })).rejects.toThrow()
+
+  const httpToken = fakeFetch({
+    [MCP]: unauthorized(),
+    "https://mcp.test/.well-known/oauth-protected-resource/mcp": () => Response.json({ resource: MCP, authorization_servers: ["https://auth.test"] }),
+    "https://auth.test/.well-known/oauth-authorization-server": () =>
+      Response.json({ authorization_endpoint: "https://auth.test/authorize", token_endpoint: "http://auth.test/token", registration_endpoint: "https://auth.test/register" }),
+  })
+  await expect(signIn(MCP, memoryCredentials(), { open: () => {}, signal: new AbortController().signal, fetch: httpToken.fetch })).rejects.toThrow()
+
+  await expect(signIn("http://remote.test/mcp", memoryCredentials(), { open: () => {}, signal: new AbortController().signal, fetch: fakeFetch({}).fetch })).rejects.toThrow(/https:\/\//)
+
+  const localUrl = "http://127.0.0.1:8787/mcp"
+  const localFake = fakeFetch({
+    [localUrl]: unauthorized(),
+    "http://127.0.0.1:8787/.well-known/oauth-protected-resource/mcp": () => Response.json({ resource: localUrl, authorization_servers: ["http://localhost:8788"] }),
+    "http://localhost:8788/.well-known/oauth-authorization-server": () =>
+      Response.json({ authorization_endpoint: "http://localhost:8788/authorize", token_endpoint: "http://localhost:8788/token", registration_endpoint: "http://localhost:8788/register" }),
+    "http://localhost:8788/register": registerRoute(),
+    "http://localhost:8788/token": tokenRoute(),
+  })
+  await expect(signIn(localUrl, memoryCredentials(), { open: approve().open, signal: new AbortController().signal, fetch: localFake.fetch })).resolves.toBeUndefined()
+})
+
+test("storedAuth preserves credentials rotated by another instance and recovers after a hung token endpoint times out", async () => {
+  const store = memoryCredentials()
+  await store.set(MCP, saved)
+  const racedFetch = (async () => {
+    await store.set(MCP, { ...saved, accessToken: "rotated-access", refreshToken: "rotated-refresh" })
+    return Response.json({ error: "invalid_grant" }, { status: 400 })
+  }) as unknown as typeof fetch
+  expect(await storedAuth(MCP, store, racedFetch).refresh()).toBe("rotated-access")
+  expect((await store.get(MCP))?.refreshToken).toBe("rotated-refresh")
+
+  await store.set(MCP, saved)
+  let calls = 0
+  const hungSignals: (AbortSignal | null | undefined)[] = []
+  const hungThenOk = (async (_url: string | URL | Request, init?: RequestInit) => {
+    hungSignals.push(init?.signal)
+    if (calls++ === 0) {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal!.reason ?? new Error("aborted")), { once: true })
+      })
+    }
+    return Response.json({ access_token: "access-after-timeout", expires_in: 3600, token_type: "Bearer" })
+  }) as unknown as typeof fetch
+
+  const auth = storedAuth(MCP, store, hungThenOk, 20)
+  await expect(auth.refresh()).rejects.toThrow("Refreshing the MCP sign-in timed out.")
+  expect(hungSignals[0]?.aborted).toBe(true)
+  expect(await store.get(MCP)).toEqual(saved)
+  expect(await auth.refresh()).toBe("access-after-timeout")
+})
+
+test("storedAuth clears legacy non-loopback http:// token endpoints cleanly while keeping loopback http://", async () => {
+  const store = memoryCredentials()
+  const fake = fakeFetch({ "http://127.0.0.1:8788/token": tokenRoute({ access_token: "local-fresh", expires_in: 3600 }) })
+  await store.set(MCP, { ...saved, tokenEndpoint: "http://auth.test/token", expiresAt: Date.now() - 1000 })
+
+  const auth = storedAuth(MCP, store, fake.fetch)
+  expect(await auth.token()).toBeUndefined()
+  expect(fake.seen).toHaveLength(0)
+  expect(await store.get(MCP)).toBeUndefined()
+
+  const localMcp = "http://127.0.0.1:8787/mcp"
+  await store.set(localMcp, { ...saved, tokenEndpoint: "http://127.0.0.1:8788/token", resource: localMcp, expiresAt: Date.now() - 1000 })
+  expect(await storedAuth(localMcp, store, fake.fetch).token()).toBe("local-fresh")
+  expect(fake.seen).toHaveLength(1)
+})

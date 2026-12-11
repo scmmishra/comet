@@ -391,6 +391,22 @@ export interface ProjectSettings {
   readonly icon?: string
 }
 
+export type McpServerApproval =
+  | {
+      readonly fingerprint: string
+      readonly kind: "command"
+      readonly command: string
+      readonly args?: readonly string[]
+      readonly cwd?: string
+      readonly env?: Readonly<Record<string, string>>
+    }
+  | {
+      readonly fingerprint: string
+      readonly kind: "url"
+      readonly url: string
+      readonly headers?: Readonly<Record<string, string>>
+    }
+
 /** `not-started`: the agent starts the server only inside a thread, so Comet cannot see it connect. */
 export interface McpServer {
   readonly name: string
@@ -401,6 +417,7 @@ export interface McpServer {
   readonly tools: number
   readonly error?: string
   readonly toggleable: boolean
+  readonly approval?: McpServerApproval
 }
 
 export interface Skill {
@@ -669,7 +686,7 @@ export type ClientMessage =
   | { readonly type: "settings.update"; readonly change: SettingsChange }
   | { readonly type: "project.get"; readonly project: string; readonly part: ProjectPart }
   | { readonly type: "mcp.get"; readonly project: string; readonly agent: AgentId }
-  | { readonly type: "mcp.toggle"; readonly project: string; readonly agent: AgentId; readonly name: string; readonly enabled: boolean }
+  | { readonly type: "mcp.toggle"; readonly project: string; readonly agent: AgentId; readonly name: string; readonly enabled: boolean; readonly fingerprint?: string }
   | { readonly type: "agents.get" }
   | { readonly type: "usage.get" }
   | { readonly type: "agent.update"; readonly agent: AgentId }

@@ -17,7 +17,7 @@ export function claudeAgent(host: DriverHost, options: { readonly probe?: typeof
     threads: claudeThreads(host.presenter), commands: readSkills, refreshUsage: () => usage.refresh(), close() {},
     async inspect() {
       if (!(await claudeCodePath().catch(() => undefined))) return host.publish({ state: "missing", problem: NO_CLAUDE_CODE })
-      void claudeCodeVersion().then((version) => host.publish({ version }))
+      void claudeCodeVersion().then((version) => host.publish({ version }), () => undefined)
       const answered = await (options.probe ?? probe)(homedir(), async (running) => {
         const { models, account } = await running.initializationResult(), found = claudeAccount(account)
         if (!found) usage.clear()

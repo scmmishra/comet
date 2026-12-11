@@ -23,6 +23,7 @@ export type ClientOptions = { readonly signal?: AbortSignal; readonly connectTim
 export class McpAuthError extends Error {
   constructor(message: string) { super(message); this.name = "McpAuthError" }
 }
+export const isSessionExpiredError = (error: unknown): boolean => error instanceof StreamableHTTPError && error.code === 404
 
 export const connectUpstream = (entry: McpServerEntry, cwd: string, options: ClientOptions = {}) =>
   isHttpServer(entry) ? connectHttpMcp(entry, options) : connectStdioMcp(entry, cwd, options)
@@ -91,10 +92,22 @@ async function connectTransport(transport: Transport, options: ClientOptions, pa
       })
     const [tools, resources] = parallel ? await Promise.all([listTools(), listResources()]) : [await listTools(), await listResources()]
     ready = true
+    const runCall = async <T>(work: () => Promise<T>): Promise<T> => {
+      try {
+        return await work()
+      } catch (error) {
+        if (ready && !closed && (isSessionExpiredError(error) || error instanceof McpAuthError || (error instanceof McpError && error.code === ErrorCode.ConnectionClosed))) {
+          closed = true
+          void client.close().catch(() => undefined)
+          options.onClosed?.(error instanceof Error ? error : new Error(errorMessage(error)))
+        }
+        throw error
+      }
+    }
     return {
       tools, resources,
-      callTool: async (name, args, signal) => formatToolResult(await req("tools/call", { name, arguments: args }, signal, callTimeout)),
-      readResource: async (uri, signal) => formatResourceContents(await req("resources/read", { uri }, signal, callTimeout)),
+      callTool: async (name, args, signal) => formatToolResult(await runCall(() => req("tools/call", { name, arguments: args }, signal, callTimeout))),
+      readResource: async (uri, signal) => formatResourceContents(await runCall(() => req("resources/read", { uri }, signal, callTimeout))),
       close: () => { if (!closed) { closed = true; hooks.terminate?.(); void client.close().catch(() => undefined) } },
     }
   } catch (error) {

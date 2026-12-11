@@ -1,5 +1,5 @@
 import { closeSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
-import { mkdir, rename, rm } from "node:fs/promises"
+import { mkdir, open, rename, rm, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 
@@ -84,6 +84,56 @@ export function readNewJsonlLines(path: string, cursor: JsonlCursor): string[] {
   if (end < 0) return []
   cursor.offset += end + 1
   return buf.subarray(0, end).toString("utf8").split("\n")
+}
+
+export interface AsyncJsonlOptions {
+  readonly onLine?: (line: string) => void
+  readonly onReset?: () => void
+}
+
+const JSONL_CHUNK_BYTES = 64 * 1024
+
+export async function readNewJsonlLinesAsync(path: string, cursor: JsonlCursor, options?: AsyncJsonlOptions): Promise<string[]> {
+  const info = await stat(path).catch(() => undefined)
+  if (!info?.isFile()) return []
+  if ((cursor.ino !== undefined && cursor.ino !== info.ino) || info.size < cursor.offset) {
+    cursor.offset = 0
+    options?.onReset?.()
+  }
+  cursor.ino = info.ino
+  if (info.size <= cursor.offset) return []
+  const onLine = options?.onLine
+  const lines: string[] = []
+  let handle: Awaited<ReturnType<typeof open>> | undefined
+  try {
+    handle = await open(path, "r")
+    const buf = Buffer.allocUnsafe(JSONL_CHUNK_BYTES)
+    let parts: Buffer<ArrayBufferLike>[] = [], pos = cursor.offset
+    while (true) {
+      const { bytesRead } = await handle.read(buf, 0, buf.length, pos)
+      if (!bytesRead) break
+      pos += bytesRead
+      const slice = buf.subarray(0, bytesRead)
+      const lastNl = slice.lastIndexOf(0x0a)
+      if (lastNl === -1) {
+        parts.push(Buffer.from(slice))
+        continue
+      }
+      const complete = parts.length ? Buffer.concat([...parts, slice.subarray(0, lastNl + 1)]) : slice.subarray(0, lastNl + 1)
+      cursor.offset += complete.length
+      const tail = slice.subarray(lastNl + 1)
+      parts = tail.length ? [Buffer.from(tail)] : []
+      for (const line of complete.subarray(0, complete.length - 1).toString("utf8").split("\n")) {
+        if (onLine) onLine(line)
+        else lines.push(line)
+      }
+    }
+  } catch {
+    return onLine ? [] : lines
+  } finally {
+    if (handle) await handle.close().catch(() => undefined)
+  }
+  return lines
 }
 
 export function fileStamp(path: string): string {

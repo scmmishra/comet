@@ -3,7 +3,7 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { tempFolder, useTempHome } from "../../test-support"
 import type { ToolCall } from "./protocol"
-import { childCallTitle, childrenAtWork, extractChildLaunch, readChildren, readChildTranscript, startsChildren, type ChildTranscriptState } from "./children"
+import { childCallTitle, childrenAtWork, extractChildLaunch, readChildren, readChildrenAsync, readChildTranscript, readChildTranscriptAsync, startsChildren, type ChildTranscriptState } from "./children"
 import { brainFolder } from "./home"
 
 useTempHome()
@@ -231,4 +231,43 @@ test("incrementally parses child transcript JSONL without reading incomplete lin
   expect(state.offset).toBe(prevOffset)
   expect(readChildTranscript("../escape", { offset: 0, seq: 0 }).items).toEqual([])
   expect(readChildTranscript("missing-child", { offset: 0, seq: 0 }).items).toEqual([])
+})
+
+test("tracks subagents even when subagents/ has more than 64 records or messages/ has more than 256 files", () => {
+  const manyRoot = "0b1f8d3e-dddd-4a5b-8c7d-000000000001"
+  for (let i = 0; i < 69; i++) child("SUBAGENT_STATE_KILLED", manyRoot)
+  for (let i = 0; i < 260; i++) write(manyRoot, `messages/msg-${i}.json`, { id: `m-${i}`, sender: "system", priority: "MESSAGE_PRIORITY_LOW", content: "chatter" })
+  const activeId = child("SUBAGENT_STATE_ALIVE", manyRoot)
+
+  const snapshots = readChildren(manyRoot)
+  expect(snapshots).toHaveLength(70)
+  expect(childrenAtWork(manyRoot)).toBe(true)
+
+  write(manyRoot, `messages/idle-${activeId}.json`, { id: `idle-${activeId}`, sender: "system", content: `Subagent ${activeId} has gone idle.`, sourceMetadata: { conversationId: activeId } })
+  expect(readChildren(manyRoot)).toHaveLength(70)
+  expect(childrenAtWork(manyRoot)).toBe(false)
+})
+
+test("readChildrenAsync and readChildTranscriptAsync match synchronous output across subagents, swarm workers, and transcripts", async () => {
+  const root = "0b1f8d3e-eeee-4a5b-8c7d-000000000001"
+  const doneChild = child(undefined, root)
+  write(root, "messages/done.json", { id: "d1", sender: doneChild, timestamp: "2026-12-01T10:05:00Z", content: "Async summary\nMore" })
+  const stoppedChild = child("SUBAGENT_STATE_KILLED", root)
+  const worker = nextChild()
+  write(root, "swarm/members.json", {
+    members: {
+      coordinator: { conversation_id: root, role: "coordinator" },
+      "worker-1": { conversation_id: worker, role: "worker", phase: "RUNNING" },
+    },
+  })
+  expect(await readChildrenAsync(root)).toEqual(readChildren(root))
+
+  const line = JSON.stringify({ model: "gemini-4-neon", tool_calls: [{ name: "read_file", args: { Path: '"/repo/b.ts"' } }], content: "Checked." })
+  write(doneChild, "logs/transcript.jsonl", `${line}\n{"partial":`)
+  const syncState: ChildTranscriptState = { offset: 0, seq: 0 }
+  const asyncState: ChildTranscriptState = { offset: 0, seq: 0 }
+  expect(await readChildTranscriptAsync(doneChild, asyncState)).toEqual(readChildTranscript(doneChild, syncState))
+  expect(asyncState).toEqual(syncState)
+  expect(await readChildTranscriptAsync(doneChild, asyncState)).toEqual({ items: [] })
+  expect(await readChildTranscriptAsync("../escape", { offset: 0, seq: 0 })).toEqual({ items: [] })
 })

@@ -85,4 +85,13 @@ test("names no project for a broken file", () => {
   expect(pluginProjects()).toEqual([])
 })
 
+test("rejects invalid plugin names before writing plugins.json", () => {
+  turnOn({ everywhere: ["newrelic"] })
+  for (const bad of ["../bad", "BadName", "my.plugin"]) {
+    expect(() => setPluginOn(bad, true)).toThrow("is not a plugin name")
+    expect(() => forgetPlugin(bad)).toThrow("is not a plugin name")
+  }
+  expect(readConfig()).toEqual({ everywhere: ["newrelic"] })
+})
+
 const readConfig = () => JSON.parse(readFileSync(join(process.env.COMET_HOME!, "plugins.json"), "utf8"))
