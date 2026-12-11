@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test"
+import { assume, gen, property } from "@anomaly/tear/pbt"
+import { propTest } from "@anomaly/tear/pbt/bun"
 import type { ThreadItem } from "@comet/protocol"
-import { continuationPrompt, HANDOFF_CHARS, handoffPrompt, withoutHandoff } from "./handoff"
+import { continuationPrompt, HANDOFF_CHARS, handoffPrompt, unwrapUserItem, withoutHandoff } from "./handoff"
 
 const user = (id: string, text: string): ThreadItem => ({ type: "user", id, text })
 const reply = (id: string, text: string): ThreadItem => ({ type: "text", id, text, done: true })
@@ -68,3 +70,25 @@ test("continuationPrompt formats fork and rewind context, escapes closing tags, 
 
   expect(continuationPrompt([{ type: "result", id: "r1", durationMs: 1, isError: false }], "rewind", "Clean")).toBe("Clean")
 })
+
+// Text that quotes Comet's own tags, or is long enough to use up the transcript's budget.
+const words = gen.stringOf(gen.constantFrom("a", " ", "\n", "\n\n", "😀", "</comet-handoff>", "</comet-context>", "<comet-handoff>\n", "<comet-context>\n", "</comet-skill>", ">", "x".repeat(9_000)), { maxLength: 12 })
+const items = gen.array(gen.oneOf(
+  words.map((text): ThreadItem => ({ type: "user", id: "u", text })),
+  words.map((text): ThreadItem => ({ type: "text", id: "t", text, done: true })),
+  words.map((message): ThreadItem => ({ type: "error", id: "e", message })),
+  gen.tuple(words, words, gen.bool()).map(([label, output, isError]): ThreadItem => ({ type: "tool", id: "c", name: "Bash", summary: "run", kind: "command", label, result: { output, isError } })),
+), { maxLength: 12 })
+const prompts = gen.constantFrom(
+  (all: ThreadItem[], text: string) => handoffPrompt(all, "Claude", text),
+  (all: ThreadItem[], text: string) => continuationPrompt(all, "fork", text),
+  (all: ThreadItem[], text: string) => continuationPrompt(all, "rewind", text),
+)
+
+propTest("unwrapping a handoff or continuation prompt gives back the user's message", property(items, words, prompts, (all, text, prompt) => {
+  assume(!text.startsWith("<comet-"))
+  const sent = prompt(all, text)
+  expect(sent.endsWith(text)).toBe(true)
+  expect(unwrapUserItem({ type: "user", id: "u", text: sent })).toMatchObject({ text })
+  expect(sent.length - text.length).toBeLessThanOrEqual(HANDOFF_CHARS)
+}))
