@@ -42,3 +42,9 @@ test("cuts the end of a text on a whole code point", () => {
 test("reads the first line of a text, trimmed", () => {
   expect(firstLine("\n  Fix the build  \nIt fails on main.")).toBe("Fix the build")
 })
+
+test("pairs a run of flags from its start when the cut lands inside it", () => {
+  const flags = `🇺${"🇺🇸".repeat(8)}`
+  expect(textStart(flags, 33)).toBe(flags.slice(0, 32))
+  expect(textStart(`ab${"🇺🇸".repeat(30)}`, 37)).toBe(`ab${"🇺🇸".repeat(8)}`)
+})
