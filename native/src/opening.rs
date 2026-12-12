@@ -1,29 +1,42 @@
 
+
 use std::path::Path;
 
 const OPEN: &str = "comet://open?";
 const INSTALL: &str = "comet://plugin/install?";
 
 pub fn folder_from_url(url: &str) -> Option<String> {
-    let query = url.strip_prefix(OPEN)?;
-    let dir = query.split('&').find_map(|pair| pair.strip_prefix("dir="))?;
+    let dir = query_value(url, "dir=")?;
     folder(&percent_decoded(dir)?)
 }
 
-pub fn prompt_from_url(url: &str) -> Option<String> {
-    let id = url.strip_prefix(OPEN)?.split('&').find_map(|pair| pair.strip_prefix("prompt="))?;
-    prompt_in(&crate::instance::comet_home().join("launch"), id)
+pub fn prompt_id_from_url(url: &str) -> Option<String> {
+    let id = query_value(url, "prompt=")?;
+    plain_id(id).then(|| id.to_owned())
 }
 
-fn prompt_in(folder: &Path, id: &str) -> Option<String> {
-    if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+fn plain_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+// bin/comet writes the prompt on this Mac. A core under another user or HOME cannot read it.
+pub fn take_prompt(id: &str) -> Option<String> {
+    take_prompt_in(&crate::instance::comet_home().join("launch"), id)
+}
+
+fn take_prompt_in(launch_dir: &Path, id: &str) -> Option<String> {
+    if !plain_id(id) {
         return None;
     }
-    let file = folder.join(format!("{id}.txt"));
-    let prompt = std::fs::read_to_string(&file).ok()?;
+    let file = launch_dir.join(format!("{id}.txt"));
+    let text = std::fs::read_to_string(&file).ok()?;
     let _ = std::fs::remove_file(&file);
-    let prompt = prompt.trim();
-    (!prompt.is_empty()).then(|| prompt.to_owned())
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn query_value<'a>(url: &'a str, key: &str) -> Option<&'a str> {
+    url.strip_prefix(OPEN)?.split('&').find_map(|pair| pair.strip_prefix(key))
 }
 
 pub fn plugin_source_from_url(url: &str) -> Option<String> {
@@ -33,15 +46,18 @@ pub fn plugin_source_from_url(url: &str) -> Option<String> {
     (!source.is_empty() && !source.chars().any(char::is_control)).then(|| source.to_owned())
 }
 
+// The core checks that a folder is there, since it may run on another machine.
 pub fn folder_from_env() -> Option<String> {
     let dir = std::env::var("COMET_DIR").ok()?;
+    if dir.starts_with('/') {
+        return folder(&dir);
+    }
     let absolute = std::env::current_dir().ok()?.join(dir);
     folder(absolute.to_str()?)
 }
 
 fn folder(path: &str) -> Option<String> {
-    let path = Path::new(path);
-    (path.is_absolute() && path.is_dir()).then(|| path.to_string_lossy().into_owned())
+    (path.starts_with('/') && !path.chars().any(char::is_control)).then(|| path.to_owned())
 }
 
 pub fn percent_decoded(text: &str) -> Option<String> {
@@ -66,12 +82,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_comet_link_names_an_existing_folder_and_nothing_else() {
-        let dir = std::env::temp_dir().join("comet open test ü");
-        std::fs::create_dir_all(&dir).unwrap();
-        let escaped: String = dir.to_str().unwrap().bytes().map(|b| if b.is_ascii_alphanumeric() || b"/-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-        assert_eq!(folder_from_url(&format!("comet://open?dir={escaped}")).as_deref(), dir.to_str());
-        for url in ["comet://open?dir=%2Fno%2Fsuch%2Ffolder", "comet://open?dir=relative", "comet://other?dir=%2Ftmp", "https://open?dir=%2Ftmp", "comet://open?dir=%ZZ", "comet://open?name=x"] {
+    fn a_comet_link_names_an_absolute_folder_and_nothing_else() {
+        assert_eq!(folder_from_url("comet://open?dir=%2FUsers%2Fme%2Fcomet%20open%20%C3%BC").as_deref(), Some("/Users/me/comet open ü"));
+        assert_eq!(folder_from_url("comet://open?prompt=abc&dir=%2Fno%2Fsuch%2Ffolder").as_deref(), Some("/no/such/folder"), "the core checks the folder is there");
+        for url in ["comet://open?dir=relative", "comet://open?dir=", "comet://open?dir=%2Ftmp%00x", "comet://open?dir=%2Ftmp%0Ax", "comet://other?dir=%2Ftmp", "https://open?dir=%2Ftmp", "comet://open?dir=%ZZ", "comet://open?name=x"] {
             assert_eq!(folder_from_url(url), None, "{url}");
         }
     }
@@ -86,40 +100,45 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_comes_once_from_the_launch_folder() {
-        let folder = std::env::temp_dir().join(format!("comet-launch-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("abc-123.txt"), "What's up\n").unwrap();
-        assert_eq!(prompt_in(&folder, "abc-123").as_deref(), Some("What's up"));
-        assert_eq!(prompt_in(&folder, "abc-123"), None, "a prompt is read once");
-        std::fs::remove_dir_all(&folder).unwrap();
-    }
-
-    #[test]
-    fn a_link_that_names_no_prompt_sends_none() {
-        for url in ["comet://open?dir=%2Ftmp", "comet://open?dir=%2Ftmp&name=x", "https://open?prompt=abc"] {
-            assert_eq!(prompt_from_url(url), None, "{url}");
-        }
-    }
-
-    #[test]
-    fn a_prompt_id_that_reaches_any_file_but_a_plain_one_in_the_launch_folder_reads_nothing() {
-        let root = std::env::temp_dir().join(format!("comet-launch-reach-{}", std::process::id()));
-        let folder = root.join("launch");
-        std::fs::create_dir_all(folder.join("a")).unwrap();
-        std::fs::create_dir_all(root.join("other")).unwrap();
-        let long = "x".repeat(65);
-        let reached = [("", folder.join(".txt")), ("a/b", folder.join("a/b.txt")), ("secret.txt", folder.join("secret.txt.txt")), ("../launch/secret", folder.join("secret.txt")), ("../other/secret", root.join("other/secret.txt")), (long.as_str(), folder.join(format!("{long}.txt")))];
-        for (_, file) in &reached {
-            std::fs::write(file, "a secret").unwrap();
-        }
-        for (id, file) in &reached {
-            assert_eq!(prompt_in(&folder, id), None, "{id}");
-            assert!(file.exists(), "{id} leaves {file:?} alone");
-        }
+    fn a_link_names_a_prompt_by_a_plain_id() {
+        assert_eq!(prompt_id_from_url("comet://open?dir=%2Ftmp&prompt=0b5c1d2e-3f40").as_deref(), Some("0b5c1d2e-3f40"));
         let longest = "x".repeat(64);
-        std::fs::write(folder.join(format!("{longest}.txt")), "Hi").unwrap();
-        assert_eq!(prompt_in(&folder, &longest).as_deref(), Some("Hi"), "an id of 64 characters is plain");
-        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(prompt_id_from_url(&format!("comet://open?prompt={longest}")), Some(longest), "an id of 64 characters is plain");
+        let long = format!("comet://open?prompt={}", "x".repeat(65));
+        for url in ["comet://open?dir=%2Ftmp", "comet://open?prompt=", "comet://open?prompt=a/b", "comet://open?prompt=..%2Fsecret", "comet://open?prompt=secret.txt", long.as_str(), "https://open?prompt=abc"] {
+            assert_eq!(prompt_id_from_url(url), None, "{url}");
+        }
+    }
+
+    fn launch_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("comet-launch-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_launch_prompt_is_read_trimmed_once() {
+        let dir = launch_dir("read");
+        std::fs::write(dir.join("ab-12.txt"), "  What's up\n").unwrap();
+        assert_eq!(take_prompt_in(&dir, "ab-12").as_deref(), Some("What's up"));
+        assert!(!dir.join("ab-12.txt").exists(), "the prompt is taken once");
+        assert_eq!(take_prompt_in(&dir, "ab-12"), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_launch_prompt_needs_a_plain_id_and_some_text() {
+        let dir = launch_dir("bad");
+        std::fs::write(dir.join("secret.txt"), "keep").unwrap();
+        std::fs::write(dir.join("blank.txt"), " \n").unwrap();
+        for id in ["", "secret.txt", "../secret", "a/b", &"x".repeat(65)] {
+            assert_eq!(take_prompt_in(&dir.join("sub"), id), None, "{id}");
+        }
+        assert_eq!(take_prompt_in(&dir, "../secret"), None);
+        assert!(dir.join("secret.txt").exists(), "a bad id touches no file");
+        assert_eq!(take_prompt_in(&dir, "blank"), None, "a blank prompt is no prompt");
+        assert_eq!(take_prompt_in(&dir, "missing"), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

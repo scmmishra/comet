@@ -253,12 +253,12 @@ fn hash_item(c: &Ctx, item: &ThreadItem, h: &mut DefaultHasher) {
         }
         ThreadItem::Text { id, at, .. } => {
             at.map(|at| format::message_time_key(at, c.now)).hash(h);
-            c.thread.pictures.files_landed(id).hash(h);
+            (c.thread.pictures.files_landed(id), c.s.images.version()).hash(h);
             crate::reply::copied_for(c.s.copied.key(), id).hash(h);
             crate::thread_find::hash_marks(c.s, c.tab, id, h);
         }
         ThreadItem::Visual { id, .. } => {
-            c.thread.pictures.files_landed(id).hash(h);
+            (c.thread.pictures.files_landed(id), c.s.images.version()).hash(h);
             crate::reply::copied_for(c.s.copied.key(), id).hash(h);
         }
         ThreadItem::Changes { id, .. } => {
@@ -351,7 +351,8 @@ fn find_mark(mark: rune::TextHighlight, current: bool) -> rune::TextHighlight {
 }
 
 fn reply_images(c: &Ctx, id: &str) -> impl Fn(&str) -> Option<rune::Image> + 'static {
-    c.s.images.reply_loader(c.thread.pictures.files(id))
+    let project = c.s.workspace.tab(c.tab).map(|t| t.project.clone());
+    c.s.images.reply_loader(project, c.thread.pictures.files(id))
 }
 
 fn error_view(c: &Ctx, message: &str) -> El {
@@ -1224,9 +1225,16 @@ mod tests {
         let mut rt = runtime(1);
         rt.poll = Some(crate::shell::poll);
         rt.state.images.setup(std::sync::Arc::new(|| {}));
-        let png = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/Comet.icon/Assets/logo.png");
-        let reply = json!({ "type": "text", "id": "x0", "text": format!("![Logo]({png})"), "done": true });
+        let path = "/remote/assets/logo.png";
+        let reply = json!({ "type": "text", "id": "x0", "text": format!("![Logo]({path})"), "done": true });
         send(&mut rt, json!({ "type": "session.event", "tabId": "a", "event": { "kind": "item", "item": reply } }));
+        settle(&mut rt);
+        let asked = rt.state.sent().into_iter().find(|m| m["type"] == "asset.get").expect("the reply asks the core for the image");
+        assert_eq!(asked["kind"], "image");
+        assert_eq!(asked["path"], path);
+        let key = asked["key"].as_str().unwrap().to_owned();
+        let data = crate::base64::encode(include_bytes!("../assets/Comet.icon/Assets/logo.png"));
+        send(&mut rt, json!({ "type": "asset", "key": key, "mediaType": "image/png", "data": data }));
         settle(&mut rt);
         let pictures = &rt.state.threads.get("a").unwrap().pictures;
         pictures.files("x0").borrow().values().next().expect("the reply loads it").wait().unwrap();

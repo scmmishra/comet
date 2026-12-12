@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { chmodSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
-import { which } from "./environment"
+import { spawn, spawnSync, which } from "./environment"
 import { tempFolder } from "../test-support"
 
 const CORE_SRC = resolve(import.meta.dir, "..")
@@ -27,5 +27,19 @@ test("finds a program on the PATH as it is now, not as it was when the core star
     expect(which("comet-probe")).toBe(join(folder, "comet-probe"))
   } finally {
     process.env.PATH = path
+  }
+})
+
+test("spawn and spawnSync leave out a variable set to undefined, though the core has it", async () => {
+  process.env.COMET_PROBE_VAR = "core"
+  try {
+    const script = 'printf "%s|%s" "${COMET_PROBE_VAR-unset}" "${COMET_PROBE_KEEP-unset}"'
+    const sync = spawnSync(["/bin/sh", "-c", script], { env: { COMET_PROBE_VAR: undefined, COMET_PROBE_KEEP: "kept" }, stdout: "pipe" })
+    expect(String(sync.stdout)).toBe("unset|kept")
+    const child = spawn(["/bin/sh", "-c", script], { env: { COMET_PROBE_VAR: undefined }, stdout: "pipe" })
+    expect(await new Response(child.stdout).text()).toBe("unset|unset")
+    expect(String(spawnSync(["/bin/sh", "-c", script], { stdout: "pipe" }).stdout)).toBe("core|unset")
+  } finally {
+    delete process.env.COMET_PROBE_VAR
   }
 })

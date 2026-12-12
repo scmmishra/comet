@@ -370,3 +370,70 @@ test("storedAuth clears legacy non-loopback http:// token endpoints cleanly whil
   expect(await storedAuth(localMcp, store, fake.fetch).token()).toBe("local-fresh")
   expect(fake.seen).toHaveLength(1)
 })
+
+async function clientRedirectSignIn(redirectUri: string) {
+  const fake = legacyRoutes()
+  const store = memoryCredentials()
+  const code = Promise.withResolvers<string>()
+  const states: string[] = []
+  const links: URL[] = []
+  await signIn(MCP, store, {
+    open: (link) => { links.push(new URL(link)); code.resolve("client-code") },
+    onState: (state) => states.push(state),
+    redirectUri,
+    code: code.promise,
+    signal: new AbortController().signal,
+    fetch: fake.fetch,
+  })
+  return { fake, store, states, links }
+}
+
+test("signIn with a client redirect registers that address, hands over the state, and exchanges the client's code", async () => {
+  for (const redirectUri of ["http://127.0.0.1:43210/callback", "comet://oauth/callback"]) {
+    const { fake, store, states, links } = await clientRedirectSignIn(redirectUri)
+    expect(states).toHaveLength(1)
+    expect(states[0]).toMatch(/^[A-Za-z0-9_-]{22}$/)
+    expect(links).toHaveLength(1)
+    const link = links[0]!
+    expect(link.searchParams.get("redirect_uri")).toBe(redirectUri)
+    expect(link.searchParams.get("state")).toBe(states[0]!)
+    expect(JSON.parse(fake.find("https://mcp.test/register")[0]!.body).redirect_uris).toEqual([redirectUri])
+
+    const exchange = new URLSearchParams(fake.find("https://mcp.test/token")[0]!.body)
+    expect(exchange.get("grant_type")).toBe("authorization_code")
+    expect(exchange.get("code")).toBe("client-code")
+    expect(exchange.get("redirect_uri")).toBe(redirectUri)
+    expect(createHash("sha256").update(exchange.get("code_verifier")!).digest("base64url")).toBe(link.searchParams.get("code_challenge")!)
+    expect(await store.get(MCP)).toMatchObject({ clientId: "client-1", accessToken: "access-1", refreshToken: "refresh-1", tokenEndpoint: "https://mcp.test/token" })
+  }
+})
+
+test("signIn with a client redirect fails when the client's answer fails", async () => {
+  const store = memoryCredentials()
+  const code = Promise.withResolvers<string>()
+  const run = signIn(MCP, store, { open: () => code.reject(new Error("access_denied")), redirectUri: "comet://oauth/callback", code: code.promise, signal: new AbortController().signal, fetch: legacyRoutes().fetch })
+  await expect(run).rejects.toThrow("access_denied")
+  expect(await store.get(MCP)).toBeUndefined()
+})
+
+test("signIn refuses a client redirect off this machine before it asks any server", async () => {
+  for (const redirectUri of ["https://evil.example/cb", "http://example.com/cb", "http://user@127.0.0.1:8080/cb", "http://127.0.0.1:8080/cb#frag", "javascript:alert(1)", "not a url"]) {
+    const fake = legacyRoutes()
+    let opened = false, stated = false
+    const run = signIn(MCP, memoryCredentials(), { open: () => (opened = true), onState: () => (stated = true), redirectUri, code: Promise.resolve("code-1"), signal: new AbortController().signal, fetch: fake.fetch })
+    await expect(run).rejects.toThrow("Comet allows sign-in redirects only to localhost or a comet:// link.")
+    expect(fake.seen).toEqual([])
+    expect([opened, stated]).toEqual([false, false])
+  }
+  for (const redirectUri of ["http://localhost:1/cb", "http://[::1]:1/cb"]) {
+    await expect(signIn(MCP, memoryCredentials(), { open: () => {}, redirectUri, code: Promise.resolve("code-1"), signal: new AbortController().signal, fetch: legacyRoutes().fetch })).resolves.toBeUndefined()
+  }
+})
+
+test("signIn with a client redirect needs the client's answer", async () => {
+  const fake = legacyRoutes()
+  await expect(signIn(MCP, memoryCredentials(), { open: () => {}, redirectUri: "comet://oauth/callback", signal: new AbortController().signal, fetch: fake.fetch })).rejects.toThrow(
+    "A sign-in with a client redirect needs the client's answer.",
+  )
+  expect(fake.seen).toEqual([])
+})

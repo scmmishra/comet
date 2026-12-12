@@ -2,7 +2,7 @@ use crate::account::DEFAULT_MODEL;
 use crate::ids;
 use crate::models::permission_for;
 use crate::protocol::{ClientMessage, TabInfo, ThreadSummary};
-use crate::shell::{self, Comet};
+use crate::shell::Comet;
 use crate::workspace::{NEW_TAB_TITLE, Place};
 use rune::Tx;
 use serde_json::Map;
@@ -58,7 +58,7 @@ impl Comet {
                 let home = self.projects.home(&dir).to_owned();
                 self.open_tab(place, home);
             }
-            None => shell::open_folder(tx),
+            None => self.open_folder_picker(crate::folder_picker::Purpose::OpenTab, tx),
         }
     }
 
@@ -77,12 +77,11 @@ impl Comet {
 
     pub fn close_tab_in(&mut self, id: &str, tx: &mut Tx) {
         if self.close_tab(id).is_err() {
-            shell::open_folder(tx);
+            self.open_folder_picker(crate::folder_picker::Purpose::OpenTab, tx);
         }
     }
 
     pub fn restore_tabs(&mut self, tabs: Vec<TabInfo>, active: Option<String>) -> Result<(), NeedsFolder> {
-        self.forget_layouts();
         self.take_tabs(tabs, active);
         for (dir, prompt) in std::mem::take(&mut self.asked) {
             self.open_asked(dir, prompt);
@@ -96,7 +95,7 @@ impl Comet {
     }
 
     pub fn open_asked(&mut self, dir: String, prompt: Option<String>) {
-        if !self.workspace.restored() {
+        if !self.can_open_asked() {
             self.asked.push((dir, prompt));
             return;
         }
@@ -478,10 +477,25 @@ mod tests {
     }
 
     #[test]
-    fn the_core_s_tabs_ask_for_each_layout_again() {
-        let mut s = comet(&[("a", "/code/web")]);
-        hear(&mut s, CoreMessage::Tabs { tabs: vec![TabInfo::test("a", "/code/web")], active: None });
-        assert!(s.sent().iter().any(|m| m["type"] == "layout.get" && m["tabId"] == "a"));
+    fn tabs_another_client_saved_show_here_without_an_echo_and_keep_what_survives() {
+        let mut s = comet(&[("a", "/code/web"), ("b", "/code/api"), ("c", "/code/api")]);
+        s.plugins.layouts.insert("a".into(), crate::protocol::TabLayout::default());
+        s.plugins.layouts.insert("c".into(), crate::protocol::TabLayout::default());
+        s.drafts.edit("a").text = "keep".into();
+        s.drafts.edit("c").text = "gone".into();
+        let _ = s.sent();
+        let tabs = vec![TabInfo::test("a", "/code/web"), TabInfo::test("b", "/code/api"), TabInfo::test("d", "/code/new")];
+        hear(&mut s, CoreMessage::Tabs { tabs, active: Some("b".into()) });
+        let ids: Vec<_> = s.workspace.tabs.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "d"]);
+        assert_eq!(s.workspace.active.as_deref(), Some("b"));
+        let sent = s.sent();
+        assert!(sent.iter().all(|m| m["type"] != "tabs.save"), "the core already has them");
+        let asked: Vec<_> = sent.iter().filter(|m| m["type"] == "layout.get").map(|m| m["tabId"].as_str().unwrap()).collect();
+        assert_eq!(asked, ["b"], "a layout already asked for is not asked again");
+        assert!(s.plugins.layouts.contains_key("a"));
+        assert!(!s.plugins.layouts.contains_key("c"));
+        assert_eq!(s.drafts.text("a"), "keep");
     }
 
     #[test]

@@ -17,6 +17,7 @@ pub struct Edge {
 impl Comet {
     pub(super) fn terminal_drag(&mut self, id: &str, phase: Phase, (x, y): (f32, f32), clicks: u32, button: PointerButton, mods: Mods) {
         let spot = self.terminals.spot(x, y);
+        let host = self.core_info.as_ref().map(|c| c.hostname.as_str());
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
         let tracks = screen.mode().intersects(TermMode::MOUSE_MODE);
         let tracking = tracks && !mods.shift;
@@ -27,7 +28,7 @@ impl Comet {
             _ if button != PointerButton::Primary => return,
             (Phase::Down, _) if mods.shift && !tracks && screen.has_selection() => return screen.select_to(spot),
             (Phase::Down, _) if mods.alt => return screen.select_block_from(spot),
-            (Phase::Down, _) => return screen.select_from(spot, clicks),
+            (Phase::Down, _) => return screen.select_from(spot, clicks, host),
             (Phase::Move, _) => {
                 screen.select_to(spot);
                 return self.drag_past_edge(id, x, y);

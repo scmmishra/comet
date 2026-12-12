@@ -41,17 +41,10 @@ struct ShownFile {
     highlights: std::rc::Rc<[rune_kit::syntax::Highlight]>,
     picture: std::cell::OnceCell<rune::Image>,
     before: Option<rune::Image>,
-    modified: Option<std::time::SystemTime>,
 }
 
 impl ShownFile {
-    #[cfg(test)]
     fn new(path: &str, file: FileView) -> ShownFile {
-        let modified = if file.image { std::fs::metadata(&file.path).and_then(|m| m.modified()).ok() } else { None };
-        Self::new_with_modified(path, file, modified)
-    }
-
-    fn new_with_modified(path: &str, file: FileView, modified: Option<std::time::SystemTime>) -> ShownFile {
         let text = file.text.as_deref().unwrap_or("");
         let mut lines = Vec::new();
         let mut start = 0;
@@ -62,12 +55,12 @@ impl ShownFile {
         }
         let lang = path.rsplit_once('.').map(|(_, ext)| ext);
         let highlights = rune_kit::syntax::highlight(lang, text);
-        ShownFile { file, lines, highlights, picture: std::cell::OnceCell::new(), before: None, modified }
+        ShownFile { file, lines, highlights, picture: std::cell::OnceCell::new(), before: None }
     }
 
     fn picture(&self, images: &crate::images::Images) -> Option<&rune::Image> {
         if self.picture.get().is_none() {
-            let _ = self.picture.set(images.picture(std::path::Path::new(&self.file.path))?);
+            let _ = self.picture.set(images.decode_base64(self.file.data.as_deref()?, crate::images::PICTURE_POINTS)?);
         }
         let picture = self.picture.get()?;
         Some(if picture.is_ready() { picture } else { self.before.as_ref().unwrap_or(picture) })
@@ -208,15 +201,14 @@ impl Comet {
         if !self.workspace.tabs.iter().any(|t| t.project == project && t.files.iter().any(|f| f.path == path)) {
             return false;
         }
-        let modified = if file.image { std::fs::metadata(&file.path).and_then(|m| m.modified()).ok() } else { None };
         let key = (project, path);
-        if let Some(old) = self.panel.files.get(&key)
-            && old.file == file
-            && old.modified == modified
-        {
+        if file.unchanged && self.panel.files.contains_key(&key) {
             return false;
         }
-        let mut shown = ShownFile::new_with_modified(&key.1, file, modified);
+        if self.panel.files.get(&key).is_some_and(|old| old.file == file) {
+            return false;
+        }
+        let mut shown = ShownFile::new(&key.1, file);
         if let Some(old) = self.panel.files.remove(&key) {
             shown.before = old.picture.into_inner().filter(rune::Image::is_ready).or(old.before);
         }
@@ -261,8 +253,10 @@ impl Comet {
                     self.panel.stage = rune_kit::StageZoom::default();
                 }
                 let req_id = self.next_req_id();
-                self.panel.file_reqs.insert((tab.project.clone(), file.path.clone()), req_id.clone());
-                self.tell(ClientMessage::FileRead { project: tab.project.clone(), path: file.path.clone(), req_id: Some(req_id) });
+                let key = (tab.project.clone(), file.path.clone());
+                let stamp = self.panel.files.get(&key).filter(|shown| shown.file.image).and_then(|shown| shown.file.stamp.clone());
+                self.panel.file_reqs.insert(key, req_id.clone());
+                self.tell(ClientMessage::FileRead { project: tab.project.clone(), path: file.path.clone(), stamp, req_id: Some(req_id) });
             }
             _ => {}
         }
@@ -382,6 +376,10 @@ fn review_in_pane(w: &mut Workspace, tab: &str, scope: &str) {
 }
 
 impl Panel {
+    pub fn mark_stale(&mut self) {
+        self.stale = true;
+    }
+
     pub fn forget_tab(&mut self, tab: &str) {
         self.shown.take_if(|shown| shown.tab == tab);
         self.reviews.remove(tab);
@@ -750,6 +748,7 @@ fn file_view(s: &Comet, tab: &TabInfo, file: &FileTabInfo, k: &Kit) -> El {
         None => centred(k, "Reading the file…"),
         Some(_) if missing => centred(k, "No file is at this path."),
         Some(shown) if shown.file.binary => centred(k, "This is a binary file. Open it in the editor to see it."),
+        Some(shown) if shown.file.image && shown.file.truncated => centred(k, "This image is too large to preview."),
         Some(shown) if shown.file.image => image_view(s, path, shown, k),
         Some(shown) => {
             let truncated = shown.file.truncated.then(|| text("The file is long, so only its first megabyte shows.").font(crate::theme::text(12.0)).color(k.c.text_faint).px(12.0).pb(8.0));
@@ -761,7 +760,7 @@ fn file_view(s: &Comet, tab: &TabInfo, file: &FileTabInfo, k: &Kit) -> El {
 }
 
 fn image_view(s: &Comet, path: &str, shown: &ShownFile, k: &Kit) -> El {
-    let Some(picture) = shown.picture(&s.images) else { return centred(k, "Reading the file…") };
+    let Some(picture) = shown.picture(&s.images) else { return centred(k, "This image could not be shown. Open it in the editor to see it.") };
     if picture.error().is_some() {
         return centred(k, "This image could not be shown. Open it in the editor to see it.");
     }
@@ -895,7 +894,7 @@ mod tests {
     #[test]
     fn each_line_takes_the_highlights_inside_it_measured_from_its_start() {
         let text = "let a = 1;\n// two\nlet b = \"x\";\n";
-        let shown = ShownFile::new("main.rs", FileView { path: "main.rs".into(), text: Some(text.into()), binary: false, image: false, truncated: false, missing: false });
+        let shown = ShownFile::new("main.rs", FileView { path: "main.rs".into(), text: Some(text.into()), binary: false, image: false, truncated: false, missing: false, media_type: None, data: None, stamp: None, unchanged: false });
         assert_eq!(shown.lines, vec![0..10, 11..17, 18..30]);
         let theme = crate::theme::code_colors(true);
         let comment = shown.line_spans(1, &theme);
@@ -1032,39 +1031,36 @@ mod tests {
     #[test]
     fn an_image_read_again_keeps_its_zoom_and_draws_until_the_new_one_has_decoded() {
         use crate::keyboard::tests::{get, settle, window};
-        let dir = std::env::temp_dir().join(format!("comet-panel-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("a.bmp");
-        let write = |w, h| std::fs::write(&path, crate::base64::decode(&crate::images::tests::bitmap(w, h).data).unwrap()).unwrap();
-        write(40, 30);
-        let at = path.to_string_lossy().into_owned();
-        let read = || file_read(&at, serde_json::json!({ "image": true }));
+        let at = "/nowhere/a.bmp".to_owned();
+        let read = |w, h, stamp: &str| file_read(&at, serde_json::json!({ "image": true, "mediaType": "image/bmp", "data": crate::images::tests::bitmap(w, h).data, "stamp": stamp }));
         let mut rt = window();
         rt.state.images.setup(std::sync::Arc::new(|| {}));
         let opened = at.clone();
         rt.update(move |s, _| s.open_file("t", &opened, None));
-        get(&mut rt, read());
+        get(&mut rt, read(40, 30, "1"));
         let picture = |rt: &rune::Runtime<Comet>| {
             let s = &rt.state;
             let shown = &s.panel.files[&("/code/x".to_owned(), at.clone())];
             (shown.picture(&s.images).unwrap().clone(), shown.picture.get().unwrap().clone())
         };
         let old = picture(&rt).1;
-        old.wait().unwrap();
+        assert_eq!(old.wait(), Ok([40, 30]), "the image decodes from the bytes the core sent");
         settle(&mut rt);
         assert!(rt.elements().iter().any(|e| e.role == "image"), "the picture draws in place of lines of text");
         rt.update(|s, tx| s.panel.stage.zoom_by(3.0, tx));
         settle(&mut rt);
         assert!(rt.state.panel.stage.zoomed());
-        get(&mut rt, read());
+        let unchanged = rt.state.take_file("/code/x".into(), at.clone(), match read(40, 30, "1") {
+            Event::Message(crate::protocol::CoreMessage::File { file, .. }) => file,
+            _ => unreachable!(),
+        });
+        assert!(!unchanged, "a file with the same stamp and bytes is not taken again");
         let load_id = crate::images::tests::load_id;
         assert_eq!(load_id(&picture(&rt).1), load_id(&old), "a file that did not change is not decoded again");
-        write(60, 50);
-        std::fs::File::options().write(true).open(&path).unwrap().set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(10)).unwrap();
         rt.update(|s, _| s.pane_stale("t"));
         let _ = rt.state.sent();
         rt.update(|s, _| s.sync_panel());
-        rt.update(|s, tx| s.receive_in(read(), tx));
+        rt.update(|s, tx| s.receive_in(read(60, 50, "2"), tx));
         let before = rt.state.panel.files[&("/code/x".to_owned(), at.clone())].before.as_ref().map(load_id);
         assert_eq!(before, Some(load_id(&old)), "the old picture draws until the new one is ready");
         let (drawn, new) = picture(&rt);
@@ -1072,7 +1068,42 @@ mod tests {
         assert_eq!(new.wait(), Ok([60, 50]));
         assert_eq!(picture(&rt).0.size(), Some([60, 50]));
         assert!(rt.state.panel.stage.zoomed());
-        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_image_read_again_sends_its_stamp_and_keeps_its_picture_when_unchanged() {
+        use crate::keyboard::tests::{get, window};
+        let at = "/nowhere/a.bmp".to_owned();
+        let mut rt = window();
+        rt.state.images.setup(std::sync::Arc::new(|| {}));
+        let opened = at.clone();
+        rt.update(move |s, _| s.open_file("t", &opened, None));
+        get(&mut rt, file_read(&at, serde_json::json!({ "image": true, "mediaType": "image/bmp", "data": crate::images::tests::bitmap(40, 30).data, "stamp": "1" })));
+        let key = ("/code/x".to_owned(), at.clone());
+        let old = {
+            let s = &rt.state;
+            s.panel.files[&key].picture(&s.images).unwrap().clone()
+        };
+        rt.update(|s, _| s.pane_stale("t"));
+        let _ = rt.state.sent();
+        rt.update(|s, _| s.sync_panel());
+        let read = rt.state.sent().into_iter().find(|m| m["type"] == "file.read").expect("the file is read again");
+        assert_eq!(read["stamp"], "1");
+        rt.update(|s, tx| s.receive_in(file_read(&at, serde_json::json!({ "image": true, "stamp": "1", "unchanged": true })), tx));
+        let shown = &rt.state.panel.files[&key];
+        assert_eq!(shown.file.data.as_deref(), Some(crate::images::tests::bitmap(40, 30).data.as_str()));
+        let load_id = crate::images::tests::load_id;
+        assert_eq!(load_id(shown.picture.get().unwrap()), load_id(&old), "the decoded picture stays");
+    }
+
+    #[test]
+    fn an_image_too_large_to_send_says_so() {
+        use crate::keyboard::tests::{get, settle, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_file("t", "/nowhere/huge.png", None));
+        get(&mut rt, file_read("/nowhere/huge.png", serde_json::json!({ "image": true, "truncated": true })));
+        settle(&mut rt);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("This image is too large to preview.")));
     }
 
     #[test]

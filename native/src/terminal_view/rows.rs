@@ -298,7 +298,7 @@ mod tests {
         s.terminals.screens.get_mut("t").unwrap().feed(b"!");
         let typed = rows(&s, look(true));
         assert!(Rc::ptr_eq(&first[0], &typed[0]) && !Rc::ptr_eq(&first[1], &typed[1]), "only the row typed into is new");
-        s.terminals.screens.get_mut("t").unwrap().select_from(Spot { col: 0, row: 0, right: false }, 2);
+        s.terminals.screens.get_mut("t").unwrap().select_from(Spot { col: 0, row: 0, right: false }, 2, None);
         let selected = rows(&s, look(true));
         assert!(!Rc::ptr_eq(&typed[0], &selected[0]) && Rc::ptr_eq(&typed[1], &selected[1]), "only the selected row is new");
         let light = rows(&s, look(false));

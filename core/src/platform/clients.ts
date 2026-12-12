@@ -20,6 +20,13 @@ export class Clients {
 
   add(socket: Socket) { this.sockets.add(socket) }
   remove(socket: Socket) { this.sockets.delete(socket) }
+  closeAll(code: number, reason: string) {
+    for (const socket of [...this.sockets]) {
+      try { socket.close(code, reason) } catch {}
+    }
+    this.sockets.clear()
+  }
+  get size(): number { return this.sockets.size }
 
   readonly broadcast: Send = (message) => {
     let shared: string | undefined
@@ -31,6 +38,10 @@ export class Clients {
 
   readonly broadcastBinary = (data: Uint8Array) => {
     for (const socket of [...this.sockets]) this.sendOrDrop(socket, data)
+  }
+
+  replyBinaryTo(socket: Socket): (data: Uint8Array) => void {
+    return (data) => { if (this.sockets.has(socket)) this.sendOrDrop(socket, data) }
   }
 
   replyTo(socket: Socket): Send {

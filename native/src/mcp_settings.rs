@@ -2,8 +2,9 @@ use crate::protocol::{ClientMessage, McpServerForm, McpServerListing};
 use crate::settings::{SPINNER, body, compact_list, header, list, setting, title, working_button};
 use crate::shell::Comet;
 use crate::theme::small_button;
-use rune::{El, ScrollSpec, TextEdit, col, el, row, text};
-use std::collections::HashSet;
+use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 use rune_kit::{ButtonVariant, Field, IconButton, IconButtonVariant, Kit, SegmentedControl, Spinner, Switch, TextArea, TextInput};
 use rune_theme_opencode::icons as ic;
 
@@ -19,6 +20,7 @@ const TOOL_ROW: f32 = 26.0;
 const TOOLS_MAX: f32 = 240.0;
 const TOOL_NAME_WIDTH: f32 = 200.0;
 const TOOLS_INSET: f32 = 42.0;
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Default)]
 pub struct McpPage {
@@ -28,6 +30,15 @@ pub struct McpPage {
     form: Option<Form>,
     confirm: Option<String>,
     open: HashSet<String>,
+    oauth: HashMap<String, OAuthPending>,
+}
+
+struct OAuthPending {
+    listener: crate::oauth::Listener,
+    opened: bool,
+    // A listing sent before the core took the sign-in shows the server idle. Only once the core
+    // reported it signing in does an idle listing mean the sign-in ended.
+    seen: bool,
 }
 
 struct Form {
@@ -38,12 +49,37 @@ struct Form {
 }
 
 impl Comet {
-    pub fn take_mcp_servers(&mut self, servers: Vec<McpServerListing>, problem: Option<String>) {
+    pub fn take_mcp_servers(&mut self, servers: Vec<McpServerListing>, problem: Option<String>, tx: Option<&mut Tx>) {
         let page = &mut self.settings.mcp;
         page.open.retain(|name| servers.iter().any(|server| server.name == *name));
+        for server in servers.iter().filter(|server| server.signing_in) {
+            if let Some(pending) = page.oauth.get_mut(&server.name) {
+                pending.seen = true;
+            }
+        }
+        page.oauth.retain(|name, pending| {
+            let server = servers.iter().find(|server| server.name == *name);
+            !pending.listener.is_done() && server.is_some_and(|server| server.signing_in || !pending.seen)
+        });
+        let mut unopened = Vec::new();
+        for server in servers.iter().filter(|server| server.signing_in) {
+            if let (Some(link), Some(pending)) = (&server.sign_in_link, page.oauth.get_mut(&server.name))
+                && !pending.opened
+            {
+                pending.opened = true;
+                unopened.push(link.clone());
+            }
+        }
         page.servers = Some(servers);
         page.problem = problem;
         page.job = None;
+        if let Some(tx) = tx {
+            for link in unopened {
+                if let Err(error) = tx.open_url(&link) {
+                    self.toasts.error("Comet could not open the sign-in page".into(), Some(error.to_string()));
+                }
+            }
+        }
     }
 
     pub fn mcp_saved(&mut self, error: Option<String>) {
@@ -76,6 +112,25 @@ impl Comet {
     fn start_mcp_server(&mut self, name: &str) {
         self.settings.mcp.open.insert(name.to_owned());
         self.run_mcp_job(ClientMessage::McpServerStart { name: name.to_owned() });
+    }
+
+    fn start_mcp_sign_in(&mut self, name: &str) {
+        if self.settings.mcp.job.is_some() {
+            return;
+        }
+        match crate::oauth::listen(name.to_owned(), self.core_clone(), SIGN_IN_TIMEOUT) {
+            Ok(listener) => {
+                let redirect_uri = listener.redirect_uri.clone();
+                self.settings.mcp.oauth.insert(name.to_owned(), OAuthPending { listener, opened: false, seen: false });
+                self.run_mcp_job(ClientMessage::McpServerSignIn { name: name.to_owned(), redirect_uri: Some(redirect_uri) });
+            }
+            Err(error) => self.toasts.error("Comet could not start sign-in".into(), Some(error)),
+        }
+    }
+
+    fn cancel_mcp_sign_in(&mut self, name: &str) {
+        self.settings.mcp.oauth.remove(name);
+        self.run_mcp_job(ClientMessage::McpServerCancel { name: name.to_owned() });
     }
 
     pub fn open_mcp_form(&mut self, server: Option<&McpServerListing>) {
@@ -210,7 +265,7 @@ fn form_card(s: &Comet, form: &Form, k: &Kit) -> El {
 
 fn job_server(job: &ClientMessage) -> Option<&str> {
     match job {
-        ClientMessage::McpServerRemove { name } | ClientMessage::McpServerEnable { name, .. } | ClientMessage::McpServerSignIn { name } | ClientMessage::McpServerSignOut { name } | ClientMessage::McpServerCancel { name } | ClientMessage::McpServerStart { name } => Some(name),
+        ClientMessage::McpServerRemove { name } | ClientMessage::McpServerEnable { name, .. } | ClientMessage::McpServerSignIn { name, .. } | ClientMessage::McpServerSignOut { name } | ClientMessage::McpServerCancel { name } | ClientMessage::McpServerStart { name } => Some(name),
         _ => None,
     }
 }
@@ -313,7 +368,8 @@ fn actions(s: &Comet, server: &McpServerListing, k: &Kit) -> El {
                     .build(k),
             );
         }
-        parts.push(small_button("Cancel").variant(ButtonVariant::GhostMuted).on_press(named(|name| ClientMessage::McpServerCancel { name })).build(k));
+        let name = server.name.clone();
+        parts.push(small_button("Cancel").variant(ButtonVariant::GhostMuted).on_press(move |s: &mut Comet| s.cancel_mcp_sign_in(&name)).build(k));
     } else {
         if server.signed_in {
             parts.push(small_button("Sign out").variant(ButtonVariant::GhostMuted).disabled(busy).on_press(named(|name| ClientMessage::McpServerSignOut { name })).build(k).group_opacity(0.0, 1.0));
@@ -326,7 +382,10 @@ fn actions(s: &Comet, server: &McpServerListing, k: &Kit) -> El {
                 let count = if server.tools.len() == 1 { "1 tool".into() } else { format!("{} tools", server.tools.len()) };
                 parts.push(row().gap(4.0).items_center().pr(4.0).on_press(move |s: &mut Comet| s.toggle_mcp_tools(&name)).child(faint(count, k).pr(0.0)).child(crate::icons::chevron(k, open)));
             }
-            "needs-auth" => parts.push(small_button("Sign in").variant(ButtonVariant::Contrast).disabled(busy).on_press(named(|name| ClientMessage::McpServerSignIn { name })).build(k)),
+            "needs-auth" => {
+                let name = server.name.clone();
+                parts.push(small_button("Sign in").variant(ButtonVariant::Contrast).disabled(busy).on_press(move |s: &mut Comet| s.start_mcp_sign_in(&name)).build(k));
+            }
             "not-started" => {
                 let name = server.name.clone();
                 parts.push(small_button("List tools").variant(ButtonVariant::Ghost).disabled(busy).on_press(move |s: &mut Comet| s.start_mcp_server(&name)).build(k));
@@ -419,9 +478,9 @@ mod tests {
         s.settings.mcp.confirm = Some("linear".into());
         s.run_mcp_job(ClientMessage::McpServerRemove { name: "linear".into() });
         assert!(s.settings.mcp.confirm.is_none());
-        s.run_mcp_job(ClientMessage::McpServerSignIn { name: "github".into() });
+        s.run_mcp_job(ClientMessage::McpServerSignIn { name: "github".into(), redirect_uri: None });
         assert!(matches!(s.settings.mcp.job, Some(ClientMessage::McpServerRemove { .. })), "the second change waits");
-        s.take_mcp_servers(vec![listing("github")], None);
+        s.take_mcp_servers(vec![listing("github")], None, None);
         assert!(s.settings.mcp.job.is_none());
     }
 
@@ -448,7 +507,89 @@ mod tests {
         s.toggle_mcp_tools("github");
         assert!(!s.settings.mcp.open.contains("github"));
         s.toggle_mcp_tools("github");
-        s.take_mcp_servers(vec![listing("linear")], None);
+        s.take_mcp_servers(vec![listing("linear")], None, None);
         assert!(!s.settings.mcp.open.contains("github"), "a removed server leaves no open row");
+    }
+
+    #[test]
+    fn sign_in_listens_on_loopback_and_sends_its_redirect() {
+        let mut s = Comet::default();
+        s.open_settings("mcp");
+        s.sent();
+        s.start_mcp_sign_in("linear");
+        let redirect = s.settings.mcp.oauth["linear"].listener.redirect_uri.clone();
+        let port = redirect.strip_prefix("http://127.0.0.1:").and_then(|rest| rest.strip_suffix("/callback")).expect("a loopback redirect");
+        assert!(port.parse::<u16>().is_ok_and(|port| port > 0));
+        assert_eq!(s.sent(), vec![serde_json::json!({ "type": "mcp.server.signIn", "name": "linear", "redirectUri": redirect })]);
+        assert!(std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_ok(), "the listener is open");
+    }
+
+    #[test]
+    fn a_second_sign_in_waits_for_the_running_change() {
+        let mut s = Comet::default();
+        s.run_mcp_job(ClientMessage::McpServerStart { name: "github".into() });
+        s.start_mcp_sign_in("linear");
+        assert!(s.settings.mcp.oauth.is_empty(), "no listener starts while a change runs");
+    }
+
+    #[test]
+    fn cancel_drops_the_listener_and_tells_the_core() {
+        let mut s = Comet::default();
+        s.start_mcp_sign_in("linear");
+        s.take_mcp_servers(vec![signing_in("linear")], None, None);
+        s.sent();
+        s.cancel_mcp_sign_in("linear");
+        assert!(!s.settings.mcp.oauth.contains_key("linear"));
+        assert_eq!(s.sent(), vec![serde_json::json!({ "type": "mcp.server.cancel", "name": "linear" })]);
+    }
+
+    #[test]
+    fn the_listener_stays_while_the_core_signs_in_and_goes_once_it_stops() {
+        let mut s = Comet::default();
+        s.start_mcp_sign_in("linear");
+        s.take_mcp_servers(vec![signing_in("linear")], None, None);
+        let pending = &s.settings.mcp.oauth["linear"];
+        assert!(pending.opened, "a link seen marks the page opened");
+        s.take_mcp_servers(vec![listing("linear")], None, None);
+        assert!(s.settings.mcp.oauth.is_empty());
+    }
+
+    #[test]
+    fn a_sign_in_without_a_link_yet_leaves_the_page_unopened() {
+        let mut s = Comet::default();
+        s.start_mcp_sign_in("linear");
+        let mut server = signing_in("linear");
+        server.sign_in_link = None;
+        s.take_mcp_servers(vec![server], None, None);
+        assert!(!s.settings.mcp.oauth["linear"].opened);
+    }
+
+    #[test]
+    fn a_listing_sent_before_the_core_took_the_sign_in_keeps_the_listener() {
+        let mut s = Comet::default();
+        s.start_mcp_sign_in("linear");
+        s.take_mcp_servers(vec![listing("linear")], None, None);
+        assert!(s.settings.mcp.oauth.contains_key("linear"), "a stale idle listing keeps the listener");
+        assert!(!s.settings.mcp.oauth["linear"].seen);
+        s.take_mcp_servers(vec![signing_in("linear")], None, None);
+        assert!(s.settings.mcp.oauth["linear"].seen);
+        s.take_mcp_servers(vec![listing("linear")], None, None);
+        assert!(!s.settings.mcp.oauth.contains_key("linear"), "an idle listing after signing in drops it");
+    }
+
+    #[test]
+    fn a_removed_server_or_an_ended_listener_drops_the_sign_in() {
+        let mut s = Comet::default();
+        s.start_mcp_sign_in("linear");
+        s.take_mcp_servers(vec![listing("github")], None, None);
+        assert!(!s.settings.mcp.oauth.contains_key("linear"), "a removed server drops it");
+        s.start_mcp_sign_in("linear");
+        s.settings.mcp.oauth["linear"].listener.cancel();
+        s.take_mcp_servers(vec![signing_in("linear")], None, None);
+        assert!(!s.settings.mcp.oauth.contains_key("linear"), "an ended listener drops it");
+    }
+
+    fn signing_in(name: &str) -> McpServerListing {
+        McpServerListing { signing_in: true, sign_in_link: Some("https://example.com/authorize".into()), ..listing(name) }
     }
 }

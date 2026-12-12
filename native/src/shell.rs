@@ -9,7 +9,7 @@ use crate::thread_view;
 use crate::threads::Threads;
 use crate::tabs::NeedsFolder;
 use crate::workspace::{Place, Workspace};
-use rune::{Color, Cx, El, FileDialogOptions, Tx, col, row, text};
+use rune::{Color, Cx, El, Tx, col, row, text};
 use std::time::Duration;
 use rune_kit::CopyButtonState;
 use rune_kit::shell::WindowTitlebar;
@@ -28,19 +28,25 @@ const PROJECT_MARK: f32 = 16.0;
 const NUMBER_SWAP: rune::Anim = rune::Anim::new(rune::Curve::tween(0.16, rune::Easing::CubicBezier(rune::CubicBezier::new(0.0, 0.0, 0.58, 1.0))));
 const NUMBER_RISE: f32 = 6.0;
 const NUMBER_BLUR: f32 = 1.0;
+const CORE_STOPPED: &str = "Core is stopped.";
 
 #[derive(Debug, Default, PartialEq)]
 pub enum CoreState {
     #[default]
     Starting,
     Ready,
+    Reconnecting { reason: String, attempt: u32 },
+    Incompatible(String),
     Failed(String),
+    Stopped,
 }
 
 #[derive(Default)]
 pub struct Tabs {
     list: Workspace,
     saved: Option<(Vec<TabInfo>, Option<String>)>,
+    // After a disconnect, the core's next `tabs` frame is the baseline. Offline edits never overwrite it.
+    awaiting_core_tabs: bool,
 }
 
 impl Tabs {
@@ -49,6 +55,9 @@ impl Tabs {
     }
 
     fn unsaved(&mut self) -> Option<ClientMessage> {
+        if self.awaiting_core_tabs {
+            return None;
+        }
         let Workspace { tabs, active, .. } = &self.list;
         let saved = self.saved.as_mut().filter(|(had, front)| had != tabs || front != active)?;
         *saved = (tabs.clone(), active.clone());
@@ -71,7 +80,6 @@ impl std::ops::Deref for Tabs {
     }
 }
 
-#[derive(Default)]
 pub struct Comet {
     core: Core,
     pub status: CoreState,
@@ -90,6 +98,7 @@ pub struct Comet {
     pub now_ms: f64,
     pub toasts: crate::toasts::Toasts,
     pub palette: crate::palette::Palette,
+    pub folder_picker: crate::folder_picker::FolderPicker,
     pub cards: crate::cards::Cards,
     pub commands_card: crate::commands_card::CommandsCard,
     pub meters: crate::meters::Meters,
@@ -110,18 +119,152 @@ pub struct Comet {
     pub panes: crate::panes::Panes,
     pub keyboard: crate::keyboard::Keyboard,
     pub window_frame: crate::window_frame::WindowFrame,
+    pub core_info: Option<crate::protocol::CoreInfo>,
+    pub core_status: Option<crate::protocol::CoreStatus>,
+    pub core_popover_open: bool,
+    connected_once: bool,
+    pending_launches: Vec<(String, String)>,
     req_seq: u64,
+}
+
+impl Default for Comet {
+    fn default() -> Comet {
+        Comet::new(Core::default(), Drafts::default())
+    }
 }
 
 impl Comet {
     pub fn new(core: Core, drafts: Drafts) -> Comet {
-        Comet { core, drafts, ..Comet::default() }
+        let mut comet = Comet {
+            core,
+            drafts,
+            status: Default::default(),
+            account: Default::default(),
+            workspace: Default::default(),
+            asked: Default::default(),
+            threads: Default::default(),
+            picker: Default::default(),
+            projects: Default::default(),
+            start: Default::default(),
+            images: Default::default(),
+            panel: Default::default(),
+            terminals: Default::default(),
+            copied: Default::default(),
+            now_ms: Default::default(),
+            toasts: Default::default(),
+            palette: Default::default(),
+            folder_picker: Default::default(),
+            cards: Default::default(),
+            commands_card: Default::default(),
+            meters: Default::default(),
+            extensions: Default::default(),
+            minimap: Default::default(),
+            plugins: Default::default(),
+            settings: Default::default(),
+            notifier: Default::default(),
+            cmd_held: Default::default(),
+            tab_bar: Default::default(),
+            tab_numbers: Default::default(),
+            session_menu: Default::default(),
+            lineage: Default::default(),
+            new_menu: Default::default(),
+            rewind: Default::default(),
+            branch_notices: Default::default(),
+            worktrees: Default::default(),
+            panes: Default::default(),
+            keyboard: Default::default(),
+            window_frame: Default::default(),
+            core_info: Default::default(),
+            core_status: Default::default(),
+            core_popover_open: Default::default(),
+            connected_once: Default::default(),
+            pending_launches: Default::default(),
+            req_seq: Default::default(),
+        };
+        comet.images.attach_core(comet.core.clone());
+        comet
+    }
+
+    fn connected(&mut self, info: crate::protocol::CoreInfo) {
+        let reconnected = std::mem::replace(&mut self.connected_once, true);
+        self.core_info = Some(info);
+        self.status = CoreState::Ready;
+        for (dir, id) in std::mem::take(&mut self.pending_launches) {
+            self.consume_launch(dir, id);
+        }
+        if reconnected {
+            self.resync();
+        }
+    }
+
+    // A new connection never answers what the old one asked, so everything asked is asked again. Drafts stay.
+    fn resync(&mut self) {
+        self.workspace.awaiting_core_tabs = true;
+        self.images.reset_pending();
+        self.images.clear_missing();
+        self.threads.reset_live();
+        self.terminals.on_reconnect();
+        self.panel.mark_stale();
+        self.plugins.forget_asked();
+        self.start.forget_read();
+        self.resync_folder_picker();
+        self.sync_panel();
+        self.sync_start();
+        self.tell(ClientMessage::AgentsGet);
+    }
+
+    pub fn retry_core(&self) {
+        self.core.retry_now();
+    }
+
+    pub fn stop_core(&mut self, when_idle: bool) {
+        self.core.request_stop(when_idle);
+    }
+
+    pub fn start_core(&mut self) {
+        self.status = CoreState::Starting;
+        self.core.start_again();
+    }
+
+    fn core_stopped(&mut self) {
+        self.status = CoreState::Stopped;
+        self.core_status = None;
+        self.workspace.awaiting_core_tabs = true;
+    }
+
+    fn core_reconnecting(&mut self, reason: String, attempt: u32) {
+        self.status = CoreState::Reconnecting { reason, attempt };
+        self.workspace.awaiting_core_tabs = true;
+    }
+
+    fn consume_launch(&mut self, dir: String, id: String) {
+        let req_id = Some(self.next_req_id());
+        self.tell(ClientMessage::LaunchConsume { id, dir, req_id });
+    }
+
+    pub fn is_same_user_local(&self) -> bool {
+        std::env::var_os("COMET_SOCKET").is_none() && self.core_info.as_ref().is_none_or(|c| c.uid == Some(local_uid()))
+    }
+
+    pub fn core_home(&self) -> Option<&str> {
+        self.core_info.as_ref().map(|c| c.home.as_str()).filter(|h| !h.is_empty())
+    }
+
+    pub fn core_hostname(&self) -> Option<&str> {
+        self.core_info.as_ref().map(|c| c.hostname.as_str()).filter(|h| !h.is_empty())
+    }
+
+    pub fn short_path(&self, path: &str) -> String {
+        crate::format::short_path_with_home(path, self.core_home())
     }
 
     pub fn receive(&mut self, event: Event) -> Result<(), NeedsFolder> {
         match event {
-            Event::Ready => self.status = CoreState::Ready,
+            Event::Ready(info) => self.connected(info),
+            Event::Incompatible(reason) => self.status = CoreState::Incompatible(reason),
             Event::Failed(reason) => self.status = CoreState::Failed(reason),
+            Event::Reconnecting { reason, attempt } => self.core_reconnecting(reason, attempt),
+            Event::Stopped => self.core_stopped(),
             Event::Message(message) => return self.apply_batch(vec![message], None).1,
             Event::Batch(messages) => return self.apply_batch(messages, None).1,
         }
@@ -130,12 +273,24 @@ impl Comet {
 
     pub fn receive_if(&mut self, event: Event, tx: &mut Tx) -> bool {
         match event {
-            Event::Ready => {
-                self.status = CoreState::Ready;
+            Event::Ready(info) => {
+                self.connected(info);
+                true
+            }
+            Event::Incompatible(reason) => {
+                self.status = CoreState::Incompatible(reason);
                 true
             }
             Event::Failed(reason) => {
                 self.status = CoreState::Failed(reason);
+                true
+            }
+            Event::Reconnecting { reason, attempt } => {
+                self.core_reconnecting(reason, attempt);
+                true
+            }
+            Event::Stopped => {
+                self.core_stopped();
                 true
             }
             Event::Message(message) => self.apply_batch(vec![message], Some(tx)).0,
@@ -146,6 +301,10 @@ impl Comet {
     #[cfg(test)]
     pub fn receive_in(&mut self, event: Event, tx: &mut Tx) {
         let _ = self.receive_if(event, tx);
+    }
+
+    pub fn core_clone(&self) -> Core {
+        self.core.clone()
     }
 
     pub fn tell(&self, message: ClientMessage) {
@@ -173,6 +332,7 @@ impl Comet {
         self.change(|all| {
             all.list.restore(tabs, active);
             all.saved = Some((all.list.tabs.clone(), all.list.active.clone()));
+            all.awaiting_core_tabs = false;
         });
     }
 
@@ -200,8 +360,20 @@ impl Comet {
         self.threads.keep(|id| workspace.tab(id).is_some());
     }
 
+    fn core_reachable(&self) -> bool {
+        !matches!(self.status, CoreState::Reconnecting { .. } | CoreState::Incompatible(_) | CoreState::Failed(_) | CoreState::Stopped)
+    }
+
+    // A tab opened offline would be lost when the core's tab list comes back, so it waits for that list.
+    pub fn can_open_asked(&self) -> bool {
+        self.workspace.restored() && !self.workspace.awaiting_core_tabs && self.core_reachable()
+    }
+
     fn settle(&mut self) {
-        if let Some(save) = self.workspace.unsaved() {
+        // A save queued with no core is dropped on reconnect. The core's tab list wins then.
+        if self.core_reachable()
+            && let Some(save) = self.workspace.unsaved()
+        {
             self.tell(save);
         }
         if self.workspace.settings_page.is_none()
@@ -251,7 +423,7 @@ impl Comet {
         }
         if let Some(tx) = tx {
             if needs_folder.is_err() {
-                open_folder(tx);
+                self.open_folder_picker(crate::folder_picker::Purpose::OpenTab, tx);
             }
             if saw_files {
                 self.pick_waiting_file(tx);
@@ -272,11 +444,14 @@ impl Comet {
         let mut result = Ok(());
         let mut changed = true;
         match message {
+            // The handshake in `core/link.rs` reads the only Welcome a connection carries.
+            CoreMessage::Welcome { .. } => changed = false,
+            CoreMessage::CoreStatus(status) => self.core_status = Some(status),
             CoreMessage::Settings { settings } => self.account.take_settings(settings),
             CoreMessage::Agents { agents } => self.account.agents = agents,
             CoreMessage::AgentPatch { patch } => self.account.patch_agent(patch),
             CoreMessage::Recent { projects } => self.workspace.list.recent = projects,
-            CoreMessage::Widths { widths } => self.panes.restore(widths),
+            CoreMessage::Widths { widths } => changed = self.panes.seed_legacy(widths),
             CoreMessage::Tabs { tabs, active } => result = self.restore_tabs(tabs, active),
             CoreMessage::TabReopened { tab, index } => self.edit(|w| w.reopened(tab, index)),
             CoreMessage::TabTitle { tab_id, title } => self.workspace.take_from_core(|w| w.name_tab(&tab_id, &title)),
@@ -329,6 +504,8 @@ impl Comet {
                     && matches!(item, crate::protocol::ThreadItem::Result { .. })
                 {
                     self.pane_stale(&tab_id);
+                    self.images.clear_missing();
+                    self.terminals.pointed.clear_checks();
                 }
                 if let Some(tab) = self.workspace.tab(&tab_id) {
                     self.notifier.event(tab, self.threads.get(&tab_id), &event);
@@ -366,14 +543,21 @@ impl Comet {
                 let updated = self.take_review_req(tab_id, scope, rev, unchanged, files, req_id);
                 changed = is_active && updated;
             }
-            CoreMessage::TerminalBytes { id, data } => match tx {
-                Some(tx) => changed = self.take_output_bytes(&id, &data, tx),
-                None => self.terminal_output_bytes(&id, &data),
+            CoreMessage::TerminalBytes { id, data, replay } => match tx {
+                Some(tx) => changed = self.take_output_bytes(&id, &data, replay, tx),
+                None => self.terminal_output_bytes(&id, &data, replay),
             },
             CoreMessage::TerminalExit { id, code, killed, stopped } => self.terminal_exit(&id, code, killed, stopped),
             CoreMessage::File { project, path, file, req_id } => {
                 changed = self.take_file_req(project, path, file, req_id);
             }
+            CoreMessage::Asset { key, data, missing, .. } => changed = self.images.take_asset(key, data, missing),
+            CoreMessage::FileChecked { project, path, exists, .. } => changed = self.take_file_checked(project, path, exists),
+            CoreMessage::LaunchConsumed { dir, prompt, error, .. } => match error {
+                Some(error) => self.toasts.error(error, None),
+                None => self.open_asked(dir, prompt),
+            },
+            CoreMessage::FsEntries { path, parent, home, entries, error, req_id } => changed = self.take_fs_entries(path, parent, home, entries, error, req_id),
             CoreMessage::FileFound { project, path, file, req_id } => self.file_found_req(&project, &path, &file, req_id.as_deref()),
             CoreMessage::PluginOps { plugin, ops, reset } => self.take_plugin_ops(&plugin, &ops, reset),
             CoreMessage::Layout { tab_id, layout } => {
@@ -391,13 +575,14 @@ impl Comet {
                     self.fail_panel_req(id);
                     self.fail_worktree_check(id);
                     self.fail_setups_req(id);
+                    self.fail_folder_listing(id, &message);
                 }
                 self.toasts.error(message, detail);
             }
             CoreMessage::Notice { message } => self.toasts.show(message, false),
             CoreMessage::Plugins { plugins } => self.take_plugins(plugins),
             CoreMessage::Skills { skills, problem } => self.take_skills(skills, problem),
-            CoreMessage::McpServers { servers, problem } => self.take_mcp_servers(servers, problem),
+            CoreMessage::McpServers { servers, problem } => self.take_mcp_servers(servers, problem, tx),
             CoreMessage::McpServerSaved { error } => self.mcp_saved(error),
             CoreMessage::Other => changed = false,
         }
@@ -431,17 +616,6 @@ impl Comet {
     }
 }
 
-pub fn open_folder(tx: &mut Tx) {
-    let options = FileDialogOptions { title: "Open Folder".into(), ..Default::default() };
-    tx.open_folder(options, |s: &mut Comet, result, _| match result {
-        Ok(Some(dir)) => {
-            s.open_tab(Place::End, dir.to_string_lossy().into_owned());
-        }
-        Ok(None) => {}
-        Err(e) => s.toasts.show(e.to_string(), true),
-    });
-}
-
 pub mod commands {
     use super::*;
 
@@ -449,8 +623,8 @@ pub mod commands {
         s.new_session(Place::End, tx);
     }
 
-    pub fn open_folder(_: &mut Comet, tx: &mut Tx) {
-        super::open_folder(tx);
+    pub fn open_folder(s: &mut Comet, tx: &mut Tx) {
+        s.open_folder_picker(crate::folder_picker::Purpose::OpenTab, tx);
     }
 
     pub fn close_tab(s: &mut Comet, tx: &mut Tx) {
@@ -471,6 +645,13 @@ pub mod commands {
 
     pub fn reload_plugins(s: &mut Comet, _: &mut Tx) {
         s.tell(ClientMessage::PluginsReload);
+    }
+
+    pub fn stop_core(s: &mut Comet, _: &mut Tx) {
+        if s.status == CoreState::Ready {
+            let has_active = s.core_status.as_ref().is_some_and(|st| st.active_turns > 0);
+            s.stop_core(has_active);
+        }
     }
 
     pub const SHOW_TAB: [fn(&mut Comet, &mut Tx); crate::workspace::NUMBERED_TABS] =
@@ -523,6 +704,7 @@ pub fn poll(s: &mut Comet, clock: f64, tx: &mut Tx) -> bool {
     crate::keyboard::poll(s, tx);
     crate::window_frame::poll(s, tx);
     crate::appearance::poll(s, tx);
+    crate::panes::poll(s, tx);
     let composed = composer::poll(s, tx) | s.copied.state.poll(clock) | toasts_poll(s, tx) | crate::terminal_view::poll(s, tx) | crate::thread_view::poll(s, tx) | s.images.landed() | tab_numbers_poll(s, clock, tx);
     if s.status == CoreState::Ready {
         let next = s.refresh_usage();
@@ -542,6 +724,7 @@ pub fn quitting(s: &mut Comet, _: &mut Tx) {
     composer::quitting(s);
     crate::window_frame::quitting(s);
     crate::appearance::quitting(s);
+    crate::panes::quitting(s);
 }
 
 fn toasts_poll(s: &mut Comet, tx: &mut Tx) -> bool {
@@ -588,8 +771,30 @@ pub fn open_url(s: &mut Comet, url: &str, _: &mut Tx) {
         return;
     }
     let Some(dir) = crate::opening::folder_from_url(url) else { return };
-    let prompt = crate::opening::prompt_from_url(url);
-    s.open_asked(dir, prompt);
+    let Some(id) = crate::opening::prompt_id_from_url(url) else {
+        s.open_asked(dir, None);
+        return;
+    };
+    if let Some(prompt) = crate::opening::take_prompt(&id) {
+        s.open_asked(dir, Some(prompt));
+        return;
+    }
+    // A launch file a remote caller wrote lives with the core.
+    if s.status == CoreState::Ready {
+        s.consume_launch(dir, id);
+    } else {
+        s.pending_launches.push((dir, id));
+    }
+}
+
+fn local_uid() -> u32 {
+    // SAFETY: geteuid takes no pointers and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+#[cfg(test)]
+pub fn local_core() -> crate::protocol::CoreInfo {
+    crate::protocol::CoreInfo { uid: Some(local_uid()), ..Default::default() }
 }
 
 pub fn ime(s: &mut Comet, event: &rune::Ime, _: &mut Tx) -> bool {
@@ -640,18 +845,16 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
     let insets = cx.chrome_insets();
     let leading = if insets.leading > 0.0 { 8.0 } else { PANEL_INSET - crate::tab_bar::GAP };
     let titlebar = WindowTitlebar::from_insets(insets).leading_padding(leading).trailing_padding(10.0).gap(4.0).tabs(crate::tab_bar::tab_bar(s, k));
-    let titlebar = match crate::meters::usage_button(s, k, &mut layer) {
-        Some(usage) => titlebar.trailing(usage),
-        None => titlebar,
-    }
-    .build(k);
+    let usage = crate::meters::usage_button(s, k, &mut layer);
+    let core = crate::core_status::button(s, k, &mut layer);
+    let titlebar = titlebar.trailing(row().gap(4.0).items_center().children(usage).child(core)).build(k);
 
     let dark = s.dark(cx);
     let line = |words: String| text(words).font(crate::theme::text(13.0)).color(k.c.text_muted);
     let card = |key: &str, child: El| col().key(key.to_owned()).w_frac(1.0).grow(1.0).shrink().min_w(0.0).h_full().min_h(0.0).fill(k.c.bg_base).radius(PANEL_RADIUS).clip_rounded(PANEL_RADIUS).border(1.0, k.c.border_muted).padding(1.0).child(child);
     let settings_open = s.status == CoreState::Ready && w.settings_page.is_some();
     let cards = match (&s.status, w.active_tab()) {
-        (CoreState::Ready, Some(tab)) => {
+        (CoreState::Ready | CoreState::Reconnecting { .. } | CoreState::Stopped, Some(tab)) => {
             let mut covered = Vec::new();
             let layer = if settings_open { &mut covered } else { &mut layer };
             let size = cx.layout_size("session-body");
@@ -673,7 +876,21 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
         (status, _) => {
             let words = match status {
                 CoreState::Starting => line("Starting…".into()),
+                CoreState::Reconnecting { reason, .. } => col()
+                    .items_center()
+                    .gap(6.0)
+                    .max_w(420.0)
+                    .child(text("Reconnecting to core…").font(crate::theme::medium(14.0)).color(k.c.text_base))
+                    .child(line(reason.clone()).wrap())
+                    .child(retry_button(k)),
+                CoreState::Incompatible(reason) => col()
+                    .items_center()
+                    .gap(6.0)
+                    .max_w(420.0)
+                    .child(text("Version mismatch").font(crate::theme::medium(14.0)).color(k.c.text_base))
+                    .child(line(reason.clone()).wrap()),
                 CoreState::Failed(reason) => text(reason.clone()).font(crate::theme::text(13.0)).color(k.c.danger.fg),
+                CoreState::Stopped => col().items_center().gap(6.0).child(text(CORE_STOPPED).font(crate::theme::medium(14.0)).color(k.c.text_base)).child(start_button(k)),
                 CoreState::Ready if !s.workspace.restored() => rune::el(),
                 CoreState::Ready => line("No tabs".into()),
             };
@@ -694,9 +911,16 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
             .focus_return(s.keyboard_home())
             .child(crate::settings::screen(s, k, &mut layer))
     });
-    let main = col().key("main").w_full().grow(1.0).min_h(0.0).px(PANEL_INSET).pb(PANEL_INSET).child(cards).children(settings);
+    let banner = match &s.status {
+        CoreState::Reconnecting { reason, attempt } if w.active_tab().is_some() => Some(reconnect_banner(reason, *attempt, k)),
+        CoreState::Stopped if w.active_tab().is_some() => Some(stopped_banner(k)),
+        _ => None,
+    };
+    let main = col().key("main").w_full().grow(1.0).min_h(0.0).px(PANEL_INSET).pb(PANEL_INSET).children(banner).child(cards).children(settings);
     crate::terminal_view::paste_dialog(s, k, &mut layer);
-    crate::palette::palette(s, cx.layout_size("window").map_or(820.0, |size| size[1]), k, &mut layer);
+    let window_height = cx.layout_size("window").map_or(820.0, |size| size[1]);
+    crate::folder_picker::modal(s, window_height, k, &mut layer);
+    crate::palette::palette(s, window_height, k, &mut layer);
     layer.extend(crate::toasts::region(s, k));
     let window = col()
         .key("window")
@@ -710,6 +934,49 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
         .on_paste_content(crate::keyboard::on_paste)
         // Rune tells the root alone.
         .on_window_focus(|s: &mut Comet, focused, _| s.window_focus(focused))
+}
+
+fn reconnect_banner(reason: &str, attempt: u32, k: &rune_kit::Kit) -> El {
+    row()
+        .key("reconnect-banner")
+        .w_full()
+        .mb(PANEL_INSET)
+        .px(12.0)
+        .py(6.0)
+        .gap(8.0)
+        .items_center()
+        .fill(k.c.layer_02)
+        .radius(PANEL_RADIUS)
+        .border(1.0, k.c.border_muted)
+        .child(text(format!("Connection lost — reconnecting (attempt {attempt})…")).font(crate::theme::medium(13.0)).color(k.c.text_base))
+        .child(text(reason.to_owned()).font(crate::theme::text(13.0)).color(k.c.text_muted).truncate().shrink().min_w(0.0))
+        .child(row().grow(1.0))
+        .child(retry_button(k))
+}
+
+fn stopped_banner(k: &rune_kit::Kit) -> El {
+    row()
+        .key("core-stopped-banner")
+        .w_full()
+        .mb(PANEL_INSET)
+        .px(12.0)
+        .py(6.0)
+        .gap(8.0)
+        .items_center()
+        .fill(k.c.layer_02)
+        .radius(PANEL_RADIUS)
+        .border(1.0, k.c.border_muted)
+        .child(text(CORE_STOPPED).font(crate::theme::medium(13.0)).color(k.c.text_base))
+        .child(row().grow(1.0))
+        .child(start_button(k))
+}
+
+fn start_button(k: &rune_kit::Kit) -> El {
+    crate::theme::small_button("Start Core").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut Comet| s.start_core()).build(k).key("core-start-button")
+}
+
+fn retry_button(k: &rune_kit::Kit) -> El {
+    crate::theme::small_button("Retry now").variant(rune_kit::ButtonVariant::Ghost).on_press(|s: &mut Comet| s.retry_core()).build(k).key("reconnect-retry")
 }
 
 fn session(s: &Comet, tab: &TabInfo, dark: bool, size: Option<[f32; 2]>, window: Option<[f32; 2]>, layer: &mut Vec<El>) -> El {
@@ -830,7 +1097,7 @@ pub fn tab_mark(s: &Comet, project: &str, number: Option<usize>, numbered: bool,
 }
 
 fn project_icon(s: &Comet, project: &str) -> Option<El> {
-    let image = s.account.project_icon(project).and_then(|path| s.images.file(&std::path::Path::new(project).join(path)))?;
+    let image = s.account.project_icon(project).and_then(|path| s.images.project_icon(project, path))?;
     Some(rune::el().size(PROJECT_MARK, PROJECT_MARK).pixels_fit(image.pixels(), rune::SurfaceFit::Fit))
 }
 
@@ -959,7 +1226,7 @@ mod tests {
         rt.update(|s, _| s.edit(|w| { w.new_terminal("a"); }));
         let term_id = rt.state.workspace.tabs[0].terminals[0].id.clone();
         let session: CoreMessage = serde_json::from_value(serde_json::json!({ "type": "thread.session", "tabId": "a", "sessionId": "s-batch", "agent": "claude" })).unwrap();
-        let bytes = CoreMessage::TerminalBytes { id: term_id.clone(), data: b"batch-ok\r\n".to_vec() };
+        let bytes = CoreMessage::TerminalBytes { id: term_id.clone(), data: b"batch-ok\r\n".to_vec(), replay: false };
         let event: CoreMessage = serde_json::from_value(serde_json::json!({ "type": "session.event", "tabId": "a", "event": { "kind": "item", "item": { "type": "text", "id": "m1", "text": "hello", "done": false } } })).unwrap();
         let mut drawn = false;
         rt.update(|s, tx| drawn = s.receive_if(Event::Batch(vec![session, bytes, event]), tx));
@@ -967,6 +1234,76 @@ mod tests {
         assert_eq!(rt.state.threads.get("a").unwrap().session_id.as_deref(), Some("s-batch"));
         assert!(rt.state.terminals.row_text(&term_id, 0).is_some_and(|r| r.contains("batch-ok")));
         assert!(matches!(rt.state.threads.get("a").and_then(|t| t.item("m1")), Some(crate::protocol::ThreadItem::Text { text, .. }) if text == "hello"));
+    }
+
+    fn lose_core(rt: &mut Runtime<Comet>) {
+        rt.update(|s, tx| s.receive_in(Event::Reconnecting { reason: "The core stopped.".into(), attempt: 1 }, tx));
+    }
+
+    #[test]
+    fn a_tab_change_with_no_core_is_not_saved_and_the_core_s_list_wins_on_reconnect() {
+        let mut rt = runtime(vec![tab("a", "First"), tab("b", "Second")], "b");
+        rt.state.connected_once = true;
+        let _ = rt.state.sent();
+        lose_core(&mut rt);
+        rt.update(|s, _| s.edit(|w| w.active = Some("a".into())));
+        assert_eq!(rt.state.workspace.active.as_deref(), Some("a"), "the user still reads another tab");
+        assert!(rt.state.sent().iter().all(|m| m["type"] != "tabs.save"), "no save goes to a lost core");
+        rt.update(|s, tx| s.receive_in(Event::Ready(crate::shell::local_core()), tx));
+        rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::Tabs { tabs: vec![tab("a", "First"), tab("b", "Second")], active: Some("b".into()) }), tx));
+        assert_eq!(rt.state.workspace.active.as_deref(), Some("b"));
+        rt.update(|s, _| s.edit(|_| {}));
+        assert!(rt.state.sent().iter().all(|m| m["type"] != "tabs.save"), "the app agrees with the core's list");
+        rt.update(|s, _| s.edit(|w| w.active = Some("a".into())));
+        assert!(rt.state.sent().iter().any(|m| m["type"] == "tabs.save"), "a change after the reconnect is saved");
+    }
+
+    #[test]
+    fn a_folder_link_with_no_core_opens_once_the_core_s_tabs_are_back() {
+        let mut rt = runtime(vec![tab("a", "First")], "a");
+        lose_core(&mut rt);
+        rt.update(|s, tx| open_url(s, "comet://open?dir=%2Fcode%2Fqueued", tx));
+        assert_eq!(rt.state.workspace.tabs.len(), 1, "nothing opens while the core is away");
+        rt.update(|s, tx| s.receive_in(Event::Ready(crate::shell::local_core()), tx));
+        assert_eq!(rt.state.workspace.tabs.len(), 1, "nothing opens before the core's tabs");
+        rt.update(|s, tx| s.receive_in(Event::Message(CoreMessage::Tabs { tabs: vec![tab("a", "First")], active: Some("a".into()) }), tx));
+        let projects: Vec<_> = rt.state.workspace.tabs.iter().map(|t| t.project.as_str()).collect();
+        assert_eq!(projects, ["/code/a", "/code/queued"]);
+    }
+
+    #[test]
+    fn a_reconnect_clears_what_each_thread_had_live_until_the_core_sends_it_again() {
+        let mut rt = runtime(vec![tab("a", "First"), tab("b", "Second")], "a");
+        rt.state.connected_once = true;
+        let question = |tab: &str| -> CoreMessage {
+            serde_json::from_value(serde_json::json!({
+                "type": "session.event", "tabId": tab,
+                "event": { "kind": "item", "item": { "type": "question", "id": "q", "requestId": "r", "questions": [] } }
+            }))
+            .unwrap()
+        };
+        for id in ["a", "b"] {
+            let message = question(id);
+            rt.update(move |s, tx| s.receive_in(Event::Message(message), tx));
+        }
+        let subagent: crate::protocol::Subagent = serde_json::from_value(serde_json::json!({ "id": "s", "description": "Explore", "status": "running", "startedAt": 0.0, "items": [] })).unwrap();
+        for id in ["a", "b"] {
+            let thread = rt.state.threads.get_mut(id);
+            thread.busy = true;
+            thread.stopping = Some(crate::threads::Stopping { since: 0.0, unresponsive: true, forcing: false });
+            thread.retry = Some(crate::protocol::Retry { attempt: 1, max_retries: None, delay_ms: 0.0, error: "busy".into() });
+            thread.background = vec![crate::protocol::BackgroundTask { id: "bg".into(), label: "npm test".into(), started_at: 0.0 }];
+            thread.subagents = vec![subagent.clone()];
+            assert_eq!(thread.state(), Some(crate::threads::ThreadState::Waiting));
+        }
+        lose_core(&mut rt);
+        rt.update(|s, tx| s.receive_in(Event::Ready(crate::shell::local_core()), tx));
+        for id in ["a", "b"] {
+            let thread = rt.state.threads.get(id).unwrap();
+            assert!(!thread.busy && thread.stopping.is_none() && thread.retry.is_none(), "{id}");
+            assert!(thread.background.is_empty() && thread.subagents.is_empty(), "{id}");
+            assert!(thread.pending_question().is_none() && thread.state().is_none(), "{id}");
+        }
     }
 
     #[test]
@@ -1014,24 +1351,6 @@ mod tests {
     }
 
     #[test]
-    fn a_drag_of_a_pane_s_edge_saves_the_widths_when_it_ends() {
-        let mut open = tab("a", "First");
-        open.panel_open = Some(true);
-        let mut rt = runtime(vec![open], "a");
-        rt.frame(1.0);
-        rt.frame(1.0);
-        let _ = rt.state.sent();
-        let (x, y) = rt.find("session-handle").expect("the session's edge");
-        rt.pointer_down(x, y);
-        rt.pointer_move(x - 30.0, y);
-        rt.frame(1.0 / 60.0);
-        assert!(rt.state.sent().iter().all(|m| m["type"] != "widths.save"), "nothing saves while it drags");
-        rt.pointer_up(x - 30.0, y);
-        rt.frame(1.0 / 60.0);
-        assert!(rt.state.sent().iter().any(|m| m["type"] == "widths.save"));
-    }
-
-    #[test]
     fn each_tab_shortcut_picks_the_tab_its_number_names() {
         let tabs: Vec<TabInfo> = (1..=crate::workspace::NUMBERED_TABS + 1).map(|n| tab(&format!("t{n}"), "Tab")).collect();
         let mut rt = runtime(tabs, "t10");
@@ -1072,10 +1391,8 @@ mod tests {
     fn an_empty_window_with_no_project_asks_for_a_folder() {
         let mut rt = runtime(vec![], "none");
         rt.frame(1.0 / 60.0);
-        assert!(rt.file_dialog().is_some(), "a folder dialog opens");
-        rt.resolve_file_dialog(Some("/code/picked".into())).expect("the dialog was open");
-        rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.workspace.tabs.iter().map(|t| t.project.as_str()).collect::<Vec<_>>(), ["/code/picked"]);
+        assert!(rt.state.folder_picker.open, "the folder picker opens");
+        assert!(rt.state.sent().iter().any(|m| m["type"] == "fs.list"));
     }
 
     fn get(rt: &mut Runtime<Comet>, value: serde_json::Value) {
@@ -1138,7 +1455,7 @@ mod tests {
         let mut rt = Runtime::new(Comet::default(), view, (1280.0, 820.0), Env { system_dark: true, scale: 2.0 });
         polled(&mut rt, 0.0);
         assert!(rt.state.sent().iter().all(|m| m["type"] != "usage.get"), "not while it starts");
-        rt.update(|s, tx| s.receive_in(Event::Ready, tx));
+        rt.update(|s, tx| s.receive_in(Event::Ready(crate::shell::local_core()), tx));
         polled(&mut rt, 0.0);
         assert_eq!(rt.state.sent().iter().filter(|m| m["type"] == "usage.get").count(), 1);
     }
@@ -1213,9 +1530,9 @@ mod tests {
     fn open_folder_asks_for_a_folder_and_opens_a_tab_in_the_one_picked() {
         let mut rt = runtime(vec![tab("a", "First")], "a");
         rt.update(commands::open_folder);
-        let (_, options) = rt.file_dialog().expect("a folder dialog opens");
-        assert_eq!(options.title, "Open Folder");
-        rt.resolve_file_dialog(Some("/code/picked".into())).unwrap();
+        let req_id = rt.state.sent().into_iter().find(|m| m["type"] == "fs.list").expect("the core lists folders")["reqId"].as_str().unwrap().to_owned();
+        get(&mut rt, serde_json::json!({ "type": "fs.entries", "path": "/code/picked", "home": "/Users/me", "entries": [], "reqId": req_id }));
+        rt.update(|s, tx| s.pick_folder(s.folder_picker.path.clone(), tx));
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.workspace.tabs.iter().map(|t| t.project.as_str()).collect::<Vec<_>>(), ["/code/a", "/code/picked"]);
     }
@@ -1266,5 +1583,31 @@ mod tests {
             let sent = crate::keyboard::tests::sent(&rt, "window.focus");
             assert_eq!(sent.iter().map(|m| m["focused"].as_bool().unwrap()).collect::<Vec<_>>(), [focused]);
         }
+    }
+
+    #[test]
+    fn offline_tab_edits_do_not_save_between_reconnect_ready_and_core_tabs() {
+        let mut rt = runtime(vec![tab("a", "First"), tab("b", "Second")], "a");
+        let _ = rt.state.sent();
+        rt.update(|s, _| {
+            let _ = s.receive(Event::Ready(crate::protocol::CoreInfo::default()));
+            let _ = s.receive(Event::Reconnecting { reason: "lost".into(), attempt: 1 });
+            s.open_tab(Place::End, "/code/offline".into());
+        });
+        assert!(rt.state.sent().iter().all(|m| m["type"] != "tabs.save"), "offline edits stay local");
+        // Reconnect Ready followed by a settings batch (before tabs arrives) must still not push offline edits.
+        rt.update(|s, _| {
+            let _ = s.receive(Event::Ready(crate::protocol::CoreInfo::default()));
+            let _ = s.receive(Event::Message(CoreMessage::Recent { projects: vec![] }));
+        });
+        assert!(rt.state.sent().iter().all(|m| m["type"] != "tabs.save"), "must wait for core tabs before saving");
+        // Once core's tabs arrive, normal edits save again.
+        rt.update(|s, _| {
+            let _ = s.receive(Event::Message(CoreMessage::Tabs { tabs: vec![tab("a", "First")], active: Some("a".into()) }));
+        });
+        assert_eq!(rt.state.workspace.tabs.len(), 1);
+        let _ = rt.state.sent();
+        rt.update(|s, _| s.open_tab(Place::End, "/code/after".into()));
+        assert!(rt.state.sent().iter().any(|m| m["type"] == "tabs.save"));
     }
 }

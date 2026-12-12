@@ -1,5 +1,6 @@
+import { encodePtyReplay } from "@comet/protocol"
 import type { Terminals } from "../engine/terminal/terminals"
-import type { Handlers } from "../platform/handlers"
+import type { Handlers, Send } from "../platform/handlers"
 import { Sessions, type SessionHooks } from "./sessions"
 import { Store, type StoreHooks } from "./store"
 import { Tabs, type TabHooks } from "./tabs"
@@ -7,7 +8,8 @@ import { Threads } from "./threads"
 import { Transcripts } from "./transcripts"
 import { Turns } from "./turns"
 
-type DesktopHooks = StoreHooks & SessionHooks & TabHooks & { readonly terminals: Terminals }
+// binaryFor sends binary frames to the one client behind a reply, so a terminal it opens replays only to it.
+type DesktopHooks = StoreHooks & SessionHooks & TabHooks & { readonly terminals: Terminals; readonly binaryFor?: (reply: Send) => ((frame: Uint8Array) => void) | undefined }
 export type Desktop = ReturnType<typeof openDesktop>
 
 export function openDesktop(hooks: DesktopHooks) {
@@ -18,11 +20,12 @@ export function openDesktop(hooks: DesktopHooks) {
   sessions = new Sessions(store, turns, transcripts, hooks)
   const threads = new Threads(store, sessions, turns, transcripts, hooks)
   const terminalHandlers: Handlers<"terminal.open" | "terminal.resize"> = {
-    "terminal.open": ({ id, cols, rows }) => {
+    "terminal.open": ({ id, cols, rows }, reply) => {
       const tab = store.saved.tabs.find((t) => t.terminals.some((term) => term.id === id))
       if (!tab) throw new Error("Comet could not find the tab this terminal belongs to.")
-      if (tab.terminals.find((term) => term.id === id)?.command) pty.attach(id, cols, rows)
-      else pty.open(id, tab.project, cols, rows)
+      const binary = hooks.binaryFor?.(reply), replay = binary && ((data: Uint8Array) => binary(encodePtyReplay(id, data)))
+      if (tab.terminals.find((term) => term.id === id)?.command) pty.attach(id, cols, rows, replay)
+      else pty.open(id, tab.project, cols, rows, replay)
     },
     "terminal.resize": ({ id, cols, rows }) => pty.resize(id, cols, rows),
   }
@@ -30,7 +33,7 @@ export function openDesktop(hooks: DesktopHooks) {
   const terminals = { handlers: terminalHandlers, inputBytes: (id: string, data: Uint8Array | string) => pty.input(id, data), taken: (id: string, bytes: number) => pty.taken(id, bytes) }
   const tabs = new Tabs(store, sessions, turns, transcripts, retain, hooks)
   return {
-    store, loopStore, sessions, threads, tabs, terminals,
+    store, loopStore, sessions, threads, tabs, terminals, turns,
     handlers: { ...tabs.handlers, ...sessions.handlers, ...threads.handlers, ...turns.handlers, ...terminalHandlers },
     stop() { turns.stop(); tabs.close(); sessions.closeAll(); pty.retain(new Set()); store.flush() },
   }

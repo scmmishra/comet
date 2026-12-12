@@ -28,21 +28,21 @@ test.skipIf(!LIVE)(
     Bun.spawnSync(["git", "add", "."], { cwd: repo })
     Bun.spawnSync(["git", "commit", "-q", "-m", "init"], { cwd: repo })
 
-    const { COMET_TOKEN: _, COMET_HOME: __, ...inherited } = process.env
+    // macOS caps a socket path at 103 bytes, so the socket lives in /tmp, not the system temp folder.
+    const socketRoot = mkdtempSync("/tmp/cc-")
+    const { COMET_HOME: _, COMET_SOCKET: __, ...inherited } = process.env
     const child = Bun.spawn([process.execPath, MAIN_TS], {
-      env: { ...inherited, COMET_HOME: cometHome },
+      env: { ...inherited, COMET_HOME: cometHome, COMET_SOCKET: join(socketRoot, "core.sock") },
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
     })
     cleanups.push(async () => {
-      try {
-        child.stdin.end()
-      } catch {
-      }
-      await Promise.race([child.exited, Bun.sleep(1500)])
+      child.kill("SIGTERM")
+      await Promise.race([child.exited, Bun.sleep(2000)])
       child.kill("SIGKILL")
       rmSync(root, { recursive: true, force: true })
+      rmSync(socketRoot, { recursive: true, force: true })
     })
 
     const reader = child.stdout.getReader()
@@ -56,7 +56,7 @@ test.skipIf(!LIVE)(
     void reader.cancel().catch(() => undefined)
     const ready = JSON.parse(line.split("\n")[0]!) as CoreReady
 
-    const client = await ReferenceWireClient.connect(ready.port, ready.token)
+    const client = await ReferenceWireClient.connect(ready.socket)
     cleanups.push(() => client.close())
     await client.waitFor(() => client.settings !== undefined, 10_000, "settings handshake")
 

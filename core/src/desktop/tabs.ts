@@ -1,4 +1,4 @@
-import type { ProjectPart, RunSettings, TabInfo } from "@comet/protocol"
+import type { ProjectPart, RunSettings, TabInfo, ThreadItem } from "@comet/protocol"
 import type { Handlers, Send } from "../platform/handlers"
 import { isProjectFolder, notAFolder } from "../engine/project/project-path"
 import { isInside, removeWorktree, requireRemovable, worktreeLosses } from "../engine/git/worktrees"
@@ -9,6 +9,7 @@ import type { Transcripts } from "./transcripts"
 import type { Turns } from "./turns"
 
 const CLOSED_TABS = 10
+const sameTabs = (a: readonly TabInfo[], b: readonly TabInfo[]) => a.length === b.length && a.every((t, i) => JSON.stringify(t) === JSON.stringify(b[i]))
 const sameRunSettings = (a: RunSettings, b: RunSettings) => a.model === b.model && a.effort === b.effort && !!a.fast === !!b.fast && a.permissionMode === b.permissionMode
 
 export interface TabHooks { readonly tabClosed: (tabId: string) => void; readonly projectClosed?: (project: string) => void; readonly worktreeGoing: (root: string) => void; readonly stale?: (project: string, part: ProjectPart) => void }
@@ -40,7 +41,11 @@ export class Tabs {
   async greet(reply: Send) {
     const { widths, tabs } = this.store.saved, front = this.store.frontTab()
     reply({ type: "widths", widths }); this.send(reply)
-    for (const tab of tabs) for (const fact of this.store.threadFacts(tab.id)) reply(fact)
+    for (const tab of tabs) {
+      for (const fact of this.store.threadFacts(tab.id)) reply(fact)
+      // Background tabs load their transcript lazily, so send their live turn state and pending approvals now.
+      if (tab.id !== front?.id) this.sessions.catchUp(tab.id, reply, true)
+    }
     const state: ClientHydration = { hydrated: new Set(), pending: new Set((front ? tabs.filter((o) => o.id !== front.id) : tabs).map((t) => t.id)), inFlight: new Map() }
     this.clients.set(reply, state)
     if (front) await this.hydrateOne(reply, state, front.id)
@@ -58,7 +63,11 @@ export class Tabs {
     const existing = state.inFlight.get(tabId); if (existing) return existing
     if (!this.store.findTab(tabId) || state.hydrated.has(tabId)) return Promise.resolve()
     state.hydrated.add(tabId); state.pending.delete(tabId)
-    const running = Promise.resolve(this.transcripts.show(tabId, reply)).finally(() => { if (state.inFlight.get(tabId) === running) state.inFlight.delete(tabId) })
+    // Deltas still in the coalescer would reach this client twice: once in the merged items and again when they flush.
+    const merge = (items: readonly ThreadItem[]) => { this.sessions.flush(tabId); return this.sessions.mergeLiveItems(tabId, items) }
+    const shown = this.transcripts.show(tabId, reply, merge, this.sessions.hasLive(tabId))
+      .then(() => { if (this.clients.get(reply) === state && this.store.findTab(tabId)) this.sessions.catchUp(tabId, reply) })
+    const running = shown.finally(() => { if (state.inFlight.get(tabId) === running) state.inFlight.delete(tabId) })
     state.inFlight.set(tabId, running); return running
   }
   private send(reply: Send) { const { tabs, active } = this.store.saved; reply({ type: "recent", projects: this.store.recent() }); reply({ type: "tabs", tabs, active }) }
@@ -110,8 +119,22 @@ export class Tabs {
       for (const fact of this.store.threadFacts(tab.id)) reply(fact)
       this.clients.get(reply)?.hydrated.add(tab.id); void this.transcripts.show(tab.id, reply)
     }
+    if (active !== saved.active || !sameTabs(tabs, saved.tabs)) this.mirror(reply, [...tabs.filter((t) => !before.has(t.id)), ...back.map(({ tab }) => tab)])
     if (active) { this.sessions.flush(active); for (const [c, s] of this.clients) if (s.pending.has(active)) void this.hydrateOne(c, s, active) }
     if (refused.length) { this.send(reply); throw notAFolder(refused[0]!.project) }
+  }
+
+  // Every client shows the same tabs, so a save from one reaches the others. A tab new to a client waits to load until it is in front.
+  private mirror(from: Send, opened: readonly TabInfo[]) {
+    for (const [other, state] of this.clients) {
+      if (other === from) continue
+      for (const tab of opened) if (!state.hydrated.has(tab.id)) state.pending.add(tab.id)
+      this.send(other)
+      for (const tab of opened) {
+        for (const fact of this.store.threadFacts(tab.id)) other(fact)
+        this.sessions.catchUp(tab.id, other, true)
+      }
+    }
   }
 
   private async requireRemovable(tabId: string) {

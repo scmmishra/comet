@@ -214,7 +214,7 @@ impl Comet {
             self.workspace.recent.iter().map(|p| {
                 let mut entry = Entry::new("Projects", self.account.project_label(p), action(p.clone()));
                 entry.project = Some(p.clone());
-                entry.detail = Some(format::short_path(p));
+                entry.detail = Some(self.short_path(p));
                 entry
             }).collect()
         };

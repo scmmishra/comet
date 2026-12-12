@@ -3,14 +3,46 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 
+pub const PROTOCOL_VERSION: u32 = 1;
+pub const MIN_PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control"];
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct FsEntry {
+    pub name: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub git: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CoreInfo {
+    pub protocol: u32,
+    pub min_protocol: u32,
+    pub max_protocol: u32,
+    pub core_version: String,
+    pub features: Vec<String>,
+    pub home: String,
+    pub hostname: String,
+    pub uid: Option<u32>,
+    pub instance: String,
+}
+
 fn deserialize_patch<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(de: D) -> Result<Option<Option<T>>, D::Error> {
     Option::<T>::deserialize(de).map(Some)
 }
 
-#[derive(Deserialize)]
-pub struct CoreReady {
-    pub port: u16,
-    pub token: String,
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CoreStatus {
+    pub pid: u32,
+    pub version: String,
+    pub started_at: f64,
+    pub active_turns: u32,
+    pub clients: u32,
+    pub draining: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -713,6 +745,7 @@ pub struct FileChange {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct FileView {
     pub path: String,
     pub text: Option<String>,
@@ -724,6 +757,14 @@ pub struct FileView {
     pub truncated: bool,
     #[serde(default)]
     pub missing: bool,
+    #[serde(default)]
+    pub media_type: Option<String>,
+    #[serde(default)]
+    pub data: Option<String>,
+    #[serde(default)]
+    pub stamp: Option<String>,
+    #[serde(default)]
+    pub unchanged: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -936,12 +977,35 @@ pub struct BackgroundTask {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type")]
 pub enum CoreMessage {
+    #[serde(rename = "welcome", rename_all = "camelCase")]
+    Welcome {
+        ok: bool,
+        protocol: u32,
+        min_protocol: u32,
+        max_protocol: u32,
+        core_version: String,
+        #[serde(default)]
+        features: Vec<String>,
+        #[serde(default)]
+        home: String,
+        #[serde(default)]
+        hostname: String,
+        #[serde(default)]
+        uid: Option<u32>,
+        #[serde(default)]
+        instance: String,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    #[serde(rename = "core.status")]
+    CoreStatus(CoreStatus),
     #[serde(rename = "settings")]
     Settings { settings: CometSettings },
     #[serde(rename = "tabs")]
     Tabs { tabs: Vec<TabInfo>, active: Option<String> },
     #[serde(rename = "recent")]
     Recent { projects: Vec<String> },
+    // Pane widths live on the device in `panes.json`. The core's copy only seeds a device that has none yet.
     #[serde(rename = "widths")]
     Widths { widths: PaneWidths },
     #[serde(rename = "agents")]
@@ -1034,7 +1098,7 @@ pub enum CoreMessage {
     #[serde(rename = "mcp")]
     Mcp { project: String, agent: String, servers: Option<Vec<McpServer>> },
     #[serde(skip)]
-    TerminalBytes { id: String, data: Vec<u8> },
+    TerminalBytes { id: String, data: Vec<u8>, replay: bool },
     #[serde(rename = "terminal.exit")]
     TerminalExit {
         id: String,
@@ -1063,6 +1127,41 @@ pub enum CoreMessage {
         file: FileView,
         #[serde(default, rename = "reqId")]
         req_id: Option<String>,
+    },
+    #[serde(rename = "asset", rename_all = "camelCase")]
+    Asset {
+        key: String,
+        #[serde(default)]
+        data: Option<String>,
+        #[serde(default)]
+        missing: bool,
+    },
+    #[serde(rename = "fs.entries", rename_all = "camelCase")]
+    FsEntries {
+        path: String,
+        #[serde(default)]
+        parent: Option<String>,
+        home: String,
+        entries: Vec<FsEntry>,
+        #[serde(default)]
+        error: Option<String>,
+        #[serde(default)]
+        req_id: Option<String>,
+    },
+    #[serde(rename = "file.checked", rename_all = "camelCase")]
+    FileChecked {
+        #[serde(default)]
+        project: Option<String>,
+        path: String,
+        exists: bool,
+    },
+    #[serde(rename = "launch.consumed", rename_all = "camelCase")]
+    LaunchConsumed {
+        dir: String,
+        #[serde(default)]
+        prompt: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
     },
     #[serde(rename = "file.found")]
     FileFound {
@@ -1177,8 +1276,26 @@ impl<'de> Deserialize<'de> for ProjectData {
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type")]
 pub enum ClientMessage {
+    #[serde(rename = "hello", rename_all = "camelCase")]
+    Hello {
+        protocol: u32,
+        min_protocol: u32,
+        app_version: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        features: Vec<String>,
+    },
     #[serde(rename = "agents.get")]
     AgentsGet,
+    #[allow(dead_code)]
+    #[serde(rename = "core.status")]
+    CoreStatus,
+    #[serde(rename = "core.stop", rename_all = "camelCase")]
+    CoreStop {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        when_idle: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        restart: bool,
+    },
     #[serde(rename = "usage.get")]
     UsageGet,
     #[serde(rename = "settings.update")]
@@ -1318,8 +1435,21 @@ pub enum ClientMessage {
     McpServerRemove { name: String },
     #[serde(rename = "mcp.server.enable")]
     McpServerEnable { name: String, enabled: bool },
-    #[serde(rename = "mcp.server.signIn")]
-    McpServerSignIn { name: String },
+    #[serde(rename = "mcp.server.signIn", rename_all = "camelCase")]
+    McpServerSignIn {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        redirect_uri: Option<String>,
+    },
+    #[serde(rename = "mcp.server.signInComplete", rename_all = "camelCase")]
+    McpServerSignInComplete {
+        name: String,
+        state: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     #[serde(rename = "mcp.server.signOut")]
     McpServerSignOut { name: String },
     #[serde(rename = "mcp.server.cancel")]
@@ -1350,7 +1480,43 @@ pub enum ClientMessage {
     FileRead {
         project: String,
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stamp: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none", rename = "reqId")]
+        req_id: Option<String>,
+    },
+    #[serde(rename = "asset.get", rename_all = "camelCase")]
+    AssetGet {
+        key: String,
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        req_id: Option<String>,
+    },
+    #[serde(rename = "fs.list", rename_all = "camelCase")]
+    FsList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_hidden: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        req_id: Option<String>,
+    },
+    #[serde(rename = "file.check", rename_all = "camelCase")]
+    FileCheck {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        req_id: Option<String>,
+    },
+    #[serde(rename = "launch.consume", rename_all = "camelCase")]
+    LaunchConsume {
+        id: String,
+        dir: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         req_id: Option<String>,
     },
     #[serde(rename = "file.open")]
@@ -1407,8 +1573,24 @@ pub enum ClientMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         active: Option<String>,
     },
+    // Kept for protocol v1 wire compatibility; pane widths now live locally on each device.
+    #[allow(dead_code)]
     #[serde(rename = "widths.save")]
     WidthsSave { widths: PaneWidths },
+}
+
+/// Accepts a `welcome` only if the core agreed and picked a protocol inside `client_min..=client_max`.
+pub fn check_welcome(welcome: CoreMessage, client_min: u32, client_max: u32) -> Result<CoreInfo, String> {
+    let CoreMessage::Welcome { ok, protocol, min_protocol, max_protocol, core_version, features, home, hostname, uid, instance, reason } = welcome else {
+        return Err("Expected welcome from core.".into());
+    };
+    if !ok {
+        return Err(reason.unwrap_or_else(|| format!("Incompatible protocol version (core supports v{min_protocol}..=v{max_protocol}).")));
+    }
+    if !(client_min..=client_max).contains(&protocol) {
+        return Err(format!("Core negotiated protocol v{protocol}, which this app does not support (supports v{client_min}..=v{client_max})."));
+    }
+    Ok(CoreInfo { protocol, min_protocol, max_protocol, core_version, features, home, hostname, uid, instance })
 }
 
 #[cfg(test)]
@@ -1422,6 +1604,10 @@ mod tests {
     }
 
     fn printed(module: &str, name: &str) -> Vec<Value> {
+        serde_json::from_value(printed_value(module, name)).expect("the fixtures print as a JSON array")
+    }
+
+    fn printed_value(module: &str, name: &str) -> Value {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let script = format!("import {{ {name} }} from './protocol/src/{module}.ts'; console.log(JSON.stringify({name}))");
         let out = Command::new(std::env::var("COMET_BUN").unwrap_or_else(|_| "bun".into()))
@@ -1570,7 +1756,7 @@ mod tests {
             ClientMessage::TerminalResize { id: "term-1".into(), cols: 100, rows: 30 },
             ClientMessage::ReviewGet { tab_id: "tab-1".into(), scope: "git".into(), rev: None, req_id: None },
             ClientMessage::FileFind { project: "/Users/me/code/web".into(), path: "login.ts".into(), req_id: None },
-            ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "src/login.ts".into(), req_id: None },
+            ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "src/login.ts".into(), stamp: None, req_id: None },
             ClientMessage::FileOpen { project: "/Users/me/code/web".into(), path: "src/login.ts".into(), line: Some(12) },
             ClientMessage::WindowFocus { focused: false },
             ClientMessage::PluginsGet,
@@ -1594,21 +1780,93 @@ mod tests {
             },
             ClientMessage::McpServerRemove { name: "github".into() },
             ClientMessage::McpServerEnable { name: "github".into(), enabled: false },
-            ClientMessage::McpServerSignIn { name: "linear".into() },
+            ClientMessage::McpServerSignIn { name: "linear".into(), redirect_uri: None },
+            ClientMessage::McpServerSignIn { name: "linear".into(), redirect_uri: Some("comet://oauth/callback".into()) },
+            ClientMessage::McpServerSignInComplete { name: "linear".into(), state: "c3RhdGU".into(), code: Some("auth-code".into()), error: None },
+            ClientMessage::McpServerSignInComplete { name: "linear".into(), state: "c3RhdGU".into(), code: None, error: Some("access_denied".into()) },
             ClientMessage::McpServerSignOut { name: "linear".into() },
             ClientMessage::McpServerCancel { name: "linear".into() },
             ClientMessage::McpServerStart { name: "github".into() },
             ClientMessage::FilesSearch { project: "/Users/me/code/web".into(), query: "login".into(), req_id: Some("req-1".into()) },
             ClientMessage::FileFind { project: "/Users/me/code/web".into(), path: "login.ts".into(), req_id: Some("req-2".into()) },
-            ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "src/login.ts".into(), req_id: Some("req-3".into()) },
+            ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "src/login.ts".into(), stamp: None, req_id: Some("req-3".into()) },
+            ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "shot.png".into(), stamp: Some("1234:1700000000000:8".into()), req_id: Some("req-9".into()) },
+            ClientMessage::AssetGet { key: "icon:/Users/me/code/web:logo.png".into(), kind: "project-icon".into(), project: Some("/Users/me/code/web".into()), path: "logo.png".into(), req_id: Some("req-7".into()) },
+            ClientMessage::AssetGet { key: "image:/Users/me/gone.png".into(), kind: "image".into(), project: None, path: "/Users/me/gone.png".into(), req_id: Some("req-8".into()) },
+            ClientMessage::FsList { path: None, include_hidden: false, req_id: Some("req-10".into()) },
+            ClientMessage::FsList { path: Some("~/code".into()), include_hidden: true, req_id: Some("req-11".into()) },
+            ClientMessage::FileCheck { project: Some("/Users/me/code/web".into()), path: "src/login.ts".into(), req_id: Some("req-12".into()) },
+            ClientMessage::FileCheck { project: None, path: "/Users/me/gone.txt".into(), req_id: Some("req-13".into()) },
+            ClientMessage::CoreStatus,
+            ClientMessage::CoreStop { when_idle: false, restart: false },
+            ClientMessage::CoreStop { when_idle: true, restart: false },
+            ClientMessage::CoreStop { when_idle: true, restart: true },
+            ClientMessage::LaunchConsume { id: "0b5c1d2e-3f40-4a5b-8c6d-7e8f9a0b1c2d".into(), dir: "/Users/me/code/web".into(), req_id: Some("req-14".into()) },
             ClientMessage::ReviewGet { tab_id: "tab-1".into(), scope: "git".into(), rev: None, req_id: Some("req-4".into()) },
             ClientMessage::WorktreeCheck { tab_id: "tab-2".into(), req_id: Some("req-5".into()) },
             ClientMessage::SetupsGet { project: "/Users/me/code/web".into(), req_id: Some("req-6".into()) },
             ClientMessage::Cancel { req_id: "req-1".into() },
             ClientMessage::ReviewGet { tab_id: "tab-1".into(), scope: "git".into(), rev: Some("a:b".into()), req_id: Some("req-4".into()) },
+            ClientMessage::Hello { protocol: 1, min_protocol: 1, app_version: "0.7.1".into(), features: vec!["binary-pty".into()] },
         ];
         let encoded: Vec<Value> = ours.iter().map(|m| serde_json::to_value(m).unwrap()).collect();
         assert_eq!(encoded, fixtures("CLIENT_MESSAGES"));
+    }
+
+    #[test]
+    fn mirrors_the_core_protocol_constants() {
+        assert_eq!(printed_value("index", "PROTOCOL_VERSION"), Value::from(PROTOCOL_VERSION));
+        assert_eq!(printed_value("index", "MIN_PROTOCOL_VERSION"), Value::from(MIN_PROTOCOL_VERSION));
+        assert_eq!(printed("index", "PROTOCOL_FEATURES"), PROTOCOL_FEATURES.iter().map(|&f| Value::from(f)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn checks_welcome_fixtures() {
+        let welcomes: Vec<CoreMessage> = core_messages().into_iter().filter(|m| matches!(m, CoreMessage::Welcome { .. })).collect();
+        assert_eq!(welcomes.len(), 3);
+        let mut it = welcomes.into_iter();
+        let info = check_welcome(it.next().unwrap(), 1, 1).expect("first welcome accepted");
+        assert_eq!(
+            info,
+            CoreInfo {
+                protocol: 1,
+                min_protocol: 1,
+                max_protocol: 2,
+                core_version: "0.0.1".into(),
+                features: vec!["binary-pty".into()],
+                home: "/Users/me".into(),
+                hostname: "studio.local".into(),
+                uid: Some(501),
+                instance: "main".into(),
+            }
+        );
+        let info = check_welcome(it.next().unwrap(), 1, 1).expect("second welcome accepted");
+        assert_eq!((info.uid, info.home.as_str(), info.hostname.as_str(), info.instance.as_str()), (None, "/home/me", "box", "native"));
+        let refused = check_welcome(it.next().unwrap(), 1, 1).unwrap_err();
+        assert!(refused.starts_with("Comet app (requires protocol v2+)"), "{refused}");
+    }
+
+    #[test]
+    fn refuses_a_welcome_outside_the_app_range() {
+        let welcome = |ok: bool, protocol: u32, reason: Option<&str>| CoreMessage::Welcome {
+            ok,
+            protocol,
+            min_protocol: 1,
+            max_protocol: 3,
+            core_version: "1.0.0".into(),
+            features: vec![],
+            home: String::new(),
+            hostname: String::new(),
+            uid: None,
+            instance: String::new(),
+            reason: reason.map(str::to_owned),
+        };
+        assert_eq!(check_welcome(welcome(true, 2, None), 2, 2).map(|i| i.protocol), Ok(2));
+        assert_eq!(check_welcome(welcome(true, 1, None), 2, 3), Err("Core negotiated protocol v1, which this app does not support (supports v2..=v3).".into()));
+        assert_eq!(check_welcome(welcome(true, 4, None), 2, 3), Err("Core negotiated protocol v4, which this app does not support (supports v2..=v3).".into()));
+        assert_eq!(check_welcome(welcome(false, 1, None), 1, 1), Err("Incompatible protocol version (core supports v1..=v3).".into()));
+        assert_eq!(check_welcome(welcome(false, 1, Some("Too old.")), 1, 1), Err("Too old.".into()));
+        assert!(check_welcome(CoreMessage::Other, 1, 1).is_err());
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { mkdirSync, realpathSync } from "node:fs"
+import { existsSync, mkdirSync, realpathSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Exit, locale } from "./pty"
@@ -177,6 +177,75 @@ test("forgetting a run ends it and drops what it kept", async () => {
   seen.length = 0
   terminals.attach("r1", 80, 24)
   expect(seen).toEqual([])
+})
+
+test("a shell keeps printing with no client, and opening it again replays only to the opener", async () => {
+  const dec = new TextDecoder()
+  let broadcast = ""
+  const terminals = new Terminals({ output: (_, data) => (broadcast += dec.decode(data, { stream: true })), exit: () => {} })
+  terminals.open("t1", first, 80, 24)
+  terminals.input("t1", "echo before-$((40+2))\r")
+  await until(() => broadcast.includes("before-42"))
+  terminals.unwatchAll()
+  const done = join(first, "printed")
+  terminals.input("t1", `head -c 600000 /dev/zero | tr '\\0' a; echo; echo after-$((40+3)); touch ${done}\r`)
+  await until(() => existsSync(done))
+  await Bun.sleep(100)
+  let replayed = ""
+  terminals.open("t1", second, 80, 24, (data) => (replayed += dec.decode(data)))
+  expect(replayed).toContain("after-43")
+  terminals.taken("t1", new TextEncoder().encode(replayed).byteLength)
+  expect(broadcast).not.toContain("after-43")
+  expect(replayed).not.toContain("before-42")
+  expect(new TextEncoder().encode(replayed).byteLength).toBeLessThanOrEqual(256 * 1024 + 64 * 1024)
+  expect(replayed.length).toBeGreaterThan(128 * 1024)
+  terminals.input("t1", 'echo "<$(pwd -P)>"\r')
+  await until(() => broadcast.includes(`<${first}>`))
+  terminals.closeAll()
+})
+
+test("opening a shell again with no replay sends its kept output to every view", async () => {
+  const dec = new TextDecoder()
+  let output = ""
+  const terminals = new Terminals({ output: (_, data) => (output += dec.decode(data, { stream: true })), exit: () => {} })
+  terminals.open("t1", first, 80, 24)
+  terminals.input("t1", "echo kept-$((40+2))\r")
+  await until(() => output.includes("kept-42"))
+  output = ""
+  terminals.open("t1", first, 80, 24)
+  expect(output).toContain("kept-42")
+  terminals.closeAll()
+})
+
+test("a run that a view attaches to with a replay sends what it kept only to that view", async () => {
+  const seen: string[] = [], replayed: string[] = []
+  const terminals = new Terminals({ output: (_, data) => seen.push(new TextDecoder().decode(data)), exit: () => {} })
+  let ended = false
+  terminals.start("r1", { command: ["/bin/sh", "-c", "echo ran-$((40+2))"], cwd: tmpdir(), ended: () => (ended = true) })
+  await until(() => ended)
+  terminals.attach("r1", 80, 24, (data) => replayed.push(new TextDecoder().decode(data)))
+  expect(replayed.join("")).toContain("ran-42")
+  expect(seen).toEqual([])
+  terminals.closeAll()
+})
+
+test("a view that opens while output gathers gets the earlier bytes as replay, and every view gets the gathered tail once", async () => {
+  const dec = new TextDecoder(), enc = new TextEncoder()
+  let broadcast = "", replayed = ""
+  const terminals = new Terminals({ output: (_, data) => (broadcast += dec.decode(data)), exit: () => {} })
+  terminals.attach("r1", 80, 24)
+  const inner = terminals as unknown as { sessions: Map<string, unknown>; write(session: unknown, bytes: Uint8Array): void }
+  const session = inner.sessions.get("r1")
+  inner.write(session, enc.encode("one|"))
+  inner.write(session, enc.encode("two|"))
+  inner.write(session, enc.encode("three|"))
+  expect(broadcast).toBe("one|")
+  terminals.attach("r1", 80, 24, (data) => (replayed += dec.decode(data)))
+  expect(replayed).toBe("one|")
+  await until(() => broadcast === "one|two|three|")
+  expect(broadcast).toBe("one|two|three|")
+  expect(replayed + broadcast.slice("one|".length)).toBe("one|two|three|")
+  terminals.closeAll()
 })
 
 test("a shell gets the region's locale only when nothing sets one", () => {

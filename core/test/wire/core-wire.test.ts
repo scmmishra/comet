@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { encodePtyInput, encodePtyTaken, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
+import { statSync } from "node:fs"
 import { startWireWorld, type WireTestWorld } from "./harness"
 
 let world: WireTestWorld | undefined
@@ -23,20 +24,11 @@ const textMessages = (items: readonly ThreadItem[]) => items.filter((item): item
 const changeItems = (items: readonly ThreadItem[]) => items.filter((item): item is Extract<ThreadItem, { type: "changes" }> => item.type === "changes")
 
 describe("Wire Protocol v2 black-box suite", () => {
-  test("Journey 1: enforces token & MCP auth, correlates reqId replies, and supports cancel", async () => {
+  test("Journey 1: takes clients only over an owner-only socket, correlates reqId replies, and supports cancel", async () => {
     world = await startWireWorld()
-    const unauthHttp = await fetch(`http://127.0.0.1:${world.port}/`)
-    expect(unauthHttp.status).toBe(403)
-    const wrongHttp = await fetch(`http://127.0.0.1:${world.port}/?token=wrong`)
-    expect(wrongHttp.status).toBe(403)
-    const unauthMcp = await fetch(`http://127.0.0.1:${world.port}/mcp`, { method: "POST", body: "{}" })
-    expect(unauthMcp.status).toBe(401)
-    const badAuthMcp = await fetch(`http://127.0.0.1:${world.port}/mcp`, {
-      method: "POST",
-      headers: { authorization: "Bearer invalid-token" },
-      body: "{}",
-    })
-    expect(badAuthMcp.status).toBe(401)
+    expect(statSync(world.socket).mode & 0o777).toBe(0o600)
+    expect((await fetch("http://localhost/", { unix: world.socket })).status).toBe(426)
+    expect((await fetch("http://localhost/project-icon", { unix: world.socket })).status).toBe(426)
 
     const client = await world.connect()
     await client.waitFor(() => client.settings !== undefined, 5000, "settings handshake")

@@ -51,7 +51,7 @@ impl Cards {
 
 pub fn rail(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
     let subagents = subagents_card(s, tab, k, layer);
-    let space = s.projects.get(&tab.project).and_then(|p| p.space.as_ref()).map(|space| space_card(space, &tab.id, k));
+    let space = s.projects.get(&tab.project).and_then(|p| p.space.as_ref()).map(|space| space_card(s, space, &tab.id, k));
     col()
         .key("rail")
         .w(RAIL_WIDTH)
@@ -91,7 +91,7 @@ pub fn space_chip(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El 
             .w(RAIL_WIDTH)
             .gap(8.0)
             .children(background_card(s, &tab.id, k))
-            .children(space.map(|space| space_card(space, &tab.id, k)))
+            .children(space.map(|space| space_card(s, space, &tab.id, k)))
             .children(crate::commands_card::card(s, &tab.project, k, layer))
             .children(plugin_cards(s, tab, k))
             .modal(true, |s: &mut Comet| s.cards.chip_open = false);
@@ -149,14 +149,14 @@ fn line(k: &Kit, mark: &'static rune::Icon, words: String, detail: Option<El>) -
         .children(detail)
 }
 
-fn space_card(space: &Space, tab: &str, k: &Kit) -> El {
+fn space_card(s: &Comet, space: &Space, tab: &str, k: &Kit) -> El {
     let faint = |words: String| text(words).font(crate::theme::text(13.0)).color(k.c.text_faint);
     let upstream = space.upstream.as_ref().and_then(|u| {
         let parts: Vec<String> = [(u.ahead, "↑"), (u.behind, "↓")].iter().filter(|(n, _)| *n > 0).map(|(n, a)| format!("{a}{n}")).collect();
         (!parts.is_empty()).then(|| faint(parts.join(" ")))
     });
     let changes = changes(space, k);
-    let place = crate::worktrees::space_line(space, tab, k).unwrap_or_else(|| line(k, &ic::FOLDER, format::short_path(&space.root), None));
+    let place = crate::worktrees::space_line(space, tab, k).unwrap_or_else(|| line(k, &ic::FOLDER, s.short_path(&space.root), None));
     let tab = tab.to_owned();
     let changes_line = line(k, &ic::REVIEW, "Changes".into(), Some(changes)).hover(k.c.bg_base).role("button").on_press(move |s: &mut Comet| s.open_review(&tab, "git"));
     let local = col().w_full().padding(6.0).child(place).child(line(k, &ic::BRANCH, space.branch.clone(), upstream)).child(changes_line);

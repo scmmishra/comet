@@ -11,6 +11,7 @@ export class TerminalOutput {
 
   push(data: Uint8Array) { if (!data.byteLength) return; this.gathered.push(data); if (!this.stopWaiting) this.sendGathered() }
   end() { this.stopWaiting?.(); this.sendGathered(); this.drop() }
+  pendingBytes() { return this.gathered.reduce((n, data) => n + data.byteLength, 0) }
   drop() { this.gathered = []; this.stopWaiting?.(); this.stopWaiting = undefined }
 
   private sendGathered() {

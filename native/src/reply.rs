@@ -7,7 +7,6 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use rune::{LinkPaint, Span, Tx, col, row, text};
 use rune_kit::{Kit, Markdown};
 use std::cell::RefCell;
-use std::path::PathBuf;
 
 const FILE_SCHEME: &str = "comet-file:";
 const MARKDOWN: Options = Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_TABLES).union(Options::ENABLE_TASKLISTS);
@@ -89,10 +88,10 @@ fn is_hostname(segment: &str) -> bool {
     lower.rsplit_once('.').is_some_and(|(name, top)| TOP.contains(&top) && !name.is_empty() && name.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')))
 }
 
-pub fn image_file(source: &str) -> Option<PathBuf> {
-    let path = PathBuf::from(linked_file(source)?.path);
-    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-    (path.is_absolute() && IMAGE_EXTENSIONS.contains(&extension.as_str()) && path.is_file()).then_some(path)
+pub fn image_path(source: &str) -> Option<String> {
+    let path = linked_file(source)?.path;
+    let extension = path.rsplit('/').next()?.rsplit_once('.')?.1.to_ascii_lowercase();
+    ((path.starts_with('/') || path.starts_with("~/")) && IMAGE_EXTENSIONS.contains(&extension.as_str())).then_some(path)
 }
 
 pub fn linked_file(target: &str) -> Option<FileReference> {
@@ -340,19 +339,13 @@ mod tests {
     use rune_kit::markdown::Block;
 
     #[test]
-    fn a_replys_image_is_a_local_image_file_by_its_absolute_path() {
-        let dir = std::env::temp_dir().join(format!("comet reply {}", std::process::id()));
-        std::fs::create_dir_all(dir.join("folder.png")).unwrap();
-        for name in ["shot one.PNG", "notes.txt"] {
-            std::fs::write(dir.join(name), "x").unwrap();
+    fn a_replys_image_is_an_image_path_by_its_absolute_or_home_path_whether_or_not_it_is_here() {
+        assert_eq!(image_path("/nowhere/shot%20one.PNG").as_deref(), Some("/nowhere/shot one.PNG"));
+        assert_eq!(image_path("file:///nowhere/shot.png").as_deref(), Some("/nowhere/shot.png"));
+        assert_eq!(image_path("~/Desktop/shot.webp").as_deref(), Some("~/Desktop/shot.webp"));
+        for other in ["/nowhere/notes.txt", "/nowhere/png", "/nowhere.d/shot", "shot.png", "./shot.png", "src/shot.png", "https://example.com/a.png", "//example.com/a.png", "file://example.com/a.png"] {
+            assert_eq!(image_path(other), None, "{other}");
         }
-        let path = |name: &str| dir.join(name).to_str().unwrap().replace(' ', "%20");
-        assert_eq!(image_file(&path("shot one.PNG")), Some(dir.join("shot one.PNG")));
-        assert_eq!(image_file(&format!("file://{}", path("shot one.PNG"))), Some(dir.join("shot one.PNG")));
-        for other in [path("notes.txt"), path("folder.png"), path("missing.png"), "shot.png".into(), "./shot.png".into(), "/dev/zero".into(), "https://example.com/a.png".into(), "//example.com/a.png".into(), "file://example.com/a.png".into()] {
-            assert_eq!(image_file(&other), None, "{other}");
-        }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn at(path: &str, line: Option<u32>) -> Option<FileReference> {

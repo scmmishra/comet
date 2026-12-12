@@ -30,7 +30,27 @@ export class Turns {
   stop() { clearTimeout(this.releaseTimer); this.releaseTimer = undefined }
   forget(tabId: string) { this.ends.delete(tabId); this.failures.delete(tabId) }
   checkpointBefore(tabId: string, messageId: string) { const id = this.store.threadIdOf(tabId); return id ? this.store.loopStore.getTurnCheckpointById(id, messageId) : undefined }
-  end(tabId: string, message: string, current: () => boolean, resultId?: string) { const p = this.finish(tabId, message, current, resultId); this.ends.set(tabId, p); return p }
+  end(tabId: string, message: string, current: () => boolean, resultId?: string) {
+    const p = this.finish(tabId, message, current, resultId)
+    this.ends.set(tabId, p)
+    void p.finally(() => { if (this.ends.get(tabId) === p) this.ends.delete(tabId) }).catch(() => undefined)
+    return p
+  }
+  // A core that stops when idle waits for each ended turn's Git capture, so the turn's changes are saved.
+  async whenSettled(timeoutMs = 10_000): Promise<void> {
+    if (this.ends.size === 0) return
+    const deadline = Date.now() + timeoutMs
+    while (this.ends.size > 0) {
+      const left = deadline - Date.now()
+      if (left <= 0) return
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([Promise.allSettled([...this.ends.values()]), new Promise<void>((resolve) => { timer = setTimeout(resolve, left) })])
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+  }
   /** A Git failure, such as a diff too large to read, reaches the user and never reads as no changes. */
   async review(tabId: string, scope: ReviewScope): Promise<FileChange[]> { return (await this.reviewWithRev(tabId, scope)).files }
   begin(tabId: string): Promise<void> | undefined {

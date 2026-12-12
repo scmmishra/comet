@@ -349,6 +349,30 @@ test("runs a plugin's prompt for its tab, and gives the plugin the reply or why 
   plugins.stop()
 }, 20_000)
 
+test("counts a plugin's run until it ends, and until its plugin stops", async () => {
+  installPlugin("runner", RUNNER)
+  turnOn({ everywhere: ["runner"] })
+  let changes = 0
+  const { plugins, project, runs } = harness({ onActiveRunsChanged: () => void changes++ })
+
+  await plugins.command("tab-1", project, "runner.ask", "One.")
+  await until(() => runs.length === 1)
+  expect(plugins.activeRunCount()).toBe(1)
+  expect(changes).toBe(1)
+  runs[0]!.answer("Done.")
+  await until(() => plugins.activeRunCount() === 0)
+  expect(changes).toBe(2)
+
+  await plugins.command("tab-1", project, "runner.ask", "Two.")
+  await until(() => runs.length === 2)
+  expect(plugins.activeRunCount()).toBe(1)
+  expect(changes).toBe(3)
+  plugins.stop()
+  await until(() => plugins.activeRunCount() === 0)
+  expect(changes).toBe(4)
+  expect(runs[1]!.closed).toBe(true)
+}, 20_000)
+
 test("stops a run when its plugin aborts it or its tab closes, and ends a stopping plugin's runs", async () => {
   installPlugin("runner", RUNNER)
   turnOn({ everywhere: ["runner"] })

@@ -22,6 +22,7 @@ interface PluginHooks {
   readonly broadcast: Send; readonly openThread: (tabId: string, thread: KeyedThread) => void; readonly run: (tabId: string, prompt: string, options: RunOptions) => PluginRun
   readonly openPanel: (tabId: string, panel: string, params: PanelParams) => void; readonly closePanel: (tabId: string, id: string) => void
   readonly stopped: (plugin: string) => void; readonly startTimeoutMs?: number; readonly showTimeoutMs?: number
+  readonly onActiveRunsChanged?: () => void
 }
 interface Running {
   readonly worker: Worker; readonly offers: Offers; readonly snapshotReplies: Send[]; stopped: boolean
@@ -37,7 +38,14 @@ export class Plugins {
   private seq = 0
   private generation = 0
   private readonly pluginGeneration = new Map<string, number>()
+  private readonly live = new Set<Running>()
   constructor(private readonly hooks: PluginHooks) {}
+
+  activeRunCount(): number {
+    let count = 0
+    for (const r of this.live) count += r.runs.size
+    return count
+  }
 
   async offers(project: string): Promise<ProjectOffers> {
     const all = (await Promise.all(pluginsOn(project).map((p) => this.start(p).then((r) => ({ plugin: p, offers: r.offers }), () => undefined)))).filter((f) => f !== undefined)
@@ -96,7 +104,7 @@ export class Plugins {
   threadShown(tabId: string, threadKey?: string) { for (const [p, pending] of this.running) { const key = ownKey(p, threadKey); this.post(pending, { type: "threadShown", tabId, ...(key ? { key } : {}) }) } }
   dropTab(tabId: string) { this.each((r) => { r.worker.postMessage({ type: "drop", tabId } satisfies ToPlugin); for (const { tabId: t, run } of r.runs.values()) if (t === tabId) run.stop() }) }
   resend(target: Send = this.hooks.broadcast) { this.each((r) => { r.snapshotReplies.push(target); r.worker.postMessage({ type: "snapshot" } satisfies ToPlugin) }) }
-  stop() { this.each((r) => stopRunning(r, "resolve-empty")) }
+  stop() { this.each((r) => this.stopRunning(r, "resolve-empty")) }
   reload() { const stopping = [...this.running]; this.generation++; this.failed.clear(); for (const [p, r] of stopping) this.unload(p, r) }
   configChanged() {
     const active = enabledPlugins(); this.failed.clear()
@@ -111,7 +119,7 @@ export class Plugins {
   private each(act: (running: Running) => void) { for (const r of this.running.values()) void r.then(act, () => undefined) }
   private unload(plugin: string, running: Promise<Running>) {
     this.running.delete(plugin); this.visibleSent.delete(plugin); this.hooks.broadcast({ type: "plugin.ops", plugin, ops: [], reset: true })
-    void running.then((r) => stopRunning(r, "resolve-empty"), () => undefined)
+    void running.then((r) => this.stopRunning(r, "resolve-empty"), () => undefined)
   }
   private start(plugin: string): Promise<Running> {
     if (this.failed.has(plugin)) return Promise.reject(this.failed.get(plugin)!)
@@ -138,11 +146,11 @@ export class Plugins {
     const failOrCrash = (early: Error, late = early) => {
       if (!settled) return failStart(early)
       if (!running || running.stopped || stale()) return
-      stopRunning(running, late); this.fail(plugin, late, "stopped"); this.hooks.broadcast({ type: "plugin.ops", plugin, ops: [], reset: true }); this.hooks.stopped(plugin)
+      this.stopRunning(running, late); this.fail(plugin, late, "stopped"); this.hooks.broadcast({ type: "plugin.ops", plugin, ops: [], reset: true }); this.hooks.stopped(plugin)
     }
     worker.onmessage = ({ data: m }: MessageEvent<FromPlugin>) => {
       if (stale()) return failStart(new Error("The plugin was reloaded before it started."))
-      if (m.type === "ready") { if (!settled) { settled = true; clearTimeout(timer); resolve((running = { worker, offers: m.offers, showing: new Map(), runs: new Map(), snapshotReplies: [], stopped: false })) } }
+      if (m.type === "ready") { if (!settled) { settled = true; clearTimeout(timer); running = { worker, offers: m.offers, showing: new Map(), runs: new Map(), snapshotReplies: [], stopped: false }; this.live.add(running); resolve(running) } }
       else if (m.type === "failed") failStart(new Error(m.message))
       else if (running) this.receive(plugin, running, m)
     }
@@ -172,13 +180,22 @@ export class Plugins {
     let run: PluginRun
     try { run = this.hooks.run(tabId, prompt, options) } catch (e) { return running.worker.postMessage({ type: "ran", id, error: errorMessage(e) } satisfies ToPlugin) }
     running.runs.set(id, { tabId, run })
-    void run.done.then((reply): ToPlugin => ({ type: "ran", id, reply }), (e): ToPlugin => ({ type: "ran", id, error: errorMessage(e) })).then((a) => running.runs.delete(id) && running.worker.postMessage(a))
+    this.hooks.onActiveRunsChanged?.()
+    void run.done.then((reply): ToPlugin => ({ type: "ran", id, reply }), (e): ToPlugin => ({ type: "ran", id, error: errorMessage(e) })).then((a) => {
+      if (!running.runs.delete(id)) return
+      this.hooks.onActiveRunsChanged?.()
+      running.worker.postMessage(a)
+    })
   }
-}
-function stopRunning(running: Running, resolution: "resolve-empty" | Error) {
-  if (running.stopped) return
-  running.stopped = true
-  for (const w of running.showing.values()) { clearTimeout(w.timer); if (resolution === "resolve-empty") w.resolve([]); else w.reject(resolution) }
-  for (const { run } of running.runs.values()) run.close()
-  running.showing.clear(); running.runs.clear(); running.worker.terminate()
+
+  private stopRunning(running: Running, resolution: "resolve-empty" | Error) {
+    if (running.stopped) return
+    running.stopped = true
+    this.live.delete(running)
+    for (const w of running.showing.values()) { clearTimeout(w.timer); if (resolution === "resolve-empty") w.resolve([]); else w.reject(resolution) }
+    for (const { run } of running.runs.values()) run.close()
+    const hadRuns = running.runs.size > 0
+    running.showing.clear(); running.runs.clear(); running.worker.terminate()
+    if (hadRuns) this.hooks.onActiveRunsChanged?.()
+  }
 }

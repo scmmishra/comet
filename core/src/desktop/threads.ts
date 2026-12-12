@@ -21,11 +21,11 @@ const listed = (files: readonly string[]) => {
 export class Threads {
   private readonly deleting = new Set<string>()
   readonly handlers: Handlers<"thread.resume" | "thread.clear" | "thread.rename" | "thread.fork" | "thread.rewind" | "thread.delete" | "branch.restore"> = {
-    "thread.resume": async ({ tabId, agent, threadId }, reply) => {
+    "thread.resume": async ({ tabId, agent, threadId }) => {
       const tab = this.store.tab(tabId), ls = this.store.loopStore
       this.hooks.agents.get(agent); this.sessions.close(tabId); this.turns.forget(tabId)
       this.store.bindThread(tabId, ls.resolveThread(agent, threadId)?.id ?? ls.ensureByNative(agent, threadId, tab.project, { updatedAt: 0 }))
-      await this.transcripts.show(tabId, reply)
+      await this.transcripts.show(tabId, this.hooks.broadcast)
     },
     "thread.clear": ({ tabId }) => this.clear(tabId),
     "thread.rename": ({ tabId, title }) => this.rename(tabId, title),
