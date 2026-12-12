@@ -37,6 +37,9 @@ export class TerminalAnswers {
     parser.registerCsiHandler({ final: "c" }, (params) => (params[0] ?? 0) === 0 && (answer(PRIMARY_ATTRIBUTES), true))
     parser.registerCsiHandler({ prefix: ">", final: "c" }, (params) => (params[0] ?? 0) === 0 && (answer(SECONDARY_ATTRIBUTES), true))
     parser.registerCsiHandler({ final: "n" }, (params) => params[0] === 6 && (answer(this.position()), true))
+    // The app's emulator left these unanswered, and xterm would answer them.
+    parser.registerCsiHandler({ prefix: "?", final: "n" }, () => true)
+    parser.registerDcsHandler({ intermediates: "$", final: "q" }, () => true)
     parser.registerCsiHandler({ final: "t" }, (params) => { const reply = this.size(params[0]); if (reply === undefined) return false; if (reply) answer(reply); return true })
     parser.registerOscHandler(4, (data) => { this.indexed(data, answer); return true })
     for (const code of [10, 11, 12]) parser.registerOscHandler(code, (data) => { this.dynamic(code, data, answer); return true })

@@ -59,8 +59,8 @@ test("answers the text area's size, and stays silent on what only a client knows
   expect(await ask("\x1b[18t")).toBe("\x1b[8;5;30t")
 })
 
-test("does not answer the Kitty keyboard question, which the app's emulator left unanswered", async () => {
-  expect(await answers(HOST).ask("\x1b[>1u\x1b[?u")).toBe("")
+test("leaves unanswered what the app's emulator left unanswered", async () => {
+  expect(await answers(HOST).ask("\x1b[>1u\x1b[?u", "\x1b[?6n", "\x1bP$qm\x1b\\")).toBe("")
 })
 
 test("reads the colour forms X11 reads, and refuses the rest", () => {
