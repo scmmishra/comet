@@ -266,7 +266,7 @@ async function runTurn(thread: FakeThreadRecord, params: Record<string, unknown>
         threadId: thread.id,
         turnId,
         itemId: cmdId,
-        approvalId: "apr-1",
+        approvalId: nextId("apr"),
         command: "echo approved",
         cwd: thread.cwd,
         reason: "Needs approval",
