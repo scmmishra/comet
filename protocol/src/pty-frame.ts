@@ -1,5 +1,6 @@
 const encoder = new TextEncoder()
-const decoder = new TextDecoder("utf-8", { fatal: true })
+// A leading byte-order mark is part of an id, so the decoder must keep it.
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 
 export const PTY_OUTPUT = 1
 export const PTY_INPUT = 2

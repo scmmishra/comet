@@ -36,3 +36,8 @@ test("rejects malformed binary PTY frames", () => {
   expect(() => decodePtyFrame(new Uint8Array([99, 1, 0x61]))).toThrow()
   expect(() => encodePtyOutput("", new Uint8Array([1]))).toThrow()
 })
+
+test("keeps a byte-order mark at the start of a terminal id", () => {
+  const id = "﻿term"
+  expect(decodePtyFrame(encodePtyOutput(id, new Uint8Array([1])))).toEqual({ type: "terminal.output", id, data: new Uint8Array([1]) })
+})
