@@ -17,8 +17,8 @@ export interface Ended extends Exit { readonly stopped?: boolean }
 export interface TerminalEvents { output(id: string, data: Uint8Array): void; exit(id: string, ended: Ended): void }
 export interface Run { readonly command: string[]; readonly cwd: string; readonly env?: Record<string, string>; ended(ended: Ended): void }
 // A client that answers its terminals' questions itself, as an app from before the core answered them does, would
-// answer each one a second time. While one is connected, the core stays silent.
-export interface TerminalOptions { readonly answering?: () => boolean }
+// answer a second time. The core stays silent on a terminal while such a client has it open.
+export interface TerminalOptions { readonly answering?: (id: string) => boolean }
 
 interface Session {
   readonly keeps: boolean; readonly output: TerminalOutput
@@ -49,7 +49,7 @@ export class Terminals {
     session.watched = true
     session.process = shell
     session.flow = flowOf(shell)
-    session.answers = this.answers(session, shell)
+    session.answers = this.answers(id, session, shell)
   }
 
   start(id: string, run: Run): boolean {
@@ -79,7 +79,7 @@ export class Terminals {
     }
     session.process = child
     if (session.watched) session.flow = flowOf(child)
-    session.answers = this.answers(session, child)
+    session.answers = this.answers(id, session, child)
     return true
   }
 
@@ -172,10 +172,10 @@ export class Terminals {
     return session
   }
 
-  private answers(session: Session, child: Subprocess) {
+  private answers(id: string, session: Session, child: Subprocess) {
     return new TerminalAnswers(session.size, () => this.host, (reply) => {
       const pty = child.terminal
-      if (session.process === child && pty && !pty.closed && (this.options.answering?.() ?? true)) pty.write(reply)
+      if (session.process === child && pty && !pty.closed && (this.options.answering?.(id) ?? true)) pty.write(reply)
     })
   }
 

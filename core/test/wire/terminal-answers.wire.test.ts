@@ -60,6 +60,18 @@ describe("wire: the core answers what a terminal's program asks", () => {
     expect(older.ptyOutput.get("term-1")).toContain("heard[]")
   }, 30_000)
 
+  test("a client that answers itself leaves alone the terminals it never opened", async () => {
+    world = await startWireWorld()
+    const older = await world.connect({ features: PROTOCOL_FEATURES.filter((f) => f !== TERMINAL_ANSWERS) })
+    await older.waitFor(() => older.settings !== undefined, 5000, "greet")
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "greet")
+    client.send({ type: "terminal.host", ...HOST })
+    await openAsking(client)
+    await client.waitFor(() => (client.ptyOutput.get("term-1") ?? "").includes("heard["), 10_000, "the script ends")
+    expect(client.ptyOutput.get("term-1")).toContain("heard[rgb:1010/2020/3030]")
+  }, 30_000)
+
   test("refuses colours and a cell size in another shape", async () => {
     world = await startWireWorld()
     const client = await world.connect()
