@@ -11,12 +11,13 @@ mod pointer;
 mod rows;
 mod scroll_bar;
 
-use crate::protocol::{ClientMessage, TabInfo, ThemeChoice};
+use crate::protocol::{CellPixels, ClientMessage, TabInfo, TERMINAL_ANSWERS, TerminalHostColors, ThemeChoice};
 use crate::shell::Comet;
 use crate::terminal::{Button, Host, Screen, Size, Spot};
 use cell::Cell as CellSize;
 use rows::{BuiltRow, Look};
 use alacritty_terminal::term::TermMode;
+use alacritty_terminal::vte::ansi::NamedColor;
 use rune::{Drag, El, KeyEvent, PointerButton, Span, Tx, el, text};
 use rune_kit::Kit;
 use std::cell::{Cell, RefCell};
@@ -52,6 +53,7 @@ pub struct Terminals {
     updates: HashMap<String, (u64, f64)>,
     blink: cursor::Blink,
     drawn_dark: Cell<Option<bool>>,
+    told_host: Option<Host>,
     reported: Option<(usize, usize)>,
     pressed: Option<Button>,
     edge: Option<pointer::Edge>,
@@ -82,6 +84,7 @@ impl Terminals {
         self.screens.clear();
         self.shells.clear();
         self.taken.clear();
+        self.told_host = None;
         self.built.get_mut().clear();
         self.pointed.clear_checks();
     }
@@ -219,8 +222,29 @@ impl Comet {
         }
         // Replayed bytes asked their questions before this app saw them, and the program heard back then.
         if !replay {
+            self.answer_program(id, reply);
+        }
+    }
+
+    // A core that answers the program itself gets no second answer from here.
+    fn answer_program(&mut self, id: &str, reply: String) {
+        if !self.core_answers_terminals() {
             self.reply_to_program(id, reply);
         }
+    }
+
+    fn core_answers_terminals(&self) -> bool {
+        self.core_info.as_ref().is_some_and(|info| info.features.iter().any(|f| f == TERMINAL_ANSWERS))
+    }
+
+    // The core answers what a program asks about colours and pixels from what this app draws with.
+    fn tell_host(&mut self) -> bool {
+        let host = self.terminals.host(self.account.theme() != ThemeChoice::Light);
+        if self.terminals.told_host != Some(host) && self.core_answers_terminals() {
+            self.terminals.told_host = Some(host);
+            self.tell(host_message(host));
+        }
+        false
     }
 
     fn reply_to_program(&mut self, id: &str, data: String) {
@@ -248,7 +272,7 @@ impl Comet {
         for id in &late {
             self.terminals.updates.remove(id);
             let reply = self.terminals.screens.get_mut(id).map(Screen::end_update).unwrap_or_default();
-            self.reply_to_program(id, reply);
+            self.answer_program(id, reply);
         }
         !late.is_empty()
     }
@@ -444,8 +468,18 @@ fn screen_view(s: &Comet, id: &str, screen: &Screen, k: &Kit, layer: &mut Vec<El
         .children(scroll_bar::scroll_bar(s, id, screen, k))
 }
 
+fn host_message(host: Host) -> ClientMessage {
+    let hex = |index: usize| {
+        let rgb = crate::terminal::of_theme(&host.colors, index);
+        format!("#{:02x}{:02x}{:02x}", rgb.r, rgb.g, rgb.b)
+    };
+    let (width, height) = host.cell;
+    let colors = TerminalHostColors { foreground: hex(NamedColor::Foreground as usize), background: hex(NamedColor::Background as usize), palette: (0..16).map(hex).collect() };
+    ClientMessage::TerminalHost { colors, cell: CellPixels { width, height } }
+}
+
 pub fn poll(s: &mut Comet, tx: &mut Tx) -> bool {
-    let changed = s.follow_focus(tx.focused()) | s.follow_use() | s.measure_cell(tx.scale()) | s.end_updates(tx) | s.scroll_at_edge(tx) | s.terminals.scroll_bar.poll(tx) | s.follow_link() | s.find_on(tx);
+    let changed = s.follow_focus(tx.focused()) | s.follow_use() | s.measure_cell(tx.scale()) | s.tell_host() | s.end_updates(tx) | s.scroll_at_edge(tx) | s.terminals.scroll_bar.poll(tx) | s.follow_link() | s.find_on(tx);
     let blinking = if tx.window_visible() { s.terminals.blinking() } else { None };
     s.terminals.blink.poll(blinking, tx);
     changed
@@ -573,6 +607,44 @@ mod tests {
         assert!(sent(&s).is_empty(), "the program heard back when it first asked");
         s.terminal_output_bytes("t", b"\x1b[6n", false);
         assert_eq!(sent(&s), ["\x1b[1;3R"]);
+    }
+
+    fn answering_core() -> crate::protocol::CoreInfo {
+        crate::protocol::CoreInfo { features: vec![TERMINAL_ANSWERS.into()], ..Default::default() }
+    }
+
+    #[test]
+    fn a_core_that_answers_the_program_gets_no_second_answer_from_the_app() {
+        let mut s = comet(b"");
+        s.core_info = Some(answering_core());
+        s.terminal_output_bytes("t", b"\x1b[6n\x1b]11;?\x07\x1b[c", false);
+        assert!(sent(&s).is_empty());
+    }
+
+    #[test]
+    fn a_core_that_answers_hears_the_colours_and_cell_size_once_and_again_after_each_change() {
+        let mut s = comet(b"");
+        assert!(!s.tell_host());
+        assert!(s.sent().is_empty(), "a core that does not answer is not told");
+        s.core_info = Some(answering_core());
+        s.terminals.drawn_dark.set(Some(false));
+        s.tell_host();
+        let light = crate::terminal::of_theme(&crate::theme::terminal_colors(false), NamedColor::Background as usize);
+        let told = s.sent();
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0]["type"], "terminal.host");
+        assert_eq!(told[0]["colors"]["background"], format!("#{:02x}{:02x}{:02x}", light.r, light.g, light.b));
+        assert_eq!(told[0]["colors"]["palette"].as_array().map(Vec::len), Some(16));
+        let (width, height) = s.terminals.cell.pixels();
+        assert_eq!(told[0]["cell"], serde_json::json!({ "width": width, "height": height }));
+        s.tell_host();
+        assert!(s.sent().is_empty(), "nothing changed");
+        s.terminals.drawn_dark.set(Some(true));
+        s.tell_host();
+        assert_ne!(s.sent()[0]["colors"]["background"], told[0]["colors"]["background"]);
+        s.terminals.on_reconnect();
+        s.tell_host();
+        assert_eq!(s.sent().len(), 1, "a new connection hears it again");
     }
 
     #[test]

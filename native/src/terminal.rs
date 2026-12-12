@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub use colors::Paint;
+pub use colors::{Paint, of_theme};
 pub use find::Found;
 pub use keys::key_bytes;
 pub use links::{Cells, Link, Target};
@@ -52,7 +52,7 @@ impl Dimensions for Size {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Host {
     pub colors: TerminalColors,
     pub cell: (u16, u16),

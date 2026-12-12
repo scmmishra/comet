@@ -10,9 +10,9 @@ export interface CoreReady {
 
 export const PROTOCOL_VERSION = 1
 export const MIN_PROTOCOL_VERSION = 1
-export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control"] as const
 // A client that lists this in its hello leaves its terminals' questions to the core.
 export const TERMINAL_ANSWERS = "terminal-answers"
+export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS] as const
 
 export interface ProtocolRange {
   readonly min: number
@@ -385,6 +385,12 @@ export type ColorTheme = (typeof COLOR_THEMES)[number]
 
 export const FONT_SIZES = { min: 11, max: 20 } as const
 
+// What a client's terminals draw with: "#rrggbb" colours, the 16 named ones first to last, and the cell size in pixels.
+export interface TerminalHost {
+  readonly colors: { readonly foreground: string; readonly background: string; readonly palette: readonly string[] }
+  readonly cell: { readonly width: number; readonly height: number }
+}
+
 export interface AppearanceSettings {
   readonly theme: ThemeChoice
   readonly colorTheme: ColorTheme
@@ -733,6 +739,7 @@ export type ClientMessage =
   | { readonly type: "thread.resume"; readonly tabId: string; readonly agent: AgentId; readonly threadId: string }
   | { readonly type: "terminal.open"; readonly id: string; readonly cols: number; readonly rows: number }
   | { readonly type: "terminal.resize"; readonly id: string; readonly cols: number; readonly rows: number }
+  | ({ readonly type: "terminal.host" } & TerminalHost)
   | { readonly type: "commands.save"; readonly project: string; readonly name: string; readonly processes: readonly CommandProcess[]; readonly replacing: readonly string[] }
   | { readonly type: "commands.remove"; readonly project: string; readonly ids: readonly string[] }
   | { readonly type: "commands.run"; readonly project: string; readonly ids: readonly string[] }

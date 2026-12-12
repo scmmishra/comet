@@ -1,4 +1,5 @@
 import { encodePtyReplay } from "@comet/protocol"
+import { validHost } from "../engine/terminal/terminal-answers"
 import type { Terminals } from "../engine/terminal/terminals"
 import type { Handlers, Send } from "../platform/handlers"
 import { Sessions, type SessionHooks } from "./sessions"
@@ -19,7 +20,7 @@ export function openDesktop(hooks: DesktopHooks) {
   const turns = new Turns(store, broadcast), transcripts = new Transcripts(store, hooks.agents, turns, broadcast)
   sessions = new Sessions(store, turns, transcripts, hooks)
   const threads = new Threads(store, sessions, turns, transcripts, hooks)
-  const terminalHandlers: Handlers<"terminal.open" | "terminal.resize"> = {
+  const terminalHandlers: Handlers<"terminal.open" | "terminal.resize" | "terminal.host"> = {
     "terminal.open": ({ id, cols, rows }, reply) => {
       const tab = store.saved.tabs.find((t) => t.terminals.some((term) => term.id === id))
       if (!tab) throw new Error("Comet could not find the tab this terminal belongs to.")
@@ -28,6 +29,10 @@ export function openDesktop(hooks: DesktopHooks) {
       else pty.open(id, tab.project, cols, rows, replay)
     },
     "terminal.resize": ({ id, cols, rows }) => pty.resize(id, cols, rows),
+    "terminal.host": ({ type: _, ...host }) => {
+      if (!validHost(host)) throw new Error("The terminal colours or cell size are not in the shape Comet reads.")
+      pty.setHost(host)
+    },
   }
   const retain = (leaving?: string) => pty.retain(new Set(store.saved.tabs.filter((t) => t.id !== leaving).flatMap((t) => t.terminals.map((term) => term.id))))
   const terminals = { handlers: terminalHandlers, inputBytes: (id: string, data: Uint8Array | string) => pty.input(id, data), taken: (id: string, bytes: number) => pty.taken(id, bytes) }

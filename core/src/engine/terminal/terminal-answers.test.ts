@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { parseColor, TerminalAnswers, type TerminalHost, validHost } from "./terminal-answers"
+import type { TerminalHost } from "@comet/protocol"
+import { parseColor, TerminalAnswers, validHost } from "./terminal-answers"
 
 const palette = Array.from({ length: 16 }, (_, i) => `#${i.toString(16).repeat(6)}`)
 const HOST: TerminalHost = { colors: { foreground: "#1c1d20", background: "#ffffff", palette }, cell: { width: 14, height: 30 } }

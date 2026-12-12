@@ -1,9 +1,6 @@
+import type { TerminalHost } from "@comet/protocol"
 import { Terminal } from "@xterm/headless"
 
-export interface TerminalHost {
-  readonly colors: { readonly foreground: string; readonly background: string; readonly palette: readonly string[] }
-  readonly cell: { readonly width: number; readonly height: number }
-}
 export interface Size { readonly cols: number; readonly rows: number }
 type Rgb = readonly [number, number, number]
 
