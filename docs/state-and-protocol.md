@@ -20,6 +20,7 @@ Every connected client mirrors this state. A change from one client reaches the 
 | MCP servers | `mcp.json` |
 | MCP sign-ins | `mcp-sign-ins.json`, sealed with a Keychain key |
 | Live agent sessions, subagents, background tasks, terminals, Space commands | core memory |
+| The screen of each terminal, which answers what its program asks the terminal | core memory |
 
 ## Device-owned local state
 
@@ -59,6 +60,14 @@ Each device keeps this state. It never goes through the core.
 - If no protocol fits, the core sends `welcome` with `ok: false` and a reason that names the versions. It then closes with code 4000.
 - If the first message is not a valid `hello`, or no `hello` comes in time, the core closes with code 4001. It handles nothing sent before the `hello`.
 - A second `hello` gets an error, and the connection stays open.
+
+## Terminal answers
+
+- A program can ask its terminal questions, such as where the cursor is or which colour the background has. The core answers every one, from its own screen of the terminal, with or without a client.
+- A client that lists `terminal-answers` in its `hello` drops every answer its own screen gives. It sends `terminal.host` with its terminal colours and cell size in pixels when they change, and after it connects.
+- The core answers colour and pixel-size questions from the last `terminal.host` it got. If it got none, it stays silent on them.
+- A client that does not list `terminal-answers` answers its terminals itself. While one is connected, the core answers nothing, so no question gets two answers.
+- A client answers its terminals itself if the core's `welcome` does not list `terminal-answers`.
 
 ## Core lifecycle
 

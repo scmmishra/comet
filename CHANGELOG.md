@@ -14,6 +14,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 ### Fixed
 
+- A program in a terminal hears back when it asks where its cursor is, which colours the terminal uses or how big it is, even while no window shows the terminal. Before, a shell prompt that asked with no window open could wait forever.
 - Antigravity runs Comet's own tools without asking again, as it did before agy 1.5.26. In Auto, it runs every Comet tool without asking, including calls to your MCP servers.
 
 ## 0.7.1
