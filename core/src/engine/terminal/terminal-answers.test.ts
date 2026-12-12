@@ -1,0 +1,76 @@
+import { expect, test } from "bun:test"
+import { parseColor, TerminalAnswers, type TerminalHost, validHost } from "./terminal-answers"
+
+const palette = Array.from({ length: 16 }, (_, i) => `#${i.toString(16).repeat(6)}`)
+const HOST: TerminalHost = { colors: { foreground: "#1c1d20", background: "#ffffff", palette }, cell: { width: 14, height: 30 } }
+const encoder = new TextEncoder()
+const parsed = () => new Promise((resolve) => setTimeout(resolve, 5))
+
+function answers(host?: TerminalHost, size = { cols: 20, rows: 3 }) {
+  const replies: string[] = []
+  const screen = new TerminalAnswers(size, () => host, (reply) => replies.push(reply))
+  const ask = async (...chunks: string[]) => {
+    replies.length = 0
+    for (const chunk of chunks) screen.write(encoder.encode(chunk))
+    await parsed()
+    return replies.join("")
+  }
+  return { screen, ask }
+}
+
+test("answers the cursor position from the screen the program drew", async () => {
+  const { ask } = answers(HOST)
+  expect(await ask("hi\r\nnext\x1b[6n")).toBe("\x1b[2;5R")
+  expect(await ask("\x1b[3;1H日本\x1b[6n")).toBe("\x1b[3;5R")
+  expect(await ask("\r01234567890123456789\x1b[6n"), "a line that waits to wrap reports its last column").toBe("\x1b[3;20R")
+})
+
+test("answers device attributes and status as the app's emulator did", async () => {
+  const { ask } = answers(HOST)
+  expect(await ask("\x1b[c\x1b[0c\x1b[>c\x1b[5n")).toBe("\x1b[?6c\x1b[?6c\x1b[>0;2600;1c\x1b[0n")
+  expect(await ask("\x1b[?2004h\x1b[?2004$p\x1b[?2026$p")).toBe("\x1b[?2004;1$y\x1b[?2026;2$y")
+})
+
+test("answers colours from the theme until the program sets its own, ending each answer as its question ended", async () => {
+  const { ask } = answers(HOST)
+  expect(await ask("\x1b]11;?\x07")).toBe("\x1b]11;rgb:ffff/ffff/ffff\x07")
+  expect(await ask("\x1b]10;?\x1b\\")).toBe("\x1b]10;rgb:1c1c/1d1d/2020\x1b\\")
+  expect(await ask("\x1b]12;?\x07"), "the cursor takes the text colour").toBe("\x1b]12;rgb:1c1c/1d1d/2020\x07")
+  expect(await ask("\x1b]4;4;?;196;?\x07")).toBe("\x1b]4;4;rgb:4444/4444/4444\x07\x1b]4;196;rgb:ffff/0000/0000\x07")
+  expect(await ask("\x1b]11;?\x07\x1b]11;#102030\x07\x1b]11;?\x07")).toBe("\x1b]11;rgb:ffff/ffff/ffff\x07\x1b]11;rgb:1010/2020/3030\x07")
+  expect(await ask("\x1b]10;rgb:f/80/abcd;?\x07"), "one sequence sets text and asks for the ground").toBe("\x1b]11;rgb:1010/2020/3030\x07")
+  expect(await ask("\x1b]10;?\x07")).toBe("\x1b]10;rgb:ffff/8080/abab\x07")
+  expect(await ask("\x1b]4;1;#f00;2;#123456789abc\x07\x1b]4;1;?;2;?\x07")).toBe("\x1b]4;1;rgb:f0f0/0000/0000\x07\x1b]4;2;rgb:1212/5656/9a9a\x07")
+  expect(await ask("\x1b]104;1\x07\x1b]111\x07\x1b]4;1;?;2;?\x07\x1b]11;?\x07")).toBe("\x1b]4;1;rgb:1111/1111/1111\x07\x1b]4;2;rgb:1212/5656/9a9a\x07\x1b]11;rgb:ffff/ffff/ffff\x07")
+  expect(await ask("\x1b]104\x07\x1b]4;2;?\x07")).toBe("\x1b]4;2;rgb:2222/2222/2222\x07")
+})
+
+test("a question split across reads ends its answer with the same terminator", async () => {
+  const { ask } = answers(HOST)
+  expect(await ask("\x1b]11;", "?\x1b", "\\")).toBe("\x1b]11;rgb:ffff/ffff/ffff\x1b\\")
+})
+
+test("answers the text area's size, and stays silent on what only a client knows when none has said", async () => {
+  expect(await answers(HOST).ask("\x1b[14t\x1b[18t")).toBe("\x1b[4;90;280t\x1b[8;3;20t")
+  const { screen, ask } = answers()
+  expect(await ask("\x1b[14t\x1b[18t\x1b]11;?\x07\x1b]4;1;?\x07\x1b]4;100;?\x07")).toBe("\x1b[8;3;20t\x1b]4;100;rgb:8787/8787/0000\x07")
+  screen.resize({ cols: 30, rows: 5 })
+  expect(await ask("\x1b[18t")).toBe("\x1b[8;5;30t")
+})
+
+test("does not answer the Kitty keyboard question, which the app's emulator left unanswered", async () => {
+  expect(await answers(HOST).ask("\x1b[>1u\x1b[?u")).toBe("")
+})
+
+test("reads the colour forms X11 reads, and refuses the rest", () => {
+  expect(parseColor("rgb:ff/80/0")).toEqual([255, 128, 0])
+  expect(parseColor("rgb:fff/8/abcd")).toEqual([255, 136, 171])
+  expect(parseColor("#abc")).toEqual([0xa0, 0xb0, 0xc0])
+  expect(parseColor("#102030")).toEqual([0x10, 0x20, 0x30])
+  for (const bad of ["", "red", "#12", "#1234", "rgb:1/2", "rgb:12345/0/0", "rgb:g/0/0"]) expect(parseColor(bad)).toBeUndefined()
+})
+
+test("takes a client's colours and cell size only in the shape the protocol names", () => {
+  expect(validHost(HOST)).toBe(true)
+  for (const bad of [null, {}, { ...HOST, cell: { width: 0, height: 30 } }, { ...HOST, cell: { width: 1.5, height: 30 } }, { ...HOST, colors: { ...HOST.colors, palette: palette.slice(1) } }, { ...HOST, colors: { ...HOST.colors, background: "white" } }]) expect(validHost(bad)).toBe(false)
+})

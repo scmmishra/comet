@@ -248,6 +248,18 @@ test("a view that opens while output gathers gets the earlier bytes as replay, a
   terminals.closeAll()
 })
 
+test("the core answers a run that asks where its cursor is while no view watches it, unless a client answers itself", async () => {
+  const ask = `stty raw -echo; printf 'x\\r\\nab\\033[6n'; IFS= read -r -d R -t 2 reply; stty sane; [ "$reply" = "$(printf '\\033[2;3')" ] && exit 0; exit 3`
+  for (const [answering, code] of [[true, 0], [false, 3]] as const) {
+    const ended: Ended[] = []
+    const terminals = new Terminals({ output: () => {}, exit: () => {} }, { answering: () => answering })
+    terminals.start("r1", { command: ["/bin/bash", "-c", ask], cwd: tmpdir(), ended: (e) => ended.push(e) })
+    await until(() => ended.length === 1, 5000)
+    expect(ended[0]!.code).toBe(code)
+    terminals.closeAll()
+  }
+})
+
 test("a shell gets the region's locale only when nothing sets one", () => {
   const inRegion = (region: string) => locale({}, () => region)
   expect(inRegion("en_US\n")).toEqual({ LANG: "en_US.UTF-8" })

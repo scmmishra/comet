@@ -11,6 +11,8 @@ export interface CoreReady {
 export const PROTOCOL_VERSION = 1
 export const MIN_PROTOCOL_VERSION = 1
 export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control"] as const
+// A client that lists this in its hello leaves its terminals' questions to the core.
+export const TERMINAL_ANSWERS = "terminal-answers"
 
 export interface ProtocolRange {
   readonly min: number

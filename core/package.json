@@ -12,6 +12,7 @@
     "@comet/plugin": "workspace:*",
     "@comet/protocol": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@xterm/headless": "6.0.0",
     "babel-preset-solid": "1.9.16",
     "quick-lru": "^7.0.1",
     "solid-js": "1.9.18",

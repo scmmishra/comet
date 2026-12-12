@@ -2,6 +2,7 @@ import type { Subprocess } from "bun"
 import { errorMessage } from "../../platform/errors"
 import { loginShell } from "../../platform/shell"
 import { type Exit, spawnPty } from "./pty"
+import { TerminalAnswers, type TerminalHost } from "./terminal-answers"
 import { shellTty, TerminalFlow } from "./terminal-flow"
 import { TerminalOutput } from "./terminal-output"
 
@@ -14,11 +15,14 @@ const encoder = new TextEncoder()
 export interface Ended extends Exit { readonly stopped?: boolean }
 export interface TerminalEvents { output(id: string, data: Uint8Array): void; exit(id: string, ended: Ended): void }
 export interface Run { readonly command: string[]; readonly cwd: string; readonly env?: Record<string, string>; ended(ended: Ended): void }
+// A client that answers its terminals' questions itself, as an app from before the core answered them does, would
+// answer each one a second time. While one is connected, the core stays silent.
+export interface TerminalOptions { readonly answering?: () => boolean }
 
 interface Session {
   readonly keeps: boolean; readonly output: TerminalOutput
   size: { cols: number; rows: number }; watched: boolean
-  process?: Subprocess; stopping: boolean; flow?: TerminalFlow
+  process?: Subprocess; stopping: boolean; flow?: TerminalFlow; answers?: TerminalAnswers
   kept: Uint8Array[]; bytes: number; ended?: Ended
 }
 
@@ -28,7 +32,8 @@ type Replay = (data: Uint8Array) => void
 // Both keep their recent output, so a client that connects later sees what the terminal printed.
 export class Terminals {
   private readonly sessions = new Map<string, Session>()
-  constructor(private readonly events: TerminalEvents) {}
+  private host: TerminalHost | undefined
+  constructor(private readonly events: TerminalEvents, private readonly options: TerminalOptions = {}) {}
 
   open(id: string, dir: string, cols: number, rows: number, replay?: Replay) {
     const running = this.sessions.get(id)
@@ -37,17 +42,19 @@ export class Terminals {
     const shell = spawnPty(loginShell(), {
       cwd: dir, cols, rows,
       data: (bytes) => this.receive(session, shell, bytes),
-      exit: (exit) => { if (this.sessions.get(id) === session) { this.sessions.delete(id); session.output.end() } this.events.exit(id, exit) },
+      exit: (exit) => { if (this.sessions.get(id) === session) { this.sessions.delete(id); session.output.end(); stopAnswering(session) } this.events.exit(id, exit) },
     })
     session = this.session(id, false, { cols, rows })
     session.watched = true
     session.process = shell
     session.flow = flowOf(shell)
+    session.answers = this.answers(session, shell)
   }
 
   start(id: string, run: Run): boolean {
     const session = this.sessions.get(id) ?? this.session(id, true, START_SIZE)
     session.kept = []; session.bytes = 0; session.ended = undefined; session.stopping = false
+    stopAnswering(session)
     if (session.watched) session.output.push(encoder.encode(RESET))
     let child: Subprocess
     try {
@@ -58,6 +65,7 @@ export class Terminals {
           if (session.process !== child) return
           const ended: Ended = session.stopping ? { ...exit, stopped: true } : exit
           session.process = undefined; session.flow = undefined
+          stopAnswering(session)
           this.finish(id, session, ended)
           run.ended(ended)
         },
@@ -70,6 +78,7 @@ export class Terminals {
     }
     session.process = child
     if (session.watched) session.flow = flowOf(child)
+    session.answers = this.answers(session, child)
     return true
   }
 
@@ -118,7 +127,7 @@ export class Terminals {
   forget(id: string) {
     const session = this.sessions.get(id)
     if (!session) return
-    this.sessions.delete(id); session.output.drop(); release(session)
+    this.sessions.delete(id); session.output.drop(); release(session); stopAnswering(session)
     if (session.process) end(session.process)
     session.process = undefined
   }
@@ -129,14 +138,18 @@ export class Terminals {
     const session = this.sessions.get(id)
     if (!session || cols <= 0 || rows <= 0) return
     session.size = { cols, rows }
+    session.answers?.resize(session.size)
     this.pty(id)?.resize(cols, rows)
   }
+
+  // The colours and cell size of the client's terminals, for the questions only the drawing can answer.
+  setHost(host: TerminalHost) { this.host = host }
 
   retain(ids: ReadonlySet<string>) {
     for (const [id, session] of [...this.sessions]) {
       if (ids.has(id)) continue
       if (!session.keeps) {
-        this.sessions.delete(id); session.output.drop()
+        this.sessions.delete(id); session.output.drop(); stopAnswering(session)
         const shell = session.process
         session.process = undefined
         shell?.terminal?.close(); shell?.kill()
@@ -158,6 +171,13 @@ export class Terminals {
     return session
   }
 
+  private answers(session: Session, child: Subprocess) {
+    return new TerminalAnswers(session.size, () => this.host, (reply) => {
+      const pty = child.terminal
+      if (session.process === child && pty && !pty.closed && (this.options.answering?.() ?? true)) pty.write(reply)
+    })
+  }
+
   private receive(session: Session, child: Subprocess, bytes: Uint8Array) {
     if (session.process === child) this.write(session, bytes)
   }
@@ -165,6 +185,7 @@ export class Terminals {
   private write(session: Session, bytes: Uint8Array) {
     const limit = session.keeps ? KEPT_BYTES : SHELL_KEPT_BYTES
     session.kept.push(bytes); session.bytes += bytes.byteLength
+    session.answers?.write(bytes)
     while (session.bytes > limit && session.kept.length > 1) session.bytes -= session.kept.shift()!.byteLength
     if (session.watched) { session.flow?.came(bytes); session.output.push(bytes) }
   }
@@ -178,6 +199,7 @@ export class Terminals {
 }
 
 const release = (session: Session) => { session.flow?.release(); session.flow = undefined }
+const stopAnswering = (session: Session) => { session.answers?.dispose(); session.answers = undefined }
 const unwatch = (session: Session) => { session.watched = false; session.output.drop(); release(session) }
 const flowOf = (child: Subprocess) => new TerminalFlow(shellTty(child.pid, () => child.terminal?.closed === false))
 
