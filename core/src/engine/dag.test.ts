@@ -8,7 +8,7 @@ const WIRE_TEST_DIR = resolve(CORE_SRC, "..", "test", "wire")
 const ALLOWED_ROOT_PROD = new Set(["main.ts", "server.ts", "cli.ts"])
 const ALLOWED_ROOT_TEST = new Set(["main.test.ts", "server.test.ts", "cli.test.ts", "test-support.ts"])
 const ALLOWED_TOP_DIRS = new Set(["platform", "drivers", "engine", "delegate", "visuals", "plugins", "desktop"])
-const ALLOWED_WIRE_PACKAGES = new Set(["@comet/protocol", "bun:test"])
+const ALLOWED_WIRE_PACKAGES = new Set(["@comet/protocol", "bun:test", "@anomaly/tear/mbt"])
 
 const DESKTOP_NAMES = ["tabId", "TabInfo", "PaneWidths", "PluginLayout", "ThreadRows"]
 const CLAUDE_SDK = "@anthropic-ai/claude-agent-sdk"
