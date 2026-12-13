@@ -537,13 +537,11 @@ mod tests {
         s.take_devices_state(sample_state());
         s.settings.fields.insert(PAIR_NAME.into(), TextEdit::new("Custom User Input"));
 
-        // Same pending id (e.g. whois enrichment arrival) preserves user input.
         let mut same_pending = sample_state();
         same_pending.pairing.as_mut().unwrap().pending.as_mut().unwrap().name = "Updated Peer Name".into();
         s.take_devices_state(same_pending);
         assert_eq!(s.settings.fields[PAIR_NAME].text, "Custom User Input");
 
-        // Different pending id resets PAIR_NAME to the new request's name.
         let mut next_pending = sample_state();
         let p = next_pending.pairing.as_mut().unwrap().pending.as_mut().unwrap();
         p.id = "p2".into();
@@ -551,7 +549,6 @@ mod tests {
         s.take_devices_state(next_pending);
         assert_eq!(s.settings.fields[PAIR_NAME].text, "Second Device");
 
-        // Starting rename clears confirm_remove, and blank rename does not emit or exit edit mode.
         let dev1 = sample_state().devices[0].clone();
         s.settings.devices.confirm_remove = Some(dev1.id.clone());
         s.start_device_rename(&dev1);
@@ -562,14 +559,12 @@ mod tests {
         assert!(s.sent().is_empty());
         assert_eq!(s.settings.devices.editing.as_deref(), Some("d1"));
 
-        // Disappearing edited device clears editing state and field.
         let mut without_d1 = sample_state();
         without_d1.devices.remove(0);
         s.take_devices_state(without_d1);
         assert!(s.settings.devices.editing.is_none());
         assert!(!s.settings.fields.contains_key(RENAME_NAME));
 
-        // Malformed QR matrices render placeholder boxes without panicking.
         let _ = render_qr(&QrMatrix { size: 0, modules: String::new() });
         let _ = render_qr(&QrMatrix { size: 5, modules: "101".into() });
     }

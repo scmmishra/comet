@@ -93,7 +93,6 @@ test("persists devices with 0o600 permissions and isolates corrupt files safely"
   expect(broken.list()).toEqual([])
   expect(broken.loadError).toBeDefined()
   expect(existsSync(path)).toBe(true)
-  // First explicit mutation backs up the corrupt file before writing clean state.
   broken.setEnabled(false)
   expect(broken.loadError).toBeUndefined()
   expect(readdirSync(tempDir).some((f) => f.includes(".corrupt."))).toBe(true)
@@ -105,37 +104,31 @@ test("enforces cryptographic domain separation, key length bounds, name sanitiza
   const nonce = generateChallengeNonce()
   const code = "AB23-CD45"
 
-  // Domain separation: auth signature cannot pass pair check and pair signature cannot pass auth check.
   const authSig = signAuthChallenge(keys.privateKey, serverId, nonce)
   const pairSig = signPairChallenge(keys.privateKey, serverId, nonce, code)
   expect(verifyPairSignature(keys.publicKey, serverId, nonce, code, authSig)).toBe(false)
   expect(verifyAuthSignature(keys.publicKey, serverId, nonce, pairSig)).toBe(false)
 
-  // Key decoding rejects wrong byte lengths and non-base64 characters.
   expect(decodePublicKeyBytes(keys.publicKey)?.length).toBe(32)
   expect(decodePublicKeyBytes(Buffer.alloc(31).toString("base64"))).toBeUndefined()
   expect(decodePublicKeyBytes(Buffer.alloc(33).toString("base64"))).toBeUndefined()
   expect(decodePublicKeyBytes("bad key!")).toBeUndefined()
 
-  // Pairing code equality rejects prefix/substring mismatches and handles hyphen/case normalization.
   expect(codesEqual("AB23-CD45", "AB23-CD45")).toBe(true)
   expect(codesEqual("AB23-CD45", "AB23")).toBe(false)
   expect(codesEqual("AB23", "AB23-CD45")).toBe(false)
   expect(codesEqual("AB23-CD45", "AB23-CD46")).toBe(false)
 
-  // Device name sanitization collapses tabs/newlines, caps to 64 chars, and falls back when empty.
   expect(sanitizeDeviceName("  \n\t ")).toBe("Remote device")
   expect(sanitizeDeviceName("iPhone\n\tPro")).toBe("iPhone Pro")
   expect(sanitizeDeviceName("x".repeat(100))).toHaveLength(64)
 
-  // Default remote port validation covers boundaries and rejects out-of-range/non-numeric strings.
   expect(defaultRemotePort("0", "main")).toBe(0)
   expect(defaultRemotePort("65535", "main")).toBe(65535)
   expect(defaultRemotePort("65536", "main")).toBe(7420)
   expect(defaultRemotePort("-1", "native")).toBe(7421)
   expect(defaultRemotePort("abc", "native")).toBe(7421)
 
-  // Pairing URI validation rejects missing fields and out-of-range ports.
   expect(() => parsePairingUri("not a uri")).toThrow()
   expect(() => parsePairingUri("comet://pair?host=mac.ts.net&port=7420")).toThrow()
   expect(() => parsePairingUri("comet://pair?host=mac.ts.net&port=70000&code=AB23-CD45")).toThrow()
@@ -146,7 +139,6 @@ test("enforces cryptographic domain separation, key length bounds, name sanitiza
     code: "AB23-CD45",
   })
 
-  // DeviceStore rename/remove return false for unknown ids without mutating existing entries.
   const store = new DeviceStore(join(tempDir, "devices-boundary.json"))
   const added = store.addDevice({ name: "Keep", publicKey: keys.publicKey, now: 500 })
   expect(store.renameDevice("missing-id", "New")).toBeUndefined()
@@ -181,7 +173,6 @@ test("keeps memory in sync with disk when saving fails", () => {
     chmodSync(lockedDir, 0o700)
   }
 
-  // Once writable again, the original state can be updated cleanly.
   expect(store.removeDevice(dev.id)).toBe(true)
   expect(store.list()).toEqual([])
 })

@@ -93,9 +93,7 @@ test("starts stopped when disabled, pairs and approves with confirmation code, a
   expect(challenge.type).toBe("remote.challenge")
   if (challenge.type !== "remote.challenge") throw new Error("unreachable")
 
-  // Messages before approval/auth never reach onMessage.
   c1.ws.send(JSON.stringify({ type: "agents.get" }))
-  // Wait: wrong message closes c1, so reconnect cleanly for pairing.
   expect(await c1.next()).toMatchObject({ type: "remote.rejected" })
   expect(await c1.waitClose()).toBe(4003)
   expect(forwarded).toEqual([])
@@ -134,7 +132,6 @@ test("starts stopped when disabled, pairs and approves with confirmation code, a
   await Bun.sleep(20)
   expect(forwarded).toHaveLength(1)
 
-  // Removing the device closes its live socket immediately and voids future auth.
   const deviceId = store.list()[0]!.id
   bridge.removeDevice(deviceId)
   expect(await c2.waitClose()).toBe(4003)
@@ -219,7 +216,6 @@ test("times out idle pre-auth sockets and rebinds when Tailscale appears later",
   expect(bridge.state().listening).toBe(true)
   expect(bridge.state().tailscale.dnsName).toBe("mac.tailnet.ts.net")
 
-  // A premature message from a pending-pair socket closes it and clears pendingPair so another pair succeeds.
   const pairing = bridge.startPairing().pairing!
   const keys = generateDeviceKeypair()
   const badPending = await openWs(bridge.listeningPort()!)
@@ -324,7 +320,7 @@ test("drops a slow remote socket hitting backpressureLimit without stalling", as
 test("drops a stalled remote socket by drain-progress timeout with generous backpressureLimit", async () => {
   let closes = 0
   const { bridge, store, authed } = setup({
-    backpressureLimit: 16 * 1024 * 1024,
+    backpressureLimit: 64 * 1024 * 1024,
     stallThresholdBytes: 1024,
     stallTimeoutMs: 50,
     stallCheckMs: 15,
@@ -336,11 +332,11 @@ test("drops a stalled remote socket by drain-progress timeout with generous back
 
   const { sock, ws } = await openAuthedRawTcp(bridge.listeningPort()!, dev.id, keys, authed)
   sock.pause()
-  // Fill kernel loopback buffers so user-space bufferedAmount remains above stallThresholdBytes.
+  // Saturate OS loopback buffers (Linux defaults higher than macOS) so user-space bufferedAmount stays above stallThresholdBytes.
   const chunk = new Uint8Array(256 * 1024).fill(66)
-  for (let i = 0; i < 32; i++) {
+  for (let i = 0; i < 96 && ws.getBufferedAmount() < 12 * 1024 * 1024; i++) {
     ws.send(chunk)
-    if (ws.getBufferedAmount() > 2 * 1024 * 1024) break
+    if (i % 8 === 7) await Bun.sleep(5)
   }
   expect(ws.getBufferedAmount()).toBeGreaterThan(1024)
   const deadline = Date.now() + 2000
@@ -394,7 +390,6 @@ test("caps concurrent pre-auth sockets per IP with 4008 and closes non-intention
   bridge.setEnabled(true)
   const port = bridge.listeningPort()!
 
-  // Open 4 idle pre-auth sockets (the per-IP cap); the 5th is rejected immediately with 4008.
   const idle = await Promise.all([openWs(port), openWs(port), openWs(port), openWs(port)])
   const extra = await openWs(port)
   expect(await extra.next()).toMatchObject({ type: "remote.rejected" })
@@ -404,7 +399,6 @@ test("caps concurrent pre-auth sockets per IP with 4008 and closes non-intention
     await s.waitClose()
   }
 
-  // Now attach a paired device and verify non-intentional bridge.stop(false) sends 1001 Going Away.
   const { pairing } = bridge.startPairing()
   const keys = generateDeviceKeypair()
   const pairClient = await openWs(port)
@@ -441,7 +435,6 @@ test("caps concurrent pre-auth sockets per IP with 4008 and closes non-intention
 })
 
 test("handles pairing expiry, approval timeout 4005, rotation, duplicate pending/key, and self-disconnect", async () => {
-  // 1. Pairing window expiration rejects subsequent attempts.
   const exp = setup({ pairWindowMs: 45 })
   exp.bridge.setEnabled(true)
   const expPort = exp.bridge.listeningPort()!
@@ -463,7 +456,6 @@ test("handles pairing expiry, approval timeout 4005, rotation, duplicate pending
   expect(await lateClient.next()).toMatchObject({ type: "remote.rejected" })
   expect(await lateClient.waitClose()).toBe(4003)
 
-  // 2. Approval timeout closes waiting pending socket with 4005 and clears pending state.
   const main = setup({ pairWindowMs: 5_000, pairApprovalTimeoutMs: 50 })
   main.bridge.setEnabled(true)
   const port = main.bridge.listeningPort()!
@@ -485,7 +477,6 @@ test("handles pairing expiry, approval timeout 4005, rotation, duplicate pending
   expect(await timeoutClient.waitClose()).toBe(4005)
   expect(main.bridge.state().pairing?.pending).toBeUndefined()
 
-  // 3. Long approval window for rotation, duplicate pending, self-disconnect, and duplicate public key tests.
   const long = setup({ pairWindowMs: 5_000, pairApprovalTimeoutMs: 5_000 })
   long.bridge.setEnabled(true)
   const longPort = long.bridge.listeningPort()!
@@ -504,7 +495,6 @@ test("handles pairing expiry, approval timeout 4005, rotation, duplicate pending
   expect((await p1.next()).type).toBe("remote.pair.pending")
   const pendingId1 = long.bridge.state().pairing!.pending!.id
 
-  // Second concurrent pair request is rejected without displacing the first pending request.
   const k2 = generateDeviceKeypair()
   const p2 = await openWs(longPort)
   const pch2 = await p2.next()
@@ -520,13 +510,11 @@ test("handles pairing expiry, approval timeout 4005, rotation, duplicate pending
   expect(await p2.waitClose()).toBe(4003)
   expect(long.bridge.state().pairing?.pending?.id).toBe(pendingId1)
 
-  // Calling startPairing again rejects p1 and rotates the pairing code.
   const rotCode2 = long.bridge.startPairing().pairing!.code
   expect(rotCode2).not.toBe(rotCode1)
   expect(await p1.next()).toMatchObject({ type: "remote.rejected" })
   expect(await p1.waitClose()).toBe(4003)
 
-  // Pending device disconnecting clears pending state and invalidates approvePairing(id).
   const p3 = await openWs(longPort)
   const pch3 = await p3.next()
   if (pch3.type !== "remote.challenge") throw new Error("expected challenge")
@@ -545,7 +533,6 @@ test("handles pairing expiry, approval timeout 4005, rotation, duplicate pending
   expect(long.bridge.state().pairing?.pending).toBeUndefined()
   expect(() => long.bridge.approvePairing(vanishId)).toThrow()
 
-  // Register k1 already, then verify re-pairing with k1 is rejected as already registered.
   long.store.addDevice({ name: "Existing", publicKey: k1.publicKey })
   const dupClient = await openWs(longPort)
   const dupCh = await dupClient.next()
@@ -585,14 +572,12 @@ test("rejects pre-auth binary, UTF-8 byte overflows, bad payloads/keys/sigs, and
   bridge.start()
   const port = bridge.listeningPort()!
 
-  // 1. Binary frame pre-auth.
   const binClient = await openWs(port)
   await binClient.next()
   binClient.ws.send(new Uint8Array([1, 2, 3]))
   expect(await binClient.next()).toMatchObject({ type: "remote.rejected" })
   expect(await binClient.waitClose()).toBe(4003)
 
-  // 2. Multi-byte UTF-8 payload under 16_384 UTF-16 code units (~10k chars) but over 16_384 UTF-8 bytes (~20k bytes).
   const fatString = "🚀".repeat(5_000)
   expect(fatString.length).toBeLessThan(16_384)
   expect(Buffer.byteLength(fatString, "utf8")).toBeGreaterThan(16_384)
@@ -602,7 +587,6 @@ test("rejects pre-auth binary, UTF-8 byte overflows, bad payloads/keys/sigs, and
   expect(await utf8Client.next()).toMatchObject({ type: "remote.rejected" })
   expect(await utf8Client.waitClose()).toBe(4003)
 
-  // 3. Malformed JSON, wrong publicKey, and bad signature accumulate up to 5 failures.
   const badCases = [
     async () => "{not-json",
     async (ch: Extract<RemoteServerMessage, { type: "remote.challenge" }>) =>
@@ -632,12 +616,10 @@ test("rejects pre-auth binary, UTF-8 byte overflows, bad payloads/keys/sigs, and
   expect(authed).toEqual([])
   expect(forwarded).toEqual([])
 
-  // 5 failures reached -> next connection is immediately rate-limited with 4008.
   const throttled = await openWs(port)
   expect(await throttled.next()).toMatchObject({ type: "remote.rejected" })
   expect(await throttled.waitClose()).toBe(4008)
 
-  // Advance clock past the 60s failure window -> valid auth succeeds.
   clock += 61_000
   const recovered = await openWs(port)
   const chOk = await recovered.next()
@@ -677,7 +659,6 @@ test("tracks multi-socket connections per device, revokes all sockets, and enric
   bridge.start()
   const port = bridge.listeningPort()!
 
-  // Pair first and verify whois enrichment lands on both pending and stored device.
   const code = bridge.startPairing().pairing!.code
   const keys = generateDeviceKeypair()
   const pairWs = await openWs(port)
@@ -704,7 +685,6 @@ test("tracks multi-socket connections per device, revokes all sockets, and enric
   const devId = ready.deviceId
   expect(store.find(devId)).toMatchObject({ tailscaleNode: "iphone.tailnet.ts.net", tailscaleUser: "me@example.com" })
 
-  // Open second concurrent socket for the same deviceId.
   const secondWs = await openWs(port)
   const ch2 = await secondWs.next()
   if (ch2.type !== "remote.challenge") throw new Error("expected challenge")
@@ -716,7 +696,6 @@ test("tracks multi-socket connections per device, revokes all sockets, and enric
   }))
   expect((await secondWs.next()).type).toBe("remote.ready")
 
-  // Closing the first socket leaves connected=true and does not stamp lastSeenAt yet.
   clock = 30_000
   pairWs.ws.close()
   await pairWs.waitClose()
@@ -724,7 +703,6 @@ test("tracks multi-socket connections per device, revokes all sockets, and enric
   expect(bridge.state().devices[0]?.connected).toBe(true)
   expect(store.find(devId)?.lastSeenAt).toBe(10_000)
 
-  // Closing the final socket clears connected and updates lastSeenAt.
   clock = 55_000
   secondWs.ws.close()
   await secondWs.waitClose()
@@ -732,7 +710,6 @@ test("tracks multi-socket connections per device, revokes all sockets, and enric
   expect(bridge.state().devices[0]?.connected).toBe(false)
   expect(store.find(devId)?.lastSeenAt).toBe(55_000)
 
-  // Reconnect two sockets and verify removeDevice closes both concurrently.
   const sA = await openWs(port)
   const cA = await sA.next()
   if (cA.type !== "remote.challenge") throw new Error("expected challenge")
@@ -799,7 +776,6 @@ test("fails closed on setEnabled(false) and removeDevice when saving throws, and
   const c1 = await attach(dev.id)
   chmodSync(lockedDir, 0o500)
   try {
-    // removeDevice closes the live socket first, throws on write failure, and keeps device in store for retry.
     expect(() => bridge.removeDevice(dev.id)).toThrow()
     expect(await c1.waitClose()).toBe(4003)
     expect(store.find(dev.id)).toBeDefined()
@@ -808,7 +784,6 @@ test("fails closed on setEnabled(false) and removeDevice when saving throws, and
   }
   expect(bridge.removeDevice(dev.id).devices).toEqual([])
 
-  // Re-add a device, attach, lock dir, and verify setEnabled(false) tears down listeners even when saving throws.
   const dev2 = store.addDevice({ name: "Toggle Off Test", publicKey: keys.publicKey, now: 2_000 })
   const c2 = await attach(dev2.id)
   expect(c2).toBeDefined()
@@ -822,7 +797,6 @@ test("fails closed on setEnabled(false) and removeDevice when saving throws, and
     chmodSync(lockedDir, 0o700)
   }
 
-  // Partial bind failure surfaces bindError even with another listener active, and watchTimer retries missing IP.
   const conflict = Bun.serve({ hostname: "::1", port: 0, fetch: () => new Response("busy") })
   const sharedPort = conflict.port!
   const partialStore = new DeviceStore(join(tempDir, "partial.json"))

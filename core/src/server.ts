@@ -32,7 +32,7 @@ import { skillManager } from "./engine/skills/manage"
 import { errorMessage } from "./platform/errors"
 import type { Socket } from "./platform/clients"
 import { dispatch, type Handlers, type Send } from "./platform/handlers"
-import { PowerAssertion, type PowerSpawner } from "./platform/power"
+import { PowerAssertion, type PowerAssertionOptions } from "./platform/power"
 import { DeviceStore } from "./platform/remote/auth"
 import { RemoteBridge } from "./platform/remote/bridge"
 import type { TailscaleProvider } from "./platform/remote/tailscale"
@@ -167,11 +167,11 @@ export interface CoreOptions {
   readonly coreVersion?: string
   readonly onShutdown?: () => void
   readonly remote?: RemoteCoreOptions
-  readonly power?: PowerSpawner
+  readonly power?: PowerAssertionOptions
 }
 
 // Clients reach the core through the local Unix socket (`0o600`), or the edge Tailscale bridge when enabled.
-export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtocolVersion = MIN_PROTOCOL_VERSION, coreVersion = version, onShutdown, remote, power: powerSpawner }: CoreOptions): CoreServer {
+export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtocolVersion = MIN_PROTOCOL_VERSION, coreVersion = version, onShutdown, remote, power: powerOptions }: CoreOptions): CoreServer {
   const versions: CoreVersions = { min: minProtocolVersion, max: protocolVersion, coreVersion }
   const clients = new DesktopClients(), broadcast = clients.broadcast
   const project = <K extends ProjectPart>(dir: string, part: K, value: ProjectParts[K]) => ({ type: "project", project: dir, part, value }) as CoreMessage
@@ -195,7 +195,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   )
   const commands = new CommandsByFolder((dir, list) => broadcast(project(dir, "commands", list)), terminals)
   const deviceStore = new DeviceStore()
-  const power = new PowerAssertion({ ...(powerSpawner ? { spawn: powerSpawner } : {}) })
+  const power = new PowerAssertion(powerOptions)
   let ui: ReturnType<typeof startPlugins> | undefined
   const binaryReplies = new WeakMap<Send, (frame: Uint8Array) => void>()
   // A client of another Ghostty commit may not read this core's snapshots, as during an update with turns running.

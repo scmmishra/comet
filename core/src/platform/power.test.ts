@@ -21,7 +21,6 @@ test("spawns -i for active turns and releases when idle", () => {
   expect(spawned).toEqual([])
   power.update({ activeTurns: true, stayAwakePluggedIn: false })
   expect(spawned).toEqual([["-i", "-w", "4242"]])
-  // Identical state does not respawn caffeinate.
   power.update({ activeTurns: true, stayAwakePluggedIn: false })
   expect(spawned.length).toBe(1)
   expect(kills()).toBe(0)

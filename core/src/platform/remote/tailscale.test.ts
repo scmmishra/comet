@@ -110,7 +110,6 @@ test("checks CGNAT/ULA boundaries and handles CLI errors, timeouts, and malforme
   expect(isTailscaleIpv4("100.64.0.256")).toBe(false)
   expect(isTailscaleIpv6("FD7A:115C:A1E0::1")).toBe(true)
 
-  // A non-utun interface that carries Tailscale IPv6 is treated as Tailscale and keeps its IPv4 too.
   expect(discoverTailscaleIps({
     tailscale0: [iface("100.88.1.10", "IPv4")],
     eth0: [iface("100.88.1.11", "IPv4"), iface("fd7a:115c:a1e0::11", "IPv6")],

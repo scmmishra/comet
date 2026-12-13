@@ -93,11 +93,9 @@ describe("Phase 1 remote bridge black-box suite", () => {
     const bogusKeys = generateRemoteKeypair()
 
     await expect(connectRemote(url, { deviceId: "unknown-id", keypair: bogusKeys })).rejects.toThrow(RemoteRejectError)
-    // Closed pairing window -> rejected with no prompt on Mac.
     await expect(pairRemote(url, { pairingCode: "AAAA-BBBB", name: "Rogue" })).rejects.toThrow(RemoteRejectError)
     expect(local.devicesState?.pairing).toBeUndefined()
 
-    // Open pairing window, send wrong code -> rejected and no pending request appears.
     local.send({ type: "devices.pair.start" })
     await local.waitFor(() => local.devicesState?.pairing, 5_000, "pairing window open")
     let rejectedCode: number | undefined
@@ -207,7 +205,6 @@ describe("Phase 1 remote bridge black-box suite", () => {
     const state = await enableRemote(local)
     const url = `ws://127.0.0.1:${state.port}`
 
-    // Open one pairing window and verify declining keeps the window open for another device.
     local.send({ type: "devices.pair.start" })
     const windowState = await local.waitFor(() => (local.devicesState?.pairing ? local.devicesState : undefined), 5_000, "pairing window")
     const code = windowState.pairing!.code
@@ -223,7 +220,6 @@ describe("Phase 1 remote bridge black-box suite", () => {
       "pairing window remains open after decline",
     )
 
-    // Cancelling the window rejects any waiting pending request and closes the pairing window.
     const secondAttempt = pairRemote(url, { pairingCode: code, name: "Cancelled Device" })
     secondAttempt.catch(() => undefined)
     await local.waitFor(() => local.devicesState?.pairing?.pending, 5_000, "second pending request")
@@ -231,7 +227,6 @@ describe("Phase 1 remote bridge black-box suite", () => {
     await expect(secondAttempt).rejects.toMatchObject({ closeCode: 4003 })
     await local.waitFor(() => (local.devicesState && !local.devicesState.pairing ? true : undefined), 5_000, "pairing window cancelled")
 
-    // Approve with a custom device name, then confirm the same code cannot be reused.
     local.send({ type: "devices.pair.start" })
     const freshWindow = await local.waitFor(() => (local.devicesState?.pairing ? local.devicesState : undefined), 5_000, "second pairing window")
     const freshCode = freshWindow.pairing!.code
@@ -246,7 +241,6 @@ describe("Phase 1 remote bridge black-box suite", () => {
 
     await expect(pairRemote(url, { pairingCode: freshCode, name: "Code Reuser" })).rejects.toMatchObject({ closeCode: 4003 })
 
-    // Renaming persists across core restarts.
     local.send({ type: "devices.rename", id: paired.deviceId, name: "Primary Phone" })
     await local.waitFor(
       () => (local.devicesState?.devices.find((d) => d.id === paired.deviceId)?.name === "Primary Phone" ? true : undefined),
@@ -275,7 +269,6 @@ describe("Phase 1 remote bridge black-box suite", () => {
       ipadB.client.waitFor(() => ipadB.client.tabs.some((t) => t.id === "t-collab"), 5_000, "iPad B sees shared tab"),
     ])
 
-    // Phone A runs a turn and iPad B observes the reply; iPad B opens the terminal while Phone A gets zero PTY frames.
     const replyA = await phoneA.client.runTurn("t-collab", "Multi client prompt")
     expect(replyA.some((t) => t.text.includes("Reply: Multi client prompt"))).toBe(true)
     await ipadB.client.waitFor(
@@ -293,7 +286,6 @@ describe("Phase 1 remote bridge black-box suite", () => {
     )
     expect(phoneA.client.ptyOutput.size).toBe(0)
 
-    // Revoking Phone A disconnects only Phone A; iPad B remains healthy and can drive the thread.
     local.send({ type: "devices.remove", id: phoneA.deviceId })
     await phoneA.client.waitFor(() => phoneA.client.closed, 5_000, "Phone A disconnected")
     expect(phoneA.client.closeCode).toBe(4003)
@@ -326,7 +318,6 @@ describe("Phase 1 remote bridge black-box suite", () => {
       "Only the Mac running Comet can open a local browser sign-in.",
     )
 
-    // Silently ignored UI-local messages must neither error nor drop the session.
     remote.send({ type: "widths.save", widths: { sidebar: 280 } })
     remote.send({
       type: "terminal.host",
@@ -335,7 +326,6 @@ describe("Phase 1 remote bridge black-box suite", () => {
       dark: false,
     })
 
-    // Remote client can still execute normal workspace requests afterwards.
     const check = await remote.request<Extract<CoreMessage, { type: "file.checked" }>>({
       type: "file.check",
       project: world.repoDir,

@@ -11,6 +11,12 @@ export interface PowerProcess {
 
 export type PowerSpawner = (args: readonly string[]) => PowerProcess
 
+export interface PowerAssertionOptions {
+  readonly spawn?: PowerSpawner
+  readonly platform?: string
+  readonly pid?: number
+}
+
 const defaultSpawner: PowerSpawner = (args) => {
   const child = spawn(["/usr/bin/caffeinate", ...args], { stdin: "ignore", stdout: "ignore", stderr: "ignore" })
   return { kill: () => { try { child.kill() } catch {} } }
@@ -24,7 +30,7 @@ export class PowerAssertion {
   private readonly platform: string
   private readonly pid: number
 
-  constructor(options: { readonly spawn?: PowerSpawner; readonly platform?: string; readonly pid?: number } = {}) {
+  constructor(options: PowerAssertionOptions = {}) {
     this.spawn = options.spawn ?? defaultSpawner
     this.platform = options.platform ?? process.platform
     this.pid = options.pid ?? process.pid
