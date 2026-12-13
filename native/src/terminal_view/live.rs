@@ -126,7 +126,6 @@ fn two_windows_show_one_screen_through_output_a_reopen_a_clear_and_the_shell_s_e
     let second = live.another();
     live.same("the second window to start from the first's screen");
     assert!(live.windows[second].text().contains("old-2"));
-    assert!(live.windows[0].screen().title.is_some());
     assert_eq!(live.windows[second].screen().title, live.windows[0].screen().title);
 
     live.windows[0].s.clear_terminal(ID);

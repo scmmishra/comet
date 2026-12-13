@@ -219,22 +219,29 @@ test("a run that a view attaches to sends a snapshot of its screen only to that 
   terminals.closeAll()
 })
 
-test("a view that opens mid-stream starts from a snapshot that holds every line the views got, and the stream goes on from there", async () => {
+test("views that open mid-stream each start from a snapshot that holds every line the views got, and the stream goes on from there", async () => {
   const dec = new TextDecoder()
-  const seen: string[] = []
-  let snapshot: string | undefined, after = "", ended = false
-  const terminals = new Terminals({ output: (_, data) => { const text = dec.decode(data); seen.push(text); if (snapshot !== undefined) after += text }, exit: () => {} })
+  const views: { snapshot: string; after: string }[] = []
+  let opened = 0, ended = false
+  const terminals = new Terminals({
+    output: (_, data) => {
+      const text = dec.decode(data)
+      for (const view of views) view.after += text
+      // Output that comes in while the last send waits is gathered, so a view that opens now finds some.
+      if (opened++ < 12) setTimeout(() => terminals.attach("r1", 80, 24, reading(80, 24, (snapshot) => views.push({ snapshot, after: "" }))), 0)
+    },
+    exit: () => {},
+  })
   terminals.attach("r1", 80, 24)
-  const print = "for i in $(seq 1 3000); do echo line-$i; [ $((i % 100)) = 0 ] && sleep 0.01; done; true"
+  const print = "i=0; while [ $i -lt 6000 ]; do i=$((i+1)); echo line-$i; done"
   terminals.start("r1", { command: ["/bin/sh", "-c", print], cwd: tmpdir(), ended: () => (ended = true) })
-  await until(() => seen.join("").includes("line-1000\r\n"))
-  terminals.attach("r1", 80, 24, reading(80, 24, (text) => (snapshot = text)))
-  expect(snapshot).toBeDefined()
   await until(() => ended)
-  expect(after).toContain("line-3000")
-  // The snapshot may end inside a line, which the stream then finishes.
-  const lines = (snapshot! + after).match(/line-\d+/g)
-  expect(lines).toEqual(Array.from({ length: 3000 }, (_, i) => `line-${i + 1}`))
+  expect(views.length).toBeGreaterThan(3)
+  for (const view of views) {
+    // The snapshot may end inside a line, which the stream then finishes.
+    const lines = [...(view.snapshot + view.after).matchAll(/line-\d+/g)].map((match) => match[0])
+    expect(lines).toEqual(Array.from({ length: 6000 }, (_, i) => `line-${i + 1}`))
+  }
   terminals.closeAll()
 })
 

@@ -35,7 +35,7 @@ async function save(client: Client, terminals: TabInfo["terminals"]) {
 async function openShell(client: Client) {
   await save(client, [{ id: "term-1", title: "Terminal" }])
   client.send({ type: "terminal.open", id: "term-1", cols: 80, rows: 24 })
-  await Bun.sleep(100)
+  await roundTrip(client)
 }
 
 async function open(client: Client, cols = 80, rows = 24, id = "term-1") {
