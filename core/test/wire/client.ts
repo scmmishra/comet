@@ -64,6 +64,7 @@ export class ReferenceWireClient {
   readonly notices: Extract<CoreMessage, { type: "notice" }>[] = []
   readonly mcpUpdates: { readonly project: string; readonly agent: AgentId; readonly servers: readonly McpServer[] | null }[] = []
   readonly ptyOutput = new Map<string, string>()
+  private readonly sizes = new Map<string, { readonly cols: number; readonly rows: number }>()
 
   private constructor(ws: WebSocket) {
     this.ws = ws
@@ -78,7 +79,7 @@ export class ReferenceWireClient {
         }
         // A snapshot holds everything the terminal shows, so it takes the place of what came before it.
         if (frame.type === "terminal.replay") {
-          const text = snapshotText(frame.data)
+          const text = snapshotText(frame.data, this.sizes.get(frame.id) ?? { cols: 80, rows: 24 })
           if (text === undefined) throw new Error(`The core sent a snapshot of ${frame.id} that does not decode.`)
           this.ptyOutput.set(frame.id, text)
         }
@@ -150,6 +151,7 @@ export class ReferenceWireClient {
   }
 
   send(message: ClientMessage) {
+    if (message.type === "terminal.open" || message.type === "terminal.resize") this.sizes.set(message.id, { cols: message.cols, rows: message.rows })
     this.ws.send(JSON.stringify(message))
   }
 

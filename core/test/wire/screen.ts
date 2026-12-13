@@ -13,10 +13,11 @@ const open = () => dlopen(LIBRARY, {
   comet_vt_copy_made: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.void },
 }).symbols
 
-// The text of the screen and history a snapshot holds, or undefined if it does not decode.
-export function snapshotText(snapshot: Uint8Array): string | undefined {
+// The text of the screen and history a snapshot holds, or undefined if it does not decode. A snapshot takes the size
+// of the screen that restores it, so `size` is the one the client opened the terminal at.
+export function snapshotText(snapshot: Uint8Array, size: { readonly cols: number; readonly rows: number }): string | undefined {
   library ??= open()
-  const vt = library.comet_vt_new(1, 1) as Pointer | null
+  const vt = library.comet_vt_new(size.cols, size.rows) as Pointer | null
   if (!vt) throw new Error("Comet could not make a terminal screen.")
   try {
     if (!snapshot.byteLength || !library.comet_vt_restore(vt, snapshot, snapshot.byteLength)) return undefined
