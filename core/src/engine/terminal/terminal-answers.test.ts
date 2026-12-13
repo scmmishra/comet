@@ -52,6 +52,11 @@ test("a question split across reads ends its answer with the same terminator", a
   expect(await ask("\x1b]1", "1;?", "\x07")).toBe("\x1b]11;rgb:ffff/ffff/ffff\x07")
 })
 
+test("an OSC with a number longer than any question's asks nothing", async () => {
+  const { ask } = answers(HOST)
+  expect(await ask("\x1b]104;1\x07\x1b]110\x07", `\x1b]${"1".repeat(100_000)}`, "1;?\x07\x1b]11;?\x07")).toBe("\x1b]11;rgb:ffff/ffff/ffff\x07")
+})
+
 test("bells, titles and other sequences around a question leave its terminator alone", async () => {
   const { ask } = answers(HOST)
   expect(await ask("\x07\x07\x1b]0;title\x07\x1bP$qm\x1b\\\x1b]11;?\x1b\\\x07")).toBe("\x1b]11;rgb:ffff/ffff/ffff\x1b\\")

@@ -10,6 +10,7 @@ const HELD = new Uint8Array([ESC])
 const FOREGROUND = 256, BACKGROUND = 257, CURSOR = 258
 const DYNAMIC: Record<number, number> = { 10: FOREGROUND, 11: BACKGROUND, 12: CURSOR }
 const ANSWERED = new Set(["4", "10", "11", "12"])
+const LONGEST_ASKING = 2
 const PALETTE = 16
 // Past this much unparsed output the core drops output rather than hold it, and answers from a screen that may be off.
 const BEHIND = 1024 * 1024
@@ -70,7 +71,12 @@ export class TerminalAnswers {
       }
       if (byte === ESC) { this.escaped = true; continue }
       if (!osc) continue
-      if (osc.asks === undefined && byte >= 0x30 && byte <= 0x39) { osc.number += String.fromCharCode(byte); continue }
+      if (osc.asks === undefined && byte >= 0x30 && byte <= 0x39) {
+        // A number longer than any question's can never ask one, and must not grow without end.
+        if (osc.number.length < LONGEST_ASKING) osc.number += String.fromCharCode(byte)
+        else osc.asks = false
+        continue
+      }
       osc.asks ??= byte === SEMICOLON && ANSWERED.has(osc.number)
       if (byte !== BEL) continue
       this.osc = undefined
