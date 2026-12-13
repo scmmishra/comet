@@ -58,8 +58,12 @@ case "${1:-}" in
   core)
     target="$(host_target)"
     library "$target"
-    case "$(uname -s)" in Darwin) name=libcomet-vt.dylib ;; *) name=libcomet-vt.so ;; esac
-    link=("$zig" cc -shared -O2 -target "$target" -I "$built/include" "$here/comet-vt.c" "$built/lib/libghostty-vt.a" -lc++ -o "$here/lib/$name.tmp")
+    # Named by its file's name, or the linker names it by the path it was built at, which then ships in Comet.app.
+    case "$(uname -s)" in
+      Darwin) name=libcomet-vt.dylib && named=(-Wl,-install_name,"@rpath/$name") ;;
+      *) name=libcomet-vt.so && named=(-Wl,-soname,"$name") ;;
+    esac
+    link=("$zig" cc -shared -O2 -target "$target" "${named[@]}" -I "$built/include" "$here/comet-vt.c" "$built/lib/libghostty-vt.a" -lc++ -o "$here/lib/$name.tmp")
     # What the library in vt/lib was linked from. A branch can pin another commit, so a time stamp cannot tell.
     linked="$(printf '%s\n' "${link[@]}" | cat - "$here/comet-vt.c" | digest)"
     mkdir -p "$here/lib"

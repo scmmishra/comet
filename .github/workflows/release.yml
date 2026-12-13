@@ -39,6 +39,13 @@ jobs:
         with:
           workspaces: native
 
+      # Zig builds Ghostty's terminal library, which the core and the app both run.
+      - uses: jdx/mise-action@v2
+        with:
+          install_args: zig
+
+      - run: vt/build.sh core
+
       # Before the build, so a version without notes fails in seconds.
       - name: Read the release notes from CHANGELOG.md
         run: bun scripts/release-notes.ts > "$RUNNER_TEMP/notes.md"
