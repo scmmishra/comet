@@ -161,6 +161,7 @@ test("times out idle pre-auth sockets and rebinds when Tailscale appears later",
     },
   })
 
+  expect(bridge.state().listening).toBe(false)
   await bridge.refresh()
   expect(bridge.state().listening).toBe(false); expect(bridge.state().error).toContain("Tailscale is starting")
   expect(() => bridge.startPairing()).toThrow("Tailscale is starting")
@@ -340,8 +341,15 @@ test("fails closed on setEnabled(false) and removeDevice when saving throws, and
   chmodSync(lockedDir, 0o500)
   try {
     expect(() => bridge.setEnabled(false)).toThrow(); expect(await c2.waitClose()).toBe(4003)
-    expect(bridge.state().listening).toBe(false); expect(bridge.state().devices.find((d) => d.id === dev2.id)?.connected).toBe(false)
+    expect(bridge.state().enabled).toBe(false)
+    expect(bridge.state().listening).toBe(false)
+    expect(bridge.state().error).toContain("Could not save remote access setting")
+    expect(bridge.state().devices.find((d) => d.id === dev2.id)?.connected).toBe(false)
+    await bridge.refresh()
+    expect(bridge.state().enabled).toBe(false)
+    expect(bridge.state().listening).toBe(false)
   } finally { chmodSync(lockedDir, 0o700) }
+  expect(bridge.setEnabled(false).error).toBeUndefined()
 
   const conflict = Bun.serve({ hostname: "::1", port: 0, fetch: () => new Response("busy") }), partialStore = new DeviceStore(join(tempDir, "partial.json"))
   partialStore.setEnabled(true)

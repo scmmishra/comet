@@ -809,3 +809,14 @@ test("enforces local-only privilege boundary on remote connections and drives po
   await until(() => remoteClose === 4003 && powerKills >= 1)
   local.close()
 })
+
+test("does not register focus on hello so blurring the Mac still updates layout focus while other clients connect", async () => {
+  const focus = spyOn(Layouts.prototype, "setClientFocus")
+  const { a, b } = await twoClients()
+  expect(focus).not.toHaveBeenCalled()
+  a.send({ type: "window.focus", focused: false })
+  await until(() => focus.mock.calls.length === 1)
+  expect(focus.mock.calls[0]?.[1]).toBe(false)
+  focus.mockRestore()
+  a.close(); b.close()
+})

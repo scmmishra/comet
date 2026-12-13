@@ -11,10 +11,11 @@ test("matches Tailscale CGNAT IPv4 and fd7a:115c:a1e0::/48 IPv6 ranges strictly"
   for (const [ip, ok] of [["fd7a:115c:a1e0::1", true], ["fd7a:115c:a1e0:ab12::3%utun4", true], ["fd7a:115c:a1e1::1", false], ["fd7a:115c:a1e00::1", false], ["::1", false]] as const) expect(isTailscaleIpv6(ip)).toBe(ok)
 })
 
-test("discovers non-internal Tailscale IPs across interfaces and ignores CGNAT on physical NICs", () => {
+test("discovers non-internal Tailscale IPs across interfaces and ignores CGNAT on physical NICs and unrelated utun VPNs", () => {
   expect(discoverTailscaleIps({
     lo0: [iface("127.0.0.1", "IPv4", true), iface("100.64.0.1", "IPv4", true)],
     en0: [iface("192.168.1.5", "IPv4"), iface("100.80.1.2", "IPv4"), iface("fe80::1", "IPv6")],
+    utun5: [iface("100.96.1.2", "IPv4")],
     utun4: [iface("100.101.2.3", "IPv4"), iface("fd7a:115c:a1e0::abcd%utun4", "IPv6")],
   })).toEqual({ ipv4: ["100.101.2.3"], ipv6: ["fd7a:115c:a1e0::abcd"], all: ["100.101.2.3", "fd7a:115c:a1e0::abcd"] })
 })
@@ -26,7 +27,7 @@ test("finds Tailscale CLI across override, macOS app, Homebrew, and PATH", () =>
   expect(findTailscaleCli({ env: {}, exists: () => false, which: () => "/run/current-system/sw/bin/tailscale" })).toBe("/run/current-system/sw/bin/tailscale")
 })
 
-test("reads status and whois from CLI and falls back to interface discovery when CLI is missing", async () => {
+test("reads status and whois from CLI and falls back only on verified Tailscale interfaces when CLI is missing", async () => {
   const provider = createTailscaleProvider({
     findCli: () => "/opt/homebrew/bin/tailscale", interfaces: () => ({}),
     exec: async (args) => args[1] === "status"
@@ -38,12 +39,19 @@ test("reads status and whois from CLI and falls back to interface discovery when
   expect(await provider.whois("192.168.1.5")).toBeUndefined()
 
   const stopped = createTailscaleProvider({
-    findCli: () => "/opt/homebrew/bin/tailscale", interfaces: () => ({ utun4: [iface("100.88.1.9", "IPv4")] }),
+    findCli: () => "/opt/homebrew/bin/tailscale", interfaces: () => ({ utun4: [iface("100.88.1.9", "IPv4"), iface("fd7a:115c:a1e0::9", "IPv6")] }),
     exec: async () => cliOk({ BackendState: "Stopped", Self: { DNSName: "shivams-mac.tailnet.ts.net." } }),
   })
   expect(await stopped.status()).toMatchObject({ available: false, ips: [], dnsName: "shivams-mac.tailnet.ts.net" })
 
-  expect(await createTailscaleProvider({ findCli: () => undefined, interfaces: () => ({ utun4: [iface("100.88.1.9", "IPv4")] }) }).status()).toEqual({ available: true, ips: ["100.88.1.9"] })
+  const emptySelf = createTailscaleProvider({
+    findCli: () => "/opt/homebrew/bin/tailscale", interfaces: () => ({ utun4: [iface("100.88.1.9", "IPv4"), iface("fd7a:115c:a1e0::9", "IPv6")] }),
+    exec: async () => cliOk({ BackendState: "Running", Self: { DNSName: "shivams-mac.tailnet.ts.net.", TailscaleIPs: [] } }),
+  })
+  expect(await emptySelf.status()).toMatchObject({ available: false, ips: [] })
+
+  expect(await createTailscaleProvider({ findCli: () => undefined, interfaces: () => ({ utun4: [iface("100.88.1.9", "IPv4")] }) }).status()).toMatchObject({ available: false, ips: [] })
+  expect(await createTailscaleProvider({ findCli: () => undefined, interfaces: () => ({ utun4: [iface("100.88.1.9", "IPv4"), iface("fd7a:115c:a1e0::9", "IPv6")] }) }).status()).toEqual({ available: true, ips: ["100.88.1.9", "fd7a:115c:a1e0::9"] })
 })
 
 test("checks CGNAT/ULA boundaries and handles CLI errors, timeouts, and malformed JSON", async () => {

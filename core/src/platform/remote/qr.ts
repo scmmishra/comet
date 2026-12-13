@@ -86,7 +86,7 @@ function writeFormat(grid: Uint8Array, size: number, mask: number) {
   const bits = bchEncode(mask, 15, 0x537, 5) ^ 0x5412
   for (let i = 0; i < 15; i++) {
     const b = (bits >>> (14 - i)) & 1
-    grid[(i <= 7 ? 8 : 14 - i) * size + (i < 6 ? i : i === 6 ? 7 : 8)] = b
+    grid[(i <= 7 ? 8 : i === 8 ? 7 : 14 - i) * size + (i < 6 ? i : i === 6 ? 7 : 8)] = b
     grid[(i < 7 ? size - 1 - i : 8) * size + (i < 7 ? 8 : size - 15 + i)] = b
   }
 }

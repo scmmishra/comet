@@ -25,16 +25,28 @@ const BLOCK_SPEC: Record<number, readonly [number, number, number, number]> = {
   6: [4, 27, 0, 0], 7: [4, 31, 0, 0], 8: [2, 38, 2, 39], 9: [3, 36, 2, 37], 10: [4, 43, 1, 44],
 }
 
-// Independently extracts format bits, unmasks data modules in ISO zig-zag order, de-interleaves blocks, and decodes the Byte-mode UTF-8 payload.
+// Independently extracts both format copies, verifies BCH(15,5) + timing modules, unmasks zig-zag data, and decodes UTF-8.
 function decodeDataPayload(qr: QrMatrix): string {
   const version = (qr.size - 17) / 4
-  let format = 0
-  for (let i = 0; i <= 5; i++) format = (format << 1) | (bitAt(qr, 8, i) ? 1 : 0)
-  for (const [r, c] of [[8, 7], [8, 8], [7, 8]] as const) format = (format << 1) | (bitAt(qr, r, c) ? 1 : 0)
-  for (let i = 5; i >= 0; i--) format = (format << 1) | (bitAt(qr, i, 8) ? 1 : 0)
-  const unmasked = format ^ 0x5412
-  expect((unmasked >>> 13) & 3).toBe(0) // EC Level M
-  const maskFn = MASK_FNS[(unmasked >>> 10) & 7]!, res = new Uint8Array(qr.size * qr.size)
+  for (let i = 8; i < qr.size - 8; i++) {
+    expect(bitAt(qr, 6, i)).toBe(i % 2 === 0)
+    expect(bitAt(qr, i, 6)).toBe(i % 2 === 0)
+  }
+  let format1 = 0, format2 = 0
+  for (let i = 0; i <= 5; i++) format1 = (format1 << 1) | (bitAt(qr, 8, i) ? 1 : 0)
+  for (const [r, c] of [[8, 7], [8, 8], [7, 8]] as const) format1 = (format1 << 1) | (bitAt(qr, r, c) ? 1 : 0)
+  for (let i = 5; i >= 0; i--) format1 = (format1 << 1) | (bitAt(qr, i, 8) ? 1 : 0)
+  for (let i = 0; i < 7; i++) format2 = (format2 << 1) | (bitAt(qr, qr.size - 1 - i, 8) ? 1 : 0)
+  for (let i = 0; i < 8; i++) format2 = (format2 << 1) | (bitAt(qr, 8, qr.size - 8 + i) ? 1 : 0)
+  expect(format1).toBe(format2)
+
+  const unmasked = format1 ^ 0x5412, mask = (unmasked >>> 10) & 7
+  expect((unmasked >>> 13) & 3).toBe(0)
+  let rem = mask << 10
+  for (let i = 4; i >= 0; i--) if ((rem >>> (i + 10)) & 1) rem ^= 0x537 << i
+  expect(format1).toBe(((mask << 10) | rem) ^ 0x5412)
+
+  const maskFn = MASK_FNS[mask]!, res = new Uint8Array(qr.size * qr.size)
   const mark = (r0: number, c0: number, r1: number, c1: number) => { for (let r = r0; r < r1; r++) for (let c = c0; c < c1; c++) res[r * qr.size + c] = 1 }
   mark(0, 0, 9, 9); mark(0, qr.size - 8, 9, qr.size); mark(qr.size - 8, 0, qr.size, 9)
   for (let i = 8; i < qr.size - 8; i++) res[6 * qr.size + i] = res[i * qr.size + 6] = 1
@@ -74,7 +86,6 @@ test("encodes finder, timing, dark module, and decodable payloads across version
   expect(small.size).toBe(21); expect(small.modules.length).toBe(21 * 21)
   expectFinder(small, 0, 0); expectFinder(small, 0, small.size - 7); expectFinder(small, small.size - 7, 0)
   expect(bitAt(small, small.size - 8, 8)).toBe(true)
-  for (let i = 8; i < small.size - 8; i++) { expect(bitAt(small, 6, i)).toBe(i % 2 === 0); expect(bitAt(small, i, 6)).toBe(i % 2 === 0) }
   expect(decodeDataPayload(small)).toBe("hello")
 
   const uri = "comet://pair?host=shivams-mac.tailnet-1234.ts.net&ip=100.88.1.9&port=7420&code=ABCD-EFGH", qr = encodeQr(uri)

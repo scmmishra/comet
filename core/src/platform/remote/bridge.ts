@@ -44,9 +44,11 @@ export class RemoteBridge {
   private readonly sessions = new Map<ServerWebSocket<RemoteSocketData>, SessionState>()
   private readonly failures = new Map<string, number[]>()
 
+  private active: boolean
   private boundPort: number | undefined
   private tailscaleStatus: TailscaleStatus = { available: false, ips: [] }
   private bindError: string | undefined
+  private saveError: string | undefined
   private desiredAddresses: readonly string[] = []
   private pairing: ActivePairing | undefined
   private watchTimer: ReturnType<typeof setInterval> | undefined
@@ -67,25 +69,31 @@ export class RemoteBridge {
       watchIntervalMs: options.watchIntervalMs ?? 5_000, now: options.now ?? Date.now,
       onAuthenticated: options.onAuthenticated, onMessage: options.onMessage, onClose: options.onClose, onStateChanged: options.onStateChanged,
     }
+    this.active = options.store.enabled
     this.retryBackoffMs = this.cfg.watchIntervalMs
   }
 
-  start(): void { if (!this.stopped && this.cfg.store.enabled) this.enableListeners() }
+  start(): void {
+    if (this.stopped) return
+    this.active = this.cfg.store.enabled
+    this.reconcile()
+    if (this.active && !this.cfg.fixedAddresses) void this.refresh()
+  }
 
   stop(skipClose = false): void {
     if (this.stopped) return
     this.stopped = true
-    this.teardownListeners(1001, "Core stopped.", skipClose)
+    this.reconcile(1001, "Core stopped.", skipClose)
   }
 
   listeningPort(): number | undefined { return this.boundPort }
 
   state(): DevicesState {
     const addresses = [...this.listeners.keys()].sort()
-    const error = this.cfg.store.loadError ?? this.bindError ?? (this.cfg.store.enabled && !this.tailscaleStatus.available ? this.tailscaleStatus.error : undefined)
+    const error = this.saveError ?? this.cfg.store.loadError ?? this.bindError ?? (this.active && !this.tailscaleStatus.available ? this.tailscaleStatus.error : undefined)
     const pairing = this.pairing && { ...this.pairing.info, ...(this.pairing.pending ? { pending: { ...this.pairing.pending.info } } : {}) }
     return {
-      enabled: this.cfg.store.enabled, stayAwakePluggedIn: this.cfg.store.stayAwakePluggedIn,
+      enabled: this.active, stayAwakePluggedIn: this.cfg.store.stayAwakePluggedIn,
       listening: addresses.length > 0, port: this.boundPort ?? this.cfg.port, addresses, tailscale: this.tailscaleStatus,
       devices: this.cfg.store.list().map((d) => ({ ...d, connected: [...this.sessions.values()].some((s) => s.phase === "attached" && s.deviceId === d.id) })),
       ...(pairing ? { pairing } : {}),
@@ -102,12 +110,22 @@ export class RemoteBridge {
   setEnabled(enabled: boolean): DevicesState {
     if (this.stopped) return this.state()
     if (!enabled) {
-      this.teardownListeners(REMOTE_CLOSE_REJECTED, "Remote access was turned off on this Mac.")
-      try { this.cfg.store.setEnabled(false) } finally { this.emitState() }
+      this.active = false
+      this.reconcile(REMOTE_CLOSE_REJECTED, "Remote access was turned off on this Mac.")
+      try {
+        this.cfg.store.setEnabled(false)
+        this.saveError = undefined
+      } catch (error) {
+        this.saveError = `Could not save remote access setting (${error instanceof Error ? error.message : String(error)}).`
+        throw error
+      } finally { this.emitState() }
       return this.state()
     }
     this.cfg.store.setEnabled(true)
-    this.enableListeners()
+    this.saveError = undefined
+    this.active = true
+    this.reconcile()
+    if (!this.cfg.fixedAddresses) void this.refresh()
     return this.emitState()
   }
 
@@ -117,7 +135,7 @@ export class RemoteBridge {
   }
 
   startPairing(): DevicesState {
-    if (!this.cfg.store.enabled) throw new Error("Turn on Allow my other devices before adding a device.")
+    if (!this.active) throw new Error("Turn on Allow my other devices before adding a device.")
     if (this.listeners.size === 0) throw new Error(this.bindError ?? this.tailscaleStatus.error ?? "No Tailscale address is listening yet.")
     this.clearPairing("A new pairing code was opened.")
     const code = generatePairingCode(), port = this.boundPort ?? this.cfg.port
@@ -175,17 +193,31 @@ export class RemoteBridge {
     return this.state()
   }
 
-  private enableListeners(): void {
-    const fixed = this.cfg.fixedAddresses, initial = fixed ? [...fixed] : discoverTailscaleIps().all
-    this.lastInterfaceKey = initial.join(",")
-    if (fixed) this.tailscaleStatus = { available: initial.length > 0, ips: initial }
-    this.reconcileAddresses(initial)
-    if (!fixed && !this.watchTimer) this.watchTimer = unrefInterval(() => this.watchTick(), this.cfg.watchIntervalMs)
+  private reconcile(closeCode = REMOTE_CLOSE_REJECTED, closeReason = "Remote access was turned off on this Mac.", skipAttachedClose = false): boolean {
+    if (!this.active || this.stopped) {
+      const had = this.listeners.size > 0 || this.sessions.size > 0 || Boolean(this.watchTimer || this.stallTimer || this.pairing || this.bindError)
+      if (this.watchTimer) { clearInterval(this.watchTimer); this.watchTimer = undefined }
+      if (this.stallTimer) { clearInterval(this.stallTimer); this.stallTimer = undefined }
+      this.lastInterfaceKey = undefined
+      this.clearPairing(closeReason)
+      for (const ws of [...this.sessions.keys()]) this.dropSession(ws, { code: closeCode, reason: closeReason, skipCloseIfAttached: skipAttachedClose })
+      for (const server of this.listeners.values()) server.stop(true)
+      this.listeners.clear()
+      this.desiredAddresses = []; this.boundPort = this.bindError = undefined
+      return had
+    }
     if (!this.stallTimer) this.stallTimer = unrefInterval(() => this.checkStalledSockets(), this.cfg.stallCheckMs)
-    if (!fixed) void this.refresh()
+    if (this.cfg.fixedAddresses) {
+      this.tailscaleStatus = { available: this.cfg.fixedAddresses.length > 0, ips: [...this.cfg.fixedAddresses] }
+      return this.reconcileAddresses(this.cfg.fixedAddresses)
+    }
+    if (!this.watchTimer) this.watchTimer = unrefInterval(() => this.watchTick(), this.cfg.watchIntervalMs)
+    this.lastInterfaceKey ??= discoverTailscaleIps().all.join(",")
+    return this.reconcileAddresses(this.tailscaleStatus.available ? this.tailscaleStatus.ips : [])
   }
 
   private watchTick(): void {
+    if (!this.active || this.stopped) return
     const key = discoverTailscaleIps().all.join(",")
     if (key !== this.lastInterfaceKey) {
       this.lastInterfaceKey = key; this.nextRetryAt = 0; this.retryBackoffMs = this.cfg.watchIntervalMs
@@ -194,7 +226,7 @@ export class RemoteBridge {
     if ((this.listeners.size > 0 && this.listeners.size >= this.desiredAddresses.length) || (this.listeners.size === 0 && key === "")) return
     // If Tailscale is already marked available, retry binding any missing addresses in-process without spawning the CLI.
     if (this.tailscaleStatus.available && this.tailscaleStatus.ips.length > 0) {
-      if (this.reconcileAddresses(this.tailscaleStatus.ips)) this.emitState()
+      if (this.reconcile()) this.emitState()
       return
     }
     const now = this.cfg.now()
@@ -204,33 +236,20 @@ export class RemoteBridge {
     void this.refresh()
   }
 
-  private teardownListeners(code: number, reason: string, skipAttachedClose = false): void {
-    if (this.watchTimer) { clearInterval(this.watchTimer); this.watchTimer = undefined }
-    if (this.stallTimer) { clearInterval(this.stallTimer); this.stallTimer = undefined }
-    this.lastInterfaceKey = undefined
-    this.clearPairing(reason)
-    for (const ws of [...this.sessions.keys()]) this.dropSession(ws, { code, reason, skipCloseIfAttached: skipAttachedClose })
-    for (const server of this.listeners.values()) server.stop(true)
-    this.listeners.clear()
-    this.desiredAddresses = []; this.boundPort = this.bindError = undefined
-  }
-
   private async doRefresh(): Promise<void> {
     if (this.cfg.fixedAddresses) {
-      this.tailscaleStatus = { available: this.cfg.fixedAddresses.length > 0, ips: [...this.cfg.fixedAddresses] }
-      if (this.cfg.store.enabled) this.reconcileAddresses(this.cfg.fixedAddresses)
+      this.reconcile()
       this.emitState()
       return
     }
-    const status = await this.cfg.tailscale.status()
-    if (this.stopped) return
     const prevKey = JSON.stringify(this.tailscaleStatus)
-    this.tailscaleStatus = status
-    const changed = this.cfg.store.enabled ? this.reconcileAddresses(status.available ? status.ips : []) : false
-    if (this.listeners.size > 0 && this.listeners.size >= this.desiredAddresses.length) {
+    this.tailscaleStatus = await this.cfg.tailscale.status()
+    if (this.stopped) return
+    const changed = this.reconcile()
+    if (this.active && this.listeners.size > 0 && this.listeners.size >= this.desiredAddresses.length) {
       this.nextRetryAt = 0; this.retryBackoffMs = this.cfg.watchIntervalMs
     }
-    if (changed || JSON.stringify(status) !== prevKey) this.emitState()
+    if (changed || JSON.stringify(this.tailscaleStatus) !== prevKey) this.emitState()
   }
 
   private reconcileAddresses(desiredList: readonly string[]): boolean {

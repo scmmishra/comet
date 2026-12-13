@@ -142,7 +142,8 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   const startedAt = Date.now()
   let draining = false, stopped = false, shutdownRequested = false, drainWaiting = false, intentionalStop = false
   const activeWorkCount = () => desktop.sessions.activeTurnCount() + (ui?.plugins.activeRunCount() ?? 0)
-  const updatePower = () => power.update({ activeTurns: activeWorkCount() > 0, stayAwakePluggedIn: deviceStore.enabled && deviceStore.stayAwakePluggedIn })
+  let remoteEnabled = () => deviceStore.enabled
+  const updatePower = () => power.update({ activeTurns: activeWorkCount() > 0, stayAwakePluggedIn: remoteEnabled() && deviceStore.stayAwakePluggedIn })
   const statusMessage = (): CoreMessage => ({ type: "core.status", pid: process.pid, version: coreVersion, startedAt, activeTurns: activeWorkCount(), clients: clients.size, draining })
   const publishStatus = () => broadcast(statusMessage())
   const requestShutdown = () => {
@@ -278,7 +279,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     "mcp.server.cancel": (m) => mcpServers.cancel(m.name),
     "mcp.server.start": (m) => mcpServers.start(m.name),
     "devices.get": async (_, reply) => { await remoteBridge.refresh(); reply({ type: "devices.state", state: remoteBridge.state() }) },
-    "devices.toggle": (m) => { remoteBridge.setEnabled(m.enabled); updatePower() },
+    "devices.toggle": (m) => { try { remoteBridge.setEnabled(m.enabled) } finally { updatePower() } },
     "devices.awake": (m) => { remoteBridge.setStayAwakePluggedIn(m.stayAwakePluggedIn); updatePower() },
     "devices.pair.start": () => { remoteBridge.startPairing() },
     "devices.pair.cancel": () => { remoteBridge.cancelPairing() },
@@ -357,7 +358,6 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
       ws.send(JSON.stringify(welcome))
       if (close) return ws.close(close.code, close.reason)
       clients.add(ws)
-      layouts.setClientFocus(ws, true)
       const reply = clients.replyTo(ws)
       replyToSocket.set(reply, ws)
       binaryReplies.set(reply, clients.replyBinaryTo(ws))
@@ -417,6 +417,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
       clients.sendTo(locals, { type: "devices.state", state })
     },
   })
+  remoteEnabled = () => remoteBridge.state().enabled
   remoteBridge.start()
   updatePower()
 

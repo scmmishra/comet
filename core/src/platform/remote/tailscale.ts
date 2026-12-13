@@ -6,7 +6,7 @@ import { execOutput, which } from "../environment"
 import { isRecord, trimString } from "../text"
 
 const CLI_CANDIDATES = ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"]
-const TUNNEL_IFACE = /^(?:utun\d+|tailscale\d*)$/i
+const TAILSCALE_IFACE = /^tailscale\d*$/i
 
 export interface TailscalePeer { readonly node?: string; readonly user?: string; readonly userId?: number }
 export interface TailscaleProvider { status(): Promise<TailscaleStatus>; whois(address: string): Promise<TailscalePeer | undefined> }
@@ -40,8 +40,8 @@ export function discoverTailscaleIps(ifaces: NodeJS.Dict<NetworkInterfaceInfo[]>
   const v4 = new Set<string>(), v6 = new Set<string>()
   for (const [name, entries] of Object.entries(ifaces)) {
     const active = (entries ?? []).filter((e) => !e.internal)
-    // 100.64.0.0/10 is shared with ISP/hotspot CGNAT, so accept IPv4 only on tunnel interfaces or alongside fd7a:115c:a1e0::/48.
-    const allowV4 = TUNNEL_IFACE.test(name) || active.some((e) => isTailscaleIpv6(e.address))
+    // 100.64.0.0/10 is shared with ISP/hotspot and non-Tailscale macOS utun VPNs, so require a tailscale* interface or fd7a:115c:a1e0::/48 on the same interface.
+    const allowV4 = TAILSCALE_IFACE.test(name) || active.some((e) => isTailscaleIpv6(e.address))
     for (const entry of active) {
       const addr = normalizeIp(entry.address)
       if (isTailscaleIpv6(addr)) v6.add(addr)
@@ -79,7 +79,7 @@ export function createTailscaleProvider(deps: { readonly exec?: ExecRunner; read
       if (!parsed) return local.all.length > 0 ? { available: true, ips: local.all } : { available: false, ips: [], error: "Could not read Tailscale status. Make sure Tailscale is running." }
       const backend = trimString(parsed.BackendState), self = isRecord(parsed.Self) ? parsed.Self : undefined, dnsName = stripDot(self?.DNSName)
       const rawIps = Array.isArray(self?.TailscaleIPs) ? self.TailscaleIPs.filter((v): v is string => typeof v === "string").map(normalizeIp) : []
-      const ips = uniqueSortedIps(rawIps.length > 0 ? rawIps : local.all)
+      const ips = uniqueSortedIps(rawIps)
       if (backend && backend !== "Running") return { available: false, ...(dnsName ? { dnsName } : {}), ips: [], error: `Tailscale is ${backend.toLowerCase()}. Start Tailscale to allow other devices.` }
       return ips.length > 0 ? { available: true, ...(dnsName ? { dnsName } : {}), ips } : { available: false, ...(dnsName ? { dnsName } : {}), ips: [], error: "Tailscale has no active tailnet IP on this Mac." }
     },
