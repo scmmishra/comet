@@ -11,6 +11,7 @@ mod composer;
 mod context_chips;
 mod core;
 mod core_status;
+mod devices_settings;
 mod diff;
 #[allow(dead_code)]
 mod diff_view;

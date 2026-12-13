@@ -982,7 +982,6 @@ pub struct BackgroundTask {
     pub started_at: f64,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct QrMatrix {
@@ -990,7 +989,6 @@ pub struct QrMatrix {
     pub modules: String,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovedDevice {
@@ -1006,7 +1004,6 @@ pub struct ApprovedDevice {
     pub connected: bool,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingPairRequest {
@@ -1021,7 +1018,6 @@ pub struct PendingPairRequest {
     pub expires_at: f64,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PairingWindow {
@@ -1033,7 +1029,6 @@ pub struct PairingWindow {
     pub pending: Option<PendingPairRequest>,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TailscaleStatus {
@@ -1046,7 +1041,6 @@ pub struct TailscaleStatus {
     pub error: Option<String>,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DevicesState {
@@ -1324,7 +1318,6 @@ pub enum CoreMessage {
     McpServers { servers: Vec<McpServerListing>, problem: Option<String> },
     #[serde(rename = "mcp.server.saved")]
     McpServerSaved { error: Option<String> },
-    #[allow(dead_code)]
     #[serde(rename = "devices.state")]
     DevicesState { state: DevicesState },
     #[serde(other)]
@@ -1688,35 +1681,26 @@ pub enum ClientMessage {
     #[allow(dead_code)]
     #[serde(rename = "widths.save")]
     WidthsSave { widths: PaneWidths },
-    #[allow(dead_code)]
     #[serde(rename = "devices.get")]
     DevicesGet,
-    #[allow(dead_code)]
     #[serde(rename = "devices.toggle")]
     DevicesToggle { enabled: bool },
-    #[allow(dead_code)]
     #[serde(rename = "devices.awake", rename_all = "camelCase")]
     DevicesAwake { stay_awake_plugged_in: bool },
-    #[allow(dead_code)]
     #[serde(rename = "devices.pair.start")]
     DevicesPairStart,
-    #[allow(dead_code)]
     #[serde(rename = "devices.pair.cancel")]
     DevicesPairCancel,
-    #[allow(dead_code)]
     #[serde(rename = "devices.pair.approve")]
     DevicesPairApprove {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
-    #[allow(dead_code)]
     #[serde(rename = "devices.pair.decline")]
     DevicesPairDecline { id: String },
-    #[allow(dead_code)]
     #[serde(rename = "devices.rename")]
     DevicesRename { id: String, name: String },
-    #[allow(dead_code)]
     #[serde(rename = "devices.remove")]
     DevicesRemove { id: String },
 }

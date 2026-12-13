@@ -457,6 +457,10 @@ pub fn code_foreground(dark: bool) -> Color {
     color(colors(dark).code_fg)
 }
 
+pub fn qr_colors() -> (Color, Color) {
+    (color("#ffffff"), color("#111111"))
+}
+
 pub fn code_colors(dark: bool) -> SyntaxTheme {
     static THEMES: [[OnceLock<SyntaxTheme>; 2]; ColorTheme::ALL.len()] = [const { [const { OnceLock::new() }; 2] }; ColorTheme::ALL.len()];
     *THEMES[index(active())][dark as usize]
