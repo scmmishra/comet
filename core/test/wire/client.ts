@@ -19,6 +19,7 @@ import {
   type ThreadItem,
   type ThreadRow,
 } from "@comet/protocol"
+import { snapshotText } from "./screen"
 
 export interface TabView {
   items: ThreadItem[]
@@ -71,9 +72,15 @@ export class ReferenceWireClient {
       if (typeof data !== "string") {
         const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data as ArrayBufferLike)
         const frame = decodePtyFrame(bytes)
-        if (frame.type === "terminal.output" || frame.type === "terminal.replay") {
+        if (frame.type === "terminal.output") {
           const prev = this.ptyOutput.get(frame.id) ?? ""
           this.ptyOutput.set(frame.id, prev + this.decoder.decode(frame.data, { stream: true }))
+        }
+        // A snapshot holds everything the terminal shows, so it takes the place of what came before it.
+        if (frame.type === "terminal.replay") {
+          const text = snapshotText(frame.data)
+          if (text === undefined) throw new Error(`The core sent a snapshot of ${frame.id} that does not decode.`)
+          this.ptyOutput.set(frame.id, text)
         }
         this.notify()
         return

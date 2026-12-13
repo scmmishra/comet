@@ -20,7 +20,7 @@ Every connected client mirrors this state. A change from one client reaches the 
 | MCP servers | `mcp.json` |
 | MCP sign-ins | `mcp-sign-ins.json`, sealed with a Keychain key |
 | Live agent sessions, subagents, background tasks, terminals, Space commands | core memory |
-| The screen of each terminal, which answers what its program asks the terminal | core memory |
+| The screen of each terminal, which answers what its program asks the terminal, and which a window that opens the terminal starts from | core memory |
 
 ## Device-owned local state
 
@@ -67,9 +67,16 @@ Each device keeps this state. It never goes through the core.
 - The core's screen and the app's screen run the same library, libghostty-vt, set up by the same shim, `vt/comet-vt.c`. So they answer alike.
 - A client that lists `terminal-answers` in its `hello` drops every answer its own screen gives. It sends `terminal.host` with its terminal colours, cell size in pixels and theme after it connects, and again when they change.
 - The core answers colour, pixel-size and theme questions from the last `terminal.host` it got. Until it gets one, it does not answer the foreground, background or theme questions. It answers palette questions with Ghostty's default colours, and pixel-size questions with 0.
-- A client that clears a terminal it draws sends `terminal.clear`, so the core's screen moves its cursor the same way.
+- A client that clears a terminal sends `terminal.clear`, and does not clear its own screen. The core clears its screen and sends the bytes of the clear to every client, in their place in the output. So every screen clears the same lines.
 - A client that does not list `terminal-answers` answers its terminals itself. Once such a client opens a terminal, the core answers nothing for that terminal until the client disconnects, so no question gets two answers.
 - A client answers its terminals itself if the core's `welcome` does not list `terminal-answers`.
+
+## Terminal snapshots
+
+- A client that opens a terminal gets one replay frame. It holds a snapshot of the core's screen at the client's size, in Ghostty's snapshot format: both screens, history, modes, colours, title and any unfinished sequence. The client takes it in place of what its screen shows.
+- Output the core gathered before the snapshot goes to every client first. So the snapshot comes after it everywhere, and holds it too.
+- A snapshot is no output of the program, so a client does not count it in `terminal.taken`.
+- Ghostty's snapshot format 1 has no compatibility promise. The core and the app build it from the same Ghostty commit, which `vt/ghostty.env` pins.
 
 ## Core lifecycle
 

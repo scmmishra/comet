@@ -136,8 +136,41 @@ impl Vt {
     }
 
     pub fn clear(&mut self) {
-        // SAFETY: see the top of the file.
-        unsafe { comet_vt_clear(self.vt) }
+        // SAFETY: `made` holds the bytes the clear wrote, which the copy lets go.
+        unsafe {
+            let mut made = vec![0u8; comet_vt_clear(self.vt)];
+            comet_vt_copy_made(self.vt, made.as_mut_ptr());
+        }
+    }
+
+    // The core makes the snapshots an app restores, and a test of the app makes its own.
+    #[cfg(test)]
+    pub fn snapshot(&mut self) -> Vec<u8> {
+        // SAFETY: `made` holds the bytes the snapshot wrote, which the copy lets go.
+        unsafe {
+            let mut made = vec![0u8; comet_vt_snapshot(self.vt)];
+            comet_vt_copy_made(self.vt, made.as_mut_ptr());
+            made
+        }
+    }
+
+    // Takes the state of a snapshot in place of its own, and says whether the snapshot decoded.
+    pub fn restore(&mut self, snapshot: &[u8]) -> bool {
+        // SAFETY: the marks and the search belong to the terminal a restore frees, so they go first. The terminal and
+        // the render state are read again, since the shim made new ones.
+        unsafe {
+            for mark in &mut self.marks {
+                ghostty_tracked_grid_ref_free(std::mem::replace(mark, null_mut()));
+            }
+            ghostty_search_free(std::mem::replace(&mut self.search, null_mut()));
+            if !comet_vt_restore(self.vt, snapshot.as_ptr(), snapshot.len()) {
+                return false;
+            }
+            self.term = comet_vt_terminal(self.vt);
+            self.render = comet_vt_render_state(self.vt);
+            assert!(!self.render.is_null(), "Comet could not make a terminal screen");
+            true
+        }
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) {

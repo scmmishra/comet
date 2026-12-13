@@ -1,0 +1,29 @@
+import { dlopen, FFIType, type Pointer, suffix } from "bun:ffi"
+import { join } from "node:path"
+
+// A client that draws nothing still reads a terminal's snapshot as the app does, through the library the app links.
+const LIBRARY = join(import.meta.dir, "../../../vt/lib", `libcomet-vt.${suffix}`)
+
+let library: ReturnType<typeof open> | undefined
+const open = () => dlopen(LIBRARY, {
+  comet_vt_new: { args: [FFIType.u16, FFIType.u16], returns: FFIType.ptr },
+  comet_vt_free: { args: [FFIType.ptr], returns: FFIType.void },
+  comet_vt_restore: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64], returns: FFIType.bool },
+  comet_vt_text: { args: [FFIType.ptr], returns: FFIType.u64 },
+  comet_vt_copy_made: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.void },
+}).symbols
+
+// The text of the screen and history a snapshot holds, or undefined if it does not decode.
+export function snapshotText(snapshot: Uint8Array): string | undefined {
+  library ??= open()
+  const vt = library.comet_vt_new(1, 1) as Pointer | null
+  if (!vt) throw new Error("Comet could not make a terminal screen.")
+  try {
+    if (!snapshot.byteLength || !library.comet_vt_restore(vt, snapshot, snapshot.byteLength)) return undefined
+    const text = new Uint8Array(Number(library.comet_vt_text(vt)))
+    library.comet_vt_copy_made(vt, text)
+    return new TextDecoder().decode(text)
+  } finally {
+    library.comet_vt_free(vt)
+  }
+}

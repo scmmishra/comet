@@ -106,6 +106,12 @@ impl Screen {
         }
     }
 
+    pub fn deselect(&mut self) {
+        self.vt.select(None);
+        self.end_selecting();
+        self.stale.set(true);
+    }
+
     pub fn has_selection(&self) -> bool {
         self.vt.selection().is_some()
     }

@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { type Exit, locale } from "./pty"
 import { type Ended, Terminals } from "./terminals"
 import { tempFolder, until } from "../../test-support"
+import { snapshotText } from "../../../test/wire/screen"
 
 const first = realpathSync(tempFolder("first"))
 const second = realpathSync(tempFolder("second"))
@@ -121,13 +122,14 @@ test("a run keeps what it printed for a view that opens later, takes keys, and t
   const dec = new TextDecoder()
   const terminals = new Terminals({ output: (_, data) => seen.push(dec.decode(data)), exit: (_, ended) => exits.push(ended) })
   const run = { command: ["/bin/sh", "-c", `[ -t 0 ] && echo on-a-tty; read line; echo "got $line"; exit 4`], cwd: tmpdir(), ended: (e: Ended) => endings.push(e) }
+  let shown = ""
+  const replay = (data: Uint8Array) => (shown = snapshotText(data)!)
   terminals.start("r1", run)
   await Bun.sleep(300)
   expect(seen).toEqual([])
   await until(() => {
-    seen.length = 0
-    terminals.attach("r1", 90, 20)
-    return seen.join("").includes("on-a-tty")
+    terminals.attach("r1", 90, 20, replay)
+    return shown.includes("on-a-tty")
   })
   terminals.input("r1", "hello\r")
   await until(() => endings.length === 1)
@@ -146,9 +148,9 @@ test("a run keeps what it printed for a view that opens later, takes keys, and t
   await until(() => endings.length === 2)
   expect(seen).toEqual([])
   expect(endings[1]).toMatchObject({ stopped: true })
-  terminals.attach("r1", 90, 20)
-  expect(seen.join("")).toContain("again")
-  expect(seen.join("")).not.toContain("got hello")
+  terminals.attach("r1", 90, 20, replay)
+  expect(shown).toContain("again")
+  expect(shown).not.toContain("got hello")
   expect(exits.at(-1)).toMatchObject({ stopped: true })
   terminals.closeAll()
 })
@@ -157,9 +159,10 @@ test("a run that cannot start says why in its terminal", () => {
   const seen: string[] = []
   const exits: Ended[] = []
   const terminals = new Terminals({ output: (_, data) => seen.push(new TextDecoder().decode(data)), exit: (_, ended) => exits.push(ended) })
+  let shown = ""
   expect(terminals.start("r1", { command: [join(tmpdir(), "no-such-program")], cwd: tmpdir(), ended: () => {} })).toBe(false)
-  terminals.attach("r1", 80, 24)
-  expect(seen.join("")).toContain("Comet could not start the command")
+  terminals.attach("r1", 80, 24, (data) => (shown = snapshotText(data)!))
+  expect(shown).toContain("Comet could not start the command")
   expect(exits).toEqual([{ code: 127, killed: false }])
 })
 
@@ -192,59 +195,55 @@ test("a shell keeps printing with no client, and opening it again replays only t
   await until(() => existsSync(done))
   await Bun.sleep(100)
   let replayed = ""
-  terminals.open("t1", second, 80, 24, (data) => (replayed += dec.decode(data)))
+  terminals.open("t1", second, 80, 24, (data) => (replayed = snapshotText(data)!))
+  expect(replayed).toContain("before-42")
   expect(replayed).toContain("after-43")
-  terminals.taken("t1", new TextEncoder().encode(replayed).byteLength)
   expect(broadcast).not.toContain("after-43")
-  expect(replayed).not.toContain("before-42")
-  expect(new TextEncoder().encode(replayed).byteLength).toBeLessThanOrEqual(256 * 1024 + 64 * 1024)
-  expect(replayed.length).toBeGreaterThan(128 * 1024)
   terminals.input("t1", 'echo "<$(pwd -P)>"\r')
   await until(() => broadcast.includes(`<${first}>`))
   terminals.closeAll()
 })
 
-test("opening a shell again with no replay sends its kept output to every view", async () => {
-  const dec = new TextDecoder()
-  let output = ""
-  const terminals = new Terminals({ output: (_, data) => (output += dec.decode(data, { stream: true })), exit: () => {} })
-  terminals.open("t1", first, 80, 24)
-  terminals.input("t1", "echo kept-$((40+2))\r")
-  await until(() => output.includes("kept-42"))
-  output = ""
-  terminals.open("t1", first, 80, 24)
-  expect(output).toContain("kept-42")
-  terminals.closeAll()
-})
-
-test("a run that a view attaches to with a replay sends what it kept only to that view", async () => {
+test("a run that a view attaches to sends a snapshot of its screen only to that view", async () => {
   const seen: string[] = [], replayed: string[] = []
   const terminals = new Terminals({ output: (_, data) => seen.push(new TextDecoder().decode(data)), exit: () => {} })
   let ended = false
   terminals.start("r1", { command: ["/bin/sh", "-c", "echo ran-$((40+2))"], cwd: tmpdir(), ended: () => (ended = true) })
   await until(() => ended)
-  terminals.attach("r1", 80, 24, (data) => replayed.push(new TextDecoder().decode(data)))
+  terminals.attach("r1", 80, 24, (data) => replayed.push(snapshotText(data)!))
   expect(replayed.join("")).toContain("ran-42")
   expect(seen).toEqual([])
   terminals.closeAll()
 })
 
-test("a view that opens while output gathers gets the earlier bytes as replay, and every view gets the gathered tail once", async () => {
+test("a view that opens while output gathers sees the gathered tail go to every view before its snapshot", () => {
   const dec = new TextDecoder(), enc = new TextEncoder()
-  let broadcast = "", replayed = ""
-  const terminals = new Terminals({ output: (_, data) => (broadcast += dec.decode(data)), exit: () => {} })
+  const got: string[] = []
+  const terminals = new Terminals({ output: (_, data) => got.push(`output ${dec.decode(data)}`), exit: () => {} })
   terminals.attach("r1", 80, 24)
   const inner = terminals as unknown as { sessions: Map<string, unknown>; write(session: unknown, bytes: Uint8Array): void }
   const session = inner.sessions.get("r1")
-  inner.write(session, enc.encode("one|"))
-  inner.write(session, enc.encode("two|"))
-  inner.write(session, enc.encode("three|"))
-  expect(broadcast).toBe("one|")
-  terminals.attach("r1", 80, 24, (data) => (replayed += dec.decode(data)))
-  expect(replayed).toBe("one|")
-  await until(() => broadcast === "one|two|three|")
-  expect(broadcast).toBe("one|two|three|")
-  expect(replayed + broadcast.slice("one|".length)).toBe("one|two|three|")
+  for (const part of ["one|", "two|", "three|"]) inner.write(session, enc.encode(part))
+  expect(got).toEqual(["output one|"])
+  terminals.attach("r1", 80, 24, (data) => got.push(`snapshot ${snapshotText(data)}`))
+  expect(got).toEqual(["output one|", "output two|three|", "snapshot one|two|three|"])
+  terminals.closeAll()
+})
+
+test("every view takes a Clear in its place in the output, and a later view starts from the cleared screen", async () => {
+  const dec = new TextDecoder(), enc = new TextEncoder()
+  let output = ""
+  const terminals = new Terminals({ output: (_, data) => (output += dec.decode(data)), exit: () => {} })
+  terminals.attach("r1", 20, 5)
+  const inner = terminals as unknown as { sessions: Map<string, unknown>; write(session: unknown, bytes: Uint8Array): void }
+  inner.write(inner.sessions.get("r1"), enc.encode("old\r\n$ \x1b]0;"))
+  terminals.clear("r1")
+  inner.write(inner.sessions.get("r1"), enc.encode("named\x07new"))
+  await until(() => output.endsWith("new"))
+  expect(output).toBe("old\r\n$ \x1b]0;\x18\x1b[1S\x1b[1A\x1b[3J\x1b]0;named\x07new")
+  let shown = ""
+  terminals.attach("r1", 20, 5, (data) => (shown = snapshotText(data)!))
+  expect(shown).toBe("$ new")
   terminals.closeAll()
 })
 

@@ -156,6 +156,30 @@ impl Screen {
         String::from_utf8_lossy(&answers).into_owned()
     }
 
+    // Takes the core's snapshot of the terminal in place of what this screen shows, and says whether it decoded.
+    pub fn restore(&mut self, snapshot: &[u8]) -> bool {
+        self.changes += 1;
+        self.selecting = None;
+        let restored = self.vt.restore(snapshot);
+        if restored && self.vt.retitled() {
+            self.title = one_line(&self.vt.title());
+        }
+        if restored {
+            // The snapshot has the colours the core had, and the screen draws with its own.
+            if let Some(host) = self.host.take() {
+                self.set_host(host);
+            }
+        }
+        self.find_anew();
+        self.stale.set(true);
+        restored
+    }
+
+    #[cfg(test)]
+    pub fn snapshot(&mut self) -> Vec<u8> {
+        self.vt.snapshot()
+    }
+
     // While the program holds its output back, which hold it is and how long it may last.
     pub fn open_update(&self) -> Option<(u64, Duration)> {
         Some(self.vt.hold()).filter(|&hold| hold > 0).map(|hold| (hold, HOLD))

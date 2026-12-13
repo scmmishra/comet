@@ -216,6 +216,11 @@ impl Comet {
         let host = self.terminals.host(self.account.theme() != ThemeChoice::Light);
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
         screen.set_host(host);
+        // A replay is the core's snapshot of the screen, and no output of the program, so the flow does not count it.
+        // A replay that does not decode is the output a core from before snapshots kept.
+        if replay && screen.restore(data) {
+            return;
+        }
         let reply = screen.feed(data);
         // Told here, where it is taken in, and not where it is drawn, or a hidden terminal would wait forever.
         let taken = self.terminals.taken.entry(id.to_owned()).or_default();
@@ -246,12 +251,16 @@ impl Comet {
     }
 
     // The core keeps a screen of its own to answer the program, so it clears that one too.
+    // A core that answers the program clears its own screen and sends every window the clear, in its place in the
+    // output, so the screens clear the same lines.
     pub fn clear_terminal(&mut self, id: &str) {
+        let answers = self.core_answers_terminals();
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
-        screen.clear();
-        if self.core_answers_terminals() {
-            self.tell(ClientMessage::TerminalClear { id: id.to_owned() });
+        if !answers {
+            return screen.clear();
         }
+        screen.deselect();
+        self.tell(ClientMessage::TerminalClear { id: id.to_owned() });
     }
 
     fn reply_to_program(&mut self, id: &str, data: String) {
@@ -628,13 +637,36 @@ mod tests {
     }
 
     #[test]
-    fn a_core_that_answers_hears_each_clear_of_a_terminal() {
+    fn a_core_that_answers_clears_the_terminal_for_every_window() {
         let mut s = comet(b"");
+        s.terminal_output_bytes("t", b"old\r\nnew", false);
         s.clear_terminal("t");
         assert!(s.sent().is_empty(), "a core that does not answer keeps no screen to clear");
+        assert_eq!(s.terminals.row_text("t", 0).as_deref().map(str::trim_end), Some("new"));
+
+        s.terminal_output_bytes("t", b"\r\nnext", false);
         s.core_info = Some(answering_core());
+        s.terminals.screens.get_mut("t").unwrap().select_all();
         s.clear_terminal("t");
         assert_eq!(s.sent(), vec![serde_json::json!({ "type": "terminal.clear", "id": "t" })]);
+        assert!(!s.terminals.screens["t"].has_selection());
+        assert_eq!(s.terminals.row_text("t", 0).as_deref().map(str::trim_end), Some("new"), "the screen waits for the core's clear");
+    }
+
+    #[test]
+    fn a_replay_takes_the_place_of_the_screen_and_a_replay_from_an_older_core_draws_as_output() {
+        let mut core = Screen::new(Size { cols: 30, rows: 4 });
+        core.feed(b"\x1b]0;made\x07from the core\r\n$ ");
+        let snapshot = core.snapshot();
+        let mut s = comet(b"");
+        s.terminal_output_bytes("t", b"what the app had", false);
+        s.terminal_output_bytes("t", &snapshot, true);
+        assert_eq!(s.terminals.row_text("t", 0).as_deref().map(str::trim_end), Some("from the core"));
+        assert_eq!(s.terminals.screens["t"].title.as_deref(), Some("made"));
+        assert_eq!(s.terminals.taken["t"], "what the app had".len(), "a snapshot is no output");
+        s.terminal_output_bytes("t", b"\x1b[2J\x1b[Hkept\x1b[6n", true);
+        assert_eq!(s.terminals.row_text("t", 0).as_deref().map(str::trim_end), Some("kept"));
+        assert!(sent(&s).is_empty());
     }
 
     #[test]

@@ -2,8 +2,9 @@ use super::vt::{At, Range, Vt};
 use super::{Cells, Screen, Size};
 
 pub struct Find {
+    words: String,
     // Ghostty matches ASCII letters in any case. Words with a capital match only as written, so Comet checks each.
-    exact: Option<String>,
+    exact: bool,
     done: bool,
     // Every match, oldest first, as the last whole search found them.
     found: Option<Vec<Range>>,
@@ -17,7 +18,7 @@ pub struct Found {
 
 impl Find {
     fn keeps(&self, vt: &Vt, range: &Range) -> bool {
-        self.exact.as_ref().is_none_or(|words| vt.text(*range, false).as_deref() == Some(words.as_str()))
+        !self.exact || vt.text(*range, false).as_deref() == Some(self.words.as_str())
     }
 
     fn matches(&self, vt: &Vt, near: bool) -> Vec<Range> {
@@ -43,8 +44,8 @@ impl Screen {
     // The first slice runs at once, so the matches near the end of the output are there to step to.
     pub fn find(&mut self, words: &str) {
         self.vt.search(words);
-        let exact = words.chars().any(|c| c.is_ascii_uppercase()).then(|| words.to_owned());
-        self.find = (!words.is_empty()).then_some(Find { exact, done: false, found: None });
+        let exact = words.chars().any(|c| c.is_ascii_uppercase());
+        self.find = (!words.is_empty()).then(|| Find { words: words.to_owned(), exact, done: false, found: None });
         self.find_more();
         self.stale.set(true);
     }
@@ -66,6 +67,13 @@ impl Screen {
         }
         self.stale.set(true);
         true
+    }
+
+    // A search runs over one terminal, so a screen that takes another starts it again.
+    pub(super) fn find_anew(&mut self) {
+        if let Some(words) = self.find.take().map(|find| find.words) {
+            self.find(&words);
+        }
     }
 
     pub fn find_is_done(&self) -> bool {

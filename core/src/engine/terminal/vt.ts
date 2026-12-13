@@ -25,7 +25,9 @@ const open = () => {
     comet_vt_take: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64], returns: FFIType.u64 },
     comet_vt_resize: { args: [FFIType.ptr, FFIType.u16, FFIType.u16], returns: FFIType.bool },
     comet_vt_set_host: { args: [FFIType.ptr, FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.bool], returns: FFIType.void },
-    comet_vt_clear: { args: [FFIType.ptr], returns: FFIType.void },
+    comet_vt_clear: { args: [FFIType.ptr], returns: FFIType.u64 },
+    comet_vt_snapshot: { args: [FFIType.ptr], returns: FFIType.u64 },
+    comet_vt_copy_made: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.void },
   }).symbols
 }
 let library: ReturnType<typeof open> | undefined
@@ -66,9 +68,20 @@ export class Vt {
     library!.comet_vt_set_host(this.handle, rgb, cell.width, cell.height, dark)
   }
 
-  // Clears it as the app's Clear does, so the two screens keep one cursor.
-  clear() {
-    if (this.handle) library!.comet_vt_clear(this.handle)
+  // Clears it as the app's Clear does, and returns the bytes it took, so every other screen takes the same clear.
+  clear(): Uint8Array {
+    return this.handle ? this.made(library!.comet_vt_clear(this.handle)) : EMPTY
+  }
+
+  // Its whole state, which a client restores to show the terminal as this screen has it.
+  snapshot(): Uint8Array {
+    return this.handle ? this.made(library!.comet_vt_snapshot(this.handle)) : EMPTY
+  }
+
+  private made(length: number | bigint): Uint8Array {
+    const made = new Uint8Array(Number(length))
+    library!.comet_vt_copy_made(this.handle!, made)
+    return made
   }
 
   dispose() {
