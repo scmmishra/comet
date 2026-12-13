@@ -1,4 +1,4 @@
-import { decodePtyFrame, encodePtyOutput, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, type AgentId, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
+import { decodePtyFrame, encodePtyOutput, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, TERMINAL_ANSWERS, type AgentId, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
 import { join } from "node:path"
 import { version } from "../package.json"
 import { Delegations } from "./delegate/delegations"
@@ -69,7 +69,12 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   engine.registerTools(LIST_AGENTS, DELEGATE, SHOW, OPEN_FILE, OPEN_DIFF)
   const { agents, mcp: mcpGateway, tools, store: loopStore } = engine
   const delegations = new Delegations(agents)
-  const terminals = new Terminals({ output: (id, data) => clients.broadcastBinary(encodePtyOutput(id, data)), exit: (id, ended) => broadcast({ type: "terminal.exit", id, ...ended }) })
+  // The terminals that each connection that answers its terminals itself has opened.
+  const answeredByClient = new Map<Send, Set<string>>()
+  const terminals = new Terminals(
+    { output: (id, data) => clients.broadcastBinary(encodePtyOutput(id, data)), exit: (id, ended) => broadcast({ type: "terminal.exit", id, ...ended }) },
+    { answering: (id) => ![...answeredByClient.values()].some((ids) => ids.has(id)) },
+  )
   const commands = new CommandsByFolder((dir, list) => broadcast(project(dir, "commands", list)), terminals)
   let ui: ReturnType<typeof startPlugins> | undefined
   const binaryReplies = new WeakMap<Send, (frame: Uint8Array) => void>()
@@ -109,6 +114,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     stale: (dir, part) => void Promise.resolve(read(dir, part, broadcast)).catch(report),
     threadShown: (tabId, threadKey) => ui?.plugins.threadShown(tabId, threadKey),
     binaryFor: (reply) => binaryReplies.get(reply),
+    terminalOpened: (reply, id) => answeredByClient.get(reply)?.add(id),
     onActiveTurnsChanged: onWorkChanged,
   })
   ui = startPlugins({
@@ -246,6 +252,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
           desktop.tabs.forgetClient(state.reply)
           mcpServers.forgetClient(state.reply)
           for (const controller of state.requests.values()) controller.abort()
+          answeredByClient.delete(state.reply)
           wsState.delete(ws)
         }
         clients.remove(ws)
@@ -257,13 +264,14 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
         if (timer !== undefined) {
           clearTimeout(timer)
           awaitingHello.delete(ws)
-          const { welcome, close } = answerHello(typeof raw === "string" ? raw : undefined, versions)
+          const { welcome, close, features = [] } = answerHello(typeof raw === "string" ? raw : undefined, versions)
           ws.send(JSON.stringify(welcome))
           if (close) return ws.close(close.code, close.reason)
           clients.add(ws)
           const reply = clients.replyTo(ws)
           binaryReplies.set(reply, clients.replyBinaryTo(ws))
           wsState.set(ws, { reply, requests: new Map() })
+          if (!features.includes(TERMINAL_ANSWERS)) answeredByClient.set(reply, new Set())
           reply({ type: "settings", settings })
           plugins.resend(reply)
           void desktop.tabs.greet(reply)

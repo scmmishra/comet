@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MIN_PROTOCOL_VERSION: u32 = 1;
-pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control"];
+pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS];
+pub const TERMINAL_ANSWERS: &str = "terminal-answers";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct FsEntry {
@@ -1273,6 +1274,19 @@ impl<'de> Deserialize<'de> for ProjectData {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TerminalHostColors {
+    pub foreground: String,
+    pub background: String,
+    pub palette: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct CellPixels {
+    pub width: u16,
+    pub height: u16,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type")]
 pub enum ClientMessage {
@@ -1460,6 +1474,10 @@ pub enum ClientMessage {
     TerminalOpen { id: String, cols: usize, rows: usize },
     #[serde(rename = "terminal.resize")]
     TerminalResize { id: String, cols: usize, rows: usize },
+    #[serde(rename = "terminal.host")]
+    TerminalHost { colors: TerminalHostColors, cell: CellPixels, dark: bool },
+    #[serde(rename = "terminal.clear")]
+    TerminalClear { id: String },
     #[serde(rename = "review.get", rename_all = "camelCase")]
     ReviewGet {
         tab_id: String,
@@ -1754,6 +1772,16 @@ mod tests {
             ClientMessage::PluginsReload,
             ClientMessage::TerminalOpen { id: "term-1".into(), cols: 80, rows: 24 },
             ClientMessage::TerminalResize { id: "term-1".into(), cols: 100, rows: 30 },
+            ClientMessage::TerminalHost {
+                colors: TerminalHostColors {
+                    foreground: "#1c1d20".into(),
+                    background: "#ffffff".into(),
+                    palette: ["#000000", "#cd3131", "#00bc00", "#949800", "#0451a5", "#bc05bc", "#0598bc", "#555555", "#666666", "#cd3131", "#14ce14", "#b5ba00", "#0451a5", "#bc05bc", "#0598bc", "#a5a5a5"].map(String::from).to_vec(),
+                },
+                cell: CellPixels { width: 14, height: 30 },
+                dark: false,
+            },
+            ClientMessage::TerminalClear { id: "term-1".into() },
             ClientMessage::ReviewGet { tab_id: "tab-1".into(), scope: "git".into(), rev: None, req_id: None },
             ClientMessage::FileFind { project: "/Users/me/code/web".into(), path: "login.ts".into(), req_id: None },
             ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "src/login.ts".into(), stamp: None, req_id: None },

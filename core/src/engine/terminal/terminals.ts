@@ -4,6 +4,7 @@ import { loginShell } from "../../platform/shell"
 import { type Exit, spawnPty } from "./pty"
 import { shellTty, TerminalFlow } from "./terminal-flow"
 import { TerminalOutput } from "./terminal-output"
+import { type Host, Vt } from "./vt"
 
 const START_SIZE = { cols: 120, rows: 30 }
 const KEPT_BYTES = 1024 * 1024
@@ -14,9 +15,13 @@ const encoder = new TextEncoder()
 export interface Ended extends Exit { readonly stopped?: boolean }
 export interface TerminalEvents { output(id: string, data: Uint8Array): void; exit(id: string, ended: Ended): void }
 export interface Run { readonly command: string[]; readonly cwd: string; readonly env?: Record<string, string>; ended(ended: Ended): void }
+// A client that answers its terminals' questions itself, as an app from before the core answered them does, would
+// answer a second time. The core stays silent on a terminal while such a client has it open.
+export interface TerminalOptions { readonly answering?: (id: string) => boolean }
 
+// `screen` takes in the output the views take in, so it answers what the program asks as their screens would.
 interface Session {
-  readonly keeps: boolean; readonly output: TerminalOutput
+  readonly id: string; readonly keeps: boolean; readonly output: TerminalOutput; readonly screen: Vt
   size: { cols: number; rows: number }; watched: boolean
   process?: Subprocess; stopping: boolean; flow?: TerminalFlow
   kept: Uint8Array[]; bytes: number; ended?: Ended
@@ -28,7 +33,8 @@ type Replay = (data: Uint8Array) => void
 // Both keep their recent output, so a client that connects later sees what the terminal printed.
 export class Terminals {
   private readonly sessions = new Map<string, Session>()
-  constructor(private readonly events: TerminalEvents) {}
+  private host: Host | undefined
+  constructor(private readonly events: TerminalEvents, private readonly options: TerminalOptions = {}) {}
 
   open(id: string, dir: string, cols: number, rows: number, replay?: Replay) {
     const running = this.sessions.get(id)
@@ -37,7 +43,7 @@ export class Terminals {
     const shell = spawnPty(loginShell(), {
       cwd: dir, cols, rows,
       data: (bytes) => this.receive(session, shell, bytes),
-      exit: (exit) => { if (this.sessions.get(id) === session) { this.sessions.delete(id); session.output.end() } this.events.exit(id, exit) },
+      exit: (exit) => { if (this.sessions.get(id) === session) { this.sessions.delete(id); session.output.end(); session.screen.dispose() } this.events.exit(id, exit) },
     })
     session = this.session(id, false, { cols, rows })
     session.watched = true
@@ -48,6 +54,7 @@ export class Terminals {
   start(id: string, run: Run): boolean {
     const session = this.sessions.get(id) ?? this.session(id, true, START_SIZE)
     session.kept = []; session.bytes = 0; session.ended = undefined; session.stopping = false
+    session.screen.write(encoder.encode(RESET))
     if (session.watched) session.output.push(encoder.encode(RESET))
     let child: Subprocess
     try {
@@ -118,7 +125,7 @@ export class Terminals {
   forget(id: string) {
     const session = this.sessions.get(id)
     if (!session) return
-    this.sessions.delete(id); session.output.drop(); release(session)
+    this.sessions.delete(id); session.output.drop(); release(session); session.screen.dispose()
     if (session.process) end(session.process)
     session.process = undefined
   }
@@ -129,14 +136,23 @@ export class Terminals {
     const session = this.sessions.get(id)
     if (!session || cols <= 0 || rows <= 0) return
     session.size = { cols, rows }
+    session.screen.resize(session.size)
     this.pty(id)?.resize(cols, rows)
   }
+
+  // What the client's terminals draw with, for the questions only the drawing can answer.
+  setHost(host: Host) {
+    this.host = host
+    for (const session of this.sessions.values()) session.screen.setHost(host)
+  }
+
+  clear(id: string) { this.sessions.get(id)?.screen.clear() }
 
   retain(ids: ReadonlySet<string>) {
     for (const [id, session] of [...this.sessions]) {
       if (ids.has(id)) continue
       if (!session.keeps) {
-        this.sessions.delete(id); session.output.drop()
+        this.sessions.delete(id); session.output.drop(); session.screen.dispose()
         const shell = session.process
         session.process = undefined
         shell?.terminal?.close(); shell?.kill()
@@ -153,7 +169,9 @@ export class Terminals {
   }
 
   private session(id: string, keeps: boolean, size: { cols: number; rows: number }): Session {
-    const session: Session = { keeps, output: new TerminalOutput((data) => this.events.output(id, data)), size, watched: false, stopping: false, kept: [], bytes: 0 }
+    const screen = new Vt(size)
+    if (this.host) screen.setHost(this.host)
+    const session: Session = { id, keeps, output: new TerminalOutput((data) => this.events.output(id, data)), screen, size, watched: false, stopping: false, kept: [], bytes: 0 }
     this.sessions.set(id, session)
     return session
   }
@@ -165,6 +183,8 @@ export class Terminals {
   private write(session: Session, bytes: Uint8Array) {
     const limit = session.keeps ? KEPT_BYTES : SHELL_KEPT_BYTES
     session.kept.push(bytes); session.bytes += bytes.byteLength
+    const answers = session.screen.write(bytes)
+    if (answers.byteLength && (this.options.answering?.(session.id) ?? true)) this.pty(session.id)?.write(answers)
     while (session.bytes > limit && session.kept.length > 1) session.bytes -= session.kept.shift()!.byteLength
     if (session.watched) { session.flow?.came(bytes); session.output.push(bytes) }
   }

@@ -22,6 +22,7 @@ typedef struct CometVt {
   size_t room;
   GhosttySizeReportSize size;
   bool dark;
+  bool hosted;
   bool titled;
   uint64_t holds;
   bool held;
@@ -66,10 +67,12 @@ static bool on_size(GhosttyTerminal terminal, void *userdata, GhosttySizeReportS
   return true;
 }
 
+// Silent until a client says which theme it draws with, so a program does not keep a wrong guess.
 static bool on_color_scheme(GhosttyTerminal terminal, void *userdata, GhosttyColorScheme *out) {
   (void)terminal;
-  *out = ((CometVt *)userdata)->dark ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT;
-  return true;
+  CometVt *vt = userdata;
+  *out = vt->dark ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT;
+  return vt->hosted;
 }
 
 // A VT220 with ANSI colour, as Ghostty itself answers.
@@ -211,6 +214,7 @@ void comet_vt_set_host(CometVt *vt, const uint8_t *rgb, uint32_t cell_width, uin
   ghostty_terminal_set(vt->terminal, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, &foreground);
   ghostty_terminal_set(vt->terminal, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, palette);
   vt->dark = dark;
+  vt->hosted = true;
   // A resize ends a hold, so only a new cell size resizes.
   if (cell_width == vt->size.cell_width && cell_height == vt->size.cell_height) return;
   vt->size.cell_width = cell_width;

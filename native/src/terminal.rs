@@ -38,6 +38,13 @@ pub struct Host {
     pub dark: bool,
 }
 
+impl Host {
+    // The foreground, the background and the 16 named colours, as a program that asks hears them.
+    pub fn rgb(&self) -> [u8; 54] {
+        colors::host_rgb(&self.colors)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Mode {
     pub app_cursor: bool,
@@ -135,7 +142,7 @@ impl Screen {
             return;
         }
         self.host = Some(host);
-        self.vt.set_host(&colors::host_rgb(&host.colors), (host.cell.0.into(), host.cell.1.into()), host.dark);
+        self.vt.set_host(&host.rgb(), (host.cell.0.into(), host.cell.1.into()), host.dark);
         self.stale.set(true);
     }
 

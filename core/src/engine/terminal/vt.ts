@@ -4,7 +4,6 @@ import { join } from "node:path"
 
 // `vt/build.sh core` links it in the repo, and the app's build copies it beside the core's source.
 const LIBRARY = join(import.meta.dir, "../../../../vt/lib", `libcomet-vt.${suffix}`)
-const NAMED = 16
 const ANSWER_ROOM = 4096
 
 export interface Size { readonly cols: number; readonly rows: number }
@@ -26,6 +25,7 @@ const open = () => {
     comet_vt_take: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64], returns: FFIType.u64 },
     comet_vt_resize: { args: [FFIType.ptr, FFIType.u16, FFIType.u16], returns: FFIType.bool },
     comet_vt_set_host: { args: [FFIType.ptr, FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.bool], returns: FFIType.void },
+    comet_vt_clear: { args: [FFIType.ptr], returns: FFIType.void },
   }).symbols
 }
 let library: ReturnType<typeof open> | undefined
@@ -61,9 +61,14 @@ export class Vt {
   }
 
   setHost({ foreground, background, palette, cell, dark }: Host) {
-    if (!this.handle || palette.length !== NAMED) return
+    if (!this.handle) return
     const rgb = Uint8Array.from([foreground, background, ...palette].flat())
     library!.comet_vt_set_host(this.handle, rgb, cell.width, cell.height, dark)
+  }
+
+  // Clears it as the app's Clear does, so the two screens keep one cursor.
+  clear() {
+    if (this.handle) library!.comet_vt_clear(this.handle)
   }
 
   dispose() {

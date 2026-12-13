@@ -20,6 +20,7 @@ Every connected client mirrors this state. A change from one client reaches the 
 | MCP servers | `mcp.json` |
 | MCP sign-ins | `mcp-sign-ins.json`, sealed with a Keychain key |
 | Live agent sessions, subagents, background tasks, terminals, Space commands | core memory |
+| The screen of each terminal, which answers what its program asks the terminal | core memory |
 
 ## Device-owned local state
 
@@ -59,6 +60,16 @@ Each device keeps this state. It never goes through the core.
 - If no protocol fits, the core sends `welcome` with `ok: false` and a reason that names the versions. It then closes with code 4000.
 - If the first message is not a valid `hello`, or no `hello` comes in time, the core closes with code 4001. It handles nothing sent before the `hello`.
 - A second `hello` gets an error, and the connection stays open.
+
+## Terminal answers
+
+- A program can ask its terminal questions, such as where the cursor is or which colour the background has. The core answers each one from its own screen of the terminal, with or without a client.
+- The core's screen and the app's screen run the same library, libghostty-vt, set up by the same shim, `vt/comet-vt.c`. So they answer alike.
+- A client that lists `terminal-answers` in its `hello` drops every answer its own screen gives. It sends `terminal.host` with its terminal colours, cell size in pixels and theme after it connects, and again when they change.
+- The core answers colour, pixel-size and theme questions from the last `terminal.host` it got. Until it gets one, it does not answer the foreground, background or theme questions. It answers palette questions with Ghostty's default colours, and pixel-size questions with 0.
+- A client that clears a terminal it draws sends `terminal.clear`, so the core's screen moves its cursor the same way.
+- A client that does not list `terminal-answers` answers its terminals itself. Once such a client opens a terminal, the core answers nothing for that terminal until the client disconnects, so no question gets two answers.
+- A client answers its terminals itself if the core's `welcome` does not list `terminal-answers`.
 
 ## Core lifecycle
 

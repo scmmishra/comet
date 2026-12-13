@@ -248,6 +248,33 @@ test("a view that opens while output gathers gets the earlier bytes as replay, a
   terminals.closeAll()
 })
 
+test("the core answers a run that asks where its cursor is while no view watches it, unless a client answers itself", async () => {
+  const ask = `stty raw -echo; printf 'x\\r\\nab\\033[6n'; IFS= read -r -d R -t 2 reply; stty sane; [ "$reply" = "$(printf '\\033[2;3')" ] && exit 0; exit 3`
+  for (const [answering, code] of [[true, 0], [false, 3]] as const) {
+    const ended: Ended[] = []
+    const terminals = new Terminals({ output: () => {}, exit: () => {} }, { answering: () => answering })
+    terminals.start("r1", { command: ["/bin/bash", "-c", ask], cwd: tmpdir(), ended: (e) => ended.push(e) })
+    await until(() => ended.length === 1, 5000)
+    expect(ended[0]!.code).toBe(code)
+    terminals.closeAll()
+  }
+})
+
+test("a run hears the colours of the client's terminals, and its cursor where a Clear left it", async () => {
+  const ask = `printf '1\\r\\n2\\r\\n$ '; sleep 1; stty raw -echo; printf '\\033]11;?\\007\\033[6n'; IFS= read -r -d R -t 2 reply; stty sane; printf '\\n[%s]' "$reply" | tr -d '\\033\\007'`
+  let output = ""
+  const terminals = new Terminals({ output: (_, data) => (output += new TextDecoder().decode(data)), exit: () => {} })
+  terminals.setHost({ foreground: [0xee, 0xee, 0xee], background: [0x10, 0x20, 0x30], palette: Array(16).fill([0, 0, 0]), cell: { width: 14, height: 30 }, dark: true })
+  let ended = false
+  terminals.start("r1", { command: ["/bin/bash", "-c", ask], cwd: tmpdir(), ended: () => (ended = true) })
+  terminals.attach("r1", 20, 5)
+  await until(() => output.includes("$ "))
+  terminals.clear("r1")
+  await until(() => ended, 5000)
+  expect(output).toContain("[]11;rgb:1010/2020/3030[1;3]")
+  terminals.closeAll()
+})
+
 test("a shell gets the region's locale only when nothing sets one", () => {
   const inRegion = (region: string) => locale({}, () => region)
   expect(inRegion("en_US\n")).toEqual({ LANG: "en_US.UTF-8" })

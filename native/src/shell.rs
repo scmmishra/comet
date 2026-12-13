@@ -850,6 +850,7 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
     let titlebar = titlebar.trailing(row().gap(4.0).items_center().children(usage).child(core)).build(k);
 
     let dark = s.dark(cx);
+    s.terminals.drawn(dark);
     let line = |words: String| text(words).font(crate::theme::text(13.0)).color(k.c.text_muted);
     let card = |key: &str, child: El| col().key(key.to_owned()).w_frac(1.0).grow(1.0).shrink().min_w(0.0).h_full().min_h(0.0).fill(k.c.bg_base).radius(PANEL_RADIUS).clip_rounded(PANEL_RADIUS).border(1.0, k.c.border_muted).padding(1.0).child(child);
     let settings_open = s.status == CoreState::Ready && w.settings_page.is_some();

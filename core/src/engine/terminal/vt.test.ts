@@ -21,6 +21,7 @@ test("answers where the cursor is and what the terminal is", () => {
 
 test("answers colours and sizes from the host it is given, and the program's own colours once it sets them", () => {
   const { vt, ask } = screen()
+  expect(ask("\x1b]11;?\x07\x1b[?996n"), "no host, no guess").toBe("")
   vt.setHost(HOST)
   expect(ask("\x1b]11;?\x07")).toBe("\x1b]11;rgb:ffff/ffff/ffff\x07")
   expect(ask("\x1b]10;?\x1b\\")).toBe("\x1b]10;rgb:1c1c/1d1d/2020\x1b\\")
