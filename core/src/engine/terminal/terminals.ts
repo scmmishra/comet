@@ -128,7 +128,12 @@ export class Terminals {
     }
     // The screen has taken the gathered output too. It goes out first, so the snapshot comes after it everywhere.
     session.output.flush()
-    replay?.send(replay.snapshots ? session.screen.snapshot() : session.screen.escapes())
+    if (!replay) return
+    if (replay.snapshots) return replay.send(session.screen.snapshot())
+    // A client that cannot read the snapshot draws these as output, and counts them as taken.
+    const escapes = session.screen.escapes()
+    session.flow?.came(escapes)
+    replay.send(escapes)
   }
 
   forget(id: string) {
