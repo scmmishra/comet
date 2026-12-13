@@ -1,7 +1,47 @@
-use super::Size;
-use super::colors::{Paint, background, foreground, paint};
-use super::ghostty::*;
-use super::vt::{Colors, RawCell, Reader, Vt};
+use crate::theme::TerminalColors;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+impl Rgb {
+    pub(super) fn decode(raw: u32) -> Option<Rgb> {
+        (raw & 0x0100_0000 != 0).then_some(Rgb { r: (raw >> 16) as u8, g: (raw >> 8) as u8, b: raw as u8 })
+    }
+}
+
+// The theme's colours stay named, so the view draws them in the theme it has, until the program sets its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Paint {
+    Foreground,
+    Background,
+    Named(u8),
+    Rgb(Rgb),
+}
+
+impl Paint {
+    pub(super) fn decode(raw: u32) -> Option<Paint> {
+        match raw {
+            0 => None,
+            1 => Some(Paint::Foreground),
+            2 => Some(Paint::Background),
+            0x100..=0x10f => Some(Paint::Named((raw & 0xf) as u8)),
+            _ => Rgb::decode(raw).map(Paint::Rgb),
+        }
+    }
+}
+
+pub(super) fn host_rgb(theme: &TerminalColors) -> [u8; 54] {
+    let part = |v: f32| (rune::color::srgb_encode(v) * 255.0).round() as u8;
+    let mut rgb = [0u8; 54];
+    for (i, color) in [theme.fg, theme.bg].iter().chain(&theme.named).enumerate() {
+        rgb[3 * i..3 * i + 3].copy_from_slice(&[part(color.r), part(color.g), part(color.b)]);
+    }
+    rgb
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Underline {
@@ -48,72 +88,6 @@ pub struct Row {
     pub wraps: bool,
 }
 
-struct Rows<'a> {
-    colors: &'a Colors,
-    plain: Style,
-    rows: Vec<Row>,
-    col: usize,
-}
-
-impl Reader for Rows<'_> {
-    fn row(&mut self, wraps: bool) {
-        self.rows.push(Row { wraps, ..Row::default() });
-        self.col = 0;
-    }
-
-    fn cell(&mut self, cell: RawCell<'_>) {
-        let col = self.col;
-        self.col += 1;
-        // The second half of a wide character, and the cell a wide character left blank at the end of a row as it
-        // wrapped, are none of the text.
-        if cell.wide == GHOSTTY_CELL_WIDE_SPACER_TAIL || cell.wide == GHOSTTY_CELL_WIDE_SPACER_HEAD {
-            return;
-        }
-        let style = cell.style.map_or(self.plain, |style| self.style(&style));
-        let Some(row) = self.rows.last_mut() else { return };
-        let hidden = cell.style.is_some_and(|style| style.invisible);
-        row.push(if hidden { "" } else { cell.text }, col, cell.wide == GHOSTTY_CELL_WIDE_WIDE, style);
-    }
-}
-
-impl Rows<'_> {
-    fn style(&self, style: &GhosttyStyle) -> Style {
-        let (mut fg, mut bg) = (paint(self.colors, style.fg_color).unwrap_or(self.plain.fg), paint(self.colors, style.bg_color));
-        if style.inverse {
-            let ground = bg.unwrap_or_else(|| background(self.colors));
-            bg = Some(fg);
-            fg = ground;
-        }
-        let underline = match style.underline {
-            GHOSTTY_SGR_UNDERLINE_SINGLE => Some(Underline::Single),
-            GHOSTTY_SGR_UNDERLINE_DOUBLE => Some(Underline::Double),
-            GHOSTTY_SGR_UNDERLINE_CURLY => Some(Underline::Curly),
-            GHOSTTY_SGR_UNDERLINE_DOTTED => Some(Underline::Dotted),
-            GHOSTTY_SGR_UNDERLINE_DASHED => Some(Underline::Dashed),
-            _ => None,
-        };
-        let shown = !style.invisible;
-        Style {
-            fg,
-            bg,
-            bold: style.bold,
-            dim: style.faint,
-            italic: style.italic,
-            strike: shown && style.strikethrough,
-            underline: underline.filter(|_| shown),
-            underline_color: paint(self.colors, style.underline_color),
-        }
-    }
-}
-
-pub fn read(vt: &Vt, colors: &Colors, size: Size) -> Vec<Row> {
-    let plain = Style { fg: foreground(colors), bg: None, bold: false, dim: false, italic: false, strike: false, underline: None, underline_color: None };
-    let mut rows = Rows { colors, plain, rows: Vec::with_capacity(size.rows), col: 0 };
-    vt.read(&mut rows);
-    rows.rows.resize(size.rows, Row::default());
-    rows.rows
-}
-
 pub struct RowCell<'a> {
     pub col: usize,
     pub cols: usize,
@@ -139,7 +113,7 @@ impl Row {
         })
     }
 
-    fn push(&mut self, glyph: &str, col: usize, wide: bool, style: Style) {
+    pub(super) fn push(&mut self, glyph: &str, col: usize, wide: bool, style: Style) {
         let cols = if wide { 2 } else { 1 };
         let start = self.text.len();
         let mut chars = glyph.chars();

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Exit, locale } from "./pty"
 import { type Ended, type Replay, Terminals } from "./terminals"
+import { readHost } from "./vt"
 import { tempFolder, until } from "../../test-support"
 import { snapshotText } from "../../../test/wire/screen"
 
@@ -307,7 +308,7 @@ test("a run hears the colours of the client's terminals, and its cursor where a 
   const ask = `printf '1\\r\\n2\\r\\n$ '; sleep 1; stty raw -echo; printf '\\033]11;?\\007\\033[6n'; IFS= read -r -d R -t 2 reply; stty sane; printf '\\n[%s]' "$reply" | tr -d '\\033\\007'`
   let output = ""
   const terminals = new Terminals({ output: (_, data) => (output += new TextDecoder().decode(data)), exit: () => {} })
-  terminals.setHost({ foreground: [0xee, 0xee, 0xee], background: [0x10, 0x20, 0x30], palette: Array(16).fill([0, 0, 0]), cell: { width: 14, height: 30 }, dark: true })
+  terminals.setHost(readHost({ colors: { foreground: "#eeeeee", background: "#102030", palette: Array(16).fill("#000000") }, cell: { width: 14, height: 30 }, dark: true }))
   let ended = false
   terminals.start("r1", { command: ["/bin/bash", "-c", ask], cwd: tmpdir(), ended: () => (ended = true) })
   terminals.attach("r1", 20, 5)

@@ -53,7 +53,7 @@ impl Screen {
 
     pub fn select_all(&mut self) {
         self.selecting = None;
-        let all = self.vt.all();
+        let all = self.vt.select_unit(2, At::default(), &[]);
         self.vt.select(all);
         self.stale.set(true);
     }
@@ -76,10 +76,10 @@ impl Screen {
             (_, Some((from, to))) => cells((from, false), if at <= to { (to, true) } else { (at, spot.right) }, self.size.cols),
             (Kind::Cells, None) => cells((anchor, right), (at, spot.right), self.size.cols),
             (Kind::Block, None) => block((anchor, right), (at, spot.right)),
-            (Kind::Words, None) => self.spanned(anchor, at, |s, at| s.vt.word(at, &WORD_ENDS.map(u32::from))),
-            (Kind::Lines, None) => self.spanned(anchor, at, |s, at| s.vt.line(at)),
+            (Kind::Words, None) => self.spanned(anchor, at, |s, at| s.vt.select_unit(0, at, &WORD_ENDS.map(u32::from))),
+            (Kind::Lines, None) => self.spanned(anchor, at, |s, at| s.vt.select_unit(1, at, &[])),
         };
-        let range = range.map(|range| Range { end: self.clamped(range.end), ..range });
+        let range = range.map(|range| Range { end: At { col: range.end.col.min(self.size.cols - 1), ..range.end }, ..range });
         self.vt.select(range);
         self.stale.set(true);
     }
@@ -88,10 +88,6 @@ impl Screen {
         let of = |at| of(self, at).unwrap_or(Range { start: at, end: at, block: false });
         let (a, b) = (of(a), of(b));
         Some(Range { start: a.start.min(b.start), end: a.end.max(b.end), block: false })
-    }
-
-    fn clamped(&self, at: At) -> At {
-        At { col: at.col.min(self.size.cols - 1), ..at }
     }
 
     pub fn end_selecting(&mut self) {
@@ -116,29 +112,12 @@ impl Screen {
         self.vt.selection().is_some()
     }
 
-    pub(super) fn selected_range(&self) -> Option<Range> {
-        self.vt.selection()
-    }
-
     pub fn selected_text(&self) -> Option<String> {
-        self.vt.text(self.vt.selection()?, true).filter(|t| !t.is_empty())
+        self.vt.text(self.vt.selection()?, true)
     }
 
-    // The columns the selection covers in each row of the view: the row, the first column and the last.
     pub(super) fn selection_rows(&self) -> Vec<(usize, usize, usize)> {
-        let Some(range) = self.vt.selection() else { return Vec::new() };
-        let last = self.size.cols - 1;
-        (range.start.row..=range.end.row)
-            .filter_map(|row| {
-                let shown = self.shown_row(row)?;
-                let (from, to) = if range.block {
-                    (range.start.col, range.end.col)
-                } else {
-                    (if row == range.start.row { range.start.col } else { 0 }, if row == range.end.row { range.end.col } else { last })
-                };
-                Some((shown, from.min(last), to.min(last)))
-            })
-            .collect()
+        self.vt.selection().map(|range| self.range_rows(range).collect()).unwrap_or_default()
     }
 }
 

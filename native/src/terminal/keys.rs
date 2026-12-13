@@ -1,49 +1,30 @@
 
-use super::ghostty::*;
 use super::{Mode, Screen};
 use rune::{Key, Mods};
-use std::ffi::c_int;
 
 impl Screen {
-    // The bytes a key sends. Once a program asks for the Kitty keyboard protocol, Ghostty encodes the keys for it.
+    // Once a program asks for the Kitty keyboard protocol, Ghostty encodes the keys for it.
     pub fn key_bytes(&self, key: &Key, mods: Mods) -> Option<String> {
-        if mods.cmd || self.vt.kitty_flags() == 0 {
-            return key_bytes(key, mods, self.mode());
+        let mode = self.mode();
+        if mods.cmd || mode.kitty == 0 {
+            return key_bytes(key, mods, mode);
         }
         let Mods { shift, ctrl, alt, .. } = mods;
-        let (code, text, unshifted) = match key {
+        let (special, text, unshifted) = match key {
             Key::Text(t) => {
                 let mut chars = t.chars();
                 let first = chars.next()?;
-                match chars.next() {
-                    None => {
-                        let (code, unshifted) = of_char(first);
-                        (code, if ctrl || alt { "" } else { t.as_str() }, unshifted)
-                    }
-                    Some(_) => (GHOSTTY_KEY_UNIDENTIFIED, t.as_str(), first as u32),
-                }
+                if chars.next().is_none() { (0, if ctrl || alt { "" } else { t.as_str() }, first as u32) } else { (-1, t.as_str(), first as u32) }
             }
-            Key::Enter => (GHOSTTY_KEY_ENTER, "", '\r' as u32),
-            Key::Backspace => (GHOSTTY_KEY_BACKSPACE, "", 0x7f),
-            Key::Tab => (GHOSTTY_KEY_TAB, "", '\t' as u32),
-            Key::Escape => (GHOSTTY_KEY_ESCAPE, "", 0x1b),
-            Key::Delete => (GHOSTTY_KEY_DELETE, "", 0),
-            Key::Insert => (GHOSTTY_KEY_INSERT, "", 0),
-            Key::Up => (GHOSTTY_KEY_ARROW_UP, "", 0),
-            Key::Down => (GHOSTTY_KEY_ARROW_DOWN, "", 0),
-            Key::Left => (GHOSTTY_KEY_ARROW_LEFT, "", 0),
-            Key::Right => (GHOSTTY_KEY_ARROW_RIGHT, "", 0),
-            Key::Home => (GHOSTTY_KEY_HOME, "", 0),
-            Key::End => (GHOSTTY_KEY_END, "", 0),
-            Key::PageUp => (GHOSTTY_KEY_PAGE_UP, "", 0),
-            Key::PageDown => (GHOSTTY_KEY_PAGE_DOWN, "", 0),
-            Key::Function(n @ 1..=12) => (GHOSTTY_KEY_F1 + c_int::from(*n) - 1, "", 0),
-            _ => return None,
+            Key::Function(n @ 1..=12) => (14 + i32::from(*n), "", 0),
+            other => {
+                let named = [Key::Enter, Key::Backspace, Key::Tab, Key::Escape, Key::Delete, Key::Insert, Key::Up, Key::Down, Key::Left, Key::Right, Key::Home, Key::End, Key::PageUp, Key::PageDown];
+                (named.iter().position(|k| k == other)? as i32 + 1, "", 0)
+            }
         };
-        let held = [(shift, GHOSTTY_MODS_SHIFT), (ctrl, GHOSTTY_MODS_CTRL), (alt, GHOSTTY_MODS_ALT)].iter().filter(|(on, _)| *on).fold(0, |mods, (_, bit)| mods | bit);
-        // Shift that makes the text, as in "P" or "!", is spent on it, so the protocol sends the text.
-        let spent = if shift && !text.is_empty() && !text.chars().any(char::is_control) { GHOSTTY_MODS_SHIFT } else { 0 };
-        let bytes = self.vt.key(code, held, spent, text, unshifted);
+        let held = (shift as u16) | ((ctrl as u16) << 1) | ((alt as u16) << 2);
+        let spent = if shift && !text.is_empty() && !text.chars().any(char::is_control) { 1 } else { 0 };
+        let bytes = self.vt.key(special, held, spent, text, unshifted);
         (!bytes.is_empty()).then(|| String::from_utf8_lossy(&bytes).into_owned())
     }
 }
@@ -130,38 +111,6 @@ fn with_ctrl(text: &str) -> String {
         _ => return text.to_owned(),
     };
     char::from(control).to_string()
-}
-
-// The key of a US keyboard that types `c`, and what it types without Shift. Rune names the text, not the key.
-fn of_char(c: char) -> (c_int, u32) {
-    let key = |code, base: char| (code, base as u32);
-    match c.to_ascii_lowercase() {
-        l @ 'a'..='z' => key(GHOSTTY_KEY_A + (l as c_int - 'a' as c_int), l),
-        d @ '0'..='9' => key(GHOSTTY_KEY_DIGIT_0 + (d as c_int - '0' as c_int), d),
-        ')' => key(GHOSTTY_KEY_DIGIT_0, '0'),
-        '!' => key(GHOSTTY_KEY_DIGIT_0 + 1, '1'),
-        '@' => key(GHOSTTY_KEY_DIGIT_0 + 2, '2'),
-        '#' => key(GHOSTTY_KEY_DIGIT_0 + 3, '3'),
-        '$' => key(GHOSTTY_KEY_DIGIT_0 + 4, '4'),
-        '%' => key(GHOSTTY_KEY_DIGIT_0 + 5, '5'),
-        '^' => key(GHOSTTY_KEY_DIGIT_0 + 6, '6'),
-        '&' => key(GHOSTTY_KEY_DIGIT_0 + 7, '7'),
-        '*' => key(GHOSTTY_KEY_DIGIT_0 + 8, '8'),
-        '(' => key(GHOSTTY_KEY_DIGIT_0 + 9, '9'),
-        ' ' => key(GHOSTTY_KEY_SPACE, ' '),
-        '-' | '_' => key(GHOSTTY_KEY_MINUS, '-'),
-        '=' | '+' => key(GHOSTTY_KEY_EQUAL, '='),
-        '[' | '{' => key(GHOSTTY_KEY_BRACKET_LEFT, '['),
-        ']' | '}' => key(GHOSTTY_KEY_BRACKET_RIGHT, ']'),
-        '\\' | '|' => key(GHOSTTY_KEY_BACKSLASH, '\\'),
-        ';' | ':' => key(GHOSTTY_KEY_SEMICOLON, ';'),
-        '\'' | '"' => key(GHOSTTY_KEY_QUOTE, '\''),
-        ',' | '<' => key(GHOSTTY_KEY_COMMA, ','),
-        '.' | '>' => key(GHOSTTY_KEY_PERIOD, '.'),
-        '/' | '?' => key(GHOSTTY_KEY_SLASH, '/'),
-        '`' | '~' => key(GHOSTTY_KEY_BACKQUOTE, '`'),
-        _ => (GHOSTTY_KEY_UNIDENTIFIED, c as u32),
-    }
 }
 
 #[cfg(test)]

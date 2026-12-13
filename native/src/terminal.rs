@@ -1,6 +1,4 @@
-mod colors;
 mod find;
-mod ghostty;
 mod keys;
 mod links;
 mod mouse;
@@ -14,12 +12,11 @@ use std::cell::{Cell, Ref, RefCell};
 use std::time::Duration;
 use vt::Vt;
 
-pub use colors::{Paint, Rgb};
 pub use find::Found;
 pub use links::{Cells, Link, Target};
 pub use mouse::{Button, Mouse, mouse_bytes};
 pub use paste::{Paste, paste, paste_bytes, path_words, shown_lines};
-pub use rows::{Pin, Row, RowCell, Run, Style, Underline};
+pub use rows::{Paint, Pin, Rgb, Row, RowCell, Run, Style, Underline};
 pub use vt::snapshot_format;
 
 const TITLE_LENGTH: usize = 40;
@@ -42,7 +39,7 @@ pub struct Host {
 impl Host {
     // The foreground, the background and the 16 named colours, as a program that asks hears them.
     pub fn rgb(&self) -> [u8; 54] {
-        colors::host_rgb(&self.colors)
+        rows::host_rgb(&self.colors)
     }
 }
 
@@ -121,10 +118,9 @@ impl Screen {
 
     pub fn shown(&self) -> Ref<'_, Shown> {
         if self.stale.replace(false) {
-            self.vt.update();
             let mut shown = self.shown.borrow_mut();
             shown.read(&self.vt, self.size);
-            shown.matches = self.find.as_ref().map(|find| find.on_screen(&self.vt, self.size)).unwrap_or_default();
+            shown.matches = self.find.as_ref().map(|find| find.on_screen(self)).unwrap_or_default();
             shown.selection = self.selection_rows();
         }
         self.shown.borrow()
@@ -132,10 +128,7 @@ impl Screen {
 
     /// The cursor alone. The blink asks for it between frames, which must not read the rows.
     pub fn cursor(&self) -> Option<Cursor> {
-        if self.stale.get() {
-            self.vt.update();
-        }
-        cursor(&self.vt, &self.vt.colors(), self.size).0
+        self.vt.cursor(self.stale.get())
     }
 
     pub fn set_host(&mut self, host: Host) {
@@ -150,8 +143,8 @@ impl Screen {
     pub fn feed(&mut self, bytes: &[u8]) -> String {
         self.changes += 1;
         let answers = self.vt.write(bytes);
-        if self.vt.retitled() {
-            self.title = one_line(&self.vt.title());
+        if let Some(title) = self.vt.take_title() {
+            self.title = one_line(&title);
         }
         self.stale.set(true);
         String::from_utf8_lossy(&answers).into_owned()
@@ -162,10 +155,10 @@ impl Screen {
         self.changes += 1;
         self.selecting = None;
         let restored = self.vt.restore(snapshot);
-        if restored && self.vt.retitled() {
-            self.title = one_line(&self.vt.title());
-        }
         if restored {
+            if let Some(title) = self.vt.take_title() {
+                self.title = one_line(&title);
+            }
             // The snapshot has the colours the core had, and the screen draws with its own.
             if let Some(host) = self.host.take() {
                 self.set_host(host);
@@ -207,9 +200,9 @@ impl Screen {
     }
 
     pub fn history(&self) -> History {
-        let bar = self.vt.scrollbar();
-        let lines = bar.total.saturating_sub(bar.len) as usize;
-        History { lines, offset: lines.saturating_sub(bar.offset as usize) }
+        let [total, offset, len] = self.vt.scrollbar();
+        let lines = total.saturating_sub(len) as usize;
+        History { lines, offset: lines.saturating_sub(offset as usize) }
     }
 
     pub fn clear(&mut self) {
@@ -220,65 +213,45 @@ impl Screen {
     }
 
     pub fn mode(&self) -> Mode {
-        use ghostty::*;
-        let on = |mode| self.vt.mode(mode);
-        Mode {
-            app_cursor: on(GHOSTTY_MODE_DECCKM),
-            focus: on(GHOSTTY_MODE_FOCUS_EVENT),
-            mouse: on(GHOSTTY_MODE_NORMAL_MOUSE) || on(GHOSTTY_MODE_BUTTON_MOUSE) || on(GHOSTTY_MODE_ANY_MOUSE),
-            mouse_drag: on(GHOSTTY_MODE_BUTTON_MOUSE),
-            mouse_motion: on(GHOSTTY_MODE_ANY_MOUSE),
-            sgr_mouse: on(GHOSTTY_MODE_SGR_MOUSE),
-            utf8_mouse: on(GHOSTTY_MODE_UTF8_MOUSE),
-            alt_screen: self.vt.alt_screen(),
-            alt_scroll: on(GHOSTTY_MODE_ALT_SCROLL),
-            bracketed_paste: on(GHOSTTY_MODE_BRACKETED_PASTE),
-            kitty: self.vt.kitty_flags(),
-        }
+        self.vt.mode()
     }
 
-    // The cell of the whole screen at a spot of the view.
     fn at(&self, spot: Spot) -> vt::At {
         let (row, col) = (spot.row.min(self.size.rows - 1), spot.col.min(self.size.cols - 1));
         self.vt.screen_at(row, col).unwrap_or_default()
     }
 
-    // The row of the view a row of the whole screen shows on, if it shows.
     fn shown_row(&self, row: usize) -> Option<usize> {
-        let top = self.vt.scrollbar().offset as usize;
+        let top = self.vt.scrollbar()[1] as usize;
         row.checked_sub(top).filter(|&row| row < self.size.rows)
     }
-}
 
-fn cursor(vt: &Vt, colors: &vt::Colors, size: Size) -> (Option<Cursor>, (usize, usize)) {
-    use ghostty::*;
-    let at = vt.cursor();
-    let (col, row) = (at.viewport_x as usize, (at.viewport_y as usize).min(size.rows.saturating_sub(1)));
-    let col = if at.wide_tail { col.saturating_sub(1) } else { col };
-    let cols = vt.screen_at(row, col).map_or(1, |cell| if vt.wide(cell) == GHOSTTY_CELL_WIDE_WIDE { 2 } else { 1 });
-    let shape = match at.visual_style {
-        GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BAR => CursorShape::Bar,
-        GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_UNDERLINE => CursorShape::Underline,
-        _ => CursorShape::Block,
-    };
-    let color = colors.cursor.0.filter(|&set| Some(set) != colors.cursor.1).map(Rgb::from);
-    let cursor = (at.visible && at.viewport_has_value).then_some(Cursor { col, row, cols, shape, blinks: at.blinking, color });
-    (cursor, (col, row))
+    fn range_rows(&self, range: vt::Range) -> impl Iterator<Item = (usize, usize, usize)> + '_ {
+        let (top, last) = (self.vt.scrollbar()[1] as usize, self.size.cols - 1);
+        (range.start.row..=range.end.row).filter_map(move |row| {
+            let shown = row.checked_sub(top).filter(|&r| r < self.size.rows)?;
+            let (from, to) = if range.block {
+                (range.start.col, range.end.col)
+            } else {
+                (if row == range.start.row { range.start.col } else { 0 }, if row == range.end.row { range.end.col } else { last })
+            };
+            Some((shown, from.min(last), to.min(last)))
+        })
+    }
 }
 
 impl Shown {
     fn read(&mut self, vt: &Vt, size: Size) {
-        let colors = vt.colors();
-        let rows = rows::read(vt, &colors, size);
-        self.background = (colors.bg.0 != colors.bg.1).then(|| colors.bg.0.into());
-        (self.cursor, self.caret) = cursor(vt, &colors, size);
-        self.versions.resize(rows.len(), 0);
-        for (y, row) in rows.iter().enumerate() {
+        let frame = vt.frame(size);
+        self.background = frame.background;
+        (self.cursor, self.caret) = (frame.cursor, frame.caret);
+        self.versions.resize(frame.rows.len(), 0);
+        for (y, row) in frame.rows.iter().enumerate() {
             if self.rows.get(y) != Some(row) {
                 self.versions[y] += 1;
             }
         }
-        self.rows = rows;
+        self.rows = frame.rows;
     }
 }
 

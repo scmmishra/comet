@@ -1,5 +1,5 @@
 import { encodePtyReplay } from "@comet/protocol"
-import { readHost } from "../engine/terminal/host"
+import { readHost } from "../engine/terminal/vt"
 import type { Terminals } from "../engine/terminal/terminals"
 import type { Handlers, Send } from "../platform/handlers"
 import { Sessions, type SessionHooks } from "./sessions"

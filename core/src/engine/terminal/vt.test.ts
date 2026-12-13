@@ -1,14 +1,15 @@
+import type { TerminalHost } from "@comet/protocol"
 import { expect, test } from "bun:test"
-import { type Host, Vt } from "./vt"
+import { type Host, readHost, Vt } from "./vt"
 
 const encoder = new TextEncoder(), decoder = new TextDecoder()
-const palette = Array.from({ length: 16 }, (_, i) => [i, i, i] as const)
-const HOST: Host = { foreground: [0x1c, 0x1d, 0x20], background: [0xff, 0xff, 0xff], palette, cell: { width: 14, height: 30 }, dark: false }
+const palette = Array.from({ length: 16 }, (_, i) => `#${i.toString(16).padStart(2, "0").repeat(3)}`)
+const WIRE_HOST: TerminalHost = { colors: { foreground: "#1c1d20", background: "#ffffff", palette }, cell: { width: 14, height: 30 }, dark: false }
+const HOST: Host = readHost(WIRE_HOST)
 
 function screen(cols = 20, rows = 3) {
   const vt = new Vt({ cols, rows })
-  const ask = (output: string) => decoder.decode(vt.write(encoder.encode(output)))
-  return { vt, ask }
+  return { vt, ask: (output: string) => decoder.decode(vt.write(encoder.encode(output))) }
 }
 
 test("answers where the cursor is and what the terminal is", () => {
@@ -27,7 +28,7 @@ test("answers colours and sizes from the host it is given, and the program's own
   expect(ask("\x1b]10;?\x1b\\")).toBe("\x1b]10;rgb:1c1c/1d1d/2020\x1b\\")
   expect(ask("\x1b]4;3;?\x07")).toBe("\x1b]4;3;rgb:0303/0303/0303\x07")
   expect(ask("\x1b]11;#102030\x07\x1b]11;?\x07")).toBe("\x1b]11;rgb:1010/2020/3030\x07")
-  vt.setHost({ ...HOST, background: [0, 0, 0] })
+  vt.setHost(readHost({ ...WIRE_HOST, colors: { ...WIRE_HOST.colors, background: "#000000" } }))
   expect(ask("\x1b]11;?\x07"), "a colour the program set stays").toBe("\x1b]11;rgb:1010/2020/3030\x07")
   expect(ask("\x1b[14t\x1b[18t")).toBe("\x1b[4;90;280t\x1b[8;3;20t")
   expect(ask("\x1b[?996n")).toBe("\x1b[?997;2n")
@@ -84,4 +85,31 @@ test("a client that cannot read snapshots gets bytes that draw the screen in use
   vt.dispose()
   expect(vt.escapes().byteLength).toBe(0)
   expect(vt.snapshot().byteLength).toBe(0)
+})
+
+test("readHost parses valid hosts and refuses invalid shapes", () => {
+  const parsed = readHost({ colors: { foreground: "#EEEEEE", background: "#102030", palette: Array(16).fill("#000000") }, cell: { width: 14, height: 30 }, dark: true })
+  expect([...parsed.rgb.slice(0, 6)]).toEqual([0xee, 0xee, 0xee, 0x10, 0x20, 0x30])
+  expect(parsed.rgb.length).toBe(54)
+  expect(parsed.cell).toEqual({ width: 14, height: 30 })
+  expect(parsed.dark).toBe(true)
+  expect(readHost({ ...WIRE_HOST, cell: { width: 1, height: 0xffff } }).cell).toEqual({ width: 1, height: 0xffff })
+  expect([...readHost({ ...WIRE_HOST, colors: { ...WIRE_HOST.colors, foreground: "#aBcDeF" } }).rgb.slice(0, 3)]).toEqual([0xab, 0xcd, 0xef])
+  expect(readHost({ ...WIRE_HOST, dark: false }).dark).toBe(false)
+  const bad: [unknown, string][] = [
+    [{ ...WIRE_HOST, colors: { ...WIRE_HOST.colors, palette: Array(15).fill("#000000") } }, "colours"],
+    [{ ...WIRE_HOST, colors: { ...WIRE_HOST.colors, palette: Array(17).fill("#000000") } }, "colours"],
+    [{ ...WIRE_HOST, colors: { ...WIRE_HOST.colors, background: "red" } }, "colours"],
+    [{ ...WIRE_HOST, colors: { ...WIRE_HOST.colors, foreground: "#12345g" } }, "colours"],
+    [{ ...WIRE_HOST, colors: { ...WIRE_HOST.colors, foreground: "#1234567" } }, "colours"],
+    [{ ...WIRE_HOST, colors: undefined }, "colours"],
+    [{ ...WIRE_HOST, cell: { width: 0, height: 30 } }, "cell size"],
+    [{ ...WIRE_HOST, cell: { width: 14.5, height: 30 } }, "cell size"],
+    [{ ...WIRE_HOST, cell: { width: 14, height: 0x10000 } }, "cell size"],
+    [{ ...WIRE_HOST, cell: { width: -1, height: 30 } }, "cell size"],
+    [{ ...WIRE_HOST, cell: { width: 14 } }, "cell size"],
+    [{ ...WIRE_HOST, dark: "yes" }, "dark"],
+    [{ ...WIRE_HOST, dark: undefined }, "dark"],
+  ]
+  for (const [host, msg] of bad) expect(() => readHost(host as TerminalHost)).toThrow(msg)
 })

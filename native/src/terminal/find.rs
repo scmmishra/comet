@@ -1,5 +1,5 @@
 use super::vt::{At, Range, Vt};
-use super::{Cells, Screen, Size};
+use super::{Cells, Screen};
 
 pub struct Find {
     words: String,
@@ -25,18 +25,8 @@ impl Find {
         vt.matches(near).into_iter().filter(|range| self.keeps(vt, range)).collect()
     }
 
-    pub fn on_screen(&self, vt: &Vt, size: Size) -> Vec<Cells> {
-        let top = vt.scrollbar().offset as usize;
-        let mut cells = Vec::new();
-        for found in self.matches(vt, true) {
-            for row in found.start.row..=found.end.row {
-                let Some(shown) = row.checked_sub(top).filter(|&row| row < size.rows) else { continue };
-                let from = if row == found.start.row { found.start.col } else { 0 };
-                let to = if row == found.end.row { found.end.col } else { size.cols - 1 };
-                cells.push(Cells { row: shown, from, to });
-            }
-        }
-        cells
+    pub fn on_screen(&self, screen: &Screen) -> Vec<Cells> {
+        self.matches(&screen.vt, true).into_iter().flat_map(|found| screen.range_rows(found).map(|(row, from, to)| Cells { row, from, to })).collect()
     }
 }
 
@@ -83,7 +73,7 @@ impl Screen {
     pub fn found(&self) -> Option<Found> {
         let find = self.find.as_ref()?;
         let found = find.found.as_ref()?;
-        let selected = self.selected_range().filter(|_| find.done);
+        let selected = self.vt.selection().filter(|_| find.done);
         let current = selected.and_then(|selected| found.binary_search_by_key(&selected.start, |m| m.start).ok().filter(|&at| found[at] == selected)).map(|at| at + 1);
         Some(Found { total: found.len(), current })
     }
@@ -92,9 +82,9 @@ impl Screen {
     // it knows the answer, which it may not until the search is done.
     pub fn find_next(&mut self, forward: bool, here: bool) -> bool {
         let Some(find) = &self.find else { return true };
-        let top = self.vt.scrollbar().offset as usize;
+        let top = self.vt.scrollbar()[1] as usize;
         let edge = if forward { At { row: top, col: 0 } } else { At { row: top + self.size.rows - 1, col: self.size.cols - 1 } };
-        let selected = self.selected_range().map(|range| range.start);
+        let selected = self.vt.selection().map(|range| range.start);
         let (from, here) = (selected.unwrap_or(edge), here || selected.is_none());
         let matches = match &find.found {
             Some(found) if find.done => found.clone(),
@@ -123,6 +113,7 @@ impl Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::Size;
 
     fn searched(output: &str, words: &str) -> Screen {
         let mut screen = Screen::new(Size { cols: 20, rows: 4 });
