@@ -633,6 +633,10 @@ mod tests {
         crate::protocol::CoreInfo { features: vec![TERMINAL_ANSWERS.into()], ..Default::default() }
     }
 
+    fn row(s: &Comet, y: usize) -> Option<String> {
+        s.terminals.row_text("t", y).map(|t| t.trim_end().to_owned())
+    }
+
     #[test]
     fn a_core_that_answers_the_program_gets_no_second_answer_from_the_app() {
         let mut s = comet(b"");
@@ -649,7 +653,7 @@ mod tests {
         s.terminal_output_bytes("t", b"old\r\nnew", false);
         s.clear_terminal("t");
         assert!(s.sent().is_empty(), "a core that does not answer keeps no screen to clear");
-        assert_eq!(s.terminals.row_text("t", 0).as_deref().map(str::trim_end), Some("new"));
+        assert_eq!(row(&s, 0).as_deref(), Some("new"));
 
         s.terminal_output_bytes("t", b"\r\nnext", false);
         s.core_info = Some(answering_core());
@@ -657,12 +661,12 @@ mod tests {
         s.clear_terminal("t");
         assert_eq!(s.sent(), vec![serde_json::json!({ "type": "terminal.clear", "id": "t" })]);
         assert!(!s.terminals.screens["t"].has_selection());
-        assert_eq!(s.terminals.row_text("t", 0).as_deref().map(str::trim_end), Some("new"), "the screen waits for the core's clear");
+        assert_eq!(row(&s, 0).as_deref(), Some("new"), "the screen waits for the core's clear");
 
         s.terminals.shells.insert("t".into(), Shell::Ended);
         s.clear_terminal("t");
         assert!(s.sent().is_empty(), "the core holds no screen of a shell that ended");
-        assert_eq!(s.terminals.row_text("t", 0).as_deref().map(str::trim_end), Some("next"));
+        assert_eq!(row(&s, 0).as_deref(), Some("next"));
     }
 
     #[test]
@@ -671,13 +675,13 @@ mod tests {
         s.terminals.screens.insert("t".into(), Screen::new(Size { cols: 40, rows: 6 }));
         s.terminal_output_bytes("t", b"out-1\r\nout-2\r\n", false);
         s.terminal_exit("t", 3, true, false);
-        assert_eq!(s.terminals.row_text("t", 1).as_deref().map(str::trim_end), Some("out-2"), "the line goes below the output");
-        assert_eq!(s.terminals.row_text("t", 3).as_deref().map(str::trim_end), Some("[Process exited with code 3]"));
+        assert_eq!(row(&s, 1).as_deref(), Some("out-2"), "the line goes below the output");
+        assert_eq!(row(&s, 3).as_deref(), Some("[Process exited with code 3]"));
         s.core_info = Some(answering_core());
         s.terminals.screens.insert("t".into(), Screen::new(Size { cols: 40, rows: 6 }));
         s.terminal_output_bytes("t", b"out-1", false);
         s.terminal_exit("t", 3, true, false);
-        assert_eq!(s.terminals.row_text("t", 1).as_deref().map(str::trim_end), Some(""));
+        assert_eq!(row(&s, 1).as_deref(), Some(""));
     }
 
     #[test]
@@ -688,11 +692,11 @@ mod tests {
         let mut s = comet(b"");
         s.terminal_output_bytes("t", b"what the app had", false);
         s.terminal_output_bytes("t", &snapshot, true);
-        assert_eq!(s.terminals.row_text("t", 0).as_deref().map(str::trim_end), Some("from the core"));
+        assert_eq!(row(&s, 0).as_deref(), Some("from the core"));
         assert_eq!(s.terminals.screens["t"].title.as_deref(), Some("made"));
         assert_eq!(s.terminals.taken["t"], "what the app had".len(), "a snapshot is no output");
         s.terminal_output_bytes("t", b"\x1b[2J\x1b[Hkept\x1b[6n", true);
-        assert_eq!(s.terminals.row_text("t", 0).as_deref().map(str::trim_end), Some("kept"));
+        assert_eq!(row(&s, 0).as_deref(), Some("kept"));
         assert!(sent(&s).is_empty());
     }
 

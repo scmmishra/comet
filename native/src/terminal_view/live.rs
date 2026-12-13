@@ -2,11 +2,10 @@
 // Windows of the app on a real core, with real shells, as a person at two windows would see them.
 use super::*;
 use crate::composer::Drafts;
-use crate::core::Core;
 use crate::core::tests::{another_window, seeded_home, test_core};
-use crate::core::Event;
+use crate::core::{Core, Event};
 use crate::terminal::Row;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -23,39 +22,14 @@ impl Window {
     fn on(core: Core) -> Window {
         let (send, events) = mpsc::channel();
         let s = Comet::new(core.clone(), Drafts::default());
-        core.start(move |event| {
-            let _ = send.send(event);
-        });
+        core.start(move |event| { let _ = send.send(event); });
         Window { s, events }
     }
-
-    fn take(&mut self) {
-        while let Ok(event) = self.events.try_recv() {
-            let _ = self.s.receive(event);
-        }
-    }
-
-    fn open(&mut self) {
-        self.s.terminals.drawn(false);
-        self.s.tell_host();
-        self.s.start_shell(ID, SIZE);
-    }
-
-    fn type_in(&mut self, text: &str) {
-        self.s.type_to_shell(ID, text.to_owned());
-    }
-
-    fn screen(&self) -> &crate::terminal::Screen {
-        &self.s.terminals.screens[ID]
-    }
-
-    fn rows(&self) -> Vec<Row> {
-        self.screen().shown().rows.clone()
-    }
-
-    fn text(&self) -> String {
-        self.rows().iter().map(|row| row.text.trim_end().to_owned()).collect::<Vec<_>>().join("\n")
-    }
+    fn open(&mut self) { self.s.terminals.drawn(false); self.s.tell_host(); self.s.start_shell(ID, SIZE); }
+    fn type_in(&mut self, text: &str) { self.s.type_to_shell(ID, text.to_owned()); }
+    fn screen(&self) -> &crate::terminal::Screen { &self.s.terminals.screens[ID] }
+    fn rows(&self) -> Vec<Row> { self.screen().shown().rows.clone() }
+    fn text(&self) -> String { self.rows().iter().map(|r| r.text.trim_end()).collect::<Vec<_>>().join("\n") }
 }
 
 struct Live {
@@ -67,7 +41,11 @@ struct Live {
 impl Live {
     fn start(test: &str) -> Live {
         let home = seeded_home(test);
-        seed_terminal(&home);
+        let path = home.join("native").join("window.json");
+        let mut saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        saved["tabs"][0]["terminals"] = serde_json::json!([{ "id": ID, "title": "Terminal" }]);
+        saved["active"] = "a".into();
+        std::fs::write(path, saved.to_string()).unwrap();
         let core = test_core(test, &home);
         let mut live = Live { home, core: core.clone(), windows: vec![Window::on(core)] };
         live.until("the first window connects", |w| w[0].s.core_info.is_some());
@@ -86,19 +64,17 @@ impl Live {
     fn until(&mut self, what: &str, done: impl Fn(&[Window]) -> bool) {
         let deadline = Instant::now() + WAIT;
         loop {
-            for window in &mut self.windows {
-                window.take();
+            for w in &mut self.windows {
+                while let Ok(event) = w.events.try_recv() { let _ = w.s.receive(event); }
             }
-            if done(&self.windows) {
-                return;
-            }
+            if done(&self.windows) { return; }
             assert!(Instant::now() < deadline, "waited in vain for {what}: {:#?}", self.windows.iter().map(Window::text).collect::<Vec<_>>());
             std::thread::sleep(Duration::from_millis(20));
         }
     }
 
     fn same(&mut self, what: &str) {
-        self.until(what, |w| w.windows(2).all(|pair| pair[0].rows() == pair[1].rows() && pair[0].screen().shown().cursor == pair[1].screen().shown().cursor));
+        self.until(what, |w| w.windows(2).all(|p| p[0].rows() == p[1].rows() && p[0].screen().shown().cursor == p[1].screen().shown().cursor));
     }
 }
 
@@ -107,14 +83,6 @@ impl Drop for Live {
         self.core.stop_and_shutdown();
         let _ = std::fs::remove_dir_all(&self.home);
     }
-}
-
-fn seed_terminal(home: &Path) {
-    let window = home.join("native").join("window.json");
-    let mut saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&window).unwrap()).unwrap();
-    saved["tabs"][0]["terminals"] = serde_json::json!([{ "id": ID, "title": "Terminal" }]);
-    saved["active"] = "a".into();
-    std::fs::write(window, saved.to_string()).unwrap();
 }
 
 #[test]
@@ -154,8 +122,7 @@ fn a_window_that_opens_a_full_screen_program_later_gets_its_screen_title_and_mod
     live.same("the second window to start from the program's screen");
     let (first, later) = (live.windows[0].screen().mode(), live.windows[second].screen().mode());
     assert_eq!(later, first);
-    assert!(later.alt_screen && later.app_cursor);
-    assert_eq!(later.kitty, 1);
+    assert!(later.alt_screen && later.app_cursor && later.kitty == 1);
     assert_eq!(live.windows[second].screen().title.as_deref(), Some("full-42"));
 
     live.windows[second].type_in("\r");
