@@ -39,20 +39,31 @@ export class Terminals {
   open(id: string, dir: string, cols: number, rows: number, replay?: Replay) {
     const running = this.sessions.get(id)
     if (running) return this.watch(id, running, cols, rows, replay)
-    let session!: Session
-    const shell = spawnPty(loginShell(), {
-      cwd: dir, cols, rows,
-      data: (bytes) => this.receive(session, shell, bytes),
-      exit: (exit) => { if (this.sessions.get(id) === session) { this.sessions.delete(id); session.output.end(); session.screen.dispose() } this.events.exit(id, exit) },
-    })
-    session = this.session(id, false, { cols, rows })
+    // The session comes first, so a shell never runs without one that can stop it.
+    const session = this.session(id, false, { cols, rows })
     session.watched = true
+    let shell: Subprocess
+    try {
+      shell = spawnPty(loginShell(), {
+        cwd: dir, cols, rows,
+        data: (bytes) => this.receive(session, shell, bytes),
+        exit: (exit) => { if (this.sessions.get(id) === session) { this.sessions.delete(id); session.output.end(); session.screen.dispose() } this.events.exit(id, exit) },
+      })
+    } catch (error) {
+      this.sessions.delete(id); session.screen.dispose()
+      throw error
+    }
     session.process = shell
     session.flow = flowOf(shell)
   }
 
   start(id: string, run: Run): boolean {
-    const session = this.sessions.get(id) ?? this.session(id, true, START_SIZE)
+    let session: Session
+    try {
+      session = this.sessions.get(id) ?? this.session(id, true, START_SIZE)
+    } catch {
+      return false
+    }
     session.kept = []; session.bytes = 0; session.ended = undefined; session.stopping = false
     session.screen.write(encoder.encode(RESET))
     if (session.watched) session.output.push(encoder.encode(RESET))

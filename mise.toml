@@ -5,7 +5,7 @@ zig = "0.17.0"
 
 [tasks.dev]
 description = "Run Comet in development, from the repo"
-run = "cargo run --manifest-path native/Cargo.toml"
+run = "vt/build.sh core > /dev/null && cargo run --manifest-path native/Cargo.toml"
 
 [tasks.test]
 description = "Test the core and the native Comet"

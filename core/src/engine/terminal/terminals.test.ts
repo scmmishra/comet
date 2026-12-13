@@ -275,6 +275,17 @@ test("a run hears the colours of the client's terminals, and its cursor where a 
   terminals.closeAll()
 })
 
+test("a shell with no screen to answer from never starts, and the terminal opens later", async () => {
+  let output = ""
+  const terminals = new Terminals({ output: (_, data) => (output += new TextDecoder().decode(data)), exit: () => {} })
+  expect(() => terminals.open("t1", tmpdir(), 0, 0)).toThrow("terminal screen")
+  expect(terminals.running("t1")).toBe(false)
+  terminals.open("t1", tmpdir(), 80, 24)
+  terminals.input("t1", "echo comet-$((40+2))\r")
+  await until(() => output.includes("comet-42"))
+  terminals.closeAll()
+})
+
 test("a shell gets the region's locale only when nothing sets one", () => {
   const inRegion = (region: string) => locale({}, () => region)
   expect(inRegion("en_US\n")).toEqual({ LANG: "en_US.UTF-8" })
