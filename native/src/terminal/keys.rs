@@ -224,6 +224,7 @@ mod tests {
             (Key::Right, NONE, "\x1b[C"), (Key::Home, NONE, "\x1b[H"), (Key::End, NONE, "\x1b[F"),
             (Key::PageUp, NONE, "\x1b[5~"), (Key::PageDown, NONE, "\x1b[6~"),
             (Key::Function(1), NONE, "\x1b[P"), (Key::Function(12), NONE, "\x1b[24~"),
+            (text("-"), CTRL, "\x1b[45;5u"), (text("_"), Mods { shift: true, ..CTRL }, "\x1b[45;6u"),
         ];
         for (key, mods, expected) in keys {
             assert_eq!(screen.key_bytes(&key, mods).as_deref(), Some(expected), "{key:?} {mods:?}");

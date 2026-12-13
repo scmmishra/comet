@@ -521,7 +521,8 @@ size_t comet_vt_key(CometVt *vt, int32_t special, uint16_t mods, uint16_t consum
     if (c >= 'a' && c <= 'z') { code = (GhosttyKey)(GHOSTTY_KEY_A + (c - 'a')); unshifted = c; }
     else if (c >= '0' && c <= '9') { code = (GhosttyKey)(GHOSTTY_KEY_DIGIT_0 + (c - '0')); unshifted = c; }
     else if (c > 0 && c < 128 && (p = strchr(digits, (int)c))) { size_t i = (size_t)(p - digits); code = (GhosttyKey)(GHOSTTY_KEY_DIGIT_0 + i); unshifted = (uint32_t)('0' + i); }
-    else if (c > 0 && c < 128 && ((p = strchr(lo, (int)c)) || (p = strchr(hi, (int)c)))) { size_t i = (size_t)(p - (p >= hi && p < hi + sizeof hi ? hi : lo)); code = punct[i]; unshifted = (uint32_t)lo[i]; }
+    else if (c > 0 && c < 128 && (p = strchr(lo, (int)c))) { size_t i = (size_t)(p - lo); code = punct[i]; unshifted = (uint32_t)lo[i]; }
+    else if (c > 0 && c < 128 && (p = strchr(hi, (int)c))) { size_t i = (size_t)(p - hi); code = punct[i]; unshifted = (uint32_t)lo[i]; }
   } else if (special >= 1 && special <= 14) { code = named[special - 1]; unshifted = special <= 4 ? named_cp[special - 1] : 0; }
   else if (special >= 15 && special <= 26) { code = (GhosttyKey)(GHOSTTY_KEY_F1 + (special - 15)); unshifted = 0; }
   GhosttyOptionAsAlt opt_alt = GHOSTTY_OPTION_AS_ALT_TRUE;
