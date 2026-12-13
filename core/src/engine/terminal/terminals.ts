@@ -143,8 +143,22 @@ export class Terminals {
     this.pty(id)?.resize(cols, rows)
   }
 
-  // A client cleared the terminal it draws, which moves its cursor.
-  clear(id: string) { this.sessions.get(id)?.answers?.clear() }
+  // A client cleared the terminal it draws, which moves its cursor. A client that opens the terminal later replays the
+  // kept output, so the Clear goes there too, where it happened, as the moves the app's `Screen::clear` makes.
+  clear(id: string) {
+    const session = this.sessions.get(id)
+    if (!session?.answers) return
+    const place = new Uint8Array()
+    session.kept.push(place)
+    session.answers.clear((rows) => {
+      const at = session.kept.indexOf(place)
+      if (at < 0) return
+      if (rows === undefined) { session.kept.splice(at, 1); return }
+      const moves = encoder.encode(rows > 0 ? `\x1b[${rows}S\x1b[${rows}A\x1b[3J` : "\x1b[3J")
+      session.kept[at] = moves
+      session.bytes += moves.byteLength
+    })
+  }
 
   // The colours and cell size of the client's terminals, for the questions only the drawing can answer.
   setHost(host: TerminalHost) { this.host = host }

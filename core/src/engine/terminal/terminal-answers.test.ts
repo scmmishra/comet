@@ -30,7 +30,7 @@ for (const { name, size, steps, answer } of cases) {
     for (const step of steps) {
       if ("write" in step) heard += await ask(step.write)
       else if ("resize" in step) screen.resize(step.resize)
-      else screen.clear()
+      else screen.clear(() => undefined)
     }
     expect(heard).toBe(answer)
   })

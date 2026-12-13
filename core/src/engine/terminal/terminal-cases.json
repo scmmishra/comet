@@ -393,6 +393,19 @@
    }
   },
   {
+   "name": "the cursor after the moves a replay makes for Clear",
+   "steps": [
+    {
+     "write": "1\r\n2\r\n$ aaaaaaaaaaaaaaaaaaaaaaaaa\u001b[2S\u001b[2A\u001b[3J\u001b[6n"
+    }
+   ],
+   "answer": "\u001b[2;8R",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
    "name": "the size after a resize",
    "steps": [
     {

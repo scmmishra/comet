@@ -132,10 +132,11 @@ export class TerminalAnswers {
     if (cols > 0 && rows > 0) this.term.write(NOTHING, () => this.resizeNow(cols, rows))
   }
   // The app's Clear moves the line being typed to the top and drops the history, as `Screen::clear` does in the app. It
-  // changes the buffer itself, since a write would land after output that came after the Clear.
-  clear() {
+  // changes the buffer itself, since a write would land after output that came after the Clear. It tells how many rows
+  // the line moved up, or nothing on the alternate screen, where the app offers no Clear.
+  clear(cleared: (rows: number | undefined) => void) {
     this.term.write(NOTHING, () => {
-      if (this.term.buffer.active.type !== "normal") return
+      if (this.term.buffer.active.type !== "normal") return cleared(undefined)
       const buffer = this.buffer
       let start = buffer.y
       while (start > 0 && buffer.lines.get(buffer.ybase + start)?.isWrapped) start--
@@ -144,6 +145,7 @@ export class TerminalAnswers {
       buffer.ybase = 0
       buffer.ydisp = 0
       buffer.y -= start
+      cleared(start)
     })
   }
 

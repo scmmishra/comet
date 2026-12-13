@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, realpathSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Exit, locale } from "./pty"
+import { TerminalAnswers } from "./terminal-answers"
 import { type Ended, Terminals } from "./terminals"
 import { tempFolder, until } from "../../test-support"
 
@@ -258,6 +259,27 @@ test("the core answers a run that asks where its cursor is while no view watches
     expect(ended[0]!.code).toBe(code)
     terminals.closeAll()
   }
+})
+
+test("a view that opens after a Clear replays the Clear where it happened", async () => {
+  const terminals = new Terminals({ output: () => {}, exit: () => {} })
+  terminals.start("r1", { command: ["/bin/sh", "-c", "printf '1\\r\\n2\\r\\n$ '; sleep 5"], cwd: tmpdir(), ended: () => {} })
+  terminals.resize("r1", 20, 5)
+  const replayed = () => {
+    let data: Uint8Array = new Uint8Array()
+    terminals.attach("r1", 20, 5, (bytes) => (data = bytes))
+    return data
+  }
+  await until(() => new TextDecoder().decode(replayed()).includes("$ "))
+  terminals.clear("r1")
+  await Bun.sleep(50)
+  const answers: string[] = []
+  const screen = new TerminalAnswers({ cols: 20, rows: 5 }, () => undefined, (answer) => answers.push(answer))
+  screen.write(replayed())
+  screen.write(new TextEncoder().encode("\x1b[6n"))
+  await until(() => answers.length > 0)
+  expect(answers).toEqual(["\x1b[1;3R"])
+  terminals.closeAll()
 })
 
 test("a shell gets the region's locale only when nothing sets one", () => {
