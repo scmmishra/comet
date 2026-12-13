@@ -10,6 +10,10 @@ export interface CoreReady {
 
 export const PROTOCOL_VERSION = 1
 export const MIN_PROTOCOL_VERSION = 1
+export const REMOTE_CLOSE_REJECTED = 4003
+export const REMOTE_CLOSE_AUTH_TIMEOUT = 4004
+export const REMOTE_CLOSE_PAIR_TIMEOUT = 4005
+export const REMOTE_CLOSE_RATE_LIMITED = 4008
 // A client that lists this in its hello leaves its terminals' questions to the core.
 export const TERMINAL_ANSWERS = "terminal-answers"
 // A client that lists `terminal-snapshot:<format>` reads terminal snapshots of that format, which names the Ghostty
@@ -821,6 +825,78 @@ export type ClientMessage =
   | { readonly type: "mcp.server.start"; readonly name: string }
   /** Stops waiting for a sign-in to finish in the browser. */
   | { readonly type: "mcp.server.cancel"; readonly name: string }
+  | { readonly type: "devices.get" }
+  | { readonly type: "devices.toggle"; readonly enabled: boolean }
+  | { readonly type: "devices.awake"; readonly stayAwakePluggedIn: boolean }
+  | { readonly type: "devices.pair.start" }
+  | { readonly type: "devices.pair.cancel" }
+  | { readonly type: "devices.pair.approve"; readonly id: string; readonly name?: string }
+  | { readonly type: "devices.pair.decline"; readonly id: string }
+  | { readonly type: "devices.rename"; readonly id: string; readonly name: string }
+  | { readonly type: "devices.remove"; readonly id: string }
+
+export interface QrMatrix {
+  readonly size: number
+  /** Row-major `size * size` string of `'1'` (dark) and `'0'` (light) modules. */
+  readonly modules: string
+}
+
+export interface ApprovedDevice {
+  readonly id: string
+  readonly name: string
+  readonly tailscaleNode?: string
+  readonly tailscaleUser?: string
+  readonly addedAt: number
+  readonly lastSeenAt?: number
+  readonly connected: boolean
+}
+
+export interface PendingPairRequest {
+  readonly id: string
+  readonly name: string
+  readonly confirmCode: string
+  readonly tailscaleNode?: string
+  readonly tailscaleUser?: string
+  readonly remoteAddress: string
+  readonly expiresAt: number
+}
+
+export interface PairingWindow {
+  readonly code: string
+  readonly uri: string
+  readonly qr: QrMatrix
+  readonly expiresAt: number
+  readonly pending?: PendingPairRequest
+}
+
+export interface TailscaleStatus {
+  readonly available: boolean
+  readonly dnsName?: string
+  readonly ips: readonly string[]
+  readonly error?: string
+}
+
+export interface DevicesState {
+  readonly enabled: boolean
+  readonly stayAwakePluggedIn: boolean
+  readonly listening: boolean
+  readonly port: number
+  readonly addresses: readonly string[]
+  readonly tailscale: TailscaleStatus
+  readonly devices: readonly ApprovedDevice[]
+  readonly pairing?: PairingWindow
+  readonly error?: string
+}
+
+export type RemoteServerMessage =
+  | { readonly type: "remote.challenge"; readonly nonce: string; readonly serverId: string; readonly hostname: string }
+  | { readonly type: "remote.pair.pending"; readonly confirmCode: string; readonly expiresAt: number }
+  | { readonly type: "remote.ready"; readonly deviceId: string; readonly deviceName: string }
+  | { readonly type: "remote.rejected"; readonly reason: string }
+
+export type RemoteClientMessage =
+  | { readonly type: "remote.auth"; readonly deviceId: string; readonly publicKey: string; readonly signature: string }
+  | { readonly type: "remote.pair"; readonly pairingCode: string; readonly name: string; readonly publicKey: string; readonly signature: string }
 
 export const PLUGIN_SETTING_TYPES = ["string", "text", "boolean", "select"] as const
 
@@ -951,5 +1027,6 @@ export type CoreMessage =
   | { readonly type: "mcp.servers"; readonly servers: readonly McpServerListing[]; readonly problem?: string }
   /** `error` says why Comet did not save the server. */
   | { readonly type: "mcp.server.saved"; readonly error?: string }
+  | { readonly type: "devices.state"; readonly state: DevicesState }
 
 export { PTY_INPUT, PTY_OUTPUT, PTY_REPLAY, PTY_TAKEN, decodePtyFrame, encodePtyInput, encodePtyOutput, encodePtyReplay, encodePtyTaken, type PtyFrame } from "./pty-frame"
