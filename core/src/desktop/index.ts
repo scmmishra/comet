@@ -24,7 +24,7 @@ export function openDesktop(hooks: DesktopHooks) {
   const turns = new Turns(store, broadcast), transcripts = new Transcripts(store, hooks.agents, turns, broadcast)
   sessions = new Sessions(store, turns, transcripts, hooks)
   const threads = new Threads(store, sessions, turns, transcripts, hooks)
-  const terminalHandlers: Handlers<"terminal.open" | "terminal.resize" | "terminal.host"> = {
+  const terminalHandlers: Handlers<"terminal.open" | "terminal.resize" | "terminal.host" | "terminal.clear"> = {
     "terminal.open": ({ id, cols, rows }, reply) => {
       const tab = store.saved.tabs.find((t) => t.terminals.some((term) => term.id === id))
       if (!tab) throw new Error("Comet could not find the tab this terminal belongs to.")
@@ -38,6 +38,7 @@ export function openDesktop(hooks: DesktopHooks) {
       if (!validHost(host)) throw new Error("The terminal colours or cell size are not in the shape Comet reads.")
       pty.setHost(host)
     },
+    "terminal.clear": ({ id }) => pty.clear(id),
   }
   const retain = (leaving?: string) => pty.retain(new Set(store.saved.tabs.filter((t) => t.id !== leaving).flatMap((t) => t.terminals.map((term) => term.id))))
   const terminals = { handlers: terminalHandlers, inputBytes: (id: string, data: Uint8Array | string) => pty.input(id, data), taken: (id: string, bytes: number) => pty.taken(id, bytes) }

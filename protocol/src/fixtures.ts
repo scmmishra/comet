@@ -451,6 +451,7 @@ export const CLIENT_MESSAGES = [
   { type: "terminal.open", id: "term-1", cols: 80, rows: 24 },
   { type: "terminal.resize", id: "term-1", cols: 100, rows: 30 },
   { type: "terminal.host", colors: { foreground: "#1c1d20", background: "#ffffff", palette: ["#000000", "#cd3131", "#00bc00", "#949800", "#0451a5", "#bc05bc", "#0598bc", "#555555", "#666666", "#cd3131", "#14ce14", "#b5ba00", "#0451a5", "#bc05bc", "#0598bc", "#a5a5a5"] }, cell: { width: 14, height: 30 } },
+  { type: "terminal.clear", id: "term-1" },
   { type: "review.get", tabId: "tab-1", scope: "git" },
   { type: "file.find", project: "/Users/me/code/web", path: "login.ts" },
   { type: "file.read", project: "/Users/me/code/web", path: "src/login.ts" },

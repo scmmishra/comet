@@ -247,6 +247,15 @@ impl Comet {
         false
     }
 
+    // The core keeps its own screen of the terminal to answer the program, so it clears that one too.
+    pub fn clear_terminal(&mut self, id: &str) {
+        let Some(screen) = self.terminals.screens.get_mut(id) else { return };
+        screen.clear();
+        if self.core_answers_terminals() {
+            self.tell(ClientMessage::TerminalClear { id: id.to_owned() });
+        }
+    }
+
     fn reply_to_program(&mut self, id: &str, data: String) {
         if !data.is_empty() {
             self.send_terminal_input(id, data.as_bytes());
@@ -619,6 +628,16 @@ mod tests {
         s.core_info = Some(answering_core());
         s.terminal_output_bytes("t", b"\x1b[6n\x1b]11;?\x07\x1b[c", false);
         assert!(sent(&s).is_empty());
+    }
+
+    #[test]
+    fn a_core_that_answers_hears_each_clear_of_a_terminal() {
+        let mut s = comet(b"");
+        s.clear_terminal("t");
+        assert!(s.sent().is_empty(), "a core that does not answer keeps no screen to clear");
+        s.core_info = Some(answering_core());
+        s.clear_terminal("t");
+        assert_eq!(s.sent(), vec![serde_json::json!({ "type": "terminal.clear", "id": "t" })]);
     }
 
     #[test]

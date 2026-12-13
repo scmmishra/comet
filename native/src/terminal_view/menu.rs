@@ -83,11 +83,7 @@ pub fn menu(s: &Comet, id: &str, screen: &Screen, k: &Kit, layer: &mut Vec<El>) 
         }
     }));
     if !screen.mode().contains(TermMode::ALT_SCREEN) {
-        list = list.separator().item(item("Clear", |s, menu, _| {
-            if let Some(screen) = s.terminals.screens.get_mut(&menu.id) {
-                screen.clear();
-            }
-        }));
+        list = list.separator().item(item("Clear", |s, menu, _| s.clear_terminal(&menu.id)));
     }
     Some(list.on_close_tx(|s: &mut Comet, tx| drop(s.close_terminal_menu(tx))).build(k, layer))
 }

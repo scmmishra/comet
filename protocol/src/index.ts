@@ -740,6 +740,7 @@ export type ClientMessage =
   | { readonly type: "terminal.open"; readonly id: string; readonly cols: number; readonly rows: number }
   | { readonly type: "terminal.resize"; readonly id: string; readonly cols: number; readonly rows: number }
   | ({ readonly type: "terminal.host" } & TerminalHost)
+  | { readonly type: "terminal.clear"; readonly id: string }
   | { readonly type: "commands.save"; readonly project: string; readonly name: string; readonly processes: readonly CommandProcess[]; readonly replacing: readonly string[] }
   | { readonly type: "commands.remove"; readonly project: string; readonly ids: readonly string[] }
   | { readonly type: "commands.run"; readonly project: string; readonly ids: readonly string[] }

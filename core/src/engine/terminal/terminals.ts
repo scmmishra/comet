@@ -143,6 +143,9 @@ export class Terminals {
     this.pty(id)?.resize(cols, rows)
   }
 
+  // A client cleared the terminal it draws, which moves its cursor.
+  clear(id: string) { this.sessions.get(id)?.answers?.clear() }
+
   // The colours and cell size of the client's terminals, for the questions only the drawing can answer.
   setHost(host: TerminalHost) { this.host = host }
 

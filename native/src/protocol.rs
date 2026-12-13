@@ -1476,6 +1476,8 @@ pub enum ClientMessage {
     TerminalResize { id: String, cols: usize, rows: usize },
     #[serde(rename = "terminal.host")]
     TerminalHost { colors: TerminalHostColors, cell: CellPixels },
+    #[serde(rename = "terminal.clear")]
+    TerminalClear { id: String },
     #[serde(rename = "review.get", rename_all = "camelCase")]
     ReviewGet {
         tab_id: String,
@@ -1778,6 +1780,7 @@ mod tests {
                 },
                 cell: CellPixels { width: 14, height: 30 },
             },
+            ClientMessage::TerminalClear { id: "term-1".into() },
             ClientMessage::ReviewGet { tab_id: "tab-1".into(), scope: "git".into(), rev: None, req_id: None },
             ClientMessage::FileFind { project: "/Users/me/code/web".into(), path: "login.ts".into(), req_id: None },
             ClientMessage::FileRead { project: "/Users/me/code/web".into(), path: "src/login.ts".into(), stamp: None, req_id: None },
