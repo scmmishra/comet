@@ -1027,6 +1027,6 @@ export type CoreMessage =
   | { readonly type: "mcp.servers"; readonly servers: readonly McpServerListing[]; readonly problem?: string }
   /** `error` says why Comet did not save the server. */
   | { readonly type: "mcp.server.saved"; readonly error?: string }
-  | { readonly type: "devices.state"; readonly state: DevicesState }
+  | { readonly type: "devices.state"; readonly state: DevicesState; readonly reqId?: string }
 
 export { PTY_INPUT, PTY_OUTPUT, PTY_REPLAY, PTY_TAKEN, decodePtyFrame, encodePtyInput, encodePtyOutput, encodePtyReplay, encodePtyTaken, type PtyFrame } from "./pty-frame"

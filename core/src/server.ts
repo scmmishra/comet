@@ -46,7 +46,7 @@ import { SHOW } from "./visuals/show"
 
 const MCP_PATH = "/mcp"
 const MAKERS: Record<AgentId, (host: DriverHost) => Driver> = { claude: claudeAgent, codex: codexAgent, antigravity: antigravityAgent }
-const CORRELATED = new Set<CoreMessage["type"]>(["review", "file", "asset", "file.found", "files.found", "worktree.losses", "setups", "error", "fs.entries", "file.checked", "launch.consumed"])
+const CORRELATED = new Set<CoreMessage["type"]>(["review", "file", "asset", "file.found", "files.found", "worktree.losses", "setups", "error", "fs.entries", "file.checked", "launch.consumed", "devices.state"])
 
 const STOP_DELAY_MS = 20
 // Actions that change remote access, approve/remove devices, stop the core, or open Mac apps stay local-only.
@@ -259,7 +259,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     "mcp.server.signOut": (m) => mcpServers.signOut(m.name),
     "mcp.server.cancel": (m) => mcpServers.cancel(m.name),
     "mcp.server.start": (m) => mcpServers.start(m.name),
-    "devices.get": (_, reply) => { void remoteBridge.refresh().then(() => reply({ type: "devices.state", state: remoteBridge.state() })) },
+    "devices.get": async (_, reply) => { await remoteBridge.refresh(); reply({ type: "devices.state", state: remoteBridge.state() }) },
     "devices.toggle": (m) => { remoteBridge.setEnabled(m.enabled); updatePower() },
     "devices.awake": (m) => { remoteBridge.setStayAwakePluggedIn(m.stayAwakePluggedIn); updatePower() },
     "devices.pair.start": () => { remoteBridge.startPairing() },

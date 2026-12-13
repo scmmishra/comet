@@ -10,6 +10,7 @@ import {
   type ClientMessage,
   type CometSettings,
   type CoreMessage,
+  type DevicesState,
   type McpServer,
   type QueuedMessage,
   type Subagent,
@@ -51,6 +52,7 @@ export class ReferenceWireClient {
 
   readonly received: CoreMessage[] = []
   settings?: CometSettings
+  devicesState?: DevicesState
   tabs: TabInfo[] = []
   activeTabId?: string
   recent: string[] = []
@@ -113,7 +115,13 @@ export class ReferenceWireClient {
   }
 
   static async connect(socketPath: string, hello: Partial<Extract<ClientMessage, { type: "hello" }>> = {}): Promise<ReferenceWireClient> {
-    const client = await ReferenceWireClient.connectRaw(socketPath)
+    const ws = await ReferenceWireClient.openWebSocket(`ws+unix://${socketPath}`)
+    return ReferenceWireClient.attach(ws, hello)
+  }
+
+  // Attaches ReferenceWireClient to an already-open WebSocket (such as after remote bridge auth).
+  static async attach(ws: WebSocket, hello: Partial<Extract<ClientMessage, { type: "hello" }>> = {}): Promise<ReferenceWireClient> {
+    const client = new ReferenceWireClient(ws)
     const message = { type: "hello", protocol: PROTOCOL_VERSION, minProtocol: MIN_PROTOCOL_VERSION, appVersion: "0.0.0-wire", features: [...PROTOCOL_FEATURES, snapshotFeature()], ...hello } as const
     client.readsSnapshots = message.features.includes(snapshotFeature())
     client.send(message)
@@ -129,8 +137,11 @@ export class ReferenceWireClient {
 
   // Opens a socket and sends nothing, so a test can write its own first frames.
   static async connectRaw(socketPath: string): Promise<ReferenceWireClient> {
-    const ws = new WebSocket(`ws+unix://${socketPath}`)
-    const client = new ReferenceWireClient(ws)
+    return new ReferenceWireClient(await ReferenceWireClient.openWebSocket(`ws+unix://${socketPath}`))
+  }
+
+  static async openWebSocket(url: string): Promise<WebSocket> {
+    const ws = new WebSocket(url)
     await new Promise<void>((resolve, reject) => {
       const cleanup = () => {
         ws.removeEventListener("open", onOpen)
@@ -142,12 +153,12 @@ export class ReferenceWireClient {
       }
       const onError = () => {
         cleanup()
-        reject(new Error(`Failed to connect WebSocket to ${socketPath}`))
+        reject(new Error(`Failed to connect WebSocket to ${url}`))
       }
       ws.addEventListener("open", onOpen)
       ws.addEventListener("error", onError)
     })
-    return client
+    return ws
   }
 
   sendRaw(data: string | Uint8Array) {
@@ -275,6 +286,9 @@ export class ReferenceWireClient {
     switch (message.type) {
       case "settings":
         this.settings = message.settings
+        break
+      case "devices.state":
+        this.devicesState = message.state
         break
       case "tabs":
         this.tabs = [...message.tabs]
