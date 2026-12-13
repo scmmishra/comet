@@ -825,7 +825,7 @@ export type ClientMessage =
   | { readonly type: "mcp.server.start"; readonly name: string }
   /** Stops waiting for a sign-in to finish in the browser. */
   | { readonly type: "mcp.server.cancel"; readonly name: string }
-  | { readonly type: "devices.get" }
+  | { readonly type: "devices.get"; readonly reqId?: string }
   | { readonly type: "devices.toggle"; readonly enabled: boolean }
   | { readonly type: "devices.awake"; readonly stayAwakePluggedIn: boolean }
   | { readonly type: "devices.pair.start" }

@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir, hostname } from "node:os"
 import { dirname, join } from "node:path"
 import type { ReferenceWireClient } from "./client"
-import { connectRemote, pairRemote, parsePairingUri, type RemoteKeypair } from "./remote-client"
+import { connectRemote, pairRemote, parsePairingUri, RemoteConnectError, type RemoteKeypair } from "./remote-client"
 
 interface SavedCredentials {
   readonly urls: readonly string[]
@@ -35,16 +35,22 @@ function describeClose(code: number | undefined): string {
   return `Connection closed (code ${code ?? "unknown"}).`
 }
 
-async function connectAny(urls: readonly string[], deviceId: string, keypair: RemoteKeypair): Promise<ReferenceWireClient> {
+async function tryUrls<T>(urls: readonly string[], attempt: (url: string) => Promise<T>): Promise<T> {
   let lastError: unknown
   for (const url of urls) {
     try {
-      return await connectRemote(url, { deviceId, keypair })
+      return await attempt(url)
     } catch (error) {
+      // Only fall back from host to IP if the socket itself failed to connect; never retry rejections or declines.
+      if (!(error instanceof RemoteConnectError)) throw error
       lastError = error
     }
   }
   throw lastError instanceof Error ? lastError : new Error("Could not reach any bridge URL.")
+}
+
+async function connectAny(urls: readonly string[], deviceId: string, keypair: RemoteKeypair): Promise<ReferenceWireClient> {
+  return tryUrls(urls, (url) => connectRemote(url, { deviceId, keypair }))
 }
 
 async function main() {
@@ -59,23 +65,17 @@ async function main() {
       (u): u is string => Boolean(u),
     )
     const name = flag(rest, "--name") ?? hostname()
-    let lastError: unknown
-    for (const url of urls) {
-      try {
-        const paired = await pairRemote(url, {
-          pairingCode: parsed.code,
-          name,
-          onPending: ({ confirmCode }) => console.log(`Confirmation code: ${confirmCode} — approve on the Mac if the codes match.`),
-        })
-        saveCredentials(keyfile, { urls, deviceId: paired.deviceId, deviceName: paired.deviceName, keypair: paired.keypair })
-        console.log(`Paired as ${paired.deviceName} (${paired.deviceId}). Saved credentials to ${keyfile}.`)
-        paired.client.close()
-        return
-      } catch (error) {
-        lastError = error
-      }
-    }
-    throw lastError instanceof Error ? lastError : new Error("Pairing failed.")
+    const paired = await tryUrls(urls, (url) =>
+      pairRemote(url, {
+        pairingCode: parsed.code,
+        name,
+        onPending: ({ confirmCode }) => console.log(`Confirmation code: ${confirmCode} — approve on the Mac if the codes match.`),
+      }),
+    )
+    saveCredentials(keyfile, { urls, deviceId: paired.deviceId, deviceName: paired.deviceName, keypair: paired.keypair })
+    console.log(`Paired as ${paired.deviceName} (${paired.deviceId}). Saved credentials to ${keyfile}.`)
+    paired.client.close()
+    return
   }
 
   if (command === "run") {
@@ -84,22 +84,15 @@ async function main() {
     const urls = urlOverride ? [urlOverride] : creds.urls
     const client = await connectAny(urls, creds.deviceId, creds.keypair)
     try {
-      await client.waitFor(() => client.tabs.length > 0 || client.recent.length >= 0, 5_000, "initial greet")
+      await client.greeted(5_000)
       console.log(`Connected as ${creds.deviceName}; open tabs: ${client.tabs.length}`)
       const promptText = flag(rest, "--prompt")
       if (promptText) {
         const targetTab = client.tabs[0]?.id
         if (!targetTab) throw new Error("No open tab on the Mac core to send --prompt to.")
-        const startCount = client.tab(targetTab).items.length
-        client.send({ type: "session.send", tabId: targetTab, text: promptText })
-        await client.waitFor(
-          () => client.closed || (client.tab(targetTab).items.length > startCount && !client.tab(targetTab).busy),
-          60_000,
-          "turn completion",
-        )
+        const texts = await client.runTurn(targetTab, promptText, 60_000)
         if (client.closed) throw new Error(describeClose(client.closeCode))
-        const textItems = client.tab(targetTab).items.filter((i) => i.type === "text")
-        console.log(textItems.at(-1)?.text ?? "(done)")
+        console.log(texts.map((t) => t.text).join("\n\n") || "(done)")
       }
     } finally {
       client.close()

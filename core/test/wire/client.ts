@@ -266,6 +266,49 @@ export class ReferenceWireClient {
     this.ws.close()
   }
 
+  async greeted(timeoutMs = 8_000): Promise<void> {
+    await this.waitFor(
+      () => this.settings !== undefined && this.received.some((m) => m.type === "tabs") && this.received.some((m) => m.type === "agents"),
+      timeoutMs,
+      "initial greet (settings, tabs, agents)",
+    )
+  }
+
+  async runTurn(tabId: string, text: string, timeoutMs = 60_000): Promise<readonly Extract<ThreadItem, { type: "text" }>[]> {
+    const cursor = this.received.length
+    this.send({ type: "session.send", tabId, text })
+    const done = await this.waitFor(() => {
+      if (this.closed) return "closed"
+      let sawStart = false
+      let finished = false
+      for (const msg of this.received.slice(cursor)) {
+        if (msg.type !== "session.event" || msg.tabId !== tabId) continue
+        if (msg.event.kind === "status") {
+          if (msg.event.busy) sawStart = true
+          else if (sawStart) finished = true
+        } else if (msg.event.kind === "item") {
+          const item = msg.event.item
+          if (item.type === "result" || item.type === "error" || (item.type === "notice" && item.stopsTurn)) {
+            sawStart = true
+            finished = true
+          }
+        }
+      }
+      return finished && !this.tab(tabId).busy ? "done" : undefined
+    }, timeoutMs, "turn completion")
+    if (done === "closed") return []
+
+    const userItem = this.received.slice(cursor).find(
+      (m): m is Extract<CoreMessage, { type: "session.event" }> =>
+        m.type === "session.event" && m.tabId === tabId && m.event.kind === "item" && m.event.item.type === "user",
+    )
+    const userId = userItem?.event.kind === "item" ? userItem.event.item.id : undefined
+    const items = this.tab(tabId).items
+    const startIdx = userId ? items.findIndex((i) => i.id === userId) : -1
+    const tail = startIdx >= 0 ? items.slice(startIdx + 1) : items
+    return tail.filter((i): i is Extract<ThreadItem, { type: "text" }> => i.type === "text")
+  }
+
   // Bun's WebSocket client drains microtasks between frames inside its receive loop while still holding a slice into its read buffer;
   // settling promises in a macrotask keeps bun:test's expect().rejects from re-entering the event loop and overwriting trailing frames.
   private defer(fn: () => void) {

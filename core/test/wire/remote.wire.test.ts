@@ -163,7 +163,10 @@ describe("Phase 1 remote bridge black-box suite", () => {
     expect(afterRestart.state.listening).toBe(true)
 
     const remote2 = await connectRemote(`ws://127.0.0.1:${afterRestart.state.port}`, { deviceId, keypair })
-    await remote2.waitFor(() => remote2.tabs.some((t) => t.id === "t-persist"), 5_000, "persisted tab on remote reconnect")
+    await remote2.greeted()
+    expect(remote2.tabs.some((t) => t.id === "t-persist")).toBe(true)
+    const texts = await remote2.runTurn("t-persist", "Reply cleanly")
+    expect(texts.some((t) => t.text.includes("Reply: Reply cleanly"))).toBe(true)
     remote2.close()
   }, 20_000)
 

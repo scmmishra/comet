@@ -10,6 +10,8 @@ export interface RemoteKeypair {
   readonly privateKey: string
 }
 
+export class RemoteConnectError extends Error {}
+
 export class RemoteRejectError extends Error {
   constructor(message: string, readonly closeCode?: number) {
     super(message)
@@ -87,7 +89,7 @@ export async function openRawRemote(url: string) {
     }
     const onError = () => {
       cleanup()
-      reject(new Error(`Failed to connect WebSocket to ${url}`))
+      reject(new RemoteConnectError(`Failed to connect WebSocket to ${url}`))
     }
     ws.addEventListener("open", onOpen)
     ws.addEventListener("error", onError)
