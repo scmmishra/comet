@@ -148,6 +148,9 @@ export class Terminals {
   clear(id: string) {
     const session = this.sessions.get(id)
     if (!session?.answers) return
+    // A replay stops before the output that still gathers, which must be the end of the kept output. So that output
+    // goes out first, and the Clear comes after it.
+    session.output.flush()
     const place = new Uint8Array()
     session.kept.push(place)
     session.answers.clear((rows) => {

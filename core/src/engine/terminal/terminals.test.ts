@@ -282,6 +282,25 @@ test("a view that opens after a Clear replays the Clear where it happened", asyn
   terminals.closeAll()
 })
 
+test("a view that opens after a Clear while output gathers gets each byte once, and the whole Clear", async () => {
+  const dec = new TextDecoder(), enc = new TextEncoder()
+  let broadcast = "", replayed = ""
+  const terminals = new Terminals({ output: (_, data) => (broadcast += dec.decode(data)), exit: () => {} })
+  terminals.start("r1", { command: ["/bin/sh", "-c", "sleep 5"], cwd: tmpdir(), ended: () => {} })
+  terminals.attach("r1", 80, 24)
+  const inner = terminals as unknown as { sessions: Map<string, { kept: Uint8Array[] }>; write(session: unknown, bytes: Uint8Array): void }
+  const session = inner.sessions.get("r1")!
+  inner.write(session, enc.encode("one|"))
+  inner.write(session, enc.encode("two|"))
+  terminals.clear("r1")
+  while (!session.kept.some((bytes) => dec.decode(bytes) === "\x1b[3J")) await Bun.sleep(0)
+  terminals.attach("r1", 80, 24, (data) => (replayed += dec.decode(data)))
+  await Bun.sleep(20)
+  expect(replayed).toBe("one|two|\x1b[3J")
+  expect(broadcast).toBe("one|two|")
+  terminals.closeAll()
+})
+
 test("a shell gets the region's locale only when nothing sets one", () => {
   const inRegion = (region: string) => locale({}, () => region)
   expect(inRegion("en_US\n")).toEqual({ LANG: "en_US.UTF-8" })
