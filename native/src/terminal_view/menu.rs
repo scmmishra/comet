@@ -3,7 +3,6 @@ use super::key;
 use super::links::shown;
 use crate::shell::Comet;
 use crate::terminal::{Link, Screen, Target};
-use alacritty_terminal::term::TermMode;
 use rune::{El, Mods, PointerEvent, PointerPress, Tx, el};
 use rune_kit::{Kit, MenuItem, context_menu};
 
@@ -16,7 +15,7 @@ pub struct Menu {
 impl Comet {
     pub(super) fn open_terminal_menu(&mut self, id: &str, at: PointerEvent, mods: Mods) {
         let Some(mode) = self.terminals.screens.get(id).map(Screen::mode) else { return };
-        if mods.shift || !mode.intersects(TermMode::MOUSE_MODE) {
+        if mods.shift || !mode.mouse {
             self.terminals.menu = Some(Menu { id: id.to_owned(), point: at.window(), link: self.terminal_link(id, at.x, at.y) });
         }
     }
@@ -82,7 +81,7 @@ pub fn menu(s: &Comet, id: &str, screen: &Screen, k: &Kit, layer: &mut Vec<El>) 
             screen.select_all();
         }
     }));
-    if !screen.mode().contains(TermMode::ALT_SCREEN) {
+    if !screen.mode().alt_screen {
         list = list.separator().item(item("Clear", |s, menu, _| {
             if let Some(screen) = s.terminals.screens.get_mut(&menu.id) {
                 screen.clear();

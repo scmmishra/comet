@@ -1,11 +1,7 @@
-
 use super::Size;
-use super::colors::{Paint, paint};
-use alacritty_terminal::Term;
-use alacritty_terminal::event::EventListener;
-use alacritty_terminal::term::cell::{Cell, Flags};
-use alacritty_terminal::term::color::Colors;
-use alacritty_terminal::vte::ansi::{Color, NamedColor};
+use super::colors::{Paint, background, foreground, paint};
+use super::ghostty::*;
+use super::vt::{Colors, RawCell, Reader, Vt};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Underline {
@@ -52,20 +48,70 @@ pub struct Row {
     pub wraps: bool,
 }
 
-pub fn read<T: EventListener>(term: &Term<T>, size: Size) -> Vec<Row> {
-    let content = term.renderable_content();
-    let offset = content.display_offset as i32;
-    let mut rows = vec![Row::default(); size.rows];
-    for cell in content.display_iter {
-        let y = cell.point.line.0 + offset;
-        if y < 0 || y as usize >= rows.len() || cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-            continue;
-        }
-        let row = &mut rows[y as usize];
-        row.wraps |= cell.flags.contains(Flags::WRAPLINE);
-        row.push(&cell, cell.point.column.0, style(&cell, content.colors));
+struct Rows<'a> {
+    colors: &'a Colors,
+    plain: Style,
+    rows: Vec<Row>,
+    col: usize,
+}
+
+impl Reader for Rows<'_> {
+    fn row(&mut self, wraps: bool) {
+        self.rows.push(Row { wraps, ..Row::default() });
+        self.col = 0;
     }
-    rows
+
+    fn cell(&mut self, cell: RawCell<'_>) {
+        let col = self.col;
+        self.col += 1;
+        // The second half of a wide character, and the cell a wide character left blank at the end of a row as it
+        // wrapped, are none of the text.
+        if cell.wide == GHOSTTY_CELL_WIDE_SPACER_TAIL || cell.wide == GHOSTTY_CELL_WIDE_SPACER_HEAD {
+            return;
+        }
+        let style = cell.style.map_or(self.plain, |style| self.style(&style));
+        let Some(row) = self.rows.last_mut() else { return };
+        let hidden = cell.style.is_some_and(|style| style.invisible);
+        row.push(if hidden { "" } else { cell.text }, col, cell.wide == GHOSTTY_CELL_WIDE_WIDE, style);
+    }
+}
+
+impl Rows<'_> {
+    fn style(&self, style: &GhosttyStyle) -> Style {
+        let (mut fg, mut bg) = (paint(self.colors, style.fg_color).unwrap_or(self.plain.fg), paint(self.colors, style.bg_color));
+        if style.inverse {
+            let ground = bg.unwrap_or_else(|| background(self.colors));
+            bg = Some(fg);
+            fg = ground;
+        }
+        let underline = match style.underline {
+            GHOSTTY_SGR_UNDERLINE_SINGLE => Some(Underline::Single),
+            GHOSTTY_SGR_UNDERLINE_DOUBLE => Some(Underline::Double),
+            GHOSTTY_SGR_UNDERLINE_CURLY => Some(Underline::Curly),
+            GHOSTTY_SGR_UNDERLINE_DOTTED => Some(Underline::Dotted),
+            GHOSTTY_SGR_UNDERLINE_DASHED => Some(Underline::Dashed),
+            _ => None,
+        };
+        let shown = !style.invisible;
+        Style {
+            fg,
+            bg,
+            bold: style.bold,
+            dim: style.faint,
+            italic: style.italic,
+            strike: shown && style.strikethrough,
+            underline: underline.filter(|_| shown),
+            underline_color: paint(self.colors, style.underline_color),
+        }
+    }
+}
+
+pub fn read(vt: &Vt, colors: &Colors, size: Size) -> Vec<Row> {
+    let plain = Style { fg: foreground(colors), bg: None, bold: false, dim: false, italic: false, strike: false, underline: None, underline_color: None };
+    let mut rows = Rows { colors, plain, rows: Vec::with_capacity(size.rows), col: 0 };
+    vt.read(&mut rows);
+    rows.rows.resize(size.rows, Row::default());
+    rows.rows
 }
 
 pub struct RowCell<'a> {
@@ -93,21 +139,21 @@ impl Row {
         })
     }
 
-    fn push(&mut self, cell: &Cell, col: usize, style: Style) {
-        let wide = cell.flags.contains(Flags::WIDE_CHAR);
+    fn push(&mut self, glyph: &str, col: usize, wide: bool, style: Style) {
         let cols = if wide { 2 } else { 1 };
         let start = self.text.len();
-        let hidden = cell.flags.contains(Flags::HIDDEN);
-        let empty = hidden || cell.c.is_control();
-        self.text.push(if empty { ' ' } else { cell.c });
-        let marks = cell.zerowidth().filter(|_| !empty).unwrap_or_default();
-        self.text.extend(marks);
+        let mut chars = glyph.chars();
+        let first = chars.next().filter(|c| !c.is_control());
+        self.text.push(first.unwrap_or(' '));
+        if first.is_some() {
+            self.text.extend(chars);
+        }
         let end = self.text.len();
-        if wide || !marks.is_empty() || !(empty || has_the_cell_s_advance(cell.c)) {
+        if wide || end - start > first.map_or(1, char::len_utf8) || !first.is_none_or(has_the_cell_s_advance) {
             self.pins.push(Pin { start, end, cols });
         }
         match self.runs.last_mut() {
-            Some(run) if run.style == style => {
+            Some(run) if run.style == style && run.col + run.cols == col => {
                 run.end = end;
                 run.cols += cols;
             }
@@ -118,35 +164,4 @@ impl Row {
 
 fn has_the_cell_s_advance(c: char) -> bool {
     matches!(c, ' '..='~' | '\u{a0}'..='\u{24f}') && c != '\u{ad}'
-}
-
-fn style(cell: &Cell, colors: &Colors) -> Style {
-    let has = |flag| cell.flags.contains(flag);
-    let (mut fg, mut bg) = (paint(colors, cell.fg), paint(colors, cell.bg));
-    let ground = !has(Flags::INVERSE) && cell.bg == Color::Named(NamedColor::Background);
-    if has(Flags::INVERSE) {
-        std::mem::swap(&mut fg, &mut bg);
-    }
-    let underline = if has(Flags::DOUBLE_UNDERLINE) {
-        Some(Underline::Double)
-    } else if has(Flags::UNDERCURL) {
-        Some(Underline::Curly)
-    } else if has(Flags::DOTTED_UNDERLINE) {
-        Some(Underline::Dotted)
-    } else if has(Flags::DASHED_UNDERLINE) {
-        Some(Underline::Dashed)
-    } else {
-        has(Flags::UNDERLINE).then_some(Underline::Single)
-    };
-    let shown = !has(Flags::HIDDEN);
-    Style {
-        fg,
-        bg: (!ground).then_some(bg),
-        bold: has(Flags::BOLD),
-        dim: has(Flags::DIM),
-        italic: has(Flags::ITALIC),
-        strike: shown && has(Flags::STRIKEOUT),
-        underline: underline.filter(|_| shown),
-        underline_color: cell.underline_color().map(|color| paint(colors, color)),
-    }
 }

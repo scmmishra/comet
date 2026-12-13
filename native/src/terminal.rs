@@ -1,38 +1,29 @@
 mod colors;
 mod find;
+mod ghostty;
 mod keys;
 mod links;
 mod mouse;
 mod paste;
 mod rows;
 mod selection;
-mod sync;
+mod vt;
 
-use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
-use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Point, Side};
-use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{Config, Term, TermMode, viewport_to_point};
-use alacritty_terminal::vte::ansi::{ClearMode, CursorShape, CursorStyle, Handler, NamedColor, Processor, Rgb};
 use crate::theme::TerminalColors;
 use std::cell::{Cell, Ref, RefCell};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use vt::Vt;
 
-pub use colors::Paint;
+pub use colors::{Paint, Rgb};
 pub use find::Found;
-pub use keys::key_bytes;
 pub use links::{Cells, Link, Target};
 pub use mouse::{Button, Mouse, mouse_bytes};
 pub use paste::{Paste, paste, paste_bytes, path_words, shown_lines};
 pub use rows::{Pin, Row, RowCell, Run, Style, Underline};
 
 const TITLE_LENGTH: usize = 40;
-
-const SCROLLBACK: usize = 10_000;
-
-const CURSOR: CursorStyle = CursorStyle { shape: CursorShape::Beam, blinking: false };
+// How long a program may hold its output back for one frame, with synchronized output, before Comet draws anyway.
+const HOLD: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Size {
@@ -40,64 +31,36 @@ pub struct Size {
     pub rows: usize,
 }
 
-impl Dimensions for Size {
-    fn total_lines(&self) -> usize {
-        self.rows
-    }
-    fn screen_lines(&self) -> usize {
-        self.rows
-    }
-    fn columns(&self) -> usize {
-        self.cols
-    }
-}
-
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Host {
     pub colors: TerminalColors,
     pub cell: (u16, u16),
+    pub dark: bool,
 }
 
-#[derive(Clone, Default)]
-struct Asked {
-    has_events: Arc<AtomicBool>,
-    events: Arc<Mutex<Vec<TermEvent>>>,
-}
-
-impl Asked {
-    fn has_any(&self) -> bool {
-        self.has_events.load(Ordering::Acquire)
-    }
-
-    fn drain(&self) -> Vec<TermEvent> {
-        if !self.has_any() {
-            return Vec::new();
-        }
-        let mut guard = self.events.lock().unwrap();
-        self.has_events.store(false, Ordering::Release);
-        std::mem::take(&mut *guard)
-    }
-}
-
-impl EventListener for Asked {
-    fn send_event(&self, event: TermEvent) {
-        if let TermEvent::PtyWrite(_) | TermEvent::ColorRequest(..) | TermEvent::TextAreaSizeRequest(_) | TermEvent::Title(_) | TermEvent::ResetTitle = event {
-            self.events.lock().unwrap().push(event);
-            self.has_events.store(true, Ordering::Release);
-        }
-    }
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Mode {
+    pub app_cursor: bool,
+    pub focus: bool,
+    pub mouse: bool,
+    pub mouse_drag: bool,
+    pub mouse_motion: bool,
+    pub sgr_mouse: bool,
+    pub utf8_mouse: bool,
+    pub alt_screen: bool,
+    pub alt_scroll: bool,
+    pub bracketed_paste: bool,
+    pub kitty: u8,
 }
 
 pub struct Screen {
-    term: Term<Asked>,
-    parser: Processor<sync::Sync>,
-    asked: Asked,
-    host: Host,
+    vt: Vt,
+    host: Option<Host>,
     shown: RefCell<Shown>,
     stale: Cell<bool>,
-    find: RefCell<Option<find::Find>>,
+    find: Option<find::Find>,
+    selecting: Option<selection::Selecting>,
     pub changes: u64,
-    clicked: Option<selection::Clicked>,
     pub title: Option<String>,
     pub size: Size,
 }
@@ -111,6 +74,13 @@ pub struct Shown {
     pub selection: Vec<(usize, usize, usize)>,
     pub matches: Vec<Cells>,
     pub background: Option<Rgb>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CursorShape {
+    Bar,
+    Block,
+    Underline,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -138,154 +108,138 @@ pub struct Spot {
 
 impl Screen {
     pub fn new(size: Size) -> Screen {
-        let asked = Asked::default();
-        let config = Config { scrolling_history: SCROLLBACK, default_cursor_style: CURSOR, ..Config::default() };
-        Screen { term: Term::new(config, &size, asked.clone()), parser: Processor::new(), asked, host: Host { colors: crate::theme::terminal_colors(true), cell: (0, 0) }, shown: RefCell::default(), stale: Cell::new(true), find: RefCell::default(), changes: 0, clicked: None, title: None, size }
+        Screen { vt: Vt::new(size.cols as u16, size.rows as u16), host: None, shown: RefCell::default(), stale: Cell::new(true), find: None, selecting: None, changes: 0, title: None, size }
     }
 
     pub fn shown(&self) -> Ref<'_, Shown> {
         if self.stale.replace(false) {
+            self.vt.update();
             let mut shown = self.shown.borrow_mut();
-            shown.read(&self.term, self.size);
-            shown.matches = self.find.borrow_mut().as_mut().map(|find| find.on_screen(&self.term, self.size)).unwrap_or_default();
+            shown.read(&self.vt, self.size);
+            shown.matches = self.find.as_ref().map(|find| find.on_screen(&self.vt, self.size)).unwrap_or_default();
+            shown.selection = self.selection_rows();
         }
         self.shown.borrow()
     }
 
     /// The cursor alone. The blink asks for it between frames, which must not read the rows.
     pub fn cursor(&self) -> Option<Cursor> {
-        cursor(&self.term, self.size).0
+        if self.stale.get() {
+            self.vt.update();
+        }
+        cursor(&self.vt, &self.vt.colors(), self.size).0
     }
 
     pub fn set_host(&mut self, host: Host) {
-        self.host = host;
+        if self.host == Some(host) {
+            return;
+        }
+        self.host = Some(host);
+        self.vt.set_host(&colors::host_rgb(&host.colors), (host.cell.0.into(), host.cell.1.into()), host.dark);
+        self.stale.set(true);
     }
 
     pub fn feed(&mut self, bytes: &[u8]) -> String {
-        let mut replies = String::new();
         self.changes += 1;
-        self.clicked = None;
-        // A program may ask for a colour and then set it at once. Each OSC/DCS query ends in BEL (\x07)
-        // or ST (\x1b\\), so split only on BEL or ST (never on plain backslashes in JSON/paths/logs).
-        let mut start = 0;
-        for (i, &byte) in bytes.iter().enumerate() {
-            let is_st = byte == b'\\' && (i == 0 || bytes[i - 1] == b'\x1b');
-            if byte == b'\x07' || is_st {
-                self.parser.advance(&mut self.term, &bytes[start..=i]);
-                if self.asked.has_any() {
-                    replies += &self.replies();
-                }
-                start = i + 1;
-            }
-        }
-        if start < bytes.len() {
-            self.parser.advance(&mut self.term, &bytes[start..]);
-            if self.asked.has_any() {
-                replies += &self.replies();
-            }
+        let answers = self.vt.write(bytes);
+        if self.vt.retitled() {
+            self.title = one_line(&self.vt.title());
         }
         self.stale.set(true);
-        replies
+        String::from_utf8_lossy(&answers).into_owned()
     }
 
+    // While the program holds its output back, which hold it is and how long it may last.
     pub fn open_update(&self) -> Option<(u64, Duration)> {
-        let sync = self.parser.sync_timeout();
-        sync.allowed.map(|allowed| (sync.opened, allowed))
+        Some(self.vt.hold()).filter(|&hold| hold > 0).map(|hold| (hold, HOLD))
     }
 
-    pub fn end_update(&mut self) -> String {
+    pub fn end_update(&mut self) {
         self.changes += 1;
-        self.parser.stop_sync(&mut self.term);
+        self.vt.release();
         self.stale.set(true);
-        self.replies()
-    }
-
-    fn replies(&mut self) -> String {
-        let asked = self.asked.drain();
-        asked.into_iter().filter_map(|event| self.reply(event)).collect()
-    }
-
-    fn reply(&mut self, event: TermEvent) -> Option<String> {
-        match event {
-            TermEvent::PtyWrite(text) => Some(text),
-            TermEvent::ColorRequest(index, format) => Some(format(self.term.colors()[index].unwrap_or_else(|| colors::of_theme(&self.host.colors, index)))),
-            TermEvent::TextAreaSizeRequest(format) => {
-                let (cell_width, cell_height) = self.host.cell;
-                Some(format(WindowSize { num_lines: self.size.rows as u16, num_cols: self.size.cols as u16, cell_width, cell_height }))
-            }
-            TermEvent::Title(title) => {
-                self.title = one_line(&title);
-                None
-            }
-            TermEvent::ResetTitle => {
-                self.title = None;
-                None
-            }
-            _ => None,
-        }
     }
 
     pub fn resize(&mut self, size: Size) {
         if size != self.size {
             self.size = size;
             self.changes += 1;
-            self.term.resize(size);
+            self.vt.resize(size.cols as u16, size.rows as u16);
             self.stale.set(true);
         }
     }
 
     pub fn scroll(&mut self, lines: i32) {
-        self.term.scroll_display(Scroll::Delta(lines));
+        self.vt.scroll(-lines as isize);
         self.stale.set(true);
     }
 
     pub fn history(&self) -> History {
-        let grid = self.term.grid();
-        History { lines: grid.history_size(), offset: grid.display_offset() }
+        let bar = self.vt.scrollbar();
+        let lines = bar.total.saturating_sub(bar.len) as usize;
+        History { lines, offset: lines.saturating_sub(bar.offset as usize) }
     }
 
     pub fn clear(&mut self) {
         self.changes += 1;
-        let cursor = self.term.grid().cursor.point;
-        let above = self.term.line_search_left(cursor).line.0.max(0) as usize;
-        if above > 0 {
-            self.term.scroll_up(above);
-            self.term.move_up(above);
-        }
-        self.term.clear_screen(ClearMode::Saved);
-        self.term.selection = None;
-        self.clicked = None;
+        self.vt.clear();
+        self.end_selecting();
         self.stale.set(true);
     }
 
-    pub fn mode(&self) -> TermMode {
-        *self.term.mode()
+    pub fn mode(&self) -> Mode {
+        use ghostty::*;
+        let on = |mode| self.vt.mode(mode);
+        Mode {
+            app_cursor: on(GHOSTTY_MODE_DECCKM),
+            focus: on(GHOSTTY_MODE_FOCUS_EVENT),
+            mouse: on(GHOSTTY_MODE_NORMAL_MOUSE) || on(GHOSTTY_MODE_BUTTON_MOUSE) || on(GHOSTTY_MODE_ANY_MOUSE),
+            mouse_drag: on(GHOSTTY_MODE_BUTTON_MOUSE),
+            mouse_motion: on(GHOSTTY_MODE_ANY_MOUSE),
+            sgr_mouse: on(GHOSTTY_MODE_SGR_MOUSE),
+            utf8_mouse: on(GHOSTTY_MODE_UTF8_MOUSE),
+            alt_screen: self.vt.alt_screen(),
+            alt_scroll: on(GHOSTTY_MODE_ALT_SCROLL),
+            bracketed_paste: on(GHOSTTY_MODE_BRACKETED_PASTE),
+            kitty: self.vt.kitty_flags(),
+        }
     }
 
-    fn point(&self, spot: Spot) -> (Point, Side) {
-        let at = Point::new(spot.row.min(self.size.rows - 1), Column(spot.col.min(self.size.cols - 1)));
-        (viewport_to_point(self.term.grid().display_offset(), at), if spot.right { Side::Right } else { Side::Left })
+    // The cell of the whole screen at a spot of the view.
+    fn at(&self, spot: Spot) -> vt::At {
+        let (row, col) = (spot.row.min(self.size.rows - 1), spot.col.min(self.size.cols - 1));
+        self.vt.screen_at(row, col).unwrap_or_default()
+    }
+
+    // The row of the view a row of the whole screen shows on, if it shows.
+    fn shown_row(&self, row: usize) -> Option<usize> {
+        let top = self.vt.scrollbar().offset as usize;
+        row.checked_sub(top).filter(|&row| row < self.size.rows)
     }
 }
 
-fn cursor(term: &Term<Asked>, size: Size) -> (Option<Cursor>, (usize, usize)) {
-    let content = term.renderable_content();
-    let (point, shape, color) = (content.cursor.point, content.cursor.shape, content.colors[NamedColor::Cursor]);
-    let y = point.line.0 + content.display_offset as i32;
-    let on_screen = y >= 0 && (y as usize) < size.rows;
-    let (col, row) = (point.column.0, y.clamp(0, size.rows as i32 - 1) as usize);
-    let cols = if term.grid()[point].flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
-    let blinks = term.cursor_style().blinking;
-    let cursor = (shape != CursorShape::Hidden && on_screen).then_some(Cursor { col, row, cols, shape, blinks, color });
+fn cursor(vt: &Vt, colors: &vt::Colors, size: Size) -> (Option<Cursor>, (usize, usize)) {
+    use ghostty::*;
+    let at = vt.cursor();
+    let (col, row) = (at.viewport_x as usize, (at.viewport_y as usize).min(size.rows.saturating_sub(1)));
+    let col = if at.wide_tail { col.saturating_sub(1) } else { col };
+    let cols = vt.screen_at(row, col).map_or(1, |cell| if vt.wide(cell) == GHOSTTY_CELL_WIDE_WIDE { 2 } else { 1 });
+    let shape = match at.visual_style {
+        GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BAR => CursorShape::Bar,
+        GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_UNDERLINE => CursorShape::Underline,
+        _ => CursorShape::Block,
+    };
+    let color = colors.cursor.0.filter(|&set| Some(set) != colors.cursor.1).map(Rgb::from);
+    let cursor = (at.visible && at.viewport_has_value).then_some(Cursor { col, row, cols, shape, blinks: at.blinking, color });
     (cursor, (col, row))
 }
 
 impl Shown {
-    fn read(&mut self, term: &Term<Asked>, size: Size) {
-        let rows = rows::read(term, size);
-        let content = term.renderable_content();
-        self.background = content.colors[NamedColor::Background];
-        (self.cursor, self.caret) = cursor(term, size);
+    fn read(&mut self, vt: &Vt, size: Size) {
+        let colors = vt.colors();
+        let rows = rows::read(vt, &colors, size);
+        self.background = (colors.bg.0 != colors.bg.1).then(|| colors.bg.0.into());
+        (self.cursor, self.caret) = cursor(vt, &colors, size);
         self.versions.resize(rows.len(), 0);
         for (y, row) in rows.iter().enumerate() {
             if self.rows.get(y) != Some(row) {
@@ -293,7 +247,6 @@ impl Shown {
             }
         }
         self.rows = rows;
-        self.read_selection(term, size);
     }
 }
 
@@ -324,7 +277,7 @@ mod tests {
     }
 
     fn host(dark: bool) -> Host {
-        Host { colors: crate::theme::terminal_colors(dark), cell: (14, 30) }
+        Host { colors: crate::theme::terminal_colors(dark), cell: (14, 30), dark }
     }
 
     #[test]
@@ -356,12 +309,12 @@ mod tests {
             screen.feed(bytes.as_bytes());
             screen.shown().cursor.map(|c| (c.shape, c.blinks))
         };
-        assert_eq!(after("x"), Some((CursorShape::Beam, false)));
+        assert_eq!(after("x"), Some((CursorShape::Bar, false)));
         assert_eq!(after("\x1b[1 q"), Some((CursorShape::Block, true)));
         assert_eq!(after("\x1b[4 q"), Some((CursorShape::Underline, false)));
         assert_eq!(after("\x1b[?12h"), Some((CursorShape::Underline, true)));
         assert_eq!(after("\x1b[?25l"), None);
-        assert_eq!(after("\x1b[?25h\x1b[0 q"), Some((CursorShape::Beam, false)));
+        assert_eq!(after("\x1b[?25h\x1b[0 q"), Some((CursorShape::Bar, false)));
         screen.feed("\x1b]12;#ff0000\x07\r\u{65e5}\x1b[2D".as_bytes());
         let cursor = screen.shown().cursor.unwrap();
         assert_eq!((cursor.cols, cursor.color), (2, Some(Rgb { r: 255, g: 0, b: 0 })));

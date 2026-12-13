@@ -16,11 +16,14 @@ rune-notify = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a688
 # rune-kit's Markdown parser, to find the code a reply names files in. It stays on the version and the features
 # rune-kit has it with, so check it when Rune moves.
 pulldown-cmark = { version = "0.13", default-features = false }
-alacritty_terminal = "0.26"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+
+[build-dependencies]
+# Compiles vt/comet-vt.c for the target, the iPhone too.
+cc = "1"
 
 [dev-dependencies]
 # Tests measure text in the font Rune embeds, so they measure the same on every Mac. `cargo build` leaves it out.

@@ -1,9 +1,6 @@
 
 use super::{Screen, Spot};
 use crate::reply::{FileReference, file_reference, linked_file};
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::cell::Flags;
 
 const SCHEMES: [&str; 4] = ["https://", "http://", "file://", "mailto:"];
 const BROWSED: [&str; 3] = ["http", "https", "mailto"];
@@ -45,12 +42,11 @@ impl Screen {
 
     fn named_link(&self, spot: Spot, host: Option<&str>) -> Option<Option<Link>> {
         let (line, at) = self.line_at(spot)?;
-        let grid = self.term.grid();
-        let of = |x: &Char| grid[self.point(Spot { row: x.at.row, col: x.at.from, right: false }).0].hyperlink();
+        let of = |x: &Char| self.vt.hyperlink(self.at(Spot { row: x.at.row, col: x.at.from, right: false }));
         let link = of(&line[at])?;
         let start = line[..at].iter().rposition(|x| of(x).as_ref() != Some(&link)).map_or(0, |before| before + 1);
         let cells = joined(line[start..].iter().take_while(|x| of(x).as_ref() == Some(&link)).map(|x| x.at));
-        Some(opens(link.uri(), host).map(|target| Link { target, named: Some(link.uri().to_owned()), cells }))
+        Some(opens(&link, host).map(|target| Link { target, named: Some(link.clone()), cells }))
     }
 
     pub fn written_link(&self, spot: Spot, host: Option<&str>) -> Option<Link> {
@@ -68,27 +64,24 @@ impl Screen {
         (start..start + length).contains(&at).then(|| Link { target, named: None, cells: joined(line[start..start + length].iter().map(|x| x.at)) })
     }
 
+    // The characters of the line the spot is on, over the rows the terminal wrapped it on, as the view draws them.
     fn line_at(&self, spot: Spot) -> Option<(Vec<Char>, usize)> {
-        let grid = self.term.grid();
-        let line = |row: usize| &grid[Line(row as i32 - grid.display_offset() as i32)];
-        let wraps = |row: usize| line(row)[grid.last_column()].flags.contains(Flags::WRAPLINE);
-        if spot.row >= self.size.rows || spot.col >= self.size.cols {
+        let shown = self.shown();
+        let wraps = |row: usize| shown.rows.get(row).is_some_and(|r| r.wraps);
+        if spot.row >= shown.rows.len() || spot.col >= self.size.cols {
             return None;
         }
         let first = (0..spot.row).rev().find(|&row| !wraps(row)).map_or(0, |row| row + 1);
-        let last = (spot.row..self.size.rows - 1).find(|&row| !wraps(row)).unwrap_or(self.size.rows - 1);
+        let last = (spot.row..shown.rows.len() - 1).find(|&row| !wraps(row)).unwrap_or(shown.rows.len() - 1);
         let (mut chars, mut at) = (Vec::new(), None);
-        for row in first..=last {
-            for col in 0..self.size.cols {
-                let cell = &line(row)[Column(col)];
-                if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
-                    continue;
-                }
-                let to = if cell.flags.contains(Flags::WIDE_CHAR) { col + 1 } else { col };
-                if row == spot.row && (col..=to).contains(&spot.col) {
+        for (row, line) in shown.rows.iter().enumerate().take(last + 1).skip(first) {
+            for cell in line.runs.iter().flat_map(|run| line.cells(run)) {
+                let Some(c) = cell.glyph.chars().next() else { continue };
+                let to = cell.col + cell.cols - 1;
+                if row == spot.row && (cell.col..=to).contains(&spot.col) {
                     at = Some(chars.len());
                 }
-                chars.push(Char { c: cell.c, at: Cells { row, from: col, to } });
+                chars.push(Char { c, at: Cells { row, from: cell.col, to } });
             }
         }
         Some((chars, at?))

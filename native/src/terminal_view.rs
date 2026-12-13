@@ -16,7 +16,6 @@ use crate::shell::Comet;
 use crate::terminal::{Button, Host, Screen, Size, Spot};
 use cell::Cell as CellSize;
 use rows::{BuiltRow, Look};
-use alacritty_terminal::term::TermMode;
 use rune::{Drag, El, KeyEvent, PointerButton, Span, Tx, el, text};
 use rune_kit::Kit;
 use std::cell::{Cell, RefCell};
@@ -87,7 +86,8 @@ impl Terminals {
     }
 
     fn host(&self, dark: bool) -> Host {
-        Host { colors: crate::theme::terminal_colors(self.drawn_dark.get().unwrap_or(dark)), cell: self.cell.pixels() }
+        let dark = self.drawn_dark.get().unwrap_or(dark);
+        Host { colors: crate::theme::terminal_colors(dark), cell: self.cell.pixels(), dark }
     }
 
     fn blinking(&self) -> Option<(String, (usize, usize))> {
@@ -247,8 +247,9 @@ impl Comet {
         }
         for id in &late {
             self.terminals.updates.remove(id);
-            let reply = self.terminals.screens.get_mut(id).map(Screen::end_update).unwrap_or_default();
-            self.reply_to_program(id, reply);
+            if let Some(screen) = self.terminals.screens.get_mut(id) {
+                screen.end_update();
+            }
         }
         !late.is_empty()
     }
@@ -355,7 +356,7 @@ impl Comet {
         }
         let before = std::mem::replace(&mut self.terminals.in_use, now.clone());
         for (id, report) in [(before, "\x1b[O"), (now, "\x1b[I")] {
-            if let Some(id) = id.filter(|id| self.terminals.screens.get(id).is_some_and(|s| s.mode().contains(TermMode::FOCUS_IN_OUT))) {
+            if let Some(id) = id.filter(|id| self.terminals.screens.get(id).is_some_and(|s| s.mode().focus)) {
                 self.reply_to_program(&id, report.to_owned());
             }
         }
@@ -394,7 +395,7 @@ fn screen_view(s: &Comet, id: &str, screen: &Screen, k: &Kit, layer: &mut Vec<El
         }
         at.fill(k.c.bg_base).child(text(preedit.clone()).font(cell.font).color(ink).spans(vec![Span::new(0, preedit.len()).underline(ink)]))
     });
-    let buttons: &[PointerButton] = if screen.mode().intersects(TermMode::MOUSE_MODE) { &OTHER_BUTTONS } else { &[] };
+    let buttons: &[PointerButton] = if screen.mode().mouse { &OTHER_BUTTONS } else { &[] };
     let menu_id = id.to_owned();
     let (resize_id, key_id, drop_id, wheel_id, drag_id, hover_id) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
     let link = links::pointed(s, id);
@@ -519,6 +520,8 @@ mod tests {
     fn a_synchronized_update_left_open_shows_what_it_held_back_and_answers() {
         let mut rt = running(b"");
         let text = |rt: &rune::Runtime<Comet>| rt.state.terminals.screens["t"].shown().rows[0].text.trim_end().to_owned();
+        // A resize ends a hold, so the terminal takes its size first.
+        rt.frame(0.0);
         rt.update(|s, _| s.terminal_output("t", "\x1b[?2026hheld\x1b[6n"));
         rt.frame(0.0);
         rt.frame(0.1);
@@ -526,9 +529,7 @@ mod tests {
         rt.update(|s, _| s.terminal_output("t", "\x1b[?2026h back"));
         rt.frame(0.0);
         rt.frame(0.1);
-        assert_eq!(text(&rt), "", "another update starts the time again");
-        rt.frame(0.1);
-        assert_eq!(text(&rt), "held back");
+        assert_eq!(text(&rt), "held back", "a second start inside an update gives it no more time");
         assert_eq!(sent(&rt.state), ["\x1b[1;5R"]);
         rt.update(|s, _| s.terminal_output("t", "\x1b[?2026h!"));
         rt.frame(0.0);
