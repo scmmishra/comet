@@ -472,4 +472,99 @@ mod tests {
         let dev = ApprovedDevice { id: "d1".into(), name: "iPhone".into(), tailscale_node: None, tailscale_user: None, added_at: 1000.0, last_seen_at: Some(1_000_000.0), connected: false };
         assert_eq!(device_subtitle(&dev, 1_300_000.0), "Last seen 5m");
     }
+
+    #[test]
+    fn disabled_and_error_states_render_appropriate_sections() {
+        let mut off = sample_state();
+        off.enabled = false;
+        off.listening = false;
+        off.pairing = None;
+        off.devices.clear();
+        let mut s = Comet::default();
+        s.open_settings("devices");
+        s.status = crate::shell::CoreState::Ready;
+        s.receive(Event::Message(CoreMessage::DevicesState { state: off })).unwrap();
+        let mut rt = rune::Runtime::new(s, crate::shell::view, (1280.0, 820.0), rune::Env { system_dark: true, scale: 2.0 });
+        rt.frame(0.0);
+        let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(!texts.iter().any(|t| t == "Keep Mac awake while plugged in"));
+        assert!(!texts.iter().any(|t| t == "Add a device"));
+        assert!(texts.iter().any(|t| t == "No approved devices yet."));
+
+        let mut errored = sample_state();
+        errored.listening = false;
+        errored.pairing = None;
+        errored.error = Some("Tailscale is not logged in.".into());
+        let mut s2 = Comet::default();
+        s2.open_settings("devices");
+        s2.status = crate::shell::CoreState::Ready;
+        s2.receive(Event::Message(CoreMessage::DevicesState { state: errored })).unwrap();
+        let mut rt2 = rune::Runtime::new(s2, crate::shell::view, (1280.0, 820.0), rune::Env { system_dark: true, scale: 2.0 });
+        rt2.frame(0.0);
+        let texts2: Vec<String> = rt2.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(texts2.iter().any(|t| t == "Tailscale is not logged in."));
+        assert!(texts2.iter().any(|t| t == "Add a device"));
+    }
+
+    #[test]
+    fn resolves_display_address_precedence_and_device_subtitle_variants() {
+        let mut state = sample_state();
+        assert_eq!(display_address(&state).as_deref(), Some("mac.tailnet.ts.net:7420"));
+        state.tailscale.dns_name = None;
+        assert_eq!(display_address(&state).as_deref(), Some("100.88.1.9:7420"));
+        state.addresses.clear();
+        state.tailscale.ips = vec!["fd7a:115c:a1e0::1".into()];
+        assert_eq!(display_address(&state).as_deref(), Some("fd7a:115c:a1e0::1:7420"));
+        state.tailscale.ips.clear();
+        assert_eq!(display_address(&state), None);
+
+        let connected_plain = ApprovedDevice { id: "d".into(), name: "A".into(), tailscale_node: None, tailscale_user: None, added_at: 0.0, last_seen_at: None, connected: true };
+        assert_eq!(device_subtitle(&connected_plain, 100.0), "Approved device");
+        let never_seen = ApprovedDevice { id: "d".into(), name: "B".into(), tailscale_node: Some("b.ts.net".into()), tailscale_user: Some("u@x".into()), added_at: 0.0, last_seen_at: None, connected: false };
+        assert_eq!(device_subtitle(&never_seen, 100.0), "b.ts.net · u@x · Never connected");
+    }
+
+    #[test]
+    fn preserves_pair_name_edits_for_same_pending_resets_for_new_and_ignores_blank_renames() {
+        let mut s = Comet::default();
+        s.open_settings("devices");
+        s.take_devices_state(sample_state());
+        s.settings.fields.insert(PAIR_NAME.into(), TextEdit::new("Custom User Input"));
+
+        // Same pending id (e.g. whois enrichment arrival) preserves user input.
+        let mut same_pending = sample_state();
+        same_pending.pairing.as_mut().unwrap().pending.as_mut().unwrap().name = "Updated Peer Name".into();
+        s.take_devices_state(same_pending);
+        assert_eq!(s.settings.fields[PAIR_NAME].text, "Custom User Input");
+
+        // Different pending id resets PAIR_NAME to the new request's name.
+        let mut next_pending = sample_state();
+        let p = next_pending.pairing.as_mut().unwrap().pending.as_mut().unwrap();
+        p.id = "p2".into();
+        p.name = "Second Device".into();
+        s.take_devices_state(next_pending);
+        assert_eq!(s.settings.fields[PAIR_NAME].text, "Second Device");
+
+        // Starting rename clears confirm_remove, and blank rename does not emit or exit edit mode.
+        let dev1 = sample_state().devices[0].clone();
+        s.settings.devices.confirm_remove = Some(dev1.id.clone());
+        s.start_device_rename(&dev1);
+        assert!(s.settings.devices.confirm_remove.is_none());
+        s.sent();
+        s.settings.fields.insert(RENAME_NAME.into(), TextEdit::new("   "));
+        s.save_device_rename(dev1.id.clone());
+        assert!(s.sent().is_empty());
+        assert_eq!(s.settings.devices.editing.as_deref(), Some("d1"));
+
+        // Disappearing edited device clears editing state and field.
+        let mut without_d1 = sample_state();
+        without_d1.devices.remove(0);
+        s.take_devices_state(without_d1);
+        assert!(s.settings.devices.editing.is_none());
+        assert!(!s.settings.fields.contains_key(RENAME_NAME));
+
+        // Malformed QR matrices render placeholder boxes without panicking.
+        let _ = render_qr(&QrMatrix { size: 0, modules: String::new() });
+        let _ = render_qr(&QrMatrix { size: 5, modules: "101".into() });
+    }
 }

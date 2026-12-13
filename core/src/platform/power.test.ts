@@ -47,3 +47,20 @@ test("is a no-op outside darwin", () => {
   power.update({ activeTurns: true, stayAwakePluggedIn: true })
   expect(spawned).toEqual([])
 })
+
+test("transitions between -i -s, -s, -i, and idle and makes stop idempotent", () => {
+  const { power, spawned, kills } = fakePower("darwin", 9001)
+  power.update({ activeTurns: true, stayAwakePluggedIn: true })
+  power.update({ activeTurns: false, stayAwakePluggedIn: true })
+  power.update({ activeTurns: true, stayAwakePluggedIn: false })
+  power.update({ activeTurns: false, stayAwakePluggedIn: false })
+  expect(spawned).toEqual([
+    ["-i", "-s", "-w", "9001"],
+    ["-s", "-w", "9001"],
+    ["-i", "-w", "9001"],
+  ])
+  expect(kills()).toBe(3)
+  power.stop()
+  power.stop()
+  expect(kills()).toBe(3)
+})

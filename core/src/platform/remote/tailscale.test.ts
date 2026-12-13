@@ -103,3 +103,37 @@ test("reads status and whois from CLI and falls back to interface discovery when
   })
   expect(await fallback.status()).toEqual({ available: true, ips: ["100.88.1.9"] })
 })
+
+test("checks CGNAT/ULA boundaries and handles CLI errors, timeouts, and malformed JSON", async () => {
+  expect(isTailscaleIpv4("100.64.0.0")).toBe(true)
+  expect(isTailscaleIpv4("100.127.255.255")).toBe(true)
+  expect(isTailscaleIpv4("100.64.0.256")).toBe(false)
+  expect(isTailscaleIpv6("FD7A:115C:A1E0::1")).toBe(true)
+
+  // A non-utun interface that carries Tailscale IPv6 is treated as Tailscale and keeps its IPv4 too.
+  expect(discoverTailscaleIps({
+    tailscale0: [iface("100.88.1.10", "IPv4")],
+    eth0: [iface("100.88.1.11", "IPv4"), iface("fd7a:115c:a1e0::11", "IPv6")],
+  })).toEqual({
+    ipv4: ["100.88.1.10", "100.88.1.11"],
+    ipv6: ["fd7a:115c:a1e0::11"],
+    all: ["100.88.1.10", "100.88.1.11", "fd7a:115c:a1e0::11"],
+  })
+
+  for (const res of [
+    { code: 1, timedOut: false, stderr: "not logged in", stdout: "" },
+    { code: 1, timedOut: true, stderr: "", stdout: "" },
+    { code: 0, timedOut: false, stderr: "", stdout: "{bad json" },
+  ]) {
+    const provider = createTailscaleProvider({
+      findCli: () => "/opt/homebrew/bin/tailscale",
+      interfaces: () => ({}),
+      exec: async () => res,
+    })
+    const status = await provider.status()
+    expect(status.available).toBe(false)
+    expect(status.ips).toEqual([])
+    expect(status.error).toBeDefined()
+    expect(await provider.whois("100.88.1.9")).toBeUndefined()
+  }
+})

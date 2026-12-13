@@ -439,3 +439,325 @@ test("caps concurrent pre-auth sockets per IP with 4008 and closes non-intention
   bridge.stop(false)
   expect(await authedClient.waitClose()).toBe(1001)
 })
+
+test("handles pairing expiry, approval timeout 4005, rotation, duplicate pending/key, and self-disconnect", async () => {
+  // 1. Pairing window expiration rejects subsequent attempts.
+  const exp = setup({ pairWindowMs: 45 })
+  exp.bridge.setEnabled(true)
+  const expPort = exp.bridge.listeningPort()!
+  const expiredCode = exp.bridge.startPairing().pairing!.code
+  await Bun.sleep(70)
+  expect(exp.bridge.state().pairing).toBeUndefined()
+
+  const lateClient = await openWs(expPort)
+  const lateCh = await lateClient.next()
+  if (lateCh.type !== "remote.challenge") throw new Error("expected challenge")
+  const k1 = generateDeviceKeypair()
+  lateClient.ws.send(JSON.stringify({
+    type: "remote.pair",
+    pairingCode: expiredCode,
+    name: "Late",
+    publicKey: k1.publicKey,
+    signature: signPairChallenge(k1.privateKey, lateCh.serverId, lateCh.nonce, expiredCode),
+  }))
+  expect(await lateClient.next()).toMatchObject({ type: "remote.rejected" })
+  expect(await lateClient.waitClose()).toBe(4003)
+
+  // 2. Approval timeout closes waiting pending socket with 4005 and clears pending state.
+  const main = setup({ pairWindowMs: 5_000, pairApprovalTimeoutMs: 50 })
+  main.bridge.setEnabled(true)
+  const port = main.bridge.listeningPort()!
+  const code1 = main.bridge.startPairing().pairing!.code
+
+  const timeoutClient = await openWs(port)
+  const chTimeout = await timeoutClient.next()
+  if (chTimeout.type !== "remote.challenge") throw new Error("expected challenge")
+  timeoutClient.ws.send(JSON.stringify({
+    type: "remote.pair",
+    pairingCode: code1,
+    name: "Slow Approver",
+    publicKey: k1.publicKey,
+    signature: signPairChallenge(k1.privateKey, chTimeout.serverId, chTimeout.nonce, code1),
+  }))
+  expect((await timeoutClient.next()).type).toBe("remote.pair.pending")
+  expect(main.bridge.state().pairing?.pending?.name).toBe("Slow Approver")
+  expect(await timeoutClient.next()).toMatchObject({ type: "remote.rejected" })
+  expect(await timeoutClient.waitClose()).toBe(4005)
+  expect(main.bridge.state().pairing?.pending).toBeUndefined()
+
+  // 3. Long approval window for rotation, duplicate pending, self-disconnect, and duplicate public key tests.
+  const long = setup({ pairWindowMs: 5_000, pairApprovalTimeoutMs: 5_000 })
+  long.bridge.setEnabled(true)
+  const longPort = long.bridge.listeningPort()!
+  const rotCode1 = long.bridge.startPairing().pairing!.code
+
+  const p1 = await openWs(longPort)
+  const pch1 = await p1.next()
+  if (pch1.type !== "remote.challenge") throw new Error("expected challenge")
+  p1.ws.send(JSON.stringify({
+    type: "remote.pair",
+    pairingCode: rotCode1,
+    name: "First",
+    publicKey: k1.publicKey,
+    signature: signPairChallenge(k1.privateKey, pch1.serverId, pch1.nonce, rotCode1),
+  }))
+  expect((await p1.next()).type).toBe("remote.pair.pending")
+  const pendingId1 = long.bridge.state().pairing!.pending!.id
+
+  // Second concurrent pair request is rejected without displacing the first pending request.
+  const k2 = generateDeviceKeypair()
+  const p2 = await openWs(longPort)
+  const pch2 = await p2.next()
+  if (pch2.type !== "remote.challenge") throw new Error("expected challenge")
+  p2.ws.send(JSON.stringify({
+    type: "remote.pair",
+    pairingCode: rotCode1,
+    name: "Second",
+    publicKey: k2.publicKey,
+    signature: signPairChallenge(k2.privateKey, pch2.serverId, pch2.nonce, rotCode1),
+  }))
+  expect(await p2.next()).toMatchObject({ type: "remote.rejected", reason: "Another pairing request is waiting on the Mac." })
+  expect(await p2.waitClose()).toBe(4003)
+  expect(long.bridge.state().pairing?.pending?.id).toBe(pendingId1)
+
+  // Calling startPairing again rejects p1 and rotates the pairing code.
+  const rotCode2 = long.bridge.startPairing().pairing!.code
+  expect(rotCode2).not.toBe(rotCode1)
+  expect(await p1.next()).toMatchObject({ type: "remote.rejected" })
+  expect(await p1.waitClose()).toBe(4003)
+
+  // Pending device disconnecting clears pending state and invalidates approvePairing(id).
+  const p3 = await openWs(longPort)
+  const pch3 = await p3.next()
+  if (pch3.type !== "remote.challenge") throw new Error("expected challenge")
+  p3.ws.send(JSON.stringify({
+    type: "remote.pair",
+    pairingCode: rotCode2,
+    name: "Vanishing",
+    publicKey: k1.publicKey,
+    signature: signPairChallenge(k1.privateKey, pch3.serverId, pch3.nonce, rotCode2),
+  }))
+  expect((await p3.next()).type).toBe("remote.pair.pending")
+  const vanishId = long.bridge.state().pairing!.pending!.id
+  p3.ws.close()
+  await p3.waitClose()
+  await Bun.sleep(20)
+  expect(long.bridge.state().pairing?.pending).toBeUndefined()
+  expect(() => long.bridge.approvePairing(vanishId)).toThrow()
+
+  // Register k1 already, then verify re-pairing with k1 is rejected as already registered.
+  long.store.addDevice({ name: "Existing", publicKey: k1.publicKey })
+  const dupClient = await openWs(longPort)
+  const dupCh = await dupClient.next()
+  if (dupCh.type !== "remote.challenge") throw new Error("expected challenge")
+  dupClient.ws.send(JSON.stringify({
+    type: "remote.pair",
+    pairingCode: rotCode2,
+    name: "Dup",
+    publicKey: k1.publicKey,
+    signature: signPairChallenge(k1.privateKey, dupCh.serverId, dupCh.nonce, rotCode2),
+  }))
+  expect(await dupClient.next()).toMatchObject({ type: "remote.rejected", reason: "This device key is already registered." })
+  expect(await dupClient.waitClose()).toBe(4003)
+  expect(long.bridge.state().pairing?.pending).toBeUndefined()
+})
+
+test("rejects pre-auth binary, UTF-8 byte overflows, bad payloads/keys/sigs, and expires rate-limit window", async () => {
+  let clock = 10_000
+  const store = new DeviceStore(join(tempDir, "devices.json"))
+  const keys = generateDeviceKeypair()
+  const wrongKeys = generateDeviceKeypair()
+  const dev = store.addDevice({ name: "Trusted", publicKey: keys.publicKey, now: 1_000 })
+  store.setEnabled(true)
+
+  const authed: unknown[] = []
+  const forwarded: unknown[] = []
+  const bridge = new RemoteBridge({
+    store,
+    port: 0,
+    bindAddresses: ["127.0.0.1"],
+    now: () => clock,
+    onAuthenticated: (ws) => authed.push(ws),
+    onMessage: (_ws, raw) => forwarded.push(raw),
+    onClose: () => {},
+  })
+  bridges.push(bridge)
+  bridge.start()
+  const port = bridge.listeningPort()!
+
+  // 1. Binary frame pre-auth.
+  const binClient = await openWs(port)
+  await binClient.next()
+  binClient.ws.send(new Uint8Array([1, 2, 3]))
+  expect(await binClient.next()).toMatchObject({ type: "remote.rejected" })
+  expect(await binClient.waitClose()).toBe(4003)
+
+  // 2. Multi-byte UTF-8 payload under 16_384 UTF-16 code units (~10k chars) but over 16_384 UTF-8 bytes (~20k bytes).
+  const fatString = "🚀".repeat(5_000)
+  expect(fatString.length).toBeLessThan(16_384)
+  expect(Buffer.byteLength(fatString, "utf8")).toBeGreaterThan(16_384)
+  const utf8Client = await openWs(port)
+  await utf8Client.next()
+  utf8Client.ws.send(fatString)
+  expect(await utf8Client.next()).toMatchObject({ type: "remote.rejected" })
+  expect(await utf8Client.waitClose()).toBe(4003)
+
+  // 3. Malformed JSON, wrong publicKey, and bad signature accumulate up to 5 failures.
+  const badCases = [
+    async () => "{not-json",
+    async (ch: Extract<RemoteServerMessage, { type: "remote.challenge" }>) =>
+      JSON.stringify({
+        type: "remote.auth",
+        deviceId: dev.id,
+        publicKey: wrongKeys.publicKey,
+        signature: signAuthChallenge(wrongKeys.privateKey, ch.serverId, ch.nonce),
+      }),
+    async (ch: Extract<RemoteServerMessage, { type: "remote.challenge" }>) =>
+      JSON.stringify({
+        type: "remote.auth",
+        deviceId: dev.id,
+        publicKey: keys.publicKey,
+        signature: signAuthChallenge(wrongKeys.privateKey, ch.serverId, ch.nonce),
+      }),
+  ]
+  for (const buildPayload of badCases) {
+    const c = await openWs(port)
+    const ch = await c.next()
+    if (ch.type !== "remote.challenge") throw new Error("expected challenge")
+    c.ws.send(await buildPayload(ch))
+    expect(await c.next()).toMatchObject({ type: "remote.rejected" })
+    expect(await c.waitClose()).toBe(4003)
+  }
+
+  expect(authed).toEqual([])
+  expect(forwarded).toEqual([])
+
+  // 5 failures reached -> next connection is immediately rate-limited with 4008.
+  const throttled = await openWs(port)
+  expect(await throttled.next()).toMatchObject({ type: "remote.rejected" })
+  expect(await throttled.waitClose()).toBe(4008)
+
+  // Advance clock past the 60s failure window -> valid auth succeeds.
+  clock += 61_000
+  const recovered = await openWs(port)
+  const chOk = await recovered.next()
+  if (chOk.type !== "remote.challenge") throw new Error("expected challenge")
+  recovered.ws.send(JSON.stringify({
+    type: "remote.auth",
+    deviceId: dev.id,
+    publicKey: keys.publicKey,
+    signature: signAuthChallenge(keys.privateKey, chOk.serverId, chOk.nonce),
+  }))
+  expect(await recovered.next()).toMatchObject({ type: "remote.ready", deviceId: dev.id })
+  expect(authed).toHaveLength(1)
+  recovered.ws.close()
+  await recovered.waitClose()
+})
+
+test("tracks multi-socket connections per device, revokes all sockets, and enriches whois metadata", async () => {
+  let clock = 10_000
+  let closes = 0
+  const store = new DeviceStore(join(tempDir, "devices.json"))
+  store.setEnabled(true)
+
+  const bridge = new RemoteBridge({
+    store,
+    port: 0,
+    bindAddresses: ["127.0.0.1"],
+    now: () => clock,
+    tailscale: {
+      async status() { return { available: true, dnsName: "mac.tailnet.ts.net", ips: ["127.0.0.1"] } },
+      async whois() { return { node: "iphone.tailnet.ts.net", user: "me@example.com", userId: 7 } },
+    },
+    onAuthenticated: () => {},
+    onMessage: () => {},
+    onClose: () => { closes++ },
+  })
+  bridges.push(bridge)
+  bridge.start()
+  const port = bridge.listeningPort()!
+
+  // Pair first and verify whois enrichment lands on both pending and stored device.
+  const code = bridge.startPairing().pairing!.code
+  const keys = generateDeviceKeypair()
+  const pairWs = await openWs(port)
+  const pch = await pairWs.next()
+  if (pch.type !== "remote.challenge") throw new Error("expected challenge")
+  pairWs.ws.send(JSON.stringify({
+    type: "remote.pair",
+    pairingCode: code,
+    name: "Enriched iPhone",
+    publicKey: keys.publicKey,
+    signature: signPairChallenge(keys.privateKey, pch.serverId, pch.nonce, code),
+  }))
+  expect((await pairWs.next()).type).toBe("remote.pair.pending")
+  const whoisDeadline = Date.now() + 2000
+  while (!bridge.state().pairing?.pending?.tailscaleNode && Date.now() < whoisDeadline) await Bun.sleep(5)
+  expect(bridge.state().pairing?.pending).toMatchObject({
+    tailscaleNode: "iphone.tailnet.ts.net",
+    tailscaleUser: "me@example.com",
+  })
+
+  bridge.approvePairing(bridge.state().pairing!.pending!.id)
+  const ready = await pairWs.next()
+  if (ready.type !== "remote.ready") throw new Error("expected ready")
+  const devId = ready.deviceId
+  expect(store.find(devId)).toMatchObject({ tailscaleNode: "iphone.tailnet.ts.net", tailscaleUser: "me@example.com" })
+
+  // Open second concurrent socket for the same deviceId.
+  const secondWs = await openWs(port)
+  const ch2 = await secondWs.next()
+  if (ch2.type !== "remote.challenge") throw new Error("expected challenge")
+  secondWs.ws.send(JSON.stringify({
+    type: "remote.auth",
+    deviceId: devId,
+    publicKey: keys.publicKey,
+    signature: signAuthChallenge(keys.privateKey, ch2.serverId, ch2.nonce),
+  }))
+  expect((await secondWs.next()).type).toBe("remote.ready")
+
+  // Closing the first socket leaves connected=true and does not stamp lastSeenAt yet.
+  clock = 30_000
+  pairWs.ws.close()
+  await pairWs.waitClose()
+  await Bun.sleep(20)
+  expect(bridge.state().devices[0]?.connected).toBe(true)
+  expect(store.find(devId)?.lastSeenAt).toBe(10_000)
+
+  // Closing the final socket clears connected and updates lastSeenAt.
+  clock = 55_000
+  secondWs.ws.close()
+  await secondWs.waitClose()
+  await Bun.sleep(20)
+  expect(bridge.state().devices[0]?.connected).toBe(false)
+  expect(store.find(devId)?.lastSeenAt).toBe(55_000)
+
+  // Reconnect two sockets and verify removeDevice closes both concurrently.
+  const sA = await openWs(port)
+  const cA = await sA.next()
+  if (cA.type !== "remote.challenge") throw new Error("expected challenge")
+  sA.ws.send(JSON.stringify({
+    type: "remote.auth",
+    deviceId: devId,
+    publicKey: keys.publicKey,
+    signature: signAuthChallenge(keys.privateKey, cA.serverId, cA.nonce),
+  }))
+  expect((await sA.next()).type).toBe("remote.ready")
+
+  const sB = await openWs(port)
+  const cB = await sB.next()
+  if (cB.type !== "remote.challenge") throw new Error("expected challenge")
+  sB.ws.send(JSON.stringify({
+    type: "remote.auth",
+    deviceId: devId,
+    publicKey: keys.publicKey,
+    signature: signAuthChallenge(keys.privateKey, cB.serverId, cB.nonce),
+  }))
+  expect((await sB.next()).type).toBe("remote.ready")
+
+  const closesBeforeRemove = closes
+  bridge.removeDevice(devId)
+  expect(await sA.waitClose()).toBe(4003)
+  expect(await sB.waitClose()).toBe(4003)
+  expect(closes - closesBeforeRemove).toBe(2)
+})
