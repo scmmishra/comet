@@ -112,6 +112,7 @@ CometVt *comet_vt_new(uint16_t cols, uint16_t rows) {
   vt->size = (GhosttySizeReportSize){.rows = rows, .columns = cols};
   GhosttyTerminal t = vt->terminal;
   effects(vt, t);
+  // A snapshot keeps these, so a restored terminal has them without being told again.
   size_t scrollback = SCROLLBACK_BYTES, continuation = CONTINUATION_BYTES;
   ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &scrollback);
   ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_CONTINUATION_MAX_BYTES, &continuation);

@@ -252,11 +252,11 @@ impl Comet {
 
     // The core keeps a screen of its own to answer the program, so it clears that one too.
     // A core that answers the program clears its own screen and sends every window the clear, in its place in the
-    // output, so the screens clear the same lines.
+    // output, so the screens clear the same lines. The core drops the screen of a shell that ended.
     pub fn clear_terminal(&mut self, id: &str) {
-        let answers = self.core_answers_terminals();
+        let by_core = self.core_answers_terminals() && self.terminals.shells.get(id) != Some(&Shell::Ended);
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
-        if !answers {
+        if !by_core {
             return screen.clear();
         }
         screen.deselect();
@@ -651,6 +651,11 @@ mod tests {
         assert_eq!(s.sent(), vec![serde_json::json!({ "type": "terminal.clear", "id": "t" })]);
         assert!(!s.terminals.screens["t"].has_selection());
         assert_eq!(s.terminals.row_text("t", 0).as_deref().map(str::trim_end), Some("new"), "the screen waits for the core's clear");
+
+        s.terminals.shells.insert("t".into(), Shell::Ended);
+        s.clear_terminal("t");
+        assert!(s.sent().is_empty(), "the core holds no screen of a shell that ended");
+        assert_eq!(s.terminals.row_text("t", 0).as_deref().map(str::trim_end), Some("next"));
     }
 
     #[test]
