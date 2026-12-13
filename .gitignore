@@ -9,3 +9,6 @@ notes/
 
 # The native app's Cargo builds
 native/target
+
+# What vt/build.sh links for the core
+vt/lib

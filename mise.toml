@@ -1,5 +1,7 @@
 [tools]
 bun = "1.4.4"
+# Builds Ghostty's terminal library (`vt/build.sh`).
+zig = "0.17.0"
 
 [tasks.dev]
 description = "Run Comet in development, from the repo"
@@ -7,11 +9,11 @@ run = "cargo run --manifest-path native/Cargo.toml"
 
 [tasks.test]
 description = "Test the core and the native Comet"
-run = "bun test core protocol && cargo test --manifest-path native/Cargo.toml"
+run = "vt/build.sh core > /dev/null && bun test core protocol && cargo test --manifest-path native/Cargo.toml"
 
 [tasks.check]
 description = "Typecheck, lint and test"
-run = "bun run typecheck && bun test core protocol && cargo clippy --manifest-path native/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path native/Cargo.toml"
+run = "vt/build.sh core > /dev/null && bun run typecheck && bun test core protocol && cargo clippy --manifest-path native/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path native/Cargo.toml"
 
 [tasks.mutants]
 description = "List the changes to the native code that no test notices, in the lines changed since the last commit"
