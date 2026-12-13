@@ -234,13 +234,11 @@ export class DeviceStore {
   }
 
   setEnabled(enabled: boolean): void {
-    this.config = { ...this.config, enabled }
-    this.save()
+    this.commit({ ...this.config, enabled })
   }
 
   setStayAwakePluggedIn(stayAwakePluggedIn: boolean): void {
-    this.config = { ...this.config, stayAwakePluggedIn }
-    this.save()
+    this.commit({ ...this.config, stayAwakePluggedIn })
   }
 
   addDevice(input: {
@@ -262,8 +260,7 @@ export class DeviceStore {
       addedAt: now,
       lastSeenAt: now,
     }
-    this.config = { ...this.config, devices: [...this.config.devices, device] }
-    this.save()
+    this.commit({ ...this.config, devices: [...this.config.devices, device] })
     return { ...device }
   }
 
@@ -275,16 +272,14 @@ export class DeviceStore {
     const updated: StoredDevice = { ...this.config.devices[idx]!, name: cleaned }
     const devices = [...this.config.devices]
     devices[idx] = updated
-    this.config = { ...this.config, devices }
-    this.save()
+    this.commit({ ...this.config, devices })
     return { ...updated }
   }
 
   removeDevice(id: string): boolean {
     const next = this.config.devices.filter((d) => d.id !== id)
     if (next.length === this.config.devices.length) return false
-    this.config = { ...this.config, devices: next }
-    this.save()
+    this.commit({ ...this.config, devices: next })
     return true
   }
 
@@ -300,16 +295,16 @@ export class DeviceStore {
     }
     const devices = [...this.config.devices]
     devices[idx] = next
-    this.config = { ...this.config, devices }
-    this.save()
+    this.commit({ ...this.config, devices })
   }
 
-  private save(): void {
+  private commit(next: StoredConfig): void {
     if (this.corruptError && existsSync(this.path)) {
       try { copyFileSync(this.path, `${this.path}.corrupt.${Date.now()}.bak`) } catch {}
     }
-    writeFileAtomic(this.path, JSON.stringify(this.config, null, 2))
+    writeFileAtomic(this.path, JSON.stringify(next, null, 2))
     chmodSync(this.path, 0o600)
+    this.config = next
     this.corruptError = undefined
   }
 }

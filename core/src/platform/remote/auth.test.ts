@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
@@ -152,4 +152,36 @@ test("enforces cryptographic domain separation, key length bounds, name sanitiza
   expect(store.renameDevice("missing-id", "New")).toBeUndefined()
   expect(store.removeDevice("missing-id")).toBe(false)
   expect(store.find(added.id)?.name).toBe("Keep")
+})
+
+test("keeps memory in sync with disk when saving fails", () => {
+  const lockedDir = join(tempDir, "locked")
+  mkdirSync(lockedDir)
+  const filePath = join(lockedDir, "devices.json")
+  const store = new DeviceStore(filePath)
+  const keys = generateDeviceKeypair()
+  const dev = store.addDevice({ name: "Original", publicKey: keys.publicKey, now: 100 })
+  store.setEnabled(true)
+
+  chmodSync(lockedDir, 0o500)
+  try {
+    expect(() => store.setEnabled(false)).toThrow()
+    expect(store.enabled).toBe(true)
+
+    const second = generateDeviceKeypair()
+    expect(() => store.addDevice({ name: "Unsaved", publicKey: second.publicKey, now: 200 })).toThrow()
+    expect(store.list()).toHaveLength(1)
+
+    expect(() => store.renameDevice(dev.id, "Renamed")).toThrow()
+    expect(store.find(dev.id)?.name).toBe("Original")
+
+    expect(() => store.removeDevice(dev.id)).toThrow()
+    expect(store.find(dev.id)?.name).toBe("Original")
+  } finally {
+    chmodSync(lockedDir, 0o700)
+  }
+
+  // Once writable again, the original state can be updated cleanly.
+  expect(store.removeDevice(dev.id)).toBe(true)
+  expect(store.list()).toEqual([])
 })

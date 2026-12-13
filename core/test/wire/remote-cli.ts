@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir, hostname } from "node:os"
 import { dirname, join } from "node:path"
 import type { ReferenceWireClient } from "./client"
-import { connectRemote, pairRemote, parsePairingUri, RemoteConnectError, type RemoteKeypair } from "./remote-client"
+import { connectRemote, formatRemoteWsUrl, pairRemote, parsePairingUri, RemoteConnectError, type RemoteKeypair } from "./remote-client"
 
 interface SavedCredentials {
   readonly urls: readonly string[]
@@ -62,7 +62,10 @@ async function main() {
     const uri = rest.find((a) => !a.startsWith("--"))
     if (!uri) throw new Error("Usage: bun core/test/wire/remote-cli.ts pair <comet://pair?...> [--name <name>] [--keyfile <path>]")
     const parsed = parsePairingUri(uri)
-    const urls = [parsed.host ? `ws://${parsed.host}:${parsed.port}` : undefined, parsed.ip ? `ws://${parsed.ip}:${parsed.port}` : undefined].filter(
+    const urls = [
+      parsed.host ? formatRemoteWsUrl(parsed.host, parsed.port) : undefined,
+      parsed.ip ? formatRemoteWsUrl(parsed.ip, parsed.port) : undefined,
+    ].filter(
       (u): u is string => Boolean(u),
     )
     const name = flag(rest, "--name") ?? hostname()

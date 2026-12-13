@@ -128,6 +128,7 @@ export class RemoteBridge {
   private boundPort: number | undefined
   private tailscaleStatus: TailscaleStatus = DEFAULT_TAILSCALE
   private bindError: string | undefined
+  private desiredAddresses: readonly string[] = []
   private pairing: ActivePairingWindow | undefined
   private pendingPair: ActivePendingPair | undefined
   private watchTimer: ReturnType<typeof setInterval> | undefined
@@ -220,9 +221,13 @@ export class RemoteBridge {
 
   setEnabled(enabled: boolean): DevicesState {
     if (this.stopped) return this.state()
-    this.store.setEnabled(enabled)
-    if (enabled) this.enableListeners()
-    else this.teardownListeners(REMOTE_CLOSE_REJECTED, "Remote access was turned off on this Mac.")
+    if (!enabled) {
+      this.teardownListeners(REMOTE_CLOSE_REJECTED, "Remote access was turned off on this Mac.")
+      try { this.store.setEnabled(false) } finally { this.emitState() }
+      return this.state()
+    }
+    this.store.setEnabled(true)
+    this.enableListeners()
     return this.emitState()
   }
 
@@ -264,12 +269,6 @@ export class RemoteBridge {
     if (!pending || pending.id !== id) throw new Error("That pairing request is no longer waiting.")
     const session = this.sessions.get(pending.ws)
     if (!session || session.phase !== "pending-pair") throw new Error("That device disconnected before approval.")
-    clearTimeout(pending.timer)
-    this.pendingPair = undefined
-    if (this.pairing) {
-      clearTimeout(this.pairing.timer)
-      this.pairing = undefined
-    }
     const name = customName?.trim() ? sanitizeDeviceName(customName) : pending.name
     const device = this.store.addDevice({
       name,
@@ -278,6 +277,12 @@ export class RemoteBridge {
       ...(pending.tailscaleUser ? { tailscaleUser: pending.tailscaleUser } : {}),
       now: this.now(),
     })
+    clearTimeout(pending.timer)
+    this.pendingPair = undefined
+    if (this.pairing) {
+      clearTimeout(this.pairing.timer)
+      this.pairing = undefined
+    }
     this.attachSocket(pending.ws, session, device.id, device.name)
     return this.emitState()
   }
@@ -297,21 +302,25 @@ export class RemoteBridge {
   }
 
   removeDevice(id: string): DevicesState {
-    if (!this.store.removeDevice(id)) throw new Error("Device not found.")
+    if (!this.store.find(id)) throw new Error("Device not found.")
+    this.disconnectDeviceSockets(id)
+    try { this.store.removeDevice(id) } finally { this.emitState() }
+    return this.state()
+  }
+
+  private disconnectDeviceSockets(id: string): void {
     const sockets = this.liveSockets.get(id)
-    if (sockets) {
-      this.liveSockets.delete(id)
-      for (const ws of [...sockets]) {
-        const session = this.sessions.get(ws)
-        const wasAttached = session?.phase === "attached"
-        if (session) session.phase = "closed"
-        this.sessions.delete(ws)
-        if (wasAttached) this.options.onClose(ws)
-        sendServer(ws, { type: "remote.rejected", reason: "Device access was removed on the Mac." })
-        try { ws.close(REMOTE_CLOSE_REJECTED, "Device removed") } catch {}
-      }
+    if (!sockets) return
+    this.liveSockets.delete(id)
+    for (const ws of [...sockets]) {
+      const session = this.sessions.get(ws)
+      const wasAttached = session?.phase === "attached"
+      if (session) session.phase = "closed"
+      this.sessions.delete(ws)
+      if (wasAttached) this.options.onClose(ws)
+      sendServer(ws, { type: "remote.rejected", reason: "Device access was removed on the Mac." })
+      try { ws.close(REMOTE_CLOSE_REJECTED, "Device removed") } catch {}
     }
-    return this.emitState()
   }
 
   private enableListeners(): void {
@@ -331,8 +340,9 @@ export class RemoteBridge {
           void this.refresh()
           return
         }
-        if (this.listeners.size > 0 || key === "") return
-        // If Tailscale is already marked available, retry binding in-process without spawning the CLI.
+        if (this.listeners.size > 0 && !this.hasMissingAddresses()) return
+        if (this.listeners.size === 0 && key === "") return
+        // If Tailscale is already marked available, retry binding any missing addresses in-process without spawning the CLI.
         if (this.tailscaleStatus.available && this.tailscaleStatus.ips.length > 0) {
           if (this.reconcileAddresses(this.tailscaleStatus.ips)) this.emitState()
           return
@@ -379,8 +389,13 @@ export class RemoteBridge {
     this.liveSockets.clear()
     for (const server of this.listeners.values()) server.stop(true)
     this.listeners.clear()
+    this.desiredAddresses = []
     this.boundPort = undefined
     this.bindError = undefined
+  }
+
+  private hasMissingAddresses(): boolean {
+    return this.desiredAddresses.some((addr) => !this.listeners.has(addr))
   }
 
   private async doRefresh(): Promise<void> {
@@ -395,7 +410,7 @@ export class RemoteBridge {
     const prevKey = JSON.stringify(this.tailscaleStatus)
     this.tailscaleStatus = status
     const changedListeners = this.store.enabled ? this.reconcileAddresses(status.available ? status.ips : []) : false
-    if (this.listeners.size > 0) {
+    if (this.listeners.size > 0 && !this.hasMissingAddresses()) {
       this.nextRetryAt = 0
       this.retryBackoffMs = this.watchIntervalMs
     }
@@ -404,6 +419,8 @@ export class RemoteBridge {
 
   private reconcileAddresses(desiredList: readonly string[]): boolean {
     const desired = new Set(desiredList)
+    this.desiredAddresses = [...desired]
+    const prevBindError = this.bindError
     let changed = false
     for (const [addr, server] of [...this.listeners]) {
       if (desired.has(addr)) continue
@@ -426,10 +443,12 @@ export class RemoteBridge {
         errors.push(`${addr}: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
-    if (errors.length > 0 && this.listeners.size === 0) {
-      this.bindError = `Could not listen on Tailscale address (${errors.join("; ")}).`
+    if (errors.length > 0) {
+      this.bindError = this.listeners.size === 0
+        ? `Could not listen on Tailscale address (${errors.join("; ")}).`
+        : `Could not listen on all Tailscale addresses (${errors.join("; ")}).`
     }
-    return changed
+    return changed || prevBindError !== this.bindError
   }
 
   private serveAddress(hostname: string, port: number): Server<RemoteSocketData> {
@@ -518,7 +537,7 @@ export class RemoteBridge {
       return
     }
     clearAuthTimer(session)
-    this.store.touchDevice(device.id, { now: this.now() })
+    try { this.store.touchDevice(device.id, { now: this.now() }) } catch {}
     this.attachSocket(ws, session, device.id, device.name)
     this.emitState()
     void this.enrichWhois(device.id, session.remoteAddress)
@@ -587,11 +606,13 @@ export class RemoteBridge {
   private async enrichWhois(deviceId: string, address: string): Promise<void> {
     const peer: TailscalePeer | undefined = await this.tailscale.whois(address)
     if (!peer || this.stopped || !this.store.find(deviceId)) return
-    this.store.touchDevice(deviceId, {
-      ...(peer.node ? { tailscaleNode: peer.node } : {}),
-      ...(peer.user ? { tailscaleUser: peer.user } : {}),
-      now: this.now(),
-    })
+    try {
+      this.store.touchDevice(deviceId, {
+        ...(peer.node ? { tailscaleNode: peer.node } : {}),
+        ...(peer.user ? { tailscaleUser: peer.user } : {}),
+        now: this.now(),
+      })
+    } catch {}
     this.emitState()
   }
 
@@ -637,7 +658,7 @@ export class RemoteBridge {
     set.delete(ws)
     if (set.size === 0) {
       this.liveSockets.delete(deviceId)
-      this.store.touchDevice(deviceId, { now: this.now() })
+      try { this.store.touchDevice(deviceId, { now: this.now() }) } catch {}
     }
   }
 

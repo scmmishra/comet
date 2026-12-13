@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import type { DevicesState, RemoteServerMessage, TailscaleStatus } from "@comet/protocol"
 import { createHash, randomBytes } from "node:crypto"
-import { mkdtempSync, rmSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { createConnection } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -760,4 +760,99 @@ test("tracks multi-socket connections per device, revokes all sockets, and enric
   expect(await sA.waitClose()).toBe(4003)
   expect(await sB.waitClose()).toBe(4003)
   expect(closes - closesBeforeRemove).toBe(2)
+})
+
+test("fails closed on setEnabled(false) and removeDevice when saving throws, and retries failed partial binds", async () => {
+  const lockedDir = join(tempDir, "locked-bridge")
+  mkdirSync(lockedDir)
+  const store = new DeviceStore(join(lockedDir, "devices.json"))
+  const keys = generateDeviceKeypair()
+  const dev = store.addDevice({ name: "Lock Test", publicKey: keys.publicKey, now: 1_000 })
+  store.setEnabled(true)
+
+  const bridge = new RemoteBridge({
+    store,
+    port: 0,
+    bindAddresses: ["127.0.0.1"],
+    onAuthenticated: () => {},
+    onMessage: () => {},
+    onClose: () => {},
+  })
+  bridges.push(bridge)
+  bridge.start()
+  const port = bridge.listeningPort()!
+
+  const attach = async (deviceId: string) => {
+    const client = await openWs(port)
+    const ch = await client.next()
+    if (ch.type !== "remote.challenge") throw new Error("expected challenge")
+    client.ws.send(JSON.stringify({
+      type: "remote.auth",
+      deviceId,
+      publicKey: keys.publicKey,
+      signature: signAuthChallenge(keys.privateKey, ch.serverId, ch.nonce),
+    }))
+    expect((await client.next()).type).toBe("remote.ready")
+    return client
+  }
+
+  const c1 = await attach(dev.id)
+  chmodSync(lockedDir, 0o500)
+  try {
+    // removeDevice closes the live socket first, throws on write failure, and keeps device in store for retry.
+    expect(() => bridge.removeDevice(dev.id)).toThrow()
+    expect(await c1.waitClose()).toBe(4003)
+    expect(store.find(dev.id)).toBeDefined()
+  } finally {
+    chmodSync(lockedDir, 0o700)
+  }
+  expect(bridge.removeDevice(dev.id).devices).toEqual([])
+
+  // Re-add a device, attach, lock dir, and verify setEnabled(false) tears down listeners even when saving throws.
+  const dev2 = store.addDevice({ name: "Toggle Off Test", publicKey: keys.publicKey, now: 2_000 })
+  const c2 = await attach(dev2.id)
+  expect(c2).toBeDefined()
+  chmodSync(lockedDir, 0o500)
+  try {
+    expect(() => bridge.setEnabled(false)).toThrow()
+    expect(await c2.waitClose()).toBe(4003)
+    expect(bridge.state().listening).toBe(false)
+    expect(bridge.state().devices.find((d) => d.id === dev2.id)?.connected).toBe(false)
+  } finally {
+    chmodSync(lockedDir, 0o700)
+  }
+
+  // Partial bind failure surfaces bindError even with another listener active, and watchTimer retries missing IP.
+  const conflict = Bun.serve({ hostname: "::1", port: 0, fetch: () => new Response("busy") })
+  const sharedPort = conflict.port!
+  const partialStore = new DeviceStore(join(tempDir, "partial.json"))
+  partialStore.setEnabled(true)
+  const partialBridge = new RemoteBridge({
+    store: partialStore,
+    port: sharedPort,
+    watchIntervalMs: 25,
+    tailscale: {
+      async status() { return { available: true, dnsName: "mac.tailnet.ts.net", ips: ["127.0.0.1", "::1"] } },
+      async whois() { return undefined },
+    },
+    onAuthenticated: () => {},
+    onMessage: () => {},
+    onClose: () => {},
+  })
+  bridges.push(partialBridge)
+  partialBridge.start()
+  try {
+    await partialBridge.refresh()
+    expect(partialBridge.state().listening).toBe(true)
+    expect(partialBridge.state().addresses).toEqual(["127.0.0.1"])
+    expect(partialBridge.state().error).toContain("Could not listen on all Tailscale addresses")
+
+    conflict.stop(true)
+    const retryDeadline = Date.now() + 2_000
+    while (partialBridge.state().addresses.length < 2 && Date.now() < retryDeadline) await Bun.sleep(15)
+    expect(partialBridge.state().addresses).toEqual(["127.0.0.1", "::1"])
+    expect(partialBridge.state().error).toBeUndefined()
+  } finally {
+    conflict.stop(true)
+  }
 })

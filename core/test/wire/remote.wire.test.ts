@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { encodePtyInput, type ClientMessage, type CoreMessage, type DevicesState, type TabInfo, type ThreadItem } from "@comet/protocol"
 import type { ReferenceWireClient } from "./client"
 import { startWireWorld, type WireTestWorld } from "./harness"
-import { connectRemote, generateRemoteKeypair, openRawRemote, pairRemote, parsePairingUri, RemoteRejectError } from "./remote-client"
+import { connectRemote, formatRemoteWsUrl, generateRemoteKeypair, openRawRemote, pairRemote, parsePairingUri, RemoteRejectError } from "./remote-client"
 
 let world: WireTestWorld | undefined
 
@@ -384,8 +384,12 @@ describe("Phase 1 remote bridge black-box suite", () => {
     const parsed = parsePairingUri(pairing.uri)
     expect(parsed.code).toBe(pairing.code)
     expect(parsed.port).toBe(state.port)
+    expect(formatRemoteWsUrl("fd7a:115c:a1e0::1", 7420)).toBe("ws://[fd7a:115c:a1e0::1]:7420")
+    expect(formatRemoteWsUrl("[fd7a:115c:a1e0::1]", 7420)).toBe("ws://[fd7a:115c:a1e0::1]:7420")
+    expect(formatRemoteWsUrl("100.88.1.9", 7420)).toBe("ws://100.88.1.9:7420")
+    expect(formatRemoteWsUrl("mac.tailnet.ts.net", 7420)).toBe("ws://mac.tailnet.ts.net:7420")
 
-    const pairingPromise = pairRemote(`ws://${parsed.ip ?? parsed.host}:${parsed.port}`, {
+    const pairingPromise = pairRemote(formatRemoteWsUrl((parsed.ip ?? parsed.host)!, parsed.port), {
       pairingCode: parsed.code,
       name: "QR Scanned Phone",
     })

@@ -42,6 +42,11 @@ export function deriveConfirmCode(serverId: string, nonce: string, pairingCode: 
   return `${digits.slice(0, 3)} ${digits.slice(3)}`
 }
 
+export function formatRemoteWsUrl(host: string, port: number): string {
+  const formatted = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host
+  return `ws://${formatted}:${port}`
+}
+
 export function parsePairingUri(raw: string): { readonly host?: string; readonly ip?: string; readonly port: number; readonly code: string } {
   const url = new URL(raw)
   if (url.protocol !== "comet:" || url.hostname !== "pair") throw new Error("Not a Comet pairing URI.")

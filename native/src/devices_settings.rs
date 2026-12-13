@@ -150,7 +150,13 @@ fn display_address(state: &DevicesState) -> Option<String> {
         .as_deref()
         .or_else(|| state.addresses.first().map(String::as_str))
         .or_else(|| state.tailscale.ips.first().map(String::as_str))
-        .map(|host| format!("{host}:{}", state.port))
+        .map(|host| {
+            if host.contains(':') && !host.starts_with('[') {
+                format!("[{host}]:{}", state.port)
+            } else {
+                format!("{host}:{}", state.port)
+            }
+        })
 }
 
 fn pairing_section(s: &Comet, state: &DevicesState, k: &Kit) -> El {
@@ -514,7 +520,7 @@ mod tests {
         assert_eq!(display_address(&state).as_deref(), Some("100.88.1.9:7420"));
         state.addresses.clear();
         state.tailscale.ips = vec!["fd7a:115c:a1e0::1".into()];
-        assert_eq!(display_address(&state).as_deref(), Some("fd7a:115c:a1e0::1:7420"));
+        assert_eq!(display_address(&state).as_deref(), Some("[fd7a:115c:a1e0::1]:7420"));
         state.tailscale.ips.clear();
         assert_eq!(display_address(&state), None);
 
