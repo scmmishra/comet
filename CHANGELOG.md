@@ -6,6 +6,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 ### New
 
+- Settings now has a Devices page to allow your approved devices to reach Comet core over Tailscale, with timed QR/confirmation-code pairing, immediate device removal, optional plugged-in awake mode, and per-terminal stream subscriptions.
 - Comet's core now runs as its own long-lived process over a private local socket. Quitting the app leaves running turns going, and reopening picks them up.
 - The titlebar shows the core's status, active turns and connected clients, with actions to stop or start it, and `comet core` manages the core and its launchd service from the terminal.
 - Dropping the connection or restarting the core keeps the app usable, preserves drafts, and catches up on in-flight turns and terminal output when it reconnects.

@@ -210,6 +210,10 @@ impl Comet {
         self.resync_folder_picker();
         self.sync_panel();
         self.sync_start();
+        self.settings.devices.state = None;
+        if self.workspace.settings_page.as_deref() == Some("devices") {
+            self.tell(ClientMessage::DevicesGet);
+        }
         self.tell(ClientMessage::AgentsGet);
     }
 
@@ -584,6 +588,7 @@ impl Comet {
             CoreMessage::Skills { skills, problem } => self.take_skills(skills, problem),
             CoreMessage::McpServers { servers, problem } => self.take_mcp_servers(servers, problem, tx),
             CoreMessage::McpServerSaved { error } => self.mcp_saved(error),
+            CoreMessage::DevicesState { state } => self.take_devices_state(state),
             CoreMessage::Other => changed = false,
         }
         (changed, result)

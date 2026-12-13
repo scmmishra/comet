@@ -982,6 +982,73 @@ pub struct BackgroundTask {
     pub started_at: f64,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct QrMatrix {
+    pub size: usize,
+    pub modules: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovedDevice {
+    pub id: String,
+    pub name: String,
+    pub tailscale_node: Option<String>,
+    pub tailscale_user: Option<String>,
+    pub added_at: f64,
+    pub last_seen_at: Option<f64>,
+    pub connected: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingPairRequest {
+    pub id: String,
+    pub name: String,
+    pub confirm_code: String,
+    pub tailscale_node: Option<String>,
+    pub tailscale_user: Option<String>,
+    pub remote_address: String,
+    pub expires_at: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingWindow {
+    pub code: String,
+    pub uri: String,
+    pub qr: QrMatrix,
+    pub expires_at: f64,
+    pub pending: Option<PendingPairRequest>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TailscaleStatus {
+    pub available: bool,
+    pub dns_name: Option<String>,
+    #[serde(default)]
+    pub ips: Vec<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DevicesState {
+    pub enabled: bool,
+    pub stay_awake_plugged_in: bool,
+    pub listening: bool,
+    pub port: u16,
+    #[serde(default)]
+    pub addresses: Vec<String>,
+    pub tailscale: TailscaleStatus,
+    #[serde(default)]
+    pub devices: Vec<ApprovedDevice>,
+    pub pairing: Option<PairingWindow>,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type")]
 pub enum CoreMessage {
@@ -1241,6 +1308,8 @@ pub enum CoreMessage {
     McpServers { servers: Vec<McpServerListing>, problem: Option<String> },
     #[serde(rename = "mcp.server.saved")]
     McpServerSaved { error: Option<String> },
+    #[serde(rename = "devices.state")]
+    DevicesState { state: DevicesState },
     #[serde(other)]
     Other,
 }
@@ -1602,6 +1671,28 @@ pub enum ClientMessage {
     #[allow(dead_code)]
     #[serde(rename = "widths.save")]
     WidthsSave { widths: PaneWidths },
+    #[serde(rename = "devices.get")]
+    DevicesGet,
+    #[serde(rename = "devices.toggle")]
+    DevicesToggle { enabled: bool },
+    #[serde(rename = "devices.awake", rename_all = "camelCase")]
+    DevicesAwake { stay_awake_plugged_in: bool },
+    #[serde(rename = "devices.pair.start")]
+    DevicesPairStart,
+    #[serde(rename = "devices.pair.cancel")]
+    DevicesPairCancel,
+    #[serde(rename = "devices.pair.approve")]
+    DevicesPairApprove {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    #[serde(rename = "devices.pair.decline")]
+    DevicesPairDecline { id: String },
+    #[serde(rename = "devices.rename")]
+    DevicesRename { id: String, name: String },
+    #[serde(rename = "devices.remove")]
+    DevicesRemove { id: String },
 }
 
 /// Accepts a `welcome` only if the core agreed and picked a protocol inside `client_min..=client_max`.
@@ -1843,6 +1934,15 @@ mod tests {
             ClientMessage::Cancel { req_id: "req-1".into() },
             ClientMessage::ReviewGet { tab_id: "tab-1".into(), scope: "git".into(), rev: Some("a:b".into()), req_id: Some("req-4".into()) },
             ClientMessage::Hello { protocol: 1, min_protocol: 1, app_version: "0.7.1".into(), features: vec!["binary-pty".into()] },
+            ClientMessage::DevicesGet,
+            ClientMessage::DevicesToggle { enabled: true },
+            ClientMessage::DevicesAwake { stay_awake_plugged_in: true },
+            ClientMessage::DevicesPairStart,
+            ClientMessage::DevicesPairCancel,
+            ClientMessage::DevicesPairApprove { id: "pair-1".into(), name: Some("iPad".into()) },
+            ClientMessage::DevicesPairDecline { id: "pair-1".into() },
+            ClientMessage::DevicesRename { id: "dev-1".into(), name: "Work iPhone".into() },
+            ClientMessage::DevicesRemove { id: "dev-1".into() },
         ];
         let encoded: Vec<Value> = ours.iter().map(|m| serde_json::to_value(m).unwrap()).collect();
         assert_eq!(encoded, fixtures("CLIENT_MESSAGES"));

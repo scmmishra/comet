@@ -106,7 +106,10 @@ export interface WireTestWorld {
   stop(): Promise<void>
 }
 
-export async function startWireWorld(initialFiles: Record<string, string> = { "README.md": "# Comet\n" }): Promise<WireTestWorld> {
+export async function startWireWorld(
+  initialFiles: Record<string, string> = { "README.md": "# Comet\n" },
+  options: { readonly extraEnv?: Record<string, string> } = {},
+): Promise<WireTestWorld> {
   const root = mkdtempSync(join(tmpdir(), "comet-wire-"))
   const home = join(root, "home")
   const cometHome = join(root, "comet")
@@ -151,6 +154,7 @@ export async function startWireWorld(initialFiles: Record<string, string> = { "R
     COMET_CLAUDE: join(binDir, "missing-claude"),
     COMET_SOCKET: socketPath,
     SHELL: "/bin/sh",
+    ...options.extraEnv,
   }
 
   let core = await spawnCore(env)

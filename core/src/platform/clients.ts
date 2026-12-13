@@ -28,16 +28,22 @@ export class Clients {
   }
   get size(): number { return this.sockets.size }
 
-  readonly broadcast: Send = (message) => {
-    let shared: string | undefined
-    for (const socket of [...this.sockets]) {
-      const prepared = this.hooks.prepare?.(socket, message) ?? message
-      this.deliver(socket, prepared, prepared === message ? (shared ??= wireJson(message)) : wireJson(prepared))
+  readonly broadcast: Send = (message) => this.sendTo(this.sockets, message)
+  readonly broadcastBinary = (data: Uint8Array) => this.sendBinaryTo(this.sockets, data)
+
+  sendBinaryTo(targets: Iterable<Socket>, data: Uint8Array) {
+    for (const socket of [...targets]) {
+      if (this.sockets.has(socket)) this.sendOrDrop(socket, data)
     }
   }
 
-  readonly broadcastBinary = (data: Uint8Array) => {
-    for (const socket of [...this.sockets]) this.sendOrDrop(socket, data)
+  sendTo(targets: Iterable<Socket>, message: CoreMessage) {
+    let shared: string | undefined
+    for (const socket of [...targets]) {
+      if (!this.sockets.has(socket)) continue
+      const prepared = this.hooks.prepare?.(socket, message) ?? message
+      this.deliver(socket, prepared, prepared === message ? (shared ??= wireJson(message)) : wireJson(prepared))
+    }
   }
 
   replyBinaryTo(socket: Socket): (data: Uint8Array) => void {

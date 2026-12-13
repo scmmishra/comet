@@ -386,6 +386,25 @@ export const CORE_MESSAGES = [
   { type: "welcome", ok: true, protocol: 1, minProtocol: 1, maxProtocol: 2, coreVersion: "0.0.1", features: ["binary-pty"], home: "/Users/me", hostname: "studio.local", uid: 501, instance: "main" },
   { type: "welcome", ok: true, protocol: 1, minProtocol: 1, maxProtocol: 1, coreVersion: "0.0.1", features: [], home: "/home/me", hostname: "box", instance: "native" },
   { type: "welcome", ok: false, protocol: 1, minProtocol: 1, maxProtocol: 1, coreVersion: "0.0.1", reason: "Comet app (requires protocol v2+) is newer than the running core (supports up to v1). Restart or update the core." },
+  {
+    type: "devices.state",
+    state: {
+      enabled: true,
+      stayAwakePluggedIn: false,
+      listening: true,
+      port: 7420,
+      addresses: ["100.88.1.9"],
+      tailscale: { available: true, dnsName: "mac.tailnet.ts.net", ips: ["100.88.1.9"] },
+      devices: [{ id: "dev-1", name: "iPhone", tailscaleNode: "iphone.tailnet.ts.net", tailscaleUser: "me@example.com", addedAt: 1_700_000_000_000, lastSeenAt: 1_700_000_010_000, connected: true }],
+      pairing: {
+        code: "AB23-CD45",
+        uri: "comet://pair?host=mac.tailnet.ts.net&port=7420&code=AB23-CD45",
+        qr: { size: 2, modules: "1001" },
+        expiresAt: 1_700_000_120_000,
+        pending: { id: "pair-1", name: "iPad", confirmCode: "123 456", tailscaleNode: "ipad.tailnet.ts.net", remoteAddress: "100.88.1.14", expiresAt: 1_700_000_060_000 },
+      },
+    },
+  },
 ] satisfies CoreMessage[]
 
 export const CLIENT_MESSAGES = [
@@ -502,4 +521,13 @@ export const CLIENT_MESSAGES = [
   { type: "cancel", reqId: "req-1" },
   { type: "review.get", tabId: "tab-1", scope: "git", rev: "a:b", reqId: "req-4" },
   { type: "hello", protocol: 1, minProtocol: 1, appVersion: "0.7.1", features: ["binary-pty"] },
+  { type: "devices.get" },
+  { type: "devices.toggle", enabled: true },
+  { type: "devices.awake", stayAwakePluggedIn: true },
+  { type: "devices.pair.start" },
+  { type: "devices.pair.cancel" },
+  { type: "devices.pair.approve", id: "pair-1", name: "iPad" },
+  { type: "devices.pair.decline", id: "pair-1" },
+  { type: "devices.rename", id: "dev-1", name: "Work iPhone" },
+  { type: "devices.remove", id: "dev-1" },
 ] satisfies ClientMessage[]

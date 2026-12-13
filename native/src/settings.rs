@@ -9,10 +9,11 @@ use rune_kit::{Badge, BadgeVariant, ButtonVariant, IconButton, IconButtonVariant
 use rune_theme_opencode::icons as ic;
 use serde_json::json;
 
-pub const PAGES: [(&str, &str, &rune::Icon); 6] = [
+pub const PAGES: [(&str, &str, &rune::Icon); 7] = [
     ("providers", "Providers", &ic::PROVIDERS),
     ("appearance", "Appearance", &ic::APPEARANCE),
     ("projects", "Projects", &ic::FOLDER),
+    ("devices", "Devices", &ic::MONITOR),
     ("skills", "Skills", &ic::GRADUATION_CAP),
     ("mcp", "MCP servers", &ic::MCP),
     ("plugins", "Plugins", &ic::EXTENSIONS),
@@ -46,6 +47,7 @@ pub struct SettingsUi {
     skill_problem: Option<String>,
     skill_job: Option<ClientMessage>,
     skill_confirm: Option<String>,
+    pub(crate) devices: crate::devices_settings::DevicesPage,
     pub(crate) mcp: crate::mcp_settings::McpPage,
 }
 
@@ -67,6 +69,9 @@ impl Comet {
         }
         if page == "mcp" {
             self.tell(ClientMessage::McpServersGet);
+        }
+        if page == "devices" {
+            self.tell(ClientMessage::DevicesGet);
         }
     }
 
@@ -204,6 +209,7 @@ pub fn screen(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
         "appearance" => appearance(s, k, layer),
         "projects" => projects(s, k, layer),
         "plugins" => plugins(s, k, layer),
+        "devices" => crate::devices_settings::page(s, k),
         "skills" => skills(s, k),
         "mcp" => crate::mcp_settings::page(s, k),
         _ => providers(s, k, layer),
@@ -243,7 +249,7 @@ pub(crate) fn body(children: Vec<El>) -> El {
     col().w_full().gap(32.0).px(40.0).pt(24.0).pb(80.0).children(children)
 }
 
-fn section(k: &Kit, title: String, child: El) -> El {
+pub(crate) fn section(k: &Kit, title: String, child: El) -> El {
     section_with(text(title).font(crate::theme::medium(13.0)).color(k.c.text_base), child)
 }
 
