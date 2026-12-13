@@ -1,4 +1,4 @@
-use crate::protocol::{ClientMessage, CoreInfo, CoreMessage, PROTOCOL_FEATURES, check_welcome};
+use crate::protocol::{ClientMessage, CoreInfo, CoreMessage, check_welcome, hello_features};
 use std::io::{ErrorKind, Read, Write};
 #[cfg(test)]
 use std::net::TcpStream;
@@ -123,7 +123,7 @@ pub fn handshake<S: SocketStream>(socket: &mut WebSocket<S>, app_version: &str, 
         protocol: client_max,
         min_protocol: client_min,
         app_version: app_version.to_owned(),
-        features: PROTOCOL_FEATURES.iter().map(|&f| f.to_owned()).collect(),
+        features: hello_features(),
     };
     let hello = serde_json::to_string(&hello).map_err(|e| HandshakeError::Transport(e.to_string()))?;
     socket.send(Message::text(hello)).map_err(|e| HandshakeError::Transport(e.to_string()))?;
@@ -483,7 +483,7 @@ mod tests {
             socket.get_ref().set_read_timeout(Some(LATE)).unwrap();
             let Message::Text(hello) = socket.read().unwrap() else { panic!("hello first") };
             let hello: Value = serde_json::from_str(&hello).unwrap();
-            assert_eq!(hello, serde_json::json!({ "type": "hello", "protocol": 1, "minProtocol": 1, "appVersion": "9.9.9", "features": crate::protocol::PROTOCOL_FEATURES }));
+            assert_eq!(hello, serde_json::json!({ "type": "hello", "protocol": 1, "minProtocol": 1, "appVersion": "9.9.9", "features": crate::protocol::hello_features() }));
             core(&mut socket);
             socket
         });

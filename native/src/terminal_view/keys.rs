@@ -1,6 +1,5 @@
 use crate::shell::Comet;
-use crate::terminal::{Screen, key_bytes};
-use alacritty_terminal::term::TermMode;
+use crate::terminal::Screen;
 use rune::{Ime, Key, KeyEvent, Mods, Tx};
 
 const ALL: i32 = i32::MAX / 2;
@@ -58,8 +57,7 @@ impl Comet {
             self.scroll_terminal(id, lines);
             return true;
         }
-        let mode = self.terminals.screens.get(id).map_or(TermMode::empty(), Screen::mode);
-        match key_bytes(&event.key, mods, mode) {
+        match self.terminals.screens.get(id).and_then(|screen| screen.key_bytes(&event.key, mods)) {
             Some(bytes) => {
                 self.type_into(id, bytes);
                 true
@@ -71,7 +69,7 @@ impl Comet {
 
 fn history_key(key: &Key, mods: Mods, screen: &Screen) -> Option<i32> {
     let Mods { shift, cmd, ctrl, alt, .. } = mods;
-    if ctrl || alt || shift == cmd || screen.mode().contains(TermMode::ALT_SCREEN) {
+    if ctrl || alt || shift == cmd || screen.mode().alt_screen {
         return None;
     }
     let page = screen.size.rows as i32;

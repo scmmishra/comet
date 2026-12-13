@@ -4,51 +4,77 @@ import { loginShell } from "../../platform/shell"
 import { type Exit, spawnPty } from "./pty"
 import { shellTty, TerminalFlow } from "./terminal-flow"
 import { TerminalOutput } from "./terminal-output"
+import { type Host, Vt } from "./vt"
 
 const START_SIZE = { cols: 120, rows: 30 }
-const KEPT_BYTES = 1024 * 1024
-const SHELL_KEPT_BYTES = 256 * 1024
 const RESET = "\x1bc"
+// Leaves the alternate screen, the mouse modes, the colours and the title a program set. Ghostty restores the saved
+// cursor on leaving even outside the alternate screen, so the cursor is saved where it is first.
+const LEFT_ON = "\x1b7\x1b[?1049l\x1b[?1000;1002;1003l\x1b[0m\x1b]2;\x07"
 const encoder = new TextEncoder()
 
 export interface Ended extends Exit { readonly stopped?: boolean }
 export interface TerminalEvents { output(id: string, data: Uint8Array): void; exit(id: string, ended: Ended): void }
 export interface Run { readonly command: string[]; readonly cwd: string; readonly env?: Record<string, string>; ended(ended: Ended): void }
+// A client that answers its terminals' questions itself, as an app from before the core answered them does, would
+// answer a second time. The core stays silent on a terminal while such a client has it open.
+export interface TerminalOptions { readonly answering?: (id: string) => boolean }
 
+// `screen` takes in the output the views take in, so it answers what the program asks as their screens would, and a
+// view that opens later starts from it.
 interface Session {
-  readonly keeps: boolean; readonly output: TerminalOutput
+  readonly id: string; readonly keeps: boolean; readonly output: TerminalOutput; readonly screen: Vt
   size: { cols: number; rows: number }; watched: boolean
-  process?: Subprocess; stopping: boolean; flow?: TerminalFlow
-  kept: Uint8Array[]; bytes: number; ended?: Ended
+  process?: Subprocess; stopping: boolean; flow?: TerminalFlow; ended?: Ended
 }
 
-type Replay = (data: Uint8Array) => void
+// A view that reads this core's snapshots gets one. Any other gets the bytes that draw the screen.
+export interface Replay { readonly snapshots: boolean; send(data: Uint8Array): void }
 
-// A shell lives only while a tab lists it. A run keeps its output and goes on with no view, and a view attaches to it.
-// Both keep their recent output, so a client that connects later sees what the terminal printed.
+// A shell lives only while a tab lists it. A run keeps its screen and goes on with no view, and a view attaches to it.
+// A view that opens either one gets a snapshot of its screen, so a client that connects later sees what it printed.
 export class Terminals {
   private readonly sessions = new Map<string, Session>()
-  constructor(private readonly events: TerminalEvents) {}
+  private host: Host | undefined
+  constructor(private readonly events: TerminalEvents, private readonly options: TerminalOptions = {}) {}
 
   open(id: string, dir: string, cols: number, rows: number, replay?: Replay) {
     const running = this.sessions.get(id)
     if (running) return this.watch(id, running, cols, rows, replay)
-    let session!: Session
-    const shell = spawnPty(loginShell(), {
-      cwd: dir, cols, rows,
-      data: (bytes) => this.receive(session, shell, bytes),
-      exit: (exit) => { if (this.sessions.get(id) === session) { this.sessions.delete(id); session.output.end() } this.events.exit(id, exit) },
-    })
-    session = this.session(id, false, { cols, rows })
+    // The session comes first, so a shell never runs without one that can stop it.
+    const session = this.session(id, false, { cols, rows })
     session.watched = true
+    let shell: Subprocess
+    try {
+      shell = spawnPty(loginShell(), {
+        cwd: dir, cols, rows,
+        data: (bytes) => this.receive(session, shell, bytes),
+        exit: (exit) => {
+        if (this.sessions.get(id) === session) {
+          this.write(session, ended(exit, "\r\nPress Return to start a new shell."))
+          this.sessions.delete(id); session.output.flush(); session.screen.dispose()
+        }
+        this.events.exit(id, exit)
+      },
+      })
+    } catch (error) {
+      this.sessions.delete(id); session.screen.dispose()
+      throw error
+    }
     session.process = shell
     session.flow = flowOf(shell)
   }
 
   start(id: string, run: Run): boolean {
-    const session = this.sessions.get(id) ?? this.session(id, true, START_SIZE)
-    session.kept = []; session.bytes = 0; session.ended = undefined; session.stopping = false
-    if (session.watched) session.output.push(encoder.encode(RESET))
+    let session: Session
+    try {
+      session = this.sessions.get(id) ?? this.session(id, true, START_SIZE)
+    } catch {
+      return false
+    }
+    session.ended = undefined; session.stopping = false
+    session.screen.write(encoder.encode(RESET))
+    this.send(session, encoder.encode(RESET))
     let child: Subprocess
     try {
       child = spawnPty(run.command, {
@@ -91,7 +117,7 @@ export class Terminals {
     if (session.ended) this.events.exit(id, session.ended)
   }
 
-  // Only the view that opens gets the replay. Other views already drew those bytes.
+  // Only the view that opens gets the snapshot. Other views already drew what it shows.
   private watch(id: string, session: Session, cols: number, rows: number, replay?: Replay) {
     this.resize(id, cols, rows)
     session.watched = true
@@ -100,25 +126,20 @@ export class Terminals {
       release(session)
       session.flow = flowOf(session.process)
     }
-    if (replay) {
-      // The gathered tail still goes to every view, and write() already counted it, so the replay stops before it.
-      const data = Buffer.concat(session.kept).subarray(0, Math.max(0, session.bytes - session.output.pendingBytes()))
-      if (!data.byteLength) return
-      session.flow?.came(data)
-      return replay(data)
-    }
-    // The gathered output is already among the kept bytes, so it must not reach the views twice.
-    session.output.drop()
-    if (!session.bytes) return
-    const data = Buffer.concat(session.kept)
-    session.flow?.came(data)
-    this.events.output(id, data)
+    // The screen has taken the gathered output too. It goes out first, so the snapshot comes after it everywhere.
+    session.output.flush()
+    if (!replay) return
+    if (replay.snapshots) return replay.send(session.screen.snapshot())
+    // A client that cannot read the snapshot draws these as output, and counts them as taken.
+    const escapes = session.screen.escapes()
+    session.flow?.came(escapes)
+    replay.send(escapes)
   }
 
   forget(id: string) {
     const session = this.sessions.get(id)
     if (!session) return
-    this.sessions.delete(id); session.output.drop(); release(session)
+    this.sessions.delete(id); session.output.drop(); release(session); session.screen.dispose()
     if (session.process) end(session.process)
     session.process = undefined
   }
@@ -129,14 +150,27 @@ export class Terminals {
     const session = this.sessions.get(id)
     if (!session || cols <= 0 || rows <= 0) return
     session.size = { cols, rows }
+    session.screen.resize(session.size)
     this.pty(id)?.resize(cols, rows)
+  }
+
+  // What the client's terminals draw with, for the questions only the drawing can answer.
+  setHost(host: Host) {
+    this.host = host
+    for (const session of this.sessions.values()) session.screen.setHost(host)
+  }
+
+  // Every view takes the clear's bytes in their place in the output, so each clears the same lines.
+  clear(id: string) {
+    const session = this.sessions.get(id)
+    if (session) this.send(session, session.screen.clear())
   }
 
   retain(ids: ReadonlySet<string>) {
     for (const [id, session] of [...this.sessions]) {
       if (ids.has(id)) continue
       if (!session.keeps) {
-        this.sessions.delete(id); session.output.drop()
+        this.sessions.delete(id); session.output.drop(); session.screen.dispose()
         const shell = session.process
         session.process = undefined
         shell?.terminal?.close(); shell?.kill()
@@ -153,7 +187,9 @@ export class Terminals {
   }
 
   private session(id: string, keeps: boolean, size: { cols: number; rows: number }): Session {
-    const session: Session = { keeps, output: new TerminalOutput((data) => this.events.output(id, data)), size, watched: false, stopping: false, kept: [], bytes: 0 }
+    const screen = new Vt(size)
+    if (this.host) screen.setHost(this.host)
+    const session: Session = { id, keeps, output: new TerminalOutput((data) => this.events.output(id, data)), screen, size, watched: false, stopping: false }
     this.sessions.set(id, session)
     return session
   }
@@ -163,19 +199,29 @@ export class Terminals {
   }
 
   private write(session: Session, bytes: Uint8Array) {
-    const limit = session.keeps ? KEPT_BYTES : SHELL_KEPT_BYTES
-    session.kept.push(bytes); session.bytes += bytes.byteLength
-    while (session.bytes > limit && session.kept.length > 1) session.bytes -= session.kept.shift()!.byteLength
+    const answers = session.screen.write(bytes)
+    if (answers.byteLength && (this.options.answering?.(session.id) ?? true)) this.pty(session.id)?.write(answers)
+    this.send(session, bytes)
+  }
+
+  // The views count every byte they take, so the flow counts every byte they get.
+  private send(session: Session, bytes: Uint8Array) {
     if (session.watched) { session.flow?.came(bytes); session.output.push(bytes) }
   }
 
-  private finish(id: string, session: Session, ended: Ended) {
-    session.ended = ended; session.stopping = false
-    if (session.watched) { session.output.end(); this.events.exit(id, ended) }
+  private finish(id: string, session: Session, end: Ended) {
+    session.ended = end; session.stopping = false
+    this.write(session, ended(end, ""))
+    if (session.watched) { session.output.flush(); this.events.exit(id, end) }
   }
 
   private pty(id: string) { const pty = this.sessions.get(id)?.process?.terminal; return pty?.closed ? undefined : pty }
 }
+
+// How the program ended, in the screen itself, so every view and every later snapshot shows the same lines. A program
+// that ended inside a synchronized update leaves no hold behind.
+const ended = (end: Ended, next: string) =>
+  encoder.encode(`\x1b[?2026l${LEFT_ON}\r\n\x1b[2m${end.stopped ? "[Stopped]" : `[Process exited with code ${end.code}]`}\x1b[0m${next}\x1b[?25l`)
 
 const release = (session: Session) => { session.flow?.release(); session.flow = undefined }
 const unwatch = (session: Session) => { session.watched = false; session.output.drop(); release(session) }

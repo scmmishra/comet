@@ -449,7 +449,7 @@ fn command(setup: &Setup, home_override: Option<&Path>, socket: &Path) -> Comman
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::protocol::{ClientMessage, CoreMessage};
     use std::sync::mpsc;
@@ -570,11 +570,16 @@ mod tests {
         socket
     }
 
-    fn test_core(test: &str, home: &Path) -> Core {
+    pub(crate) fn test_core(test: &str, home: &Path) -> Core {
         Core { home: Some(home.to_owned()), socket: Some(short_socket(test)), ..Core::default() }
     }
 
-    fn seeded_home(test: &str) -> PathBuf {
+    // Another window on the core `core` runs, which it never starts or stops.
+    pub(crate) fn another_window(core: &Core) -> Core {
+        Core { home: core.home.clone(), socket: core.socket.clone(), external: true, ..Core::default() }
+    }
+
+    pub(crate) fn seeded_home(test: &str) -> PathBuf {
         let home = std::env::temp_dir().join(format!("comet-native-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let project = home.join("project");

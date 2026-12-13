@@ -3,8 +3,13 @@ import { existsSync, mkdirSync, realpathSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Exit, locale } from "./pty"
-import { type Ended, Terminals } from "./terminals"
+import { type Ended, type Replay, Terminals } from "./terminals"
+import { readHost } from "./vt"
 import { tempFolder, until } from "../../test-support"
+import { snapshotText } from "../../../test/wire/screen"
+
+// A view that reads snapshots, as the app does, and hands on the text each one holds.
+const reading = (cols: number, rows: number, take: (text: string) => void): Replay => ({ snapshots: true, send: (data) => take(snapshotText(data, { cols, rows })!) })
 
 const first = realpathSync(tempFolder("first"))
 const second = realpathSync(tempFolder("second"))
@@ -121,13 +126,14 @@ test("a run keeps what it printed for a view that opens later, takes keys, and t
   const dec = new TextDecoder()
   const terminals = new Terminals({ output: (_, data) => seen.push(dec.decode(data)), exit: (_, ended) => exits.push(ended) })
   const run = { command: ["/bin/sh", "-c", `[ -t 0 ] && echo on-a-tty; read line; echo "got $line"; exit 4`], cwd: tmpdir(), ended: (e: Ended) => endings.push(e) }
+  let shown = ""
+  const replay = reading(90, 20, (text) => (shown = text))
   terminals.start("r1", run)
   await Bun.sleep(300)
   expect(seen).toEqual([])
   await until(() => {
-    seen.length = 0
-    terminals.attach("r1", 90, 20)
-    return seen.join("").includes("on-a-tty")
+    terminals.attach("r1", 90, 20, replay)
+    return shown.includes("on-a-tty")
   })
   terminals.input("r1", "hello\r")
   await until(() => endings.length === 1)
@@ -146,9 +152,9 @@ test("a run keeps what it printed for a view that opens later, takes keys, and t
   await until(() => endings.length === 2)
   expect(seen).toEqual([])
   expect(endings[1]).toMatchObject({ stopped: true })
-  terminals.attach("r1", 90, 20)
-  expect(seen.join("")).toContain("again")
-  expect(seen.join("")).not.toContain("got hello")
+  terminals.attach("r1", 90, 20, replay)
+  expect(shown).toContain("again")
+  expect(shown).not.toContain("got hello")
   expect(exits.at(-1)).toMatchObject({ stopped: true })
   terminals.closeAll()
 })
@@ -157,9 +163,10 @@ test("a run that cannot start says why in its terminal", () => {
   const seen: string[] = []
   const exits: Ended[] = []
   const terminals = new Terminals({ output: (_, data) => seen.push(new TextDecoder().decode(data)), exit: (_, ended) => exits.push(ended) })
+  let shown = ""
   expect(terminals.start("r1", { command: [join(tmpdir(), "no-such-program")], cwd: tmpdir(), ended: () => {} })).toBe(false)
-  terminals.attach("r1", 80, 24)
-  expect(seen.join("")).toContain("Comet could not start the command")
+  terminals.attach("r1", 80, 24, reading(80, 24, (text) => (shown = text)))
+  expect(shown).toContain("Comet could not start the command")
   expect(exits).toEqual([{ code: 127, killed: false }])
 })
 
@@ -192,59 +199,134 @@ test("a shell keeps printing with no client, and opening it again replays only t
   await until(() => existsSync(done))
   await Bun.sleep(100)
   let replayed = ""
-  terminals.open("t1", second, 80, 24, (data) => (replayed += dec.decode(data)))
+  terminals.open("t1", second, 80, 24, reading(80, 24, (text) => (replayed = text)))
+  expect(replayed).toContain("before-42")
   expect(replayed).toContain("after-43")
-  terminals.taken("t1", new TextEncoder().encode(replayed).byteLength)
   expect(broadcast).not.toContain("after-43")
-  expect(replayed).not.toContain("before-42")
-  expect(new TextEncoder().encode(replayed).byteLength).toBeLessThanOrEqual(256 * 1024 + 64 * 1024)
-  expect(replayed.length).toBeGreaterThan(128 * 1024)
   terminals.input("t1", 'echo "<$(pwd -P)>"\r')
   await until(() => broadcast.includes(`<${first}>`))
   terminals.closeAll()
 })
 
-test("opening a shell again with no replay sends its kept output to every view", async () => {
-  const dec = new TextDecoder()
-  let output = ""
-  const terminals = new Terminals({ output: (_, data) => (output += dec.decode(data, { stream: true })), exit: () => {} })
-  terminals.open("t1", first, 80, 24)
-  terminals.input("t1", "echo kept-$((40+2))\r")
-  await until(() => output.includes("kept-42"))
-  output = ""
-  terminals.open("t1", first, 80, 24)
-  expect(output).toContain("kept-42")
-  terminals.closeAll()
-})
-
-test("a run that a view attaches to with a replay sends what it kept only to that view", async () => {
+test("a run that a view attaches to sends a snapshot of its screen only to that view", async () => {
   const seen: string[] = [], replayed: string[] = []
   const terminals = new Terminals({ output: (_, data) => seen.push(new TextDecoder().decode(data)), exit: () => {} })
   let ended = false
   terminals.start("r1", { command: ["/bin/sh", "-c", "echo ran-$((40+2))"], cwd: tmpdir(), ended: () => (ended = true) })
   await until(() => ended)
-  terminals.attach("r1", 80, 24, (data) => replayed.push(new TextDecoder().decode(data)))
+  terminals.attach("r1", 80, 24, reading(80, 24, (text) => replayed.push(text)))
   expect(replayed.join("")).toContain("ran-42")
   expect(seen).toEqual([])
   terminals.closeAll()
 })
 
-test("a view that opens while output gathers gets the earlier bytes as replay, and every view gets the gathered tail once", async () => {
-  const dec = new TextDecoder(), enc = new TextEncoder()
-  let broadcast = "", replayed = ""
-  const terminals = new Terminals({ output: (_, data) => (broadcast += dec.decode(data)), exit: () => {} })
+test("views that open mid-stream each start from a snapshot that holds every line the views got, and the stream goes on from there", async () => {
+  const dec = new TextDecoder()
+  const views: { snapshot: string; after: string }[] = []
+  let opened = 0, ended = false
+  const terminals = new Terminals({
+    output: (_, data) => {
+      const text = dec.decode(data)
+      for (const view of views) view.after += text
+      // Output that comes in while the last send waits is gathered, so a view that opens now finds some.
+      if (opened++ < 12) setTimeout(() => terminals.attach("r1", 80, 24, reading(80, 24, (snapshot) => views.push({ snapshot, after: "" }))), 0)
+    },
+    exit: () => {},
+  })
   terminals.attach("r1", 80, 24)
-  const inner = terminals as unknown as { sessions: Map<string, unknown>; write(session: unknown, bytes: Uint8Array): void }
-  const session = inner.sessions.get("r1")
-  inner.write(session, enc.encode("one|"))
-  inner.write(session, enc.encode("two|"))
-  inner.write(session, enc.encode("three|"))
-  expect(broadcast).toBe("one|")
-  terminals.attach("r1", 80, 24, (data) => (replayed += dec.decode(data)))
-  expect(replayed).toBe("one|")
-  await until(() => broadcast === "one|two|three|")
-  expect(broadcast).toBe("one|two|three|")
-  expect(replayed + broadcast.slice("one|".length)).toBe("one|two|three|")
+  const print = "i=0; while [ $i -lt 6000 ]; do i=$((i+1)); echo line-$i; done"
+  terminals.start("r1", { command: ["/bin/sh", "-c", print], cwd: tmpdir(), ended: () => (ended = true) })
+  await until(() => ended)
+  expect(views.length).toBeGreaterThan(3)
+  for (const view of views) {
+    // The snapshot may end inside a line, which the stream then finishes.
+    const lines = [...(view.snapshot + view.after).matchAll(/line-\d+/g)].map((match) => match[0])
+    expect(lines).toEqual(Array.from({ length: 6000 }, (_, i) => `line-${i + 1}`))
+  }
+  terminals.closeAll()
+})
+
+test("every view takes a Clear in its place in the output, and a later view starts from the cleared screen", async () => {
+  const dec = new TextDecoder()
+  let output = "", ended = false, shown = ""
+  const terminals = new Terminals({ output: (_, data) => (output += dec.decode(data)), exit: () => {} })
+  terminals.attach("r1", 40, 5)
+  terminals.start("r1", { command: ["/bin/sh", "-c", "printf 'old\\n$ \\033]0;'; sleep 0.5; printf 'named\\007new'"], cwd: tmpdir(), ended: () => (ended = true) })
+  await until(() => output.includes("$ \x1b]0;"))
+  terminals.clear("r1")
+  await until(() => ended)
+  expect(output).toContain("old\r\n$ \x1b]0;\x18\x1b[1S\x1b[1A\x1b[3J\x1b]0;named\x07new")
+  terminals.attach("r1", 40, 5, reading(40, 5, (text) => (shown = text)))
+  expect(shown).toBe("$ new\n[Process exited with code 0]")
+  terminals.closeAll()
+})
+
+test("every view and every later snapshot shows how a run ended once, and a Clear after it keeps that line", async () => {
+  const dec = new TextDecoder()
+  let output = "", ended = false, shown = ""
+  const terminals = new Terminals({ output: (_, data) => (output += dec.decode(data)), exit: () => {} })
+  terminals.attach("r1", 40, 6)
+  terminals.start("r1", { command: ["/bin/sh", "-c", "printf 'out-1\\nout-2\\n'; exit 3"], cwd: tmpdir(), ended: () => (ended = true) })
+  await until(() => ended && output.includes("[Process exited with code 3]"))
+  terminals.attach("r1", 40, 6, reading(40, 6, (text) => (shown = text)))
+  expect(shown.match(/\[Process exited with code 3\]/g)).toHaveLength(1)
+  expect(shown).toContain("out-2")
+  terminals.clear("r1")
+  terminals.attach("r1", 40, 6, reading(40, 6, (text) => (shown = text)))
+  expect(shown).toBe("[Process exited with code 3]")
+  let drawn = ""
+  terminals.attach("r1", 40, 6, { snapshots: false, send: (data) => (drawn = dec.decode(data)) })
+  expect(drawn.startsWith("\x1b[?1049l\x1b[H\x1b[2J\x1b[3J")).toBe(true)
+  expect(drawn).toContain("[Process exited with code 3]")
+  terminals.closeAll()
+})
+
+test("a shell that ends says how, and how to start another", async () => {
+  let output = ""
+  const exits: Exit[] = []
+  const terminals = new Terminals({ output: (_, data) => (output += new TextDecoder().decode(data)), exit: (_, exit) => exits.push(exit) })
+  terminals.open("t1", tmpdir(), 80, 24)
+  terminals.input("t1", "exit 4\r")
+  await until(() => exits.length === 1)
+  expect(output).toContain("[Process exited with code 4]\x1b[0m\r\nPress Return to start a new shell.")
+  expect(terminals.running("t1")).toBe(false)
+})
+
+test("the core answers a run that asks where its cursor is while no view watches it, unless a client answers itself", async () => {
+  const ask = `stty raw -echo; printf 'x\\r\\nab\\033[6n'; IFS= read -r -d R -t 2 reply; stty sane; [ "$reply" = "$(printf '\\033[2;3')" ] && exit 0; exit 3`
+  for (const [answering, code] of [[true, 0], [false, 3]] as const) {
+    const ended: Ended[] = []
+    const terminals = new Terminals({ output: () => {}, exit: () => {} }, { answering: () => answering })
+    terminals.start("r1", { command: ["/bin/bash", "-c", ask], cwd: tmpdir(), ended: (e) => ended.push(e) })
+    await until(() => ended.length === 1, 5000)
+    expect(ended[0]!.code).toBe(code)
+    terminals.closeAll()
+  }
+})
+
+test("a run hears the colours of the client's terminals, and its cursor where a Clear left it", async () => {
+  const ask = `printf '1\\r\\n2\\r\\n$ '; sleep 1; stty raw -echo; printf '\\033]11;?\\007\\033[6n'; IFS= read -r -d R -t 2 reply; stty sane; printf '\\n[%s]' "$reply" | tr -d '\\033\\007'`
+  let output = ""
+  const terminals = new Terminals({ output: (_, data) => (output += new TextDecoder().decode(data)), exit: () => {} })
+  terminals.setHost(readHost({ colors: { foreground: "#eeeeee", background: "#102030", palette: Array(16).fill("#000000") }, cell: { width: 14, height: 30 }, dark: true }))
+  let ended = false
+  terminals.start("r1", { command: ["/bin/bash", "-c", ask], cwd: tmpdir(), ended: () => (ended = true) })
+  terminals.attach("r1", 20, 5)
+  await until(() => output.includes("$ "))
+  terminals.clear("r1")
+  await until(() => ended, 5000)
+  expect(output).toContain("[]11;rgb:1010/2020/3030[1;3]")
+  terminals.closeAll()
+})
+
+test("a shell with no screen to answer from never starts, and the terminal opens later", async () => {
+  let output = ""
+  const terminals = new Terminals({ output: (_, data) => (output += new TextDecoder().decode(data)), exit: () => {} })
+  expect(() => terminals.open("t1", tmpdir(), 0, 0)).toThrow("terminal screen")
+  expect(terminals.running("t1")).toBe(false)
+  terminals.open("t1", tmpdir(), 80, 24)
+  terminals.input("t1", "echo comet-$((40+2))\r")
+  await until(() => output.includes("comet-42"))
   terminals.closeAll()
 })
 

@@ -123,6 +123,8 @@ const REQUIRED_CLIENT_TYPES: Record<ClientMessage["type"], true> = {
   "tasks.stop": true,
   "terminal.open": true,
   "terminal.resize": true,
+  "terminal.host": true,
+  "terminal.clear": true,
   "thread.clear": true,
   "thread.delete": true,
   "thread.fork": true,

@@ -1,6 +1,5 @@
 use crate::shell::Comet;
 use crate::terminal::{Paste, Screen, paste, paste_bytes, path_words, shown_lines};
-use alacritty_terminal::term::TermMode;
 use rune::{El, ScrollSpec, Tx, col, row, text};
 use rune_kit::{ButtonVariant, Dialog, Kit};
 use std::path::PathBuf;
@@ -34,7 +33,7 @@ impl Comet {
     }
 
     fn brackets_pastes(&self, id: &str) -> bool {
-        self.terminals.screens.get(id).is_some_and(|screen: &Screen| screen.mode().contains(TermMode::BRACKETED_PASTE))
+        self.terminals.screens.get(id).is_some_and(|screen: &Screen| screen.mode().bracketed_paste)
     }
 
     fn answer_paste(&mut self, send: bool) {

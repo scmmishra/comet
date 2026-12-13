@@ -1,4 +1,3 @@
-mod colors;
 mod find;
 mod keys;
 mod links;
@@ -6,33 +5,23 @@ mod mouse;
 mod paste;
 mod rows;
 mod selection;
-mod sync;
+mod vt;
 
-use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
-use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Point, Side};
-use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{Config, Term, TermMode, viewport_to_point};
-use alacritty_terminal::vte::ansi::{ClearMode, CursorShape, CursorStyle, Handler, NamedColor, Processor, Rgb};
 use crate::theme::TerminalColors;
 use std::cell::{Cell, Ref, RefCell};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use vt::Vt;
 
-pub use colors::Paint;
 pub use find::Found;
-pub use keys::key_bytes;
 pub use links::{Cells, Link, Target};
 pub use mouse::{Button, Mouse, mouse_bytes};
 pub use paste::{Paste, paste, paste_bytes, path_words, shown_lines};
-pub use rows::{Pin, Row, RowCell, Run, Style, Underline};
+pub use rows::{Paint, Pin, Rgb, Row, RowCell, Run, Style, Underline};
+pub use vt::snapshot_format;
 
 const TITLE_LENGTH: usize = 40;
-
-const SCROLLBACK: usize = 10_000;
-
-const CURSOR: CursorStyle = CursorStyle { shape: CursorShape::Beam, blinking: false };
+// How long a program may hold its output back for one frame, with synchronized output, before Comet draws anyway.
+const HOLD: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Size {
@@ -40,64 +29,43 @@ pub struct Size {
     pub rows: usize,
 }
 
-impl Dimensions for Size {
-    fn total_lines(&self) -> usize {
-        self.rows
-    }
-    fn screen_lines(&self) -> usize {
-        self.rows
-    }
-    fn columns(&self) -> usize {
-        self.cols
-    }
-}
-
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Host {
     pub colors: TerminalColors,
     pub cell: (u16, u16),
+    pub dark: bool,
 }
 
-#[derive(Clone, Default)]
-struct Asked {
-    has_events: Arc<AtomicBool>,
-    events: Arc<Mutex<Vec<TermEvent>>>,
-}
-
-impl Asked {
-    fn has_any(&self) -> bool {
-        self.has_events.load(Ordering::Acquire)
-    }
-
-    fn drain(&self) -> Vec<TermEvent> {
-        if !self.has_any() {
-            return Vec::new();
-        }
-        let mut guard = self.events.lock().unwrap();
-        self.has_events.store(false, Ordering::Release);
-        std::mem::take(&mut *guard)
+impl Host {
+    // The foreground, the background and the 16 named colours, as a program that asks hears them.
+    pub fn rgb(&self) -> [u8; 54] {
+        rows::host_rgb(&self.colors)
     }
 }
 
-impl EventListener for Asked {
-    fn send_event(&self, event: TermEvent) {
-        if let TermEvent::PtyWrite(_) | TermEvent::ColorRequest(..) | TermEvent::TextAreaSizeRequest(_) | TermEvent::Title(_) | TermEvent::ResetTitle = event {
-            self.events.lock().unwrap().push(event);
-            self.has_events.store(true, Ordering::Release);
-        }
-    }
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Mode {
+    pub app_cursor: bool,
+    pub focus: bool,
+    pub mouse: bool,
+    pub mouse_drag: bool,
+    pub mouse_motion: bool,
+    pub sgr_mouse: bool,
+    pub utf8_mouse: bool,
+    pub alt_screen: bool,
+    pub alt_scroll: bool,
+    pub bracketed_paste: bool,
+    pub kitty: u8,
 }
 
 pub struct Screen {
-    term: Term<Asked>,
-    parser: Processor<sync::Sync>,
-    asked: Asked,
-    host: Host,
+    vt: Vt,
+    host: Option<Host>,
     shown: RefCell<Shown>,
     stale: Cell<bool>,
-    find: RefCell<Option<find::Find>>,
+    find: Option<find::Find>,
+    selecting: Option<selection::Selecting>,
     pub changes: u64,
-    clicked: Option<selection::Clicked>,
     pub title: Option<String>,
     pub size: Size,
 }
@@ -111,6 +79,13 @@ pub struct Shown {
     pub selection: Vec<(usize, usize, usize)>,
     pub matches: Vec<Cells>,
     pub background: Option<Rgb>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CursorShape {
+    Bar,
+    Block,
+    Underline,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -138,162 +113,145 @@ pub struct Spot {
 
 impl Screen {
     pub fn new(size: Size) -> Screen {
-        let asked = Asked::default();
-        let config = Config { scrolling_history: SCROLLBACK, default_cursor_style: CURSOR, ..Config::default() };
-        Screen { term: Term::new(config, &size, asked.clone()), parser: Processor::new(), asked, host: Host { colors: crate::theme::terminal_colors(true), cell: (0, 0) }, shown: RefCell::default(), stale: Cell::new(true), find: RefCell::default(), changes: 0, clicked: None, title: None, size }
+        Screen { vt: Vt::new(size.cols as u16, size.rows as u16), host: None, shown: RefCell::default(), stale: Cell::new(true), find: None, selecting: None, changes: 0, title: None, size }
     }
 
     pub fn shown(&self) -> Ref<'_, Shown> {
         if self.stale.replace(false) {
             let mut shown = self.shown.borrow_mut();
-            shown.read(&self.term, self.size);
-            shown.matches = self.find.borrow_mut().as_mut().map(|find| find.on_screen(&self.term, self.size)).unwrap_or_default();
+            shown.read(&self.vt, self.size);
+            shown.matches = self.find.as_ref().map(|find| find.on_screen(self)).unwrap_or_default();
+            shown.selection = self.selection_rows();
         }
         self.shown.borrow()
     }
 
     /// The cursor alone. The blink asks for it between frames, which must not read the rows.
     pub fn cursor(&self) -> Option<Cursor> {
-        cursor(&self.term, self.size).0
+        self.vt.cursor(self.stale.get())
     }
 
     pub fn set_host(&mut self, host: Host) {
-        self.host = host;
+        if self.host == Some(host) {
+            return;
+        }
+        self.host = Some(host);
+        self.vt.set_host(&host.rgb(), (host.cell.0.into(), host.cell.1.into()), host.dark);
+        self.stale.set(true);
     }
 
     pub fn feed(&mut self, bytes: &[u8]) -> String {
-        let mut replies = String::new();
         self.changes += 1;
-        self.clicked = None;
-        // A program may ask for a colour and then set it at once. Each OSC/DCS query ends in BEL (\x07)
-        // or ST (\x1b\\), so split only on BEL or ST (never on plain backslashes in JSON/paths/logs).
-        let mut start = 0;
-        for (i, &byte) in bytes.iter().enumerate() {
-            let is_st = byte == b'\\' && (i == 0 || bytes[i - 1] == b'\x1b');
-            if byte == b'\x07' || is_st {
-                self.parser.advance(&mut self.term, &bytes[start..=i]);
-                if self.asked.has_any() {
-                    replies += &self.replies();
-                }
-                start = i + 1;
-            }
-        }
-        if start < bytes.len() {
-            self.parser.advance(&mut self.term, &bytes[start..]);
-            if self.asked.has_any() {
-                replies += &self.replies();
-            }
+        let answers = self.vt.write(bytes);
+        if let Some(title) = self.vt.take_title() {
+            self.title = one_line(&title);
         }
         self.stale.set(true);
-        replies
+        String::from_utf8_lossy(&answers).into_owned()
     }
 
-    pub fn open_update(&self) -> Option<(u64, Duration)> {
-        let sync = self.parser.sync_timeout();
-        sync.allowed.map(|allowed| (sync.opened, allowed))
-    }
-
-    pub fn end_update(&mut self) -> String {
+    // Takes the core's snapshot of the terminal in place of what this screen shows, and says whether it decoded.
+    pub fn restore(&mut self, snapshot: &[u8]) -> bool {
         self.changes += 1;
-        self.parser.stop_sync(&mut self.term);
-        self.stale.set(true);
-        self.replies()
-    }
-
-    fn replies(&mut self) -> String {
-        let asked = self.asked.drain();
-        asked.into_iter().filter_map(|event| self.reply(event)).collect()
-    }
-
-    fn reply(&mut self, event: TermEvent) -> Option<String> {
-        match event {
-            TermEvent::PtyWrite(text) => Some(text),
-            TermEvent::ColorRequest(index, format) => Some(format(self.term.colors()[index].unwrap_or_else(|| colors::of_theme(&self.host.colors, index)))),
-            TermEvent::TextAreaSizeRequest(format) => {
-                let (cell_width, cell_height) = self.host.cell;
-                Some(format(WindowSize { num_lines: self.size.rows as u16, num_cols: self.size.cols as u16, cell_width, cell_height }))
-            }
-            TermEvent::Title(title) => {
+        self.selecting = None;
+        let restored = self.vt.restore(snapshot);
+        if restored {
+            if let Some(title) = self.vt.take_title() {
                 self.title = one_line(&title);
-                None
             }
-            TermEvent::ResetTitle => {
-                self.title = None;
-                None
+            // The snapshot has the colours the core had, and the screen draws with its own.
+            if let Some(host) = self.host.take() {
+                self.set_host(host);
             }
-            _ => None,
         }
+        self.find_anew();
+        self.stale.set(true);
+        restored
+    }
+
+    #[cfg(test)]
+    pub fn snapshot(&mut self) -> Vec<u8> {
+        self.vt.snapshot()
+    }
+
+    // While the program holds its output back, which hold it is and how long it may last.
+    pub fn open_update(&self) -> Option<(u64, Duration)> {
+        Some(self.vt.hold()).filter(|&hold| hold > 0).map(|hold| (hold, HOLD))
+    }
+
+    pub fn end_update(&mut self) {
+        self.changes += 1;
+        self.vt.release();
+        self.stale.set(true);
     }
 
     pub fn resize(&mut self, size: Size) {
         if size != self.size {
             self.size = size;
             self.changes += 1;
-            self.term.resize(size);
+            self.vt.resize(size.cols as u16, size.rows as u16);
             self.stale.set(true);
         }
     }
 
     pub fn scroll(&mut self, lines: i32) {
-        self.term.scroll_display(Scroll::Delta(lines));
+        self.vt.scroll(-lines as isize);
         self.stale.set(true);
     }
 
     pub fn history(&self) -> History {
-        let grid = self.term.grid();
-        History { lines: grid.history_size(), offset: grid.display_offset() }
+        let [total, offset, len] = self.vt.scrollbar();
+        let lines = total.saturating_sub(len) as usize;
+        History { lines, offset: lines.saturating_sub(offset as usize) }
     }
 
     pub fn clear(&mut self) {
         self.changes += 1;
-        let cursor = self.term.grid().cursor.point;
-        let above = self.term.line_search_left(cursor).line.0.max(0) as usize;
-        if above > 0 {
-            self.term.scroll_up(above);
-            self.term.move_up(above);
-        }
-        self.term.clear_screen(ClearMode::Saved);
-        self.term.selection = None;
-        self.clicked = None;
+        self.vt.clear();
+        self.end_selecting();
         self.stale.set(true);
     }
 
-    pub fn mode(&self) -> TermMode {
-        *self.term.mode()
+    pub fn mode(&self) -> Mode {
+        self.vt.mode()
     }
 
-    fn point(&self, spot: Spot) -> (Point, Side) {
-        let at = Point::new(spot.row.min(self.size.rows - 1), Column(spot.col.min(self.size.cols - 1)));
-        (viewport_to_point(self.term.grid().display_offset(), at), if spot.right { Side::Right } else { Side::Left })
+    fn at(&self, spot: Spot) -> vt::At {
+        let (row, col) = (spot.row.min(self.size.rows - 1), spot.col.min(self.size.cols - 1));
+        self.vt.screen_at(row, col).unwrap_or_default()
     }
-}
 
-fn cursor(term: &Term<Asked>, size: Size) -> (Option<Cursor>, (usize, usize)) {
-    let content = term.renderable_content();
-    let (point, shape, color) = (content.cursor.point, content.cursor.shape, content.colors[NamedColor::Cursor]);
-    let y = point.line.0 + content.display_offset as i32;
-    let on_screen = y >= 0 && (y as usize) < size.rows;
-    let (col, row) = (point.column.0, y.clamp(0, size.rows as i32 - 1) as usize);
-    let cols = if term.grid()[point].flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
-    let blinks = term.cursor_style().blinking;
-    let cursor = (shape != CursorShape::Hidden && on_screen).then_some(Cursor { col, row, cols, shape, blinks, color });
-    (cursor, (col, row))
+    fn shown_row(&self, row: usize) -> Option<usize> {
+        let top = self.vt.scrollbar()[1] as usize;
+        row.checked_sub(top).filter(|&row| row < self.size.rows)
+    }
+
+    fn range_rows(&self, range: vt::Range) -> impl Iterator<Item = (usize, usize, usize)> + '_ {
+        let (top, last) = (self.vt.scrollbar()[1] as usize, self.size.cols - 1);
+        (range.start.row..=range.end.row).filter_map(move |row| {
+            let shown = row.checked_sub(top).filter(|&r| r < self.size.rows)?;
+            let (from, to) = if range.block {
+                (range.start.col, range.end.col)
+            } else {
+                (if row == range.start.row { range.start.col } else { 0 }, if row == range.end.row { range.end.col } else { last })
+            };
+            Some((shown, from.min(last), to.min(last)))
+        })
+    }
 }
 
 impl Shown {
-    fn read(&mut self, term: &Term<Asked>, size: Size) {
-        let rows = rows::read(term, size);
-        let content = term.renderable_content();
-        self.background = content.colors[NamedColor::Background];
-        (self.cursor, self.caret) = cursor(term, size);
-        self.versions.resize(rows.len(), 0);
-        for (y, row) in rows.iter().enumerate() {
+    fn read(&mut self, vt: &Vt, size: Size) {
+        let frame = vt.frame(size);
+        self.background = frame.background;
+        (self.cursor, self.caret) = (frame.cursor, frame.caret);
+        self.versions.resize(frame.rows.len(), 0);
+        for (y, row) in frame.rows.iter().enumerate() {
             if self.rows.get(y) != Some(row) {
                 self.versions[y] += 1;
             }
         }
-        self.rows = rows;
-        self.read_selection(term, size);
+        self.rows = frame.rows;
     }
 }
 
@@ -324,7 +282,72 @@ mod tests {
     }
 
     fn host(dark: bool) -> Host {
-        Host { colors: crate::theme::terminal_colors(dark), cell: (14, 30) }
+        Host { colors: crate::theme::terminal_colors(dark), cell: (14, 30), dark }
+    }
+
+    fn snapshot_of(size: Size, host: Host, output: &[u8]) -> Vec<u8> {
+        let mut core = Screen::new(size);
+        core.set_host(host);
+        core.feed(output);
+        core.snapshot()
+    }
+
+    #[test]
+    fn a_restored_screen_answers_the_program_with_its_own_cursor_colours_and_theme() {
+        let snapshot = snapshot_of(Size { cols: 30, rows: 4 }, host(true), b"a\r\nbc");
+        let mut screen = Screen::new(Size { cols: 30, rows: 4 });
+        screen.set_host(Host { cell: (8, 16), ..host(false) });
+        assert!(screen.restore(&snapshot));
+        assert_eq!(screen.feed(b"\x1b[6n"), "\x1b[2;3R");
+        assert_eq!(screen.feed(b"\x1b]11;?\x07"), "\x1b]11;rgb:ffff/ffff/ffff\x07", "the screen's light ground, not the core's dark one");
+        assert_eq!(screen.feed(b"\x1b[?996n"), "\x1b[?997;2n");
+        assert_eq!(screen.feed(b"\x1b[16t\x1b[18t"), "\x1b[6;16;8t\x1b[8;4;30t");
+        assert!(!screen.restore(b"not a snapshot"));
+        assert_eq!(screen.feed(b"\x1b[6n"), "\x1b[2;3R", "a snapshot that does not decode leaves the screen as it was");
+    }
+
+    #[test]
+    fn a_hold_survives_a_restore_at_the_screen_s_own_size_and_cell_and_ends_at_another() {
+        let snapshot = snapshot_of(Size { cols: 30, rows: 4 }, host(true), b"\x1b[?2026hpart");
+        let mut same = Screen::new(Size { cols: 30, rows: 4 });
+        same.set_host(host(true));
+        assert!(same.restore(&snapshot));
+        assert!(same.open_update().is_some());
+        let mut taller = Screen::new(Size { cols: 30, rows: 5 });
+        taller.set_host(host(true));
+        assert!(taller.restore(&snapshot));
+        assert!(taller.open_update().is_none(), "a resize ends a hold");
+        assert_eq!(taller.feed(b"\x1b[18t"), "\x1b[8;5;30t", "the screen keeps its own size");
+    }
+
+    #[test]
+    fn a_restore_drops_the_selection_and_starts_a_find_again_over_what_it_brings() {
+        let snapshot = snapshot_of(Size { cols: 30, rows: 4 }, host(true), b"needle one\r\nneedle two\r\nhay");
+        let mut screen = Screen::new(Size { cols: 30, rows: 4 });
+        screen.feed(b"no match here");
+        screen.select_all();
+        screen.find("needle");
+        while !screen.find_is_done() {
+            screen.find_more();
+        }
+        assert_eq!(screen.found().map(|found| found.total), Some(0));
+        assert!(screen.restore(&snapshot));
+        assert!(!screen.has_selection());
+        while !screen.find_is_done() {
+            screen.find_more();
+        }
+        assert_eq!(screen.found().map(|found| found.total), Some(2));
+    }
+
+    #[test]
+    fn new_colours_keep_a_program_s_hold_and_a_new_cell_size_ends_it() {
+        let mut screen = Screen::new(Size { cols: 20, rows: 3 });
+        screen.set_host(host(false));
+        screen.feed(b"\x1b[?2026hheld");
+        screen.set_host(host(true));
+        assert!(screen.open_update().is_some());
+        screen.set_host(Host { cell: (9, 18), ..host(true) });
+        assert!(screen.open_update().is_none());
     }
 
     #[test]
@@ -356,12 +379,12 @@ mod tests {
             screen.feed(bytes.as_bytes());
             screen.shown().cursor.map(|c| (c.shape, c.blinks))
         };
-        assert_eq!(after("x"), Some((CursorShape::Beam, false)));
+        assert_eq!(after("x"), Some((CursorShape::Bar, false)));
         assert_eq!(after("\x1b[1 q"), Some((CursorShape::Block, true)));
         assert_eq!(after("\x1b[4 q"), Some((CursorShape::Underline, false)));
         assert_eq!(after("\x1b[?12h"), Some((CursorShape::Underline, true)));
         assert_eq!(after("\x1b[?25l"), None);
-        assert_eq!(after("\x1b[?25h\x1b[0 q"), Some((CursorShape::Beam, false)));
+        assert_eq!(after("\x1b[?25h\x1b[0 q"), Some((CursorShape::Bar, false)));
         screen.feed("\x1b]12;#ff0000\x07\r\u{65e5}\x1b[2D".as_bytes());
         let cursor = screen.shown().cursor.unwrap();
         assert_eq!((cursor.cols, cursor.color), (2, Some(Rgb { r: 255, g: 0, b: 0 })));
@@ -421,5 +444,15 @@ mod tests {
         screen.feed(&b"\x1b[<1u".repeat(5000));
         screen.feed(b"still here");
         assert_eq!(screen.shown().rows[0].text.trim_end(), "still here");
+    }
+
+    #[test]
+    fn terminal_modes_reflect_every_mode_bit_from_the_shim() {
+        let mut screen = Screen::new(Size { cols: 20, rows: 3 });
+        screen.feed(b"\x1b[?1h\x1b[?1004h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?1005h\x1b[?1007h\x1b[?2004h\x1b[?1049h\x1b[>3u");
+        assert_eq!(screen.mode(), Mode {
+            app_cursor: true, focus: true, mouse: true, mouse_drag: true, mouse_motion: true,
+            sgr_mouse: true, utf8_mouse: true, alt_scroll: true, bracketed_paste: true, alt_screen: true, kitty: 3,
+        });
     }
 }

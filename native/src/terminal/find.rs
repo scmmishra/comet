@@ -1,21 +1,13 @@
-
-use super::{Asked, Cells, Screen, Size};
-use alacritty_terminal::Term;
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point, Side};
-use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::search::{Match, RegexIter, RegexSearch};
-
-const SLICE: i32 = 1000;
-const AROUND: i32 = 3;
-
-const PATTERN_MARKS: &str = "\\.+*?()|[]{}^$";
+use super::vt::{At, Range, Vt};
+use super::{Cells, Screen};
 
 pub struct Find {
-    regex: RegexSearch,
-    matches: Vec<Match>,
-    next: Option<Line>,
-    total: Option<usize>,
+    words: String,
+    // Ghostty matches ASCII letters in any case. Words with a capital match only as written, so Comet checks each.
+    exact: bool,
+    done: bool,
+    // Every match, oldest first, as the last whole search found them.
+    found: Option<Vec<Range>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -25,139 +17,103 @@ pub struct Found {
 }
 
 impl Find {
-    fn new(words: &str, top: Line) -> Option<Find> {
-        let regex = RegexSearch::new(&escaped(words)).ok()?;
-        Some(Find { regex, matches: Vec::new(), next: Some(top), total: None })
+    fn keeps(&self, vt: &Vt, range: &Range) -> bool {
+        !self.exact || vt.text(*range, false).as_deref() == Some(self.words.as_str())
     }
 
-    pub fn on_screen(&mut self, term: &Term<Asked>, size: Size) -> Vec<Cells> {
-        let offset = term.grid().display_offset() as i32;
-        let line = |line: i32| Line(line.clamp(term.topmost_line().0, term.bottommost_line().0));
-        let start = Point::new(line(-offset - AROUND), Column(0));
-        let end = Point::new(line(size.rows as i32 - 1 - offset + AROUND), term.last_column());
-        let mut cells = Vec::new();
-        for found in RegexIter::new(start, end, Direction::Right, term, &mut self.regex) {
-            for line in found.start().line.0..=found.end().line.0 {
-                let row = line + offset;
-                if (0..size.rows as i32).contains(&row) {
-                    let from = if line == found.start().line.0 { found.start().column.0 } else { 0 };
-                    let to = if line == found.end().line.0 { found.end().column.0 } else { term.last_column().0 };
-                    cells.push(Cells { row: row as usize, from, to });
-                }
-            }
-        }
-        cells
+    fn matches(&self, vt: &Vt, near: bool) -> Vec<Range> {
+        vt.matches(near).into_iter().filter(|range| self.keeps(vt, range)).collect()
     }
 
-    fn search_slice(&mut self, term: &Term<Asked>) -> bool {
-        let Some(top) = self.next else { return false };
-        let (last, longest) = (term.bottommost_line(), Line(top.0 + 2 * SLICE));
-        let mut end = Line((top.0 + SLICE - 1).min(last.0));
-        while end < last && end < longest && term.grid()[end][term.last_column()].flags.contains(Flags::WRAPLINE) {
-            end.0 += 1;
-        }
-        let (from, to) = (Point::new(top, Column(0)), Point::new(end, term.last_column()));
-        self.matches.extend(RegexIter::new(from, to, Direction::Right, term, &mut self.regex));
-        self.next = (end < last).then(|| Line(end.0 + 1));
-        if self.next.is_none() {
-            self.total = Some(self.matches.len());
-        }
-        self.next.is_none()
-    }
-
-    fn done(&self) -> bool {
-        self.next.is_none()
-    }
-
-    fn nearest(&self, from: Point, forward: bool, here: bool) -> Option<&Match> {
-        if forward {
-            let at = self.matches.partition_point(|m| *m.start() < from || (!here && *m.start() == from));
-            self.matches.get(at).or(self.matches.first())
-        } else {
-            let at = self.matches.partition_point(|m| *m.start() < from || (here && *m.start() == from));
-            at.checked_sub(1).and_then(|at| self.matches.get(at)).or(self.matches.last())
-        }
+    pub fn on_screen(&self, screen: &Screen) -> Vec<Cells> {
+        self.matches(&screen.vt, true).into_iter().flat_map(|found| screen.range_rows(found).map(|(row, from, to)| Cells { row, from, to })).collect()
     }
 }
 
 impl Screen {
+    // The first slice runs at once, so the matches near the end of the output are there to step to.
     pub fn find(&mut self, words: &str) {
-        let top = self.term.grid().topmost_line();
-        *self.find.get_mut() = if words.is_empty() { None } else { Find::new(words, top) };
+        self.vt.search(words);
+        let exact = words.chars().any(|c| c.is_ascii_uppercase());
+        self.find = (!words.is_empty()).then(|| Find { words: words.to_owned(), exact, done: false, found: None });
+        self.find_more();
         self.stale.set(true);
     }
 
+    // Output came, so the search goes on over it. The count stays until it is done.
     pub fn find_again(&mut self) {
-        let top = self.term.grid().topmost_line();
-        if let Some(find) = self.find.get_mut() {
-            find.matches.clear();
-            find.next = Some(top);
+        if let Some(find) = &mut self.find {
+            find.done = false;
         }
     }
 
     pub fn find_more(&mut self) -> bool {
-        self.find.get_mut().as_mut().is_some_and(|find| find.search_slice(&self.term))
+        if self.find.is_none() || !self.vt.search_more() {
+            return false;
+        }
+        let found = self.find.as_ref().map(|find| find.matches(&self.vt, false));
+        if let Some(find) = &mut self.find {
+            (find.done, find.found) = (true, found);
+        }
+        self.stale.set(true);
+        true
+    }
+
+    // A search runs over one terminal, so a screen that takes another starts it again.
+    pub(super) fn find_anew(&mut self) {
+        if let Some(words) = self.find.take().map(|find| find.words) {
+            self.find(&words);
+        }
     }
 
     pub fn find_is_done(&self) -> bool {
-        self.find.borrow().as_ref().is_none_or(Find::done)
+        self.find.as_ref().is_none_or(|find| find.done)
     }
 
     pub fn found(&self) -> Option<Found> {
-        let find = self.find.borrow();
-        let find = find.as_ref()?;
-        let selected = self.selected_range().filter(|_| find.done());
-        let current = selected.and_then(|(start, end)| {
-            let at = find.matches.binary_search_by(|m| m.start().cmp(&start)).ok()?;
-            (*find.matches[at].end() == end).then_some(at + 1)
-        });
-        Some(Found { total: find.total?, current })
+        let find = self.find.as_ref()?;
+        let found = find.found.as_ref()?;
+        let selected = self.vt.selection().filter(|_| find.done);
+        let current = selected.and_then(|selected| found.binary_search_by_key(&selected.start, |m| m.start).ok().filter(|&at| found[at] == selected)).map(|at| at + 1);
+        Some(Found { total: found.len(), current })
     }
 
+    // Selects the match after the selection, or after the edge of the view without one, and shows it. Says whether
+    // it knows the answer, which it may not until the search is done.
     pub fn find_next(&mut self, forward: bool, here: bool) -> bool {
-        let top = -(self.history().offset as i32);
-        let edge = if forward { Point::new(Line(top), Column(0)) } else { Point::new(Line(top + self.size.rows as i32 - 1), self.term.last_column()) };
-        let selected = self.selected_range().map(|(start, _)| start);
+        let Some(find) = &self.find else { return true };
+        let top = self.vt.scrollbar()[1] as usize;
+        let edge = if forward { At { row: top, col: 0 } } else { At { row: top + self.size.rows - 1, col: self.size.cols - 1 } };
+        let selected = self.vt.selection().map(|range| range.start);
         let (from, here) = (selected.unwrap_or(edge), here || selected.is_none());
-        let Some(find) = self.find.get_mut() else { return true };
-        let found = if find.done() {
-            find.nearest(from, forward, here).cloned()
-        } else {
-            let at = if here { from } else if forward { step(&self.term, from, 1) } else { step(&self.term, from, -1) };
-            let direction = if forward { Direction::Right } else { Direction::Left };
-            self.term.search_next(&mut find.regex, at, direction, Side::Left, Some(SLICE as usize))
+        let matches = match &find.found {
+            Some(found) if find.done => found.clone(),
+            _ => find.matches(&self.vt, false),
         };
-        let known = find.done() || found.is_some();
-        if let Some(found) = found {
-            self.select_between((*found.start(), Side::Left), (*found.end(), Side::Right));
-            let before = self.history().offset;
-            self.term.scroll_to_point(*found.start());
-            if self.history().offset > before {
-                self.scroll(self.size.rows as i32 / 2);
+        let found = if forward {
+            let at = matches.partition_point(|m| m.start < from || (!here && m.start == from));
+            matches.get(at).or(matches.first().filter(|_| find.done))
+        } else {
+            let at = matches.partition_point(|m| m.start < from || (here && m.start == from));
+            at.checked_sub(1).and_then(|at| matches.get(at)).or(matches.last().filter(|_| find.done))
+        };
+        let known = find.done || found.is_some();
+        if let Some(&found) = found {
+            self.selecting = None;
+            self.vt.select(Some(found));
+            if self.shown_row(found.start.row).is_none() {
+                self.vt.scroll_to(found.start.row.saturating_sub(self.size.rows / 2));
             }
+            self.stale.set(true);
         }
         known
     }
 }
 
-fn step(term: &Term<Asked>, from: Point, by: i32) -> Point {
-    if by > 0 { from.add(term, Boundary::None, 1) } else { from.sub(term, Boundary::None, 1) }
-}
-
-fn escaped(words: &str) -> String {
-    let mut pattern = String::new();
-    for c in words.chars() {
-        if PATTERN_MARKS.contains(c) {
-            pattern.push('\\');
-        }
-        pattern.push(c);
-    }
-    pattern
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::Size;
 
     fn searched(output: &str, words: &str) -> Screen {
         let mut screen = Screen::new(Size { cols: 20, rows: 4 });
@@ -196,6 +152,7 @@ mod tests {
             ("caf\u{e9} \u{65e5}\u{672c}", "\u{e9} \u{65e5}\u{672c}", 1),
             ("none", "zzz", 0),
             ("a <b>", "<b>", 1),
+            ("Error code", "Error ", 1),
         ] {
             assert_eq!(found(&searched(output, words)).0, total, "{words}");
         }
@@ -204,13 +161,13 @@ mod tests {
 
     #[test]
     fn a_long_history_is_searched_in_slices_and_near_matches_come_at_once() {
-        let mut screen = Screen::new(Size { cols: 20, rows: 4 });
-        screen.feed(("needle\r\n".to_owned() + &"line\r\n".repeat(2500) + "needle\r\n").as_bytes());
+        let mut screen = Screen::new(Size { cols: 120, rows: 4 });
+        screen.feed(("needle\r\n".to_owned() + &"line\r\n".repeat(3000) + "needle\r\n").as_bytes());
         screen.find("needle");
         assert!(screen.find_next(false, true), "one is near");
-        assert!(!screen.find_more() && screen.found().is_none());
-        assert!(!screen.find_more());
-        assert!(screen.find_more());
+        assert!(screen.found().is_none());
+        let slices = std::iter::repeat_with(|| screen.find_more()).take_while(|done| !done).count();
+        assert!(slices > 0);
         assert_eq!(found(&screen), (2, Some(2)));
         screen.find_again();
         assert_eq!(found(&screen), (2, None), "the count stays while it searches again");

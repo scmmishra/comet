@@ -1,6 +1,6 @@
 #!/bin/bash
 # Stages what Comet.app carries to run its core in dist/stage: the core's source, its production packages,
-# and the Bun binary that runs it. `package.sh` copies it into the bundle.
+# its terminal library and the Bun binary that runs it. `package.sh` copies it into the bundle.
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 bun="${COMET_BUN:-$(command -v bun)}"
@@ -23,3 +23,7 @@ cp package.json "$stage/core/"
 # Comet runs the Claude Code installed on the Mac, so the Agent SDK's own copy of it, about 300 MB, stays out.
 rm -rf "$stage/core/node_modules/@anthropic-ai/claude-agent-sdk-darwin-"*
 cp "$(readlink -f "$bun")" "$stage/bun"
+# At the path `core/src/engine/terminal/vt.ts` loads it from, which is vt/lib beside the packages.
+vt/build.sh core > /dev/null
+mkdir -p "$stage/core/vt/lib"
+cp vt/lib/libcomet-vt.dylib "$stage/core/vt/lib/"

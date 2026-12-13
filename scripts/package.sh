@@ -66,6 +66,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 PLIST
 plutil -lint "$app/Contents/Info.plist" > /dev/null
 
-# Signed ad hoc: Comet is built for this Mac, not distributed.
+# Signed ad hoc: Comet is built for this Mac, not distributed. The core's terminal library is code that Bun loads,
+# so it is signed on its own before the bundle seals it.
+codesign --force --sign - "$app/Contents/Resources/core/vt/lib/libcomet-vt.dylib"
 codesign --force --sign - "$app"
 echo "Built $app"

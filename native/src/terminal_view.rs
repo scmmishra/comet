@@ -11,12 +11,11 @@ mod pointer;
 mod rows;
 mod scroll_bar;
 
-use crate::protocol::{ClientMessage, TabInfo, ThemeChoice};
+use crate::protocol::{CellPixels, ClientMessage, TERMINAL_ANSWERS, TabInfo, TerminalHostColors, ThemeChoice};
 use crate::shell::Comet;
 use crate::terminal::{Button, Host, Screen, Size, Spot};
 use cell::Cell as CellSize;
 use rows::{BuiltRow, Look};
-use alacritty_terminal::term::TermMode;
 use rune::{Drag, El, KeyEvent, PointerButton, Span, Tx, el, text};
 use rune_kit::Kit;
 use std::cell::{Cell, RefCell};
@@ -25,7 +24,9 @@ use std::collections::HashMap;
 pub use paste::paste_dialog;
 
 const PAD: f32 = 12.0;
-const LEFT_ON: &str = "\x1b[?1049l\x1b[?1000;1002;1003l\x1b[0m\x1b]2;\x07";
+// A core that answers its terminals writes how a program ended into the terminal, and one from before does not. Ghostty
+// restores the saved cursor on leaving the alternate screen even outside it, so the cursor is saved where it is first.
+const LEFT_ON: &str = "\x1b7\x1b[?1049l\x1b[?1000;1002;1003l\x1b[0m\x1b]2;\x07";
 const TAKEN_STEP: usize = 32 * 1024;
 const START: Size = Size { cols: 80, rows: 24 };
 const OTHER_BUTTONS: [PointerButton; 4] = [PointerButton::Secondary, PointerButton::Middle, PointerButton::Back, PointerButton::Forward];
@@ -52,6 +53,7 @@ pub struct Terminals {
     updates: HashMap<String, (u64, f64)>,
     blink: cursor::Blink,
     drawn_dark: Cell<Option<bool>>,
+    told_host: Option<Host>,
     reported: Option<(usize, usize)>,
     pressed: Option<Button>,
     edge: Option<pointer::Edge>,
@@ -82,12 +84,19 @@ impl Terminals {
         self.screens.clear();
         self.shells.clear();
         self.taken.clear();
+        self.told_host = None;
         self.built.get_mut().clear();
         self.pointed.clear_checks();
     }
 
+    // Set on every frame, since the core answers colour questions while no terminal is drawn.
+    pub fn drawn(&self, dark: bool) {
+        self.drawn_dark.set(Some(dark));
+    }
+
     fn host(&self, dark: bool) -> Host {
-        Host { colors: crate::theme::terminal_colors(self.drawn_dark.get().unwrap_or(dark)), cell: self.cell.pixels() }
+        let dark = self.drawn_dark.get().unwrap_or(dark);
+        Host { colors: crate::theme::terminal_colors(dark), cell: self.cell.pixels(), dark }
     }
 
     fn blinking(&self) -> Option<(String, (usize, usize))> {
@@ -209,6 +218,11 @@ impl Comet {
         let host = self.terminals.host(self.account.theme() != ThemeChoice::Light);
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
         screen.set_host(host);
+        // A replay is the core's snapshot of the screen, and no output of the program, so the flow does not count it.
+        // A replay that does not decode is the output a core from before snapshots kept.
+        if replay && screen.restore(data) {
+            return;
+        }
         let reply = screen.feed(data);
         // Told here, where it is taken in, and not where it is drawn, or a hidden terminal would wait forever.
         let taken = self.terminals.taken.entry(id.to_owned()).or_default();
@@ -218,9 +232,37 @@ impl Comet {
             self.send_terminal_taken(id, bytes.min(u32::MAX as usize) as u32);
         }
         // Replayed bytes asked their questions before this app saw them, and the program heard back then.
-        if !replay {
+        // A core that answers the program itself gets no second answer from here.
+        if !replay && !self.core_answers_terminals() {
             self.reply_to_program(id, reply);
         }
+    }
+
+    fn core_answers_terminals(&self) -> bool {
+        self.core_info.as_ref().is_some_and(|info| info.features.iter().any(|f| f == TERMINAL_ANSWERS))
+    }
+
+    // The core answers what a program asks about colours and pixels from what this app draws with.
+    fn tell_host(&mut self) -> bool {
+        let host = self.terminals.host(self.account.theme() != ThemeChoice::Light);
+        if self.terminals.told_host != Some(host) && self.core_answers_terminals() {
+            self.terminals.told_host = Some(host);
+            self.tell(host_message(host));
+        }
+        false
+    }
+
+    // The core keeps a screen of its own to answer the program, so it clears that one too.
+    // A core that answers the program clears its own screen and sends every window the clear, in its place in the
+    // output, so the screens clear the same lines. The core drops the screen of a shell that ended.
+    pub fn clear_terminal(&mut self, id: &str) {
+        let by_core = self.core_answers_terminals() && self.terminals.shells.get(id) != Some(&Shell::Ended);
+        let Some(screen) = self.terminals.screens.get_mut(id) else { return };
+        if !by_core {
+            return screen.clear();
+        }
+        screen.deselect();
+        self.tell(ClientMessage::TerminalClear { id: id.to_owned() });
     }
 
     fn reply_to_program(&mut self, id: &str, data: String) {
@@ -247,8 +289,9 @@ impl Comet {
         }
         for id in &late {
             self.terminals.updates.remove(id);
-            let reply = self.terminals.screens.get_mut(id).map(Screen::end_update).unwrap_or_default();
-            self.reply_to_program(id, reply);
+            if let Some(screen) = self.terminals.screens.get_mut(id) {
+                screen.end_update();
+            }
         }
         !late.is_empty()
     }
@@ -259,11 +302,14 @@ impl Comet {
         if !command && used && !killed && let Some(tab) = self.workspace.tab_of_terminal(id).map(|t| t.id.clone()) {
             return self.edit(|w| w.close_terminal(&tab, id));
         }
+        let by_core = self.core_answers_terminals();
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
-        screen.end_update();
-        let end = if stopped { "[Stopped]".to_owned() } else { format!("[Process exited with code {code}]") };
-        let next = if command { "" } else { "\r\nPress Return to start a new shell." };
-        screen.feed(format!("{LEFT_ON}\r\n\x1b[2m{end}\x1b[0m{next}\x1b[?25l").as_bytes());
+        if !by_core {
+            screen.end_update();
+            let end = if stopped { "[Stopped]".to_owned() } else { format!("[Process exited with code {code}]") };
+            let next = if command { "" } else { "\r\nPress Return to start a new shell." };
+            screen.feed(format!("{LEFT_ON}\r\n\x1b[2m{end}\x1b[0m{next}\x1b[?25l").as_bytes());
+        }
         // A command's terminal runs the command again from its card, never a shell, so it stays open to the next run.
         if !command {
             self.terminals.shells.insert(id.to_owned(), Shell::Ended);
@@ -355,7 +401,7 @@ impl Comet {
         }
         let before = std::mem::replace(&mut self.terminals.in_use, now.clone());
         for (id, report) in [(before, "\x1b[O"), (now, "\x1b[I")] {
-            if let Some(id) = id.filter(|id| self.terminals.screens.get(id).is_some_and(|s| s.mode().contains(TermMode::FOCUS_IN_OUT))) {
+            if let Some(id) = id.filter(|id| self.terminals.screens.get(id).is_some_and(|s| s.mode().focus)) {
                 self.reply_to_program(&id, report.to_owned());
             }
         }
@@ -372,7 +418,6 @@ fn screen_view(s: &Comet, id: &str, screen: &Screen, k: &Kit, layer: &mut Vec<El
     let shown = screen.shown();
     let cell = s.terminals.cell;
     let (cw, ch) = (cell.width, cell.height);
-    s.terminals.drawn_dark.set(Some(k.dark));
     let ink = k.c.text_base;
     let look = Look { colors: crate::theme::terminal_colors(k.dark), tint: crate::theme::accent_soft(k.dark), found: k.c.warning.fg, cell };
     let rows = s.terminals.grid_rows(id, &shown, look);
@@ -394,7 +439,7 @@ fn screen_view(s: &Comet, id: &str, screen: &Screen, k: &Kit, layer: &mut Vec<El
         }
         at.fill(k.c.bg_base).child(text(preedit.clone()).font(cell.font).color(ink).spans(vec![Span::new(0, preedit.len()).underline(ink)]))
     });
-    let buttons: &[PointerButton] = if screen.mode().intersects(TermMode::MOUSE_MODE) { &OTHER_BUTTONS } else { &[] };
+    let buttons: &[PointerButton] = if screen.mode().mouse { &OTHER_BUTTONS } else { &[] };
     let menu_id = id.to_owned();
     let (resize_id, key_id, drop_id, wheel_id, drag_id, hover_id) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
     let link = links::pointed(s, id);
@@ -444,12 +489,21 @@ fn screen_view(s: &Comet, id: &str, screen: &Screen, k: &Kit, layer: &mut Vec<El
         .children(scroll_bar::scroll_bar(s, id, screen, k))
 }
 
+fn host_message(host: Host) -> ClientMessage {
+    let hex: Vec<String> = host.rgb().chunks(3).map(|c| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])).collect();
+    let colors = TerminalHostColors { foreground: hex[0].clone(), background: hex[1].clone(), palette: hex[2..].to_vec() };
+    let (width, height) = host.cell;
+    ClientMessage::TerminalHost { colors, cell: CellPixels { width, height }, dark: host.dark }
+}
+
 pub fn poll(s: &mut Comet, tx: &mut Tx) -> bool {
-    let changed = s.follow_focus(tx.focused()) | s.follow_use() | s.measure_cell(tx.scale()) | s.end_updates(tx) | s.scroll_at_edge(tx) | s.terminals.scroll_bar.poll(tx) | s.follow_link() | s.find_on(tx);
+    let changed = s.follow_focus(tx.focused()) | s.follow_use() | s.measure_cell(tx.scale()) | s.tell_host() | s.end_updates(tx) | s.scroll_at_edge(tx) | s.terminals.scroll_bar.poll(tx) | s.follow_link() | s.find_on(tx);
     let blinking = if tx.window_visible() { s.terminals.blinking() } else { None };
     s.terminals.blink.poll(blinking, tx);
     changed
 }
+
+mod live;
 
 #[cfg(test)]
 mod tests {
@@ -519,6 +573,8 @@ mod tests {
     fn a_synchronized_update_left_open_shows_what_it_held_back_and_answers() {
         let mut rt = running(b"");
         let text = |rt: &rune::Runtime<Comet>| rt.state.terminals.screens["t"].shown().rows[0].text.trim_end().to_owned();
+        // A resize ends a hold, so the terminal takes its size first.
+        rt.frame(0.0);
         rt.update(|s, _| s.terminal_output("t", "\x1b[?2026hheld\x1b[6n"));
         rt.frame(0.0);
         rt.frame(0.1);
@@ -526,9 +582,7 @@ mod tests {
         rt.update(|s, _| s.terminal_output("t", "\x1b[?2026h back"));
         rt.frame(0.0);
         rt.frame(0.1);
-        assert_eq!(text(&rt), "", "another update starts the time again");
-        rt.frame(0.1);
-        assert_eq!(text(&rt), "held back");
+        assert_eq!(text(&rt), "held back", "a second start inside an update gives it no more time");
         assert_eq!(sent(&rt.state), ["\x1b[1;5R"]);
         rt.update(|s, _| s.terminal_output("t", "\x1b[?2026h!"));
         rt.frame(0.0);
@@ -573,6 +627,106 @@ mod tests {
         assert!(sent(&s).is_empty(), "the program heard back when it first asked");
         s.terminal_output_bytes("t", b"\x1b[6n", false);
         assert_eq!(sent(&s), ["\x1b[1;3R"]);
+    }
+
+    fn answering_core() -> crate::protocol::CoreInfo {
+        crate::protocol::CoreInfo { features: vec![TERMINAL_ANSWERS.into()], ..Default::default() }
+    }
+
+    fn row(s: &Comet, y: usize) -> Option<String> {
+        s.terminals.row_text("t", y).map(|t| t.trim_end().to_owned())
+    }
+
+    #[test]
+    fn a_core_that_answers_the_program_gets_no_second_answer_from_the_app() {
+        let mut s = comet(b"");
+        s.terminal_output_bytes("t", b"\x1b[6n", false);
+        assert_eq!(sent(&s), ["\x1b[1;1R"], "a core that does not answer leaves it to the app");
+        s.core_info = Some(answering_core());
+        s.terminal_output_bytes("t", b"\x1b[6n\x1b]11;?\x07\x1b[c", false);
+        assert!(sent(&s).is_empty());
+    }
+
+    #[test]
+    fn a_core_that_answers_clears_the_terminal_for_every_window() {
+        let mut s = comet(b"");
+        s.terminal_output_bytes("t", b"old\r\nnew", false);
+        s.clear_terminal("t");
+        assert!(s.sent().is_empty(), "a core that does not answer keeps no screen to clear");
+        assert_eq!(row(&s, 0).as_deref(), Some("new"));
+
+        s.terminal_output_bytes("t", b"\r\nnext", false);
+        s.core_info = Some(answering_core());
+        s.terminals.screens.get_mut("t").unwrap().select_all();
+        s.clear_terminal("t");
+        assert_eq!(s.sent(), vec![serde_json::json!({ "type": "terminal.clear", "id": "t" })]);
+        assert!(!s.terminals.screens["t"].has_selection());
+        assert_eq!(row(&s, 0).as_deref(), Some("new"), "the screen waits for the core's clear");
+
+        s.terminals.shells.insert("t".into(), Shell::Ended);
+        s.clear_terminal("t");
+        assert!(s.sent().is_empty(), "the core holds no screen of a shell that ended");
+        assert_eq!(row(&s, 0).as_deref(), Some("next"));
+    }
+
+    #[test]
+    fn a_core_that_answers_writes_how_a_program_ended_and_the_app_adds_nothing() {
+        let mut s = comet(b"");
+        s.terminals.screens.insert("t".into(), Screen::new(Size { cols: 40, rows: 6 }));
+        s.terminal_output_bytes("t", b"out-1\r\nout-2\r\n", false);
+        s.terminal_exit("t", 3, true, false);
+        assert_eq!(row(&s, 1).as_deref(), Some("out-2"), "the line goes below the output");
+        assert_eq!(row(&s, 3).as_deref(), Some("[Process exited with code 3]"));
+        s.core_info = Some(answering_core());
+        s.terminals.screens.insert("t".into(), Screen::new(Size { cols: 40, rows: 6 }));
+        s.terminal_output_bytes("t", b"out-1", false);
+        s.terminal_exit("t", 3, true, false);
+        assert_eq!(row(&s, 1).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_replay_takes_the_place_of_the_screen_and_a_replay_from_an_older_core_draws_as_output() {
+        let mut core = Screen::new(Size { cols: 30, rows: 4 });
+        core.feed(b"\x1b]0;made\x07from the core\r\n$ ");
+        let snapshot = core.snapshot();
+        let mut s = comet(b"");
+        s.terminal_output_bytes("t", b"what the app had", false);
+        s.terminal_output_bytes("t", &snapshot, true);
+        assert_eq!(row(&s, 0).as_deref(), Some("from the core"));
+        assert_eq!(s.terminals.screens["t"].title.as_deref(), Some("made"));
+        assert_eq!(s.terminals.taken["t"], "what the app had".len(), "a snapshot is no output");
+        s.terminal_output_bytes("t", b"\x1b[2J\x1b[Hkept\x1b[6n", true);
+        assert_eq!(row(&s, 0).as_deref(), Some("kept"));
+        assert!(sent(&s).is_empty());
+    }
+
+    #[test]
+    fn a_core_that_answers_hears_the_colours_and_cell_size_once_and_again_after_each_change() {
+        let mut s = comet(b"");
+        assert!(!s.tell_host());
+        assert!(s.sent().is_empty(), "a core that does not answer is not told");
+        s.core_info = Some(answering_core());
+        s.terminals.drawn(false);
+        s.tell_host();
+        let told = s.sent();
+        assert_eq!(told.len(), 1);
+        let rgb = s.terminals.host(false).rgb();
+        assert_eq!(told[0]["type"], "terminal.host");
+        assert_eq!(told[0]["colors"]["background"], format!("#{:02x}{:02x}{:02x}", rgb[3], rgb[4], rgb[5]));
+        assert_eq!(told[0]["colors"]["palette"].as_array().map(Vec::len), Some(16));
+        assert_eq!(told[0]["dark"], false);
+        let (width, height) = s.terminals.cell.pixels();
+        assert_eq!(told[0]["cell"], serde_json::json!({ "width": width, "height": height }));
+        s.tell_host();
+        assert!(s.sent().is_empty(), "nothing changed");
+        s.terminals.drawn(true);
+        s.tell_host();
+        let dark = s.sent();
+        assert_ne!(dark[0]["colors"]["background"], told[0]["colors"]["background"]);
+        assert_eq!(dark[0]["dark"], true);
+        s.terminals.on_reconnect();
+        s.tell_host();
+        assert_eq!(s.sent().len(), 1, "a new connection hears it again");
     }
 
     #[test]

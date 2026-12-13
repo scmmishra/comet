@@ -42,7 +42,7 @@ test("sends the first output at once and gathers what follows", () => {
 test("ends with all that came, in order, and nothing after", () => {
   const { made, sent, waits } = output()
   for (const data of ["a", "b", "c"]) made.push(bytes(data))
-  made.end()
+  made.flush()
   expect(sent).toEqual(["a", "bc"])
   expect(waits()).toBe(false)
 })
@@ -50,7 +50,7 @@ test("ends with all that came, in order, and nothing after", () => {
 test("ends and drops quietly when nothing was gathered", () => {
   const { made, sent, waits } = output()
   made.drop()
-  made.end()
+  made.flush()
   expect([sent, waits()]).toEqual([[], false])
   made.push(bytes("a"))
   expect(sent).toEqual(["a"])

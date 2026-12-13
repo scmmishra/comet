@@ -1,116 +1,156 @@
+use super::vt::{At, Mark, Range};
+use super::{Screen, Spot};
 
-use super::{Asked, Screen, Shown, Size, Spot};
-use alacritty_terminal::Term;
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Point, Side};
-use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::term::cell::LineLength;
+// The characters a double click stops at.
+const WORD_ENDS: [char; 19] = [',', '│', '`', '|', ':', '"', '\'', ' ', '(', ')', '[', ']', '{', '}', '<', '>', '\t', '\u{a0}', ';'];
 
-pub type Clicked = (Point, Point);
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Cells,
+    Words,
+    Lines,
+    Block,
+}
+
+// A selection the pointer makes, from the cell Mark::Anchor tracks. Shift and a click take it on from there once the
+// drag is over. A double click on a link selects the whole link, between Mark::From and Mark::To, and the drag goes on
+// from it.
+#[derive(Clone, Copy, Debug)]
+pub struct Selecting {
+    kind: Kind,
+    right: bool,
+    link: bool,
+}
 
 impl Screen {
     pub fn select_from(&mut self, spot: Spot, clicks: u32, host: Option<&str>) {
         let kind = match clicks {
-            2 => SelectionType::Semantic,
-            3.. => SelectionType::Lines,
-            _ => SelectionType::Simple,
+            2 => Kind::Words,
+            3.. => Kind::Lines,
+            _ => Kind::Cells,
         };
         self.start(spot, kind);
-        if clicks == 2 && let Some((start, end)) = self.written_link(spot, host).and_then(|link| Some((*link.cells.first()?, *link.cells.last()?))) {
-            let at = |row, col| self.point(Spot { col, row, right: false }).0;
-            let link = (at(start.row, start.from), at(end.row, end.to));
-            self.select_between((link.0, Side::Left), (link.1, Side::Right));
-            self.clicked = Some(link);
+        if clicks == 2 && let Some((first, last)) = self.written_link(spot, host).and_then(|link| Some((*link.cells.first()?, *link.cells.last()?))) {
+            let (from, to) = (self.at(Spot { col: first.from, row: first.row, right: false }), self.at(Spot { col: last.to, row: last.row, right: false }));
+            self.vt.mark(Mark::From, Some(from));
+            self.vt.mark(Mark::To, Some(to));
+            self.vt.select(Some(Range { start: from, end: to, block: false }));
+            if let Some(selecting) = &mut self.selecting {
+                selecting.link = true;
+            }
         }
     }
 
     pub fn select_block_from(&mut self, spot: Spot) {
-        self.start(spot, SelectionType::Block);
+        self.start(spot, Kind::Block);
     }
 
-    fn start(&mut self, spot: Spot, kind: SelectionType) {
-        let (point, side) = self.point(spot);
-        self.term.selection = Some(Selection::new(kind, point, side));
-        self.clicked = None;
-        self.stale.set(true);
-    }
-
-    pub(super) fn select_between(&mut self, from: (Point, Side), to: (Point, Side)) {
-        let mut selection = Selection::new(SelectionType::Simple, from.0, from.1);
-        selection.update(to.0, to.1);
-        self.term.selection = Some(selection);
-        self.stale.set(true);
+    fn start(&mut self, spot: Spot, kind: Kind) {
+        self.vt.mark(Mark::Anchor, Some(self.at(spot)));
+        self.selecting = Some(Selecting { kind, right: spot.right, link: false });
+        self.update_selection(spot);
     }
 
     pub fn select_all(&mut self) {
-        let grid = self.term.grid();
-        let (top, mut last) = (grid.topmost_line(), grid.bottommost_line());
-        while last > top && grid[last].line_length() == 0 {
-            last -= 1;
-        }
-        let end = Point::new(last, grid.last_column());
-        self.select_between((Point::new(top, Column(0)), Side::Left), (end, Side::Right));
+        self.selecting = None;
+        let all = self.vt.select_unit(2, At::default(), &[]);
+        self.vt.select(all);
+        self.stale.set(true);
     }
 
+    // Moves the end of the selection. One that Select All or Find made goes on from its start.
     pub fn select_to(&mut self, spot: Spot) {
-        let (point, side) = self.point(spot);
-        match self.clicked {
-            Some((start, end)) if point < start => self.select_between((end, Side::Right), (point, side)),
-            Some((start, end)) => self.select_between((start, Side::Left), if point <= end { (end, Side::Right) } else { (point, side) }),
-            None => {
-                if let Some(selection) = &mut self.term.selection {
-                    selection.update(point, side);
-                }
-                self.stale.set(true);
-            }
+        if self.selecting.is_none() {
+            let Some(selected) = self.vt.selection() else { return };
+            self.vt.mark(Mark::Anchor, Some(selected.start));
+            self.selecting = Some(Selecting { kind: if selected.block { Kind::Block } else { Kind::Cells }, right: false, link: false });
         }
+        self.update_selection(spot);
+    }
+
+    fn update_selection(&mut self, spot: Spot) {
+        let Some(Selecting { kind, right, link }) = self.selecting else { return };
+        let (Some(anchor), at) = (self.vt.marked(Mark::Anchor), self.at(spot)) else { return };
+        let range = match (kind, link.then(|| self.vt.marked(Mark::From).zip(self.vt.marked(Mark::To))).flatten()) {
+            (_, Some((from, to))) if at < from => cells((to, true), (at, spot.right), self.size.cols),
+            (_, Some((from, to))) => cells((from, false), if at <= to { (to, true) } else { (at, spot.right) }, self.size.cols),
+            (Kind::Cells, None) => cells((anchor, right), (at, spot.right), self.size.cols),
+            (Kind::Block, None) => block((anchor, right), (at, spot.right)),
+            (Kind::Words, None) => self.spanned(anchor, at, |s, at| s.vt.select_unit(0, at, &WORD_ENDS.map(u32::from))),
+            (Kind::Lines, None) => self.spanned(anchor, at, |s, at| s.vt.select_unit(1, at, &[])),
+        };
+        let range = range.map(|range| Range { end: At { col: range.end.col.min(self.size.cols - 1), ..range.end }, ..range });
+        self.vt.select(range);
+        self.stale.set(true);
+    }
+
+    fn spanned(&self, a: At, b: At, of: impl Fn(&Self, At) -> Option<Range>) -> Option<Range> {
+        let of = |at| of(self, at).unwrap_or(Range { start: at, end: at, block: false });
+        let (a, b) = (of(a), of(b));
+        Some(Range { start: a.start.min(b.start), end: a.end.max(b.end), block: false })
     }
 
     pub fn end_selecting(&mut self) {
-        self.clicked = None;
-        if self.term.selection.as_ref().is_some_and(Selection::is_empty) {
-            self.term.selection = None;
-            self.stale.set(true);
+        if let Some(selecting) = &mut self.selecting {
+            selecting.link = false;
         }
+        self.vt.mark(Mark::From, None);
+        self.vt.mark(Mark::To, None);
+        if self.vt.selection().is_none() {
+            self.selecting = None;
+            self.vt.mark(Mark::Anchor, None);
+        }
+    }
+
+    pub fn deselect(&mut self) {
+        self.vt.select(None);
+        self.end_selecting();
+        self.stale.set(true);
     }
 
     pub fn has_selection(&self) -> bool {
-        self.term.selection.is_some()
-    }
-
-    pub(super) fn selected_range(&self) -> Option<(Point, Point)> {
-        self.term.selection.as_ref()?.to_range(&self.term).map(|range| (range.start, range.end))
+        self.vt.selection().is_some()
     }
 
     pub fn selected_text(&self) -> Option<String> {
-        self.term.selection_to_string().filter(|t| !t.is_empty())
+        self.vt.text(self.vt.selection()?, true)
+    }
+
+    pub(super) fn selection_rows(&self) -> Vec<(usize, usize, usize)> {
+        self.vt.selection().map(|range| self.range_rows(range).collect()).unwrap_or_default()
     }
 }
 
-impl Shown {
-    pub(super) fn read_selection(&mut self, term: &Term<Asked>, size: Size) {
-        self.selection.clear();
-        let Some(range) = term.selection.as_ref().and_then(|s| s.to_range(term)) else { return };
-        let offset = term.grid().display_offset() as i32;
-        let last = size.cols - 1;
-        for row in 0..size.rows {
-            let line = row as i32 - offset;
-            if line < range.start.line.0 || line > range.end.line.0 {
-                continue;
-            }
-            let (from, to) = if range.is_block {
-                (range.start.column.0, range.end.column.0)
-            } else {
-                (if line == range.start.line.0 { range.start.column.0 } else { 0 }, if line == range.end.line.0 { range.end.column.0 } else { last })
-            };
-            self.selection.push((row, from.min(last), to.min(last)));
-        }
+// The cells from one side of a cell to a side of another: a cell is in once the pointer passes its middle.
+fn cells(a: (At, bool), b: (At, bool), cols: usize) -> Option<Range> {
+    let ((start, start_right), (end, end_right)) = if (b.0, b.1) < (a.0, a.1) { (b, a) } else { (a, b) };
+    if start == end && start_right == end_right {
+        return None;
     }
+    let start = match start_right {
+        true if start.col + 1 >= cols => At { row: start.row + 1, col: 0 },
+        true => At { col: start.col + 1, ..start },
+        false => start,
+    };
+    let end = match end_right {
+        false if end.col == 0 => At { row: end.row.checked_sub(1)?, col: cols - 1 },
+        false => At { col: end.col - 1, ..end },
+        true => end,
+    };
+    (start <= end).then_some(Range { start, end, block: false })
+}
+
+fn block(a: (At, bool), b: (At, bool)) -> Option<Range> {
+    let (left, right) = if a.0.col <= b.0.col { (a, b) } else { (b, a) };
+    let from = if left.1 { left.0.col + 1 } else { left.0.col };
+    let to = if right.1 { right.0.col } else { right.0.col.checked_sub(1)? };
+    (from <= to).then_some(Range { start: At { row: a.0.row.min(b.0.row), col: from }, end: At { row: a.0.row.max(b.0.row), col: to }, block: true })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::Size;
 
     #[test]
     fn a_drag_selects_text_and_a_double_click_a_word() {
@@ -148,6 +188,19 @@ mod tests {
 
     fn at(col: usize, row: usize) -> Spot {
         Spot { col, row, right: false }
+    }
+
+    #[test]
+    fn shift_and_a_click_move_the_end_of_a_found_or_whole_selection() {
+        let mut screen = Screen::new(Size { cols: 10, rows: 3 });
+        screen.feed(b"one two\r\nred tan");
+        screen.find("two");
+        screen.find_next(false, true);
+        screen.select_to(Spot { right: true, ..at(2, 1) });
+        assert_eq!(screen.selected_text().as_deref(), Some("two\nred"));
+        screen.select_all();
+        screen.select_to(Spot { right: true, ..at(2, 0) });
+        assert_eq!(screen.selected_text().as_deref(), Some("one"));
     }
 
     #[test]

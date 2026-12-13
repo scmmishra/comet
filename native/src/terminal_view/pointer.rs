@@ -1,7 +1,6 @@
 
 use crate::shell::Comet;
-use crate::terminal::{Button, Mouse, Screen, Spot, key_bytes, mouse_bytes};
-use alacritty_terminal::term::TermMode;
+use crate::terminal::{Button, Mouse, Spot, mouse_bytes};
 use rune::{Key, Mods, Phase, PointerButton, Tx, WheelEvent};
 
 const EDGE_STEP: f64 = 0.05;
@@ -19,7 +18,7 @@ impl Comet {
         let spot = self.terminals.spot(x, y);
         let host = self.core_info.as_ref().map(|c| c.hostname.as_str());
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
-        let tracks = screen.mode().intersects(TermMode::MOUSE_MODE);
+        let tracks = screen.mode().mouse;
         let tracking = tracks && !mods.shift;
         let event = match (phase, self.terminals.pressed) {
             (Phase::Down, _) if tracking => Button::of(button).map(Mouse::Press),
@@ -99,16 +98,17 @@ impl Comet {
 
     fn wheel_lines(&mut self, id: &str, lines: i32, x: f32, y: f32, mods: Mods) {
         let spot = self.terminals.spot(x, y);
-        let Some(mode) = self.terminals.screens.get(id).map(Screen::mode) else { return };
-        if mode.intersects(TermMode::MOUSE_MODE) && !mods.shift {
+        let Some(screen) = self.terminals.screens.get(id) else { return };
+        let mode = screen.mode();
+        if mode.mouse && !mods.shift {
             let event = if lines > 0 { Mouse::WheelUp } else { Mouse::WheelDown };
             for _ in 0..lines.unsigned_abs() {
                 self.terminals.reported = None;
                 self.report_mouse(id, event, spot, mods);
             }
-        } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+        } else if mode.alt_screen && mode.alt_scroll {
             let key = if lines > 0 { Key::Up } else { Key::Down };
-            let bytes = key_bytes(&key, Mods::default(), mode).unwrap_or_default().repeat(lines.unsigned_abs() as usize);
+            let bytes = screen.key_bytes(&key, Mods::default()).unwrap_or_default().repeat(lines.unsigned_abs() as usize);
             self.send_terminal_input(id, bytes.as_bytes());
         } else {
             self.scroll_terminal(id, lines);

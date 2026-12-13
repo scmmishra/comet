@@ -1,11 +1,47 @@
+use crate::theme::TerminalColors;
 
-use super::Size;
-use super::colors::{Paint, paint};
-use alacritty_terminal::Term;
-use alacritty_terminal::event::EventListener;
-use alacritty_terminal::term::cell::{Cell, Flags};
-use alacritty_terminal::term::color::Colors;
-use alacritty_terminal::vte::ansi::{Color, NamedColor};
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+impl Rgb {
+    pub(super) fn decode(raw: u32) -> Option<Rgb> {
+        (raw & 0x0100_0000 != 0).then_some(Rgb { r: (raw >> 16) as u8, g: (raw >> 8) as u8, b: raw as u8 })
+    }
+}
+
+// The theme's colours stay named, so the view draws them in the theme it has, until the program sets its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Paint {
+    Foreground,
+    Background,
+    Named(u8),
+    Rgb(Rgb),
+}
+
+impl Paint {
+    pub(super) fn decode(raw: u32) -> Option<Paint> {
+        match raw {
+            0 => None,
+            1 => Some(Paint::Foreground),
+            2 => Some(Paint::Background),
+            0x100..=0x10f => Some(Paint::Named((raw & 0xf) as u8)),
+            _ => Rgb::decode(raw).map(Paint::Rgb),
+        }
+    }
+}
+
+pub(super) fn host_rgb(theme: &TerminalColors) -> [u8; 54] {
+    let part = |v: f32| (rune::color::srgb_encode(v) * 255.0).round() as u8;
+    let mut rgb = [0u8; 54];
+    for (i, color) in [theme.fg, theme.bg].iter().chain(&theme.named).enumerate() {
+        rgb[3 * i..3 * i + 3].copy_from_slice(&[part(color.r), part(color.g), part(color.b)]);
+    }
+    rgb
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Underline {
@@ -52,22 +88,6 @@ pub struct Row {
     pub wraps: bool,
 }
 
-pub fn read<T: EventListener>(term: &Term<T>, size: Size) -> Vec<Row> {
-    let content = term.renderable_content();
-    let offset = content.display_offset as i32;
-    let mut rows = vec![Row::default(); size.rows];
-    for cell in content.display_iter {
-        let y = cell.point.line.0 + offset;
-        if y < 0 || y as usize >= rows.len() || cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-            continue;
-        }
-        let row = &mut rows[y as usize];
-        row.wraps |= cell.flags.contains(Flags::WRAPLINE);
-        row.push(&cell, cell.point.column.0, style(&cell, content.colors));
-    }
-    rows
-}
-
 pub struct RowCell<'a> {
     pub col: usize,
     pub cols: usize,
@@ -93,21 +113,21 @@ impl Row {
         })
     }
 
-    fn push(&mut self, cell: &Cell, col: usize, style: Style) {
-        let wide = cell.flags.contains(Flags::WIDE_CHAR);
+    pub(super) fn push(&mut self, glyph: &str, col: usize, wide: bool, style: Style) {
         let cols = if wide { 2 } else { 1 };
         let start = self.text.len();
-        let hidden = cell.flags.contains(Flags::HIDDEN);
-        let empty = hidden || cell.c.is_control();
-        self.text.push(if empty { ' ' } else { cell.c });
-        let marks = cell.zerowidth().filter(|_| !empty).unwrap_or_default();
-        self.text.extend(marks);
+        let mut chars = glyph.chars();
+        let first = chars.next().filter(|c| !c.is_control());
+        self.text.push(first.unwrap_or(' '));
+        if first.is_some() {
+            self.text.extend(chars);
+        }
         let end = self.text.len();
-        if wide || !marks.is_empty() || !(empty || has_the_cell_s_advance(cell.c)) {
+        if wide || end - start > first.map_or(1, char::len_utf8) || !first.is_none_or(has_the_cell_s_advance) {
             self.pins.push(Pin { start, end, cols });
         }
         match self.runs.last_mut() {
-            Some(run) if run.style == style => {
+            Some(run) if run.style == style && run.col + run.cols == col => {
                 run.end = end;
                 run.cols += cols;
             }
@@ -118,35 +138,4 @@ impl Row {
 
 fn has_the_cell_s_advance(c: char) -> bool {
     matches!(c, ' '..='~' | '\u{a0}'..='\u{24f}') && c != '\u{ad}'
-}
-
-fn style(cell: &Cell, colors: &Colors) -> Style {
-    let has = |flag| cell.flags.contains(flag);
-    let (mut fg, mut bg) = (paint(colors, cell.fg), paint(colors, cell.bg));
-    let ground = !has(Flags::INVERSE) && cell.bg == Color::Named(NamedColor::Background);
-    if has(Flags::INVERSE) {
-        std::mem::swap(&mut fg, &mut bg);
-    }
-    let underline = if has(Flags::DOUBLE_UNDERLINE) {
-        Some(Underline::Double)
-    } else if has(Flags::UNDERCURL) {
-        Some(Underline::Curly)
-    } else if has(Flags::DOTTED_UNDERLINE) {
-        Some(Underline::Dotted)
-    } else if has(Flags::DASHED_UNDERLINE) {
-        Some(Underline::Dashed)
-    } else {
-        has(Flags::UNDERLINE).then_some(Underline::Single)
-    };
-    let shown = !has(Flags::HIDDEN);
-    Style {
-        fg,
-        bg: (!ground).then_some(bg),
-        bold: has(Flags::BOLD),
-        dim: has(Flags::DIM),
-        italic: has(Flags::ITALIC),
-        strike: shown && has(Flags::STRIKEOUT),
-        underline: underline.filter(|_| shown),
-        underline_color: cell.underline_color().map(|color| paint(colors, color)),
-    }
 }

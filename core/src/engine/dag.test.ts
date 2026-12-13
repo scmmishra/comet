@@ -8,7 +8,8 @@ const WIRE_TEST_DIR = resolve(CORE_SRC, "..", "test", "wire")
 const ALLOWED_ROOT_PROD = new Set(["main.ts", "server.ts", "cli.ts"])
 const ALLOWED_ROOT_TEST = new Set(["main.test.ts", "server.test.ts", "cli.test.ts", "test-support.ts"])
 const ALLOWED_TOP_DIRS = new Set(["platform", "drivers", "engine", "delegate", "visuals", "plugins", "desktop"])
-const ALLOWED_WIRE_PACKAGES = new Set(["@comet/protocol", "bun:test"])
+// bun:ffi lets a wire client read a terminal snapshot through Comet's terminal library, as the app does.
+const ALLOWED_WIRE_PACKAGES = new Set(["@comet/protocol", "bun:test", "bun:ffi"])
 
 const DESKTOP_NAMES = ["tabId", "TabInfo", "PaneWidths", "PluginLayout", "ThreadRows"]
 const CLAUDE_SDK = "@anthropic-ai/claude-agent-sdk"
@@ -153,6 +154,8 @@ test("core/src/engine uses an exhaustive allowlist and sub-package DAG with zero
 
   const violations = checkLayer("engine", (_file, relFile, targetRel, testOnly) => {
     if (testOnly && targetRel === "test-support") return true
+    // A test of the core's terminals reads their snapshots as a wire client does.
+    if (testOnly && relFile.startsWith("engine/terminal/") && targetRel === "../test/wire/screen") return true
     if (inLayer(targetRel, "platform")) return true
     if (!testOnly && relFile === "engine/registry.ts" && targetRel === "../package.json") {
       return true

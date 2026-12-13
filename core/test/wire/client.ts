@@ -19,6 +19,7 @@ import {
   type ThreadItem,
   type ThreadRow,
 } from "@comet/protocol"
+import { snapshotFeature, snapshotText } from "./screen"
 
 export interface TabView {
   items: ThreadItem[]
@@ -63,6 +64,8 @@ export class ReferenceWireClient {
   readonly notices: Extract<CoreMessage, { type: "notice" }>[] = []
   readonly mcpUpdates: { readonly project: string; readonly agent: AgentId; readonly servers: readonly McpServer[] | null }[] = []
   readonly ptyOutput = new Map<string, string>()
+  private readonly sizes = new Map<string, { readonly cols: number; readonly rows: number }>()
+  private readsSnapshots = false
 
   private constructor(ws: WebSocket) {
     this.ws = ws
@@ -71,9 +74,16 @@ export class ReferenceWireClient {
       if (typeof data !== "string") {
         const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data as ArrayBufferLike)
         const frame = decodePtyFrame(bytes)
-        if (frame.type === "terminal.output" || frame.type === "terminal.replay") {
+        if (frame.type === "terminal.output") {
           const prev = this.ptyOutput.get(frame.id) ?? ""
           this.ptyOutput.set(frame.id, prev + this.decoder.decode(frame.data, { stream: true }))
+        }
+        // A replay holds everything the terminal shows, so it takes the place of what came before it.
+        if (frame.type === "terminal.replay" && !this.readsSnapshots) this.ptyOutput.set(frame.id, this.decoder.decode(frame.data))
+        else if (frame.type === "terminal.replay") {
+          const text = snapshotText(frame.data, this.sizes.get(frame.id) ?? { cols: 80, rows: 24 })
+          if (text === undefined) throw new Error(`The core sent a snapshot of ${frame.id} that does not decode.`)
+          this.ptyOutput.set(frame.id, text)
         }
         this.notify()
         return
@@ -104,7 +114,9 @@ export class ReferenceWireClient {
 
   static async connect(socketPath: string, hello: Partial<Extract<ClientMessage, { type: "hello" }>> = {}): Promise<ReferenceWireClient> {
     const client = await ReferenceWireClient.connectRaw(socketPath)
-    client.send({ type: "hello", protocol: PROTOCOL_VERSION, minProtocol: MIN_PROTOCOL_VERSION, appVersion: "0.0.0-wire", features: PROTOCOL_FEATURES, ...hello })
+    const message = { type: "hello", protocol: PROTOCOL_VERSION, minProtocol: MIN_PROTOCOL_VERSION, appVersion: "0.0.0-wire", features: [...PROTOCOL_FEATURES, snapshotFeature()], ...hello } as const
+    client.readsSnapshots = message.features.includes(snapshotFeature())
+    client.send(message)
     const welcome = await client.waitFor(() => client.received.find((m) => m.type === "welcome") ?? (client.closed && "closed"), 8000, "welcome")
     if (welcome === "closed") throw new Error(`WebSocket closed before welcome (code ${client.closeCode})`)
     if (!welcome.ok) {
@@ -143,6 +155,7 @@ export class ReferenceWireClient {
   }
 
   send(message: ClientMessage) {
+    if (message.type === "terminal.open" || message.type === "terminal.resize") this.sizes.set(message.id, { cols: message.cols, rows: message.rows })
     this.ws.send(JSON.stringify(message))
   }
 

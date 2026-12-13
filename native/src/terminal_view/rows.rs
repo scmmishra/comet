@@ -2,9 +2,8 @@ use super::Terminals;
 use super::cell::Cell;
 use super::lines::Cells;
 use super::cell_art;
-use crate::terminal::{Cursor, Paint, Pin, Row, RowCell, Run, Shown, Style};
+use crate::terminal::{Cursor, Paint, Pin, Rgb, Row, RowCell, Run, Shown, Style};
 use crate::theme::TerminalColors;
-use alacritty_terminal::vte::ansi::Rgb;
 use rune::{Color, GridRow, Shape, Span, TextStyle};
 use std::rc::Rc;
 

@@ -1,7 +1,6 @@
 use super::cell::Cell;
 use super::rows::{Look, cursor_paint, cursor_row};
-use crate::terminal::{Cursor, Shown};
-use alacritty_terminal::vte::ansi::CursorShape;
+use crate::terminal::{Cursor, CursorShape, Shown};
 use rune::{El, Live, Tx, el};
 use std::rc::Rc;
 
@@ -49,7 +48,7 @@ pub fn cursor(shown: &Shown, look: Look, in_use: bool, blink: &Blink) -> Option<
     let whole = width * at.cols as f32;
     let shape = match at.shape {
         _ if !in_use => el().size(whole, height).border(OUTLINE, color),
-        CursorShape::Beam => el().size(BAR, height).fill(color),
+        CursorShape::Bar => el().size(BAR, height).fill(color),
         CursorShape::Underline => el().absolute(0.0, height - UNDERLINE).size(whole, UNDERLINE).fill(color),
         _ => block(row, at, look),
     };

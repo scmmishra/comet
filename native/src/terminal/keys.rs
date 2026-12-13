@@ -1,8 +1,37 @@
 
-use alacritty_terminal::term::TermMode;
+use super::{Mode, Screen};
 use rune::{Key, Mods};
 
-pub fn key_bytes(key: &Key, mods: Mods, mode: TermMode) -> Option<String> {
+impl Screen {
+    // Once a program asks for the Kitty keyboard protocol, Ghostty encodes the keys for it.
+    pub fn key_bytes(&self, key: &Key, mods: Mods) -> Option<String> {
+        let mode = self.mode();
+        if mods.cmd || mode.kitty == 0 {
+            return key_bytes(key, mods, mode);
+        }
+        let Mods { shift, ctrl, alt, .. } = mods;
+        let (special, text, unshifted) = match key {
+            Key::Text(t) => {
+                let mut chars = t.chars();
+                let first = chars.next()?;
+                if chars.next().is_none() { (0, if ctrl || alt { "" } else { t.as_str() }, first as u32) } else { (-1, t.as_str(), first as u32) }
+            }
+            Key::Function(n @ 1..=12) => (14 + i32::from(*n), "", 0),
+            other => {
+                let named = [Key::Enter, Key::Backspace, Key::Tab, Key::Escape, Key::Delete, Key::Insert, Key::Up, Key::Down, Key::Left, Key::Right, Key::Home, Key::End, Key::PageUp, Key::PageDown];
+                (named.iter().position(|k| k == other)? as i32 + 1, "", 0)
+            }
+        };
+        let held = (shift as u16) | ((ctrl as u16) << 1) | ((alt as u16) << 2);
+        let spent = if shift && !text.is_empty() && !text.chars().any(char::is_control) { 1 } else { 0 };
+        let bytes = self.vt.key(special, held, spent, text, unshifted);
+        (!bytes.is_empty()).then(|| String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
+
+// The bytes a key sends as xterm sends them, with a Mac's Command and Option keys. Ghostty's own encoding of these
+// keys follows fixterms, which sends Ctrl+[ as `CSI 91;5u` and not as Esc, and a shell reads none of that.
+pub fn key_bytes(key: &Key, mods: Mods, mode: Mode) -> Option<String> {
     let Mods { shift, ctrl, alt, cmd, .. } = mods;
     if cmd {
         let line = match key {
@@ -29,7 +58,7 @@ pub fn key_bytes(key: &Key, mods: Mods, mode: TermMode) -> Option<String> {
         Key::Delete => return Some(number(3, mods)),
         Key::PageUp => return Some(number(5, mods)),
         Key::PageDown => return Some(number(6, mods)),
-        Key::Function(n @ 1..=4) => return Some(letter(['P', 'Q', 'R', 'S'][*n as usize - 1], mods, TermMode::APP_CURSOR)),
+        Key::Function(n @ 1..=4) => return Some(letter(['P', 'Q', 'R', 'S'][*n as usize - 1], mods, Mode { app_cursor: true, ..mode })),
         Key::Function(5) => return Some(number(15, mods)),
         Key::Function(n @ 6..=10) => return Some(number(n + 11, mods)),
         Key::Function(n @ 11..=12) => return Some(number(n + 12, mods)),
@@ -52,10 +81,10 @@ fn modifier(mods: Mods) -> Option<u8> {
     (held > 0).then_some(held + 1)
 }
 
-fn letter(end: char, mods: Mods, mode: TermMode) -> String {
+fn letter(end: char, mods: Mods, mode: Mode) -> String {
     match modifier(mods) {
         Some(m) => format!("\x1b[1;{m}{end}"),
-        None if mode.contains(TermMode::APP_CURSOR) => format!("\x1bO{end}"),
+        None if mode.app_cursor => format!("\x1bO{end}"),
         None => format!("\x1b[{end}"),
     }
 }
@@ -100,7 +129,7 @@ mod tests {
 
     fn sends(keys: &[(Key, Mods, &str)]) {
         for (key, mods, bytes) in keys {
-            assert_eq!(key_bytes(key, *mods, TermMode::empty()).as_deref(), Some(*bytes), "{key:?} {mods:?}");
+            assert_eq!(key_bytes(key, *mods, Mode::default()).as_deref(), Some(*bytes), "{key:?} {mods:?}");
         }
     }
 
@@ -125,7 +154,7 @@ mod tests {
             (Key::Home, NONE, "\x1b[H"),
             (Key::Delete, NONE, "\x1b[3~"),
         ]);
-        assert_eq!(key_bytes(&Key::ContextMenu, NONE, TermMode::empty()), None);
+        assert_eq!(key_bytes(&Key::ContextMenu, NONE, Mode::default()), None);
     }
 
     #[test]
@@ -167,7 +196,7 @@ mod tests {
 
     #[test]
     fn a_program_s_cursor_mode_changes_the_plain_arrows_home_and_end() {
-        let app = |key, mods| key_bytes(&key, mods, TermMode::APP_CURSOR).unwrap();
+        let app = |key, mods| key_bytes(&key, mods, Mode { app_cursor: true, ..Mode::default() }).unwrap();
         assert_eq!([app(Key::Up, NONE), app(Key::Home, NONE), app(Key::End, NONE)], ["\x1bOA", "\x1bOH", "\x1bOF"]);
         assert_eq!(app(Key::Up, CTRL), "\x1b[1;5A", "not with a modifier");
         assert_eq!(app(Key::Delete, NONE), "\x1b[3~");
@@ -178,8 +207,30 @@ mod tests {
         sends(&[(Key::Left, ALT, "\x1bb"), (Key::Right, ALT, "\x1bf"), (Key::Delete, ALT, "\x1bd")]);
         sends(&[(Key::Left, CMD, "\x01"), (Key::Right, CMD, "\x05"), (Key::Backspace, CMD, "\x15")]);
         for key in [Key::Command('t'), Key::Enter, Key::Up, text(" ")] {
-            assert_eq!(key_bytes(&key, CMD, TermMode::empty()), None, "{key:?} is Comet's");
-            assert_eq!(key_bytes(&key, Mods { ctrl: true, ..CMD }, TermMode::empty()), None);
+            assert_eq!(key_bytes(&key, CMD, Mode::default()), None, "{key:?} is Comet's");
+            assert_eq!(key_bytes(&key, Mods { ctrl: true, ..CMD }, Mode::default()), None);
         }
+    }
+
+    #[test]
+    fn a_program_that_asks_for_the_kitty_protocol_hears_its_keys() {
+        let mut screen = Screen::new(crate::terminal::Size { cols: 20, rows: 3 });
+        screen.feed(b"\x1b[>1u");
+        let keys = [
+            (text("c"), CTRL, "\x1b[99;5u"), (Key::Escape, NONE, "\x1b[27u"), (Key::Enter, SHIFT, "\x1b[13;2u"),
+            (text("a"), NONE, "a"), (text("A"), SHIFT, "A"), (Key::Left, ALT, "\x1b[1;3D"),
+            (Key::Backspace, SHIFT, "\x1b[127;2u"), (Key::Tab, CTRL, "\x1b[9;5u"), (Key::Delete, NONE, "\x1b[3~"),
+            (Key::Insert, NONE, "\x1b[2~"), (Key::Up, NONE, "\x1b[A"), (Key::Down, NONE, "\x1b[B"),
+            (Key::Right, NONE, "\x1b[C"), (Key::Home, NONE, "\x1b[H"), (Key::End, NONE, "\x1b[F"),
+            (Key::PageUp, NONE, "\x1b[5~"), (Key::PageDown, NONE, "\x1b[6~"),
+            (Key::Function(1), NONE, "\x1b[P"), (Key::Function(12), NONE, "\x1b[24~"),
+            (text("-"), CTRL, "\x1b[45;5u"), (text("_"), Mods { shift: true, ..CTRL }, "\x1b[45;6u"),
+        ];
+        for (key, mods, expected) in keys {
+            assert_eq!(screen.key_bytes(&key, mods).as_deref(), Some(expected), "{key:?} {mods:?}");
+        }
+        assert_eq!(screen.key_bytes(&Key::Left, CMD).as_deref(), Some("\x01"), "Command keys stay Comet's");
+        screen.feed(b"\x1b[<u");
+        assert_eq!(screen.key_bytes(&Key::Escape, NONE).as_deref(), Some("\x1b"));
     }
 }

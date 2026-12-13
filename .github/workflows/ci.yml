@@ -26,6 +26,8 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
+      - uses: ./.github/actions/vt
+
       - name: Check CHANGELOG.md has a section for the app's version
         run: bun scripts/release-notes.ts > /dev/null
 
@@ -52,6 +54,8 @@ jobs:
           workspaces: native
 
       - run: bun install --frozen-lockfile
+
+      - uses: ./.github/actions/vt
 
       - name: Run macOS-only core tests
         run: |
@@ -85,6 +89,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native
+
+      - uses: ./.github/actions/vt
+        with: { core: "false" }
 
       - run: scripts/package.sh
 
