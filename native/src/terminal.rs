@@ -312,6 +312,71 @@ mod tests {
         Host { colors: crate::theme::terminal_colors(dark), cell: (14, 30), dark }
     }
 
+    fn snapshot_of(size: Size, host: Host, output: &[u8]) -> Vec<u8> {
+        let mut core = Screen::new(size);
+        core.set_host(host);
+        core.feed(output);
+        core.snapshot()
+    }
+
+    #[test]
+    fn a_restored_screen_answers_the_program_with_its_own_cursor_colours_and_theme() {
+        let snapshot = snapshot_of(Size { cols: 30, rows: 4 }, host(true), b"a\r\nbc");
+        let mut screen = Screen::new(Size { cols: 30, rows: 4 });
+        screen.set_host(Host { cell: (8, 16), ..host(false) });
+        assert!(screen.restore(&snapshot));
+        assert_eq!(screen.feed(b"\x1b[6n"), "\x1b[2;3R");
+        assert_eq!(screen.feed(b"\x1b]11;?\x07"), "\x1b]11;rgb:ffff/ffff/ffff\x07", "the screen's light ground, not the core's dark one");
+        assert_eq!(screen.feed(b"\x1b[?996n"), "\x1b[?997;2n");
+        assert_eq!(screen.feed(b"\x1b[16t\x1b[18t"), "\x1b[6;16;8t\x1b[8;4;30t");
+        assert!(!screen.restore(b"not a snapshot"));
+        assert_eq!(screen.feed(b"\x1b[6n"), "\x1b[2;3R", "a snapshot that does not decode leaves the screen as it was");
+    }
+
+    #[test]
+    fn a_hold_survives_a_restore_at_the_screen_s_own_size_and_cell_and_ends_at_another() {
+        let snapshot = snapshot_of(Size { cols: 30, rows: 4 }, host(true), b"\x1b[?2026hpart");
+        let mut same = Screen::new(Size { cols: 30, rows: 4 });
+        same.set_host(host(true));
+        assert!(same.restore(&snapshot));
+        assert!(same.open_update().is_some());
+        let mut taller = Screen::new(Size { cols: 30, rows: 5 });
+        taller.set_host(host(true));
+        assert!(taller.restore(&snapshot));
+        assert!(taller.open_update().is_none(), "a resize ends a hold");
+        assert_eq!(taller.feed(b"\x1b[18t"), "\x1b[8;5;30t", "the screen keeps its own size");
+    }
+
+    #[test]
+    fn a_restore_drops_the_selection_and_starts_a_find_again_over_what_it_brings() {
+        let snapshot = snapshot_of(Size { cols: 30, rows: 4 }, host(true), b"needle one\r\nneedle two\r\nhay");
+        let mut screen = Screen::new(Size { cols: 30, rows: 4 });
+        screen.feed(b"no match here");
+        screen.select_all();
+        screen.find("needle");
+        while !screen.find_is_done() {
+            screen.find_more();
+        }
+        assert_eq!(screen.found().map(|found| found.total), Some(0));
+        assert!(screen.restore(&snapshot));
+        assert!(!screen.has_selection());
+        while !screen.find_is_done() {
+            screen.find_more();
+        }
+        assert_eq!(screen.found().map(|found| found.total), Some(2));
+    }
+
+    #[test]
+    fn new_colours_keep_a_program_s_hold_and_a_new_cell_size_ends_it() {
+        let mut screen = Screen::new(Size { cols: 20, rows: 3 });
+        screen.set_host(host(false));
+        screen.feed(b"\x1b[?2026hheld");
+        screen.set_host(host(true));
+        assert!(screen.open_update().is_some());
+        screen.set_host(Host { cell: (9, 18), ..host(true) });
+        assert!(screen.open_update().is_none());
+    }
+
     #[test]
     fn a_program_that_asks_for_colours_hears_the_theme_s_until_it_sets_its_own() {
         let mut screen = Screen::new(Size { cols: 20, rows: 3 });
