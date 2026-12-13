@@ -49,6 +49,13 @@ test("answers colours from the theme until the program sets its own, ending each
 test("a question split across reads ends its answer with the same terminator", async () => {
   const { ask } = answers(HOST)
   expect(await ask("\x1b]11;", "?\x1b", "\\")).toBe("\x1b]11;rgb:ffff/ffff/ffff\x1b\\")
+  expect(await ask("\x1b]1", "1;?", "\x07")).toBe("\x1b]11;rgb:ffff/ffff/ffff\x07")
+})
+
+test("bells, titles and other sequences around a question leave its terminator alone", async () => {
+  const { ask } = answers(HOST)
+  expect(await ask("\x07\x07\x1b]0;title\x07\x1bP$qm\x1b\\\x1b]11;?\x1b\\\x07")).toBe("\x1b]11;rgb:ffff/ffff/ffff\x1b\\")
+  expect(await ask("\x1b]2;x\x1b\\\x1b]10;?\x07\x1b\x1b]11;?\x1b\\")).toBe("\x1b]10;rgb:1c1c/1d1d/2020\x07\x1b]11;rgb:ffff/ffff/ffff\x1b\\")
 })
 
 test("answers the text area's size, and stays silent on what only a client knows when none has said", async () => {

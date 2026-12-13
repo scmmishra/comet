@@ -4,11 +4,12 @@ import { Terminal } from "@xterm/headless"
 export interface Size { readonly cols: number; readonly rows: number }
 type Rgb = readonly [number, number, number]
 
-const BEL = 0x07, ESC = 0x1b, BACKSLASH = 0x5c
+const BEL = 0x07, ESC = 0x1b, BACKSLASH = 0x5c, OSC = 0x5d, SEMICOLON = 0x3b
 const ST = "\x1b\\"
 const HELD = new Uint8Array([ESC])
 const FOREGROUND = 256, BACKGROUND = 257, CURSOR = 258
 const DYNAMIC: Record<number, number> = { 10: FOREGROUND, 11: BACKGROUND, 12: CURSOR }
+const ANSWERED = new Set(["4", "10", "11", "12"])
 const PALETTE = 16
 // Past this much unparsed output the core drops output rather than hold it, and answers from a screen that may be off.
 const BEHIND = 1024 * 1024
@@ -22,11 +23,14 @@ const SECONDARY_ATTRIBUTES = "\x1b[>0;2600;1c"
 export class TerminalAnswers {
   private readonly term: Terminal
   private readonly colors = new Map<number, Rgb>()
-  // The parser reports no terminator, and an answer must end the way its question did. Each write ends at a terminator,
-  // and this lists those still to parse. The parser ends a question at the ESC of an ST, so an ESC that ends a read
-  // waits for the next one.
+  // The parser reports no terminator, and a colour answer must end the way its question did. A write ends at the
+  // terminator of each OSC that may ask for a colour, and this lists those still to parse. The parser ends an OSC at the
+  // ESC of its ST, so such an ESC that ends a read waits for the next one.
   private readonly ends: string[] = []
   private held = false
+  private escaped = false
+  // The OSC being read: its number so far, then whether it may ask for a colour once the number ends.
+  private osc: { number: string; asks?: boolean } | undefined
   private unparsed = 0
 
   constructor(size: Size, private readonly host: () => TerminalHost | undefined, answer: (reply: string) => void) {
@@ -49,17 +53,32 @@ export class TerminalAnswers {
 
   write(read: Uint8Array) {
     if (!read.byteLength) return
-    let bytes = this.held ? Buffer.concat([HELD, read]) : read
-    this.held = bytes[bytes.length - 1] === ESC
-    if (this.held) bytes = bytes.subarray(0, -1)
+    const bytes = this.held ? Buffer.concat([HELD, read]) : read
+    this.held = false
     let start = 0
     for (let i = 0; i < bytes.length; i++) {
-      const byte = bytes[i]!
-      if (byte !== BEL && !(byte === BACKSLASH && bytes[i - 1] === ESC)) continue
-      this.piece(bytes.subarray(start, i + 1), byte === BEL ? "\x07" : ST)
-      start = i + 1
+      const byte = bytes[i]!, osc = this.osc
+      // An ESC ends an OSC. With a backslash it is the ST that ends a question, and with a bracket it starts an OSC.
+      if (this.escaped) {
+        this.escaped = byte === ESC
+        if (osc) {
+          this.osc = undefined
+          if (byte === BACKSLASH && osc.asks) { this.piece(bytes.subarray(start, i + 1), ST); start = i + 1 }
+        }
+        if (byte === OSC) this.osc = { number: "" }
+        continue
+      }
+      if (byte === ESC) { this.escaped = true; continue }
+      if (!osc) continue
+      if (osc.asks === undefined && byte >= 0x30 && byte <= 0x39) { osc.number += String.fromCharCode(byte); continue }
+      osc.asks ??= byte === SEMICOLON && ANSWERED.has(osc.number)
+      if (byte !== BEL) continue
+      this.osc = undefined
+      if (osc.asks) { this.piece(bytes.subarray(start, i + 1), "\x07"); start = i + 1 }
     }
-    if (start < bytes.length) this.piece(bytes.subarray(start), "")
+    let end = bytes.length
+    if (this.escaped && this.osc?.asks) { this.held = true; this.escaped = false; end-- }
+    if (start < end) this.piece(bytes.subarray(start, end), "")
   }
 
   resize({ cols, rows }: Size) { if (cols > 0 && rows > 0) this.term.resize(cols, rows) }
