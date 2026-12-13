@@ -89,6 +89,11 @@ impl Terminals {
         self.pointed.clear_checks();
     }
 
+    // Set on every frame, since the core answers colour questions while no terminal is drawn.
+    pub fn drawn(&self, dark: bool) {
+        self.drawn_dark.set(Some(dark));
+    }
+
     fn host(&self, dark: bool) -> Host {
         Host { colors: crate::theme::terminal_colors(self.drawn_dark.get().unwrap_or(dark)), cell: self.cell.pixels() }
     }
@@ -405,7 +410,6 @@ fn screen_view(s: &Comet, id: &str, screen: &Screen, k: &Kit, layer: &mut Vec<El
     let shown = screen.shown();
     let cell = s.terminals.cell;
     let (cw, ch) = (cell.width, cell.height);
-    s.terminals.drawn_dark.set(Some(k.dark));
     let ink = k.c.text_base;
     let look = Look { colors: crate::theme::terminal_colors(k.dark), tint: crate::theme::accent_soft(k.dark), found: k.c.warning.fg, cell };
     let rows = s.terminals.grid_rows(id, &shown, look);
