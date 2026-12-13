@@ -1,7 +1,8 @@
 // Sets up a libghostty-vt terminal the way Comet runs one, and answers what a program asks it. The core and the app
 // both build on this file, so their terminals keep the same history and give the same answers. The core reaches it
 // through bun:ffi, which cannot pass a struct or take a callback safely, so every call here takes and returns plain
-// values, and the answers wait in a buffer until the caller takes them.
+// values. The answers wait in a buffer until the caller takes them, and so do the bytes of a clear, a snapshot or the
+// text, in a second buffer that `comet_vt_copy_made` empties.
 #include <ghostty/vt.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +21,8 @@ typedef struct CometVt {
   uint8_t *answers;
   size_t answered;
   size_t room;
+  uint8_t *made;
+  size_t made_len;
   GhosttySizeReportSize size;
   bool dark;
   bool hosted;
@@ -88,6 +91,17 @@ static bool on_device_attributes(GhosttyTerminal terminal, void *userdata, Ghost
   return true;
 }
 
+// What a terminal does for Comet. A snapshot keeps none of it, so a restored terminal takes it again.
+static void effects(CometVt *vt, GhosttyTerminal t) {
+  ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_USERDATA, vt);
+  ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_WRITE_PTY, (const void *)on_write_pty);
+  ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_SIZE, (const void *)on_size);
+  ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_COLOR_SCHEME, (const void *)on_color_scheme);
+  ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES, (const void *)on_device_attributes);
+  ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_TITLE_CHANGED, (const void *)on_title_changed);
+  ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_RENDER_HOLD, (const void *)on_render_hold);
+}
+
 CometVt *comet_vt_new(uint16_t cols, uint16_t rows) {
   CometVt *vt = calloc(1, sizeof(CometVt));
   if (!vt) return NULL;
@@ -97,13 +111,7 @@ CometVt *comet_vt_new(uint16_t cols, uint16_t rows) {
   }
   vt->size = (GhosttySizeReportSize){.rows = rows, .columns = cols};
   GhosttyTerminal t = vt->terminal;
-  ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_USERDATA, vt);
-  ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_WRITE_PTY, (const void *)on_write_pty);
-  ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_SIZE, (const void *)on_size);
-  ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_COLOR_SCHEME, (const void *)on_color_scheme);
-  ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES, (const void *)on_device_attributes);
-  ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_TITLE_CHANGED, (const void *)on_title_changed);
-  ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_RENDER_HOLD, (const void *)on_render_hold);
+  effects(vt, t);
   size_t scrollback = SCROLLBACK_BYTES, continuation = CONTINUATION_BYTES;
   ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &scrollback);
   ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_CONTINUATION_MAX_BYTES, &continuation);
@@ -120,6 +128,7 @@ void comet_vt_free(CometVt *vt) {
   if (vt->render) ghostty_render_state_free(vt->render);
   ghostty_terminal_free(vt->terminal);
   free(vt->answers);
+  free(vt->made);
   free(vt);
 }
 
@@ -173,26 +182,111 @@ static bool wraps(GhosttyTerminal t, uint32_t row) {
          ghostty_row_get(raw, GHOSTTY_ROW_DATA_WRAP, &wrap) == GHOSTTY_SUCCESS && wrap;
 }
 
+// Puts `len` bytes, which `bytes` holds and the shim now owns, in the made buffer, and returns how many.
+static size_t make(CometVt *vt, uint8_t *bytes, size_t len) {
+  free(vt->made);
+  vt->made = bytes;
+  vt->made_len = bytes ? len : 0;
+  return vt->made_len;
+}
+
+// Copies the made bytes into `out`, which holds as many as the call that made them returned, and lets them go.
+void comet_vt_copy_made(CometVt *vt, uint8_t *out) {
+  if (vt->made_len) memcpy(out, vt->made, vt->made_len);
+  make(vt, NULL, 0);
+}
+
 // Clears the screen and its history, all but the line the cursor is on, which moves to the top. A program in the
-// middle of a sequence goes on with it after the clear. A clear inside a UTF-8 character shows it as U+FFFD.
-void comet_vt_clear(CometVt *vt) {
+// middle of a sequence goes on with it after the clear. A clear inside a UTF-8 character shows it as U+FFFD. Returns
+// how many bytes it wrote. They wait in the made buffer, so other screens of the terminal can take the same clear.
+size_t comet_vt_clear(CometVt *vt) {
   GhosttyTerminal t = vt->terminal;
-  size_t pending = 0;
-  ghostty_terminal_continuation_buf(t, NULL, 0, &pending);
-  uint8_t *rest = pending ? malloc(pending) : NULL;
-  if (rest && ghostty_terminal_continuation_buf(t, rest, pending, &pending) != GHOSTTY_SUCCESS) pending = 0;
   uint16_t y = 0;
   ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_CURSOR_Y, &y);
   uint32_t top = y;
   while (top > 0 && wraps(t, top - 1)) top--;
-  char clear[48];
+  char head[48];
   // CAN ends an unfinished sequence. Then the rows above the line scroll away, the cursor follows its line, and the
-  // history goes.
-  int len = top ? snprintf(clear, sizeof clear, "\x18\x1b[%uS\x1b[%uA\x1b[3J", top, top) : snprintf(clear, sizeof clear, "\x18\x1b[3J");
-  ghostty_terminal_vt_write(t, (const uint8_t *)clear, (size_t)len);
+  // history goes. The unfinished sequence comes back last.
+  int len = top ? snprintf(head, sizeof head, "\x18\x1b[%uS\x1b[%uA\x1b[3J", top, top) : snprintf(head, sizeof head, "\x18\x1b[3J");
+  size_t pending = 0;
+  ghostty_terminal_continuation_buf(t, NULL, 0, &pending);
+  uint8_t *bytes = malloc((size_t)len + pending);
+  if (!bytes) return make(vt, NULL, 0);
+  memcpy(bytes, head, (size_t)len);
+  if (pending && ghostty_terminal_continuation_buf(t, bytes + len, pending, &pending) != GHOSTTY_SUCCESS) pending = 0;
+  ghostty_terminal_vt_write(t, bytes, (size_t)len + pending);
   ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_SELECTION, NULL);
-  if (rest && pending) ghostty_terminal_vt_write(t, rest, pending);
-  free(rest);
+  return make(vt, bytes, (size_t)len + pending);
+}
+
+// The whole state of the terminal as a Ghostty snapshot, for a client that opens it. Returns its length, 0 if it
+// could not be made.
+size_t comet_vt_snapshot(CometVt *vt) {
+  uint8_t *encoded = NULL;
+  size_t len = 0;
+  if (ghostty_snapshot_encode_alloc(vt->terminal, NULL, &encoded, &len) != GHOSTTY_SUCCESS || !encoded) return make(vt, NULL, 0);
+  uint8_t *bytes = malloc(len);
+  if (bytes) memcpy(bytes, encoded, len);
+  ghostty_free(NULL, encoded, len);
+  return make(vt, bytes, len);
+}
+
+// The text of the screen and its history, for a client that reads it and draws nothing.
+size_t comet_vt_text(CometVt *vt) {
+  GhosttyFormatterTerminalOptions options = GHOSTTY_INIT_SIZED(GhosttyFormatterTerminalOptions);
+  options.emit = GHOSTTY_FORMATTER_FORMAT_PLAIN;
+  options.trim = true;
+  options.extra = (GhosttyFormatterTerminalExtra)GHOSTTY_INIT_SIZED(GhosttyFormatterTerminalExtra);
+  options.extra.screen = (GhosttyFormatterScreenExtra)GHOSTTY_INIT_SIZED(GhosttyFormatterScreenExtra);
+  GhosttyFormatter formatter = NULL;
+  if (ghostty_formatter_terminal_new(NULL, &formatter, vt->terminal, options) != GHOSTTY_SUCCESS) return make(vt, NULL, 0);
+  uint8_t *text = NULL;
+  size_t len = 0;
+  GhosttyResult formatted = ghostty_formatter_format_alloc(formatter, NULL, &text, &len);
+  ghostty_formatter_free(formatter);
+  if (formatted != GHOSTTY_SUCCESS || !text) return make(vt, NULL, 0);
+  uint8_t *bytes = malloc(len);
+  if (bytes) memcpy(bytes, text, len);
+  ghostty_free(NULL, text, len);
+  return make(vt, bytes, len);
+}
+
+// Takes the state of a snapshot in place of its own, at its own size. It keeps its own if the snapshot does not
+// decode, as when the snapshot came from another commit of Ghostty, whose format may differ. A client gets the
+// terminal and its render state again after this, since the ones it had belong to the terminal that went.
+bool comet_vt_restore(CometVt *vt, const uint8_t *data, size_t len) {
+  GhosttySnapshotDecoder decoder = NULL;
+  if (ghostty_snapshot_decoder_new_buf(NULL, &decoder, data, len) != GHOSTTY_SUCCESS) return false;
+  size_t continuation = CONTINUATION_BYTES;
+  bool retain = true;
+  ghostty_snapshot_decoder_set(decoder, GHOSTTY_SNAPSHOT_DECODER_OPT_MAX_CONTINUATION_BYTES, &continuation);
+  ghostty_snapshot_decoder_set(decoder, GHOSTTY_SNAPSHOT_DECODER_OPT_RETAIN_CONTINUATION, &retain);
+  GhosttyTerminal t = NULL;
+  GhosttyResult decoded = ghostty_snapshot_decoder_decode(decoder, &t);
+  ghostty_snapshot_decoder_free(decoder);
+  if (decoded != GHOSTTY_SUCCESS || !t) return false;
+  effects(vt, t);
+  ghostty_terminal_free(vt->terminal);
+  vt->terminal = t;
+  uint16_t cols = 0, rows = 0;
+  uint32_t width = 0, height = 0;
+  ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_COLS, &cols);
+  ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_ROWS, &rows);
+  ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_WIDTH_PX, &width);
+  ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_HEIGHT_PX, &height);
+  GhosttySizeReportSize size = vt->size;
+  // A resize ends a hold, so a snapshot of this client's size and cell keeps the hold it has.
+  bool fits = cols == size.columns && rows == size.rows && width == size.columns * size.cell_width && height == size.rows * size.cell_height;
+  if (!fits) ghostty_terminal_resize(t, size.columns, size.rows, size.cell_width, size.cell_height);
+  GhosttyTerminalModeConfig sync = {.mode = GHOSTTY_MODE_SYNC_OUTPUT};
+  ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_MODE, &sync);
+  vt->held = sync.value;
+  if (vt->held) vt->holds++;
+  vt->titled = true;
+  if (vt->render) ghostty_render_state_free(vt->render);
+  vt->render = NULL;
+  return true;
 }
 
 bool comet_vt_resize(CometVt *vt, uint16_t cols, uint16_t rows) {
