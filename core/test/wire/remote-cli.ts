@@ -29,6 +29,7 @@ function loadCredentials(path: string): SavedCredentials {
 }
 
 function describeClose(code: number | undefined): string {
+  if (code === 1001) return "Mac Comet core is restarting or shutting down (1001)."
   if (code === 4002) return "Mac intentionally stopped Comet core (4002)."
   if (code === 4003) return "Device approval was rejected or removed on the Mac (4003)."
   if (code === 4008) return "Rate-limited by the bridge (4008)."

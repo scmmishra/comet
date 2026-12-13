@@ -31,6 +31,7 @@ import { encodeQr } from "./qr"
 import { createTailscaleProvider, discoverTailscaleIps, normalizeIp, type TailscalePeer, type TailscaleProvider } from "./tailscale"
 
 const DEFAULT_BACKPRESSURE_LIMIT = 32 * 1024 * 1024
+const DEFAULT_MAX_PAYLOAD_BYTES = 24 * 1024 * 1024
 const DEFAULT_STALL_THRESHOLD_BYTES = 2 * 1024 * 1024
 const DEFAULT_STALL_TIMEOUT_MS = 15_000
 const DEFAULT_STALL_CHECK_MS = 2_000
@@ -38,9 +39,13 @@ const DEFAULT_AUTH_TIMEOUT_MS = 10_000
 const DEFAULT_PAIR_WINDOW_MS = 120_000
 const DEFAULT_PAIR_APPROVAL_MS = 60_000
 const DEFAULT_WATCH_INTERVAL_MS = 5_000
+const MAX_RETRY_BACKOFF_MS = 60_000
 const RATE_WINDOW_MS = 60_000
 const RATE_MAX_FAILURES = 5
 const MAX_PREAUTH_BYTES = 16_384
+const MAX_PREAUTH_PER_IP = 4
+const MAX_PREAUTH_TOTAL = 16
+const CLOSE_GOING_AWAY = 1001
 
 export interface RemoteSocketData {
   readonly remoteAddress: string
@@ -128,6 +133,8 @@ export class RemoteBridge {
   private watchTimer: ReturnType<typeof setInterval> | undefined
   private stallTimer: ReturnType<typeof setInterval> | undefined
   private lastInterfaceKey: string | undefined
+  private nextRetryAt = 0
+  private retryBackoffMs = DEFAULT_WATCH_INTERVAL_MS
   private refreshing: Promise<void> | undefined
   private stopped = false
 
@@ -156,7 +163,7 @@ export class RemoteBridge {
   stop(skipClose = false): void {
     if (this.stopped) return
     this.stopped = true
-    this.teardownListeners(REMOTE_CLOSE_REJECTED, "Core stopped.", skipClose)
+    this.teardownListeners(CLOSE_GOING_AWAY, "Core stopped.", skipClose)
   }
 
   listeningPort(): number | undefined {
@@ -316,10 +323,24 @@ export class RemoteBridge {
     this.reconcileAddresses(initial)
     if (!this.fixedAddresses && !this.watchTimer) {
       this.watchTimer = setInterval(() => {
-        // Check in-process network interfaces first so idle Macs don't spawn tailscale CLI every few seconds.
         const key = discoverTailscaleIps().all.join(",")
-        if (key === this.lastInterfaceKey && !(this.listeners.size === 0 && key !== "")) return
-        this.lastInterfaceKey = key
+        if (key !== this.lastInterfaceKey) {
+          this.lastInterfaceKey = key
+          this.nextRetryAt = 0
+          this.retryBackoffMs = this.watchIntervalMs
+          void this.refresh()
+          return
+        }
+        if (this.listeners.size > 0 || key === "") return
+        // If Tailscale is already marked available, retry binding in-process without spawning the CLI.
+        if (this.tailscaleStatus.available && this.tailscaleStatus.ips.length > 0) {
+          if (this.reconcileAddresses(this.tailscaleStatus.ips)) this.emitState()
+          return
+        }
+        const now = this.now()
+        if (now < this.nextRetryAt) return
+        this.nextRetryAt = now + this.retryBackoffMs
+        this.retryBackoffMs = Math.min(this.retryBackoffMs * 2, MAX_RETRY_BACKOFF_MS)
         void this.refresh()
       }, this.watchIntervalMs)
       this.watchTimer.unref?.()
@@ -374,6 +395,10 @@ export class RemoteBridge {
     const prevKey = JSON.stringify(this.tailscaleStatus)
     this.tailscaleStatus = status
     const changedListeners = this.store.enabled ? this.reconcileAddresses(status.available ? status.ips : []) : false
+    if (this.listeners.size > 0) {
+      this.nextRetryAt = 0
+      this.retryBackoffMs = this.watchIntervalMs
+    }
     if (changedListeners || JSON.stringify(status) !== prevKey) this.emitState()
   }
 
@@ -416,7 +441,7 @@ export class RemoteBridge {
         return server.upgrade(request, { data: { remoteAddress } }) ? undefined : new Response("Expected a WebSocket", { status: 426 })
       },
       websocket: {
-        maxPayloadLength: 256 * 1024 * 1024,
+        maxPayloadLength: DEFAULT_MAX_PAYLOAD_BYTES,
         // Drop clients by lack of drain progress (checkStalledSockets) rather than a hard burst cutoff on large histories.
         backpressureLimit: this.backpressureLimit,
         closeOnBackpressureLimit: true,
@@ -429,8 +454,8 @@ export class RemoteBridge {
 
   private handleOpen(ws: ServerWebSocket<RemoteSocketData>): void {
     const remoteAddress = ws.data?.remoteAddress ?? ""
-    if (this.isRateLimited(remoteAddress)) {
-      sendServer(ws, { type: "remote.rejected", reason: "Too many failed attempts. Try again later." })
+    if (this.isRateLimited(remoteAddress) || this.tooManyPreauth(remoteAddress)) {
+      sendServer(ws, { type: "remote.rejected", reason: "Too many authentication attempts. Try again later." })
       try { ws.close(REMOTE_CLOSE_RATE_LIMITED, "Rate limited") } catch {}
       return
     }
@@ -455,7 +480,7 @@ export class RemoteBridge {
       this.options.onMessage(ws, raw)
       return
     }
-    if (typeof raw !== "string" || raw.length > MAX_PREAUTH_BYTES) {
+    if (typeof raw !== "string" || Buffer.byteLength(raw, "utf8") > MAX_PREAUTH_BYTES) {
       this.recordFailure(session.remoteAddress)
       this.rejectSocket(ws, REMOTE_CLOSE_REJECTED, "Invalid authentication message.")
       return
@@ -673,6 +698,17 @@ export class RemoteBridge {
         if (!this.stopped) this.emitState()
       }
     }
+  }
+
+  private tooManyPreauth(ip: string): boolean {
+    let total = 0
+    let perIp = 0
+    for (const session of this.sessions.values()) {
+      if (session.phase !== "awaiting" && session.phase !== "pending-pair") continue
+      total++
+      if (ip && session.remoteAddress === ip) perIp++
+    }
+    return total >= MAX_PREAUTH_TOTAL || (ip !== "" && perIp >= MAX_PREAUTH_PER_IP)
   }
 
   private isRateLimited(ip: string): boolean {

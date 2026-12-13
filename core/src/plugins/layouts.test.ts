@@ -255,3 +255,29 @@ test("tells a card which of its plugin's threads the tab shows, from its first d
   await settle("conv-1")
   plugins.stop()
 }, 20_000)
+
+test("keeps views visible while any connected client is focused, then hides when the last focused client leaves", async () => {
+  installPlugin("watcher", WATCHER)
+  turnOn({ everywhere: ["watcher"] })
+  const { plugins, layouts, layout, textOf, screen } = harness()
+  screen.active = { id: "tab-1", title: "tab-1", project: "/p", terminals: [], agent: "claude", model: "default", permissionMode: "default", panelActive: "watcher.one", panelOpen: true }
+  await layouts.openSetup("tab-1", "watcher.watch")
+  const shown = () => {
+    const found = layout("tab-1")!
+    return [found.sidebar!, ...found.panels, ...found.cards].map((view) => textOf("watcher", view.root)).join(", ")
+  }
+  const settle = (expected: string) => until(() => shown() === expected).then(() => expect(shown()).toBe(expected))
+
+  const clientA = {}
+  const clientB = {}
+  layouts.setClientFocus(clientA, true)
+  layouts.setClientFocus(clientB, false)
+  await settle("side on, one on, two off, card on")
+
+  layouts.forgetClient(clientA)
+  await settle("side off, one off, two off, card off")
+
+  layouts.forgetClient(clientB)
+  await settle("side on, one on, two off, card on")
+  plugins.stop()
+}, 20_000)

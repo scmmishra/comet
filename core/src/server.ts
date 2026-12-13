@@ -49,21 +49,100 @@ const MAKERS: Record<AgentId, (host: DriverHost) => Driver> = { claude: claudeAg
 const CORRELATED = new Set<CoreMessage["type"]>(["review", "file", "asset", "file.found", "files.found", "worktree.losses", "setups", "error", "fs.entries", "file.checked", "launch.consumed", "devices.state"])
 
 const STOP_DELAY_MS = 20
-// Actions that change remote access, approve/remove devices, stop the core, or open Mac apps stay local-only.
-const LOCAL_ONLY_FORBIDDEN = new Set<ClientMessage["type"]>([
-  "devices.get",
-  "devices.toggle",
-  "devices.awake",
-  "devices.pair.start",
-  "devices.pair.cancel",
-  "devices.pair.approve",
-  "devices.pair.decline",
-  "devices.rename",
-  "devices.remove",
-  "core.stop",
-  "file.open",
-  "launch.consume",
-])
+// Exhaustive classification so every existing and future ClientMessage must choose whether remote devices may invoke it.
+const REMOTE_POLICY: Record<ClientMessage["type"], "allow" | "local" | "ignore"> = {
+  hello: "allow",
+  cancel: "allow",
+  "settings.update": "allow",
+  "project.get": "allow",
+  "mcp.get": "allow",
+  "mcp.toggle": "allow",
+  "agents.get": "allow",
+  "usage.get": "allow",
+  "agent.update": "allow",
+  "agent.install": "allow",
+  "agent.signIn": "local",
+  "agent.cancel": "allow",
+  "thread.resume": "allow",
+  "terminal.open": "allow",
+  "terminal.resize": "allow",
+  "terminal.host": "ignore",
+  "terminal.clear": "allow",
+  "commands.save": "allow",
+  "commands.remove": "allow",
+  "commands.run": "allow",
+  "commands.stop": "allow",
+  "review.get": "allow",
+  "tab.reopen": "allow",
+  "tabs.save": "allow",
+  "widths.save": "ignore",
+  "window.focus": "allow",
+  "file.open": "local",
+  "file.find": "allow",
+  "file.read": "allow",
+  "asset.get": "allow",
+  "fs.list": "allow",
+  "file.check": "allow",
+  "launch.consume": "local",
+  "core.status": "allow",
+  "core.stop": "local",
+  "session.send": "allow",
+  "queue.send": "allow",
+  "queue.remove": "allow",
+  "queue.resume": "allow",
+  "files.search": "allow",
+  "session.interrupt": "allow",
+  "session.forceStop": "allow",
+  "branch.restore": "allow",
+  "tab.move": "allow",
+  "worktree.check": "allow",
+  "worktree.remove": "allow",
+  "tasks.stop": "allow",
+  "setups.get": "allow",
+  "thread.clear": "allow",
+  "thread.rename": "allow",
+  "thread.fork": "allow",
+  "thread.rewind": "allow",
+  "thread.delete": "allow",
+  "permission.answer": "allow",
+  "question.answer": "allow",
+  "layout.get": "allow",
+  "panel.open": "allow",
+  "panel.close": "allow",
+  "setup.open": "allow",
+  "plugin.command": "allow",
+  "plugin.event": "allow",
+  "plugins.reload": "allow",
+  "plugins.get": "allow",
+  "plugin.add": "allow",
+  "plugin.remove": "allow",
+  "plugins.update": "allow",
+  "plugin.toggle": "allow",
+  "plugin.setting": "allow",
+  "skills.get": "allow",
+  "skill.add": "allow",
+  "skill.link": "allow",
+  "skill.remove": "allow",
+  "skills.update": "allow",
+  "mcp.servers.get": "allow",
+  "mcp.server.save": "allow",
+  "mcp.server.remove": "allow",
+  "mcp.server.enable": "allow",
+  "mcp.server.signIn": "allow",
+  "mcp.server.signInComplete": "allow",
+  "mcp.server.signOut": "allow",
+  "mcp.server.start": "allow",
+  "mcp.server.cancel": "allow",
+  "devices.get": "local",
+  "devices.toggle": "local",
+  "devices.awake": "local",
+  "devices.pair.start": "local",
+  "devices.pair.cancel": "local",
+  "devices.pair.approve": "local",
+  "devices.pair.decline": "local",
+  "devices.rename": "local",
+  "devices.remove": "local",
+}
 
 type ClientOrigin = { readonly kind: "local" } | { readonly kind: "remote"; readonly deviceId: string }
 
@@ -285,9 +364,12 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   const awaitingHello = new Map<Socket, ReturnType<typeof setTimeout>>()
   const handle = async (message: ClientMessage, reply: Send, signal: AbortSignal | undefined, origin: ClientOrigin) => {
     if (origin.kind === "remote") {
-      if (LOCAL_ONLY_FORBIDDEN.has(message.type)) throw new Error("Only the Mac running Comet can do that.")
-      // Remote devices do not overwrite the Mac's pane widths or global terminal host metrics.
-      if (message.type === "widths.save" || message.type === "terminal.host") return
+      const policy = REMOTE_POLICY[message.type]
+      if (policy === "local") throw new Error("Only the Mac running Comet can do that.")
+      if (policy === "ignore") return
+      if (message.type === "mcp.server.signIn" && !message.redirectUri) {
+        throw new Error("Only the Mac running Comet can open a local browser sign-in.")
+      }
     }
     if ("project" in message && message.project !== undefined && message.type !== "plugin.toggle" && message.type !== "asset.get" && message.type !== "file.check") requireProjectFolder(message.project)
     return dispatch(handlers, message, reply, signal)
@@ -347,6 +429,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
       }
       clients.add(ws)
       if (origin.kind === "local") localSockets.add(ws)
+      layouts.setClientFocus(ws, true)
       const reply = clients.replyTo(ws)
       replyToSocket.set(reply, ws)
       binaryReplies.set(reply, clients.replyBinaryTo(ws))

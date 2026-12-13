@@ -816,13 +816,22 @@ test("enforces local-only privilege boundary on remote connections and drives po
     { type: "core.stop" },
     { type: "file.open", project: "/tmp", path: "a" },
     { type: "launch.consume", id: "1", dir: "/tmp", reqId: "req-lc" },
+    { type: "agent.signIn", agent: "codex" },
   ] satisfies ClientMessage[]) {
     rws.send(JSON.stringify(forbidden))
   }
-  await until(() => remoteMsgs.filter((m) => m.type === "error").length >= 5)
+  await until(() => remoteMsgs.filter((m) => m.type === "error").length >= 6)
   const errors = remoteMsgs.filter((m): m is Extract<CoreMessage, { type: "error" }> => m.type === "error")
   expect(errors.every((e) => e.message === "Only the Mac running Comet can do that.")).toBe(true)
   expect(errors.some((e) => e.reqId === "req-lc")).toBe(true)
+
+  // Remote mcp.server.signIn without redirectUri cannot open a browser on the Mac.
+  rws.send(JSON.stringify({ type: "mcp.server.signIn", name: "linear" } satisfies ClientMessage))
+  await until(() => remoteMsgs.filter((m) => m.type === "error").length >= 7)
+  expect(remoteMsgs.filter((m) => m.type === "error").at(-1)).toMatchObject({
+    type: "error",
+    message: "Only the Mac running Comet can open a local browser sign-in.",
+  })
 
   // Remote terminal.host is ignored without error so it cannot alter the Mac's terminal host settings.
   rws.send(JSON.stringify({
@@ -832,7 +841,7 @@ test("enforces local-only privilege boundary on remote connections and drives po
     dark: true,
   } satisfies ClientMessage))
   await Bun.sleep(20)
-  expect(remoteMsgs.filter((m) => m.type === "error")).toHaveLength(5)
+  expect(remoteMsgs.filter((m) => m.type === "error")).toHaveLength(7)
 
   // Turning remote access off releases the plugged-in power assertion and closes remote clients cleanly.
   local.send({ type: "devices.toggle", enabled: false })

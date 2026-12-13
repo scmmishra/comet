@@ -388,3 +388,54 @@ test("updates lastSeenAt when a device disconnects", async () => {
   await Bun.sleep(20)
   expect(store.find(dev.id)?.lastSeenAt).toBe(55_000)
 })
+
+test("caps concurrent pre-auth sockets per IP with 4008 and closes non-intentional stop with 1001", async () => {
+  const { bridge, store } = setup()
+  bridge.setEnabled(true)
+  const port = bridge.listeningPort()!
+
+  // Open 4 idle pre-auth sockets (the per-IP cap); the 5th is rejected immediately with 4008.
+  const idle = await Promise.all([openWs(port), openWs(port), openWs(port), openWs(port)])
+  const extra = await openWs(port)
+  expect(await extra.next()).toMatchObject({ type: "remote.rejected" })
+  expect(await extra.waitClose()).toBe(4008)
+  for (const s of idle) {
+    s.ws.close()
+    await s.waitClose()
+  }
+
+  // Now attach a paired device and verify non-intentional bridge.stop(false) sends 1001 Going Away.
+  const { pairing } = bridge.startPairing()
+  const keys = generateDeviceKeypair()
+  const pairClient = await openWs(port)
+  const challenge = await pairClient.next()
+  if (challenge.type !== "remote.challenge") throw new Error("expected remote.challenge")
+  pairClient.ws.send(JSON.stringify({
+    type: "remote.pair",
+    pairingCode: pairing!.code,
+    name: "iPad",
+    publicKey: keys.publicKey,
+    signature: signPairChallenge(keys.privateKey, challenge.serverId, challenge.nonce, pairing!.code),
+  }))
+  const pending = await pairClient.next()
+  if (pending.type !== "remote.pair.pending") throw new Error("expected remote.pair.pending")
+  bridge.approvePairing(bridge.state().pairing!.pending!.id, "iPad")
+  const ready = await pairClient.next()
+  if (ready.type !== "remote.ready") throw new Error("expected remote.ready")
+  expect(store.find(ready.deviceId)).toBeDefined()
+
+  const authedClient = await openWs(port)
+  const authChallenge = await authedClient.next()
+  if (authChallenge.type !== "remote.challenge") throw new Error("expected remote.challenge")
+  authedClient.ws.send(JSON.stringify({
+    type: "remote.auth",
+    deviceId: ready.deviceId,
+    publicKey: keys.publicKey,
+    signature: signAuthChallenge(keys.privateKey, authChallenge.serverId, authChallenge.nonce),
+  }))
+  const authedReady = await authedClient.next()
+  expect(authedReady.type).toBe("remote.ready")
+
+  bridge.stop(false)
+  expect(await authedClient.waitClose()).toBe(1001)
+})
