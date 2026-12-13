@@ -26,20 +26,7 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
-      # The core's terminal runs on Ghostty's library, which builds with Zig from mise.toml.
-      - uses: jdx/mise-action@v2
-        with:
-          install_args: zig
-
-      - id: vt
-        run: echo "key=$(vt/build.sh key)" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cache/comet/ghostty-vt/${{ steps.vt.outputs.key }}
-          key: ghostty-vt-${{ steps.vt.outputs.key }}
-
-      - run: vt/build.sh core
+      - uses: ./.github/actions/vt
 
       - name: Check CHANGELOG.md has a section for the app's version
         run: bun scripts/release-notes.ts > /dev/null
@@ -68,20 +55,7 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
-      # The core's terminal runs on Ghostty's library, which builds with Zig from mise.toml.
-      - uses: jdx/mise-action@v2
-        with:
-          install_args: zig
-
-      - id: vt
-        run: echo "key=$(vt/build.sh key)" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cache/comet/ghostty-vt/${{ steps.vt.outputs.key }}
-          key: ghostty-vt-${{ steps.vt.outputs.key }}
-
-      - run: vt/build.sh core
+      - uses: ./.github/actions/vt
 
       - name: Run macOS-only core tests
         run: |
@@ -116,18 +90,8 @@ jobs:
         with:
           workspaces: native
 
-      # The app and the core's library both build Ghostty's, with the Zig in mise.toml.
-      - uses: jdx/mise-action@v2
-        with:
-          install_args: zig
-
-      - id: vt
-        run: echo "key=$(vt/build.sh key)" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cache/comet/ghostty-vt/${{ steps.vt.outputs.key }}
-          key: ghostty-vt-${{ steps.vt.outputs.key }}
+      - uses: ./.github/actions/vt
+        with: { core: "false" }
 
       - run: scripts/package.sh
 

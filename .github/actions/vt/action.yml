@@ -1,0 +1,19 @@
+name: Setup Ghostty VT
+inputs:
+  core:
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - uses: jdx/mise-action@v2
+      with: { install_args: zig }
+    - id: vt
+      shell: bash
+      run: echo "key=$(vt/build.sh key)" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@v4
+      with:
+        path: ~/.cache/comet/ghostty-vt/${{ steps.vt.outputs.key }}
+        key: ghostty-vt-${{ steps.vt.outputs.key }}
+    - if: inputs.core == 'true'
+      shell: bash
+      run: vt/build.sh core
