@@ -445,4 +445,14 @@ mod tests {
         screen.feed(b"still here");
         assert_eq!(screen.shown().rows[0].text.trim_end(), "still here");
     }
+
+    #[test]
+    fn terminal_modes_reflect_every_mode_bit_from_the_shim() {
+        let mut screen = Screen::new(Size { cols: 20, rows: 3 });
+        screen.feed(b"\x1b[?1h\x1b[?1004h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?1005h\x1b[?1007h\x1b[?2004h\x1b[?1049h\x1b[>3u");
+        assert_eq!(screen.mode(), Mode {
+            app_cursor: true, focus: true, mouse: true, mouse_drag: true, mouse_motion: true,
+            sgr_mouse: true, utf8_mouse: true, alt_scroll: true, bracketed_paste: true, alt_screen: true, kitty: 3,
+        });
+    }
 }

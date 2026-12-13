@@ -216,9 +216,18 @@ mod tests {
     fn a_program_that_asks_for_the_kitty_protocol_hears_its_keys() {
         let mut screen = Screen::new(crate::terminal::Size { cols: 20, rows: 3 });
         screen.feed(b"\x1b[>1u");
-        let keys = [(text("c"), CTRL), (Key::Escape, NONE), (Key::Enter, SHIFT), (text("a"), NONE), (text("A"), SHIFT), (Key::Left, ALT)];
-        let sent = keys.map(|(key, mods)| screen.key_bytes(&key, mods).unwrap());
-        assert_eq!(sent, ["\x1b[99;5u", "\x1b[27u", "\x1b[13;2u", "a", "A", "\x1b[1;3D"]);
+        let keys = [
+            (text("c"), CTRL, "\x1b[99;5u"), (Key::Escape, NONE, "\x1b[27u"), (Key::Enter, SHIFT, "\x1b[13;2u"),
+            (text("a"), NONE, "a"), (text("A"), SHIFT, "A"), (Key::Left, ALT, "\x1b[1;3D"),
+            (Key::Backspace, SHIFT, "\x1b[127;2u"), (Key::Tab, CTRL, "\x1b[9;5u"), (Key::Delete, NONE, "\x1b[3~"),
+            (Key::Insert, NONE, "\x1b[2~"), (Key::Up, NONE, "\x1b[A"), (Key::Down, NONE, "\x1b[B"),
+            (Key::Right, NONE, "\x1b[C"), (Key::Home, NONE, "\x1b[H"), (Key::End, NONE, "\x1b[F"),
+            (Key::PageUp, NONE, "\x1b[5~"), (Key::PageDown, NONE, "\x1b[6~"),
+            (Key::Function(1), NONE, "\x1b[P"), (Key::Function(12), NONE, "\x1b[24~"),
+        ];
+        for (key, mods, expected) in keys {
+            assert_eq!(screen.key_bytes(&key, mods).as_deref(), Some(expected), "{key:?} {mods:?}");
+        }
         assert_eq!(screen.key_bytes(&Key::Left, CMD).as_deref(), Some("\x01"), "Command keys stay Comet's");
         screen.feed(b"\x1b[<u");
         assert_eq!(screen.key_bytes(&Key::Escape, NONE).as_deref(), Some("\x1b"));

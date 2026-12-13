@@ -32,7 +32,7 @@ library() {
   # shellcheck disable=SC2064
   trap "rm -rf '$work'" EXIT
   curl -fsSL --retry 3 "$GHOSTTY_URL" -o "$work/source.tar.gz"
-  echo "$GHOSTTY_SHA256  $work/source.tar.gz" | shasum -a 256 -c - > /dev/null
+  echo "$GHOSTTY_SHA256  $work/source.tar.gz" | shasum -a 256 -c - > /dev/null || { echo "vt/build.sh: checksum mismatch" >&2; exit 1; }
   mkdir "$work/source" && tar -xzf "$work/source.tar.gz" -C "$work/source" --strip-components 1
   # shellcheck disable=SC2046
   (cd "$work/source" && "$zig" build $(flags "$1") --prefix "$work/out") >&2
@@ -57,5 +57,5 @@ case "${1:-}" in
     fi
     echo "$here/lib/$name" ;;
   key) key "$(host_target)" ;;
-  *) library "${1:-$(host_target)}" && echo "$built" ;;
+  *) library "${1:-$(host_target)}"; echo "$built" ;;
 esac

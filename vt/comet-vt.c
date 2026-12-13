@@ -539,3 +539,9 @@ size_t comet_vt_key(CometVt *vt, int32_t special, uint16_t mods, uint16_t consum
   ghostty_key_event_set_utf8(vt->key_event, NULL, 0);
   return ok == GHOSTTY_SUCCESS ? len : 0;
 }
+
+void comet_vt_abi(size_t out[12]) {
+  out[0] = sizeof(CometAt); out[1] = offsetof(CometAt, row); out[2] = offsetof(CometAt, col);
+  out[3] = sizeof(CometRange); out[4] = offsetof(CometRange, start); out[5] = offsetof(CometRange, end); out[6] = offsetof(CometRange, block);
+  out[7] = sizeof(CometCursor); out[8] = offsetof(CometCursor, col); out[9] = offsetof(CometCursor, row); out[10] = offsetof(CometCursor, color); out[11] = offsetof(CometCursor, flags);
+}
