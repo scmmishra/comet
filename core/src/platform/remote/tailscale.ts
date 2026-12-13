@@ -65,17 +65,22 @@ export function isTailscaleIpv6(raw: string): boolean {
 
 export const isTailscaleIp = (ip: string): boolean => isTailscaleIpv4(ip) || isTailscaleIpv6(ip)
 
+const TUNNEL_IFACE = /^(?:utun\d+|tailscale\d*)$/i
+
 export function discoverTailscaleIps(
   ifaces: NodeJS.Dict<NetworkInterfaceInfo[]> = networkInterfaces(),
 ): { readonly ipv4: readonly string[]; readonly ipv6: readonly string[]; readonly all: readonly string[] } {
   const ipv4 = new Set<string>()
   const ipv6 = new Set<string>()
-  for (const entries of Object.values(ifaces)) {
-    for (const entry of entries ?? []) {
-      if (entry.internal) continue
+  for (const [name, entries] of Object.entries(ifaces)) {
+    const ifaceEntries = (entries ?? []).filter((entry) => !entry.internal)
+    const hasTailscaleV6 = ifaceEntries.some((entry) => isTailscaleIpv6(entry.address))
+    // 100.64.0.0/10 is shared with ISP/hotspot CGNAT, so accept IPv4 only on tunnel interfaces or alongside fd7a:115c:a1e0::/48.
+    const allowV4 = TUNNEL_IFACE.test(name) || hasTailscaleV6
+    for (const entry of ifaceEntries) {
       const addr = normalizeIp(entry.address)
-      if (isTailscaleIpv4(addr)) ipv4.add(addr)
-      else if (isTailscaleIpv6(addr)) ipv6.add(addr)
+      if (isTailscaleIpv6(addr)) ipv6.add(addr)
+      else if (allowV4 && isTailscaleIpv4(addr)) ipv4.add(addr)
     }
   }
   const v4 = [...ipv4].sort()

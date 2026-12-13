@@ -141,9 +141,11 @@ function buildFunctionGrid(size: number, spec: VersionSpec) {
   }
   set(size - 8, 8, true)
 
+  const first = spec.align[0]
+  const last = spec.align[spec.align.length - 1]
   for (const r0 of spec.align) {
     for (const c0 of spec.align) {
-      if (reserved[r0 * size + c0]) continue
+      if ((r0 === first && c0 === first) || (r0 === first && c0 === last) || (r0 === last && c0 === first)) continue
       for (let dr = -2; dr <= 2; dr++) {
         for (let dc = -2; dc <= 2; dc++) {
           set(r0 + dr, c0 + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1)
@@ -163,7 +165,7 @@ function buildFunctionGrid(size: number, spec: VersionSpec) {
   for (let i = 0; i < 7; i++) reserved[(size - 1 - i) * size + 8] = 1
 
   if (spec.version >= 7) {
-    const bits = bchEncode(spec.version, 18, 0x1f25, 12)
+    const bits = bchEncode(spec.version, 18, 0x1f25, 6)
     for (let i = 0; i < 18; i++) {
       const bit = Boolean((bits >>> i) & 1)
       const a = Math.floor(i / 3)
@@ -263,7 +265,7 @@ export function encodeQr(text: string): QrMatrix {
   const totalBits = codewords.length * 8
   for (let right = size - 1; right >= 1; right -= 2) {
     if (right === 6) right = 5
-    const up = ((size - 1 - right) / 2) % 2 === 0
+    const up = ((right + 1) & 2) === 0
     for (let step = 0; step < size; step++) {
       const r = up ? size - 1 - step : step
       for (const c of [right, right - 1]) {

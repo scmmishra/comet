@@ -21,10 +21,10 @@ test("matches Tailscale CGNAT IPv4 and fd7a:115c:a1e0::/48 IPv6 ranges strictly"
   expect(isTailscaleIpv6("::1")).toBe(false)
 })
 
-test("discovers non-internal Tailscale IPs across interfaces", () => {
+test("discovers non-internal Tailscale IPs across interfaces and ignores CGNAT on physical NICs", () => {
   const found = discoverTailscaleIps({
     lo0: [iface("127.0.0.1", "IPv4", true), iface("100.64.0.1", "IPv4", true)],
-    en0: [iface("192.168.1.5", "IPv4"), iface("fe80::1", "IPv6")],
+    en0: [iface("192.168.1.5", "IPv4"), iface("100.80.1.2", "IPv4"), iface("fe80::1", "IPv6")],
     utun4: [iface("100.101.2.3", "IPv4"), iface("fd7a:115c:a1e0::abcd%utun4", "IPv6")],
   })
   expect(found).toEqual({

@@ -584,7 +584,7 @@ impl Comet {
             CoreMessage::Skills { skills, problem } => self.take_skills(skills, problem),
             CoreMessage::McpServers { servers, problem } => self.take_mcp_servers(servers, problem, tx),
             CoreMessage::McpServerSaved { error } => self.mcp_saved(error),
-            CoreMessage::Other => changed = false,
+            CoreMessage::DevicesState { .. } | CoreMessage::Other => changed = false,
         }
         (changed, result)
     }
