@@ -30,7 +30,10 @@ import {
 import { encodeQr } from "./qr"
 import { createTailscaleProvider, discoverTailscaleIps, normalizeIp, type TailscalePeer, type TailscaleProvider } from "./tailscale"
 
-const DEFAULT_BACKPRESSURE_LIMIT = 4 * 1024 * 1024
+const DEFAULT_BACKPRESSURE_LIMIT = 32 * 1024 * 1024
+const DEFAULT_STALL_THRESHOLD_BYTES = 2 * 1024 * 1024
+const DEFAULT_STALL_TIMEOUT_MS = 15_000
+const DEFAULT_STALL_CHECK_MS = 2_000
 const DEFAULT_AUTH_TIMEOUT_MS = 10_000
 const DEFAULT_PAIR_WINDOW_MS = 120_000
 const DEFAULT_PAIR_APPROVAL_MS = 60_000
@@ -49,6 +52,8 @@ interface SessionState {
   readonly remoteAddress: string
   deviceId?: string
   authTimer?: ReturnType<typeof setTimeout>
+  lastBuffered?: number
+  stalledSince?: number
 }
 
 interface ActivePairingWindow {
@@ -79,6 +84,9 @@ export interface RemoteBridgeOptions {
   readonly tailscale?: TailscaleProvider
   readonly hostname?: string
   readonly backpressureLimit?: number
+  readonly stallThresholdBytes?: number
+  readonly stallTimeoutMs?: number
+  readonly stallCheckMs?: number
   readonly authTimeoutMs?: number
   readonly pairWindowMs?: number
   readonly pairApprovalTimeoutMs?: number
@@ -99,6 +107,9 @@ export class RemoteBridge {
   private readonly tailscale: TailscaleProvider
   private readonly hostLabel: string
   private readonly backpressureLimit: number
+  private readonly stallThresholdBytes: number
+  private readonly stallTimeoutMs: number
+  private readonly stallCheckMs: number
   private readonly authTimeoutMs: number
   private readonly pairWindowMs: number
   private readonly pairApprovalTimeoutMs: number
@@ -115,6 +126,8 @@ export class RemoteBridge {
   private pairing: ActivePairingWindow | undefined
   private pendingPair: ActivePendingPair | undefined
   private watchTimer: ReturnType<typeof setInterval> | undefined
+  private stallTimer: ReturnType<typeof setInterval> | undefined
+  private lastInterfaceKey: string | undefined
   private refreshing: Promise<void> | undefined
   private stopped = false
 
@@ -125,6 +138,9 @@ export class RemoteBridge {
     this.tailscale = options.tailscale ?? createTailscaleProvider()
     this.hostLabel = options.hostname ?? hostname()
     this.backpressureLimit = options.backpressureLimit ?? DEFAULT_BACKPRESSURE_LIMIT
+    this.stallThresholdBytes = options.stallThresholdBytes ?? DEFAULT_STALL_THRESHOLD_BYTES
+    this.stallTimeoutMs = options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS
+    this.stallCheckMs = options.stallCheckMs ?? DEFAULT_STALL_CHECK_MS
     this.authTimeoutMs = options.authTimeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS
     this.pairWindowMs = options.pairWindowMs ?? DEFAULT_PAIR_WINDOW_MS
     this.pairApprovalTimeoutMs = options.pairApprovalTimeoutMs ?? DEFAULT_PAIR_APPROVAL_MS
@@ -210,12 +226,14 @@ export class RemoteBridge {
 
   startPairing(): DevicesState {
     if (!this.store.enabled) throw new Error("Turn on Allow my other devices before adding a device.")
+    if (this.listeners.size === 0) {
+      throw new Error(this.bindError ?? this.tailscaleStatus.error ?? "No Tailscale address is listening yet.")
+    }
     this.clearPairing("A new pairing code was opened.")
     const code = generatePairingCode()
     const port = this.boundPort ?? this.requestedPort
     const host = this.tailscaleStatus.dnsName
     const ip = this.listeners.keys().next().value ?? this.tailscaleStatus.ips[0]
-    if (!host && !ip) throw new Error("No Tailscale address is listening yet.")
     const uri = buildPairingUri({ ...(host ? { host } : {}), ...(ip ? { ip } : {}), port, code })
     const qr = encodeQr(uri)
     const expiresAt = this.now() + this.pairWindowMs
@@ -291,13 +309,24 @@ export class RemoteBridge {
 
   private enableListeners(): void {
     const initial = this.fixedAddresses ? [...this.fixedAddresses] : discoverTailscaleIps().all
+    this.lastInterfaceKey = initial.join(",")
     if (this.fixedAddresses) {
       this.tailscaleStatus = { available: initial.length > 0, ips: initial }
     }
     this.reconcileAddresses(initial)
     if (!this.fixedAddresses && !this.watchTimer) {
-      this.watchTimer = setInterval(() => void this.refresh(), this.watchIntervalMs)
+      this.watchTimer = setInterval(() => {
+        // Check in-process network interfaces first so idle Macs don't spawn tailscale CLI every few seconds.
+        const key = discoverTailscaleIps().all.join(",")
+        if (key === this.lastInterfaceKey && !(this.listeners.size === 0 && key !== "")) return
+        this.lastInterfaceKey = key
+        void this.refresh()
+      }, this.watchIntervalMs)
       this.watchTimer.unref?.()
+    }
+    if (!this.stallTimer) {
+      this.stallTimer = setInterval(() => this.checkStalledSockets(), this.stallCheckMs)
+      this.stallTimer.unref?.()
     }
     if (!this.fixedAddresses) void this.refresh()
   }
@@ -307,6 +336,11 @@ export class RemoteBridge {
       clearInterval(this.watchTimer)
       this.watchTimer = undefined
     }
+    if (this.stallTimer) {
+      clearInterval(this.stallTimer)
+      this.stallTimer = undefined
+    }
+    this.lastInterfaceKey = undefined
     this.clearPairing(reason)
     for (const [ws, session] of [...this.sessions]) {
       const wasAttached = session.phase === "attached"
@@ -380,6 +414,7 @@ export class RemoteBridge {
       },
       websocket: {
         maxPayloadLength: 256 * 1024 * 1024,
+        // Drop clients by lack of drain progress (checkStalledSockets) rather than a hard burst cutoff on large histories.
         backpressureLimit: this.backpressureLimit,
         closeOnBackpressureLimit: true,
         open: (ws) => this.handleOpen(ws),
@@ -591,8 +626,50 @@ export class RemoteBridge {
       session.phase = "closed"
       this.sessions.delete(ws)
     }
+    let clearedPending = false
+    if (this.pendingPair?.ws === ws) {
+      clearTimeout(this.pendingPair.timer)
+      this.pendingPair = undefined
+      clearedPending = true
+    }
     sendServer(ws, { type: "remote.rejected", reason })
     try { ws.close(code, reason) } catch {}
+    if (clearedPending && !this.stopped) this.emitState()
+  }
+
+  // Close a remote client if its send buffer stays above stallThresholdBytes without draining for stallTimeoutMs.
+  private checkStalledSockets(): void {
+    const now = this.now()
+    for (const [ws, session] of [...this.sessions]) {
+      if (session.phase !== "attached") continue
+      const buffered = ws.getBufferedAmount()
+      if (buffered <= this.stallThresholdBytes) {
+        session.lastBuffered = undefined
+        session.stalledSince = undefined
+        continue
+      }
+      if (session.lastBuffered === undefined || buffered < session.lastBuffered) {
+        session.lastBuffered = buffered
+        session.stalledSince = now
+        continue
+      }
+      session.lastBuffered = buffered
+      if (session.stalledSince !== undefined && now - session.stalledSince >= this.stallTimeoutMs) {
+        const deviceId = session.deviceId
+        session.phase = "closed"
+        this.sessions.delete(ws)
+        if (deviceId) {
+          const set = this.liveSockets.get(deviceId)
+          if (set) {
+            set.delete(ws)
+            if (set.size === 0) this.liveSockets.delete(deviceId)
+          }
+        }
+        this.options.onClose(ws)
+        try { ws.terminate() } catch {}
+        if (!this.stopped) this.emitState()
+      }
+    }
   }
 
   private isRateLimited(ip: string): boolean {

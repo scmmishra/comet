@@ -198,7 +198,7 @@ test("times out idle pre-auth sockets and rebinds when Tailscale appears later",
       async status(): Promise<TailscaleStatus> {
         return available
           ? { available: true, dnsName: "mac.tailnet.ts.net", ips: ["127.0.0.1"] }
-          : { available: false, ips: [], error: "Tailscale is starting." }
+          : { available: false, dnsName: "mac.tailnet.ts.net", ips: [], error: "Tailscale is starting." }
       },
       async whois() { return undefined },
     },
@@ -212,11 +212,32 @@ test("times out idle pre-auth sockets and rebinds when Tailscale appears later",
   await bridge.refresh()
   expect(bridge.state().listening).toBe(false)
   expect(bridge.state().error).toContain("Tailscale is starting")
+  expect(() => bridge.startPairing()).toThrow("Tailscale is starting")
 
   available = true
   await bridge.refresh()
   expect(bridge.state().listening).toBe(true)
   expect(bridge.state().tailscale.dnsName).toBe("mac.tailnet.ts.net")
+
+  // A premature message from a pending-pair socket closes it and clears pendingPair so another pair succeeds.
+  const pairing = bridge.startPairing().pairing!
+  const keys = generateDeviceKeypair()
+  const badPending = await openWs(bridge.listeningPort()!)
+  const pch = await badPending.next()
+  if (pch.type !== "remote.challenge") throw new Error("unreachable")
+  badPending.ws.send(JSON.stringify({
+    type: "remote.pair",
+    pairingCode: pairing.code,
+    name: "Talkative Phone",
+    publicKey: keys.publicKey,
+    signature: signPairChallenge(keys.privateKey, pch.serverId, pch.nonce, pairing.code),
+  }))
+  expect((await badPending.next()).type).toBe("remote.pair.pending")
+  expect(bridge.state().pairing?.pending?.name).toBe("Talkative Phone")
+  badPending.ws.send(JSON.stringify({ type: "hello" }))
+  expect(await badPending.next()).toMatchObject({ type: "remote.rejected" })
+  expect(await badPending.waitClose()).toBe(4003)
+  expect(bridge.state().pairing?.pending).toBeUndefined()
 
   const idle = await openWs(bridge.listeningPort()!)
   expect((await idle.next()).type).toBe("remote.challenge")
@@ -224,14 +245,7 @@ test("times out idle pre-auth sockets and rebinds when Tailscale appears later",
   expect(await idle.waitClose()).toBe(4004)
 })
 
-test("drops a slow remote socket hitting backpressureLimit without stalling", async () => {
-  const { bridge, store, authed } = setup({ backpressureLimit: 4096 })
-  const keys = generateDeviceKeypair()
-  const dev = store.addDevice({ name: "Slow Phone", publicKey: keys.publicKey })
-  bridge.setEnabled(true)
-  const port = bridge.listeningPort()!
-
-  // Connect raw TCP socket, perform HTTP WebSocket upgrade, answer remote.auth, then pause reading so TCP buffers fill.
+async function openAuthedRawTcp(port: number, devId: string, keys: { publicKey: string; privateKey: string }, authed: { ws: unknown }[]) {
   const sock = createConnection({ host: "127.0.0.1", port })
   let rawBuf = Buffer.alloc(0)
   let closed = false
@@ -263,7 +277,7 @@ test("drops a slow remote socket hitting backpressureLimit without stalling", as
 
   const authMsg = JSON.stringify({
     type: "remote.auth",
-    deviceId: dev.id,
+    deviceId: devId,
     publicKey: keys.publicKey,
     signature: signAuthChallenge(keys.privateKey, ch.serverId, ch.nonce),
   })
@@ -273,12 +287,25 @@ test("drops a slow remote socket hitting backpressureLimit without stalling", as
   const hdr = payload.length < 126 ? Buffer.from([0x81, 0x80 | payload.length]) : Buffer.from([0x81, 0x80 | 126, payload.length >> 8, payload.length & 0xff])
   sock.write(Buffer.concat([hdr, mask, masked]))
 
+  const before = authed.length
   const deadline = Date.now() + 3000
-  while (authed.length === 0 && Date.now() < deadline) await Bun.sleep(5)
-  expect(authed).toHaveLength(1)
+  while (authed.length === before && Date.now() < deadline) await Bun.sleep(5)
+  expect(authed.length).toBeGreaterThan(before)
+  return {
+    sock,
+    ws: authed[before]!.ws as { send(d: string | Uint8Array): number; getBufferedAmount(): number },
+    isClosed: () => closed,
+  }
+}
 
+test("drops a slow remote socket hitting backpressureLimit without stalling", async () => {
+  const { bridge, store, authed } = setup({ backpressureLimit: 4096 })
+  const keys = generateDeviceKeypair()
+  const dev = store.addDevice({ name: "Slow Phone", publicKey: keys.publicKey })
+  bridge.setEnabled(true)
+
+  const { sock, ws, isClosed } = await openAuthedRawTcp(bridge.listeningPort()!, dev.id, keys, authed)
   sock.pause()
-  const ws = authed[0]!.ws as { send(d: string | Uint8Array): number }
   const bigChunk = new Uint8Array(64 * 1024).fill(65)
   let dropped = false
   for (let i = 0; i < 64; i++) {
@@ -291,5 +318,35 @@ test("drops a slow remote socket hitting backpressureLimit without stalling", as
   await Bun.sleep(50)
   sock.resume()
   sock.destroy()
-  expect(closed || dropped).toBe(true)
+  expect(isClosed() || dropped).toBe(true)
+})
+
+test("drops a stalled remote socket by drain-progress timeout with generous backpressureLimit", async () => {
+  let closes = 0
+  const { bridge, store, authed } = setup({
+    backpressureLimit: 16 * 1024 * 1024,
+    stallThresholdBytes: 1024,
+    stallTimeoutMs: 50,
+    stallCheckMs: 15,
+    onClose: () => { closes++ },
+  })
+  const keys = generateDeviceKeypair()
+  const dev = store.addDevice({ name: "Stalled Phone", publicKey: keys.publicKey })
+  bridge.setEnabled(true)
+
+  const { sock, ws } = await openAuthedRawTcp(bridge.listeningPort()!, dev.id, keys, authed)
+  sock.pause()
+  // Fill kernel loopback buffers so user-space bufferedAmount remains above stallThresholdBytes.
+  const chunk = new Uint8Array(256 * 1024).fill(66)
+  for (let i = 0; i < 32; i++) {
+    ws.send(chunk)
+    if (ws.getBufferedAmount() > 2 * 1024 * 1024) break
+  }
+  expect(ws.getBufferedAmount()).toBeGreaterThan(1024)
+  const deadline = Date.now() + 2000
+  while (closes === 0 && Date.now() < deadline) await Bun.sleep(10)
+  expect(closes).toBe(1)
+  expect(bridge.state().devices[0]?.connected).toBe(false)
+  sock.resume()
+  sock.destroy()
 })

@@ -824,6 +824,16 @@ test("enforces local-only privilege boundary on remote connections and drives po
   expect(errors.every((e) => e.message === "Only the Mac running Comet can do that.")).toBe(true)
   expect(errors.some((e) => e.reqId === "req-lc")).toBe(true)
 
+  // Remote terminal.host is ignored without error so it cannot alter the Mac's terminal host settings.
+  rws.send(JSON.stringify({
+    type: "terminal.host",
+    colors: { foreground: "#ffffff", background: "#000000", palette: Array.from({ length: 16 }, () => "#111111") },
+    cell: { width: 10, height: 20 },
+    dark: true,
+  } satisfies ClientMessage))
+  await Bun.sleep(20)
+  expect(remoteMsgs.filter((m) => m.type === "error")).toHaveLength(5)
+
   // Turning remote access off releases the plugged-in power assertion and closes remote clients cleanly.
   local.send({ type: "devices.toggle", enabled: false })
   await until(() => remoteClose === 4003 && powerKills >= 1)

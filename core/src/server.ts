@@ -286,7 +286,8 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   const handle = async (message: ClientMessage, reply: Send, signal: AbortSignal | undefined, origin: ClientOrigin) => {
     if (origin.kind === "remote") {
       if (LOCAL_ONLY_FORBIDDEN.has(message.type)) throw new Error("Only the Mac running Comet can do that.")
-      if (message.type === "widths.save") return
+      // Remote devices do not overwrite the Mac's pane widths or global terminal host metrics.
+      if (message.type === "widths.save" || message.type === "terminal.host") return
     }
     if ("project" in message && message.project !== undefined && message.type !== "plugin.toggle" && message.type !== "asset.get" && message.type !== "file.check") requireProjectFolder(message.project)
     return dispatch(handlers, message, reply, signal)
