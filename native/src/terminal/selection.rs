@@ -58,10 +58,14 @@ impl Screen {
         self.stale.set(true);
     }
 
+    // Moves the end of the selection. One that Select All or Find made goes on from its start.
     pub fn select_to(&mut self, spot: Spot) {
-        if self.selecting.is_some() {
-            self.update_selection(spot);
+        if self.selecting.is_none() {
+            let Some(selected) = self.vt.selection() else { return };
+            self.vt.mark(Mark::Anchor, Some(selected.start));
+            self.selecting = Some(Selecting { kind: if selected.block { Kind::Block } else { Kind::Cells }, right: false, link: false });
         }
+        self.update_selection(spot);
     }
 
     fn update_selection(&mut self, spot: Spot) {
@@ -111,7 +115,7 @@ impl Screen {
     }
 
     pub fn selected_text(&self) -> Option<String> {
-        self.vt.text(self.vt.selection()?).filter(|t| !t.is_empty())
+        self.vt.text(self.vt.selection()?, true).filter(|t| !t.is_empty())
     }
 
     // The columns the selection covers in each row of the view: the row, the first column and the last.
@@ -199,6 +203,19 @@ mod tests {
 
     fn at(col: usize, row: usize) -> Spot {
         Spot { col, row, right: false }
+    }
+
+    #[test]
+    fn shift_and_a_click_move_the_end_of_a_found_or_whole_selection() {
+        let mut screen = Screen::new(Size { cols: 10, rows: 3 });
+        screen.feed(b"one two\r\nred tan");
+        screen.find("two");
+        screen.find_next(false, true);
+        screen.select_to(Spot { right: true, ..at(2, 1) });
+        assert_eq!(screen.selected_text().as_deref(), Some("two\nred"));
+        screen.select_all();
+        screen.select_to(Spot { right: true, ..at(2, 0) });
+        assert_eq!(screen.selected_text().as_deref(), Some("one"));
     }
 
     #[test]

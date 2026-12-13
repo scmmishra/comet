@@ -5,7 +5,8 @@ pub struct Find {
     // Ghostty matches ASCII letters in any case. Words with a capital match only as written, so Comet checks each.
     exact: Option<String>,
     done: bool,
-    total: Option<usize>,
+    // Every match, oldest first, as the last whole search found them.
+    found: Option<Vec<Range>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -16,7 +17,7 @@ pub struct Found {
 
 impl Find {
     fn keeps(&self, vt: &Vt, range: &Range) -> bool {
-        self.exact.as_ref().is_none_or(|words| vt.text(*range).as_deref() == Some(words.as_str()))
+        self.exact.as_ref().is_none_or(|words| vt.text(*range, false).as_deref() == Some(words.as_str()))
     }
 
     fn matches(&self, vt: &Vt, near: bool) -> Vec<Range> {
@@ -43,7 +44,7 @@ impl Screen {
     pub fn find(&mut self, words: &str) {
         self.vt.search(words);
         let exact = words.chars().any(|c| c.is_ascii_uppercase()).then(|| words.to_owned());
-        self.find = (!words.is_empty()).then_some(Find { exact, done: false, total: None });
+        self.find = (!words.is_empty()).then_some(Find { exact, done: false, found: None });
         self.find_more();
         self.stale.set(true);
     }
@@ -59,9 +60,9 @@ impl Screen {
         if self.find.is_none() || !self.vt.search_more() {
             return false;
         }
-        let total = self.find.as_ref().map(|find| find.matches(&self.vt, false).len());
+        let found = self.find.as_ref().map(|find| find.matches(&self.vt, false));
         if let Some(find) = &mut self.find {
-            (find.done, find.total) = (true, total);
+            (find.done, find.found) = (true, found);
         }
         self.stale.set(true);
         true
@@ -73,10 +74,10 @@ impl Screen {
 
     pub fn found(&self) -> Option<Found> {
         let find = self.find.as_ref()?;
-        let total = find.total?;
+        let found = find.found.as_ref()?;
         let selected = self.selected_range().filter(|_| find.done);
-        let current = selected.and_then(|selected| find.matches(&self.vt, false).iter().position(|m| *m == selected)).map(|at| at + 1);
-        Some(Found { total, current })
+        let current = selected.and_then(|selected| found.binary_search_by_key(&selected.start, |m| m.start).ok().filter(|&at| found[at] == selected)).map(|at| at + 1);
+        Some(Found { total: found.len(), current })
     }
 
     // Selects the match after the selection, or after the edge of the view without one, and shows it. Says whether
@@ -87,7 +88,10 @@ impl Screen {
         let edge = if forward { At { row: top, col: 0 } } else { At { row: top + self.size.rows - 1, col: self.size.cols - 1 } };
         let selected = self.selected_range().map(|range| range.start);
         let (from, here) = (selected.unwrap_or(edge), here || selected.is_none());
-        let matches = find.matches(&self.vt, false);
+        let matches = match &find.found {
+            Some(found) if find.done => found.clone(),
+            _ => find.matches(&self.vt, false),
+        };
         let found = if forward {
             let at = matches.partition_point(|m| m.start < from || (!here && m.start == from));
             matches.get(at).or(matches.first().filter(|_| find.done))
@@ -149,6 +153,7 @@ mod tests {
             ("caf\u{e9} \u{65e5}\u{672c}", "\u{e9} \u{65e5}\u{672c}", 1),
             ("none", "zzz", 0),
             ("a <b>", "<b>", 1),
+            ("Error code", "Error ", 1),
         ] {
             assert_eq!(found(&searched(output, words)).0, total, "{words}");
         }

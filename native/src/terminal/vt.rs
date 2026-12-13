@@ -386,9 +386,10 @@ impl Vt {
         self.range_of(&out)
     }
 
-    pub fn text(&self, range: Range) -> Option<String> {
+    // The text in `range`, with the rows the terminal wrapped joined. `trim` drops the blanks at the end of each row.
+    pub fn text(&self, range: Range, trim: bool) -> Option<String> {
         let selection = self.selection_of(range)?;
-        let options = GhosttyTerminalSelectionFormatOptions { selection: &selection, emit: GHOSTTY_FORMATTER_FORMAT_PLAIN, unwrap: true, trim: true, ..sized() };
+        let options = GhosttyTerminalSelectionFormatOptions { selection: &selection, emit: GHOSTTY_FORMATTER_FORMAT_PLAIN, unwrap: true, trim, ..sized() };
         let (mut ptr, mut len) = (null_mut::<u8>(), 0usize);
         // SAFETY: the library allocates the text, which is copied and then freed with the same allocator.
         unsafe {
