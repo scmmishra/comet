@@ -503,6 +503,8 @@ pub fn poll(s: &mut Comet, tx: &mut Tx) -> bool {
     changed
 }
 
+mod live;
+
 #[cfg(test)]
 mod tests {
     use super::*;
