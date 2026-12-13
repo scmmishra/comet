@@ -30,7 +30,12 @@ import { isProjectFolder, requireProjectFolder } from "./engine/project/project-
 import { loadSettings, saveSettings, updateSettings } from "./engine/project/settings"
 import { skillManager } from "./engine/skills/manage"
 import { errorMessage } from "./platform/errors"
+import type { Socket } from "./platform/clients"
 import { dispatch, type Handlers, type Send } from "./platform/handlers"
+import { PowerAssertion, type PowerSpawner } from "./platform/power"
+import { DeviceStore } from "./platform/remote/auth"
+import { RemoteBridge } from "./platform/remote/bridge"
+import type { TailscaleProvider } from "./platform/remote/tailscale"
 import { applySocketMode, cleanupSocketFiles } from "./platform/socket"
 import { answerHello, CLOSE_CORE_STOPPED, CLOSE_NO_HELLO, CORE_STOPPED, HANDSHAKE_TIMEOUT_MS, NO_HELLO, type CoreVersions } from "./platform/handshake"
 import { startPlugins } from "./plugins"
@@ -44,10 +49,35 @@ const MAKERS: Record<AgentId, (host: DriverHost) => Driver> = { claude: claudeAg
 const CORRELATED = new Set<CoreMessage["type"]>(["review", "file", "asset", "file.found", "files.found", "worktree.losses", "setups", "error", "fs.entries", "file.checked", "launch.consumed"])
 
 const STOP_DELAY_MS = 20
+// Actions that change remote access, approve/remove devices, stop the core, or open Mac apps stay local-only.
+const LOCAL_ONLY_FORBIDDEN = new Set<ClientMessage["type"]>([
+  "devices.get",
+  "devices.toggle",
+  "devices.awake",
+  "devices.pair.start",
+  "devices.pair.cancel",
+  "devices.pair.approve",
+  "devices.pair.decline",
+  "devices.rename",
+  "devices.remove",
+  "core.stop",
+  "file.open",
+  "launch.consume",
+])
+
+type ClientOrigin = { readonly kind: "local" } | { readonly kind: "remote"; readonly deviceId: string }
+
+export interface RemoteCoreOptions {
+  readonly port?: number
+  readonly bindAddresses?: readonly string[]
+  readonly tailscale?: TailscaleProvider
+  readonly backpressureLimit?: number
+}
 
 export interface CoreServer {
   readonly socket: string
   readonly mcpPort: number
+  remotePort(): number | undefined
   stop(): void
 }
 
@@ -57,10 +87,12 @@ export interface CoreOptions {
   readonly minProtocolVersion?: number
   readonly coreVersion?: string
   readonly onShutdown?: () => void
+  readonly remote?: RemoteCoreOptions
+  readonly power?: PowerSpawner
 }
 
-// Clients reach the core only through the Unix socket, whose file mode decides who may connect.
-export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtocolVersion = MIN_PROTOCOL_VERSION, coreVersion = version, onShutdown }: CoreOptions): CoreServer {
+// Clients reach the core through the local Unix socket (`0o600`), or the edge Tailscale bridge when enabled.
+export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtocolVersion = MIN_PROTOCOL_VERSION, coreVersion = version, onShutdown, remote, power: powerSpawner }: CoreOptions): CoreServer {
   const versions: CoreVersions = { min: minProtocolVersion, max: protocolVersion, coreVersion }
   const clients = new DesktopClients(), broadcast = clients.broadcast
   const project = <K extends ProjectPart>(dir: string, part: K, value: ProjectParts[K]) => ({ type: "project", project: dir, part, value }) as CoreMessage
@@ -72,11 +104,19 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   const delegations = new Delegations(agents)
   // The terminals that each connection that answers its terminals itself has opened.
   const answeredByClient = new Map<Send, Set<string>>()
+  const localSockets = new Set<Socket>()
+  const terminalWatchers = new Map<string, Set<Socket>>()
+  const replyToSocket = new WeakMap<Send, Socket>()
   const terminals = new Terminals(
-    { output: (id, data) => clients.broadcastBinary(encodePtyOutput(id, data)), exit: (id, ended) => broadcast({ type: "terminal.exit", id, ...ended }) },
+    {
+      output: (id, data) => clients.sendBinaryTo(terminalWatchers.get(id) ?? [], encodePtyOutput(id, data)),
+      exit: (id, ended) => broadcast({ type: "terminal.exit", id, ...ended }),
+    },
     { answering: (id) => ![...answeredByClient.values()].some((ids) => ids.has(id)) },
   )
   const commands = new CommandsByFolder((dir, list) => broadcast(project(dir, "commands", list)), terminals)
+  const deviceStore = new DeviceStore()
+  const power = new PowerAssertion({ ...(powerSpawner ? { spawn: powerSpawner } : {}) })
   let ui: ReturnType<typeof startPlugins> | undefined
   const binaryReplies = new WeakMap<Send, (frame: Uint8Array) => void>()
   // A client of another Ghostty commit may not read this core's snapshots, as during an update with turns running.
@@ -84,6 +124,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   const startedAt = Date.now()
   let draining = false, stopped = false, shutdownRequested = false, drainWaiting = false, intentionalStop = false
   const activeWorkCount = () => desktop.sessions.activeTurnCount() + (ui?.plugins.activeRunCount() ?? 0)
+  const updatePower = () => power.update({ activeTurns: activeWorkCount() > 0, stayAwakePluggedIn: deviceStore.enabled && deviceStore.stayAwakePluggedIn })
   const statusMessage = (): CoreMessage => ({ type: "core.status", pid: process.pid, version: coreVersion, startedAt, activeTurns: activeWorkCount(), clients: clients.size, draining })
   const publishStatus = () => broadcast(statusMessage())
   const requestShutdown = () => {
@@ -105,7 +146,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
       if (!stopped && draining && activeWorkCount() === 0) requestShutdown()
     })
   }
-  const onWorkChanged = () => { if (stopped) return; publishStatus(); maybeFinishDrain() }
+  const onWorkChanged = () => { if (stopped) return; updatePower(); publishStatus(); maybeFinishDrain() }
 
   const desktop = openDesktop({
     broadcast, terminals, agents, loopStore, delegations, tools, mcpGateway,
@@ -118,7 +159,15 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     threadShown: (tabId, threadKey) => ui?.plugins.threadShown(tabId, threadKey),
     binaryFor: (reply) => binaryReplies.get(reply),
     readsSnapshots: (reply) => snapshotReaders.has(reply),
-    terminalOpened: (reply, id) => answeredByClient.get(reply)?.add(id),
+    terminalOpened: (reply, id) => {
+      const socket = replyToSocket.get(reply)
+      if (socket) {
+        let watchers = terminalWatchers.get(id)
+        if (!watchers) terminalWatchers.set(id, (watchers = new Set()))
+        watchers.add(socket)
+      }
+      answeredByClient.get(reply)?.add(id)
+    },
     onActiveTurnsChanged: onWorkChanged,
   })
   ui = startPlugins({
@@ -180,7 +229,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     "agent.install": (m) => agents.run(m.agent, "install"),
     "agent.signIn": (m) => agents.run(m.agent, "signIn"),
     "agent.cancel": (m) => agents.cancel(m.agent),
-    "window.focus": (m) => layouts.windowFocus(m.focused),
+    "window.focus": (m, reply) => layouts.setClientFocus(replyToSocket.get(reply) ?? reply, m.focused),
     "files.search": async (m, reply, signal) => reply({ type: "files.found", project: m.project, query: m.query, paths: await searchFiles(m.project, m.query, signal) }),
     "setups.get": async (m, reply) => reply({ type: "setups", setups: await plugins.setups(m.project) }),
     "layout.get": (m, reply) => layouts.send(m.tabId, reply),
@@ -210,15 +259,15 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     "mcp.server.signOut": (m) => mcpServers.signOut(m.name),
     "mcp.server.cancel": (m) => mcpServers.cancel(m.name),
     "mcp.server.start": (m) => mcpServers.start(m.name),
-    "devices.get": () => { throw new Error("Remote device management is not wired yet.") },
-    "devices.toggle": () => { throw new Error("Remote device management is not wired yet.") },
-    "devices.awake": () => { throw new Error("Remote device management is not wired yet.") },
-    "devices.pair.start": () => { throw new Error("Remote device management is not wired yet.") },
-    "devices.pair.cancel": () => { throw new Error("Remote device management is not wired yet.") },
-    "devices.pair.approve": () => { throw new Error("Remote device management is not wired yet.") },
-    "devices.pair.decline": () => { throw new Error("Remote device management is not wired yet.") },
-    "devices.rename": () => { throw new Error("Remote device management is not wired yet.") },
-    "devices.remove": () => { throw new Error("Remote device management is not wired yet.") },
+    "devices.get": (_, reply) => { void remoteBridge.refresh().then(() => reply({ type: "devices.state", state: remoteBridge.state() })) },
+    "devices.toggle": (m) => { remoteBridge.setEnabled(m.enabled); updatePower() },
+    "devices.awake": (m) => { remoteBridge.setStayAwakePluggedIn(m.stayAwakePluggedIn); updatePower() },
+    "devices.pair.start": () => { remoteBridge.startPairing() },
+    "devices.pair.cancel": () => { remoteBridge.cancelPairing() },
+    "devices.pair.approve": (m) => { remoteBridge.approvePairing(m.id, m.name) },
+    "devices.pair.decline": (m) => { remoteBridge.declinePairing(m.id) },
+    "devices.rename": (m) => { remoteBridge.renameDevice(m.id, m.name) },
+    "devices.remove": (m) => { remoteBridge.removeDevice(m.id) },
     "core.status": (_, reply) => reply(statusMessage()),
     "core.stop": (m) => {
       draining = true
@@ -231,12 +280,132 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     cancel: () => undefined,
   }
 
-  const wsState = new Map<unknown, { readonly reply: Send; readonly requests: Map<string, AbortController> }>()
-  const awaitingHello = new Map<unknown, ReturnType<typeof setTimeout>>()
-  const handle = async (message: ClientMessage, reply: Send, signal?: AbortSignal) => {
+  const wsOrigin = new Map<Socket, ClientOrigin>()
+  const wsState = new Map<Socket, { readonly reply: Send; readonly requests: Map<string, AbortController> }>()
+  const awaitingHello = new Map<Socket, ReturnType<typeof setTimeout>>()
+  const handle = async (message: ClientMessage, reply: Send, signal: AbortSignal | undefined, origin: ClientOrigin) => {
+    if (origin.kind === "remote") {
+      if (LOCAL_ONLY_FORBIDDEN.has(message.type)) throw new Error("Only the Mac running Comet can do that.")
+      if (message.type === "widths.save") return
+    }
     if ("project" in message && message.project !== undefined && message.type !== "plugin.toggle" && message.type !== "asset.get" && message.type !== "file.check") requireProjectFolder(message.project)
     return dispatch(handlers, message, reply, signal)
   }
+
+  const attachClient = (ws: Socket, origin: ClientOrigin) => {
+    wsOrigin.set(ws, origin)
+    awaitingHello.set(ws, setTimeout(() => {
+      awaitingHello.delete(ws)
+      wsOrigin.delete(ws)
+      ws.close(CLOSE_NO_HELLO, NO_HELLO)
+    }, HANDSHAKE_TIMEOUT_MS))
+  }
+
+  const detachClient = (ws: Socket) => {
+    const timer = awaitingHello.get(ws)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      awaitingHello.delete(ws)
+      wsOrigin.delete(ws)
+      return
+    }
+    const state = wsState.get(ws)
+    if (state) {
+      desktop.tabs.forgetClient(state.reply)
+      mcpServers.forgetClient(state.reply)
+      for (const controller of state.requests.values()) controller.abort()
+      answeredByClient.delete(state.reply)
+      wsState.delete(ws)
+    }
+    layouts.forgetClient(ws)
+    for (const [id, watchers] of [...terminalWatchers]) {
+      if (!watchers.delete(ws)) continue
+      if (watchers.size === 0) {
+        terminalWatchers.delete(id)
+        terminals.unwatch(id)
+      }
+    }
+    localSockets.delete(ws)
+    wsOrigin.delete(ws)
+    clients.remove(ws)
+    if (clients.empty) terminals.unwatchAll()
+    else if (!stopped) publishStatus()
+  }
+
+  const handleClientMessage = (ws: Socket, raw: string | Uint8Array) => {
+    const timer = awaitingHello.get(ws)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      awaitingHello.delete(ws)
+      const origin = wsOrigin.get(ws) ?? { kind: "local" }
+      const { welcome, close, features = [] } = answerHello(typeof raw === "string" ? raw : undefined, versions)
+      ws.send(JSON.stringify(welcome))
+      if (close) {
+        wsOrigin.delete(ws)
+        return ws.close(close.code, close.reason)
+      }
+      clients.add(ws)
+      if (origin.kind === "local") localSockets.add(ws)
+      const reply = clients.replyTo(ws)
+      replyToSocket.set(reply, ws)
+      binaryReplies.set(reply, clients.replyBinaryTo(ws))
+      wsState.set(ws, { reply, requests: new Map() })
+      if (!features.includes(TERMINAL_ANSWERS)) answeredByClient.set(reply, new Set())
+      const snapshots = snapshotFeature()
+      if (snapshots && features.includes(snapshots)) snapshotReaders.add(reply)
+      reply({ type: "settings", settings })
+      plugins.resend(reply)
+      void desktop.tabs.greet(reply)
+      agents.send(reply)
+      publishStatus()
+      return
+    }
+    // A message can race in after a refused hello while the close finishes. It must never reach a handler.
+    const state = wsState.get(ws)
+    if (!state) return
+    const origin = wsOrigin.get(ws) ?? { kind: "local" }
+    const reply = state.reply
+    if (typeof raw !== "string") {
+      try {
+        const frame = decodePtyFrame(raw)
+        if (frame.type === "terminal.input") desktop.terminals.inputBytes(frame.id, frame.data)
+        else if (frame.type === "terminal.taken") desktop.terminals.taken(frame.id, frame.bytes)
+      } catch (error) { reply({ type: "error", message: errorMessage(error) }) }
+      return
+    }
+    let message: ClientMessage
+    try { message = JSON.parse(String(raw)) } catch { return reply({ type: "error", message: "The message is not valid JSON." }) }
+    if (message.type === "cancel") {
+      const controller = state.requests.get(message.reqId)
+      if (controller) { state.requests.delete(message.reqId); controller.abort() }
+      return
+    }
+    const reqId = "reqId" in message && typeof message.reqId === "string" ? message.reqId : undefined
+    if (!reqId) return void handle(message, reply, undefined, origin).catch((error) => reply({ type: "error", message: errorMessage(error) }))
+    const controller = new AbortController()
+    state.requests.set(reqId, controller)
+    const scopedReply: Send = (msg) => {
+      if (controller.signal.aborted) return
+      reply(CORRELATED.has(msg.type) && !("reqId" in msg && msg.reqId !== undefined) ? ({ ...msg, reqId } as CoreMessage) : msg)
+    }
+    replyToSocket.set(scopedReply, ws)
+    handle(message, scopedReply, controller.signal, origin)
+      .catch((error) => { if (!controller.signal.aborted) reply({ type: "error", message: errorMessage(error), reqId }) })
+      .finally(() => { if (state.requests.get(reqId) === controller) state.requests.delete(reqId) })
+  }
+
+  const remoteBridge = new RemoteBridge({
+    store: deviceStore,
+    ...(remote ?? {}),
+    onAuthenticated: (ws, deviceId) => attachClient(ws, { kind: "remote", deviceId }),
+    onMessage: (ws, raw) => handleClientMessage(ws, raw),
+    onClose: (ws) => detachClient(ws),
+    onStateChanged: (state) => {
+      if (!stopped) clients.sendTo(localSockets, { type: "devices.state", state })
+    },
+  })
+  remoteBridge.start()
+  updatePower()
 
   const server = Bun.serve({
     unix,
@@ -247,84 +416,9 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
       maxPayloadLength: 256 * 1024 * 1024,
       backpressureLimit: 0,
       // A client gets nothing, and may send nothing else, until its hello names a protocol this core speaks.
-      open(ws) {
-        awaitingHello.set(ws, setTimeout(() => {
-          awaitingHello.delete(ws)
-          ws.close(CLOSE_NO_HELLO, NO_HELLO)
-        }, HANDSHAKE_TIMEOUT_MS))
-      },
-      close(ws) {
-        const timer = awaitingHello.get(ws)
-        if (timer !== undefined) {
-          clearTimeout(timer)
-          awaitingHello.delete(ws)
-          return
-        }
-        const state = wsState.get(ws)
-        if (state) {
-          desktop.tabs.forgetClient(state.reply)
-          mcpServers.forgetClient(state.reply)
-          for (const controller of state.requests.values()) controller.abort()
-          answeredByClient.delete(state.reply)
-          wsState.delete(ws)
-        }
-        clients.remove(ws)
-        if (clients.empty) terminals.unwatchAll()
-        else if (!stopped) publishStatus()
-      },
-      message(ws, raw) {
-        const timer = awaitingHello.get(ws)
-        if (timer !== undefined) {
-          clearTimeout(timer)
-          awaitingHello.delete(ws)
-          const { welcome, close, features = [] } = answerHello(typeof raw === "string" ? raw : undefined, versions)
-          ws.send(JSON.stringify(welcome))
-          if (close) return ws.close(close.code, close.reason)
-          clients.add(ws)
-          const reply = clients.replyTo(ws)
-          binaryReplies.set(reply, clients.replyBinaryTo(ws))
-          wsState.set(ws, { reply, requests: new Map() })
-          if (!features.includes(TERMINAL_ANSWERS)) answeredByClient.set(reply, new Set())
-          const snapshots = snapshotFeature()
-          if (snapshots && features.includes(snapshots)) snapshotReaders.add(reply)
-          reply({ type: "settings", settings })
-          plugins.resend(reply)
-          void desktop.tabs.greet(reply)
-          agents.send(reply)
-          publishStatus()
-          return
-        }
-        // A message can race in after a refused hello while the close finishes. It must never reach a handler.
-        const state = wsState.get(ws)
-        if (!state) return
-        const reply = state.reply
-        if (typeof raw !== "string") {
-          try {
-            const frame = decodePtyFrame(raw)
-            if (frame.type === "terminal.input") desktop.terminals.inputBytes(frame.id, frame.data)
-            else if (frame.type === "terminal.taken") desktop.terminals.taken(frame.id, frame.bytes)
-          } catch (error) { reply({ type: "error", message: errorMessage(error) }) }
-          return
-        }
-        let message: ClientMessage
-        try { message = JSON.parse(String(raw)) } catch { return reply({ type: "error", message: "The message is not valid JSON." }) }
-        if (message.type === "cancel") {
-          const controller = state.requests.get(message.reqId)
-          if (controller) { state.requests.delete(message.reqId); controller.abort() }
-          return
-        }
-        const reqId = "reqId" in message && typeof message.reqId === "string" ? message.reqId : undefined
-        if (!reqId) return void handle(message, reply).catch((error) => reply({ type: "error", message: errorMessage(error) }))
-        const controller = new AbortController()
-        state.requests.set(reqId, controller)
-        const scopedReply: Send = (msg) => {
-          if (controller.signal.aborted) return
-          reply(CORRELATED.has(msg.type) && !("reqId" in msg && msg.reqId !== undefined) ? ({ ...msg, reqId } as CoreMessage) : msg)
-        }
-        handle(message, scopedReply, controller.signal)
-          .catch((error) => { if (!controller.signal.aborted) reply({ type: "error", message: errorMessage(error), reqId }) })
-          .finally(() => { if (state.requests.get(reqId) === controller) state.requests.delete(reqId) })
-      },
+      open: (ws) => attachClient(ws, { kind: "local" }),
+      close: (ws) => detachClient(ws),
+      message: (ws, raw) => handleClientMessage(ws, raw),
     },
   })
 
@@ -345,6 +439,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   const core: CoreServer = {
     socket: unix,
     mcpPort: mcpServer.port!,
+    remotePort: () => remoteBridge.listeningPort(),
     stop() {
       if (stopped) return
       stopped = true
@@ -352,6 +447,8 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
       awaitingHello.clear()
       // Tell connected clients whether this stop was intentional (4002) before tearing down the server.
       if (intentionalStop) clients.closeAll(CLOSE_CORE_STOPPED, CORE_STOPPED)
+      remoteBridge.stop(intentionalStop)
+      power.stop()
       desktop.stop(); mcpServers.close(); engine.close(); stopWatching(); stopWatchingSettings(); plugins.stop(); terminals.closeAll()
       server.stop(true); mcpServer.stop(true)
       cleanupSocketFiles(unix)

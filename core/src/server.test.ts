@@ -3,9 +3,10 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { createConnection } from "node:net"
 import { homedir, tmpdir } from "node:os"
 import { basename, join, relative, resolve } from "node:path"
-import { decodePtyFrame, encodePtyInput, encodePtyTaken, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts, type PtyFrame } from "@comet/protocol"
+import { decodePtyFrame, encodePtyInput, encodePtyTaken, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts, type PtyFrame, type RemoteServerMessage } from "@comet/protocol"
 import * as checkpoints from "./engine/git/checkpoints"
 import { Layouts } from "./plugins/layouts"
+import { deriveConfirmCode, generateDeviceKeypair, signPairChallenge } from "./platform/remote/auth"
 import { startCore, type CoreOptions, type CoreServer } from "./server"
 import { gitRepo, tempFolder, until } from "./test-support"
 
@@ -738,4 +739,93 @@ test("reverts only the client whose save it refuses, when nothing else changed",
   expect(await b.next("tabs")).toEqual({ type: "tabs", tabs: [] })
   expect(b.messages.filter((m) => m.type === "tabs" || m.type === "error")).toEqual([])
   a.close(); b.close()
+})
+
+test("streams binary terminal bytes only to clients that opened that terminal", async () => {
+  const { a, b } = await twoClients()
+  const project = tempFolder("pty-scope")
+  a.send({ type: "tabs.save", tabs: [{ ...tab(project), terminals: [{ id: "t-only-a", title: "Terminal" }] }], active: "t1" })
+  await b.next("tabs")
+  a.send({ type: "terminal.open", id: "t-only-a", cols: 80, rows: 24 })
+  a.sendBinary(encodePtyInput("t-only-a", "echo scoped-pty-xyz\r"))
+  const dec = new TextDecoder()
+  let output = ""
+  await until(() => {
+    for (const frame of a.binary.splice(0)) {
+      if (frame.type === "terminal.output" && frame.id === "t-only-a") output += dec.decode(frame.data, { stream: true })
+    }
+    return output.includes("scoped-pty-xyz")
+  })
+  expect(b.binary).toEqual([])
+  a.close(); b.close()
+})
+
+test("enforces local-only privilege boundary on remote connections and drives power assertions", async () => {
+  const powerCalls: string[][] = []
+  let powerKills = 0
+  core = begin({
+    remote: { port: 0, bindAddresses: ["127.0.0.1"] },
+    power: (args) => {
+      powerCalls.push([...args])
+      return { kill: () => { powerKills++ } }
+    },
+  })
+  const local = await connect(true)
+  local.send({ type: "devices.toggle", enabled: true })
+  const enabledState = await local.next("devices.state")
+  expect(enabledState.state.enabled).toBe(true)
+  expect(enabledState.state.listening).toBe(true)
+
+  local.send({ type: "devices.awake", stayAwakePluggedIn: true })
+  await local.next("devices.state")
+  expect(powerCalls.at(-1)?.slice(0, 2)).toEqual(["-s", "-w"])
+
+  local.send({ type: "devices.pair.start" })
+  const pairingState = await local.next("devices.state")
+  const pairing = pairingState.state.pairing!
+  const keys = generateDeviceKeypair()
+
+  const rws = new WebSocket(`ws://127.0.0.1:${core.remotePort()}`)
+  const remoteMsgs: (RemoteServerMessage | CoreMessage)[] = []
+  let remoteClose: number | undefined
+  rws.onmessage = (e) => remoteMsgs.push(JSON.parse(String(e.data)))
+  rws.onclose = (e) => { remoteClose = e.code }
+  await new Promise((resolve) => (rws.onopen = resolve))
+  await until(() => remoteMsgs.some((m) => m.type === "remote.challenge"))
+  const ch = remoteMsgs.find((m) => m.type === "remote.challenge") as Extract<RemoteServerMessage, { type: "remote.challenge" }>
+  rws.send(JSON.stringify({
+    type: "remote.pair",
+    pairingCode: pairing.code,
+    name: "Remote Client",
+    publicKey: keys.publicKey,
+    signature: signPairChallenge(keys.privateKey, ch.serverId, ch.nonce, pairing.code),
+  }))
+  await until(() => remoteMsgs.some((m) => m.type === "remote.pair.pending"))
+  const pending = (await local.next("devices.state")).state.pairing?.pending!
+  expect(pending.confirmCode).toBe(deriveConfirmCode(ch.serverId, ch.nonce, pairing.code, keys.publicKey))
+
+  local.send({ type: "devices.pair.approve", id: pending.id })
+  await until(() => remoteMsgs.some((m) => m.type === "remote.ready"))
+  rws.send(HELLO)
+  await until(() => remoteMsgs.some((m) => m.type === "welcome"))
+  remoteMsgs.length = 0
+
+  for (const forbidden of [
+    { type: "devices.get" },
+    { type: "devices.toggle", enabled: false },
+    { type: "core.stop" },
+    { type: "file.open", project: "/tmp", path: "a" },
+    { type: "launch.consume", id: "1", dir: "/tmp", reqId: "req-lc" },
+  ] satisfies ClientMessage[]) {
+    rws.send(JSON.stringify(forbidden))
+  }
+  await until(() => remoteMsgs.filter((m) => m.type === "error").length >= 5)
+  const errors = remoteMsgs.filter((m): m is Extract<CoreMessage, { type: "error" }> => m.type === "error")
+  expect(errors.every((e) => e.message === "Only the Mac running Comet can do that.")).toBe(true)
+  expect(errors.some((e) => e.reqId === "req-lc")).toBe(true)
+
+  // Turning remote access off releases the plugged-in power assertion and closes remote clients cleanly.
+  local.send({ type: "devices.toggle", enabled: false })
+  await until(() => remoteClose === 4003 && powerKills >= 1)
+  local.close()
 })

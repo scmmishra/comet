@@ -15,6 +15,8 @@ export class DesktopClients {
   get size() { return this.inner.size }
   readonly broadcast = (message: CoreMessage) => this.inner.broadcast(message)
   readonly broadcastBinary = (data: Uint8Array) => this.inner.broadcastBinary(data)
+  sendTo(targets: Iterable<Socket>, message: CoreMessage) { this.inner.sendTo(targets, message) }
+  sendBinaryTo(targets: Iterable<Socket>, data: Uint8Array) { this.inner.sendBinaryTo(targets, data) }
   replyTo(socket: Socket) { return this.inner.replyTo(socket) }
   replyBinaryTo(socket: Socket) { return this.inner.replyBinaryTo(socket) }
   forget(tabId: string) { for (const rows of this.rows.values()) rows.forget(tabId) }

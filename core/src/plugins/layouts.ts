@@ -14,7 +14,7 @@ export class Layouts {
   private sends = new Map<string, number>()
   private brokenCards = new Map<string, Set<string>>()
   private shown = new Map<string, TabLayout>()
-  private focused = true
+  private readonly clientFocus = new Map<unknown, boolean>()
   constructor(private readonly plugins: Plugins, private readonly store: LayoutStore, private readonly broadcast: Send) {}
 
   async send(tabId: string, target: Send = this.broadcast) {
@@ -45,9 +45,12 @@ export class Layouts {
     this.shown.set(tabId, layout); target({ type: "layout", tabId, layout }); this.sendVisible()
   }
 
-  windowFocus(focused: boolean) { this.focused = focused; this.sendVisible() }
+  windowFocus(focused: boolean) { this.setClientFocus("default", focused) }
+  setClientFocus(client: unknown, focused: boolean) { this.clientFocus.set(client, focused); this.sendVisible() }
+  forgetClient(client: unknown) { if (this.clientFocus.delete(client)) this.sendVisible() }
   sendVisible() {
-    const tab = this.focused ? this.store.activeTab() : undefined, layout = tab && this.shown.get(tab.id)
+    const focused = this.clientFocus.size === 0 || [...this.clientFocus.values()].some(Boolean)
+    const tab = focused ? this.store.activeTab() : undefined, layout = tab && this.shown.get(tab.id)
     if (!tab || !layout) return this.plugins.visible(undefined, [])
     const panel = tab.panelOpen === true ? layout.panels.find((p) => p.id === tab.panelActive) : undefined
     this.plugins.visible(tab.id, [layout.sidebar, panel, ...layout.cards].flatMap((v) => (v ? [v.id] : [])))

@@ -46,3 +46,16 @@ test("sends text an agent cut inside an emoji with a replacement character, so t
   expect(a.sent.every((data) => !/\\ud[89a-f][0-9a-f]{2}/i.test(data))).toBe(true)
   expect((JSON.parse(a.sent[0]!) as Extract<CoreMessage, { type: "session.history" }>).items[0]).toMatchObject({ text: "\ufffd" })
 })
+
+test("sends targeted JSON and binary frames only to listed connected sockets", () => {
+  const clients = new Clients()
+  const [a, b, c] = [socket(), socket(), socket()]
+  clients.add(a)
+  clients.add(b)
+  // c is intentionally not registered in clients.
+  clients.sendTo([a, c], { type: "notice", message: "targeted" })
+  clients.sendBinaryTo([b, c], new Uint8Array([9, 8]))
+  expect(a.got).toEqual([{ type: "notice", message: "targeted" }])
+  expect(b.got).toEqual([new Uint8Array([9, 8])])
+  expect(c.got).toEqual([])
+})

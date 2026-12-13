@@ -179,6 +179,7 @@ export class Terminals {
   }
 
   // With no app left to take their output, terminals that paused for one would wait forever.
+  unwatch(id: string) { const session = this.sessions.get(id); if (session) unwatch(session) }
   unwatchAll() { for (const session of this.sessions.values()) unwatch(session) }
 
   closeAll() {

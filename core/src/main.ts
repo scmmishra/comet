@@ -34,8 +34,13 @@ function shutdown(code: number) {
   process.exit(code)
 }
 
+const remoteBind = process.env.COMET_REMOTE_BIND?.split(",").map((s) => s.trim()).filter(Boolean)
+const remotePortRaw = process.env.COMET_REMOTE_PORT?.trim()
+const remotePort = remotePortRaw !== undefined && /^\d+$/.test(remotePortRaw) ? Number.parseInt(remotePortRaw, 10) : undefined
+const remote = remoteBind?.length || remotePort !== undefined ? { ...(remoteBind?.length ? { bindAddresses: remoteBind } : {}), ...(remotePort !== undefined ? { port: remotePort } : {}) } : undefined
+
 const startedAt = Date.now()
-core = startCore({ unix: socket, onShutdown: () => shutdown(0) })
+core = startCore({ unix: socket, onShutdown: () => shutdown(0), ...(remote ? { remote } : {}) })
 writeCoreMeta(socket, { pid: process.pid, socket, version, startedAt })
 process.on("SIGTERM", () => shutdown(0))
 process.on("SIGINT", () => shutdown(0))
