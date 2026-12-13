@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { encodePtyInput, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
+import { encodePtyInput, PROTOCOL_FEATURES, TERMINAL_SNAPSHOT, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
 import { startWireWorld, type WireTestWorld } from "./harness"
 
 let world: WireTestWorld | undefined
@@ -144,5 +144,13 @@ describe("wire: a client that reconnects catches up", () => {
     }
     expect(clientB.errors).toEqual([])
     expect(clientC.errors).toEqual([])
+
+    // A client of another Ghostty commit, as during an update, gets the bytes that draw the screen on a blank one.
+    const other = await world.connect({ features: [...PROTOCOL_FEATURES, `${TERMINAL_SNAPSHOT}:000000000000`] })
+    await other.waitFor(() => other.tabs.some((t) => t.id === "t1"), 8000, "the other client gets the tab")
+    other.send({ type: "terminal.open", id: "term-1", cols: 80, rows: 24 })
+    await other.waitFor(() => (other.ptyOutput.get("term-1") ?? "").includes("comet-live-88"), 8000, "the other client gets the screen")
+    expect(other.ptyOutput.get("term-1")!.startsWith("\x1b[?1049l\x1b[H\x1b[2J\x1b[3J")).toBe(true)
+    expect(other.ptyOutput.get("term-1")).toContain(MARKER)
   }, 30_000)
 })

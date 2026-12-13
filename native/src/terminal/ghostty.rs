@@ -330,6 +330,7 @@ unsafe extern "C" {
     pub fn comet_vt_clear(vt: *mut CometVt) -> usize;
     pub fn comet_vt_restore(vt: *mut CometVt, data: *const u8, len: usize) -> bool;
     pub fn comet_vt_copy_made(vt: *mut CometVt, out: *mut u8);
+    pub fn comet_vt_snapshot_format() -> *const c_char;
     #[cfg(test)]
     pub fn comet_vt_snapshot(vt: *mut CometVt) -> usize;
     pub fn comet_vt_resize(vt: *mut CometVt, cols: u16, rows: u16) -> bool;

@@ -6,6 +6,12 @@ use std::ffi::{c_char, c_int, c_void};
 use std::ptr::{null, null_mut};
 
 const ANSWER_ROOM: usize = 4096;
+
+// The Ghostty commit whose snapshots this app reads.
+pub fn snapshot_format() -> String {
+    // SAFETY: the shim returns a string literal that lives as long as the program.
+    unsafe { std::ffi::CStr::from_ptr(comet_vt_snapshot_format()) }.to_string_lossy().into_owned()
+}
 // How many steps a search takes before it gives the app its frame back.
 const SEARCH_STEPS: usize = 4;
 

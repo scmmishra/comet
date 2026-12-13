@@ -63,7 +63,7 @@ case "${1:-}" in
       Darwin) name=libcomet-vt.dylib && named=(-Wl,-install_name,"@rpath/$name") ;;
       *) name=libcomet-vt.so && named=(-Wl,-soname,"$name") ;;
     esac
-    link=("$zig" cc -shared -O2 -target "$target" "${named[@]}" -I "$built/include" "$here/comet-vt.c" "$built/lib/libghostty-vt.a" -lc++ -o "$here/lib/$name.tmp")
+    link=("$zig" cc -shared -O2 -target "$target" "${named[@]}" -DCOMET_SNAPSHOT_FORMAT="\"${GHOSTTY_COMMIT:0:12}\"" -I "$built/include" "$here/comet-vt.c" "$built/lib/libghostty-vt.a" -lc++ -o "$here/lib/$name.tmp")
     # What the library in vt/lib was linked from. A branch can pin another commit, so a time stamp cannot tell.
     linked="$(printf '%s\n' "${link[@]}" | cat - "$here/comet-vt.c" | digest)"
     mkdir -p "$here/lib"

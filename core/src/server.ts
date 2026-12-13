@@ -20,6 +20,7 @@ import { mcpSettings } from "./engine/mcp/settings"
 import { discoverCommands } from "./engine/project/command-sources"
 import { CommandsByFolder } from "./engine/project/commands"
 import { Terminals } from "./engine/terminal/terminals"
+import { snapshotFeature } from "./engine/terminal/vt"
 import { findNamedFile, openableFile, openInEditor, readForView, readImageAsset } from "./engine/project/files"
 import { searchFiles } from "./engine/project/project-files"
 import { checkFileExists, listFolders } from "./engine/project/fs"
@@ -78,6 +79,8 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   const commands = new CommandsByFolder((dir, list) => broadcast(project(dir, "commands", list)), terminals)
   let ui: ReturnType<typeof startPlugins> | undefined
   const binaryReplies = new WeakMap<Send, (frame: Uint8Array) => void>()
+  // A client of another Ghostty commit may not read this core's snapshots, as during an update with turns running.
+  const snapshotReaders = new WeakSet<Send>()
   const startedAt = Date.now()
   let draining = false, stopped = false, shutdownRequested = false, drainWaiting = false, intentionalStop = false
   const activeWorkCount = () => desktop.sessions.activeTurnCount() + (ui?.plugins.activeRunCount() ?? 0)
@@ -114,6 +117,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     stale: (dir, part) => void Promise.resolve(read(dir, part, broadcast)).catch(report),
     threadShown: (tabId, threadKey) => ui?.plugins.threadShown(tabId, threadKey),
     binaryFor: (reply) => binaryReplies.get(reply),
+    readsSnapshots: (reply) => snapshotReaders.has(reply),
     terminalOpened: (reply, id) => answeredByClient.get(reply)?.add(id),
     onActiveTurnsChanged: onWorkChanged,
   })
@@ -272,6 +276,8 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
           binaryReplies.set(reply, clients.replyBinaryTo(ws))
           wsState.set(ws, { reply, requests: new Map() })
           if (!features.includes(TERMINAL_ANSWERS)) answeredByClient.set(reply, new Set())
+          const snapshots = snapshotFeature()
+          if (snapshots && features.includes(snapshots)) snapshotReaders.add(reply)
           reply({ type: "settings", settings })
           plugins.resend(reply)
           void desktop.tabs.greet(reply)

@@ -13,6 +13,7 @@ import { Turns } from "./turns"
 type DesktopHooks = StoreHooks & SessionHooks & TabHooks & {
   readonly terminals: Terminals
   readonly binaryFor?: (reply: Send) => ((frame: Uint8Array) => void) | undefined
+  readonly readsSnapshots?: (reply: Send) => boolean
   readonly terminalOpened?: (reply: Send, id: string) => void
 }
 export type Desktop = ReturnType<typeof openDesktop>
@@ -28,7 +29,8 @@ export function openDesktop(hooks: DesktopHooks) {
     "terminal.open": ({ id, cols, rows }, reply) => {
       const tab = store.saved.tabs.find((t) => t.terminals.some((term) => term.id === id))
       if (!tab) throw new Error("Comet could not find the tab this terminal belongs to.")
-      const binary = hooks.binaryFor?.(reply), replay = binary && ((data: Uint8Array) => binary(encodePtyReplay(id, data)))
+      const binary = hooks.binaryFor?.(reply)
+      const replay = binary && { snapshots: hooks.readsSnapshots?.(reply) ?? false, send: (data: Uint8Array) => binary(encodePtyReplay(id, data)) }
       hooks.terminalOpened?.(reply, id)
       if (tab.terminals.find((term) => term.id === id)?.command) pty.attach(id, cols, rows, replay)
       else pty.open(id, tab.project, cols, rows, replay)

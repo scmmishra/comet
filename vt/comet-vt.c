@@ -15,6 +15,11 @@
 #define CONTINUATION_BYTES (1u << 20)
 #define PALETTE 256
 #define NAMED 16
+// Ghostty's snapshot format has no compatibility promise yet, so a snapshot is named by the Ghostty commit that wrote
+// it. vt/build.sh and native/build.rs pass it in from vt/ghostty.env.
+#ifndef COMET_SNAPSHOT_FORMAT
+#error "COMET_SNAPSHOT_FORMAT names the Ghostty commit, from vt/ghostty.env"
+#endif
 
 typedef struct CometVt {
   GhosttyTerminal terminal;
@@ -233,13 +238,22 @@ size_t comet_vt_snapshot(CometVt *vt) {
   return make(vt, bytes, len);
 }
 
-// The text of the screen and its history, for a client that reads it and draws nothing.
-size_t comet_vt_text(CometVt *vt) {
+const char *comet_vt_snapshot_format(void) { return COMET_SNAPSHOT_FORMAT; }
+
+// The screen and its history as text, for a client that draws nothing. With `escapes`, it is the bytes that draw the
+// active screen on a blank terminal, for a client that cannot read this commit's snapshots. They leave out the
+// palette, which would stay over the client's own colours when its theme changes.
+size_t comet_vt_text(CometVt *vt, bool escapes) {
   GhosttyFormatterTerminalOptions options = GHOSTTY_INIT_SIZED(GhosttyFormatterTerminalOptions);
-  options.emit = GHOSTTY_FORMATTER_FORMAT_PLAIN;
+  options.emit = escapes ? GHOSTTY_FORMATTER_FORMAT_VT : GHOSTTY_FORMATTER_FORMAT_PLAIN;
   options.trim = true;
   options.extra = (GhosttyFormatterTerminalExtra)GHOSTTY_INIT_SIZED(GhosttyFormatterTerminalExtra);
   options.extra.screen = (GhosttyFormatterScreenExtra)GHOSTTY_INIT_SIZED(GhosttyFormatterScreenExtra);
+  if (escapes) {
+    options.extra.modes = options.extra.scrolling_region = options.extra.tabstops = options.extra.pwd = options.extra.keyboard = true;
+    GhosttyFormatterScreenExtra *screen = &options.extra.screen;
+    screen->cursor = screen->style = screen->hyperlink = screen->protection = screen->kitty_keyboard = screen->charsets = true;
+  }
   GhosttyFormatter formatter = NULL;
   if (ghostty_formatter_terminal_new(NULL, &formatter, vt->terminal, options) != GHOSTTY_SUCCESS) return make(vt, NULL, 0);
   uint8_t *text = NULL;
@@ -247,10 +261,16 @@ size_t comet_vt_text(CometVt *vt) {
   GhosttyResult formatted = ghostty_formatter_format_alloc(formatter, NULL, &text, &len);
   ghostty_formatter_free(formatter);
   if (formatted != GHOSTTY_SUCCESS || !text) return make(vt, NULL, 0);
-  uint8_t *bytes = malloc(len);
-  if (bytes) memcpy(bytes, text, len);
+  // The primary screen, cleared with its history, so the bytes draw the same on any screen the client has.
+  static const char blank[] = "\x1b[?1049l\x1b[H\x1b[2J\x1b[3J";
+  size_t head = escapes ? sizeof blank - 1 : 0;
+  uint8_t *bytes = malloc(head + len);
+  if (bytes) {
+    memcpy(bytes, blank, head);
+    memcpy(bytes + head, text, len);
+  }
   ghostty_free(NULL, text, len);
-  return make(vt, bytes, len);
+  return make(vt, bytes, head + len);
 }
 
 // Takes the state of a snapshot in place of its own, at its own size. It keeps its own if the snapshot does not

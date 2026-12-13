@@ -20,6 +20,7 @@ pub use links::{Cells, Link, Target};
 pub use mouse::{Button, Mouse, mouse_bytes};
 pub use paste::{Paste, paste, paste_bytes, path_words, shown_lines};
 pub use rows::{Pin, Row, RowCell, Run, Style, Underline};
+pub use vt::snapshot_format;
 
 const TITLE_LENGTH: usize = 40;
 // How long a program may hold its output back for one frame, with synchronized output, before Comet draws anyway.

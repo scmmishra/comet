@@ -12,6 +12,9 @@ export const PROTOCOL_VERSION = 1
 export const MIN_PROTOCOL_VERSION = 1
 // A client that lists this in its hello leaves its terminals' questions to the core.
 export const TERMINAL_ANSWERS = "terminal-answers"
+// A client that lists `terminal-snapshot:<format>` reads terminal snapshots of that format, which names the Ghostty
+// commit both sides build from. It is not in PROTOCOL_FEATURES, since only the terminal library knows the format.
+export const TERMINAL_SNAPSHOT = "terminal-snapshot"
 export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS] as const
 
 export interface ProtocolRange {

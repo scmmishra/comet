@@ -25,7 +25,8 @@ interface Session {
   process?: Subprocess; stopping: boolean; flow?: TerminalFlow; ended?: Ended
 }
 
-type Replay = (data: Uint8Array) => void
+// A view that reads this core's snapshots gets one. Any other gets the bytes that draw the screen.
+export interface Replay { readonly snapshots: boolean; send(data: Uint8Array): void }
 
 // A shell lives only while a tab lists it. A run keeps its screen and goes on with no view, and a view attaches to it.
 // A view that opens either one gets a snapshot of its screen, so a client that connects later sees what it printed.
@@ -118,7 +119,7 @@ export class Terminals {
     }
     // The screen has taken the gathered output too. It goes out first, so the snapshot comes after it everywhere.
     session.output.flush()
-    replay?.(session.screen.snapshot())
+    replay?.send(replay.snapshots ? session.screen.snapshot() : session.screen.escapes())
   }
 
   forget(id: string) {

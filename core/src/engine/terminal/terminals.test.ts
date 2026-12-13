@@ -3,9 +3,12 @@ import { existsSync, mkdirSync, realpathSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Exit, locale } from "./pty"
-import { type Ended, Terminals } from "./terminals"
+import { type Ended, type Replay, Terminals } from "./terminals"
 import { tempFolder, until } from "../../test-support"
 import { snapshotText } from "../../../test/wire/screen"
+
+// A view that reads snapshots, as the app does, and hands on the text each one holds.
+const reading = (cols: number, rows: number, take: (text: string) => void): Replay => ({ snapshots: true, send: (data) => take(snapshotText(data, { cols, rows })!) })
 
 const first = realpathSync(tempFolder("first"))
 const second = realpathSync(tempFolder("second"))
@@ -123,7 +126,7 @@ test("a run keeps what it printed for a view that opens later, takes keys, and t
   const terminals = new Terminals({ output: (_, data) => seen.push(dec.decode(data)), exit: (_, ended) => exits.push(ended) })
   const run = { command: ["/bin/sh", "-c", `[ -t 0 ] && echo on-a-tty; read line; echo "got $line"; exit 4`], cwd: tmpdir(), ended: (e: Ended) => endings.push(e) }
   let shown = ""
-  const replay = (data: Uint8Array) => (shown = snapshotText(data, { cols: 90, rows: 20 })!)
+  const replay = reading(90, 20, (text) => (shown = text))
   terminals.start("r1", run)
   await Bun.sleep(300)
   expect(seen).toEqual([])
@@ -161,7 +164,7 @@ test("a run that cannot start says why in its terminal", () => {
   const terminals = new Terminals({ output: (_, data) => seen.push(new TextDecoder().decode(data)), exit: (_, ended) => exits.push(ended) })
   let shown = ""
   expect(terminals.start("r1", { command: [join(tmpdir(), "no-such-program")], cwd: tmpdir(), ended: () => {} })).toBe(false)
-  terminals.attach("r1", 80, 24, (data) => (shown = snapshotText(data, { cols: 80, rows: 24 })!))
+  terminals.attach("r1", 80, 24, reading(80, 24, (text) => (shown = text)))
   expect(shown).toContain("Comet could not start the command")
   expect(exits).toEqual([{ code: 127, killed: false }])
 })
@@ -195,7 +198,7 @@ test("a shell keeps printing with no client, and opening it again replays only t
   await until(() => existsSync(done))
   await Bun.sleep(100)
   let replayed = ""
-  terminals.open("t1", second, 80, 24, (data) => (replayed = snapshotText(data, { cols: 80, rows: 24 })!))
+  terminals.open("t1", second, 80, 24, reading(80, 24, (text) => (replayed = text)))
   expect(replayed).toContain("before-42")
   expect(replayed).toContain("after-43")
   expect(broadcast).not.toContain("after-43")
@@ -210,7 +213,7 @@ test("a run that a view attaches to sends a snapshot of its screen only to that 
   let ended = false
   terminals.start("r1", { command: ["/bin/sh", "-c", "echo ran-$((40+2))"], cwd: tmpdir(), ended: () => (ended = true) })
   await until(() => ended)
-  terminals.attach("r1", 80, 24, (data) => replayed.push(snapshotText(data, { cols: 80, rows: 24 })!))
+  terminals.attach("r1", 80, 24, reading(80, 24, (text) => replayed.push(text)))
   expect(replayed.join("")).toContain("ran-42")
   expect(seen).toEqual([])
   terminals.closeAll()
@@ -225,7 +228,7 @@ test("a view that opens while output gathers sees the gathered tail go to every 
   const session = inner.sessions.get("r1")
   for (const part of ["one|", "two|", "three|"]) inner.write(session, enc.encode(part))
   expect(got).toEqual(["output one|"])
-  terminals.attach("r1", 80, 24, (data) => got.push(`snapshot ${snapshotText(data, { cols: 80, rows: 24 })}`))
+  terminals.attach("r1", 80, 24, reading(80, 24, (text) => got.push(`snapshot ${text}`)))
   expect(got).toEqual(["output one|", "output two|three|", "snapshot one|two|three|"])
   terminals.closeAll()
 })
@@ -242,7 +245,7 @@ test("every view takes a Clear in its place in the output, and a later view star
   await until(() => output.endsWith("new"))
   expect(output).toBe("old\r\n$ \x1b]0;\x18\x1b[1S\x1b[1A\x1b[3J\x1b]0;named\x07new")
   let shown = ""
-  terminals.attach("r1", 20, 5, (data) => (shown = snapshotText(data, { cols: 20, rows: 5 })!))
+  terminals.attach("r1", 20, 5, reading(20, 5, (text) => (shown = text)))
   expect(shown).toBe("$ new")
   terminals.closeAll()
 })

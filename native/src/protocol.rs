@@ -7,6 +7,13 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const MIN_PROTOCOL_VERSION: u32 = 1;
 pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS];
 pub const TERMINAL_ANSWERS: &str = "terminal-answers";
+pub const TERMINAL_SNAPSHOT: &str = "terminal-snapshot";
+
+// The features in PROTOCOL_FEATURES, and the snapshots this app's terminal library reads.
+pub fn hello_features() -> Vec<String> {
+    let snapshots = format!("{TERMINAL_SNAPSHOT}:{}", crate::terminal::snapshot_format());
+    PROTOCOL_FEATURES.iter().map(|&f| f.to_owned()).chain([snapshots]).collect()
+}
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct FsEntry {
@@ -1846,6 +1853,10 @@ mod tests {
         assert_eq!(printed_value("index", "PROTOCOL_VERSION"), Value::from(PROTOCOL_VERSION));
         assert_eq!(printed_value("index", "MIN_PROTOCOL_VERSION"), Value::from(MIN_PROTOCOL_VERSION));
         assert_eq!(printed("index", "PROTOCOL_FEATURES"), PROTOCOL_FEATURES.iter().map(|&f| Value::from(f)).collect::<Vec<_>>());
+        assert_eq!(printed_value("index", "TERMINAL_SNAPSHOT"), Value::from(TERMINAL_SNAPSHOT));
+        let pin = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../vt/ghostty.env")).unwrap();
+        let commit = pin.lines().find_map(|line| line.strip_prefix("GHOSTTY_COMMIT=")).unwrap();
+        assert_eq!(hello_features().last().unwrap(), &format!("terminal-snapshot:{}", &commit[..12]), "snapshots are named by the Ghostty commit");
     }
 
     #[test]

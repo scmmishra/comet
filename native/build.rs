@@ -24,7 +24,10 @@ fn main() {
         panic!("vt/build.sh {zig_target} failed:\n{}", String::from_utf8_lossy(&built.stderr));
     }
     let dir = PathBuf::from(String::from_utf8(built.stdout).expect("a folder").trim());
-    cc::Build::new().file(vt.join("comet-vt.c")).include(dir.join("include")).warnings(true).compile("comet-vt");
+    let pin = std::fs::read_to_string(vt.join("ghostty.env")).expect("vt/ghostty.env reads");
+    let commit = pin.lines().find_map(|line| line.strip_prefix("GHOSTTY_COMMIT=")).expect("vt/ghostty.env names GHOSTTY_COMMIT");
+    let format = format!("\"{}\"", &commit[..12]);
+    cc::Build::new().file(vt.join("comet-vt.c")).include(dir.join("include")).define("COMET_SNAPSHOT_FORMAT", format.as_str()).warnings(true).compile("comet-vt");
     // By its path, since its folder holds the shared library too, and the macOS linker takes that for `-l`.
     println!("cargo:rustc-link-arg={}", dir.join("lib/libghostty-vt.a").display());
     // Ghostty's library carries C++ code, such as its SIMD paths.

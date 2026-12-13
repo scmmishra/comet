@@ -1,3 +1,4 @@
+import { TERMINAL_SNAPSHOT } from "@comet/protocol"
 import { dlopen, FFIType, type Pointer, suffix } from "bun:ffi"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
@@ -28,9 +29,21 @@ const open = () => {
     comet_vt_clear: { args: [FFIType.ptr], returns: FFIType.u64 },
     comet_vt_snapshot: { args: [FFIType.ptr], returns: FFIType.u64 },
     comet_vt_copy_made: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.void },
+    comet_vt_text: { args: [FFIType.ptr, FFIType.bool], returns: FFIType.u64 },
+    comet_vt_snapshot_format: { args: [], returns: FFIType.cstring },
   }).symbols
 }
 let library: ReturnType<typeof open> | undefined
+
+// The feature a client lists to read this core's snapshots. With no library, the core makes no snapshots to read.
+export function snapshotFeature(): string | undefined {
+  try {
+    library ??= open()
+  } catch {
+    return undefined
+  }
+  return `${TERMINAL_SNAPSHOT}:${library.comet_vt_snapshot_format()}`
+}
 
 // One terminal of libghostty-vt, through the shim in vt/comet-vt.c, which keeps it as the app keeps its own.
 export class Vt {
@@ -76,6 +89,11 @@ export class Vt {
   // Its whole state, which a client restores to show the terminal as this screen has it.
   snapshot(): Uint8Array {
     return this.handle ? this.made(library!.comet_vt_snapshot(this.handle)) : EMPTY
+  }
+
+  // The bytes that draw its active screen on a blank terminal, for a client that cannot read its snapshots.
+  escapes(): Uint8Array {
+    return this.handle ? this.made(library!.comet_vt_text(this.handle, true)) : EMPTY
   }
 
   private made(length: number | bigint): Uint8Array {
