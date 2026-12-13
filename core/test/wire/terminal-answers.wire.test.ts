@@ -72,6 +72,34 @@ describe("wire: the core answers what a terminal's program asks", () => {
     expect(client.ptyOutput.get("term-1")).toContain("heard[rgb:1010/2020/3030]")
   }, 30_000)
 
+  test("the core answers again once the client that answers itself has gone", async () => {
+    world = await startWireWorld()
+    const older = await world.connect({ features: PROTOCOL_FEATURES.filter((f) => f !== TERMINAL_ANSWERS) })
+    await older.waitFor(() => older.settings !== undefined, 5000, "greet")
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "greet")
+    client.send({ type: "terminal.host", ...HOST })
+    await openAsking(older)
+    older.close()
+    await older.waitFor(() => older.closed, 5000, "closed")
+    client.send({ type: "terminal.open", id: "term-1", cols: 80, rows: 24 })
+    await client.waitFor(() => (client.ptyOutput.get("term-1") ?? "").includes("heard["), 10_000, "the answer")
+    expect(client.ptyOutput.get("term-1")).toContain("heard[rgb:1010/2020/3030]")
+  }, 30_000)
+
+  test("a program hears the colours of the last host a client sent", async () => {
+    world = await startWireWorld()
+    const client = await world.connect()
+    await client.waitFor(() => client.settings !== undefined, 5000, "greet")
+    client.send({ type: "terminal.host", ...HOST })
+    await openAsking(client)
+    await client.waitFor(() => (client.ptyOutput.get("term-1") ?? "").includes("heard[rgb"), 10_000, "the first answer")
+    client.send({ type: "terminal.host", ...HOST, colors: { ...HOST.colors, background: "#405060" } })
+    client.sendBinary(encodePtyInput("term-1", `/bin/bash ${join(world.repoDir, "ask.sh")}\r`))
+    await client.waitFor(() => (client.ptyOutput.get("term-1") ?? "").includes("heard[rgb:4040/5050/6060]"), 10_000, "the second answer")
+    expect(client.ptyOutput.get("term-1")).toContain("heard[rgb:1010/2020/3030]")
+  }, 30_000)
+
   test("refuses colours and a cell size in another shape", async () => {
     world = await startWireWorld()
     const client = await world.connect()
