@@ -116,6 +116,19 @@ jobs:
         with:
           workspaces: native
 
+      # The app and the core's library both build Ghostty's, with the Zig in mise.toml.
+      - uses: jdx/mise-action@v2
+        with:
+          install_args: zig
+
+      - id: vt
+        run: echo "key=$(vt/build.sh key)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/comet/ghostty-vt/${{ steps.vt.outputs.key }}
+          key: ghostty-vt-${{ steps.vt.outputs.key }}
+
       - run: scripts/package.sh
 
       - name: Check the app's version and signature
