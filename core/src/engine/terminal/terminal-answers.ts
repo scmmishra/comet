@@ -1,5 +1,6 @@
 import type { TerminalHost } from "@comet/protocol"
-import { Terminal } from "@xterm/headless"
+import { type IUnicodeVersionProvider, Terminal } from "@xterm/headless"
+import { cellWidth } from "./terminal-widths"
 
 export interface Size { readonly cols: number; readonly rows: number }
 type Rgb = readonly [number, number, number]
@@ -7,6 +8,7 @@ type Rgb = readonly [number, number, number]
 const BEL = 0x07, ESC = 0x1b, BACKSLASH = 0x5c, OSC = 0x5d, SEMICOLON = 0x3b
 const ST = "\x1b\\"
 const HELD = new Uint8Array([ESC])
+const NOTHING = new Uint8Array()
 const FOREGROUND = 256, BACKGROUND = 257, CURSOR = 258
 const DYNAMIC: Record<number, number> = { 10: FOREGROUND, 11: BACKGROUND, 12: CURSOR }
 const ANSWERED = new Set(["4", "10", "11", "12"])
@@ -18,6 +20,27 @@ const HEX = /^#[0-9a-f]{6}$/i
 // The app's emulator, alacritty_terminal 0.26, gave these answers before the core did, and programs may rely on them.
 const PRIMARY_ATTRIBUTES = "\x1b[?6c"
 const SECONDARY_ATTRIBUTES = "\x1b[>0;2600;1c"
+// The modes alacritty_terminal tracks, those it starts with, and the groups in which setting one clears the others.
+// It reports every other mode as unknown, 2026 as reset, and 12 from whether the cursor blinks.
+const PRIVATE_MODES = new Set([1, 6, 7, 25, 1000, 1002, 1003, 1004, 1005, 1006, 1007, 1042, 1049, 2004])
+const PRIVATE_DEFAULTS = [7, 25, 1007, 1042]
+const EXCLUSIVE = [[1000, 1002, 1003], [1005, 1006]]
+const ANSI_MODES = new Set([4, 20])
+const BLINKING = 12, SYNCHRONIZED = 2026
+// Modes alacritty_terminal ignores, and xterm would act on.
+const IGNORED_MODES = new Set([45, 47, 1047, 1048])
+const enum Report { Unknown = 0, Set = 1, Reset = 2 }
+// Enough history to pull back the lines a window that grows to its full height asks for.
+const HISTORY = 256
+// xterm's buffer, which it does not expose. @xterm/headless is pinned, and the shared terminal cases catch a change.
+interface XtermBuffer {
+  ybase: number
+  ydisp: number
+  y: number
+  savedY: number
+  readonly lines: { get(index: number): { isWrapped: boolean } | undefined; push(line: unknown): void; pop(): unknown; trimStart(count: number): void }
+  getBlankLine(attributes: undefined): unknown
+}
 
 // A program asks its terminal questions, such as where the cursor is. The core answers them for every terminal, so a
 // program gets its answer whether or not a client draws the terminal.
@@ -29,6 +52,9 @@ export class TerminalAnswers {
   // ESC of its ST, so such an ESC that ends a read waits for the next one.
   private readonly ends: string[] = []
   private held = false
+  private readonly privateModes = new Set(PRIVATE_DEFAULTS)
+  private readonly ansiModes = new Set<number>()
+  private blinking = false
   private escaped = false
   // The OSC being read: its number so far, then whether it may ask for a colour once the number ends.
   private osc: { number: string; asks?: boolean } | undefined
@@ -36,7 +62,10 @@ export class TerminalAnswers {
 
   constructor(size: Size, private readonly host: () => TerminalHost | undefined, answer: (reply: string) => void) {
     // xterm passes a size question to no handler unless a window option allows it.
-    this.term = new Terminal({ ...size, scrollback: 0, allowProposedApi: true, windowOptions: { getWinSizePixels: true, getWinSizeChars: true } })
+    // Like alacritty_terminal, a clear of the screen moves its lines into history.
+    this.term = new Terminal({ ...size, scrollback: HISTORY, scrollOnEraseInDisplay: true, allowProposedApi: true, windowOptions: { getWinSizePixels: true, getWinSizeChars: true } })
+    this.term.unicode.register(ALACRITTY_WIDTHS)
+    this.term.unicode.activeVersion = ALACRITTY_WIDTHS.version
     this.term.onData(answer)
     const parser = this.term.parser
     parser.registerCsiHandler({ final: "c" }, (params) => (params[0] ?? 0) === 0 && (answer(PRIMARY_ATTRIBUTES), true))
@@ -45,6 +74,17 @@ export class TerminalAnswers {
     // The app's emulator left these unanswered, and xterm would answer them.
     parser.registerCsiHandler({ prefix: "?", final: "n" }, () => true)
     parser.registerDcsHandler({ intermediates: "$", final: "q" }, () => true)
+    parser.registerEscHandler({ final: "Z" }, () => { answer(PRIMARY_ATTRIBUTES); return true })
+    parser.registerCsiHandler({ prefix: "?", final: "h" }, (params) => this.setPrivate(params, true))
+    parser.registerCsiHandler({ prefix: "?", final: "l" }, (params) => this.setPrivate(params, false))
+    parser.registerCsiHandler({ final: "h" }, (params) => this.setAnsi(params, true))
+    parser.registerCsiHandler({ final: "l" }, (params) => this.setAnsi(params, false))
+    parser.registerCsiHandler({ intermediates: " ", final: "q" }, (params) => { const style = params[0] ?? 0; if (typeof style === "number" && style <= 6) this.blinking = style % 2 === 1; return false })
+    // alacritty_terminal ignores a soft reset, which in xterm leaves origin mode and the scroll region.
+    parser.registerCsiHandler({ intermediates: "!", final: "p" }, () => true)
+    parser.registerEscHandler({ final: "c" }, () => { this.resetModes(); return false })
+    parser.registerCsiHandler({ prefix: "?", intermediates: "$", final: "p" }, (params) => { answer(`\x1b[?${first(params)};${this.privateReport(first(params))}$y`); return true })
+    parser.registerCsiHandler({ intermediates: "$", final: "p" }, (params) => { answer(`\x1b[${first(params)};${this.ansiModes.has(first(params)) ? Report.Set : ANSI_MODES.has(first(params)) ? Report.Reset : Report.Unknown}$y`); return true })
     parser.registerCsiHandler({ final: "t" }, (params) => { const reply = this.size(params[0]); if (reply === undefined) return false; if (reply) answer(reply); return true })
     parser.registerOscHandler(4, (data) => { this.indexed(data, answer); return true })
     for (const code of [10, 11, 12]) parser.registerOscHandler(code, (data) => { this.dynamic(code, data, answer); return true })
@@ -87,8 +127,79 @@ export class TerminalAnswers {
     if (start < end) this.piece(bytes.subarray(start, end), "")
   }
 
-  resize({ cols, rows }: Size) { if (cols > 0 && rows > 0) this.term.resize(cols, rows) }
+  // A resize waits for the output that came before it, as it did in the app.
+  resize({ cols, rows }: Size) {
+    if (cols > 0 && rows > 0) this.term.write(NOTHING, () => this.resizeNow(cols, rows))
+  }
+  // The app's Clear moves the line being typed to the top and drops the history, as `Screen::clear` does in the app. It
+  // changes the buffer itself, since a write would land after output that came after the Clear.
+  clear() {
+    this.term.write(NOTHING, () => {
+      if (this.term.buffer.active.type !== "normal") return
+      const buffer = this.buffer
+      let start = buffer.y
+      while (start > 0 && buffer.lines.get(buffer.ybase + start)?.isWrapped) start--
+      buffer.lines.trimStart(buffer.ybase + start)
+      for (let i = 0; i < start; i++) buffer.lines.push(buffer.getBlankLine(undefined))
+      buffer.ybase = 0
+      buffer.ydisp = 0
+      buffer.y -= start
+    })
+  }
+
   dispose() { this.term.dispose() }
+
+  // Each handler returns false so that xterm also acts on the mode, unless alacritty_terminal ignores it.
+  private setPrivate(params: (number | number[])[], on: boolean) {
+    const modes = params.filter((p): p is number => typeof p === "number")
+    for (const mode of modes) {
+      if (mode === BLINKING) this.blinking = on
+      if (!PRIVATE_MODES.has(mode)) continue
+      if (on) for (const group of EXCLUSIVE) if (group.includes(mode)) for (const other of group) this.privateModes.delete(other)
+      if (on) this.privateModes.add(mode)
+      else this.privateModes.delete(mode)
+    }
+    return modes.length > 0 && modes.every((mode) => IGNORED_MODES.has(mode))
+  }
+
+  private setAnsi(params: (number | number[])[], on: boolean) {
+    for (const mode of params) if (typeof mode === "number" && ANSI_MODES.has(mode)) { if (on) this.ansiModes.add(mode); else this.ansiModes.delete(mode) }
+    return false
+  }
+
+  private resetModes() {
+    this.privateModes.clear()
+    for (const mode of PRIVATE_DEFAULTS) this.privateModes.add(mode)
+    this.ansiModes.clear()
+    this.blinking = false
+  }
+
+  private privateReport(mode: number) {
+    if (mode === SYNCHRONIZED) return Report.Reset
+    if (mode === BLINKING) return this.blinking ? Report.Set : Report.Reset
+    if (!PRIVATE_MODES.has(mode)) return Report.Unknown
+    return this.privateModes.has(mode) ? Report.Set : Report.Reset
+  }
+
+  // alacritty_terminal pulls lines back from history wherever the cursor is. xterm does only when the cursor is on the
+  // last line, and adds blank lines at the bottom otherwise, so the core moves those to the top.
+  private get buffer() {
+    return (this.term as unknown as { _core: { buffer: XtermBuffer } })._core.buffer
+  }
+
+  private resizeNow(cols: number, rows: number) {
+    const buffer = this.buffer
+    const normal = this.term.buffer.active.type === "normal", history = buffer.ybase, growth = rows - this.term.rows
+    this.term.resize(cols, rows)
+    if (!normal || growth <= 0) return
+    const missing = Math.min(history, growth) - (history - buffer.ybase)
+    if (missing <= 0) return
+    buffer.ybase -= missing
+    buffer.ydisp = buffer.ybase
+    buffer.y += missing
+    buffer.savedY += missing
+    for (let i = 0; i < missing; i++) buffer.lines.pop()
+  }
 
   private piece(bytes: Uint8Array, end: string) {
     if (this.unparsed > BEHIND) return
@@ -151,6 +262,23 @@ export class TerminalAnswers {
   }
 }
 
+// A cursor answer counts cells, so the core must give each character the width the app's emulator draws it with.
+// A zero-width character joins the one before it, as xterm's own provider does. A property packs width and joining.
+const ALACRITTY_WIDTHS: IUnicodeVersionProvider = {
+  version: "alacritty",
+  wcwidth: cellWidth,
+  charProperties(codepoint, preceding) {
+    let width: number = cellWidth(codepoint)
+    let joins = width === 0 && preceding !== 0
+    if (joins) {
+      const before = (preceding >> 1) & 3
+      if (before === 0) joins = false
+      else width = Math.max(width, before)
+    }
+    return (width << 1) | (joins ? 1 : 0)
+  },
+}
+
 export function validHost(value: unknown): value is TerminalHost {
   if (typeof value !== "object" || value === null) return false
   const { colors, cell } = value as Record<string, unknown>
@@ -161,6 +289,8 @@ export function validHost(value: unknown): value is TerminalHost {
   const pixels = (v: unknown) => Number.isInteger(v) && (v as number) > 0 && (v as number) < 65536
   return hex(foreground) && hex(background) && Array.isArray(palette) && palette.length === PALETTE && palette.every(hex) && pixels(width) && pixels(height)
 }
+
+const first = (params: (number | number[])[]) => (typeof params[0] === "number" ? params[0] : 0)
 
 const report = (prefix: string, [r, g, b]: Rgb, end: string) => {
   const twice = (v: number) => v.toString(16).padStart(2, "0").repeat(2)

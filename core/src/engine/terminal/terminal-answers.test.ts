@@ -1,36 +1,40 @@
 import { expect, test } from "bun:test"
 import type { TerminalHost } from "@comet/protocol"
 import { parseColor, TerminalAnswers, validHost } from "./terminal-answers"
+import cases_ from "./terminal-cases.json"
 
 const palette = Array.from({ length: 16 }, (_, i) => `#${i.toString(16).repeat(6)}`)
 const HOST: TerminalHost = { colors: { foreground: "#1c1d20", background: "#ffffff", palette }, cell: { width: 14, height: 30 } }
 const encoder = new TextEncoder()
-const parsed = () => new Promise((resolve) => setTimeout(resolve, 5))
+const parsed = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-function answers(host?: TerminalHost, size = { cols: 20, rows: 3 }) {
+function answers(host?: TerminalHost, size = { cols: 20, rows: 3 }, wait = 5) {
   const replies: string[] = []
   const screen = new TerminalAnswers(size, () => host, (reply) => replies.push(reply))
   const ask = async (...chunks: string[]) => {
     replies.length = 0
     for (const chunk of chunks) screen.write(encoder.encode(chunk))
-    await parsed()
+    await parsed(wait)
     return replies.join("")
   }
   return { screen, ask }
 }
 
-test("answers the cursor position from the screen the program drew", async () => {
-  const { ask } = answers(HOST)
-  expect(await ask("hi\r\nnext\x1b[6n")).toBe("\x1b[2;5R")
-  expect(await ask("\x1b[3;1H日本\x1b[6n")).toBe("\x1b[3;5R")
-  expect(await ask("\r01234567890123456789\x1b[6n"), "a line that waits to wrap reports its last column").toBe("\x1b[3;20R")
-})
+type Step = { write: string } | { resize: { cols: number; rows: number } } | { clear: true }
+const { cases } = cases_ as { cases: { name: string; size: { cols: number; rows: number }; steps: Step[]; answer: string }[] }
 
-test("answers device attributes and status as the app's emulator did", async () => {
-  const { ask } = answers(HOST)
-  expect(await ask("\x1b[c\x1b[0c\x1b[>c\x1b[5n")).toBe("\x1b[?6c\x1b[?6c\x1b[>0;2600;1c\x1b[0n")
-  expect(await ask("\x1b[?2004h\x1b[?2004$p\x1b[?2026$p")).toBe("\x1b[?2004;1$y\x1b[?2026;2$y")
-})
+for (const { name, size, steps, answer } of cases) {
+  test(`answers ${name} as the app's emulator does`, async () => {
+    const { screen, ask } = answers(undefined, size)
+    let heard = ""
+    for (const step of steps) {
+      if ("write" in step) heard += await ask(step.write)
+      else if ("resize" in step) screen.resize(step.resize)
+      else screen.clear()
+    }
+    expect(heard).toBe(answer)
+  })
+}
 
 test("answers colours from the theme until the program sets its own, ending each answer as its question ended", async () => {
   const { ask } = answers(HOST)
@@ -53,7 +57,7 @@ test("a question split across reads ends its answer with the same terminator", a
 })
 
 test("an OSC with a number longer than any question's asks nothing", async () => {
-  const { ask } = answers(HOST)
+  const { ask } = answers(HOST, undefined, 100)
   expect(await ask("\x1b]104;1\x07\x1b]110\x07", `\x1b]${"1".repeat(100_000)}`, "1;?\x07\x1b]11;?\x07")).toBe("\x1b]11;rgb:ffff/ffff/ffff\x07")
 })
 

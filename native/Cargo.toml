@@ -23,6 +23,8 @@ serde_json = "1"
 tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 
 [dev-dependencies]
+# The width alacritty_terminal gives a character, which a test holds the core's width table to.
+unicode-width = "0.2"
 # Tests measure text in the font Rune embeds, so they measure the same on every Mac. `cargo build` leaves it out.
 rune = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0", default-features = false, features = ["embedded-fonts"] }
 

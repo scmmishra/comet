@@ -310,6 +310,52 @@ fn one_line(title: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    // The core keeps a screen of its own to answer programs, and these cases hold it to what this screen answers.
+    #[test]
+    fn this_screen_answers_the_cases_the_core_answers() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!("../../core/src/engine/terminal/terminal-cases.json")).expect("the cases are JSON");
+        let size = |v: &serde_json::Value| Size { cols: v["cols"].as_u64().unwrap() as usize, rows: v["rows"].as_u64().unwrap() as usize };
+        let mut wrong = Vec::new();
+        for case in cases["cases"].as_array().unwrap() {
+            let mut screen = Screen::new(size(&case["size"]));
+            let mut answer = String::new();
+            for step in case["steps"].as_array().unwrap() {
+                if let Some(bytes) = step["write"].as_str() {
+                    answer += &screen.feed(bytes.as_bytes());
+                } else if step.get("resize").is_some() {
+                    screen.resize(size(&step["resize"]));
+                } else {
+                    screen.clear();
+                }
+            }
+            if answer != case["answer"].as_str().unwrap() {
+                wrong.push(format!("{}: {answer:?}", case["name"]));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn the_core_gives_each_character_the_width_this_screen_draws() {
+        let source = include_str!("../../core/src/engine/terminal/terminal-widths.ts");
+        let ranges = |name: &str| -> Vec<(u32, u32)> {
+            let body = source.split(&format!("export const {name} = [")).nth(1).and_then(|rest| rest.split(']').next()).expect("the table is in the file");
+            let points: Vec<u32> = body.split(',').map(str::trim).filter(|p| !p.is_empty()).map(|p| u32::from_str_radix(p.trim_start_matches("0x"), 16).unwrap()).collect();
+            points.chunks(2).map(|pair| (pair[0], pair[1])).collect()
+        };
+        let (zero, double) = (ranges("ZERO_WIDTH"), ranges("DOUBLE_WIDTH"));
+        let within = |ranges: &[(u32, u32)], c: u32| ranges.iter().any(|&(first, last)| (first..=last).contains(&c));
+        let wrong: Vec<u32> = (0..=0x10FFFF)
+            .filter(|&c| {
+                let drawn = char::from_u32(c).map_or(1, |ch| unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0).min(2));
+                let core = if within(&zero, c) { 0 } else if within(&double, c) { 2 } else { 1 };
+                drawn != core
+            })
+            .take(10)
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:x?}");
+    }
+
     #[test]
     fn colours_and_text_fill_rows_and_replies_go_back() {
         let mut screen = Screen::new(Size { cols: 20, rows: 3 });

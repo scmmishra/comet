@@ -1,0 +1,415 @@
+{
+ "cases": [
+  {
+   "name": "the cursor after plain text",
+   "steps": [
+    {
+     "write": "x\r\nab\u001b[6n"
+    }
+   ],
+   "answer": "\u001b[2;3R",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the cursor at the end of a full line",
+   "steps": [
+    {
+     "write": "aaaaaaaaaaaaaaaaaaaa\u001b[6n"
+    }
+   ],
+   "answer": "\u001b[1;20R",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the cursor after an emoji",
+   "steps": [
+    {
+     "write": "\ud83d\ude80\u001b[6n"
+    }
+   ],
+   "answer": "\u001b[1;3R",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the cursor after a check mark",
+   "steps": [
+    {
+     "write": "\u2705x\u001b[6n"
+    }
+   ],
+   "answer": "\u001b[1;4R",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the cursor after a combining accent",
+   "steps": [
+    {
+     "write": "e\u0301\u001b[6n"
+    }
+   ],
+   "answer": "\u001b[1;2R",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the cursor after joined emoji",
+   "steps": [
+    {
+     "write": "\ud83d\udc68\u200d\ud83d\udc69\u001b[6n"
+    }
+   ],
+   "answer": "\u001b[1;5R",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the cursor after an emoji with a variation selector",
+   "steps": [
+    {
+     "write": "\u2600\ufe0f\u001b[6n"
+    }
+   ],
+   "answer": "\u001b[1;2R",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the cursor after wide text",
+   "steps": [
+    {
+     "write": "\u4e2d\u6587\u001b[6n"
+    }
+   ],
+   "answer": "\u001b[1;5R",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the cursor in origin mode, which alacritty_terminal counts from the top of the screen",
+   "steps": [
+    {
+     "write": "\u001b[2;4r\u001b[?6h\u001b[2;3H\u001b[6n"
+    }
+   ],
+   "answer": "\u001b[3;3R",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the cursor after a soft reset, which alacritty_terminal ignores",
+   "steps": [
+    {
+     "write": "\u001b[2;4r\u001b[?6h\u001b[!p\u001b[1;1H\u001b[6n"
+    }
+   ],
+   "answer": "\u001b[2;1R",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the cursor after a backspace at the start of a wrapped line, with reverse wrap asked for",
+   "steps": [
+    {
+     "write": "\u001b[?45haaaaaaaaaaaaaaaaaaaaaaaaa\r\b\u001b[6n"
+    }
+   ],
+   "answer": "\u001b[2;1R",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the cursor after the alternate screen modes it ignores",
+   "steps": [
+    {
+     "write": "ab\u001b[?1047h\u001b[?47h\u001b[?1048h\u001b[H\u001b[?1048l\u001b[6n"
+    }
+   ],
+   "answer": "\u001b[1;1R",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the cursor after a full reset",
+   "steps": [
+    {
+     "write": "abc\u001bc\u001b[6n"
+    }
+   ],
+   "answer": "\u001b[1;1R",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the attributes",
+   "steps": [
+    {
+     "write": "\u001b[c\u001b[0c\u001b[>c\u001bZ"
+    }
+   ],
+   "answer": "\u001b[?6c\u001b[?6c\u001b[>0;2600;1c\u001b[?6c",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the status",
+   "steps": [
+    {
+     "write": "\u001b[5n"
+    }
+   ],
+   "answer": "\u001b[0n",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the size in characters",
+   "steps": [
+    {
+     "write": "\u001b[18t"
+    }
+   ],
+   "answer": "\u001b[8;5;20t",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the private modes at the start",
+   "steps": [
+    {
+     "write": "\u001b[?1$p\u001b[?3$p\u001b[?5$p\u001b[?6$p\u001b[?7$p\u001b[?8$p\u001b[?12$p\u001b[?25$p\u001b[?45$p\u001b[?47$p\u001b[?66$p\u001b[?1000$p\u001b[?1002$p\u001b[?1003$p\u001b[?1004$p\u001b[?1005$p\u001b[?1006$p\u001b[?1007$p\u001b[?1015$p\u001b[?1016$p\u001b[?1042$p\u001b[?1047$p\u001b[?1048$p\u001b[?1049$p\u001b[?2004$p\u001b[?2026$p\u001b[?9999$p"
+    }
+   ],
+   "answer": "\u001b[?1;2$y\u001b[?3;0$y\u001b[?5;0$y\u001b[?6;2$y\u001b[?7;1$y\u001b[?8;0$y\u001b[?12;2$y\u001b[?25;1$y\u001b[?45;0$y\u001b[?47;0$y\u001b[?66;0$y\u001b[?1000;2$y\u001b[?1002;2$y\u001b[?1003;2$y\u001b[?1004;2$y\u001b[?1005;2$y\u001b[?1006;2$y\u001b[?1007;1$y\u001b[?1015;0$y\u001b[?1016;0$y\u001b[?1042;1$y\u001b[?1047;0$y\u001b[?1048;0$y\u001b[?1049;2$y\u001b[?2004;2$y\u001b[?2026;2$y\u001b[?9999;0$y",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the ANSI modes at the start",
+   "steps": [
+    {
+     "write": "\u001b[2$p\u001b[4$p\u001b[12$p\u001b[20$p\u001b[9999$p"
+    }
+   ],
+   "answer": "\u001b[2;0$y\u001b[4;2$y\u001b[12;0$y\u001b[20;2$y\u001b[9999;0$y",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the modes a program changed",
+   "steps": [
+    {
+     "write": "\u001b[?1h\u001b[?1007l\u001b[?1042l\u001b[?1049h\u001b[4h\u001b[1 q\u001b[?2004h\u001b[?1$p\u001b[?1007$p\u001b[?1042$p\u001b[?1049$p\u001b[?2004$p\u001b[?12$p\u001b[4$p"
+    }
+   ],
+   "answer": "\u001b[?1;1$y\u001b[?1007;2$y\u001b[?1042;2$y\u001b[?1049;1$y\u001b[?2004;1$y\u001b[?12;1$y\u001b[4;1$y",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the mouse modes that clear each other",
+   "steps": [
+    {
+     "write": "\u001b[?1000h\u001b[?1003h\u001b[?1005h\u001b[?1006h\u001b[?1000$p\u001b[?1003$p\u001b[?1005$p\u001b[?1006$p"
+    }
+   ],
+   "answer": "\u001b[?1000;2$y\u001b[?1003;1$y\u001b[?1005;2$y\u001b[?1006;1$y",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the modes after a full reset",
+   "steps": [
+    {
+     "write": "\u001b[?1h\u001b[?2004h\u001b[1 q\u001bc\u001b[?1$p\u001b[?2004$p\u001b[?12$p\u001b[?7$p"
+    }
+   ],
+   "answer": "\u001b[?1;2$y\u001b[?2004;2$y\u001b[?12;2$y\u001b[?7;1$y",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the cursor after the screen shrinks",
+   "steps": [
+    {
+     "write": "1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9\r\n$ "
+    },
+    {
+     "resize": {
+      "cols": 20,
+      "rows": 3
+     }
+    },
+    {
+     "write": "\u001b[6n"
+    }
+   ],
+   "answer": "\u001b[3;3R",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the cursor after the screen shrinks and grows",
+   "steps": [
+    {
+     "write": "1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9\r\n$ "
+    },
+    {
+     "resize": {
+      "cols": 20,
+      "rows": 3
+     }
+    },
+    {
+     "resize": {
+      "cols": 20,
+      "rows": 5
+     }
+    },
+    {
+     "write": "\u001b[6n"
+    }
+   ],
+   "answer": "\u001b[5;3R",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the cursor at the top after the screen shrinks and grows",
+   "steps": [
+    {
+     "write": "1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9\r\n$ \u001b[H"
+    },
+    {
+     "resize": {
+      "cols": 20,
+      "rows": 3
+     }
+    },
+    {
+     "resize": {
+      "cols": 20,
+      "rows": 6
+     }
+    },
+    {
+     "write": "\u001b[6n"
+    }
+   ],
+   "answer": "\u001b[4;1R",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the cursor after a clear of the screen and a grow",
+   "steps": [
+    {
+     "write": "1\r\n2\r\n3\r\n4\r\n$ \u001b[2J"
+    },
+    {
+     "resize": {
+      "cols": 20,
+      "rows": 8
+     }
+    },
+    {
+     "write": "\u001b[6n"
+    }
+   ],
+   "answer": "\u001b[8;3R",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the cursor after Clear",
+   "steps": [
+    {
+     "write": "1\r\n2\r\n$ aaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+     "clear": true
+    },
+    {
+     "write": "\u001b[6n"
+    }
+   ],
+   "answer": "\u001b[2;8R",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  },
+  {
+   "name": "the size after a resize",
+   "steps": [
+    {
+     "resize": {
+      "cols": 30,
+      "rows": 7
+     }
+    },
+    {
+     "write": "\u001b[18t"
+    }
+   ],
+   "answer": "\u001b[8;7;30t",
+   "size": {
+    "cols": 20,
+    "rows": 5
+   }
+  }
+ ]
+}

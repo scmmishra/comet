@@ -66,6 +66,7 @@ Each device keeps this state. It never goes through the core.
 - A program can ask its terminal questions, such as where the cursor is or which colour the background has. The core answers every one, from its own screen of the terminal, with or without a client.
 - A client that lists `terminal-answers` in its `hello` drops every answer its own screen gives. It sends `terminal.host` with its terminal colours and cell size in pixels when they change, and after it connects.
 - The core answers colour and pixel-size questions from the last `terminal.host` it got. If it got none, it stays silent on them.
+- The core's screen must answer as the app's alacritty_terminal screen does. It measures characters with the same width table, tracks the same modes and resizes the same way. `core/src/engine/terminal/terminal-cases.json` holds cases that both screens run in their tests.
 - A client that does not list `terminal-answers` answers its terminals itself. Once such a client opens a terminal, the core answers nothing for that terminal until the client disconnects, so no question gets two answers.
 - A client answers its terminals itself if the core's `welcome` does not list `terminal-answers`.
 
