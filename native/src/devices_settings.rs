@@ -257,7 +257,7 @@ fn approved_section(s: &Comet, state: &DevicesState, k: &Kit) -> El {
 
 fn device_row(s: &Comet, device: &ApprovedDevice, k: &Kit) -> El {
     let page = &s.settings.devices;
-    let subtitle = device_subtitle(device, s.now_ms);
+    let subtitle = device_subtitle(device, crate::format::now_ms());
     let left = if page.editing.as_deref() == Some(device.id.as_str()) {
         let edit = s.settings.fields.get(RENAME_NAME).cloned().unwrap_or_else(|| TextEdit::new(&device.name));
         let save_id = device.id.clone();
@@ -327,8 +327,7 @@ fn device_subtitle(device: &ApprovedDevice, now_ms: f64) -> String {
     }
     if !device.connected {
         let seen = match device.last_seen_at {
-            Some(at) if now_ms > 0.0 => format!("Last seen {}", crate::format::ago(at, now_ms)),
-            Some(_) => "Seen earlier".into(),
+            Some(at) => format!("Last seen {}", crate::format::ago(at, now_ms)),
             None => "Never connected".into(),
         };
         parts.push(seen);
@@ -452,5 +451,25 @@ mod tests {
         s.take_devices_state(cleared);
         assert!(!s.settings.fields.contains_key(PAIR_NAME));
         assert!(s.settings.devices.confirm_remove.is_none());
+    }
+
+    #[test]
+    fn resync_clears_stale_devices_state_and_refetches_when_page_is_open() {
+        let ready = || crate::protocol::CoreInfo { protocol: 1, min_protocol: 1, max_protocol: 1, core_version: "0.7.1".into(), ..Default::default() };
+        let mut s = Comet::default();
+        s.receive(Event::Ready(ready())).unwrap();
+        s.open_settings("devices");
+        s.take_devices_state(sample_state());
+        s.sent();
+        s.receive(Event::Reconnecting { reason: "restarting".into(), attempt: 1 }).unwrap();
+        s.receive(Event::Ready(ready())).unwrap();
+        assert!(s.settings.devices.state.is_none());
+        assert!(s.sent().iter().any(|m| m["type"] == "devices.get"));
+    }
+
+    #[test]
+    fn formats_offline_last_seen_age_against_given_clock() {
+        let dev = ApprovedDevice { id: "d1".into(), name: "iPhone".into(), tailscale_node: None, tailscale_user: None, added_at: 1000.0, last_seen_at: Some(1_000_000.0), connected: false };
+        assert_eq!(device_subtitle(&dev, 1_300_000.0), "Last seen 5m");
     }
 }

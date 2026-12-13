@@ -210,6 +210,10 @@ impl Comet {
         self.resync_folder_picker();
         self.sync_panel();
         self.sync_start();
+        self.settings.devices.state = None;
+        if self.workspace.settings_page.as_deref() == Some("devices") {
+            self.tell(ClientMessage::DevicesGet);
+        }
         self.tell(ClientMessage::AgentsGet);
     }
 

@@ -350,3 +350,41 @@ test("drops a stalled remote socket by drain-progress timeout with generous back
   sock.resume()
   sock.destroy()
 })
+
+test("updates lastSeenAt when a device disconnects", async () => {
+  let clock = 10_000
+  const store = new DeviceStore(join(tempDir, "devices.json"))
+  const keys = generateDeviceKeypair()
+  const dev = store.addDevice({ name: "Phone", publicKey: keys.publicKey, now: 1_000 })
+  store.setEnabled(true)
+
+  const bridge = new RemoteBridge({
+    store,
+    port: 0,
+    bindAddresses: ["127.0.0.1"],
+    now: () => clock,
+    onAuthenticated: () => {},
+    onMessage: () => {},
+    onClose: () => {},
+  })
+  bridges.push(bridge)
+  bridge.start()
+
+  const client = await openWs(bridge.listeningPort()!)
+  const ch = await client.next()
+  if (ch.type !== "remote.challenge") throw new Error("unreachable")
+  client.ws.send(JSON.stringify({
+    type: "remote.auth",
+    deviceId: dev.id,
+    publicKey: keys.publicKey,
+    signature: signAuthChallenge(keys.privateKey, ch.serverId, ch.nonce),
+  }))
+  expect((await client.next()).type).toBe("remote.ready")
+  expect(store.find(dev.id)?.lastSeenAt).toBe(10_000)
+
+  clock = 55_000
+  client.ws.close()
+  await client.waitClose()
+  await Bun.sleep(20)
+  expect(store.find(dev.id)?.lastSeenAt).toBe(55_000)
+})

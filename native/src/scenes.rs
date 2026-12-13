@@ -57,6 +57,7 @@ fn settings_projects(s: &mut Comet) {
 fn devices(s: &mut Comet) {
     settings(s);
     s.open_settings("devices");
+    let now = crate::format::now_ms();
     let state = serde_json::json!({
         "enabled": true,
         "stayAwakePluggedIn": true,
@@ -65,8 +66,8 @@ fn devices(s: &mut Comet) {
         "addresses": ["100.88.1.9"],
         "tailscale": { "available": true, "dnsName": "mac.tailnet.ts.net", "ips": ["100.88.1.9"] },
         "devices": [
-            { "id": "d1", "name": "Shivam's iPhone", "tailscaleNode": "iphone.tailnet.ts.net", "tailscaleUser": "shivam@example.com", "addedAt": 1_700_000_000_000.0, "lastSeenAt": 1_700_000_010_000.0, "connected": true },
-            { "id": "d2", "name": "Travel iPad", "tailscaleNode": "ipad.tailnet.ts.net", "addedAt": 1_699_900_000_000.0, "lastSeenAt": 1_699_990_000_000.0, "connected": false }
+            { "id": "d1", "name": "Shivam's iPhone", "tailscaleNode": "iphone.tailnet.ts.net", "tailscaleUser": "shivam@example.com", "addedAt": now - 86_400_000.0, "lastSeenAt": now - 10_000.0, "connected": true },
+            { "id": "d2", "name": "Travel iPad", "tailscaleNode": "ipad.tailnet.ts.net", "addedAt": now - 172_800_000.0, "lastSeenAt": now - 900_000.0, "connected": false }
         ],
         "pairing": {
             "code": "AB23-CD45",

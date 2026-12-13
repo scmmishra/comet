@@ -347,7 +347,10 @@ export class RemoteBridge {
       session.phase = "closed"
       if (session.authTimer) clearTimeout(session.authTimer)
       this.sessions.delete(ws)
-      if (wasAttached) this.options.onClose(ws)
+      if (wasAttached) {
+        this.detachLiveSocket(ws, session.deviceId)
+        this.options.onClose(ws)
+      }
       if (!(skipAttachedClose && wasAttached)) {
         try { ws.close(code, reason) } catch {}
       }
@@ -596,13 +599,20 @@ export class RemoteBridge {
       return
     }
     if (wasAttached && session.deviceId) {
-      const set = this.liveSockets.get(session.deviceId)
-      if (set) {
-        set.delete(ws)
-        if (set.size === 0) this.liveSockets.delete(session.deviceId)
-      }
+      this.detachLiveSocket(ws, session.deviceId)
       this.options.onClose(ws)
       if (!this.stopped) this.emitState()
+    }
+  }
+
+  private detachLiveSocket(ws: ServerWebSocket<RemoteSocketData>, deviceId: string | undefined): void {
+    if (!deviceId) return
+    const set = this.liveSockets.get(deviceId)
+    if (!set) return
+    set.delete(ws)
+    if (set.size === 0) {
+      this.liveSockets.delete(deviceId)
+      this.store.touchDevice(deviceId, { now: this.now() })
     }
   }
 
@@ -655,16 +665,9 @@ export class RemoteBridge {
       }
       session.lastBuffered = buffered
       if (session.stalledSince !== undefined && now - session.stalledSince >= this.stallTimeoutMs) {
-        const deviceId = session.deviceId
         session.phase = "closed"
         this.sessions.delete(ws)
-        if (deviceId) {
-          const set = this.liveSockets.get(deviceId)
-          if (set) {
-            set.delete(ws)
-            if (set.size === 0) this.liveSockets.delete(deviceId)
-          }
-        }
+        this.detachLiveSocket(ws, session.deviceId)
         this.options.onClose(ws)
         try { ws.terminate() } catch {}
         if (!this.stopped) this.emitState()
