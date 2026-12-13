@@ -50,99 +50,39 @@ const CORRELATED = new Set<CoreMessage["type"]>(["review", "file", "asset", "fil
 
 const STOP_DELAY_MS = 20
 // Exhaustive classification so every existing and future ClientMessage must choose whether remote devices may invoke it.
-const REMOTE_POLICY: Record<ClientMessage["type"], "allow" | "local" | "ignore"> = {
-  hello: "allow",
-  cancel: "allow",
-  "settings.update": "allow",
-  "project.get": "allow",
-  "mcp.get": "allow",
-  "mcp.toggle": "allow",
-  "agents.get": "allow",
-  "usage.get": "allow",
-  "agent.update": "allow",
-  "agent.install": "allow",
-  "agent.signIn": "local",
-  "agent.cancel": "allow",
-  "thread.resume": "allow",
-  "terminal.open": "allow",
-  "terminal.resize": "allow",
-  "terminal.host": "ignore",
-  "terminal.clear": "allow",
-  "commands.save": "allow",
-  "commands.remove": "allow",
-  "commands.run": "allow",
-  "commands.stop": "allow",
-  "review.get": "allow",
-  "tab.reopen": "allow",
-  "tabs.save": "allow",
-  "widths.save": "ignore",
-  "window.focus": "allow",
-  "file.open": "local",
-  "file.find": "allow",
-  "file.read": "allow",
-  "asset.get": "allow",
-  "fs.list": "allow",
-  "file.check": "allow",
-  "launch.consume": "local",
-  "core.status": "allow",
-  "core.stop": "local",
-  "session.send": "allow",
-  "queue.send": "allow",
-  "queue.remove": "allow",
-  "queue.resume": "allow",
-  "files.search": "allow",
-  "session.interrupt": "allow",
-  "session.forceStop": "allow",
-  "branch.restore": "allow",
-  "tab.move": "allow",
-  "worktree.check": "allow",
-  "worktree.remove": "allow",
-  "tasks.stop": "allow",
-  "setups.get": "allow",
-  "thread.clear": "allow",
-  "thread.rename": "allow",
-  "thread.fork": "allow",
-  "thread.rewind": "allow",
-  "thread.delete": "allow",
-  "permission.answer": "allow",
-  "question.answer": "allow",
-  "layout.get": "allow",
-  "panel.open": "allow",
-  "panel.close": "allow",
-  "setup.open": "allow",
-  "plugin.command": "allow",
-  "plugin.event": "allow",
-  "plugins.reload": "allow",
-  "plugins.get": "allow",
-  "plugin.add": "allow",
-  "plugin.remove": "allow",
-  "plugins.update": "allow",
-  "plugin.toggle": "allow",
-  "plugin.setting": "allow",
-  "skills.get": "allow",
-  "skill.add": "allow",
-  "skill.link": "allow",
-  "skill.remove": "allow",
-  "skills.update": "allow",
-  "mcp.servers.get": "allow",
-  "mcp.server.save": "allow",
-  "mcp.server.remove": "allow",
-  "mcp.server.enable": "allow",
-  "mcp.server.signIn": "allow",
-  "mcp.server.signInComplete": "allow",
-  "mcp.server.signOut": "allow",
-  "mcp.server.start": "allow",
-  "mcp.server.cancel": "allow",
-  "devices.get": "local",
-  "devices.toggle": "local",
-  "devices.awake": "local",
-  "devices.pair.start": "local",
-  "devices.pair.cancel": "local",
-  "devices.pair.approve": "local",
-  "devices.pair.decline": "local",
-  "devices.rename": "local",
-  "devices.remove": "local",
-}
+const REMOTE_LOCAL = [
+  "agent.signIn", "file.open", "launch.consume", "core.stop",
+  "devices.get", "devices.toggle", "devices.awake", "devices.pair.start", "devices.pair.cancel",
+  "devices.pair.approve", "devices.pair.decline", "devices.rename", "devices.remove",
+] as const satisfies readonly ClientMessage["type"][]
+const REMOTE_IGNORE = ["terminal.host", "widths.save"] as const satisfies readonly ClientMessage["type"][]
+const REMOTE_ALLOW = [
+  "hello", "cancel", "settings.update", "project.get", "mcp.get", "mcp.toggle",
+  "agents.get", "usage.get", "agent.update", "agent.install", "agent.cancel", "thread.resume",
+  "terminal.open", "terminal.resize", "terminal.clear",
+  "commands.save", "commands.remove", "commands.run", "commands.stop",
+  "review.get", "tab.reopen", "tabs.save", "window.focus",
+  "file.find", "file.read", "asset.get", "fs.list", "file.check", "core.status",
+  "session.send", "queue.send", "queue.remove", "queue.resume", "files.search",
+  "session.interrupt", "session.forceStop", "branch.restore", "tab.move",
+  "worktree.check", "worktree.remove", "tasks.stop", "setups.get",
+  "thread.clear", "thread.rename", "thread.fork", "thread.rewind", "thread.delete",
+  "permission.answer", "question.answer",
+  "layout.get", "panel.open", "panel.close", "setup.open",
+  "plugin.command", "plugin.event", "plugins.reload", "plugins.get",
+  "plugin.add", "plugin.remove", "plugins.update", "plugin.toggle", "plugin.setting",
+  "skills.get", "skill.add", "skill.link", "skill.remove", "skills.update",
+  "mcp.servers.get", "mcp.server.save", "mcp.server.remove", "mcp.server.enable",
+  "mcp.server.signIn", "mcp.server.signInComplete", "mcp.server.signOut", "mcp.server.start", "mcp.server.cancel",
+] as const satisfies readonly ClientMessage["type"][]
+type _CheckRemotePolicy = Exclude<
+  ClientMessage["type"],
+  (typeof REMOTE_LOCAL)[number] | (typeof REMOTE_IGNORE)[number] | (typeof REMOTE_ALLOW)[number]
+> extends never ? true : never
+const _remotePolicyComplete: _CheckRemotePolicy = true
+void _remotePolicyComplete
+const REMOTE_LOCAL_SET = new Set<string>(REMOTE_LOCAL)
+const REMOTE_IGNORE_SET = new Set<string>(REMOTE_IGNORE)
 
 type ClientOrigin = { readonly kind: "local" } | { readonly kind: "remote"; readonly deviceId: string }
 
@@ -183,7 +123,6 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   const delegations = new Delegations(agents)
   // The terminals that each connection that answers its terminals itself has opened.
   const answeredByClient = new Map<Send, Set<string>>()
-  const localSockets = new Set<Socket>()
   const terminalWatchers = new Map<string, Set<Socket>>()
   const replyToSocket = new WeakMap<Send, Socket>()
   const terminals = new Terminals(
@@ -359,14 +298,12 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     cancel: () => undefined,
   }
 
-  const wsOrigin = new Map<Socket, ClientOrigin>()
-  const wsState = new Map<Socket, { readonly reply: Send; readonly requests: Map<string, AbortController> }>()
-  const awaitingHello = new Map<Socket, ReturnType<typeof setTimeout>>()
+  const wsState = new Map<Socket, { readonly origin: ClientOrigin; readonly reply: Send; readonly requests: Map<string, AbortController> }>()
+  const awaitingHello = new Map<Socket, { readonly timer: ReturnType<typeof setTimeout>; readonly origin: ClientOrigin }>()
   const handle = async (message: ClientMessage, reply: Send, signal: AbortSignal | undefined, origin: ClientOrigin) => {
     if (origin.kind === "remote") {
-      const policy = REMOTE_POLICY[message.type]
-      if (policy === "local") throw new Error("Only the Mac running Comet can do that.")
-      if (policy === "ignore") return
+      if (REMOTE_LOCAL_SET.has(message.type)) throw new Error("Only the Mac running Comet can do that.")
+      if (REMOTE_IGNORE_SET.has(message.type)) return
       if (message.type === "mcp.server.signIn" && !message.redirectUri) {
         throw new Error("Only the Mac running Comet can open a local browser sign-in.")
       }
@@ -376,20 +313,18 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   }
 
   const attachClient = (ws: Socket, origin: ClientOrigin) => {
-    wsOrigin.set(ws, origin)
-    awaitingHello.set(ws, setTimeout(() => {
+    const timer = setTimeout(() => {
       awaitingHello.delete(ws)
-      wsOrigin.delete(ws)
       ws.close(CLOSE_NO_HELLO, NO_HELLO)
-    }, HANDSHAKE_TIMEOUT_MS))
+    }, HANDSHAKE_TIMEOUT_MS)
+    awaitingHello.set(ws, { timer, origin })
   }
 
   const detachClient = (ws: Socket) => {
-    const timer = awaitingHello.get(ws)
-    if (timer !== undefined) {
-      clearTimeout(timer)
+    const pending = awaitingHello.get(ws)
+    if (pending) {
+      clearTimeout(pending.timer)
       awaitingHello.delete(ws)
-      wsOrigin.delete(ws)
       return
     }
     const state = wsState.get(ws)
@@ -408,32 +343,25 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
         terminals.unwatch(id)
       }
     }
-    localSockets.delete(ws)
-    wsOrigin.delete(ws)
     clients.remove(ws)
     if (clients.empty) terminals.unwatchAll()
     else if (!stopped) publishStatus()
   }
 
   const handleClientMessage = (ws: Socket, raw: string | Uint8Array) => {
-    const timer = awaitingHello.get(ws)
-    if (timer !== undefined) {
-      clearTimeout(timer)
+    const pending = awaitingHello.get(ws)
+    if (pending) {
+      clearTimeout(pending.timer)
       awaitingHello.delete(ws)
-      const origin = wsOrigin.get(ws) ?? { kind: "local" }
       const { welcome, close, features = [] } = answerHello(typeof raw === "string" ? raw : undefined, versions)
       ws.send(JSON.stringify(welcome))
-      if (close) {
-        wsOrigin.delete(ws)
-        return ws.close(close.code, close.reason)
-      }
+      if (close) return ws.close(close.code, close.reason)
       clients.add(ws)
-      if (origin.kind === "local") localSockets.add(ws)
       layouts.setClientFocus(ws, true)
       const reply = clients.replyTo(ws)
       replyToSocket.set(reply, ws)
       binaryReplies.set(reply, clients.replyBinaryTo(ws))
-      wsState.set(ws, { reply, requests: new Map() })
+      wsState.set(ws, { origin: pending.origin, reply, requests: new Map() })
       if (!features.includes(TERMINAL_ANSWERS)) answeredByClient.set(reply, new Set())
       const snapshots = snapshotFeature()
       if (snapshots && features.includes(snapshots)) snapshotReaders.add(reply)
@@ -447,8 +375,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     // A message can race in after a refused hello while the close finishes. It must never reach a handler.
     const state = wsState.get(ws)
     if (!state) return
-    const origin = wsOrigin.get(ws) ?? { kind: "local" }
-    const reply = state.reply
+    const { origin, reply } = state
     if (typeof raw !== "string") {
       try {
         const frame = decodePtyFrame(raw)
@@ -485,7 +412,9 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     onMessage: (ws, raw) => handleClientMessage(ws, raw),
     onClose: (ws) => detachClient(ws),
     onStateChanged: (state) => {
-      if (!stopped) clients.sendTo(localSockets, { type: "devices.state", state })
+      if (stopped) return
+      const locals = [...wsState].filter(([, s]) => s.origin.kind === "local").map(([ws]) => ws)
+      clients.sendTo(locals, { type: "devices.state", state })
     },
   })
   remoteBridge.start()
@@ -527,7 +456,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     stop() {
       if (stopped) return
       stopped = true
-      for (const timer of awaitingHello.values()) clearTimeout(timer)
+      for (const pending of awaitingHello.values()) clearTimeout(pending.timer)
       awaitingHello.clear()
       // Tell connected clients whether this stop was intentional (4002) before tearing down the server.
       if (intentionalStop) clients.closeAll(CLOSE_CORE_STOPPED, CORE_STOPPED)

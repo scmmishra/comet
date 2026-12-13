@@ -763,46 +763,24 @@ test("streams binary terminal bytes only to clients that opened that terminal", 
 test("enforces local-only privilege boundary on remote connections and drives power assertions", async () => {
   const powerCalls: string[][] = []
   let powerKills = 0
-  core = begin({
-    remote: { port: 0, bindAddresses: ["127.0.0.1"] },
-    power: {
-      platform: "darwin",
-      spawn: (args) => {
-        powerCalls.push([...args])
-        return { kill: () => { powerKills++ } }
-      },
-    },
-  })
+  core = begin({ remote: { port: 0, bindAddresses: ["127.0.0.1"] }, power: { platform: "darwin", spawn: (args) => { powerCalls.push([...args]); return { kill: () => { powerKills++ } } } } })
   const local = await connect(true)
   local.send({ type: "devices.toggle", enabled: true })
-  const enabledState = await local.next("devices.state")
-  expect(enabledState.state.enabled).toBe(true)
-  expect(enabledState.state.listening).toBe(true)
-
+  expect((await local.next("devices.state")).state).toMatchObject({ enabled: true, listening: true })
   local.send({ type: "devices.awake", stayAwakePluggedIn: true })
   await local.next("devices.state")
   expect(powerCalls.at(-1)?.slice(0, 2)).toEqual(["-s", "-w"])
 
   local.send({ type: "devices.pair.start" })
-  const pairingState = await local.next("devices.state")
-  const pairing = pairingState.state.pairing!
-  const keys = generateDeviceKeypair()
-
-  const rws = new WebSocket(`ws://127.0.0.1:${core.remotePort()}`)
-  const remoteMsgs: (RemoteServerMessage | CoreMessage)[] = []
+  const pairing = (await local.next("devices.state")).state.pairing!, keys = generateDeviceKeypair()
+  const rws = new WebSocket(`ws://127.0.0.1:${core.remotePort()}`), remoteMsgs: (RemoteServerMessage | CoreMessage)[] = []
   let remoteClose: number | undefined
   rws.onmessage = (e) => remoteMsgs.push(JSON.parse(String(e.data)))
   rws.onclose = (e) => { remoteClose = e.code }
   await new Promise((resolve) => (rws.onopen = resolve))
   await until(() => remoteMsgs.some((m) => m.type === "remote.challenge"))
   const ch = remoteMsgs.find((m) => m.type === "remote.challenge") as Extract<RemoteServerMessage, { type: "remote.challenge" }>
-  rws.send(JSON.stringify({
-    type: "remote.pair",
-    pairingCode: pairing.code,
-    name: "Remote Client",
-    publicKey: keys.publicKey,
-    signature: signPairChallenge(keys.privateKey, ch.serverId, ch.nonce, pairing.code),
-  }))
+  rws.send(JSON.stringify({ type: "remote.pair", pairingCode: pairing.code, name: "Remote Client", publicKey: keys.publicKey, signature: signPairChallenge(keys.privateKey, ch.serverId, ch.nonce, pairing.code) }))
   await until(() => remoteMsgs.some((m) => m.type === "remote.pair.pending"))
   const pending = (await local.next("devices.state")).state.pairing?.pending!
   expect(pending.confirmCode).toBe(deriveConfirmCode(ch.serverId, ch.nonce, pairing.code, keys.publicKey))
@@ -813,16 +791,7 @@ test("enforces local-only privilege boundary on remote connections and drives po
   await until(() => remoteMsgs.some((m) => m.type === "welcome"))
   remoteMsgs.length = 0
 
-  for (const forbidden of [
-    { type: "devices.get" },
-    { type: "devices.toggle", enabled: false },
-    { type: "core.stop" },
-    { type: "file.open", project: "/tmp", path: "a" },
-    { type: "launch.consume", id: "1", dir: "/tmp", reqId: "req-lc" },
-    { type: "agent.signIn", agent: "codex" },
-  ] satisfies ClientMessage[]) {
-    rws.send(JSON.stringify(forbidden))
-  }
+  for (const forbidden of [{ type: "devices.get" }, { type: "devices.toggle", enabled: false }, { type: "core.stop" }, { type: "file.open", project: "/tmp", path: "a" }, { type: "launch.consume", id: "1", dir: "/tmp", reqId: "req-lc" }, { type: "agent.signIn", agent: "codex" }] satisfies ClientMessage[]) rws.send(JSON.stringify(forbidden))
   await until(() => remoteMsgs.filter((m) => m.type === "error").length >= 6)
   const errors = remoteMsgs.filter((m): m is Extract<CoreMessage, { type: "error" }> => m.type === "error")
   expect(errors.every((e) => e.message === "Only the Mac running Comet can do that.")).toBe(true)
@@ -830,17 +799,9 @@ test("enforces local-only privilege boundary on remote connections and drives po
 
   rws.send(JSON.stringify({ type: "mcp.server.signIn", name: "linear" } satisfies ClientMessage))
   await until(() => remoteMsgs.filter((m) => m.type === "error").length >= 7)
-  expect(remoteMsgs.filter((m) => m.type === "error").at(-1)).toMatchObject({
-    type: "error",
-    message: "Only the Mac running Comet can open a local browser sign-in.",
-  })
+  expect(remoteMsgs.filter((m) => m.type === "error").at(-1)).toMatchObject({ type: "error", message: "Only the Mac running Comet can open a local browser sign-in." })
 
-  rws.send(JSON.stringify({
-    type: "terminal.host",
-    colors: { foreground: "#ffffff", background: "#000000", palette: Array.from({ length: 16 }, () => "#111111") },
-    cell: { width: 10, height: 20 },
-    dark: true,
-  } satisfies ClientMessage))
+  rws.send(JSON.stringify({ type: "terminal.host", colors: { foreground: "#ffffff", background: "#000000", palette: Array.from({ length: 16 }, () => "#111111") }, cell: { width: 10, height: 20 }, dark: true } satisfies ClientMessage))
   await Bun.sleep(20)
   expect(remoteMsgs.filter((m) => m.type === "error")).toHaveLength(7)
 

@@ -1,301 +1,149 @@
 import type { QrMatrix } from "@comet/protocol"
 
-// ISO/IEC 18004 Byte mode, EC Level M, Versions 1..10.
-interface VersionSpec {
-  readonly version: number
-  readonly dataCodewords: number
-  readonly ecPerBlock: number
-  readonly group1Blocks: number
-  readonly group1Data: number
-  readonly group2Blocks: number
-  readonly group2Data: number
-  readonly align: readonly number[]
-}
-
-const VERSIONS: readonly VersionSpec[] = [
-  { version: 1, dataCodewords: 16, ecPerBlock: 10, group1Blocks: 1, group1Data: 16, group2Blocks: 0, group2Data: 0, align: [] },
-  { version: 2, dataCodewords: 28, ecPerBlock: 16, group1Blocks: 1, group1Data: 28, group2Blocks: 0, group2Data: 0, align: [6, 18] },
-  { version: 3, dataCodewords: 44, ecPerBlock: 26, group1Blocks: 1, group1Data: 44, group2Blocks: 0, group2Data: 0, align: [6, 22] },
-  { version: 4, dataCodewords: 64, ecPerBlock: 18, group1Blocks: 2, group1Data: 32, group2Blocks: 0, group2Data: 0, align: [6, 26] },
-  { version: 5, dataCodewords: 86, ecPerBlock: 24, group1Blocks: 2, group1Data: 43, group2Blocks: 0, group2Data: 0, align: [6, 30] },
-  { version: 6, dataCodewords: 108, ecPerBlock: 16, group1Blocks: 4, group1Data: 27, group2Blocks: 0, group2Data: 0, align: [6, 34] },
-  { version: 7, dataCodewords: 124, ecPerBlock: 18, group1Blocks: 4, group1Data: 31, group2Blocks: 0, group2Data: 0, align: [6, 22, 38] },
-  { version: 8, dataCodewords: 154, ecPerBlock: 22, group1Blocks: 2, group1Data: 38, group2Blocks: 2, group2Data: 39, align: [6, 24, 42] },
-  { version: 9, dataCodewords: 182, ecPerBlock: 22, group1Blocks: 3, group1Data: 36, group2Blocks: 2, group2Data: 37, align: [6, 26, 46] },
-  { version: 10, dataCodewords: 216, ecPerBlock: 26, group1Blocks: 4, group1Data: 43, group2Blocks: 1, group2Data: 44, align: [6, 28, 50] },
+// ISO/IEC 18004 Byte mode, EC Level M, Versions 1..10: [ecPerBlock, g1Blocks, g1Data, g2Blocks, g2Data].
+const SPECS: readonly (readonly [number, number, number, number, number])[] = [
+  [10, 1, 16, 0, 0], [16, 1, 28, 0, 0], [26, 1, 44, 0, 0], [18, 2, 32, 0, 0], [24, 2, 43, 0, 0],
+  [16, 4, 27, 0, 0], [18, 4, 31, 0, 0], [22, 2, 38, 2, 39], [22, 3, 36, 2, 37], [26, 4, 43, 1, 44],
 ]
 
-// GF(256) with primitive polynomial 0x11d.
-const GF_EXP = new Uint8Array(512)
-const GF_LOG = new Uint8Array(256)
-for (let i = 0, x = 1; i < 255; i++) {
-  GF_EXP[i] = x
-  GF_EXP[i + 255] = x
-  GF_LOG[x] = i
-  x = x & 0x80 ? ((x << 1) ^ 0x11d) & 0xff : (x << 1) & 0xff
-}
-
-const gfMul = (a: number, b: number) => (a === 0 || b === 0 ? 0 : GF_EXP[GF_LOG[a]! + GF_LOG[b]!]!)
-
-function rsGenerator(degree: number): Uint8Array {
-  let poly = new Uint8Array([1])
-  for (let i = 0; i < degree; i++) {
-    const next = new Uint8Array(poly.length + 1)
-    const factor = GF_EXP[i]!
-    for (let j = 0; j < poly.length; j++) {
-      next[j]! ^= poly[j]!
-      next[j + 1]! ^= gfMul(poly[j]!, factor)
-    }
-    poly = next
-  }
-  return poly
-}
+const GF_EXP = new Uint8Array(512), GF_LOG = new Uint8Array(256)
+for (let i = 0, x = 1; i < 255; i++, x = x & 0x80 ? ((x << 1) ^ 0x11d) & 0xff : (x << 1) & 0xff) GF_EXP[i] = GF_EXP[i + 255] = x, GF_LOG[x] = i
+const gfMul = (a: number, b: number) => (a && b ? GF_EXP[GF_LOG[a]! + GF_LOG[b]!]! : 0)
 
 function rsRemainder(data: Uint8Array, ecCount: number): Uint8Array {
-  const gen = rsGenerator(ecCount)
+  let gen = new Uint8Array([1])
+  for (let i = 0; i < ecCount; i++) {
+    const next = new Uint8Array(gen.length + 1)
+    for (let j = 0; j < gen.length; j++) { next[j]! ^= gen[j]!; next[j + 1]! ^= gfMul(gen[j]!, GF_EXP[i]!) }
+    gen = next
+  }
   const buf = new Uint8Array(data.length + ecCount)
   buf.set(data)
-  for (let i = 0; i < data.length; i++) {
-    const coef = buf[i]!
-    if (coef === 0) continue
-    for (let j = 0; j < gen.length; j++) buf[i + j]! ^= gfMul(gen[j]!, coef)
-  }
-  return buf.slice(data.length)
+  for (let i = 0; i < data.length; i++) if (buf[i]) for (let j = 0, c = buf[i]!; j < gen.length; j++) buf[i + j]! ^= gfMul(gen[j]!, c)
+  return buf.subarray(data.length)
 }
 
-function encodeDataBits(bytes: Uint8Array, spec: VersionSpec): Uint8Array {
-  const totalBits = spec.dataCodewords * 8
-  const bits: number[] = []
-  const push = (value: number, width: number) => {
-    for (let i = width - 1; i >= 0; i--) bits.push((value >>> i) & 1)
-  }
-  // Byte mode indicator (0100) + 8-bit count for V1..V9 or 16-bit count for V10+.
-  push(0b0100, 4)
-  push(bytes.length, spec.version >= 10 ? 16 : 8)
+function encodeDataBits(bytes: Uint8Array, dataCw: number, version: number): Uint8Array {
+  const out = new Uint8Array(dataCw)
+  let bitPos = 0
+  const push = (v: number, w: number) => { for (let i = w - 1; i >= 0; i--, bitPos++) if ((v >>> i) & 1) out[bitPos >> 3]! |= 1 << (7 - (bitPos & 7)) }
+  push(0b0100, 4); push(bytes.length, version >= 10 ? 16 : 8)
   for (const byte of bytes) push(byte, 8)
-  const terminator = Math.min(4, totalBits - bits.length)
-  push(0, terminator)
-  while (bits.length % 8 !== 0) bits.push(0)
-  const padBytes = [0xec, 0x11]
-  for (let i = 0; bits.length < totalBits; i++) push(padBytes[i % 2]!, 8)
-
-  const out = new Uint8Array(spec.dataCodewords)
-  for (let i = 0; i < spec.dataCodewords; i++) {
-    let byte = 0
-    for (let b = 0; b < 8; b++) byte = (byte << 1) | bits[i * 8 + b]!
-    out[i] = byte
-  }
+  bitPos = Math.min(dataCw * 8, bitPos + 4)
+  for (let i = 0, bytePos = (bitPos + 7) >> 3; bytePos < dataCw; bytePos++, i++) out[bytePos] = i & 1 ? 0x11 : 0xec
   return out
 }
 
-function interleaveCodewords(data: Uint8Array, spec: VersionSpec): number[] {
+function interleave(data: Uint8Array, [ecPerBlock, g1b, g1d, g2b, g2d]: readonly [number, number, number, number, number]): number[] {
   const blocks: { data: Uint8Array; ec: Uint8Array }[] = []
-  let offset = 0
-  const pushBlocks = (count: number, size: number) => {
-    for (let i = 0; i < count; i++) {
-      const slice = data.slice(offset, offset + size)
-      offset += size
-      blocks.push({ data: slice, ec: rsRemainder(slice, spec.ecPerBlock) })
-    }
+  for (let offset = 0, g = 0; g < 2; g++) {
+    const [count, size] = g ? [g2b, g2d] : [g1b, g1d]
+    for (let i = 0; i < count; i++, offset += size) { const s = data.subarray(offset, offset + size); blocks.push({ data: s, ec: rsRemainder(s, ecPerBlock) }) }
   }
-  pushBlocks(spec.group1Blocks, spec.group1Data)
-  pushBlocks(spec.group2Blocks, spec.group2Data)
-
   const out: number[] = []
-  const maxData = Math.max(spec.group1Data, spec.group2Data)
-  for (let i = 0; i < maxData; i++) {
-    for (const block of blocks) if (i < block.data.length) out.push(block.data[i]!)
-  }
-  for (let i = 0; i < spec.ecPerBlock; i++) {
-    for (const block of blocks) out.push(block.ec[i]!)
-  }
+  for (let i = 0; i < Math.max(g1d, g2d); i++) for (const b of blocks) if (i < b.data.length) out.push(b.data[i]!)
+  for (let i = 0; i < ecPerBlock; i++) for (const b of blocks) out.push(b.ec[i]!)
   return out
 }
 
-function buildFunctionGrid(size: number, spec: VersionSpec) {
-  const modules = new Uint8Array(size * size)
-  const reserved = new Uint8Array(size * size)
-  const set = (r: number, c: number, dark: boolean) => {
-    modules[r * size + c] = dark ? 1 : 0
-    reserved[r * size + c] = 1
-  }
-  const finder = (r0: number, c0: number) => {
-    for (let dr = -1; dr <= 7; dr++) {
-      for (let dc = -1; dc <= 7; dc++) {
-        const r = r0 + dr, c = c0 + dc
-        if (r < 0 || r >= size || c < 0 || c >= size) continue
-        const inBox = dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6
-        const border = dr === 0 || dr === 6 || dc === 0 || dc === 6
-        const inner = dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4
-        set(r, c, inBox && (border || inner))
-      }
+function bchEncode(data: number, totalBits: number, poly: number, dataBits: number): number {
+  const msb = totalBits - dataBits
+  let rem = data << msb
+  for (let i = dataBits - 1; i >= 0; i--) if ((rem >>> (i + msb)) & 1) rem ^= poly << i
+  return (data << msb) | rem
+}
+
+function buildFunctionGrid(size: number, version: number) {
+  const modules = new Uint8Array(size * size), reserved = new Uint8Array(size * size)
+  const set = (r: number, c: number, dark: boolean) => { modules[r * size + c] = dark ? 1 : 0; reserved[r * size + c] = 1 }
+  for (const [r0, c0] of [[0, 0], [0, size - 7], [size - 7, 0]] as const) {
+    for (let dr = -1; dr <= 7; dr++) for (let dc = -1; dc <= 7; dc++) {
+      const r = r0 + dr, c = c0 + dc
+      if (r >= 0 && r < size && c >= 0 && c < size) set(r, c, dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6 && (dr === 0 || dr === 6 || dc === 0 || dc === 6 || (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4)))
     }
   }
-  finder(0, 0)
-  finder(0, size - 7)
-  finder(size - 7, 0)
-
-  for (let i = 8; i < size - 8; i++) {
-    set(6, i, i % 2 === 0)
-    set(i, 6, i % 2 === 0)
-  }
+  for (let i = 8; i < size - 8; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0) }
   set(size - 8, 8, true)
-
-  const first = spec.align[0]
-  const last = spec.align[spec.align.length - 1]
-  for (const r0 of spec.align) {
-    for (const c0 of spec.align) {
-      if ((r0 === first && c0 === first) || (r0 === first && c0 === last) || (r0 === last && c0 === first)) continue
-      for (let dr = -2; dr <= 2; dr++) {
-        for (let dc = -2; dc <= 2; dc++) {
-          set(r0 + dr, c0 + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1)
-        }
-      }
+  const align = version === 1 ? [] : version < 7 ? [6, size - 7] : [6, (size - 1) / 2, size - 7], last = align.at(-1)
+  for (const r0 of align) for (const c0 of align) {
+    if (!((r0 === 6 && (c0 === 6 || c0 === last)) || (r0 === last && c0 === 6))) {
+      for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++) set(r0 + dr, c0 + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1)
     }
   }
-
-  // Reserve format info cells around finders; filled once mask is chosen.
-  for (let i = 0; i <= 8; i++) {
-    if (i !== 6) {
-      reserved[8 * size + i] = 1
-      reserved[i * size + 8] = 1
-    }
-  }
+  for (let i = 0; i <= 8; i++) if (i !== 6) reserved[8 * size + i] = reserved[i * size + 8] = 1
   for (let i = 0; i < 8; i++) reserved[8 * size + (size - 1 - i)] = 1
   for (let i = 0; i < 7; i++) reserved[(size - 1 - i) * size + 8] = 1
-
-  if (spec.version >= 7) {
-    const bits = bchEncode(spec.version, 18, 0x1f25, 6)
-    for (let i = 0; i < 18; i++) {
-      const bit = Boolean((bits >>> i) & 1)
-      const a = Math.floor(i / 3)
-      const b = size - 11 + (i % 3)
-      set(a, b, bit)
-      set(b, a, bit)
+  if (version >= 7) {
+    for (let i = 0, bits = bchEncode(version, 18, 0x1f25, 6); i < 18; i++) {
+      const a = Math.floor(i / 3), b = size - 11 + (i % 3), bit = Boolean((bits >>> i) & 1)
+      set(a, b, bit); set(b, a, bit)
     }
   }
   return { modules, reserved }
 }
 
-function bchEncode(data: number, totalBits: number, poly: number, dataBits: number): number {
-  let rem = data << (totalBits - dataBits)
-  const msb = totalBits - dataBits
-  for (let i = dataBits - 1; i >= 0; i--) {
-    if ((rem >>> (i + msb)) & 1) rem ^= poly << i
-  }
-  return (data << msb) | rem
-}
-
 function writeFormat(grid: Uint8Array, size: number, mask: number) {
-  // EC Level M indicator = 00.
   const bits = bchEncode(mask, 15, 0x537, 5) ^ 0x5412
-  for (let i = 0; i <= 5; i++) grid[8 * size + i] = (bits >>> (14 - i)) & 1
-  grid[8 * size + 7] = (bits >>> 8) & 1
-  grid[8 * size + 8] = (bits >>> 7) & 1
-  grid[7 * size + 8] = (bits >>> 6) & 1
-  for (let i = 0; i < 6; i++) grid[(5 - i) * size + 8] = (bits >>> (5 - i)) & 1
-
-  for (let i = 0; i < 7; i++) grid[(size - 1 - i) * size + 8] = (bits >>> (14 - i)) & 1
-  for (let i = 0; i < 8; i++) grid[8 * size + (size - 8 + i)] = (bits >>> (7 - i)) & 1
+  for (let i = 0; i < 15; i++) {
+    const b = (bits >>> (14 - i)) & 1
+    grid[(i <= 7 ? 8 : 14 - i) * size + (i < 6 ? i : i === 6 ? 7 : 8)] = b
+    grid[(i < 7 ? size - 1 - i : 8) * size + (i < 7 ? 8 : size - 15 + i)] = b
+  }
 }
 
-const MASK_FNS: readonly ((r: number, c: number) => boolean)[] = [
-  (r, c) => (r + c) % 2 === 0,
-  (r) => r % 2 === 0,
-  (_r, c) => c % 3 === 0,
-  (r, c) => (r + c) % 3 === 0,
-  (r, c) => (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0,
-  (r, c) => ((r * c) % 2) + ((r * c) % 3) === 0,
-  (r, c) => (((r * c) % 2) + ((r * c) % 3)) % 2 === 0,
-  (r, c) => (((r + c) % 2) + ((r * c) % 3)) % 2 === 0,
+const MASKS: readonly ((r: number, c: number) => boolean)[] = [
+  (r, c) => (r + c) % 2 === 0, (r) => r % 2 === 0, (_r, c) => c % 3 === 0, (r, c) => (r + c) % 3 === 0,
+  (r, c) => (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0, (r, c) => ((r * c) % 2) + ((r * c) % 3) === 0,
+  (r, c) => (((r * c) % 2) + ((r * c) % 3)) % 2 === 0, (r, c) => (((r + c) % 2) + ((r * c) % 3)) % 2 === 0,
 ]
 
 function penaltyScore(grid: Uint8Array, size: number): number {
-  let score = 0
+  let score = 0, dark = 0
   const at = (r: number, c: number) => grid[r * size + c]!
-  for (let line = 0; line < size; line++) {
-    let runH = 1, runV = 1
-    for (let i = 1; i < size; i++) {
-      if (at(line, i) === at(line, i - 1)) runH++
-      else { if (runH >= 5) score += runH - 2; runH = 1 }
-      if (at(i, line) === at(i - 1, line)) runV++
-      else { if (runV >= 5) score += runV - 2; runV = 1 }
+  for (let i = 0; i < size; i++) {
+    let runH = 1, runV = 1, winH = at(i, 0), winV = at(0, i)
+    for (let j = 1; j < size; j++) {
+      const h = at(i, j), v = at(j, i)
+      runH = h === at(i, j - 1) ? runH + 1 : (score += runH >= 5 ? runH - 2 : 0, 1)
+      runV = v === at(j - 1, i) ? runV + 1 : (score += runV >= 5 ? runV - 2 : 0, 1)
+      winH = ((winH << 1) | h) & 0x7ff; winV = ((winV << 1) | v) & 0x7ff
+      if (j >= 10 && (winH === 0b10111010000 || winH === 0b00001011101)) score += 40
+      if (j >= 10 && (winV === 0b10111010000 || winV === 0b00001011101)) score += 40
+      if (i < size - 1 && h === at(i, j - 1) && h === at(i + 1, j - 1) && h === at(i + 1, j)) score += 3
     }
     if (runH >= 5) score += runH - 2
     if (runV >= 5) score += runV - 2
   }
-  for (let r = 0; r < size - 1; r++) {
-    for (let c = 0; c < size - 1; c++) {
-      const v = at(r, c)
-      if (v === at(r, c + 1) && v === at(r + 1, c) && v === at(r + 1, c + 1)) score += 3
-    }
-  }
-  const matchesFinder = (get: (k: number) => number, start: number) => {
-    const p1 = [1, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0]
-    const p2 = [0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 1]
-    return p1.every((b, k) => get(start + k) === b) || p2.every((b, k) => get(start + k) === b)
-  }
-  for (let r = 0; r < size; r++) {
-    for (let c = 0; c <= size - 11; c++) {
-      if (matchesFinder((k) => at(r, k), c)) score += 40
-      if (matchesFinder((k) => at(k, r), c)) score += 40
-    }
-  }
-  let dark = 0
   for (const v of grid) dark += v
-  const percent = (dark * 100) / (size * size)
-  score += Math.min(Math.abs(Math.floor(percent / 5) * 5 - 50), Math.abs(Math.ceil(percent / 5) * 5 - 50)) * 2
-  return score
+  return score + Math.floor(Math.abs((dark * 100) / (size * size) - 50) / 5) * 10
 }
 
 export function encodeQr(text: string): QrMatrix {
   const bytes = new TextEncoder().encode(text)
-  const spec = VERSIONS.find((v) => {
-    const headerBits = 4 + (v.version >= 10 ? 16 : 8)
-    return headerBits + bytes.length * 8 <= v.dataCodewords * 8
-  })
-  if (!spec) throw new Error("Pairing URI is too long for QR version 10.")
+  const idx = SPECS.findIndex(([, g1b, g1d, g2b, g2d], i) => (i + 1 >= 10 ? 20 : 12) + bytes.length * 8 <= (g1b * g1d + g2b * g2d) * 8)
+  if (idx < 0) throw new Error("Pairing URI is too long for QR version 10.")
 
-  const size = 17 + spec.version * 4
-  const { modules, reserved } = buildFunctionGrid(size, spec)
-  const codewords = interleaveCodewords(encodeDataBits(bytes, spec), spec)
-
+  const spec = SPECS[idx]!, version = idx + 1, size = 17 + version * 4, dataCw = spec[1] * spec[2] + spec[3] * spec[4]
+  const { modules, reserved } = buildFunctionGrid(size, version), codewords = interleave(encodeDataBits(bytes, dataCw, version), spec)
   // Place data zig-zag bottom-to-top, right-to-left, skipping column 6.
-  let bitIndex = 0
-  const totalBits = codewords.length * 8
-  for (let right = size - 1; right >= 1; right -= 2) {
+  for (let right = size - 1, bit = 0, total = codewords.length * 8; right >= 1; right -= 2) {
     if (right === 6) right = 5
-    const up = ((right + 1) & 2) === 0
-    for (let step = 0; step < size; step++) {
+    for (let step = 0, up = ((right + 1) & 2) === 0; step < size; step++) {
       const r = up ? size - 1 - step : step
       for (const c of [right, right - 1]) {
-        if (reserved[r * size + c]) continue
-        const bit = bitIndex < totalBits ? (codewords[bitIndex >> 3]! >>> (7 - (bitIndex & 7))) & 1 : 0
-        modules[r * size + c] = bit
-        bitIndex++
+        if (!reserved[r * size + c]) modules[r * size + c] = bit < total ? (codewords[bit >> 3]! >>> (7 - (bit++ & 7))) & 1 : (bit++, 0)
       }
     }
   }
-
-  let bestGrid = modules
-  let bestScore = Number.POSITIVE_INFINITY
-  for (let mask = 0; mask < MASK_FNS.length; mask++) {
-    const fn = MASK_FNS[mask]!
-    const candidate = new Uint8Array(modules)
-    for (let r = 0; r < size; r++) {
-      for (let c = 0; c < size; c++) {
-        if (!reserved[r * size + c] && fn(r, c)) candidate[r * size + c]! ^= 1
-      }
-    }
-    writeFormat(candidate, size, mask)
-    const score = penaltyScore(candidate, size)
-    if (score < bestScore) {
-      bestScore = score
-      bestGrid = candidate
-    }
+  let best = modules, bestScore = Number.POSITIVE_INFINITY
+  for (let mask = 0; mask < MASKS.length; mask++) {
+    const fn = MASKS[mask]!, cand = new Uint8Array(modules)
+    for (let r = 0; r < size; r++) for (let c = 0; c < size; c++) if (!reserved[r * size + c] && fn(r, c)) cand[r * size + c]! ^= 1
+    writeFormat(cand, size, mask)
+    const score = penaltyScore(cand, size)
+    if (score < bestScore) { bestScore = score; best = cand }
   }
-
   let out = ""
-  for (const bit of bestGrid) out += bit ? "1" : "0"
+  for (const bit of best) out += bit ? "1" : "0"
   return { size, modules: out }
 }

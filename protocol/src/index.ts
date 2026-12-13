@@ -842,50 +842,25 @@ export interface QrMatrix {
 }
 
 export interface ApprovedDevice {
-  readonly id: string
-  readonly name: string
-  readonly tailscaleNode?: string
-  readonly tailscaleUser?: string
-  readonly addedAt: number
-  readonly lastSeenAt?: number
-  readonly connected: boolean
+  readonly id: string; readonly name: string; readonly tailscaleNode?: string; readonly tailscaleUser?: string
+  readonly addedAt: number; readonly lastSeenAt?: number; readonly connected: boolean
 }
 
 export interface PendingPairRequest {
-  readonly id: string
-  readonly name: string
-  readonly confirmCode: string
-  readonly tailscaleNode?: string
-  readonly tailscaleUser?: string
-  readonly remoteAddress: string
-  readonly expiresAt: number
+  readonly id: string; readonly name: string; readonly confirmCode: string; readonly tailscaleNode?: string
+  readonly tailscaleUser?: string; readonly remoteAddress: string; readonly expiresAt: number
 }
 
 export interface PairingWindow {
-  readonly code: string
-  readonly uri: string
-  readonly qr: QrMatrix
-  readonly expiresAt: number
-  readonly pending?: PendingPairRequest
+  readonly code: string; readonly uri: string; readonly qr: QrMatrix; readonly expiresAt: number; readonly pending?: PendingPairRequest
 }
 
-export interface TailscaleStatus {
-  readonly available: boolean
-  readonly dnsName?: string
-  readonly ips: readonly string[]
-  readonly error?: string
-}
+export interface TailscaleStatus { readonly available: boolean; readonly dnsName?: string; readonly ips: readonly string[]; readonly error?: string }
 
 export interface DevicesState {
-  readonly enabled: boolean
-  readonly stayAwakePluggedIn: boolean
-  readonly listening: boolean
-  readonly port: number
-  readonly addresses: readonly string[]
-  readonly tailscale: TailscaleStatus
-  readonly devices: readonly ApprovedDevice[]
-  readonly pairing?: PairingWindow
-  readonly error?: string
+  readonly enabled: boolean; readonly stayAwakePluggedIn: boolean; readonly listening: boolean; readonly port: number
+  readonly addresses: readonly string[]; readonly tailscale: TailscaleStatus; readonly devices: readonly ApprovedDevice[]
+  readonly pairing?: PairingWindow; readonly error?: string
 }
 
 export type RemoteServerMessage =
@@ -1030,3 +1005,4 @@ export type CoreMessage =
   | { readonly type: "devices.state"; readonly state: DevicesState; readonly reqId?: string }
 
 export { PTY_INPUT, PTY_OUTPUT, PTY_REPLAY, PTY_TAKEN, decodePtyFrame, encodePtyInput, encodePtyOutput, encodePtyReplay, encodePtyTaken, type PtyFrame } from "./pty-frame"
+export * from "./remote"

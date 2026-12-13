@@ -994,12 +994,9 @@ pub struct QrMatrix {
 pub struct ApprovedDevice {
     pub id: String,
     pub name: String,
-    #[serde(default)]
     pub tailscale_node: Option<String>,
-    #[serde(default)]
     pub tailscale_user: Option<String>,
     pub added_at: f64,
-    #[serde(default)]
     pub last_seen_at: Option<f64>,
     pub connected: bool,
 }
@@ -1010,9 +1007,7 @@ pub struct PendingPairRequest {
     pub id: String,
     pub name: String,
     pub confirm_code: String,
-    #[serde(default)]
     pub tailscale_node: Option<String>,
-    #[serde(default)]
     pub tailscale_user: Option<String>,
     pub remote_address: String,
     pub expires_at: f64,
@@ -1025,7 +1020,6 @@ pub struct PairingWindow {
     pub uri: String,
     pub qr: QrMatrix,
     pub expires_at: f64,
-    #[serde(default)]
     pub pending: Option<PendingPairRequest>,
 }
 
@@ -1033,11 +1027,9 @@ pub struct PairingWindow {
 #[serde(rename_all = "camelCase")]
 pub struct TailscaleStatus {
     pub available: bool,
-    #[serde(default)]
     pub dns_name: Option<String>,
     #[serde(default)]
     pub ips: Vec<String>,
-    #[serde(default)]
     pub error: Option<String>,
 }
 
@@ -1053,9 +1045,7 @@ pub struct DevicesState {
     pub tailscale: TailscaleStatus,
     #[serde(default)]
     pub devices: Vec<ApprovedDevice>,
-    #[serde(default)]
     pub pairing: Option<PairingWindow>,
-    #[serde(default)]
     pub error: Option<String>,
 }
 
