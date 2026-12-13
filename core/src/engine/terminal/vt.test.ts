@@ -50,3 +50,38 @@ test("hands over answers longer than the room it takes them in", () => {
   expect(ask("\x1b[6n".repeat(2000))).toBe("\x1b[1;1R".repeat(2000))
   vt.dispose()
 })
+
+test("a clear scrolls away every row above the cursor's line, wrapped parts and all, and keeps an unfinished sequence", () => {
+  const cleared = (cols: number, output: string) => {
+    const { vt } = screen(cols, 4)
+    vt.write(encoder.encode(output))
+    const bytes = decoder.decode(vt.clear())
+    vt.dispose()
+    return bytes
+  }
+  expect(cleared(20, "only")).toBe("\x18\x1b[3J")
+  expect(cleared(20, "a\r\nb\r\nc")).toBe("\x18\x1b[2S\x1b[2A\x1b[3J")
+  expect(cleared(5, "one\r\nabcdefgh")).toBe("\x18\x1b[1S\x1b[1A\x1b[3J")
+  expect(cleared(20, "x\r\ny\x1b]0;half")).toBe("\x18\x1b[1S\x1b[1A\x1b[3J\x1b]0;half")
+})
+
+test("a client that cannot read snapshots gets bytes that draw the screen in use on a blank one, without the palette", () => {
+  const blank = "\x1b[?1049l\x1b[H\x1b[2J\x1b[3J"
+  const { vt } = screen(20, 3)
+  vt.setHost(HOST)
+  vt.write(encoder.encode("\x1b[31mred\x1b[0m\r\nplain"))
+  const primary = decoder.decode(vt.escapes())
+  expect(primary.startsWith(blank)).toBe(true)
+  expect(primary).toContain("red")
+  expect(primary).toContain("plain")
+  expect(primary).toContain("\x1b[0m")
+  expect(primary).not.toContain("\x1b]4;")
+  vt.write(encoder.encode("\x1b[?1049h\x1b[Hfull"))
+  const full = decoder.decode(vt.escapes())
+  expect(full.indexOf("\x1b[?1049h", blank.length)).toBeGreaterThan(0)
+  expect(full.indexOf("\x1b[?1049h", blank.length)).toBeLessThan(full.indexOf("full"))
+  expect(full).not.toContain("plain")
+  vt.dispose()
+  expect(vt.escapes().byteLength).toBe(0)
+  expect(vt.snapshot().byteLength).toBe(0)
+})

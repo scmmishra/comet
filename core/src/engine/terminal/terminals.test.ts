@@ -219,34 +219,37 @@ test("a run that a view attaches to sends a snapshot of its screen only to that 
   terminals.closeAll()
 })
 
-test("a view that opens while output gathers sees the gathered tail go to every view before its snapshot", () => {
-  const dec = new TextDecoder(), enc = new TextEncoder()
-  const got: string[] = []
-  const terminals = new Terminals({ output: (_, data) => got.push(`output ${dec.decode(data)}`), exit: () => {} })
+test("a view that opens mid-stream starts from a snapshot that holds every line the views got, and the stream goes on from there", async () => {
+  const dec = new TextDecoder()
+  const seen: string[] = []
+  let snapshot: string | undefined, after = "", ended = false
+  const terminals = new Terminals({ output: (_, data) => { const text = dec.decode(data); seen.push(text); if (snapshot !== undefined) after += text }, exit: () => {} })
   terminals.attach("r1", 80, 24)
-  const inner = terminals as unknown as { sessions: Map<string, unknown>; write(session: unknown, bytes: Uint8Array): void }
-  const session = inner.sessions.get("r1")
-  for (const part of ["one|", "two|", "three|"]) inner.write(session, enc.encode(part))
-  expect(got).toEqual(["output one|"])
-  terminals.attach("r1", 80, 24, reading(80, 24, (text) => got.push(`snapshot ${text}`)))
-  expect(got).toEqual(["output one|", "output two|three|", "snapshot one|two|three|"])
+  const print = "for i in $(seq 1 3000); do echo line-$i; [ $((i % 100)) = 0 ] && sleep 0.01; done; true"
+  terminals.start("r1", { command: ["/bin/sh", "-c", print], cwd: tmpdir(), ended: () => (ended = true) })
+  await until(() => seen.join("").includes("line-1000\r\n"))
+  terminals.attach("r1", 80, 24, reading(80, 24, (text) => (snapshot = text)))
+  expect(snapshot).toBeDefined()
+  await until(() => ended)
+  expect(after).toContain("line-3000")
+  // The snapshot may end inside a line, which the stream then finishes.
+  const lines = (snapshot! + after).match(/line-\d+/g)
+  expect(lines).toEqual(Array.from({ length: 3000 }, (_, i) => `line-${i + 1}`))
   terminals.closeAll()
 })
 
 test("every view takes a Clear in its place in the output, and a later view starts from the cleared screen", async () => {
-  const dec = new TextDecoder(), enc = new TextEncoder()
-  let output = ""
+  const dec = new TextDecoder()
+  let output = "", ended = false, shown = ""
   const terminals = new Terminals({ output: (_, data) => (output += dec.decode(data)), exit: () => {} })
-  terminals.attach("r1", 20, 5)
-  const inner = terminals as unknown as { sessions: Map<string, unknown>; write(session: unknown, bytes: Uint8Array): void }
-  inner.write(inner.sessions.get("r1"), enc.encode("old\r\n$ \x1b]0;"))
+  terminals.attach("r1", 40, 5)
+  terminals.start("r1", { command: ["/bin/sh", "-c", "printf 'old\\n$ \\033]0;'; sleep 0.5; printf 'named\\007new'"], cwd: tmpdir(), ended: () => (ended = true) })
+  await until(() => output.includes("$ \x1b]0;"))
   terminals.clear("r1")
-  inner.write(inner.sessions.get("r1"), enc.encode("named\x07new"))
-  await until(() => output.endsWith("new"))
-  expect(output).toBe("old\r\n$ \x1b]0;\x18\x1b[1S\x1b[1A\x1b[3J\x1b]0;named\x07new")
-  let shown = ""
-  terminals.attach("r1", 20, 5, reading(20, 5, (text) => (shown = text)))
-  expect(shown).toBe("$ new")
+  await until(() => ended)
+  expect(output).toContain("old\r\n$ \x1b]0;\x18\x1b[1S\x1b[1A\x1b[3J\x1b]0;named\x07new")
+  terminals.attach("r1", 40, 5, reading(40, 5, (text) => (shown = text)))
+  expect(shown).toBe("$ new\n[Process exited with code 0]")
   terminals.closeAll()
 })
 

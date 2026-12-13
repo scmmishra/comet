@@ -17,3 +17,17 @@ test("refuses a host in another shape", () => {
   expect(refused({ ...HOST, cell: { width: 14.5, height: 30 } })).toThrow("cell size")
   expect(refused({ ...HOST, dark: "yes" })).toThrow("dark")
 })
+
+test("takes any whole cell size up to 65535 pixels, and colours in either case", () => {
+  expect(readHost({ ...HOST, cell: { width: 1, height: 0xffff } }).cell).toEqual({ width: 1, height: 0xffff })
+  expect(readHost({ ...HOST, colors: { ...HOST.colors, foreground: "#aBcDeF" } }).foreground).toEqual([0xab, 0xcd, 0xef])
+  expect(readHost({ ...HOST, dark: false }).dark).toBe(false)
+  const refused = (host: unknown) => () => readHost(host as TerminalHost)
+  expect(refused({ ...HOST, cell: { width: 14, height: 0x10000 } })).toThrow("cell size")
+  expect(refused({ ...HOST, cell: { width: -1, height: 30 } })).toThrow("cell size")
+  expect(refused({ ...HOST, cell: { width: 14 } })).toThrow("cell size")
+  expect(refused({ ...HOST, colors: { ...HOST.colors, foreground: "#12345g" } })).toThrow("colours")
+  expect(refused({ ...HOST, colors: { ...HOST.colors, foreground: "#1234567" } })).toThrow("colours")
+  expect(refused({ ...HOST, colors: { ...HOST.colors, palette: Array(17).fill("#000000") } })).toThrow("colours")
+  expect(refused({ ...HOST, dark: undefined })).toThrow("dark")
+})
