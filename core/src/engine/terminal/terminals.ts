@@ -8,6 +8,9 @@ import { type Host, Vt } from "./vt"
 
 const START_SIZE = { cols: 120, rows: 30 }
 const RESET = "\x1bc"
+// Leaves the alternate screen, the mouse modes, the colours and the title a program set. Ghostty restores the saved
+// cursor on leaving even outside the alternate screen, so the cursor is saved where it is first.
+const LEFT_ON = "\x1b7\x1b[?1049l\x1b[?1000;1002;1003l\x1b[0m\x1b]2;\x07"
 const encoder = new TextEncoder()
 
 export interface Ended extends Exit { readonly stopped?: boolean }
@@ -46,7 +49,13 @@ export class Terminals {
       shell = spawnPty(loginShell(), {
         cwd: dir, cols, rows,
         data: (bytes) => this.receive(session, shell, bytes),
-        exit: (exit) => { if (this.sessions.get(id) === session) { this.sessions.delete(id); session.output.flush(); session.screen.dispose() } this.events.exit(id, exit) },
+        exit: (exit) => {
+        if (this.sessions.get(id) === session) {
+          this.write(session, ended(exit, "\r\nPress Return to start a new shell."))
+          this.sessions.delete(id); session.output.flush(); session.screen.dispose()
+        }
+        this.events.exit(id, exit)
+      },
       })
     } catch (error) {
       this.sessions.delete(id); session.screen.dispose()
@@ -195,13 +204,19 @@ export class Terminals {
     if (session.watched) { session.flow?.came(bytes); session.output.push(bytes) }
   }
 
-  private finish(id: string, session: Session, ended: Ended) {
-    session.ended = ended; session.stopping = false
-    if (session.watched) { session.output.flush(); this.events.exit(id, ended) }
+  private finish(id: string, session: Session, end: Ended) {
+    session.ended = end; session.stopping = false
+    this.write(session, ended(end, ""))
+    if (session.watched) { session.output.flush(); this.events.exit(id, end) }
   }
 
   private pty(id: string) { const pty = this.sessions.get(id)?.process?.terminal; return pty?.closed ? undefined : pty }
 }
+
+// How the program ended, in the screen itself, so every view and every later snapshot shows the same lines. A program
+// that ended inside a synchronized update leaves no hold behind.
+const ended = (end: Ended, next: string) =>
+  encoder.encode(`\x1b[?2026l${LEFT_ON}\r\n\x1b[2m${end.stopped ? "[Stopped]" : `[Process exited with code ${end.code}]`}\x1b[0m${next}\x1b[?25l`)
 
 const release = (session: Session) => { session.flow?.release(); session.flow = undefined }
 const unwatch = (session: Session) => { session.watched = false; session.output.drop(); release(session) }

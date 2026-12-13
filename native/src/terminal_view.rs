@@ -24,7 +24,9 @@ use std::collections::HashMap;
 pub use paste::paste_dialog;
 
 const PAD: f32 = 12.0;
-const LEFT_ON: &str = "\x1b[?1049l\x1b[?1000;1002;1003l\x1b[0m\x1b]2;\x07";
+// A core that answers its terminals writes how a program ended into the terminal, and one from before does not. Ghostty
+// restores the saved cursor on leaving the alternate screen even outside it, so the cursor is saved where it is first.
+const LEFT_ON: &str = "\x1b7\x1b[?1049l\x1b[?1000;1002;1003l\x1b[0m\x1b]2;\x07";
 const TAKEN_STEP: usize = 32 * 1024;
 const START: Size = Size { cols: 80, rows: 24 };
 const OTHER_BUTTONS: [PointerButton; 4] = [PointerButton::Secondary, PointerButton::Middle, PointerButton::Back, PointerButton::Forward];
@@ -300,11 +302,14 @@ impl Comet {
         if !command && used && !killed && let Some(tab) = self.workspace.tab_of_terminal(id).map(|t| t.id.clone()) {
             return self.edit(|w| w.close_terminal(&tab, id));
         }
+        let by_core = self.core_answers_terminals();
         let Some(screen) = self.terminals.screens.get_mut(id) else { return };
-        screen.end_update();
-        let end = if stopped { "[Stopped]".to_owned() } else { format!("[Process exited with code {code}]") };
-        let next = if command { "" } else { "\r\nPress Return to start a new shell." };
-        screen.feed(format!("{LEFT_ON}\r\n\x1b[2m{end}\x1b[0m{next}\x1b[?25l").as_bytes());
+        if !by_core {
+            screen.end_update();
+            let end = if stopped { "[Stopped]".to_owned() } else { format!("[Process exited with code {code}]") };
+            let next = if command { "" } else { "\r\nPress Return to start a new shell." };
+            screen.feed(format!("{LEFT_ON}\r\n\x1b[2m{end}\x1b[0m{next}\x1b[?25l").as_bytes());
+        }
         // A command's terminal runs the command again from its card, never a shell, so it stays open to the next run.
         if !command {
             self.terminals.shells.insert(id.to_owned(), Shell::Ended);
@@ -656,6 +661,21 @@ mod tests {
         s.clear_terminal("t");
         assert!(s.sent().is_empty(), "the core holds no screen of a shell that ended");
         assert_eq!(s.terminals.row_text("t", 0).as_deref().map(str::trim_end), Some("next"));
+    }
+
+    #[test]
+    fn a_core_that_answers_writes_how_a_program_ended_and_the_app_adds_nothing() {
+        let mut s = comet(b"");
+        s.terminals.screens.insert("t".into(), Screen::new(Size { cols: 40, rows: 6 }));
+        s.terminal_output_bytes("t", b"out-1\r\nout-2\r\n", false);
+        s.terminal_exit("t", 3, true, false);
+        assert_eq!(s.terminals.row_text("t", 1).as_deref().map(str::trim_end), Some("out-2"), "the line goes below the output");
+        assert_eq!(s.terminals.row_text("t", 3).as_deref().map(str::trim_end), Some("[Process exited with code 3]"));
+        s.core_info = Some(answering_core());
+        s.terminals.screens.insert("t".into(), Screen::new(Size { cols: 40, rows: 6 }));
+        s.terminal_output_bytes("t", b"out-1", false);
+        s.terminal_exit("t", 3, true, false);
+        assert_eq!(s.terminals.row_text("t", 1).as_deref().map(str::trim_end), Some(""));
     }
 
     #[test]

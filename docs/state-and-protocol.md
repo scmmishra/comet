@@ -73,10 +73,12 @@ Each device keeps this state. It never goes through the core.
 
 ## Terminal snapshots
 
-- A client that opens a terminal gets one replay frame. It holds a snapshot of the core's screen at the client's size, in Ghostty's snapshot format: both screens, history, modes, colours, title and any unfinished sequence. The client takes it in place of what its screen shows.
+- A client that opens a terminal gets one replay frame. If its `hello` lists `terminal-snapshot:<commit>` with the core's Ghostty commit, the frame holds a snapshot of the core's screen at the client's size, in Ghostty's snapshot format: both screens, history, modes, colours, title and any unfinished sequence. The client takes it in place of what its screen shows.
+- Any other client gets the bytes that draw the active screen and its history on a blank terminal, without the palette. An app and a core from different Ghostty commits meet during an update with turns running, since the new app opens while the old core runs on.
 - Output the core gathered before the snapshot goes to every client first. So the snapshot comes after it everywhere, and holds it too.
 - A snapshot is no output of the program, so a client does not count it in `terminal.taken`.
-- Ghostty's snapshot format 1 has no compatibility promise. The core and the app build it from the same Ghostty commit, which `vt/ghostty.env` pins.
+- Ghostty's snapshot format 1 has no compatibility promise, so a snapshot is named by the Ghostty commit `vt/ghostty.env` pins. The shim gets it from `vt/build.sh` and `native/build.rs`.
+- When a program ends, the core writes how it ended into the terminal, and sends it as output. So every screen and every later snapshot holds the same lines. A client writes that line itself only for a core whose `welcome` does not list `terminal-answers`.
 
 ## Core lifecycle
 

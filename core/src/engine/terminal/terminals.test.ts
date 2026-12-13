@@ -250,6 +250,37 @@ test("every view takes a Clear in its place in the output, and a later view star
   terminals.closeAll()
 })
 
+test("every view and every later snapshot shows how a run ended once, and a Clear after it keeps that line", async () => {
+  const dec = new TextDecoder()
+  let output = "", ended = false, shown = ""
+  const terminals = new Terminals({ output: (_, data) => (output += dec.decode(data)), exit: () => {} })
+  terminals.attach("r1", 40, 6)
+  terminals.start("r1", { command: ["/bin/sh", "-c", "printf 'out-1\\nout-2\\n'; exit 3"], cwd: tmpdir(), ended: () => (ended = true) })
+  await until(() => ended && output.includes("[Process exited with code 3]"))
+  terminals.attach("r1", 40, 6, reading(40, 6, (text) => (shown = text)))
+  expect(shown.match(/\[Process exited with code 3\]/g)).toHaveLength(1)
+  expect(shown).toContain("out-2")
+  terminals.clear("r1")
+  terminals.attach("r1", 40, 6, reading(40, 6, (text) => (shown = text)))
+  expect(shown).toBe("[Process exited with code 3]")
+  let drawn = ""
+  terminals.attach("r1", 40, 6, { snapshots: false, send: (data) => (drawn = dec.decode(data)) })
+  expect(drawn.startsWith("\x1b[?1049l\x1b[H\x1b[2J\x1b[3J")).toBe(true)
+  expect(drawn).toContain("[Process exited with code 3]")
+  terminals.closeAll()
+})
+
+test("a shell that ends says how, and how to start another", async () => {
+  let output = ""
+  const exits: Exit[] = []
+  const terminals = new Terminals({ output: (_, data) => (output += new TextDecoder().decode(data)), exit: (_, exit) => exits.push(exit) })
+  terminals.open("t1", tmpdir(), 80, 24)
+  terminals.input("t1", "exit 4\r")
+  await until(() => exits.length === 1)
+  expect(output).toContain("[Process exited with code 4]\x1b[0m\r\nPress Return to start a new shell.")
+  expect(terminals.running("t1")).toBe(false)
+})
+
 test("the core answers a run that asks where its cursor is while no view watches it, unless a client answers itself", async () => {
   const ask = `stty raw -echo; printf 'x\\r\\nab\\033[6n'; IFS= read -r -d R -t 2 reply; stty sane; [ "$reply" = "$(printf '\\033[2;3')" ] && exit 0; exit 3`
   for (const [answering, code] of [[true, 0], [false, 3]] as const) {
