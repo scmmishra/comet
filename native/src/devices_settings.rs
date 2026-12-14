@@ -80,7 +80,7 @@ pub fn page(s: &Comet, k: &Kit) -> El {
             sections.push(section(k, "Approved devices".into(), approved_section(s, state, k)));
         }
     }
-    col().w_full().child(header(k, "Devices", "Reach this Mac's Comet core from your other devices over Tailscale. Approved devices can run agents on this Mac.")).child(body(sections))
+    col().w_full().child(header(k, "Devices", "Reach Comet on this Mac from your other devices over Tailscale. An approved device has full control of Comet. It can run agents and commands, open terminals, read your project files and change settings.")).child(body(sections))
 }
 
 fn toggle_switch(on: bool, label: &'static str, on_toggle: impl Fn(&mut Comet) + 'static, k: &Kit) -> El {
@@ -145,7 +145,7 @@ fn pending_card(s: &Comet, pending: &PendingPairRequest, k: &Kit) -> El {
         (None, None) => format!("Remote address: {}", pending.remote_address),
     };
     col().key(format!("device-pending-{}", pending.id)).w_full().gap(12.0).padding(20.0).radius(8.0).fill(k.c.layer_02).border(0.5, k.c.border_base)
-        .child(text(format!("{} wants to connect. It will be able to run agents on this Mac.", pending.name)).font(medium(13.0)).color(k.c.text_base).wrap())
+        .child(text(format!("{} wants to connect. It will have full control of Comet on this Mac. It can run agents and commands, open terminals and read your project files.", pending.name)).font(medium(13.0)).color(k.c.text_base).wrap())
         .child(text(peer).font(font(12.0)).color(k.c.text_muted).wrap())
         .child(row().gap(8.0).items_center().child(text("Confirmation code:").font(font(12.0)).color(k.c.text_muted)).child(text(pending.confirm_code.clone()).font(mono(15.0)).color(k.c.text_base)))
         .child(
@@ -259,7 +259,7 @@ mod tests {
     fn renders_pairing_confirmation_warning_and_connected_devices() {
         let texts = render_texts(sample_state());
         assert!(texts.iter().any(|t| t == "Devices"));
-        assert!(texts.iter().any(|t| t.contains("will be able to run agents on this Mac")));
+        assert!(texts.iter().any(|t| t.contains("will have full control of Comet on this Mac")));
         for expected in ["123 456", "AB23-CD45", "Connected"] { assert!(texts.iter().any(|t| t == expected)); }
     }
 

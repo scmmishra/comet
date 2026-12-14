@@ -14,6 +14,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Updates through `mise run install` wait for running turns before moving the core to the new version.
 - A new app icon on Mac and iPhone: the comet's rings are lit by its head and fade along the tail.
 - A paired device shows your Mac by the name you gave it in System Settings, such as “Maya’s MacBook”, not by its network hostname.
+- Settings → Devices now says what approving a device grants: full control of Comet on the Mac, with agents, commands, terminals and project files.
 
 ### Fixed
 
