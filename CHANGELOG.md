@@ -26,6 +26,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 ### Fixed
 
+- The Mac app's model picker no longer repeats the model's name in the default entry's subtitle, and capitalises an effort it does not know.
 - On iPhone, a thread shows the messages sent on the Mac while the phone was away. A reconnect reloads the open thread without a loading screen, and a return to the app checks that the connection is still alive.
 - On iPhone, a queued message's ✕ removes it at once, and a reconnect clears queues that the Mac already sent.
 - Opening a thread on iPhone no longer brings its tab to the front on the Mac. The core sends the thread to the phone alone, through `thread.load`.

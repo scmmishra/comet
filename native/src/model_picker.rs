@@ -106,7 +106,7 @@ pub fn model_picker(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> E
         .on_press(|s: &mut Comet| s.toggle_picker())
         .child(agent_mark(&tab.agent, tab.fast == Some(true), k))
         .child(text(name).font(crate::theme::text(13.0)).color(k.c.text_base))
-        .children(effort.map(|e| faint(effort_label(&e).to_owned())))
+        .children(effort.map(|e| faint(effort_label(&e))))
         .children((tab.permission_mode != "default").then(|| row().gap(8.0).child(faint("·".into())).child(faint(permission(&tab.permission_mode).0.to_owned()))))
         .child(icon(&ic::CHEVRON_DOWN, crate::icons::SIZE).color(k.c.text_faint));
     if !s.picker.open {
@@ -272,6 +272,8 @@ fn model_list(s: &Comet, tab: &TabInfo, agent: &AgentInfo, k: &Kit) -> El {
 pub fn subtitle(option: &ModelOption) -> String {
     match (&option.runs, option.description.is_empty()) {
         (Some(runs), true) => runs.clone(),
+        // Claude Code's own description of its default entry already starts with the model it runs.
+        (Some(runs), false) if option.description.starts_with(runs.as_str()) => option.description.clone(),
         (Some(runs), false) => format!("{runs} · {}", option.description),
         (None, _) => option.description.clone(),
     }
@@ -318,7 +320,7 @@ fn effort_column(tab: &TabInfo, selected: Option<&ModelOption>, own: bool, k: &K
         None => note("This model has no effort levels."),
         Some(option) => col().w_full().gap(1.0).padding(6.0).children(std::iter::once(None).chain(option.efforts.iter().map(Some)).map(|effort| {
             let picked = effort.cloned() == tab.effort;
-            let words = effort.map_or("Default", |e| effort_label(e)).to_owned();
+            let words = effort.map_or_else(|| "Default".to_owned(), |e| effort_label(e));
             let default = effort.is_none().then(|| option.default_effort.as_deref().map(effort_label)).flatten();
             let (id, value) = (tab.id.clone(), effort.cloned());
             row()
@@ -334,7 +336,7 @@ fn effort_column(tab: &TabInfo, selected: Option<&ModelOption>, own: bool, k: &K
                     let value = value.clone();
                     s.edit(|w| w.change_tab(&id, |t| t.effort = value));
                 })
-                .child(row().grow(1.0).gap(6.0).child(text(words).font(crate::theme::text(13.0)).color(if picked { k.c.text_base } else { k.c.text_muted })).children(default.map(|d| text(d.to_owned()).font(crate::theme::text(13.0)).color(k.c.text_faint))))
+                .child(row().grow(1.0).gap(6.0).child(text(words).font(crate::theme::text(13.0)).color(if picked { k.c.text_base } else { k.c.text_muted })).children(default.map(|d| text(d).font(crate::theme::text(13.0)).color(k.c.text_faint))))
                 .children(picked.then(check))
         })),
     };
@@ -467,5 +469,6 @@ mod tests {
         assert_eq!(super::subtitle(&make(Some("Gemini 4"), "")), "Gemini 4");
         assert_eq!(super::subtitle(&make(Some("GPT-6"), "General coding")), "GPT-6 · General coding");
         assert_eq!(super::subtitle(&make(None, "Fast model")), "Fast model");
+        assert_eq!(super::subtitle(&make(Some("Opus 5.5"), "Opus 5.5 · For complex work")), "Opus 5.5 · For complex work");
     }
 }

@@ -465,7 +465,7 @@ fn default_rows(s: &Comet, agent: &AgentInfo, defaults: &AgentDefaults, k: &Kit,
     )];
     if let Some(option) = model.filter(|m| !m.efforts.is_empty()) {
         let default = format!("Default{}", option.default_effort.as_deref().map(|e| format!(" ({})", effort_label(e))).unwrap_or_default());
-        let efforts: Vec<(String, String)> = std::iter::once(("default".to_owned(), default)).chain(option.efforts.iter().map(|e| (e.clone(), effort_label(e).to_owned()))).collect();
+        let efforts: Vec<(String, String)> = std::iter::once(("default".to_owned(), default)).chain(option.efforts.iter().map(|e| (e.clone(), effort_label(e)))).collect();
         let save_effort = save(&agent.id);
         rows.push(setting(
             k,

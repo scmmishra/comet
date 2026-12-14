@@ -4,8 +4,8 @@ use crate::protocol::ModelOption;
 use rune::Icon;
 use rune_theme_opencode::icons as ic;
 
-pub fn effort_label(effort: &str) -> &str {
-    match effort {
+pub fn effort_label(effort: &str) -> String {
+    let known = match effort {
         "low" => "Low",
         "medium" => "Medium",
         "high" => "High",
@@ -14,8 +14,12 @@ pub fn effort_label(effort: &str) -> &str {
         "ultra" => "Ultra",
         "minimal" => "Minimal",
         "none" => "None",
-        other => other,
-    }
+        other => {
+            let mut letters = other.chars();
+            return letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect());
+        }
+    };
+    known.to_owned()
 }
 
 pub const PERMISSION: [(&str, &str, &str, &Icon); 4] = [
@@ -74,5 +78,6 @@ mod tests {
         assert_eq!(effort_for(&default, Some("high")).as_deref(), Some("high"));
         assert_eq!(effort_for(&default, Some("max")), None);
         assert_eq!(effort_label("ultra"), "Ultra");
+        assert_eq!(effort_label("persistent-deliberation"), "Persistent-deliberation");
     }
 }
