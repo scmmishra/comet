@@ -15,9 +15,15 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - A new app icon on Mac and iPhone: the comet's rings are lit by its head and fade along the tail.
 - A paired device shows your Mac by the name you gave it in System Settings, such as “Maya’s MacBook”, not by its network hostname.
 - Settings → Devices now says what approving a device grants: full control of Comet on the Mac, with agents, commands, terminals and project files.
+- The iPhone app has a new design. Home lists your threads by project, and each row shows what its thread is doing. A thread folds a finished turn into “Worked for…”, as the Mac app does, shows code and diffs edge to edge, and shows the images in a message.
+- On iPhone, one sheet picks the agent, model, effort and mode. You start a thread by typing first, and can attach photos, mention files with `@` and run skills with `/`.
+- On iPhone, a thread's title opens its project: the changes with a full review, the pull request, the project's scripts to run or stop, and the session's model, mode and context.
 
 ### Fixed
 
+- On iPhone, a swipe on a thread closes that thread only, a swipe from the left edge goes back from a thread, and a tap or a scroll closes the keyboard.
+- On iPhone, a thread too large to load says so and no longer makes the app reconnect in a loop.
+- The iPhone app no longer opens a network listener to reach a core on the same Mac. That development mode is removed, and the Mac Catalyst build pairs like a phone.
 - A program in a terminal hears back when it asks where its cursor is, which colours the terminal uses or how big it is, even while no window shows the terminal. Before, a shell prompt that asked with no window open could wait forever.
 - Terminals draw with Ghostty's terminal library, which the core also runs, so programs that use the Kitty keyboard protocol get their keys as they ask.
 - A terminal you open again, or after the app reconnects, shows its screen as the program left it, with its history, colours, title and the program's modes. Before, Comet replayed only its last output, and a full-screen program could draw garbled until it redrew.

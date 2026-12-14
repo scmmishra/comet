@@ -1,0 +1,363 @@
+import CometKit
+import SwiftUI
+
+struct HomeView: View {
+    private static let dismissDrag: CGFloat = 60
+    private static let separatorInset: CGFloat = 58
+
+    @Bindable var store: CometStore
+    let onOpenTab: (String) -> Void
+    let onOpenSheet: (ActiveSheet) -> Void
+    let onScan: () -> Void
+    @Binding var composing: Bool
+    let covered: Bool
+
+    @State private var searchOpen: Bool
+    @FocusState private var searchFocused: Bool
+    @State private var collapsed: Set<String> = []
+    @State private var closingProject: String?
+    @State private var swipedRow: String?
+
+    init(store: CometStore, composing: Binding<Bool>, covered: Bool, onOpenTab: @escaping (String) -> Void, onOpenSheet: @escaping (ActiveSheet) -> Void, onScan: @escaping () -> Void) {
+        self.store = store
+        self.onOpenTab = onOpenTab
+        self.onOpenSheet = onOpenSheet
+        self.onScan = onScan
+        _composing = composing
+        self.covered = covered
+        _searchOpen = State(initialValue: !store.searchQuery.isEmpty)
+        #if DEBUG
+        _swipedRow = State(initialValue: DebugScene.current?.swipedThreadId)
+        #endif
+    }
+
+    var body: some View {
+        Group {
+            switch store.connectionState {
+            case .revoked(let macName?, let reason):
+                VStack(spacing: 0) {
+                    HomeHeader(macName: macName, connection: store.connectionState, connectedLabel: "Connected", onOpenMac: nil)
+                    CenteredMessage(title: "This iPhone is no longer paired", message: "\(reason) Pair it again to see your threads.") {
+                        Button(action: onScan) {
+                            Label("Pair Again", systemImage: "qrcode")
+                        }
+                        .buttonStyle(CapsuleButtonStyle(height: 46))
+                    }
+                }
+                .background(CometTheme.home.ignoresSafeArea())
+                .overlay(alignment: .bottom) { toast }
+            case _ where store.connectionState.pairedMac == nil:
+                FirstRunView(
+                    onScan: onScan,
+                    onEnterCode: { onOpenSheet(.pairing) },
+                    onPreview: { store.enableDemoMode() }
+                )
+                .overlay(alignment: .bottom) { toast }
+            default:
+                threads
+            }
+        }
+        .toolbar(.hidden, for: .navigationBar)
+    }
+
+    @ViewBuilder
+    private var toast: some View {
+        if !covered, let notice = store.notice {
+            NoticeToast(notice: notice, onDismiss: store.dismissNotice)
+        }
+    }
+
+    private var threads: some View {
+        VStack(spacing: 0) {
+            HomeHeader(macName: macName, connection: store.connectionState, connectedLabel: store.demoShown ? "Demo" : "Connected") { onOpenSheet(.mac) }
+            banner
+            if store.filterMode != .all {
+                Button {
+                    store.filterMode = .all
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(store.filterMode.label)
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .bold))
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(CometTheme.accent)
+                    .padding(.leading, 12)
+                    .padding(.trailing, 10)
+                    .frame(height: 30)
+                    .background(CometTheme.accent.opacity(0.16), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear filter \(store.filterMode.label)")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+            }
+            content
+                .opacity(isStale ? 0.45 : 1)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(CometTheme.home.ignoresSafeArea())
+        .simultaneousGesture(TapGesture().onEnded { closeSearchOnOutsideTap() }, isEnabled: searchOpen)
+        .simultaneousGesture(TapGesture().onEnded { closeSwipeAfterTap() }, isEnabled: swipedRow != nil)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !composing { bottom }
+        }
+        .overlay { newThread }
+        .alert(closeAllTitle, isPresented: closeAllPresented, presenting: closingProject) { project in
+            Button("Cancel", role: .cancel) {}
+            Button("Close All", role: .destructive) { store.closeAllTabs(inProject: project) }
+        } message: { _ in
+            Text("This closes their tabs on your Mac.")
+        }
+        .onAppear {
+            if searchOpen { searchFocused = true }
+        }
+        .onDisappear { swipedRow = nil }
+        .onChange(of: composing) { swipedRow = nil }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if store.tabs.isEmpty && !store.connectionState.isConnected {
+            Color.clear
+        } else if store.tabs.isEmpty {
+            CenteredMessage(title: "No open threads", message: "Start one here, or open a tab in Comet on your Mac.") {
+                Button("New Thread") { startNewThread(in: nil) }
+                    .buttonStyle(CapsuleButtonStyle(height: 46))
+            }
+        } else if store.groupedProjectPaths.isEmpty {
+            let query = store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            if query.isEmpty {
+                CenteredMessage(title: "No \(store.filterMode == .working ? "working" : "waiting") threads", message: "Clear the filter to see every thread.")
+            } else {
+                CenteredMessage(title: "No threads match “\(query)”", message: "Search looks at thread titles, project names and branches.")
+            }
+        } else {
+            list
+        }
+    }
+
+    private var list: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(store.groupedProjectPaths, id: \.self) { project in
+                    ProjectHeader(
+                        name: Self.projectName(project),
+                        collapsed: collapsed.contains(project),
+                        onNewThread: { startNewThread(in: project) },
+                        onToggleCollapse: { toggleCollapse(project) },
+                        onCloseAll: { closingProject = project }
+                    )
+                    .padding(.leading, 8)
+                    .padding(.top, 14)
+                    .padding(.bottom, 4)
+                    if !collapsed.contains(project) {
+                        card(store.tabs(inProject: project))
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 16)
+        }
+        .scrollDismissesKeyboard(.immediately)
+        .onScrollPhaseChange { _, phase in
+            if phase == .interacting { swipedRow = nil }
+        }
+        .refreshable { store.reconnect() }
+    }
+
+    private func card(_ tabs: [TabInfo]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
+                if index > 0 {
+                    CometTheme.separator
+                        .frame(height: 0.5)
+                        .padding(.leading, Self.separatorInset)
+                }
+                cell(tab)
+            }
+        }
+        .background(CometTheme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
+    private func cell(_ tab: TabInfo) -> some View {
+        let status = store.status(for: tab)
+        let session = store.session(for: tab.id)
+        return SwipeToCloseRow(
+            isOpen: swipedRow == tab.id,
+            onOpenChange: { open in
+                if open {
+                    swipedRow = tab.id
+                } else if swipedRow == tab.id {
+                    swipedRow = nil
+                }
+            },
+            onClose: {
+                swipedRow = nil
+                withAnimation(.snappy(duration: 0.25)) { store.closeTab(tab.id) }
+            }
+        ) {
+            VStack(alignment: .leading, spacing: 0) {
+                ThreadRow(
+                    tab: tab,
+                    status: status,
+                    unread: session.unread,
+                    attention: store.attention(for: tab.id),
+                    lastActivity: store.lastActivity(for: tab.id),
+                    highlight: searchOpen ? store.searchQuery : "",
+                    onOpen: {
+                        if swipedRow == nil { onOpenTab(tab.id) } else { swipedRow = nil }
+                    }
+                )
+                if store.filterMode == .needsApproval, let permission = session.pendingPermission {
+                    HStack(spacing: 8) {
+                        Button("Deny") { store.answerPermission(tabId: tab.id, requestId: permission.requestId, answer: .decline) }
+                            .buttonStyle(MiniButtonStyle())
+                        Button("Allow") { store.answerPermission(tabId: tab.id, requestId: permission.requestId, answer: .allow) }
+                            .buttonStyle(MiniButtonStyle(primary: true))
+                    }
+                    .padding(.leading, 44)
+                    .padding(.top, -2)
+                    .padding(.bottom, 12)
+                }
+            }
+            .padding(.horizontal, 14)
+        }
+    }
+
+    @ViewBuilder
+    private var banner: some View {
+        switch store.connectionState {
+        case .reconnecting(_, let reason):
+            ConnectionBanner(title: "Lost the connection", message: reason, actionLabel: "Retry Now") { store.reconnect() }
+        case .disconnected:
+            ConnectionBanner(title: "Can’t reach your Mac", message: "Check that it is awake and on Tailscale.", actionLabel: "Reconnect", primary: true) { store.reconnect() }
+        case .unpaired, .connecting, .connectingToMac, .pairingPending, .connected, .revoked, .pairingFailed:
+            EmptyView()
+        }
+    }
+
+    private var bottom: some View {
+        VStack(spacing: 12) {
+            toast
+            if searchOpen {
+                HomeSearchField(query: $store.searchQuery, focused: $searchFocused, onClose: closeSearch)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+            } else {
+                HomeBottomBar(
+                    filter: $store.filterMode,
+                    onSettings: { onOpenSheet(.settings()) },
+                    onSearch: openSearch,
+                    onNewThread: { startNewThread(in: nil) }
+                )
+                .padding(.horizontal, 18)
+            }
+        }
+        .padding(.top, 16)
+        .background(alignment: .bottom) {
+            if !searchOpen {
+                LinearGradient(stops: [.init(color: CometTheme.home.opacity(0), location: 0), .init(color: CometTheme.home, location: 0.62)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 130)
+                    .ignoresSafeArea(edges: .bottom)
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(.snappy(duration: 0.25), value: searchOpen)
+    }
+
+    @ViewBuilder
+    private var newThread: some View {
+        if composing {
+            ZStack(alignment: .bottom) {
+                // The card's own lists and field scroll, so only the dimmed list takes the swipe down.
+                CometTheme.scrim
+                    .ignoresSafeArea()
+                    .onTapGesture { closeNewThread() }
+                    .gesture(DragGesture(minimumDistance: 20).onEnded { drag in
+                        if drag.translation.height > Self.dismissDrag { closeNewThread() }
+                    })
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityLabel("Close New Thread")
+                NewThreadCard(
+                    store: store,
+                    covered: covered,
+                    onBrowse: { onOpenSheet(.folders) },
+                    onModel: { onOpenSheet(.newThreadModel()) },
+                    onSent: { id in
+                        composing = false
+                        onOpenTab(id)
+                    }
+                )
+            }
+            .transition(.opacity)
+        }
+    }
+
+    private func startNewThread(in project: String?) {
+        store.startNewThread(in: project)
+        withAnimation(.snappy(duration: 0.25)) { composing = true }
+    }
+
+    private func closeNewThread() {
+        withAnimation(.snappy(duration: 0.25)) { composing = false }
+    }
+
+    private var macName: String {
+        guard let name = store.connectionState.pairedMac?.hostname, !name.isEmpty else { return "Mac" }
+        return name
+    }
+
+    private var isStale: Bool {
+        switch store.connectionState {
+        case .reconnecting, .disconnected: true
+        case .unpaired, .connecting, .connectingToMac, .pairingPending, .connected, .revoked, .pairingFailed: false
+        }
+    }
+
+    private var closeAllTitle: String {
+        guard let project = closingProject else { return "" }
+        let count = store.openTabCount(inProject: project)
+        return "Close \(count) \(count == 1 ? "thread" : "threads") in \(Self.projectName(project))?"
+    }
+
+    private var closeAllPresented: Binding<Bool> {
+        Binding(get: { closingProject != nil }, set: { if !$0 { closingProject = nil } })
+    }
+
+    private func toggleCollapse(_ project: String) {
+        withAnimation(.snappy(duration: 0.25)) {
+            if collapsed.remove(project) == nil { collapsed.insert(project) }
+        }
+    }
+
+    private func openSearch() {
+        searchOpen = true
+        searchFocused = true
+    }
+
+    private func closeSearch() {
+        searchFocused = false
+        searchOpen = false
+        store.searchQuery = ""
+    }
+
+    // Runs after the tap's own action, so a tap on a row still sees the open swipe and closes it, not the thread.
+    private func closeSwipeAfterTap() {
+        Task { @MainActor in swipedRow = nil }
+    }
+
+    private func closeSearchOnOutsideTap() {
+        if store.searchQuery.isEmpty {
+            closeSearch()
+        } else {
+            searchFocused = false
+        }
+    }
+
+    private static func projectName(_ path: String) -> String {
+        URL(fileURLWithPath: path).lastPathComponent
+    }
+}

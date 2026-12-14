@@ -1,0 +1,90 @@
+import CometKit
+import SwiftUI
+
+enum SettingsPage: Hashable {
+    case appearance
+}
+
+struct SettingsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Bindable var store: CometStore
+    @AppStorage(Appearance.storageKey) private var appearance: Appearance = .auto
+    @State private var path: [SettingsPage]
+    @State private var showingMac = false
+
+    init(store: CometStore, page: SettingsPage? = nil) {
+        self.store = store
+        _path = State(initialValue: page.map { [$0] } ?? [])
+    }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            List {
+                Group {
+                    Section {
+                        Button {
+                            showingMac = true
+                        } label: {
+                            HStack(spacing: 8) {
+                                IconRowLabel(systemImage: "laptopcomputer", tint: Color(hex: 0x5E6AD2), title: "Mac", value: store.connectionState.pairedMac?.hostname ?? "Not Paired")
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(CometTheme.fg3)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Section {
+                        NavigationLink(value: SettingsPage.appearance) {
+                            IconRowLabel(systemImage: "circle.lefthalf.filled", tint: Color(hex: 0x3A3B41), title: "Appearance", value: appearance.label)
+                        }
+                    }
+                    Section {
+                        Toggle(isOn: demoData) {
+                            IconRowLabel(systemImage: "sparkles", tint: Color(hex: 0x2E9E6A), title: "Demo Data")
+                        }
+                    } footer: {
+                        if store.demoShown {
+                            Text("The threads here are demo data. No Mac is connected.")
+                        }
+                    }
+                    Section {
+                        IconRowLabel(systemImage: "info", tint: Color(hex: 0x8E8E93), title: "About", value: Self.version)
+                    }
+                }
+                .listRowBackground(CometTheme.card2)
+            }
+            .listStyle(.insetGrouped)
+            .listSectionSpacing(14)
+            .scrollContentBackground(.hidden)
+            .background(CometTheme.sheet)
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(role: .close) { dismiss() }
+                }
+            }
+            .navigationDestination(for: SettingsPage.self) { page in
+                switch page {
+                case .appearance:
+                    AppearanceView(appearance: $appearance)
+                }
+            }
+        }
+        .sheet(isPresented: $showingMac) {
+            MacSheet(store: store)
+        }
+    }
+
+    private var demoData: Binding<Bool> {
+        Binding {
+            store.demoShown
+        } set: { on in
+            if on { store.enableDemoMode() } else { store.exitDemoMode() }
+        }
+    }
+
+    private static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "–"
+}

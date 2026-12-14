@@ -32,7 +32,9 @@
 		</dict>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>Scan the Comet QR code on your Mac to pair.</string>
+	<string>Scan the Comet QR code on your Mac to pair, and take photos to send to an agent.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Save an image from a thread to your photos.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect to Comet Core on your Mac over Tailscale.</string>
 	<key>UILaunchScreen</key>

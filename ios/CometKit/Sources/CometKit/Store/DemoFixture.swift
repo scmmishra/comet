@@ -1,0 +1,168 @@
+import Foundation
+
+// The demo data behind "Preview with Demo Data". The worst case swaps in long strings to test truncation.
+struct DemoFixture {
+    let mac: PairedMac
+    let recentProjects: [String]
+    let tabs: [TabInfo]
+    let spaces: [String: Space]
+    let tabBranches: [String: String]
+    let sessions: [String: TabSessionState]
+    let agents: [AgentInfo]
+    let settings: CometSettings
+    let skills: [String: [AgentId: [Skill]]]
+    let commands: [String: [CommandInfo]]
+    let reviews: [String: [ReviewFile]]
+    let files: [String: [String]]
+    let home: String
+    let folders: [String: [FsEntry]]
+    let lockedFolders: Set<String>
+
+    init(worstCase: Bool, now: Date, thread: DemoThread? = nil, models: DemoModels = .standard) {
+        func pick(_ normal: String, _ worst: String) -> String { worstCase ? worst : normal }
+        func ago(_ seconds: Double) -> Double { (now.timeIntervalSince1970 - seconds) * 1000 }
+
+        home = "/Users/shivam"
+        let code = "\(home)/scmmishra"
+        let desk = "\(code)/" + pick("desk", "comet-desktop-and-ios-companion-monorepo")
+        let chatwoot = "\(home)/chatwoot/chatwoot"
+        let clueless = "\(code)/clueless"
+        func folder(_ parent: String, _ name: String, git: Bool = false) -> FsEntry {
+            FsEntry(name: name, path: "\(parent)/\(name)", git: git, hidden: false)
+        }
+        lockedFolders = ["\(home)/Library"]
+        folders = [
+            home: [folder(home, "chatwoot"), folder(home, "Documents"), folder(home, "Downloads"), folder(home, "Library"), folder(home, "scmmishra")],
+            code: [
+                folder(code, (desk as NSString).lastPathComponent, git: true),
+                folder(code, "clueless", git: true),
+                folder(code, pick("rune", "rune-ui-framework-for-native-apps-with-a-very-long-folder-name"), git: true),
+                folder(code, "reference"),
+                folder(code, "notes"),
+            ],
+        ]
+
+        mac = PairedMac(
+            deviceId: "demo-mac",
+            deviceName: "iPhone",
+            hostname: pick("Shivam’s Laptop", "Shivam’s Extraordinarily Long MacBook Pro Name"),
+            host: "shivams-laptop.tail.ts.net",
+            ip: nil,
+            port: 7420,
+            serverId: "demo"
+        )
+        recentProjects = [desk, chatwoot, clueless]
+
+        var tabs = [
+            TabInfo(id: "redesign", title: pick("Redesign the iOS companion", "Redesign the iOS companion so every single state looks considered, even the rare ones"), project: desk, agent: .claude, model: "claude-opus-5-5", effort: "high"),
+            TabInfo(id: "swipe", title: "Fix the double Close on swipe", project: desk, agent: .codex, model: "gpt-5-codex", effort: "high", permissionMode: .default),
+            TabInfo(id: "plan", title: "Check the current phase of the plan", project: desk, agent: .claude, model: "claude-opus-5-5"),
+            TabInfo(id: "faq", title: "Import FAQs into Captain", project: chatwoot, agent: .claude, model: "claude-sonnet-5-5"),
+            TabInfo(id: "rails", title: "Bump Rails to 7.2", project: chatwoot, agent: .antigravity),
+            TabInfo(id: "labels", title: "Label findings in bulk", project: clueless, agent: .codex, model: "gpt-5-codex"),
+        ]
+
+        if thread == .empty {
+            tabs.insert(TabInfo(id: DemoThread.empty.tabId, title: "New thread", project: desk, agent: .claude, model: "claude-opus-5-5", effort: "high"), at: 0)
+        }
+        if thread == .system, let plan = tabs.firstIndex(where: { $0.id == "plan" }) {
+            tabs[plan].agent = .codex
+            tabs[plan].model = "gpt-5-codex"
+            tabs[plan].effort = "high"
+        }
+        if let redesign = tabs.firstIndex(where: { $0.id == "redesign" }) {
+            switch models {
+            case .standard:
+                break
+            case .long:
+                tabs[redesign].model = DemoModels.olderModel
+            case .manyEfforts:
+                tabs[redesign].agent = .codex
+                tabs[redesign].model = DemoModels.manyEffortsModel
+                tabs[redesign].effort = DemoModels.unknownEffort
+                tabs[redesign].permissionMode = .default
+            }
+        }
+        self.tabs = tabs
+
+        let captainBranch = pick("feat/captain-faq", "shivam/feat/captain-faq-import-with-a-very-long-branch-name")
+        spaces = [
+            desk: Space(
+                name: (desk as NSString).lastPathComponent, root: desk, branch: "main", upstream: SpaceUpstream(ahead: 2, behind: 0),
+                changes: worstCase ? SpaceChanges(files: 148, additions: 12_408, deletions: 9_331) : SpaceChanges(files: 7, additions: 115, deletions: 207),
+                pr: SpacePR(
+                    number: 28, title: pick("Add remote access", "Add remote access over Tailscale with Ed25519 pairing and a QR flow"),
+                    url: "https://github.com/scmmishra/desk/pull/28", state: "OPEN", draft: false,
+                    checks: worstCase ? SpaceChecks(passed: 11, failed: 2, pending: 1) : SpaceChecks(passed: 6, failed: 0, pending: 0)
+                )
+            ),
+            chatwoot: Space(name: "chatwoot", root: chatwoot, branch: captainBranch, upstream: nil, changes: SpaceChanges(files: 9, additions: 412, deletions: 38), pr: nil),
+            clueless: Space(name: "clueless", root: clueless, branch: "main", upstream: nil, changes: SpaceChanges(files: 0, additions: 0, deletions: 0), pr: nil),
+        ]
+        tabBranches = ["rails": "main"]
+
+        func session(_ items: [ThreadItem], busy: Bool = false, unread: Bool = false) -> TabSessionState {
+            var s = TabSessionState()
+            s.hydrated = true
+            s.busy = busy
+            s.unread = unread
+            s.items = items
+            return s
+        }
+
+        agents = Self.agents(models)
+        settings = CometSettings(
+            threads: ThreadDefaults(agent: .claude, followUp: .steer),
+            agents: [
+                "claude": AgentDefaults(model: "claude-opus-5-5", effort: "high", permissionMode: .auto),
+                "codex": AgentDefaults(model: "gpt-5-codex", effort: "medium", permissionMode: .default),
+                "antigravity": AgentDefaults(model: "default", effort: nil, permissionMode: .default),
+            ]
+        )
+        skills = [desk: [.claude: Self.skills(worstCase: worstCase)]]
+        commands = [desk: Self.commands(worstCase: worstCase)]
+        reviews = [desk: Self.reviewFiles(worstCase: worstCase)]
+        files = [desk: [
+            "ios/CometApp/Views/TabsHomeView.swift",
+            "native/src/tabs.rs",
+            "core/src/desktop/tabs.ts",
+            pick("core/src/desktop/tabs.test.ts", "core/src/some/very/deeply/nested/module/path/that/keeps/going/desktop/tabs-with-a-very-long-file-name-that-keeps-going.test.ts"),
+            "README.md",
+            "native/Cargo.toml",
+        ]]
+
+        let swipeDetail = pick("cargo test -p native", "rm -rf ios/.derived/Build/Intermediates.noindex/Comet.build")
+        var sessions: [String: TabSessionState] = [
+            "redesign": session([
+                .user(id: "u1", text: "Rebuild every state of the iOS companion from the mocks.", images: [], at: ago(40), steered: nil, waiting: nil),
+                .text(id: "a1", text: "I will start with the home screen and its states.", done: true, at: ago(20), interrupted: nil),
+                .tool(id: "t1", name: "Write", summary: "notes/ios-mocks.html", file: "notes/ios-mocks.html", edits: nil, result: nil, kind: "edit", label: pick("Writing ios-mocks.html", "Running xcodebuild -scheme Comet -destination platform=iOS Simulator")),
+            ], busy: true),
+            "swipe": session([
+                .user(id: "u2", text: "The swipe on home is broken. See the two Close buttons.", images: [], at: ago(230), steered: nil, waiting: nil),
+                .text(id: "a2", text: "One swipe container wraps the whole project card. I moved the swipe to the row.", done: true, at: ago(210), interrupted: nil),
+                .permission(id: "p2", requestId: "req-swipe", tool: "Bash", kind: "command", detail: swipeDetail, reason: "Runs the native tests after the change.", allowSession: true, answered: false),
+            ], busy: true),
+            "plan": session([
+                .user(id: "u3", text: "Check the current phase of the plan.", images: [], at: ago(780), steered: nil, waiting: nil),
+                .text(id: "a3", text: "**Phase 1 is in progress.** The home screen and Settings come first.", done: true, at: ago(750), interrupted: nil),
+            ], unread: true),
+            "faq": session([
+                .user(id: "u4", text: "Import the FAQs into Captain.", images: [], at: ago(8_000), steered: nil, waiting: nil),
+                .text(id: "a4", text: "Imported 42 FAQs into Captain.", done: true, at: ago(7_900), interrupted: nil),
+            ]),
+            "rails": session([
+                .user(id: "u5", text: "Bump Rails to 7.2.", images: [], at: ago(100_000), steered: nil, waiting: nil),
+                .text(id: "a5", text: "Rails is on 7.2. The test suite passes.", done: true, at: ago(99_000), interrupted: nil),
+            ]),
+            "labels": session([
+                .user(id: "u6", text: "Label the findings in bulk.", images: [], at: ago(280_000), steered: nil, waiting: nil),
+                .text(id: "a6", text: "Labelled 18 findings.", done: true, at: ago(279_000), interrupted: nil),
+            ]),
+        ]
+        if let thread {
+            sessions[thread.tabId] = thread.session(worstCase: worstCase, now: now)
+        }
+        self.sessions = sessions
+    }
+}

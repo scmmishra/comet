@@ -1,0 +1,174 @@
+import Foundation
+import Testing
+@testable import CometKit
+
+@MainActor
+struct CometStoreThreadTests {
+    private let desk = "/repo/desk"
+
+    private func decode(_ json: String) throws -> IncomingMessage {
+        try JSONDecoder().decode(IncomingMessage.self, from: Data(json.utf8))
+    }
+
+    private func store() throws -> CometStore {
+        let store = CometStore(credentials: InMemoryCredentialStore())
+        store.handleIncoming(.tabs(tabs: [
+            TabInfo(id: "t1", title: "One", project: desk, agent: .claude, model: "opus", effort: "max", permissionMode: .auto),
+            TabInfo(id: "t2", title: "Two", project: desk, agent: .claude),
+            TabInfo(id: "t3", title: "Three", project: desk, agent: .claude),
+        ], active: "t1"))
+        store.handleIncoming(try decode("""
+        {"type": "agents", "agents": [
+          {"id": "claude", "name": "Claude Code", "state": "ready", "features": ["slash-commands"], "models": [
+            {"value": "opus", "label": "Opus", "description": "Best", "efforts": ["low", "high", "max"], "defaultEffort": "high", "fast": true, "permissionModes": ["default", "acceptEdits", "auto", "bypassPermissions"]},
+            {"value": "haiku", "label": "Haiku", "description": "Fast", "efforts": [], "fast": false, "permissionModes": ["default", "auto"]},
+            {"value": "default", "label": "Default (recommended)", "runs": "Opus 5.5", "description": "Opus 5.5 · For complex work", "efforts": ["low", "high"], "fast": false, "permissionModes": ["default"]},
+            {"value": "claude-opus-4-1", "label": "claude-opus-4-1", "description": "", "efforts": [], "fast": false, "permissionModes": ["default"], "older": true}
+          ]},
+          {"id": "codex", "name": "Codex", "state": "ready", "features": [], "models": [
+            {"value": "gpt-5-codex", "label": "GPT-5 Codex", "runs": "gpt-5.1-codex", "description": "Coding", "efforts": ["low", "medium"], "defaultEffort": "medium", "fast": false, "permissionModes": ["default", "acceptEdits"]}
+          ]},
+          {"id": "antigravity", "name": "Antigravity", "state": "signed-out", "problem": "Sign in on the Mac.", "features": [], "models": []}
+        ]}
+        """))
+        store.handleIncoming(.settings(CometSettings(threads: ThreadDefaults(agent: .claude, followUp: .steer), agents: [
+            "codex": AgentDefaults(model: "gpt-5-codex", effort: "medium", permissionMode: .auto),
+        ])))
+        return store
+    }
+
+    @Test func `the picker lists current models, and older ones only once asked`() throws {
+        let claude = try #require(try store().agent(.claude))
+        #expect(claude.hasOlderModels)
+        #expect(claude.models(showingOlder: false).map(\.value) == ["opus", "haiku", "default"])
+        #expect(claude.models(showingOlder: true).map(\.value) == ["opus", "haiku", "default", "claude-opus-4-1"])
+        let codex = try #require(try store().agent(.codex))
+        #expect(!codex.hasOlderModels)
+    }
+
+    @Test func `the default entry keeps its label, and names the model it runs in its subtitle and on the chip`() throws {
+        let option = try #require(try store().agent(.claude)?.model("default"))
+        #expect(option.label == "Default (recommended)")
+        #expect(option.subtitle == "Opus 5.5 · For complex work")
+        #expect(option.name == "Opus 5.5")
+        let opus = try #require(try store().agent(.claude)?.model("opus"))
+        #expect(opus.subtitle == "Best")
+        #expect(opus.name == "Opus")
+        let plan = ModelOption(value: "opusplan", label: "Opus Plan Mode", description: "Plan with Opus", runs: "Opus 5.5", permissionModes: [.default])
+        #expect(plan.subtitle == "Opus 5.5 · Plan with Opus")
+    }
+
+    @Test(arguments: [("xhigh", "Extra high"), ("minimal", "Minimal"), ("persistent-deliberation", "Persistent-deliberation"), ("", "")])
+    func `an effort reads as a name, and an unknown one is capitalised`(effort: String, label: String) {
+        #expect(ModelOption.effortLabel(effort) == label)
+    }
+
+    @Test func `a model option carries its effort levels`() throws {
+        let store = try store()
+        let opus = try #require(store.agent(.claude)?.model("opus"))
+        #expect(opus.efforts == ["low", "high", "max"])
+        #expect(opus.defaultEffort == "high")
+        #expect(store.agent(.codex)?.model("gpt-5-codex")?.name == "gpt-5.1-codex", "a model is named by what it runs")
+        #expect(store.agent(.antigravity)?.isReady == false)
+        #expect(store.agent(.antigravity)?.stateSentence == "Antigravity is not signed in")
+    }
+
+    @Test func `effort and mode change on the tab, and a model drops what it lacks`() throws {
+        let store = try store()
+        store.setEffort(tabId: "t1", "low")
+        #expect(store.tabs[0].effort == "low")
+        store.setEffort(tabId: "t1", nil)
+        #expect(store.modelChoice(for: store.tabs[0]).shownEffort(of: store.agent(.claude)?.model("opus")) == "high", "no effort shows the model's default")
+        store.setEffort(tabId: "t1", "max")
+        store.pickModel(tabId: "t1", agent: .claude, model: "haiku")
+        #expect((store.tabs[0].model, store.tabs[0].effort, store.tabs[0].permissionMode) == ("haiku", nil, .auto))
+        store.setPermissionMode(tabId: "t1", .default)
+        #expect(store.tabs[0].permissionMode == .default)
+    }
+
+    @Test func `a model of another agent hands the thread over from that agent's defaults`() throws {
+        let store = try store()
+        store.pickModel(tabId: "t1", agent: .codex, model: "gpt-5-codex")
+        let tab = store.tabs[0]
+        #expect((tab.agent, tab.model, tab.effort) == (.codex, "gpt-5-codex", "medium"))
+        #expect(tab.permissionMode == .default, "Codex's model has no Auto, so the mode falls back")
+        #expect(ModelChoice.modes(for: store.agent(.codex)?.model("gpt-5-codex")) == [.default, .acceptEdits])
+        #expect(ModelChoice.modes(for: nil) == [.default, .acceptEdits, .bypassPermissions])
+    }
+
+    @Test func `a busy thread keeps its agent`() throws {
+        let store = try store()
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .status(busy: true)))
+        store.pickModel(tabId: "t1", agent: .codex, model: "gpt-5-codex")
+        #expect(store.tabs[0].agent == .claude)
+        store.pickModel(tabId: "t1", agent: .claude, model: "haiku")
+        #expect(store.tabs[0].model == "haiku", "a model of the same agent still changes")
+    }
+
+    @Test func `skills arrive per agent, and list only for an agent that runs slash commands`() throws {
+        let store = try store()
+        store.handleIncoming(try decode("""
+        {"type": "project", "project": "\(desk)", "part": "skills", "value": {
+          "claude": [{"name": "pdf", "description": "Reads PDFs", "argumentHint": "[file]", "ownProject": false, "group": "User"}],
+          "codex": [{"name": "plan", "description": "Plans", "ownProject": true, "group": "project"}],
+          "antigravity": null
+        }}
+        """))
+        #expect(store.skills(project: desk, agent: .claude).map(\.name) == ["pdf"])
+        #expect(store.commandSections(project: desk, agent: .claude, commands: CometCommand.allCases, query: "").map(\.title) == ["Comet", "User"])
+        #expect(store.commandSections(project: desk, agent: .codex, commands: CometCommand.allCases, query: "").map(\.title) == ["Comet"], "without slash-commands, a skill is not offered")
+    }
+
+    @Test func `a file search keeps the last answer while the next one comes`() throws {
+        let store = try store()
+        store.searchFiles(project: desk, query: "ta")
+        #expect(store.fileResults(project: desk, query: "ta") == FileResults(paths: [], pending: true))
+        store.handleIncoming(try decode(#"{"type": "files.found", "project": "\#(desk)", "query": "ta", "paths": ["src/tabs.rs", "src/tail.ts"], "reqId": "files-1"}"#))
+        #expect(store.fileResults(project: desk, query: "ta") == FileResults(paths: ["src/tabs.rs", "src/tail.ts"], pending: false))
+
+        store.searchFiles(project: desk, query: "tabs")
+        #expect(store.fileResults(project: desk, query: "tabs") == FileResults(paths: ["src/tabs.rs"], pending: true))
+        store.handleIncoming(.filesFound(project: desk, query: "tabs", paths: [], reqId: "files-1"))
+        #expect(store.fileResults(project: desk, query: "tabs").pending, "an answer to an older search is dropped")
+        store.handleIncoming(.error(message: "No such folder", detail: nil, reqId: "files-2"))
+        #expect(store.fileResults(project: desk, query: "tabs") == FileResults(paths: [], pending: false))
+        #expect(store.notice == nil, "a failed search is not an app error")
+    }
+
+    @Test func `the back button dot says what another thread needs`() throws {
+        let store = try store()
+        #expect(store.otherAttention(excluding: "t1") == nil)
+        store.handleIncoming(.sessionEvent(tabId: "t2", event: .item(.text(id: "a", text: "Done", done: true, at: nil, interrupted: nil))))
+        #expect(store.otherAttention(excluding: "t1") == .unread)
+        store.handleIncoming(.sessionEvent(tabId: "t3", event: .item(.permission(id: "p", requestId: "r", tool: "Bash", kind: "command", detail: "ls", reason: nil, allowSession: false, answered: false))))
+        #expect(store.otherAttention(excluding: "t1") == .needsYou)
+        #expect(store.otherAttention(excluding: "t3") == .unread, "a thread's own request does not count")
+    }
+
+    @Test func `items before the newest finished compaction are summarized`() {
+        var session = TabSessionState()
+        session.items = [
+            .text(id: "a", text: "old", done: true, at: nil, interrupted: nil),
+            .compaction(id: "c1", status: "done", preTokens: nil, postTokens: nil, error: nil),
+            .text(id: "b", text: "mid", done: true, at: nil, interrupted: nil),
+            .compaction(id: "c2", status: "done", preTokens: 10, postTokens: 2, error: nil),
+            .compaction(id: "c3", status: "failed", preTokens: nil, postTokens: nil, error: "Too short"),
+        ]
+        #expect(session.summarizedBefore == 3)
+    }
+
+    @Test func `sending a draft clears it`() {
+        let store = CometStore(credentials: InMemoryCredentialStore())
+        store.enableDemoMode()
+        store.drafts["redesign"] = ComposerDraft(text: "  ")
+        store.sendDraft(tabId: "redesign")
+        #expect(store.drafts["redesign"] != nil, "a blank draft stays")
+        store.drafts["redesign"] = ComposerDraft(text: "Ship it")
+        store.sendDraft(tabId: "redesign")
+        #expect(store.drafts["redesign"] == nil)
+        guard case .user(_, "Ship it", _, _, _, _) = store.session(for: "redesign").items.last else {
+            Issue.record("the draft went out as a message")
+            return
+        }
+    }
+}

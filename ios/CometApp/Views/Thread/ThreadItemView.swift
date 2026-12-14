@@ -1,0 +1,44 @@
+import CometKit
+import SwiftUI
+
+struct ThreadItemView: View {
+    let item: ThreadItem
+    @Binding var changesExpanded: Bool
+    let onReview: (() -> Void)?
+    let onOpenImage: ([ImageAttachment], Int) -> Void
+
+    var body: some View {
+        switch item {
+        case .user(let id, let text, let images, _, let steered, _):
+            UserMessage(id: id, text: text, images: images, steered: steered == true) { onOpenImage(images, $0) }
+        case .text(_, let text, _, _, let interrupted):
+            AssistantText(text: text, stopped: interrupted == true)
+        case .thinking(_, let text, _, let label):
+            StepLine(icon: StepIcon.name(kind: "thought"), label: label, running: false, failed: false, hasDetail: text?.isEmpty == false) {
+                if let text, !text.isEmpty { ThoughtText(text: text) }
+            }
+        case .tool(_, _, let summary, let file, let edits, let result, let kind, let label):
+            ToolStep(summary: summary, file: file, edits: edits ?? [], result: result, kind: kind, label: label)
+        case .permission(_, _, let tool, _, let detail, _, _, let answered):
+            if answered == true {
+                AnsweredLine(verb: "Answered", detail: detail.isEmpty ? tool : detail)
+            }
+        case .question(_, _, let questions, let answered):
+            if answered == true {
+                AnsweredLine(verb: "Answered", detail: questions.map(\.question).joined(separator: " "))
+            }
+        case .compaction(_, let status, let preTokens, let postTokens, let error):
+            CompactionView(status: status, preTokens: preTokens, postTokens: postTokens, error: error)
+        case .error(_, let message):
+            ErrorBlock(message: message)
+        case .notice(_, let text, let warning, _):
+            NoticeLine(text: text, warning: warning)
+        case .handoff(_, let fromAgent, _, let toAgent, _):
+            HandoffDivider(from: fromAgent, to: toAgent)
+        case .changes(_, let files):
+            if !files.isEmpty { ChangesCard(files: files, expanded: $changesExpanded, onReview: onReview) }
+        case .result, .unknown:
+            EmptyView()
+        }
+    }
+}

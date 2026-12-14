@@ -1,0 +1,32 @@
+import CometKit
+import SwiftUI
+
+struct FilePicker: View {
+    let projectName: String
+    let query: String
+    let results: FileResults
+    let onPick: (String) -> Void
+
+    var body: some View {
+        PickerList {
+            if results.paths.isEmpty {
+                PickerMessage(text: results.pending ? "Searching…" : query.isEmpty ? "No files in \(projectName)" : "No files match “\(query)”")
+            } else {
+                PickerHeader(title: "Files in \(projectName)")
+                ForEach(Array(results.paths.enumerated()), id: \.element) { index, path in
+                    let name = (path as NSString).lastPathComponent
+                    PickerRow(
+                        title: highlighted(name, query: query, size: 15),
+                        detail: (path as NSString).deletingLastPathComponent,
+                        detailFromEnd: true,
+                        selected: index == 0
+                    ) {
+                        FileTypeIcon(path: path)
+                    } action: {
+                        onPick(path)
+                    }
+                }
+            }
+        }
+    }
+}

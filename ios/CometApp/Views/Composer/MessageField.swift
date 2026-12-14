@@ -1,0 +1,124 @@
+import CometKit
+import SwiftUI
+import UIKit
+
+// SwiftUI's text fields cannot colour a range or say where the caret is, and a picked mention must read as one coloured
+// piece. So the composer wraps UITextView, and every rule about the text lives in CometKit's ComposerDraft.
+struct MessageField: UIViewRepresentable {
+    private static let fontSize: CGFloat = 16.5
+    private static let maxLines: CGFloat = 6
+
+    @Binding var draft: ComposerDraft
+    let placeholder: String
+    let hint: String?
+    // Set, the field takes and gives up the keyboard as the binding says.
+    var focused: Binding<Bool>?
+    let onReturn: () -> Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.delegate = context.coordinator
+        view.backgroundColor = .clear
+        view.font = .systemFont(ofSize: Self.fontSize)
+        view.textColor = UIColor(CometTheme.fg)
+        view.tintColor = UIColor(CometTheme.accent)
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        view.isScrollEnabled = false
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        for label in [context.coordinator.placeholder, context.coordinator.hint] {
+            label.font = view.font
+            label.textColor = UIColor(CometTheme.fg3)
+            view.addSubview(label)
+        }
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        context.coordinator.parent = self
+        if view.markedTextRange == nil && (view.text != draft.text || view.selectedRange.location != draft.caret) {
+            view.text = draft.text
+            view.selectedRange = NSRange(location: min(draft.caret, view.text.utf16.count), length: 0)
+        }
+        context.coordinator.restyle(view)
+        if let focused, focused.wrappedValue != view.isFirstResponder {
+            // A view takes the keyboard only once it is in a window, which is after this update.
+            Task { focused.wrappedValue ? view.becomeFirstResponder() : view.resignFirstResponder() }
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView view: UITextView, context: Context) -> CGSize? {
+        let width = proposal.width ?? 300
+        let fitted = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        let most = (view.font?.lineHeight ?? Self.fontSize) * Self.maxLines
+        view.isScrollEnabled = fitted.height > most
+        return CGSize(width: width, height: min(fitted.height, most))
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: MessageField
+        let placeholder = UILabel()
+        let hint = UILabel()
+
+        init(_ parent: MessageField) {
+            self.parent = parent
+        }
+
+        func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            guard view.markedTextRange == nil else { return true }
+            if text == "\n" && parent.onReturn() { return false }
+            // A backspace into a picked token takes the whole token.
+            if text.isEmpty && range.length == 1, parent.draft.tokenRanges.contains(where: { NSIntersectionRange($0, range).length > 0 }) {
+                parent.draft.replace(range, with: "")
+                return false
+            }
+            return true
+        }
+
+        func textViewDidBeginEditing(_ view: UITextView) {
+            if parent.focused?.wrappedValue == false { parent.focused?.wrappedValue = true }
+        }
+
+        func textViewDidEndEditing(_ view: UITextView) {
+            if parent.focused?.wrappedValue == true { parent.focused?.wrappedValue = false }
+        }
+
+        func textViewDidChange(_ view: UITextView) {
+            guard view.markedTextRange == nil else { return }
+            parent.draft.text = view.text
+            parent.draft.caret = view.selectedRange.location
+            restyle(view)
+        }
+
+        func textViewDidChangeSelection(_ view: UITextView) {
+            guard view.markedTextRange == nil, parent.draft.caret != view.selectedRange.location, parent.draft.text == view.text else { return }
+            parent.draft.caret = view.selectedRange.location
+        }
+
+        func restyle(_ view: UITextView) {
+            let font = UIFont.systemFont(ofSize: MessageField.fontSize)
+            let plain: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor(CometTheme.fg)]
+            let storage = view.textStorage
+            storage.beginEditing()
+            storage.setAttributes(plain, range: NSRange(location: 0, length: storage.length))
+            for range in parent.draft.tokenRanges where NSMaxRange(range) <= storage.length {
+                storage.addAttributes([.foregroundColor: UIColor(CometTheme.accent), .font: UIFont.systemFont(ofSize: MessageField.fontSize, weight: .medium)], range: range)
+            }
+            storage.endEditing()
+            view.typingAttributes = plain
+
+            placeholder.text = parent.placeholder
+            placeholder.isHidden = !view.text.isEmpty
+            placeholder.sizeToFit()
+            hint.text = parent.hint
+            hint.isHidden = parent.hint == nil
+            hint.sizeToFit()
+            if parent.hint != nil {
+                let end = view.caretRect(for: view.endOfDocument)
+                hint.frame.origin = CGPoint(x: end.minX, y: end.minY + (end.height - hint.frame.height) / 2)
+            }
+        }
+    }
+}

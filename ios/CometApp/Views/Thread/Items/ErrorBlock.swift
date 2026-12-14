@@ -1,0 +1,28 @@
+import SwiftUI
+
+struct ErrorBlock: View {
+    let message: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(CometTheme.red)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("The turn failed")
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(CometTheme.fg)
+                Text(message)
+                    .font(.system(size: 14.5))
+                    .foregroundStyle(CometTheme.fg2)
+                    .lineLimit(3)
+                    .textSelection(.enabled)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(CometTheme.red.opacity(0.11), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(.vertical, 8)
+    }
+}

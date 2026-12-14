@@ -1,0 +1,122 @@
+import CometKit
+import SwiftUI
+
+// One changed file: a header that folds it, and its diff edge to edge.
+struct ReviewFileSection: View {
+    // A long file draws this many lines first, so opening it stays quick.
+    private static let firstLines = 1_000
+
+    let file: ReviewFile
+    let folded: Bool
+    let onToggle: () -> Void
+    @State private var showingAll = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            if !folded {
+                content
+                    .overlay(alignment: .top) { Hairline() }
+            }
+        }
+        .overlay(alignment: .top) { Hairline() }
+        .overlay(alignment: .bottom) { Hairline() }
+        .padding(.bottom, 12)
+    }
+
+    private var header: some View {
+        Button(action: onToggle) {
+            HStack(spacing: 8) {
+                FileTypeIcon(path: file.path, size: 16)
+                Text(file.name)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(CometTheme.fg)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                if !file.folder.isEmpty {
+                    Text(file.folder)
+                        .font(.system(size: 13))
+                        .foregroundStyle(CometTheme.fg3)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                        .frame(minWidth: 48, alignment: .leading)
+                }
+                Spacer(minLength: 4)
+                DiffCounts(additions: file.additions, deletions: file.deletions)
+                Image(systemName: folded ? "chevron.down" : "chevron.up")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(CometTheme.fg3)
+                    .frame(width: 16)
+            }
+            .padding(.horizontal, ThreadMetrics.inset)
+            .frame(height: 46)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(CometTheme.ground)
+        .accessibilityLabel("\(file.path), \(file.additions) added, \(file.deletions) removed")
+        .accessibilityHint(folded ? "Shows the diff" : "Hides the diff")
+    }
+
+    @ViewBuilder private var content: some View {
+        if file.binary {
+            note("Binary file")
+        } else if file.hunks.isEmpty {
+            note(file.oldPath.map { "Renamed from \($0)" } ?? "No line changes")
+        } else {
+            let lines = file.lineCount
+            OverflowFade {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                        switch row {
+                        case .line(let line):
+                            DiffLineRow(line: line, numberWidth: numberWidth)
+                        case .gap:
+                            Text("⋯")
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(CometTheme.fg3)
+                                .padding(.leading, 10)
+                                .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            .background(CometTheme.code)
+            if lines > Self.firstLines && !showingAll {
+                Button("Show All \(lines.formatted()) Lines") { showingAll = true }
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(CometTheme.accent)
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .background(CometTheme.code)
+            }
+        }
+    }
+
+    private enum Row {
+        case line(DiffLine)
+        case gap
+    }
+
+    // The lines of every hunk, with a gap where the file skips lines between two hunks.
+    private var rows: [Row] {
+        let rows = file.hunks.enumerated().flatMap { index, hunk in (index > 0 ? [Row.gap] : []) + hunk.lines.map(Row.line) }
+        return showingAll ? rows : Array(rows.prefix(Self.firstLines))
+    }
+
+    private var numberWidth: CGFloat {
+        let largest = file.hunks.flatMap(\.lines).compactMap(\.number).max() ?? 0
+        return CGFloat(String(largest).count) * 7.6
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 13.5))
+            .foregroundStyle(CometTheme.fg2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, ThreadMetrics.inset)
+            .padding(.vertical, 12)
+            .background(CometTheme.code)
+    }
+}

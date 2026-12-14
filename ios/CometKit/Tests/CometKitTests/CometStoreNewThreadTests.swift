@@ -1,0 +1,123 @@
+import Foundation
+import Testing
+@testable import CometKit
+
+@MainActor
+struct CometStoreNewThreadTests {
+    private let desk = "/Users/me/code/desk"
+    private let api = "/Users/me/code/api"
+    private let mac = PairedMac(deviceId: "d", deviceName: "iPhone", hostname: "Mac", host: "mac", ip: nil, port: 7420, serverId: "s")
+
+    private func store(recent: [String]? = nil) throws -> CometStore {
+        let store = CometStore(credentials: InMemoryCredentialStore())
+        store.sentForTesting = []
+        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1.0.0", home: "/Users/me"))
+        store.handleIncoming(.recent(projects: recent ?? [desk, api]))
+        store.handleIncoming(try JSONDecoder().decode(IncomingMessage.self, from: Data("""
+        {"type": "agents", "agents": [
+          {"id": "claude", "name": "Claude Code", "state": "ready", "features": ["slash-commands"], "models": [
+            {"value": "opus", "label": "Opus", "description": "Best", "efforts": ["low", "high"], "defaultEffort": "high", "fast": false, "permissionModes": ["default", "auto"]}
+          ]},
+          {"id": "codex", "name": "Codex", "state": "ready", "features": [], "models": [
+            {"value": "gpt-5-codex", "label": "GPT-5 Codex", "description": "Coding", "efforts": ["low", "medium"], "fast": false, "permissionModes": ["default", "acceptEdits"]}
+          ]}
+        ]}
+        """.utf8)))
+        store.handleIncoming(.settings(CometSettings(threads: ThreadDefaults(agent: .claude, followUp: .steer), agents: [
+            "claude": AgentDefaults(model: "opus", effort: "max", permissionMode: .auto),
+            "codex": AgentDefaults(model: "gpt-5-codex", effort: "medium", permissionMode: .auto),
+        ])))
+        store.sentForTesting = []
+        return store
+    }
+
+    private func sent(_ store: CometStore) throws -> [[String: Any]] {
+        try (store.sentForTesting ?? []).map { try #require(JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]) }
+    }
+
+    @Test func `a new thread starts on the default agent's defaults, as the Mac app does`() throws {
+        let store = try store()
+        store.startNewThread()
+        let draft = try #require(store.newThread)
+        #expect(draft.project == desk, "the most recent project")
+        #expect(draft.choice == ModelChoice(agent: .claude, model: "opus", effort: nil, permissionMode: .auto), "an effort the model lacks is dropped")
+        #expect(store.newThreadProjects == [desk, api])
+    }
+
+    @Test func `a project header picks its project, and the draft keeps its message`() throws {
+        let store = try store()
+        store.startNewThread()
+        store.editNewThread(ComposerDraft(text: "Add tests"))
+        store.startNewThread(in: api)
+        #expect(store.newThread?.project == api)
+        #expect(store.newThread?.message.text == "Add tests")
+        store.startNewThread()
+        #expect(store.newThread?.project == api, "the + on home keeps the chosen project")
+    }
+
+    @Test func `a folder from the browser lists first, and with no recent project nothing is chosen`() throws {
+        let store = try store(recent: [])
+        store.startNewThread()
+        #expect(store.newThread?.project == nil)
+        store.editNewThread(ComposerDraft(text: "Add tests"))
+        #expect(!store.canSendNewThread, "Send waits for a project")
+        store.chooseNewThreadProject("/Users/me/code/new")
+        #expect(store.newThreadProjects == ["/Users/me/code/new"])
+        #expect(store.canSendNewThread)
+        #expect(try sent(store).map { $0["type"] as? String } == ["project.get"], "the branch is asked for")
+    }
+
+    @Test func `the draft's model follows the same rules as a thread's`() throws {
+        let store = try store()
+        store.startNewThread()
+        store.sentForTesting = []
+        store.pickNewThreadModel(agent: .codex, model: "gpt-5-codex")
+        #expect(store.newThread?.choice == ModelChoice(agent: .codex, model: "gpt-5-codex", effort: "medium", permissionMode: .default))
+        store.setNewThreadEffort("low")
+        store.setNewThreadMode(.acceptEdits)
+        #expect(store.newThread?.choice.effort == "low")
+        #expect(store.newThread?.choice.permissionMode == .acceptEdits)
+        #expect(store.sentForTesting?.isEmpty == true, "nothing reaches the core before Send")
+    }
+
+    @Test func `Send saves the tab first, then sends its first message`() throws {
+        let store = try store()
+        store.startNewThread()
+        #expect(try sent(store).map { $0["type"] as? String } == ["project.get"], "the branch is asked for")
+        store.sentForTesting = []
+        store.pickNewThreadModel(agent: .codex, model: "gpt-5-codex")
+        store.editNewThread(ComposerDraft(text: "  Add image support to the iOS thread, and show pasted screenshots\nThen test it  "))
+        let id = try #require(store.sendNewThread())
+
+        let tab = try #require(store.tabs.first { $0.id == id })
+        #expect(tab.title == "Add image support to the iOS thread, and…")
+        #expect((tab.project, tab.agent, tab.model, tab.effort, tab.permissionMode) == (desk, .codex, "gpt-5-codex", "medium", .default))
+        #expect(store.activeTabId == id)
+        #expect(store.newThread == nil)
+
+        let messages = try sent(store)
+        #expect(messages.map { $0["type"] as? String } == ["tabs.save", "session.send"])
+        #expect(messages[0]["active"] as? String == id)
+        #expect((messages[0]["tabs"] as? [[String: Any]])?.last?["id"] as? String == id)
+        #expect(messages[1]["tabId"] as? String == id)
+        #expect(messages[1]["text"] as? String == "Add image support to the iOS thread, and show pasted screenshots\nThen test it")
+        #expect(messages[1]["followUp"] == nil)
+    }
+
+    @Test func `Send waits for a message, a project and a connection`() throws {
+        let store = try store()
+        store.startNewThread()
+        #expect(store.sendNewThread() == nil, "an empty message")
+        store.editNewThread(ComposerDraft(text: "Go"))
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        #expect(!store.canSendNewThread)
+        #expect(store.sendNewThread() == nil)
+        #expect(store.newThread?.message.text == "Go", "the draft survives")
+    }
+
+    @Test func `paths under the Mac's home read from ~`() throws {
+        let store = try store()
+        #expect(store.displayPath(desk) == "~/code/desk")
+        #expect(store.displayPath("/Users/meg/code") == "/Users/meg/code")
+    }
+}

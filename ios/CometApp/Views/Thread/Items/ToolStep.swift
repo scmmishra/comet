@@ -1,0 +1,48 @@
+import CometKit
+import SwiftUI
+
+struct ToolStep: View {
+    let summary: String
+    let file: String?
+    let edits: [TextEditItem]
+    let result: ToolResult?
+    let kind: String
+    let label: String
+
+    var body: some View {
+        let diff = LineDiff(edits: edits)
+        let failed = result.map { $0.isError && $0.stopped != true } ?? false
+        let showsOutput = kind == "command" || !(result?.output.isEmpty ?? true)
+        StepLine(
+            icon: failed ? "exclamationmark.triangle" : StepIcon.name(kind: kind),
+            label: label.isEmpty ? summary : label,
+            running: result == nil,
+            failed: failed,
+            hasDetail: !diff.lines.isEmpty || showsOutput,
+            trailing: diff.lines.isEmpty ? nil : AnyView(DiffCounts(additions: diff.additions, deletions: diff.deletions, size: 13)),
+            initiallyOpen: !diff.lines.isEmpty
+        ) {
+            if !diff.lines.isEmpty {
+                EditDiff(path: file ?? summary, diff: diff)
+            } else if showsOutput {
+                OutputBox(command: kind == "command" ? summary : nil, output: result?.output, failed: failed)
+            }
+        }
+    }
+}
+
+struct DiffCounts: View {
+    let additions: Int
+    let deletions: Int
+    var size: CGFloat = 13
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("+\(additions.formatted())").foregroundStyle(CometTheme.green)
+            Text("−\(deletions.formatted())").foregroundStyle(CometTheme.red)
+        }
+        .font(.system(size: size, weight: .medium))
+        .monospacedDigit()
+        .fixedSize()
+    }
+}

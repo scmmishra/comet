@@ -1,0 +1,56 @@
+import CometKit
+import SwiftUI
+
+struct UserMessage: View {
+    let id: String
+    let text: String
+    let images: [ImageAttachment]
+    let steered: Bool
+    let onOpenImage: (Int) -> Void
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            if steered {
+                Text("Steered")
+                    .font(.system(size: 12))
+                    .foregroundStyle(CometTheme.fg3)
+            }
+            if !images.isEmpty {
+                MessageImages(id: id, images: images, onOpen: onOpenImage)
+            }
+            if !text.isEmpty {
+                bubble
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.top, 6)
+        .padding(.bottom, 6)
+    }
+
+    private var bubble: some View {
+        Text(marked)
+            .font(.system(size: ThreadMetrics.bodySize))
+            .tracking(ThreadMetrics.bodyTracking)
+            .lineSpacing(3)
+            .foregroundStyle(CometTheme.fg)
+            .textSelection(.enabled)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(CometTheme.bubble, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .containerRelativeFrame(.horizontal, alignment: .trailing) { width, _ in width * 0.82 }
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var marked: AttributedString {
+        var result = AttributedString(text)
+        for range in ComposerDraft.tokens(in: text) {
+            guard let swiftRange = Range(range, in: text),
+                  let lower = AttributedString.Index(swiftRange.lowerBound, within: result),
+                  let upper = AttributedString.Index(swiftRange.upperBound, within: result)
+            else { continue }
+            result[lower..<upper].foregroundColor = CometTheme.accent
+            result[lower..<upper].font = .system(size: ThreadMetrics.bodySize, weight: .medium)
+        }
+        return result
+    }
+}

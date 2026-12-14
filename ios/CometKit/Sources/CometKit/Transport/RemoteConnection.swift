@@ -1,11 +1,13 @@
 import Foundation
 import Network
+import os
 
 public enum ConnectionEvent: Sendable {
     case connecting(host: String)
     case pairingPending(confirmCode: String, hostname: String, expiresAt: Date)
-    case connected(mac: PairedMac, coreVersion: String)
+    case connected(mac: PairedMac, coreVersion: String, home: String?)
     case message(IncomingMessage)
+    case unreadable(UnreadableFrame)
     case reconnecting(reason: String)
     case disconnected(reason: String, revoked: Bool)
 }
@@ -13,28 +15,21 @@ public enum ConnectionEvent: Sendable {
 public enum ConnectionMode: Sendable {
     case auth(PairedMac)
     case pair(host: String?, ip: String?, port: Int, pairingCode: String, deviceName: String)
-    case localUnix(path: String)
-}
-
-public struct LocalSocketCandidate: Sendable, Equatable, Identifiable {
-    public let label: String
-    public let path: String
-
-    public var id: String { path }
-
-    public init(label: String, path: String) {
-        self.label = label
-        self.path = path
-    }
 }
 
 public final actor RemoteConnection {
+    static let maxFrameBytes = 24 * 1024 * 1024
+    // Network.framework closes the socket on a frame over its own limit, and the core sends the same frame again on
+    // reconnect. So its limit sits far above the app's, matching the core's limit for the Mac app, and the app checks
+    // the app's limit itself and keeps the connection.
+    private static let socketFrameBytes = 256 * 1024 * 1024
+    private static let log = Logger(subsystem: "dev.comet.ios", category: "connection")
+
     private let credentials: CredentialStoring
     private let onEvent: @Sendable (ConnectionEvent) -> Void
     private let decoder = JSONDecoder()
 
     private var connection: NWConnection?
-    private var unixRelay: LocalUnixRelay?
     private var mode: ConnectionMode?
     private var generation: UInt64 = 0
     private var stopped = false
@@ -69,40 +64,6 @@ public final actor RemoteConnection {
         self.onEvent = onEvent
     }
 
-    public static func discoverLocalSockets() -> [LocalSocketCandidate] {
-        var found: [LocalSocketCandidate] = []
-        var seen = Set<String>()
-        let fm = FileManager.default
-
-        func appendIfExists(_ label: String, _ path: String?) {
-            guard let path, !path.isEmpty, seen.insert(path).inserted, fm.fileExists(atPath: path) else { return }
-            found.append(LocalSocketCandidate(label: label, path: path))
-        }
-
-        appendIfExists("COMET_SOCKET", ProcessInfo.processInfo.environment["COMET_SOCKET"])
-        let home = realUserHome()
-        appendIfExists("Comet App Core", "\(home)/.comet/run/core.sock")
-        appendIfExists("Comet Dev Core", "\(home)/.comet/native/run/core.sock")
-
-        if let tmpEntries = try? fm.contentsOfDirectory(atPath: "/tmp") {
-            for entry in tmpEntries where entry.hasPrefix("cs-") {
-                appendIfExists("Running Comet Core", "/tmp/\(entry)/core.sock")
-            }
-        }
-        return found
-    }
-
-    public static func discoverLocalCoreSocket() -> String? {
-        discoverLocalSockets().first?.path
-    }
-
-    private static func realUserHome() -> String {
-        if let home = ProcessInfo.processInfo.environment["HOME"], !home.isEmpty {
-            return home
-        }
-        return NSHomeDirectory()
-    }
-
     public func connect(mode: ConnectionMode) {
         reconnectTask?.cancel()
         reconnectTask = nil
@@ -124,20 +85,6 @@ public final actor RemoteConnection {
             activeFallbackHost = host
             activeFallbackIP = ip
             pendingPairedMac = nil
-        case .localUnix(let path):
-            candidates = [path]
-            activePort = 0
-            activeFallbackHost = path
-            activeFallbackIP = nil
-            pendingPairedMac = PairedMac(
-                deviceId: "local",
-                deviceName: "Local Dev",
-                hostname: "Local Mac",
-                host: path,
-                ip: nil,
-                port: 0,
-                serverId: "local"
-            )
         }
         dialCurrentCandidate()
     }
@@ -154,8 +101,6 @@ public final actor RemoteConnection {
             candidates = uniqueNonEmpty([mac.host, mac.ip])
         case .pair(let host, let ip, _, _, _):
             candidates = uniqueNonEmpty([host, ip])
-        case .localUnix(let path):
-            candidates = [path]
         }
         dialCurrentCandidate()
     }
@@ -185,26 +130,10 @@ public final actor RemoteConnection {
         activeHostTried = target
         let wsOptions = NWProtocolWebSocket.Options()
         wsOptions.autoReplyPing = true
-        wsOptions.maximumMessageSize = 24 * 1024 * 1024
+        wsOptions.maximumMessageSize = Self.socketFrameBytes
 
         let params = NWParameters.tcp
         params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
-
-        if case .localUnix(let path) = mode {
-            phase = .awaitingWelcome
-            emit(.connecting(host: path))
-            Task { [weak self] in
-                guard let self else { return }
-                do {
-                    let relay = try LocalUnixRelay(unixPath: path)
-                    _ = try await relay.start()
-                    await self.startUnixRelayedConnection(relay: relay, gen: gen, params: params)
-                } catch {
-                    await self.failUnixRelay(error: error, gen: gen)
-                }
-            }
-            return
-        }
 
         phase = .awaitingChallenge
         emit(.connecting(host: target))
@@ -219,23 +148,6 @@ public final actor RemoteConnection {
         startSocket(conn, gen: gen)
     }
 
-    private func startUnixRelayedConnection(relay: LocalUnixRelay, gen: UInt64, params: NWParameters) {
-        guard gen == generation, !stopped,
-              let wsURL = URL(string: "ws://127.0.0.1:\(relay.port)/")
-        else {
-            relay.stop()
-            return
-        }
-        unixRelay = relay
-        let conn = NWConnection(to: .url(wsURL), using: params)
-        startSocket(conn, gen: gen)
-    }
-
-    private func failUnixRelay(error: Error, gen: UInt64) {
-        guard gen == generation, !stopped else { return }
-        handleDrop(reason: error.localizedDescription, closeCode: nil)
-    }
-
     private func startSocket(_ conn: NWConnection, gen: UInt64) {
         self.connection = conn
         conn.stateUpdateHandler = { [weak self] state in
@@ -248,8 +160,6 @@ public final actor RemoteConnection {
     private func teardownSocket() {
         let old = connection
         connection = nil
-        unixRelay?.stop()
-        unixRelay = nil
         phase = .idle
         old?.stateUpdateHandler = nil
         old?.cancel()
@@ -258,21 +168,11 @@ public final actor RemoteConnection {
     private func handleStateChange(_ state: NWConnection.State, gen: UInt64) {
         guard gen == generation, !stopped else { return }
         switch state {
-        case .ready:
-            if case .localUnix = mode, phase == .awaitingWelcome, let conn = connection {
-                do {
-                    sendRaw(try OutboundMessage.hello(), on: conn)
-                } catch {
-                    handleDrop(reason: error.localizedDescription, closeCode: nil)
-                }
-            }
         case .failed(let error):
             handleDrop(reason: friendlyNetworkReason(error), closeCode: nil)
         case .waiting(let error):
             let reason = friendlyNetworkReason(error)
             if case .auth = mode {
-                emit(.reconnecting(reason: reason))
-            } else if case .localUnix = mode {
                 emit(.reconnecting(reason: reason))
             }
         case .cancelled:
@@ -326,7 +226,12 @@ public final actor RemoteConnection {
     }
 
     private func handleTextFrame(_ data: Data, conn: NWConnection, gen: UInt64) {
+        if data.count > Self.maxFrameBytes {
+            unreadable(data, reason: .tooLarge(bytes: data.count))
+            return
+        }
         guard let message = try? decoder.decode(IncomingMessage.self, from: data) else {
+            unreadable(data, reason: .malformed)
             return
         }
 
@@ -371,31 +276,16 @@ public final actor RemoteConnection {
             teardownSocket()
             emit(.disconnected(reason: reason, revoked: true))
 
-        case (.awaitingWelcome, .welcome(let ok, _, let coreVersion, let hostname, _, let reason)):
+        case (.awaitingWelcome, .welcome(let ok, _, let coreVersion, _, let home, let reason)):
             guard ok, let mac = pendingPairedMac else {
                 stopped = true
                 teardownSocket()
                 emit(.disconnected(reason: reason ?? "Protocol version rejected by Mac.", revoked: true))
                 return
             }
-            let updated = PairedMac(
-                deviceId: mac.deviceId,
-                deviceName: mac.deviceName,
-                hostname: hostname ?? mac.hostname,
-                host: mac.host,
-                ip: mac.ip,
-                port: mac.port,
-                serverId: mac.serverId
-            )
-            if case .localUnix = mode {
-                // Keep real Tailscale pairing intact in CredentialStore.
-            } else {
-                credentials.savePairedMac(updated)
-            }
-            pendingPairedMac = updated
             phase = .live
             backoffSeconds = 1
-            emit(.connected(mac: updated, coreVersion: coreVersion))
+            emit(.connected(mac: mac, coreVersion: coreVersion, home: home))
 
         case (.live, _):
             emit(.message(message))
@@ -403,6 +293,13 @@ public final actor RemoteConnection {
         default:
             break
         }
+    }
+
+    private func unreadable(_ data: Data, reason: UnreadableFrame.Reason) {
+        let frame = UnreadableFrame.peek(data, reason: reason)
+        let why = if case .tooLarge = reason { "too large" } else { "malformed" }
+        Self.log.error("Dropped a \(why, privacy: .public) frame: type \(frame.type ?? "unknown", privacy: .public), \(data.count) bytes")
+        if phase == .live { emit(.unreadable(frame)) }
     }
 
     private func handleChallenge(nonce: String, serverId: String, hostname: String, on conn: NWConnection) {
@@ -449,7 +346,7 @@ public final actor RemoteConnection {
                 )
                 sendRaw(payload, on: conn)
 
-            case .localUnix, nil:
+            case nil:
                 break
             }
         } catch {

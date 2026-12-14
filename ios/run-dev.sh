@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 DERIVED="$ROOT/.derived"
 
-echo "Building Comet (Mac Catalyst dev build)..."
+echo "Building Comet for Mac Catalyst..."
 xcodebuild \
   -project "$ROOT/Comet.xcodeproj" \
   -scheme Comet \
@@ -22,5 +22,5 @@ fi
 
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
 
-echo "Launching Comet iOS (Dev / Mac Catalyst)..."
+echo "Opening Comet..."
 open -n "$APP"

@@ -1,84 +1,230 @@
 import CometKit
 import SwiftUI
 
-enum ActiveSheet: String, Identifiable {
-    case connect
-    case newTab
-    case cards
+enum Route: Hashable {
+    case thread(String)
+    case review(tabId: String, scope: ReviewScope)
+}
 
-    var id: String { rawValue }
+enum ActiveSheet: Hashable, Identifiable {
+    case mac
+    case pairing
+    case space(tabId: String)
+    case model(tabId: String, agent: AgentId? = nil)
+    case newThreadModel(agent: AgentId? = nil)
+    case folders
+    case settings(page: SettingsPage? = nil)
+
+    var id: Self { self }
 }
 
 struct RootView: View {
+    // SwiftUI shows one presentation at a time, so a sheet asked for while the scanner is up waits for it to close.
+    private enum Next {
+        case sheet(ActiveSheet)
+        case scan
+    }
+
     @Environment(\.scenePhase) private var scenePhase
     @Bindable var store: CometStore
-    @Binding var themeRaw: String
 
-    @State private var path: [String] = []
+    @State private var path: [Route] = []
     @State private var activeSheet: ActiveSheet?
+    @State private var composing = false
+    @State private var scanning = false
+    @State private var next: Next?
 
     var body: some View {
         NavigationStack(path: $path) {
-            TabsHomeView(
+            HomeView(
                 store: store,
-                themeRaw: $themeRaw,
+                composing: $composing,
+                covered: activeSheet != nil,
                 onOpenTab: { tabId in
                     store.openTab(tabId)
-                    path.append(tabId)
+                    path.append(.thread(tabId))
                 },
-                onOpenSheet: { activeSheet = $0 }
+                onOpenSheet: { activeSheet = $0 },
+                onScan: startScan
             )
-            .navigationDestination(for: String.self) { tabId in
-                ThreadView(
-                    store: store,
-                    tabId: tabId,
-                    onBack: {
-                        store.leaveTab()
-                        if !path.isEmpty { path.removeLast() }
-                    },
-                    onOpenCards: {
-                        activeSheet = .cards
-                    }
-                )
-                .navigationBarBackButtonHidden(true)
+            .navigationDestination(for: Route.self) { route in
+                switch route {
+                case .thread(let tabId):
+                    ThreadView(
+                        store: store,
+                        tabId: tabId,
+                        covered: activeSheet != nil,
+                        focusComposer: sceneFocusesComposer,
+                        viewing: sceneGallery,
+                        scrolledTo: sceneScrolledTo,
+                        onBack: back,
+                        onOpenSheet: { activeSheet = $0 },
+                        onReview: { path.append(.review(tabId: tabId, scope: $0)) }
+                    )
+                    .navigationBarBackButtonHidden(true)
+                case .review(let tabId, let scope):
+                    ReviewView(store: store, tabId: tabId, scope: scope, onBack: back)
+                        .navigationBarBackButtonHidden(true)
+                }
             }
         }
-        .sheet(item: $activeSheet) { sheet in
-            switch sheet {
-            case .connect:
-                ConnectMacSheet(store: store)
-                    .presentationDetents([.medium, .large])
-                    .presentationCornerRadius(34)
-                    .presentationBackgroundInteraction(.disabled)
-            case .newTab:
-                NewSessionSheet(store: store) { newTabId in
-                    activeSheet = nil
-                    store.openTab(newTabId)
-                    path = [newTabId]
-                }
-                .presentationDetents([.medium, .large])
-                .presentationCornerRadius(34)
-            case .cards:
-                if let tabId = path.last ?? store.activeTabId,
-                   let tab = store.tabs.first(where: { $0.id == tabId })
-                {
-                    CardsSheet(store: store, tab: tab)
-                        .presentationDetents([.medium])
-                        .presentationCornerRadius(34)
-                }
+        // A tap on the back button and the system's swipe back both end here. Review sits over its thread, so going
+        // back from it does not leave the thread.
+        .onChange(of: path) { old, new in
+            if old.contains(where: \.isThread) && !new.contains(where: \.isThread) { store.leaveTab() }
+        }
+        // A `comet://pair` link starts pairing with nothing on screen to show it.
+        .onChange(of: store.connectionState) { _, state in
+            guard activeSheet == nil, !scanning, next == nil else { return }
+            switch state {
+            case .connecting, .pairingPending, .pairingFailed: activeSheet = .pairing
+            case .unpaired, .connectingToMac, .connected, .reconnecting, .disconnected, .revoked: break
             }
+        }
+        .sheet(item: $activeSheet, onDismiss: showNext) { sheet in
+            switch sheet {
+            case .mac:
+                MacSheet(store: store)
+            case .pairing:
+                PairingSheet(store: store, onScan: startScan)
+            case .space(let tabId):
+                if let tab = store.tabs.first(where: { $0.id == tabId }) {
+                    SpaceSheet(store: store, tab: tab) {
+                        activeSheet = nil
+                        path.append(.review(tabId: tabId, scope: .git))
+                    }
+                }
+            case .model(let tabId, let agent):
+                if let tab = store.tabs.first(where: { $0.id == tabId }) {
+                    ModelSheet(
+                        agents: store.agents,
+                        choice: store.modelChoice(for: tab),
+                        viewing: agent,
+                        handOver: store.session(for: tabId).busy ? .blocked : .note,
+                        onPick: { store.pickModel(tabId: tabId, agent: $0, model: $1) },
+                        onEffort: { store.setEffort(tabId: tabId, $0) },
+                        onMode: { store.setPermissionMode(tabId: tabId, $0) }
+                    )
+                }
+            case .newThreadModel(let agent):
+                if let draft = store.newThread {
+                    ModelSheet(
+                        agents: store.agents,
+                        choice: draft.choice,
+                        viewing: agent,
+                        handOver: .none,
+                        onPick: { store.pickNewThreadModel(agent: $0, model: $1) },
+                        onEffort: store.setNewThreadEffort,
+                        onMode: store.setNewThreadMode
+                    )
+                }
+            case .folders:
+                FolderBrowser(store: store)
+            case .settings(let page):
+                SettingsSheet(store: store, page: page)
+                    .presentationDetents([.large])
+                    .presentationCornerRadius(34)
+            }
+        }
+        .fullScreenCover(isPresented: $scanning, onDismiss: showNext) {
+            QRScannerView(
+                onScanned: { uri in
+                    store.pair(uri: uri, deviceName: UIDevice.current.name)
+                    show(.pairing)
+                },
+                onManual: { show(.pairing) },
+                onClose: { scanning = false },
+                notice: initialScanNotice
+            )
         }
         .task {
-            #if targetEnvironment(macCatalyst) || targetEnvironment(simulator)
-            store.startForDevIfAvailable()
-            #else
-            store.startIfPaired()
+            #if DEBUG
+            if let scene = DebugScene.current {
+                if let tabId = scene.tabId {
+                    store.openTab(tabId)
+                    path = [.thread(tabId)] + (scene.review.map { [.review(tabId: tabId, scope: $0)] } ?? [])
+                }
+                composing = scene.composing
+                scanning = scene.scanning
+                activeSheet = scene.sheet
+                return
+            }
             #endif
+            store.startIfPaired()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 store.handleForeground()
             }
         }
+    }
+
+    private var sceneFocusesComposer: Bool {
+        #if DEBUG
+        DebugScene.current?.focusesComposer == true
+        #else
+        false
+        #endif
+    }
+
+    private var sceneScrolledTo: CGFloat? {
+        #if DEBUG
+        DebugScene.current?.scrolledTo
+        #else
+        nil
+        #endif
+    }
+
+    private var sceneGallery: ImageGallery? {
+        #if DEBUG
+        DebugScene.current?.gallery
+        #else
+        nil
+        #endif
+    }
+
+    private var initialScanNotice: QRScannerView.Notice? {
+        #if DEBUG
+        DebugScene.current?.scanNotice
+        #else
+        nil
+        #endif
+    }
+
+    private func back() {
+        if !path.isEmpty { path.removeLast() }
+    }
+
+    private func startScan() {
+        if activeSheet != nil {
+            next = .scan
+            activeSheet = nil
+        } else {
+            scanning = true
+        }
+    }
+
+    private func show(_ sheet: ActiveSheet) {
+        if scanning {
+            next = .sheet(sheet)
+            scanning = false
+        } else {
+            activeSheet = sheet
+        }
+    }
+
+    private func showNext() {
+        guard let pending = next else { return }
+        next = nil
+        switch pending {
+        case .sheet(let sheet): activeSheet = sheet
+        case .scan: scanning = true
+        }
+    }
+}
+
+private extension Route {
+    var isThread: Bool {
+        if case .thread = self { true } else { false }
     }
 }

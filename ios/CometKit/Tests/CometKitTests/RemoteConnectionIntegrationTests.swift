@@ -80,7 +80,7 @@ final class RemoteConnectionIntegrationTests: XCTestCase {
                             "coreVersion": "0.1.0-test",
                             "features": [],
                             "home": "/Users/test",
-                            "hostname": "Test-Mac",
+                            "hostname": "Test-Mac.local",
                             "instance": "test",
                         ])
                         if !isFirst {
@@ -114,8 +114,9 @@ final class RemoteConnectionIntegrationTests: XCTestCase {
             switch event {
             case .pairingPending:
                 pairSawConfirm.fulfill()
-            case .connected(let mac, let ver):
+            case .connected(let mac, let ver, _):
                 XCTAssertEqual(mac.deviceId, issuedDeviceId)
+                XCTAssertEqual(mac.hostname, "Test-Mac")
                 XCTAssertEqual(ver, "0.1.0-test")
                 counter.connects += 1
                 if counter.connects == 1 {
@@ -137,77 +138,5 @@ final class RemoteConnectionIntegrationTests: XCTestCase {
 
         await client.disconnect()
         listener.cancel()
-    }
-
-    func testLocalUnixSocketConnectsToRealBunServe() async throws {
-        let bunCandidates = [
-            "/Users/shivammishra/.bun/bin/bun",
-            "/opt/homebrew/bin/bun",
-            "/usr/local/bin/bun",
-        ]
-        guard let bunPath = bunCandidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            throw XCTSkip("bun not found")
-        }
-
-        let sockPath = "/tmp/comet-kit-test-\(UUID().uuidString.prefix(8)).sock"
-        defer { try? FileManager.default.removeItem(atPath: sockPath) }
-
-        let script = """
-        const server = Bun.serve({
-          unix: \(String(reflecting: sockPath)),
-          fetch(req, srv) { return srv.upgrade(req) ? undefined : new Response("426", { status: 426 }); },
-          websocket: {
-            message(ws, raw) {
-              const msg = JSON.parse(String(raw));
-              if (msg.type === "hello") {
-                ws.send(JSON.stringify({ type: "welcome", ok: true, protocol: 1, minProtocol: 1, maxProtocol: 1, coreVersion: "bun-unix-test", features: [], home: "/tmp", hostname: "Local-Bun-Mac", instance: "test" }));
-                ws.send(JSON.stringify({ type: "tabs", tabs: [{ id: "bun-1", title: "Live core tab", project: "/repo/desk", agent: "claude", model: "default", permissionMode: "auto", terminals: [] }], active: "bun-1" }));
-              }
-            }
-          }
-        });
-        console.log("READY");
-        setTimeout(() => { server.stop(true); process.exit(0); }, 10000);
-        """
-
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: bunPath)
-        proc.arguments = ["-e", script]
-        let outPipe = Pipe()
-        proc.standardOutput = outPipe
-        proc.standardError = Pipe()
-        try proc.run()
-        defer { if proc.isRunning { proc.terminate() } }
-
-        // Wait until Bun creates the Unix socket.
-        let deadline = Date().addingTimeInterval(3)
-        while !FileManager.default.fileExists(atPath: sockPath) && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        XCTAssertTrue(FileManager.default.fileExists(atPath: sockPath), "Bun failed to bind Unix socket")
-
-        let credStore = InMemoryCredentialStore()
-        let connectedExp = expectation(description: "unix connected")
-        let tabsExp = expectation(description: "received tabs from Bun.serve")
-
-        let client = RemoteConnection(credentials: credStore) { event in
-            switch event {
-            case .connected(let mac, let ver):
-                XCTAssertEqual(mac.hostname, "Local-Bun-Mac")
-                XCTAssertEqual(ver, "bun-unix-test")
-                connectedExp.fulfill()
-            case .message(.tabs(let tabs, let active)):
-                XCTAssertEqual(active, "bun-1")
-                XCTAssertEqual(tabs.first?.title, "Live core tab")
-                tabsExp.fulfill()
-            default:
-                break
-            }
-        }
-
-        await client.connect(mode: .localUnix(path: sockPath))
-        await fulfillment(of: [connectedExp, tabsExp], timeout: 5)
-        XCTAssertNil(credStore.loadPairedMac(), "Local dev connection must not overwrite saved Tailscale pairing")
-        await client.disconnect()
     }
 }

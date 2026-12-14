@@ -1,0 +1,42 @@
+import SwiftUI
+
+struct ProjectHeader: View {
+    let name: String
+    let collapsed: Bool
+    let onNewThread: () -> Void
+    let onToggleCollapse: () -> Void
+    let onCloseAll: () -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(name)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(CometTheme.fg2)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(action: onNewThread) {
+                icon("plus")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("New Thread in \(name)")
+            Menu {
+                Button("New Thread", systemImage: "plus", action: onNewThread)
+                Button(collapsed ? "Expand" : "Collapse", systemImage: collapsed ? "chevron.down" : "chevron.up", action: onToggleCollapse)
+                Divider()
+                Button("Close All Threads", systemImage: "xmark", role: .destructive, action: onCloseAll)
+            } label: {
+                icon("ellipsis")
+            }
+            .accessibilityLabel("\(name) Actions")
+        }
+        .foregroundStyle(CometTheme.fg2)
+        .textCase(nil)
+    }
+
+    private func icon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 15, weight: .medium))
+            .frame(width: 30, height: 30)
+            .contentShape(Circle())
+    }
+}

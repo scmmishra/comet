@@ -1,0 +1,91 @@
+import CometKit
+import SwiftUI
+
+// The paired Mac. Pairing choices never show here: a Mac that is paired is unpaired first.
+struct MacSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Bindable var store: CometStore
+    @State private var confirming = false
+    @State private var height: CGFloat = 400
+
+    var body: some View {
+        VStack(spacing: 14) {
+            if let mac = store.connectionState.pairedMac {
+                MacHero(title: mac.hostname) {
+                    ConnectionStatusLine(
+                        connection: store.connectionState,
+                        connectedLabel: connectedLabel,
+                        size: 14.5
+                    )
+                }
+                .padding(.top, 26)
+                .padding(.bottom, 8)
+                SheetGroup {
+                    row("Address", mac.displayHost, divided: false)
+                    if let version = store.coreVersion {
+                        row("Comet", version, divided: true)
+                    }
+                }
+                if store.demoShown {
+                    Text("This is demo data. No Mac is connected.")
+                        .font(.system(size: 14))
+                        .foregroundStyle(CometTheme.fg3)
+                        .padding(.top, 4)
+                } else {
+                    SheetGroup {
+                        Button("Unpair This Mac", role: .destructive) { confirming = true }
+                            .font(.system(size: 16))
+                            .foregroundStyle(CometTheme.red)
+                            .frame(maxWidth: .infinity, minHeight: 50)
+                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 20)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(CometTheme.sheet)
+        .presentationDetents([.height(height)])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(34)
+        .alert("Unpair This Mac?", isPresented: $confirming) {
+            Button("Cancel", role: .cancel) {}
+            Button("Unpair", role: .destructive) {
+                dismiss()
+                store.unpair()
+            }
+        } message: {
+            Text("This iPhone stops seeing its threads. To use it again, pair it from Comet on the Mac.")
+        }
+        .onChange(of: store.connectionState.pairedMac == nil) { _, gone in
+            if gone { dismiss() }
+        }
+    }
+
+    private var connectedLabel: String {
+        store.demoShown ? "Demo" : "Connected over Tailscale"
+    }
+
+    private func row(_ title: String, _ value: String, divided: Bool) -> some View {
+        HStack(spacing: 12) {
+            Text(title)
+                .foregroundStyle(CometTheme.fg)
+            Spacer(minLength: 12)
+            Text(value)
+                .foregroundStyle(CometTheme.fg2)
+                .monospacedDigit()
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+        }
+        .font(.system(size: 16))
+        .padding(.horizontal, 16)
+        .frame(minHeight: 50)
+        .overlay(alignment: .top) {
+            if divided { Hairline().padding(.leading, 16) }
+        }
+    }
+}

@@ -1,72 +1,54 @@
 import SwiftUI
+import UIKit
 
 enum CometTheme {
-    static func ground(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? .black : .white
-    }
-
-    static func tabsGround(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0x0A0B0D) : Color(hex: 0xF2F2F7)
-    }
-
-    static func card(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0x141518) : .white
-    }
-
-    static func raised(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0x1C1D21) : Color(hex: 0xECEEF2)
-    }
-
-    static func codeBg(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0x0B0C0E) : Color(hex: 0xF6F7F9)
-    }
-
-    static func userBubble(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0x1F2024) : Color(hex: 0xEEF0F4)
-    }
-
-    static func hairline(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? .white.opacity(0.08) : .black.opacity(0.07)
-    }
-
-    static func fg(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0xF3F4F6) : Color(hex: 0x111215)
-    }
-
-    static func fg2(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0x8E929B) : Color(hex: 0x636770)
-    }
-
-    static func fg3(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0x5B5F67) : Color(hex: 0x8E939C)
-    }
-
-    static func fabBg(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0x79ABFF) : Color(hex: 0x2B6BE0)
-    }
-
-    static func fabFg(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0x090A0D) : .white
-    }
-
-    static let blue = Color(hex: 0x0A84FF)
-    static let cometBlue = Color(hex: 0x6EA8FE)
+    static let ground = Color(light: 0xFFFFFF, dark: 0x0E0F11)
+    static let home = Color(light: 0xF3F3F6, dark: 0x0E0F11)
+    static let card = Color(light: 0xFFFFFF, dark: 0x18191C)
+    static let sheet = Color(light: 0xF3F3F6, dark: 0x1A1B1F)
+    static let card2 = Color(light: 0xFFFFFF, dark: 0x25262B)
+    static let fill = Color(light: (0x000000, 0.05), dark: (0xFFFFFF, 0.07))
+    static let fill2 = Color(light: (0x000000, 0.075), dark: (0xFFFFFF, 0.11))
+    static let fg = Color(light: 0x111215, dark: 0xF2F3F5)
+    static let fg2 = Color(light: 0x62666E, dark: 0x9A9DA5)
+    static let fg3 = Color(light: 0x969AA3, dark: 0x63666E)
+    static let scrim = Color(light: (0x000000, 0.28), dark: (0x000000, 0.52))
+    static let separator = Color(light: (0x000000, 0.08), dark: (0xFFFFFF, 0.075))
+    static let accent = Color(light: 0x2B6BE0, dark: 0x4C8DFF)
+    static let bubble = Color(light: 0xEFF0F3, dark: 0x222327)
+    static let code = Color(light: 0xF6F7F9, dark: 0x141518)
+    static let green = Color(light: 0x1FA35B, dark: 0x32D074)
+    static let amber = Color(light: 0xC27A0A, dark: 0xF2A93B)
+    static let red = Color(light: 0xD93A32, dark: 0xFF5A52)
+    static let addBg = Color(light: (0x1FA35B, 0.12), dark: (0x32D074, 0.13))
+    static let delBg = Color(light: (0xD93A32, 0.10), dark: (0xFF5A52, 0.13))
     static let claude = Color(hex: 0xD97757)
-    static let green = Color(hex: 0x07C480)
-    static let amber = Color(hex: 0xF5A623)
-    static let red = Color(hex: 0xFF453A)
-    static let addBg = Color(hex: 0x62C28A).opacity(0.11)
-    static let delBg = Color(hex: 0xE8777E).opacity(0.11)
 }
 
 extension Color {
     init(hex: UInt32, alpha: Double = 1) {
+        self.init(uiColor: UIColor(hex: hex, alpha: alpha))
+    }
+
+    init(light: UInt32, dark: UInt32) {
+        self.init(light: (light, 1), dark: (dark, 1))
+    }
+
+    init(light: (UInt32, Double), dark: (UInt32, Double)) {
+        self.init(uiColor: UIColor { traits in
+            let (hex, alpha) = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(hex: hex, alpha: alpha)
+        })
+    }
+}
+
+private extension UIColor {
+    convenience init(hex: UInt32, alpha: Double) {
         self.init(
-            .sRGB,
-            red: Double((hex >> 16) & 0xFF) / 255,
-            green: Double((hex >> 8) & 0xFF) / 255,
-            blue: Double(hex & 0xFF) / 255,
-            opacity: alpha
+            red: CGFloat((hex >> 16) & 0xFF) / 255,
+            green: CGFloat((hex >> 8) & 0xFF) / 255,
+            blue: CGFloat(hex & 0xFF) / 255,
+            alpha: alpha
         )
     }
 }

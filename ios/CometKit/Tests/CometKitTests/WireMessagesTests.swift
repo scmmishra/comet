@@ -55,7 +55,7 @@ final class WireMessagesTests: XCTestCase {
         }
         """
         let msg = try decoder.decode(IncomingMessage.self, from: Data(json.utf8))
-        guard case .sessionHistory(let tabId, let items, _) = msg else {
+        guard case .sessionHistory(let tabId, let items, _, _) = msg else {
             return XCTFail("Expected session.history")
         }
         XCTAssertEqual(tabId, "t1")

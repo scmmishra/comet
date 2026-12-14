@@ -79,54 +79,6 @@ struct AgentGlyph: View {
     }
 }
 
-enum TileBadgeKind {
-    case none
-    case blue
-    case amber
-}
-
-struct AgentTile: View {
-    @Environment(\.colorScheme) private var scheme
-    let agent: AgentId
-    var badge: TileBadgeKind = .none
-
-    var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(tileGradient)
-                .overlay {
-                    if agent != .claude {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(.white.opacity(0.14), lineWidth: 0.5)
-                    }
-                }
-            AgentGlyph(agent: agent, size: 15)
-                .foregroundStyle(.white)
-        }
-        .frame(width: 30, height: 30)
-        .overlay(alignment: .topTrailing) {
-            if badge != .none {
-                Circle()
-                    .fill(badge == .amber ? CometTheme.amber : CometTheme.blue)
-                    .frame(width: 8.5, height: 8.5)
-                    .overlay(Circle().stroke(CometTheme.card(scheme), lineWidth: 1.5))
-                    .offset(x: 2.5, y: -2.5)
-            }
-        }
-    }
-
-    private var tileGradient: LinearGradient {
-        switch agent {
-        case .claude:
-            return LinearGradient(colors: [Color(hex: 0xE28362), Color(hex: 0xBF583A)], startPoint: .topLeading, endPoint: .bottomTrailing)
-        case .codex:
-            return LinearGradient(colors: [Color(hex: 0x2B2D35), Color(hex: 0x14151A)], startPoint: .topLeading, endPoint: .bottomTrailing)
-        case .antigravity:
-            return LinearGradient(colors: [Color(hex: 0x1B1D24), Color(hex: 0x0D0E12)], startPoint: .topLeading, endPoint: .bottomTrailing)
-        }
-    }
-}
-
 struct CometMarkView: View {
     var size: CGFloat = 28
 

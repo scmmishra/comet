@@ -96,6 +96,15 @@ public enum PermissionMode: String, Codable, Sendable, CaseIterable, Identifiabl
         case .bypassPermissions: return "Bypass"
         }
     }
+
+    public var summary: String {
+        switch self {
+        case .default: "Asks before edits and commands"
+        case .acceptEdits: "Asks before commands"
+        case .auto: "Decides what is safe to run"
+        case .bypassPermissions: "Never asks"
+        }
+    }
 }
 
 public enum PermissionAnswer: String, Codable, Sendable {
@@ -164,17 +173,33 @@ public struct TabInfo: Codable, Sendable, Identifiable, Equatable {
 public struct TextEditItem: Codable, Sendable, Equatable {
     public let before: String
     public let after: String
+
+    public init(before: String, after: String) {
+        self.before = before
+        self.after = after
+    }
 }
 
 public struct ToolResult: Codable, Sendable, Equatable {
     public let output: String
     public let isError: Bool
     public let stopped: Bool?
+
+    public init(output: String, isError: Bool, stopped: Bool? = nil) {
+        self.output = output
+        self.isError = isError
+        self.stopped = stopped
+    }
 }
 
 public struct QuestionOption: Codable, Sendable, Equatable {
     public let label: String
     public let description: String?
+
+    public init(label: String, description: String? = nil) {
+        self.label = label
+        self.description = description
+    }
 }
 
 public struct Question: Codable, Sendable, Equatable, Identifiable {
@@ -184,7 +209,16 @@ public struct Question: Codable, Sendable, Equatable, Identifiable {
     public let options: [QuestionOption]
     public let multiSelect: Bool
 
-    public var stableId: String { id ?? "\(header):\(question)" }
+    public init(id: String? = nil, header: String, question: String, options: [QuestionOption], multiSelect: Bool) {
+        self.id = id
+        self.header = header
+        self.question = question
+        self.options = options
+        self.multiSelect = multiSelect
+    }
+
+    // The key an answer goes under, as the Mac app's `Question::key`.
+    public var key: String { id ?? question }
 }
 
 public struct ChangedFileSummary: Codable, Sendable, Equatable, Identifiable {
@@ -193,11 +227,41 @@ public struct ChangedFileSummary: Codable, Sendable, Equatable, Identifiable {
     public let additions: Int
     public let deletions: Int
 
+    public init(path: String, status: String, additions: Int, deletions: Int) {
+        self.path = path
+        self.status = status
+        self.additions = additions
+        self.deletions = deletions
+    }
+
     public var id: String { path }
 }
 
+public struct ImageAttachment: Codable, Sendable, Equatable {
+    // `IMAGE_TYPES`, `MAX_IMAGE_BYTES` and `MAX_MESSAGE_IMAGE_BYTES` in `protocol/src/index.ts`.
+    public static let types: Set<String> = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+    public static let maxBytes = 5 * 1024 * 1024
+    public static let maxMessageBytes = 12 * 1024 * 1024
+
+    public let mediaType: String
+    public let data: String
+
+    public init(mediaType: String, data: String) {
+        self.mediaType = mediaType
+        self.data = data
+    }
+
+    // The size the core checks against the limits: three bytes for every four base64 characters.
+    public var measuredBytes: Int { data.utf8.count * 3 / 4 }
+
+    // An image of a type the core does not send is dropped, and the message keeps the rest.
+    static func decodeList<Key: CodingKey>(from c: KeyedDecodingContainer<Key>, forKey key: Key) -> [ImageAttachment] {
+        ((try? c.decodeIfPresent([ImageAttachment].self, forKey: key)) ?? nil)?.filter { types.contains($0.mediaType) } ?? []
+    }
+}
+
 public enum ThreadItem: Identifiable, Sendable, Equatable {
-    case user(id: String, text: String, at: Double?, steered: Bool?, waiting: Bool?)
+    case user(id: String, text: String, images: [ImageAttachment], at: Double?, steered: Bool?, waiting: Bool?)
     case text(id: String, text: String, done: Bool, at: Double?, interrupted: Bool?)
     case thinking(id: String, text: String?, kind: String, label: String)
     case tool(id: String, name: String, summary: String, file: String?, edits: [TextEditItem]?, result: ToolResult?, kind: String, label: String)
@@ -213,7 +277,7 @@ public enum ThreadItem: Identifiable, Sendable, Equatable {
 
     public var id: String {
         switch self {
-        case .user(let id, _, _, _, _): return id
+        case .user(let id, _, _, _, _, _): return id
         case .text(let id, _, _, _, _): return id
         case .thinking(let id, _, _, _): return id
         case .tool(let id, _, _, _, _, _, _, _): return id
@@ -232,7 +296,7 @@ public enum ThreadItem: Identifiable, Sendable, Equatable {
 
 extension ThreadItem: Decodable {
     private enum CodingKeys: String, CodingKey {
-        case type, id, text, at, steered, waiting, done, interrupted
+        case type, id, text, images, at, steered, waiting, done, interrupted
         case kind, label, name, summary, file, edits, result
         case requestId, tool, detail, reason, allowSession, answered
         case questions, status, preTokens, postTokens, error
@@ -254,6 +318,7 @@ extension ThreadItem: Decodable {
             self = .user(
                 id: id,
                 text: try c.decodeIfPresent(String.self, forKey: .text) ?? "",
+                images: ImageAttachment.decodeList(from: c, forKey: .images),
                 at: try c.decodeIfPresent(Double.self, forKey: .at),
                 steered: try c.decodeIfPresent(Bool.self, forKey: .steered),
                 waiting: try c.decodeIfPresent(Bool.self, forKey: .waiting)
@@ -409,12 +474,37 @@ public struct SpaceChanges: Codable, Sendable, Equatable {
     public let deletions: Int
 }
 
+public struct SpaceChecks: Codable, Sendable, Equatable {
+    public let passed: Int
+    public let failed: Int
+    public let pending: Int
+}
+
 public struct SpacePR: Codable, Sendable, Equatable {
     public let number: Int
     public let title: String
     public let url: String
     public let state: String
     public let draft: Bool
+    public let checks: SpaceChecks?
+
+    // The Mac's PR badge, except that an open PR reads Open rather than Ready.
+    public var stateLabel: String {
+        switch (state, draft) {
+        case ("MERGED", _): "Merged"
+        case ("CLOSED", _): "Closed"
+        case (_, true): "Draft"
+        default: "Open"
+        }
+    }
+
+    // The Mac's checks badge: a failure outweighs a running check, and no checks say nothing.
+    public var checksSummary: String? {
+        guard let checks else { return nil }
+        if checks.failed > 0 { return "\(checks.failed) \(checks.failed == 1 ? "check" : "checks") failing" }
+        if checks.pending > 0 { return "\(checks.pending) \(checks.pending == 1 ? "check" : "checks") running" }
+        return checks.passed > 0 ? "Checks passed" : nil
+    }
 }
 
 public struct Space: Codable, Sendable, Equatable {
@@ -426,13 +516,128 @@ public struct Space: Codable, Sendable, Equatable {
     public let pr: SpacePR?
 }
 
+public enum CommandRun: Sendable, Equatable, Decodable {
+    case idle
+    case running
+    case exited
+    case failed(code: Int)
+
+    private enum CodingKeys: String, CodingKey {
+        case state, code
+    }
+
+    // A state the app does not know reads as idle, so the row still offers Run.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        switch try c.decodeIfPresent(String.self, forKey: .state) {
+        case "running": self = .running
+        case "exited": self = .exited
+        case "failed": self = .failed(code: (try? c.decodeIfPresent(Int.self, forKey: .code)) ?? 1)
+        default: self = .idle
+        }
+    }
+}
+
+public struct CommandInfo: Decodable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let name: String
+    public let command: String
+    public let group: String?
+    public var run: CommandRun
+
+    public init(id: String, name: String, command: String, group: String? = nil, run: CommandRun = .idle) {
+        self.id = id
+        self.name = name
+        self.command = command
+        self.group = group
+        self.run = run
+    }
+}
+
+public enum ReviewScope: String, Sendable, Equatable, Hashable {
+    case thread
+    case git
+    case branch
+    case turn
+}
+
+public struct FileChange: Decodable, Sendable, Equatable {
+    public let path: String
+    public let status: String
+    public let additions: Int
+    public let deletions: Int
+    public let patch: String
+}
+
 public struct ModelOption: Codable, Sendable, Equatable, Identifiable {
     public let value: String
     public let label: String
     public let description: String
+    public let runs: String?
+    public let efforts: [String]
+    public let defaultEffort: String?
+    public let fast: Bool
     public let permissionModes: [PermissionMode]
+    private let older: Bool?
+
+    public init(value: String, label: String, description: String, runs: String? = nil, efforts: [String] = [], defaultEffort: String? = nil, fast: Bool = false, permissionModes: [PermissionMode], older: Bool = false) {
+        self.value = value
+        self.label = label
+        self.description = description
+        self.runs = runs
+        self.efforts = efforts
+        self.defaultEffort = defaultEffort
+        self.fast = fast
+        self.permissionModes = permissionModes
+        self.older = older ? true : nil
+    }
 
     public var id: String { value }
+
+    public var isOlder: Bool { older == true }
+
+    // The chip names a model by the model it runs, as `models::option_label` does. A list row keeps `label` and puts
+    // `runs` in its subtitle, as `model_picker::subtitle` does, so the default entry does not read as a duplicate.
+    public var name: String { runs ?? label }
+
+    // Claude Code's own description of its default entry already starts with the model it runs.
+    public var subtitle: String {
+        guard let runs, !description.hasPrefix(runs) else { return description }
+        return description.isEmpty ? runs : "\(runs) · \(description)"
+    }
+
+    // `models::effort_label`, except that an id it does not know is capitalised rather than shown raw.
+    public static func effortLabel(_ effort: String) -> String {
+        switch effort {
+        case "low": "Low"
+        case "medium": "Medium"
+        case "high": "High"
+        case "xhigh": "Extra high"
+        case "max": "Max"
+        case "ultra": "Ultra"
+        case "minimal": "Minimal"
+        case "none": "None"
+        default: effort.prefix(1).uppercased() + effort.dropFirst()
+        }
+    }
+}
+
+public struct Skill: Codable, Sendable, Equatable {
+    public let name: String
+    public let description: String
+    public let argumentHint: String?
+    public let builtin: Bool?
+    public let ownProject: Bool
+    public let group: String
+
+    public init(name: String, description: String, argumentHint: String? = nil, builtin: Bool? = nil, ownProject: Bool = false, group: String) {
+        self.name = name
+        self.description = description
+        self.argumentHint = argumentHint
+        self.builtin = builtin
+        self.ownProject = ownProject
+        self.group = group
+    }
 }
 
 public struct AgentInfo: Codable, Sendable, Equatable, Identifiable {
@@ -442,11 +647,65 @@ public struct AgentInfo: Codable, Sendable, Equatable, Identifiable {
     public var problem: String?
     public var models: [ModelOption]
     public var features: [String]
+
+    public init(id: AgentId, name: String, state: String, problem: String? = nil, models: [ModelOption], features: [String]) {
+        self.id = id
+        self.name = name
+        self.state = state
+        self.problem = problem
+        self.models = models
+        self.features = features
+    }
+
+    public var isReady: Bool { state == "ready" }
+
+    public func model(_ value: String) -> ModelOption? {
+        models.first { $0.value == value }
+    }
+
+    // The picker lists the current models, and the older ones only once asked, as `model_picker::model_list` does.
+    public func models(showingOlder: Bool) -> [ModelOption] {
+        showingOlder ? models : models.filter { !$0.isOlder }
+    }
+
+    public var hasOlderModels: Bool { models.contains(where: \.isOlder) }
+
+    // Words as the Mac app's `agents::state_sentence` puts them.
+    public var stateSentence: String {
+        switch state {
+        case "checking": "Checking \(name)…"
+        case "ready": "\(name) is ready"
+        case "missing": "\(name) is not installed"
+        case "signed-out": "\(name) is not signed in"
+        case "installing": "Installing \(name)…"
+        case "signing-in": "Signing in to \(name)…"
+        case "updating": "Updating \(name)…"
+        default: name
+        }
+    }
 }
 
-public struct QueuedMessage: Codable, Sendable, Equatable, Identifiable {
+public struct QueuedMessage: Decodable, Sendable, Equatable, Identifiable {
     public let id: String
     public let text: String
+    public let images: [ImageAttachment]
+
+    public init(id: String, text: String, images: [ImageAttachment] = []) {
+        self.id = id
+        self.text = text
+        self.images = images
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, text, images
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        text = try c.decode(String.self, forKey: .text)
+        images = ImageAttachment.decodeList(from: c, forKey: .images)
+    }
 }
 
 public struct FsEntry: Codable, Sendable, Equatable, Identifiable {
@@ -491,7 +750,13 @@ public enum IncomingMessage: Sendable, Decodable {
     case agents([AgentInfo])
     case agentPatch(id: AgentId, state: String?, name: String?, problem: String?, models: [ModelOption]?)
     case projectSpace(project: String, space: Space?)
-    case sessionHistory(tabId: String, items: [ThreadItem], context: ContextReading?)
+    case projectSkills(project: String, skills: [AgentId: [Skill]])
+    case projectCommands(project: String, commands: [CommandInfo])
+    case review(tabId: String, scope: String, files: [ReviewFile], rev: String?, unchanged: Bool, reqId: String?)
+    case filesFound(project: String, query: String, paths: [String], reqId: String?)
+    case sessionHistory(tabId: String, items: [ThreadItem], context: ContextReading?, rows: [ThreadRow]?)
+    case sessionRows(tabId: String, rows: [ThreadRow])
+    case sessionRowsPatch(tabId: String, from: Int, rows: [ThreadRow])
     case sessionEvent(tabId: String, event: ThreadEvent)
     case queue(tabId: String, messages: [QueuedMessage], held: Bool)
     case tabTitle(tabId: String, title: String)
@@ -509,7 +774,8 @@ public enum IncomingMessage: Sendable, Decodable {
         case id, state, name, problem, models
         case project, part, value
         case tabId, items, context, event, messages, held, title, permissionMode, branch
-        case path, parent, entries, error, reqId, message, detail
+        case path, parent, entries, error, reqId, message, detail, query, paths
+        case scope, files, rev, unchanged, rows, from
     }
 
     public init(from decoder: Decoder) throws {
@@ -567,14 +833,42 @@ public enum IncomingMessage: Sendable, Decodable {
             let proj = try c.decode(String.self, forKey: .project)
             if part == "space" {
                 self = .projectSpace(project: proj, space: try c.decodeIfPresent(Space.self, forKey: .value))
+            } else if part == "skills" {
+                // An agent whose skills could not be read is null, and one the core does not know is dropped.
+                let raw = try c.decode([String: [Skill]?].self, forKey: .value)
+                let skills = raw.reduce(into: [AgentId: [Skill]]()) { result, entry in
+                    if let agent = AgentId(rawValue: entry.key), let list = entry.value { result[agent] = list }
+                }
+                self = .projectSkills(project: proj, skills: skills)
+            } else if part == "commands" {
+                self = .projectCommands(project: proj, commands: try c.decode([CommandInfo].self, forKey: .value))
             } else {
                 self = .unknown(type: "project.\(part)")
             }
+        case "review":
+            // The patches are parsed here, off the main actor, since a review can hold thousands of lines.
+            self = .review(
+                tabId: try c.decode(String.self, forKey: .tabId),
+                scope: try c.decode(String.self, forKey: .scope),
+                files: try c.decode([FileChange].self, forKey: .files).map(ReviewFile.init),
+                rev: try c.decodeIfPresent(String.self, forKey: .rev),
+                unchanged: try c.decodeIfPresent(Bool.self, forKey: .unchanged) ?? false,
+                reqId: try c.decodeIfPresent(String.self, forKey: .reqId)
+            )
         case "session.history":
             self = .sessionHistory(
                 tabId: try c.decode(String.self, forKey: .tabId),
                 items: try c.decode([ThreadItem].self, forKey: .items),
-                context: try c.decodeIfPresent(ContextReading.self, forKey: .context)
+                context: try c.decodeIfPresent(ContextReading.self, forKey: .context),
+                rows: try c.decodeIfPresent([ThreadRow].self, forKey: .rows)
+            )
+        case "session.rows":
+            self = .sessionRows(tabId: try c.decode(String.self, forKey: .tabId), rows: try c.decode([ThreadRow].self, forKey: .rows))
+        case "session.rows.patch":
+            self = .sessionRowsPatch(
+                tabId: try c.decode(String.self, forKey: .tabId),
+                from: try c.decode(Int.self, forKey: .from),
+                rows: try c.decode([ThreadRow].self, forKey: .rows)
             )
         case "session.event":
             self = .sessionEvent(
@@ -609,6 +903,13 @@ public enum IncomingMessage: Sendable, Decodable {
                 home: try c.decode(String.self, forKey: .home),
                 entries: try c.decode([FsEntry].self, forKey: .entries),
                 error: try c.decodeIfPresent(String.self, forKey: .error),
+                reqId: try c.decodeIfPresent(String.self, forKey: .reqId)
+            )
+        case "files.found":
+            self = .filesFound(
+                project: try c.decode(String.self, forKey: .project),
+                query: try c.decode(String.self, forKey: .query),
+                paths: try c.decode([String].self, forKey: .paths),
                 reqId: try c.decodeIfPresent(String.self, forKey: .reqId)
             )
         case "error":
@@ -667,14 +968,43 @@ public enum OutboundMessage {
         return try encodeEncodable(Payload(tabs: tabs, active: active))
     }
 
-    public static func sessionSend(tabId: String, text: String, followUp: FollowUp? = nil) throws -> String {
+    public static func sessionSend(tabId: String, text: String, images: [ImageAttachment] = [], followUp: FollowUp? = nil) throws -> String {
         struct Payload: Encodable {
             let type = "session.send"
             let tabId: String
             let text: String
+            let images: [ImageAttachment]?
             let followUp: FollowUp?
         }
-        return try encodeEncodable(Payload(tabId: tabId, text: text, followUp: followUp))
+        return try encodeEncodable(Payload(tabId: tabId, text: text, images: images.isEmpty ? nil : images, followUp: followUp))
+    }
+
+    public static func commandsRun(project: String, ids: [String]) throws -> String {
+        try commands("commands.run", project: project, ids: ids)
+    }
+
+    public static func commandsStop(project: String, ids: [String]) throws -> String {
+        try commands("commands.stop", project: project, ids: ids)
+    }
+
+    private static func commands(_ type: String, project: String, ids: [String]) throws -> String {
+        struct Payload: Encodable {
+            let type: String
+            let project: String
+            let ids: [String]
+        }
+        return try encodeEncodable(Payload(type: type, project: project, ids: ids))
+    }
+
+    public static func reviewGet(tabId: String, scope: ReviewScope, rev: String?, reqId: String) throws -> String {
+        struct Payload: Encodable {
+            let type = "review.get"
+            let tabId: String
+            let scope: String
+            let rev: String?
+            let reqId: String
+        }
+        return try encodeEncodable(Payload(tabId: tabId, scope: scope.rawValue, rev: rev, reqId: reqId))
     }
 
     public static func sessionInterrupt(tabId: String) throws -> String {
@@ -715,6 +1045,10 @@ public enum OutboundMessage {
             let reqId: String?
         }
         return try encodeEncodable(Payload(path: path, reqId: reqId))
+    }
+
+    public static func filesSearch(project: String, query: String, reqId: String) throws -> String {
+        try encodeJSON(["type": "files.search", "project": project, "query": query, "reqId": reqId])
     }
 
     public static func threadClear(tabId: String) throws -> String {
