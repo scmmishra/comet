@@ -28,5 +28,5 @@ description = "Build Comet.app and install it in /Applications, or update the ru
 run = "scripts/install.sh"
 
 [tasks.icons]
-description = "Render assets/logo.svg into the app's icons"
+description = "Render assets/logo.svg into the macOS and iOS app icons"
 run = "scripts/icons.sh"

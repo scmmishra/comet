@@ -12,6 +12,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Dropping the connection or restarting the core keeps the app usable, preserves drafts, and catches up on in-flight turns and terminal output when it reconnects.
 - Folder browsing, icons, images, file checks, launch prompts and MCP sign-ins go through the core's single WebSocket connection, so the app no longer reads the core's disk directly.
 - Updates through `mise run install` wait for running turns before moving the core to the new version.
+- A new app icon on Mac and iPhone: the comet's rings are lit by its head and fade along the tail.
 
 ### Fixed
 
