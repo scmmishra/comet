@@ -1,0 +1,104 @@
+import XCTest
+@testable import CometKit
+
+final class WireMessagesTests: XCTestCase {
+    private let decoder = JSONDecoder()
+
+    func testTabInfoPreservesDesktopFieldsOnRoundTrip() throws {
+        let json = """
+        {
+          "type": "tabs",
+          "active": "t1",
+          "tabs": [{
+            "id": "t1",
+            "title": "Fix bridge",
+            "project": "/Users/me/desk",
+            "agent": "claude",
+            "model": "claude-sonnet-4-6",
+            "permissionMode": "auto",
+            "terminals": [{"id": "term-1", "title": "zsh", "command": true}],
+            "files": [{"id": "f1", "path": "README.md", "line": 12}],
+            "panelActive": "review",
+            "reviewScope": "git",
+            "panelOpen": true
+          }]
+        }
+        """
+        let msg = try decoder.decode(IncomingMessage.self, from: Data(json.utf8))
+        guard case .tabs(let tabs, let active) = msg else {
+            return XCTFail("Expected tabs message")
+        }
+        XCTAssertEqual(active, "t1")
+        XCTAssertEqual(tabs.count, 1)
+        XCTAssertEqual(tabs[0].panelActive, "review")
+        XCTAssertEqual(tabs[0].panelOpen, true)
+        XCTAssertEqual(tabs[0].terminals.count, 1)
+
+        // Ensure encoding back via tabsSave does NOT strip desktop terminal/panel metadata.
+        let encoded = try OutboundMessage.tabsSave(tabs: tabs, active: active)
+        XCTAssertTrue(encoded.contains("\"term-1\""))
+        XCTAssertTrue(encoded.contains("\"panelActive\":\"review\""))
+        XCTAssertTrue(encoded.contains("\"panelOpen\":true"))
+    }
+
+    func testDecodesSessionHistoryAndFutureItemGracefully() throws {
+        let json = """
+        {
+          "type": "session.history",
+          "tabId": "t1",
+          "items": [
+            { "type": "user", "id": "u1", "text": "Hello" },
+            { "type": "text", "id": "a1", "text": "Hi there", "done": true },
+            { "type": "permission", "id": "p1", "requestId": "req-1", "tool": "Bash", "kind": "command", "detail": "bun test", "allowSession": true, "answered": false },
+            { "type": "future-widget-v9", "id": "w1", "payload": 42 }
+          ]
+        }
+        """
+        let msg = try decoder.decode(IncomingMessage.self, from: Data(json.utf8))
+        guard case .sessionHistory(let tabId, let items, _) = msg else {
+            return XCTFail("Expected session.history")
+        }
+        XCTAssertEqual(tabId, "t1")
+        XCTAssertEqual(items.count, 4)
+        XCTAssertEqual(items[3], .unknown(id: "w1", type: "future-widget-v9"))
+    }
+
+    func testDecodesProjectSpaceAndSessionEvents() throws {
+        let spaceJson = """
+        {
+          "type": "project",
+          "project": "/Users/me/desk",
+          "part": "space",
+          "value": {
+            "name": "desk",
+            "root": "/Users/me/desk",
+            "branch": "main",
+            "upstream": { "ahead": 2, "behind": 0 },
+            "changes": { "files": 3, "additions": 10, "deletions": 4 }
+          }
+        }
+        """
+        let spaceMsg = try decoder.decode(IncomingMessage.self, from: Data(spaceJson.utf8))
+        guard case .projectSpace(let project, let space) = spaceMsg else {
+            return XCTFail("Expected projectSpace")
+        }
+        XCTAssertEqual(project, "/Users/me/desk")
+        XCTAssertEqual(space?.branch, "main")
+        XCTAssertEqual(space?.changes?.additions, 10)
+
+        let deltaJson = """
+        {
+          "type": "session.event",
+          "tabId": "t1",
+          "event": { "kind": "text.delta", "id": "a1", "delta": " world" }
+        }
+        """
+        let deltaMsg = try decoder.decode(IncomingMessage.self, from: Data(deltaJson.utf8))
+        guard case .sessionEvent(let tabId, .textDelta(let id, let delta)) = deltaMsg else {
+            return XCTFail("Expected textDelta")
+        }
+        XCTAssertEqual(tabId, "t1")
+        XCTAssertEqual(id, "a1")
+        XCTAssertEqual(delta, " world")
+    }
+}
