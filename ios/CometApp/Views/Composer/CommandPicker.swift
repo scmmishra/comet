@@ -4,8 +4,7 @@ import SwiftUI
 struct CommandPicker: View {
     let sections: [CommandSection]
     let query: String
-    // A list with no pick only shows the skill already picked.
-    var onPick: ((CommandSuggestion) -> Void)?
+    let onPick: (CommandSuggestion) -> Void
 
     var body: some View {
         PickerList {
@@ -27,7 +26,7 @@ struct CommandPicker: View {
                                     .foregroundStyle(CometTheme.fg3)
                                     .frame(width: 20)
                             },
-                            action: onPick.map { pick in { pick(command) } }
+                            action: { onPick(command) }
                         )
                     }
                 }

@@ -19,15 +19,29 @@ struct TriggerList: View {
     var pickedSkill: Skill? { draft.pickedSkill(in: store.skills(project: project, agent: agent)) }
 
     var body: some View {
+        if let trigger, !settled {
+            switch trigger.kind {
+            case .file:
+                FilePicker(projectName: projectName, query: query, results: files, onPick: pickFile)
+            case .command:
+                CommandPicker(sections: sections, query: query, onPick: pick)
+            }
+        }
+    }
+
+    private var files: FileResults { store.fileResults(project: project, query: query) }
+
+    // A Comet command never goes to the agent as text, so one typed in full keeps its list for Return to run it.
+    private var settled: Bool {
         switch trigger?.kind {
         case .file:
-            FilePicker(projectName: projectName, query: query, results: store.fileResults(project: project, query: query), onPick: pickFile)
+            return trigger?.settles(files.paths) == true
         case .command:
-            CommandPicker(sections: sections, query: query, onPick: pick)
+            let matches = sections.flatMap(\.commands)
+            guard case .skill = matches.first else { return false }
+            return trigger?.settles(matches.map(\.name)) == true
         case nil:
-            if let pickedSkill {
-                CommandPicker(sections: [CommandSection(title: "", commands: [.skill(pickedSkill)])], query: "")
-            }
+            return true
         }
     }
 
@@ -45,11 +59,12 @@ struct TriggerList: View {
         return store.commandSections(project: project, agent: agent, commands: commands, trigger: trigger)
     }
 
-    // Return picks the top row of an open list, as on the Mac.
+    // Return picks the top row of an open list, as on the Mac. With no list open, Return goes on to send.
     func pickFirst() -> Bool {
+        guard !settled else { return false }
         switch trigger?.kind {
         case .file:
-            guard let path = store.fileResults(project: project, query: query).paths.first else { return false }
+            guard let path = files.paths.first else { return false }
             pickFile(path)
         case .command:
             guard let command = sections.first?.commands.first else { return false }

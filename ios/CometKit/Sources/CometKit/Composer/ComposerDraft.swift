@@ -12,6 +12,12 @@ public struct ComposerTrigger: Sendable, Equatable {
 
     // Comet's own commands run only from the start of a message, as on the Mac. A skill may follow any space.
     public var startsMessage: Bool { start == 0 }
+
+    // Nothing is left to choose when the query is already the full name of the one match, so a list would only repeat
+    // the text. A name another name starts with still has a choice, and no match still says so.
+    public func settles(_ matches: [String]) -> Bool {
+        matches == [query]
+    }
 }
 
 public struct DraftImage: Sendable, Equatable, Identifiable {

@@ -49,16 +49,12 @@ struct PickerRow<Icon: View>: View {
     var detailFromEnd = false
     let selected: Bool
     @ViewBuilder let icon: Icon
-    let action: (() -> Void)?
+    let action: () -> Void
 
     var body: some View {
-        if let action {
-            Button(action: action) { row }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-        } else {
-            row.accessibilityElement(children: .combine)
-        }
+        Button(action: action) { row }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var row: some View {
