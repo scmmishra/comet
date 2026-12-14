@@ -451,7 +451,11 @@ extension DemoFixture {
     // In the core's order: built-in first, then the user's, then the project's.
     static func skills(worstCase: Bool) -> [Skill] {
         [
-            Skill(name: "compact", description: "Summarise the thread to free up context", builtin: true, group: "Claude Code"),
+            Skill(
+                name: "compact", description: "Summarise the thread to free up context",
+                argumentHint: worstCase ? "<optional custom summarization instructions, such as what to keep from the review and the failing tests>" : "<optional custom summarization instructions>",
+                builtin: true, group: "Claude Code"
+            ),
             Skill(name: "code-review", description: "Review the current diff", argumentHint: "[target]", group: "User"),
             Skill(name: "humanizer", description: "Rewrite text so it reads like the writer", group: "User"),
             Skill(name: "file-pr", description: "File a concise pull request", ownProject: true, group: "project"),

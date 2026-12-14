@@ -18,8 +18,8 @@ struct MessageField: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    func makeUIView(context: Context) -> PastingTextView {
-        let view = PastingTextView()
+    func makeUIView(context: Context) -> ComposerTextView {
+        let view = ComposerTextView()
         view.delegate = context.coordinator
         view.backgroundColor = .clear
         view.font = .systemFont(ofSize: Self.fontSize)
@@ -29,7 +29,7 @@ struct MessageField: UIViewRepresentable {
         view.textContainer.lineFragmentPadding = 0
         view.isScrollEnabled = false
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        for label in [context.coordinator.placeholder, context.coordinator.hint] {
+        for label in [context.coordinator.placeholder, view.hint] {
             label.font = view.font
             label.textColor = UIColor(CometTheme.fg3)
             view.addSubview(label)
@@ -37,7 +37,7 @@ struct MessageField: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: PastingTextView, context: Context) {
+    func updateUIView(_ view: ComposerTextView, context: Context) {
         context.coordinator.parent = self
         view.onPasteImages = onPasteImages
         let coordinator = context.coordinator
@@ -56,7 +56,7 @@ struct MessageField: UIViewRepresentable {
         }
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView view: PastingTextView, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView view: ComposerTextView, context: Context) -> CGSize? {
         let width = proposal.width ?? 300
         let fitted = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
         let most = (view.font?.lineHeight ?? Self.fontSize) * Self.maxLines
@@ -67,7 +67,6 @@ struct MessageField: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: MessageField
         let placeholder = UILabel()
-        let hint = UILabel()
         var sync = FieldSync()
         // Set while the field takes the draft, so the field's callbacks do not copy it back.
         var applying = false
@@ -128,21 +127,34 @@ struct MessageField: UIViewRepresentable {
             placeholder.text = parent.placeholder
             placeholder.isHidden = !view.text.isEmpty
             placeholder.sizeToFit()
-            hint.text = parent.hint
-            hint.isHidden = parent.hint == nil
-            hint.sizeToFit()
-            if parent.hint != nil {
-                let end = view.caretRect(for: view.endOfDocument)
-                hint.frame.origin = CGPoint(x: end.minX, y: end.minY + (end.height - hint.frame.height) / 2)
-            }
+            (view as? ComposerTextView)?.hintText = parent.hint
         }
     }
 }
 
 // A text view takes only text from a paste. This one also offers Paste for images and hands them to the draft. It reads
-// the pasteboard only inside the paste, so iOS asks the user for nothing before they paste.
-final class PastingTextView: UITextView {
+// the pasteboard only inside the paste, so iOS asks the user for nothing before they paste. It also shows a picked
+// skill's argument hint after the text.
+final class ComposerTextView: UITextView {
     var onPasteImages: ([Data]) -> Void = { _ in }
+    let hint = UILabel()
+    var hintText: String? {
+        didSet {
+            hint.text = hintText
+            setNeedsLayout()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let end = caretRect(for: endOfDocument)
+        let lineEnd = bounds.width - textContainerInset.right - textContainer.lineFragmentPadding
+        let width = hintText == nil ? nil : ArgumentHint.width(fitting: hint.intrinsicContentSize.width, caretX: end.minX, lineEnd: lineEnd)
+        hint.isHidden = width == nil
+        guard let width else { return }
+        let height = hint.intrinsicContentSize.height
+        hint.frame = CGRect(x: end.minX, y: end.minY + (end.height - height) / 2, width: width, height: height)
+    }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         (action == #selector(paste(_:)) && UIPasteboard.general.hasImages) || super.canPerformAction(action, withSender: sender)

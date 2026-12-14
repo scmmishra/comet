@@ -1,8 +1,10 @@
 import SwiftUI
 
-// The glass list a trigger opens above the composer. It grows with its rows, up to a cap, then scrolls.
+// The list a trigger opens above the composer. It grows with its rows, up to a cap, then scrolls. It floats over the
+// thread, so its surface is a blur under a mostly solid fill: Liquid Glass alone let the thread's text read through.
 struct PickerList<Content: View>: View {
     private static var maxHeight: CGFloat { 300 }
+    private static var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 24, style: .continuous) }
 
     @ViewBuilder let content: Content
     @State private var height: CGFloat = 0
@@ -17,7 +19,13 @@ struct PickerList<Content: View>: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .frame(height: min(height, Self.maxHeight))
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .background {
+            Self.shape.fill(.regularMaterial)
+            Self.shape.fill(CometTheme.glass)
+        }
+        .clipShape(Self.shape)
+        .overlay { Self.shape.strokeBorder(CometTheme.glassEdge, lineWidth: 0.5) }
+        .shadow(color: .black.opacity(0.28), radius: 12, y: 8)
     }
 }
 

@@ -12,6 +12,9 @@ enum CometTheme {
     static let fg = Color(light: 0x111215, dark: 0xF2F3F5)
     static let fg2 = Color(light: 0x62666E, dark: 0x9A9DA5)
     static let fg3 = Color(light: 0x969AA3, dark: 0x63666E)
+    // A surface over the thread that must stay readable over anything under it, as the mock's `.glass`.
+    static let glass = Color(light: (0xFFFFFF, 0.8), dark: (0x26272C, 0.72))
+    static let glassEdge = Color(light: (0x000000, 0.07), dark: (0xFFFFFF, 0.1))
     static let scrim = Color(light: (0x000000, 0.28), dark: (0x000000, 0.52))
     static let separator = Color(light: (0x000000, 0.08), dark: (0xFFFFFF, 0.075))
     static let accent = Color(light: 0x2B6BE0, dark: 0x4C8DFF)

@@ -49,6 +49,7 @@ enum DebugScene: String, CaseIterable {
     case threadSkills = "thread-skills"
     case threadSkillPicked = "thread-skill-picked"
     case threadSkillPick = "thread-skill-pick"
+    case threadSkillHint = "thread-skill-hint"
     case threadError = "thread-error"
     case threadFolded = "thread-folded"
     case threadFoldOpen = "thread-fold-open"
@@ -67,6 +68,7 @@ enum DebugScene: String, CaseIterable {
     case newThread = "new-thread"
     case newThreadEmpty = "new-thread-empty"
     case newThreadSkills = "new-thread-skills"
+    case newThreadSkillHint = "new-thread-skill-hint"
     case newThreadModel = "new-thread-model"
     case folders
     case foldersError = "folders-error"
@@ -102,7 +104,7 @@ enum DebugScene: String, CaseIterable {
         case .threadQuestion: .question
         case .threadQueued: .queued
         case .threadSystem: .system
-        case .threadChangesLong, .threadScrolled: .changesLong
+        case .threadChangesLong, .threadScrolled, .threadSkillHint: .changesLong
         case .threadCompacting: .compacting
         case .threadCompacted: .compacted
         case .threadLoading, .threadLoadingSlow, .threadLarge, .threadHistoryError, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump: .loading
@@ -164,14 +166,14 @@ enum DebugScene: String, CaseIterable {
 
     var composing: Bool {
         switch self {
-        case .newThread, .newThreadEmpty, .newThreadSkills, .newThreadModel, .folders, .foldersError: true
+        case .newThread, .newThreadEmpty, .newThreadSkills, .newThreadSkillHint, .newThreadModel, .folders, .foldersError: true
         default: false
         }
     }
 
     var focusesComposer: Bool {
         switch self {
-        case .threadMention, .threadMentionEmpty, .threadSkills, .threadSkillPicked, .threadSkillPick, .composerImages: true
+        case .threadMention, .threadMentionEmpty, .threadSkills, .threadSkillPicked, .threadSkillPick, .threadSkillHint, .composerImages: true
         default: false
         }
     }
@@ -284,6 +286,8 @@ enum DebugScene: String, CaseIterable {
             store.drafts[tabId] = ComposerDraft(text: "/")
         case .threadSkillPick:
             store.drafts[tabId] = ComposerDraft(text: "/com")
+        case .threadSkillHint:
+            store.drafts[tabId] = Self.pickedCompact(after: pick("", "Keep the failing test names and the review notes, then run "))
         case .threadSkillPicked:
             store.drafts[tabId] = ComposerDraft(text: "/code-review ", picked: ["/code-review"])
         case .threadSendSwipe, .threadSendArmed:
@@ -297,6 +301,9 @@ enum DebugScene: String, CaseIterable {
         case .newThreadSkills:
             store.startNewThread()
             store.editNewThread(ComposerDraft(text: "/"))
+        case .newThreadSkillHint:
+            store.startNewThread()
+            store.editNewThread(Self.pickedCompact(after: pick("", "Keep the failing test names and the review notes, then run ")))
         case .newThreadEmpty:
             store.recentProjects = []
             store.startNewThread()
@@ -344,6 +351,11 @@ enum DebugScene: String, CaseIterable {
             break
         }
         return store
+    }
+
+    // `/compact` just picked, so its argument hint shows after it. The worst case puts it at the end of a wrapped line.
+    private static func pickedCompact(after text: String) -> ComposerDraft {
+        ComposerDraft(text: "\(text)/compact ", picked: ["/compact"])
     }
 
     // A tap on the compact row of the list `/com` opens, through the same pick the row runs.

@@ -27,6 +27,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 ### Fixed
 
+- On iPhone, a skill's argument hint stays inside the composer and ends with an ellipsis, and the `/` and `@` lists are solid, so the thread behind them does not show through.
 - On iPhone, a tap on a skill or a file in the `/` and `@` lists now completes it. Before, the tap fell through to the thread and the half-typed text was sent. A pick also holds while the keyboard is still composing a word.
 - On iPhone, a turn the agent starts itself, such as one for a subagent's report, shows as a quiet line, as on the Mac, not as a message you wrote.
 - On iPhone, the permission modes have the Mac app's names and descriptions: Supervised, Auto-accept edits, Auto and Full access.
