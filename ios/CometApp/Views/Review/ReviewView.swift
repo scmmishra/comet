@@ -38,7 +38,7 @@ struct ReviewView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(CometTheme.ground.ignoresSafeArea())
         .safeAreaBar(edge: .top, spacing: 0) {
-            ReviewHeader(subtitle: tab.map(store.place) ?? "", onBack: onBack)
+            PushedHeader(title: "Changes", subtitle: tab.map(store.place) ?? "", backLabel: "Thread", onBack: onBack)
                 .background { GroundFade(edge: .top) }
         }
         .toolbar(.hidden, for: .navigationBar)

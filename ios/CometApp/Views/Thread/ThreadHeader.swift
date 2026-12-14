@@ -4,6 +4,7 @@ import SwiftUI
 struct ThreadHeader: View {
     let title: String
     let subtitle: String
+    let running: Int
     let attention: Attention?
     let busy: Bool
     let onBack: () -> Void
@@ -16,7 +17,7 @@ struct ThreadHeader: View {
             HStack(spacing: 10) {
                 GlassCircleButton(systemImage: "chevron.left", label: backLabel, action: onBack)
                 Button(action: onDetails) {
-                    HeaderTitle(title: title, subtitle: subtitle)
+                    HeaderTitle(title: title, subtitle: subtitle, running: running)
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)

@@ -23,9 +23,12 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On iPhone, a thread scrolled more than two screens up shows a button that goes back to the end. A dot on it says a new message came in.
 - On iPhone, a thread that takes more than 2 seconds to load says it is still loading.
 - On iPhone, a long thread opens on its last turns, and the earlier ones load above while you read. The core sends a thread to the phone in pages through `thread-pages`.
+- On iPhone, a thread's title says how many subagents and background commands run. The project sheet lists them: a tap on a subagent opens its steps, and a background command can be stopped.
 
 ### Fixed
 
+- On iPhone, a turn the agent starts itself, such as one for a subagent's report, shows as a quiet line, as on the Mac, not as a message you wrote.
+- On iPhone, the permission modes have the Mac app's names and descriptions: Supervised, Auto-accept edits, Auto and Full access.
 - The Mac app's model picker no longer repeats the model's name in the default entry's subtitle, and capitalises an effort it does not know.
 - On iPhone, a thread shows the messages sent on the Mac while the phone was away. A reconnect reloads the open thread without a loading screen, and a return to the app checks that the connection is still alive.
 - On iPhone, a queued message's ✕ removes it at once, and a reconnect clears queues that the Mac already sent.

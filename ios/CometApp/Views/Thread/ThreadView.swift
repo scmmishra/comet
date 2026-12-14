@@ -90,6 +90,7 @@ struct ThreadView: View {
             ThreadHeader(
                 title: tab?.title ?? "Thread",
                 subtitle: tab.map(store.place) ?? "",
+                running: session.runningWork,
                 attention: store.otherAttention(excluding: tabId),
                 busy: session.busy,
                 onBack: onBack,

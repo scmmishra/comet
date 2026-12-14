@@ -4,6 +4,7 @@ import SwiftUI
 enum Route: Hashable {
     case thread(String)
     case review(tabId: String, scope: ReviewScope)
+    case subagent(tabId: String, id: String)
 }
 
 enum ActiveSheet: Hashable, Identifiable {
@@ -66,11 +67,14 @@ struct RootView: View {
                 case .review(let tabId, let scope):
                     ReviewView(store: store, tabId: tabId, scope: scope, onBack: back)
                         .navigationBarBackButtonHidden(true)
+                case .subagent(let tabId, let id):
+                    SubagentView(store: store, tabId: tabId, subagentId: id, onBack: back)
+                        .navigationBarBackButtonHidden(true)
                 }
             }
         }
-        // A tap on the back button and the system's swipe back both end here. Review sits over its thread, so going
-        // back from it does not leave the thread.
+        // A tap on the back button and the system's swipe back both end here. Review and a subagent sit over their
+        // thread, so going back from them does not leave the thread.
         .onChange(of: path) { old, new in
             if old.contains(where: \.isThread) && !new.contains(where: \.isThread) { store.leaveTab() }
         }
@@ -93,6 +97,9 @@ struct RootView: View {
                     SpaceSheet(store: store, tab: tab) {
                         activeSheet = nil
                         path.append(.review(tabId: tabId, scope: .git))
+                    } onSubagent: { id in
+                        activeSheet = nil
+                        path.append(.subagent(tabId: tabId, id: id))
                     }
                 }
             case .model(let tabId, let agent):
@@ -144,6 +151,7 @@ struct RootView: View {
                 if let tabId = scene.tabId {
                     store.openTab(tabId)
                     path = [.thread(tabId)] + (scene.review.map { [.review(tabId: tabId, scope: $0)] } ?? [])
+                        + (scene.subagent.map { [.subagent(tabId: tabId, id: $0)] } ?? [])
                 }
                 composing = scene.composing
                 scanning = scene.scanning

@@ -95,21 +95,22 @@ public enum PermissionMode: String, Codable, Sendable, CaseIterable, Identifiabl
 
     public var id: String { rawValue }
 
+    // Words as the Mac app's `models::PERMISSION` puts them.
     public var displayName: String {
         switch self {
-        case .default: return "Supervised"
-        case .acceptEdits: return "Accept Edits"
-        case .auto: return "Auto"
-        case .bypassPermissions: return "Bypass"
+        case .default: "Supervised"
+        case .acceptEdits: "Auto-accept edits"
+        case .auto: "Auto"
+        case .bypassPermissions: "Full access"
         }
     }
 
     public var summary: String {
         switch self {
-        case .default: "Asks before edits and commands"
-        case .acceptEdits: "Asks before commands"
-        case .auto: "Decides what is safe to run"
-        case .bypassPermissions: "Never asks"
+        case .default: "Asks before commands and file changes."
+        case .acceptEdits: "Makes edits, and asks before anything else."
+        case .auto: "Approves routine actions, asks about the rest."
+        case .bypassPermissions: "Edits and runs commands without asking."
         }
     }
 }
@@ -269,6 +270,9 @@ public struct ImageAttachment: Codable, Sendable, Equatable {
 
 public enum ThreadItem: Identifiable, Sendable, Equatable {
     case user(id: String, text: String, images: [ImageAttachment], at: Double?, steered: Bool?, waiting: Bool?)
+    // The core's user item with `selfStarted`: what opened a turn the agent started itself, such as a subagent's
+    // report. The user did not write it, so it is not a user message.
+    case selfStarted(id: String, text: String, at: Double?)
     case text(id: String, text: String, done: Bool, at: Double?, interrupted: Bool?)
     case thinking(id: String, text: String?, kind: String, label: String)
     case tool(id: String, name: String, summary: String, file: String?, edits: [TextEditItem]?, result: ToolResult?, kind: String, label: String)
@@ -285,6 +289,7 @@ public enum ThreadItem: Identifiable, Sendable, Equatable {
     public var id: String {
         switch self {
         case .user(let id, _, _, _, _, _): return id
+        case .selfStarted(let id, _, _): return id
         case .text(let id, _, _, _, _): return id
         case .thinking(let id, _, _, _): return id
         case .tool(let id, _, _, _, _, _, _, _): return id
@@ -308,7 +313,7 @@ extension ThreadItem: Decodable {
         case requestId, tool, detail, reason, allowSession, answered
         case questions, status, preTokens, postTokens, error
         case durationMs, isError, stopped, message, warning, stopsTurn, files
-        case from, to, agent, model
+        case from, to, agent, model, selfStarted
     }
 
     private struct HandoffEnd: Decodable {
@@ -321,6 +326,8 @@ extension ThreadItem: Decodable {
         let type = try c.decode(String.self, forKey: .type)
         let id = try c.decode(String.self, forKey: .id)
         switch type {
+        case "user" where try c.decodeIfPresent(Bool.self, forKey: .selfStarted) == true:
+            self = .selfStarted(id: id, text: try c.decodeIfPresent(String.self, forKey: .text) ?? "", at: try c.decodeIfPresent(Double.self, forKey: .at))
         case "user":
             self = .user(
                 id: id,
@@ -420,10 +427,17 @@ public enum ThreadEvent: Sendable, Equatable, Decodable {
     case context(ContextReading?)
     case stopping(since: Double, unresponsive: Bool)
     case retry(attempt: Int, maxRetries: Int?, delayMs: Double, error: String)
+    case subagent(Subagent)
+    // Every field of a subagent but its items.
+    case subagentMeta(Subagent)
+    case subagentItems(id: String, items: [ThreadItem], toolUses: Int?)
+    case subagentItemsRemove(id: String, ids: [String])
+    case background([BackgroundCommand])
     case unknown(kind: String)
 
     private enum CodingKeys: String, CodingKey {
         case kind, item, id, delta, label, ids, busy, model, reading, since, unresponsive, attempt, maxRetries, delayMs, error
+        case subagent, items, toolUses, tasks
     }
 
     public init(from decoder: Decoder) throws {
@@ -457,6 +471,20 @@ public enum ThreadEvent: Sendable, Equatable, Decodable {
                 delayMs: try c.decode(Double.self, forKey: .delayMs),
                 error: try c.decode(String.self, forKey: .error)
             )
+        case "subagent":
+            self = .subagent(try c.decode(Subagent.self, forKey: .subagent))
+        case "subagent.meta":
+            self = .subagentMeta(try c.decode(Subagent.self, forKey: .subagent))
+        case "subagent.items":
+            self = .subagentItems(
+                id: try c.decode(String.self, forKey: .id),
+                items: try c.decode([ThreadItem].self, forKey: .items),
+                toolUses: try c.decodeIfPresent(Int.self, forKey: .toolUses)
+            )
+        case "subagent.items.remove":
+            self = .subagentItemsRemove(id: try c.decode(String.self, forKey: .id), ids: try c.decode([String].self, forKey: .ids))
+        case "background":
+            self = .background(try c.decode([BackgroundCommand].self, forKey: .tasks))
         default:
             self = .unknown(kind: kind)
         }
@@ -613,7 +641,7 @@ public struct ModelOption: Codable, Sendable, Equatable, Identifiable {
         return description.isEmpty ? runs : "\(runs) · \(description)"
     }
 
-    // `models::effort_label`, except that an id it does not know is capitalised rather than shown raw.
+    // `models::effort_label`: an id it does not know is capitalised.
     public static func effortLabel(_ effort: String) -> String {
         switch effort {
         case "low": "Low"
@@ -1023,6 +1051,15 @@ public enum OutboundMessage {
             let reqId: String
         }
         return try encodeEncodable(Payload(tabId: tabId, scope: scope.rawValue, rev: rev, reqId: reqId))
+    }
+
+    public static func tasksStop(tabId: String, ids: [String]) throws -> String {
+        struct Payload: Encodable {
+            let type = "tasks.stop"
+            let tabId: String
+            let ids: [String]
+        }
+        return try encodeEncodable(Payload(tabId: tabId, ids: ids))
     }
 
     public static func sessionInterrupt(tabId: String) throws -> String {

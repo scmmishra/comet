@@ -53,6 +53,11 @@ enum DebugScene: String, CaseIterable {
     case threadFoldOpen = "thread-fold-open"
     case threadStopped = "thread-stopped"
     case threadWorkingRows = "thread-working-rows"
+    case threadRunning = "thread-running"
+    case threadSelfStarted = "thread-self-started"
+    case spaceRunning = "space-running"
+    case subagent
+    case subagentDone = "subagent-done"
     case modelSheet = "model-sheet"
     case modelSheetCodex = "model-sheet-codex"
     case modelSheetNotReady = "model-sheet-not-ready"
@@ -104,6 +109,8 @@ enum DebugScene: String, CaseIterable {
         case .threadFoldOpen: .foldOpen
         case .threadStopped: .stopped
         case .threadWorkingRows: .workingRows
+        case .threadRunning, .spaceRunning, .subagent, .subagentDone: .running
+        case .threadSelfStarted: .selfStarted
         default: nil
         }
     }
@@ -117,6 +124,14 @@ enum DebugScene: String, CaseIterable {
     var review: ReviewScope? {
         switch self {
         case .review, .reviewLoading, .reviewEmpty, .reviewError: .git
+        default: nil
+        }
+    }
+
+    var subagent: String? {
+        switch self {
+        case .subagent: DemoThread.runningSubagent
+        case .subagentDone: DemoThread.doneSubagent
         default: nil
         }
     }
@@ -138,7 +153,7 @@ enum DebugScene: String, CaseIterable {
         case .newThreadModel: .newThreadModel(agent: .codex)
         case .folders, .foldersError: .folders
         case .macSheet, .macSheetDemo: .mac
-        case .spaceSheet: .space(tabId: tabId)
+        case .spaceSheet, .spaceRunning: .space(tabId: tabId)
         case .spaceSheetEmpty: .space(tabId: "labels")
         case .pairManual, .pairConnecting, .pairConfirm, .pairFailed: .pairing
         default: nil
@@ -315,7 +330,7 @@ enum DebugScene: String, CaseIterable {
         case .threadHistoryError:
             store.sessions[tabId]?.historyError = "This thread is too large to load on iPhone."
         case .home, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .thread, .threadRich, .threadWorking, .threadPermission, .threadQuestion,
-             .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump, .threadEmpty, .modelSheet,
+             .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadRunning, .threadSelfStarted, .spaceRunning, .subagent, .subagentDone, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump, .threadEmpty, .modelSheet,
              .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts, .spaceSheet, .spaceSheetEmpty,
              .review, .reviewLoading, .reviewEmpty, .reviewError:
             break

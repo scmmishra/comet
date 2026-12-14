@@ -3,6 +3,8 @@ import SwiftUI
 
 extension EnvironmentValues {
     @Entry var lineDiffs = LineDiffs.outsideThread
+    // Set where the steps' run has ended, such as a finished subagent, so a call with no result does not spin.
+    @Entry var stepsEnded = false
 }
 
 private extension LineDiffs {
@@ -11,6 +13,7 @@ private extension LineDiffs {
 
 struct ToolStep: View {
     @Environment(\.lineDiffs) private var lineDiffs
+    @Environment(\.stepsEnded) private var stepsEnded
     let id: String
     let summary: String
     let file: String?
@@ -26,7 +29,7 @@ struct ToolStep: View {
         StepLine(
             icon: failed ? "exclamationmark.triangle" : StepIcon.name(kind: kind),
             label: label.isEmpty ? summary : label,
-            running: result == nil,
+            running: result == nil && !stepsEnded,
             failed: failed,
             hasDetail: !diff.lines.isEmpty || showsOutput,
             trailing: diff.lines.isEmpty ? nil : AnyView(DiffCounts(additions: diff.additions, deletions: diff.deletions, size: 13)),

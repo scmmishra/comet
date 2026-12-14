@@ -1,15 +1,18 @@
 import CometKit
 import SwiftUI
 
-// The project a thread works in, as the Mac's card stack shows it: the Space, its scripts and the session.
+// The project a thread works in, as the Mac's card stack shows it: the Space, the thread's subagents and background
+// commands, its scripts and the session.
 struct SpaceSheet: View {
     @Bindable var store: CometStore
     let tab: TabInfo
     let onReview: () -> Void
+    let onSubagent: (String) -> Void
     @State private var height: CGFloat = 420
 
     private var space: Space? { store.spaces[tab.project] }
     private var entries: [CommandEntry] { store.commandEntries(project: tab.project) }
+    private var session: TabSessionState { store.session(for: tab.id) }
 
     var body: some View {
         ScrollView {
@@ -29,6 +32,30 @@ struct SpaceSheet: View {
                         }
                     }
                 }
+                if !session.subagents.isEmpty {
+                    SheetGroup(label: session.subagentsHeading) {
+                        ForEach(Array(session.subagentsByStart.enumerated()), id: \.element.id) { index, subagent in
+                            if index > 0 { SheetDivider() }
+                            SubagentRow(subagent: subagent, agent: subagent.agent ?? tab.agent) { onSubagent(subagent.id) }
+                        }
+                    }
+                }
+                if !session.background.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        SheetGroup(label: session.backgroundHeading) {
+                            ForEach(Array(session.background.enumerated()), id: \.element.id) { index, command in
+                                if index > 0 { SheetDivider() }
+                                BackgroundRow(command: command) { store.stopBackgroundCommand(tabId: tab.id, id: command.id) }
+                            }
+                        }
+                        if let note = store.backgroundNote(tab: tab) {
+                            Text(note)
+                                .font(.system(size: 13))
+                                .foregroundStyle(CometTheme.fg3)
+                                .padding(.horizontal, 16)
+                        }
+                    }
+                }
                 if !entries.isEmpty {
                     SheetGroup(label: "Scripts") {
                         ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
@@ -43,7 +70,7 @@ struct SpaceSheet: View {
                 }
                 SheetGroup(label: "Session") {
                     let model = store.modelLabel(for: tab)
-                    SessionRows(agent: tab.agent, model: model.name, effort: model.effort, mode: tab.permissionMode, context: store.session(for: tab.id).context)
+                    SessionRows(agent: tab.agent, model: model.name, effort: model.effort, mode: tab.permissionMode, context: session.context)
                 }
             }
             .padding(.horizontal, 16)

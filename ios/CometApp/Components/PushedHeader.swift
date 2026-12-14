@@ -1,14 +1,17 @@
 import SwiftUI
 
-struct ReviewHeader: View {
+// The header of a screen pushed over a thread, such as its review or a subagent: back, and a title pill with no menu.
+struct PushedHeader: View {
+    let title: String
     let subtitle: String
+    let backLabel: String
     let onBack: () -> Void
 
     var body: some View {
         GlassEffectContainer(spacing: 10) {
             HStack(spacing: 10) {
-                GlassCircleButton(systemImage: "chevron.left", label: "Thread", action: onBack)
-                HeaderTitle(title: "Changes", subtitle: subtitle)
+                GlassCircleButton(systemImage: "chevron.left", label: backLabel, action: onBack)
+                HeaderTitle(title: title, subtitle: subtitle)
                     .glassEffect(.regular, in: .capsule)
                     .accessibilityElement(children: .combine)
                     .accessibilityAddTraits(.isHeader)

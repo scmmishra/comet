@@ -1,0 +1,147 @@
+import Foundation
+import Testing
+@testable import CometKit
+
+@MainActor
+struct SubagentTests {
+    private let mac = PairedMac(deviceId: "d", deviceName: "iPhone", hostname: "Mac", host: "mac", ip: nil, port: 7420, serverId: "s")
+    private let tab = TabInfo(id: "t1", title: "One", project: "/repo/desk", agent: .claude)
+
+    private func event(_ json: String) throws -> ThreadEvent {
+        try JSONDecoder().decode(ThreadEvent.self, from: Data(json.utf8))
+    }
+
+    private func store(features: [String] = ["background-wake"]) -> CometStore {
+        let store = CometStore(credentials: InMemoryCredentialStore())
+        store.sentForTesting = []
+        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1.0.0", home: "/Users/me", features: [CometProtocol.threadLoad]))
+        store.handleIncoming(.tabs(tabs: [tab], active: "t1"))
+        store.handleIncoming(.agents([AgentInfo(id: .claude, name: "Claude Code", state: "ready", models: [], features: features)]))
+        store.sentForTesting = []
+        return store
+    }
+
+    private func apply(_ store: CometStore, _ json: String) throws {
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: try event(json)))
+    }
+
+    private let running = """
+    {"kind": "subagent", "subagent": {"id": "s1", "description": "Review the fix", "type": "general-purpose", "agent": "claude", "model": "Opus 5.5",
+     "status": "running", "background": true, "startedAt": 1000, "toolUses": 1, "prompt": "Review it.",
+     "items": [{"type": "tool", "id": "i1", "name": "Read", "summary": "a.swift", "kind": "read", "label": "Read a.swift"}]}}
+    """
+
+    @Test func `the five events decode, and a status the phone does not know reads as stopped`() throws {
+        guard case .subagent(let subagent) = try event(running) else { Issue.record("not a subagent"); return }
+        #expect(subagent.state == .running)
+        #expect(subagent.items.map(\.id) == ["i1"])
+
+        let meta = try event(#"{"kind": "subagent.meta", "subagent": {"id": "s1", "description": "Review", "status": "paused", "background": false, "startedAt": 1000, "toolUses": 0}}"#)
+        guard case .subagentMeta(let next) = meta else { Issue.record("not a meta"); return }
+        #expect(next.state == .stopped)
+        #expect(next.items.isEmpty)
+
+        #expect(try event(#"{"kind": "subagent.items", "id": "s1", "items": [{"type": "text", "id": "i2", "text": "Hi"}], "toolUses": 3}"#)
+            == .subagentItems(id: "s1", items: [.text(id: "i2", text: "Hi", done: false, at: nil, interrupted: nil)], toolUses: 3))
+        #expect(try event(#"{"kind": "subagent.items.remove", "id": "s1", "ids": ["i1"]}"#) == .subagentItemsRemove(id: "s1", ids: ["i1"]))
+        #expect(try event(#"{"kind": "background", "tasks": [{"id": "b1", "label": "mise run dev", "startedAt": 5}]}"#)
+            == .background([BackgroundCommand(id: "b1", label: "mise run dev", startedAt: 5)]))
+    }
+
+    @Test func `the events apply as the Mac app applies them`() throws {
+        let store = store()
+        try apply(store, running)
+        try apply(store, #"{"kind": "subagent.items", "id": "s1", "items": [{"type": "text", "id": "i2", "text": "Hi"}], "toolUses": 2}"#)
+        try apply(store, #"{"kind": "subagent.items", "id": "missing", "items": [{"type": "text", "id": "x", "text": "Hi"}]}"#)
+        try apply(store, #"{"kind": "subagent.meta", "subagent": {"id": "s1", "description": "Review", "status": "completed", "background": true, "startedAt": 1000, "endedAt": 66000, "summary": "Done.", "toolUses": 2}}"#)
+        try apply(store, #"{"kind": "subagent.items.remove", "id": "s1", "ids": ["i1"]}"#)
+        try apply(store, #"{"kind": "subagent.meta", "subagent": {"id": "s0", "description": "Earlier", "status": "running", "background": false, "startedAt": 500, "toolUses": 0}}"#)
+
+        let session = store.session(for: "t1")
+        let s1 = try #require(session.subagent("s1"))
+        #expect(s1.items.map(\.id) == ["i2"], "a meta keeps the items")
+        #expect((s1.state, s1.summary, s1.toolUses) == (.done, "Done.", 2))
+        #expect(session.subagentsByStart.map(\.id) == ["s0", "s1"])
+        let fresh = try #require(session.subagent("s0"))
+        #expect(Subagent(id: "x", description: "", type: "Explore", agent: .claude, model: "Opus 5.5", state: .running, startedAt: fresh.startedAt, toolUses: 1)
+            .facts(agentName: store.agentName, now: Date(timeIntervalSince1970: 3.5)) == "Claude Code Opus 5.5 · Explore · Running · 3 s · 1 tool use")
+        #expect(s1.elapsed(now: .now) == "1 min 5 s")
+        #expect(s1.facts(agentName: store.agentName, now: .now) == "Done · 1 min 5 s · 2 tool uses", "a meta replaces every field, the agent too")
+    }
+
+    @Test func `the title counts running subagents and background commands, and the headings follow the Mac`() throws {
+        let store = store()
+        #expect(store.session(for: "t1").runningWork == 0)
+        try apply(store, running)
+        try apply(store, #"{"kind": "subagent", "subagent": {"id": "s2", "description": "Old", "status": "failed", "background": false, "startedAt": 1, "toolUses": 0, "items": []}}"#)
+        try apply(store, #"{"kind": "background", "tasks": [{"id": "b1", "label": "mise run dev", "startedAt": 5}]}"#)
+        var session = store.session(for: "t1")
+        #expect(session.runningWork == 2)
+        #expect(session.subagentsHeading == "Subagents · 1 running")
+        #expect(session.backgroundHeading == "Background · 1 running")
+
+        try apply(store, #"{"kind": "subagent.meta", "subagent": {"id": "s1", "description": "Review", "status": "completed", "background": true, "startedAt": 1000, "toolUses": 0}}"#)
+        try apply(store, #"{"kind": "background", "tasks": []}"#)
+        session = store.session(for: "t1")
+        #expect(session.runningWork == 0)
+        #expect(session.subagentsHeading == "Subagents")
+    }
+
+    @Test func `a new turn drops the finished subagents, and a repeated busy keeps them`() throws {
+        let store = store()
+        try apply(store, #"{"kind": "status", "busy": true}"#)
+        try apply(store, running)
+        try apply(store, #"{"kind": "subagent", "subagent": {"id": "s2", "description": "Done", "status": "completed", "background": false, "startedAt": 1, "toolUses": 0, "items": []}}"#)
+        try apply(store, #"{"kind": "status", "busy": true}"#)
+        #expect(store.session(for: "t1").subagents.map(\.id) == ["s1", "s2"])
+        try apply(store, #"{"kind": "status", "busy": false}"#)
+        #expect(store.session(for: "t1").subagents.map(\.id) == ["s1", "s2"], "the turn's end keeps them on screen")
+        try apply(store, #"{"kind": "status", "busy": true}"#)
+        #expect(store.session(for: "t1").subagents.map(\.id) == ["s1"])
+    }
+
+    // The core sends each subagent it still holds, whole, and the background commands only while some run.
+    @Test func `a reconnect forgets subagents and background commands until the core sends them again`() throws {
+        let store = store()
+        store.openTab("t1")
+        try apply(store, running)
+        try apply(store, #"{"kind": "background", "tasks": [{"id": "b1", "label": "mise run dev", "startedAt": 5}]}"#)
+
+        store.handleConnectionEvent(.reconnecting(reason: "The network connection was lost."))
+        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1.0.0", home: "/Users/me", features: [CometProtocol.threadLoad]))
+        #expect(store.session(for: "t1").subagents.isEmpty, "the thread on screen forgets them too")
+        #expect(store.session(for: "t1").background.isEmpty)
+
+        try apply(store, running.replacingOccurrences(of: #""status": "running""#, with: #""status": "completed""#))
+        #expect(store.session(for: "t1").subagent("s1")?.state == .done)
+        #expect(store.session(for: "t1").runningWork == 0)
+    }
+
+    @Test func `stopping a background command sends its id with the tab`() throws {
+        let store = store()
+        store.stopBackgroundCommand(tabId: "t1", id: "b1")
+        let sent = try #require(store.sentForTesting?.first.flatMap { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] })
+        #expect(sent["type"] as? String == "tasks.stop")
+        #expect(sent["tabId"] as? String == "t1")
+        #expect(sent["ids"] as? [String] == ["b1"])
+    }
+
+    @Test func `the note promises a wake only from an idle agent that has background wake`() throws {
+        let store = store()
+        #expect(store.backgroundNote(tab: tab) == "Claude Code picks up again when one finishes.")
+        try apply(store, #"{"kind": "status", "busy": true}"#)
+        #expect(store.backgroundNote(tab: tab) == nil)
+        #expect(self.store(features: ["stop-subagents"]).backgroundNote(tab: tab) == nil)
+    }
+
+    @Test func `the steps are the subagent's tools, thoughts and texts`() {
+        let subagent = Subagent(id: "s", description: "a\n  b", state: .running, startedAt: 0, items: [
+            .tool(id: "t", name: "Read", summary: "", file: nil, edits: nil, result: nil, kind: "read", label: "Read"),
+            .notice(id: "n", text: "Hi", warning: false, stopsTurn: nil),
+            .thinking(id: "th", text: nil, kind: "thought", label: "Thinking"),
+            .text(id: "x", text: "Hi", done: true, at: nil, interrupted: nil),
+        ])
+        #expect(subagent.steps.map(\.id) == ["t", "th", "x"])
+        #expect(subagent.description.oneLine == "a b")
+    }
+}

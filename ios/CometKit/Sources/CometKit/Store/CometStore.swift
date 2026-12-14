@@ -84,6 +84,9 @@ public struct TabSessionState: Sendable, Equatable {
     public var busy: Bool = false
     public var stopping: Bool = false
     public var context: ContextReading?
+    // In the order the core sent them. `subagentsByStart` is the order to show them in.
+    public var subagents: [Subagent] = []
+    public var background: [BackgroundCommand] = []
     public var queued: [QueuedMessage] = []
     public var queueHeld: Bool = false
     public var unread: Bool = false
@@ -132,14 +135,16 @@ public struct TabSessionState: Sendable, Equatable {
     }
 
     // A new connection's core sends `busy` and `stopping` only while a turn runs, the queue only while it holds
-    // messages, and the requests of a background tab only while they are open. History comes once the thread is asked
-    // for. So the rest goes, or it would stay as it was before the connection dropped. The thread on screen keeps its
-    // requests until its history replaces them.
+    // messages, the requests of a background tab only while they are open, and the subagents and background commands
+    // only of a session it still runs. History comes once the thread is asked for. So the rest goes, or it would stay
+    // as it was before the connection dropped. The thread on screen keeps its requests until its history replaces them.
     mutating func forgetConnection(keepRequests: Bool) {
         if history == .loaded { history = .stale }
         if !keepRequests { items.removeAll(where: \.isOpenRequest) }
         busy = false
         stopping = false
+        subagents = []
+        background = []
         queued = []
         queueHeld = false
         historyError = nil
@@ -148,6 +153,60 @@ public struct TabSessionState: Sendable, Equatable {
 
     public var needsAttention: Bool {
         pendingPermission != nil || pendingQuestion != nil
+    }
+
+    public var subagentsByStart: [Subagent] {
+        subagents.sorted { $0.startedAt < $1.startedAt }
+    }
+
+    public func subagent(_ id: String) -> Subagent? {
+        subagents.first { $0.id == id }
+    }
+
+    public var runningSubagents: Int {
+        subagents.count(where: { $0.state == .running })
+    }
+
+    // What the title pill counts as running work.
+    public var runningWork: Int {
+        runningSubagents + background.count
+    }
+
+    // Headings as the Mac app's subagents and background cards put them.
+    public var subagentsHeading: String {
+        runningSubagents > 0 ? "Subagents · \(runningSubagents) running" : "Subagents"
+    }
+
+    public var backgroundHeading: String {
+        "Background · \(background.count) running"
+    }
+
+    mutating func apply(subagentEvent event: ThreadEvent) {
+        switch event {
+        case .subagent(let subagent):
+            if let index = subagents.firstIndex(where: { $0.id == subagent.id }) {
+                subagents[index] = subagent
+            } else {
+                subagents.append(subagent)
+            }
+        case .subagentMeta(let meta):
+            if let index = subagents.firstIndex(where: { $0.id == meta.id }) {
+                subagents[index].takeMeta(meta)
+            } else {
+                subagents.append(meta)
+            }
+        case .subagentItems(let id, let items, let toolUses):
+            guard let index = subagents.firstIndex(where: { $0.id == id }) else { return }
+            subagents[index].put(items, toolUses: toolUses)
+        case .subagentItemsRemove(let id, let ids):
+            guard let index = subagents.firstIndex(where: { $0.id == id }) else { return }
+            let gone = Set(ids)
+            subagents[index].items.removeAll { gone.contains($0.id) }
+        case .background(let commands):
+            background = commands
+        default:
+            break
+        }
     }
 
     // The agent holds only a summary of what came before its newest finished compaction.
@@ -423,6 +482,17 @@ public final class CometStore {
         agents.first { $0.id == id }
     }
 
+    public func agentName(_ id: AgentId) -> String {
+        agent(id)?.name ?? id.displayName
+    }
+
+    // Under the background commands, as the Mac app's background card says it: only an agent that wakes itself when
+    // one ends picks up again, and only once it is idle.
+    public func backgroundNote(tab: TabInfo) -> String? {
+        guard !session(for: tab.id).busy, agent(tab.agent)?.features.contains("background-wake") == true else { return nil }
+        return "\(agentName(tab.agent)) picks up again when one finishes."
+    }
+
     public func openTab(_ tabId: String) {
         viewedTabId = tabId
         sessions[tabId, default: TabSessionState()].unread = false
@@ -669,6 +739,14 @@ public final class CometStore {
             return
         }
         sendOutbound { try OutboundMessage.sessionForceStop(tabId: tabId) }
+    }
+
+    public func stopBackgroundCommand(tabId: String, id: String) {
+        if demoMode {
+            sessions[tabId]?.background.removeAll { $0.id == id }
+            return
+        }
+        sendOutbound { try OutboundMessage.tasksStop(tabId: tabId, ids: [id]) }
     }
 
     public func clearThread(tabId: String) {
@@ -1111,6 +1189,9 @@ public final class CometStore {
             s.items.removeAll { set.contains($0.id) }
 
         case .status(let busy):
+            // A new turn drops the subagents the last one finished, as the core's `LiveState` does. A repeated
+            // `busy` keeps them.
+            if busy && !s.busy { s.subagents.removeAll { $0.state != .running } }
             s.busy = busy
             if !busy { s.stopping = false }
 
@@ -1119,6 +1200,9 @@ public final class CometStore {
 
         case .context(let reading):
             s.context = reading
+
+        case .subagent, .subagentMeta, .subagentItems, .subagentItemsRemove, .background:
+            s.apply(subagentEvent: event)
 
         case .started, .retry, .unknown:
             break

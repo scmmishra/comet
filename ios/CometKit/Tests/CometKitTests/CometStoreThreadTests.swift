@@ -63,6 +63,16 @@ struct CometStoreThreadTests {
         #expect(ModelOption.effortLabel(effort) == label)
     }
 
+    @Test func `the permission modes read as the Mac app names them`() {
+        #expect(PermissionMode.allCases.map(\.displayName) == ["Supervised", "Auto-accept edits", "Auto", "Full access"])
+        #expect(PermissionMode.allCases.map(\.summary) == [
+            "Asks before commands and file changes.",
+            "Makes edits, and asks before anything else.",
+            "Approves routine actions, asks about the rest.",
+            "Edits and runs commands without asking.",
+        ])
+    }
+
     @Test func `a model option carries its effort levels`() throws {
         let store = try store()
         let opus = try #require(store.agent(.claude)?.model("opus"))

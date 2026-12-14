@@ -20,6 +20,8 @@ public enum DemoThread: String, Sendable, CaseIterable {
     case foldOpen
     case stopped
     case workingRows
+    case running
+    case selfStarted
 
     public var tabId: String {
         switch self {
@@ -38,14 +40,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
         switch self {
         case .conversation:
             s.items = Self.conversation(worstCase: worstCase, at: at)
-            s.rows = [
-                .item(id: "u1"),
-                .fold(id: "fold:u1", rows: [
-                    .group(id: "group:th1", steps: ["th1", "r1", "r2"], live: false, summary: "Read a file and searched code once"),
-                    .item(id: "a1"),
-                    .group(id: "group:e1", steps: ["e1"], live: false, summary: "Changed a file"),
-                ], durationMs: 72_000, stopped: false),
-            ]
+            s.rows = Self.conversationRows
             s.open = ["fold:u1"]
             s.context = worstCase ? ContextReading(percent: 96, tokens: 960_000, maxTokens: 1_000_000, model: nil) : ContextReading(percent: 27, tokens: 54_000, maxTokens: 200_000, model: nil)
         case .rich:
@@ -213,6 +208,24 @@ public enum DemoThread: String, Sendable, CaseIterable {
                 .fold(id: "fold:u1", rows: [.group(id: "group:th1", steps: ["th1", "t1", "t2"], live: false, summary: "Ran 2 commands")], durationMs: 9_000, stopped: true),
                 .item(id: "a1"),
             ]
+        case .running:
+            s.items = Self.conversation(worstCase: worstCase, at: at)
+            s.rows = Self.conversationRows
+            s.subagents = Self.subagents(worstCase: worstCase, at: at)
+            s.background = [
+                BackgroundCommand(id: "b1", label: pick("mise run dev", "mise run dev -- --scene thread --snap /tmp/comet-shots/thread.png --size 1280x820 --theme light"), startedAt: at - 250_000),
+            ]
+        case .selfStarted:
+            let report = ThreadItem.selfStarted(id: "self-started:ab54", text: pick(
+                "A background command ended.",
+                "This agent's report was delivered to you as a message from \"ab54f2c9-7d1e-4c8a-9b3f-61e0d2a4c7b8\" (its SubagentHandback call). Read it there; it is not repeated here."
+            ), at: at)
+            s.items = Self.conversation(worstCase: worstCase, at: at - 600_000) + [
+                report,
+                .text(id: "a3", text: "The review found one open case: a row that closes while its swipe is in flight.", done: true, at: at, interrupted: nil),
+                .result(id: "x3", durationMs: 4_000, isError: false, stopped: nil),
+            ]
+            s.rows = Self.conversationRows + [.item(id: report.id), .item(id: "a3")]
         case .workingRows:
             s.busy = true
             let started = at - 75_000
@@ -282,6 +295,57 @@ public enum DemoThread: String, Sendable, CaseIterable {
             .text(id: "a1", text: "One swipe container wraps the whole project card. So a swipe moves every row, and each row adds its own `Close`. I moved the swipe to the row.", done: true, at: at, interrupted: nil),
             swipeEdit(id: "e1", worstCase: worstCase),
             .result(id: "x1", durationMs: 72_000, isError: false, stopped: nil),
+        ]
+    }
+
+    static let conversationRows: [ThreadRow] = [
+        .item(id: "u1"),
+        .fold(id: "fold:u1", rows: [
+            .group(id: "group:th1", steps: ["th1", "r1", "r2"], live: false, summary: "Read a file and searched code once"),
+            .item(id: "a1"),
+            .group(id: "group:e1", steps: ["e1"], live: false, summary: "Changed a file"),
+        ], durationMs: 72_000, stopped: false),
+    ]
+
+    public static let runningSubagent = "s1"
+    public static let doneSubagent = "s3"
+
+    // Two running, one done and one failed, as in the mock's Space sheet.
+    static func subagents(worstCase: Bool, at: Double) -> [Subagent] {
+        func pick(_ normal: String, _ worst: String) -> String { worstCase ? worst : normal }
+        let done = ToolResult(output: "", isError: false)
+        return [
+            Subagent(
+                id: "s1", description: pick("Review the swipe fix for edge cases", "Review the swipe fix for edge cases, including a project with one row and a row that closes mid-swipe"),
+                type: "general-purpose", agent: .claude, model: "Opus 5.5", state: .running, startedAt: at - 72_000, toolUses: 4,
+                prompt: pick(
+                    "Review the swipe fix in TabsHomeView.swift. Look for rows that close while a swipe is in flight, and for a project with one row.",
+                    "Review the swipe fix in TabsHomeView.swift. Look for rows that close while a swipe is in flight, and for a project with one row. Then check every other list that has swipe actions, in light and dark mode, at the largest Dynamic Type size, and with VoiceOver on. Report each case you find with the file and the line."
+                ),
+                items: [
+                    .tool(id: "s1-r1", name: "Read", summary: "TabsHomeView.swift", file: "ios/CometApp/Views/TabsHomeView.swift", edits: nil, result: done, kind: "read", label: "Read TabsHomeView.swift"),
+                    .tool(id: "s1-r2", name: "Grep", summary: "swipeActions", file: nil, edits: nil, result: done, kind: "search", label: "Searched for swipeActions"),
+                    .text(id: "s1-a1", text: "The swipe is on the row. One case is open: a row that closes while the swipe is in flight.", done: true, at: nil, interrupted: nil),
+                    .tool(id: "s1-t1", name: "Bash", summary: "swift test --filter HomeTests", file: nil, edits: nil, result: nil, kind: "command", label: "Running swift test --filter HomeTests"),
+                ]
+            ),
+            Subagent(id: "s2", description: "Port the file icon mapping", agent: .codex, model: "gpt-5-codex", state: .running, startedAt: at - 48_000, toolUses: 2),
+            Subagent(
+                id: "s3", description: pick("Find every use of TabsHomeView", "Find every use of TabsHomeView across the app, the widgets and the share extension, and list the ones that set their own swipe"),
+                type: "Explore", agent: .claude, state: .done, startedAt: at - 300_000, endedAt: at - 175_000,
+                summary: pick(
+                    "TabsHomeView is used in two places: HomeView and the debug scenes.",
+                    "TabsHomeView is used in HomeView, the debug scenes, the widget's preview and the share extension. Only HomeView sets its own swipe, and it does so on the card, which is the bug."
+                ),
+                toolUses: 3, prompt: "Find every use of TabsHomeView and list the files.",
+                items: [
+                    .tool(id: "s3-r1", name: "Grep", summary: "TabsHomeView", file: nil, edits: nil, result: done, kind: "search", label: "Searched for TabsHomeView"),
+                    .tool(id: "s3-r2", name: "Read", summary: "HomeView.swift", file: "ios/CometApp/Views/Home/HomeView.swift", edits: nil, result: done, kind: "read", label: "Read HomeView.swift"),
+                    .tool(id: "s3-r3", name: "Read", summary: "Scenes.swift", file: "ios/CometApp/Debug/Scenes.swift", edits: nil, result: nil, kind: "read", label: "Read Scenes.swift"),
+                    .text(id: "s3-a1", text: "TabsHomeView is used in **two** places: `HomeView` and the debug scenes.", done: true, at: nil, interrupted: nil),
+                ]
+            ),
+            Subagent(id: "s4", description: "Check the Catalyst build", agent: .claude, state: .failed, startedAt: at - 200_000, endedAt: at - 169_000),
         ]
     }
 
@@ -378,7 +442,7 @@ extension DemoFixture {
             }
         }
         return [
-            AgentInfo(id: .claude, name: "Claude Code", state: "ready", models: claude, features: ["steer", "slash-commands"]),
+            AgentInfo(id: .claude, name: "Claude Code", state: "ready", models: claude, features: ["steer", "slash-commands", "background-wake"]),
             AgentInfo(id: .codex, name: "Codex", state: "ready", models: codex, features: ["steer", "slash-commands"]),
             AgentInfo(id: .antigravity, name: "Antigravity", state: "signed-out", problem: "Sign in to Antigravity in Comet on your Mac to use it here.", models: [], features: []),
         ]

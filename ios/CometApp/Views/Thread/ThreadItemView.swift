@@ -11,6 +11,8 @@ struct ThreadItemView: View {
         switch item {
         case .user(let id, let text, let images, _, let steered, _):
             UserMessage(id: id, text: text, images: images, steered: steered == true) { onOpenImage(images, $0) }
+        case .selfStarted(_, let text, _):
+            SelfStartedLine(text: text)
         case .text(_, let text, _, _, let interrupted):
             AssistantText(text: text, stopped: interrupted == true)
         case .thinking(_, let text, _, let label):
