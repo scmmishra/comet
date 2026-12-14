@@ -65,6 +65,9 @@ struct ThreadView: View {
 
     private var tab: TabInfo? { store.tabs.first { $0.id == tabId } }
     private var session: TabSessionState { store.session(for: tabId) }
+    private var dock: ComposerDock? {
+        tab.map { ComposerDock(store: store, tab: $0, focused: $composerFocused, onOpenModel: { onOpenSheet(.model(tabId: tabId)) }) }
+    }
 
     var body: some View {
         Group {
@@ -85,6 +88,11 @@ struct ThreadView: View {
         .contentShape(Rectangle())
         // Runs beside the thread's own buttons and links, so a tap still reaches them, and the keyboard closes too.
         .simultaneousGesture(TapGesture().onEnded { composerFocused = false }, isEnabled: composerFocused)
+        // Above the dock, inside the thread's frame. Drawn outside the dock's bar, its rows sat over the scroll view's
+        // edge effect, which took their taps. Outside the tap that closes the keyboard, so a pick keeps it open.
+        .overlay(alignment: .bottom) {
+            if let dock, composerFocused { dock.triggers.padding(.horizontal, ComposerDock.inset) }
+        }
         .background(CometTheme.ground.ignoresSafeArea())
         .safeAreaBar(edge: .top, spacing: 0) {
             ThreadHeader(
@@ -105,9 +113,8 @@ struct ThreadView: View {
                 if !covered, let notice = store.notice {
                     NoticeToast(notice: notice, onDismiss: store.dismissNotice)
                 }
-                if let tab {
-                    ComposerDock(store: store, tab: tab, focused: $composerFocused, onOpenModel: { onOpenSheet(.model(tabId: tabId)) })
-                        .background { GroundFade(edge: .bottom) }
+                if let dock {
+                    dock.background { GroundFade(edge: .bottom) }
                 }
             }
         }

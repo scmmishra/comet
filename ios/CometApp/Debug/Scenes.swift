@@ -48,6 +48,7 @@ enum DebugScene: String, CaseIterable {
     case threadMentionEmpty = "thread-mention-empty"
     case threadSkills = "thread-skills"
     case threadSkillPicked = "thread-skill-picked"
+    case threadSkillPick = "thread-skill-pick"
     case threadError = "thread-error"
     case threadFolded = "thread-folded"
     case threadFoldOpen = "thread-fold-open"
@@ -65,6 +66,7 @@ enum DebugScene: String, CaseIterable {
     case modelSheetEfforts = "model-sheet-efforts"
     case newThread = "new-thread"
     case newThreadEmpty = "new-thread-empty"
+    case newThreadSkills = "new-thread-skills"
     case newThreadModel = "new-thread-model"
     case folders
     case foldersError = "folders-error"
@@ -91,7 +93,7 @@ enum DebugScene: String, CaseIterable {
 
     var thread: DemoThread? {
         switch self {
-        case .thread, .threadError, .threadMention, .threadMentionEmpty, .threadSkills, .threadSkillPicked, .modelSheet, .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts,
+        case .thread, .threadError, .threadMention, .threadMentionEmpty, .threadSkills, .threadSkillPicked, .threadSkillPick, .modelSheet, .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts,
              .spaceSheet, .review, .reviewLoading, .reviewEmpty, .reviewError, .threadImages, .composerImages, .imageViewer, .threadScrollEnd, .threadScrollEndNew:
             .conversation
         case .threadRich: .rich
@@ -162,14 +164,14 @@ enum DebugScene: String, CaseIterable {
 
     var composing: Bool {
         switch self {
-        case .newThread, .newThreadEmpty, .newThreadModel, .folders, .foldersError: true
+        case .newThread, .newThreadEmpty, .newThreadSkills, .newThreadModel, .folders, .foldersError: true
         default: false
         }
     }
 
     var focusesComposer: Bool {
         switch self {
-        case .threadMention, .threadMentionEmpty, .threadSkills, .threadSkillPicked, .composerImages: true
+        case .threadMention, .threadMentionEmpty, .threadSkills, .threadSkillPicked, .threadSkillPick, .composerImages: true
         default: false
         }
     }
@@ -188,6 +190,7 @@ enum DebugScene: String, CaseIterable {
 
     @MainActor
     func play(on store: CometStore) async {
+        if self == .threadSkillPick, let tabId { await pickCompact(on: store, tabId: tabId) }
         if self == .threadLarge || self == .threadScrollEndJump, let tabId { await LargeThread.play(on: store, tabId: tabId) }
         if self == .threadPages || self == .threadPagesTop, let tabId { await LargeThread.firstPage(on: store, tabId: tabId) }
         if self == .threadPagesArrive, let tabId {
@@ -279,6 +282,8 @@ enum DebugScene: String, CaseIterable {
             store.drafts[tabId] = ComposerDraft(text: "Then check \(picked) and @zebra", picked: [picked])
         case .threadSkills:
             store.drafts[tabId] = ComposerDraft(text: "/")
+        case .threadSkillPick:
+            store.drafts[tabId] = ComposerDraft(text: "/com")
         case .threadSkillPicked:
             store.drafts[tabId] = ComposerDraft(text: "/code-review ", picked: ["/code-review"])
         case .threadSendSwipe, .threadSendArmed:
@@ -289,6 +294,9 @@ enum DebugScene: String, CaseIterable {
                 "Add image support to the iOS thread",
                 "Add image support to the iOS thread, and make sure the images sent from the desktop show up on the phone too, including pasted screenshots"
             )))
+        case .newThreadSkills:
+            store.startNewThread()
+            store.editNewThread(ComposerDraft(text: "/"))
         case .newThreadEmpty:
             store.recentProjects = []
             store.startNewThread()
@@ -336,6 +344,16 @@ enum DebugScene: String, CaseIterable {
             break
         }
         return store
+    }
+
+    // A tap on the compact row of the list `/com` opens, through the same pick the row runs.
+    @MainActor
+    private func pickCompact(on store: CometStore, tabId: String) async {
+        try? await Task.sleep(for: .seconds(4))
+        guard let tab = store.tabs.first(where: { $0.id == tabId }), let trigger = store.draft(.thread(tabId)).trigger else { return }
+        let sections = store.commandSections(project: tab.project, agent: tab.agent, commands: CometCommand.allCases, trigger: trigger)
+        guard let compact = sections.flatMap(\.commands).first(where: { $0.name == "compact" }) else { return }
+        ComposerDock(store: store, tab: tab, focused: .constant(true), onOpenModel: {}).triggers.pick(compact)
     }
 }
 #endif

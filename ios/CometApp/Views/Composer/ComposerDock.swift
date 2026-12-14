@@ -1,9 +1,10 @@
 import CometKit
 import SwiftUI
 
-// Everything that sits above the thread's bottom edge: a request from the agent, queued messages and the composer, with
-// the list a trigger opens floating over the thread above them.
+// Everything that sits above the thread's bottom edge: a request from the agent, queued messages and the composer. The
+// thread draws the list a trigger opens, `triggers`, over itself just above the dock.
 struct ComposerDock: View {
+    static let inset: CGFloat = 10
     private static let rowIn = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.2)
     private static let rowOut = Animation.easeOut(duration: 0.15)
 
@@ -16,7 +17,7 @@ struct ComposerDock: View {
     private var draft: Binding<ComposerDraft> {
         Binding(get: { store.drafts[tab.id] ?? ComposerDraft() }, set: { store.drafts[tab.id] = $0 })
     }
-    private var triggers: TriggerList {
+    var triggers: TriggerList {
         TriggerList(store: store, project: tab.project, agent: tab.agent, commands: CometCommand.allCases, draft: draft) { command in
             switch command {
             case .model: onOpenModel()
@@ -68,11 +69,9 @@ struct ComposerDock: View {
                     onRemoveImage: { store.removeImage($0, from: .thread(tab.id)) }
                 )
             }
-            // A list belongs to the typing. It closes with the keyboard, and the text stays.
-            .floatingAbove(triggers, shown: focused)
             .animation(Self.rowIn, value: session.queued.map(\.id))
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, Self.inset)
         .padding(.top, 8)
         .padding(.bottom, 4)
         .task(id: draft.wrappedValue.trigger) { triggers.fetch() }

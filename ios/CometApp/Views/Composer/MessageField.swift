@@ -40,11 +40,16 @@ struct MessageField: UIViewRepresentable {
     func updateUIView(_ view: PastingTextView, context: Context) {
         context.coordinator.parent = self
         view.onPasteImages = onPasteImages
-        if view.markedTextRange == nil && (view.text != draft.text || view.selectedRange.location != draft.caret) {
-            view.text = draft.text
-            view.selectedRange = NSRange(location: min(draft.caret, view.text.utf16.count), length: 0)
+        let coordinator = context.coordinator
+        if let change = coordinator.sync.draftChange(draft, field: FieldSync.State(text: view.text, caret: view.selectedRange.location)) {
+            coordinator.applying = true
+            // Ends a word the keyboard still composes, so it neither survives the change nor comes back on the next key.
+            if view.markedTextRange != nil { view.unmarkText() }
+            view.text = change.text
+            view.selectedRange = NSRange(location: min(change.caret, view.text.utf16.count), length: 0)
+            coordinator.applying = false
         }
-        context.coordinator.restyle(view)
+        coordinator.restyle(view)
         if let focused, focused.wrappedValue != view.isFirstResponder {
             // A view takes the keyboard only once it is in a window, which is after this update.
             Task { focused.wrappedValue ? view.becomeFirstResponder() : view.resignFirstResponder() }
@@ -63,6 +68,9 @@ struct MessageField: UIViewRepresentable {
         var parent: MessageField
         let placeholder = UILabel()
         let hint = UILabel()
+        var sync = FieldSync()
+        // Set while the field takes the draft, so the field's callbacks do not copy it back.
+        var applying = false
 
         init(_ parent: MessageField) {
             self.parent = parent
@@ -88,15 +96,21 @@ struct MessageField: UIViewRepresentable {
         }
 
         func textViewDidChange(_ view: UITextView) {
-            guard view.markedTextRange == nil else { return }
-            parent.draft.text = view.text
-            parent.draft.caret = view.selectedRange.location
-            restyle(view)
+            guard !applying else { return }
+            mirror(view)
+            if view.markedTextRange == nil { restyle(view) }
         }
 
         func textViewDidChangeSelection(_ view: UITextView) {
-            guard view.markedTextRange == nil, parent.draft.caret != view.selectedRange.location, parent.draft.text == view.text else { return }
-            parent.draft.caret = view.selectedRange.location
+            guard !applying, parent.draft.caret != view.selectedRange.location, parent.draft.text == view.text else { return }
+            mirror(view)
+        }
+
+        private func mirror(_ view: UITextView) {
+            let state = FieldSync.State(text: view.text, caret: view.selectedRange.location)
+            sync.fieldChanged(to: state)
+            parent.draft.text = state.text
+            parent.draft.caret = state.caret
         }
 
         func restyle(_ view: UITextView) {

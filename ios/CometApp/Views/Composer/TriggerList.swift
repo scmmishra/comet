@@ -23,7 +23,7 @@ struct TriggerList: View {
         case .file:
             FilePicker(projectName: projectName, query: query, results: store.fileResults(project: project, query: query), onPick: pickFile)
         case .command:
-            CommandPicker(sections: sections, query: query, onPick: pickCommand)
+            CommandPicker(sections: sections, query: query, onPick: pick)
         case nil:
             if let pickedSkill {
                 CommandPicker(sections: [CommandSection(title: "", commands: [.skill(pickedSkill)])], query: "")
@@ -53,7 +53,7 @@ struct TriggerList: View {
             pickFile(path)
         case .command:
             guard let command = sections.first?.commands.first else { return false }
-            pickCommand(command)
+            pick(command)
         case nil:
             return false
         }
@@ -64,7 +64,7 @@ struct TriggerList: View {
         draft.complete(with: ComposerDraft.mention(path))
     }
 
-    private func pickCommand(_ command: CommandSuggestion) {
+    func pick(_ command: CommandSuggestion) {
         switch command {
         case .skill(let skill):
             draft.complete(with: "/\(skill.name)")
