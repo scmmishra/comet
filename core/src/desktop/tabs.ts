@@ -1,4 +1,4 @@
-import type { ProjectPart, RunSettings, TabInfo, ThreadItem } from "@comet/protocol"
+import type { ProjectPart, RunSettings, TabInfo, ThreadItem, ThreadRow } from "@comet/protocol"
 import type { Handlers, Send } from "../platform/handlers"
 import { isProjectFolder, notAFolder } from "../engine/project/project-path"
 import { isInside, removeWorktree, requireRemovable, worktreeLosses } from "../engine/git/worktrees"
@@ -12,14 +12,20 @@ const CLOSED_TABS = 10
 const sameTabs = (a: readonly TabInfo[], b: readonly TabInfo[]) => a.length === b.length && a.every((t, i) => JSON.stringify(t) === JSON.stringify(b[i]))
 const sameRunSettings = (a: RunSettings, b: RunSettings) => a.model === b.model && a.effort === b.effort && !!a.fast === !!b.fast && a.permissionMode === b.permissionMode
 
-export interface TabHooks { readonly tabClosed: (tabId: string) => void; readonly projectClosed?: (project: string) => void; readonly worktreeGoing: (root: string) => void; readonly stale?: (project: string, part: ProjectPart) => void }
-interface ClientHydration { readonly hydrated: Set<string>; readonly pending: Set<string>; readonly inFlight: Map<string, Promise<void>> }
+export interface TabHooks {
+  readonly tabClosed: (tabId: string) => void; readonly projectClosed?: (project: string) => void; readonly worktreeGoing: (root: string) => void; readonly stale?: (project: string, part: ProjectPart) => void
+  // Seeds the rows the client's live row patches count from with the whole thread, when the client gets only a page of it.
+  readonly seedRows?: (reply: Send, tabId: string, items: readonly ThreadItem[]) => readonly ThreadRow[] | undefined
+}
+// `pending` holds the tabs a client gets once they come to the front. A client that asks for each history has none.
+interface ClientHydration { readonly hydrated: Set<string>; readonly pending: Set<string>; readonly inFlight: Map<string, Promise<void>>; readonly asks: boolean }
 
 export class Tabs {
   private readonly clients = new Map<Send, ClientHydration>()
-  readonly handlers: Handlers<"tabs.save" | "thread.load" | "tab.reopen" | "widths.save" | "worktree.check" | "worktree.remove"> = {
+  readonly handlers: Handlers<"tabs.save" | "thread.load" | "thread.older" | "tab.reopen" | "widths.save" | "worktree.check" | "worktree.remove"> = {
     "tabs.save": ({ tabs, active }, reply) => this.save(tabs, active, reply),
-    "thread.load": ({ tabId }, reply) => this.load(tabId, reply),
+    "thread.load": ({ tabId, turns }, reply) => this.load(tabId, reply, turns),
+    "thread.older": ({ tabId, before }, reply) => { this.store.tab(tabId); reply(this.transcripts.older(tabId, before)) },
     "tab.reopen": (_, reply) => {
       const found = this.store.saved.closed.findLast(({ tab }) => isProjectFolder(tab.project))
       if (!found) return
@@ -39,15 +45,16 @@ export class Tabs {
     private readonly transcripts: Transcripts, private readonly retainTerminals: (leaving?: string) => void, private readonly hooks: TabHooks,
   ) {}
 
-  async greet(reply: Send) {
-    const { widths, tabs } = this.store.saved, front = this.store.frontTab()
+  async greet(reply: Send, asks = false) {
+    const { widths, tabs } = this.store.saved, front = asks ? undefined : this.store.frontTab()
     reply({ type: "widths", widths }); this.send(reply)
     for (const tab of tabs) {
       for (const fact of this.store.threadFacts(tab.id)) reply(fact)
       // Background tabs load their transcript lazily, so send their live turn state and pending approvals now.
       if (tab.id !== front?.id) this.sessions.catchUp(tab.id, reply, true)
     }
-    const state: ClientHydration = { hydrated: new Set(), pending: new Set((front ? tabs.filter((o) => o.id !== front.id) : tabs).map((t) => t.id)), inFlight: new Map() }
+    const pending = asks ? [] : (front ? tabs.filter((o) => o.id !== front.id) : tabs).map((t) => t.id)
+    const state: ClientHydration = { hydrated: new Set(), pending: new Set(pending), inFlight: new Map(), asks }
     this.clients.set(reply, state)
     if (front) await this.hydrateOne(reply, state, front.id)
   }
@@ -60,18 +67,20 @@ export class Tabs {
     for (const tabId of [...state.pending]) { if (this.clients.get(reply) !== state) return; await this.hydrateOne(reply, state, tabId) }
     await this.whenSettled(reply)
   }
-  private load(tabId: string, reply: Send): Promise<void> | undefined {
+  private load(tabId: string, reply: Send, turns?: number): Promise<void> | undefined {
     this.store.tab(tabId)
     const state = this.clients.get(reply)
-    return state && this.hydrateOne(reply, state, tabId)
+    return state && this.hydrateOne(reply, state, tabId, turns)
   }
-  private hydrateOne(reply: Send, state: ClientHydration, tabId: string): Promise<void> {
+  private hydrateOne(reply: Send, state: ClientHydration, tabId: string, turns?: number): Promise<void> {
     const existing = state.inFlight.get(tabId); if (existing) return existing
     if (!this.store.findTab(tabId) || state.hydrated.has(tabId)) return Promise.resolve()
     state.hydrated.add(tabId); state.pending.delete(tabId)
     // Deltas still in the coalescer would reach this client twice: once in the merged items and again when they flush.
     const merge = (items: readonly ThreadItem[]) => { this.sessions.flush(tabId); return this.sessions.mergeLiveItems(tabId, items) }
-    const shown = this.transcripts.show(tabId, reply, merge, this.sessions.hasLive(tabId))
+    const seed = this.hooks.seedRows
+    const page = turns === undefined ? undefined : { turns, live: () => this.sessions.liveItemIds(tabId), ...(seed ? { rows: (items: readonly ThreadItem[]) => seed(reply, tabId, items) } : {}) }
+    const shown = this.transcripts.show(tabId, reply, merge, this.sessions.hasLive(tabId), page)
       .then(() => { if (this.clients.get(reply) === state && this.store.findTab(tabId)) this.sessions.catchUp(tabId, reply) })
     const running = shown.finally(() => { if (state.inFlight.get(tabId) === running) state.inFlight.delete(tabId) })
     state.inFlight.set(tabId, running); return running
@@ -134,7 +143,7 @@ export class Tabs {
   private mirror(from: Send, opened: readonly TabInfo[]) {
     for (const [other, state] of this.clients) {
       if (other === from) continue
-      for (const tab of opened) if (!state.hydrated.has(tab.id)) state.pending.add(tab.id)
+      for (const tab of opened) if (!state.asks && !state.hydrated.has(tab.id)) state.pending.add(tab.id)
       this.send(other)
       for (const tab of opened) {
         for (const fact of this.store.threadFacts(tab.id)) other(fact)

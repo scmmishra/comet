@@ -97,6 +97,8 @@ export class LiveState {
     return false
   }
 
+  itemIds(): ReadonlySet<string> { return new Set(this.items.map((i) => i.id)) }
+
   mergeItems(persisted: readonly ThreadItem[]): ThreadItem[] {
     if (!this.items.length && !this.removed.size) return [...persisted]
     const merged = persisted.filter((i) => !this.removed.has(i.id))

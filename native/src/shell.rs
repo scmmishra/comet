@@ -587,7 +587,7 @@ impl Comet {
             CoreMessage::McpServers { servers, problem } => self.take_mcp_servers(servers, problem, tx),
             CoreMessage::McpServerSaved { error } => self.mcp_saved(error),
             CoreMessage::DevicesState { state } => self.take_devices_state(state),
-            CoreMessage::Other => changed = false,
+            CoreMessage::SessionOlder { .. } | CoreMessage::Other => changed = false,
         }
         (changed, result)
     }

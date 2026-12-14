@@ -1,4 +1,4 @@
-import { decodePtyFrame, encodePtyOutput, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, TERMINAL_ANSWERS, type AgentId, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
+import { decodePtyFrame, encodePtyOutput, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, HISTORY_ON_REQUEST, TERMINAL_ANSWERS, type AgentId, type ClientMessage, type CoreMessage, type ProjectPart, type ProjectParts } from "@comet/protocol"
 import { join } from "node:path"
 import { version } from "../package.json"
 import { Delegations } from "./delegate/delegations"
@@ -61,7 +61,7 @@ const REMOTE_ALLOW = [
   "agents.get", "usage.get", "agent.update", "agent.install", "agent.cancel", "thread.resume",
   "terminal.open", "terminal.resize", "terminal.clear",
   "commands.save", "commands.remove", "commands.run", "commands.stop",
-  "review.get", "tab.reopen", "tabs.save", "thread.load", "window.focus",
+  "review.get", "tab.reopen", "tabs.save", "thread.load", "thread.older", "window.focus",
   "file.find", "file.read", "asset.get", "fs.list", "file.check", "core.status",
   "session.send", "queue.send", "queue.remove", "queue.resume", "files.search",
   "session.interrupt", "session.forceStop", "branch.restore", "tab.move",
@@ -178,6 +178,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
     threadShown: (tabId, threadKey) => ui?.plugins.threadShown(tabId, threadKey),
     binaryFor: (reply) => binaryReplies.get(reply),
     readsSnapshots: (reply) => snapshotReaders.has(reply),
+    seedRows: (reply, tabId, items) => { const socket = replyToSocket.get(reply); return socket && clients.seedRows(socket, tabId, items) },
     terminalOpened: (reply, id) => {
       const socket = replyToSocket.get(reply)
       if (socket) {
@@ -367,7 +368,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
       if (snapshots && features.includes(snapshots)) snapshotReaders.add(reply)
       reply({ type: "settings", settings })
       plugins.resend(reply)
-      void desktop.tabs.greet(reply)
+      void desktop.tabs.greet(reply, features.includes(HISTORY_ON_REQUEST))
       agents.send(reply)
       publishStatus()
       return

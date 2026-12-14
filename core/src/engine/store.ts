@@ -229,6 +229,14 @@ export class LoopStore implements ThreadMirror {
   hasMessageById = (threadId: string, messageId: string) => !this.closed && this.q("SELECT 1 FROM items WHERE thread_id = ? AND id = ? AND kind = 'user' LIMIT 1").get(threadId, messageId) !== null
   getItemsById = (threadId: string): ThreadItem[] =>
     this.closed ? [] : this.q<{ payload_json: string }>("SELECT payload_json FROM items WHERE thread_id = ? ORDER BY seq ASC").all(threadId).map((r) => this.blobs.hydrateItem(JSON.parse(r.payload_json) as StoredThreadItem))
+  // The items above `beforeId`, newest first, so a reader stops once it has enough. Undefined if the thread has no such item.
+  itemsBefore(threadId: string, beforeId: string): Iterable<ThreadItem> | undefined {
+    const at = this.closed ? null : this.q<{ seq: number }>("SELECT seq FROM items WHERE thread_id = ? AND id = ?").get(threadId, beforeId)
+    if (!at) return undefined
+    const rows = this.q<{ payload_json: string }>("SELECT payload_json FROM items WHERE thread_id = ? AND seq < ? ORDER BY seq DESC").iterate(threadId, at.seq)
+    const blobs = this.blobs
+    return (function* () { for (const r of rows) yield blobs.hydrateItem(JSON.parse(r.payload_json) as StoredThreadItem) })()
+  }
   upsertItemById = (threadId: string, item: ThreadItem, turnId?: string) => { if (!this.closed && !UNSAVED.has(item.type)) this.writeItemTx(threadId, item, turnId) }
 
   removeItemsById(threadId: string, ids: readonly string[]) {

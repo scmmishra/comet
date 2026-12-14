@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MIN_PROTOCOL_VERSION: u32 = 1;
-pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load"];
+pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages"];
 pub const TERMINAL_ANSWERS: &str = "terminal-answers";
 pub const TERMINAL_SNAPSHOT: &str = "terminal-snapshot";
 
@@ -1151,6 +1151,14 @@ pub enum CoreMessage {
         #[serde(default)]
         rows: Option<Vec<ThreadRow>>,
     },
+    // Only a client that asks for a thread in pages gets it. The Mac app never asks.
+    #[allow(dead_code)]
+    #[serde(rename = "session.older")]
+    SessionOlder {
+        #[serde(rename = "tabId")]
+        tab_id: String,
+        items: Vec<ThreadItem>,
+    },
     #[serde(rename = "session.rows")]
     SessionRows {
         #[serde(rename = "tabId")]
@@ -1670,7 +1678,20 @@ pub enum ClientMessage {
     // Only the iOS app sends it. The Mac app loads a thread by bringing its tab to the front.
     #[allow(dead_code)]
     #[serde(rename = "thread.load", rename_all = "camelCase")]
-    ThreadLoad { tab_id: String },
+    ThreadLoad {
+        tab_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        turns: Option<u32>,
+    },
+    // Only the iOS app sends it, after a `thread.load` with `turns`.
+    #[allow(dead_code)]
+    #[serde(rename = "thread.older", rename_all = "camelCase")]
+    ThreadOlder {
+        tab_id: String,
+        before: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        req_id: Option<String>,
+    },
     // Kept for protocol v1 wire compatibility; pane widths now live locally on each device.
     #[allow(dead_code)]
     #[serde(rename = "widths.save")]
@@ -1829,7 +1850,9 @@ mod tests {
             ClientMessage::McpToggle { project: "/Users/me/code/web".into(), agent: "codex".into(), name: "repoTool".into(), enabled: true, fingerprint: Some("abc123".into()) },
             ClientMessage::TabReopen,
             ClientMessage::TabsSave { tabs, active },
-            ClientMessage::ThreadLoad { tab_id: "tab-2".into() },
+            ClientMessage::ThreadLoad { tab_id: "tab-2".into(), turns: None },
+            ClientMessage::ThreadLoad { tab_id: "tab-2".into(), turns: Some(10) },
+            ClientMessage::ThreadOlder { tab_id: "tab-2".into(), before: "u9".into(), req_id: Some("req-9".into()) },
             ClientMessage::WidthsSave { widths: PaneWidths { sidebar: Some(280.5), session: Some(640.5) } },
             ClientMessage::SessionSend { tab_id: "tab-1".into(), text: "Add a test".into(), images: vec![], follow_up: Some("queue".into()), new_worktree: false },
             ClientMessage::SessionSend { tab_id: "tab-1".into(), text: "Hi".into(), images: vec![ImageAttachment { media_type: "image/png".into(), data: "iVBORw==".into() }], follow_up: None, new_worktree: false },

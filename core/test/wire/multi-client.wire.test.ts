@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import type { TabInfo, ThreadItem } from "@comet/protocol"
+import { HISTORY_ON_REQUEST, PROTOCOL_FEATURES, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
 import { startWireWorld, type WireTestWorld } from "./harness"
 
 let world: WireTestWorld | undefined
@@ -90,6 +90,43 @@ describe("wire: several clients on one core", () => {
     expect(phone.activeTabId).toBe("t1")
     expect(phone.errors).toEqual([])
   }, 30_000)
+
+  test("a client that asks for each thread in pages gets the end first, then the older items, and nothing it did not ask for", async () => {
+    world = await startWireWorld()
+    const mac = await world.connect()
+    await mac.waitFor(() => mac.agents.size > 0 && tabsCount(mac) > 0, 8000, "agents and tabs")
+    mac.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir })], active: "t1" })
+    for (let n = 1; n <= 12; n++) {
+      mac.send({ type: "session.send", tabId: "t1", text: `Message ${n}` })
+      await mac.waitFor(() => mac.tab("t1").items.some((i) => i.type === "text" && i.done && i.text.includes(`Reply: Message ${n}`)) && !mac.tab("t1").busy, 8000, `turn ${n}`)
+    }
+
+    const phone = await world.connect({ features: [...PROTOCOL_FEATURES, HISTORY_ON_REQUEST] })
+    await phone.waitFor(() => tabsCount(phone) > 0, 8000, "the phone's tabs")
+    expect(phone.welcome?.features).toContain("thread-pages")
+    phone.send({ type: "agents.get" })
+    await phone.waitFor(() => phone.received.some((m) => m.type === "agents"), 8000, "a reply after the greeting")
+    expect(phone.received.some((m) => m.type === "session.history")).toBe(false)
+
+    phone.send({ type: "thread.load", tabId: "t1", turns: 10 })
+    const first = await phone.waitFor(() => phone.received.find((m): m is Extract<CoreMessage, { type: "session.history" }> => m.type === "session.history"), 8000, "the first page")
+    expect(first.older).toBeDefined()
+    expect(first.items.filter((i) => i.type === "user")).toHaveLength(10)
+    expect(first.rows).toEqual(mac.tab("t1").rows)
+    let older = first.older
+    while (older) {
+      const before = older
+      phone.send({ type: "thread.older", tabId: "t1", before })
+      const page = await phone.waitFor(() => phone.received.find((m): m is Extract<CoreMessage, { type: "session.older" }> => m.type === "session.older" && m.before === before), 8000, "an older page")
+      older = page.older
+    }
+    expect(phone.tab("t1").items).toEqual(mac.tab("t1").items)
+    expect(phone.errors).toEqual([])
+
+    phone.send({ type: "thread.older", tabId: "t1", before: "gone", reqId: "req-gone" })
+    const error = await phone.waitFor(() => phone.received.find((m) => m.type === "error" && m.reqId === "req-gone"), 8000, "the error for a cursor the core cannot find")
+    expect(error).toMatchObject({ type: "error", reqId: "req-gone" })
+  }, 60_000)
 
   test("a thread one client resumes in a new tab reaches the other client's transcript", async () => {
     world = await startWireWorld()

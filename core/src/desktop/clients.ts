@@ -1,4 +1,4 @@
-import type { CoreMessage } from "@comet/protocol"
+import type { CoreMessage, ThreadItem, ThreadRow } from "@comet/protocol"
 import { Clients, wireJson, type Socket } from "../platform/clients"
 import { ThreadRows } from "./thread-rows"
 
@@ -19,5 +19,6 @@ export class DesktopClients {
   sendBinaryTo(targets: Iterable<Socket>, data: Uint8Array) { this.inner.sendBinaryTo(targets, data) }
   replyTo(socket: Socket) { return this.inner.replyTo(socket) }
   replyBinaryTo(socket: Socket) { return this.inner.replyBinaryTo(socket) }
+  seedRows(socket: Socket, tabId: string, items: readonly ThreadItem[]): readonly ThreadRow[] | undefined { return this.rows.get(socket)?.seedRows(tabId, items) }
   forget(tabId: string) { for (const rows of this.rows.values()) rows.forget(tabId) }
 }

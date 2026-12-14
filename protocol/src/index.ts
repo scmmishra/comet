@@ -19,8 +19,11 @@ export const TERMINAL_ANSWERS = "terminal-answers"
 // A client that lists `terminal-snapshot:<format>` reads terminal snapshots of that format, which names the Ghostty
 // commit both sides build from. It is not in PROTOCOL_FEATURES, since only the terminal library knows the format.
 export const TERMINAL_SNAPSHOT = "terminal-snapshot"
-// A core that lists `thread-load` answers `thread.load`.
-export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load"] as const
+// A client that lists this in its hello gets a thread's history only when it asks with `thread.load`, never because a
+// tab came to the front. It is not in PROTOCOL_FEATURES, since the Mac app, which says every feature, reads the front tab.
+export const HISTORY_ON_REQUEST = "history-on-request"
+// A core that lists `thread-load` answers `thread.load`. A core that lists `thread-pages` sends a thread in pages.
+export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load", "thread-pages"] as const
 
 export interface ProtocolRange {
   readonly min: number
@@ -759,7 +762,10 @@ export type ClientMessage =
   | { readonly type: "tab.reopen" }
   | { readonly type: "tabs.save"; readonly tabs: readonly TabInfo[]; readonly active?: string }
   // Sends one tab's history to the asking client alone, once per connection, and leaves the shared active tab as it is.
-  | { readonly type: "thread.load"; readonly tabId: string }
+  // With `turns`, the history holds only the items of the last turns, and every row. Its `older` asks for the rest.
+  | { readonly type: "thread.load"; readonly tabId: string; readonly turns?: number }
+  // Answered with `session.older`, to the asking client alone. `before` is an `older` the core sent.
+  | { readonly type: "thread.older"; readonly tabId: string; readonly before: string; readonly reqId?: string }
   | { readonly type: "widths.save"; readonly widths: PaneWidths }
   | { readonly type: "window.focus"; readonly focused: boolean }
   | { readonly type: "file.open"; readonly project: string; readonly path: string; readonly line?: number }
@@ -985,7 +991,11 @@ export type CoreMessage =
   | { readonly type: "session.event"; readonly tabId: string; readonly event: ThreadEvent }
   | { readonly type: "session.rows"; readonly tabId: string; readonly rows: readonly ThreadRow[] }
   | { readonly type: "session.rows.patch"; readonly tabId: string; readonly from: number; readonly rows: readonly ThreadRow[] }
-  | { readonly type: "session.history"; readonly tabId: string; readonly items: readonly ThreadItem[]; readonly context?: ContextReading; readonly forkedFrom?: string; readonly rows?: readonly ThreadRow[] }
+  // `older` is set when the core holds items above these. A client sends it back in `thread.older`.
+  | { readonly type: "session.history"; readonly tabId: string; readonly items: readonly ThreadItem[]; readonly context?: ContextReading; readonly forkedFrom?: string; readonly rows?: readonly ThreadRow[]; readonly older?: string }
+  // The items just above `before`, oldest first. Every field comes before `items`, so a client that cannot read the
+  // frame still finds them in its head.
+  | { readonly type: "session.older"; readonly tabId: string; readonly before: string; readonly older?: string; readonly items: readonly ThreadItem[] }
   | { readonly type: "plugin.ops"; readonly plugin: string; readonly ops: readonly UiOp[]; readonly reset?: boolean }
   | { readonly type: "layout"; readonly tabId: string; readonly layout: TabLayout }
   | { readonly type: "panel.show"; readonly tabId: string; readonly id: string }

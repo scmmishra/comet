@@ -194,7 +194,9 @@ export function threadRows(items: readonly ThreadItem[], busy: boolean): ThreadR
 export class ThreadRows {
   private readonly threads = new Map<string, TabState>()
   forget(tabId: string) { this.threads.delete(tabId) }
-  prepare(message: CoreMessage): CoreMessage { return message.type === "session.history" ? { ...message, rows: this.seed(message.tabId, message.items).rows } : message }
+  // A first page holds only the newest items, so its rows come seeded from the whole thread.
+  prepare(message: CoreMessage): CoreMessage { return message.type === "session.history" && message.rows === undefined ? { ...message, rows: this.seed(message.tabId, message.items).rows } : message }
+  seedRows(tabId: string, items: readonly ThreadItem[]): ThreadRow[] { return this.seed(tabId, items).rows }
 
   after(message: CoreMessage): CoreMessage | undefined {
     if (message.type === "session.history") return message.rows !== undefined ? undefined : { type: "session.rows", tabId: message.tabId, rows: this.seed(message.tabId, message.items).rows }

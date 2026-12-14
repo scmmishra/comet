@@ -70,6 +70,7 @@ export class Sessions {
 
   flush(tabId: string) { this.coalescer.flush(tabId) }
   hasLive(tabId: string) { return !!this.sessions.get(tabId)?.liveState.active }
+  liveItemIds(tabId: string): ReadonlySet<string> { return this.sessions.get(tabId)?.liveState.itemIds() ?? new Set() }
   mergeLiveItems(tabId: string, persisted: readonly ThreadItem[]): ThreadItem[] { const l = this.sessions.get(tabId); return l ? l.liveState.mergeItems(persisted) : [...persisted] }
   // A client that connects mid-turn gets the turn's state that no item carries.
   catchUp(tabId: string, send: Send, includeRequests = false) {

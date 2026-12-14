@@ -378,6 +378,11 @@ export class ReferenceWireClient {
         view.busy = false
         break
       }
+      case "session.older": {
+        const view = this.tab(message.tabId), held = new Set(view.items.map((i) => i.id))
+        view.items = [...message.items.filter((i) => !held.has(i.id)), ...view.items]
+        break
+      }
       case "session.rows":
         this.tab(message.tabId).rows = [...message.rows]
         break
