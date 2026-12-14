@@ -61,7 +61,7 @@ const REMOTE_ALLOW = [
   "agents.get", "usage.get", "agent.update", "agent.install", "agent.cancel", "thread.resume",
   "terminal.open", "terminal.resize", "terminal.clear",
   "commands.save", "commands.remove", "commands.run", "commands.stop",
-  "review.get", "tab.reopen", "tabs.save", "window.focus",
+  "review.get", "tab.reopen", "tabs.save", "thread.load", "window.focus",
   "file.find", "file.read", "asset.get", "fs.list", "file.check", "core.status",
   "session.send", "queue.send", "queue.remove", "queue.resume", "files.search",
   "session.interrupt", "session.forceStop", "branch.restore", "tab.move",

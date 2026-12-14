@@ -17,8 +17,9 @@ interface ClientHydration { readonly hydrated: Set<string>; readonly pending: Se
 
 export class Tabs {
   private readonly clients = new Map<Send, ClientHydration>()
-  readonly handlers: Handlers<"tabs.save" | "tab.reopen" | "widths.save" | "worktree.check" | "worktree.remove"> = {
+  readonly handlers: Handlers<"tabs.save" | "thread.load" | "tab.reopen" | "widths.save" | "worktree.check" | "worktree.remove"> = {
     "tabs.save": ({ tabs, active }, reply) => this.save(tabs, active, reply),
+    "thread.load": ({ tabId }, reply) => this.load(tabId, reply),
     "tab.reopen": (_, reply) => {
       const found = this.store.saved.closed.findLast(({ tab }) => isProjectFolder(tab.project))
       if (!found) return
@@ -58,6 +59,11 @@ export class Tabs {
     await this.whenSettled(reply)
     for (const tabId of [...state.pending]) { if (this.clients.get(reply) !== state) return; await this.hydrateOne(reply, state, tabId) }
     await this.whenSettled(reply)
+  }
+  private load(tabId: string, reply: Send): Promise<void> | undefined {
+    this.store.tab(tabId)
+    const state = this.clients.get(reply)
+    return state && this.hydrateOne(reply, state, tabId)
   }
   private hydrateOne(reply: Send, state: ClientHydration, tabId: string): Promise<void> {
     const existing = state.inFlight.get(tabId); if (existing) return existing

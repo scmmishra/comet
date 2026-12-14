@@ -187,6 +187,29 @@ test("reads the front tab immediately, hydrates background tabs only when activa
   expect(sent.flatMap((message) => (message.type === "session.history" ? [message.tabId] : []))).toEqual(["b", "c", "a"])
 })
 
+test("loads one thread for the client that asks, once, and leaves the active tab and the other clients alone", async () => {
+  const [one, two] = [tempFolder("one"), tempFolder("two")]
+  const tabs = [tab("a", one), tab("b", two)]
+  const { window } = open({ tabs, active: "a", threads: { a: { sessionId: "s1" }, b: { sessionId: "s2" } }, recent: [] })
+  const [phone, mac]: CoreMessage[][] = [[], []]
+  const toPhone = (message: CoreMessage) => phone.push(message), toMac = (message: CoreMessage) => mac.push(message)
+  await window.tabs.greet(toPhone)
+  await window.tabs.greet(toMac)
+  await Promise.all([window.tabs.whenSettled(toPhone), window.tabs.whenSettled(toMac)])
+  const [phoneBefore, macBefore] = [phone.length, mac.length]
+
+  await dispatch(window.handlers, { type: "thread.load", tabId: "b" }, toPhone)
+  await dispatch(window.handlers, { type: "thread.load", tabId: "b" }, toPhone)
+  await window.tabs.whenSettled(toPhone)
+  expect(phone.slice(phoneBefore).filter((message) => message.type === "session.history").map((message) => message.type === "session.history" && message.tabId)).toEqual(["b"])
+  expect(phone.slice(phoneBefore).some((message) => message.type === "tabs")).toBe(false)
+  expect(mac.slice(macBefore)).toEqual([])
+  expect(window.store.saved.active).toBe("a")
+  expect(saved()).toMatchObject({ active: "a" })
+
+  expect(() => dispatch(window.handlers, { type: "thread.load", tabId: "gone" }, toPhone)).toThrow("Comet could not find the tab.")
+})
+
 test("leaves out a tab that opens a folder that is not there, sends the tabs back, and keeps the rest of the save", async () => {
   const project = tempFolder("kept")
   const { window } = open({ tabs: [tab("a", project)], active: "a", threads: {}, recent: [] })

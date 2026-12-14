@@ -19,7 +19,8 @@ export const TERMINAL_ANSWERS = "terminal-answers"
 // A client that lists `terminal-snapshot:<format>` reads terminal snapshots of that format, which names the Ghostty
 // commit both sides build from. It is not in PROTOCOL_FEATURES, since only the terminal library knows the format.
 export const TERMINAL_SNAPSHOT = "terminal-snapshot"
-export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS] as const
+// A core that lists `thread-load` answers `thread.load`.
+export const PROTOCOL_FEATURES = ["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load"] as const
 
 export interface ProtocolRange {
   readonly min: number
@@ -757,6 +758,8 @@ export type ClientMessage =
   | { readonly type: "review.get"; readonly tabId: string; readonly scope: ReviewScope; readonly rev?: string; readonly reqId?: string }
   | { readonly type: "tab.reopen" }
   | { readonly type: "tabs.save"; readonly tabs: readonly TabInfo[]; readonly active?: string }
+  // Sends one tab's history to the asking client alone, once per connection, and leaves the shared active tab as it is.
+  | { readonly type: "thread.load"; readonly tabId: string }
   | { readonly type: "widths.save"; readonly widths: PaneWidths }
   | { readonly type: "window.focus"; readonly focused: boolean }
   | { readonly type: "file.open"; readonly project: string; readonly path: string; readonly line?: number }

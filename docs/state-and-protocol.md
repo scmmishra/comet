@@ -42,6 +42,7 @@ Each device keeps this state. It never goes through the core.
 - A save that changes nothing sends nothing to the other clients.
 - If the core refuses a tab, it sends `tabs` back to the client that saved, with an error. The other clients hear nothing unless the accepted tabs or the active tab changed.
 - A tab that is new to a client loads its transcript once it becomes the active tab, or when the client asks for every tab.
+- A welcome with the `thread-load` feature accepts `thread.load`. It sends one tab's transcript to the client that asked, once per connection. It changes no tab and sends nothing to the other clients, so a phone can read a thread without moving the Mac's active tab. An unknown tab id is an error.
 - `tab.reopen` answers only the client that asked, with `tab.reopened`. That client then saves its tabs, and the save reaches the others.
 - Every client sees each permission prompt and question. The first answer wins. It settles the request, and every client gets the item with `answered: true`. A later answer for the same request does nothing and returns no error.
 

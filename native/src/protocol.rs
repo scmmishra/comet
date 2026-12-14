@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MIN_PROTOCOL_VERSION: u32 = 1;
-pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS];
+pub const PROTOCOL_FEATURES: &[&str] = &["binary-pty", "remote-assets", "fs-browse", "remote-oauth", "core-control", TERMINAL_ANSWERS, "thread-load"];
 pub const TERMINAL_ANSWERS: &str = "terminal-answers";
 pub const TERMINAL_SNAPSHOT: &str = "terminal-snapshot";
 
@@ -1667,6 +1667,10 @@ pub enum ClientMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         active: Option<String>,
     },
+    // Only the iOS app sends it. The Mac app loads a thread by bringing its tab to the front.
+    #[allow(dead_code)]
+    #[serde(rename = "thread.load", rename_all = "camelCase")]
+    ThreadLoad { tab_id: String },
     // Kept for protocol v1 wire compatibility; pane widths now live locally on each device.
     #[allow(dead_code)]
     #[serde(rename = "widths.save")]
@@ -1825,6 +1829,7 @@ mod tests {
             ClientMessage::McpToggle { project: "/Users/me/code/web".into(), agent: "codex".into(), name: "repoTool".into(), enabled: true, fingerprint: Some("abc123".into()) },
             ClientMessage::TabReopen,
             ClientMessage::TabsSave { tabs, active },
+            ClientMessage::ThreadLoad { tab_id: "tab-2".into() },
             ClientMessage::WidthsSave { widths: PaneWidths { sidebar: Some(280.5), session: Some(640.5) } },
             ClientMessage::SessionSend { tab_id: "tab-1".into(), text: "Add a test".into(), images: vec![], follow_up: Some("queue".into()), new_worktree: false },
             ClientMessage::SessionSend { tab_id: "tab-1".into(), text: "Hi".into(), images: vec![ImageAttachment { media_type: "image/png".into(), data: "iVBORw==".into() }], follow_up: None, new_worktree: false },

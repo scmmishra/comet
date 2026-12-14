@@ -138,6 +138,7 @@ const REQUIRED_CLIENT_TYPES: Record<ClientMessage["type"], true> = {
   "thread.clear": true,
   "thread.delete": true,
   "thread.fork": true,
+  "thread.load": true,
   "thread.rename": true,
   "thread.resume": true,
   "thread.rewind": true,

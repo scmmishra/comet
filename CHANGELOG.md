@@ -18,9 +18,16 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - The iPhone app has a new design. Home lists your threads by project, and each row shows what its thread is doing. A thread folds a finished turn into “Worked for…”, as the Mac app does, shows code and diffs edge to edge, and shows the images in a message.
 - On iPhone, one sheet picks the agent, model, effort and mode. You start a thread by typing first, and can attach photos, mention files with `@` and run skills with `/`.
 - On iPhone, a thread's title opens its project: the changes with a full review, the pull request, the project's scripts to run or stop, and the session's model, mode and context.
+- On iPhone, while the agent works, Send uses your default of Steer or Queue. Hold Send to pick, or swipe up on it to send the other way. A slash command always queues.
+- On iPhone, `/` offers skills anywhere in a message, as on the Mac. The `@` and `/` lists float above the composer, so the thread stays still.
+- On iPhone, a thread scrolled more than two screens up shows a button that goes back to the end. A dot on it says a new message came in.
+- On iPhone, a thread that takes more than 2 seconds to load says it is still loading.
 
 ### Fixed
 
+- On iPhone, a thread shows the messages sent on the Mac while the phone was away. A reconnect reloads the open thread without a loading screen, and a return to the app checks that the connection is still alive.
+- On iPhone, a queued message's ✕ removes it at once, and a reconnect clears queues that the Mac already sent.
+- Opening a thread on iPhone no longer brings its tab to the front on the Mac. The core sends the thread to the phone alone, through `thread.load`.
 - On iPhone, a swipe on a thread closes that thread only, a swipe from the left edge goes back from a thread, and a tap or a scroll closes the keyboard.
 - On iPhone, a thread too large to load says so and no longer makes the app reconnect in a loop.
 - The iPhone app no longer opens a network listener to reach a core on the same Mac. That development mode is removed, and the Mac Catalyst build pairs like a phone.

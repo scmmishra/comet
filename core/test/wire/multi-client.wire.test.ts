@@ -63,6 +63,34 @@ describe("wire: several clients on one core", () => {
     clientB.assertConsistent("t1")
   }, 30_000)
 
+  test("a client loads a background thread for itself without moving the other clients' active tab", async () => {
+    world = await startWireWorld()
+    const mac = await world.connect()
+    await mac.waitFor(() => mac.agents.size > 0 && tabsCount(mac) > 0, 8000, "agents and tabs")
+    const tabs = [tab({ id: "t1", project: world.repoDir }), tab({ id: "t2", project: world.repoDir })]
+    mac.send({ type: "tabs.save", tabs, active: "t2" })
+    mac.send({ type: "session.send", tabId: "t2", text: "Hello there" })
+    await mac.waitFor(() => mac.tab("t2").items.some((i) => i.type === "text" && i.done && i.text.includes("Reply: Hello there")), 8000, "the turn on t2")
+    mac.send({ type: "tabs.save", tabs, active: "t1" })
+
+    const phone = await world.connect()
+    await phone.waitFor(() => phone.activeTabId === "t1", 8000, "the phone sees t1 in front")
+    expect(phone.welcome?.features).toContain("thread-load")
+    const histories = () => phone.received.filter((m) => m.type === "session.history" && m.tabId === "t2").length
+    expect(histories()).toBe(0)
+    const [macTabs, phoneTabs] = [tabsCount(mac), tabsCount(phone)]
+
+    phone.send({ type: "thread.load", tabId: "t2" })
+    await phone.waitFor(() => histories() === 1, 8000, "t2's history on the phone")
+    expect(phone.tab("t2").items.some((i) => i.type === "text" && i.text.includes("Reply: Hello there"))).toBe(true)
+    phone.send({ type: "agents.get" })
+    const agentsSeen = phone.received.filter((m) => m.type === "agents").length
+    await phone.waitFor(() => phone.received.filter((m) => m.type === "agents").length > agentsSeen, 8000, "a reply after the load")
+    expect([tabsCount(mac), tabsCount(phone)]).toEqual([macTabs, phoneTabs])
+    expect(phone.activeTabId).toBe("t1")
+    expect(phone.errors).toEqual([])
+  }, 30_000)
+
   test("a thread one client resumes in a new tab reaches the other client's transcript", async () => {
     world = await startWireWorld()
     const clientA = await world.connect()

@@ -420,6 +420,7 @@ export const CLIENT_MESSAGES = [
   { type: "mcp.toggle", project: "/Users/me/code/web", agent: "codex", name: "repoTool", enabled: true, fingerprint: "abc123" },
   { type: "tab.reopen" },
   { type: "tabs.save", tabs: TABS, active: "tab-2" },
+  { type: "thread.load", tabId: "tab-2" },
   { type: "widths.save", widths: { sidebar: 280.5, session: 640.5 } },
   { type: "session.send", tabId: "tab-1", text: "Add a test", followUp: "queue" },
   { type: "session.send", tabId: "tab-1", text: "Hi", images: [{ mediaType: "image/png", data: "iVBORw==" }] },
