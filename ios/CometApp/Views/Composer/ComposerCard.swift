@@ -31,7 +31,7 @@ struct ComposerCard<Context: View>: View {
             if !draft.images.isEmpty {
                 DraftImages(images: draft.images, onRemove: onRemoveImage)
             }
-            MessageField(draft: $draft, placeholder: placeholder, hint: hint, focused: focused, onReturn: onReturn)
+            MessageField(draft: $draft, placeholder: placeholder, hint: hint, focused: focused, onReturn: onReturn, onPasteImages: onAttach)
                 .padding(.trailing, 6)
             HStack(spacing: 4) {
                 Menu {

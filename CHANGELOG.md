@@ -22,6 +22,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On iPhone, `/` offers skills anywhere in a message, as on the Mac. The `@` and `/` lists float above the composer, so the thread stays still.
 - On iPhone, a thread scrolled more than two screens up shows a button that goes back to the end. A dot on it says a new message came in.
 - On iPhone, a thread that takes more than 2 seconds to load says it is still loading.
+- On iPhone, a long thread opens on its last turns, and the earlier ones load above while you read. The core sends a thread to the phone in pages through `thread-pages`.
 
 ### Fixed
 
@@ -30,6 +31,8 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Opening a thread on iPhone no longer brings its tab to the front on the Mac. The core sends the thread to the phone alone, through `thread.load`.
 - On iPhone, a swipe on a thread closes that thread only, a swipe from the left edge goes back from a thread, and a tap or a scroll closes the keyboard.
 - On iPhone, a thread too large to load says so and no longer makes the app reconnect in a loop.
+- On iPhone, the scroll-to-end button now takes a long thread all the way to its end. Before, a tap often did nothing or stopped short.
+- On iPhone and iPad, you can paste images into the composer. They attach to the message, and pasted text goes in as before.
 - The iPhone app no longer opens a network listener to reach a core on the same Mac. That development mode is removed, and the Mac Catalyst build pairs like a phone.
 - A program in a terminal hears back when it asks where its cursor is, which colours the terminal uses or how big it is, even while no window shows the terminal. Before, a shell prompt that asked with no window open could wait forever.
 - Terminals draw with Ghostty's terminal library, which the core also runs, so programs that use the Kitty keyboard protocol get their keys as they ask.

@@ -14,11 +14,12 @@ struct MessageField: UIViewRepresentable {
     // Set, the field takes and gives up the keyboard as the binding says.
     var focused: Binding<Bool>?
     let onReturn: () -> Bool
+    let onPasteImages: ([Data]) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
+    func makeUIView(context: Context) -> PastingTextView {
+        let view = PastingTextView()
         view.delegate = context.coordinator
         view.backgroundColor = .clear
         view.font = .systemFont(ofSize: Self.fontSize)
@@ -36,8 +37,9 @@ struct MessageField: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: UITextView, context: Context) {
+    func updateUIView(_ view: PastingTextView, context: Context) {
         context.coordinator.parent = self
+        view.onPasteImages = onPasteImages
         if view.markedTextRange == nil && (view.text != draft.text || view.selectedRange.location != draft.caret) {
             view.text = draft.text
             view.selectedRange = NSRange(location: min(draft.caret, view.text.utf16.count), length: 0)
@@ -49,7 +51,7 @@ struct MessageField: UIViewRepresentable {
         }
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView view: UITextView, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView view: PastingTextView, context: Context) -> CGSize? {
         let width = proposal.width ?? 300
         let fitted = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
         let most = (view.font?.lineHeight ?? Self.fontSize) * Self.maxLines
@@ -120,5 +122,27 @@ struct MessageField: UIViewRepresentable {
                 hint.frame.origin = CGPoint(x: end.minX, y: end.minY + (end.height - hint.frame.height) / 2)
             }
         }
+    }
+}
+
+// A text view takes only text from a paste. This one also offers Paste for images and hands them to the draft. It reads
+// the pasteboard only inside the paste, so iOS asks the user for nothing before they paste.
+final class PastingTextView: UITextView {
+    var onPasteImages: ([Data]) -> Void = { _ in }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        (action == #selector(paste(_:)) && UIPasteboard.general.hasImages) || super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        let board = UIPasteboard.general
+        let content = PasteContent(items: board.types(forItemSet: nil) ?? [])
+        if content.action != .images { super.paste(sender) }
+        let images = content.images.compactMap { image in
+            let item = IndexSet(integer: image.item)
+            return board.data(forPasteboardType: image.type, inItemSet: item)?.first
+                ?? (board.values(forPasteboardType: image.type, inItemSet: item)?.first as? UIImage)?.pngData()
+        }
+        if !images.isEmpty { onPasteImages(images) }
     }
 }

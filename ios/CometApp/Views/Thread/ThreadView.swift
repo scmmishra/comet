@@ -6,6 +6,16 @@ struct ThreadView: View {
     private static let pinSlack: CGFloat = 48
     // How many screens above the end the scroll-to-end button shows.
     private static let farScreens: CGFloat = 2
+    private static let lineSpacing: CGFloat = 6
+    // The last view of the thread. The thread scrolls to it by its id, since a lazy stack places it exactly, where a
+    // scroll to the bottom edge goes by the stack's guess of its height and lands short on a long thread.
+    private static let endId = "end"
+    private static let olderId = "older"
+    private static let endButtonSize: CGFloat = 40
+    private static let endButtonIcon: CGFloat = 16
+    // Apple's smallest tappable size.
+    private static let touchTarget: CGFloat = 44
+    private static let unseenDot: CGFloat = 10
     private static let endButtonIn = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.16)
     private static let endButtonOut = Animation.easeOut(duration: 0.12)
 
@@ -13,6 +23,7 @@ struct ThreadView: View {
     let tabId: String
     let covered: Bool
     private let opensAtEnd: Bool
+    private let jumpToEnd: Duration?
     let onBack: () -> Void
     let onOpenSheet: (ActiveSheet) -> Void
     let onReview: (ReviewScope) -> Void
@@ -30,10 +41,11 @@ struct ThreadView: View {
     @State private var measuredFar = false
     @State private var unseen = false
     @State private var lineDiffs = LineDiffs()
+    @State private var keeper = LineKeeper()
 
     init(
-        store: CometStore, tabId: String, covered: Bool, focusComposer: Bool = false, viewing: ImageGallery? = nil, scrolledTo: CGFloat? = nil,
-        onBack: @escaping () -> Void, onOpenSheet: @escaping (ActiveSheet) -> Void, onReview: @escaping (ReviewScope) -> Void
+        store: CometStore, tabId: String, covered: Bool, focusComposer: Bool = false, viewing: ImageGallery? = nil, scrolledTo: ScrollPosition? = nil,
+        jumpToEnd: Duration? = nil, onBack: @escaping () -> Void, onOpenSheet: @escaping (ActiveSheet) -> Void, onReview: @escaping (ReviewScope) -> Void
     ) {
         self.store = store
         self.tabId = tabId
@@ -43,8 +55,9 @@ struct ThreadView: View {
         self.onReview = onReview
         _composerFocused = State(initialValue: focusComposer)
         _gallery = State(initialValue: viewing)
-        _position = State(initialValue: scrolledTo.map { ScrollPosition(y: $0) } ?? ScrollPosition(edge: .bottom))
+        _position = State(initialValue: scrolledTo ?? ScrollPosition(edge: .bottom))
         opensAtEnd = scrolledTo == nil
+        self.jumpToEnd = jumpToEnd
         _pinned = State(initialValue: opensAtEnd)
     }
 
@@ -62,7 +75,7 @@ struct ThreadView: View {
                 }
             } else if session.history == .notLoaded {
                 ThreadLoadingView()
-            } else if session.items.isEmpty, let tab {
+            } else if session.items.isEmpty, session.older == nil, let tab {
                 ThreadEmptyView(agent: tab.agent, projectName: tab.projectName)
             } else {
                 thread
@@ -94,7 +107,6 @@ struct ThreadView: View {
                 if let tab {
                     ComposerDock(store: store, tab: tab, focused: $composerFocused, onOpenModel: { onOpenSheet(.model(tabId: tabId)) })
                         .background { GroundFade(edge: .bottom) }
-                        .overlay(alignment: .top) { endButton }
                 }
             }
         }
@@ -113,7 +125,14 @@ struct ThreadView: View {
     private var thread: some View {
         let latestChanges = session.items.last { if case .changes = $0 { true } else { false } }?.id
         return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 6) {
+            LazyVStack(alignment: .leading, spacing: Self.lineSpacing) {
+                // Older items are still coming from the Mac.
+                if session.older != nil {
+                    Spinner()
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .id(Self.olderId)
+                }
                 ForEach(session.lines) { line in
                     // Only the latest turn's changes can be reviewed: the core keeps the bounds of that turn alone.
                     ThreadLineView(
@@ -124,16 +143,31 @@ struct ThreadView: View {
                     ) { images, start in
                         gallery = ImageGallery(id: line.id, images: images, index: start)
                     }
+                    // Every line spans the scroll view, so a scroll to a line at any anchor leaves x where it is.
+                    // Padded inside a narrower stack, a scroll to it moved the thread sideways by the inset.
+                    .padding(.horizontal, ThreadMetrics.inset)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { frame in
+                        lineMoved(line.id, to: frame)
+                    }
                 }
+                // Clears the fade above the dock, so the last row at the end reads in full.
+                Color.clear
+                    .frame(height: GroundFade.rise - Self.lineSpacing)
+                    .id(Self.endId)
             }
-            .padding(.horizontal, ThreadMetrics.inset)
+            .scrollTargetLayout()
             .padding(.top, 12)
-            // Clears the fade above the dock, so the last row at the end reads in full.
-            .padding(.bottom, GroundFade.rise)
         }
         .environment(\.lineDiffs, lineDiffs)
         .environment(\.skillNames, Set(tab.map { store.skills(project: $0.project, agent: $0.agent).map(\.name) } ?? []))
         .scrollPosition($position)
+        // A debug scene's stand-in for a tap on the scroll-to-end button.
+        .task {
+            guard let jumpToEnd else { return }
+            try? await Task.sleep(for: jumpToEnd)
+            scrollToEnd()
+        }
         .defaultScrollAnchor(.top, for: .alignment)
         // A scene that opens the thread away from the end needs the top anchor, or the scroll view moves it to the end.
         .defaultScrollAnchor(opensAtEnd ? .bottom : .top, for: .initialOffset)
@@ -158,11 +192,25 @@ struct ThreadView: View {
             return geometry.contentSize.height - shownEnd > visible * Self.farScreens
         } action: { _, isFar in
             far = isFar
-            if scrolling || !measuredFar { farFromEnd = isFar }
+            // The button goes once the thread reaches its end, which a tap on it does without a scroll by the user.
+            if scrolling || !measuredFar || (pinned && !isFar) { farFromEnd = isFar }
             measuredFar = true
         }
         .onChange(of: session.items.last?.id) {
             if farFromEnd { unseen = true }
+        }
+        #if DEBUG
+        // A vertical thread never scrolls sideways. A scroll to a view narrower than the scroll view once did, by the
+        // side inset, so a debug build and its scenes stop on it.
+        .onScrollGeometryChange(for: Bool.self) { abs($0.contentOffset.x + $0.contentInsets.leading) > 0.5 } action: { _, sideways in
+            assert(!sideways, "The thread scrolled sideways.")
+        }
+        #endif
+        .onScrollTargetVisibilityChange(idType: String.self) { ids in
+            keeper.lines = keeper.lines.filter { ids.contains($0.key) }
+        }
+        .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, height in
+            keeper.height = height
         }
         // Keeps the end in view while the thread grows, the lazy stack measures its rows, or the composer and its cards
         // grow over it. The lazy stack first guesses a taller thread, so the opening scroll to the end can leave a short
@@ -173,26 +221,32 @@ struct ThreadView: View {
             if new.content <= new.visible {
                 if pinned && old.content > old.visible { position.scrollTo(edge: .top) }
             } else if pinned && new != old {
-                position.scrollTo(edge: .bottom)
+                position.scrollTo(id: Self.endId, anchor: .bottom)
             }
         }
+        // Inside the thread's frame, above the dock. Drawn outside the dock's bar, it sat over the scroll view's edge
+        // effect, which took its taps.
+        .overlay(alignment: .bottom) { endButton.padding(.bottom, 12) }
     }
 
-    // Floats above the dock, so it never moves the thread, and gives way to the list a trigger opens.
+    // Floats over the thread, so it never moves it, and gives way to the list a trigger opens.
     @ViewBuilder
     private var endButton: some View {
         let listOpen = composerFocused && store.draft(.thread(tabId)).trigger != nil
         ZStack {
             if farFromEnd && !listOpen {
-                GlassCircleButton(systemImage: "chevron.down", label: "Scroll to end", iconSize: 17, action: scrollToEnd)
+                GlassCircleButton(
+                    systemImage: "chevron.down", label: "Scroll to end", size: Self.endButtonSize, iconSize: Self.endButtonIcon,
+                    touchTarget: Self.touchTarget, action: scrollToEnd
+                )
                     .overlay(alignment: .topTrailing) {
                         if unseen {
                             Circle()
                                 .fill(CometTheme.accent)
-                                .frame(width: 11, height: 11)
+                                .frame(width: Self.unseenDot, height: Self.unseenDot)
                                 .padding(2)
                                 .background(CometTheme.ground, in: Circle())
-                                .offset(x: 2, y: -2)
+                                .offset(x: 2 - (Self.touchTarget - Self.endButtonSize) / 2, y: -2 + (Self.touchTarget - Self.endButtonSize) / 2)
                                 .allowsHitTesting(false)
                         }
                     }
@@ -204,18 +258,32 @@ struct ThreadView: View {
             }
         }
         .animation(Self.endButtonIn, value: farFromEnd && !listOpen)
-        .alignmentGuide(.top) { $0[.bottom] + 12 }
     }
 
     private var endButtonTransition: AnyTransition {
         reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.95))
     }
 
+    // A jump from far up is not animated: an animated scroll through rows the lazy stack has not measured stops short.
+    // Once pinned, the thread follows the end as the rows near it are measured.
     private func scrollToEnd() {
         pinned = true
-        farFromEnd = false
         unseen = false
-        withAnimation(.snappy(duration: 0.35)) { position.scrollTo(edge: .bottom) }
+        position.scrollTo(id: Self.endId, anchor: .bottom)
+    }
+
+    // The first line to move after older items came in finds the lines where they were before. It holds the top one
+    // there, with a scroll to it that goes by the new layout.
+    private func lineMoved(_ id: String, to frame: CGRect) {
+        let first = session.items.first?.id
+        if first != keeper.first {
+            keeper.first = first
+            if let (held, line) = ScrollKeep.anchor(keeper.lines, pinned: pinned, scrolling: scrolling) {
+                position.scrollTo(id: held, anchor: UnitPoint(x: 0.5, y: ScrollKeep.unitY(for: line, in: keeper.height)))
+            }
+            keeper.lines = [:]
+        }
+        keeper.lines[id] = ScrollKeep.Line(top: frame.minY, height: frame.height)
     }
 
     // Kept in the store, not in the line, so a line that the lazy stack drops off screen comes back as it was left.
@@ -232,6 +300,13 @@ struct ThreadView: View {
     private func toggle(_ id: String) {
         pinned = false
         withAnimation(.snappy(duration: 0.2)) { store.setOpen(!session.open.contains(id), id: id, tabId: tabId) }
+    }
+
+    // Where the lines on screen sit, read on every scroll. It is not observed, so writing it draws nothing.
+    private final class LineKeeper {
+        var lines: [String: ScrollKeep.Line] = [:]
+        var height: CGFloat = 0
+        var first: String?
     }
 
     private struct Fit: Equatable {

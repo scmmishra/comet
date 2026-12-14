@@ -57,6 +57,7 @@ struct RootView: View {
                         focusComposer: sceneFocusesComposer,
                         viewing: sceneGallery,
                         scrolledTo: sceneScrolledTo,
+                        jumpToEnd: sceneJumpToEnd,
                         onBack: back,
                         onOpenSheet: { activeSheet = $0 },
                         onReview: { path.append(.review(tabId: tabId, scope: $0)) }
@@ -168,9 +169,17 @@ struct RootView: View {
         #endif
     }
 
-    private var sceneScrolledTo: CGFloat? {
+    private var sceneScrolledTo: ScrollPosition? {
         #if DEBUG
         DebugScene.current?.scrolledTo
+        #else
+        nil
+        #endif
+    }
+
+    private var sceneJumpToEnd: Duration? {
+        #if DEBUG
+        DebugScene.current?.jumpToEnd
         #else
         nil
         #endif

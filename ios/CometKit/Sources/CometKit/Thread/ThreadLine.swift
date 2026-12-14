@@ -58,20 +58,20 @@ extension TabSessionState {
             }
             return out
         }
-        func positions(_ row: ThreadRow) -> [Int] {
+        // A thread that comes in pages has every row before the older items arrive. A row draws once an item it
+        // holds has arrived, and rows above the newest finished compaction dim by their place.
+        let dimmedRows = summarizedBefore.flatMap { compaction in rows.firstIndex { $0.id == items[compaction].id } } ?? 0
+        func arrived(_ row: ThreadRow) -> Bool {
             switch row {
-            case .item(let id): index[id].map { [$0] } ?? []
-            case .group(_, let steps, _, _): steps.compactMap { index[$0] }
-            case .fold(_, let inner, _, _): inner.flatMap(positions)
-            case .working, .unknown: []
+            case .item(let id): index[id] != nil
+            case .group(_, let steps, _, _): steps.contains { index[$0] != nil }
+            case .fold(_, let inner, _, _): inner.contains(where: arrived)
+            case .working, .unknown: false
             }
         }
-        // Only a thread with a finished compaction looks inside a closed fold.
-        func summarized(_ row: ThreadRow) -> Bool {
-            dimmedBefore > 0 && (positions(row).max().map { $0 < dimmedBefore } ?? false)
-        }
         var out: [ThreadLine] = []
-        func add(_ row: ThreadRow) {
+        func add(_ row: ThreadRow, at top: Int) {
+            let summarized = top < dimmedRows
             switch row {
             case .item(let id):
                 if let i = index[id] { out.append(itemLine(i)) }
@@ -88,19 +88,20 @@ extension TabSessionState {
                 } else {
                     .group(label: summary, kind: Self.kind(of: steps.map { items[$0] }), running: false, thought: nil, open: isOpen)
                 }
-                out.append(ThreadLine(id: id, content: content, inGroup: false, summarized: summarized(row)))
+                out.append(ThreadLine(id: id, content: content, inGroup: false, summarized: summarized))
                 if isOpen { out += steps.map { itemLine($0, inGroup: true) } }
             case .fold(let id, let inner, let durationMs, let stopped):
+                guard arrived(row) else { return }
                 let isOpen = open.contains(id)
-                out.append(ThreadLine(id: id, content: .fold(label: ThreadLine.foldLabel(durationMs: durationMs, stopped: stopped), open: isOpen), inGroup: false, summarized: summarized(row)))
-                if isOpen { inner.forEach(add) }
+                out.append(ThreadLine(id: id, content: .fold(label: ThreadLine.foldLabel(durationMs: durationMs, stopped: stopped), open: isOpen), inGroup: false, summarized: summarized))
+                if isOpen { inner.forEach { add($0, at: top) } }
             case .working(let id, let since):
                 out.append(ThreadLine(id: id, content: .working(since: since, stopping: stopping), inGroup: false, summarized: false))
             case .unknown:
                 break
             }
         }
-        rows.forEach(add)
+        for (top, row) in rows.enumerated() { add(row, at: top) }
         return out
     }
 

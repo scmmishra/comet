@@ -22,7 +22,7 @@ struct ThreadRowsTests {
     }
 
     @Test func `the three ways rows arrive decode`() throws {
-        guard case .sessionHistory(_, _, _, let rows?) = try decode("""
+        guard case .sessionHistory(_, _, _, let rows?, _) = try decode("""
         {"type": "session.history", "tabId": "t", "items": [], "rows": [
           {"type": "item", "id": "u1"},
           {"type": "fold", "id": "fold:u1", "durationMs": 72000, "stopped": false, "rows": [
@@ -42,7 +42,7 @@ struct ThreadRowsTests {
             .unknown(id: "x"),
         ])
 
-        guard case .sessionHistory(_, _, _, nil) = try decode(#"{"type": "session.history", "tabId": "t", "items": []}"#) else {
+        guard case .sessionHistory(_, _, _, nil, _) = try decode(#"{"type": "session.history", "tabId": "t", "items": []}"#) else {
             Issue.record("Expected history without rows"); return
         }
         guard case .sessionRows("t", [.item(id: "a")]) = try decode(#"{"type": "session.rows", "tabId": "t", "rows": [{"type": "item", "id": "a"}]}"#) else {

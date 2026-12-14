@@ -1,6 +1,6 @@
 #if DEBUG
 import CometKit
-import Foundation
+import SwiftUI
 
 // Launch with COMET_SCENE=<name> to open the app in a fixed state with demo data, without a Mac. COMET_SCENE_WORST=1 swaps in long strings.
 enum DebugScene: String, CaseIterable {
@@ -39,6 +39,10 @@ enum DebugScene: String, CaseIterable {
     case threadLoading = "thread-loading"
     case threadLoadingSlow = "thread-loading-slow"
     case threadLarge = "thread-large"
+    case threadPages = "thread-pages"
+    case threadPagesTop = "thread-pages-top"
+    case threadPagesArrive = "thread-pages-arrive"
+    case threadScrollEndJump = "thread-scroll-end-jump"
     case threadEmpty = "thread-empty"
     case threadMention = "thread-mention"
     case threadMentionEmpty = "thread-mention-empty"
@@ -94,7 +98,7 @@ enum DebugScene: String, CaseIterable {
         case .threadChangesLong, .threadScrolled: .changesLong
         case .threadCompacting: .compacting
         case .threadCompacted: .compacted
-        case .threadLoading, .threadLoadingSlow, .threadLarge, .threadHistoryError: .loading
+        case .threadLoading, .threadLoadingSlow, .threadLarge, .threadHistoryError, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump: .loading
         case .threadEmpty: .empty
         case .threadFolded: .folded
         case .threadFoldOpen: .foldOpen
@@ -169,21 +173,34 @@ enum DebugScene: String, CaseIterable {
 
     @MainActor
     func play(on store: CometStore) async {
-        if self == .threadLarge, let tabId { await LargeThread.play(on: store, tabId: tabId) }
+        if self == .threadLarge || self == .threadScrollEndJump, let tabId { await LargeThread.play(on: store, tabId: tabId) }
+        if self == .threadPages || self == .threadPagesTop, let tabId { await LargeThread.firstPage(on: store, tabId: tabId) }
+        if self == .threadPagesArrive, let tabId {
+            await LargeThread.firstPage(on: store, tabId: tabId)
+            try? await Task.sleep(for: .seconds(3))
+            await LargeThread.olderPages(on: store, tabId: tabId, every: .seconds(2))
+        }
         if self == .threadScrollEndNew, let tabId {
             try? await Task.sleep(for: .seconds(1))
             store.handleIncoming(.sessionEvent(tabId: tabId, event: .item(.text(id: "new", text: "The tests pass now.", done: true, at: nil, interrupted: nil))))
         }
     }
 
-    // Opens the thread this far down, so it runs under the header and under the composer.
-    var scrolledTo: CGFloat? {
+    // Opens the thread away from its end, so it runs under the header and under the composer.
+    var scrolledTo: ScrollPosition? {
         switch self {
-        case .threadScrolled: 420
-        case .threadScrollEnd, .threadScrollEndNew: 0
+        case .threadScrolled: ScrollPosition(y: 420)
+        case .threadScrollEnd, .threadScrollEndNew, .threadScrollEndJump: ScrollPosition(y: 0)
+        // The top of the first page, where the older pages are still coming.
+        case .threadPagesTop: ScrollPosition(edge: .top)
+        // The older pages come while the user reads a line of the first page, so they land above it.
+        case .threadPagesArrive: ScrollPosition(id: "u-210", anchor: .top)
         default: nil
         }
     }
+
+    // When the jump runs the scroll-to-end button's action.
+    var jumpToEnd: Duration? { self == .threadScrollEndJump ? .seconds(4) : nil }
 
     var swipedThreadId: String? { self == .homeSwiped ? "plan" : nil }
 
@@ -298,7 +315,7 @@ enum DebugScene: String, CaseIterable {
         case .threadHistoryError:
             store.sessions[tabId]?.historyError = "This thread is too large to load on iPhone."
         case .home, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .thread, .threadRich, .threadWorking, .threadPermission, .threadQuestion,
-             .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadEmpty, .modelSheet,
+             .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump, .threadEmpty, .modelSheet,
              .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts, .spaceSheet, .spaceSheetEmpty,
              .review, .reviewLoading, .reviewEmpty, .reviewError:
             break

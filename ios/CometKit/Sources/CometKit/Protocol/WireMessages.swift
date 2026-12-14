@@ -13,6 +13,10 @@ public enum CometProtocol {
 
     // A core whose welcome lists this answers `thread.load`.
     public static let threadLoad = "thread-load"
+    // A core whose welcome lists this sends a thread in pages: its end first, then `session.older` on request.
+    public static let threadPages = "thread-pages"
+    // Said in the hello, so the core sends a thread's history only when the phone asks for it.
+    public static let historyOnRequest = "history-on-request"
 }
 
 // MARK: - Lossless JSONValue (preserves desktop-only TabInfo fields)
@@ -757,7 +761,9 @@ public enum IncomingMessage: Sendable, Decodable {
     case projectCommands(project: String, commands: [CommandInfo])
     case review(tabId: String, scope: String, files: [ReviewFile], rev: String?, unchanged: Bool, reqId: String?)
     case filesFound(project: String, query: String, paths: [String], reqId: String?)
-    case sessionHistory(tabId: String, items: [ThreadItem], context: ContextReading?, rows: [ThreadRow]?)
+    // `older` is set when the core holds items above these, and is what the phone sends back for them.
+    case sessionHistory(tabId: String, items: [ThreadItem], context: ContextReading?, rows: [ThreadRow]?, older: String? = nil)
+    case sessionOlder(tabId: String, before: String, older: String?, items: [ThreadItem])
     case sessionRows(tabId: String, rows: [ThreadRow])
     case sessionRowsPatch(tabId: String, from: Int, rows: [ThreadRow])
     case sessionEvent(tabId: String, event: ThreadEvent)
@@ -778,7 +784,7 @@ public enum IncomingMessage: Sendable, Decodable {
         case project, part, value
         case tabId, items, context, event, messages, held, title, permissionMode, branch
         case path, parent, entries, error, reqId, message, detail, query, paths
-        case scope, files, rev, unchanged, rows, from
+        case scope, files, rev, unchanged, rows, from, older, before
     }
 
     public init(from decoder: Decoder) throws {
@@ -864,7 +870,15 @@ public enum IncomingMessage: Sendable, Decodable {
                 tabId: try c.decode(String.self, forKey: .tabId),
                 items: try c.decode([ThreadItem].self, forKey: .items),
                 context: try c.decodeIfPresent(ContextReading.self, forKey: .context),
-                rows: try c.decodeIfPresent([ThreadRow].self, forKey: .rows)
+                rows: try c.decodeIfPresent([ThreadRow].self, forKey: .rows),
+                older: try c.decodeIfPresent(String.self, forKey: .older)
+            )
+        case "session.older":
+            self = .sessionOlder(
+                tabId: try c.decode(String.self, forKey: .tabId),
+                before: try c.decode(String.self, forKey: .before),
+                older: try c.decodeIfPresent(String.self, forKey: .older),
+                items: try c.decode([ThreadItem].self, forKey: .items)
             )
         case "session.rows":
             self = .sessionRows(tabId: try c.decode(String.self, forKey: .tabId), rows: try c.decode([ThreadRow].self, forKey: .rows))
@@ -958,7 +972,7 @@ public enum OutboundMessage {
             let `protocol` = CometProtocol.version
             let minProtocol = CometProtocol.minVersion
             let appVersion: String
-            let features: [String] = []
+            let features = [CometProtocol.historyOnRequest]
         }
         return try encodeEncodable(Payload(appVersion: appVersion))
     }
@@ -1065,6 +1079,20 @@ public enum OutboundMessage {
 
     public static func threadLoad(tabId: String) throws -> String {
         try encodeJSON(["type": "thread.load", "tabId": tabId])
+    }
+
+    // The core answers with the items of the last `turns` turns and every row.
+    public static func threadLoad(tabId: String, turns: Int) throws -> String {
+        struct Payload: Encodable {
+            let type = "thread.load"
+            let tabId: String
+            let turns: Int
+        }
+        return try encodeEncodable(Payload(tabId: tabId, turns: turns))
+    }
+
+    public static func threadOlder(tabId: String, before: String, reqId: String) throws -> String {
+        try encodeJSON(["type": "thread.older", "tabId": tabId, "before": before, "reqId": reqId])
     }
 
     public static func queueSend(tabId: String, id: String) throws -> String {

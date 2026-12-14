@@ -81,12 +81,52 @@ enum LargeThread {
 
     @concurrent
     private static func frame(tabId: String) async -> Data {
-        var items: [[String: Any]] = []
+        let (items, rows) = thread()
+        return json(["type": "session.history", "tabId": tabId, "items": items.flatMap(\.self), "rows": rows])
+    }
+
+    // What a core with pages sends first: the last turns and every row.
+    static func firstPage(on store: CometStore, tabId: String) async {
+        let (items, rows) = thread()
+        let from = turns - pageTurns
+        await take(json(["type": "session.history", "tabId": tabId, "items": items[from...].flatMap(\.self), "rows": rows, "older": "u-\(from)"]), on: store)
+    }
+
+    // The older pages arrive one by one, newest first, each as the history the store would hold after it.
+    @MainActor
+    static func olderPages(on store: CometStore, tabId: String, every interval: Duration) async {
+        let (items, rows) = thread()
+        var from = turns - pageTurns
+        while from > 0 {
+            from = max(0, from - turnsPerPage)
+            try? await Task.sleep(for: interval)
+            var frame: [String: Any] = ["type": "session.history", "tabId": tabId, "items": items[from...].flatMap(\.self), "rows": rows]
+            if from > 0 { frame["older"] = "u-\(from)" }
+            await take(json(frame), on: store)
+            log.notice("page: \(store.session(for: tabId).items.count, privacy: .public) items, older \(store.session(for: tabId).older ?? "none", privacy: .public)")
+        }
+    }
+
+    // About as many turns as fit in the core's 4 MB page.
+    private static let pageTurns = 10
+    private static let turnsPerPage = 40
+
+    @MainActor
+    private static func take(_ data: Data, on store: CometStore) async {
+        if let message = await decode(data) { store.handleIncoming(message) } else { log.error("page did not decode") }
+    }
+
+    private static func json(_ frame: [String: Any]) -> Data {
+        (try? JSONSerialization.data(withJSONObject: frame)) ?? Data()
+    }
+
+    private static func thread() -> (items: [[[String: Any]]], rows: [[String: Any]]) {
+        var items: [[[String: Any]]] = []
         var rows: [[String: Any]] = []
         for turn in 0..<turns {
             let id = { (name: String) in "\(name)-\(turn)" }
             let big = turn % bigEditEvery == bigEditEvery - 1
-            items += [
+            items.append([
                 ["type": "user", "id": id("u"), "text": "Turn \(turn): make the swipe close one tab and keep the rest of home as it is."],
                 ["type": "thinking", "id": id("th"), "text": String(repeating: "Check where the swipe lives first. ", count: 12), "kind": "thought", "label": "Thought for 3s"],
                 tool(id("r"), kind: "read", label: "Read tabs.rs", output: String(repeating: "fn close_tab(&mut self, id: &str) {}\n", count: 30)),
@@ -96,7 +136,7 @@ enum LargeThread {
                 edit(id("e2"), lines: big ? bigEditLines : smallEditLines, seed: turn + 1),
                 tool(id("c2"), kind: "command", label: "Ran git diff --stat", output: String(repeating: " native/src/tabs.rs | 12 ++++++------\n", count: 20)),
                 ["type": "text", "id": id("a"), "text": String(repeating: "The swipe is on the row now, and the tests pass. ", count: 8), "done": true],
-            ]
+            ])
             if turn < turns - 1 {
                 rows += [
                     ["type": "item", "id": id("u")],
@@ -119,8 +159,7 @@ enum LargeThread {
                 ]
             }
         }
-        let frame: [String: Any] = ["type": "session.history", "tabId": tabId, "items": items, "rows": rows]
-        return (try? JSONSerialization.data(withJSONObject: frame)) ?? Data()
+        return (items, rows)
     }
 
     private static func tool(_ id: String, kind: String, label: String, output: String) -> [String: Any] {

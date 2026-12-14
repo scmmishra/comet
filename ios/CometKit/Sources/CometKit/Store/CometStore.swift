@@ -89,8 +89,25 @@ public struct TabSessionState: Sendable, Equatable {
     public var unread: Bool = false
     public var history: History = .notLoaded
     public var historyError: String?
+    // What the phone sends back for the items the Mac holds above these. Nil once the thread is whole.
+    public var older: String?
+    // The page asked for and not yet answered. A page that answers anything else is stale.
+    var olderRequest: OlderRequest?
 
     public init() {}
+
+    struct OlderRequest: Sendable, Equatable {
+        let before: String
+        let reqId: String
+    }
+
+    // A page holds older items. An item the phone already holds keeps its own copy, since a live event that reached
+    // the phone first is newer, and takes the page's place, since an event for an item the phone lacked appended it.
+    mutating func prepend(_ page: [ThreadItem]) {
+        let pageIds = Set(page.map(\.id))
+        let held = Dictionary(items.lazy.filter { pageIds.contains($0.id) }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        items = page.map { held[$0.id] ?? $0 } + items.filter { !pageIds.contains($0.id) }
+    }
 
     public var pendingPermission: (id: String, requestId: String, tool: String, kind: String, detail: String, reason: String?, allowSession: Bool)? {
         for item in items.reversed() {
@@ -126,6 +143,7 @@ public struct TabSessionState: Sendable, Equatable {
         queued = []
         queueHeld = false
         historyError = nil
+        olderRequest = nil
     }
 
     public var needsAttention: Bool {
@@ -190,6 +208,8 @@ public final class CometStore {
     // The thread on the phone's screen.
     private var viewedTabId: String?
     private var coreFeatures: Set<String> = []
+    // The turns at the end of a thread that come first. The rest follow in pages.
+    static let firstPageTurns = 10
     // The viewed thread asks for its history again once the new connection's tabs say it is still open.
     private var reloadViewedOnTabs = false
     private var fetchedSpaces = Set<String>()
@@ -408,6 +428,8 @@ public final class CometStore {
         sessions[tabId, default: TabSessionState()].unread = false
         if !demoMode && session(for: tabId).history != .loaded {
             requestHistory(tabId)
+        } else {
+            requestOlder(tabId)
         }
         if let tab = tabs.first(where: { $0.id == tabId }), !demoMode {
             requestSpaceIfNeeded(tab.project)
@@ -968,14 +990,25 @@ public final class CometStore {
         case .filesFound(let project, let query, let paths, let reqId):
             fileSearch.take(project: project, query: query, paths: paths, reqId: reqId)
 
-        case .sessionHistory(let tabId, let items, let context, let rows):
+        case .sessionHistory(let tabId, let items, let context, let rows, let older):
             var s = sessions[tabId] ?? TabSessionState()
             s.items = items
             s.rows = rows
             s.context = context
             s.history = .loaded
             s.historyError = nil
+            s.older = older
+            s.olderRequest = nil
             sessions[tabId] = s
+            requestOlder(tabId)
+
+        case .sessionOlder(let tabId, let before, let older, let items):
+            guard var s = sessions[tabId], s.olderRequest?.before == before else { break }
+            s.prepend(items)
+            s.older = older
+            s.olderRequest = nil
+            sessions[tabId] = s
+            requestOlder(tabId)
 
         case .sessionRows(let tabId, let rows):
             sessions[tabId, default: TabSessionState()].rows = rows
@@ -1018,6 +1051,11 @@ public final class CometStore {
 
         case .error(let message, _, let reqId):
             if let reqId, fileSearch.fail(reqId: reqId) { break }
+            // The core holds no such part of the thread any more, so the phone stops asking and keeps what it has.
+            if let reqId, let tabId = sessions.first(where: { $0.value.olderRequest?.reqId == reqId })?.key {
+                sessions[tabId]?.olderRequest = nil
+                sessions[tabId]?.older = nil
+            }
             if let reqId, reqId == folderRequest?.reqId {
                 fsLoading = false
                 fsError = message
@@ -1139,6 +1177,10 @@ public final class CometStore {
 
         case .unreadable(let frame):
             if case .tooLarge = frame.reason { report("A message from the Mac was too large to load.") }
+            // Only an item larger than a page makes one too large, so the thread goes on without that item.
+            if frame.type == "session.older", let tabId = frame.tabId, let before = frame.before {
+                handleIncoming(.sessionOlder(tabId: tabId, before: before, older: frame.older, items: []))
+            }
             if frame.isHistory, let tabId = frame.tabId {
                 var s = sessions[tabId] ?? TabSessionState()
                 s.historyError = if case .tooLarge = frame.reason {
@@ -1187,12 +1229,23 @@ public final class CometStore {
 
     // A core without `thread.load` sends a thread's history only when its tab comes to the front, on every client.
     private func requestHistory(_ tabId: String) {
-        if coreFeatures.contains(CometProtocol.threadLoad) {
+        if coreFeatures.contains(CometProtocol.threadPages) {
+            sendOutbound { try OutboundMessage.threadLoad(tabId: tabId, turns: Self.firstPageTurns) }
+        } else if coreFeatures.contains(CometProtocol.threadLoad) {
             sendOutbound { try OutboundMessage.threadLoad(tabId: tabId) }
         } else if coreActiveTabId != tabId {
             coreActiveTabId = tabId
             saveTabs()
         }
+    }
+
+    // Only the thread on screen asks for its older items, one page at a time, until it is whole.
+    private func requestOlder(_ tabId: String) {
+        guard !demoMode, viewedTabId == tabId, var s = sessions[tabId], s.history == .loaded, s.olderRequest == nil, let before = s.older else { return }
+        let request = TabSessionState.OlderRequest(before: before, reqId: UUID().uuidString)
+        s.olderRequest = request
+        sessions[tabId] = s
+        sendOutbound { try OutboundMessage.threadOlder(tabId: tabId, before: request.before, reqId: request.reqId) }
     }
 
     private func requestSpaceIfNeeded(_ project: String) {
