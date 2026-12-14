@@ -165,6 +165,17 @@ struct CometStorePagesTests {
         #expect(try lastOlder(store).before == "u2")
     }
 
+    @Test func `after a reconnect a held item that was still open makes the page replace the thread`() throws {
+        let store = store()
+        store.openTab("t1")
+        let running = ThreadItem.tool(id: "run", name: "Bash", summary: "cargo test", file: nil, edits: nil, result: nil, kind: "command", label: "")
+        store.handleIncoming(.sessionHistory(tabId: "t1", items: [user("u1"), running, user("u2")], context: nil, rows: nil, older: nil))
+        reconnect(store)
+        store.handleIncoming(.sessionHistory(tabId: "t1", items: [user("u2"), text("a2")], context: nil, rows: nil, older: "u2"))
+        #expect(ids(store) == ["u2", "a2"])
+        #expect(try lastOlder(store).before == "u2")
+    }
+
     @Test func `a page that starts at an item the phone does not hold replaces the thread`() throws {
         let store = store()
         store.openTab("t1")

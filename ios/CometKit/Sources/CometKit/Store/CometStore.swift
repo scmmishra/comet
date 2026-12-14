@@ -115,8 +115,11 @@ public struct TabSessionState: Sendable, Equatable {
     // A first page for a thread the phone already holds, as after a reconnect, is its newest turns again. The items
     // above the page are from finished turns, so the phone keeps the ones it holds and its place in the paging. Without
     // them the thread is a few turns long until the pages come again, and a view scrolled above those turns shows nothing.
+    // A held item that was still open may have ended while the phone was away, so then the page replaces the thread.
     mutating func take(history page: [ThreadItem], older: String?) {
-        if let older, let cut = items.firstIndex(where: { $0.id == older }), cut > 0 {
+        if let older, let cut = items.firstIndex(where: { $0.id == older }), cut > 0,
+           !items[..<cut].contains(where: { $0.isOpenRequest || $0.isRunningTool })
+        {
             let pageIds = Set(page.map(\.id))
             items = items[..<cut].filter { !pageIds.contains($0.id) } + page
         } else {

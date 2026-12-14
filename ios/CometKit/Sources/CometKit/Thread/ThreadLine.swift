@@ -119,7 +119,7 @@ extension TabSessionState {
     }
 }
 
-private extension ThreadItem {
+extension ThreadItem {
     var stepLabel: String {
         switch self {
         case .thinking(_, _, _, let label): label
