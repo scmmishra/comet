@@ -135,6 +135,48 @@ struct CometStorePagesTests {
         #expect(try lastOlder(store).before == "u3")
     }
 
+    private func reconnect(_ store: CometStore) {
+        store.handleConnectionEvent(.reconnecting(reason: "The network connection was lost."))
+        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1.0.0", home: "/Users/me", features: [CometProtocol.threadLoad, CometProtocol.threadPages]))
+        store.handleIncoming(.tabs(tabs: tabs, active: "front"))
+        store.sentForTesting = []
+    }
+
+    @Test func `after a reconnect a whole thread keeps its older items, takes the page's copy of the newest, and asks for no page`() throws {
+        let store = store()
+        store.openTab("t1")
+        store.handleIncoming(.sessionHistory(tabId: "t1", items: [user("u1"), text("a1"), user("u2"), text("a2")], context: nil, rows: nil, older: nil))
+        reconnect(store)
+        let changed = ThreadItem.text(id: "a2", text: "changed while away", done: true, at: nil, interrupted: nil)
+        store.handleIncoming(.sessionHistory(tabId: "t1", items: [user("u2"), changed, user("u3")], context: nil, rows: nil, older: "u2"))
+        #expect(store.session(for: "t1").items == [user("u1"), text("a1"), user("u2"), changed, user("u3")])
+        #expect(store.session(for: "t1").older == nil)
+        #expect(try sent(store).allSatisfy { $0["type"] as? String != "thread.older" })
+    }
+
+    @Test func `after a reconnect a thread still in pages keeps what it holds and asks on from its oldest item`() throws {
+        let store = store()
+        store.openTab("t1")
+        store.handleIncoming(.sessionHistory(tabId: "t1", items: [user("u3"), text("a3")], context: nil, rows: nil, older: "u3"))
+        store.handleIncoming(.sessionOlder(tabId: "t1", before: "u3", older: "u2", items: [user("u2"), text("a2")]))
+        reconnect(store)
+        store.handleIncoming(.sessionHistory(tabId: "t1", items: [user("u3"), text("a3"), user("u4")], context: nil, rows: nil, older: "u3"))
+        #expect(ids(store) == ["u2", "a2", "u3", "a3", "u4"])
+        #expect(try lastOlder(store).before == "u2")
+    }
+
+    @Test func `a page that starts at an item the phone does not hold replaces the thread`() throws {
+        let store = store()
+        store.openTab("t1")
+        store.handleIncoming(.sessionHistory(tabId: "t1", items: [user("u1"), text("a1")], context: nil, rows: nil, older: nil))
+        reconnect(store)
+        store.handleIncoming(.sessionHistory(tabId: "t1", items: [user("n5"), text("n6")], context: nil, rows: nil, older: "n5"))
+        #expect(ids(store) == ["n5", "n6"])
+        #expect(try lastOlder(store).before == "n5")
+        store.handleIncoming(.sessionHistory(tabId: "t1", items: [user("w1")], context: nil, rows: nil, older: nil))
+        #expect(ids(store) == ["w1"], "a whole history replaces the thread")
+    }
+
     @Test func `a page the core cannot find stops the paging, and a page too large to read is passed over`() throws {
         let store = store()
         store.openTab("t1")

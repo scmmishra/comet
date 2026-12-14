@@ -112,6 +112,19 @@ public struct TabSessionState: Sendable, Equatable {
         items = page.map { held[$0.id] ?? $0 } + items.filter { !pageIds.contains($0.id) }
     }
 
+    // A first page for a thread the phone already holds, as after a reconnect, is its newest turns again. The items
+    // above the page are from finished turns, so the phone keeps the ones it holds and its place in the paging. Without
+    // them the thread is a few turns long until the pages come again, and a view scrolled above those turns shows nothing.
+    mutating func take(history page: [ThreadItem], older: String?) {
+        if let older, let cut = items.firstIndex(where: { $0.id == older }), cut > 0 {
+            let pageIds = Set(page.map(\.id))
+            items = items[..<cut].filter { !pageIds.contains($0.id) } + page
+        } else {
+            items = page
+            self.older = older
+        }
+    }
+
     public var pendingPermission: (id: String, requestId: String, tool: String, kind: String, detail: String, reason: String?, allowSession: Bool)? {
         for item in items.reversed() {
             if case .permission(let id, let reqId, let tool, let kind, let detail, let reason, let allowSession, let answered) = item,
@@ -1070,12 +1083,11 @@ public final class CometStore {
 
         case .sessionHistory(let tabId, let items, let context, let rows, let older):
             var s = sessions[tabId] ?? TabSessionState()
-            s.items = items
+            s.take(history: items, older: older)
             s.rows = rows
             s.context = context
             s.history = .loaded
             s.historyError = nil
-            s.older = older
             s.olderRequest = nil
             sessions[tabId] = s
             requestOlder(tabId)
