@@ -1,0 +1,175 @@
+import Foundation
+import Testing
+@testable import CometKit
+
+@MainActor
+struct CometStoreReconnectTests {
+    private let desk = "/repo/desk"
+    private let mac = PairedMac(deviceId: "d", deviceName: "iPhone", hostname: "Mac", host: "mac", ip: nil, port: 7420, serverId: "s")
+    private let tabs = [
+        TabInfo(id: "front", title: "Front", project: "/repo/desk", agent: .claude),
+        TabInfo(id: "t1", title: "One", project: "/repo/desk", agent: .claude),
+        TabInfo(id: "t2", title: "Two", project: "/repo/desk", agent: .claude),
+    ]
+
+    private func connect(_ store: CometStore, threadLoad: Bool = true) {
+        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1.0.0", home: "/Users/me", features: threadLoad ? [CometProtocol.threadLoad] : []))
+        store.handleIncoming(.tabs(tabs: tabs, active: "front"))
+    }
+
+    private func store(threadLoad: Bool = true) -> CometStore {
+        let store = CometStore(credentials: InMemoryCredentialStore())
+        store.sentForTesting = []
+        connect(store, threadLoad: threadLoad)
+        store.sentForTesting = []
+        return store
+    }
+
+    private func sent(_ store: CometStore) throws -> [[String: Any]] {
+        try (store.sentForTesting ?? []).map { try #require(JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]) }
+    }
+
+    private func types(_ store: CometStore) throws -> [String] {
+        try sent(store).compactMap { $0["type"] as? String }
+    }
+
+    private func history(_ tabId: String, _ text: String) -> IncomingMessage {
+        .sessionHistory(tabId: tabId, items: [.text(id: "a-\(text)", text: text, done: true, at: nil, interrupted: nil)], context: nil, rows: nil)
+    }
+
+    private func reconnect(_ store: CometStore, threadLoad: Bool = true) {
+        store.handleConnectionEvent(.reconnecting(reason: "The network connection was lost."))
+        connect(store, threadLoad: threadLoad)
+    }
+
+    @Test func `a thread asks the core for itself alone, and asks again after a reconnect`() throws {
+        let store = store()
+        store.openTab("t1")
+        #expect(try sent(store).filter { $0["type"] as? String != "project.get" }.map { $0["type"] as? String } == ["thread.load"])
+        #expect(try sent(store).first { $0["type"] as? String == "thread.load" }?["tabId"] as? String == "t1")
+        store.handleIncoming(history("t1", "before"))
+        store.leaveTab()
+
+        store.sentForTesting = []
+        store.openTab("t1")
+        #expect(try !types(store).contains("thread.load"), "a loaded thread is not asked for again")
+        store.leaveTab()
+
+        reconnect(store)
+        #expect(store.session(for: "t1").history == .stale)
+        store.sentForTesting = []
+        store.openTab("t1")
+        #expect(try types(store).filter { $0 != "project.get" } == ["thread.load"])
+        #expect(store.coreActiveTabId == "front")
+    }
+
+    @Test func `the thread on screen keeps its items until the new history replaces them`() throws {
+        let store = store()
+        store.openTab("t1")
+        store.handleIncoming(history("t1", "before"))
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .item(.permission(id: "p", requestId: "r", tool: "Bash", kind: "command", detail: "ls", reason: nil, allowSession: false, answered: false))))
+        store.sentForTesting = []
+
+        store.handleConnectionEvent(.reconnecting(reason: "The network connection was lost."))
+        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1.0.0", home: "/Users/me", features: [CometProtocol.threadLoad]))
+        #expect(try sent(store).isEmpty, "the phone waits for the new tabs before it asks")
+        #expect(store.session(for: "t1").history == .stale)
+        #expect(store.session(for: "t1").items.map(\.id) == ["a-before", "p"])
+
+        store.handleIncoming(.tabs(tabs: tabs, active: "front"))
+        #expect(try sent(store).filter { $0["type"] as? String == "thread.load" }.map { $0["tabId"] as? String } == ["t1"])
+        #expect(store.session(for: "t1").items.map(\.id) == ["a-before", "p"])
+
+        store.handleIncoming(history("t1", "after"))
+        #expect(store.session(for: "t1").history == .loaded)
+        #expect(store.session(for: "t1").items.map(\.id) == ["a-after"], "the request answered in the gap is gone")
+        #expect(store.session(for: "t1").pendingPermission == nil)
+    }
+
+    @Test func `a closed thread on screen is not asked for after a reconnect`() throws {
+        let store = store()
+        store.openTab("t1")
+        store.handleIncoming(history("t1", "before"))
+        store.handleConnectionEvent(.reconnecting(reason: "Lost"))
+        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1.0.0", home: "/Users/me", features: [CometProtocol.threadLoad]))
+        store.sentForTesting = []
+        store.handleIncoming(.tabs(tabs: tabs.filter { $0.id != "t1" }, active: "front"))
+        #expect(try !types(store).contains("thread.load"))
+    }
+
+    @Test func `a reconnect clears what the core sends again only while it holds it`() throws {
+        let store = store()
+        store.openTab("t1")
+        store.handleIncoming(history("t1", "one"))
+        store.leaveTab()
+        store.handleIncoming(history("t2", "two"))
+        for id in ["t1", "t2"] {
+            store.handleIncoming(.sessionEvent(tabId: id, event: .status(busy: true)))
+            store.handleIncoming(.sessionEvent(tabId: id, event: .stopping(since: 0, unresponsive: false)))
+            store.handleIncoming(.queue(tabId: id, messages: [QueuedMessage(id: "q-\(id)", text: "Next")], held: true))
+            store.handleIncoming(.threadBranch(tabId: id, branch: "feature"))
+        }
+        store.handleIncoming(.sessionEvent(tabId: "t2", event: .item(.question(id: "q", requestId: "r", questions: [], answered: false))))
+
+        reconnect(store)
+        for id in ["t1", "t2"] {
+            let s = store.session(for: id)
+            #expect(!s.busy && !s.stopping)
+            #expect(s.queued.isEmpty && !s.queueHeld)
+            #expect(store.tabBranches[id] == nil)
+            #expect(s.history == .stale)
+        }
+        #expect(store.session(for: "t2").items.map(\.id) == ["a-two"], "an open request of a background thread comes again only if it is still open")
+        #expect(store.attention(for: "t2") != .needsYou)
+
+        store.handleIncoming(.queue(tabId: "t2", messages: [QueuedMessage(id: "q-t2", text: "Next")], held: false))
+        #expect(store.session(for: "t2").queued.map(\.id) == ["q-t2"])
+        #expect(store.session(for: "t1").queued.isEmpty, "a queue that emptied in the gap stays empty")
+    }
+
+    @Test func `the remove button drops the row, even for a message the core no longer holds`() throws {
+        let store = store()
+        store.handleIncoming(.queue(tabId: "t1", messages: [QueuedMessage(id: "q1", text: "One"), QueuedMessage(id: "q2", text: "Two")], held: true))
+        store.removeQueued(tabId: "t1", id: "q1")
+        #expect(store.session(for: "t1").queued.map(\.id) == ["q2"])
+        #expect(store.session(for: "t1").queueHeld)
+        store.removeQueued(tabId: "t1", id: "q2")
+        #expect(store.session(for: "t1").queued.isEmpty && !store.session(for: "t1").queueHeld)
+        #expect(try types(store) == ["queue.remove", "queue.remove"])
+    }
+
+    @Test func `no tab save from the phone moves the Mac's front tab`() throws {
+        let store = store()
+        store.openTab("t1")
+        store.handleIncoming(history("t1", "one"))
+        store.setPermissionMode(tabId: "t1", .auto)
+        store.closeTab("t2")
+        let saves = try sent(store).filter { $0["type"] as? String == "tabs.save" }
+        #expect(saves.count == 2)
+        #expect(saves.allSatisfy { $0["active"] as? String == "front" })
+
+        store.handleIncoming(.tabs(tabs: tabs, active: "t2"))
+        store.sentForTesting = []
+        store.setPermissionMode(tabId: "t1", .default)
+        #expect(try sent(store).first?["active"] as? String == "t2", "the save sends the front tab the core last named")
+    }
+
+    @Test func `an older core loads a thread by bringing its tab to the front`() throws {
+        let store = store(threadLoad: false)
+        store.openTab("t1")
+        let saves = try sent(store).filter { $0["type"] as? String == "tabs.save" }
+        #expect(saves.map { $0["active"] as? String } == ["t1"])
+        #expect(try !types(store).contains("thread.load"))
+        #expect(store.coreActiveTabId == "t1")
+
+        store.sentForTesting = []
+        store.openTab("front")
+        #expect(try sent(store).filter { $0["type"] as? String == "tabs.save" }.map { $0["active"] as? String } == ["front"])
+
+        store.handleIncoming(history("front", "one"))
+        reconnect(store, threadLoad: false)
+        store.sentForTesting = []
+        store.handleIncoming(.tabs(tabs: tabs, active: "front"))
+        #expect(try !types(store).contains("tabs.save"), "the core sends its front tab to every new connection")
+    }
+}

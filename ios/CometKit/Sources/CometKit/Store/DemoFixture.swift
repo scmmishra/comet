@@ -103,7 +103,7 @@ struct DemoFixture {
 
         func session(_ items: [ThreadItem], busy: Bool = false, unread: Bool = false) -> TabSessionState {
             var s = TabSessionState()
-            s.hydrated = true
+            s.history = .loaded
             s.busy = busy
             s.unread = unread
             s.items = items

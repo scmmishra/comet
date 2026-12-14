@@ -1,7 +1,13 @@
 import CometKit
 import SwiftUI
 
+extension EnvironmentValues {
+    // The names of the skills the thread's agent runs, so a sent message marks one wherever it sits.
+    @Entry var skillNames: Set<String> = []
+}
+
 struct UserMessage: View {
+    @Environment(\.skillNames) private var skillNames
     let id: String
     let text: String
     let images: [ImageAttachment]
@@ -43,7 +49,7 @@ struct UserMessage: View {
 
     private var marked: AttributedString {
         var result = AttributedString(text)
-        for range in ComposerDraft.tokens(in: text) {
+        for range in ComposerDraft.marks(in: text, skills: skillNames) {
             guard let swiftRange = Range(range, in: text),
                   let lower = AttributedString.Index(swiftRange.lowerBound, within: result),
                   let upper = AttributedString.Index(swiftRange.upperBound, within: result)

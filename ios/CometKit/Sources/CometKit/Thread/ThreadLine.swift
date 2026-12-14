@@ -66,8 +66,9 @@ extension TabSessionState {
             case .working, .unknown: []
             }
         }
+        // Only a thread with a finished compaction looks inside a closed fold.
         func summarized(_ row: ThreadRow) -> Bool {
-            positions(row).max().map { $0 < dimmedBefore } ?? false
+            dimmedBefore > 0 && (positions(row).max().map { $0 < dimmedBefore } ?? false)
         }
         var out: [ThreadLine] = []
         func add(_ row: ThreadRow) {

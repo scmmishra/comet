@@ -34,7 +34,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
         func pick(_ normal: String, _ worst: String) -> String { worstCase ? worst : normal }
         let at = now.timeIntervalSince1970 * 1000
         var s = TabSessionState()
-        s.hydrated = true
+        s.history = .loaded
         switch self {
         case .conversation:
             s.items = Self.conversation(worstCase: worstCase, at: at)
@@ -163,7 +163,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
                 .fold(id: "fold:u3", rows: [.group(id: "group:th2", steps: ["th2"], live: false, summary: "Thought")], durationMs: nil, stopped: false), .item(id: "a3"),
             ]
         case .loading:
-            s.hydrated = false
+            s.history = .notLoaded
         case .empty:
             break
         case .folded:

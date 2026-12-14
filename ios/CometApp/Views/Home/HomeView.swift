@@ -200,7 +200,7 @@ struct HomeView: View {
             }
         ) {
             VStack(alignment: .leading, spacing: 0) {
-                ThreadRow(
+                HomeThreadRow(
                     tab: tab,
                     status: status,
                     unread: session.unread,

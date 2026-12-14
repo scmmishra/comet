@@ -36,9 +36,6 @@ struct NewThreadCard: View {
             let option = store.agent(draft.choice.agent)?.model(draft.choice.model)
             GlassEffectContainer(spacing: 8) {
                 VStack(spacing: 8) {
-                    if focused {
-                        triggers
-                    }
                     ComposerCard(
                         draft: message,
                         placeholder: "What should the agent do?",
@@ -49,7 +46,7 @@ struct NewThreadCard: View {
                         canSend: store.canSendNewThread,
                         focused: $focused,
                         onReturn: { triggers?.pickFirst() ?? false },
-                        onSend: send,
+                        onSend: { _ in send() },
                         onModel: onModel,
                         onAttach: { photos in Task { await store.attachImages(photos, to: .newThread) } },
                         onRemoveImage: { store.removeImage($0, from: .newThread) }
@@ -70,6 +67,7 @@ struct NewThreadCard: View {
                         .padding(.leading, -6)
                     }
                 }
+                .floatingAbove(triggers, shown: focused)
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 8)

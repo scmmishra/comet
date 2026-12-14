@@ -3,6 +3,8 @@ import SwiftUI
 
 // The list a trigger in the composer opens: files for `@`, commands for `/`. A thread and a new thread share it.
 struct TriggerList: View {
+    nonisolated static let gap: CGFloat = 8
+
     let store: CometStore
     let project: String
     let agent: AgentId
@@ -39,7 +41,8 @@ struct TriggerList: View {
     }
 
     private var sections: [CommandSection] {
-        store.commandSections(project: project, agent: agent, commands: commands, query: query)
+        guard let trigger else { return [] }
+        return store.commandSections(project: project, agent: agent, commands: commands, trigger: trigger)
     }
 
     // Return picks the top row of an open list, as on the Mac.
@@ -68,6 +71,19 @@ struct TriggerList: View {
         case .comet(let comet):
             draft.removeTrigger()
             onCommand(comet)
+        }
+    }
+}
+
+extension View {
+    // The list floats above the composer and the cards docked on it, so opening or closing it neither moves nor resizes
+    // the thread. Only the list takes taps, and a tap beside it still reaches the thread.
+    func floatingAbove(_ list: TriggerList?, shown: Bool) -> some View {
+        overlay(alignment: .top) {
+            ZStack {
+                if shown, let list { list }
+            }
+            .alignmentGuide(.top) { $0[.bottom] + TriggerList.gap }
         }
     }
 }

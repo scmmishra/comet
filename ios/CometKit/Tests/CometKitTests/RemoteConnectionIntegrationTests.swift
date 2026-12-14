@@ -114,7 +114,7 @@ final class RemoteConnectionIntegrationTests: XCTestCase {
             switch event {
             case .pairingPending:
                 pairSawConfirm.fulfill()
-            case .connected(let mac, let ver, _):
+            case .connected(let mac, let ver, _, _):
                 XCTAssertEqual(mac.deviceId, issuedDeviceId)
                 XCTAssertEqual(mac.hostname, "Test-Mac")
                 XCTAssertEqual(ver, "0.1.0-test")

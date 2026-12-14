@@ -1,7 +1,17 @@
 import CometKit
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var lineDiffs = LineDiffs.outsideThread
+}
+
+private extension LineDiffs {
+    nonisolated static let outsideThread = LineDiffs()
+}
+
 struct ToolStep: View {
+    @Environment(\.lineDiffs) private var lineDiffs
+    let id: String
     let summary: String
     let file: String?
     let edits: [TextEditItem]
@@ -10,7 +20,7 @@ struct ToolStep: View {
     let label: String
 
     var body: some View {
-        let diff = LineDiff(edits: edits)
+        let diff = edits.isEmpty ? LineDiff(edits: []) : lineDiffs.diff(id: id, edits: edits)
         let failed = result.map { $0.isError && $0.stopped != true } ?? false
         let showsOutput = kind == "command" || !(result?.output.isEmpty ?? true)
         StepLine(

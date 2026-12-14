@@ -10,6 +10,9 @@ public enum CometProtocol {
     public static let closeAuthTimeout: UInt16 = 4004
     public static let closePairTimeout: UInt16 = 4005
     public static let closeRateLimited: UInt16 = 4008
+
+    // A core whose welcome lists this answers `thread.load`.
+    public static let threadLoad = "thread-load"
 }
 
 // MARK: - Lossless JSONValue (preserves desktop-only TabInfo fields)
@@ -743,7 +746,7 @@ public enum IncomingMessage: Sendable, Decodable {
     case remoteRejected(reason: String)
 
     // Core Wire Protocol v1 messages
-    case welcome(ok: Bool, protocolVersion: Int, coreVersion: String, hostname: String?, home: String?, reason: String?)
+    case welcome(ok: Bool, protocolVersion: Int, coreVersion: String, hostname: String?, home: String?, features: [String], reason: String?)
     case settings(CometSettings)
     case tabs(tabs: [TabInfo], active: String?)
     case recent(projects: [String])
@@ -769,7 +772,7 @@ public enum IncomingMessage: Sendable, Decodable {
 
     private enum CodingKeys: String, CodingKey {
         case type, nonce, serverId, hostname, confirmCode, expiresAt, deviceId, deviceName, reason
-        case ok, `protocol`, coreVersion, home
+        case ok, `protocol`, coreVersion, home, features
         case settings, tabs, active, projects, agents
         case id, state, name, problem, models
         case project, part, value
@@ -807,6 +810,7 @@ public enum IncomingMessage: Sendable, Decodable {
                 coreVersion: try c.decode(String.self, forKey: .coreVersion),
                 hostname: try c.decodeIfPresent(String.self, forKey: .hostname),
                 home: try c.decodeIfPresent(String.self, forKey: .home),
+                features: try c.decodeIfPresent([String].self, forKey: .features) ?? [],
                 reason: try c.decodeIfPresent(String.self, forKey: .reason)
             )
         case "settings":
@@ -1057,6 +1061,10 @@ public enum OutboundMessage {
 
     public static func threadRename(tabId: String, title: String) throws -> String {
         try encodeJSON(["type": "thread.rename", "tabId": tabId, "title": title])
+    }
+
+    public static func threadLoad(tabId: String) throws -> String {
+        try encodeJSON(["type": "thread.load", "tabId": tabId])
     }
 
     public static func queueSend(tabId: String, id: String) throws -> String {

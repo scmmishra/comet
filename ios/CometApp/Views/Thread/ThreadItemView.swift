@@ -17,8 +17,8 @@ struct ThreadItemView: View {
             StepLine(icon: StepIcon.name(kind: "thought"), label: label, running: false, failed: false, hasDetail: text?.isEmpty == false) {
                 if let text, !text.isEmpty { ThoughtText(text: text) }
             }
-        case .tool(_, _, let summary, let file, let edits, let result, let kind, let label):
-            ToolStep(summary: summary, file: file, edits: edits ?? [], result: result, kind: kind, label: label)
+        case .tool(let id, _, let summary, let file, let edits, let result, let kind, let label):
+            ToolStep(id: id, summary: summary, file: file, edits: edits ?? [], result: result, kind: kind, label: label)
         case .permission(_, _, let tool, _, let detail, _, _, let answered):
             if answered == true {
                 AnsweredLine(verb: "Answered", detail: detail.isEmpty ? tool : detail)

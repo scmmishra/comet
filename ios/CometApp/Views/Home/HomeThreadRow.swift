@@ -1,7 +1,7 @@
 import CometKit
 import SwiftUI
 
-struct ThreadRow: View {
+struct HomeThreadRow: View {
     let tab: TabInfo
     let status: TabStatus
     let unread: Bool

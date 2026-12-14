@@ -23,16 +23,22 @@ enum DebugScene: String, CaseIterable {
     case thread
     case threadRich = "thread-rich"
     case threadWorking = "thread-working"
+    case threadSendSwipe = "thread-send-swipe"
+    case threadSendArmed = "thread-send-armed"
     case threadPermission = "thread-permission"
     case threadQuestion = "thread-question"
     case threadQueued = "thread-queued"
     case threadSystem = "thread-system"
     case threadChangesLong = "thread-changes-long"
     case threadScrolled = "thread-scrolled"
+    case threadScrollEnd = "thread-scroll-end"
+    case threadScrollEndNew = "thread-scroll-end-new"
     case threadHistoryError = "thread-history-error"
     case threadCompacting = "thread-compacting"
     case threadCompacted = "thread-compacted"
     case threadLoading = "thread-loading"
+    case threadLoadingSlow = "thread-loading-slow"
+    case threadLarge = "thread-large"
     case threadEmpty = "thread-empty"
     case threadMention = "thread-mention"
     case threadMentionEmpty = "thread-mention-empty"
@@ -77,10 +83,10 @@ enum DebugScene: String, CaseIterable {
     var thread: DemoThread? {
         switch self {
         case .thread, .threadError, .threadMention, .threadMentionEmpty, .threadSkills, .threadSkillPicked, .modelSheet, .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts,
-             .spaceSheet, .review, .reviewLoading, .reviewEmpty, .reviewError, .threadImages, .composerImages, .imageViewer:
+             .spaceSheet, .review, .reviewLoading, .reviewEmpty, .reviewError, .threadImages, .composerImages, .imageViewer, .threadScrollEnd, .threadScrollEndNew:
             .conversation
         case .threadRich: .rich
-        case .threadWorking: .working
+        case .threadWorking, .threadSendSwipe, .threadSendArmed: .working
         case .threadPermission: .permission
         case .threadQuestion: .question
         case .threadQueued: .queued
@@ -88,7 +94,7 @@ enum DebugScene: String, CaseIterable {
         case .threadChangesLong, .threadScrolled: .changesLong
         case .threadCompacting: .compacting
         case .threadCompacted: .compacted
-        case .threadLoading, .threadHistoryError: .loading
+        case .threadLoading, .threadLoadingSlow, .threadLarge, .threadHistoryError: .loading
         case .threadEmpty: .empty
         case .threadFolded: .folded
         case .threadFoldOpen: .foldOpen
@@ -149,8 +155,35 @@ enum DebugScene: String, CaseIterable {
         }
     }
 
+    // How far up the Send button is held, as a finger would hold it mid-swipe.
+    var sendSwipe: Double? {
+        switch self {
+        case .threadSendSwipe: 26
+        case .threadSendArmed: 62
+        default: nil
+        }
+    }
+
+    // A thread that has loaded for longer than the loading view waits before it shows the spinner.
+    var loadsSlowly: Bool { self == .threadLoadingSlow }
+
+    @MainActor
+    func play(on store: CometStore) async {
+        if self == .threadLarge, let tabId { await LargeThread.play(on: store, tabId: tabId) }
+        if self == .threadScrollEndNew, let tabId {
+            try? await Task.sleep(for: .seconds(1))
+            store.handleIncoming(.sessionEvent(tabId: tabId, event: .item(.text(id: "new", text: "The tests pass now.", done: true, at: nil, interrupted: nil))))
+        }
+    }
+
     // Opens the thread this far down, so it runs under the header and under the composer.
-    var scrolledTo: CGFloat? { self == .threadScrolled ? 420 : nil }
+    var scrolledTo: CGFloat? {
+        switch self {
+        case .threadScrolled: 420
+        case .threadScrollEnd, .threadScrollEndNew: 0
+        default: nil
+        }
+    }
 
     var swipedThreadId: String? { self == .homeSwiped ? "plan" : nil }
 
@@ -216,6 +249,8 @@ enum DebugScene: String, CaseIterable {
             store.drafts[tabId] = ComposerDraft(text: "/")
         case .threadSkillPicked:
             store.drafts[tabId] = ComposerDraft(text: "/code-review ", picked: ["/code-review"])
+        case .threadSendSwipe, .threadSendArmed:
+            store.drafts[tabId] = ComposerDraft(text: "Also check light mode")
         case .newThread:
             store.startNewThread()
             store.editNewThread(ComposerDraft(text: pick(
@@ -252,10 +287,18 @@ enum DebugScene: String, CaseIterable {
         case .composerImages:
             let images = SampleImages.all(worstCase: Self.worstCase).map { DraftImage(attachment: $0) }
             store.drafts[tabId] = ComposerDraft(text: "Same bug here, see the header", images: images)
+        case .threadScrollEnd, .threadScrollEndNew:
+            // Earlier turns, so the thread opens more than two screens above its end.
+            let earlier = (1...16).flatMap { turn -> [ThreadItem] in [
+                .user(id: "early-u\(turn)", text: "Check step \(turn) of the plan.", images: [], at: nil, steered: nil, waiting: nil),
+                .text(id: "early-a\(turn)", text: "Step \(turn) is done. The tests pass, and the screen matches the mock in light and dark.", done: true, at: nil, interrupted: nil),
+            ] }
+            store.sessions[tabId]?.items.insert(contentsOf: earlier, at: 0)
+            store.sessions[tabId]?.rows?.insert(contentsOf: earlier.map { .item(id: $0.id) }, at: 0)
         case .threadHistoryError:
             store.sessions[tabId]?.historyError = "This thread is too large to load on iPhone."
         case .home, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .thread, .threadRich, .threadWorking, .threadPermission, .threadQuestion,
-             .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadCompacting, .threadCompacted, .threadLoading, .threadEmpty, .modelSheet,
+             .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadEmpty, .modelSheet,
              .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts, .spaceSheet, .spaceSheetEmpty,
              .review, .reviewLoading, .reviewEmpty, .reviewError:
             break

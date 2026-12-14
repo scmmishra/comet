@@ -115,8 +115,12 @@ struct CometStoreThreadTests {
         }}
         """))
         #expect(store.skills(project: desk, agent: .claude).map(\.name) == ["pdf"])
-        #expect(store.commandSections(project: desk, agent: .claude, commands: CometCommand.allCases, query: "").map(\.title) == ["Comet", "User"])
-        #expect(store.commandSections(project: desk, agent: .codex, commands: CometCommand.allCases, query: "").map(\.title) == ["Comet"], "without slash-commands, a skill is not offered")
+        let start = ComposerTrigger(kind: .command, start: 0, query: "")
+        #expect(store.commandSections(project: desk, agent: .claude, commands: CometCommand.allCases, trigger: start).map(\.title) == ["Comet", "User"])
+        #expect(store.commandSections(project: desk, agent: .codex, commands: CometCommand.allCases, trigger: start).map(\.title) == ["Comet"], "without slash-commands, a skill is not offered")
+        let later = ComposerTrigger(kind: .command, start: 6, query: "")
+        #expect(store.commandSections(project: desk, agent: .claude, commands: CometCommand.allCases, trigger: later).map(\.title) == ["User"], "Comet's own commands run only from the start")
+        #expect(store.commandSections(project: desk, agent: .codex, commands: CometCommand.allCases, trigger: later).isEmpty)
     }
 
     @Test func `a file search keeps the last answer while the next one comes`() throws {
@@ -170,5 +174,25 @@ struct CometStoreThreadTests {
             Issue.record("the draft went out as a message")
             return
         }
+    }
+
+    @Test func `Send takes the user's follow-up, the swipe the other, and a slash command always queues`() throws {
+        let store = try store()
+        store.handleIncoming(try decode(#"{"type": "agents", "agents": [{"id": "claude", "name": "Claude Code", "state": "ready", "features": ["steer"], "models": []}]}"#))
+        store.handleConnectionEvent(.connected(mac: PairedMac(deviceId: "d", deviceName: "iPhone", hostname: "Mac", host: "mac", ip: nil, port: 7420, serverId: "s"), coreVersion: "1", home: "/Users/me"))
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .status(busy: true)))
+        store.sentForTesting = []
+        let followUps = { (store.sentForTesting ?? []).compactMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])?["followUp"] as? String } }
+
+        store.drafts["t1"] = ComposerDraft(text: "Also check light mode")
+        #expect(store.followUpChoice(tabId: "t1")?.other == .queue)
+        store.sendDraft(tabId: "t1")
+        store.drafts["t1"] = ComposerDraft(text: "And dark mode")
+        store.sendDraft(tabId: "t1", followUp: .queue)
+        store.drafts["t1"] = ComposerDraft(text: "/compact")
+        #expect(store.followUpChoice(tabId: "t1")?.other == nil)
+        store.sendDraft(tabId: "t1")
+        #expect(followUps() == ["steer", "queue", "queue"])
+        #expect(store.followUpChoice(tabId: "t2") == nil, "an idle thread has no follow-up")
     }
 }

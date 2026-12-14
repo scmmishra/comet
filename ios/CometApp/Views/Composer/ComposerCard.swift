@@ -10,10 +10,11 @@ struct ComposerCard<Context: View>: View {
     let effort: String?
     let hint: String?
     var busy = false
+    var followUp: FollowUpChoice?
     var canSend = true
     var focused: Binding<Bool>?
     let onReturn: () -> Bool
-    let onSend: () -> Void
+    let onSend: (FollowUp?) -> Void
     var onStop: () -> Void = {}
     let onModel: () -> Void
     let onAttach: ([Data]) -> Void
@@ -51,7 +52,7 @@ struct ComposerCard<Context: View>: View {
                 .accessibilityLabel("Add")
                 ModelChip(agent: agent, model: model, effort: effort, action: onModel)
                 Spacer(minLength: 0)
-                SendButton(mode: sendMode, onSend: onSend, onStop: onStop)
+                SendButton(mode: sendMode, followUp: followUp, onSend: onSend, onStop: onStop)
             }
             .padding(.leading, -8)
         }
@@ -92,12 +93,12 @@ struct ComposerCard<Context: View>: View {
 
 extension ComposerCard where Context == EmptyView {
     init(
-        draft: Binding<ComposerDraft>, placeholder: String, agent: AgentId, model: String, effort: String?, hint: String?, busy: Bool, focused: Binding<Bool>,
-        onReturn: @escaping () -> Bool, onSend: @escaping () -> Void, onStop: @escaping () -> Void, onModel: @escaping () -> Void,
+        draft: Binding<ComposerDraft>, placeholder: String, agent: AgentId, model: String, effort: String?, hint: String?, busy: Bool, followUp: FollowUpChoice?,
+        focused: Binding<Bool>, onReturn: @escaping () -> Bool, onSend: @escaping (FollowUp?) -> Void, onStop: @escaping () -> Void, onModel: @escaping () -> Void,
         onAttach: @escaping ([Data]) -> Void, onRemoveImage: @escaping (UUID) -> Void
     ) {
         self.init(
-            draft: draft, placeholder: placeholder, agent: agent, model: model, effort: effort, hint: hint, busy: busy, focused: focused,
+            draft: draft, placeholder: placeholder, agent: agent, model: model, effort: effort, hint: hint, busy: busy, followUp: followUp, focused: focused,
             onReturn: onReturn, onSend: onSend, onStop: onStop, onModel: onModel, onAttach: onAttach, onRemoveImage: onRemoveImage
         ) {
             EmptyView()

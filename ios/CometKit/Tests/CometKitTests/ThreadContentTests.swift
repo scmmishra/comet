@@ -58,4 +58,13 @@ struct ThreadContentTests {
         #expect(diff.deletions == LineDiff.maxMatchedLines + 1)
         #expect(diff.additions == LineDiff.maxMatchedLines + 1)
     }
+
+    @MainActor
+    @Test func `an edit's diff is made again only when its edits change`() {
+        let diffs = LineDiffs()
+        let first = [TextEditItem(before: "a", after: "b")]
+        #expect(diffs.diff(id: "e1", edits: first).lines == [DiffLine(.del, "a"), DiffLine(.add, "b")])
+        #expect(diffs.diff(id: "e1", edits: first) == diffs.diff(id: "e1", edits: first))
+        #expect(diffs.diff(id: "e1", edits: [TextEditItem(before: "a", after: "a")]).lines == [DiffLine(.same, "a")], "a tool that edits on runs again")
+    }
 }

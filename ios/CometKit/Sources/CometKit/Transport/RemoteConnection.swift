@@ -1,11 +1,12 @@
 import Foundation
 import Network
 import os
+import Synchronization
 
 public enum ConnectionEvent: Sendable {
     case connecting(host: String)
     case pairingPending(confirmCode: String, hostname: String, expiresAt: Date)
-    case connected(mac: PairedMac, coreVersion: String, home: String?)
+    case connected(mac: PairedMac, coreVersion: String, home: String?, features: Set<String> = [])
     case message(IncomingMessage)
     case unreadable(UnreadableFrame)
     case reconnecting(reason: String)
@@ -116,6 +117,34 @@ public final actor RemoteConnection {
     public func send(_ text: String) {
         guard phase == .live, let connection else { return }
         sendRaw(text, on: connection)
+    }
+
+    // A socket can die while the app is suspended and report nothing until the app writes to it. The core answers a
+    // WebSocket ping, so a ping with no pong in time means the socket is gone.
+    public func checkAlive(within timeout: Duration = .seconds(3)) async {
+        guard phase == .live, let connection else { return }
+        let gen = generation
+        let answered = await Self.ping(connection, within: timeout)
+        guard !answered, gen == generation, !stopped else { return }
+        Self.log.notice("The Mac did not answer a ping, so the app connects again")
+        reconnectNow()
+    }
+
+    private static func ping(_ conn: NWConnection, within timeout: Duration) async -> Bool {
+        let answer = PingAnswer()
+        return await withCheckedContinuation { continuation in
+            answer.wait(continuation)
+            let meta = NWProtocolWebSocket.Metadata(opcode: .ping)
+            meta.setPongHandler(.global()) { error in answer.give(error == nil) }
+            let context = NWConnection.ContentContext(identifier: "comet-ping", metadata: [meta])
+            conn.send(content: Data(), contentContext: context, isComplete: true, completion: .contentProcessed { error in
+                if error != nil { answer.give(false) }
+            })
+            Task {
+                try? await Task.sleep(for: timeout)
+                answer.give(false)
+            }
+        }
     }
 
     private func dialCurrentCandidate() {
@@ -276,7 +305,7 @@ public final actor RemoteConnection {
             teardownSocket()
             emit(.disconnected(reason: reason, revoked: true))
 
-        case (.awaitingWelcome, .welcome(let ok, _, let coreVersion, _, let home, let reason)):
+        case (.awaitingWelcome, .welcome(let ok, _, let coreVersion, _, let home, let features, let reason)):
             guard ok, let mac = pendingPairedMac else {
                 stopped = true
                 teardownSocket()
@@ -285,7 +314,7 @@ public final actor RemoteConnection {
             }
             phase = .live
             backoffSeconds = 1
-            emit(.connected(mac: mac, coreVersion: coreVersion, home: home))
+            emit(.connected(mac: mac, coreVersion: coreVersion, home: home, features: Set(features)))
 
         case (.live, _):
             emit(.message(message))
@@ -464,5 +493,18 @@ public final actor RemoteConnection {
         default:
             return error.localizedDescription
         }
+    }
+}
+
+// The pong, a failed send and the timeout race, and only the first of them answers.
+private final class PingAnswer: Sendable {
+    private let continuation = Mutex<CheckedContinuation<Bool, Never>?>(nil)
+
+    func wait(_ waiting: CheckedContinuation<Bool, Never>) {
+        continuation.withLock { $0 = waiting }
+    }
+
+    func give(_ answered: Bool) {
+        continuation.withLock { $0.take() }?.resume(returning: answered)
     }
 }

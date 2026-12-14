@@ -80,8 +80,10 @@ struct CometStoreNewThreadTests {
         #expect(store.sentForTesting?.isEmpty == true, "nothing reaches the core before Send")
     }
 
-    @Test func `Send saves the tab first, then sends its first message`() throws {
+    @Test func `Send saves the tab first, then sends its first message, and leaves the Mac's front tab in front`() throws {
         let store = try store()
+        store.handleIncoming(.tabs(tabs: [TabInfo(id: "front", title: "Front", project: api, agent: .claude)], active: "front"))
+        store.sentForTesting = []
         store.startNewThread()
         #expect(try sent(store).map { $0["type"] as? String } == ["project.get"], "the branch is asked for")
         store.sentForTesting = []
@@ -92,12 +94,12 @@ struct CometStoreNewThreadTests {
         let tab = try #require(store.tabs.first { $0.id == id })
         #expect(tab.title == "Add image support to the iOS thread, and…")
         #expect((tab.project, tab.agent, tab.model, tab.effort, tab.permissionMode) == (desk, .codex, "gpt-5-codex", "medium", .default))
-        #expect(store.activeTabId == id)
+        #expect(store.coreActiveTabId == "front")
         #expect(store.newThread == nil)
 
         let messages = try sent(store)
         #expect(messages.map { $0["type"] as? String } == ["tabs.save", "session.send"])
-        #expect(messages[0]["active"] as? String == id)
+        #expect(messages[0]["active"] as? String == "front")
         #expect((messages[0]["tabs"] as? [[String: Any]])?.last?["id"] as? String == id)
         #expect(messages[1]["tabId"] as? String == id)
         #expect(messages[1]["text"] as? String == "Add image support to the iOS thread, and show pasted screenshots\nThen test it")

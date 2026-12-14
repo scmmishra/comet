@@ -9,15 +9,30 @@ struct ComposerTests {
         #expect(trigger("/compact now") == nil)
         #expect(trigger("fix it with /rev") == ComposerTrigger(kind: .command, start: 12, query: "rev"))
         #expect(trigger("open /usr/bin") == nil, "a path is not a command")
+        #expect(trigger("and/or") == nil, "a / inside a word is not a command")
         #expect(trigger("look at @src/ma") == ComposerTrigger(kind: .file, start: 8, query: "src/ma"))
         #expect(trigger("mail me@home") == nil, "an @ inside a word is not a mention")
         #expect(trigger("see @main.rs now") == nil, "a space ends a mention")
         #expect(trigger("👋 @ta") == ComposerTrigger(kind: .file, start: 3, query: "ta"), "offsets count UTF-16 units")
     }
 
-    @Test func `a command lists only at the start of a message`() {
-        #expect(ComposerDraft(text: "fix it with /rev").trigger == nil)
-        #expect(ComposerDraft(text: "/rev").trigger?.kind == .command)
+    @Test func `a skill lists after any space, and Comet's own commands only at the start`() {
+        let later = ComposerDraft(text: "check this with /").trigger
+        #expect(later == ComposerTrigger(kind: .command, start: 16, query: ""))
+        #expect(later?.startsMessage == false)
+        #expect(ComposerDraft(text: "/rev").trigger?.startsMessage == true)
+        #expect(ComposerDraft(text: "see https://example.com/a").trigger == nil, "a / in a link opens nothing")
+    }
+
+    @Test func `a skill picked later in the message goes in place, as on the Mac`() {
+        let skills = [Skill(name: "review", description: "Reviews a diff", argumentHint: "[target]", group: "User")]
+        var draft = ComposerDraft(text: "check this with /")
+        draft.complete(with: "/review")
+        #expect(draft.text == "check this with /review ")
+        #expect(draft.tokenRanges == [NSRange(location: 16, length: 7)])
+        #expect(draft.pickedSkill(in: skills)?.argumentHint == "[target]")
+        draft.replace(NSRange(location: 24, length: 0), with: "main")
+        #expect(draft.pickedSkill(in: skills) == nil)
     }
 
     @Test func `a picked file goes in as the Mac inserts it, with one space`() {
@@ -59,23 +74,27 @@ struct ComposerTests {
         #expect(typed.text == "see @app.r")
     }
 
-    @Test func `the + menu starts a mention at the caret and a command at the start`() {
+    @Test func `the + menu starts a mention or a command at the caret`() {
         var mention = ComposerDraft(text: "see")
         mention.startMention()
         #expect(mention.text == "see @")
         #expect(mention.trigger == ComposerTrigger(kind: .file, start: 4, query: ""))
 
-        var command = ComposerDraft(text: "the diff")
+        var command = ComposerDraft(text: "review the diff", caret: 6)
         command.startCommand()
-        #expect(command.trigger == ComposerTrigger(kind: .command, start: 0, query: ""))
-        command.complete(with: "/code-review")
-        #expect(command.text == "/code-review the diff")
+        #expect(command.text == "review / the diff")
+        #expect(command.trigger == ComposerTrigger(kind: .command, start: 7, query: ""))
+
+        var empty = ComposerDraft()
+        empty.startCommand()
+        #expect(empty.text == "/")
+        #expect(empty.trigger?.startsMessage == true)
     }
 
-    @Test func `a sent message marks its mentions and its command`() {
-        let text = "/review @src/a.rs and @\"my notes.txt\", not me@home"
-        let marked = ComposerDraft.tokens(in: text).map { (text as NSString).substring(with: $0) }
-        #expect(marked == ["/review", "@src/a.rs", "@\"my notes.txt\""])
+    @Test func `a sent message marks its mentions, its leading command and known skills`() {
+        let text = "/review @src/a.rs and @\"my notes.txt\", then /humanizer it, not me@home or /tmp"
+        let marked = ComposerDraft.marks(in: text, skills: ["humanizer"]).map { (text as NSString).substring(with: $0) }
+        #expect(marked == ["/review", "@src/a.rs", "@\"my notes.txt\"", "/humanizer"])
     }
 
     @Test func `commands list Comet's own first, then skills grouped in the core's order`() {

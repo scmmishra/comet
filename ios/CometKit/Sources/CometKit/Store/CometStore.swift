@@ -69,6 +69,13 @@ public enum DraftTarget: Sendable, Equatable {
 }
 
 public struct TabSessionState: Sendable, Equatable {
+    public enum History: Sendable, Equatable {
+        case notLoaded
+        // Items from an earlier connection, shown while the core sends the thread again.
+        case stale
+        case loaded
+    }
+
     public var items: [ThreadItem] = []
     // Nil while the core has sent none, so the thread draws its items flat.
     public var rows: [ThreadRow]?
@@ -80,7 +87,7 @@ public struct TabSessionState: Sendable, Equatable {
     public var queued: [QueuedMessage] = []
     public var queueHeld: Bool = false
     public var unread: Bool = false
-    public var hydrated: Bool = false
+    public var history: History = .notLoaded
     public var historyError: String?
 
     public init() {}
@@ -107,6 +114,20 @@ public struct TabSessionState: Sendable, Equatable {
         return nil
     }
 
+    // A new connection's core sends `busy` and `stopping` only while a turn runs, the queue only while it holds
+    // messages, and the requests of a background tab only while they are open. History comes once the thread is asked
+    // for. So the rest goes, or it would stay as it was before the connection dropped. The thread on screen keeps its
+    // requests until its history replaces them.
+    mutating func forgetConnection(keepRequests: Bool) {
+        if history == .loaded { history = .stale }
+        if !keepRequests { items.removeAll(where: \.isOpenRequest) }
+        busy = false
+        stopping = false
+        queued = []
+        queueHeld = false
+        historyError = nil
+    }
+
     public var needsAttention: Bool {
         pendingPermission != nil || pendingQuestion != nil
     }
@@ -114,6 +135,15 @@ public struct TabSessionState: Sendable, Equatable {
     // The agent holds only a summary of what came before its newest finished compaction.
     public var summarizedBefore: Int? {
         items.lastIndex { if case .compaction(_, "done", _, _, _) = $0 { true } else { false } }
+    }
+}
+
+private extension ThreadItem {
+    var isOpenRequest: Bool {
+        switch self {
+        case .permission(_, _, _, _, _, _, _, let answered), .question(_, _, _, let answered): answered != true
+        default: false
+        }
     }
 }
 
@@ -125,7 +155,8 @@ public final class CometStore {
     public var macHome: String = ""
 
     public var tabs: [TabInfo] = []
-    public var activeTabId: String?
+    // The tab in front on the Mac, as the core last said. A tab save sends it back unchanged, so the phone never moves it.
+    public private(set) var coreActiveTabId: String?
     public var recentProjects: [String] = []
     public var agents: [AgentInfo] = []
     public var settings: CometSettings?
@@ -156,7 +187,11 @@ public final class CometStore {
 
     public let credentials: CredentialStoring
     private var transport: RemoteConnection?
+    // The thread on the phone's screen.
     private var viewedTabId: String?
+    private var coreFeatures: Set<String> = []
+    // The viewed thread asks for its history again once the new connection's tabs say it is still open.
+    private var reloadViewedOnTabs = false
     private var fetchedSpaces = Set<String>()
     private var fileSearch = FileSearch()
     private var demoFiles: [String: [String]] = [:]
@@ -184,7 +219,9 @@ public final class CometStore {
 
     public func handleForeground() {
         guard !demoMode else { return }
-        if case .reconnecting = connectionState {
+        if case .connected = connectionState {
+            Task { await transport?.checkAlive() }
+        } else if case .reconnecting = connectionState {
             Task { await transport?.reconnectNow() }
         } else if case .disconnected(let mac, _) = connectionState {
             connectAuth(mac: mac)
@@ -368,14 +405,9 @@ public final class CometStore {
 
     public func openTab(_ tabId: String) {
         viewedTabId = tabId
-        var s = sessions[tabId] ?? TabSessionState()
-        s.unread = false
-        sessions[tabId] = s
-        if activeTabId != tabId {
-            activeTabId = tabId
-            if !demoMode && !s.hydrated {
-                sendTabsSave(active: tabId)
-            }
+        sessions[tabId, default: TabSessionState()].unread = false
+        if !demoMode && session(for: tabId).history != .loaded {
+            requestHistory(tabId)
         }
         if let tab = tabs.first(where: { $0.id == tabId }), !demoMode {
             requestSpaceIfNeeded(tab.project)
@@ -441,16 +473,15 @@ public final class CometStore {
         let images = draft.message.images.map(\.attachment)
         newThread = nil
         tabs.append(tab)
-        activeTabId = tab.id
         var s = TabSessionState()
-        s.hydrated = true
+        s.history = .loaded
         sessions[tab.id] = s
         if demoMode {
             sendMessage(tabId: tab.id, text: text, images: images)
         } else {
-            let snapshot = tabs
+            let snapshot = tabs, active = coreActiveTabId
             sendOutbound(
-                { try OutboundMessage.tabsSave(tabs: snapshot, active: tab.id) },
+                { try OutboundMessage.tabsSave(tabs: snapshot, active: active) },
                 { try OutboundMessage.sessionSend(tabId: tab.id, text: text, images: images) }
             )
         }
@@ -491,11 +522,11 @@ public final class CometStore {
             sessions.removeValue(forKey: id)
             tabBranches.removeValue(forKey: id)
         }
-        if let active = activeTabId, ids.contains(active) {
-            activeTabId = tabs.first?.id
+        if let active = coreActiveTabId, ids.contains(active) {
+            coreActiveTabId = tabs.first?.id
         }
         if !demoMode {
-            sendTabsSave(active: activeTabId)
+            saveTabs()
         }
     }
 
@@ -507,15 +538,28 @@ public final class CometStore {
         if notice?.id == id { notice = nil }
     }
 
-    public func sendDraft(tabId: String) {
+    // A follow-up left out takes the main choice.
+    public func sendDraft(tabId: String, followUp: FollowUp? = nil) {
         guard let draft = drafts[tabId], draft.hasContent else { return }
         drafts[tabId] = nil
-        sendMessage(tabId: tabId, text: draft.text, images: draft.images.map(\.attachment))
+        sendMessage(tabId: tabId, text: draft.text, images: draft.images.map(\.attachment), followUp: followUp)
     }
 
-    // A message sent while the agent works steers it or waits in the queue, as the settings say. The core queues a
-    // slash command whatever the setting.
-    public func sendMessage(tabId: String, text: String, images: [ImageAttachment] = []) {
+    // What Send does with the draft while the agent works. Nil while the agent is idle, since a message then starts a turn.
+    public func followUpChoice(tabId: String) -> FollowUpChoice? {
+        followUpChoice(tabId: tabId, text: drafts[tabId]?.text ?? "")
+    }
+
+    private func followUpChoice(tabId: String, text: String) -> FollowUpChoice? {
+        guard session(for: tabId).busy, let tab = tabs.first(where: { $0.id == tabId }) else { return nil }
+        return FollowUpChoice(
+            text: text,
+            preferred: settings?.threads.followUp ?? .steer,
+            agentSteers: agent(tab.agent)?.features.contains("steer") == true
+        )
+    }
+
+    public func sendMessage(tabId: String, text: String, images: [ImageAttachment] = [], followUp: FollowUp? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !images.isEmpty else { return }
 
@@ -540,9 +584,8 @@ public final class CometStore {
             return
         }
 
-        let isBusy = sessions[tabId]?.busy == true
-        let followUp: FollowUp? = isBusy ? (settings?.threads.followUp ?? .steer) : nil
-        sendOutbound { try OutboundMessage.sessionSend(tabId: tabId, text: trimmed, images: images, followUp: followUp) }
+        let chosen = followUpChoice(tabId: tabId, text: trimmed).map { followUp ?? $0.main }
+        sendOutbound { try OutboundMessage.sessionSend(tabId: tabId, text: trimmed, images: images, followUp: chosen) }
     }
 
     public func draft(_ target: DraftTarget) -> ComposerDraft {
@@ -697,7 +740,7 @@ public final class CometStore {
         tabs[idx].fast = choice.fast
         tabs[idx].permissionMode = choice.permissionMode
         if !demoMode {
-            sendTabsSave(active: activeTabId)
+            saveTabs()
         }
     }
 
@@ -706,10 +749,11 @@ public final class CometStore {
         if !demoMode { sendOutbound { try OutboundMessage.projectGet(project: project, part: "skills") } }
     }
 
-    public func commandSections(project: String, agent id: AgentId, commands: [CometCommand], query: String) -> [CommandSection] {
+    public func commandSections(project: String, agent id: AgentId, commands: [CometCommand], trigger: ComposerTrigger) -> [CommandSection] {
         let runsSkills = agent(id)?.features.contains("slash-commands") == true
         let skills = runsSkills ? skills(project: project, agent: id) : []
-        return CommandList.sections(commands: commands, skills: skills, query: query, projectName: URL(fileURLWithPath: project).lastPathComponent)
+        let own = trigger.startsMessage ? commands : []
+        return CommandList.sections(commands: own, skills: skills, query: trigger.query, projectName: URL(fileURLWithPath: project).lastPathComponent)
     }
 
     public func skills(project: String, agent: AgentId) -> [Skill] {
@@ -734,7 +778,10 @@ public final class CometStore {
         if !demoMode { sendOutbound { try OutboundMessage.queueSend(tabId: tabId, id: id) } }
     }
 
+    // The core answers a known id with the new queue, and an id it no longer holds with nothing. So the row goes now.
     public func removeQueued(tabId: String, id: String) {
+        sessions[tabId]?.queued.removeAll { $0.id == id }
+        if sessions[tabId]?.queued.isEmpty == true { sessions[tabId]?.queueHeld = false }
         if !demoMode { sendOutbound { try OutboundMessage.queueRemove(tabId: tabId, id: id) } }
     }
 
@@ -838,7 +885,6 @@ public final class CometStore {
         connectionState = .connected(demo.mac)
         recentProjects = demo.recentProjects
         tabs = demo.tabs
-        activeTabId = demo.tabs.first?.id
         spaces = demo.spaces
         tabBranches = demo.tabBranches
         sessions = demo.sessions
@@ -878,9 +924,15 @@ public final class CometStore {
 
         case .tabs(let nextTabs, let active):
             tabs = nextTabs
-            activeTabId = active
+            coreActiveTabId = active
             for tab in nextTabs {
                 requestSpaceIfNeeded(tab.project)
+            }
+            if reloadViewedOnTabs {
+                reloadViewedOnTabs = false
+                if let viewed = viewedTabId, nextTabs.contains(where: { $0.id == viewed }), session(for: viewed).history != .loaded {
+                    requestHistory(viewed)
+                }
             }
 
         case .agents(let list):
@@ -921,7 +973,7 @@ public final class CometStore {
             s.items = items
             s.rows = rows
             s.context = context
-            s.hydrated = true
+            s.history = .loaded
             s.historyError = nil
             sessions[tabId] = s
 
@@ -1069,10 +1121,17 @@ public final class CometStore {
         case .pairingPending(let confirmCode, let hostname, _):
             connectionState = .pairingPending(confirmCode: confirmCode, hostname: hostname)
 
-        case .connected(let mac, let version, let home):
+        case .connected(let mac, let version, let home, let features):
             coreVersion = version
             macHome = home ?? ""
+            coreFeatures = features
             fetchedSpaces.removeAll()
+            // The core sends a thread's state to each connection afresh, and what it no longer holds it does not send.
+            for id in sessions.keys {
+                sessions[id]?.forgetConnection(keepRequests: id == viewedTabId)
+            }
+            tabBranches = [:]
+            reloadViewedOnTabs = true
             connectionState = .connected(mac)
 
         case .message(let msg):
@@ -1121,9 +1180,19 @@ public final class CometStore {
         }
     }
 
-    private func sendTabsSave(active: String?) {
-        let snapshotTabs = tabs
-        sendOutbound { try OutboundMessage.tabsSave(tabs: snapshotTabs, active: active) }
+    private func saveTabs() {
+        let snapshot = tabs, active = coreActiveTabId
+        sendOutbound { try OutboundMessage.tabsSave(tabs: snapshot, active: active) }
+    }
+
+    // A core without `thread.load` sends a thread's history only when its tab comes to the front, on every client.
+    private func requestHistory(_ tabId: String) {
+        if coreFeatures.contains(CometProtocol.threadLoad) {
+            sendOutbound { try OutboundMessage.threadLoad(tabId: tabId) }
+        } else if coreActiveTabId != tabId {
+            coreActiveTabId = tabId
+            saveTabs()
+        }
     }
 
     private func requestSpaceIfNeeded(_ project: String) {
@@ -1150,7 +1219,9 @@ public final class CometStore {
 
     private func resetRuntimeState() {
         tabs = []
-        activeTabId = nil
+        coreActiveTabId = nil
+        coreFeatures = []
+        reloadViewedOnTabs = false
         recentProjects = []
         agents = []
         spaces = [:]

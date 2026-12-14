@@ -127,7 +127,7 @@ struct CometStoreHomeTests {
 
         store.closeAllTabs(inProject: desk)
         #expect(store.tabs.map(\.id) == ["c"])
-        #expect(store.activeTabId == "c")
+        #expect(store.coreActiveTabId == "c")
         #expect(store.sessions["a"] == nil)
     }
 

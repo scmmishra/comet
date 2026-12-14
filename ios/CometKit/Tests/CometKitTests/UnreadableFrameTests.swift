@@ -28,7 +28,7 @@ struct UnreadableFrameTests {
         #expect(store.notice?.message == "A message from the Mac was too large to load.")
         #expect(store.notice?.kind == .error)
         #expect(store.session(for: "t1").historyError == "This thread is too large to load on iPhone.")
-        #expect(store.session(for: "t1").hydrated == false)
+        #expect(store.session(for: "t1").history == .notLoaded)
     }
 
     @Test func `any frame too large to load raises a notice, and leaves the threads alone`() {
@@ -57,6 +57,6 @@ struct UnreadableFrameTests {
         store.handleConnectionEvent(.unreadable(failed))
         store.handleIncoming(.sessionHistory(tabId: "t1", items: [], context: nil, rows: nil))
         #expect(store.session(for: "t1").historyError == nil)
-        #expect(store.session(for: "t1").hydrated)
+        #expect(store.session(for: "t1").history == .loaded)
     }
 }

@@ -147,6 +147,7 @@ struct RootView: View {
                 composing = scene.composing
                 scanning = scene.scanning
                 activeSheet = scene.sheet
+                await scene.play(on: store)
                 return
             }
             #endif

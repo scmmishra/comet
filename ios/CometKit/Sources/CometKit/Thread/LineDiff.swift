@@ -31,12 +31,13 @@ public struct LineDiff: Sendable, Equatable {
     static let maxMatchedLines = 400
 
     public let lines: [DiffLine]
-
-    public var additions: Int { lines.count { $0.kind == .add } }
-    public var deletions: Int { lines.count { $0.kind == .del } }
+    public let additions: Int
+    public let deletions: Int
 
     public init(edits: [TextEditItem]) {
         lines = edits.flatMap { Self.lines(before: $0.before, after: $0.after) }
+        additions = lines.count { $0.kind == .add }
+        deletions = lines.count { $0.kind == .del }
     }
 
     static func lines(before: String, after: String) -> [DiffLine] {
@@ -69,5 +70,25 @@ public struct LineDiff: Sendable, Equatable {
         lines += a[i...].map { DiffLine(.del, $0) }
         lines += b[j...].map { DiffLine(.add, $0) }
         return lines
+    }
+}
+
+// A thread draws its rows again on every delta, and an edit's diff stays the same while its edits do. Comparing the
+// edits is cheap, since a row drawn again holds the same strings.
+@MainActor
+public final class LineDiffs {
+    private static let kept = 64
+
+    private var diffs: [String: (edits: [TextEditItem], diff: LineDiff)] = [:]
+    private var order: [String] = []
+
+    nonisolated public init() {}
+
+    public func diff(id: String, edits: [TextEditItem]) -> LineDiff {
+        if let kept = diffs[id], kept.edits == edits { return kept.diff }
+        let diff = LineDiff(edits: edits)
+        if diffs.updateValue((edits, diff), forKey: id) == nil { order.append(id) }
+        if order.count > Self.kept { diffs[order.removeFirst()] = nil }
+        return diff
     }
 }

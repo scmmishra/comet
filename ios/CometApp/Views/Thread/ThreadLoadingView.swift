@@ -1,9 +1,45 @@
 import SwiftUI
 
 struct ThreadLoadingView: View {
+    // A thread that loads for longer than this adds a spinner to the bars, so a slow load does not read as a stuck one.
+    private static let slowAfter: Duration = .seconds(2)
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var slow = Self.sceneLoadsSlowly
 
     var body: some View {
+        bars
+            .overlay {
+                if slow {
+                    VStack(spacing: 10) {
+                        Spinner()
+                        Text("Still loading the thread…")
+                            .font(.system(size: 13))
+                            .foregroundStyle(CometTheme.fg3)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .background(CometTheme.ground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .transition(.opacity)
+                }
+            }
+            .task {
+                try? await Task.sleep(for: Self.slowAfter)
+                withAnimation(.easeOut(duration: 0.2)) { slow = true }
+            }
+            .accessibilityElement()
+            .accessibilityLabel(slow ? "Still loading the thread" : "Loading thread")
+    }
+
+    private static var sceneLoadsSlowly: Bool {
+        #if DEBUG
+        DebugScene.current?.loadsSlowly == true
+        #else
+        false
+        #endif
+    }
+
+    private var bars: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Spacer()
@@ -20,8 +56,6 @@ struct ThreadLoadingView: View {
         }
         .padding(.horizontal, ThreadMetrics.inset)
         .padding(.top, 12)
-        .accessibilityElement()
-        .accessibilityLabel("Loading thread")
     }
 
     private func bar(width: CGFloat, height: CGFloat = 14, radius: CGFloat = 7) -> some View {

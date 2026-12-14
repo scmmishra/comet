@@ -9,6 +9,9 @@ public struct ComposerTrigger: Sendable, Equatable {
     public let kind: Kind
     public let start: Int
     public let query: String
+
+    // Comet's own commands run only from the start of a message, as on the Mac. A skill may follow any space.
+    public var startsMessage: Bool { start == 0 }
 }
 
 public struct DraftImage: Sendable, Equatable, Identifiable {
@@ -48,10 +51,9 @@ public struct ComposerDraft: Sendable, Equatable {
         images.removeAll { $0.id == id }
     }
 
-    // The list the caret opens. A command lists only at the start of a message, and a picked token opens nothing.
+    // The list the caret opens. A picked token opens nothing.
     public var trigger: ComposerTrigger? {
         guard let found = Self.trigger(in: text, caret: caret) else { return nil }
-        if found.kind == .command && found.start != 0 { return nil }
         let typed = (text as NSString).substring(with: NSRange(location: found.start, length: caret - found.start))
         return picked.contains(typed) ? nil : found
     }
@@ -86,28 +88,29 @@ public struct ComposerDraft: Sendable, Equatable {
         caret = range.location + replacement.utf16.count
     }
 
-    // The + menu starts a mention at the caret, as typing `@` would.
+    // The + menu starts a mention or a command at the caret, as typing `@` or `/` would.
     public mutating func startMention() {
-        let before = caret > 0 ? (text as NSString).substring(with: NSRange(location: caret - 1, length: 1)) : ""
-        replace(NSRange(location: caret, length: 0), with: before.isEmpty || before.first?.isWhitespace == true ? "@" : " @")
+        start("@")
     }
 
-    // A command runs only from the start of a message, so the + menu starts one there.
     public mutating func startCommand() {
-        text = isBlank ? "/" : "/ " + text
-        caret = 1
+        start("/")
+    }
+
+    private mutating func start(_ symbol: String) {
+        let before = caret > 0 ? (text as NSString).substring(with: NSRange(location: caret - 1, length: 1)) : ""
+        replace(NSRange(location: caret, length: 0), with: before.isEmpty || before.first?.isWhitespace == true ? symbol : " \(symbol)")
     }
 
     public mutating func clear() {
         self = ComposerDraft()
     }
 
-    // A skill's argument hint shows until anything follows the picked command.
-    // The skill just picked at the start, until its arguments begin.
+    // The skill just picked at the end of the message, so its argument hint shows until anything follows it.
     public func pickedSkill(in skills: [Skill]) -> Skill? {
-        let parts = text.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false)
-        guard parts.count == 2, parts[1].isEmpty, picked.contains(String(parts[0])) else { return nil }
-        return skills.first { "/\($0.name)" == parts[0] }
+        guard text.hasSuffix(" "), let last = text.dropLast().split(whereSeparator: \.isWhitespace).last,
+              text.dropLast().hasSuffix(last), picked.contains(String(last)) else { return nil }
+        return skills.first { "/\($0.name)" == last }
     }
 
     public static func mention(_ path: String) -> String {
@@ -131,16 +134,21 @@ public struct ComposerDraft: Sendable, Equatable {
         return ComposerTrigger(kind: .file, start: before[..<at].utf16.count, query: String(query))
     }
 
-    // Words that read as a mention (`@path`, `@"a path"`) or as a command at the start of a message.
-    public static func tokens(in text: String) -> [NSRange] {
+    // Words that read as a mention (`@path`, `@"a path"`) or as a command (`/name`), wherever they start a word.
+    static func tokens(in text: String) -> [NSRange] {
+        let commands = text.matches(of: #/(?:^|\s)(/[^\s/]+)(?=\s|$)/#).map { $0.output.1 }
+        let mentions = text.matches(of: #/(?:^|\s)(@(?:"[^"\n]+"|[^\s@]+))/#).map { $0.output.1 }
+        return (commands + mentions).map { NSRange($0.startIndex..<$0.endIndex, in: text) }.sorted { $0.location < $1.location }
+    }
+
+    // A sent message marks its mentions, a command at its start, and a known skill anywhere. A word such as `/tmp` later
+    // in the text is a path, not a command.
+    public static func marks(in text: String, skills: Set<String>) -> [NSRange] {
         let ns = text as NSString
-        var ranges: [NSRange] = []
-        if let match = text.firstMatch(of: #/^\s*(/[^\s/]+)(?:\s|$)/#) {
-            ranges.append(NSRange(match.output.1.startIndex..<match.output.1.endIndex, in: text))
+        return tokens(in: text).filter { range in
+            let word = ns.substring(with: range)
+            return !word.hasPrefix("/") || skills.contains(String(word.dropFirst()))
+                || ns.substring(to: range.location).allSatisfy(\.isWhitespace)
         }
-        ranges += text.matches(of: #/(?:^|\s)(@(?:"[^"\n]+"|[^\s@]+))/#).map {
-            NSRange($0.output.1.startIndex..<$0.output.1.endIndex, in: text)
-        }
-        return ranges.filter { $0.location + $0.length <= ns.length }
     }
 }
