@@ -40,6 +40,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On iPhone, a thread too large to load says so and no longer makes the app reconnect in a loop.
 - On iPhone, the scroll-to-end button now takes a long thread all the way to its end. Before, a tap often did nothing or stopped short.
 - On iPhone and iPad, you can paste images into the composer. They attach to the message, and pasted text goes in as before.
+- On iPhone, a thread keeps following its end after you scroll back to it. Before, the newest message stayed under the keyboard, and the scroll-to-end button showed while the keyboard was open. A thread that fits the screen opens at its top.
 - The iPhone app no longer opens a network listener to reach a core on the same Mac. That development mode is removed, and the Mac Catalyst build pairs like a phone.
 - A program in a terminal hears back when it asks where its cursor is, which colours the terminal uses or how big it is, even while no window shows the terminal. Before, a shell prompt that asked with no window open could wait forever.
 - Terminals draw with Ghostty's terminal library, which the core also runs, so programs that use the Kitty keyboard protocol get their keys as they ask.

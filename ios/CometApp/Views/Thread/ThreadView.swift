@@ -187,18 +187,12 @@ struct ThreadView: View {
             scrolling = phase == .tracking || phase == .interacting || phase == .decelerating
             if scrolling { pinned = atEnd } else { farFromEnd = far }
         }
-        .onScrollGeometryChange(for: Bool.self) { geometry in
-            geometry.contentOffset.y + geometry.containerSize.height - geometry.contentInsets.bottom >= geometry.contentSize.height - Self.pinSlack
-        } action: { _, end in
+        .onScrollGeometryChange(for: Bool.self) { $0.viewport.atEnd(slack: Self.pinSlack) } action: { _, end in
             atEnd = end
             if scrolling { pinned = end }
             if end { unseen = false }
         }
-        .onScrollGeometryChange(for: Bool.self) { geometry in
-            let visible = geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom
-            let shownEnd = geometry.contentOffset.y + geometry.containerSize.height - geometry.contentInsets.bottom
-            return geometry.contentSize.height - shownEnd > visible * Self.farScreens
-        } action: { _, isFar in
+        .onScrollGeometryChange(for: Bool.self) { $0.viewport.far(screens: Self.farScreens) } action: { _, isFar in
             far = isFar
             // The button goes once the thread reaches its end, which a tap on it does without a scroll by the user.
             if scrolling || !measuredFar || (pinned && !isFar) { farFromEnd = isFar }
@@ -221,14 +215,12 @@ struct ThreadView: View {
             keeper.height = height
         }
         // Keeps the end in view while the thread grows, the lazy stack measures its rows, or the composer and its cards
-        // grow over it. The lazy stack first guesses a taller thread, so the opening scroll to the end can leave a short
-        // one below a gap. It goes back to the top.
-        .onScrollGeometryChange(for: Fit.self) { geometry in
-            Fit(content: geometry.contentSize.height, visible: geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom)
-        } action: { old, new in
+        // grow over it. The opening scroll to the end leaves a thread that fits above or below its place, so that one
+        // goes to its top.
+        .onScrollGeometryChange(for: Fit.self) { Fit(content: $0.contentSize.height, visible: $0.containerSize.height) } action: { old, new in
             if new.content <= new.visible {
-                if pinned && old.content > old.visible { position.scrollTo(edge: .top) }
-            } else if pinned && new != old {
+                if pinned { position.scrollTo(edge: .top) }
+            } else if pinned {
                 position.scrollTo(id: Self.endId, anchor: .bottom)
             }
         }
@@ -320,5 +312,11 @@ struct ThreadView: View {
     private struct Fit: Equatable {
         let content: CGFloat
         let visible: CGFloat
+    }
+}
+
+private extension ScrollGeometry {
+    var viewport: ThreadViewport {
+        ThreadViewport(content: contentSize.height, offset: contentOffset.y, topInset: contentInsets.top, height: containerSize.height)
     }
 }
