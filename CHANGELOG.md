@@ -13,6 +13,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Folder browsing, icons, images, file checks, launch prompts and MCP sign-ins go through the core's single WebSocket connection, so the app no longer reads the core's disk directly.
 - Updates through `mise run install` wait for running turns before moving the core to the new version.
 - A new app icon on Mac and iPhone: the comet's rings are lit by its head and fade along the tail.
+- A paired device shows your Mac by the name you gave it in System Settings, such as “Maya’s MacBook”, not by its network hostname.
 
 ### Fixed
 

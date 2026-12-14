@@ -5,7 +5,7 @@ import {
 } from "@comet/protocol"
 import type { Server, ServerWebSocket } from "bun"
 import { randomUUID } from "node:crypto"
-import { hostname } from "node:os"
+import { computerName } from "../computer-name"
 import { parseJson } from "../data-files"
 import { isRecord, trimString } from "../text"
 import { codesEqual, defaultRemotePort, DeviceStore, generateChallengeNonce, generatePairingCode, sanitizeDeviceName } from "./auth"
@@ -62,7 +62,7 @@ export class RemoteBridge {
   constructor(options: RemoteBridgeOptions) {
     this.cfg = {
       store: options.store, port: options.port ?? defaultRemotePort(), fixedAddresses: options.bindAddresses,
-      tailscale: options.tailscale ?? createTailscaleProvider(), hostLabel: options.hostname ?? hostname(),
+      tailscale: options.tailscale ?? createTailscaleProvider(), hostLabel: options.hostname ?? computerName(),
       backpressureLimit: options.backpressureLimit ?? 32 * 1024 * 1024, stallThresholdBytes: options.stallThresholdBytes ?? 2 * 1024 * 1024,
       stallTimeoutMs: options.stallTimeoutMs ?? 15_000, stallCheckMs: options.stallCheckMs ?? 2_000, authTimeoutMs: options.authTimeoutMs ?? 10_000,
       pairWindowMs: options.pairWindowMs ?? 120_000, pairApprovalMs: options.pairApprovalTimeoutMs ?? 60_000,
