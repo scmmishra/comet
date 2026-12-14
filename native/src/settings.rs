@@ -9,11 +9,12 @@ use rune_kit::{Badge, BadgeVariant, ButtonVariant, IconButton, IconButtonVariant
 use rune_theme_opencode::icons as ic;
 use serde_json::json;
 
-pub const PAGES: [(&str, &str, &rune::Icon); 7] = [
+pub const PAGES: [(&str, &str, &rune::Icon); 8] = [
     ("providers", "Providers", &ic::PROVIDERS),
     ("appearance", "Appearance", &ic::APPEARANCE),
     ("projects", "Projects", &ic::FOLDER),
     ("devices", "Devices", &ic::MONITOR),
+    ("core", "Core", &ic::SERVER),
     ("skills", "Skills", &ic::GRADUATION_CAP),
     ("mcp", "MCP servers", &ic::MCP),
     ("plugins", "Plugins", &ic::EXTENSIONS),
@@ -210,6 +211,7 @@ pub fn screen(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
         "projects" => projects(s, k, layer),
         "plugins" => plugins(s, k, layer),
         "devices" => crate::devices_settings::page(s, k),
+        "core" => crate::core_settings::page(s, k),
         "skills" => skills(s, k),
         "mcp" => crate::mcp_settings::page(s, k),
         _ => providers(s, k, layer),

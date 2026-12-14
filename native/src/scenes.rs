@@ -5,7 +5,7 @@ use crate::shell::{CoreState, Comet};
 
 type Scene = (&'static str, fn(&mut Comet));
 
-pub const SCENES: &[Scene] = &[("thread", thread), ("context-popover", context_popover), ("models", models), ("models-other-agent", models_other_agent), ("models-missing-agent", models_missing_agent), ("models-new-tab", models_new_tab), ("start", start), ("worktree", worktree), ("review", review), ("terminal", terminal), ("composer-chips", composer_chips), ("palette", palette), ("plugin", plugin), ("panes", panes), ("settings", settings), ("devices", devices), ("settings-codex", settings_codex), ("settings-antigravity", settings_antigravity), ("settings-signing-in", settings_signing_in), ("models-signing-in", models_signing_in), ("settings-projects", settings_projects), ("settings-plugins", settings_plugins), ("settings-skills", settings_skills), ("settings-mcp", settings_mcp), ("settings-mcp-tools", settings_mcp_tools), ("settings-mcp-form", settings_mcp_form), ("settings-appearance", settings_appearance), ("settings-verdigris", settings_verdigris), ("settings-dracula", settings_dracula), ("extensions", extensions), ("extensions-skills", extensions_skills), ("stop-notice", stop_notice), ("branch-notice", branch_notice), ("branch-confirm", branch_confirm), ("markdown", markdown), ("file", file)];
+pub const SCENES: &[Scene] = &[("thread", thread), ("context-popover", context_popover), ("models", models), ("models-other-agent", models_other_agent), ("models-missing-agent", models_missing_agent), ("models-new-tab", models_new_tab), ("start", start), ("worktree", worktree), ("review", review), ("terminal", terminal), ("composer-chips", composer_chips), ("palette", palette), ("plugin", plugin), ("panes", panes), ("settings", settings), ("devices", devices), ("settings-core", settings_core), ("settings-codex", settings_codex), ("settings-antigravity", settings_antigravity), ("settings-signing-in", settings_signing_in), ("models-signing-in", models_signing_in), ("settings-projects", settings_projects), ("settings-plugins", settings_plugins), ("settings-skills", settings_skills), ("settings-mcp", settings_mcp), ("settings-mcp-tools", settings_mcp_tools), ("settings-mcp-form", settings_mcp_form), ("settings-appearance", settings_appearance), ("settings-verdigris", settings_verdigris), ("settings-dracula", settings_dracula), ("extensions", extensions), ("extensions-skills", extensions_skills), ("stop-notice", stop_notice), ("branch-notice", branch_notice), ("branch-confirm", branch_confirm), ("markdown", markdown), ("file", file)];
 
 fn file(s: &mut Comet) {
     let path = std::env::var("COMET_SCENE_FILE").expect("COMET_SCENE_FILE names the scene's file");
@@ -72,6 +72,12 @@ fn devices(s: &mut Comet) {
         }
     });
     s.receive(Event::Message(CoreMessage::DevicesState { state: serde_json::from_value(state).expect("devices scene state decodes") })).expect("devices state needs no tab");
+}
+
+fn settings_core(s: &mut Comet) {
+    settings(s);
+    s.core_status = Some(crate::protocol::CoreStatus { pid: 4242, version: "0.7.1".into(), started_at: 0.0, active_turns: 2, clients: 2, draining: false });
+    s.open_settings("core");
 }
 
 fn settings_plugins(s: &mut Comet) {

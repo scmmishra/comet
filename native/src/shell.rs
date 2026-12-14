@@ -121,7 +121,6 @@ pub struct Comet {
     pub window_frame: crate::window_frame::WindowFrame,
     pub core_info: Option<crate::protocol::CoreInfo>,
     pub core_status: Option<crate::protocol::CoreStatus>,
-    pub core_popover_open: bool,
     connected_once: bool,
     pending_launches: Vec<(String, String)>,
     req_seq: u64,
@@ -176,7 +175,6 @@ impl Comet {
             window_frame: Default::default(),
             core_info: Default::default(),
             core_status: Default::default(),
-            core_popover_open: Default::default(),
             connected_once: Default::default(),
             pending_launches: Default::default(),
             req_seq: Default::default(),
@@ -851,8 +849,7 @@ pub fn view(s: &Comet, cx: &mut Cx<Comet>) -> El {
     let leading = if insets.leading > 0.0 { 8.0 } else { PANEL_INSET - crate::tab_bar::GAP };
     let titlebar = WindowTitlebar::from_insets(insets).leading_padding(leading).trailing_padding(10.0).gap(4.0).tabs(crate::tab_bar::tab_bar(s, k));
     let usage = crate::meters::usage_button(s, k, &mut layer);
-    let core = crate::core_status::button(s, k, &mut layer);
-    let titlebar = titlebar.trailing(row().gap(4.0).items_center().children(usage).child(core)).build(k);
+    let titlebar = titlebar.trailing(row().gap(4.0).items_center().children(usage)).build(k);
 
     let dark = s.dark(cx);
     s.terminals.drawn(dark);

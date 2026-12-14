@@ -10,7 +10,7 @@ mod commands_card;
 mod composer;
 mod context_chips;
 mod core;
-mod core_status;
+mod core_settings;
 mod devices_settings;
 mod diff;
 #[allow(dead_code)]
