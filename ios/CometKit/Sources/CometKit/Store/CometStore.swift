@@ -402,14 +402,14 @@ public final class CometStore {
 
     public var filteredTabs: [TabInfo] {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // Reads the sessions only for a filter, so the list in its usual order does not change with every delta.
         return tabs.filter { tab in
-            let sess = sessions[tab.id]
             switch filterMode {
             case .all: break
             case .needsApproval:
-                if sess?.needsAttention != true { return false }
+                if sessions[tab.id]?.needsAttention != true { return false }
             case .working:
-                if sess?.busy != true { return false }
+                if sessions[tab.id]?.busy != true { return false }
             }
             if !q.isEmpty {
                 let branch = branchFor(tab: tab) ?? ""
@@ -435,6 +435,20 @@ public final class CometStore {
 
     public func tabs(inProject project: String) -> [TabInfo] {
         filteredTabs.filter { $0.project == project }
+    }
+
+    // The threads in the order the list shows them, by project, as ⌘1 to ⌘9 count them.
+    public var listedTabs: [TabInfo] {
+        groupedProjectPaths.flatMap(tabs(inProject:))
+    }
+
+    public static let numberedTabs = 9
+
+    // The thread ⌘ and a number opens, counting from 1.
+    public func tab(number: Int) -> TabInfo? {
+        let listed = listedTabs
+        guard (1...Self.numberedTabs).contains(number), number <= listed.count else { return nil }
+        return listed[number - 1]
     }
 
     public func session(for tabId: String) -> TabSessionState {
@@ -489,7 +503,7 @@ public final class CometStore {
     }
 
     // A thread that waits for approval outweighs one that is only unread.
-    public func otherAttention(excluding tabId: String) -> Attention? {
+    public func otherAttention(excluding tabId: String?) -> Attention? {
         let found = tabs.filter { $0.id != tabId }.compactMap { attention(for: $0.id) }
         return found.contains(.needsYou) ? .needsYou : found.first
     }

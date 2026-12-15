@@ -6,19 +6,32 @@ struct PickerList<Content: View>: View {
     private static var maxHeight: CGFloat { 300 }
     private static var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 24, style: .continuous) }
 
+    // The row the arrow keys moved to, which the list scrolls into view.
+    let selected: Int
     @ViewBuilder let content: Content
     @State private var height: CGFloat = 0
+    @Environment(\.hardwareKeyboard) private var keyboard
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                content
+        VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        content
+                    }
+                    .padding(6)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+                    .id(PickerPlace.top)
+                }
+                .onChange(of: selected) { _, row in
+                    // The first row has a header above it, so the list goes all the way up.
+                    if row == 0 { proxy.scrollTo(PickerPlace.top, anchor: .top) } else { proxy.scrollTo(PickerPlace.row(row)) }
+                }
             }
-            .padding(6)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: min(height, Self.maxHeight))
+            if keyboard { PickerKeys() }
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(height: min(height, Self.maxHeight))
         .background {
             Self.shape.fill(.regularMaterial)
             Self.shape.fill(CometTheme.glass)
@@ -26,6 +39,37 @@ struct PickerList<Content: View>: View {
         .clipShape(Self.shape)
         .overlay { Self.shape.strokeBorder(CometTheme.glassEdge, lineWidth: 0.5) }
         .shadow(color: .black.opacity(0.28), radius: 12, y: 8)
+    }
+}
+
+enum PickerPlace: Hashable {
+    case top
+    case row(Int)
+}
+
+// The keys that work in the list, shown only with a hardware keyboard.
+private struct PickerKeys: View {
+    var body: some View {
+        HStack(spacing: 14) {
+            key(["↑", "↓"], "Move")
+            key(["⏎"], "Pick")
+            key(["esc"], "Close")
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(CometTheme.fg3)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+        .overlay(alignment: .top) { Hairline().padding(.horizontal, 6) }
+        .accessibilityHidden(true)
+    }
+
+    private func key(_ caps: [String], _ action: String) -> some View {
+        HStack(spacing: 5) {
+            ForEach(caps, id: \.self) { KeyCap(text: $0, size: .small) }
+            Text(action)
+        }
     }
 }
 
@@ -54,6 +98,7 @@ struct PickerRow<Icon: View>: View {
     var body: some View {
         Button(action: action) { row }
             .buttonStyle(.plain)
+            .hoverEffect(.highlight)
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
 

@@ -1,0 +1,133 @@
+import CometKit
+import SwiftUI
+
+// What the window's shortcuts do, as the layout on screen does it. Each one calls the function its button calls. Nil
+// turns an item off, and a sheet over the window turns off all but the one that closes it. Two values with the same state hold the same actions, so they compare by state, and the menus
+// update only when an item turns on or off.
+struct WindowActions: Equatable {
+    struct Toggle: Equatable {
+        let shown: Bool
+        let action: () -> Void
+
+        static func == (a: Toggle, b: Toggle) -> Bool { a.shown == b.shown }
+    }
+
+    private struct State: Equatable {
+        // The sidebar and Space toggles act on the layout they were made for.
+        var layout: WindowLayout
+        var listed = false
+        var threads: [String] = []
+        var open: String?
+        var busy = false
+        var composing = false
+    }
+
+    private(set) var newThread: (() -> Void)?
+    private(set) var search: (() -> Void)?
+    // In the order the list shows the threads, up to ⌘9.
+    private(set) var threads: [() -> Void] = []
+    private(set) var close: (() -> Void)?
+    let sidebar: Toggle?
+    let space: Toggle?
+    private(set) var browse: (() -> Void)?
+    private(set) var stop: (() -> Void)?
+    private var state: State
+
+    @MainActor
+    init(store: CometStore, nav: Binding<Navigation<ActiveSheet>>, layout: WindowLayout, open: @escaping (String) -> Void, sidebar: Toggle?, space: Toggle?) {
+        state = State(layout: layout)
+        let listBesideThread = layout != .phone
+        if let sheet = nav.wrappedValue.sheet {
+            let isSpace = if case .space = sheet { true } else { false }
+            self.sidebar = nil
+            self.space = isSpace ? space : nil
+            return
+        }
+        self.sidebar = sidebar
+        self.space = space
+        let revoked = if case .revoked = store.connectionState { true } else { false }
+        if store.connectionState.pairedMac != nil && !revoked {
+            state.listed = true
+            let listed = (1...CometStore.numberedTabs).compactMap(store.tab(number:)).map(\.id)
+            state.threads = listed
+            newThread = { nav.startNewThread(on: store) }
+            search = { nav.wrappedValue.openSearch(listBesideThread: listBesideThread) }
+            threads = listed.map { id in { open(id) } }
+        }
+        if let tabId = nav.wrappedValue.tabId {
+            state.open = tabId
+            close = { nav.close(tabId, on: store) }
+            if store.session(for: tabId).busy {
+                state.busy = true
+                stop = { store.interrupt(tabId: tabId) }
+            }
+        }
+        if nav.wrappedValue.composing && store.newThread != nil {
+            state.composing = true
+            browse = { nav.wrappedValue.sheet = .folders }
+        }
+    }
+
+    static func == (a: WindowActions, b: WindowActions) -> Bool {
+        a.state == b.state && a.sidebar == b.sidebar && a.space == b.space
+    }
+}
+
+// Reads the store for the window's shortcuts in a view of its own, so a change they read, such as a session that
+// starts work, draws nothing else.
+struct WindowActionsPublisher: View {
+    let actions: () -> WindowActions
+
+    var body: some View {
+        Color.clear.focusedSceneValue(\.window, actions())
+    }
+}
+
+extension FocusedValues {
+    @Entry var window: WindowActions?
+}
+
+// The menus a hardware keyboard's ⌘ shows, as the Mac app names them where it has the same command.
+struct CometCommands: Commands {
+    @FocusedValue(\.window) private var window
+    @FocusedValue(\.composer) private var composer
+
+    var body: some Commands {
+        CommandMenu("Threads") {
+            item("New Thread", window?.newThread)
+                .keyboardShortcut("t", modifiers: .command)
+            item("Search Threads", window?.search)
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+            ForEach(1...CometStore.numberedTabs, id: \.self) { number in
+                item("Go to Thread \(number)", window?.threads.indices.contains(number - 1) == true ? window?.threads[number - 1] : nil)
+                    .keyboardShortcut(KeyEquivalent(Character("\(number)")), modifiers: .command)
+            }
+            item("Close Thread", window?.close)
+                .keyboardShortcut("w", modifiers: .command)
+        }
+        CommandGroup(replacing: .sidebar) {
+            item(window?.sidebar?.shown == true ? "Hide Sidebar" : "Show Sidebar", window?.sidebar?.action)
+                .keyboardShortcut("s", modifiers: [.command, .control])
+            item(window?.space?.shown == true ? "Hide Space Details" : "Show Space Details", window?.space?.action)
+                .keyboardShortcut("\\", modifiers: .command)
+        }
+        CommandMenu("Composer") {
+            // The field takes a plain Return first. Both run the composer's Return.
+            item("Send", composer?.send)
+                .keyboardShortcut(.return, modifiers: [])
+            item("Queue or Steer", composer?.sendOther)
+                .keyboardShortcut(.return, modifiers: .command)
+            item("Stop Agent", window?.stop)
+                .keyboardShortcut(".", modifiers: .command)
+        }
+        CommandMenu("Projects") {
+            item("Browse Folders", window?.browse)
+                .keyboardShortcut("o", modifiers: .command)
+        }
+    }
+
+    private func item(_ title: String, _ action: (() -> Void)?) -> some View {
+        Button(title) { action?() }
+            .disabled(action == nil)
+    }
+}

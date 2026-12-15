@@ -22,11 +22,31 @@ struct TriggerList: View {
         if let trigger, !settled {
             switch trigger.kind {
             case .file:
-                FilePicker(projectName: projectName, query: query, results: files, onPick: pickFile)
+                FilePicker(projectName: projectName, query: query, results: files, selected: selectedRow, onPick: pickFile)
             case .command:
-                CommandPicker(sections: sections, query: query, onPick: pick)
+                CommandPicker(sections: sections, query: query, selected: selectedRow, onPick: pick)
             }
         }
+    }
+
+    var isOpen: Bool { trigger != nil && !settled }
+
+    private var rowCount: Int {
+        switch trigger?.kind {
+        case .file: files.paths.count
+        case .command: sections.reduce(0) { $0 + $1.commands.count }
+        case nil: 0
+        }
+    }
+
+    private var selectedRow: Int { draft.selectedRow(among: rowCount) }
+
+    func move(by step: Int) {
+        draft.moveSelection(by: step, among: rowCount)
+    }
+
+    func close() {
+        draft.closeList()
     }
 
     private var files: FileResults { store.fileResults(project: project, query: query) }
@@ -59,16 +79,18 @@ struct TriggerList: View {
         return store.commandSections(project: project, agent: agent, commands: commands, trigger: trigger)
     }
 
-    // Return picks the top row of an open list, as on the Mac. With no list open, Return goes on to send.
-    func pickFirst() -> Bool {
+    // Return picks the selected row of an open list, the top one until the arrow keys move it, as on the Mac. With no
+    // list open, Return goes on to the field.
+    func pickSelected() -> Bool {
         guard !settled else { return false }
         switch trigger?.kind {
         case .file:
-            guard let path = files.paths.first else { return false }
-            pickFile(path)
+            guard files.paths.indices.contains(selectedRow) else { return false }
+            pickFile(files.paths[selectedRow])
         case .command:
-            guard let command = sections.first?.commands.first else { return false }
-            pick(command)
+            let commands = sections.flatMap(\.commands)
+            guard commands.indices.contains(selectedRow) else { return false }
+            pick(commands[selectedRow])
         case nil:
             return false
         }
@@ -92,13 +114,14 @@ struct TriggerList: View {
 
 extension View {
     // The list floats above the composer and the cards docked on it, so opening or closing it neither moves nor resizes
-    // the thread. Only the list takes taps, and a tap beside it still reaches the thread.
-    func floatingAbove(_ list: TriggerList?, shown: Bool) -> some View {
-        overlay(alignment: .top) {
+    // the thread. Only the list takes taps, and a tap beside it still reaches the thread. The wide layout's new thread
+    // sits high in its column, so its list floats below it.
+    func floating(_ list: TriggerList?, shown: Bool, below: Bool = false) -> some View {
+        overlay(alignment: below ? .bottom : .top) {
             ZStack {
                 if shown, let list { list }
             }
-            .alignmentGuide(.top) { $0[.bottom] + TriggerList.gap }
+            .alignmentGuide(below ? .bottom : .top) { below ? $0[.top] - TriggerList.gap : $0[.bottom] + TriggerList.gap }
         }
     }
 }

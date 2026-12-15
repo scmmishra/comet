@@ -14,7 +14,10 @@ struct MessageField: UIViewRepresentable {
     // Set, the field takes and gives up the keyboard as the binding says.
     var focused: Binding<Bool>?
     let onReturn: () -> Bool
+    // A key from a hardware keyboard, with whether the input method still composes a word. True takes the key.
+    let onKey: (ComposerKey, Bool) -> Bool
     let onPasteImages: ([Data]) -> Void
+    var field: ComposerField?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -28,6 +31,7 @@ struct MessageField: UIViewRepresentable {
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
         view.isScrollEnabled = false
+        field?.view = view
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         for label in [context.coordinator.placeholder, view.hint] {
             label.font = view.font
@@ -40,6 +44,7 @@ struct MessageField: UIViewRepresentable {
     func updateUIView(_ view: ComposerTextView, context: Context) {
         context.coordinator.parent = self
         view.onPasteImages = onPasteImages
+        view.onKey = onKey
         let coordinator = context.coordinator
         if let change = coordinator.sync.draftChange(draft, field: FieldSync.State(text: view.text, caret: view.selectedRange.location)) {
             coordinator.applying = true
@@ -132,11 +137,29 @@ struct MessageField: UIViewRepresentable {
     }
 }
 
+// The field for the Composer menu's Send, which may hear a hardware Return before the field does.
+@MainActor
+final class ComposerField {
+    weak var view: ComposerTextView?
+
+    // A Return while the input method composes a word commits the word, as it does in the field, and sends nothing.
+    func pressReturn() {
+        guard let view else { return }
+        if view.markedTextRange != nil {
+            view.unmarkText()
+        } else {
+            _ = view.onKey(.enter, false)
+        }
+    }
+}
+
 // A text view takes only text from a paste. This one also offers Paste for images and hands them to the draft. It reads
 // the pasteboard only inside the paste, so iOS asks the user for nothing before they paste. It also shows a picked
 // skill's argument hint after the text.
 final class ComposerTextView: UITextView {
     var onPasteImages: ([Data]) -> Void = { _ in }
+    var onKey: (ComposerKey, Bool) -> Bool = { _, _ in false }
+    private var taken: Set<UIKeyboardHIDUsage> = []
     let hint = UILabel()
     var hintText: String? {
         didSet {
@@ -154,6 +177,45 @@ final class ComposerTextView: UITextView {
         guard let width else { return }
         let height = hint.intrinsicContentSize.height
         hint.frame = CGRect(x: end.minX, y: end.minY + (end.height - height) / 2, width: width, height: height)
+    }
+
+    // Only a hardware keyboard sends presses. The on-screen keyboard's Return arrives as typed text, in the delegate.
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let rest = presses.filter { press in
+            guard let key = press.key, let composerKey = Self.composerKey(key), onKey(composerKey, markedTextRange != nil) else { return true }
+            taken.insert(key.keyCode)
+            return false
+        }
+        if !rest.isEmpty { super.pressesBegan(rest, with: event) }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let rest = untaken(presses)
+        if !rest.isEmpty { super.pressesEnded(rest, with: event) }
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let rest = untaken(presses)
+        if !rest.isEmpty { super.pressesCancelled(rest, with: event) }
+    }
+
+    private func untaken(_ presses: Set<UIPress>) -> Set<UIPress> {
+        presses.filter { press in
+            guard let code = press.key?.keyCode, taken.remove(code) != nil else { return true }
+            return false
+        }
+    }
+
+    // Shift-Return and the keys with ⌘ go on to the field and the menus.
+    private static func composerKey(_ key: UIKey) -> ComposerKey? {
+        guard key.modifierFlags.subtracting([.alphaShift, .numericPad]).isEmpty else { return nil }
+        switch key.keyCode {
+        case .keyboardReturnOrEnter, .keypadEnter: return .enter
+        case .keyboardUpArrow: return .up
+        case .keyboardDownArrow: return .down
+        case .keyboardEscape: return .escape
+        default: return nil
+        }
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {

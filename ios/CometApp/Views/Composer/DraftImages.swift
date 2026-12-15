@@ -28,6 +28,7 @@ struct DraftImages: View {
                                     .contentShape(Circle())
                             }
                             .buttonStyle(.plain)
+                            .hoverEffect(.highlight)
                             .offset(x: 12, y: -12)
                             .accessibilityLabel("Remove Image")
                         }

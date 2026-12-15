@@ -33,6 +33,7 @@ struct ModelChip: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .hoverEffect(.highlight)
         .accessibilityLabel("Model, \(model)\(effort.map { ", \($0) effort" } ?? "")")
     }
 }

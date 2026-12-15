@@ -11,11 +11,19 @@ struct ChangesRow: View {
             HStack(spacing: 6) {
                 Text("Changes")
                     .foregroundStyle(CometTheme.fg)
+                    .fixedSize()
                 Spacer(minLength: 12)
                 if let changes, changes.files > 0 {
-                    Text("\(changes.files.formatted()) \(changes.files == 1 ? "file" : "files")")
-                        .foregroundStyle(CometTheme.fg2)
-                    DiffCounts(additions: changes.additions, deletions: changes.deletions, size: 16)
+                    // The label never truncates. The file count goes first, then the line counts shrink.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            Text("\(changes.files.formatted()) \(changes.files == 1 ? "file" : "files")")
+                                .foregroundStyle(CometTheme.fg2)
+                            DiffCounts(additions: changes.additions, deletions: changes.deletions, size: 16)
+                        }
+                        DiffCounts(additions: changes.additions, deletions: changes.deletions, size: 16)
+                        DiffCounts(additions: changes.additions, deletions: changes.deletions, size: 13)
+                    }
                 } else {
                     // The Mac's `changes_words`: no count at all means Git could not count, not that nothing changed.
                     Text(changes == nil ? "Could not count" : "None")
@@ -34,6 +42,7 @@ struct ChangesRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .hoverEffect(.highlight)
         .accessibilityHint("Shows the changes")
     }
 }

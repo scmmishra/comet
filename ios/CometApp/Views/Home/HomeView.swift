@@ -1,6 +1,14 @@
 import CometKit
 import SwiftUI
 
+// The list as the wide layout's sidebar. It marks the open thread, and leaves the new thread and the notices to the
+// column beside it.
+struct HomeSidebar {
+    let selected: String?
+    let onHide: () -> Void
+    let macShown: Binding<Bool>
+}
+
 struct HomeView: View {
     private static let dismissDrag: CGFloat = 60
     private static let separatorInset: CGFloat = 58
@@ -9,23 +17,23 @@ struct HomeView: View {
     let onOpenTab: (String) -> Void
     let onOpenSheet: (ActiveSheet) -> Void
     let onScan: () -> Void
-    @Binding var composing: Bool
+    @Binding var nav: Navigation<ActiveSheet>
     let covered: Bool
+    let sidebar: HomeSidebar?
 
-    @State private var searchOpen: Bool
     @FocusState private var searchFocused: Bool
     @State private var collapsed: Set<String> = []
     @State private var closingProject: String?
     @State private var swipedRow: String?
 
-    init(store: CometStore, composing: Binding<Bool>, covered: Bool, onOpenTab: @escaping (String) -> Void, onOpenSheet: @escaping (ActiveSheet) -> Void, onScan: @escaping () -> Void) {
+    init(store: CometStore, nav: Binding<Navigation<ActiveSheet>>, covered: Bool, onOpenTab: @escaping (String) -> Void, onOpenSheet: @escaping (ActiveSheet) -> Void, onScan: @escaping () -> Void, sidebar: HomeSidebar? = nil) {
         self.store = store
         self.onOpenTab = onOpenTab
         self.onOpenSheet = onOpenSheet
         self.onScan = onScan
-        _composing = composing
+        _nav = nav
         self.covered = covered
-        _searchOpen = State(initialValue: !store.searchQuery.isEmpty)
+        self.sidebar = sidebar
         #if DEBUG
         _swipedRow = State(initialValue: DebugScene.current?.swipedThreadId)
         #endif
@@ -62,14 +70,18 @@ struct HomeView: View {
 
     @ViewBuilder
     private var toast: some View {
-        if !covered, let notice = store.notice {
+        if !covered, sidebar == nil, let notice = store.notice {
             NoticeToast(notice: notice, onDismiss: store.dismissNotice)
         }
     }
 
     private var threads: some View {
         VStack(spacing: 0) {
-            HomeHeader(macName: macName, connection: store.connectionState, connectedLabel: store.demoShown ? "Demo" : "Connected") { onOpenSheet(.mac) }
+            HomeHeader(
+                macName: macName, connection: store.connectionState, connectedLabel: store.demoShown ? "Demo" : "Connected",
+                onOpenMac: { onOpenSheet(.mac) }, onHideSidebar: sidebar?.onHide,
+                macPopover: sidebar.map { ($0.macShown, MacSheet(store: store, presentation: .popover)) }
+            )
             banner
             if store.filterMode != .all {
                 Button {
@@ -88,6 +100,7 @@ struct HomeView: View {
                     .background(CometTheme.accent.opacity(0.16), in: Capsule())
                 }
                 .buttonStyle(.plain)
+                .hoverEffect(.highlight)
                 .accessibilityLabel("Clear filter \(store.filterMode.label)")
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20)
@@ -97,11 +110,11 @@ struct HomeView: View {
                 .opacity(isStale ? 0.45 : 1)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(CometTheme.home.ignoresSafeArea())
-        .simultaneousGesture(TapGesture().onEnded { closeSearchOnOutsideTap() }, isEnabled: searchOpen)
+        .background(ground.ignoresSafeArea())
+        .simultaneousGesture(TapGesture().onEnded { closeSearchOnOutsideTap() }, isEnabled: nav.searching)
         .simultaneousGesture(TapGesture().onEnded { closeSwipeAfterTap() }, isEnabled: swipedRow != nil)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !composing { bottom }
+            if !nav.composing || sidebar != nil { bottom }
         }
         .overlay { newThread }
         .alert(closeAllTitle, isPresented: closeAllPresented, presenting: closingProject) { project in
@@ -111,10 +124,14 @@ struct HomeView: View {
             Text("This closes their tabs on your Mac.")
         }
         .onAppear {
-            if searchOpen { searchFocused = true }
+            if nav.searching { searchFocused = true }
+        }
+        // ⇧⌘O opens search from anywhere in the window.
+        .onChange(of: nav.searching) { _, searching in
+            if searching { searchFocused = true }
         }
         .onDisappear { swipedRow = nil }
-        .onChange(of: composing) { swipedRow = nil }
+        .onChange(of: nav.composing) { swipedRow = nil }
     }
 
     @ViewBuilder
@@ -171,9 +188,11 @@ struct HomeView: View {
         VStack(spacing: 0) {
             ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
                 if index > 0 {
+                    // A selected row's fill reaches its neighbours, so the lines around it go.
                     CometTheme.separator
                         .frame(height: 0.5)
                         .padding(.leading, Self.separatorInset)
+                        .opacity(tab.id == sidebar?.selected || tabs[index - 1].id == sidebar?.selected ? 0 : 1)
                 }
                 cell(tab)
             }
@@ -196,7 +215,7 @@ struct HomeView: View {
             },
             onClose: {
                 swipedRow = nil
-                withAnimation(.snappy(duration: 0.25)) { store.closeTab(tab.id) }
+                $nav.close(tab.id, on: store)
             }
         ) {
             VStack(alignment: .leading, spacing: 0) {
@@ -206,10 +225,11 @@ struct HomeView: View {
                     unread: session.unread,
                     attention: store.attention(for: tab.id),
                     lastActivity: store.lastActivity(for: tab.id),
-                    highlight: searchOpen ? store.searchQuery : "",
+                    highlight: nav.searching ? store.searchQuery : "",
                     onOpen: {
                         if swipedRow == nil { onOpenTab(tab.id) } else { swipedRow = nil }
-                    }
+                    },
+                    onClose: { $nav.close(tab.id, on: store) }
                 )
                 if store.filterMode == .needsApproval, let permission = session.pendingPermission {
                     HStack(spacing: 8) {
@@ -224,6 +244,7 @@ struct HomeView: View {
                 }
             }
             .padding(.horizontal, 14)
+            .background(tab.id == sidebar?.selected ? CometTheme.selectedRow : .clear)
         }
     }
 
@@ -242,7 +263,7 @@ struct HomeView: View {
     private var bottom: some View {
         VStack(spacing: 12) {
             toast
-            if searchOpen {
+            if nav.searching {
                 HomeSearchField(query: $store.searchQuery, focused: $searchFocused, onClose: closeSearch)
                     .padding(.horizontal, 12)
                     .padding(.bottom, 8)
@@ -258,19 +279,19 @@ struct HomeView: View {
         }
         .padding(.top, 16)
         .background(alignment: .bottom) {
-            if !searchOpen {
-                LinearGradient(stops: [.init(color: CometTheme.home.opacity(0), location: 0), .init(color: CometTheme.home, location: 0.62)], startPoint: .top, endPoint: .bottom)
+            if !nav.searching {
+                LinearGradient(stops: [.init(color: ground.opacity(0), location: 0), .init(color: ground, location: 0.62)], startPoint: .top, endPoint: .bottom)
                     .frame(height: 130)
                     .ignoresSafeArea(edges: .bottom)
                     .allowsHitTesting(false)
             }
         }
-        .animation(.snappy(duration: 0.25), value: searchOpen)
+        .animation(.snappy(duration: 0.25), value: nav.searching)
     }
 
     @ViewBuilder
     private var newThread: some View {
-        if composing {
+        if nav.composing && sidebar == nil {
             ZStack(alignment: .bottom) {
                 // The card's own lists and field scroll, so only the dimmed list takes the swipe down.
                 CometTheme.scrim
@@ -286,10 +307,7 @@ struct HomeView: View {
                     covered: covered,
                     onBrowse: { onOpenSheet(.folders) },
                     onModel: { onOpenSheet(.newThreadModel()) },
-                    onSent: { id in
-                        composing = false
-                        onOpenTab(id)
-                    }
+                    onSent: onOpenTab
                 )
             }
             .transition(.opacity)
@@ -297,12 +315,15 @@ struct HomeView: View {
     }
 
     private func startNewThread(in project: String?) {
-        store.startNewThread(in: project)
-        withAnimation(.snappy(duration: 0.25)) { composing = true }
+        $nav.startNewThread(in: project, on: store)
     }
 
     private func closeNewThread() {
-        withAnimation(.snappy(duration: 0.25)) { composing = false }
+        withAnimation(.snappy(duration: 0.25)) { nav.composing = false }
+    }
+
+    private var ground: Color {
+        sidebar == nil ? CometTheme.home : CometTheme.side
     }
 
     private var macName: String {
@@ -334,13 +355,12 @@ struct HomeView: View {
     }
 
     private func openSearch() {
-        searchOpen = true
-        searchFocused = true
+        nav.searching = true
     }
 
     private func closeSearch() {
         searchFocused = false
-        searchOpen = false
+        nav.searching = false
         store.searchQuery = ""
     }
 

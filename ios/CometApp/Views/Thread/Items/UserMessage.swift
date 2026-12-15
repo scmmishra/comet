@@ -8,6 +8,7 @@ extension EnvironmentValues {
 
 struct UserMessage: View {
     @Environment(\.skillNames) private var skillNames
+    @Environment(\.wideLayout) private var wide
     let id: String
     let text: String
     let images: [ImageAttachment]
@@ -33,7 +34,18 @@ struct UserMessage: View {
         .padding(.bottom, 6)
     }
 
+    @ViewBuilder
     private var bubble: some View {
+        if let width = ThreadColumn(wide: wide).bubbleWidth {
+            bubbleText.frame(maxWidth: width, alignment: .trailing)
+        } else {
+            bubbleText
+                .containerRelativeFrame(.horizontal, alignment: .trailing) { width, _ in width * 0.82 }
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var bubbleText: some View {
         Text(marked)
             .font(.system(size: ThreadMetrics.bodySize))
             .tracking(ThreadMetrics.bodyTracking)
@@ -43,8 +55,6 @@ struct UserMessage: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .background(CometTheme.bubble, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .containerRelativeFrame(.horizontal, alignment: .trailing) { width, _ in width * 0.82 }
-            .fixedSize(horizontal: false, vertical: true)
     }
 
     private var marked: AttributedString {

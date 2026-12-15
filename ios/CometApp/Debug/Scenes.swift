@@ -89,6 +89,26 @@ enum DebugScene: String, CaseIterable {
     case threadImages = "thread-images"
     case composerImages = "composer-images"
     case imageViewer = "image-viewer"
+    case ipadThread = "ipad-thread"
+    case ipadNoThread = "ipad-no-thread"
+    case ipadSidebarHidden = "ipad-sidebar-hidden"
+    case ipadSidebarOpen = "ipad-sidebar-open"
+    case ipadNewThread = "ipad-new-thread"
+    case ipadStage = "ipad-stage"
+    case ipadSplit = "ipad-split"
+    case ipadResize = "ipad-resize"
+    case ipadResizeNewThread = "ipad-resize-new-thread"
+    case ipadResizeSheet = "ipad-resize-sheet"
+    case ipadSpace = "ipad-space"
+    case ipadSubagent = "ipad-subagent"
+    case ipadModel = "ipad-model"
+    case ipadModelCodex = "ipad-model-codex"
+    case ipadModelNotReady = "ipad-model-not-ready"
+    case ipadNewThreadModel = "ipad-new-thread-model"
+    case ipadReviewPick = "ipad-review-pick"
+    case ipadSpaceSwipe = "ipad-space-swipe"
+    case ipadKeys = "ipad-keys"
+    case ipadNoThreadKeys = "ipad-no-thread-keys"
 
     static let current = ProcessInfo.processInfo.environment["COMET_SCENE"].flatMap(DebugScene.init(rawValue:))
     private static let worstCase = ProcessInfo.processInfo.environment["COMET_SCENE_WORST"] == "1"
@@ -96,10 +116,11 @@ enum DebugScene: String, CaseIterable {
     var thread: DemoThread? {
         switch self {
         case .thread, .threadError, .threadMention, .threadMentionEmpty, .threadSkills, .threadSkillPicked, .threadSkillPick, .modelSheet, .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts,
-             .spaceSheet, .review, .reviewLoading, .reviewEmpty, .reviewError, .threadImages, .composerImages, .imageViewer, .threadScrollEnd, .threadScrollEndNew:
+             .spaceSheet, .review, .reviewLoading, .reviewEmpty, .reviewError, .threadImages, .composerImages, .imageViewer, .threadScrollEnd, .threadScrollEndNew,
+             .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys:
             .conversation
         case .threadRich: .rich
-        case .threadWorking, .threadSendSwipe, .threadSendArmed: .working
+        case .threadWorking, .threadSendSwipe, .threadSendArmed, .ipadThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSpace, .ipadSpaceSwipe: .working
         case .threadPermission: .permission
         case .threadQuestion: .question
         case .threadQueued: .queued
@@ -113,7 +134,7 @@ enum DebugScene: String, CaseIterable {
         case .threadFoldOpen: .foldOpen
         case .threadStopped: .stopped
         case .threadWorkingRows: .workingRows
-        case .threadRunning, .spaceRunning, .subagent, .subagentDone: .running
+        case .threadRunning, .spaceRunning, .subagent, .subagentDone, .ipadSubagent: .running
         case .threadSelfStarted: .selfStarted
         default: nil
         }
@@ -127,7 +148,7 @@ enum DebugScene: String, CaseIterable {
 
     var review: ReviewScope? {
         switch self {
-        case .review, .reviewLoading, .reviewEmpty, .reviewError: .git
+        case .review, .reviewLoading, .reviewEmpty, .reviewError, .ipadResize, .ipadReviewPick: .git
         default: nil
         }
     }
@@ -151,7 +172,7 @@ enum DebugScene: String, CaseIterable {
         return switch self {
         case .settings, .settingsDemo: .settings()
         case .appearance: .settings(page: .appearance)
-        case .modelSheet, .modelSheetLong, .modelSheetEfforts: .model(tabId: tabId)
+        case .modelSheet, .modelSheetLong, .modelSheetEfforts, .ipadResizeSheet: .model(tabId: tabId)
         case .modelSheetCodex: .model(tabId: tabId, agent: .codex)
         case .modelSheetNotReady: .model(tabId: tabId, agent: .antigravity)
         case .newThreadModel: .newThreadModel(agent: .codex)
@@ -166,14 +187,15 @@ enum DebugScene: String, CaseIterable {
 
     var composing: Bool {
         switch self {
-        case .newThread, .newThreadEmpty, .newThreadSkills, .newThreadSkillHint, .newThreadModel, .folders, .foldersError: true
+        case .newThread, .newThreadEmpty, .newThreadSkills, .newThreadSkillHint, .newThreadModel, .folders, .foldersError, .ipadNewThread, .ipadResizeNewThread,
+             .ipadNewThreadModel: true
         default: false
         }
     }
 
     var focusesComposer: Bool {
         switch self {
-        case .threadMention, .threadMentionEmpty, .threadSkills, .threadSkillPicked, .threadSkillPick, .threadSkillHint, .composerImages: true
+        case .threadMention, .threadMentionEmpty, .threadSkills, .threadSkillPicked, .threadSkillPick, .threadSkillHint, .composerImages, .ipadKeys: true
         default: false
         }
     }
@@ -223,6 +245,41 @@ enum DebugScene: String, CaseIterable {
     var jumpToEnd: Duration? { self == .threadScrollEndJump ? .seconds(4) : nil }
 
     var swipedThreadId: String? { self == .homeSwiped ? "plan" : nil }
+
+    var hidesSidebar: Bool { self == .ipadSidebarHidden }
+
+    // Slides the sidebar over the thread, where the window is too narrow to dock it, as in portrait.
+    var slidesSidebarOver: Bool { self == .ipadSidebarOpen }
+
+    // Space details in the wide layout: a third column in landscape, a panel over the thread in portrait.
+    var showsSpace: Bool { self == .ipadSpace || self == .ipadSubagent || self == .ipadSpaceSwipe }
+
+    // How far a finger holds Space details to the right, mid-swipe.
+    var heldSpaceSwipe: Double? { self == .ipadSpaceSwipe ? 120 : nil }
+
+    // Draws the keys a hardware keyboard has. Every other scene draws as with no hardware keyboard.
+    var hasHardwareKeyboard: Bool { self == .ipadKeys || self == .ipadNoThreadKeys }
+
+    // The subagent whose steps open in a popover beside its row in Space details.
+    var subagentPopover: String? { self == .ipadSubagent ? DemoThread.runningSubagent : nil }
+
+    // The model choices open in a popover on the composer's chip, on the agent given.
+    var opensModelPopover: Bool {
+        switch self {
+        case .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadNewThreadModel: true
+        default: false
+        }
+    }
+
+    var modelAgent: AgentId? {
+        switch self {
+        case .ipadModelCodex, .ipadNewThreadModel: .codex
+        case .ipadModelNotReady: .antigravity
+        default: nil
+        }
+    }
+
+    var picksFoldedReviewFile: Bool { self == .ipadReviewPick }
 
     var scanning: Bool { self == .pairScan || self == .pairScanError }
 
@@ -284,6 +341,10 @@ enum DebugScene: String, CaseIterable {
             store.drafts[tabId] = ComposerDraft(text: "Then check \(picked) and @zebra", picked: [picked])
         case .threadSkills:
             store.drafts[tabId] = ComposerDraft(text: "/")
+        case .ipadKeys:
+            var draft = ComposerDraft(text: "/")
+            draft.moveSelection(by: 1, among: 3)
+            store.drafts[tabId] = draft
         case .threadSkillPick:
             store.drafts[tabId] = ComposerDraft(text: "/com")
         case .threadSkillHint:
@@ -292,7 +353,7 @@ enum DebugScene: String, CaseIterable {
             store.drafts[tabId] = ComposerDraft(text: "/code-review ", picked: ["/code-review"])
         case .threadSendSwipe, .threadSendArmed:
             store.drafts[tabId] = ComposerDraft(text: "Also check light mode")
-        case .newThread:
+        case .newThread, .ipadNewThread, .ipadResizeNewThread, .ipadNewThreadModel:
             store.startNewThread()
             store.editNewThread(ComposerDraft(text: pick(
                 "Add image support to the iOS thread",
@@ -347,10 +408,23 @@ enum DebugScene: String, CaseIterable {
         case .home, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .thread, .threadRich, .threadWorking, .threadPermission, .threadQuestion,
              .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadRunning, .threadSelfStarted, .spaceRunning, .subagent, .subagentDone, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump, .threadEmpty, .modelSheet,
              .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts, .spaceSheet, .spaceSheetEmpty,
-             .review, .reviewLoading, .reviewEmpty, .reviewError:
+             .review, .reviewLoading, .reviewEmpty, .reviewError, .ipadThread, .ipadNoThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSplit, .ipadResize, .ipadResizeSheet,
+             .ipadSpace, .ipadSubagent, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadSpaceSwipe, .ipadNoThreadKeys:
             break
         }
         return store
+    }
+
+    // The windows the scene is drawn in, in landscape, one after another. Stage Manager and Split View give a window
+    // narrower than the screen. The resize scenes go to Split View's width and back, as a drag of its divider would.
+    var windows: [CGSize] {
+        let split = CGSize(width: 592, height: SceneCanvas.landscape.height)
+        return switch self {
+        case .ipadStage: [CGSize(width: 880, height: 740)]
+        case .ipadSplit: [split]
+        case .ipadResize, .ipadResizeNewThread, .ipadResizeSheet: [SceneCanvas.landscape, split, SceneCanvas.landscape]
+        default: []
+        }
     }
 
     // `/compact` just picked, so its argument hint shows after it. The worst case puts it at the end of a wrapped line.
@@ -365,7 +439,49 @@ enum DebugScene: String, CaseIterable {
         guard let tab = store.tabs.first(where: { $0.id == tabId }), let trigger = store.draft(.thread(tabId)).trigger else { return }
         let sections = store.commandSections(project: tab.project, agent: tab.agent, commands: CometCommand.allCases, trigger: trigger)
         guard let compact = sections.flatMap(\.commands).first(where: { $0.name == "compact" }) else { return }
-        ComposerDock(store: store, tab: tab, focused: .constant(true), onOpenModel: {}).triggers.pick(compact)
+        ComposerDock(store: store, tab: tab, focused: .constant(true), openModel: ModelOpener(wide: false, popover: .constant(false)) {}).triggers.pick(compact)
+    }
+}
+
+// A simulator in iPadOS's windowed mode refuses a change of orientation. With COMET_SCENE_LANDSCAPE=1, or for a scene
+// with windows, the app lays itself out at the landscape size of an 11-inch iPad and is drawn smaller, in the middle
+// of the screen. It overlaps no system bar there, so it has no status bar and no safe area insets.
+struct SceneCanvas: ViewModifier {
+    static let landscape = CGSize(width: 1180, height: 820)
+    private static let windowRadius: CGFloat = 22
+    // Split View gives each app at about half the screen a compact width.
+    private static let compactWidth: CGFloat = 600
+    private static let windowTime: Duration = .seconds(5)
+
+    let scene: DebugScene?
+    @State private var step = 0
+
+    func body(content: Content) -> some View {
+        if let scene, !scene.windows.isEmpty || ProcessInfo.processInfo.environment["COMET_SCENE_LANDSCAPE"] == "1" {
+            let window = scene.windows.isEmpty ? Self.landscape : scene.windows[step]
+            GeometryReader { proxy in
+                let scale = proxy.size.width / Self.landscape.width
+                content
+                    .environment(\.horizontalSizeClass, window.width < Self.compactWidth ? .compact : .regular)
+                    .frame(width: window.width, height: window.height)
+                    .clipShape(RoundedRectangle(cornerRadius: window == Self.landscape ? 0 : Self.windowRadius, style: .continuous))
+                    .frame(width: Self.landscape.width, height: Self.landscape.height, alignment: window.height == Self.landscape.height ? .leading : .center)
+                    .background(Color.gray.opacity(0.25))
+                    .scaleEffect(scale, anchor: .topLeading)
+                    .frame(width: proxy.size.width, height: Self.landscape.height * scale, alignment: .topLeading)
+                    .frame(maxHeight: .infinity)
+            }
+            .background(.black)
+            .persistentSystemOverlays(.hidden)
+            .task {
+                for next in scene.windows.indices.dropFirst() {
+                    try? await Task.sleep(for: Self.windowTime)
+                    step = next
+                }
+            }
+        } else {
+            content
+        }
     }
 }
 #endif

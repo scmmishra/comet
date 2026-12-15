@@ -6,6 +6,8 @@ struct HeaderTitle: View {
     let title: String
     let subtitle: String
     var running = 0
+    // The phone's pill fills the header. The wide layout's pill fits its text, and centres in the header.
+    var fills = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -28,8 +30,8 @@ struct HeaderTitle: View {
             .font(.system(size: 11.5))
         }
         .lineLimit(1)
-        .padding(.horizontal, 18)
-        .frame(maxWidth: .infinity)
+        .padding(.horizontal, fills ? 18 : 20)
+        .frame(maxWidth: fills ? .infinity : nil)
         .frame(height: 44)
     }
 }

@@ -1,6 +1,35 @@
 import CometKit
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
+
+// Opens the model choices: in a popover on the chip in the wide layout, in a sheet on the phone. The chip and `/model`
+// both open them here.
+struct ModelOpener {
+    let wide: Bool
+    let popover: Binding<Bool>
+    let sheet: () -> Void
+
+    func callAsFunction() {
+        if wide { popover.wrappedValue = true } else { sheet() }
+    }
+}
+
+// What the Composer menu's Send and Queue or Steer do while the composer has the keyboard. Nil turns an item off. The
+// actions compare by what they would send, so the menus update only when an item turns on or off.
+struct ComposerActions: Equatable {
+    let send: (() -> Void)?
+    let sendOther: (() -> Void)?
+    let other: FollowUp?
+
+    static func == (a: ComposerActions, b: ComposerActions) -> Bool {
+        (a.send == nil) == (b.send == nil) && a.other == b.other
+    }
+}
+
+extension FocusedValues {
+    @Entry var composer: ComposerActions?
+}
 
 struct ComposerCard<Context: View>: View {
     @Binding var draft: ComposerDraft
@@ -13,15 +42,18 @@ struct ComposerCard<Context: View>: View {
     var followUp: FollowUpChoice?
     var canSend = true
     var focused: Binding<Bool>?
-    let onReturn: () -> Bool
+    let triggers: TriggerList?
     let onSend: (FollowUp?) -> Void
     var onStop: () -> Void = {}
-    let onModel: () -> Void
+    let openModel: ModelOpener
+    let modelPopover: ModelSheet
     let onAttach: ([Data]) -> Void
     let onRemoveImage: (UUID) -> Void
     @ViewBuilder var context: Context
 
     @State private var choosingPhotos = false
+    @State private var dropTargeted = false
+    @State private var field = ComposerField()
     @State private var picked: [PhotosPickerItem] = []
     @State private var takingPhoto = false
 
@@ -31,7 +63,10 @@ struct ComposerCard<Context: View>: View {
             if !draft.images.isEmpty {
                 DraftImages(images: draft.images, onRemove: onRemoveImage)
             }
-            MessageField(draft: $draft, placeholder: placeholder, hint: hint, focused: focused, onReturn: onReturn, onPasteImages: onAttach)
+            MessageField(
+                draft: $draft, placeholder: placeholder, hint: hint, focused: focused, onReturn: { triggers?.pickSelected() ?? false },
+                onKey: key, onPasteImages: onAttach, field: field
+            )
                 .padding(.trailing, 6)
             HStack(spacing: 4) {
                 Menu {
@@ -48,9 +83,14 @@ struct ComposerCard<Context: View>: View {
                         .foregroundStyle(CometTheme.fg2)
                         .frame(width: 34, height: 34)
                         .contentShape(Circle())
+                        .hoverEffect(.highlight)
                 }
                 .accessibilityLabel("Add")
-                ModelChip(agent: agent, model: model, effort: effort, action: onModel)
+                ModelChip(agent: agent, model: model, effort: effort) { openModel() }
+                    .popover(isPresented: openModel.popover) { modelPopover.popoverSurface() }
+                    #if DEBUG
+                    .task { if openModel.wide, DebugScene.current?.opensModelPopover == true { openModel() } }
+                    #endif
                 Spacer(minLength: 0)
                 SendButton(mode: sendMode, followUp: followUp, onSend: onSend, onStop: onStop)
             }
@@ -61,6 +101,14 @@ struct ComposerCard<Context: View>: View {
         .padding(.trailing, 10)
         .padding(.bottom, 8)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(CometTheme.accent, lineWidth: 2)
+            }
+        }
+        // Takes only images, so text dropped on the field stays with the field.
+        .onDrop(of: [.image], isTargeted: $dropTargeted, perform: drop)
+        .focusedSceneValue(\.composer, focused?.wrappedValue == true ? actions : nil)
         .photosPicker(isPresented: $choosingPhotos, selection: $picked, maxSelectionCount: 0, matching: .images)
         .onChange(of: picked) { _, items in
             guard !items.isEmpty else { return }
@@ -85,6 +133,42 @@ struct ComposerCard<Context: View>: View {
         focused?.wrappedValue = true
     }
 
+    private func key(_ key: ComposerKey, composing: Bool) -> Bool {
+        guard let action = ComposerKeys.action(for: key, listOpen: triggers?.isOpen == true, composing: composing) else { return false }
+        switch action {
+        case .pick: if triggers?.pickSelected() != true { send() }
+        case .move(let step): triggers?.move(by: step)
+        case .closeList: triggers?.close()
+        case .send: send()
+        }
+        return true
+    }
+
+    private func send() {
+        if sendMode == .send { onSend(nil) }
+    }
+
+    // Send runs what a hardware Return does in the field, in case the menu hears the key first. Only one of the two
+    // hears a press.
+    private var actions: ComposerActions {
+        let other = sendMode == .send ? followUp?.other : nil
+        let returns = sendMode == .send || triggers?.isOpen == true
+        return ComposerActions(send: returns ? { field.pressReturn() } : nil, sendOther: other.map { other in { onSend(other) } }, other: other)
+    }
+
+    // A drop reads its images as a paste does, so the same types, limits and errors apply.
+    private func drop(_ providers: [NSItemProvider]) -> Bool {
+        let images = PasteContent(items: providers.map(\.registeredTypeIdentifiers)).images
+        guard !images.isEmpty else { return false }
+        let dropped = DroppedImages(count: images.count, onLoaded: onAttach)
+        for (index, image) in images.enumerated() {
+            _ = providers[image.item].loadDataRepresentation(forTypeIdentifier: image.type) { data, _ in
+                Task { @MainActor in dropped.load(data, at: index) }
+            }
+        }
+        return true
+    }
+
     private var sendMode: SendButton.Mode {
         if draft.hasContent { return canSend ? .send : .empty }
         return busy ? .stop : .empty
@@ -94,14 +178,34 @@ struct ComposerCard<Context: View>: View {
 extension ComposerCard where Context == EmptyView {
     init(
         draft: Binding<ComposerDraft>, placeholder: String, agent: AgentId, model: String, effort: String?, hint: String?, busy: Bool, followUp: FollowUpChoice?,
-        focused: Binding<Bool>, onReturn: @escaping () -> Bool, onSend: @escaping (FollowUp?) -> Void, onStop: @escaping () -> Void, onModel: @escaping () -> Void,
-        onAttach: @escaping ([Data]) -> Void, onRemoveImage: @escaping (UUID) -> Void
+        focused: Binding<Bool>, triggers: TriggerList?, onSend: @escaping (FollowUp?) -> Void, onStop: @escaping () -> Void, openModel: ModelOpener,
+        modelPopover: ModelSheet, onAttach: @escaping ([Data]) -> Void, onRemoveImage: @escaping (UUID) -> Void
     ) {
         self.init(
             draft: draft, placeholder: placeholder, agent: agent, model: model, effort: effort, hint: hint, busy: busy, followUp: followUp, focused: focused,
-            onReturn: onReturn, onSend: onSend, onStop: onStop, onModel: onModel, onAttach: onAttach, onRemoveImage: onRemoveImage
+            triggers: triggers, onSend: onSend, onStop: onStop, openModel: openModel, modelPopover: modelPopover, onAttach: onAttach, onRemoveImage: onRemoveImage
         ) {
             EmptyView()
         }
+    }
+}
+
+// Collects a drop's images, which load one by one off the main thread, and hands them on in their order.
+@MainActor
+private final class DroppedImages {
+    private var loaded: [Data?]
+    private var waiting: Int
+    private let onLoaded: ([Data]) -> Void
+
+    init(count: Int, onLoaded: @escaping ([Data]) -> Void) {
+        loaded = Array(repeating: nil, count: count)
+        waiting = count
+        self.onLoaded = onLoaded
+    }
+
+    func load(_ data: Data?, at index: Int) {
+        loaded[index] = data
+        waiting -= 1
+        if waiting == 0 { onLoaded(loaded.compactMap(\.self)) }
     }
 }

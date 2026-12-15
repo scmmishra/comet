@@ -3,6 +3,7 @@ import SwiftUI
 
 // The one place to change a thread's agent, model, effort and mode. Another agent's tab changes nothing until a model
 // is picked. In a thread, that pick hands the thread over, so the sheet says so first. A new thread hides the note.
+// The wide layout shows the same choices in a popover on the composer's chip, with no title.
 struct ModelSheet: View {
     enum HandOver {
         case none
@@ -10,10 +11,19 @@ struct ModelSheet: View {
         case blocked
     }
 
+    enum Presentation {
+        case sheet
+        case popover
+    }
+
+    private static let popoverWidth: CGFloat = 380
+    private static let popoverMaxHeight: CGFloat = 600
+
     @Environment(\.dismiss) private var dismiss
     let agents: [AgentInfo]
     let choice: ModelChoice
     let handOver: HandOver
+    var presentation = Presentation.sheet
     let onPick: (AgentId, String) -> Void
     let onEffort: (String?) -> Void
     let onMode: (PermissionMode) -> Void
@@ -23,10 +33,14 @@ struct ModelSheet: View {
     @State private var headerHeight: CGFloat = 120
     @State private var contentHeight: CGFloat = 300
 
-    init(agents: [AgentInfo], choice: ModelChoice, viewing: AgentId? = nil, handOver: HandOver, onPick: @escaping (AgentId, String) -> Void, onEffort: @escaping (String?) -> Void, onMode: @escaping (PermissionMode) -> Void) {
+    init(
+        agents: [AgentInfo], choice: ModelChoice, viewing: AgentId? = nil, handOver: HandOver, presentation: Presentation = .sheet,
+        onPick: @escaping (AgentId, String) -> Void, onEffort: @escaping (String?) -> Void, onMode: @escaping (PermissionMode) -> Void
+    ) {
         self.agents = agents
         self.choice = choice
         self.handOver = handOver
+        self.presentation = presentation
         self.onPick = onPick
         self.onEffort = onEffort
         self.onMode = onMode
@@ -37,12 +51,31 @@ struct ModelSheet: View {
         _showOlder = State(initialValue: viewing == choice.agent && current?.isOlder == true)
     }
 
+    @Environment(\.sheetGroupFill) private var groupFill
+
     private var agent: AgentInfo? { agents.first { $0.id == viewing } }
     private var own: Bool { viewing == choice.agent }
     private var current: ModelOption? { agents.first { $0.id == choice.agent }?.model(choice.model) }
 
-    // The title and the agent tabs stay put. The rest scrolls once the sheet reaches the top of the screen.
     var body: some View {
+        switch presentation {
+        case .sheet:
+            choices
+                .frame(maxHeight: .infinity, alignment: .top)
+                .background(CometTheme.sheet)
+                .presentationDetents([.height(headerHeight + contentHeight)])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(34)
+        case .popover:
+            choices
+                .environment(\.sheetGroupFill, CometTheme.fill)
+                .frame(width: Self.popoverWidth, height: min(headerHeight + contentHeight, Self.popoverMaxHeight))
+                .presentationCompactAdaptation(.popover)
+        }
+    }
+
+    // The title and the agent tabs stay put. The rest scrolls once the sheet reaches the top of the screen.
+    private var choices: some View {
         VStack(spacing: 0) {
             header
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
@@ -60,24 +93,21 @@ struct ModelSheet: View {
             }
             .scrollBounceBehavior(.basedOnSize)
         }
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(CometTheme.sheet)
-        .presentationDetents([.height(headerHeight + contentHeight)])
-        .presentationDragIndicator(.visible)
-        .presentationCornerRadius(34)
         .animation(.snappy(duration: 0.25), value: viewing)
         .onChange(of: viewing) { showOlder = false }
     }
 
     private var header: some View {
         VStack(spacing: 14) {
-            ZStack {
-                Text("Model")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(CometTheme.fg)
-                HStack {
-                    Spacer()
-                    GlassCircleButton(systemImage: "xmark", label: "Close", size: 32, iconSize: 14) { dismiss() }
+            if presentation == .sheet {
+                ZStack {
+                    Text("Model")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(CometTheme.fg)
+                    HStack {
+                        Spacer()
+                        GlassCircleButton(systemImage: "xmark", label: "Close", size: 32, iconSize: 14) { dismiss() }
+                    }
                 }
             }
             Picker("Agent", selection: $viewing) {
@@ -119,7 +149,7 @@ struct ModelSheet: View {
                     .overlay(alignment: .top) { Hairline().padding(.leading, 16) }
             }
         }
-        .background(CometTheme.card2, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(groupFill, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .opacity(blocked ? 0.5 : 1)
         if own {
             VStack(spacing: 0) {
@@ -129,7 +159,7 @@ struct ModelSheet: View {
                 }
                 mode
             }
-            .background(CometTheme.card2, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .background(groupFill, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .padding(.top, 16)
         } else if handOver != .none {
             Text(blocked
@@ -250,5 +280,44 @@ struct ModelSheet: View {
         .padding(.horizontal, 24)
         .padding(.top, 44)
         .padding(.bottom, 14)
+    }
+}
+
+extension ModelSheet {
+    // A thread's choices. Another agent's model hands the thread over, which waits until the agent stops.
+    init(store: CometStore, tab: TabInfo, viewing: AgentId? = nil, presentation: Presentation = .sheet) {
+        let tabId = tab.id
+        self.init(
+            agents: store.agents,
+            choice: store.modelChoice(for: tab),
+            viewing: viewing ?? Self.sceneAgent,
+            handOver: store.session(for: tabId).busy ? .blocked : .note,
+            presentation: presentation,
+            onPick: { store.pickModel(tabId: tabId, agent: $0, model: $1) },
+            onEffort: { store.setEffort(tabId: tabId, $0) },
+            onMode: { store.setPermissionMode(tabId: tabId, $0) }
+        )
+    }
+
+    private static var sceneAgent: AgentId? {
+        #if DEBUG
+        DebugScene.current?.modelAgent
+        #else
+        nil
+        #endif
+    }
+
+    // The new thread's choices. No thread exists yet, so nothing is handed over.
+    init(newThread draft: NewThreadDraft, store: CometStore, viewing: AgentId? = nil, presentation: Presentation = .sheet) {
+        self.init(
+            agents: store.agents,
+            choice: draft.choice,
+            viewing: viewing ?? Self.sceneAgent,
+            handOver: .none,
+            presentation: presentation,
+            onPick: { store.pickNewThreadModel(agent: $0, model: $1) },
+            onEffort: store.setNewThreadEffort,
+            onMode: store.setNewThreadMode
+        )
     }
 }

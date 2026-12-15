@@ -2,43 +2,40 @@ import CometKit
 import SwiftUI
 
 struct ThreadHeader: View {
+    enum Leading {
+        case back(() -> Void)
+        // Unmarked while the sidebar covers the button, since the sidebar shows which thread wants the user.
+        case sidebar(() -> Void, marked: Bool)
+        // The sidebar shows beside the thread, so the header has nothing to lead with.
+        case none
+    }
+
+    private static let button: CGFloat = 44
+    private static let pillButton = CGSize(width: 42, height: 40)
+    private static let pillPadding: CGFloat = 2
+    private static let gap: CGFloat = 10
+    private static let wideSides = pillButton.width * 2 + pillPadding * 2 + gap
+
     let title: String
     let subtitle: String
     let running: Int
     let attention: Attention?
     let busy: Bool
-    let onBack: () -> Void
+    let leading: Leading
+    // The wide layout's header has the Space button beside ⋯, lit while Space details show. Nil keeps the phone's.
+    var spaceShown: Bool? = nil
     let onDetails: () -> Void
     let onStop: () -> Void
     let onClear: () -> Void
 
     var body: some View {
-        GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
-                GlassCircleButton(systemImage: "chevron.left", label: backLabel, action: onBack)
-                Button(action: onDetails) {
-                    HeaderTitle(title: title, subtitle: subtitle, running: running)
-                        .contentShape(Capsule())
+        GlassEffectContainer(spacing: Self.gap) {
+            Group {
+                if let spaceShown {
+                    wide(spaceShown: spaceShown)
+                } else {
+                    phone
                 }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .capsule)
-                .accessibilityHint("Shows the project's details")
-                Menu {
-                    Button("Project Details", systemImage: "info.circle", action: onDetails)
-                    Divider()
-                    if busy {
-                        Button("Stop Agent", systemImage: "stop.circle", role: .destructive, action: onStop)
-                    }
-                    Button("Clear Thread", systemImage: "trash", role: .destructive, action: onClear)
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 19, weight: .medium))
-                        .foregroundStyle(CometTheme.fg)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Circle())
-                }
-                .glassEffect(.regular.interactive(), in: .circle)
-                .accessibilityLabel("Thread Actions")
             }
             .padding(.horizontal, 14)
             .padding(.top, 4)
@@ -46,23 +43,115 @@ struct ThreadHeader: View {
         }
         // The container draws its glass above its children's overlays, so the dot sits outside it.
         .overlay(alignment: .topLeading) {
-            if let attention {
-                Circle()
-                    .fill(attention == .needsYou ? CometTheme.amber : CometTheme.accent)
-                    .frame(width: 11, height: 11)
-                    .padding(2)
-                    .background(CometTheme.ground, in: Circle())
-                    .offset(x: 14 + 44 - 13, y: 4 - 2)
-                    .allowsHitTesting(false)
+            if let attention, marksLeading {
+                AttentionDot(attention: attention)
+                    .offset(x: 14 + Self.button - 13, y: 4 - 2)
+                    .followsColumnEdge(.leading)
             }
         }
     }
 
-    private var backLabel: String {
+    private var phone: some View {
+        HStack(spacing: Self.gap) {
+            leadingButton
+            titleButton(fills: true)
+            Menu {
+                actions
+            } label: {
+                menuIcon(width: Self.button, height: Self.button)
+            }
+            .glassEffect(.regular.interactive(), in: .circle)
+            .accessibilityLabel("Thread Actions")
+        }
+    }
+
+    private func wide(spaceShown: Bool) -> some View {
+        CentredHeader(sides: Self.wideSides) {
+            leadingButton
+        } title: {
+            titleButton(fills: false)
+        } trailing: {
+            HStack(spacing: 0) {
+                Button(action: onDetails) {
+                    Image(systemName: "sidebar.right")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(CometTheme.fg)
+                        .frame(width: Self.pillButton.width, height: Self.pillButton.height)
+                        .background(spaceShown ? CometTheme.fill2 : .clear, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .accessibilityLabel("Space Details")
+                .accessibilityAddTraits(spaceShown ? .isSelected : [])
+                Menu {
+                    actions
+                } label: {
+                    menuIcon(width: Self.pillButton.width, height: Self.pillButton.height)
+                }
+                .accessibilityLabel("Thread Actions")
+            }
+            .padding(.horizontal, Self.pillPadding)
+            .frame(height: Self.button)
+            .glassEffect(.regular.interactive(), in: .capsule)
+        }
+    }
+
+    @ViewBuilder
+    private var leadingButton: some View {
+        switch leading {
+        case .back(let action):
+            GlassCircleButton(systemImage: "chevron.left", label: leadingLabel("Threads"), action: action)
+        case .sidebar(let action, _):
+            GlassCircleButton(systemImage: "sidebar.left", label: leadingLabel("Show Sidebar"), action: action)
+        case .none:
+            EmptyView()
+        }
+    }
+
+    private func titleButton(fills: Bool) -> some View {
+        Button(action: onDetails) {
+            HeaderTitle(title: title, subtitle: subtitle, running: running, fills: fills)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .accessibilityHint("Shows the project's details")
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        Button(spaceShown == nil ? "Project Details" : "Space Details", systemImage: "info.circle", action: onDetails)
+        Divider()
+        if busy {
+            Button("Stop Agent", systemImage: "stop.circle", role: .destructive, action: onStop)
+        }
+        Button("Clear Thread", systemImage: "trash", role: .destructive, action: onClear)
+    }
+
+    private func menuIcon(width: CGFloat, height: CGFloat) -> some View {
+        Image(systemName: "ellipsis")
+            .font(.system(size: 19, weight: .medium))
+            .foregroundStyle(CometTheme.fg)
+            .frame(width: width, height: height)
+            .contentShape(Capsule())
+            .hoverEffect(.highlight)
+    }
+
+    private var marksLeading: Bool {
+        switch leading {
+        case .back: true
+        case .sidebar(_, let marked): marked
+        case .none: false
+        }
+    }
+
+    private func leadingLabel(_ name: String) -> String {
         switch attention {
-        case .needsYou: "Threads, one needs you"
-        case .unread: "Threads, one is unread"
-        case nil: "Threads"
+        case .needsYou: "\(name), one needs you"
+        case .unread: "\(name), one is unread"
+        case nil: name
         }
     }
 }

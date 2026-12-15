@@ -23,6 +23,7 @@ struct CodeBlock: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .hoverEffect(.highlight)
                 .accessibilityLabel(copied ? "Copied" : "Copy Code")
                 .task(id: copied) {
                     guard copied else { return }

@@ -4,14 +4,13 @@ import SwiftUI
 // Everything that sits above the thread's bottom edge: a request from the agent, queued messages and the composer. The
 // thread draws the list a trigger opens, `triggers`, over itself just above the dock.
 struct ComposerDock: View {
-    static let inset: CGFloat = 10
     private static let rowIn = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.2)
     private static let rowOut = Animation.easeOut(duration: 0.15)
 
     @Bindable var store: CometStore
     let tab: TabInfo
     @Binding var focused: Bool
-    let onOpenModel: () -> Void
+    let openModel: ModelOpener
 
     private var session: TabSessionState { store.session(for: tab.id) }
     private var draft: Binding<ComposerDraft> {
@@ -20,7 +19,7 @@ struct ComposerDock: View {
     var triggers: TriggerList {
         TriggerList(store: store, project: tab.project, agent: tab.agent, commands: CometCommand.allCases, draft: draft) { command in
             switch command {
-            case .model: onOpenModel()
+            case .model: openModel()
             case .clear: store.clearThread(tabId: tab.id)
             }
         }
@@ -61,17 +60,18 @@ struct ComposerDock: View {
                     busy: session.busy,
                     followUp: store.followUpChoice(tabId: tab.id),
                     focused: $focused,
-                    onReturn: triggers.pickFirst,
+                    triggers: triggers,
                     onSend: { store.sendDraft(tabId: tab.id, followUp: $0) },
                     onStop: { store.interrupt(tabId: tab.id) },
-                    onModel: onOpenModel,
+                    openModel: openModel,
+                    modelPopover: ModelSheet(store: store, tab: tab, presentation: .popover),
                     onAttach: { photos in Task { await store.attachImages(photos, to: .thread(tab.id)) } },
                     onRemoveImage: { store.removeImage($0, from: .thread(tab.id)) }
                 )
             }
             .animation(Self.rowIn, value: session.queued.map(\.id))
         }
-        .padding(.horizontal, Self.inset)
+        .composerColumn()
         .padding(.top, 8)
         .padding(.bottom, 4)
         .task(id: draft.wrappedValue.trigger) { triggers.fetch() }

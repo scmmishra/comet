@@ -1,12 +1,6 @@
 import CometKit
 import SwiftUI
 
-enum Route: Hashable {
-    case thread(String)
-    case review(tabId: String, scope: ReviewScope)
-    case subagent(tabId: String, id: String)
-}
-
 enum ActiveSheet: Hashable, Identifiable {
     case mac
     case pairing
@@ -27,111 +21,85 @@ struct RootView: View {
     }
 
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @Bindable var store: CometStore
 
-    @State private var path: [Route] = []
-    @State private var activeSheet: ActiveSheet?
-    @State private var composing = false
+    @State private var nav: Navigation<ActiveSheet>
     @State private var scanning = false
     @State private var next: Next?
 
+    init(store: CometStore) {
+        self.store = store
+        var nav = Navigation<ActiveSheet>()
+        nav.searching = !store.searchQuery.isEmpty
+        _nav = State(initialValue: nav)
+    }
+
     var body: some View {
-        NavigationStack(path: $path) {
-            HomeView(
-                store: store,
-                composing: $composing,
-                covered: activeSheet != nil,
-                onOpenTab: { tabId in
-                    store.openTab(tabId)
-                    path.append(.thread(tabId))
-                },
-                onOpenSheet: { activeSheet = $0 },
-                onScan: startScan
+        GeometryReader { proxy in
+            let layout = WindowLayout(
+                isPhone: UIDevice.current.userInterfaceIdiom == .phone, regularWidth: sizeClass == .regular, width: proxy.size.width
             )
-            .navigationDestination(for: Route.self) { route in
-                switch route {
-                case .thread(let tabId):
-                    ThreadView(
-                        store: store,
-                        tabId: tabId,
-                        covered: activeSheet != nil,
-                        focusComposer: sceneFocusesComposer,
-                        viewing: sceneGallery,
-                        scrolledTo: sceneScrolledTo,
-                        jumpToEnd: sceneJumpToEnd,
-                        onBack: back,
-                        onOpenSheet: { activeSheet = $0 },
-                        onReview: { path.append(.review(tabId: tabId, scope: $0)) }
-                    )
-                    .navigationBarBackButtonHidden(true)
-                case .review(let tabId, let scope):
-                    ReviewView(store: store, tabId: tabId, scope: scope, onBack: back)
-                        .navigationBarBackButtonHidden(true)
-                case .subagent(let tabId, let id):
-                    SubagentView(store: store, tabId: tabId, subagentId: id, onBack: back)
-                        .navigationBarBackButtonHidden(true)
-                }
+            // Pairing and a removed Mac fill the window in every layout.
+            if case .wide(let docked, let spaceColumn) = layout, store.connectionState.pairedMac != nil {
+                WideLayout(store: store, nav: $nav, docked: docked, spaceColumn: spaceColumn, onScan: startScan)
+            } else {
+                phone
             }
         }
-        // A tap on the back button and the system's swipe back both end here. Review and a subagent sit over their
-        // thread, so going back from them does not leave the thread.
-        .onChange(of: path) { old, new in
-            if old.contains(where: \.isThread) && !new.contains(where: \.isThread) { store.leaveTab() }
+        .modifier(HardwareKeyboardWatch())
+        // Every way into or out of a thread ends here, in both layouts. A change of layout keeps the thread open, so its
+        // older pages keep loading. Review and a subagent sit over their thread, so going back from them does not
+        // leave the thread.
+        .onChange(of: nav.tabId) { _, tabId in
+            if let tabId { store.openTab(tabId) } else { store.leaveTab() }
         }
         // A `comet://pair` link starts pairing with nothing on screen to show it.
         .onChange(of: store.connectionState) { _, state in
-            guard activeSheet == nil, !scanning, next == nil else { return }
+            guard nav.sheet == nil, !scanning, next == nil else { return }
             switch state {
-            case .connecting, .pairingPending, .pairingFailed: activeSheet = .pairing
+            case .connecting, .pairingPending, .pairingFailed: nav.sheet = .pairing
             case .unpaired, .connectingToMac, .connected, .reconnecting, .disconnected, .revoked: break
             }
         }
-        .sheet(item: $activeSheet, onDismiss: showNext) { sheet in
+        .sheet(item: $nav.sheet, onDismiss: showNext) { sheet in
             switch sheet {
+            // A regular width shows each sheet as a form sheet in the middle of the window. A compact width ignores the
+            // sizing and keeps the bottom sheet.
             case .mac:
                 MacSheet(store: store)
+                    .presentationSizing(.form.fitted(horizontal: false, vertical: true))
             case .pairing:
                 PairingSheet(store: store, onScan: startScan)
+                    .presentationSizing(.form.fitted(horizontal: false, vertical: true))
             case .space(let tabId):
                 if let tab = store.tabs.first(where: { $0.id == tabId }) {
-                    SpaceSheet(store: store, tab: tab) {
-                        activeSheet = nil
-                        path.append(.review(tabId: tabId, scope: .git))
-                    } onSubagent: { id in
-                        activeSheet = nil
-                        path.append(.subagent(tabId: tabId, id: id))
+                    SpaceSheet(store: store, tab: tab, presentation: .sheet { id in
+                        nav.sheet = nil
+                        nav.path.append(.subagent(tabId: tabId, id: id))
+                    }) {
+                        nav.sheet = nil
+                        nav.path.append(.review(tabId: tabId, scope: .git))
                     }
                 }
             case .model(let tabId, let agent):
                 if let tab = store.tabs.first(where: { $0.id == tabId }) {
-                    ModelSheet(
-                        agents: store.agents,
-                        choice: store.modelChoice(for: tab),
-                        viewing: agent,
-                        handOver: store.session(for: tabId).busy ? .blocked : .note,
-                        onPick: { store.pickModel(tabId: tabId, agent: $0, model: $1) },
-                        onEffort: { store.setEffort(tabId: tabId, $0) },
-                        onMode: { store.setPermissionMode(tabId: tabId, $0) }
-                    )
+                    ModelSheet(store: store, tab: tab, viewing: agent)
+                        .presentationSizing(.form.fitted(horizontal: false, vertical: true))
                 }
             case .newThreadModel(let agent):
                 if let draft = store.newThread {
-                    ModelSheet(
-                        agents: store.agents,
-                        choice: draft.choice,
-                        viewing: agent,
-                        handOver: .none,
-                        onPick: { store.pickNewThreadModel(agent: $0, model: $1) },
-                        onEffort: store.setNewThreadEffort,
-                        onMode: store.setNewThreadMode
-                    )
+                    ModelSheet(newThread: draft, store: store, viewing: agent)
+                        .presentationSizing(.form.fitted(horizontal: false, vertical: true))
                 }
             case .folders:
                 FolderBrowser(store: store)
+                    .presentationSizing(.form)
             case .settings(let page):
                 SettingsSheet(store: store, page: page)
                     .presentationDetents([.large])
                     .presentationCornerRadius(34)
+                    .presentationSizing(.form)
             }
         }
         .fullScreenCover(isPresented: $scanning, onDismiss: showNext) {
@@ -149,13 +117,12 @@ struct RootView: View {
             #if DEBUG
             if let scene = DebugScene.current {
                 if let tabId = scene.tabId {
-                    store.openTab(tabId)
-                    path = [.thread(tabId)] + (scene.review.map { [.review(tabId: tabId, scope: $0)] } ?? [])
+                    nav.path = [.thread(tabId)] + (scene.review.map { [.review(tabId: tabId, scope: $0)] } ?? [])
                         + (scene.subagent.map { [.subagent(tabId: tabId, id: $0)] } ?? [])
                 }
-                composing = scene.composing
+                nav.composing = scene.composing
                 scanning = scene.scanning
-                activeSheet = scene.sheet
+                nav.sheet = scene.sheet
                 await scene.play(on: store)
                 return
             }
@@ -169,36 +136,30 @@ struct RootView: View {
         }
     }
 
-    private var sceneFocusesComposer: Bool {
-        #if DEBUG
-        DebugScene.current?.focusesComposer == true
-        #else
-        false
-        #endif
+    private var phone: some View {
+        NavigationStack(path: $nav.path) {
+            HomeView(
+                store: store,
+                nav: $nav,
+                covered: nav.sheet != nil,
+                onOpenTab: { nav.open($0) },
+                onOpenSheet: { nav.sheet = $0 },
+                onScan: startScan
+            )
+            .navigationDestination(for: Route.self) { route in
+                RouteView(store: store, nav: $nav, route: route, leading: .back { nav.back() }, covered: nav.sheet != nil) { nav.sheet = $0 }
+            }
+        }
+        .background { WindowActionsPublisher { phoneActions } }
     }
 
-    private var sceneScrolledTo: ScrollPosition? {
-        #if DEBUG
-        DebugScene.current?.scrolledTo
-        #else
-        nil
-        #endif
-    }
-
-    private var sceneJumpToEnd: Duration? {
-        #if DEBUG
-        DebugScene.current?.jumpToEnd
-        #else
-        nil
-        #endif
-    }
-
-    private var sceneGallery: ImageGallery? {
-        #if DEBUG
-        DebugScene.current?.gallery
-        #else
-        nil
-        #endif
+    // The phone has no sidebar. Space details open in a sheet over the thread, from its button or ⌘\.
+    private var phoneActions: WindowActions {
+        let space = nav.tabId.map { tabId in
+            let shown = if case .space = nav.sheet { true } else { false }
+            return WindowActions.Toggle(shown: shown) { nav.sheet = shown ? nil : .space(tabId: tabId) }
+        }
+        return WindowActions(store: store, nav: $nav, layout: .phone, open: { nav.open($0) }, sidebar: nil, space: space)
     }
 
     private var initialScanNotice: QRScannerView.Notice? {
@@ -209,14 +170,10 @@ struct RootView: View {
         #endif
     }
 
-    private func back() {
-        if !path.isEmpty { path.removeLast() }
-    }
-
     private func startScan() {
-        if activeSheet != nil {
+        if nav.sheet != nil {
             next = .scan
-            activeSheet = nil
+            nav.sheet = nil
         } else {
             scanning = true
         }
@@ -227,7 +184,7 @@ struct RootView: View {
             next = .sheet(sheet)
             scanning = false
         } else {
-            activeSheet = sheet
+            nav.sheet = sheet
         }
     }
 
@@ -235,14 +192,8 @@ struct RootView: View {
         guard let pending = next else { return }
         next = nil
         switch pending {
-        case .sheet(let sheet): activeSheet = sheet
+        case .sheet(let sheet): nav.sheet = sheet
         case .scan: scanning = true
         }
-    }
-}
-
-private extension Route {
-    var isThread: Bool {
-        if case .thread = self { true } else { false }
     }
 }

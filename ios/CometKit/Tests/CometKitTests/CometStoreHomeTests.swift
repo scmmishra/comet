@@ -170,3 +170,22 @@ struct CometStoreHomeTests {
         #expect(credentials.loadPairedMac() == nil)
     }
 }
+
+@MainActor
+struct CometStoreTabNumberTests {
+    @Test func `the numbers count the threads as the list groups them by project`() {
+        let store = CometStore(credentials: InMemoryCredentialStore())
+        store.handleIncoming(.tabs(tabs: [
+            TabInfo(id: "a", title: "A", project: "/desk", agent: .claude),
+            TabInfo(id: "b", title: "B", project: "/web", agent: .claude),
+            TabInfo(id: "c", title: "C", project: "/desk", agent: .codex),
+        ], active: "a"))
+        #expect(store.tab(number: 1)?.id == "a")
+        #expect(store.tab(number: 2)?.id == "c")
+        #expect(store.tab(number: 3)?.id == "b")
+        #expect(store.tab(number: 4) == nil)
+        #expect(store.tab(number: 0) == nil)
+        store.searchQuery = "web"
+        #expect(store.tab(number: 1)?.id == "b")
+    }
+}

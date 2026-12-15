@@ -1,7 +1,7 @@
 import CometKit
 import SwiftUI
 
-// One changed file: a header that folds it, and its diff edge to edge.
+// One changed file: a header that folds it, and its diff.
 struct ReviewFileSection: View {
     // A long file draws this many lines first, so opening it stays quick.
     private static let firstLines = 1_000
@@ -19,8 +19,7 @@ struct ReviewFileSection: View {
                     .overlay(alignment: .top) { Hairline() }
             }
         }
-        .overlay(alignment: .top) { Hairline() }
-        .overlay(alignment: .bottom) { Hairline() }
+        .blockEdges()
         .padding(.bottom, 12)
     }
 
@@ -53,6 +52,7 @@ struct ReviewFileSection: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .hoverEffect(.highlight)
         .background(CometTheme.ground)
         .accessibilityLabel("\(file.path), \(file.additions) added, \(file.deletions) removed")
         .accessibilityHint(folded ? "Shows the diff" : "Hides the diff")

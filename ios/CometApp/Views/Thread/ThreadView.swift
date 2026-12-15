@@ -24,7 +24,8 @@ struct ThreadView: View {
     let covered: Bool
     private let opensAtEnd: Bool
     private let jumpToEnd: Duration?
-    let onBack: () -> Void
+    let leading: ThreadHeader.Leading
+    let spaceShown: Bool?
     let onOpenSheet: (ActiveSheet) -> Void
     let onReview: (ReviewScope) -> Void
 
@@ -42,15 +43,18 @@ struct ThreadView: View {
     @State private var unseen = false
     @State private var lineDiffs = LineDiffs()
     @State private var keeper = LineKeeper()
+    @State private var choosingModel = false
+    @Environment(\.wideLayout) private var wide
 
     init(
         store: CometStore, tabId: String, covered: Bool, focusComposer: Bool = false, viewing: ImageGallery? = nil, scrolledTo: ScrollPosition? = nil,
-        jumpToEnd: Duration? = nil, onBack: @escaping () -> Void, onOpenSheet: @escaping (ActiveSheet) -> Void, onReview: @escaping (ReviewScope) -> Void
+        jumpToEnd: Duration? = nil, leading: ThreadHeader.Leading, spaceShown: Bool? = nil, onOpenSheet: @escaping (ActiveSheet) -> Void, onReview: @escaping (ReviewScope) -> Void
     ) {
         self.store = store
         self.tabId = tabId
         self.covered = covered
-        self.onBack = onBack
+        self.leading = leading
+        self.spaceShown = spaceShown
         self.onOpenSheet = onOpenSheet
         self.onReview = onReview
         _composerFocused = State(initialValue: focusComposer)
@@ -65,8 +69,13 @@ struct ThreadView: View {
 
     private var tab: TabInfo? { store.tabs.first { $0.id == tabId } }
     private var session: TabSessionState { store.session(for: tabId) }
+    private var listOpen: Bool { composerFocused && dock?.triggers.isOpen == true }
     private var dock: ComposerDock? {
-        tab.map { ComposerDock(store: store, tab: $0, focused: $composerFocused, onOpenModel: { onOpenSheet(.model(tabId: tabId)) }) }
+        tab.map { ComposerDock(store: store, tab: $0, focused: $composerFocused, openModel: openModel) }
+    }
+
+    private var openModel: ModelOpener {
+        ModelOpener(wide: wide, popover: $choosingModel) { onOpenSheet(.model(tabId: tabId)) }
     }
 
     var body: some View {
@@ -91,7 +100,7 @@ struct ThreadView: View {
         // Above the dock, inside the thread's frame. Drawn outside the dock's bar, its rows sat over the scroll view's
         // edge effect, which took their taps. Outside the tap that closes the keyboard, so a pick keeps it open.
         .overlay(alignment: .bottom) {
-            if let dock, composerFocused { dock.triggers.padding(.horizontal, ComposerDock.inset) }
+            if let dock, composerFocused { dock.triggers.composerColumn() }
         }
         .background(CometTheme.ground.ignoresSafeArea())
         .safeAreaBar(edge: .top, spacing: 0) {
@@ -101,7 +110,8 @@ struct ThreadView: View {
                 running: session.runningWork,
                 attention: store.otherAttention(excluding: tabId),
                 busy: session.busy,
-                onBack: onBack,
+                leading: leading,
+                spaceShown: spaceShown,
                 onDetails: { onOpenSheet(.space(tabId: tabId)) },
                 onStop: { store.interrupt(tabId: tabId) },
                 onClear: { store.clearThread(tabId: tabId) }
@@ -114,7 +124,8 @@ struct ThreadView: View {
                     NoticeToast(notice: notice, onDismiss: store.dismissNotice)
                 }
                 if let dock {
-                    dock.background { GroundFade(edge: .bottom) }
+                    // The fade rises over the thread's end, where the list sits, so it goes while the list is open.
+                    dock.background { GroundFade(edge: .bottom).opacity(listOpen ? 0 : 1) }
                 }
             }
         }
@@ -153,10 +164,8 @@ struct ThreadView: View {
                     ) { images, start in
                         gallery = ImageGallery(id: line.id, images: images, index: start)
                     }
-                    // Every line spans the scroll view, so a scroll to a line at any anchor leaves x where it is.
-                    // Padded inside a narrower stack, a scroll to it moved the thread sideways by the inset.
-                    .padding(.horizontal, ThreadMetrics.inset)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // Padded inside a narrower stack, a scroll to a line moved the thread sideways by the inset.
+                    .threadLine()
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { frame in
                         settleHold()
                         keeper.lines[line.id] = ScrollKeep.Line(top: frame.minY, height: frame.height)
@@ -236,7 +245,6 @@ struct ThreadView: View {
     // Floats over the thread, so it never moves it, and gives way to the list a trigger opens.
     @ViewBuilder
     private var endButton: some View {
-        let listOpen = composerFocused && store.draft(.thread(tabId)).trigger != nil
         ZStack {
             if farFromEnd && !listOpen {
                 GlassCircleButton(

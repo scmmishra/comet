@@ -34,6 +34,7 @@ struct SendButton: View {
                 circle(glyph: Image(systemName: mode == .stop ? "stop.fill" : "arrow.up"))
             }
             .buttonStyle(PressScale())
+            .hoverEffect(.highlight)
             .disabled(mode == .empty)
             .accessibilityLabel(mode == .stop ? "Stop" : "Send")
         }
@@ -159,15 +160,6 @@ struct SendButton: View {
         #else
         nil
         #endif
-    }
-}
-
-// Press feedback for a control used tens of times a day: a slight scale, and no other motion.
-private struct PressScale: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }
 

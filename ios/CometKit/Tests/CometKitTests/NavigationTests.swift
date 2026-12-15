@@ -1,0 +1,111 @@
+import Foundation
+import Testing
+@testable import CometKit
+
+struct NavigationTests {
+    @Test func `opening a thread closes the new thread and what sat over the last thread`() {
+        var nav = Navigation<String>()
+        nav.composing = true
+        nav.open("a")
+        #expect(!nav.composing)
+        nav.path.append(.review(tabId: "a", scope: .turn))
+        nav.open("b")
+        #expect(nav.path == [.thread("b")])
+        #expect(nav.tabId == "b")
+    }
+
+    @Test func `starting a new thread closes the open thread`() {
+        var nav = Navigation<String>()
+        nav.open("a")
+        nav.composing = true
+        #expect(nav.path.isEmpty)
+        #expect(nav.tabId == nil)
+    }
+
+    @MainActor
+    @Test func `a new thread opens a draft in the project given, in place of the open thread`() {
+        let store = CometStore(credentials: InMemoryCredentialStore())
+        var nav = Navigation<String>()
+        nav.open("a")
+        nav.startNewThread(in: "/work/desk", on: store)
+        #expect(nav.composing)
+        #expect(nav.tabId == nil)
+        #expect(store.newThread?.project == "/work/desk")
+    }
+
+    @Test func `what sits over the thread is the path after it`() {
+        var nav = Navigation<String>()
+        nav.open("a")
+        nav.over = [.subagent(tabId: "a", id: "s")]
+        #expect(nav.path == [.thread("a"), .subagent(tabId: "a", id: "s")])
+        #expect(nav.over == [.subagent(tabId: "a", id: "s")])
+        nav.over = []
+        #expect(nav.path == [.thread("a")])
+    }
+
+    @Test func `back leaves review first, then the thread`() {
+        var nav = Navigation<String>()
+        nav.open("a")
+        nav.path.append(.review(tabId: "a", scope: .git))
+        nav.back()
+        #expect(nav.tabId == "a")
+        nav.back()
+        #expect(nav.tabId == nil)
+        nav.back()
+        #expect(nav.path.isEmpty)
+    }
+}
+
+struct WindowLayoutTests {
+    @Test func `a phone keeps the phone layout at any width`() {
+        #expect(WindowLayout(isPhone: true, regularWidth: true, width: 1_000) == .phone)
+    }
+
+    @Test func `a compact width keeps the phone layout`() {
+        #expect(WindowLayout(isPhone: false, regularWidth: false, width: 1_180) == .phone)
+    }
+
+    @Test(arguments: [393, 592, 699] as [CGFloat])
+    func `a narrow window keeps the phone layout`(width: CGFloat) {
+        #expect(WindowLayout(isPhone: false, regularWidth: true, width: width) == .phone)
+    }
+
+    @Test(arguments: [700, 744, 820, 834, 879] as [CGFloat])
+    func `an iPad in portrait slides the sidebar and Space details over the thread`(width: CGFloat) {
+        #expect(WindowLayout(isPhone: false, regularWidth: true, width: width) == .wide(docked: false, spaceColumn: false))
+    }
+
+    @Test(arguments: [880, 1_032, 1_099] as [CGFloat])
+    func `a wide window keeps the sidebar beside the thread, and slides Space details over it`(width: CGFloat) {
+        #expect(WindowLayout(isPhone: false, regularWidth: true, width: width) == .wide(docked: true, spaceColumn: false))
+    }
+
+    @Test(arguments: [1_100, 1_133, 1_180, 1_366] as [CGFloat])
+    func `an iPad in landscape shows Space details in a third column`(width: CGFloat) {
+        #expect(WindowLayout(isPhone: false, regularWidth: true, width: width) == .wide(docked: true, spaceColumn: true))
+    }
+}
+
+struct NavigationCloseAndSearchTests {
+    @MainActor
+    @Test func `closing the open thread leaves nothing open, and closing another keeps it`() {
+        let store = CometStore(credentials: InMemoryCredentialStore())
+        store.handleIncoming(.tabs(tabs: [TabInfo(id: "a", title: "A", project: "/p", agent: .claude), TabInfo(id: "b", title: "B", project: "/p", agent: .claude)], active: "a"))
+        var nav = Navigation<String>()
+        nav.open("a")
+        nav.close("b", on: store)
+        #expect(nav.tabId == "a")
+        nav.close("a", on: store)
+        #expect(nav.path.isEmpty)
+        #expect(store.tabs.isEmpty)
+    }
+
+    @Test func `search opens beside the thread in the wide layout, and in its place on the phone`() {
+        var nav = Navigation<String>()
+        nav.open("a")
+        nav.openSearch(listBesideThread: true)
+        #expect(nav.searching && nav.tabId == "a")
+        nav.openSearch(listBesideThread: false)
+        #expect(nav.searching && nav.path.isEmpty)
+    }
+}

@@ -32,6 +32,7 @@ struct PullRequestRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .hoverEffect(.highlight)
         .accessibilityHint("Opens the pull request")
     }
 

@@ -1,6 +1,7 @@
 import SwiftUI
 
-// A block that runs edge to edge under the thread's text, with hairlines above and below: code, diffs and tables.
+// A block that leaves the thread's text on both sides: code, diffs and tables. On the phone it runs edge to edge,
+// with hairlines above and below. At the wide layout's measure it keeps a rounded edge.
 struct EdgeBlock<Header: View, Content: View>: View {
     @ViewBuilder let header: Header
     @ViewBuilder let content: Content
@@ -12,9 +13,32 @@ struct EdgeBlock<Header: View, Content: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(CometTheme.code)
-        .overlay(alignment: .top) { Hairline() }
-        .overlay(alignment: .bottom) { Hairline() }
+        .blockEdges()
         .padding(.horizontal, -ThreadMetrics.inset)
+    }
+}
+
+extension View {
+    // Hairlines above and below on the phone, and a rounded edge at the wide layout's measure.
+    func blockEdges() -> some View {
+        modifier(BlockEdges())
+    }
+}
+
+private struct BlockEdges: ViewModifier {
+    @Environment(\.wideLayout) private var wide
+
+    func body(content: Content) -> some View {
+        if let radius = ThreadColumn(wide: wide).blockRadius {
+            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+            content
+                .clipShape(shape)
+                .overlay { shape.strokeBorder(CometTheme.separator, lineWidth: 0.5) }
+        } else {
+            content
+                .overlay(alignment: .top) { Hairline() }
+                .overlay(alignment: .bottom) { Hairline() }
+        }
     }
 }
 

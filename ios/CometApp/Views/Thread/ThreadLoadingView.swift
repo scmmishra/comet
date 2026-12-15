@@ -39,22 +39,27 @@ struct ThreadLoadingView: View {
         #endif
     }
 
+    // At the same measure as the thread's text.
     private var bars: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
+        GeometryReader { proxy in
+            let line = proxy.size.width
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Spacer()
+                    bar(width: line * 0.62, height: 42, radius: 20)
+                }
+                bar(width: line * 0.34).padding(.top, 22)
+                bar(width: line * 0.96).padding(.top, 10)
+                bar(width: line * 0.88).padding(.top, 10)
+                bar(width: line * 0.54).padding(.top, 10)
+                bar(width: line, height: 120, radius: 14).padding(.top, 18)
+                bar(width: line * 0.9).padding(.top, 10)
+                bar(width: line * 0.7).padding(.top, 10)
                 Spacer()
-                bar(width: 0.62, height: 42, radius: 20)
             }
-            bar(width: 0.34).padding(.top, 22)
-            bar(width: 0.96).padding(.top, 10)
-            bar(width: 0.88).padding(.top, 10)
-            bar(width: 0.54).padding(.top, 10)
-            bar(width: 1, height: 120, radius: 14).padding(.top, 18)
-            bar(width: 0.9).padding(.top, 10)
-            bar(width: 0.7).padding(.top, 10)
-            Spacer()
+            .frame(width: line)
         }
-        .padding(.horizontal, ThreadMetrics.inset)
+        .threadLine()
         .padding(.top, 12)
     }
 
@@ -74,7 +79,6 @@ struct ThreadLoadingView: View {
                     .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
                 }
             }
-            .frame(height: height)
-            .containerRelativeFrame(.horizontal, alignment: .leading) { length, _ in (length - ThreadMetrics.inset * 2) * width }
+            .frame(width: width, height: height)
     }
 }

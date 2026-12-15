@@ -34,10 +34,28 @@ public struct DraftImage: Sendable, Equatable, Identifiable {
 // picked from a list goes in as the same text the Mac app's composer inserts (`triggers::complete`), so the core and
 // the agent see no difference.
 public struct ComposerDraft: Sendable, Equatable {
-    public var text: String
-    public var caret: Int
+    private struct Selection: Sendable, Equatable {
+        let trigger: ComposerTrigger
+        let row: Int
+    }
+
+    private struct Closed: Sendable, Equatable {
+        let kind: ComposerTrigger.Kind
+        let start: Int
+    }
+
+    public var text: String {
+        didSet { forgetClosedList() }
+    }
+    public var caret: Int {
+        didSet { forgetClosedList() }
+    }
     public private(set) var picked: Set<String>
     public var images: [DraftImage]
+    // The row picked with the arrow keys, for the trigger it was picked in. A new query starts at the top row again.
+    private var selection: Selection?
+    // The trigger whose list Escape closed. It stays closed until the caret leaves it, as on the Mac.
+    private var closed: Closed?
 
     public init(text: String = "", caret: Int? = nil, picked: Set<String> = [], images: [DraftImage] = []) {
         self.text = text
@@ -57,11 +75,34 @@ public struct ComposerDraft: Sendable, Equatable {
         images.removeAll { $0.id == id }
     }
 
-    // The list the caret opens. A picked token opens nothing.
+    // The list the caret opens. A picked token opens nothing, and nor does a list closed with Escape.
     public var trigger: ComposerTrigger? {
-        guard let found = Self.trigger(in: text, caret: caret) else { return nil }
+        guard let found = Self.trigger(in: text, caret: caret), closed != Closed(kind: found.kind, start: found.start) else { return nil }
         let typed = (text as NSString).substring(with: NSRange(location: found.start, length: caret - found.start))
         return picked.contains(typed) ? nil : found
+    }
+
+    public mutating func closeList() {
+        guard let trigger else { return }
+        closed = Closed(kind: trigger.kind, start: trigger.start)
+    }
+
+    // The field sets the text before the caret, so a caret past the end is the moment between the two.
+    private mutating func forgetClosedList() {
+        guard let closed, caret <= text.utf16.count, Self.trigger(in: text, caret: caret).map({ Closed(kind: $0.kind, start: $0.start) }) != closed else { return }
+        self.closed = nil
+    }
+
+    public func selectedRow(among count: Int) -> Int {
+        guard count > 0, let selection, selection.trigger == trigger else { return 0 }
+        return min(selection.row, count - 1)
+    }
+
+    // The arrow keys move through the list's rows, and wrap at either end, as on the Mac.
+    public mutating func moveSelection(by step: Int, among count: Int) {
+        guard count > 0, let trigger else { return }
+        let row = ((selectedRow(among: count) + step) % count + count) % count
+        selection = Selection(trigger: trigger, row: row)
     }
 
     public var tokenRanges: [NSRange] {

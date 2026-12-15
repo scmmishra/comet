@@ -10,11 +10,16 @@ struct NewThreadCard: View {
     let onBrowse: () -> Void
     let onModel: () -> Void
     let onSent: (String) -> Void
+    // The wide layout's card sits high in its column, so its list floats below it, unless the keyboard lifted the card.
+    let listBelow: Bool
+    @Environment(\.wideLayout) private var wide
     @State private var focused: Bool
+    @State private var choosingModel = false
 
-    init(store: CometStore, covered: Bool, onBrowse: @escaping () -> Void, onModel: @escaping () -> Void, onSent: @escaping (String) -> Void) {
+    init(store: CometStore, covered: Bool, listBelow: Bool = false, onBrowse: @escaping () -> Void, onModel: @escaping () -> Void, onSent: @escaping (String) -> Void) {
         self.store = store
         self.covered = covered
+        self.listBelow = listBelow
         self.onBrowse = onBrowse
         self.onModel = onModel
         self.onSent = onSent
@@ -28,7 +33,11 @@ struct NewThreadCard: View {
     // `/clear` has no thread to clear yet.
     private var triggers: TriggerList? {
         guard let draft = store.newThread, let project = draft.project else { return nil }
-        return TriggerList(store: store, project: project, agent: draft.choice.agent, commands: [.model], draft: message) { _ in onModel() }
+        return TriggerList(store: store, project: project, agent: draft.choice.agent, commands: [.model], draft: message) { _ in openModel() }
+    }
+
+    private var openModel: ModelOpener {
+        ModelOpener(wide: wide, popover: $choosingModel, sheet: onModel)
     }
 
     var body: some View {
@@ -45,9 +54,10 @@ struct NewThreadCard: View {
                         hint: triggers?.pickedSkill?.argumentHint,
                         canSend: store.canSendNewThread,
                         focused: $focused,
-                        onReturn: { triggers?.pickFirst() ?? false },
+                        triggers: triggers,
                         onSend: { _ in send() },
-                        onModel: onModel,
+                        openModel: openModel,
+                        modelPopover: ModelSheet(newThread: draft, store: store, presentation: .popover),
                         onAttach: { photos in Task { await store.attachImages(photos, to: .newThread) } },
                         onRemoveImage: { store.removeImage($0, from: .newThread) }
                     ) {
@@ -67,7 +77,7 @@ struct NewThreadCard: View {
                         .padding(.leading, -6)
                     }
                 }
-                .floatingAbove(triggers, shown: focused)
+                .floating(triggers, shown: focused, below: listBelow)
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 8)

@@ -7,12 +7,40 @@ struct HomeHeader: View {
     let connectedLabel: String
     // A Mac that removed this iPhone has nothing left to show.
     let onOpenMac: (() -> Void)?
+    var onHideSidebar: (() -> Void)? = nil
+    // The wide layout shows the Mac's details in a popover under its name. The phone opens them in a sheet.
+    var macPopover: (shown: Binding<Bool>, details: MacSheet)? = nil
+
+    // In the sidebar, the name centres on the button's circle and lines up with the Space panel's title across the
+    // window. It starts at the project titles' margin.
+    private static let sidebarSide: CGFloat = 22
+    private static let titleHeight: CGFloat = 28
+    private static var sidebarTop: CGFloat { HideSidebarButton.inset + (HideSidebarButton.size - titleHeight) / 2 }
 
     var body: some View {
+        if let onHideSidebar {
+            HStack(alignment: .top, spacing: 8) {
+                details
+                HideSidebarButton(action: onHideSidebar)
+                    .padding(.top, HideSidebarButton.targetInset)
+            }
+            .padding(.trailing, HideSidebarButton.targetInset)
+        } else {
+            details
+        }
+    }
+
+    private var details: some View {
         VStack(alignment: .leading, spacing: 2) {
-            if let onOpenMac {
+            if let macPopover {
+                Button { macPopover.shown.wrappedValue = true } label: { title }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .popover(isPresented: macPopover.shown, arrowEdge: .top) { macPopover.details.popoverSurface() }
+            } else if let onOpenMac {
                 Button(action: onOpenMac) { title }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
             } else {
                 title
             }
@@ -21,8 +49,8 @@ struct HomeHeader: View {
                 .padding(.leading, 31)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 20)
-        .padding(.top, 6)
+        .padding(.horizontal, onHideSidebar == nil ? 20 : Self.sidebarSide)
+        .padding(.top, onHideSidebar == nil ? 6 : Self.sidebarTop)
         .padding(.bottom, 4)
     }
 
@@ -33,6 +61,7 @@ struct HomeHeader: View {
                 .foregroundStyle(CometTheme.fg2)
             Text(macName)
                 .font(.system(size: 22, weight: .bold))
+                .frame(minHeight: onHideSidebar == nil ? nil : Self.titleHeight)
                 .tracking(-0.55)
                 .foregroundStyle(CometTheme.fg)
                 .lineLimit(1)

@@ -18,6 +18,7 @@ struct ProjectHeader: View {
                 icon("plus")
             }
             .buttonStyle(.plain)
+            .hoverEffect(.highlight)
             .accessibilityLabel("New Thread in \(name)")
             Menu {
                 Button("New Thread", systemImage: "plus", action: onNewThread)

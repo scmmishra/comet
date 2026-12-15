@@ -17,6 +17,7 @@ struct HomeBottomBar: View {
                         icon("magnifyingglass", tint: CometTheme.fg)
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
                     .accessibilityLabel("Search")
                     Menu {
                         Picker("Filter", selection: $filter) {
@@ -40,6 +41,7 @@ struct HomeBottomBar: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
+                .hoverEffect(.highlight)
                 .glassEffect(.regular.tint(CometTheme.accent).interactive(), in: .circle)
                 .accessibilityLabel("New Thread")
             }

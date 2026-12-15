@@ -5,6 +5,8 @@ enum CometTheme {
     static let ground = Color(light: 0xFFFFFF, dark: 0x0E0F11)
     static let home = Color(light: 0xF3F3F6, dark: 0x0E0F11)
     static let card = Color(light: 0xFFFFFF, dark: 0x18191C)
+    static let side = Color(light: 0xF3F3F6, dark: 0x131416)
+    static let selectedRow = Color(light: 0xE6E7EC, dark: 0x2A2B30)
     static let sheet = Color(light: 0xF3F3F6, dark: 0x1A1B1F)
     static let card2 = Color(light: 0xFFFFFF, dark: 0x25262B)
     static let fill = Color(light: (0x000000, 0.05), dark: (0xFFFFFF, 0.07))
@@ -15,7 +17,12 @@ enum CometTheme {
     // A surface over the thread that must stay readable over anything under it, as the mock's `.glass`.
     static let glass = Color(light: (0xFFFFFF, 0.8), dark: (0x26272C, 0.72))
     static let glassEdge = Color(light: (0x000000, 0.07), dark: (0xFFFFFF, 0.1))
+    // A popover's surface, over a blur, as the mock's `--menu`.
+    static let menu = Color(light: (0xFCFCFD, 0.9), dark: (0x28292E, 0.86))
     static let scrim = Color(light: (0x000000, 0.28), dark: (0x000000, 0.52))
+    // Behind a panel that slides over the thread. Black over the dark ground barely shows, so in dark mode it dims the
+    // thread's light text by more than half instead.
+    static let panelScrim = Color(light: (0x000000, 0.15), dark: (0x000000, 0.6))
     static let separator = Color(light: (0x000000, 0.08), dark: (0xFFFFFF, 0.075))
     static let accent = Color(light: 0x2B6BE0, dark: 0x4C8DFF)
     static let bubble = Color(light: 0xEFF0F3, dark: 0x222327)

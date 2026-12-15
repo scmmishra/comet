@@ -5,10 +5,11 @@ struct FilePicker: View {
     let projectName: String
     let query: String
     let results: FileResults
+    let selected: Int
     let onPick: (String) -> Void
 
     var body: some View {
-        PickerList {
+        PickerList(selected: selected) {
             if results.paths.isEmpty {
                 PickerMessage(text: results.pending ? "Searching…" : query.isEmpty ? "No files in \(projectName)" : "No files match “\(query)”")
             } else {
@@ -19,12 +20,13 @@ struct FilePicker: View {
                         title: highlighted(name, query: query, size: 15),
                         detail: (path as NSString).deletingLastPathComponent,
                         detailFromEnd: true,
-                        selected: index == 0
+                        selected: index == selected
                     ) {
                         FileTypeIcon(path: path)
                     } action: {
                         onPick(path)
                     }
+                    .id(PickerPlace.row(index))
                 }
             }
         }

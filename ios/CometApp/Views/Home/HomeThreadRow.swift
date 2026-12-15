@@ -2,6 +2,8 @@ import CometKit
 import SwiftUI
 
 struct HomeThreadRow: View {
+    private static let closeSize: CGFloat = 24
+
     let tab: TabInfo
     let status: TabStatus
     let unread: Bool
@@ -9,6 +11,9 @@ struct HomeThreadRow: View {
     let lastActivity: Date?
     let highlight: String
     let onOpen: () -> Void
+    let onClose: () -> Void
+
+    @State private var hovering = false
 
     var body: some View {
         Button(action: onOpen) {
@@ -32,12 +37,33 @@ struct HomeThreadRow: View {
                             .foregroundStyle(CometTheme.fg3)
                     }
                     .padding(.top, 3)
+                    .opacity(hovering ? 0 : 1)
                 }
             }
             .padding(.vertical, 13)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        // A pointer over the row shows Close in place of the time, over it, so nothing else on the row moves.
+        .overlay(alignment: .topTrailing) {
+            if hovering { closeButton.padding(.top, 13) }
+        }
+        .onHover { hovering = $0 }
+    }
+
+    private var closeButton: some View {
+        Button(action: onClose) {
+            Image(systemName: "xmark")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(CometTheme.fg2)
+                .frame(width: Self.closeSize, height: Self.closeSize)
+                .background(CometTheme.fill2, in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.lift)
+        .accessibilityLabel("Close \(tab.title)")
     }
 
     @ViewBuilder

@@ -54,6 +54,7 @@ struct ChangesCard: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .hoverEffect(.highlight)
                 .overlay(alignment: .top) { Hairline() }
             }
             if let onReview {
@@ -71,6 +72,7 @@ struct ChangesCard: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .hoverEffect(.highlight)
                 .overlay(alignment: .top) { Hairline() }
             }
         }

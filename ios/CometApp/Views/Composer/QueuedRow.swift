@@ -23,6 +23,7 @@ struct QueuedRow: View {
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(CometTheme.accent)
                 .buttonStyle(.plain)
+                .hoverEffect(.highlight)
             Button(action: onRemove) {
                 Image(systemName: "xmark")
                     .font(.system(size: 13, weight: .medium))
@@ -31,6 +32,7 @@ struct QueuedRow: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .hoverEffect(.highlight)
             .accessibilityLabel("Remove from Queue")
         }
         .padding(.leading, 14)

@@ -2,14 +2,25 @@ import CometKit
 import SwiftUI
 
 // Every file a review covers, edge to edge. The scope comes from where the review was opened, as on the Mac: the
-// Space's changes are the uncommitted ones, and a thread's changes card shows its latest turn.
+// Space's changes are the uncommitted ones, and a thread's changes card shows its latest turn. The wide layout adds a
+// list of the files down the left, and a tap there scrolls to the file.
 struct ReviewView: View {
+    private static let railWidth: CGFloat = 280
+    private static let wideInset: CGFloat = 28
+    private static let wideBottom: CGFloat = 24
+
     @Bindable var store: CometStore
     let tabId: String
     let scope: ReviewScope
     let onBack: () -> Void
-    // The files the user folded or opened, against where each starts.
-    @State private var toggled: Set<String> = []
+    @State private var folds = ReviewFolds()
+    @State private var picked: String?
+    @State private var position = ScrollPosition(idType: String.self)
+    // The height the files show in, and the last file's height, so the last file can scroll to the top too.
+    @State private var visibleHeight: CGFloat = 0
+    @State private var lastHeight: CGFloat = 0
+    @State private var opening: String?
+    @Environment(\.wideLayout) private var wide
 
     private var tab: TabInfo? { store.tabs.first { $0.id == tabId } }
     private var review: ReviewState? { store.reviews[tabId].flatMap { $0.scope == scope ? $0 : nil } }
@@ -21,8 +32,12 @@ struct ReviewView: View {
                     Button("Retry") { store.requestReview(tabId: tabId, scope: scope) }
                         .buttonStyle(CapsuleButtonStyle(kind: .secondary, height: 44))
                 }
-            } else if review?.files.isEmpty == false {
-                files
+            } else if let files = review?.files, !files.isEmpty {
+                if wide {
+                    rail(files, onPick: pick)
+                } else {
+                    list(files)
+                }
             } else if review?.phase == .loaded {
                 CenteredMessage(title: "No changes", message: emptyDetail)
             } else {
@@ -44,34 +59,122 @@ struct ReviewView: View {
         .toolbar(.hidden, for: .navigationBar)
         .background { EdgeSwipeBack().frame(width: 0, height: 0) }
         .task { store.requestReview(tabId: tabId, scope: scope) }
+        #if DEBUG
+        // A debug scene's stand-in for a tap in the rail on the last file that starts folded. The worst case folds every
+        // file, so that is the last file, with folded files above it.
+        .task(id: review?.files.last?.id) {
+            guard wide, DebugScene.current?.picksFoldedReviewFile == true, let files = review?.files,
+                  let folded = files.last(where: { folds.isFolded($0, among: files.count) }) else { return }
+            try? await Task.sleep(for: .seconds(1))
+            pick(folded)
+        }
+        #endif
     }
 
-    private var files: some View {
-        let files = review?.files ?? []
-        return ScrollView {
-            LazyVStack(spacing: 0) {
-                HStack {
-                    Text("\(files.count.formatted()) \(files.count == 1 ? "file" : "files") changed")
-                        .font(.system(size: 14))
-                        .foregroundStyle(CometTheme.fg2)
-                    Spacer()
-                    DiffCounts(additions: review?.additions ?? 0, deletions: review?.deletions ?? 0, size: 14)
+    // The wide layout scrolls to a file picked in its rail. A lazy stack places a file it has not built by a guess of the
+    // heights above it, and drew nothing where it scrolled to, so the wide layout builds every file. A review folds
+    // every file past 8 files, and any file past 150 lines, so that stays small.
+    @ViewBuilder
+    private func list(_ files: [ReviewFile]) -> some View {
+        if wide {
+            ScrollView {
+                VStack(spacing: 0) {
+                    sections(files)
+                    Color.clear.frame(height: max(0, visibleHeight - lastHeight - Self.wideBottom))
                 }
-                .padding(.horizontal, ThreadMetrics.inset)
+                .scrollTargetLayout()
+                .padding(.horizontal, Self.wideInset)
                 .padding(.top, 6)
-                .padding(.bottom, 14)
-                ForEach(files) { file in
-                    ReviewFileSection(file: file, folded: file.startsFolded(among: files.count) != toggled.contains(file.id)) {
-                        withAnimation(.snappy(duration: 0.2)) {
-                            if !toggled.insert(file.id).inserted { toggled.remove(file.id) }
-                        }
+                .padding(.bottom, Self.wideBottom)
+            }
+            .scrollPosition($position)
+            .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height - $0.contentInsets.top - $0.contentInsets.bottom } action: { _, height in
+                visibleHeight = height
+            }
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .refreshable { store.requestReview(tabId: tabId, scope: scope) }
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    HStack {
+                        Text("\(files.count.formatted()) \(files.count == 1 ? "file" : "files") changed")
+                            .font(.system(size: 14))
+                            .foregroundStyle(CometTheme.fg2)
+                        Spacer()
+                        DiffCounts(additions: review?.additions ?? 0, deletions: review?.deletions ?? 0, size: 14)
                     }
+                    .padding(.horizontal, ThreadMetrics.inset)
+                    .padding(.top, 6)
+                    .padding(.bottom, 14)
+                    sections(files)
+                }
+                .padding(.bottom, 24)
+            }
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .refreshable { store.requestReview(tabId: tabId, scope: scope) }
+        }
+    }
+
+    private func sections(_ files: [ReviewFile]) -> some View {
+        ForEach(files) { file in
+            ReviewFileSection(file: file, folded: folds.isFolded(file, among: files.count)) {
+                withAnimation(.snappy(duration: 0.2)) { folds.toggle(file) }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                if file.id == files.last?.id { lastHeight = height }
+                if file.id == opening {
+                    opening = nil
+                    scroll(to: file.id)
                 }
             }
-            .padding(.bottom, 24)
         }
-        .scrollEdgeEffectStyle(.soft, for: .top)
-        .refreshable { store.requestReview(tabId: tabId, scope: scope) }
+    }
+
+    // A folded file opens first. The scroll waits until the layout reports the file open, since the open changes the
+    // height the scroll goes by.
+    private func pick(_ file: ReviewFile) {
+        picked = file.id
+        if let files = review?.files, folds.open(file, among: files.count) {
+            opening = file.id
+        } else {
+            scroll(to: file.id)
+        }
+    }
+
+    private func scroll(to id: String) {
+        withAnimation(.snappy(duration: 0.3)) { position.scrollTo(id: id, anchor: .top) }
+    }
+
+    // The files down the left of the wide layout, with the counts for them all on top and the picked file marked.
+    private func rail(_ files: [ReviewFile], onPick: @escaping (ReviewFile) -> Void) -> some View {
+        let marked = picked ?? files.first?.id
+        return HStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack {
+                        Text("\(files.count.formatted()) \(files.count == 1 ? "file" : "files")")
+                        Spacer()
+                        DiffCounts(additions: review?.additions ?? 0, deletions: review?.deletions ?? 0)
+                    }
+                    .font(.system(size: 13))
+                    .foregroundStyle(CometTheme.fg2)
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 10)
+                    ForEach(files) { file in
+                        ReviewRailRow(file: file, marked: file.id == marked) { onPick(file) }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
+                .padding(.bottom, 20)
+            }
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .frame(width: Self.railWidth)
+            .overlay(alignment: .trailing) {
+                Rectangle().fill(CometTheme.separator).frame(width: 0.5).ignoresSafeArea()
+            }
+            list(files)
+        }
     }
 
     private var emptyDetail: String {
@@ -81,5 +184,41 @@ struct ReviewView: View {
         case .thread: "This thread has changed no files."
         case .branch: "Nothing is changed on this branch."
         }
+    }
+}
+
+private struct ReviewRailRow: View {
+    let file: ReviewFile
+    let marked: Bool
+    let onPick: () -> Void
+
+    var body: some View {
+        Button(action: onPick) {
+            HStack(spacing: 9) {
+                FileTypeIcon(path: file.path, size: 18)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(file.name)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(CometTheme.fg)
+                    if !file.folder.isEmpty {
+                        Text(file.folder)
+                            .font(.system(size: 12))
+                            .foregroundStyle(CometTheme.fg3)
+                            .truncationMode(.head)
+                    }
+                }
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                DiffCounts(additions: file.additions, deletions: file.deletions, size: 12)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(marked ? CometTheme.selectedRow : .clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .accessibilityLabel("\(file.path), \(file.additions) added, \(file.deletions) removed")
+        .accessibilityAddTraits(marked ? .isSelected : [])
     }
 }

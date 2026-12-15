@@ -9,15 +9,7 @@ struct SubagentRow: View {
     var body: some View {
         Button(action: onOpen) {
             HStack(spacing: 12) {
-                AgentTile(agent: agent, size: 30)
-                    .overlay(alignment: .bottomTrailing) {
-                        Circle()
-                            .fill(subagent.state.color)
-                            .frame(width: 9, height: 9)
-                            .padding(2)
-                            .background(CometTheme.card2, in: Circle())
-                            .offset(x: 4, y: 4)
-                    }
+                SubagentMark(state: subagent.state, agent: agent, size: 30)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(subagent.description.oneLine)
                         .font(.system(size: 16))
@@ -41,6 +33,26 @@ struct SubagentRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+    }
+}
+
+// The agent's tile, with a dot for the subagent's state.
+struct SubagentMark: View {
+    let state: SubagentState
+    let agent: AgentId
+    let size: CGFloat
+
+    var body: some View {
+        AgentTile(agent: agent, size: size)
+            .overlay(alignment: .bottomTrailing) {
+                Circle()
+                    .fill(state.color)
+                    .frame(width: 9, height: 9)
+                    .padding(2)
+                    .background(CometTheme.card2, in: Circle())
+                    .offset(x: 4, y: 4)
+            }
     }
 }
 

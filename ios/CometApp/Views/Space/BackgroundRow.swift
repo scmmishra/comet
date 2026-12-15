@@ -34,6 +34,7 @@ struct BackgroundRow: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .hoverEffect(.highlight)
             .accessibilityLabel("Stop \(command.label)")
         }
         .padding(.leading, 16)

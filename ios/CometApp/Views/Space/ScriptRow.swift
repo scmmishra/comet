@@ -25,6 +25,7 @@ struct ScriptRow: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .hoverEffect(.highlight)
             .accessibilityLabel("\(running ? "Stop" : "Run") \(entry.name)")
         }
         .padding(.leading, 16)

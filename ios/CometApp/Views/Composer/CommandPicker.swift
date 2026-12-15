@@ -4,22 +4,25 @@ import SwiftUI
 struct CommandPicker: View {
     let sections: [CommandSection]
     let query: String
+    let selected: Int
     let onPick: (CommandSuggestion) -> Void
 
     var body: some View {
-        PickerList {
+        PickerList(selected: selected) {
             if sections.isEmpty {
                 PickerMessage(text: "No commands match “\(query)”")
             } else {
+                let starts = sections.indices.map { sections[..<$0].reduce(0) { $0 + $1.commands.count } }
                 ForEach(Array(sections.enumerated()), id: \.offset) { sectionIndex, section in
                     if !section.title.isEmpty {
                         PickerHeader(title: section.title)
                     }
                     ForEach(Array(section.commands.enumerated()), id: \.offset) { index, command in
+                        let row = starts[sectionIndex] + index
                         PickerRow(
                             title: title(command),
                             detail: oneLine(command.description),
-                            selected: sectionIndex == 0 && index == 0,
+                            selected: row == selected,
                             icon: {
                                 Image(systemName: icon(command))
                                     .font(.system(size: 16))
@@ -28,6 +31,7 @@ struct CommandPicker: View {
                             },
                             action: { onPick(command) }
                         )
+                        .id(PickerPlace.row(row))
                     }
                 }
             }
