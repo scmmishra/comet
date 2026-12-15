@@ -55,12 +55,8 @@ struct ThreadHeader: View {
         HStack(spacing: Self.gap) {
             leadingButton
             titleButton(fills: true)
-            Menu {
-                actions
-            } label: {
-                menuIcon(width: Self.button, height: Self.button)
-            }
-            .glassEffect(.regular.interactive(), in: .circle)
+            menu(width: Self.button, height: Self.button)
+                .glassEffect(.regular.interactive(), in: .circle)
             .accessibilityLabel("Thread Actions")
         }
     }
@@ -84,12 +80,7 @@ struct ThreadHeader: View {
                 .hoverEffect(.highlight)
                 .accessibilityLabel("Space Details")
                 .accessibilityAddTraits(spaceShown ? .isSelected : [])
-                Menu {
-                    actions
-                } label: {
-                    menuIcon(width: Self.pillButton.width, height: Self.pillButton.height)
-                }
-                .accessibilityLabel("Thread Actions")
+                menu(width: Self.pillButton.width, height: Self.pillButton.height)
             }
             .padding(.horizontal, Self.pillPadding)
             .frame(height: Self.button)
@@ -120,23 +111,12 @@ struct ThreadHeader: View {
         .accessibilityHint("Shows the project's details")
     }
 
-    @ViewBuilder
-    private var actions: some View {
-        Button(spaceShown == nil ? "Project Details" : "Space Details", systemImage: "info.circle", action: onDetails)
-        Divider()
-        if busy {
-            Button("Stop Agent", systemImage: "stop.circle", role: .destructive, action: onStop)
-        }
-        Button("Clear Thread", systemImage: "trash", role: .destructive, action: onClear)
-    }
-
-    private func menuIcon(width: CGFloat, height: CGFloat) -> some View {
-        Image(systemName: "ellipsis")
-            .font(.system(size: 19, weight: .medium))
-            .foregroundStyle(CometTheme.fg)
-            .frame(width: width, height: height)
-            .contentShape(Capsule())
-            .hoverEffect(.highlight)
+    private func menu(width: CGFloat, height: CGFloat) -> some View {
+        ThreadActionsMenu(
+            detailsTitle: spaceShown == nil ? "Project Details" : "Space Details", busy: busy, width: width, height: height,
+            onDetails: onDetails, onStop: onStop, onClear: onClear
+        )
+        .equatable()
     }
 
     private var marksLeading: Bool {
@@ -153,5 +133,41 @@ struct ThreadHeader: View {
         case .unread: "\(name), one is unread"
         case nil: name
         }
+    }
+}
+
+// The thread's ⋯ menu. A menu that SwiftUI updates while it is open rebuilds its rows, and a tap whose row goes away
+// under the finger does nothing. The thread view redraws on many changes, such as a notice, so the menu redraws only
+// when what it shows changes. The actions belong to the thread, so they stay the same while it shows.
+private struct ThreadActionsMenu: View, Equatable {
+    let detailsTitle: String
+    let busy: Bool
+    let width: CGFloat
+    let height: CGFloat
+    let onDetails: () -> Void
+    let onStop: () -> Void
+    let onClear: () -> Void
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.detailsTitle == b.detailsTitle && a.busy == b.busy && a.width == b.width && a.height == b.height
+    }
+
+    var body: some View {
+        Menu {
+            Button(detailsTitle, systemImage: "info.circle", action: onDetails)
+            Divider()
+            if busy {
+                Button("Stop Agent", systemImage: "stop.circle", role: .destructive, action: onStop)
+            }
+            Button("Clear Thread", systemImage: "trash", role: .destructive, action: onClear)
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 19, weight: .medium))
+                .foregroundStyle(CometTheme.fg)
+                .frame(width: width, height: height)
+                .contentShape(Capsule())
+                .hoverEffect(.highlight)
+        }
+        .accessibilityLabel("Thread Actions")
     }
 }
