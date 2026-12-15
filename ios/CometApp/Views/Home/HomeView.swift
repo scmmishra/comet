@@ -143,7 +143,7 @@ struct HomeView: View {
     private var content: some View {
         if store.tabs.isEmpty && !store.connectionState.isConnected {
             Color.clear
-        } else if store.tabs.isEmpty {
+        } else if store.tabs.isEmpty && pastSearch == nil {
             CenteredMessage(title: "No open threads", message: "Start one here, or open a tab in Comet on your Mac.") {
                 Button("New Thread") { startNewThread(in: nil) }
                     .buttonStyle(CapsuleButtonStyle(height: 46))

@@ -145,6 +145,19 @@ struct CometStorePastThreadsTests {
         #expect(found.threads.map(\.id) == ["s9", "s3", "s1"], "a failed refresh keeps the last list")
     }
 
+    @Test func `the search looks through a recent project with no open thread too, once each`() throws {
+        let store = try store()
+        let notes = "/Users/me/code/notes"
+        store.handleIncoming(.recent(projects: [desk, notes]))
+        store.loadPastThreadsForSearch()
+        #expect(try sent(store).compactMap { $0["project"] as? String } == [desk, api, notes])
+        answer(store, desk, [])
+        answer(store, api, [])
+        #expect(store.searchPastThreads("fix").loading, "notes still loads")
+        answer(store, notes, [thread("s4", "Fix the outline", project: notes)])
+        #expect(store.searchPastThreads("fix").threads.map(\.id) == ["s4"])
+    }
+
     @Test func `a project's list groups by day, then by month, with the year when it is not this year`() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.locale = Locale(identifier: "en_US")

@@ -1047,7 +1047,7 @@ public final class CometStore {
         sendOutbound { try OutboundMessage.projectGet(project: project, part: "threads", reqId: reqId) }
     }
 
-    // The projects of the open threads, which the search looks through.
+    // The projects of the open threads and the recent projects, which the search looks through, as on the Mac.
     public func loadPastThreadsForSearch() {
         for project in searchedProjects { loadPastThreads(project: project) }
     }
@@ -1093,7 +1093,7 @@ public final class CometStore {
 
     private var searchedProjects: [String] {
         var seen = Set<String>()
-        return tabs.map(\.project).filter { seen.insert($0).inserted }
+        return (tabs.map(\.project) + recentProjects).filter { seen.insert($0).inserted }
     }
 
     public func tab(running thread: ThreadSummary) -> TabInfo? {
