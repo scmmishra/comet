@@ -496,7 +496,7 @@ enum DebugScene: String, CaseIterable {
 // with windows, the app lays itself out at the landscape size of an 11-inch iPad and is drawn smaller, in the middle
 // of the screen. It overlaps no system bar there, so it has no status bar and no safe area insets.
 struct SceneCanvas: ViewModifier {
-    static let landscape = CGSize(width: 1180, height: 820)
+    nonisolated static let landscape = CGSize(width: 1180, height: 820)
     private static let windowRadius: CGFloat = 22
     // Split View gives each app at about half the screen a compact width.
     private static let compactWidth: CGFloat = 600

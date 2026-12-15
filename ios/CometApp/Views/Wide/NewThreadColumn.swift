@@ -8,7 +8,7 @@ struct NewThreadColumn: View {
     private static let top: CGFloat = 126
     private static let titleGap: CGFloat = 18
     // A bottom inset taller than this is the on-screen keyboard. A hardware keyboard leaves only its shortcuts bar.
-    private static let keyboardInset: CGFloat = 120
+    private nonisolated static let keyboardInset: CGFloat = 120
 
     @Bindable var store: CometStore
     let covered: Bool
