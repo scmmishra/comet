@@ -1025,6 +1025,16 @@ public final class CometStore {
         browseFolder(path: folderRequest?.path)
     }
 
+    // MARK: - Plan Usage
+
+    // The core reads each agent's usage again and sends only what changed.
+    public func refreshPlanUsage() {
+        guard !demoMode else { return }
+        sendOutbound { try OutboundMessage.usageGet() }
+    }
+
+    public var planUsageAgents: [AgentInfo] { agents.filter(\.showsPlanUsage) }
+
     // MARK: - Past Threads
 
     // Each look at the list asks again. The last list stays while the new one loads.
@@ -1204,12 +1214,9 @@ public final class CometStore {
         case .agents(let list):
             agents = list
 
-        case .agentPatch(let id, let state, let name, let problem, let models):
-            guard let idx = agents.firstIndex(where: { $0.id == id }) else { break }
-            if let state { agents[idx].state = state }
-            if let name { agents[idx].name = name }
-            agents[idx].problem = problem
-            if let models { agents[idx].models = models }
+        case .agentPatch(let patch):
+            guard let idx = agents.firstIndex(where: { $0.id == patch.id }) else { break }
+            patch.apply(to: &agents[idx])
 
         case .projectSpace(let project, let space):
             if let space {

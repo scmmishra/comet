@@ -35,6 +35,7 @@ struct SettingsSheet: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    PlanUsageSection(agents: store.planUsageAgents)
                     Section {
                         NavigationLink(value: SettingsPage.appearance) {
                             IconRowLabel(systemImage: "circle.lefthalf.filled", tint: Color(hex: 0x3A3B41), title: "Appearance", value: appearance.label)
@@ -59,6 +60,7 @@ struct SettingsSheet: View {
             .listSectionSpacing(14)
             .scrollContentBackground(.hidden)
             .background(CometTheme.sheet)
+            .task(id: store.connectionState.isConnected) { store.refreshPlanUsage() }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

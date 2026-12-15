@@ -111,7 +111,21 @@ struct DemoFixture {
             return s
         }
 
-        agents = Self.agents(models)
+        var agents = Self.agents(models)
+        let iso = ISO8601DateFormatter()
+        func resets(in seconds: Double) -> String { iso.string(from: now.addingTimeInterval(seconds)) }
+        agents[0].account = AgentAccount(plan: "max")
+        agents[0].usage = PlanUsage(windows: [
+            UsageWindow(id: "five_hour", label: "Session", percent: worstCase ? 97 : 42, resetsAt: resets(in: 2 * 3600 + 14 * 60)),
+            UsageWindow(id: "seven_day", label: "This week", percent: worstCase ? 84 : 18, resetsAt: resets(in: 4 * 86_400)),
+        ])
+        agents[1].account = AgentAccount(plan: "pro")
+        agents[1].usage = PlanUsage(windows: [
+            UsageWindow(id: "primary", label: "Session", percent: 9, resetsAt: resets(in: 38 * 60)),
+            UsageWindow(id: "secondary", label: "This week", percent: 31),
+        ])
+        agents[2].usageProblem = "Sign in to Antigravity to see your plan usage."
+        self.agents = agents
         settings = CometSettings(
             threads: ThreadDefaults(agent: .claude, followUp: .steer),
             agents: [

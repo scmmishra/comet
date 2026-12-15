@@ -718,6 +718,36 @@ public struct Skill: Codable, Sendable, Equatable {
     }
 }
 
+public struct UsageWindow: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let label: String
+    public let percent: Double
+    public let resetsAt: String?
+
+    public init(id: String, label: String, percent: Double, resetsAt: String? = nil) {
+        self.id = id
+        self.label = label
+        self.percent = percent
+        self.resetsAt = resetsAt
+    }
+}
+
+public struct PlanUsage: Codable, Sendable, Equatable {
+    public let windows: [UsageWindow]
+
+    public init(windows: [UsageWindow]) {
+        self.windows = windows
+    }
+}
+
+public struct AgentAccount: Codable, Sendable, Equatable {
+    public let plan: String?
+
+    public init(plan: String? = nil) {
+        self.plan = plan
+    }
+}
+
 public struct AgentInfo: Codable, Sendable, Equatable, Identifiable {
     public let id: AgentId
     public var name: String
@@ -725,14 +755,23 @@ public struct AgentInfo: Codable, Sendable, Equatable, Identifiable {
     public var problem: String?
     public var models: [ModelOption]
     public var features: [String]
+    public var account: AgentAccount?
+    public var usage: PlanUsage?
+    public var usageProblem: String?
 
-    public init(id: AgentId, name: String, state: String, problem: String? = nil, models: [ModelOption], features: [String]) {
+    public init(
+        id: AgentId, name: String, state: String, problem: String? = nil, models: [ModelOption], features: [String],
+        account: AgentAccount? = nil, usage: PlanUsage? = nil, usageProblem: String? = nil
+    ) {
         self.id = id
         self.name = name
         self.state = state
         self.problem = problem
         self.models = models
         self.features = features
+        self.account = account
+        self.usage = usage
+        self.usageProblem = usageProblem
     }
 
     public var isReady: Bool { state == "ready" }
@@ -760,6 +799,59 @@ public struct AgentInfo: Codable, Sendable, Equatable, Identifiable {
         case "updating": "Updating \(name)…"
         default: name
         }
+    }
+}
+
+// The fields of an agent that changed. A field the core leaves out stays as it was, and a null clears it.
+public struct AgentPatch: Decodable, Sendable, Equatable {
+    public let id: AgentId
+    public var state: String?
+    public var name: String?
+    public var problem: String??
+    public var models: [ModelOption]?
+    public var account: AgentAccount??
+    public var usage: PlanUsage??
+    public var usageProblem: String??
+
+    public init(id: AgentId, state: String? = nil, name: String? = nil, problem: String?? = nil, models: [ModelOption]? = nil, account: AgentAccount?? = nil, usage: PlanUsage?? = nil, usageProblem: String?? = nil) {
+        self.id = id
+        self.state = state
+        self.name = name
+        self.problem = problem
+        self.models = models
+        self.account = account
+        self.usage = usage
+        self.usageProblem = usageProblem
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, state, name, problem, models, account, usage, usageProblem
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func clearable<T: Decodable>(_ key: CodingKeys) throws -> T?? {
+            guard c.contains(key) else { return nil }
+            return .some(try c.decodeIfPresent(T.self, forKey: key))
+        }
+        id = try c.decode(AgentId.self, forKey: .id)
+        state = try c.decodeIfPresent(String.self, forKey: .state)
+        name = try c.decodeIfPresent(String.self, forKey: .name)
+        problem = try clearable(.problem)
+        models = try c.decodeIfPresent([ModelOption].self, forKey: .models)
+        account = try clearable(.account)
+        usage = try clearable(.usage)
+        usageProblem = try clearable(.usageProblem)
+    }
+
+    public func apply(to agent: inout AgentInfo) {
+        if let state { agent.state = state }
+        if let name { agent.name = name }
+        if let problem { agent.problem = problem }
+        if let models { agent.models = models }
+        if let account { agent.account = account }
+        if let usage { agent.usage = usage }
+        if let usageProblem { agent.usageProblem = usageProblem }
     }
 }
 
@@ -826,7 +918,7 @@ public enum IncomingMessage: Sendable, Decodable {
     case tabs(tabs: [TabInfo], active: String?)
     case recent(projects: [String])
     case agents([AgentInfo])
-    case agentPatch(id: AgentId, state: String?, name: String?, problem: String?, models: [ModelOption]?)
+    case agentPatch(AgentPatch)
     case projectSpace(project: String, space: Space?)
     case projectSkills(project: String, skills: [AgentId: [Skill]])
     case projectCommands(project: String, commands: [CommandInfo])
@@ -854,7 +946,7 @@ public enum IncomingMessage: Sendable, Decodable {
         case type, nonce, serverId, hostname, confirmCode, expiresAt, deviceId, deviceName, reason
         case ok, `protocol`, coreVersion, home, features
         case settings, tabs, active, projects, agents
-        case id, state, name, problem, models
+        case id, state
         case project, part, value
         case tabId, items, context, event, messages, held, title, permissionMode, branch
         case path, parent, entries, error, reqId, message, detail, query, paths, sessionId, agent
@@ -905,13 +997,7 @@ public enum IncomingMessage: Sendable, Decodable {
         case "agents":
             self = .agents(try c.decode([AgentInfo].self, forKey: .agents))
         case "agent.patch":
-            self = .agentPatch(
-                id: try c.decode(AgentId.self, forKey: .id),
-                state: try c.decodeIfPresent(String.self, forKey: .state),
-                name: try c.decodeIfPresent(String.self, forKey: .name),
-                problem: try c.decodeIfPresent(String.self, forKey: .problem),
-                models: try c.decodeIfPresent([ModelOption].self, forKey: .models)
-            )
+            self = .agentPatch(try AgentPatch(from: decoder))
         case "project":
             let part = try c.decode(String.self, forKey: .part)
             let proj = try c.decode(String.self, forKey: .project)
@@ -1057,6 +1143,10 @@ public enum OutboundMessage {
             let features = [CometProtocol.historyOnRequest]
         }
         return try encodeEncodable(Payload(appVersion: appVersion))
+    }
+
+    public static func usageGet() throws -> String {
+        try encodeJSON(["type": "usage.get"])
     }
 
     public static func tabsSave(tabs: [TabInfo], active: String?) throws -> String {
