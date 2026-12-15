@@ -132,6 +132,8 @@ struct ThreadView: View {
 
     private var thread: some View {
         let latestChanges = session.items.last { if case .changes = $0 { true } else { false } }?.id
+        let lines = session.lines
+        keeper.see(lines.map(\.id))
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: Self.lineSpacing) {
                 // Older items are still coming from the Mac.
@@ -141,7 +143,7 @@ struct ThreadView: View {
                         .padding(.vertical, 8)
                         .id(Self.olderId)
                 }
-                ForEach(session.lines) { line in
+                ForEach(lines) { line in
                     // Only the latest turn's changes can be reviewed: the core keeps the bounds of that turn alone.
                     ThreadLineView(
                         line: line,
@@ -156,7 +158,8 @@ struct ThreadView: View {
                     .padding(.horizontal, ThreadMetrics.inset)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { frame in
-                        lineMoved(line.id, to: frame)
+                        settleHold()
+                        keeper.lines[line.id] = ScrollKeep.Line(top: frame.minY, height: frame.height)
                     }
                 }
                 // Clears the fade above the dock, so the last row at the end reads in full.
@@ -214,6 +217,7 @@ struct ThreadView: View {
         .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, height in
             keeper.height = height
         }
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in settleHold() }
         // Keeps the end in view while the thread grows, the lazy stack measures its rows, or the composer and its cards
         // grow over it. The opening scroll to the end leaves a thread that fits above or below its place, so that one
         // goes to its top.
@@ -272,18 +276,18 @@ struct ThreadView: View {
         position.scrollTo(id: Self.endId, anchor: .bottom)
     }
 
-    // The first line to move after older items came in finds the lines where they were before. It holds the top one
-    // there, with a scroll to it that goes by the new layout.
-    private func lineMoved(_ id: String, to frame: CGRect) {
-        let first = session.items.first?.id
-        if first != keeper.first {
-            keeper.first = first
-            if let (held, line) = ScrollKeep.anchor(keeper.lines, pinned: pinned, scrolling: scrolling) {
-                position.scrollTo(id: held, anchor: UnitPoint(x: 0.5, y: ScrollKeep.unitY(for: line, in: keeper.height)))
-            }
-            keeper.lines = [:]
-        }
-        keeper.lines[id] = ScrollKeep.Line(top: frame.minY, height: frame.height)
+    // Holds the reader's line where it was when the thread's lines change. It runs when the new layout first reports: a
+    // line that moved, or the thread's new height. The lines' places are still the ones from before the change, since
+    // each line records its new place only after this. The body notes the change itself, since `onChange` runs after
+    // the layout has reported, and a scroll before the layout is lost.
+    private func settleHold() {
+        guard let change = keeper.change else { return }
+        keeper.change = nil
+        let hold = ScrollKeep.hold(before: change.before, after: change.after, onScreen: keeper.lines, pinned: pinned, scrolling: scrolling)
+        let kept = Set(change.after)
+        keeper.lines = keeper.lines.filter { kept.contains($0.key) }
+        guard let (held, line) = hold else { return }
+        position.scrollTo(id: held, anchor: UnitPoint(x: 0.5, y: ScrollKeep.unitY(for: line, in: keeper.height)))
     }
 
     // Kept in the store, not in the line, so a line that the lazy stack drops off screen comes back as it was left.
@@ -306,7 +310,15 @@ struct ThreadView: View {
     private final class LineKeeper {
         var lines: [String: ScrollKeep.Line] = [:]
         var height: CGFloat = 0
-        var first: String?
+        // The line ids before and after the latest change that no layout has reported yet.
+        var change: (before: [String], after: [String])?
+        private var ids: [String] = []
+
+        func see(_ now: [String]) {
+            guard now != ids else { return }
+            change = (change?.before ?? ids, now)
+            ids = now
+        }
     }
 
     private struct Fit: Equatable {

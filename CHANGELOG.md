@@ -43,6 +43,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On iPhone, a thread keeps following its end after you scroll back to it. Before, the newest message stayed under the keyboard, and the scroll-to-end button showed while the keyboard was open. A thread that fits the screen opens at its top.
 - On iPhone, a thread keeps its older messages when the phone reconnects. Before, it held only the newest turns until the rest loaded again, so a thread scrolled up could go blank and then jump.
 - On iPad, the camera preview for pairing follows the device's rotation. Before, it showed sideways in landscape.
+- On iPhone and iPad, a thread you have scrolled up stays where you are reading when a turn ends and folds its steps. Before, it could jump to a much older part of the thread.
 - The iPhone app no longer opens a network listener to reach a core on the same Mac. That development mode is removed, and the Mac Catalyst build pairs like a phone.
 - A program in a terminal hears back when it asks where its cursor is, which colours the terminal uses or how big it is, even while no window shows the terminal. Before, a shell prompt that asked with no window open could wait forever.
 - Terminals draw with Ghostty's terminal library, which the core also runs, so programs that use the Kitty keyboard protocol get their keys as they ask.
