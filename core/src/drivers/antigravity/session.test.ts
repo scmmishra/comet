@@ -1603,6 +1603,41 @@ test("a message to a turn held only by a background command starts a new turn: t
   expect((await run.threads.history("/repo", "s1")).map((item) => item.type)).toEqual(["user", "tool", "text", "result", "user", "text", "text", "result"])
 })
 
+test("a message to a turn held only by subagents starts a new turn that waits on them, through a second hand-over, until they finish", async () => {
+  let atWork = true
+  const children: BackgroundWork = { ...BACKGROUND, startsChildren: (call) => call.title === "Run invoke_subagent", childrenAtWork: () => atWork }
+  const launch = (status: "in_progress" | "completed"): SessionUpdate => ({ sessionUpdate: status === "in_progress" ? "tool_call" : "tool_call_update", toolCallId: "sub1", title: "Run invoke_subagent", kind: "other", status })
+  const run = start({}, {}, undefined, children)
+  run.session.send("Ask a subagent")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update(launch("in_progress"))
+  run.agent().update(launch("completed"))
+  run.agent().update(USAGE)
+  await until(() => run.items().some((item) => item.type === "tool"))
+  const results = () => run.items().filter((item) => item.type === "result").length
+  await fakeTime(async () => {
+    run.agent().endTurn()
+    await flush()
+    for (const [i, message] of ["How is it going?", "And now?"].entries()) {
+      run.session.steer!(message)
+      await flush()
+      expect(run.agent().sent("session/prompt")).toHaveLength(i + 2)
+      expect(results()).toBe(i + 1)
+      run.agent().update(text("Still working."))
+      run.agent().update(USAGE)
+      run.agent().endTurn()
+      await flush()
+      jest.advanceTimersByTime(REPLY_LIMIT_MS)
+      expect(run.session.busy).toBe(true)
+    }
+    atWork = false
+    jest.advanceTimersByTime(CHILD_POLL_MS + SETTLE_MS)
+  })
+  expect(run.session.busy).toBe(false)
+  expect(results()).toBe(3)
+  expect(userMessages(run.items()).map((message) => message?.steered)).toEqual([false, false, false])
+})
+
 test("a message while agy runs a call of a reply of its own, between its model calls, is still a steer", async () => {
   const run = await heldTurn()
   run.agent().update(command("t1-update", "completed"))
