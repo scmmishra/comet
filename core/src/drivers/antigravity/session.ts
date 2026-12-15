@@ -97,6 +97,7 @@ export class AntigravitySession implements DriverSession {
   steer(text: string, images: readonly ImageAttachment[] = []) {
     if (this.closed) return
     if (!this.turn || !this.live) return this.send(text, images)
+    if (this.waitsOnBackground(this.turn)) return this.handOver(this.turn, text, images)
     this.turn.steers.add({ ...userItem(crypto.randomUUID(), text, images, true), waiting: true })
     if (!(this.turn.after?.replying ?? true)) { this.turn.steersDue = true; this.mapper.endReply() }
     void this.prompt(this.turn, this.live, text, images)
@@ -128,6 +129,14 @@ export class AntigravitySession implements DriverSession {
   private emitAll(events: readonly ThreadEvent[]) { for (const event of events) this.emit(event) }
   private takeSteers(turn: Turn) { turn.steers.takeAll(); turn.steersDue = false }
   private clearTurn() { this.stop.clear(); this.turn?.after?.clear(); this.turn?.silence?.clear(); clearTimeout(this.turn?.exitWait); this.turn = undefined }
+  private waitsOnBackground(turn: Turn) { return !turn.prompting && !!turn.after && !turn.after.replying }
+  // agy has answered its prompt and only waits on background work, so a message is a prompt of its own, as in Claude Code.
+  private handOver(turn: Turn, text: string, images: readonly ImageAttachment[]) {
+    const held = turn.after
+    this.conclude(turn, false, turn.check?.())
+    this.send(text, images)
+    if (held && this.turn?.after) held.carry(this.turn.after)
+  }
   private selfStart() { this.startTurn(selfStartedItem(crypto.randomUUID(), "The agent started a turn on its own.", Date.now()), false) }
 
   private startTurn(opener: ThreadItem, prompting: boolean, compacts = false): Turn {

@@ -25,6 +25,7 @@ export class AfterPrompt {
     const id = callIdOf(update); if (id) this.calls.add(id)
     if (this.work.endsReply(update)) this.replyOpen = false; else if (isOutput(update)) this.replyOpen = true
   }
+  carry(to: AfterPrompt) { for (const id of this.calls) to.calls.add(id) }
   promptAnswered() { this.replyOpen = false }
   answered() { this.replyOpen = true }
   get replying() { return this.replyOpen }

@@ -1570,16 +1570,20 @@ test("a steer sent while a reply runs a tool call moves below that reply once it
   expect((await run.threads.history("/repo", "s1")).map((item) => (item.type === "text" ? item.text : item.type))).toEqual(["user", "Looking.", "tool", "user", "Added one.", "result"])
 })
 
-test("steers into a turn held by a background command: the command keeps running, and holds the turn past the steer's answer", async () => {
+test("a message to a turn held only by a background command starts a new turn: the command keeps running, and holds the new turn past its answer", async () => {
   const run = await heldTurn()
   await fakeTime(async () => {
     run.session.steer!("How is it going?")
     await flush()
     expect(run.agent().sent("session/prompt")).toHaveLength(2)
+    expect(run.items().filter((item) => item.type === "result")).toHaveLength(1)
+    expect(run.last("tool")).toMatchObject({ id: "t1" })
+    expect(run.last("tool")).not.toHaveProperty("status")
+    expect(run.session.busy).toBe(true)
     run.agent().update(text("Still sleeping."))
     run.agent().update(USAGE)
     await flush()
-    expect(userMessages(run.items())[1]).toEqual({ text: "How is it going?", steered: true, waiting: false })
+    expect(userMessages(run.items())[1]).toEqual({ text: "How is it going?", steered: false, waiting: false })
     run.agent().endTurn()
     await flush()
     jest.advanceTimersByTime(SETTLE_MS)
@@ -1593,7 +1597,8 @@ test("steers into a turn held by a background command: the command keeps running
   expect(run.session.busy).toBe(false)
   expect(run.agent().sent("session/cancel")).toEqual([])
   expect(run.items().filter((item) => item.type === "text" && item.done).map((item) => item.type === "text" && item.text)).toEqual(["STARTED", "Still sleeping.", "DONE"])
-  expect(run.last("result")).toMatchObject({ isError: false })
+  expect(run.items().filter((item) => item.type === "result")).toHaveLength(2)
+  expect((await run.threads.history("/repo", "s1")).map((item) => item.type)).toEqual(["user", "tool", "text", "result", "user", "text", "text", "result"])
 })
 
 test("takes no steer while a request waits for the user, while a stop is under way, or before the agent has started", async () => {
