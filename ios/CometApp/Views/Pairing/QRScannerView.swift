@@ -173,6 +173,7 @@ private struct CameraPreview: UIViewRepresentable {
         let view = PreviewView()
         view.previewLayer.session = context.coordinator.session
         view.previewLayer.videoGravity = .resizeAspectFill
+        context.coordinator.previewLayer = view.previewLayer
         context.coordinator.start()
         return view
     }
@@ -188,13 +189,17 @@ private struct CameraPreview: UIViewRepresentable {
         var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
     }
 
-    // SAFETY of `@unchecked Sendable`: the session is touched only on `queue`, and the callbacks only on the main queue.
+    // SAFETY of `@unchecked Sendable`: the session is touched only on `queue`, and the callbacks, the preview layer and
+    // the rotation only on the main queue.
     final class Coordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate, @unchecked Sendable {
         private let onCode: (String) -> Void
         private let onNotice: (QRScannerView.Notice) -> Void
         let session = AVCaptureSession()
+        weak var previewLayer: AVCaptureVideoPreviewLayer?
         private let queue = DispatchQueue(label: "dev.comet.ios.qr")
         private var lastCode: String?
+        private var rotation: AVCaptureDevice.RotationCoordinator?
+        private var rotationObservation: NSKeyValueObservation?
 
         init(onCode: @escaping (String) -> Void, onNotice: @escaping (QRScannerView.Notice) -> Void) {
             self.onCode = onCode
@@ -241,6 +246,22 @@ private struct CameraPreview: UIViewRepresentable {
                 }
                 session.commitConfiguration()
                 session.startRunning()
+                DispatchQueue.main.async { self.followRotation(of: device) }
+            }
+        }
+
+        // The camera's picture is fixed to the sensor. The preview turns it to match how the device is held, or it
+        // shows sideways in landscape.
+        private func followRotation(of device: AVCaptureDevice) {
+            guard let previewLayer else { return }
+            let rotation = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: previewLayer)
+            self.rotation = rotation
+            rotationObservation = rotation.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.initial, .new]) { [weak self] rotation, _ in
+                let angle = rotation.videoRotationAngleForHorizonLevelPreview
+                DispatchQueue.main.async {
+                    guard let connection = self?.previewLayer?.connection, connection.isVideoRotationAngleSupported(angle) else { return }
+                    connection.videoRotationAngle = angle
+                }
             }
         }
 
