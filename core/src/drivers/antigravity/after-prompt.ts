@@ -21,21 +21,24 @@ export class AfterPrompt {
   private replyOpen = true; private timer?: ReturnType<typeof setTimeout>
   constructor(private readonly work: BackgroundWork, private readonly call: (id: string) => ToolCall | undefined, private readonly sessionId: () => string | undefined) {}
 
-  // A call agy makes with no prompt open is part of a reply of its own, so it is not background work.
+  // A call agy starts with no prompt open is part of a reply of its own, so the turn is not idle while it runs.
   take(update: SessionUpdate, prompting: boolean) {
     const id = callIdOf(update)
     if (id) {
-      this.calls.add(id); if (!prompting) this.ownCalls.add(id)
-      const c = this.call(id); if (c && this.work.startsChildren?.(c)) this.launchers.add(id)
+      if (!prompting && !this.calls.has(id)) this.ownCalls.add(id)
+      this.calls.add(id)
+      const c = this.call(id)
+      if (c && this.work.startsChildren?.(c)) this.launchers.add(id); else this.launchers.delete(id)
     }
     if (this.work.endsReply(update)) this.replyOpen = false; else if (isOutput(update)) this.replyOpen = true
   }
   // The mapper forgets a finished call when its turn ends, so the launchers of running subagents carry over by id.
-  carry(to: AfterPrompt) { for (const id of this.calls) to.calls.add(id); for (const id of this.launchers) to.launchers.add(id) }
+  carry(to: AfterPrompt) { for (const id of this.calls) if (this.call(id)) to.calls.add(id); for (const id of this.launchers) to.launchers.add(id) }
   promptAnswered() { this.replyOpen = false; this.ownCalls.clear() }
   answered() { this.replyOpen = true }
   get replying() { return this.replyOpen }
   // agy marks the end of each model call, not only its reply's last, so a reply of its own is over only once its calls are.
+  // A command it puts in the background in such a reply looks like any other, so it keeps the turn from being idle.
   get idle() { return !this.replyOpen && ![...this.ownCalls].some((id) => { const c = this.call(id); return !!c && c.status !== "completed" && c.status !== "failed" }) }
   clear() { clearTimeout(this.timer) }
   holds = () => this.callsRun() || this.childrenWork()

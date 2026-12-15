@@ -1573,6 +1573,9 @@ test("a steer sent while a reply runs a tool call moves below that reply once it
 test("a message to a turn held only by a background command starts a new turn: the command keeps running, and holds the new turn past its answer", async () => {
   const run = await heldTurn()
   await fakeTime(async () => {
+    run.agent().update(command("t1-update", "in_progress"))
+    run.agent().update(USAGE)
+    await flush()
     run.session.steer!("How is it going?")
     await flush()
     expect(run.agent().sent("session/prompt")).toHaveLength(2)
