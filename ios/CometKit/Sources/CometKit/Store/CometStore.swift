@@ -264,9 +264,13 @@ public final class CometStore {
     public var spaces: [String: Space] = [:]
     public var tabBranches: [String: String] = [:]
     public var sessions: [String: TabSessionState] = [:]
-    public var drafts: [String: ComposerDraft] = [:]
+    public var drafts: [String: ComposerDraft] = [:] {
+        didSet { draftsChanged() }
+    }
     // Kept when the new-thread card closes, until it is sent.
-    public private(set) var newThread: NewThreadDraft?
+    public private(set) var newThread: NewThreadDraft? {
+        didSet { draftsChanged() }
+    }
     public private(set) var projectSkills: [String: [AgentId: [Skill]]] = [:]
     public private(set) var projectCommands: [String: [CommandInfo]] = [:]
     public private(set) var reviews: [String: ReviewState] = [:]
@@ -318,8 +322,18 @@ public final class CometStore {
     // Tests read the messages the store sends here, in order, instead of over a connection.
     var sentForTesting: [String]?
 
-    public init(credentials: CredentialStoring = KeychainCredentialStore()) {
+    // A saved new-thread draft, until the new-thread card first opens.
+    private var savedNewThread: SavedNewThread?
+    private let draftStore: DraftStoring
+    private var lastSavedDrafts = SavedDrafts()
+    private var draftSave: Task<Void, Never>?
+    // Typing saves the drafts once it pauses, so a keystroke never waits on the disk.
+    static let draftSaveDelay = Duration.milliseconds(400)
+
+    public init(credentials: CredentialStoring = KeychainCredentialStore(), drafts: DraftStoring = InMemoryDraftStore()) {
         self.credentials = credentials
+        self.draftStore = drafts
+        restoreDrafts()
         if let mac = credentials.loadPairedMac() {
             connectionState = .connectingToMac(mac)
         }
@@ -420,6 +434,7 @@ public final class CometStore {
         Task { await transport?.disconnect() }
         credentials.savePairedMac(nil)
         _ = try? credentials.resetKeypair()
+        forgetSavedDrafts()
         resetRuntimeState()
         connectionState = .unpaired
     }
@@ -566,9 +581,13 @@ public final class CometStore {
     public func startNewThread(in project: String? = nil) {
         let agent = settings?.threads.agent ?? .claude
         var draft = newThread ?? NewThreadDraft(
-            project: nil,
+            project: savedNewThread?.project,
             choice: .starting(on: agent, info: self.agent(agent), defaults: settings?.agents[agent.rawValue])
         )
+        if newThread == nil, let saved = savedNewThread {
+            draft.message = saved.message.draft
+            savedNewThread = nil
+        }
         draft.project = project ?? draft.project ?? recentProjects.first
         newThread = draft
         if let chosen = draft.project, !demoMode { requestSpaceIfNeeded(chosen) }
@@ -1025,6 +1044,53 @@ public final class CometStore {
         browseFolder(path: folderRequest?.path)
     }
 
+    // MARK: - Saved Drafts
+
+    // Demo mode keeps the saved drafts as they were, and leaving it brings them back.
+    private func draftsChanged() {
+        guard !demoMode, savedDraftsNow != lastSavedDrafts else { return }
+        draftSave?.cancel()
+        draftSave = Task { [weak self] in
+            try? await Task.sleep(for: Self.draftSaveDelay)
+            guard !Task.isCancelled else { return }
+            self?.saveDrafts()
+        }
+    }
+
+    // The app saves at once as it goes to the background, where iOS may end it.
+    public func saveDrafts() {
+        draftSave?.cancel()
+        draftSave = nil
+        let now = savedDraftsNow
+        guard !demoMode, now != lastSavedDrafts else { return }
+        draftStore.save(now)
+        lastSavedDrafts = now
+    }
+
+    private var savedDraftsNow: SavedDrafts {
+        SavedDrafts(
+            threads: drafts.compactMapValues(SavedDraft.init),
+            newThread: newThread.map { draft in SavedDraft(draft.message).map { SavedNewThread(project: draft.project, message: $0) } } ?? savedNewThread
+        )
+    }
+
+    private func restoreDrafts() {
+        draftSave?.cancel()
+        draftSave = nil
+        let saved = demoMode ? SavedDrafts() : draftStore.load()
+        if !demoMode { lastSavedDrafts = saved }
+        savedNewThread = saved.newThread
+        drafts = saved.threads.mapValues(\.draft)
+        newThread = nil
+    }
+
+    private func forgetSavedDrafts() {
+        draftSave?.cancel()
+        draftSave = nil
+        draftStore.save(SavedDrafts())
+        lastSavedDrafts = SavedDrafts()
+    }
+
     // MARK: - Plan Usage
 
     // The core reads each agent's usage again and sends only what changed.
@@ -1154,6 +1220,7 @@ public final class CometStore {
     // The pairing stays saved, and leaving the demo connects to the Mac again.
     public func enableDemoMode(worstCase: Bool = false, thread: DemoThread? = nil, models: DemoModels = .standard, review: DemoReview = .changes, pastThreads: DemoPastThreads = .listed, shown: Bool = true) {
         Task { await transport?.disconnect() }
+        saveDrafts()
         demoMode = true
         demoShown = shown
         resetRuntimeState()
@@ -1206,6 +1273,9 @@ public final class CometStore {
             let ids = Set(nextTabs.map(\.id))
             tabSessions = tabSessions.filter { ids.contains($0.key) }
             resumes = resumes.filter { ids.contains($0.key) }
+            if drafts.keys.contains(where: { !ids.contains($0) }) {
+                drafts = drafts.filter { ids.contains($0.key) }
+            }
             for tab in nextTabs {
                 requestSpaceIfNeeded(tab.project)
             }
@@ -1597,8 +1667,7 @@ public final class CometStore {
         spaces = [:]
         tabBranches = [:]
         sessions = [:]
-        drafts = [:]
-        newThread = nil
+        restoreDrafts()
         projectSkills = [:]
         projectCommands = [:]
         reviews = [:]

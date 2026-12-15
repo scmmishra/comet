@@ -158,6 +158,8 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 store.handleForeground()
+            } else {
+                store.saveDrafts()
             }
         }
     }

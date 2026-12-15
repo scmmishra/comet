@@ -13,7 +13,7 @@ struct CometApp: App {
             return
         }
         #endif
-        _store = State(initialValue: CometStore())
+        _store = State(initialValue: CometStore(drafts: FileDraftStore.standard()))
     }
 
     var body: some Scene {
