@@ -29,6 +29,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 ### Fixed
 
+- A message to Antigravity starts a new turn once the agent has replied and only a command or subagent it started while answering you still works. Before, it showed as steered into the old turn. The new turn keeps waiting on that work.
 - An Antigravity turn no longer stops at a passing `INVALID_ARGUMENT` (400) error from Google after the model has replied. Comet asks the agent to go on once, as it does for a passing 404.
 - On iPhone, the `/` and `@` lists close when nothing is left to choose: after a pick, and when the only match is already typed in full.
 - On iPhone, a skill's argument hint stays inside the composer and ends with an ellipsis, and the `/` and `@` lists are solid, so the thread behind them does not show through.

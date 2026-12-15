@@ -17,22 +17,37 @@ export const opensTurn = (update: SessionUpdate) => update.sessionUpdate !== "to
 const callIdOf = (u: SessionUpdate) => (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update" ? u.toolCallId : undefined)
 
 export class AfterPrompt {
-  private readonly calls = new Set<string>()
+  private readonly calls = new Set<string>(); private readonly launchers = new Set<string>(); private readonly ownCalls = new Set<string>()
   private replyOpen = true; private timer?: ReturnType<typeof setTimeout>
   constructor(private readonly work: BackgroundWork, private readonly call: (id: string) => ToolCall | undefined, private readonly sessionId: () => string | undefined) {}
 
-  take(update: SessionUpdate) {
-    const id = callIdOf(update); if (id) this.calls.add(id)
-    if (this.work.endsReply(update)) this.replyOpen = false; else if (isOutput(update)) this.replyOpen = true
+  // agy starts a call with a `tool_call`. One it starts with no prompt open is part of a reply of its own, so the turn is not idle while it runs.
+  // A progress update of any other call, from a prompt or an earlier turn, is not a reply. Its end is, since agy replies to it.
+  take(update: SessionUpdate, prompting: boolean) {
+    const id = callIdOf(update)
+    let progress = false
+    if (id) {
+      if (!prompting && update.sessionUpdate === "tool_call") this.ownCalls.add(id)
+      this.calls.add(id)
+      const c = this.call(id)
+      if (c && this.work.startsChildren?.(c)) this.launchers.add(id); else this.launchers.delete(id)
+      progress = !prompting && !this.ownCalls.has(id) && !!c && c.status !== "completed" && c.status !== "failed"
+    }
+    if (this.work.endsReply(update)) this.replyOpen = false; else if (isOutput(update) && !progress) this.replyOpen = true
   }
-  promptAnswered() { this.replyOpen = false }
+  // The mapper forgets a finished call when its turn ends, so the launchers of running subagents carry over by id.
+  carry(to: AfterPrompt) { for (const id of this.calls) if (this.call(id)) to.calls.add(id); for (const id of this.launchers) to.launchers.add(id) }
+  promptAnswered() { this.replyOpen = false; this.ownCalls.clear() }
   answered() { this.replyOpen = true }
   get replying() { return this.replyOpen }
+  // agy marks the end of each model call, not only its reply's last, so a reply of its own is over only once its calls are.
+  // A command it puts in the background in such a reply looks like any other, so it keeps the turn from being idle until a prompt is answered.
+  get idle() { return !this.replyOpen && ![...this.ownCalls].some((id) => { const c = this.call(id); return !!c && c.status !== "completed" && c.status !== "failed" }) }
   clear() { clearTimeout(this.timer) }
   holds = () => this.callsRun() || this.childrenWork()
   pending = () => { const id = this.sessionId(); return id !== undefined && !!this.work.pendingReply?.(id) }
   private callsRun = () => [...this.calls].some((id) => { const c = this.call(id); return c?.status === "in_progress" && this.work.outlivesPrompt(c) })
-  private childrenWork = () => { const id = this.sessionId(); return id !== undefined && [...this.calls].some((cid) => { const c = this.call(cid); return !!c && !!this.work.startsChildren?.(c) }) && !!this.work.childrenAtWork?.(id) }
+  private childrenWork = () => { const id = this.sessionId(); return id !== undefined && this.launchers.size > 0 && !!this.work.childrenAtWork?.(id) }
 
   wait(stopping: boolean, end: () => void, quietMs = 0) {
     this.clear()

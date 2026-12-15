@@ -13,6 +13,7 @@ const changesItem = (message: string, files: readonly ChangedFile[]): ThreadItem
 
 export class Turns {
   private readonly ends = new Map<string, Promise<void>>()
+  private readonly moves = new Map<string, Promise<void>>()
   private readonly failures = new Map<string, { readonly why: string; readonly current: () => boolean }>()
   private releaseTimer?: ReturnType<typeof setTimeout>
   readonly handlers: Handlers<"review.get"> = {
@@ -28,12 +29,17 @@ export class Turns {
   }
 
   stop() { clearTimeout(this.releaseTimer); this.releaseTimer = undefined }
-  forget(tabId: string) { this.ends.delete(tabId); this.failures.delete(tabId) }
+  forget(tabId: string) { this.ends.delete(tabId); this.moves.delete(tabId); this.failures.delete(tabId) }
   checkpointBefore(tabId: string, messageId: string) { const id = this.store.threadIdOf(tabId); return id ? this.store.loopStore.getTurnCheckpointById(id, messageId) : undefined }
   end(tabId: string, message: string, current: () => boolean, resultId?: string) {
-    const p = this.finish(tabId, message, current, resultId)
-    this.ends.set(tabId, p)
-    void p.finally(() => { if (this.ends.get(tabId) === p) this.ends.delete(tabId) }).catch(() => undefined)
+    const moved = Promise.withResolvers<void>(), last = this.moves.get(tabId)
+    const p = this.finish(tabId, message, current, { last, moved: moved.resolve }, resultId)
+    this.ends.set(tabId, p); this.moves.set(tabId, moved.promise)
+    void p.finally(() => {
+      moved.resolve()
+      if (this.ends.get(tabId) === p) this.ends.delete(tabId)
+      if (this.moves.get(tabId) === moved.promise) this.moves.delete(tabId)
+    }).catch(() => undefined)
     return p
   }
   // A core that stops when idle waits for each ended turn's Git capture, so the turn's changes are saved.
@@ -58,9 +64,16 @@ export class Turns {
     const still = this.store.watch(tabId)
     return captureWithin(this.store.projectOf(tabId), 5_000).then((threadStart) => { if (threadStart && still()) this.store.updateThread(tabId, { threadStart }) })
   }
+  // A turn can start before the last one's capture moves `turnTo`, and the store keeps the first checkpoint it gets.
   noteTurnStart(tabId: string, messageId: string) {
-    const tab = this.store.findTab(tabId), row = tab ? this.store.threadRow(tabId) : undefined, pre = row?.turnTo ?? row?.threadStart
-    if (tab && pre) this.store.loopStore.saveTurnCheckpointById(this.store.ensureThreadId(tabId), tab.project, messageId, pre)
+    const still = this.store.watch(tabId)
+    const save = () => {
+      const tab = still() ? this.store.findTab(tabId) : undefined, row = tab ? this.store.threadRow(tabId) : undefined, pre = row?.turnTo ?? row?.threadStart
+      if (tab && pre) this.store.loopStore.saveTurnCheckpointById(this.store.ensureThreadId(tabId), tab.project, messageId, pre)
+    }
+    const moving = this.moves.get(tabId)
+    if (moving) void moving.then(save)
+    else save()
   }
   async recordBranch(tabId: string) {
     const tab = this.store.findTab(tabId), still = this.store.watch(tabId), branch = tab && (await currentBranch(tab.project))
@@ -71,7 +84,8 @@ export class Turns {
     return { threadStart, turnFrom: undefined, turnTo: threadStart, branch }
   }
 
-  private async finish(tabId: string, message: string, current: () => boolean, resultId?: string) {
+  // Turn ends can overlap, so each moves `turnTo` only after the one before it has.
+  private async finish(tabId: string, message: string, current: () => boolean, move: { readonly last?: Promise<void>; readonly moved: () => void }, resultId?: string) {
     const tab = this.store.findTab(tabId); if (!tab) return
     const still = this.store.watch(tabId)
     const to = await capture(tab.project).catch((error) => {
@@ -81,10 +95,12 @@ export class Turns {
       this.failures.set(tabId, { why: detail, current: () => still() && this.store.threadRow(tabId)?.turnTo === turnTo })
       return undefined
     })
+    await move.last
     if (!to || !current()) return
     this.failures.delete(tabId)
     const row = this.store.threadRow(tabId), from = row?.turnTo ?? row?.threadStart
     this.store.updateThread(tabId, { turnTo: to, ...(from ? { turnFrom: from } : { threadStart: to }) })
+    move.moved()
     await this.recordBranch(tabId)
     const id = this.store.threadIdOf(tabId)
     if (id && from) this.store.loopStore.saveTurnCheckpointById(id, tab.project, message, from, to)

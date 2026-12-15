@@ -30,8 +30,8 @@ test("wait skips childrenAtWork while replyOpen is true, checks outlivesPrompt o
     ["cmd1", activeCmd],
   ])
   const after = new AfterPrompt(work, (id) => calls.get(id), () => "s1")
-  after.take({ sessionUpdate: "tool_call", toolCallId: "c1", title: "Run invoke_subagent", kind: "other", status: "completed" })
-  after.take({ sessionUpdate: "tool_call", toolCallId: "cmd1", title: "sleep", kind: "execute", status: "in_progress" })
+  after.take({ sessionUpdate: "tool_call", toolCallId: "c1", title: "Run invoke_subagent", kind: "other", status: "completed" }, true)
+  after.take({ sessionUpdate: "tool_call", toolCallId: "cmd1", title: "sleep", kind: "execute", status: "in_progress" }, true)
 
   let ended = 0
   const end = () => {
@@ -39,9 +39,9 @@ test("wait skips childrenAtWork while replyOpen is true, checks outlivesPrompt o
   }
 
   after.wait(false, end)
-  after.take({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hello" } })
+  after.take({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hello" } }, true)
   after.wait(false, end)
-  after.take({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: " world" } })
+  after.take({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: " world" } }, true)
   after.wait(false, end)
 
   expect(childrenChecks).toBe(0)

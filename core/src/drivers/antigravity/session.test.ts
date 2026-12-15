@@ -1570,16 +1570,22 @@ test("a steer sent while a reply runs a tool call moves below that reply once it
   expect((await run.threads.history("/repo", "s1")).map((item) => (item.type === "text" ? item.text : item.type))).toEqual(["user", "Looking.", "tool", "user", "Added one.", "result"])
 })
 
-test("steers into a turn held by a background command: the command keeps running, and holds the turn past the steer's answer", async () => {
+test("a message to a turn held only by a background command starts a new turn: the command keeps running, and holds the new turn past its answer", async () => {
   const run = await heldTurn()
   await fakeTime(async () => {
+    run.agent().update(command("t1-update", "in_progress"))
+    await flush()
     run.session.steer!("How is it going?")
     await flush()
     expect(run.agent().sent("session/prompt")).toHaveLength(2)
+    expect(run.items().filter((item) => item.type === "result")).toHaveLength(1)
+    expect(run.last("tool")).toMatchObject({ id: "t1" })
+    expect(run.last("tool")).not.toHaveProperty("result")
+    expect(run.session.busy).toBe(true)
     run.agent().update(text("Still sleeping."))
     run.agent().update(USAGE)
     await flush()
-    expect(userMessages(run.items())[1]).toEqual({ text: "How is it going?", steered: true, waiting: false })
+    expect(userMessages(run.items())[1]).toEqual({ text: "How is it going?", steered: false, waiting: false })
     run.agent().endTurn()
     await flush()
     jest.advanceTimersByTime(SETTLE_MS)
@@ -1593,7 +1599,79 @@ test("steers into a turn held by a background command: the command keeps running
   expect(run.session.busy).toBe(false)
   expect(run.agent().sent("session/cancel")).toEqual([])
   expect(run.items().filter((item) => item.type === "text" && item.done).map((item) => item.type === "text" && item.text)).toEqual(["STARTED", "Still sleeping.", "DONE"])
-  expect(run.last("result")).toMatchObject({ isError: false })
+  expect(run.items().filter((item) => item.type === "result").map((item) => item.type === "result" && item.isError)).toEqual([false, false])
+  expect((await run.threads.history("/repo", "s1")).map((item) => item.type)).toEqual(["user", "tool", "text", "result", "user", "text", "text", "result"])
+})
+
+test("a message to a turn held only by subagents starts a new turn that waits on them, through a second hand-over, until they finish", async () => {
+  let atWork = true
+  const children: BackgroundWork = { ...BACKGROUND, startsChildren: (call) => call.title === "Run invoke_subagent", childrenAtWork: () => atWork }
+  const launch = (status: "in_progress" | "completed"): SessionUpdate => ({ sessionUpdate: status === "in_progress" ? "tool_call" : "tool_call_update", toolCallId: "sub1", title: "Run invoke_subagent", kind: "other", status })
+  const run = start({}, {}, undefined, children)
+  run.session.send("Ask a subagent")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update(launch("in_progress"))
+  run.agent().update(launch("completed"))
+  run.agent().update(USAGE)
+  await until(() => run.items().some((item) => item.type === "tool"))
+  const results = () => run.items().filter((item) => item.type === "result").length
+  await fakeTime(async () => {
+    run.agent().endTurn()
+    await flush()
+    for (const [i, message] of ["How is it going?", "And now?"].entries()) {
+      run.session.steer!(message)
+      await flush()
+      expect(run.agent().sent("session/prompt")).toHaveLength(i + 2)
+      expect(results()).toBe(i + 1)
+      run.agent().update(text("Still working."))
+      run.agent().update(USAGE)
+      run.agent().endTurn()
+      await flush()
+      jest.advanceTimersByTime(REPLY_LIMIT_MS)
+      expect(run.session.busy).toBe(true)
+    }
+    atWork = false
+    jest.advanceTimersByTime(CHILD_POLL_MS + SETTLE_MS)
+  })
+  expect(run.session.busy).toBe(false)
+  expect(results()).toBe(3)
+  expect(userMessages(run.items()).map((message) => message?.steered)).toEqual([false, false, false])
+})
+
+test("progress from a daemon an earlier turn started does not keep a later held turn from handing a message over", async () => {
+  const run = start({}, {}, undefined, BACKGROUND)
+  run.session.send("Start the server")
+  await until(() => run.agent().sent("session/prompt").length === 1)
+  run.agent().update(command("d1", "in_progress", true))
+  run.agent().update(USAGE)
+  run.agent().endTurn()
+  await until(() => !run.session.busy)
+  run.session.send("Sleep, then tell me")
+  await until(() => run.agent().sent("session/prompt").length === 2)
+  run.agent().update(command("t1", "in_progress"))
+  run.agent().update(text("STARTED"))
+  run.agent().update(USAGE)
+  run.agent().endTurn()
+  await until(() => run.items().some((item) => item.type === "text" && item.text === "STARTED" && item.done))
+  run.agent().update(command("d1-update", "in_progress", true))
+  await flush()
+  run.session.steer!("How is it going?")
+  await until(() => run.agent().sent("session/prompt").length === 3)
+  expect(run.items().filter((item) => item.type === "result")).toHaveLength(2)
+  expect(userMessages(run.items()).at(-1)).toMatchObject({ text: "How is it going?", steered: false })
+})
+
+test("a message while agy runs a call of a reply of its own, between its model calls, is still a steer", async () => {
+  const run = await heldTurn()
+  run.agent().update(command("t1-update", "completed"))
+  run.agent().update(text("Done sleeping, now testing."))
+  run.agent().update(command("t2", "in_progress"))
+  run.agent().update(USAGE)
+  await flush()
+  run.session.steer!("How is it going?")
+  await until(() => run.agent().sent("session/prompt").length === 2)
+  expect(run.items().filter((item) => item.type === "result")).toHaveLength(0)
+  expect(userMessages(run.items())[1]).toMatchObject({ text: "How is it going?", steered: true })
 })
 
 test("takes no steer while a request waits for the user, while a stop is under way, or before the agent has started", async () => {
