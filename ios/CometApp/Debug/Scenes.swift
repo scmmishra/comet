@@ -30,6 +30,7 @@ enum DebugScene: String, CaseIterable {
     case settings
     case settingsDemo = "settings-demo"
     case appearance
+    case usage
     case thread
     case threadRich = "thread-rich"
     case threadWorking = "thread-working"
@@ -186,6 +187,7 @@ enum DebugScene: String, CaseIterable {
         return switch self {
         case .settings, .settingsDemo: .settings()
         case .appearance: .settings(page: .appearance)
+        case .usage: .settings(page: .usage)
         case .modelSheet, .modelSheetLong, .modelSheetEfforts, .ipadResizeSheet: .model(tabId: tabId)
         case .modelSheetCodex: .model(tabId: tabId, agent: .codex)
         case .modelSheetNotReady: .model(tabId: tabId, agent: .antigravity)
@@ -453,7 +455,7 @@ enum DebugScene: String, CaseIterable {
             store.sessions[tabId]?.rows?.insert(contentsOf: earlier.map { .item(id: $0.id) }, at: 0)
         case .threadHistoryError:
             store.sessions[tabId]?.historyError = "This thread is too large to load on iPhone."
-        case .home, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .thread, .threadRich, .threadWorking, .threadPermission, .threadQuestion,
+        case .home, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .usage, .thread, .threadRich, .threadWorking, .threadPermission, .threadQuestion,
              .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadRunning, .threadSelfStarted, .spaceRunning, .subagent, .subagentDone, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump, .threadEmpty, .modelSheet,
              .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts, .spaceSheet, .spaceSheetEmpty,
              .review, .reviewLoading, .reviewEmpty, .reviewError, .ipadThread, .ipadNoThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSplit, .ipadResize, .ipadResizeSheet,

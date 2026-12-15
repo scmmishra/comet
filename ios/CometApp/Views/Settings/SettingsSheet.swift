@@ -3,6 +3,7 @@ import SwiftUI
 
 enum SettingsPage: Hashable {
     case appearance
+    case usage
 }
 
 struct SettingsSheet: View {
@@ -35,8 +36,15 @@ struct SettingsSheet: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    PlanUsageSection(agents: store.planUsageAgents)
                     Section {
+                        if !store.planUsageAgents.isEmpty {
+                            NavigationLink(value: SettingsPage.usage) {
+                                IconRowLabel(
+                                    systemImage: "gauge.with.dots.needle.33percent", tint: Color(hex: 0xD9822B), title: "Usage",
+                                    value: store.highestPlanUsage.map { "\(Int($0.rounded()))%" }
+                                )
+                            }
+                        }
                         NavigationLink(value: SettingsPage.appearance) {
                             IconRowLabel(systemImage: "circle.lefthalf.filled", tint: Color(hex: 0x3A3B41), title: "Appearance", value: appearance.label)
                         }
@@ -72,6 +80,8 @@ struct SettingsSheet: View {
                 switch page {
                 case .appearance:
                     AppearanceView(appearance: $appearance)
+                case .usage:
+                    UsageView(agents: store.planUsageAgents)
                 }
             }
         }

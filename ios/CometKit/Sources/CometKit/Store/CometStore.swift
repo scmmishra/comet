@@ -1035,6 +1035,11 @@ public final class CometStore {
 
     public var planUsageAgents: [AgentInfo] { agents.filter(\.showsPlanUsage) }
 
+    // The fullest limit of any agent, as Settings' Usage row shows it. Nil while no agent reports usage.
+    public var highestPlanUsage: Double? {
+        agents.flatMap { $0.usage?.windows ?? [] }.map(\.percent).max()
+    }
+
     // MARK: - Past Threads
 
     // Each look at the list asks again. The last list stays while the new one loads.

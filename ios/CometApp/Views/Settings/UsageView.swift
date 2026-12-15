@@ -2,23 +2,30 @@ import CometKit
 import SwiftUI
 
 // Each agent's plan limits, as the agent reports them to the core on the Mac.
-struct PlanUsageSection: View {
+struct UsageView: View {
     let agents: [AgentInfo]
 
     var body: some View {
-        if !agents.isEmpty {
-            Section {
-                ForEach(agents) { agent in
+        List {
+            ForEach(agents) { agent in
+                Section {
                     TimelineView(.periodic(from: .now, by: 60)) { context in
                         PlanUsageCard(agent: agent, now: context.date)
                     }
+                } footer: {
+                    if agent.id == agents.last?.id {
+                        Text("As each agent reports it.")
+                    }
                 }
-            } header: {
-                Text("Plan Usage")
-            } footer: {
-                Text("As each agent reports it.")
+                .listRowBackground(CometTheme.card2)
             }
         }
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(14)
+        .scrollContentBackground(.hidden)
+        .background(CometTheme.sheet)
+        .navigationTitle("Usage")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

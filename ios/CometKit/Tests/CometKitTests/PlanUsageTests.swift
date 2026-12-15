@@ -34,6 +34,7 @@ struct PlanUsageTests {
         #expect(claude.usage?.windows.first?.resetDate == Date(timeIntervalSince1970: 1_893_492_000))
         #expect(store.agent(.codex)?.planTitle == "Plan usage")
         #expect(store.planUsageAgents.map(\.id) == [.claude])
+        #expect(store.highestPlanUsage == 42)
     }
 
     @Test func `a patch changes only the fields it names, and a null clears one`() throws {
@@ -50,6 +51,7 @@ struct PlanUsageTests {
 
         store.handleIncoming(try decode(#"{"type": "agent.patch", "id": "claude", "usage": null}"#))
         #expect(store.agent(.claude)?.usage == nil)
+        #expect(store.highestPlanUsage == 96)
         #expect(store.agent(.claude)?.planTitle == "Max plan")
     }
 
