@@ -21,17 +21,17 @@ export class AfterPrompt {
   private replyOpen = true; private timer?: ReturnType<typeof setTimeout>
   constructor(private readonly work: BackgroundWork, private readonly call: (id: string) => ToolCall | undefined, private readonly sessionId: () => string | undefined) {}
 
-  // A call agy starts with no prompt open is part of a reply of its own, so the turn is not idle while it runs.
-  // A progress update of a call an earlier prompt started is not a reply. Its end is, since agy replies to it.
+  // agy starts a call with a `tool_call`. One it starts with no prompt open is part of a reply of its own, so the turn is not idle while it runs.
+  // A progress update of any other call, from a prompt or an earlier turn, is not a reply. Its end is, since agy replies to it.
   take(update: SessionUpdate, prompting: boolean) {
-    const id = callIdOf(update), earlier = !!id && this.calls.has(id) && !this.ownCalls.has(id)
+    const id = callIdOf(update)
     let progress = false
     if (id) {
-      if (!prompting && !this.calls.has(id)) this.ownCalls.add(id)
+      if (!prompting && update.sessionUpdate === "tool_call") this.ownCalls.add(id)
       this.calls.add(id)
       const c = this.call(id)
       if (c && this.work.startsChildren?.(c)) this.launchers.add(id); else this.launchers.delete(id)
-      progress = !prompting && earlier && !!c && c.status !== "completed" && c.status !== "failed"
+      progress = !prompting && !this.ownCalls.has(id) && !!c && c.status !== "completed" && c.status !== "failed"
     }
     if (this.work.endsReply(update)) this.replyOpen = false; else if (isOutput(update) && !progress) this.replyOpen = true
   }
