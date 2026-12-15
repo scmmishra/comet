@@ -24,7 +24,6 @@ export function openDesktop(hooks: DesktopHooks) {
   const store = new Store({ ...hooks, projectsLeft: (projects) => { for (const project of projects) sessions.releaseProjectIfUnused(project) } })
   const turns = new Turns(store, broadcast), transcripts = new Transcripts(store, hooks.agents, turns, broadcast)
   sessions = new Sessions(store, turns, transcripts, hooks)
-  const threads = new Threads(store, sessions, turns, transcripts, hooks)
   const terminalHandlers: Handlers<"terminal.open" | "terminal.resize" | "terminal.host" | "terminal.clear"> = {
     "terminal.open": ({ id, cols, rows }, reply) => {
       const tab = store.saved.tabs.find((t) => t.terminals.some((term) => term.id === id))
@@ -42,6 +41,7 @@ export function openDesktop(hooks: DesktopHooks) {
   const retain = (leaving?: string) => pty.retain(new Set(store.saved.tabs.filter((t) => t.id !== leaving).flatMap((t) => t.terminals.map((term) => term.id))))
   const terminals = { handlers: terminalHandlers, inputBytes: (id: string, data: Uint8Array | string) => pty.input(id, data), taken: (id: string, bytes: number) => pty.taken(id, bytes) }
   const tabs = new Tabs(store, sessions, turns, transcripts, retain, hooks)
+  const threads = new Threads(store, sessions, turns, transcripts, tabs, hooks)
   return {
     store, loopStore, sessions, threads, tabs, terminals, turns,
     handlers: { ...tabs.handlers, ...sessions.handlers, ...threads.handlers, ...turns.handlers, ...terminalHandlers },

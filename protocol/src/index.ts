@@ -740,7 +740,7 @@ export interface FsEntry {
 export type ClientMessage =
   | { readonly type: "hello"; readonly protocol: number; readonly minProtocol: number; readonly appVersion: string; readonly features?: readonly string[] }
   | { readonly type: "settings.update"; readonly change: SettingsChange }
-  | { readonly type: "project.get"; readonly project: string; readonly part: ProjectPart }
+  | { readonly type: "project.get"; readonly project: string; readonly part: ProjectPart; readonly reqId?: string }
   | { readonly type: "mcp.get"; readonly project: string; readonly agent: AgentId }
   | { readonly type: "mcp.toggle"; readonly project: string; readonly agent: AgentId; readonly name: string; readonly enabled: boolean; readonly fingerprint?: string }
   | { readonly type: "agents.get" }
@@ -749,7 +749,9 @@ export type ClientMessage =
   | { readonly type: "agent.install"; readonly agent: AgentId }
   | { readonly type: "agent.signIn"; readonly agent: AgentId }
   | { readonly type: "agent.cancel"; readonly agent: AgentId }
-  | { readonly type: "thread.resume"; readonly tabId: string; readonly agent: AgentId; readonly threadId: string }
+  // A client that asks for each history gets the thread with `thread.load`. A thread the core cannot read answers the
+  // asking client alone, with an `error` that carries the `reqId`.
+  | { readonly type: "thread.resume"; readonly tabId: string; readonly agent: AgentId; readonly threadId: string; readonly reqId?: string }
   | { readonly type: "terminal.open"; readonly id: string; readonly cols: number; readonly rows: number }
   | { readonly type: "terminal.resize"; readonly id: string; readonly cols: number; readonly rows: number }
   | ({ readonly type: "terminal.host" } & TerminalHost)
@@ -761,7 +763,7 @@ export type ClientMessage =
   | { readonly type: "review.get"; readonly tabId: string; readonly scope: ReviewScope; readonly rev?: string; readonly reqId?: string }
   | { readonly type: "tab.reopen" }
   | { readonly type: "tabs.save"; readonly tabs: readonly TabInfo[]; readonly active?: string }
-  // Sends one tab's history to the asking client alone, once per connection, and leaves the shared active tab as it is.
+  // Sends one tab's history to the asking client alone, once per connection and resume, and leaves the shared active tab as it is.
   // With `turns`, the history holds only the items of the last turns, and every row. Its `older` asks for the rest.
   | { readonly type: "thread.load"; readonly tabId: string; readonly turns?: number }
   // Answered with `session.older`, to the asking client alone. `before` is an `older` the core sent.

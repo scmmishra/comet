@@ -9,6 +9,7 @@ import type { Transcripts } from "./transcripts"
 import type { Turns } from "./turns"
 
 const CLOSED_TABS = 10
+const GONE = "The agent no longer has this thread."
 const sameTabs = (a: readonly TabInfo[], b: readonly TabInfo[]) => a.length === b.length && a.every((t, i) => JSON.stringify(t) === JSON.stringify(b[i]))
 const sameRunSettings = (a: RunSettings, b: RunSettings) => a.model === b.model && a.effort === b.effort && !!a.fast === !!b.fast && a.permissionMode === b.permissionMode
 
@@ -18,10 +19,13 @@ export interface TabHooks {
   readonly seedRows?: (reply: Send, tabId: string, items: readonly ThreadItem[]) => readonly ThreadRow[] | undefined
 }
 // `pending` holds the tabs a client gets once they come to the front. A client that asks for each history has none.
-interface ClientHydration { readonly hydrated: Set<string>; readonly pending: Set<string>; readonly inFlight: Map<string, Promise<void>>; readonly asks: boolean }
+// `hydrated` keeps the turns each tab's first page was asked with, so a resume can send that page again.
+interface ClientHydration { readonly hydrated: Map<string, number | undefined>; readonly pending: Set<string>; readonly inFlight: Map<string, Promise<void>>; readonly asks: boolean }
 
 export class Tabs {
   private readonly clients = new Map<Send, ClientHydration>()
+  // Settles with whether the resume read its thread.
+  private readonly resuming = new Map<string, Promise<boolean>>()
   readonly handlers: Handlers<"tabs.save" | "thread.load" | "thread.older" | "tab.reopen" | "widths.save" | "worktree.check" | "worktree.remove"> = {
     "tabs.save": ({ tabs, active }, reply) => this.save(tabs, active, reply),
     "thread.load": ({ tabId, turns }, reply) => this.load(tabId, reply, turns),
@@ -54,7 +58,7 @@ export class Tabs {
       if (tab.id !== front?.id) this.sessions.catchUp(tab.id, reply, true)
     }
     const pending = asks ? [] : (front ? tabs.filter((o) => o.id !== front.id) : tabs).map((t) => t.id)
-    const state: ClientHydration = { hydrated: new Set(), pending: new Set(pending), inFlight: new Map(), asks }
+    const state: ClientHydration = { hydrated: new Map(), pending: new Set(pending), inFlight: new Map(), asks }
     this.clients.set(reply, state)
     if (front) await this.hydrateOne(reply, state, front.id)
   }
@@ -75,15 +79,44 @@ export class Tabs {
   private hydrateOne(reply: Send, state: ClientHydration, tabId: string, turns?: number): Promise<void> {
     const existing = state.inFlight.get(tabId); if (existing) return existing
     if (!this.store.findTab(tabId) || state.hydrated.has(tabId)) return Promise.resolve()
-    state.hydrated.add(tabId); state.pending.delete(tabId)
+    state.hydrated.set(tabId, turns); state.pending.delete(tabId)
     // Deltas still in the coalescer would reach this client twice: once in the merged items and again when they flush.
     const merge = (items: readonly ThreadItem[]) => { this.sessions.flush(tabId); return this.sessions.mergeLiveItems(tabId, items) }
     const seed = this.hooks.seedRows
     const page = turns === undefined ? undefined : { turns, live: () => this.sessions.liveItemIds(tabId), ...(seed ? { rows: (items: readonly ThreadItem[]) => seed(reply, tabId, items) } : {}) }
-    const shown = this.transcripts.show(tabId, reply, merge, this.sessions.hasLive(tabId), page)
+    const show = () => this.transcripts.show(tabId, reply, merge, this.sessions.hasLive(tabId), page)
       .then(() => { if (this.clients.get(reply) === state && this.store.findTab(tabId)) this.sessions.catchUp(tabId, reply) })
+    // A load that comes while a resume reads waits for it. It would otherwise read the agent's history a second time,
+    // and the bind would drop what it read. A resume that fails answers the client that sent it.
+    const resuming = this.resuming.get(tabId)
+    const shown = resuming ? resuming.then((read) => (read ? show() : void state.hydrated.delete(tabId))) : show()
     const running = shown.finally(() => { if (state.inFlight.get(tabId) === running) state.inFlight.delete(tabId) })
     state.inFlight.set(tabId, running); return running
+  }
+  // A client that does not ask gets the resumed thread whole. A client that asks gets nothing until it loads the tab,
+  // and then the first page. One that held the tab before gets the first page again, with the turns it asked for.
+  async resumed(tabId: string, reply: Send) {
+    const still = this.store.watch(tabId)
+    const reading = this.transcripts.readOrThrow(tabId).then((items) => { if (!items.length) throw new Error(GONE); return items })
+    const read = reading.then(() => true, () => false)
+    this.resuming.set(tabId, read)
+    const holders: { readonly client: Send; readonly state: ClientHydration; readonly turns?: number }[] = []
+    for (const [client, state] of this.clients) {
+      if (!state.asks || !state.hydrated.has(tabId)) continue
+      holders.push({ client, state, turns: state.hydrated.get(tabId) }); state.hydrated.delete(tabId); state.inFlight.delete(tabId)
+    }
+    const whole = (items: readonly ThreadItem[]) => { const shown = this.transcripts.message(tabId, items); for (const [client, state] of this.clients) if (!state.asks) client(shown) }
+    const current = () => { if (this.resuming.get(tabId) === read) this.resuming.delete(tabId); return still() }
+    let items: readonly ThreadItem[]
+    try { items = await reading } catch (error) {
+      if (!current()) return
+      whole([])
+      for (const { client, state, turns } of holders) { state.hydrated.set(tabId, turns); client(this.transcripts.message(tabId, [])) }
+      return reply(this.transcripts.unreadable(tabId, error))
+    }
+    if (!current()) return
+    whole(items); this.transcripts.fillContext(tabId)
+    for (const { client, state, turns } of holders) if (this.clients.get(client) === state) void this.hydrateOne(client, state, tabId, turns)
   }
   private send(reply: Send) { const { tabs, active } = this.store.saved; reply({ type: "recent", projects: this.store.recent() }); reply({ type: "tabs", tabs, active }) }
 
@@ -132,7 +165,7 @@ export class Tabs {
     this.retainTerminals()
     for (const { tab } of back) {
       for (const fact of this.store.threadFacts(tab.id)) reply(fact)
-      this.clients.get(reply)?.hydrated.add(tab.id); void this.transcripts.show(tab.id, reply)
+      this.clients.get(reply)?.hydrated.set(tab.id, undefined); void this.transcripts.show(tab.id, reply)
     }
     if (active !== saved.active || !sameTabs(tabs, saved.tabs)) this.mirror(reply, [...tabs.filter((t) => !before.has(t.id)), ...back.map(({ tab }) => tab)])
     if (active) { this.sessions.flush(active); for (const [c, s] of this.clients) if (s.pending.has(active)) void this.hydrateOne(c, s, active) }

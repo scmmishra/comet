@@ -9,6 +9,7 @@ import { listWorktrees, mainCheckout } from "../engine/git/worktrees"
 import type { SessionHooks, Sessions } from "./sessions"
 import { handOffAgain, realPath, threadRef } from "./state"
 import { publicSessionId, type Store } from "./store"
+import type { Tabs } from "./tabs"
 import type { Transcripts } from "./transcripts"
 import type { Turns } from "./turns"
 
@@ -21,11 +22,11 @@ const listed = (files: readonly string[]) => {
 export class Threads {
   private readonly deleting = new Set<string>()
   readonly handlers: Handlers<"thread.resume" | "thread.clear" | "thread.rename" | "thread.fork" | "thread.rewind" | "thread.delete" | "branch.restore"> = {
-    "thread.resume": async ({ tabId, agent, threadId }) => {
+    "thread.resume": async ({ tabId, agent, threadId }, reply) => {
       const tab = this.store.tab(tabId), ls = this.store.loopStore
       this.hooks.agents.get(agent); this.sessions.close(tabId); this.turns.forget(tabId)
       this.store.bindThread(tabId, ls.resolveThread(agent, threadId)?.id ?? ls.ensureByNative(agent, threadId, tab.project, { updatedAt: 0 }))
-      await this.transcripts.show(tabId, this.hooks.broadcast)
+      await this.tabs.resumed(tabId, reply)
     },
     "thread.clear": ({ tabId }) => this.clear(tabId),
     "thread.rename": ({ tabId, title }) => this.rename(tabId, title),
@@ -36,7 +37,7 @@ export class Threads {
   }
   constructor(
     private readonly store: Store, private readonly sessions: Sessions, private readonly turns: Turns,
-    private readonly transcripts: Transcripts, private readonly hooks: Pick<SessionHooks, "broadcast" | "agents" | "stale">,
+    private readonly transcripts: Transcripts, private readonly tabs: Pick<Tabs, "resumed">, private readonly hooks: Pick<SessionHooks, "broadcast" | "agents" | "stale">,
   ) {}
 
   private clear(tabId: string) {

@@ -154,4 +154,79 @@ describe("wire: several clients on one core", () => {
     expect(clientA.errors).toEqual([])
     expect(clientB.errors).toEqual([])
   }, 30_000)
+
+  describe("a resume by a client that asks for each history", () => {
+    type History = Extract<CoreMessage, { type: "session.history" }>
+    const histories = (client: { received: readonly CoreMessage[] }, tabId: string) => client.received.filter((m): m is History => m.type === "session.history" && m.tabId === tabId)
+    const settle = async (client: Awaited<ReturnType<WireTestWorld["connect"]>>) => {
+      const seen = client.received.filter((m) => m.type === "agents").length
+      client.send({ type: "agents.get" })
+      await client.waitFor(() => client.received.filter((m) => m.type === "agents").length > seen, 8000, "a reply after the earlier messages")
+    }
+    const saved = async (turns: number) => {
+      world = await startWireWorld()
+      const mac = await world.connect()
+      await mac.waitFor(() => mac.agents.size > 0 && tabsCount(mac) > 0, 8000, "agents and tabs")
+      const first = tab({ id: "t1", project: world.repoDir })
+      mac.send({ type: "tabs.save", tabs: [first], active: "t1" })
+      for (let n = 1; n <= turns; n++) {
+        mac.send({ type: "session.send", tabId: "t1", text: `Message ${n}` })
+        await mac.waitFor(() => !mac.tab("t1").busy && mac.tab("t1").items.some((i) => i.type === "text" && i.done && i.text.includes(`Reply: Message ${n}`)), 8000, `turn ${n}`)
+      }
+      const phone = await world.connect({ features: [...PROTOCOL_FEATURES, HISTORY_ON_REQUEST] })
+      await phone.waitFor(() => tabsCount(phone) > 0 && phone.agents.size > 0, 8000, "the phone's tabs")
+      return { mac, phone, first, opened: tab({ id: "t2", project: world.repoDir }), threadId: mac.tab("t1").sessionId! }
+    }
+
+    test("gets a first page on its load, while a client that does not ask gets the whole thread and keeps its front tab", async () => {
+      const { mac, phone, first, opened, threadId } = await saved(3)
+      phone.send({ type: "tabs.save", tabs: [first, opened], active: "t1" })
+      phone.send({ type: "thread.resume", tabId: "t2", agent: "codex", threadId, reqId: "resume-1" })
+      phone.send({ type: "thread.load", tabId: "t2", turns: 1 })
+      const page = await phone.waitFor(() => histories(phone, "t2")[0], 8000, "the first page")
+      expect(page.older).toBeDefined()
+      expect(page.items.filter((i) => i.type === "user")).toHaveLength(1)
+      await mac.waitFor(() => histories(mac, "t2").length > 0, 8000, "the whole thread on the Mac")
+      expect(histories(mac, "t2")[0]!.items.filter((i) => i.type === "user")).toHaveLength(3)
+      expect(histories(mac, "t2")[0]!.older).toBeUndefined()
+      await settle(phone)
+      expect(histories(phone, "t2")).toHaveLength(1)
+      expect(phone.tab("t2").sessionId).toBe(threadId)
+      expect(mac.activeTabId).toBe("t1")
+      expect([...phone.errors, ...mac.errors]).toEqual([])
+    }, 60_000)
+
+    test("answers a load sent before the resume with the resumed thread, and sends the first page again to a client that held the tab", async () => {
+      const { mac, phone, first, opened, threadId } = await saved(2)
+      const other = await world!.connect({ features: [...PROTOCOL_FEATURES, HISTORY_ON_REQUEST] })
+      await other.waitFor(() => tabsCount(other) > 0, 8000, "the other phone's tabs")
+      phone.send({ type: "tabs.save", tabs: [first, opened], active: "t1" })
+      await other.waitFor(() => other.tabs.some((t) => t.id === "t2"), 8000, "the other phone mirrors the tab")
+      other.send({ type: "thread.load", tabId: "t2", turns: 1 })
+      phone.send({ type: "thread.load", tabId: "t2", turns: 1 })
+      phone.send({ type: "thread.resume", tabId: "t2", agent: "codex", threadId })
+      for (const client of [phone, other]) {
+        await client.waitFor(() => histories(client, "t2").some((h) => h.items.some((i) => i.type === "user" && i.text === "Message 2")), 8000, "the resumed thread's first page")
+        expect(histories(client, "t2").at(-1)!.items.filter((i) => i.type === "user")).toHaveLength(1)
+        expect(histories(client, "t2").at(-1)!.older).toBeDefined()
+      }
+      await mac.waitFor(() => histories(mac, "t2").length > 0, 8000, "the whole thread on the Mac")
+      expect([...phone.errors, ...other.errors, ...mac.errors]).toEqual([])
+    }, 60_000)
+
+    test("that fails answers the client that sent it, with its reqId, and leaves the tab unloaded for a load that waited", async () => {
+      const { mac, phone, first, opened } = await saved(1)
+      phone.send({ type: "tabs.save", tabs: [first, opened], active: "t1" })
+      phone.send({ type: "thread.resume", tabId: "t2", agent: "codex", threadId: "gone", reqId: "resume-gone" })
+      phone.send({ type: "thread.load", tabId: "t2", turns: 1 })
+      const error = await phone.waitFor(() => phone.errors.find((e) => e.reqId === "resume-gone"), 8000, "the resume's error")
+      expect(error.message).toContain("New session")
+      await mac.waitFor(() => histories(mac, "t2").length > 0, 8000, "the Mac leaves its loading state")
+      expect(histories(mac, "t2")[0]!.items).toEqual([])
+      expect(mac.errors).toEqual([])
+      await settle(phone)
+      expect(histories(phone, "t2")).toEqual([])
+      expect(phone.errors).toHaveLength(1)
+    }, 60_000)
+  })
 })

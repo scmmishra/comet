@@ -567,7 +567,8 @@ test("lists a project's threads across agents, newest first, each with its agent
 test("resumes a past thread on the agent it ran on, and reads its history from that agent", async () => {
   const project = tempFolder("agents")
   const { window, sent } = openWithAgents({ tabs: [tab("a", project)], threads: {}, recent: [] })
-  await ask(window, { type: "thread.resume", tabId: "a", agent: "codex", threadId: "x1" })
+  await window.tabs.greet((message) => sent.push(message))
+  expect(await ask(window, { type: "thread.resume", tabId: "a", agent: "codex", threadId: "x1" })).toEqual([])
   expect(sent.findLast((m) => m.type === "session.history")).toEqual({ type: "session.history", tabId: "a", items: [{ type: "user", id: "x1-u1", text: "From codex" }] })
   expect(window.store.thread("a")).toMatchObject({ sessionId: "x1", agent: "codex" })
 })
@@ -661,7 +662,8 @@ test("a fork remembers the thread it came from, and keeps it through a stop and 
   await ask(window, { type: "thread.fork", tabId: "a", messageId: "u1" })
   const c1Id = window.loopStore.findByNative("claude", "c1")!.id
   expect(window.loopStore.findByNative("claude", "c1-fork")?.forkedFrom).toBe(c1Id)
-  await ask(window, { type: "thread.resume", tabId: "b", agent: "claude", threadId: "c1-fork" })
+  await window.tabs.greet((message) => sent.push(message))
+  expect(await ask(window, { type: "thread.resume", tabId: "b", agent: "claude", threadId: "c1-fork" })).toEqual([])
   expect(sent).toContainEqual(expect.objectContaining({ type: "session.history", tabId: "b", forkedFrom: "c1" }))
   expect((await shown(window, "a"))[0]).not.toHaveProperty("forkedFrom")
   await send(window, "b", "Go on")
@@ -3409,7 +3411,8 @@ test("mirror-backed fork (whole thread and from message) preserves lineage, repl
   expect(wholeReply.title).toBe("Explore feature (fork)")
   expect(fromU1Reply.title).toBe("Explore feature (fork)")
 
-  await ask(window, { type: "thread.resume", tabId: "b", agent: "antigravity", threadId: fromU1Reply.threadId })
+  await window.tabs.greet((message) => sent.push(message))
+  expect(await ask(window, { type: "thread.resume", tabId: "b", agent: "antigravity", threadId: fromU1Reply.threadId })).toEqual([])
   expect(sent).toContainEqual(
     expect.objectContaining({
       type: "session.history",

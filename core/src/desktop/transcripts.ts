@@ -88,16 +88,17 @@ export class Transcripts {
   }
 
   async read(tabId: string): Promise<ThreadItem[]> {
+    try { return await this.readOrThrow(tabId) } catch (error) { this.broadcast(this.unreadable(tabId, error)); return [] }
+  }
+  async readOrThrow(tabId: string): Promise<ThreadItem[]> {
     const tab = this.store.tab(tabId), row = this.store.threadRow(tabId)
     const { sessionId, rewind, handoff, agent = tab.agent } = rowToTabThread(row)
     if (!sessionId && !handoff) return []
-    try {
-      const own = sessionId && row ? this.turns.withSummaries(row.id, kept(await this.readThread(row.id, agent, tab.project, row.nativeSessionId), rewind)) : []
-      return handoff ? [...(await this.before(tab.project, handoff)), this.handoffItem(handoff, end(agent, sessionId ? handoff.toModel : tab.model)), ...own] : own
-    } catch (error) {
-      this.broadcast({ type: "error", message: `Comet could not read the thread in “${tab.title}”`, detail: errorMessage(error) })
-      return []
-    }
+    const own = sessionId && row ? this.turns.withSummaries(row.id, kept(await this.readThread(row.id, agent, tab.project, row.nativeSessionId), rewind)) : []
+    return handoff ? [...(await this.before(tab.project, handoff)), this.handoffItem(handoff, end(agent, sessionId ? handoff.toModel : tab.model)), ...own] : own
+  }
+  unreadable(tabId: string, error: unknown): CoreMessage {
+    return { type: "error", message: `Comet could not read the thread in “${this.store.findTab(tabId)?.title ?? "a closed tab"}”`, detail: errorMessage(error) }
   }
 
   private async before(project: string, handoff: Handoff): Promise<ThreadItem[]> {
