@@ -128,6 +128,21 @@ test("reads a 404 after the model replied in the turn as passing, worth one prom
   expect(check()?.resumeWith).toBeUndefined()
 })
 
+test("reads a 400 invalid argument after the model replied in the turn as passing, but not a 400 rate limit", () => {
+  const line = "INVALID_ARGUMENT (code 400): Request contains an invalid argument."
+  const id = sessionWith()
+  const check = watchPrompt(id)
+  add(id, [[USER_STEP, plain("hi")], [ERROR_STEP, errorPayload(line)]])
+  expect(check()?.resumeWith).toBeUndefined()
+  add(id, [[REPLY_STEP, plain("Searching.")], [ERROR_STEP, errorPayload(line)]])
+  expect(check()).toMatchObject({ message: "Request contains an invalid argument.", resumeWith: "continue" })
+  add(id, [[REPLY_STEP, plain("Searching.")], [ERROR_STEP, errorPayload("Error 400, Message: Slow down., Status: RESOURCE_EXHAUSTED")]])
+  expect(check()?.resumeWith).toBeUndefined()
+  add(id, [[REPLY_STEP, plain("Searching.")], [ERROR_STEP, errorPayload(SIGNATURE_LINE)]])
+  expect(check()).toMatchObject({ message: SIGNATURE_REJECTED })
+  expect(check()?.resumeWith).toBeUndefined()
+})
+
 test("reads a 404 on work after the prompt as passing when the model replied anywhere in the turn, as T3 Code reads the whole turn", () => {
   const line = "NOT_FOUND (code 404): Requested entity was not found."
   const id = sessionWith([[REPLY_STEP, plain("an earlier turn's reply")]])

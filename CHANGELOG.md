@@ -28,6 +28,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 ### Fixed
 
+- An Antigravity turn no longer stops at a passing `INVALID_ARGUMENT` (400) error from Google after the model has replied. Comet asks the agent to go on once, as it does for a passing 404.
 - On iPhone, the `/` and `@` lists close when nothing is left to choose: after a pick, and when the only match is already typed in full.
 - On iPhone, a skill's argument hint stays inside the composer and ends with an ellipsis, and the `/` and `@` lists are solid, so the thread behind them does not show through.
 - On iPhone, a tap on a skill or a file in the `/` and `@` lists now completes it. Before, the tap fell through to the thread and the half-typed text was sent. A pick also holds while the keyboard is still composing a word.

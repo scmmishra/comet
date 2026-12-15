@@ -23,6 +23,8 @@ const RESET_DELAYS = [new RegExp(String.raw`\bquotaResetDelay"?\s*:\s*"?(${GO_DU
 const UNIT_MS: Record<string, number> = { ns: 1e-6, us: 1e-3, µs: 1e-3, μs: 1e-3, ms: 1, s: 1_000, m: 60_000, h: 3_600_000 }
 const VERIFICATION_URL = /^https:\/\/accounts\.google\.com\/(?:v3\/)?signin\/continue\?[^\s\p{Cc}\\#]+$/u
 const API_ERROR = /Error (\d{3}), Message: ((?:(?!, Status: |Error \d{3}, Message: ).)+), Status: ([A-Z_]+|\d{3}[^,\n]*)/s, ERROR_LINE = /\(code (\d{3})\): ([^\x00-\x1f]+)/
+// Google's edge sometimes answers a valid mid-turn request with a 404 or a 400 INVALID_ARGUMENT, and the same history goes on when asked again.
+const PASSING_CODES = new Set(["400", "404"])
 const turnStarts = new WeakMap<PromptCheck, { readonly sessionId: string; readonly start: number }>()
 
 export function watchPrompt(sessionId: string, turn?: PromptCheck): PromptCheck {
@@ -93,8 +95,9 @@ function failure(text: string, replied: boolean): PromptFailure {
   if (check) return { message: check.link ? `${VERIFY_ACCOUNT}\n${check.link}` : VERIFY_ACCOUNT, repeats }
   const [, code, message, status] = API_ERROR.exec(text) ?? ERROR_LINE.exec(text) ?? [], said = message?.trim()
   if (!said) return { message: STOPPED_BY_ERROR, repeats }
-  const reset = (code === "429" || status === "RESOURCE_EXHAUSTED") && resetDelay(text)
-  return { message: reset ? `${said}${/[.!?]$/.test(said) ? "" : "."} Try again in ${duration(reset)}.` : said, repeats, ...(code === "404" && replied ? { resumeWith: "continue" } : {}) }
+  const limited = code === "429" || status === "RESOURCE_EXHAUSTED", reset = limited && resetDelay(text)
+  const passing = replied && !limited && PASSING_CODES.has(code!)
+  return { message: reset ? `${said}${/[.!?]$/.test(said) ? "" : "."} Try again in ${duration(reset)}.` : said, repeats, ...(passing ? { resumeWith: "continue" } : {}) }
 }
 
 const quotaFailure = (text: string): PromptFailure => { const reset = resetDelay(text); return { message: reset ? `${QUOTA_REACHED} It resets in ${duration(reset)}.` : QUOTA_REACHED } }
