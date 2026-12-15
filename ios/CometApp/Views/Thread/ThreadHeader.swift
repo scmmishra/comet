@@ -28,20 +28,19 @@ struct ThreadHeader: View {
     let onStop: () -> Void
     let onClear: () -> Void
 
+    // No GlassEffectContainer: the ⋯ menu grows out of the header's glass, and inside a container the system menu
+    // handed a tap on its top row to its own background, so the item did nothing.
     var body: some View {
-        GlassEffectContainer(spacing: Self.gap) {
-            Group {
-                if let spaceShown {
-                    wide(spaceShown: spaceShown)
-                } else {
-                    phone
-                }
+        Group {
+            if let spaceShown {
+                wide(spaceShown: spaceShown)
+            } else {
+                phone
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 4)
-            .padding(.bottom, 8)
         }
-        // The container draws its glass above its children's overlays, so the dot sits outside it.
+        .padding(.horizontal, 14)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
         .overlay(alignment: .topLeading) {
             if let attention, marksLeading {
                 AttentionDot(attention: attention)
