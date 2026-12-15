@@ -1574,7 +1574,6 @@ test("a message to a turn held only by a background command starts a new turn: t
   const run = await heldTurn()
   await fakeTime(async () => {
     run.agent().update(command("t1-update", "in_progress"))
-    run.agent().update(USAGE)
     await flush()
     run.session.steer!("How is it going?")
     await flush()

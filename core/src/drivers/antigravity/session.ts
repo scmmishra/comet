@@ -129,8 +129,8 @@ export class AntigravitySession implements DriverSession {
   private emitAll(events: readonly ThreadEvent[]) { for (const event of events) this.emit(event) }
   private takeSteers(turn: Turn) { turn.steers.takeAll(); turn.steersDue = false }
   private clearTurn() { this.stop.clear(); this.turn?.after?.clear(); this.turn?.silence?.clear(); clearTimeout(this.turn?.exitWait); this.turn = undefined }
-  // Concluding a failed turn ends its running calls as failed, so a failed turn keeps the message as a steer.
-  private waitsOnBackground(turn: Turn) { return !turn.prompting && !!turn.after?.idle && !turn.check?.() }
+  // A reply agy holds in its inbox belongs to this turn. Concluding a failed turn ends its running calls as failed. Both keep the message as a steer.
+  private waitsOnBackground(turn: Turn) { return !turn.prompting && !!turn.after?.idle && !turn.after.pending() && !turn.check?.() }
   // agy is idle and the turn only waits on background work, so a message is a prompt of its own, as in Claude Code.
   private handOver(turn: Turn, text: string, images: readonly ImageAttachment[]) {
     const held = turn.after

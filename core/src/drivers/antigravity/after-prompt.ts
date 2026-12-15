@@ -22,15 +22,18 @@ export class AfterPrompt {
   constructor(private readonly work: BackgroundWork, private readonly call: (id: string) => ToolCall | undefined, private readonly sessionId: () => string | undefined) {}
 
   // A call agy starts with no prompt open is part of a reply of its own, so the turn is not idle while it runs.
+  // A progress update of a call an earlier prompt started is not a reply. Its end is, since agy replies to it.
   take(update: SessionUpdate, prompting: boolean) {
-    const id = callIdOf(update)
+    const id = callIdOf(update), earlier = !!id && this.calls.has(id) && !this.ownCalls.has(id)
+    let progress = false
     if (id) {
       if (!prompting && !this.calls.has(id)) this.ownCalls.add(id)
       this.calls.add(id)
       const c = this.call(id)
       if (c && this.work.startsChildren?.(c)) this.launchers.add(id); else this.launchers.delete(id)
+      progress = !prompting && earlier && !!c && c.status !== "completed" && c.status !== "failed"
     }
-    if (this.work.endsReply(update)) this.replyOpen = false; else if (isOutput(update)) this.replyOpen = true
+    if (this.work.endsReply(update)) this.replyOpen = false; else if (isOutput(update) && !progress) this.replyOpen = true
   }
   // The mapper forgets a finished call when its turn ends, so the launchers of running subagents carry over by id.
   carry(to: AfterPrompt) { for (const id of this.calls) if (this.call(id)) to.calls.add(id); for (const id of this.launchers) to.launchers.add(id) }
@@ -38,7 +41,7 @@ export class AfterPrompt {
   answered() { this.replyOpen = true }
   get replying() { return this.replyOpen }
   // agy marks the end of each model call, not only its reply's last, so a reply of its own is over only once its calls are.
-  // A command it puts in the background in such a reply looks like any other, so it keeps the turn from being idle.
+  // A command it puts in the background in such a reply looks like any other, so it keeps the turn from being idle until a prompt is answered.
   get idle() { return !this.replyOpen && ![...this.ownCalls].some((id) => { const c = this.call(id); return !!c && c.status !== "completed" && c.status !== "failed" }) }
   clear() { clearTimeout(this.timer) }
   holds = () => this.callsRun() || this.childrenWork()

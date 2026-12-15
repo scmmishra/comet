@@ -32,7 +32,8 @@ export class Turns {
   forget(tabId: string) { this.ends.delete(tabId); this.moves.delete(tabId); this.failures.delete(tabId) }
   checkpointBefore(tabId: string, messageId: string) { const id = this.store.threadIdOf(tabId); return id ? this.store.loopStore.getTurnCheckpointById(id, messageId) : undefined }
   end(tabId: string, message: string, current: () => boolean, resultId?: string) {
-    const moved = Promise.withResolvers<void>(), p = this.finish(tabId, message, current, moved.resolve, resultId)
+    const moved = Promise.withResolvers<void>(), last = this.moves.get(tabId)
+    const p = this.finish(tabId, message, current, { last, moved: moved.resolve }, resultId)
     this.ends.set(tabId, p); this.moves.set(tabId, moved.promise)
     void p.finally(() => {
       moved.resolve()
@@ -83,7 +84,8 @@ export class Turns {
     return { threadStart, turnFrom: undefined, turnTo: threadStart, branch }
   }
 
-  private async finish(tabId: string, message: string, current: () => boolean, moved: () => void, resultId?: string) {
+  // Turn ends can overlap, so each moves `turnTo` only after the one before it has.
+  private async finish(tabId: string, message: string, current: () => boolean, move: { readonly last?: Promise<void>; readonly moved: () => void }, resultId?: string) {
     const tab = this.store.findTab(tabId); if (!tab) return
     const still = this.store.watch(tabId)
     const to = await capture(tab.project).catch((error) => {
@@ -93,11 +95,12 @@ export class Turns {
       this.failures.set(tabId, { why: detail, current: () => still() && this.store.threadRow(tabId)?.turnTo === turnTo })
       return undefined
     })
+    await move.last
     if (!to || !current()) return
     this.failures.delete(tabId)
     const row = this.store.threadRow(tabId), from = row?.turnTo ?? row?.threadStart
     this.store.updateThread(tabId, { turnTo: to, ...(from ? { turnFrom: from } : { threadStart: to }) })
-    moved()
+    move.moved()
     await this.recordBranch(tabId)
     const id = this.store.threadIdOf(tabId)
     if (id && from) this.store.loopStore.saveTurnCheckpointById(id, tab.project, message, from, to)

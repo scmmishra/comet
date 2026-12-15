@@ -1027,6 +1027,7 @@ test("a turn that starts as the last one ends takes its checkpoint from where th
   await until(() => sent.some((message) => message.type === "session.event" && message.event.kind === "item" && message.event.item.type === "changes"))
   const before = (message: string) => window.loopStore.getTurnCheckpoint("codex", "codex-session", message)
   await until(() => before("u2") !== undefined)
+  expect(before("u2")).toBe(window.store.threadRow("a")!.turnTo!)
   expect(before("u2")).not.toBe(before("u1"))
 })
 
