@@ -31,7 +31,7 @@ struct HomeThreadRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if let lastActivity {
                     TimelineView(.everyMinute) { context in
-                        Text(Self.age(from: lastActivity, to: context.date))
+                        Text(ThreadAge.short(from: lastActivity, to: context.date))
                             .font(.system(size: 12.5))
                             .monospacedDigit()
                             .foregroundStyle(CometTheme.fg3)
@@ -95,16 +95,5 @@ struct HomeThreadRow: View {
         }
         .font(.system(size: 13))
         .foregroundStyle(CometTheme.fg2)
-    }
-
-    private static func age(from date: Date, to now: Date) -> String {
-        let minutes = Int(now.timeIntervalSince(date) / 60)
-        switch minutes {
-        case ..<1: return "now"
-        case ..<60: return "\(minutes)m"
-        case ..<(60 * 24): return "\(minutes / 60)h"
-        case ..<(60 * 24 * 7): return "\(minutes / (60 * 24))d"
-        default: return "\(minutes / (60 * 24 * 7))w"
-        }
     }
 }

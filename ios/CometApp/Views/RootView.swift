@@ -13,6 +13,10 @@ enum ActiveSheet: Hashable, Identifiable {
     var id: Self { self }
 }
 
+private struct PastProject: Identifiable {
+    let id: String
+}
+
 struct RootView: View {
     // SwiftUI shows one presentation at a time, so a sheet asked for while the scanner is up waits for it to close.
     private enum Next {
@@ -27,6 +31,8 @@ struct RootView: View {
     @State private var nav: Navigation<ActiveSheet>
     @State private var scanning = false
     @State private var next: Next?
+    // The sheet that a change to the wide layout closes calls its binding late, with the layout it was shown in.
+    @State private var phoneWidth = true
 
     init(store: CometStore) {
         self.store = store
@@ -40,12 +46,25 @@ struct RootView: View {
             let layout = WindowLayout(
                 isPhone: UIDevice.current.userInterfaceIdiom == .phone, regularWidth: sizeClass == .regular, width: proxy.size.width
             )
-            // Pairing and a removed Mac fill the window in every layout.
-            if case .wide(let docked, let spaceColumn) = layout, store.connectionState.pairedMac != nil {
-                WideLayout(store: store, nav: $nav, docked: docked, spaceColumn: spaceColumn, onScan: startScan)
-            } else {
-                phone
+            let wide = if case .wide = layout, store.connectionState.pairedMac != nil { true } else { false }
+            Group {
+                // Pairing and a removed Mac fill the window in every layout.
+                if case .wide(let docked, let spaceColumn) = layout, wide {
+                    WideLayout(store: store, nav: $nav, docked: docked, spaceColumn: spaceColumn, onScan: startScan)
+                } else {
+                    phone
+                }
             }
+            // On the phone layout the past threads show in a sheet. The wide layout shows them in its sidebar, so a
+            // change of width moves them there and back, and only a sheet the user closes clears them. A sheet that
+            // was open in the wide layout shows first, since SwiftUI shows one at a time.
+            .sheet(item: pastSheet(shown: !wide)) { past in
+                PastThreadsView(store: store, nav: $nav, project: past.id, presentation: .sheet) { nav.open($0) }
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+                    .presentationCornerRadius(34)
+            }
+            .onChange(of: wide, initial: true) { _, wide in phoneWidth = !wide }
         }
         .modifier(HardwareKeyboardWatch())
         // Every way into or out of a thread ends here, in both layouts. A change of layout keeps the thread open, so its
@@ -123,6 +142,13 @@ struct RootView: View {
                 nav.composing = scene.composing
                 scanning = scene.scanning
                 nav.sheet = scene.sheet
+                if scene.showsPastThreads { nav.pastThreads = store.listedTabs.first?.project }
+                if scene.opensPastThread, let project = nav.pastThreads {
+                    try? await Task.sleep(for: .seconds(1))
+                    if let thread = store.pastThreads(project: project).threads.dropFirst().first, let tabId = nav.openPastThread(thread, on: store) {
+                        nav.open(tabId)
+                    }
+                }
                 await scene.play(on: store)
                 return
             }
@@ -141,16 +167,25 @@ struct RootView: View {
             HomeView(
                 store: store,
                 nav: $nav,
-                covered: nav.sheet != nil,
+                covered: phoneCovered,
                 onOpenTab: { nav.open($0) },
                 onOpenSheet: { nav.sheet = $0 },
                 onScan: startScan
             )
             .navigationDestination(for: Route.self) { route in
-                RouteView(store: store, nav: $nav, route: route, leading: .back { nav.back() }, covered: nav.sheet != nil) { nav.sheet = $0 }
+                RouteView(store: store, nav: $nav, route: route, leading: .back { nav.back() }, covered: phoneCovered) { nav.sheet = $0 }
             }
         }
         .background { WindowActionsPublisher { phoneActions } }
+    }
+
+    private var phoneCovered: Bool { nav.sheet != nil || nav.pastThreads != nil }
+
+    private func pastSheet(shown: Bool) -> Binding<PastProject?> {
+        Binding(
+            get: { shown && nav.sheet == nil ? nav.pastThreads.map(PastProject.init) : nil },
+            set: { if $0 == nil && phoneWidth { nav.pastThreads = nil } }
+        )
     }
 
     // The phone has no sidebar. Space details open in a sheet over the thread, from its button or ⌘\.

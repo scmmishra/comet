@@ -4,6 +4,7 @@ struct ProjectHeader: View {
     let name: String
     let collapsed: Bool
     let onNewThread: () -> Void
+    let onPastThreads: () -> Void
     let onToggleCollapse: () -> Void
     let onCloseAll: () -> Void
 
@@ -22,6 +23,7 @@ struct ProjectHeader: View {
             .accessibilityLabel("New Thread in \(name)")
             Menu {
                 Button("New Thread", systemImage: "plus", action: onNewThread)
+                Button("Past Threads", systemImage: "clock", action: onPastThreads)
                 Button(collapsed ? "Expand" : "Collapse", systemImage: collapsed ? "chevron.down" : "chevron.up", action: onToggleCollapse)
                 Divider()
                 Button("Close All Threads", systemImage: "xmark", role: .destructive, action: onCloseAll)

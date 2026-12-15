@@ -172,7 +172,9 @@ public struct TabInfo: Codable, Sendable, Identifiable, Equatable {
         self.panelOpen = panelOpen
     }
 
-    public var projectName: String {
+    public var projectName: String { Self.name(ofProject: project) }
+
+    public static func name(ofProject project: String) -> String {
         let trimmed = project.hasSuffix("/") && project.count > 1 ? String(project.dropLast()) : project
         return URL(fileURLWithPath: trimmed).lastPathComponent
     }
@@ -551,6 +553,47 @@ public struct Space: Codable, Sendable, Equatable {
     public let pr: SpacePR?
 }
 
+public struct ThreadPullRequest: Decodable, Sendable, Equatable {
+    public let number: Int
+    public let title: String
+    public let url: String
+}
+
+// A saved thread of a project, as the core lists them. `updatedAt` is in milliseconds, and 0 when no agent said when.
+public struct ThreadSummary: Decodable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let agent: AgentId
+    public let title: String
+    public let branch: String?
+    public let pr: ThreadPullRequest?
+    public let updatedAt: Double
+    public let project: String
+    public let forkedFrom: String?
+
+    public init(id: String, agent: AgentId, title: String, branch: String? = nil, pr: ThreadPullRequest? = nil, updatedAt: Double, project: String, forkedFrom: String? = nil) {
+        self.id = id
+        self.agent = agent
+        self.title = title
+        self.branch = branch
+        self.pr = pr
+        self.updatedAt = updatedAt
+        self.project = project
+        self.forkedFrom = forkedFrom
+    }
+
+    public var projectName: String { TabInfo.name(ofProject: project) }
+
+    // A thread of an agent the app does not know is dropped, and the rest of the list stays.
+    static func decodeList<Key: CodingKey>(from c: KeyedDecodingContainer<Key>, forKey key: Key) throws -> [ThreadSummary] {
+        try c.decode([Lossy].self, forKey: key).compactMap(\.thread)
+    }
+
+    private struct Lossy: Decodable {
+        let thread: ThreadSummary?
+        init(from decoder: Decoder) throws { thread = try? ThreadSummary(from: decoder) }
+    }
+}
+
 public enum CommandRun: Sendable, Equatable, Decodable {
     case idle
     case running
@@ -787,6 +830,7 @@ public enum IncomingMessage: Sendable, Decodable {
     case projectSpace(project: String, space: Space?)
     case projectSkills(project: String, skills: [AgentId: [Skill]])
     case projectCommands(project: String, commands: [CommandInfo])
+    case projectThreads(project: String, threads: [ThreadSummary])
     case review(tabId: String, scope: String, files: [ReviewFile], rev: String?, unchanged: Bool, reqId: String?)
     case filesFound(project: String, query: String, paths: [String], reqId: String?)
     // `older` is set when the core holds items above these, and is what the phone sends back for them.
@@ -799,6 +843,8 @@ public enum IncomingMessage: Sendable, Decodable {
     case tabTitle(tabId: String, title: String)
     case tabMode(tabId: String, permissionMode: PermissionMode)
     case threadBranch(tabId: String, branch: String?)
+    // The saved thread a tab runs. Nil while the tab has none.
+    case threadSession(tabId: String, sessionId: String?, agent: AgentId?)
     case fsEntries(path: String, parent: String?, home: String, entries: [FsEntry], error: String?, reqId: String?)
     case error(message: String, detail: String?, reqId: String?)
     case notice(message: String)
@@ -811,7 +857,7 @@ public enum IncomingMessage: Sendable, Decodable {
         case id, state, name, problem, models
         case project, part, value
         case tabId, items, context, event, messages, held, title, permissionMode, branch
-        case path, parent, entries, error, reqId, message, detail, query, paths
+        case path, parent, entries, error, reqId, message, detail, query, paths, sessionId, agent
         case scope, files, rev, unchanged, rows, from, older, before
     }
 
@@ -880,6 +926,8 @@ public enum IncomingMessage: Sendable, Decodable {
                 self = .projectSkills(project: proj, skills: skills)
             } else if part == "commands" {
                 self = .projectCommands(project: proj, commands: try c.decode([CommandInfo].self, forKey: .value))
+            } else if part == "threads" {
+                self = .projectThreads(project: proj, threads: try ThreadSummary.decodeList(from: c, forKey: .value))
             } else {
                 self = .unknown(type: "project.\(part)")
             }
@@ -941,6 +989,12 @@ public enum IncomingMessage: Sendable, Decodable {
             self = .threadBranch(
                 tabId: try c.decode(String.self, forKey: .tabId),
                 branch: try c.decodeIfPresent(String.self, forKey: .branch)
+            )
+        case "thread.session":
+            self = .threadSession(
+                tabId: try c.decode(String.self, forKey: .tabId),
+                sessionId: try c.decodeIfPresent(String.self, forKey: .sessionId),
+                agent: try? c.decodeIfPresent(AgentId.self, forKey: .agent)
             )
         case "fs.entries":
             self = .fsEntries(
@@ -1089,8 +1143,14 @@ public enum OutboundMessage {
         return try encodeEncodable(Payload(tabId: tabId, requestId: requestId, answers: answers))
     }
 
-    public static func projectGet(project: String, part: String = "space") throws -> String {
-        try encodeJSON(["type": "project.get", "project": project, "part": part])
+    public static func projectGet(project: String, part: String = "space", reqId: String? = nil) throws -> String {
+        struct Payload: Encodable {
+            let type = "project.get"
+            let project: String
+            let part: String
+            let reqId: String?
+        }
+        return try encodeEncodable(Payload(project: project, part: part, reqId: reqId))
     }
 
     public static func fsList(path: String? = nil, reqId: String? = nil) throws -> String {
@@ -1112,6 +1172,10 @@ public enum OutboundMessage {
 
     public static func threadRename(tabId: String, title: String) throws -> String {
         try encodeJSON(["type": "thread.rename", "tabId": tabId, "title": title])
+    }
+
+    public static func threadResume(tabId: String, agent: AgentId, threadId: String, reqId: String) throws -> String {
+        try encodeJSON(["type": "thread.resume", "tabId": tabId, "agent": agent.rawValue, "threadId": threadId, "reqId": reqId])
     }
 
     public static func threadLoad(tabId: String) throws -> String {

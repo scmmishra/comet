@@ -107,7 +107,7 @@ struct HomeView: View {
                 .padding(.top, 14)
             }
             content
-                .opacity(isStale ? 0.45 : 1)
+                .opacity(store.connectionState.isStale ? 0.45 : 1)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ground.ignoresSafeArea())
@@ -124,11 +124,16 @@ struct HomeView: View {
             Text("This closes their tabs on your Mac.")
         }
         .onAppear {
-            if nav.searching { searchFocused = true }
+            if nav.searching { startSearch() }
         }
         // ⇧⌘O opens search from anywhere in the window.
         .onChange(of: nav.searching) { _, searching in
-            if searching { searchFocused = true }
+            if searching { startSearch() }
+        }
+        // A project the search has not asked about yet, as with a list opened with no connection or a tab in a new
+        // project.
+        .onChange(of: pastSearch?.notAsked == true && store.connectionState.isConnected) { _, ask in
+            if ask { store.loadPastThreadsForSearch() }
         }
         .onDisappear { swipedRow = nil }
         .onChange(of: nav.composing) { swipedRow = nil }
@@ -143,12 +148,21 @@ struct HomeView: View {
                 Button("New Thread") { startNewThread(in: nil) }
                     .buttonStyle(CapsuleButtonStyle(height: 46))
             }
-        } else if store.groupedProjectPaths.isEmpty {
+        } else if store.groupedProjectPaths.isEmpty, pastSearch.map({ $0.threads.isEmpty && !$0.loading && !($0.notAsked && !store.connectionState.isStale) }) ?? true {
             let query = store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             if query.isEmpty {
                 CenteredMessage(title: "No \(store.filterMode == .working ? "working" : "waiting") threads", message: "Clear the filter to see every thread.")
-            } else {
+            } else if let pastSearch, pastSearch.failed {
+                CenteredMessage(title: "No open threads match “\(query)”", message: PastThreadSearchResults.failedNote) {
+                    Button("Try Again", action: store.loadPastThreadsForSearch)
+                        .buttonStyle(CapsuleButtonStyle(kind: .secondary, height: 44))
+                }
+            } else if let pastSearch, pastSearch.notAsked {
+                CenteredMessage(title: "No open threads match “\(query)”", message: PastThreadSearchResults.offlineNote)
+            } else if pastSearch == nil {
                 CenteredMessage(title: "No threads match “\(query)”", message: "Search looks at thread titles, project names and branches.")
+            } else {
+                CenteredMessage(title: "No threads match “\(query)”", message: "Search looks at the titles of open and past threads, project names and branches.")
             }
         } else {
             list
@@ -163,6 +177,7 @@ struct HomeView: View {
                         name: Self.projectName(project),
                         collapsed: collapsed.contains(project),
                         onNewThread: { startNewThread(in: project) },
+                        onPastThreads: { nav.pastThreads = project },
                         onToggleCollapse: { toggleCollapse(project) },
                         onCloseAll: { closingProject = project }
                     )
@@ -172,6 +187,12 @@ struct HomeView: View {
                     if !collapsed.contains(project) {
                         card(store.tabs(inProject: project))
                     }
+                }
+                if let pastSearch {
+                    PastThreadSearchResults(
+                        search: pastSearch, query: store.searchQuery, offline: store.connectionState.isStale,
+                        onOpen: openPastThread, onRetry: store.loadPastThreadsForSearch
+                    )
                 }
             }
             .padding(.horizontal, 14)
@@ -314,6 +335,22 @@ struct HomeView: View {
         }
     }
 
+    // Past threads join the search once there is a query. A filter shows only threads that run or wait, and a past
+    // thread does neither.
+    private var pastSearch: PastThreadSearch? {
+        guard store.filterMode == .all, !store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return store.searchPastThreads(store.searchQuery)
+    }
+
+    private func openPastThread(_ thread: ThreadSummary) {
+        if let tabId = nav.openPastThread(thread, on: store) { onOpenTab(tabId) }
+    }
+
+    private func startSearch() {
+        searchFocused = true
+        store.loadPastThreadsForSearch()
+    }
+
     private func startNewThread(in project: String?) {
         $nav.startNewThread(in: project, on: store)
     }
@@ -329,13 +366,6 @@ struct HomeView: View {
     private var macName: String {
         guard let name = store.connectionState.pairedMac?.hostname, !name.isEmpty else { return "Mac" }
         return name
-    }
-
-    private var isStale: Bool {
-        switch store.connectionState {
-        case .reconnecting, .disconnected: true
-        case .unpaired, .connecting, .connectingToMac, .pairingPending, .connected, .revoked, .pairingFailed: false
-        }
     }
 
     private var closeAllTitle: String {

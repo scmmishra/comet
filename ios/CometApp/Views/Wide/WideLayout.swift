@@ -24,6 +24,7 @@ struct WideLayout: View {
     @State private var spaceShown: Bool
     @State private var macShown = false
     @State private var spaceDrag = PanelDrag(width: Self.spaceWidth + Self.margin)
+    @State private var pastDrag = PanelDrag(width: Self.sidebarWidth)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(store: CometStore, nav: Binding<Navigation<ActiveSheet>>, docked: Bool, spaceColumn: Bool, onScan: @escaping () -> Void) {
@@ -32,8 +33,6 @@ struct WideLayout: View {
         self.docked = docked
         self.spaceColumn = spaceColumn
         self.onScan = onScan
-        // With no thread open, the sidebar is all there is to look at.
-        let nothingOpen = nav.wrappedValue.tabId == nil && !nav.wrappedValue.composing
         #if DEBUG
         if let scene = DebugScene.current {
             _hidden = State(initialValue: scene.hidesSidebar)
@@ -43,8 +42,13 @@ struct WideLayout: View {
         }
         #endif
         _hidden = State(initialValue: false)
-        _slidOver = State(initialValue: !docked && nothingOpen)
+        _slidOver = State(initialValue: !docked && Self.sidebarFirst(nav.wrappedValue))
         _spaceShown = State(initialValue: false)
+    }
+
+    // With no thread open, the sidebar is all there is to look at. Past threads asked for on the phone layout show in it.
+    private static func sidebarFirst(_ nav: Navigation<ActiveSheet>) -> Bool {
+        (nav.tabId == nil && !nav.composing) || nav.pastThreads != nil
     }
 
     private var tab: TabInfo? { nav.tabId.flatMap { id in store.tabs.first { $0.id == id } } }
@@ -102,7 +106,10 @@ struct WideLayout: View {
         .onChange(of: nav.searching) { _, searching in
             if searching && !sidebarShown { showSidebar() }
         }
-        .onChange(of: docked) { slidOver = !docked && nav.tabId == nil && !nav.composing }
+        .onChange(of: docked) { slidOver = !docked && Self.sidebarFirst(nav) }
+        .onChange(of: nav.pastThreads) { _, project in
+            if project != nil && !sidebarShown { showSidebar() }
+        }
         .onChange(of: nav.composing) { _, composing in
             if composing { withAnimation(Self.slide) { slidOver = false } }
         }
@@ -125,16 +132,26 @@ struct WideLayout: View {
         }
     }
 
+    // The past threads slide in over the thread list, which stays as it was underneath.
     private var sidebar: some View {
-        HomeView(
-            store: store,
-            nav: $nav,
-            covered: nav.sheet != nil,
-            onOpenTab: open,
-            onOpenSheet: { nav.sheet = $0 },
-            onScan: onScan,
-            sidebar: HomeSidebar(selected: nav.tabId, onHide: hideSidebar, macShown: $macShown)
-        )
+        ZStack {
+            HomeView(
+                store: store,
+                nav: $nav,
+                covered: nav.sheet != nil,
+                onOpenTab: open,
+                onOpenSheet: { nav.sheet = $0 },
+                onScan: onScan,
+                sidebar: HomeSidebar(selected: nav.tabId, onHide: hideSidebar, macShown: $macShown)
+            )
+            .accessibilityHidden(nav.pastThreads != nil)
+            if let project = nav.pastThreads {
+                PastThreadsView(store: store, nav: $nav, project: project, presentation: .sidebar(onHide: hideSidebar), onOpenTab: open)
+                    .modifier(SwipeToClosePanel(drag: pastDrag) { nav.pastThreads = nil })
+                    .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+            }
+        }
+        .animation(reduceMotion ? .easeOut(duration: 0.2) : Self.slide, value: nav.pastThreads)
         .safeAreaPadding(.bottom, Self.barInset)
         .frame(width: Self.sidebarWidth)
         .panel(radius: Self.radius)

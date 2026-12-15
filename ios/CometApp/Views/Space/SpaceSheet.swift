@@ -11,7 +11,7 @@ struct SpaceSheet: View {
         case panel(onClose: (() -> Void)?)
     }
 
-    private static let closeSize = HideSidebarButton.size
+    private static let closeSize = SidebarButton.size
     private static let panelTop: CGFloat = 20
 
     @Bindable var store: CometStore
@@ -40,10 +40,10 @@ struct SpaceSheet: View {
                     if let onClose {
                         GlassCircleButton(
                             systemImage: "xmark", label: "Close", size: Self.closeSize, iconSize: 15,
-                            touchTarget: HideSidebarButton.touchTarget, action: onClose
+                            touchTarget: SidebarButton.touchTarget, action: onClose
                         )
-                        .padding(.top, HideSidebarButton.targetInset)
-                        .padding(.trailing, HideSidebarButton.targetInset)
+                        .padding(.top, SidebarButton.targetInset)
+                        .padding(.trailing, SidebarButton.targetInset)
                     }
                 }
         }

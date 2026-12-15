@@ -108,4 +108,33 @@ struct NavigationCloseAndSearchTests {
         nav.openSearch(listBesideThread: false)
         #expect(nav.searching && nav.path.isEmpty)
     }
+
+    @Test func `the past threads go when a thread opens or search opens, in both layouts`() {
+        var nav = Navigation<String>()
+        nav.pastThreads = "/p"
+        nav.open("a")
+        #expect(nav.pastThreads == nil && nav.tabId == "a")
+        nav.pastThreads = "/p"
+        nav.openSearch(listBesideThread: true)
+        #expect(nav.pastThreads == nil && nav.searching)
+    }
+
+    @MainActor
+    @Test func `opening a past thread closes the list and hands back the tab, or nothing with no connection`() {
+        let store = CometStore(credentials: InMemoryCredentialStore())
+        store.enableDemoMode()
+        let project = store.tabs[0].project
+        store.loadPastThreads(project: project)
+        var nav = Navigation<String>()
+        nav.pastThreads = project
+        let thread = store.pastThreads(project: project).threads[0]
+        let tabId = nav.openPastThread(thread, on: store)
+        #expect(nav.pastThreads == nil)
+        #expect(tabId != nil && store.tabs.contains { $0.id == tabId })
+
+        let offline = CometStore(credentials: InMemoryCredentialStore())
+        nav.pastThreads = project
+        #expect(nav.openPastThread(thread, on: offline) == nil)
+        #expect(nav.pastThreads == nil)
+    }
 }

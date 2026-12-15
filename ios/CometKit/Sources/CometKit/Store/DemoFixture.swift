@@ -17,6 +17,7 @@ struct DemoFixture {
     let home: String
     let folders: [String: [FsEntry]]
     let lockedFolders: Set<String>
+    let pastThreads: [String: [ThreadSummary]]
 
     init(worstCase: Bool, now: Date, thread: DemoThread? = nil, models: DemoModels = .standard) {
         func pick(_ normal: String, _ worst: String) -> String { worstCase ? worst : normal }
@@ -164,5 +165,37 @@ struct DemoFixture {
             sessions[thread.tabId] = thread.session(worstCase: worstCase, now: now)
         }
         self.sessions = sessions
+
+        // The `PAST` rows of `notes/ios-mocks.html`. clueless has none, for the empty list.
+        func past(_ id: String, _ agent: AgentId, _ title: String, branch: String, project: String, days: Double) -> ThreadSummary {
+            ThreadSummary(id: id, agent: agent, title: title, branch: branch, updatedAt: ago(days * 86_400), project: project)
+        }
+        pastThreads = [
+            desk: [
+                past("past-pairing", .claude, pick("Plan the iOS pairing flow", "Plan the iOS pairing flow with Tailscale, the QR code and the manual code, and what happens when each fails"), branch: pick("main", "shivam/feat/pairing-over-tailscale-with-ed25519-keys"), project: desk, days: 1.1),
+                past("past-scroll", .codex, "Fix the iOS scroll to the end", branch: "fix/scroll-end", project: desk, days: 1.2),
+                past("past-pages", .claude, "Page long threads in the core", branch: "main", project: desk, days: 4.1),
+                past("past-catalyst", .antigravity, "Check the Catalyst build", branch: "main", project: desk, days: 5.1),
+                past("past-picker", .claude, "Port the model picker to Rune", branch: "feat/rune-port", project: desk, days: 6.1),
+                past("past-icons", .codex, "Draw file icons in the palette", branch: "main", project: desk, days: 26),
+                past("past-sqlite", .claude, "Move threads into SQLite", branch: "feat/loop-store", project: desk, days: 33),
+            ],
+            chatwoot: [
+                past("past-feedback", .claude, "Reply to the iOS beta feedback", branch: "main", project: chatwoot, days: 37),
+            ],
+            clueless: [],
+        ]
+    }
+
+    // A past thread opened in demo mode: its first message and a short reply.
+    static func pastSession(_ thread: ThreadSummary) -> TabSessionState {
+        var s = TabSessionState()
+        s.history = .loaded
+        s.items = [
+            .user(id: "\(thread.id)-u1", text: "\(thread.title).", images: [], at: thread.updatedAt - 60_000, steered: nil, waiting: nil),
+            .text(id: "\(thread.id)-a1", text: "Done. The change is on `\(thread.branch ?? "main")`.", done: true, at: thread.updatedAt, interrupted: nil),
+            .result(id: "\(thread.id)-r1", durationMs: 60_000, isError: false, stopped: nil),
+        ]
+        return s
     }
 }

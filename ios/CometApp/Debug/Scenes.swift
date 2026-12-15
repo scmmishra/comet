@@ -8,6 +8,16 @@ enum DebugScene: String, CaseIterable {
     case homeSwiped = "home-swiped"
     case homeSearch = "home-search"
     case homeSearchEmpty = "home-search-empty"
+    case homeSearchPastLoading = "home-search-past-loading"
+    case homeSearchPastOnly = "home-search-past-only"
+    case homeSearchPastFailed = "home-search-past-failed"
+    case pastThreads = "past-threads"
+    case pastThreadsSearch = "past-threads-search"
+    case pastThreadsLoading = "past-threads-loading"
+    case pastThreadsEmpty = "past-threads-empty"
+    case pastThreadsFailed = "past-threads-failed"
+    case pastThreadsOffline = "past-threads-offline"
+    case homeSearchOffline = "home-search-offline"
     case homeFilter = "home-filter"
     case homeConnecting = "home-connecting"
     case homeReconnecting = "home-reconnecting"
@@ -109,6 +119,9 @@ enum DebugScene: String, CaseIterable {
     case ipadSpaceSwipe = "ipad-space-swipe"
     case ipadKeys = "ipad-keys"
     case ipadNoThreadKeys = "ipad-no-thread-keys"
+    case ipadPastThreads = "ipad-past-threads"
+    case ipadPastOpened = "ipad-past-opened"
+    case ipadResizePast = "ipad-resize-past"
 
     static let current = ProcessInfo.processInfo.environment["COMET_SCENE"].flatMap(DebugScene.init(rawValue:))
     private static let worstCase = ProcessInfo.processInfo.environment["COMET_SCENE_WORST"] == "1"
@@ -120,7 +133,8 @@ enum DebugScene: String, CaseIterable {
              .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys:
             .conversation
         case .threadRich: .rich
-        case .threadWorking, .threadSendSwipe, .threadSendArmed, .ipadThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSpace, .ipadSpaceSwipe: .working
+        case .threadWorking, .threadSendSwipe, .threadSendArmed, .ipadThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSpace, .ipadSpaceSwipe,
+             .ipadPastThreads, .ipadPastOpened, .ipadResizePast: .working
         case .threadPermission: .permission
         case .threadQuestion: .question
         case .threadQueued: .queued
@@ -248,6 +262,30 @@ enum DebugScene: String, CaseIterable {
 
     var hidesSidebar: Bool { self == .ipadSidebarHidden }
 
+    // Past threads of the first project in the list: in a sheet on the phone layout, over the sidebar's list in the
+    // wide one.
+    var showsPastThreads: Bool {
+        switch self {
+        case .pastThreads, .pastThreadsSearch, .pastThreadsLoading, .pastThreadsEmpty, .pastThreadsFailed, .pastThreadsOffline, .ipadPastThreads, .ipadPastOpened,
+             .ipadResizePast: true
+        default: false
+        }
+    }
+
+    var pastQuery: String? { self == .pastThreadsSearch ? "th" : nil }
+
+    // A tap on the second past thread after a second, through the path a tap takes.
+    var opensPastThread: Bool { self == .ipadPastOpened }
+
+    private var demoPastThreads: DemoPastThreads {
+        switch self {
+        case .homeSearchPastLoading, .pastThreadsLoading: .loading
+        case .pastThreadsEmpty: .empty
+        case .homeSearchPastFailed, .pastThreadsFailed: .failed
+        default: .listed
+        }
+    }
+
     // Slides the sidebar over the thread, where the window is too narrow to dock it, as in portrait.
     var slidesSidebarOver: Bool { self == .ipadSidebarOpen }
 
@@ -307,12 +345,22 @@ enum DebugScene: String, CaseIterable {
         let store = CometStore(credentials: InMemoryCredentialStore())
         func pick(_ normal: String, _ worst: String) -> String { Self.worstCase ? worst : normal }
         guard self != .firstRun else { return store }
-        store.enableDemoMode(worstCase: Self.worstCase, thread: thread, models: models, review: demoReview, shown: self == .settingsDemo || self == .macSheetDemo)
+        store.enableDemoMode(
+            worstCase: Self.worstCase, thread: thread, models: models, review: demoReview, pastThreads: demoPastThreads,
+            shown: self == .settingsDemo || self == .macSheetDemo
+        )
         let mac = store.connectionState.pairedMac
         let tabId = DemoThread.conversation.tabId
         switch self {
-        case .homeSearch:
+        case .homeSearch, .homeSearchPastLoading, .homeSearchPastFailed:
             store.searchQuery = "ios"
+        case .homeSearchOffline:
+            store.searchQuery = "ios"
+            if let mac { store.connectionState = .disconnected(mac, reason: "The network connection was lost.") }
+        case .pastThreadsOffline:
+            if let mac { store.connectionState = .disconnected(mac, reason: "The network connection was lost.") }
+        case .homeSearchPastOnly:
+            store.searchQuery = "mo"
         case .homeSearchEmpty:
             store.searchQuery = "zebra"
         case .homeFilter:
@@ -409,7 +457,8 @@ enum DebugScene: String, CaseIterable {
              .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadRunning, .threadSelfStarted, .spaceRunning, .subagent, .subagentDone, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump, .threadEmpty, .modelSheet,
              .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts, .spaceSheet, .spaceSheetEmpty,
              .review, .reviewLoading, .reviewEmpty, .reviewError, .ipadThread, .ipadNoThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSplit, .ipadResize, .ipadResizeSheet,
-             .ipadSpace, .ipadSubagent, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadSpaceSwipe, .ipadNoThreadKeys:
+             .ipadSpace, .ipadSubagent, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadSpaceSwipe, .ipadNoThreadKeys,
+             .pastThreads, .pastThreadsSearch, .pastThreadsLoading, .pastThreadsEmpty, .pastThreadsFailed, .ipadPastThreads, .ipadPastOpened, .ipadResizePast:
             break
         }
         return store
@@ -422,7 +471,7 @@ enum DebugScene: String, CaseIterable {
         return switch self {
         case .ipadStage: [CGSize(width: 880, height: 740)]
         case .ipadSplit: [split]
-        case .ipadResize, .ipadResizeNewThread, .ipadResizeSheet: [SceneCanvas.landscape, split, SceneCanvas.landscape]
+        case .ipadResize, .ipadResizeNewThread, .ipadResizeSheet, .ipadResizePast: [SceneCanvas.landscape, split, SceneCanvas.landscape]
         default: []
         }
     }

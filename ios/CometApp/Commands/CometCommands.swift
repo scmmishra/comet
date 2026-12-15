@@ -37,8 +37,10 @@ struct WindowActions: Equatable {
     init(store: CometStore, nav: Binding<Navigation<ActiveSheet>>, layout: WindowLayout, open: @escaping (String) -> Void, sidebar: Toggle?, space: Toggle?) {
         state = State(layout: layout)
         let listBesideThread = layout != .phone
-        if let sheet = nav.wrappedValue.sheet {
-            let isSpace = if case .space = sheet { true } else { false }
+        // The phone shows the past threads in a sheet.
+        let pastSheet = layout == .phone && nav.wrappedValue.pastThreads != nil
+        if nav.wrappedValue.sheet != nil || pastSheet {
+            let isSpace = if case .space = nav.wrappedValue.sheet { true } else { false }
             self.sidebar = nil
             self.space = isSpace ? space : nil
             return

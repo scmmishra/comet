@@ -17,6 +17,14 @@ public enum ConnectionState: Sendable, Equatable {
         return false
     }
 
+    // The Mac was reached and is not now, so what shows may be out of date.
+    public var isStale: Bool {
+        switch self {
+        case .reconnecting, .disconnected: true
+        case .unpaired, .connecting, .connectingToMac, .pairingPending, .connected, .revoked, .pairingFailed: false
+        }
+    }
+
     public var pairedMac: PairedMac? {
         switch self {
         case .connectingToMac(let mac), .connected(let mac), .reconnecting(let mac, _), .disconnected(let mac, _):
@@ -262,6 +270,10 @@ public final class CometStore {
     public private(set) var projectSkills: [String: [AgentId: [Skill]]] = [:]
     public private(set) var projectCommands: [String: [CommandInfo]] = [:]
     public private(set) var reviews: [String: ReviewState] = [:]
+    // By the project the list was asked for. A thread's own `project` may be another worktree of it.
+    private var pastThreadLists: [String: PastThreads] = [:]
+    // The list each project asked for last, by its reqId.
+    private var pastThreadRequests: [String: String] = [:]
 
     public var fsEntries: [FsEntry] = []
     public var fsPath: String = ""
@@ -285,6 +297,7 @@ public final class CometStore {
     private var coreFeatures: Set<String> = []
     // The turns at the end of a thread that come first. The rest follow in pages.
     static let firstPageTurns = 10
+    static let unreachable = "Can’t reach your Mac. Check that it is awake and on Tailscale."
     // The viewed thread asks for its history again once the new connection's tabs say it is still open.
     private var reloadViewedOnTabs = false
     private var fetchedSpaces = Set<String>()
@@ -295,6 +308,13 @@ public final class CometStore {
     private var demoReviews: [String: [ReviewFile]] = [:]
     private var demoReview: DemoReview = .changes
     private var folderRequest: (path: String?, reqId: String)?
+    // The saved thread each tab runs, as `thread.session` said. An agent it left out is the tab's own.
+    private var tabSessions: [String: (sessionId: String, agent: AgentId?)] = [:]
+    // A past thread opened in a tab, until its history comes. A nil `reqId` is not sent on this connection yet.
+    // `bound` says the core's `thread.session` named the thread, so the resume reached the core.
+    private var resumes: [String: (agent: AgentId, threadId: String, reqId: String?, bound: Bool)] = [:]
+    private var demoPastThreads: [String: [ThreadSummary]] = [:]
+    private var demoPastThreadsAnswer: DemoPastThreads = .listed
     // Tests read the messages the store sends here, in order, instead of over a connection.
     var sentForTesting: [String]?
 
@@ -323,10 +343,16 @@ public final class CometStore {
         }
     }
 
-    // The core sends a thread's history once per connection, so asking again means connecting again.
+    // The core sends a thread's history once per connection, so asking again means connecting again. A past thread
+    // whose resume failed resumes again.
     public func retryHistory(tabId: String) {
         sessions[tabId]?.historyError = nil
-        reconnect()
+        if resumes[tabId] != nil {
+            resumes[tabId]?.reqId = nil
+            requestHistory(tabId)
+        } else {
+            reconnect()
+        }
     }
 
     public func reconnect() {
@@ -401,7 +427,7 @@ public final class CometStore {
     // MARK: - Tabs & Threads
 
     public var filteredTabs: [TabInfo] {
-        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let q = ThreadMatch.normalized(searchQuery)
         // Reads the sessions only for a filter, so the list in its usual order does not change with every delta.
         return tabs.filter { tab in
             switch filterMode {
@@ -411,13 +437,7 @@ public final class CometStore {
             case .working:
                 if sessions[tab.id]?.busy != true { return false }
             }
-            if !q.isEmpty {
-                let branch = branchFor(tab: tab) ?? ""
-                let match = tab.title.localizedCaseInsensitiveContains(q) ||
-                    tab.projectName.localizedCaseInsensitiveContains(q) ||
-                    branch.localizedCaseInsensitiveContains(q)
-                if !match { return false }
-            }
+            if !q.isEmpty, !ThreadMatch.matches(q, title: tab.title, projectName: tab.projectName, branch: branchFor(tab: tab)) { return false }
             return true
         }
     }
@@ -643,6 +663,8 @@ public final class CometStore {
         for id in ids {
             sessions.removeValue(forKey: id)
             tabBranches.removeValue(forKey: id)
+            tabSessions.removeValue(forKey: id)
+            resumes.removeValue(forKey: id)
         }
         if let active = coreActiveTabId, ids.contains(active) {
             coreActiveTabId = tabs.first?.id
@@ -1003,10 +1025,119 @@ public final class CometStore {
         browseFolder(path: folderRequest?.path)
     }
 
+    // MARK: - Past Threads
+
+    // Each look at the list asks again. The last list stays while the new one loads.
+    public func loadPastThreads(project: String) {
+        guard connectionState.isConnected else { return }
+        if demoMode {
+            pastThreadLists[project] = switch demoPastThreadsAnswer {
+            case .listed: PastThreads(phase: .loaded, threads: demoPastThreads[project] ?? [])
+            case .empty: PastThreads(phase: .loaded)
+            case .loading: PastThreads(phase: .loading)
+            case .failed: PastThreads(phase: .failed("Comet could not list the threads of \(TabInfo.name(ofProject: project))."))
+            }
+            return
+        }
+        let reqId = "threads-\(UUID().uuidString.prefix(8))"
+        var list = pastThreadLists[project] ?? PastThreads()
+        list.phase = .loading
+        pastThreadLists[project] = list
+        pastThreadRequests[project] = reqId
+        sendOutbound { try OutboundMessage.projectGet(project: project, part: "threads", reqId: reqId) }
+    }
+
+    // The projects of the open threads, which the search looks through.
+    public func loadPastThreadsForSearch() {
+        for project in searchedProjects { loadPastThreads(project: project) }
+    }
+
+    // A thread open in a tab is not a past thread. It is one again once its tab closes.
+    public func pastThreads(project: String) -> PastThreads {
+        var list = pastThreadLists[project] ?? PastThreads()
+        list.threads = list.threads.filter { tab(running: $0) == nil }
+        return list
+    }
+
+    public func pastThreadSections(project: String, now: Date = Date(), calendar: Calendar = .current) -> [PastThreadSection] {
+        PastThreadSection.sections(pastThreads(project: project).threads, now: now, calendar: calendar)
+    }
+
+    // Two worktrees of one repo list the same threads, so a thread shows once. An empty query matches nothing.
+    public func searchPastThreads(_ query: String) -> PastThreadSearch {
+        let q = ThreadMatch.normalized(query)
+        let phases = searchedProjects.map { pastThreadLists[$0]?.phase }
+        let loading = phases.contains(.loading)
+        let failed = phases.contains { if case .failed = $0 { true } else { false } }
+        let notAsked = phases.contains { $0 == nil || $0 == .notAsked }
+        guard !q.isEmpty else { return PastThreadSearch(threads: [], loading: loading, failed: failed, notAsked: notAsked) }
+        var seen = Set<String>()
+        var found: [ThreadSummary] = []
+        for project in searchedProjects {
+            for thread in pastThreads(project: project).threads
+            where ThreadMatch.matches(q, title: thread.title, projectName: thread.projectName, branch: thread.branch) && seen.insert("\(thread.agent.rawValue)\n\(thread.id)").inserted {
+                found.append(thread)
+            }
+        }
+        return PastThreadSearch(threads: found.sorted { $0.updatedAt > $1.updatedAt }, loading: loading, failed: failed, notAsked: notAsked)
+    }
+
+    // Inside one project every thread has the project's name, so only the title and the branch count.
+    public func searchPastThreads(_ query: String, project: String) -> [ThreadSummary] {
+        let q = ThreadMatch.normalized(query)
+        guard !q.isEmpty else { return [] }
+        return pastThreads(project: project).threads
+            .filter { ThreadMatch.matches(q, title: $0.title, projectName: "", branch: $0.branch) }
+            .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    private var searchedProjects: [String] {
+        var seen = Set<String>()
+        return tabs.map(\.project).filter { seen.insert($0).inserted }
+    }
+
+    public func tab(running thread: ThreadSummary) -> TabInfo? {
+        tabs.first { tab in
+            guard let open = tabSessions[tab.id] else { return false }
+            return open.sessionId == thread.id && (open.agent ?? tab.agent) == thread.agent
+        }
+    }
+
+    // Returns the tab at once. Its history comes in pages, as an open thread's does, and a failed resume shows the
+    // thread's error with Retry. The Mac's front tab stays as it is. With no connection it opens nothing and says so.
+    public func openPastThread(_ thread: ThreadSummary) -> String? {
+        if let open = tab(running: thread) { return open.id }
+        guard connectionState.isConnected else {
+            report(Self.unreachable)
+            return nil
+        }
+        let choice = ModelChoice.starting(on: thread.agent, info: agent(thread.agent), defaults: settings?.agents[thread.agent.rawValue])
+        let tab = TabInfo(
+            id: UUID().uuidString.lowercased(),
+            title: thread.shownTitle,
+            project: thread.project,
+            agent: choice.agent,
+            model: choice.model,
+            effort: choice.effort,
+            fast: choice.fast,
+            permissionMode: choice.permissionMode
+        )
+        tabs.append(tab)
+        tabSessions[tab.id] = (thread.id, thread.agent)
+        if demoMode {
+            sessions[tab.id] = DemoFixture.pastSession(thread)
+        } else {
+            sessions[tab.id] = TabSessionState()
+            resumes[tab.id] = (thread.agent, thread.id, nil, false)
+            sendResume(tab.id, saving: true)
+        }
+        return tab.id
+    }
+
     // MARK: - Demo Mode
 
     // The pairing stays saved, and leaving the demo connects to the Mac again.
-    public func enableDemoMode(worstCase: Bool = false, thread: DemoThread? = nil, models: DemoModels = .standard, review: DemoReview = .changes, shown: Bool = true) {
+    public func enableDemoMode(worstCase: Bool = false, thread: DemoThread? = nil, models: DemoModels = .standard, review: DemoReview = .changes, pastThreads: DemoPastThreads = .listed, shown: Bool = true) {
         Task { await transport?.disconnect() }
         demoMode = true
         demoShown = shown
@@ -1027,6 +1158,8 @@ public final class CometStore {
         demoFiles = demo.files
         demoFolders = demo.folders
         demoLocked = demo.lockedFolders
+        demoPastThreads = demo.pastThreads
+        demoPastThreadsAnswer = pastThreads
         macHome = demo.home
     }
 
@@ -1055,6 +1188,9 @@ public final class CometStore {
         case .tabs(let nextTabs, let active):
             tabs = nextTabs
             coreActiveTabId = active
+            let ids = Set(nextTabs.map(\.id))
+            tabSessions = tabSessions.filter { ids.contains($0.key) }
+            resumes = resumes.filter { ids.contains($0.key) }
             for tab in nextTabs {
                 requestSpaceIfNeeded(tab.project)
             }
@@ -1088,6 +1224,15 @@ public final class CometStore {
         case .projectCommands(let project, let commands):
             projectCommands[project] = commands
 
+        // The core also sends a list nobody asked for, after a thread changes.
+        case .projectThreads(let project, let threads):
+            pastThreadLists[project] = PastThreads(phase: .loaded, threads: threads)
+            pastThreadRequests.removeValue(forKey: project)
+
+        case .threadSession(let tabId, let sessionId, let agent):
+            tabSessions[tabId] = sessionId.map { ($0, agent) }
+            if let resume = resumes[tabId], resume.threadId == sessionId { resumes[tabId]?.bound = true }
+
         case .review(let tabId, let scope, let files, let rev, let unchanged, let reqId):
             guard var review = reviews[tabId], review.scope.rawValue == scope, reqId == nil || reqId == review.reqId else { break }
             if !unchanged { review.files = files }
@@ -1107,6 +1252,7 @@ public final class CometStore {
             s.historyError = nil
             s.olderRequest = nil
             sessions[tabId] = s
+            resumes.removeValue(forKey: tabId)
             requestOlder(tabId)
 
         case .sessionOlder(let tabId, let before, let older, let items):
@@ -1170,6 +1316,15 @@ public final class CometStore {
             }
             if let reqId, let tabId = reviews.first(where: { $0.value.reqId == reqId })?.key {
                 reviews[tabId]?.phase = .failed(message)
+                break
+            }
+            if let reqId, let project = pastThreadRequests.first(where: { $0.value == reqId })?.key {
+                pastThreadLists[project]?.phase = .failed(message)
+                pastThreadRequests.removeValue(forKey: project)
+                break
+            }
+            if let reqId, let tabId = resumes.first(where: { $0.value.reqId == reqId })?.key {
+                sessions[tabId, default: TabSessionState()].historyError = message
                 break
             }
             report(message)
@@ -1277,13 +1432,24 @@ public final class CometStore {
             macHome = home ?? ""
             coreFeatures = features
             fetchedSpaces.removeAll()
+            let failedResumes = Set(resumes.keys.filter { sessions[$0]?.historyError != nil })
             // The core sends a thread's state to each connection afresh, and what it no longer holds it does not send.
             for id in sessions.keys {
                 sessions[id]?.forgetConnection(keepRequests: id == viewedTabId)
             }
             tabBranches = [:]
+            // A resume the core bound only loads on the new connection, since a second resume would end a turn that
+            // started meanwhile. One that failed resumes again on Retry. A tab whose resume the core may not have had
+            // keeps its thread, so the list does not offer it twice.
+            resumes = resumes.filter { !$0.value.bound || failedResumes.contains($0.key) }
+            tabSessions = tabSessions.filter { resumes[$0.key] != nil }
+            for id in resumes.keys { resumes[id]?.reqId = nil }
+            // A list the old connection did not answer is asked for again.
+            let unanswered = pastThreadRequests.keys
+            pastThreadRequests = [:]
             reloadViewedOnTabs = true
             connectionState = .connected(mac)
+            for project in unanswered { loadPastThreads(project: project) }
 
         case .message(let msg):
             handleIncoming(msg)
@@ -1342,14 +1508,36 @@ public final class CometStore {
 
     // A core without `thread.load` sends a thread's history only when its tab comes to the front, on every client.
     private func requestHistory(_ tabId: String) {
-        if coreFeatures.contains(CometProtocol.threadPages) {
-            sendOutbound { try OutboundMessage.threadLoad(tabId: tabId, turns: Self.firstPageTurns) }
-        } else if coreFeatures.contains(CometProtocol.threadLoad) {
-            sendOutbound { try OutboundMessage.threadLoad(tabId: tabId) }
+        if let resume = resumes[tabId] {
+            if resume.reqId == nil { sendResume(tabId) }
+        } else if let load = historyLoad(tabId) {
+            sendOutbound(load)
         } else if coreActiveTabId != tabId {
             coreActiveTabId = tabId
             saveTabs()
         }
+    }
+
+    private func historyLoad(_ tabId: String) -> (() throws -> String)? {
+        if coreFeatures.contains(CometProtocol.threadPages) {
+            return { try OutboundMessage.threadLoad(tabId: tabId, turns: Self.firstPageTurns) }
+        }
+        if coreFeatures.contains(CometProtocol.threadLoad) {
+            return { try OutboundMessage.threadLoad(tabId: tabId) }
+        }
+        return nil
+    }
+
+    // The core reads the thread on the resume, and the load waits for that read. Every core sends a resumed thread
+    // whole to a client that cannot load it, so a core without `thread.load` needs only the resume.
+    private func sendResume(_ tabId: String, saving: Bool = false) {
+        guard connectionState.isConnected, let resume = resumes[tabId] else { return }
+        let reqId = "resume-\(UUID().uuidString.prefix(8))"
+        resumes[tabId]?.reqId = reqId
+        let snapshot = tabs, active = coreActiveTabId
+        let save: (() throws -> String)? = saving ? { try OutboundMessage.tabsSave(tabs: snapshot, active: active) } : nil
+        let builders = [save, { try OutboundMessage.threadResume(tabId: tabId, agent: resume.agent, threadId: resume.threadId, reqId: reqId) }, historyLoad(tabId)]
+        sendOutbound(builders.compactMap { $0 })
     }
 
     // Only the thread on screen asks for its older items, one page at a time, until it is whole.
@@ -1368,6 +1556,10 @@ public final class CometStore {
 
     // Messages built together go out in one task, so they reach the core in order.
     private func sendOutbound(_ builders: (() throws -> String)...) {
+        sendOutbound(builders)
+    }
+
+    private func sendOutbound(_ builders: [() throws -> String]) {
         guard connectionState.isConnected else { return }
         do {
             let texts = try builders.map { try $0() }
@@ -1404,6 +1596,12 @@ public final class CometStore {
         demoLocked = []
         demoReviews = [:]
         demoReview = .changes
+        demoPastThreads = [:]
+        demoPastThreadsAnswer = .listed
+        pastThreadLists = [:]
+        pastThreadRequests = [:]
+        tabSessions = [:]
+        resumes = [:]
         fetchedSpaces = []
         viewedTabId = nil
     }

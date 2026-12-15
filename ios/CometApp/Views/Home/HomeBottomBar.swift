@@ -60,7 +60,9 @@ struct HomeBottomBar: View {
 struct HomeSearchField: View {
     @Binding var query: String
     var focused: FocusState<Bool>.Binding
-    let onClose: () -> Void
+    var prompt = "Search"
+    // With none, the field shows no ✕.
+    let onClose: (() -> Void)?
 
     var body: some View {
         GlassEffectContainer(spacing: 8) {
@@ -69,7 +71,7 @@ struct HomeSearchField: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 17, weight: .medium))
                         .foregroundStyle(CometTheme.fg2)
-                    TextField("Search", text: $query)
+                    TextField(prompt, text: $query)
                         .font(.system(size: 16.5))
                         .foregroundStyle(CometTheme.fg)
                         .tint(CometTheme.accent)
@@ -81,7 +83,9 @@ struct HomeSearchField: View {
                 .padding(.horizontal, 14)
                 .frame(height: 48)
                 .glassEffect(.regular.interactive(), in: .capsule)
-                GlassCircleButton(systemImage: "xmark", label: "Close Search", size: 48, iconSize: 18, action: onClose)
+                if let onClose {
+                    GlassCircleButton(systemImage: "xmark", label: "Close Search", size: 48, iconSize: 18, action: onClose)
+                }
             }
         }
     }

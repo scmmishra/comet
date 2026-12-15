@@ -19,6 +19,9 @@ public struct Navigation<Sheet: Hashable>: Equatable {
     public var sheet: Sheet?
     // The search field at the foot of the thread list is open.
     public var searching = false
+    // The project whose past threads show: in a sheet on the phone, and over the thread list in the wide layout's
+    // sidebar.
+    public var pastThreads: String?
 
     public init() {}
 
@@ -33,8 +36,18 @@ public struct Navigation<Sheet: Hashable>: Equatable {
         set { path = Array(path.prefix(1)) + newValue }
     }
 
+    // The thread opens in place of the past threads, so its row shows in the list.
     public mutating func open(_ tabId: String) {
         path = [.thread(tabId)]
+        pastThreads = nil
+    }
+
+    // The caller opens the tab it returns, as it opens a tab tapped in the list. With no connection the past threads
+    // still go, so the store's notice shows.
+    @MainActor
+    public mutating func openPastThread(_ thread: ThreadSummary, on store: CometStore) -> String? {
+        pastThreads = nil
+        return store.openPastThread(thread)
     }
 
     // The draft opens in place of the open thread, in both layouts.
@@ -51,12 +64,14 @@ public struct Navigation<Sheet: Hashable>: Equatable {
         if self.tabId == tabId { path = [] }
     }
 
-    // The list is where search shows, so the phone leaves the open thread or the new thread for it.
+    // The list is where search shows, so the phone leaves the open thread or the new thread for it, and the past
+    // threads over the list go.
     public mutating func openSearch(listBesideThread: Bool) {
         if !listBesideThread {
             path = []
             composing = false
         }
+        pastThreads = nil
         searching = true
     }
 

@@ -1,7 +1,7 @@
 import Foundation
 
-// A swipe to the right that closes a panel on the right of the window. Offsets are in points from the panel's place,
-// positive to the right. Velocities are in points per second. Times are in seconds.
+// A swipe to the right that closes a panel, such as Space details or the past threads over the sidebar. Offsets are in
+// points from the panel's place, positive to the right. Velocities are in points per second. Times are in seconds.
 public struct PanelSwipe: Sendable, Equatable {
     public enum Release: Sendable, Equatable {
         case close

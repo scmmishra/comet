@@ -15,16 +15,16 @@ struct HomeHeader: View {
     // window. It starts at the project titles' margin.
     private static let sidebarSide: CGFloat = 22
     private static let titleHeight: CGFloat = 28
-    private static var sidebarTop: CGFloat { HideSidebarButton.inset + (HideSidebarButton.size - titleHeight) / 2 }
+    private static var sidebarTop: CGFloat { SidebarButton.inset + (SidebarButton.size - titleHeight) / 2 }
 
     var body: some View {
         if let onHideSidebar {
             HStack(alignment: .top, spacing: 8) {
                 details
-                HideSidebarButton(action: onHideSidebar)
-                    .padding(.top, HideSidebarButton.targetInset)
+                SidebarButton(action: onHideSidebar)
+                    .padding(.top, SidebarButton.targetInset)
             }
-            .padding(.trailing, HideSidebarButton.targetInset)
+            .padding(.trailing, SidebarButton.targetInset)
         } else {
             details
         }
