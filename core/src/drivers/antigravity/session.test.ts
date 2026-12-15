@@ -1578,7 +1578,7 @@ test("a message to a turn held only by a background command starts a new turn: t
     expect(run.agent().sent("session/prompt")).toHaveLength(2)
     expect(run.items().filter((item) => item.type === "result")).toHaveLength(1)
     expect(run.last("tool")).toMatchObject({ id: "t1" })
-    expect(run.last("tool")).not.toHaveProperty("status")
+    expect(run.last("tool")).not.toHaveProperty("result")
     expect(run.session.busy).toBe(true)
     run.agent().update(text("Still sleeping."))
     run.agent().update(USAGE)
@@ -1597,8 +1597,21 @@ test("a message to a turn held only by a background command starts a new turn: t
   expect(run.session.busy).toBe(false)
   expect(run.agent().sent("session/cancel")).toEqual([])
   expect(run.items().filter((item) => item.type === "text" && item.done).map((item) => item.type === "text" && item.text)).toEqual(["STARTED", "Still sleeping.", "DONE"])
-  expect(run.items().filter((item) => item.type === "result")).toHaveLength(2)
+  expect(run.items().filter((item) => item.type === "result").map((item) => item.type === "result" && item.isError)).toEqual([false, false])
   expect((await run.threads.history("/repo", "s1")).map((item) => item.type)).toEqual(["user", "tool", "text", "result", "user", "text", "text", "result"])
+})
+
+test("a message while agy runs a call of a reply of its own, between its model calls, is still a steer", async () => {
+  const run = await heldTurn()
+  run.agent().update(command("t1-update", "completed"))
+  run.agent().update(text("Done sleeping, now testing."))
+  run.agent().update(command("t2", "in_progress"))
+  run.agent().update(USAGE)
+  await flush()
+  run.session.steer!("How is it going?")
+  await until(() => run.agent().sent("session/prompt").length === 2)
+  expect(run.items().filter((item) => item.type === "result")).toHaveLength(0)
+  expect(userMessages(run.items())[1]).toMatchObject({ text: "How is it going?", steered: true })
 })
 
 test("takes no steer while a request waits for the user, while a stop is under way, or before the agent has started", async () => {

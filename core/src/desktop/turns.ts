@@ -58,9 +58,15 @@ export class Turns {
     const still = this.store.watch(tabId)
     return captureWithin(this.store.projectOf(tabId), 5_000).then((threadStart) => { if (threadStart && still()) this.store.updateThread(tabId, { threadStart }) })
   }
+  // A turn can start before the last one's capture moves `turnTo`, and the store keeps the first checkpoint it gets.
   noteTurnStart(tabId: string, messageId: string) {
-    const tab = this.store.findTab(tabId), row = tab ? this.store.threadRow(tabId) : undefined, pre = row?.turnTo ?? row?.threadStart
-    if (tab && pre) this.store.loopStore.saveTurnCheckpointById(this.store.ensureThreadId(tabId), tab.project, messageId, pre)
+    const save = () => {
+      const tab = this.store.findTab(tabId), row = tab ? this.store.threadRow(tabId) : undefined, pre = row?.turnTo ?? row?.threadStart
+      if (tab && pre) this.store.loopStore.saveTurnCheckpointById(this.store.ensureThreadId(tabId), tab.project, messageId, pre)
+    }
+    const ending = this.ends.get(tabId)
+    if (ending) void ending.then(save, save)
+    else save()
   }
   async recordBranch(tabId: string) {
     const tab = this.store.findTab(tabId), still = this.store.watch(tabId), branch = tab && (await currentBranch(tab.project))

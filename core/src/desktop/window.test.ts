@@ -1017,6 +1017,19 @@ test("lists the files a turn changed under its answer, and again when the thread
   expect(back).toMatchObject({ items: [{ id: "u1" }, { id: "r1" }, { id: "changes:u1", files: [{ path: "a.txt" }] }] })
 })
 
+test("a turn that starts as the last one ends takes its checkpoint from where the last one ended", async () => {
+  const repo = gitRepo({ "a.txt": "one\n" })
+  const { window, sent, codex } = openWithAgents({ tabs: [codexTab("a", repo.dir)], threads: {}, recent: [] })
+  await send(window, "a", "Change it")
+  repo.write("a.txt", "two\n")
+  codex.sessions[0]!.finish()
+  codex.sessions[0]!.begin("And now?")
+  await until(() => sent.some((message) => message.type === "session.event" && message.event.kind === "item" && message.event.item.type === "changes"))
+  const before = (message: string) => window.loopStore.getTurnCheckpoint("codex", "codex-session", message)
+  await until(() => before("u2") !== undefined)
+  expect(before("u2")).not.toBe(before("u1"))
+})
+
 test("stopping the window closes the sessions that run while their thread is away", async () => {
   const project = tempFolder("parked")
   const { window, codex } = openWithAgents({ tabs: [codexTab("a", project)], threads: {}, recent: [] })
