@@ -28,27 +28,6 @@ struct ClaudeStarburstShape: Shape {
     }
 }
 
-struct AntigravityArchShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        let s = min(rect.width, rect.height) / 180.0
-        let ox = (rect.width - 180.0 * s) / 2.0
-        let oy = (rect.height - 180.0 * s) / 2.0
-        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            CGPoint(x: ox + x * s, y: oy + y * s)
-        }
-        var p = Path()
-        p.move(to: pt(144.2, 149.1))
-        p.addCurve(to: pt(152.7, 140.6), control1: pt(151.7, 154.7), control2: pt(163.0, 150.9))
-        p.addCurve(to: pt(89.9, 28.1), control1: pt(121.7, 110.6), control2: pt(128.3, 28.1))
-        p.addCurve(to: pt(27.1, 140.6), control1: pt(51.4, 28.1), control2: pt(58.0, 110.6))
-        p.addCurve(to: pt(35.5, 149.1), control1: pt(15.8, 151.9), control2: pt(28.0, 154.7))
-        p.addCurve(to: pt(89.9, 94.7), control1: pt(64.6, 129.4), control2: pt(62.7, 94.7))
-        p.addCurve(to: pt(144.2, 149.1), control1: pt(117.1, 94.7), control2: pt(115.2, 129.4))
-        p.closeSubpath()
-        return p
-    }
-}
-
 struct AgentGlyph: View {
     let agent: AgentId
     var size: CGFloat = 15
@@ -66,14 +45,9 @@ struct AgentGlyph: View {
             }
             .frame(width: size, height: size)
         case .antigravity:
-            AntigravityArchShape()
-                .fill(
-                    LinearGradient(
-                        colors: [Color(hex: 0xF6892C), Color(hex: 0xEE5A52), Color(hex: 0x3B8BFF)],
-                        startPoint: .top,
-                        endPoint: .bottomTrailing
-                    )
-                )
+            Image(decorative: "Antigravity")
+                .resizable()
+                .interpolation(.high)
                 .frame(width: size, height: size)
         }
     }

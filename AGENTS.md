@@ -52,7 +52,7 @@ Build the UI from `rune-kit`. Its components match `@opencode/ui` by name, varia
 - A Comet run from the repo starts the core with `bun` from `PATH`. Set `COMET_BUN` to use another binary. The core needs Bun 1.4 or newer.
 - `mise run test` builds the core's terminal library, then runs the core, protocol and native tests. Core also has four integration layers under `core/test/` (`wire/` black-box Wire Protocol v2 suite — never allowed to import `core/src/`, enforced by `dag.test.ts`; `contract/` shared driver contract suite; `golden/` recorded trace replays; `invariants/` stateful fuzzer; plus the opt-in live `canary/`). `mise run check` typechecks, lints and runs every test.
 - `mise run mutants` tests the native tests, with `cargo-mutants`. It makes one small change at a time to the lines changed since the last commit, and lists each change no test notices. `mise run mutants <commit>` takes the lines changed since that commit. Other arguments go to `cargo-mutants`, as in `mise run mutants -- --file src/tabs.rs`. It works in a copy of the repo, so no change reaches the files being worked on. The copy takes about a minute, and each change about 9 seconds. It fails when a change goes unnoticed. The core has no such task.
-- `assets/logo.svg` is the logo, which is black in light and dark mode alike. `mise run icons` renders it into `native/assets/Comet.icon` and the iOS app icon. Commit what it writes.
+- `assets/logo.svg` is the logo, which is black in light and dark mode alike. `mise run icons` renders it into `native/assets/Comet.icon` and the iOS app icon. It also renders `assets/agents/antigravity.svg`, Google's Antigravity mark, into a PNG for the iOS app. The Mac app draws the SVG. Commit what it writes.
 
 ## Release
 

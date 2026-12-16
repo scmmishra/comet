@@ -1,6 +1,6 @@
 #!/bin/bash
 # Renders the logo into native/assets/Comet.icon, the Icon Composer icon that macOS 26 shows, and into the
-# iOS app icon. The logo is black in light and dark mode alike. `scripts/package.sh` also renders Comet.icon
+# iOS app icon. It also renders the Antigravity mark for the iOS app. The logo is black in light and dark mode alike. `scripts/package.sh` also renders Comet.icon
 # into the .icns that older macOS shows. Run it after changing assets/logo.svg, and commit what it writes.
 # Needs rsvg-convert (`brew install librsvg`).
 set -euo pipefail
@@ -54,4 +54,16 @@ cat > "$out/Comet.icon/icon.json" <<'EOF'
 }
 EOF
 
-echo "Wrote $out/Comet.icon and $ios_icon"
+# iOS draws an asset catalog's SVG without its masks and blurs, so the Antigravity mark goes in as a PNG, at
+# 3x of a 180 pt mark, more than the app draws it at.
+agy="$repo/ios/CometApp/Assets.xcassets/Antigravity.imageset"
+mkdir -p "$agy"
+rsvg-convert -w 540 -h 540 "$assets/agents/antigravity.svg" -o "$agy/antigravity.png"
+cat > "$agy/Contents.json" <<'EOF'
+{
+  "images" : [ { "filename" : "antigravity.png", "idiom" : "universal" } ],
+  "info" : { "author" : "xcode", "version" : 1 }
+}
+EOF
+
+echo "Wrote $out/Comet.icon, $ios_icon and $agy"

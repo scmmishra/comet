@@ -25,21 +25,9 @@ pub static CLAUDE: Icon = Icon {
     body: r#"<path d="M8 1.5v13M1.5 8h13M3.4 3.4l9.2 9.2M12.6 3.4l-9.2 9.2M5.3 1.9l5.4 12.2M10.7 1.9 5.3 14.1M1.9 5.3l12.2 5.4M14.1 5.3 1.9 10.7" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>"#,
 };
 
-pub static ANTIGRAVITY: Icon = Icon {
-    name: "antigravity",
-    view: 180.0,
-    body: concat!(
-        r##"<defs>"##,
-        r##"<radialGradient id="agy-green" gradientUnits="userSpaceOnUse" cx="62" cy="78" r="46"><stop offset="0" stop-color="#8fc94a"/><stop offset="1" stop-color="#8fc94a" stop-opacity="0"/></radialGradient>"##,
-        r##"<radialGradient id="agy-red" gradientUnits="userSpaceOnUse" cx="122" cy="76" r="46"><stop offset="0" stop-color="#ee5a52"/><stop offset="1" stop-color="#ee5a52" stop-opacity="0"/></radialGradient>"##,
-        r##"<radialGradient id="agy-orange" gradientUnits="userSpaceOnUse" cx="92" cy="34" r="44"><stop offset="0" stop-color="#f6892c"/><stop offset="1" stop-color="#f6892c" stop-opacity="0"/></radialGradient>"##,
-        r##"</defs>"##,
-        r##"<path d="M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z" fill="#3b8bff"/>"##,
-        r##"<path d="M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z" fill="url(#agy-green)"/>"##,
-        r##"<path d="M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z" fill="url(#agy-red)"/>"##,
-        r##"<path d="M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z" fill="url(#agy-orange)"/>"##,
-    ),
-};
+// Google's Antigravity mark, as Google publishes it. Its colours are blurred shapes under a mask, which only
+// the full SVG renderer draws.
+pub static ANTIGRAVITY: Icon = Icon::svg("antigravity", include_str!("../../assets/agents/antigravity.svg"));
 
 macro_rules! panel_body {
     ($fill:literal) => {
