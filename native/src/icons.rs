@@ -19,12 +19,6 @@ glyph!(LINEAGE, "lineage", "M3 3h10M7.5 8h5.5M7.5 13h5.5M3.5 5.5V12a1 1 0 0 0 1 
 
 pub static BOLT_FILLED: Icon = Icon { name: "bolt-filled", view: 16.0, body: r#"<path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8z" fill="currentColor"/>"# };
 
-pub static CLAUDE: Icon = Icon {
-    name: "claude",
-    view: 16.0,
-    body: r#"<path d="M8 1.5v13M1.5 8h13M3.4 3.4l9.2 9.2M12.6 3.4l-9.2 9.2M5.3 1.9l5.4 12.2M10.7 1.9 5.3 14.1M1.9 5.3l12.2 5.4M14.1 5.3 1.9 10.7" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>"#,
-};
-
 // Google's Antigravity mark, as Google publishes it. Its colours are blurred shapes under a mask, which only
 // the full SVG renderer draws.
 pub static ANTIGRAVITY: Icon = Icon::svg("antigravity", include_str!("../../assets/agents/antigravity.svg"));

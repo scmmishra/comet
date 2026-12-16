@@ -23,7 +23,7 @@ impl Comet {
 
 fn glyph(agent: &str) -> &'static Icon {
     match agent {
-        "claude" => &icons::CLAUDE,
+        "claude" => provider_icons::named("claude-agent").unwrap_or(&ic::PROVIDERS),
         "codex" => provider_icons::named("openai").unwrap_or(&ic::PROVIDERS),
         "antigravity" => &icons::ANTIGRAVITY,
         _ => &ic::PROVIDERS,

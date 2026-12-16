@@ -29,7 +29,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On iPhone and iPad, Settings → Usage shows each agent's plan usage, as the Mac does: each limit with how full it is and when it resets. A limit turns amber at 80% and red at 95%.
 - On iPhone and iPad, a draft you are writing is kept when the app closes or restarts: its text and the files and skills picked into it. Attached images are not kept.
 - On iPhone and iPad, text follows the text size you set in iOS Settings. At the largest sizes, a Settings row puts its value under its name.
-- Antigravity shows its real mark on Mac, iPhone and iPad.
+- Claude Code, Codex and Antigravity show their real marks on Mac, iPhone and iPad.
 
 ### Fixed
 
