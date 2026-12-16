@@ -46,14 +46,14 @@ struct SavedDraftsTests {
         #expect(FileDraftStore(url: url).load() == SavedDrafts())
     }
 
-    @Test func `typing saves once it pauses, and only what changed`() async throws {
+    @Test func `typing saves once it pauses, and only what changed`() async {
         let saved = InMemoryDraftStore()
         let store = store(saved)
         store.drafts["t1"] = ComposerDraft(text: "F")
         store.drafts["t1"] = ComposerDraft(text: "Fi")
         store.drafts["t1"] = ComposerDraft(text: "Fix")
         #expect(saved.saves == 0)
-        try await Task.sleep(for: CometStore.draftSaveDelay * 3)
+        await store.draftSave?.value
         #expect(saved.saves == 1)
         #expect(saved.saved.threads["t1"]?.text == "Fix")
         store.saveDrafts()

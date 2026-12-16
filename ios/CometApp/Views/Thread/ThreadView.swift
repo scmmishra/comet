@@ -42,6 +42,7 @@ struct ThreadView: View {
     @State private var measuredFar = false
     @State private var unseen = false
     @State private var lineDiffs = LineDiffs()
+    @State private var parsedMarkdown = ParsedMarkdown()
     @State private var keeper = LineKeeper()
     @State private var choosingModel = false
     @Environment(\.wideLayout) private var wide
@@ -100,7 +101,7 @@ struct ThreadView: View {
         // Above the dock, inside the thread's frame. Drawn outside the dock's bar, its rows sat over the scroll view's
         // edge effect, which took their taps. Outside the tap that closes the keyboard, so a pick keeps it open.
         .overlay(alignment: .bottom) {
-            if let dock, composerFocused { dock.triggers.composerColumn() }
+            if let dock, composerFocused { TriggerOverlay(dock: dock) }
         }
         .background(CometTheme.ground.ignoresSafeArea())
         .safeAreaBar(edge: .top, spacing: 0) {
@@ -125,7 +126,9 @@ struct ThreadView: View {
                 }
                 if let dock {
                     // The fade rises over the thread's end, where the list sits, so it goes while the list is open.
-                    dock.background { GroundFade(edge: .bottom).opacity(listOpen ? 0 : 1) }
+                    dock.background {
+                        ReadsListOpen(listOpen: { listOpen }) { open in GroundFade(edge: .bottom).opacity(open ? 0 : 1) }
+                    }
                 }
             }
         }
@@ -143,7 +146,7 @@ struct ThreadView: View {
 
     private var thread: some View {
         let latestChanges = session.items.last { if case .changes = $0 { true } else { false } }?.id
-        let lines = session.lines
+        let lines = store.sessions.lines(tabId)
         keeper.see(lines.map(\.id))
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: Self.lineSpacing) {
@@ -180,6 +183,7 @@ struct ThreadView: View {
             .padding(.top, 12)
         }
         .environment(\.lineDiffs, lineDiffs)
+        .environment(\.parsedMarkdown, parsedMarkdown)
         .environment(\.skillNames, Set(tab.map { store.skills(project: $0.project, agent: $0.agent).map(\.name) } ?? []))
         .scrollPosition($position)
         // A debug scene's stand-in for a tap on the scroll-to-end button.
@@ -239,12 +243,14 @@ struct ThreadView: View {
         }
         // Inside the thread's frame, above the dock. Drawn outside the dock's bar, it sat over the scroll view's edge
         // effect, which took its taps.
-        .overlay(alignment: .bottom) { endButton.padding(.bottom, 12) }
+        .overlay(alignment: .bottom) {
+            ReadsListOpen(listOpen: { listOpen }) { open in endButton(listOpen: open).padding(.bottom, 12) }
+        }
     }
 
     // Floats over the thread, so it never moves it, and gives way to the list a trigger opens.
     @ViewBuilder
-    private var endButton: some View {
+    private func endButton(listOpen: Bool) -> some View {
         ZStack {
             if farFromEnd && !listOpen {
                 GlassCircleButton(
@@ -327,6 +333,23 @@ struct ThreadView: View {
             change = (change?.before ?? ids, now)
             ids = now
         }
+    }
+
+    // Whether a trigger's list is open depends on the draft. Read here, not in the thread's body, a keystroke redraws
+    // only this view.
+    private struct ReadsListOpen<Content: View>: View {
+        let listOpen: () -> Bool
+        @ViewBuilder let content: (Bool) -> Content
+
+        var body: some View { content(listOpen()) }
+    }
+
+    // The list holds a binding to the draft, which SwiftUI reads where the list is made. Made here, not in the thread's
+    // body, a keystroke redraws only this view.
+    private struct TriggerOverlay: View {
+        let dock: ComposerDock
+
+        var body: some View { dock.triggers.composerColumn() }
     }
 
     private struct Fit: Equatable {

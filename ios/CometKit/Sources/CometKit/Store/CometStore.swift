@@ -179,6 +179,10 @@ public struct TabSessionState: Sendable, Equatable {
         pendingPermission != nil || pendingQuestion != nil
     }
 
+    public var attention: Attention? {
+        needsAttention ? .needsYou : unread ? .unread : nil
+    }
+
     public var subagentsByStart: [Subagent] {
         subagents.sorted { $0.startedAt < $1.startedAt }
     }
@@ -263,7 +267,7 @@ public final class CometStore {
     public var settings: CometSettings?
     public var spaces: [String: Space] = [:]
     public var tabBranches: [String: String] = [:]
-    public var sessions: [String: TabSessionState] = [:]
+    public let sessions = Sessions()
     public var drafts: [String: ComposerDraft] = [:] {
         didSet { draftsChanged() }
     }
@@ -326,7 +330,8 @@ public final class CometStore {
     private var savedNewThread: SavedNewThread?
     private let draftStore: DraftStoring
     private var lastSavedDrafts = SavedDrafts()
-    private var draftSave: Task<Void, Never>?
+    // Internal so a test can wait for the save itself, not for a time.
+    var draftSave: Task<Void, Never>?
     // Typing saves the drafts once it pauses, so a keystroke never waits on the disk.
     static let draftSaveDelay = Duration.milliseconds(400)
 
@@ -532,9 +537,7 @@ public final class CometStore {
     }
 
     public func attention(for tabId: String) -> Attention? {
-        let sess = session(for: tabId)
-        if sess.needsAttention { return .needsYou }
-        return sess.unread ? .unread : nil
+        sessions.attention(tabId)
     }
 
     // A thread that waits for approval outweighs one that is only unread.
@@ -560,7 +563,7 @@ public final class CometStore {
 
     public func openTab(_ tabId: String) {
         viewedTabId = tabId
-        sessions[tabId, default: TabSessionState()].unread = false
+        sessions.mutate(tabId) { $0.unread = false }
         if !demoMode && session(for: tabId).history != .loaded {
             requestHistory(tabId)
         } else {
@@ -680,7 +683,7 @@ public final class CometStore {
         guard !ids.isEmpty else { return }
         tabs.removeAll { ids.contains($0.id) }
         for id in ids {
-            sessions.removeValue(forKey: id)
+            sessions[id] = nil
             tabBranches.removeValue(forKey: id)
             tabSessions.removeValue(forKey: id)
             resumes.removeValue(forKey: id)
@@ -790,7 +793,7 @@ public final class CometStore {
 
     public func setOpen(_ open: Bool, id: String, tabId: String) {
         if open {
-            sessions[tabId, default: TabSessionState()].open.insert(id)
+            sessions.mutate(tabId) { _ = $0.open.insert(id) }
         } else {
             sessions[tabId]?.open.remove(id)
         }
@@ -830,15 +833,16 @@ public final class CometStore {
     }
 
     public func answerPermission(tabId: String, requestId: String, answer: PermissionAnswer) {
-        if var s = sessions[tabId] {
-            for idx in s.items.indices {
-                if case .permission(let id, let req, let tool, let kind, let detail, let reason, let allowSession, _) = s.items[idx],
-                   req == requestId
-                {
-                    s.items[idx] = .permission(id: id, requestId: req, tool: tool, kind: kind, detail: detail, reason: reason, allowSession: allowSession, answered: true)
+        if sessions[tabId] != nil {
+            sessions.mutate(tabId) { s in
+                for idx in s.items.indices {
+                    if case .permission(let id, let req, let tool, let kind, let detail, let reason, let allowSession, _) = s.items[idx],
+                       req == requestId
+                    {
+                        s.items[idx] = .permission(id: id, requestId: req, tool: tool, kind: kind, detail: detail, reason: reason, allowSession: allowSession, answered: true)
+                    }
                 }
             }
-            sessions[tabId] = s
         }
         if demoMode {
             sessions[tabId]?.items.append(.tool(
@@ -857,13 +861,14 @@ public final class CometStore {
     }
 
     public func answerQuestion(tabId: String, requestId: String, answers: [String: String]?) {
-        if var s = sessions[tabId] {
-            for idx in s.items.indices {
-                if case .question(let id, let req, let questions, _) = s.items[idx], req == requestId {
-                    s.items[idx] = .question(id: id, requestId: req, questions: questions, answered: true)
+        if sessions[tabId] != nil {
+            sessions.mutate(tabId) { s in
+                for idx in s.items.indices {
+                    if case .question(let id, let req, let questions, _) = s.items[idx], req == requestId {
+                        s.items[idx] = .question(id: id, requestId: req, questions: questions, answered: true)
+                    }
                 }
             }
-            sessions[tabId] = s
         }
         if !demoMode {
             sendOutbound { try OutboundMessage.questionAnswer(tabId: tabId, requestId: requestId, answers: answers) }
@@ -1230,7 +1235,7 @@ public final class CometStore {
         tabs = demo.tabs
         spaces = demo.spaces
         tabBranches = demo.tabBranches
-        sessions = demo.sessions
+        sessions.replace(with: demo.sessions)
         agents = demo.agents
         settings = demo.settings
         projectSkills = demo.skills
@@ -1326,39 +1331,40 @@ public final class CometStore {
             fileSearch.take(project: project, query: query, paths: paths, reqId: reqId)
 
         case .sessionHistory(let tabId, let items, let context, let rows, let older):
-            var s = sessions[tabId] ?? TabSessionState()
-            s.take(history: items, older: older)
-            s.rows = rows
-            s.context = context
-            s.history = .loaded
-            s.historyError = nil
-            s.olderRequest = nil
-            sessions[tabId] = s
+            sessions.mutate(tabId) { s in
+                s.take(history: items, older: older)
+                s.rows = rows
+                s.context = context
+                s.history = .loaded
+                s.historyError = nil
+                s.olderRequest = nil
+            }
             resumes.removeValue(forKey: tabId)
             requestOlder(tabId)
 
         case .sessionOlder(let tabId, let before, let older, let items):
-            guard var s = sessions[tabId], s.olderRequest?.before == before else { break }
-            s.prepend(items)
-            s.older = older
-            s.olderRequest = nil
-            sessions[tabId] = s
+            guard sessions[tabId]?.olderRequest?.before == before else { break }
+            sessions.mutate(tabId) { s in
+                s.prepend(items)
+                s.older = older
+                s.olderRequest = nil
+            }
             requestOlder(tabId)
 
         case .sessionRows(let tabId, let rows):
-            sessions[tabId, default: TabSessionState()].rows = rows
+            sessions.mutate(tabId) { $0.rows = rows }
 
         case .sessionRowsPatch(let tabId, let from, let rows):
-            sessions[tabId, default: TabSessionState()].patchRows(from: from, with: rows)
+            sessions.mutate(tabId) { $0.patchRows(from: from, with: rows) }
 
         case .sessionEvent(let tabId, let event):
             applyThreadEvent(tabId: tabId, event: event)
 
         case .queue(let tabId, let messages, let held):
-            var s = sessions[tabId] ?? TabSessionState()
-            s.queued = messages
-            s.queueHeld = held
-            sessions[tabId] = s
+            sessions.mutate(tabId) { s in
+                s.queued = messages
+                s.queueHeld = held
+            }
 
         case .tabTitle(let tabId, let title):
             if let idx = tabs.firstIndex(where: { $0.id == tabId }) {
@@ -1387,9 +1393,11 @@ public final class CometStore {
         case .error(let message, _, let reqId):
             if let reqId, fileSearch.fail(reqId: reqId) { break }
             // The core holds no such part of the thread any more, so the phone stops asking and keeps what it has.
-            if let reqId, let tabId = sessions.first(where: { $0.value.olderRequest?.reqId == reqId })?.key {
-                sessions[tabId]?.olderRequest = nil
-                sessions[tabId]?.older = nil
+            if let reqId, let tabId = sessions.id(where: { $0.olderRequest?.reqId == reqId }) {
+                sessions.mutate(tabId) { s in
+                    s.olderRequest = nil
+                    s.older = nil
+                }
             }
             if let reqId, reqId == folderRequest?.reqId {
                 fsLoading = false
@@ -1406,7 +1414,7 @@ public final class CometStore {
                 break
             }
             if let reqId, let tabId = resumes.first(where: { $0.value.reqId == reqId })?.key {
-                sessions[tabId, default: TabSessionState()].historyError = message
+                sessions.mutate(tabId) { $0.historyError = message }
                 break
             }
             report(message)
@@ -1420,60 +1428,61 @@ public final class CometStore {
     }
 
     private func applyThreadEvent(tabId: String, event: ThreadEvent) {
-        var s = sessions[tabId] ?? TabSessionState()
-        switch event {
-        case .item(let item):
-            if let idx = s.items.firstIndex(where: { $0.id == item.id }) {
-                s.items[idx] = item
-            } else {
-                s.items.append(item)
+        let viewed = viewedTabId == tabId
+        sessions.mutate(tabId) { s in
+            switch event {
+            case .item(let item):
+                if let idx = s.items.firstIndex(where: { $0.id == item.id }) {
+                    s.items[idx] = item
+                } else {
+                    s.items.append(item)
+                }
+                if !viewed {
+                    s.unread = true
+                }
+
+            case .textDelta(let id, let delta):
+                if let idx = s.items.firstIndex(where: { $0.id == id }),
+                   case .text(let itemId, let prev, let done, let at, let interrupted) = s.items[idx]
+                {
+                    s.items[idx] = .text(id: itemId, text: prev + delta, done: done, at: at, interrupted: interrupted)
+                } else {
+                    s.items.append(.text(id: id, text: delta, done: false, at: nil, interrupted: nil))
+                }
+
+            case .thoughtDelta(let id, let delta, let label):
+                if let idx = s.items.firstIndex(where: { $0.id == id }),
+                   case .thinking(let itemId, let prev, let kind, let oldLabel) = s.items[idx]
+                {
+                    s.items[idx] = .thinking(id: itemId, text: (prev ?? "") + delta, kind: kind, label: label ?? oldLabel)
+                } else {
+                    s.items.append(.thinking(id: id, text: delta, kind: "thought", label: label ?? "Thinking"))
+                }
+
+            case .itemsRemove(let ids):
+                let set = Set(ids)
+                s.items.removeAll { set.contains($0.id) }
+
+            case .status(let busy):
+                // A new turn drops the subagents the last one finished, as the core's `LiveState` does. A repeated
+                // `busy` keeps them.
+                if busy && !s.busy { s.subagents.removeAll { $0.state != .running } }
+                s.busy = busy
+                if !busy { s.stopping = false }
+
+            case .stopping:
+                s.stopping = true
+
+            case .context(let reading):
+                s.context = reading
+
+            case .subagent, .subagentMeta, .subagentItems, .subagentItemsRemove, .background:
+                s.apply(subagentEvent: event)
+
+            case .started, .retry, .unknown:
+                break
             }
-            if viewedTabId != tabId {
-                s.unread = true
-            }
-
-        case .textDelta(let id, let delta):
-            if let idx = s.items.firstIndex(where: { $0.id == id }),
-               case .text(let itemId, let prev, let done, let at, let interrupted) = s.items[idx]
-            {
-                s.items[idx] = .text(id: itemId, text: prev + delta, done: done, at: at, interrupted: interrupted)
-            } else {
-                s.items.append(.text(id: id, text: delta, done: false, at: nil, interrupted: nil))
-            }
-
-        case .thoughtDelta(let id, let delta, let label):
-            if let idx = s.items.firstIndex(where: { $0.id == id }),
-               case .thinking(let itemId, let prev, let kind, let oldLabel) = s.items[idx]
-            {
-                s.items[idx] = .thinking(id: itemId, text: (prev ?? "") + delta, kind: kind, label: label ?? oldLabel)
-            } else {
-                s.items.append(.thinking(id: id, text: delta, kind: "thought", label: label ?? "Thinking"))
-            }
-
-        case .itemsRemove(let ids):
-            let set = Set(ids)
-            s.items.removeAll { set.contains($0.id) }
-
-        case .status(let busy):
-            // A new turn drops the subagents the last one finished, as the core's `LiveState` does. A repeated
-            // `busy` keeps them.
-            if busy && !s.busy { s.subagents.removeAll { $0.state != .running } }
-            s.busy = busy
-            if !busy { s.stopping = false }
-
-        case .stopping:
-            s.stopping = true
-
-        case .context(let reading):
-            s.context = reading
-
-        case .subagent, .subagentMeta, .subagentItems, .subagentItemsRemove, .background:
-            s.apply(subagentEvent: event)
-
-        case .started, .retry, .unknown:
-            break
         }
-        sessions[tabId] = s
     }
 
     // MARK: - Helpers
@@ -1516,8 +1525,8 @@ public final class CometStore {
             fetchedSpaces.removeAll()
             let failedResumes = Set(resumes.keys.filter { sessions[$0]?.historyError != nil })
             // The core sends a thread's state to each connection afresh, and what it no longer holds it does not send.
-            for id in sessions.keys {
-                sessions[id]?.forgetConnection(keepRequests: id == viewedTabId)
+            for id in sessions.ids {
+                sessions.mutate(id) { $0.forgetConnection(keepRequests: id == viewedTabId) }
             }
             tabBranches = [:]
             // A resume the core bound only loads on the new connection, since a second resume would end a turn that
@@ -1543,13 +1552,12 @@ public final class CometStore {
                 handleIncoming(.sessionOlder(tabId: tabId, before: before, older: frame.older, items: []))
             }
             if frame.isHistory, let tabId = frame.tabId {
-                var s = sessions[tabId] ?? TabSessionState()
-                s.historyError = if case .tooLarge = frame.reason {
+                let reason = if case .tooLarge = frame.reason {
                     "This thread is too large to load on iPhone."
                 } else {
                     "Comet could not read this thread from your Mac."
                 }
-                sessions[tabId] = s
+                sessions.mutate(tabId) { $0.historyError = reason }
             }
 
         case .reconnecting(let reason):
@@ -1624,10 +1632,9 @@ public final class CometStore {
 
     // Only the thread on screen asks for its older items, one page at a time, until it is whole.
     private func requestOlder(_ tabId: String) {
-        guard !demoMode, viewedTabId == tabId, var s = sessions[tabId], s.history == .loaded, s.olderRequest == nil, let before = s.older else { return }
+        guard !demoMode, viewedTabId == tabId, let s = sessions[tabId], s.history == .loaded, s.olderRequest == nil, let before = s.older else { return }
         let request = TabSessionState.OlderRequest(before: before, reqId: UUID().uuidString)
-        s.olderRequest = request
-        sessions[tabId] = s
+        sessions.mutate(tabId) { $0.olderRequest = request }
         sendOutbound { try OutboundMessage.threadOlder(tabId: tabId, before: request.before, reqId: request.reqId) }
     }
 
@@ -1666,7 +1673,7 @@ public final class CometStore {
         agents = []
         spaces = [:]
         tabBranches = [:]
-        sessions = [:]
+        sessions.replace(with: [:])
         restoreDrafts()
         projectSkills = [:]
         projectCommands = [:]

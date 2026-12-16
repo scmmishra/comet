@@ -122,3 +122,23 @@ public enum MarkdownBlocks {
         return .table(header: header + Array(repeating: AttributedString(), count: width - header.count), rows: body)
     }
 }
+
+// A reply's blocks, kept by its item, so a row the thread draws again does not parse its reply again. A reply that
+// streams still parses once per delta, and keeps one entry.
+@MainActor
+public final class ParsedMarkdown {
+    private static let kept = 64
+
+    private var parsed: [String: (text: String, blocks: [MarkdownBlock])] = [:]
+    private var order: [String] = []
+
+    nonisolated public init() {}
+
+    public func blocks(id: String, text: String) -> [MarkdownBlock] {
+        if let kept = parsed[id], kept.text == text { return kept.blocks }
+        let blocks = MarkdownBlocks.parse(text)
+        if parsed.updateValue((text, blocks), forKey: id) == nil { order.append(id) }
+        if order.count > Self.kept { parsed[order.removeFirst()] = nil }
+        return blocks
+    }
+}

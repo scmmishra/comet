@@ -1,13 +1,23 @@
 import CometKit
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var parsedMarkdown = ParsedMarkdown.outsideThread
+}
+
+private extension ParsedMarkdown {
+    nonisolated static let outsideThread = ParsedMarkdown()
+}
+
 struct AssistantText: View {
+    @Environment(\.parsedMarkdown) private var parsedMarkdown
+    let id: String
     let text: String
     let stopped: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(MarkdownBlocks.parse(text).enumerated()), id: \.offset) { _, block in
+            ForEach(Array(parsedMarkdown.blocks(id: id, text: text).enumerated()), id: \.offset) { _, block in
                 MarkdownBlockView(block: block)
             }
             if stopped {
