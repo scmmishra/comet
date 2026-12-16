@@ -20,7 +20,7 @@ struct CompactionView: View {
                 ThreadDivider {
                     HStack(spacing: 7) {
                         Image(systemName: "arrow.down.right.and.arrow.up.left")
-                            .font(.system(size: 12, weight: .medium))
+                            .cometFont(12, weight: .medium)
                         Text("Context compacted")
                         if let preTokens, let postTokens {
                             Text("\(Self.tokens(preTokens)) → \(Self.tokens(postTokens))")
@@ -31,7 +31,7 @@ struct CompactionView: View {
                     }
                 }
                 Text("The agent keeps a summary of the messages above")
-                    .font(.system(size: 12.5))
+                    .cometFont(12.5)
                     .foregroundStyle(CometTheme.fg3)
                     .multilineTextAlignment(.center)
                     .padding(.top, -6)

@@ -14,10 +14,10 @@ struct GroupLine: View {
             if let thought {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: StepIcon.name(kind: "thought"))
-                        .font(.system(size: 13, weight: .medium))
-                        .frame(width: 16)
+                        .cometFont(13, weight: .medium)
+                        .cometWidth(16, scalingWith: 13)
                     Text(thought)
-                        .font(.system(size: ThreadMetrics.stepSize))
+                        .cometFont(ThreadMetrics.stepSize)
                         .lineLimit(4)
                 }
                 .foregroundStyle(CometTheme.fg3)

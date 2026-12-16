@@ -28,7 +28,7 @@ struct PastThreadSearchResults: View {
                 if let note {
                     HStack(spacing: 10) {
                         Text(note)
-                            .font(.system(size: 13))
+                            .cometFont(13)
                             .foregroundStyle(CometTheme.fg2)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         if search.failed {

@@ -80,7 +80,7 @@ struct ImageViewer: View {
             GlassCircleButton(systemImage: "xmark", label: "Close", action: close)
             Spacer()
             Text("\(index + 1) of \(gallery.images.count)")
-                .font(.system(size: 15, weight: .semibold))
+                .cometFont(15, weight: .semibold)
                 .foregroundStyle(.white)
                 .monospacedDigit()
             Spacer()

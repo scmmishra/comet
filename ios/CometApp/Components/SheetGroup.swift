@@ -10,7 +10,7 @@ struct SheetGroup<Content: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             if let label {
                 Text(label)
-                    .font(.system(size: 13.5, weight: .medium))
+                    .cometFont(13.5, weight: .medium)
                     .foregroundStyle(CometTheme.fg2)
                     .padding(.leading, 16)
             }

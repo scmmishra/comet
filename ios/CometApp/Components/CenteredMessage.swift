@@ -8,11 +8,11 @@ struct CenteredMessage<Action: View>: View {
     var body: some View {
         VStack(spacing: 6) {
             Text(title)
-                .font(.system(size: 19, weight: .semibold))
+                .cometFont(19, weight: .semibold)
                 .tracking(-0.38)
                 .foregroundStyle(CometTheme.fg)
             Text(message)
-                .font(.system(size: 15))
+                .cometFont(15)
                 .foregroundStyle(CometTheme.fg2)
             action
                 .padding(.top, 16)

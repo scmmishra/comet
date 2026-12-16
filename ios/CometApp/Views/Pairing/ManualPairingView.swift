@@ -15,7 +15,7 @@ struct ManualPairingView: View {
         VStack(spacing: 8) {
             ZStack {
                 Text("Pair with a Code")
-                    .font(.system(size: 17, weight: .semibold))
+                    .cometFont(17, weight: .semibold)
                     .foregroundStyle(CometTheme.fg)
                 HStack {
                     Spacer()
@@ -29,7 +29,7 @@ struct ManualPairingView: View {
             field("Port", .port, text: $form.port, prompt: String(CometProtocol.defaultPort), keyboard: .numberPad)
             field("Name", .name, text: $form.deviceName, prompt: "This iPhone", capitalization: .words)
             Text(note)
-                .font(.system(size: 13))
+                .cometFont(13)
                 .foregroundStyle(portIsWrong ? CometTheme.red : CometTheme.fg3)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 16)
@@ -52,11 +52,11 @@ struct ManualPairingView: View {
     private func field(_ label: String, _ field: Field, text: Binding<String>, prompt: String, keyboard: UIKeyboardType = .default, capitalization: TextInputAutocapitalization = .never) -> some View {
         HStack(spacing: 10) {
             Text(label)
-                .font(.system(size: 15))
+                .cometFont(15)
                 .foregroundStyle(CometTheme.fg2)
-                .frame(width: 64, alignment: .leading)
+                .cometWidth(64, scalingWith: 15, alignment: .leading)
             TextField(label, text: text, prompt: Text(prompt).foregroundStyle(CometTheme.fg3))
-                .font(.system(size: 16.5))
+                .cometFont(16.5)
                 .foregroundStyle(CometTheme.fg)
                 .tint(CometTheme.accent)
                 .monospacedDigit()
@@ -68,7 +68,7 @@ struct ManualPairingView: View {
                 .onSubmit { advance(from: field) }
         }
         .padding(.horizontal, 16)
-        .frame(height: 52)
+        .frame(minHeight: 52)
         .background(CometTheme.card2, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .contentShape(Rectangle())
         .onTapGesture { focus = field }

@@ -14,7 +14,7 @@ struct ChangesCard: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text("\(files.count) \(files.count == 1 ? "file" : "files") changed")
-                    .font(.system(size: 14.5, weight: .semibold))
+                    .cometFont(14.5, weight: .semibold)
                     .foregroundStyle(CometTheme.fg)
                 Spacer()
                 DiffCounts(additions: files.reduce(0) { $0 + $1.additions }, deletions: files.reduce(0) { $0 + $1.deletions })
@@ -30,7 +30,7 @@ struct ChangesCard: View {
                     if file.additions > 0 { Text("+\(file.additions.formatted())").foregroundStyle(CometTheme.green) }
                     if file.deletions > 0 { Text("−\(file.deletions.formatted())").foregroundStyle(CometTheme.red) }
                 }
-                .font(.system(size: 13))
+                .cometFont(13)
                 .monospacedDigit()
                 .foregroundStyle(CometTheme.fg2)
                 .padding(.horizontal, 14)
@@ -44,13 +44,13 @@ struct ChangesCard: View {
                     HStack(spacing: 6) {
                         Text(expanded ? "Show fewer" : "Show \((files.count - Self.shownFiles).formatted()) more files")
                         Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 11, weight: .semibold))
+                            .cometFont(11, weight: .semibold)
                         Spacer()
                     }
-                    .font(.system(size: 13, weight: .medium))
+                    .cometFont(13, weight: .medium)
                     .foregroundStyle(CometTheme.fg2)
                     .padding(.horizontal, 14)
-                    .frame(height: 38)
+                    .frame(minHeight: 38)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -63,12 +63,12 @@ struct ChangesCard: View {
                         Text("Review all changes")
                         Spacer()
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 13, weight: .semibold))
+                            .cometFont(13, weight: .semibold)
                     }
-                    .font(.system(size: 14.5, weight: .medium))
+                    .cometFont(14.5, weight: .medium)
                     .foregroundStyle(CometTheme.accent)
                     .padding(.horizontal, 14)
-                    .frame(height: 44)
+                    .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

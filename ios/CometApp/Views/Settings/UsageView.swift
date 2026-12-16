@@ -39,11 +39,11 @@ private struct PlanUsageCard: View {
                 AgentTile(agent: agent.id, size: 30)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(agent.name)
-                        .font(.system(size: 16, weight: .medium))
+                        .cometFont(16, weight: .medium)
                         .foregroundStyle(CometTheme.fg)
                     if agent.usage == nil, let problem = agent.usageProblem {
                         Text(problem)
-                            .font(.system(size: 13))
+                            .cometFont(13)
                             .foregroundStyle(CometTheme.fg2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -51,11 +51,12 @@ private struct PlanUsageCard: View {
                 Spacer(minLength: 8)
                 if agent.usage != nil {
                     Text(agent.planTitle)
-                        .font(.system(size: 12, weight: .medium))
+                        .cometFont(12, weight: .medium)
                         .foregroundStyle(CometTheme.fg2)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .background(CometTheme.fill, in: Capsule())
+                        .fixedSize()
                 }
             }
             if let usage = agent.usage {
@@ -79,11 +80,11 @@ private struct UsageWindowRow: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
                 Text(window.label)
-                    .font(.system(size: 14))
+                    .cometFont(14)
                     .foregroundStyle(CometTheme.fg)
                 Spacer(minLength: 8)
                 Text("\(Int(window.percent.rounded()))%")
-                    .font(.system(size: 14, weight: .medium))
+                    .cometFont(14, weight: .medium)
                     .foregroundStyle(window.level == .normal ? CometTheme.fg2 : tint)
                     .monospacedDigit()
                     .contentTransition(.numericText(value: window.percent))
@@ -102,7 +103,7 @@ private struct UsageWindowRow: View {
                 .animation(.snappy(duration: 0.35), value: window.percent)
             if let reset = window.resetLabel(now: now) {
                 Text(reset)
-                    .font(.system(size: 12))
+                    .cometFont(12)
                     .foregroundStyle(CometTheme.fg3)
             }
         }

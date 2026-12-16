@@ -2,6 +2,7 @@ import CometKit
 import SwiftUI
 
 struct CommandPicker: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let sections: [CommandSection]
     let query: String
     let selected: Int
@@ -25,9 +26,9 @@ struct CommandPicker: View {
                             selected: row == selected,
                             icon: {
                                 Image(systemName: icon(command))
-                                    .font(.system(size: 16))
+                                    .cometFont(16)
                                     .foregroundStyle(CometTheme.fg3)
-                                    .frame(width: 20)
+                                    .cometWidth(20, scalingWith: 16)
                             },
                             action: { onPick(command) }
                         )
@@ -43,7 +44,7 @@ struct CommandPicker: View {
         if case .skill(let skill) = command, let hint = skill.argumentHint {
             var words = AttributedString(" \(hint)")
             words.foregroundColor = CometTheme.fg3
-            words.font = .system(size: 15)
+            words.font = .comet(15, at: dynamicTypeSize)
             title += words
         }
         return title

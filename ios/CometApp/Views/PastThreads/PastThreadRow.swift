@@ -5,6 +5,7 @@ import SwiftUI
 struct PastThreadRow: View {
     private static let dimmedTile = 0.55
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let thread: ThreadSummary
     // Across projects, the row names its project before the branch.
     let namesProject: Bool
@@ -18,14 +19,14 @@ struct PastThreadRow: View {
                     .opacity(Self.dimmedTile)
                     .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(highlighted(thread.shownTitle, query: highlight, size: 15.5))
-                        .font(.system(size: 15.5, weight: .medium))
+                    Text(highlighted(thread.shownTitle, query: highlight, size: 15.5, at: dynamicTypeSize))
+                        .cometFont(15.5, weight: .medium)
                         .tracking(-0.19)
                         .foregroundStyle(CometTheme.fg)
                         .lineLimit(1)
                     if let line {
-                        Text(highlighted(line, query: highlight, size: 13))
-                            .font(.system(size: 13))
+                        Text(highlighted(line, query: highlight, size: 13, at: dynamicTypeSize))
+                            .cometFont(13)
                             .foregroundStyle(CometTheme.fg2)
                             .lineLimit(1)
                     }
@@ -34,7 +35,7 @@ struct PastThreadRow: View {
                 TimelineView(.everyMinute) { context in
                     if let date = ThreadAge.past(thread, now: context.date) {
                         Text(date)
-                            .font(.system(size: 12.5))
+                            .cometFont(12.5)
                             .monospacedDigit()
                             .foregroundStyle(CometTheme.fg3)
                     }
@@ -131,7 +132,7 @@ struct PastThreadLabel: View {
     var body: some View {
         HStack(spacing: 8) {
             Text(title)
-                .font(.system(size: 13, weight: .semibold))
+                .cometFont(13, weight: .semibold)
                 .foregroundStyle(CometTheme.fg2)
                 .lineLimit(1)
             if loading { Spinner(size: .small) }

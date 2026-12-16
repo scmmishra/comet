@@ -13,13 +13,13 @@ struct DockCard<Content: View>: View {
             HStack(spacing: 8) {
                 AgentTile(agent: agent, size: 20)
                 Text(title)
-                    .font(.system(size: 13, weight: .semibold))
+                    .cometFont(13, weight: .semibold)
                     .foregroundStyle(CometTheme.fg2)
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 if let counter {
                     Text(counter)
-                        .font(.system(size: 13))
+                        .cometFont(13)
                         .monospacedDigit()
                         .foregroundStyle(CometTheme.fg3)
                 }

@@ -13,7 +13,7 @@ struct QuestionCard: View {
             let question = questions[draft.index]
             DockCard(agent: agent, title: "\(agent.displayName) asks", counter: questions.count > 1 ? "\(draft.index + 1) of \(questions.count)" : nil) {
                 Text(question.question)
-                    .font(.system(size: 17, weight: .semibold))
+                    .cometFont(17, weight: .semibold)
                     .tracking(-0.34)
                     .foregroundStyle(CometTheme.fg)
                     .fixedSize(horizontal: false, vertical: true)
@@ -45,11 +45,11 @@ struct QuestionCard: View {
                 }
                 .padding(.top, 10)
                 Button("Skip") { onAnswer(nil) }
-                    .font(.system(size: 15, weight: .medium))
+                    .cometFont(15, weight: .medium)
                     .foregroundStyle(CometTheme.fg2)
                     .buttonStyle(.plain)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 40)
+                    .frame(minHeight: 40)
                     .padding(.top, 6)
                     .padding(.bottom, -8)
             }
@@ -69,11 +69,11 @@ private struct OptionRow: View {
                 mark
                 VStack(alignment: .leading, spacing: 1) {
                     Text(option.label)
-                        .font(.system(size: 15.5))
+                        .cometFont(15.5)
                         .foregroundStyle(CometTheme.fg)
                     if let description = option.description, !description.isEmpty {
                         Text(description)
-                            .font(.system(size: 13))
+                            .cometFont(13)
                             .foregroundStyle(CometTheme.fg2)
                     }
                 }

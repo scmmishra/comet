@@ -22,7 +22,7 @@ struct MarkdownTable: View {
             GridRow {
                 ForEach(header.indices, id: \.self) { column in
                     Text(header[column])
-                        .font(.system(size: 12, weight: .semibold))
+                        .cometFont(12, weight: .semibold)
                         .foregroundStyle(CometTheme.fg2)
                         .lineLimit(1)
                         .frame(maxWidth: stretch && column == 0 ? .infinity : nil, alignment: .leading)
@@ -35,7 +35,7 @@ struct MarkdownTable: View {
                 GridRow {
                     ForEach(rows[row].indices, id: \.self) { column in
                         Text(rows[row][column])
-                            .font(.system(size: 14))
+                            .cometFont(14)
                             .monospacedDigit()
                             .foregroundStyle(CometTheme.fg)
                             .lineLimit(1)

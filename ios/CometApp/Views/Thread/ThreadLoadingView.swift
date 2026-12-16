@@ -13,7 +13,7 @@ struct ThreadLoadingView: View {
                     VStack(spacing: 10) {
                         Spinner()
                         Text("Still loading the thread…")
-                            .font(.system(size: 13))
+                            .cometFont(13)
                             .foregroundStyle(CometTheme.fg3)
                     }
                     .padding(.horizontal, 16)

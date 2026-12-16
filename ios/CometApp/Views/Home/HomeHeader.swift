@@ -57,16 +57,16 @@ struct HomeHeader: View {
     private var title: some View {
         HStack(spacing: 9) {
             Image(systemName: "laptopcomputer")
-                .font(.system(size: 17, weight: .medium))
+                .cometFont(17, weight: .medium)
                 .foregroundStyle(CometTheme.fg2)
             Text(macName)
-                .font(.system(size: 22, weight: .bold))
+                .cometFont(22, weight: .bold)
                 .frame(minHeight: onHideSidebar == nil ? nil : Self.titleHeight)
                 .tracking(-0.55)
                 .foregroundStyle(CometTheme.fg)
                 .lineLimit(1)
             Image(systemName: "chevron.down")
-                .font(.system(size: 12, weight: .semibold))
+                .cometFont(12, weight: .semibold)
                 .foregroundStyle(CometTheme.fg3)
         }
         .contentShape(Rectangle())

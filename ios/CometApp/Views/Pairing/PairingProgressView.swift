@@ -11,7 +11,7 @@ struct PairingProgressView: View {
         VStack(spacing: 0) {
             MacHero(title: title) {
                 Text(detail)
-                    .font(.system(size: 15))
+                    .cometFont(15)
                     .foregroundStyle(CometTheme.fg2)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -19,7 +19,7 @@ struct PairingProgressView: View {
             .padding(.top, 28)
             if let code {
                 Text(code)
-                    .font(.system(size: 44, weight: .semibold, design: .monospaced))
+                    .cometFont(44, weight: .semibold, design: .monospaced)
                     .tracking(2.6)
                     .monospacedDigit()
                     .foregroundStyle(CometTheme.fg)
@@ -29,7 +29,7 @@ struct PairingProgressView: View {
             HStack(spacing: 8) {
                 Spinner()
                 Text(status)
-                    .font(.system(size: 14))
+                    .cometFont(14)
                     .foregroundStyle(CometTheme.fg2)
             }
             .padding(.top, 22)

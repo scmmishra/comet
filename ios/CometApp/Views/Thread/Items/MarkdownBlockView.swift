@@ -16,7 +16,7 @@ struct MarkdownBlockView: View {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(item.ordinal.map { "\($0)." } ?? "•")
-                            .font(.system(size: ThreadMetrics.bodySize))
+                            .cometFont(ThreadMetrics.bodySize)
                             .monospacedDigit()
                             .foregroundStyle(CometTheme.fg3)
                             .frame(minWidth: 12, alignment: .leading)
@@ -44,13 +44,14 @@ struct MarkdownBlockView: View {
 
 // Reply text, with inline code drawn as a small monospaced chip.
 struct BodyText: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let text: AttributedString
     var size: CGFloat = ThreadMetrics.bodySize
     var weight: Font.Weight = .regular
 
     var body: some View {
         Text(styled)
-            .font(.system(size: size, weight: weight))
+            .cometFont(size, weight: weight)
             .tracking(ThreadMetrics.bodyTracking)
             .lineSpacing(ThreadMetrics.bodyLineSpacing)
             .foregroundStyle(CometTheme.fg)
@@ -62,7 +63,7 @@ struct BodyText: View {
     private var styled: AttributedString {
         var result = text
         for run in result.runs where run.inlinePresentationIntent?.contains(.code) == true {
-            result[run.range].font = .system(size: size - 2.5, design: .monospaced)
+            result[run.range].font = .comet(size - 2.5, design: .monospaced, at: dynamicTypeSize)
             result[run.range].backgroundColor = CometTheme.fill
         }
         return result

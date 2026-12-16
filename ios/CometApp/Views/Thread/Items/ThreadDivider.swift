@@ -8,7 +8,7 @@ struct ThreadDivider<Label: View>: View {
         HStack(spacing: 8) {
             Hairline()
             label
-                .font(.system(size: 13))
+                .cometFont(13)
                 .foregroundStyle(CometTheme.fg3)
                 .layoutPriority(1)
             Hairline()

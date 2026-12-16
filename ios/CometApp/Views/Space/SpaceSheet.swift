@@ -95,7 +95,7 @@ struct SpaceSheet: View {
                         }
                         if let note = store.backgroundNote(tab: tab) {
                             Text(note)
-                                .font(.system(size: 13))
+                                .cometFont(13)
                                 .foregroundStyle(CometTheme.fg3)
                                 .padding(.horizontal, 16)
                         }

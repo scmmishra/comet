@@ -14,11 +14,11 @@ struct BackgroundRow: View {
                 .background(CometTheme.fill2, in: RoundedRectangle(cornerRadius: 8.7, style: .continuous))
             VStack(alignment: .leading, spacing: 3) {
                 Text(command.label)
-                    .font(.system(size: 15, design: .monospaced))
+                    .cometFont(15, design: .monospaced)
                     .foregroundStyle(CometTheme.fg)
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     Text(command.elapsed(now: context.date))
-                        .font(.system(size: 13))
+                        .cometFont(13)
                         .monospacedDigit()
                         .foregroundStyle(CometTheme.fg2)
                 }

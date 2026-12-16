@@ -8,10 +8,10 @@ struct SelfStartedLine: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: StepIcon.name(kind: "command"))
-                .font(.system(size: 13, weight: .medium))
-                .frame(width: 16)
+                .cometFont(13, weight: .medium)
+                .cometWidth(16, scalingWith: 13)
             Text(text.oneLine)
-                .font(.system(size: ThreadMetrics.stepSize))
+                .cometFont(ThreadMetrics.stepSize)
                 .lineLimit(1)
                 .truncationMode(.tail)
         }

@@ -102,7 +102,7 @@ struct ModelSheet: View {
             if presentation == .sheet {
                 ZStack {
                     Text("Model")
-                        .font(.system(size: 17, weight: .semibold))
+                        .cometFont(17, weight: .semibold)
                         .foregroundStyle(CometTheme.fg)
                     HStack {
                         Spacer()
@@ -129,7 +129,7 @@ struct ModelSheet: View {
         VStack(spacing: 0) {
             if agent.models.isEmpty {
                 Text("Loading models…")
-                    .font(.system(size: 15))
+                    .cometFont(15)
                     .foregroundStyle(CometTheme.fg2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(16)
@@ -140,7 +140,7 @@ struct ModelSheet: View {
             }
             if !showOlder && agent.hasOlderModels {
                 Button("Show older models") { showOlder = true }
-                    .font(.system(size: 15))
+                    .cometFont(15)
                     .foregroundStyle(CometTheme.fg2)
                     .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
                     .padding(.horizontal, 16)
@@ -165,7 +165,7 @@ struct ModelSheet: View {
             Text(blocked
                 ? "\(choice.agent.displayName) is working on this thread. Stop it to hand the thread to \(agent.name)."
                 : "Picking a model hands this thread over to \(agent.name). Its first message carries the transcript.")
-                .font(.system(size: 13))
+                .cometFont(13)
                 .foregroundStyle(CometTheme.fg3)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 16)
@@ -181,11 +181,11 @@ struct ModelSheet: View {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(option.label)
-                        .font(.system(size: 16))
+                        .cometFont(16)
                         .foregroundStyle(CometTheme.fg)
                     if !option.subtitle.isEmpty {
                         Text(option.subtitle)
-                            .font(.system(size: 13))
+                            .cometFont(13)
                             .foregroundStyle(CometTheme.fg2)
                     }
                 }
@@ -193,7 +193,7 @@ struct ModelSheet: View {
                 Spacer(minLength: 0)
                 if picked {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 16, weight: .semibold))
+                        .cometFont(16, weight: .semibold)
                         .foregroundStyle(CometTheme.accent)
                 }
             }
@@ -242,16 +242,16 @@ struct ModelSheet: View {
     private func settingRow(_ title: String, value: String) -> some View {
         HStack(spacing: 6) {
             Text(title)
-                .font(.system(size: 16))
+                .cometFont(16)
                 .foregroundStyle(CometTheme.fg)
                 .layoutPriority(1)
             Spacer(minLength: 16)
             Text(value)
-                .font(.system(size: 16))
+                .cometFont(16)
                 .foregroundStyle(CometTheme.fg2)
                 .lineLimit(1)
             Image(systemName: "chevron.up.chevron.down")
-                .font(.system(size: 12, weight: .medium))
+                .cometFont(12, weight: .medium)
                 .foregroundStyle(CometTheme.fg3)
         }
         .padding(.horizontal, 16)
@@ -266,13 +266,13 @@ struct ModelSheet: View {
         VStack(spacing: 4) {
             AgentTile(agent: viewing, size: 52)
             Text(agent?.stateSentence ?? "Waiting for your Mac")
-                .font(.system(size: 19, weight: .semibold))
+                .cometFont(19, weight: .semibold)
                 .tracking(-0.4)
                 .foregroundStyle(CometTheme.fg)
                 .padding(.top, 12)
             if let problem = agent?.problem ?? (agent == nil ? "Comet lists the agents once it connects to your Mac." : nil) {
                 Text(problem)
-                    .font(.system(size: 15))
+                    .cometFont(15)
                     .foregroundStyle(CometTheme.fg2)
             }
         }

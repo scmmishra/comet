@@ -10,19 +10,19 @@ struct SubagentFacts: View {
         VStack(alignment: .leading, spacing: 10) {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 Text(subagent.facts(agentName: agentName, now: context.date))
-                    .font(.system(size: 13))
+                    .cometFont(13)
                     .monospacedDigit()
                     .foregroundStyle(CometTheme.fg3)
             }
             if let summary = subagent.summary {
                 Text(summary)
-                    .font(.system(size: 15))
+                    .cometFont(15)
                     .foregroundStyle(CometTheme.fg2)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let prompt = subagent.prompt {
                 Text(prompt)
-                    .font(.system(size: 14))
+                    .cometFont(14)
                     .foregroundStyle(CometTheme.fg2)
                     .lineLimit(3)
                     .frame(maxWidth: .infinity, alignment: .leading)

@@ -35,7 +35,7 @@ struct ThoughtText: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 14))
+            .cometFont(14)
             .lineSpacing(3)
             .foregroundStyle(CometTheme.fg2)
             .textSelection(.enabled)

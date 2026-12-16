@@ -121,10 +121,10 @@ struct SendButton: View {
 
     private func pill(_ other: FollowUp, armed: Bool) -> some View {
         Label(other.verb, systemImage: other.icon)
-            .font(.system(size: 13, weight: .semibold))
+            .cometFont(13, weight: .semibold)
             .foregroundStyle(armed ? CometTheme.accent : CometTheme.fg2)
             .padding(.horizontal, 10)
-            .frame(height: 28)
+            .frame(minHeight: 28)
             .glassEffect(.regular, in: Capsule())
             .animation(Self.glyphSwap, value: armed)
     }

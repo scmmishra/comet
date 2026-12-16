@@ -10,7 +10,7 @@ struct ScriptRow: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(entry.name)
-                    .font(.system(size: 16))
+                    .cometFont(16)
                     .foregroundStyle(CometTheme.fg)
                 status
                     .lineLimit(1)
@@ -43,15 +43,15 @@ struct ScriptRow: View {
                 Spinner(size: .small)
                 Text("Running")
             }
-            .font(.system(size: 13))
+            .cometFont(13)
             .foregroundStyle(CometTheme.accent)
         case .failed(let code):
             Text("Failed with exit code \(code)")
-                .font(.system(size: 13))
+                .cometFont(13)
                 .foregroundStyle(CometTheme.red)
         case .idle, .exited:
             Text(entry.commandLine)
-                .font(.system(size: 12.5, design: .monospaced))
+                .cometFont(12.5, design: .monospaced)
                 .foregroundStyle(CometTheme.fg2)
                 .truncationMode(.middle)
         }

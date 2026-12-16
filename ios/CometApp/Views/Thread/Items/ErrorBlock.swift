@@ -6,14 +6,14 @@ struct ErrorBlock: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 15, weight: .medium))
+                .cometFont(15, weight: .medium)
                 .foregroundStyle(CometTheme.red)
             VStack(alignment: .leading, spacing: 2) {
                 Text("The turn failed")
-                    .font(.system(size: 14.5, weight: .semibold))
+                    .cometFont(14.5, weight: .semibold)
                     .foregroundStyle(CometTheme.fg)
                 Text(message)
-                    .font(.system(size: 14.5))
+                    .cometFont(14.5)
                     .foregroundStyle(CometTheme.fg2)
                     .lineLimit(3)
                     .textSelection(.enabled)

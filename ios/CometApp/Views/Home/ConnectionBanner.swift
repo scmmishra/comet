@@ -11,10 +11,10 @@ struct ConnectionBanner: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
-                    .font(.system(size: 14, weight: .semibold))
+                    .cometFont(14, weight: .semibold)
                     .foregroundStyle(CometTheme.fg)
                 Text(message)
-                    .font(.system(size: 13.5))
+                    .cometFont(13.5)
                     .foregroundStyle(CometTheme.fg2)
             }
             Spacer(minLength: 8)

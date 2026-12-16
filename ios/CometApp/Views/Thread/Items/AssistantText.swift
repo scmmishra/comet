@@ -12,7 +12,7 @@ struct AssistantText: View {
             }
             if stopped {
                 Text("Stopped")
-                    .font(.system(size: 13))
+                    .cometFont(13)
                     .foregroundStyle(CometTheme.fg3)
                     .padding(.top, -4)
             }

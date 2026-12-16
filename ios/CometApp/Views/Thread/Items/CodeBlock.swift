@@ -9,7 +9,7 @@ struct CodeBlock: View {
         EdgeBlock {
             HStack(spacing: 8) {
                 Text(language ?? "")
-                    .font(.system(size: 12, design: .monospaced))
+                    .cometFont(12, design: .monospaced)
                     .foregroundStyle(CometTheme.fg3)
                 Spacer()
                 Button {
@@ -33,11 +33,11 @@ struct CodeBlock: View {
             }
             .padding(.leading, ThreadMetrics.inset)
             .padding(.trailing, 6)
-            .frame(height: 36)
+            .frame(minHeight: 36)
         } content: {
             OverflowFade {
                 Text(code)
-                    .font(.system(size: ThreadMetrics.codeSize, design: .monospaced))
+                    .cometFont(ThreadMetrics.codeSize, design: .monospaced)
                     .lineSpacing(7.5)
                     .foregroundStyle(CometTheme.fg)
                     .textSelection(.enabled)

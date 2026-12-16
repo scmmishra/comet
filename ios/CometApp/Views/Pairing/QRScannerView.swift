@@ -26,7 +26,7 @@ struct QRScannerView: View {
             VStack(spacing: 34) {
                 viewfinder
                 message
-                    .frame(height: 110, alignment: .top)
+                    .frame(minHeight: 110, alignment: .top)
             }
             .padding(.bottom, 40)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -47,10 +47,10 @@ struct QRScannerView: View {
         }
         .overlay(alignment: .bottom) {
             Button("Enter Code Manually", action: onManual)
-                .font(.system(size: 15.5, weight: .semibold))
+                .cometFont(15.5, weight: .semibold)
                 .foregroundStyle(.white)
                 .padding(.horizontal, 28)
-                .frame(height: 48)
+                .frame(minHeight: 48)
                 .glassEffect(.regular.interactive(), in: .capsule)
                 .padding(.bottom, 26)
         }
@@ -123,11 +123,11 @@ struct QRScannerView: View {
                 Button("Open Settings") {
                     if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                 }
-                .font(.system(size: 15, weight: .semibold))
+                .cometFont(15, weight: .semibold)
                 .foregroundStyle(CometTheme.accent)
             }
         }
-        .font(.system(size: 16, weight: .medium))
+        .cometFont(16, weight: .medium)
         .foregroundStyle(.white)
         .multilineTextAlignment(.center)
         .padding(.horizontal, 28)

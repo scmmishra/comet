@@ -69,10 +69,10 @@ struct HomeSearchField: View {
             HStack(spacing: 8) {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
-                        .font(.system(size: 17, weight: .medium))
+                        .cometFont(17, weight: .medium)
                         .foregroundStyle(CometTheme.fg2)
                     TextField(prompt, text: $query)
-                        .font(.system(size: 16.5))
+                        .cometFont(16.5)
                         .foregroundStyle(CometTheme.fg)
                         .tint(CometTheme.accent)
                         .focused(focused)
@@ -81,7 +81,7 @@ struct HomeSearchField: View {
                         .textInputAutocapitalization(.never)
                 }
                 .padding(.horizontal, 14)
-                .frame(height: 48)
+                .frame(minHeight: 48)
                 .glassEffect(.regular.interactive(), in: .capsule)
                 if let onClose {
                     GlassCircleButton(systemImage: "xmark", label: "Close Search", size: 48, iconSize: 18, action: onClose)

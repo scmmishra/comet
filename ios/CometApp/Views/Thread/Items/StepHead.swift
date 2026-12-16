@@ -16,13 +16,13 @@ struct StepHead: View {
                     Spinner(size: .small)
                 } else {
                     Image(systemName: icon)
-                        .font(.system(size: 13, weight: .medium))
+                        .cometFont(13, weight: .medium)
                         .foregroundStyle(failed ? CometTheme.red : CometTheme.fg3)
                 }
             }
-            .frame(width: 16)
+            .cometWidth(16, scalingWith: 13)
             Text(label)
-                .font(.system(size: ThreadMetrics.stepSize))
+                .cometFont(ThreadMetrics.stepSize)
                 .foregroundStyle(failed ? CometTheme.red : CometTheme.fg2)
                 .lineLimit(1)
                 .truncationMode(.tail)

@@ -14,7 +14,7 @@ struct MacHero<Detail: View>: View {
                 .background(CometTheme.fill2, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .accessibilityHidden(true)
             Text(title)
-                .font(.system(size: 22, weight: .bold))
+                .cometFont(22, weight: .bold)
                 .tracking(-0.55)
                 .foregroundStyle(CometTheme.fg)
                 .lineLimit(2)

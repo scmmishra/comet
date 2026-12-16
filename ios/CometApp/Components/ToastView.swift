@@ -8,10 +8,10 @@ struct ToastView: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: kind == .error ? "exclamationmark.circle.fill" : "checkmark")
-                .font(.system(size: 15, weight: .semibold))
+                .cometFont(15, weight: .semibold)
                 .foregroundStyle(kind == .error ? CometTheme.red : CometTheme.green)
             Text(message)
-                .font(.system(size: 14.5, weight: .medium))
+                .cometFont(14.5, weight: .medium)
                 .foregroundStyle(CometTheme.fg)
                 .lineLimit(kind == .error ? 3 : 1)
         }

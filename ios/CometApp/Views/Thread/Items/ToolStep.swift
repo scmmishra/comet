@@ -54,7 +54,7 @@ struct DiffCounts: View {
             Text("+\(additions.formatted())").foregroundStyle(CometTheme.green)
             Text("−\(deletions.formatted())").foregroundStyle(CometTheme.red)
         }
-        .font(.system(size: size, weight: .medium))
+        .cometFont(size, weight: .medium)
         .monospacedDigit()
         .fixedSize()
     }

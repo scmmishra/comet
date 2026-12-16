@@ -44,7 +44,7 @@ struct SubagentPopover: View {
                 HStack(spacing: 10) {
                     SubagentMark(state: subagent.state, agent: subagent.agent ?? tab.agent, size: 24)
                     Text(subagent.description.oneLine)
-                        .font(.system(size: 16, weight: .semibold))
+                        .cometFont(16, weight: .semibold)
                         .tracking(-0.24)
                         .foregroundStyle(CometTheme.fg)
                         .lineLimit(1)
@@ -89,7 +89,7 @@ struct SubagentSteps: View {
                 }
                 if steps.isEmpty {
                     Text("No steps yet.")
-                        .font(.system(size: ThreadMetrics.stepSize))
+                        .cometFont(ThreadMetrics.stepSize)
                         .foregroundStyle(CometTheme.fg3)
                 }
             }

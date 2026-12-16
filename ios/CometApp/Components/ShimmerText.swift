@@ -9,7 +9,7 @@ struct ShimmerText: View {
     var size: CGFloat = 14
 
     var body: some View {
-        let label = Text(text).font(.system(size: size, weight: .medium))
+        let label = Text(text).cometFont(size, weight: .medium)
         label
             .foregroundStyle(reduceMotion ? CometTheme.fg2 : CometTheme.fg3)
             .overlay {

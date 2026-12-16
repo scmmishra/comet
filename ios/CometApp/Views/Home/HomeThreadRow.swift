@@ -4,6 +4,7 @@ import SwiftUI
 struct HomeThreadRow: View {
     private static let closeSize: CGFloat = 24
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let tab: TabInfo
     let status: TabStatus
     let unread: Bool
@@ -21,8 +22,8 @@ struct HomeThreadRow: View {
                 AgentTile(agent: tab.agent, badge: attention)
                     .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(highlighted(tab.title, query: highlight, size: 15.5))
-                        .font(.system(size: 15.5, weight: unread ? .semibold : .medium))
+                    Text(highlighted(tab.title, query: highlight, size: 15.5, at: dynamicTypeSize))
+                        .cometFont(15.5, weight: unread ? .semibold : .medium)
                         .tracking(-0.19)
                         .foregroundStyle(CometTheme.fg)
                         .lineLimit(1)
@@ -32,7 +33,7 @@ struct HomeThreadRow: View {
                 if let lastActivity {
                     TimelineView(.everyMinute) { context in
                         Text(ThreadAge.short(from: lastActivity, to: context.date))
-                            .font(.system(size: 12.5))
+                            .cometFont(12.5)
                             .monospacedDigit()
                             .foregroundStyle(CometTheme.fg3)
                     }
@@ -80,7 +81,7 @@ struct HomeThreadRow: View {
                     .lineLimit(1)
             case .idle(let branch, let changes):
                 if let branch {
-                    Text(highlighted(branch, query: highlight, size: 13))
+                    Text(highlighted(branch, query: highlight, size: 13, at: dynamicTypeSize))
                         .lineLimit(1)
                 }
                 if let changes {
@@ -93,7 +94,7 @@ struct HomeThreadRow: View {
                 }
             }
         }
-        .font(.system(size: 13))
+        .cometFont(13)
         .foregroundStyle(CometTheme.fg2)
     }
 }

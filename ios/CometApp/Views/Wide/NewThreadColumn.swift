@@ -22,7 +22,7 @@ struct NewThreadColumn: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Self.titleGap) {
             Text("New thread")
-                .font(.system(size: 26, weight: .bold))
+                .cometFont(26, weight: .bold)
                 .tracking(-0.65)
                 .foregroundStyle(CometTheme.fg)
                 .padding(.horizontal, 10)

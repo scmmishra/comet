@@ -2,6 +2,7 @@ import CometKit
 import SwiftUI
 
 struct FilePicker: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let projectName: String
     let query: String
     let results: FileResults
@@ -17,7 +18,7 @@ struct FilePicker: View {
                 ForEach(Array(results.paths.enumerated()), id: \.element) { index, path in
                     let name = (path as NSString).lastPathComponent
                     PickerRow(
-                        title: highlighted(name, query: query, size: 15),
+                        title: highlighted(name, query: query, size: 15, at: dynamicTypeSize),
                         detail: (path as NSString).deletingLastPathComponent,
                         detailFromEnd: true,
                         selected: index == selected

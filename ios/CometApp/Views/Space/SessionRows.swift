@@ -39,7 +39,7 @@ struct SessionRows: View {
                 .monospacedDigit()
                 .lineLimit(1)
         }
-        .font(.system(size: 16))
+        .cometFont(16)
         .padding(.horizontal, 16)
         .frame(minHeight: 50)
         .accessibilityElement(children: .combine)

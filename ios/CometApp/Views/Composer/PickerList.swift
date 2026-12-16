@@ -55,7 +55,7 @@ private struct PickerKeys: View {
             key(["⏎"], "Pick")
             key(["esc"], "Close")
         }
-        .font(.system(size: 12))
+        .cometFont(12)
         .foregroundStyle(CometTheme.fg3)
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.horizontal, 16)
@@ -78,7 +78,7 @@ struct PickerHeader: View {
 
     var body: some View {
         Text(title)
-            .font(.system(size: 12.5, weight: .semibold))
+            .cometFont(12.5, weight: .semibold)
             .foregroundStyle(CometTheme.fg2)
             .lineLimit(1)
             .padding(.horizontal, 10)
@@ -107,12 +107,12 @@ struct PickerRow<Icon: View>: View {
             icon
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
-                    .font(.system(size: 15, weight: .semibold))
+                    .cometFont(15, weight: .semibold)
                     .tracking(-0.15)
                     .foregroundStyle(CometTheme.fg)
                 if !detail.isEmpty {
                     Text(detail)
-                        .font(.system(size: 12.5))
+                        .cometFont(12.5)
                         .foregroundStyle(CometTheme.fg2)
                         .truncationMode(detailFromEnd ? .head : .tail)
                 }
@@ -133,7 +133,7 @@ struct PickerMessage: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 14))
+            .cometFont(14)
             .foregroundStyle(CometTheme.fg2)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 10)

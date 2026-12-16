@@ -56,13 +56,13 @@ struct MacSheet: View {
                 }
                 if store.demoShown {
                     Text("This is demo data. No Mac is connected.")
-                        .font(.system(size: 14))
+                        .cometFont(14)
                         .foregroundStyle(CometTheme.fg3)
                         .padding(.top, 4)
                 } else {
                     SheetGroup {
                         Button("Unpair This Mac", role: .destructive) { confirming = true }
-                            .font(.system(size: 16))
+                            .cometFont(16)
                             .foregroundStyle(CometTheme.red)
                             .frame(maxWidth: .infinity, minHeight: 50)
                             .contentShape(Rectangle())
@@ -103,7 +103,7 @@ struct MacSheet: View {
                 .truncationMode(.middle)
                 .textSelection(.enabled)
         }
-        .font(.system(size: 16))
+        .cometFont(16)
         .padding(.horizontal, 16)
         .frame(minHeight: 50)
         .overlay(alignment: .top) {

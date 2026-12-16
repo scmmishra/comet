@@ -9,14 +9,14 @@ struct PairingFailedView: View {
         VStack(spacing: 0) {
             MacHero(title: "Couldn’t pair with your Mac") {
                 Text(reason)
-                    .font(.system(size: 15))
+                    .cometFont(15)
                     .foregroundStyle(CometTheme.fg2)
                     .lineLimit(4)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .overlay(alignment: .top) {
                 Image(systemName: "exclamationmark.circle.fill")
-                    .font(.system(size: 20))
+                    .cometFont(20)
                     .foregroundStyle(.white, CometTheme.red)
                     .offset(x: 28, y: -6)
             }

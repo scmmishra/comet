@@ -5,7 +5,7 @@ struct OpenChevron: View {
 
     var body: some View {
         Image(systemName: "chevron.right")
-            .font(.system(size: 11, weight: .semibold))
+            .cometFont(11, weight: .semibold)
             .foregroundStyle(CometTheme.fg3)
             .rotationEffect(.degrees(open ? 90 : 0))
     }

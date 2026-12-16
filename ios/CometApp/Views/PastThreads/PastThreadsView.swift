@@ -95,11 +95,11 @@ struct PastThreadsView: View {
     private func titles(alignment: HorizontalAlignment) -> some View {
         VStack(alignment: alignment, spacing: 2) {
             Text("Past threads")
-                .font(.system(size: 17, weight: .semibold))
+                .cometFont(17, weight: .semibold)
                 .tracking(-0.3)
                 .foregroundStyle(CometTheme.fg)
             Text(projectName)
-                .font(.system(size: 12.5))
+                .cometFont(12.5)
                 .foregroundStyle(CometTheme.fg2)
         }
         .lineLimit(1)

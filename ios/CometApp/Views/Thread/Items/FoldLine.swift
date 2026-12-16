@@ -10,7 +10,7 @@ struct FoldLine: View {
         Button(action: onToggle) {
             HStack(spacing: 6) {
                 Text(label)
-                    .font(.system(size: ThreadMetrics.stepSize))
+                    .cometFont(ThreadMetrics.stepSize)
                     .foregroundStyle(CometTheme.fg3)
                     .lineLimit(1)
                 OpenChevron(open: open)

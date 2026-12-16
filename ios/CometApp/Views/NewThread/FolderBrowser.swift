@@ -14,7 +14,7 @@ struct FolderBrowser: View {
         VStack(spacing: 0) {
             ZStack {
                 Text(folderName)
-                    .font(.system(size: 17, weight: .semibold))
+                    .cometFont(17, weight: .semibold)
                     .foregroundStyle(CometTheme.fg)
                     .lineLimit(1)
                     .padding(.horizontal, 48)
@@ -34,7 +34,7 @@ struct FolderBrowser: View {
                 VStack(alignment: .leading, spacing: 8) {
                     folders
                     Text(store.displayPath(store.fsPath))
-                        .font(.system(size: 13))
+                        .cometFont(13)
                         .foregroundStyle(CometTheme.fg3)
                         .lineLimit(1)
                         .truncationMode(.head)
@@ -68,14 +68,14 @@ struct FolderBrowser: View {
         } else if let error = store.fsError {
             VStack(spacing: 6) {
                 Image(systemName: "exclamationmark.circle.fill")
-                    .font(.system(size: 24))
+                    .cometFont(24)
                     .foregroundStyle(CometTheme.red)
                     .padding(.bottom, 4)
                 Text("Couldn’t open \(folderName)")
-                    .font(.system(size: 16, weight: .semibold))
+                    .cometFont(16, weight: .semibold)
                     .foregroundStyle(CometTheme.fg)
                 Text(error)
-                    .font(.system(size: 14))
+                    .cometFont(14)
                     .foregroundStyle(CometTheme.fg2)
                     .multilineTextAlignment(.center)
                     .textSelection(.enabled)
@@ -87,7 +87,7 @@ struct FolderBrowser: View {
             .frame(maxWidth: .infinity, minHeight: 200)
         } else if store.fsEntries.isEmpty {
             Text("No folders in \(folderName)")
-                .font(.system(size: 15))
+                .cometFont(15)
                 .foregroundStyle(CometTheme.fg2)
                 .frame(maxWidth: .infinity, minHeight: 100)
         } else {
@@ -107,22 +107,22 @@ struct FolderBrowser: View {
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "folder")
-                    .font(.system(size: 19))
+                    .cometFont(19)
                     .foregroundStyle(CometTheme.accent)
-                    .frame(width: 30)
+                    .cometWidth(30, scalingWith: 19)
                 Text(entry.name)
-                    .font(.system(size: 16))
+                    .cometFont(16)
                     .foregroundStyle(CometTheme.fg)
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 if entry.git == true {
                     Label("Git", systemImage: "arrow.triangle.branch")
                         .labelStyle(.titleAndIcon)
-                        .font(.system(size: 14))
+                        .cometFont(14)
                         .foregroundStyle(CometTheme.fg2)
                 }
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
+                    .cometFont(13, weight: .semibold)
                     .foregroundStyle(CometTheme.fg3)
             }
             .padding(.horizontal, 16)

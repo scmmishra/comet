@@ -29,7 +29,7 @@ struct SettingsSheet: View {
                             HStack(spacing: 8) {
                                 IconRowLabel(systemImage: "laptopcomputer", tint: Color(hex: 0x5E6AD2), title: "Mac", value: store.connectionState.pairedMac?.hostname ?? "Not Paired")
                                 Image(systemName: "chevron.right")
-                                    .font(.system(size: 13, weight: .semibold))
+                                    .cometFont(13, weight: .semibold)
                                     .foregroundStyle(CometTheme.fg3)
                             }
                             .contentShape(Rectangle())

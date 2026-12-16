@@ -9,6 +9,7 @@ extension EnvironmentValues {
 struct UserMessage: View {
     @Environment(\.skillNames) private var skillNames
     @Environment(\.wideLayout) private var wide
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let id: String
     let text: String
     let images: [ImageAttachment]
@@ -19,7 +20,7 @@ struct UserMessage: View {
         VStack(alignment: .trailing, spacing: 6) {
             if steered {
                 Text("Steered")
-                    .font(.system(size: 12))
+                    .cometFont(12)
                     .foregroundStyle(CometTheme.fg3)
             }
             if !images.isEmpty {
@@ -47,7 +48,7 @@ struct UserMessage: View {
 
     private var bubbleText: some View {
         Text(marked)
-            .font(.system(size: ThreadMetrics.bodySize))
+            .cometFont(ThreadMetrics.bodySize)
             .tracking(ThreadMetrics.bodyTracking)
             .lineSpacing(3)
             .foregroundStyle(CometTheme.fg)
@@ -65,7 +66,7 @@ struct UserMessage: View {
                   let upper = AttributedString.Index(swiftRange.upperBound, within: result)
             else { continue }
             result[lower..<upper].foregroundColor = CometTheme.accent
-            result[lower..<upper].font = .system(size: ThreadMetrics.bodySize, weight: .medium)
+            result[lower..<upper].font = .comet(ThreadMetrics.bodySize, weight: .medium, at: dynamicTypeSize)
         }
         return result
     }

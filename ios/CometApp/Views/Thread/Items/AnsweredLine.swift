@@ -8,14 +8,14 @@ struct AnsweredLine: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "checkmark")
-                .font(.system(size: 12, weight: .semibold))
+                .cometFont(12, weight: .semibold)
                 .foregroundStyle(CometTheme.fg3)
-                .frame(width: 16)
+                .cometWidth(16, scalingWith: 12)
             Text(verb)
-                .font(.system(size: ThreadMetrics.stepSize, weight: .semibold))
+                .cometFont(ThreadMetrics.stepSize, weight: .semibold)
                 .foregroundStyle(CometTheme.fg)
             Text(detail)
-                .font(.system(size: ThreadMetrics.stepSize))
+                .cometFont(ThreadMetrics.stepSize)
                 .foregroundStyle(CometTheme.fg2)
                 .lineLimit(1)
         }

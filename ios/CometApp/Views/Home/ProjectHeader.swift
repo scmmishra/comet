@@ -11,7 +11,7 @@ struct ProjectHeader: View {
     var body: some View {
         HStack(spacing: 4) {
             Text(name)
-                .font(.system(size: 13, weight: .semibold))
+                .cometFont(13, weight: .semibold)
                 .foregroundStyle(CometTheme.fg2)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)

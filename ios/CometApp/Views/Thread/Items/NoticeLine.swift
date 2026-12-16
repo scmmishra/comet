@@ -7,10 +7,10 @@ struct NoticeLine: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 9) {
             Image(systemName: warning ? "exclamationmark.triangle" : "info.circle")
-                .font(.system(size: 13, weight: .medium))
+                .cometFont(13, weight: .medium)
                 .foregroundStyle(warning ? CometTheme.amber : CometTheme.fg3)
             Text(text)
-                .font(.system(size: 14))
+                .cometFont(14)
                 .lineSpacing(2)
                 .foregroundStyle(CometTheme.fg2)
                 .fixedSize(horizontal: false, vertical: true)

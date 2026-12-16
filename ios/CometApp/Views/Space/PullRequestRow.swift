@@ -17,11 +17,11 @@ struct PullRequestRow: View {
                     .padding(.top, 1)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(pr.title)
-                        .font(.system(size: 16))
+                        .cometFont(16)
                         .foregroundStyle(CometTheme.fg)
                         .lineLimit(2)
                     Text(([("#\(pr.number)"), pr.stateLabel] + [pr.checksSummary].compactMap { $0 }).joined(separator: " · "))
-                        .font(.system(size: 13))
+                        .cometFont(13)
                         .foregroundStyle(CometTheme.fg2)
                         .lineLimit(1)
                 }

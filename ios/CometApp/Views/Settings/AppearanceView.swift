@@ -22,7 +22,7 @@ struct AppearanceView: View {
                 }
             }
             Text("Auto switches between light and dark with your iPhone.")
-                .font(.system(size: 13))
+                .cometFont(13)
                 .foregroundStyle(CometTheme.fg3)
                 .padding(.horizontal, 16)
                 .padding(.top, 20)
@@ -45,7 +45,7 @@ struct AppearanceView: View {
                 .clipShape(shape)
                 .overlay(shape.strokeBorder(selected ? CometTheme.accent : CometTheme.separator, lineWidth: selected ? 2.5 : 0.5))
             Text(option.label)
-                .font(.system(size: 14.5, weight: .medium))
+                .cometFont(14.5, weight: .medium)
                 .foregroundStyle(CometTheme.fg)
             ZStack {
                 if selected {

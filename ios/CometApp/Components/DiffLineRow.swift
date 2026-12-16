@@ -23,7 +23,7 @@ struct DiffLineRow: View {
                 .foregroundStyle(CometTheme.fg)
                 .fixedSize()
         }
-        .font(.system(size: ThreadMetrics.codeSize, design: .monospaced))
+        .cometFont(ThreadMetrics.codeSize, design: .monospaced)
         .padding(.leading, numberWidth == nil ? ThreadMetrics.inset : 10)
         .padding(.trailing, ThreadMetrics.inset)
         .padding(.vertical, 2.5)

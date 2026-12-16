@@ -30,11 +30,11 @@ struct ChangesRow: View {
                         .foregroundStyle(CometTheme.fg2)
                 }
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
+                    .cometFont(13, weight: .semibold)
                     .foregroundStyle(CometTheme.fg3)
                     .padding(.leading, 2)
             }
-            .font(.system(size: 16))
+            .cometFont(16)
             .monospacedDigit()
             .lineLimit(1)
             .padding(.horizontal, 16)

@@ -90,13 +90,13 @@ struct HomeView: View {
                     HStack(spacing: 6) {
                         Text(store.filterMode.label)
                         Image(systemName: "xmark")
-                            .font(.system(size: 11, weight: .bold))
+                            .cometFont(11, weight: .bold)
                     }
-                    .font(.system(size: 13, weight: .semibold))
+                    .cometFont(13, weight: .semibold)
                     .foregroundStyle(CometTheme.accent)
                     .padding(.leading, 12)
                     .padding(.trailing, 10)
-                    .frame(height: 30)
+                    .frame(minHeight: 30)
                     .background(CometTheme.accent.opacity(0.16), in: Capsule())
                 }
                 .buttonStyle(.plain)

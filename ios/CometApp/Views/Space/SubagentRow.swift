@@ -12,11 +12,11 @@ struct SubagentRow: View {
                 SubagentMark(state: subagent.state, agent: agent, size: 30)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(subagent.description.oneLine)
-                        .font(.system(size: 16))
+                        .cometFont(16)
                         .foregroundStyle(CometTheme.fg)
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         Text("\(subagent.state.label) · \(subagent.elapsed(now: context.date))")
-                            .font(.system(size: 13))
+                            .cometFont(13)
                             .monospacedDigit()
                             .foregroundStyle(subagent.state == .running ? CometTheme.accent : CometTheme.fg2)
                     }
@@ -24,7 +24,7 @@ struct SubagentRow: View {
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
+                    .cometFont(13, weight: .semibold)
                     .foregroundStyle(CometTheme.fg3)
             }
             .padding(.horizontal, 16)

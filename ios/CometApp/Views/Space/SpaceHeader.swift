@@ -15,13 +15,13 @@ struct SpaceHeader: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(name)
-                    .font(.system(size: 20, weight: .bold))
+                    .cometFont(20, weight: .bold)
                     .tracking(-0.4)
                     .foregroundStyle(CometTheme.fg)
                 HStack(spacing: 5) {
                     if let branch {
                         Image(systemName: "arrow.triangle.branch")
-                            .font(.system(size: 12))
+                            .cometFont(12)
                             .foregroundStyle(CometTheme.fg2)
                         Text(branch)
                             .foregroundStyle(CometTheme.fg2)
@@ -32,7 +32,7 @@ struct SpaceHeader: View {
                         .foregroundStyle(CometTheme.fg3)
                         .truncationMode(.head)
                 }
-                .font(.system(size: 13.5))
+                .cometFont(13.5)
             }
             .lineLimit(1)
         }

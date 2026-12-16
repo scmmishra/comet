@@ -12,7 +12,7 @@ struct HeaderTitle: View {
     var body: some View {
         VStack(spacing: 0) {
             Text(title)
-                .font(.system(size: 14.5, weight: .semibold))
+                .cometFont(14.5, weight: .semibold)
                 .tracking(-0.17)
                 .foregroundStyle(CometTheme.fg)
             HStack(spacing: 5) {
@@ -27,11 +27,11 @@ struct HeaderTitle: View {
                     .fixedSize()
                 }
             }
-            .font(.system(size: 11.5))
+            .cometFont(11.5)
         }
         .lineLimit(1)
         .padding(.horizontal, fills ? 18 : 20)
         .frame(maxWidth: fills ? .infinity : nil)
-        .frame(height: 44)
+        .frame(minHeight: 44)
     }
 }

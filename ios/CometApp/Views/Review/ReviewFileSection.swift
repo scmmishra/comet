@@ -28,13 +28,13 @@ struct ReviewFileSection: View {
             HStack(spacing: 8) {
                 FileTypeIcon(path: file.path, size: 16)
                 Text(file.name)
-                    .font(.system(size: 14, weight: .semibold))
+                    .cometFont(14, weight: .semibold)
                     .foregroundStyle(CometTheme.fg)
                     .lineLimit(1)
                     .layoutPriority(1)
                 if !file.folder.isEmpty {
                     Text(file.folder)
-                        .font(.system(size: 13))
+                        .cometFont(13)
                         .foregroundStyle(CometTheme.fg3)
                         .lineLimit(1)
                         .truncationMode(.head)
@@ -43,12 +43,12 @@ struct ReviewFileSection: View {
                 Spacer(minLength: 4)
                 DiffCounts(additions: file.additions, deletions: file.deletions)
                 Image(systemName: folded ? "chevron.down" : "chevron.up")
-                    .font(.system(size: 12, weight: .semibold))
+                    .cometFont(12, weight: .semibold)
                     .foregroundStyle(CometTheme.fg3)
-                    .frame(width: 16)
+                    .cometWidth(16, scalingWith: 12)
             }
             .padding(.horizontal, ThreadMetrics.inset)
-            .frame(height: 46)
+            .frame(minHeight: 46)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -73,7 +73,7 @@ struct ReviewFileSection: View {
                             DiffLineRow(line: line, numberWidth: numberWidth)
                         case .gap:
                             Text("⋯")
-                                .font(.system(size: 12, design: .monospaced))
+                                .cometFont(12, design: .monospaced)
                                 .foregroundStyle(CometTheme.fg3)
                                 .padding(.leading, 10)
                                 .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
@@ -85,7 +85,7 @@ struct ReviewFileSection: View {
             .background(CometTheme.code)
             if lines > Self.firstLines && !showingAll {
                 Button("Show All \(lines.formatted()) Lines") { showingAll = true }
-                    .font(.system(size: 13, weight: .medium))
+                    .cometFont(13, weight: .medium)
                     .foregroundStyle(CometTheme.accent)
                     .buttonStyle(.plain)
                     .frame(maxWidth: .infinity, minHeight: 40)
@@ -112,7 +112,7 @@ struct ReviewFileSection: View {
 
     private func note(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 13.5))
+            .cometFont(13.5)
             .foregroundStyle(CometTheme.fg2)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, ThreadMetrics.inset)

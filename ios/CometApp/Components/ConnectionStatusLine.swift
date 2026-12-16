@@ -16,7 +16,7 @@ struct ConnectionStatusLine: View {
                 .opacity(pulses && dimmed ? 0.35 : 1)
                 .animation(pulses && !reduceMotion ? .easeInOut(duration: 0.7).repeatForever() : .default, value: dimmed)
             Text(label)
-                .font(.system(size: size))
+                .cometFont(size)
                 .foregroundStyle(CometTheme.fg2)
         }
         .onAppear { dimmed = true }

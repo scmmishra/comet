@@ -13,12 +13,12 @@ struct EditDiff: View {
         EdgeBlock {
             HStack(spacing: 8) {
                 Text(name)
-                    .font(.system(size: 13, weight: .semibold))
+                    .cometFont(13, weight: .semibold)
                     .foregroundStyle(CometTheme.fg)
                     .lineLimit(1)
                     .layoutPriority(1)
                 Text(folder)
-                    .font(.system(size: 13))
+                    .cometFont(13)
                     .foregroundStyle(CometTheme.fg3)
                     .lineLimit(1)
                     .truncationMode(.head)
@@ -26,7 +26,7 @@ struct EditDiff: View {
                 DiffCounts(additions: diff.additions, deletions: diff.deletions)
             }
             .padding(.horizontal, ThreadMetrics.inset)
-            .frame(height: 38)
+            .frame(minHeight: 38)
             .overlay(alignment: .bottom) { Hairline() }
         } content: {
             OverflowFade {
@@ -41,11 +41,11 @@ struct EditDiff: View {
                 Button(expanded ? "Show Less" : "Show \(diff.lines.count - Self.foldAfter) More Lines") {
                     withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
                 }
-                .font(.system(size: 13, weight: .medium))
+                .cometFont(13, weight: .medium)
                 .foregroundStyle(CometTheme.accent)
                 .buttonStyle(.plain)
                 .padding(.horizontal, ThreadMetrics.inset)
-                .frame(height: 36)
+                .frame(minHeight: 36)
             }
         }
         .padding(.top, 2)

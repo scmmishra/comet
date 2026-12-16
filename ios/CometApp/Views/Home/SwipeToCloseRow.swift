@@ -68,9 +68,9 @@ struct SwipeToCloseRow<Content: View>: View {
             Button(action: onClose) {
                 VStack(spacing: 3) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 19, weight: .semibold))
+                        .cometFont(19, weight: .semibold)
                     Text("Close")
-                        .font(.system(size: 12, weight: .semibold))
+                        .cometFont(12, weight: .semibold)
                 }
                 .foregroundStyle(.white)
                 .frame(width: Self.actionWidth)

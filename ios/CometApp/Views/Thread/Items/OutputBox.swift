@@ -16,7 +16,7 @@ struct OutputBox: View {
             Text(shown)
                 .foregroundStyle(failed ? CometTheme.red : CometTheme.fg2)
         }
-        .font(.system(size: 12, design: .monospaced))
+        .cometFont(12, design: .monospaced)
         .lineSpacing(6)
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)

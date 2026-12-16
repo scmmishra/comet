@@ -15,7 +15,7 @@ struct KeyCap: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: size.font, weight: .medium))
+            .cometFont(size.font, weight: .medium)
             .foregroundStyle(CometTheme.fg2)
             .padding(.horizontal, 5)
             .frame(minWidth: size.side, minHeight: size.side)

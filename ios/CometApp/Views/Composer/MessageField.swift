@@ -25,7 +25,6 @@ struct MessageField: UIViewRepresentable {
         let view = ComposerTextView()
         view.delegate = context.coordinator
         view.backgroundColor = .clear
-        view.font = .systemFont(ofSize: Self.fontSize)
         view.textColor = UIColor(CometTheme.fg)
         view.tintColor = UIColor(CometTheme.accent)
         view.textContainerInset = .zero
@@ -34,9 +33,13 @@ struct MessageField: UIViewRepresentable {
         field?.view = view
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         for label in [context.coordinator.placeholder, view.hint] {
-            label.font = view.font
             label.textColor = UIColor(CometTheme.fg3)
             view.addSubview(label)
+        }
+        let coordinator = context.coordinator
+        view.registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: ComposerTextView, _) in
+            coordinator.restyle(view)
+            view.invalidateIntrinsicContentSize()
         }
         return view
     }
@@ -64,7 +67,7 @@ struct MessageField: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView view: ComposerTextView, context: Context) -> CGSize? {
         let width = proposal.width ?? 300
         let fitted = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        let most = (view.font?.lineHeight ?? Self.fontSize) * Self.maxLines
+        let most = UIFont.systemFont(ofSize: CometType.scaled(Self.fontSize, for: view.traitCollection)).lineHeight * Self.maxLines
         view.isScrollEnabled = fitted.height > most
         return CGSize(width: width, height: min(fitted.height, most))
     }
@@ -75,6 +78,7 @@ struct MessageField: UIViewRepresentable {
         var sync = FieldSync()
         // Set while the field takes the draft, so the field's callbacks do not copy it back.
         var applying = false
+        private var fontSize: CGFloat?
 
         init(_ parent: MessageField) {
             self.parent = parent
@@ -118,13 +122,20 @@ struct MessageField: UIViewRepresentable {
         }
 
         func restyle(_ view: UITextView) {
-            let font = UIFont.systemFont(ofSize: MessageField.fontSize)
+            let size = CometType.scaled(MessageField.fontSize, for: view.traitCollection)
+            let font = UIFont.systemFont(ofSize: size)
+            if fontSize != size {
+                fontSize = size
+                view.font = font
+                placeholder.font = font
+                (view as? ComposerTextView)?.hint.font = font
+            }
             let plain: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor(CometTheme.fg)]
             let storage = view.textStorage
             storage.beginEditing()
             storage.setAttributes(plain, range: NSRange(location: 0, length: storage.length))
             for range in parent.draft.tokenRanges where NSMaxRange(range) <= storage.length {
-                storage.addAttributes([.foregroundColor: UIColor(CometTheme.accent), .font: UIFont.systemFont(ofSize: MessageField.fontSize, weight: .medium)], range: range)
+                storage.addAttributes([.foregroundColor: UIColor(CometTheme.accent), .font: UIFont.systemFont(ofSize: size, weight: .medium)], range: range)
             }
             storage.endEditing()
             view.typingAttributes = plain

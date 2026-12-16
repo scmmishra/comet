@@ -13,7 +13,7 @@ struct PermissionCard: View {
     var body: some View {
         DockCard(agent: agent, title: "\(agent.displayName) \(ask)") {
             Text(detail.isEmpty ? tool : detail)
-                .font(.system(size: 13, design: .monospaced))
+                .cometFont(13, design: .monospaced)
                 .lineSpacing(4)
                 .foregroundStyle(CometTheme.fg)
                 .lineLimit(6)
@@ -26,7 +26,7 @@ struct PermissionCard: View {
                 .padding(.top, 12)
             if let reason, !reason.isEmpty {
                 Text(reason)
-                    .font(.system(size: 14))
+                    .cometFont(14)
                     .lineSpacing(2)
                     .foregroundStyle(CometTheme.fg2)
                     .padding(.top, 10)
@@ -40,11 +40,11 @@ struct PermissionCard: View {
             .padding(.top, 14)
             if allowSession {
                 Button("Allow for This Session") { onAnswer(.allowSession) }
-                    .font(.system(size: 15, weight: .medium))
+                    .cometFont(15, weight: .medium)
                     .foregroundStyle(CometTheme.accent)
                     .buttonStyle(.plain)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 40)
+                    .frame(minHeight: 40)
                     .padding(.top, 6)
                     .padding(.bottom, -8)
             }

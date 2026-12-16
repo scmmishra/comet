@@ -17,12 +17,12 @@ struct FirstRunView: View {
                 CometMarkView(size: 68)
                     .shadow(color: .black.opacity(0.35), radius: 15, y: 14)
                 Text("Connect to your Mac")
-                    .font(.system(size: 22, weight: .bold))
+                    .cometFont(22, weight: .bold)
                     .tracking(-0.55)
                     .foregroundStyle(CometTheme.fg)
                     .padding(.top, 12)
                 Text("Comet on iPhone shows the threads that run on your Mac.")
-                    .font(.system(size: 15))
+                    .cometFont(15)
                     .foregroundStyle(CometTheme.fg2)
                     .multilineTextAlignment(.center)
             }
@@ -37,7 +37,7 @@ struct FirstRunView: View {
                             .background(CometTheme.fill2, in: Circle())
                             .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
                         Text(step)
-                            .font(.system(size: 15.5))
+                            .cometFont(15.5)
                             .foregroundStyle(CometTheme.fg)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -54,9 +54,9 @@ struct FirstRunView: View {
             .buttonStyle(CapsuleButtonStyle())
 
             Button("Enter Code Manually", action: onEnterCode)
-                .font(.system(size: 15, weight: .medium))
+                .cometFont(15, weight: .medium)
                 .foregroundStyle(CometTheme.accent)
-                .frame(height: 40)
+                .frame(minHeight: 40)
                 .padding(.top, 6)
 
             Button("Preview with Demo Data", action: onPreview)

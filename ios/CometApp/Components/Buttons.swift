@@ -15,12 +15,13 @@ struct CapsuleButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: kind == .primary || kind == .secondary ? 16.5 : 15, weight: kind == .quiet ? .medium : .semibold))
+            .cometFont(kind == .primary || kind == .secondary ? 16.5 : 15, weight: kind == .quiet ? .medium : .semibold)
             .tracking(-0.16)
             .foregroundStyle(foreground)
             .padding(.horizontal, 24)
+            .padding(.vertical, 8)
             .frame(maxWidth: fill ? .infinity : nil)
-            .frame(height: kind == .quiet ? 40 : height)
+            .frame(minHeight: kind == .quiet ? 40 : height)
             .background(background, in: Capsule())
             .contentShape(Capsule())
             .opacity(isEnabled ? 1 : 0.4)
@@ -50,10 +51,10 @@ struct MiniButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 13.5, weight: .semibold))
+            .cometFont(13.5, weight: .semibold)
             .foregroundStyle(primary ? .white : CometTheme.fg)
             .padding(.horizontal, 16)
-            .frame(height: 32)
+            .frame(minHeight: 32)
             .background(primary ? CometTheme.accent : CometTheme.fill2, in: Capsule())
             .contentShape(Capsule())
             .opacity(configuration.isPressed ? 0.7 : 1)

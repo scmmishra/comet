@@ -44,7 +44,7 @@ struct ReviewView: View {
                 VStack(spacing: 12) {
                     Spinner()
                     Text("Reading the changes…")
-                        .font(.system(size: 15))
+                        .cometFont(15)
                         .foregroundStyle(CometTheme.fg2)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -98,7 +98,7 @@ struct ReviewView: View {
                 LazyVStack(spacing: 0) {
                     HStack {
                         Text("\(files.count.formatted()) \(files.count == 1 ? "file" : "files") changed")
-                            .font(.system(size: 14))
+                            .cometFont(14)
                             .foregroundStyle(CometTheme.fg2)
                         Spacer()
                         DiffCounts(additions: review?.additions ?? 0, deletions: review?.deletions ?? 0, size: 14)
@@ -156,7 +156,7 @@ struct ReviewView: View {
                         Spacer()
                         DiffCounts(additions: review?.additions ?? 0, deletions: review?.deletions ?? 0)
                     }
-                    .font(.system(size: 13))
+                    .cometFont(13)
                     .foregroundStyle(CometTheme.fg2)
                     .padding(.horizontal, 8)
                     .padding(.bottom, 10)
@@ -198,11 +198,11 @@ private struct ReviewRailRow: View {
                 FileTypeIcon(path: file.path, size: 18)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(file.name)
-                        .font(.system(size: 14, weight: .medium))
+                        .cometFont(14, weight: .medium)
                         .foregroundStyle(CometTheme.fg)
                     if !file.folder.isEmpty {
                         Text(file.folder)
-                            .font(.system(size: 12))
+                            .cometFont(12)
                             .foregroundStyle(CometTheme.fg3)
                             .truncationMode(.head)
                     }
