@@ -61,7 +61,7 @@ extension View {
 struct PluginSidebarView: View {
     enum Presentation {
         case screen(onBack: () -> Void, onOpenItem: () -> Void)
-        case sidebar(onBack: () -> Void, onHide: () -> Void)
+        case sidebar(onBack: () -> Void, onHide: () -> Void, onItemSelect: (() -> Void)? = nil)
     }
 
     @Bindable var store: CometStore
@@ -112,7 +112,7 @@ struct PluginSidebarView: View {
             .padding(.top, 4)
             .padding(.bottom, 8)
             .background { GroundFade(edge: .top) }
-        case .sidebar(let onBack, let onHide):
+        case .sidebar(let onBack, let onHide, _):
             HStack(spacing: 6) {
                 GlassCircleButton(systemImage: "chevron.left", label: "Threads", size: 36, iconSize: 15, touchTarget: 44, action: onBack)
                 title
@@ -165,7 +165,10 @@ struct PluginSidebarView: View {
                         attentionBanner(attention, action: onOpenItem)
                     }
                     PluginView(view: sidebar, store: store, onItemSelect: { _, _ in
-                        if case .screen(_, let onOpenItem) = presentation { onOpenItem() }
+                        switch presentation {
+                        case .screen(_, let onOpenItem): onOpenItem()
+                        case .sidebar(_, _, let onItemSelect): onItemSelect?()
+                        }
                     })
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

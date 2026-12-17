@@ -28,6 +28,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On iPhone, a thread's title says how many subagents and background commands run. The project sheet lists them: a tap on a subagent opens its steps, and a background command can be stopped.
 - On iPhone and iPad, Settings → Usage shows each agent's plan usage, as the Mac does: each limit with how full it is and when it resets. A limit turns amber at 80% and red at 95%.
 - On iPhone and iPad, a draft you are writing is kept when the app closes or restarts: its text and the files and skills picked into it. Attached images are not kept.
+- On iPhone and iPad, Comet now renders plugin workspaces, sidebars, panels, cards, setups and commands natively. Workspaces sit in their own section above projects; on iPhone a workspace glides horizontally between the agent thread and open panels with an ephemeral page HUD; on iPad landscape, the sidebar swaps into the plugin sidebar while the agent thread and panel sit side by side.
 - On iPhone and iPad, text follows the text size you set in iOS Settings. At the largest sizes, a Settings row puts its value under its name.
 - Claude Code, Codex and Antigravity show their real marks on Mac, iPhone and iPad.
 

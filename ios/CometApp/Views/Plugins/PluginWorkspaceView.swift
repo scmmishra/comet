@@ -25,6 +25,7 @@ struct PluginWorkspaceView: View {
     var jumpToEnd: Duration? = nil
     let leading: ThreadHeader.Leading
     var spaceShown: Bool? = nil
+    var splitAvailable: Bool = false
     var extraVisibleIds: [String] = []
     let onOpenSheet: (ActiveSheet) -> Void
     let onReview: (ReviewScope) -> Void
@@ -41,23 +42,19 @@ struct PluginWorkspaceView: View {
     private var pages: [Page] { [.agent] + panels.map { .panel($0.id) } }
     private var currentPage: Page { page.flatMap { pages.contains($0) ? $0 : nil } ?? .agent }
     private var activePanel: DrawnView? { panels.first { .panel($0.id) == currentPage } }
+    private var splitPanel: DrawnView? { splitAvailable ? activePanel ?? panels.first : nil }
     private var agentNeedsYou: Bool { session.pendingPermission != nil || session.pendingQuestion != nil }
 
     private var visibleIds: [String] {
         var ids = extraVisibleIds
-        if let activePanel { ids.append(activePanel.id) }
+        if let shown = splitPanel ?? activePanel { ids.append(shown.id) }
         if spaceShown == true { ids += store.plugins.visibleCards(for: tabId).map(\.id) }
         return ids
     }
 
     var body: some View {
-        content
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay(alignment: .top) {
-                if pages.count > 1 { hud.padding(.top, 6) }
-            }
+        layout
             .background(CometTheme.ground.ignoresSafeArea())
-            .safeAreaBar(edge: .top, spacing: 0) { header }
             .toolbar(.hidden, for: .navigationBar)
             .pluginCommandPrompt(command: $pendingCommand) { command, input in
                 store.runPluginCommand(tabId: tabId, command: command.id, input: input)
@@ -81,6 +78,29 @@ struct PluginWorkspaceView: View {
             .task(id: visibleIds + ["\(store.connectionState.isConnected)"]) {
                 store.setPluginVisible(tabId: tabId, views: visibleIds)
             }
+    }
+
+    @ViewBuilder private var layout: some View {
+        if let splitPanel {
+            split(splitPanel)
+        } else {
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .top) {
+                    if pages.count > 1 { hud.padding(.top, 6) }
+                }
+                .safeAreaBar(edge: .top, spacing: 0) { header }
+        }
+    }
+
+    private func split(_ panel: DrawnView) -> some View {
+        PluginSplitView(
+            store: store, tabId: tabId, panels: panels, activePanel: panel, covered: covered, focusComposer: focusComposer,
+            viewing: viewing, scrolledTo: scrolledTo, jumpToEnd: jumpToEnd, leading: leading, spaceShown: spaceShown == true,
+            onSelectPanel: { select(.panel($0)) },
+            onClosePanel: { store.closePluginPanel(tabId: tabId, id: $0) },
+            onOpenSheet: onOpenSheet, onReview: onReview
+        )
     }
 
     // MARK: - Pages

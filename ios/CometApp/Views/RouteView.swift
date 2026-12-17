@@ -10,6 +10,8 @@ struct RouteView: View {
     let covered: Bool
     // The wide layout shows Space details and the model picker in place, and the rest as sheets.
     var spaceShown: Bool? = nil
+    var splitAvailable: Bool = false
+    var extraVisibleIds: [String] = []
     let onOpenSheet: (ActiveSheet) -> Void
 
     var body: some View {
@@ -26,6 +28,8 @@ struct RouteView: View {
                     jumpToEnd: sceneJumpToEnd,
                     leading: leading,
                     spaceShown: spaceShown,
+                    splitAvailable: splitAvailable,
+                    extraVisibleIds: extraVisibleIds,
                     onOpenSheet: onOpenSheet,
                     onReview: { nav.path.append(.review(tabId: tabId, scope: $0)) }
                 )
