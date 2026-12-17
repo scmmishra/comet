@@ -53,7 +53,7 @@ struct HomeView: View {
             switch store.connectionState {
             case .revoked(let macName?, let reason):
                 VStack(spacing: 0) {
-                    HomeHeader(title: macName, connection: store.connectionState) { macIcon } trailing: { EmptyView() }
+                    HomeHeader(title: macName, connection: store.connectionState) { EmptyView() }
                     CenteredMessage(title: "This iPhone is no longer paired", message: "\(reason) Pair it again to see your threads.") {
                         Button(action: onScan) {
                             Label("Pair Again", systemImage: "qrcode")
@@ -176,18 +176,12 @@ struct HomeView: View {
     @ViewBuilder
     private var header: some View {
         if let activeWorkspace {
-            HomeHeader(title: workspaceTitle(activeWorkspace), connection: store.connectionState, inSidebar: sidebar != nil) {
-                workspaceIcon(activeWorkspace)
-            } trailing: {
-                headerButtons
-            }
+            HomeHeader(title: workspaceTitle(activeWorkspace), inSidebar: sidebar != nil) { headerButtons }
         } else {
             HomeHeader(
                 title: macName, connection: store.connectionState, inSidebar: sidebar != nil, onOpen: { onOpenSheet(.mac) },
                 macPopover: sidebar.map { ($0.macShown, MacSheet(store: store, presentation: .popover)) }
             ) {
-                macIcon
-            } trailing: {
                 headerButtons
             }
         }
@@ -206,15 +200,6 @@ struct HomeView: View {
                 }
             }
         }
-    }
-
-    private var macIcon: some View {
-        Image(systemName: "laptopcomputer").font(.system(size: 17, weight: .medium))
-    }
-
-    private func workspaceIcon(_ tab: TabInfo) -> some View {
-        let key = WorkspaceDockPrefs.workspaceKey(tab: tab, sidebar: store.plugins.layouts[tab.id]?.sidebar)
-        return WorkspaceGlyph(icon: store.dock.icon(for: key), monogram: WorkspaceDockPrefs.monogram(for: tab.title), size: 17)
     }
 
     private func workspaceTitle(_ tab: TabInfo) -> String {

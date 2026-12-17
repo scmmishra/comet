@@ -1,17 +1,16 @@
 import CometKit
 import SwiftUI
 
-// The header of every page of Home, so nothing in it moves from one page to the next: the page's icon with the
-// connection's dot on it, the title, and the page's buttons.
-struct HomeHeader<Icon: View, Trailing: View>: View {
+// The header of every page of Home, so its title and buttons keep their size and height from one page to the next.
+struct HomeHeader<Trailing: View>: View {
     let title: String
-    let connection: ConnectionState
+    // The page of threads names the Mac, so it shows the Mac's icon with the connection's dot on it.
+    var connection: ConnectionState? = nil
     var inSidebar = false
     // Only the Mac's name opens something. With none, the title is plain text.
     var onOpen: (() -> Void)? = nil
     // The wide layout shows the Mac's details in a popover under its name. The phone opens them in a sheet.
     var macPopover: (shown: Binding<Bool>, details: MacSheet)? = nil
-    @ViewBuilder let icon: Icon
     @ViewBuilder let trailing: Trailing
 
     var body: some View {
@@ -46,17 +45,19 @@ struct HomeHeader<Icon: View, Trailing: View>: View {
 
     private func label(opens: Bool) -> some View {
         HStack(spacing: 6) {
-            icon
-                .foregroundStyle(CometTheme.fg2)
-                // One size for every icon, so the title and the dot stay where they are from page to page.
-                .frame(width: 28, height: 20)
-                .overlay(alignment: .bottomTrailing) {
-                    ConnectionDot(connection: connection, size: 8)
-                        .padding(2)
-                        .background(inSidebar ? CometTheme.side : CometTheme.home, in: Circle())
-                        .offset(x: 2, y: 2)
-                }
-                .accessibilityHidden(true)
+            if let connection {
+                Image(systemName: "laptopcomputer")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(CometTheme.fg2)
+                    .frame(width: 28, height: 20)
+                    .overlay(alignment: .bottomTrailing) {
+                        ConnectionDot(connection: connection, size: 8)
+                            .padding(2)
+                            .background(inSidebar ? CometTheme.side : CometTheme.home, in: Circle())
+                            .offset(x: 2, y: 2)
+                    }
+                    .accessibilityHidden(true)
+            }
             Text(title)
                 .cometFont(22, weight: .bold)
                 .tracking(-0.55)
@@ -71,6 +72,6 @@ struct HomeHeader<Icon: View, Trailing: View>: View {
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityValue(connection.label())
+        .accessibilityValue(connection?.label() ?? "")
     }
 }
