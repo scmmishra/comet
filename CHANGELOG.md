@@ -53,6 +53,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On iPhone, a thread keeps following its end after you scroll back to it. Before, the newest message stayed under the keyboard, and the scroll-to-end button showed while the keyboard was open. A thread that fits the screen opens at its top.
 - On iPhone, a thread keeps its older messages when the phone reconnects. Before, it held only the newest turns until the rest loaded again, so a thread scrolled up could go blank and then jump.
 - On iPhone and iPad, a thread keeps its messages on screen while it loads again after a reconnect. Before, it could show only “Working…”. If it cannot load again, the error and a Retry button show under the messages.
+- On iPhone and iPad, opening a thread that has no messages yet no longer keeps loading.
 - On iPad, the camera preview for pairing follows the device's rotation. Before, it showed sideways in landscape.
 - On iPhone and iPad, a thread you have scrolled up stays where you are reading when a turn ends and folds its steps. Before, it could jump to a much older part of the thread.
 - On iPhone and iPad, a tap on Project Details in a thread's ⋯ menu opens it. Before, a tap on the menu's top row often did nothing.

@@ -84,7 +84,8 @@ export class Tabs {
     const merge = (items: readonly ThreadItem[]) => { this.sessions.flush(tabId); return this.sessions.mergeLiveItems(tabId, items) }
     const seed = this.hooks.seedRows
     const page = turns === undefined ? undefined : { turns, live: () => this.sessions.liveItemIds(tabId), ...(seed ? { rows: (items: readonly ThreadItem[]) => seed(reply, tabId, items) } : {}) }
-    const show = () => this.transcripts.show(tabId, reply, merge, this.sessions.hasLive(tabId), page)
+    // A client that asks waits for an answer, so it gets one for an empty thread too.
+    const show = () => this.transcripts.show(tabId, reply, merge, state.asks || this.sessions.hasLive(tabId), page)
       .then(() => { if (this.clients.get(reply) === state && this.store.findTab(tabId)) this.sessions.catchUp(tabId, reply) })
     // A load that comes while a resume reads waits for it. It would otherwise read the agent's history a second time,
     // and the bind would drop what it read. A resume that fails answers the client that sent it.

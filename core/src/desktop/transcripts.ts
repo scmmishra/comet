@@ -56,9 +56,9 @@ export class Transcripts {
   }
 
   // A handed-over thread reads from several threads, so it goes whole.
-  async show(tabId: string, send: Send, merge?: (items: readonly ThreadItem[]) => ThreadItem[], hasLive = false, page?: FirstPage) {
+  async show(tabId: string, send: Send, merge?: (items: readonly ThreadItem[]) => ThreadItem[], evenEmpty = false, page?: FirstPage) {
     const { sessionId, handoff } = this.store.thread(tabId)
-    if (!sessionId && !handoff && !hasLive) return
+    if (!sessionId && !handoff && !evenEmpty) return
     const still = this.store.watch(tabId), read = await this.read(tabId)
     if (!still()) return
     const items = merge ? merge(read) : read

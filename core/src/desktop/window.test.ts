@@ -210,6 +210,19 @@ test("loads one thread for the client that asks, once, and leaves the active tab
   expect(() => dispatch(window.handlers, { type: "thread.load", tabId: "gone" }, toPhone)).toThrow("Comet could not find the tab.")
 })
 
+test("answers a client that asks for an empty thread, and sends nothing for one to a client that does not ask", async () => {
+  const { window } = open({ tabs: [tab("a", tempFolder("empty"))], active: "a", threads: {}, recent: [] })
+  const [phone, mac]: CoreMessage[][] = [[], []]
+  const toPhone = (message: CoreMessage) => phone.push(message), toMac = (message: CoreMessage) => mac.push(message)
+  await window.tabs.greet(toPhone, true)
+  await window.tabs.greet(toMac)
+  await dispatch(window.handlers, { type: "thread.load", tabId: "a", turns: 10 }, toPhone)
+  await Promise.all([window.tabs.whenSettled(toPhone), window.tabs.whenSettled(toMac)])
+  const histories = (messages: CoreMessage[]) => messages.filter((message) => message.type === "session.history")
+  expect(histories(phone)).toEqual([{ type: "session.history", tabId: "a", items: [] }])
+  expect(histories(mac)).toEqual([])
+})
+
 test("leaves out a tab that opens a folder that is not there, sends the tabs back, and keeps the rest of the save", async () => {
   const project = tempFolder("kept")
   const { window } = open({ tabs: [tab("a", project)], active: "a", threads: {}, recent: [] })
