@@ -25,6 +25,8 @@ public final class PluginStore {
     public private(set) var activePanel: [String: String] = [:]
     public private(set) var contributions: [String: PluginContributions] = [:]
     public private(set) var setups: [ProjectSetup] = []
+    // Tabs whose setup was sent to the core, until their first layout arrives.
+    private var pendingSetups: Set<String> = []
 
     nonisolated init() {}
 
@@ -39,7 +41,12 @@ public final class PluginStore {
         tree(for: plugin).apply(ops, reset: reset)
     }
 
+    public func markOpeningSetup(_ tabId: String) {
+        pendingSetups.insert(tabId)
+    }
+
     public func setLayout(tabId: String, layout: TabLayout) {
+        pendingSetups.remove(tabId)
         if layouts[tabId] != layout { layouts[tabId] = layout }
         if let active = activePanel[tabId], !layout.panels.contains(where: { $0.id == active }) {
             activePanel[tabId] = layout.panels.first?.id
@@ -61,6 +68,7 @@ public final class PluginStore {
     public func prune(keepingTabIds valid: Set<String>) {
         for id in layouts.keys where !valid.contains(id) { layouts[id] = nil }
         for id in activePanel.keys where !valid.contains(id) { activePanel[id] = nil }
+        pendingSetups.formIntersection(valid)
     }
 
     public func clear() {
@@ -69,6 +77,7 @@ public final class PluginStore {
         activePanel = [:]
         contributions = [:]
         setups = []
+        pendingSetups = []
     }
 }
 
@@ -76,7 +85,7 @@ public final class PluginStore {
 
 extension PluginStore {
     public func isWorkspace(_ tabId: String) -> Bool {
-        layouts[tabId]?.sidebar != nil
+        layouts[tabId]?.sidebar != nil || pendingSetups.contains(tabId)
     }
 
     public func isEmpty(_ view: DrawnView) -> Bool {

@@ -1257,6 +1257,7 @@ public final class CometStore {
         tabs.append(tab)
         sessions.mutate(tab.id) { $0.history = .loaded }
         if !demoMode {
+            plugins.markOpeningSetup(tab.id)
             let snapshot = tabs, active = coreActiveTabId
             sendOutbound(
                 { try OutboundMessage.tabsSave(tabs: snapshot, active: active) },

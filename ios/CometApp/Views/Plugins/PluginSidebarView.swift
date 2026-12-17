@@ -70,7 +70,8 @@ struct PluginSidebarView: View {
     @State private var pendingCommand: PluginCommand?
 
     private var tab: TabInfo? { store.tabs.first { $0.id == tabId } }
-    private var sidebar: DrawnView? { store.plugins.layouts[tabId]?.sidebar }
+    private var layout: TabLayout? { store.plugins.layouts[tabId] }
+    private var sidebar: DrawnView? { layout?.sidebar }
     private var contributions: PluginContributions? { tab.flatMap { store.plugins.contributions[$0.project] } }
 
     private var isScreen: Bool {
@@ -93,6 +94,10 @@ struct PluginSidebarView: View {
                 // The wide layout reports for its sidebar, along with the panels it shows beside it.
                 guard isScreen else { return }
                 store.setPluginVisible(tabId: tabId, views: sidebar.map { [$0.id] } ?? [])
+            }
+            .onChange(of: layout != nil && sidebar == nil, initial: true) { _, hasNoSidebar in
+                // A setup with only panels has nothing to show here.
+                if hasNoSidebar, case .screen(_, let onOpenItem) = presentation { onOpenItem() }
             }
     }
 

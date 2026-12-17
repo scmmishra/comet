@@ -348,6 +348,22 @@ struct CometStorePluginTests {
         #expect(messages[1] == ["type": "setup.open", "tabId": id, "setup": "s.support"])
     }
 
+    @Test func `a setup is a workspace until its layout arrives without a sidebar`() throws {
+        let store = store()
+        let panelOnly = try #require(store.openSetup(project: api, setupId: "s.chat", title: "Chat"))
+        let withSidebar = try #require(store.openSetup(project: api, setupId: "s.support", title: "Support"))
+        #expect(store.plugins.isWorkspace(panelOnly))
+        #expect(store.plugins.isWorkspace(withSidebar))
+        #expect(store.workspaceTabs.map(\.id) == ["w1", "w2", panelOnly, withSidebar])
+        #expect(store.tabs(inProject: api).map(\.id) == ["t2"])
+
+        let view = DrawnView(id: "s.view", title: "View", plugin: "s", root: 1)
+        store.plugins.setLayout(tabId: panelOnly, layout: TabLayout(sidebar: nil, panels: [view]))
+        store.plugins.setLayout(tabId: withSidebar, layout: TabLayout(sidebar: view))
+        #expect(store.workspaceTabs.map(\.id) == ["w1", "w2", withSidebar])
+        #expect(store.tabs(inProject: api).map(\.id) == ["t2", panelOnly])
+    }
+
     @Test func `the visible views are sent when they change, and again after a reconnect`() throws {
         let store = store()
         let inbox: NSDictionary = ["type": "layout.visible", "tabId": "w1", "views": ["s.inbox"]]
