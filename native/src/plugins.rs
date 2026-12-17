@@ -296,10 +296,15 @@ impl Comet {
     }
 }
 
+const PANEL_INSET: f32 = 12.0;
+/// The most characters a text may have and still sit beside others in a row.
+const ROW_TEXT_LIMIT: usize = 48;
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Frame {
     Card,
     Pane,
+    Panel,
 }
 
 pub fn view(s: &Comet, view: &DrawnView, project: &str, frame: Frame, k: &Kit) -> El {
@@ -310,20 +315,90 @@ fn children(s: &Comet, plugin: &str, node: &Node, project: &str, frame: Frame, k
     node.children.iter().map(|c| node_view(s, plugin, *c, project, frame, k).key(format!("node-{c}"))).collect()
 }
 
+fn is_row(node: &Node) -> bool {
+    prop(&node.props, "direction") == Some("row")
+}
+
+fn grows(node: &Node) -> bool {
+    node.props.get("grow").and_then(Value::as_bool) == Some(true)
+}
+
+fn has_diff_child(s: &Comet, plugin: &str, node: &Node) -> bool {
+    node.children.iter().filter_map(|c| s.plugins.node(plugin, *c)).any(|c| c.kind == DIFF_NODE)
+}
+
+/// The column that is a panel's only child and holds a diff.
+fn diff_column<'a>(s: &'a Comet, plugin: &str, root: &Node) -> Option<&'a Node> {
+    let [only] = root.children[..] else { return None };
+    s.plugins.node(plugin, only).filter(|c| c.kind == "stack" && !is_row(c) && has_diff_child(s, plugin, c))
+}
+
+fn panel_contains_diff(s: &Comet, plugin: &str, id: u64) -> bool {
+    s.plugins.node(plugin, id).is_some_and(|root| has_diff_child(s, plugin, root) || diff_column(s, plugin, root).is_some())
+}
+
+fn should_collapse_row(s: &Comet, plugin: &str, node: &Node) -> bool {
+    node.children.len() > 1
+        && node.children.iter().filter_map(|c| s.plugins.node(plugin, *c)).any(|c| match c.kind.as_str() {
+            "stack" => !is_row(c) && c.children.len() > 1,
+            "markdown" | DIFF_NODE | "list" | "messages" => true,
+            "text" => {
+                let length: usize = c.children.iter().filter_map(|t| s.plugins.node(plugin, *t)?.text.as_ref()).map(|t| t.chars().count()).sum();
+                length > ROW_TEXT_LIMIT
+            }
+            _ => false,
+        })
+}
+
+fn panel_root(s: &Comet, plugin: &str, id: u64, node: &Node, project: &str, k: &Kit) -> El {
+    let root = col().w_full().grow(1.0).min_h(0.0);
+    if !panel_contains_diff(s, plugin, id) {
+        return root.px(PANEL_INSET).pb(PANEL_INSET).children(children(s, plugin, node, project, Frame::Panel, k));
+    }
+    match (diff_column(s, plugin, node), &node.children[..]) {
+        (Some(column), [only]) => root.child(stack_view(s, plugin, column, full_bleed_children(s, plugin, column, project, k)).w_full().key(format!("node-{only}"))),
+        _ => root.children(full_bleed_children(s, plugin, node, project, k)),
+    }
+}
+
+/// Diffs reach the panel's edges. Everything beside them keeps the panel's inset.
+fn full_bleed_children(s: &Comet, plugin: &str, node: &Node, project: &str, k: &Kit) -> Vec<El> {
+    let place = |c: &u64| {
+        let drawn = node_view(s, plugin, *c, project, Frame::Panel, k);
+        let child = s.plugins.node(plugin, *c);
+        let placed = if child.is_some_and(|c| c.kind == DIFF_NODE) {
+            drawn
+        } else {
+            let inset = col().w_full().px(PANEL_INSET).child(drawn);
+            // A child that fills the height left scrolls only if its wrapper fills it too.
+            let fills = child.is_some_and(|c| matches!(c.kind.as_str(), "list" | "markdown" | "messages") || (c.kind == "stack" && grows(c)));
+            if fills { inset.grow(1.0).min_h(0.0) } else { inset }
+        };
+        placed.key(format!("node-{c}"))
+    };
+    node.children.iter().map(place).collect()
+}
+
+fn stack_view(s: &Comet, plugin: &str, node: &Node, children: Vec<El>) -> El {
+    let gap = node.props.get("gap").and_then(Value::as_f64).unwrap_or(2.0) as f32 * 4.0;
+    let base = match is_row(node) {
+        true if should_collapse_row(s, plugin, node) => col().items_start(),
+        true => row().items_center(),
+        false => col(),
+    };
+    let base = base.min_w(0.0).min_h(0.0).gap(gap).children(children);
+    if grows(node) { base.grow(1.0) } else { base }
+}
+
 fn node_view(s: &Comet, plugin: &str, id: u64, project: &str, frame: Frame, k: &Kit) -> El {
     let Some(node) = s.plugins.node(plugin, id) else { return el() };
     let props = &node.props;
     let plugin_owned = plugin.to_owned();
     match node.kind.as_str() {
         TEXT_NODE => text(node.text.clone().unwrap_or_default()).font(crate::theme::text(13.0)).color(k.c.text_base).wrap(),
+        ROOT_NODE if frame == Frame::Panel => panel_root(s, plugin, id, node, project, k),
         ROOT_NODE => col().w_full().grow(1.0).min_h(0.0).children(children(s, plugin, node, project, frame, k)),
-        "stack" => {
-            let row_direction = prop(props, "direction") == Some("row");
-            let gap = props.get("gap").and_then(Value::as_f64).unwrap_or(2.0) as f32 * 4.0;
-            let base = if row_direction { row().items_center() } else { col() };
-            let base = base.min_w(0.0).min_h(0.0).gap(gap).children(children(s, plugin, node, project, frame, k));
-            if props.get("grow").and_then(Value::as_bool) == Some(true) { base.grow(1.0) } else { base }
-        }
+        "stack" => stack_view(s, plugin, node, children(s, plugin, node, project, frame, k)),
         "text" => {
             let (font, color) = match prop(props, "tone") {
                 Some("muted") => (crate::theme::text(13.0), k.c.text_faint),
@@ -396,11 +471,11 @@ fn item_view(s: &Comet, props: &Map<String, Value>, plugin: String, project: &st
     let lead = lead.map(|lead| el().h(20.0).center().child(lead));
     let (gap, px, py, radius, hover) = match frame {
         Frame::Card => (10.0, 8.0, 7.0, 7.0, k.c.bg_base),
-        Frame::Pane => (8.0, 10.0, 8.0, 6.5, k.c.hover),
+        Frame::Pane | Frame::Panel => (8.0, 10.0, 8.0, 6.5, k.c.hover),
     };
     let item = match frame {
         Frame::Card => row().mx(-px),
-        Frame::Pane => row().w_full(),
+        Frame::Pane | Frame::Panel => row().w_full(),
     };
     let item = item
         .gap(gap)
@@ -486,7 +561,7 @@ fn section_heading(heading: &SectionHeading, k: &Kit) -> El {
     let label = heading.label.clone().map(|t| text(t).font(crate::theme::text(12.0)).color(k.c.text_faint).wrap());
     let title = text(heading.title.clone()).font(crate::theme::medium(14.0)).color(k.c.text_base).wrap();
     let note = heading.note.clone().map(|t| text(t).font(crate::theme::text(13.0)).color(k.c.text_muted).wrap());
-    col().w_full().px(12.0).pt(20.0).pb(10.0).gap(2.0).children(label).child(title).children(note.map(|n| n.mt(4.0)))
+    col().w_full().px(12.0).pt(14.0).pb(8.0).gap(2.0).children(label).child(title).children(note.map(|n| n.mt(4.0)))
 }
 
 fn messages_view(s: &Comet, plugin: &str, id: u64, props: &Map<String, Value>, k: &Kit) -> El {
@@ -732,5 +807,43 @@ mod tests {
         press(&mut rt, 'a');
         rt.state.take_plugin_ops("p", &[], true);
         assert!(rt.state.plugins.inputs.is_empty());
+    }
+
+    /// Node 1 holds node 2 and node 3, and node 2 holds node 4 and node 5.
+    fn tree(outer: &str, inner: &str, leaf: &str) -> Comet {
+        let mut s = Comet::default();
+        s.take_plugin_ops("p", &ops(serde_json::json!([
+            { "op": "create", "id": 1, "type": "stack" },
+            { "op": "set", "id": 1, "key": "direction", "value": outer },
+            { "op": "create", "id": 2, "type": "stack" },
+            { "op": "set", "id": 2, "key": "direction", "value": inner },
+            { "op": "create", "id": 3, "type": "button" },
+            { "op": "create", "id": 4, "type": leaf },
+            { "op": "create", "id": 5, "type": "button" },
+            { "op": "insert", "parent": 2, "id": 4 },
+            { "op": "insert", "parent": 2, "id": 5 },
+            { "op": "insert", "parent": 1, "id": 2 },
+            { "op": "insert", "parent": 1, "id": 3 }
+        ])), false);
+        s
+    }
+
+    #[test]
+    fn a_row_collapses_only_when_a_child_is_tall() {
+        let collapses = |s: &Comet, id| should_collapse_row(s, "p", s.plugins.node("p", id).unwrap());
+        assert!(collapses(&tree("row", "column", "button"), 1), "a nested column");
+        assert!(!collapses(&tree("row", "row", "button"), 1), "a nested row");
+        assert!(collapses(&tree("row", "row", "markdown"), 2), "a block");
+        assert!(!collapses(&tree("row", "row", "button"), 2), "buttons alone");
+    }
+
+    #[test]
+    fn a_panel_finds_a_diff_in_itself_or_in_its_only_column() {
+        let mut s = tree("column", "column", DIFF_NODE);
+        assert!(panel_contains_diff(&s, "p", 2), "a direct child");
+        assert!(!panel_contains_diff(&s, "p", 1), "the column has a sibling");
+        s.take_plugin_ops("p", &ops(serde_json::json!([{ "op": "remove", "parent": 1, "id": 3 }])), false);
+        assert!(panel_contains_diff(&s, "p", 1), "the only column");
+        assert!(!panel_contains_diff(&tree("column", "column", "button"), "p", 2));
     }
 }
