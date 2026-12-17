@@ -24,6 +24,33 @@ struct UiNodeTests {
         return nodes
     }
 
+    // A heading over a list of two items.
+    private func inbox() -> [Int: UiNode] {
+        var nodes: [Int: UiNode] = [:]
+        UiNode.applyOps([
+            .create(id: 1, type: "stack"), .create(id: 2, type: "text"), .create(id: 3, type: "list"),
+            .create(id: 4, type: "item"), .set(id: 4, key: "title", value: .string("José Silva")),
+            .set(id: 4, key: "subtitle", value: .string("Billing export times out")),
+            .create(id: 5, type: "item"), .set(id: 5, key: "title", value: .string("David Kim")),
+            .insert(parent: 1, id: 2, before: nil), .insert(parent: 1, id: 3, before: nil),
+            .insert(parent: 3, id: 4, before: nil), .insert(parent: 3, id: 5, before: nil),
+        ], to: &nodes)
+        return nodes
+    }
+
+    @Test(arguments: [("jose", [4]), ("BILLING", [4]), (" kim ", [5]), ("i", [4, 5])])
+    func `a search keeps the items whose title or subtitle matches, and all else`(query: String, shown: [Int]) throws {
+        let nodes = try #require(inbox().matching(query, under: 1))
+        #expect(nodes[1]?.children == [2, 3])
+        #expect(nodes[3]?.children == shown)
+    }
+
+    @Test func `a search no item matches finds nothing, and an empty one changes nothing`() {
+        #expect(inbox().matching("zebra", under: 1) == nil)
+        #expect(inbox().matching("  ", under: 1) == inbox())
+        #expect(tree().matching("", under: 1) == tree())
+    }
+
     @Test func `every op decodes, and a set without a value clears the prop`() throws {
         let ops = try decode([UiOp].self, """
         [

@@ -29,6 +29,9 @@ struct HomeView: View {
     @State private var swipedRow: String?
     @State private var scrollPage: HomePage? = .threads
     @State private var pendingCommand: PluginCommand?
+    // What a plugin's page is searched for, while its search is open. The search of threads is the navigation's, since
+    // it opens from anywhere in the window.
+    @State private var pageQuery: String?
 
     init(store: CometStore, nav: Binding<Navigation<ActiveSheet>>, covered: Bool, onOpenTab: @escaping (String) -> Void, onOpenSheet: @escaping (ActiveSheet) -> Void, onScan: @escaping () -> Void, homePage: Binding<HomePage>? = nil, sidebar: HomeSidebar? = nil) {
         self.store = store
@@ -41,6 +44,7 @@ struct HomeView: View {
         self.sidebar = sidebar
         #if DEBUG
         _swipedRow = State(initialValue: DebugScene.current?.swipedThreadId)
+        _pageQuery = State(initialValue: DebugScene.current?.pageQuery)
         #endif
     }
 
@@ -125,7 +129,7 @@ struct HomeView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ground.ignoresSafeArea())
-        .simultaneousGesture(TapGesture().onEnded { closeSearchOnOutsideTap() }, isEnabled: nav.searching)
+        .simultaneousGesture(TapGesture().onEnded { closeSearchOnOutsideTap() }, isEnabled: searching)
         .simultaneousGesture(TapGesture().onEnded { closeSwipeAfterTap() }, isEnabled: swipedRow != nil)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !nav.composing || sidebar != nil { bottom }
@@ -156,6 +160,10 @@ struct HomeView: View {
         .onChange(of: nav.searching) { _, searching in
             if searching { startSearch() }
         }
+        .onChange(of: pageQuery != nil) { _, open in
+            if open { searchFocused = true }
+        }
+        .onChange(of: activePage) { pageQuery = nil }
         // A project the search has not asked about yet, as with a list opened with no connection or a tab in a new
         // project.
         .onChange(of: pastSearch?.notAsked == true && store.connectionState.isConnected) { _, ask in
@@ -266,9 +274,12 @@ struct HomeView: View {
     private func workspacePage(_ tab: TabInfo) -> some View {
         if let sidebarView = store.plugins.layouts[tab.id]?.sidebar {
             ScrollView {
-                PluginView(view: sidebarView, store: store, onItemSelect: { _, _ in onOpenTab(tab.id) })
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
+                PluginView(
+                    view: sidebarView, store: store, query: tab.id == activeWorkspace?.id ? pageQuery ?? "" : "",
+                    onItemSelect: { _, _ in onOpenTab(tab.id) }
+                )
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
             }
             .refreshable { store.reconnect() }
         } else {
@@ -434,8 +445,8 @@ struct HomeView: View {
     private var bottom: some View {
         VStack(spacing: 12) {
             toast
-            if nav.searching {
-                HomeSearchField(query: $store.searchQuery, focused: $searchFocused, onClose: closeSearch)
+            if searching {
+                HomeSearchField(query: searchText, focused: $searchFocused, prompt: searchPrompt, onClose: closeSearch)
                     .padding(.horizontal, 12)
                     .padding(.bottom, 8)
             } else if sidebar == nil {
@@ -456,12 +467,13 @@ struct HomeView: View {
                         onOpenSheet(.settings())
                     }
                     Spacer()
-                    workspaceMenu(tab: activeWorkspace) {
-                        HomeBarIcon(systemImage: "ellipsis", metrics: .bottom)
-                            .padding(.horizontal, HomeBarMetrics.bottom.inset)
-                            .frame(height: HomeBarMetrics.bottom.height)
-                            .cometGlass(in: .capsule, interactive: true)
+                    HStack(spacing: 0) {
+                        HomeBarButton(systemImage: "magnifyingglass", label: "Search", metrics: .bottom, action: openSearch)
+                        workspaceMenu(tab: activeWorkspace) { HomeBarIcon(systemImage: "ellipsis", metrics: .bottom) }
                     }
+                    .padding(.horizontal, HomeBarMetrics.bottom.inset)
+                    .frame(height: HomeBarMetrics.bottom.height)
+                    .cometGlass(in: .capsule, interactive: true)
                 }
                 .padding(.horizontal, 18)
             } else {
@@ -476,14 +488,14 @@ struct HomeView: View {
         }
         .padding(.top, 16)
         .background(alignment: .bottom) {
-            if !nav.searching {
+            if !searching {
                 LinearGradient(stops: [.init(color: ground.opacity(0), location: 0), .init(color: ground, location: 0.62)], startPoint: .top, endPoint: .bottom)
                     .frame(height: 130)
                     .ignoresSafeArea(edges: .bottom)
                     .allowsHitTesting(false)
             }
         }
-        .animation(.snappy(duration: 0.25), value: nav.searching)
+        .animation(.snappy(duration: 0.25), value: searching)
     }
 
     @ViewBuilder
@@ -614,14 +626,28 @@ struct HomeView: View {
         }
     }
 
+    private var searching: Bool { nav.searching || pageQuery != nil }
+
+    private var searchText: Binding<String> {
+        guard pageQuery != nil else { return $store.searchQuery }
+        // The field can write once more as it closes, which must not open the search again.
+        return Binding(get: { pageQuery ?? "" }, set: { if pageQuery != nil { pageQuery = $0 } })
+    }
+
+    private var searchPrompt: String {
+        activeWorkspace.map { "Search \(workspaceTitle($0))" } ?? "Search Threads"
+    }
+
+    // Searches the page that shows.
     private func openSearch() {
-        nav.searching = true
+        if activeWorkspace == nil { nav.searching = true } else { pageQuery = pageQuery ?? "" }
     }
 
     private func closeSearch() {
         searchFocused = false
         nav.searching = false
         store.searchQuery = ""
+        pageQuery = nil
     }
 
     // Runs after the tap's own action, so a tap on a row still sees the open swipe and closes it, not the thread.
@@ -630,7 +656,7 @@ struct HomeView: View {
     }
 
     private func closeSearchOnOutsideTap() {
-        if store.searchQuery.isEmpty {
+        if searchText.wrappedValue.isEmpty {
             closeSearch()
         } else {
             searchFocused = false

@@ -6,6 +6,8 @@ import SwiftUI
 enum DebugScene: String, CaseIterable {
     case home
     case homeWorkspace = "home-workspace"
+    case homeWorkspaceSearch = "home-workspace-search"
+    case homeWorkspaceSearchEmpty = "home-workspace-search-empty"
     case homeSwiped = "home-swiped"
     case homeSearch = "home-search"
     case homeSearchEmpty = "home-search-empty"
@@ -104,6 +106,7 @@ enum DebugScene: String, CaseIterable {
     case ipadThread = "ipad-thread"
     case ipadNoThread = "ipad-no-thread"
     case ipadWorkspace = "ipad-workspace"
+    case ipadWorkspaceSearch = "ipad-workspace-search"
     case ipadSidebarHidden = "ipad-sidebar-hidden"
     case ipadSidebarOpen = "ipad-sidebar-open"
     case ipadNewThread = "ipad-new-thread"
@@ -277,7 +280,21 @@ enum DebugScene: String, CaseIterable {
     }
 
     // Home opens on the first workspace's page.
-    var showsWorkspace: Bool { self == .homeWorkspace || self == .ipadWorkspace }
+    var showsWorkspace: Bool {
+        switch self {
+        case .homeWorkspace, .homeWorkspaceSearch, .homeWorkspaceSearchEmpty, .ipadWorkspace, .ipadWorkspaceSearch: true
+        default: false
+        }
+    }
+
+    // What the workspace's page is searched for.
+    var pageQuery: String? {
+        switch self {
+        case .homeWorkspaceSearch, .ipadWorkspaceSearch: "maya"
+        case .homeWorkspaceSearchEmpty: "zebra"
+        default: nil
+        }
+    }
 
     var pastQuery: String? { self == .pastThreadsSearch ? "th" : nil }
 
@@ -460,7 +477,7 @@ enum DebugScene: String, CaseIterable {
             store.sessions[tabId]?.rows?.insert(contentsOf: earlier.map { .item(id: $0.id) }, at: 0)
         case .threadHistoryError:
             store.sessions[tabId]?.historyError = "This thread is too large to load on iPhone."
-        case .home, .homeWorkspace, .ipadWorkspace, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .usage, .thread, .threadRich, .threadWorking, .threadPermission, .threadQuestion,
+        case .home, .homeWorkspace, .homeWorkspaceSearch, .homeWorkspaceSearchEmpty, .ipadWorkspace, .ipadWorkspaceSearch, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .usage, .thread, .threadRich, .threadWorking, .threadPermission, .threadQuestion,
              .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadRunning, .threadSelfStarted, .spaceRunning, .subagent, .subagentDone, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump, .threadEmpty, .modelSheet,
              .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts, .spaceSheet, .spaceSheetEmpty,
              .review, .reviewLoading, .reviewEmpty, .reviewError, .ipadThread, .ipadNoThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSplit, .ipadResize, .ipadResizeSheet,

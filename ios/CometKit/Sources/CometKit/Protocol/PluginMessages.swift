@@ -218,6 +218,30 @@ public struct UiNode: Sendable, Equatable {
     }
 }
 
+// MARK: - Search
+
+extension [Int: UiNode] {
+    // The same tree, with only the items whose title or subtitle holds the query. Nil when no item under the root does.
+    public func matching(_ query: String, under root: Int) -> [Int: UiNode]? {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return self }
+        var shown = self
+        var found = false
+        func keepMatches(in id: Int) {
+            guard let node = self[id] else { return }
+            shown[id]?.children = node.children.filter { child in
+                guard let item = self[child], item.type == "item" else { return true }
+                let matches = ["title", "subtitle"].contains { item.string($0)?.localizedStandardContains(query) == true }
+                if matches { found = true }
+                return matches
+            }
+            node.children.forEach(keepMatches)
+        }
+        keepMatches(in: root)
+        return found ? shown : nil
+    }
+}
+
 // MARK: - Props
 
 extension UiNode {

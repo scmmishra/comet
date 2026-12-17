@@ -6,18 +6,27 @@ struct PluginView: View {
     let view: DrawnView
     let store: CometStore
     var cardStyle: Bool = false
+    var query = ""
     var onItemSelect: ((DrawnView, UiNode) -> Void)? = nil
 
     var body: some View {
-        let tree = store.plugins.tree(for: view.plugin)
-        PluginNodeView(
-            nodeId: view.root,
-            nodes: tree.nodes,
-            view: view,
-            store: store,
-            cardStyle: cardStyle,
-            onItemSelect: onItemSelect
-        )
+        if let nodes = store.plugins.tree(for: view.plugin).nodes.matching(query, under: view.root) {
+            PluginNodeView(
+                nodeId: view.root,
+                nodes: nodes,
+                view: view,
+                store: store,
+                cardStyle: cardStyle,
+                query: query,
+                onItemSelect: onItemSelect
+            )
+        } else {
+            CenteredMessage(
+                title: "Nothing in \(view.title) matches “\(query.trimmingCharacters(in: .whitespacesAndNewlines))”",
+                message: "Search looks at the rows in this list."
+            )
+            .containerRelativeFrame(.vertical)
+        }
     }
 }
 
@@ -30,6 +39,7 @@ struct PluginNodeView: View {
     let view: DrawnView
     let store: CometStore
     let cardStyle: Bool
+    let query: String
     let onItemSelect: ((DrawnView, UiNode) -> Void)?
     @Environment(\.wideLayout) private var wide
 
@@ -64,6 +74,7 @@ struct PluginNodeView: View {
             view: view,
             store: store,
             cardStyle: cardStyle,
+            query: query,
             onItemSelect: onItemSelect
         )
     }
@@ -153,7 +164,7 @@ struct PluginNodeView: View {
                 onItemSelect?(view, node)
             }
         }
-        return PluginItemRow(node: node, onSelect: onSelect)
+        return PluginItemRow(node: node, query: query, onSelect: onSelect)
     }
 
     private func button(_ node: UiNode) -> some View {
@@ -186,7 +197,9 @@ private extension [Int: UiNode] {
 
 private struct PluginItemRow: View {
     @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let node: UiNode
+    let query: String
     let onSelect: (() -> Void)?
 
     var body: some View {
@@ -214,7 +227,7 @@ private struct PluginItemRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 titleLine(opensLink: opensLink)
                 if let subtitle = node.string("subtitle") {
-                    Text(subtitle)
+                    Text(highlighted(subtitle, query: query, size: 13, at: dynamicTypeSize))
                         .cometFont(13)
                         .foregroundStyle(CometTheme.fg2)
                         .lineLimit(2)
@@ -229,7 +242,7 @@ private struct PluginItemRow: View {
 
     private func titleLine(opensLink: Bool) -> some View {
         HStack(spacing: 6) {
-            Text(node.string("title") ?? "")
+            Text(highlighted(node.string("title") ?? "", query: query, size: 14.5, at: dynamicTypeSize))
                 .cometFont(14.5, weight: .medium)
                 .foregroundStyle(CometTheme.fg)
                 .lineLimit(1)
