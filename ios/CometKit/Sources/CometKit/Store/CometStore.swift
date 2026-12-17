@@ -269,6 +269,7 @@ public final class CometStore {
     public var tabBranches: [String: String] = [:]
     public let sessions = Sessions()
     public let plugins = PluginStore()
+    public let dock = WorkspaceDockPrefs()
     public var drafts: [String: ComposerDraft] = [:] {
         didSet { draftsChanged() }
     }
@@ -469,6 +470,19 @@ public final class CometStore {
     // A tab with a plugin sidebar is a workspace. It is listed on its own, not under its project.
     public var workspaceTabs: [TabInfo] {
         filteredTabs.filter { plugins.isWorkspace($0.id) }
+    }
+
+    // Unfiltered, so filtering Threads never hides a workspace page.
+    public var allWorkspaceTabs: [TabInfo] {
+        tabs.filter { plugins.isWorkspace($0.id) }
+    }
+
+    public var threadsAttention: Attention? {
+        WorkspaceDockPrefs.highest(tabs.filter { !plugins.isWorkspace($0.id) }.map { attention(for: $0.id) })
+    }
+
+    public func workspaceKey(for tab: TabInfo) -> String {
+        WorkspaceDockPrefs.workspaceKey(tab: tab, sidebar: plugins.layouts[tab.id]?.sidebar)
     }
 
     public var groupedProjectPaths: [String] {
