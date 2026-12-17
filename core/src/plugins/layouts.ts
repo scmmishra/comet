@@ -13,6 +13,8 @@ const viewIds = (views: readonly (DrawnView | undefined)[]) => views.flatMap((v)
 
 export class Layouts {
   private sends = new Map<string, number>()
+  // Who still waits for a tab's layout. When two sends overlap only the later one draws, so it answers for both.
+  private readonly waiting = new Map<string, Set<Send>>()
   private brokenCards = new Map<string, Set<string>>()
   private shown = new Map<string, TabLayout>()
   private readonly clientFocus = new Map<unknown, boolean>()
@@ -23,6 +25,8 @@ export class Layouts {
   async send(tabId: string, target: Send = this.broadcast) {
     const project = this.store.projectOf(tabId), send = (this.sends.get(tabId) ?? 0) + 1
     this.sends.set(tabId, send)
+    const waiting = this.waiting.get(tabId) ?? new Set<Send>()
+    this.waiting.set(tabId, waiting.add(target))
     const saved = this.store.layout(tabId) ?? EMPTY, offered = await this.plugins.offers(project), broken = this.brokenCards.get(tabId) ?? new Set<string>()
     const on = (list: readonly { id: string }[], id: string) => list.some((f) => f.id === id)
     const view = (kind: ViewRequest["kind"], id: string, params?: PanelParams): ViewRequest => ({ key: kind === "panel" ? panelInstanceId(id, params) : id, kind, name: splitContributionId(id).name, ...(kind === "panel" ? { params: params ?? {} } : {}) })
@@ -45,7 +49,9 @@ export class Layouts {
     if ((sidebar && failed.has(sidebar.key)) || panels.some((p) => failed.has(p.key))) {
       this.store.setLayout(tabId, { ...(saved.sidebar && !(sidebar && failed.has(sidebar.key)) ? { sidebar: saved.sidebar } : {}), panels: saved.panels.filter((o) => !failed.has(panelId(o))), hiddenCards: saved.hiddenCards })
     }
-    this.shown.set(tabId, layout); target({ type: "layout", tabId, layout }); this.sendVisible()
+    this.shown.set(tabId, layout); this.waiting.delete(tabId)
+    for (const reply of waiting.has(this.broadcast) ? [this.broadcast] : waiting) reply({ type: "layout", tabId, layout })
+    this.sendVisible()
   }
 
   windowFocus(focused: boolean) { this.setClientFocus("default", focused) }
@@ -83,6 +89,6 @@ export class Layouts {
   async openSetup(tabId: string, setup: string) { const { sidebar, panels, hiddenCards } = await this.plugins.find(this.store.projectOf(tabId), "setups", setup); await this.apply(tabId, { ...(sidebar ? { sidebar } : {}), panels, hiddenCards }) }
   async resendAll() { await Promise.all([...this.sends.keys()].map((id) => this.send(id))) }
   async redrawAll() { this.brokenCards.clear(); await this.resendAll() }
-  dropTab(tabId: string) { this.sends.delete(tabId); this.brokenCards.delete(tabId); this.shown.delete(tabId) }
+  dropTab(tabId: string) { this.sends.delete(tabId); this.waiting.delete(tabId); this.brokenCards.delete(tabId); this.shown.delete(tabId) }
   private apply(tabId: string, layout: PluginLayout) { this.store.setLayout(tabId, layout); return this.send(tabId) }
 }

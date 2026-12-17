@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { panelInstanceId, type TabInfo } from "@comet/protocol"
+import { panelInstanceId, type CoreMessage, type TabInfo } from "@comet/protocol"
 import { until, useTempHome } from "../test-support"
 import { harness, installPlugin, turnOn } from "./test-plugins"
 
@@ -141,6 +141,15 @@ test("lays out a tab once when two sends overlap, from the later one", async () 
   const { plugins, layouts, sent } = support()
   await Promise.all([layouts.send("tab-1"), layouts.send("tab-1")])
   expect(sent.filter((message) => message.type === "layout")).toHaveLength(1)
+  plugins.stop()
+}, 20_000)
+
+test("two clients that ask for one tab at once both get its layout", async () => {
+  const { plugins, layouts, ids } = support()
+  await layouts.openSetup("tab-1", "support.support")
+  const phone: CoreMessage[] = [], tablet: CoreMessage[] = []
+  await Promise.all([layouts.send("tab-1", (message) => phone.push(message)), layouts.send("tab-1", (message) => tablet.push(message))])
+  for (const got of [phone, tablet]) expect(got.map((message) => message.type === "layout" && ids(message.layout).sidebar)).toEqual(["support.inbox"])
   plugins.stop()
 }, 20_000)
 
