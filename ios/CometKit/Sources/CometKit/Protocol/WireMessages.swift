@@ -923,6 +923,11 @@ public enum IncomingMessage: Sendable, Decodable {
     case projectSkills(project: String, skills: [AgentId: [Skill]])
     case projectCommands(project: String, commands: [CommandInfo])
     case projectThreads(project: String, threads: [ThreadSummary])
+    case projectPlugins(project: String, plugins: PluginContributions)
+    case setups([ProjectSetup])
+    case layout(tabId: String, layout: TabLayout)
+    case pluginOps(plugin: String, ops: [UiOp], reset: Bool)
+    case panelShow(tabId: String, id: String)
     case review(tabId: String, scope: String, files: [ReviewFile], rev: String?, unchanged: Bool, reqId: String?)
     case filesFound(project: String, query: String, paths: [String], reqId: String?)
     // `older` is set when the core holds items above these, and is what the phone sends back for them.
@@ -951,6 +956,7 @@ public enum IncomingMessage: Sendable, Decodable {
         case tabId, items, context, event, messages, held, title, permissionMode, branch
         case path, parent, entries, error, reqId, message, detail, query, paths, sessionId, agent
         case scope, files, rev, unchanged, rows, from, older, before
+        case setups, layout, plugin, ops, reset
     }
 
     public init(from decoder: Decoder) throws {
@@ -1014,9 +1020,29 @@ public enum IncomingMessage: Sendable, Decodable {
                 self = .projectCommands(project: proj, commands: try c.decode([CommandInfo].self, forKey: .value))
             } else if part == "threads" {
                 self = .projectThreads(project: proj, threads: try ThreadSummary.decodeList(from: c, forKey: .value))
+            } else if part == "plugins" {
+                self = .projectPlugins(project: proj, plugins: try c.decode(PluginContributions.self, forKey: .value))
             } else {
                 self = .unknown(type: "project.\(part)")
             }
+        case "setups":
+            self = .setups(try c.decode([ProjectSetup].self, forKey: .setups))
+        case "layout":
+            self = .layout(
+                tabId: try c.decode(String.self, forKey: .tabId),
+                layout: try c.decode(TabLayout.self, forKey: .layout)
+            )
+        case "plugin.ops":
+            self = .pluginOps(
+                plugin: try c.decode(String.self, forKey: .plugin),
+                ops: try c.decode([UiOp].self, forKey: .ops),
+                reset: try c.decodeIfPresent(Bool.self, forKey: .reset) ?? false
+            )
+        case "panel.show":
+            self = .panelShow(
+                tabId: try c.decode(String.self, forKey: .tabId),
+                id: try c.decode(String.self, forKey: .id)
+            )
         case "review":
             // The patches are parsed here, off the main actor, since a review can hold thousands of lines.
             self = .review(
@@ -1296,6 +1322,65 @@ public enum OutboundMessage {
 
     public static func queueResume(tabId: String) throws -> String {
         try encodeJSON(["type": "queue.resume", "tabId": tabId])
+    }
+
+    public static func layoutGet(tabId: String) throws -> String {
+        try encodeJSON(["type": "layout.get", "tabId": tabId])
+    }
+
+    public static func layoutVisible(tabId: String?, views: [String]) throws -> String {
+        struct Payload: Encodable {
+            let type = "layout.visible"
+            let tabId: String?
+            let views: [String]
+        }
+        return try encodeEncodable(Payload(tabId: tabId, views: views))
+    }
+
+    public static func panelOpen(tabId: String, panel: String, params: [String: JSONValue] = [:]) throws -> String {
+        struct Payload: Encodable {
+            let type = "panel.open"
+            let tabId: String
+            let panel: String
+            let params: [String: JSONValue]
+        }
+        return try encodeEncodable(Payload(tabId: tabId, panel: panel, params: params))
+    }
+
+    public static func panelClose(tabId: String, id: String) throws -> String {
+        try encodeJSON(["type": "panel.close", "tabId": tabId, "id": id])
+    }
+
+    public static func setupOpen(tabId: String, setup: String) throws -> String {
+        try encodeJSON(["type": "setup.open", "tabId": tabId, "setup": setup])
+    }
+
+    public static func pluginCommand(tabId: String, command: String, input: String? = nil) throws -> String {
+        struct Payload: Encodable {
+            let type = "plugin.command"
+            let tabId: String
+            let command: String
+            let input: String?
+        }
+        return try encodeEncodable(Payload(tabId: tabId, command: command, input: input))
+    }
+
+    public static func pluginEvent(plugin: String, handler: Int, args: [JSONValue] = []) throws -> String {
+        struct Payload: Encodable {
+            let type = "plugin.event"
+            let plugin: String
+            let handler: Int
+            let args: [JSONValue]
+        }
+        return try encodeEncodable(Payload(plugin: plugin, handler: handler, args: args))
+    }
+
+    public static func pluginsReload() throws -> String {
+        try encodeJSON(["type": "plugins.reload"])
+    }
+
+    public static func setupsGet(project: String) throws -> String {
+        try encodeJSON(["type": "setups.get", "project": project])
     }
 
     private static func encodeJSON(_ dict: [String: String]) throws -> String {

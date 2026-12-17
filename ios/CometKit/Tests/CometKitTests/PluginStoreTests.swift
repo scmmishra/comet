@@ -1,0 +1,369 @@
+import Foundation
+import Observation
+import Synchronization
+import Testing
+@testable import CometKit
+
+private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+    try JSONDecoder().decode(type, from: Data(json.utf8))
+}
+
+private func object(_ json: String) throws -> NSDictionary {
+    try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? NSDictionary)
+}
+
+@MainActor
+struct UiNodeTests {
+    // 1 holds 2 and 3, and 2 holds the text 4.
+    private func tree() -> [Int: UiNode] {
+        var nodes: [Int: UiNode] = [:]
+        UiNode.applyOps([
+            .create(id: 1, type: "stack"), .create(id: 2, type: "row"), .create(id: 3, type: "row"), .text(id: 4, text: "Hi"),
+            .insert(parent: 2, id: 4, before: nil), .insert(parent: 1, id: 2, before: nil), .insert(parent: 1, id: 3, before: nil),
+        ], to: &nodes)
+        return nodes
+    }
+
+    @Test func `every op decodes, and a set without a value clears the prop`() throws {
+        let ops = try decode([UiOp].self, """
+        [
+            {"op":"create","id":1,"type":"stack"},
+            {"op":"text","id":2,"text":"Hi"},
+            {"op":"set","id":1,"key":"gap","value":4},
+            {"op":"set","id":1,"key":"gap"},
+            {"op":"insert","parent":1,"id":2},
+            {"op":"insert","parent":1,"id":3,"before":2},
+            {"op":"remove","parent":1,"id":2}
+        ]
+        """)
+        #expect(ops == [
+            .create(id: 1, type: "stack"),
+            .text(id: 2, text: "Hi"),
+            .set(id: 1, key: "gap", value: .number(4)),
+            .set(id: 1, key: "gap", value: .null),
+            .insert(parent: 1, id: 2, before: nil),
+            .insert(parent: 1, id: 3, before: 2),
+            .remove(parent: 1, id: 2),
+        ])
+        #expect(throws: DecodingError.self) { try decode(UiOp.self, #"{"op":"explode","id":1}"#) }
+    }
+
+    @Test func `create, text and insert build the tree`() {
+        let nodes = tree()
+        #expect(nodes[1]?.type == "stack")
+        #expect(nodes[1]?.children == [2, 3])
+        #expect(nodes[2]?.parent == 1)
+        #expect(nodes[4] == UiNode(type: "#text", text: "Hi", parent: 2))
+    }
+
+    @Test func `text and set change a node where it is`() {
+        var nodes = tree()
+        UiNode.applyOps([.text(id: 4, text: "Bye"), .set(id: 2, key: "label", value: .string("Name"))], to: &nodes)
+        #expect(nodes[4]?.text == "Bye")
+        #expect(nodes[4]?.parent == 2)
+        #expect(nodes[2]?.string("label") == "Name")
+        UiNode.applyOps([.set(id: 2, key: "label", value: .null)], to: &nodes)
+        #expect(nodes[2]?.string("label") == nil)
+    }
+
+    @Test func `insert places a node before its sibling`() {
+        var nodes = tree()
+        UiNode.applyOps([.create(id: 5, type: "row"), .insert(parent: 1, id: 5, before: 3)], to: &nodes)
+        #expect(nodes[1]?.children == [2, 5, 3])
+        UiNode.applyOps([.insert(parent: 1, id: 3, before: 2)], to: &nodes)
+        #expect(nodes[1]?.children == [3, 2, 5])
+    }
+
+    @Test func `a node removed and inserted in one batch moves with its children`() {
+        var nodes = tree()
+        UiNode.applyOps([.remove(parent: 1, id: 2), .insert(parent: 3, id: 2, before: nil)], to: &nodes)
+        #expect(nodes[1]?.children == [3])
+        #expect(nodes[3]?.children == [2])
+        #expect(nodes[2]?.parent == 3)
+        #expect(nodes[2]?.children == [4])
+        #expect(nodes[4]?.text == "Hi")
+    }
+
+    @Test func `remove drops the whole subtree`() {
+        var nodes = tree()
+        UiNode.applyOps([.remove(parent: 1, id: 2)], to: &nodes)
+        #expect(Set(nodes.keys) == [1, 3])
+        #expect(nodes[1]?.children == [3])
+    }
+
+    @Test func `the readers parse props and skip incomplete entries`() {
+        let node = UiNode(type: "row", props: [
+            "onPress": .object(["handler": .number(7)]),
+            "badge": .object(["text": .string("Open"), "tint": .string("green")]),
+            "items": .array([
+                .object(["id": .string("m1"), "text": .string("Hello"), "author": .string("Ana"), "at": .number(12), "kind": .string("note"), "incoming": .bool(true)]),
+                .object(["id": .string("m2")]),
+            ]),
+            "sections": .array([
+                .object(["title": .string("a.swift"), "patch": .string("+a"), "label": .string("1"), "note": .string("New")]),
+                .object(["title": .string("b.swift")]),
+            ]),
+        ])
+        #expect(node.handler("onPress") == 7)
+        #expect(node.handler("onChange") == nil)
+        #expect(node.badge == PluginBadge(text: "Open", tint: "green"))
+        #expect(node.messageItems == [PluginMessageData(id: "m1", text: "Hello", author: "Ana", at: 12, kind: "note", incoming: true)])
+        #expect(node.diffSections == [PluginDiffSection(label: "1", title: "a.swift", note: "New", patch: "+a")])
+
+        let plain = UiNode(type: "row", props: ["badge": .object(["text": .string("Open")])])
+        #expect(plain.badge == PluginBadge(text: "Open", tint: "neutral"))
+        #expect(plain.messageItems.isEmpty)
+        #expect(plain.diffSections.isEmpty)
+    }
+}
+
+@MainActor
+struct PluginStoreTests {
+    private func view(_ id: String, root: Int = 1) -> DrawnView {
+        DrawnView(id: id, title: id, plugin: "p", root: root)
+    }
+
+    private func changes(_ read: @escaping () -> Void, after write: () -> Void) -> Bool {
+        let changed = Mutex(false)
+        withObservationTracking(read) { changed.withLock { $0 = true } }
+        write()
+        return changed.withLock { $0 }
+    }
+
+    @Test func `a reset starts the tree again`() {
+        let store = PluginStore()
+        let tree = store.tree(for: "p")
+        store.applyOps(plugin: "p", ops: [.create(id: 1, type: "stack")], reset: false)
+        store.applyOps(plugin: "p", ops: [.create(id: 2, type: "row")], reset: false)
+        #expect(Set(tree.nodes.keys) == [1, 2])
+        store.applyOps(plugin: "p", ops: [.create(id: 3, type: "row")], reset: true)
+        #expect(Set(tree.nodes.keys) == [3])
+        #expect(tree.revision == 3)
+        #expect(store.tree(for: "p") === tree)
+    }
+
+    @Test func `an op redraws only what reads its own plugin`() {
+        let store = PluginStore()
+        for plugin in ["p", "q"] { store.applyOps(plugin: plugin, ops: [.create(id: 1, type: "stack")], reset: false) }
+        let read = { _ = store.node(plugin: "p", id: 1) }
+        let write = { (plugin: String) in store.applyOps(plugin: plugin, ops: [.text(id: 1, text: "Hi")], reset: false) }
+        #expect(!changes(read, after: { write("q") }))
+        #expect(changes(read, after: { write("p") }))
+    }
+
+    @Test func `cards with nothing in them are left out`() {
+        let store = PluginStore()
+        store.applyOps(plugin: "p", ops: [
+            .create(id: 1, type: "root"), .create(id: 2, type: "root"), .text(id: 3, text: "Hi"), .insert(parent: 1, id: 3, before: nil),
+        ], reset: false)
+        store.setLayout(tabId: "t1", layout: TabLayout(cards: [view("full"), view("empty", root: 2), view("missing", root: 9)]))
+        #expect(store.visibleCards(for: "t1").map(\.id) == ["full"])
+        #expect(store.visibleCards(for: "t2").isEmpty)
+    }
+
+    @Test func `a tab with a sidebar is a workspace`() {
+        let store = PluginStore()
+        store.setLayout(tabId: "t1", layout: TabLayout(sidebar: view("side")))
+        store.setLayout(tabId: "t2", layout: TabLayout(panels: [view("a")]))
+        #expect(store.isWorkspace("t1"))
+        #expect(!store.isWorkspace("t2"))
+        #expect(!store.isWorkspace("t3"))
+    }
+
+    @Test func `the active panel follows the layout`() {
+        let store = PluginStore()
+        store.setLayout(tabId: "t1", layout: TabLayout(panels: [view("a"), view("b")]))
+        #expect(store.activePanel["t1"] == nil)
+        store.showPanel(tabId: "t1", id: "b")
+        store.setLayout(tabId: "t1", layout: TabLayout(panels: [view("c"), view("b")]))
+        #expect(store.activePanel["t1"] == "b")
+        store.setLayout(tabId: "t1", layout: TabLayout(panels: [view("c")]))
+        #expect(store.activePanel["t1"] == "c")
+        store.setLayout(tabId: "t1", layout: TabLayout())
+        #expect(store.activePanel["t1"] == nil)
+    }
+
+    @Test func `text content joins a node's text in order`() {
+        let store = PluginStore()
+        store.applyOps(plugin: "p", ops: [
+            .create(id: 1, type: "text"), .create(id: 2, type: "bold"), .text(id: 3, text: "Hello "), .text(id: 4, text: "there"),
+            .insert(parent: 2, id: 4, before: nil), .insert(parent: 1, id: 3, before: nil), .insert(parent: 1, id: 2, before: nil),
+        ], reset: false)
+        #expect(store.textContent(plugin: "p", id: 1) == "Hello there")
+        #expect(store.textContent(plugin: "p", id: 9) == "")
+        #expect(store.textContent(plugin: "q", id: 1) == "")
+    }
+
+    @Test func `prune drops closed tabs`() {
+        let store = PluginStore()
+        for id in ["t1", "t2"] {
+            store.setLayout(tabId: id, layout: TabLayout(panels: [view("a")]))
+            store.showPanel(tabId: id, id: "a")
+        }
+        store.prune(keepingTabIds: ["t1"])
+        #expect(Set(store.layouts.keys) == ["t1"])
+        #expect(store.activePanel == ["t1": "a"])
+    }
+
+    @Test func `clear drops everything`() {
+        let store = PluginStore()
+        store.applyOps(plugin: "p", ops: [.create(id: 1, type: "stack")], reset: false)
+        store.setLayout(tabId: "t1", layout: TabLayout(panels: [view("a")]))
+        store.showPanel(tabId: "t1", id: "a")
+        store.setContributions(project: "/p", plugins: PluginContributions(panels: [PluginEntry(id: "a", title: "A")]))
+        store.setSetups([ProjectSetup(project: "/p", id: "s", title: "S")])
+        store.clear()
+        #expect(store.node(plugin: "p", id: 1) == nil)
+        #expect(store.layouts.isEmpty)
+        #expect(store.activePanel.isEmpty)
+        #expect(store.contributions.isEmpty)
+        #expect(store.setups.isEmpty)
+    }
+}
+
+@MainActor
+struct PluginMessageTests {
+    @Test func `the plugin messages decode`() throws {
+        let view = DrawnView(id: "a", title: "A", plugin: "p", root: 1)
+
+        guard case .layout(let layoutTab, let layout) = try decode(IncomingMessage.self, """
+        {"type":"layout","tabId":"t1","layout":{"panels":[{"id":"a","title":"A","plugin":"p","root":1}],"cards":[]}}
+        """) else { Issue.record("not a layout"); return }
+        #expect(layoutTab == "t1")
+        #expect(layout == TabLayout(panels: [view]))
+
+        guard case .pluginOps(let plugin, let ops, let reset) = try decode(IncomingMessage.self, """
+        {"type":"plugin.ops","plugin":"p","ops":[{"op":"create","id":1,"type":"stack"}],"reset":true}
+        """) else { Issue.record("not plugin ops"); return }
+        #expect(plugin == "p")
+        #expect(ops == [.create(id: 1, type: "stack")])
+        #expect(reset == true)
+
+        guard case .panelShow(let panelTab, let panel) = try decode(IncomingMessage.self, """
+        {"type":"panel.show","tabId":"t1","id":"a"}
+        """) else { Issue.record("not a panel to show"); return }
+        #expect(panelTab == "t1")
+        #expect(panel == "a")
+
+        guard case .projectPlugins(let project, let plugins) = try decode(IncomingMessage.self, """
+        {"type":"project","project":"/p","part":"plugins","value":{"panels":[{"id":"a","title":"A"}],"setups":[],"commands":[{"id":"c","title":"C","input":"Name"}]}}
+        """) else { Issue.record("not a project's plugins"); return }
+        #expect(project == "/p")
+        #expect(plugins == PluginContributions(panels: [PluginEntry(id: "a", title: "A")], commands: [PluginCommand(id: "c", title: "C", input: "Name")]))
+
+        guard case .setups(let setups) = try decode(IncomingMessage.self, """
+        {"type":"setups","setups":[{"project":"/p","id":"s","title":"S"}]}
+        """) else { Issue.record("not setups"); return }
+        #expect(setups == [ProjectSetup(project: "/p", id: "s", title: "S")])
+    }
+
+    @Test func `the plugin messages encode`() throws {
+        #expect(try object(OutboundMessage.layoutVisible(tabId: "t1", views: ["s.inbox"])) == ["type": "layout.visible", "tabId": "t1", "views": ["s.inbox"]])
+        #expect(try object(OutboundMessage.setupOpen(tabId: "t1", setup: "s.support")) == ["type": "setup.open", "tabId": "t1", "setup": "s.support"])
+        #expect(try object(OutboundMessage.panelOpen(tabId: "t1", panel: "s.chat", params: ["id": .string("c1")])) == ["type": "panel.open", "tabId": "t1", "panel": "s.chat", "params": ["id": "c1"]])
+        #expect(try object(OutboundMessage.panelClose(tabId: "t1", id: "a")) == ["type": "panel.close", "tabId": "t1", "id": "a"])
+        #expect(try object(OutboundMessage.pluginCommand(tabId: "t1", command: "s.find", input: "x")) == ["type": "plugin.command", "tabId": "t1", "command": "s.find", "input": "x"])
+        #expect(try object(OutboundMessage.pluginEvent(plugin: "p", handler: 7, args: [.string("x")])) == ["type": "plugin.event", "plugin": "p", "handler": 7, "args": ["x"]])
+    }
+
+    @Test func `a field with no value is left out`() throws {
+        #expect(try object(OutboundMessage.layoutVisible(tabId: nil, views: ["s.inbox"])) == ["type": "layout.visible", "views": ["s.inbox"]])
+        #expect(try object(OutboundMessage.pluginCommand(tabId: "t1", command: "s.find")) == ["type": "plugin.command", "tabId": "t1", "command": "s.find"])
+    }
+}
+
+@MainActor
+struct CometStorePluginTests {
+    private let desk = "/Users/me/code/desk"
+    private let api = "/Users/me/code/api"
+    private let ops = "/Users/me/code/ops"
+
+    // `w1` and `w2` are workspaces. `w2` is the only tab in its project.
+    private func store() -> CometStore {
+        let store = CometStore(credentials: InMemoryCredentialStore())
+        store.sentForTesting = []
+        connect(store)
+        store.handleIncoming(.tabs(tabs: [
+            TabInfo(id: "t1", title: "Fix the login form", project: desk, agent: .claude),
+            TabInfo(id: "w1", title: "Support", project: desk, agent: .claude),
+            TabInfo(id: "t2", title: "Add tests", project: api, agent: .codex),
+            TabInfo(id: "w2", title: "Alerts", project: ops, agent: .claude),
+        ], active: "t1"))
+        for id in ["w1", "w2"] {
+            store.handleIncoming(.layout(tabId: id, layout: TabLayout(sidebar: DrawnView(id: "s.inbox", title: "Inbox", plugin: "s", root: 1))))
+        }
+        store.sentForTesting = []
+        return store
+    }
+
+    private func connect(_ store: CometStore) {
+        let mac = PairedMac(deviceId: "d", deviceName: "iPhone", hostname: "Mac", host: "mac", ip: nil, port: 7420, serverId: "s")
+        store.handleConnectionEvent(.connected(mac: mac, coreVersion: "1.0.0", home: "/Users/me", features: []))
+    }
+
+    private func sent(_ store: CometStore) throws -> [NSDictionary] {
+        try (store.sentForTesting ?? []).map(object)
+    }
+
+    private func savedTabIds(_ message: NSDictionary) -> [String]? {
+        (message["tabs"] as? [NSDictionary])?.compactMap { $0["id"] as? String }
+    }
+
+    @Test func `workspaces are listed first, and not under their project`() {
+        let store = store()
+        #expect(store.workspaceTabs.map(\.id) == ["w1", "w2"])
+        #expect(store.groupedProjectPaths == [desk, api])
+        #expect(store.tabs(inProject: desk).map(\.id) == ["t1"])
+        #expect(store.tabs(inProject: ops).isEmpty)
+        #expect(store.listedTabs.map(\.id) == ["w1", "w2", "t1", "t2"])
+    }
+
+    @Test func `closing a project's tabs keeps its workspaces`() throws {
+        let store = store()
+        #expect(store.openTabCount(inProject: desk) == 1)
+        #expect(store.openTabCount(inProject: ops) == 0)
+        store.closeAllTabs(inProject: ops)
+        #expect(try sent(store).isEmpty)
+
+        store.closeAllTabs(inProject: desk)
+        #expect(store.tabs.map(\.id) == ["w1", "t2", "w2"])
+        #expect(store.workspaceTabs.map(\.id) == ["w1", "w2"])
+        #expect(try sent(store).map(savedTabIds) == [["w1", "t2", "w2"]])
+    }
+
+    @Test func `a setup opens in a new tab the core has saved first`() throws {
+        let store = store()
+        let id = try #require(store.openSetup(project: api, setupId: "s.support", title: "Support"))
+        let tab = try #require(store.tabs.last)
+        #expect(store.tabs.map(\.id) == ["t1", "w1", "t2", "w2", id])
+        #expect(tab.project == api)
+        #expect(tab.title == "Support")
+        #expect(store.coreActiveTabId == "t1")
+
+        let messages = try sent(store)
+        try #require(messages.count == 2)
+        #expect(messages[0]["type"] as? String == "tabs.save")
+        #expect(messages[0]["active"] as? String == "t1")
+        #expect(savedTabIds(messages[0]) == store.tabs.map(\.id))
+        #expect(messages[1] == ["type": "setup.open", "tabId": id, "setup": "s.support"])
+    }
+
+    @Test func `the visible views are sent when they change, and again after a reconnect`() throws {
+        let store = store()
+        let inbox: NSDictionary = ["type": "layout.visible", "tabId": "w1", "views": ["s.inbox"]]
+        let chat: NSDictionary = ["type": "layout.visible", "tabId": "w1", "views": ["s.inbox", "s.chat"]]
+        let otherTab: NSDictionary = ["type": "layout.visible", "tabId": "w2", "views": ["s.inbox", "s.chat"]]
+
+        store.setPluginVisible(tabId: "w1", views: ["s.inbox"])
+        store.setPluginVisible(tabId: "w1", views: ["s.inbox"])
+        #expect(try sent(store) == [inbox])
+        store.setPluginVisible(tabId: "w1", views: ["s.inbox", "s.chat"])
+        store.setPluginVisible(tabId: "w2", views: ["s.inbox", "s.chat"])
+        #expect(try sent(store) == [inbox, chat, otherTab])
+
+        store.sentForTesting = []
+        connect(store)
+        store.setPluginVisible(tabId: "w2", views: ["s.inbox", "s.chat"])
+        #expect(try sent(store) == [otherTab])
+    }
+}

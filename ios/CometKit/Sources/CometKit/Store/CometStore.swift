@@ -268,6 +268,7 @@ public final class CometStore {
     public var spaces: [String: Space] = [:]
     public var tabBranches: [String: String] = [:]
     public let sessions = Sessions()
+    public let plugins = PluginStore()
     public var drafts: [String: ComposerDraft] = [:] {
         didSet { draftsChanged() }
     }
@@ -309,6 +310,9 @@ public final class CometStore {
     // The viewed thread asks for its history again once the new connection's tabs say it is still open.
     private var reloadViewedOnTabs = false
     private var fetchedSpaces = Set<String>()
+    private var fetchedLayouts: Set<String> = []
+    private var fetchedProjectPlugins: Set<String> = []
+    private var lastPluginVisible: (tabId: String?, views: [String])?
     private var fileSearch = FileSearch()
     private var demoFiles: [String: [String]] = [:]
     private var demoFolders: [String: [FsEntry]] = [:]
@@ -462,10 +466,15 @@ public final class CometStore {
         }
     }
 
+    // A tab with a plugin sidebar is a workspace. It is listed on its own, not under its project.
+    public var workspaceTabs: [TabInfo] {
+        filteredTabs.filter { plugins.isWorkspace($0.id) }
+    }
+
     public var groupedProjectPaths: [String] {
         var seen = Set<String>()
         var result: [String] = []
-        for tab in filteredTabs {
+        for tab in filteredTabs where !plugins.isWorkspace(tab.id) {
             if seen.insert(tab.project).inserted {
                 result.append(tab.project)
             }
@@ -474,12 +483,12 @@ public final class CometStore {
     }
 
     public func tabs(inProject project: String) -> [TabInfo] {
-        filteredTabs.filter { $0.project == project }
+        filteredTabs.filter { $0.project == project && !plugins.isWorkspace($0.id) }
     }
 
-    // The threads in the order the list shows them, by project, as ⌘1 to ⌘9 count them.
+    // The threads in the order the list shows them, workspaces first and then by project, as ⌘1 to ⌘9 count them.
     public var listedTabs: [TabInfo] {
-        groupedProjectPaths.flatMap(tabs(inProject:))
+        workspaceTabs + groupedProjectPaths.flatMap(tabs(inProject:))
     }
 
     public static let numberedTabs = 9
@@ -672,11 +681,11 @@ public final class CometStore {
     }
 
     public func openTabCount(inProject project: String) -> Int {
-        tabs.count { $0.project == project }
+        tabs.count { $0.project == project && !plugins.isWorkspace($0.id) }
     }
 
     public func closeAllTabs(inProject project: String) {
-        closeTabs(Set(tabs.filter { $0.project == project }.map(\.id)))
+        closeTabs(Set(tabs.filter { $0.project == project && !plugins.isWorkspace($0.id) }.map(\.id)))
     }
 
     private func closeTabs(_ ids: Set<String>) {
@@ -688,6 +697,8 @@ public final class CometStore {
             tabSessions.removeValue(forKey: id)
             resumes.removeValue(forKey: id)
         }
+        plugins.prune(keepingTabIds: Set(tabs.map(\.id)))
+        fetchedLayouts.subtract(ids)
         if let active = coreActiveTabId, ids.contains(active) {
             coreActiveTabId = tabs.first?.id
         }
@@ -1220,6 +1231,68 @@ public final class CometStore {
         return tab.id
     }
 
+    // MARK: - Plugins
+
+    public func sendPluginEvent(plugin: String, handler: Int, args: [JSONValue] = []) {
+        guard !demoMode else { return }
+        sendOutbound { try OutboundMessage.pluginEvent(plugin: plugin, handler: handler, args: args) }
+    }
+
+    // The core learns of the tab before it opens the setup there.
+    @discardableResult
+    public func openSetup(project: String, setupId: String, title: String) -> String? {
+        guard connectionState.isConnected || demoMode else { return nil }
+        let agent = settings?.threads.agent ?? .claude
+        let choice = ModelChoice.starting(on: agent, info: self.agent(agent), defaults: settings?.agents[agent.rawValue])
+        let tab = TabInfo(
+            id: UUID().uuidString.lowercased(),
+            title: title,
+            project: project,
+            agent: choice.agent,
+            model: choice.model,
+            effort: choice.effort,
+            fast: choice.fast,
+            permissionMode: choice.permissionMode
+        )
+        tabs.append(tab)
+        sessions.mutate(tab.id) { $0.history = .loaded }
+        if !demoMode {
+            let snapshot = tabs, active = coreActiveTabId
+            sendOutbound(
+                { try OutboundMessage.tabsSave(tabs: snapshot, active: active) },
+                { try OutboundMessage.setupOpen(tabId: tab.id, setup: setupId) }
+            )
+        }
+        return tab.id
+    }
+
+    public func openPluginPanel(tabId: String, panel: String, params: [String: JSONValue] = [:]) {
+        guard !demoMode else { return }
+        sendOutbound { try OutboundMessage.panelOpen(tabId: tabId, panel: panel, params: params) }
+    }
+
+    public func closePluginPanel(tabId: String, id: String) {
+        guard !demoMode else { return }
+        sendOutbound { try OutboundMessage.panelClose(tabId: tabId, id: id) }
+    }
+
+    public func runPluginCommand(tabId: String, command: String, input: String? = nil) {
+        guard !demoMode else { return }
+        sendOutbound { try OutboundMessage.pluginCommand(tabId: tabId, command: command, input: input) }
+    }
+
+    public func reloadPlugins() {
+        guard !demoMode else { return }
+        sendOutbound { try OutboundMessage.pluginsReload() }
+    }
+
+    public func setPluginVisible(tabId: String?, views: [String]) {
+        guard !demoMode else { return }
+        if let last = lastPluginVisible, last.tabId == tabId, last.views == views { return }
+        lastPluginVisible = (tabId, views)
+        sendOutbound { try OutboundMessage.layoutVisible(tabId: tabId, views: views) }
+    }
+
     // MARK: - Demo Mode
 
     // The pairing stays saved, and leaving the demo connects to the Mac again.
@@ -1278,17 +1351,22 @@ public final class CometStore {
             let ids = Set(nextTabs.map(\.id))
             tabSessions = tabSessions.filter { ids.contains($0.key) }
             resumes = resumes.filter { ids.contains($0.key) }
+            plugins.prune(keepingTabIds: ids)
+            fetchedLayouts.formIntersection(ids)
             if drafts.keys.contains(where: { !ids.contains($0) }) {
                 drafts = drafts.filter { ids.contains($0.key) }
             }
-            for tab in nextTabs {
-                requestSpaceIfNeeded(tab.project)
-            }
+            // The thread on screen loads before the rest is asked for.
             if reloadViewedOnTabs {
                 reloadViewedOnTabs = false
                 if let viewed = viewedTabId, nextTabs.contains(where: { $0.id == viewed }), session(for: viewed).history != .loaded {
                     requestHistory(viewed)
                 }
+            }
+            for tab in nextTabs {
+                requestSpaceIfNeeded(tab.project)
+                requestLayoutIfNeeded(tab.id)
+                requestProjectPluginsIfNeeded(tab.project)
             }
 
         case .agents(let list):
@@ -1315,6 +1393,21 @@ public final class CometStore {
         case .projectThreads(let project, let threads):
             pastThreadLists[project] = PastThreads(phase: .loaded, threads: threads)
             pastThreadRequests.removeValue(forKey: project)
+
+        case .projectPlugins(let project, let list):
+            plugins.setContributions(project: project, plugins: list)
+
+        case .setups(let list):
+            plugins.setSetups(list)
+
+        case .layout(let tabId, let layout):
+            plugins.setLayout(tabId: tabId, layout: layout)
+
+        case .pluginOps(let plugin, let ops, let reset):
+            plugins.applyOps(plugin: plugin, ops: ops, reset: reset)
+
+        case .panelShow(let tabId, let id):
+            plugins.showPanel(tabId: tabId, id: id)
 
         case .threadSession(let tabId, let sessionId, let agent):
             tabSessions[tabId] = sessionId.map { ($0, agent) }
@@ -1523,6 +1616,9 @@ public final class CometStore {
             macHome = home ?? ""
             coreFeatures = features
             fetchedSpaces.removeAll()
+            fetchedLayouts.removeAll()
+            fetchedProjectPlugins.removeAll()
+            lastPluginVisible = nil
             let failedResumes = Set(resumes.keys.filter { sessions[$0]?.historyError != nil })
             // The core sends a thread's state to each connection afresh, and what it no longer holds it does not send.
             for id in sessions.ids {
@@ -1643,6 +1739,16 @@ public final class CometStore {
         sendOutbound { try OutboundMessage.projectGet(project: project, part: "space") }
     }
 
+    private func requestLayoutIfNeeded(_ tabId: String) {
+        guard fetchedLayouts.insert(tabId).inserted else { return }
+        sendOutbound { try OutboundMessage.layoutGet(tabId: tabId) }
+    }
+
+    private func requestProjectPluginsIfNeeded(_ project: String) {
+        guard fetchedProjectPlugins.insert(project).inserted else { return }
+        sendOutbound { try OutboundMessage.projectGet(project: project, part: "plugins") }
+    }
+
     // Messages built together go out in one task, so they reach the core in order.
     private func sendOutbound(_ builders: (() throws -> String)...) {
         sendOutbound(builders)
@@ -1691,6 +1797,10 @@ public final class CometStore {
         tabSessions = [:]
         resumes = [:]
         fetchedSpaces = []
+        plugins.clear()
+        fetchedLayouts = []
+        fetchedProjectPlugins = []
+        lastPluginVisible = nil
         viewedTabId = nil
     }
 }
