@@ -3,6 +3,7 @@ import SwiftUI
 
 enum SettingsPage: Hashable {
     case appearance
+    case dock
     case usage
 }
 
@@ -48,6 +49,11 @@ struct SettingsSheet: View {
                         NavigationLink(value: SettingsPage.appearance) {
                             IconRowLabel(systemImage: "circle.lefthalf.filled", tint: Color(hex: 0x3A3B41), title: "Appearance", value: appearance.label)
                         }
+                        if !store.allWorkspaceTabs.isEmpty {
+                            NavigationLink(value: SettingsPage.dock) {
+                                IconRowLabel(systemImage: "square.stack.3d.up", tint: CometTheme.accent, title: "Workspaces in Dock")
+                            }
+                        }
                     }
                     Section {
                         Toggle(isOn: demoData) {
@@ -80,6 +86,8 @@ struct SettingsSheet: View {
                 switch page {
                 case .appearance:
                     AppearanceView(appearance: $appearance)
+                case .dock:
+                    CustomizeDockView(store: store)
                 case .usage:
                     UsageView(agents: store.planUsageAgents)
                 }

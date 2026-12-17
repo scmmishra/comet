@@ -10,6 +10,7 @@ struct HomeHeader: View {
     var onHideSidebar: (() -> Void)? = nil
     // The wide layout shows the Mac's details in a popover under its name. The phone opens them in a sheet.
     var macPopover: (shown: Binding<Bool>, details: MacSheet)? = nil
+    var phoneUtility: HomeTopUtilityPill? = nil
 
     // In the sidebar, the name centres on the button's circle and lines up with the Space panel's title across the
     // window. It starts at the project titles' margin.
@@ -25,6 +26,12 @@ struct HomeHeader: View {
                     .padding(.top, SidebarButton.targetInset)
             }
             .padding(.trailing, SidebarButton.targetInset)
+        } else if let phoneUtility {
+            HStack(alignment: .center, spacing: 10) {
+                details
+                phoneUtility
+                    .padding(.trailing, 16)
+            }
         } else {
             details
         }
@@ -49,9 +56,15 @@ struct HomeHeader: View {
                 .padding(.leading, 31)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, onHideSidebar == nil ? 20 : Self.sidebarSide)
+        .padding(.leading, onHideSidebar == nil ? 20 : Self.sidebarSide)
+        .padding(.trailing, detailsTrailing)
         .padding(.top, onHideSidebar == nil ? 6 : Self.sidebarTop)
         .padding(.bottom, 4)
+    }
+
+    private var detailsTrailing: CGFloat {
+        if onHideSidebar != nil { return Self.sidebarSide }
+        return phoneUtility == nil ? 20 : 0
     }
 
     private var title: some View {

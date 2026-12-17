@@ -19,20 +19,25 @@ struct HomeView: View {
     let onScan: () -> Void
     @Binding var nav: Navigation<ActiveSheet>
     let covered: Bool
+    let homePage: Binding<HomePage>?
     let sidebar: HomeSidebar?
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var searchFocused: Bool
     @State private var collapsed: Set<String> = []
     @State private var closingProject: String?
     @State private var swipedRow: String?
+    @State private var scrollPage: HomePage? = .threads
+    @State private var pendingCommand: PluginCommand?
 
-    init(store: CometStore, nav: Binding<Navigation<ActiveSheet>>, covered: Bool, onOpenTab: @escaping (String) -> Void, onOpenSheet: @escaping (ActiveSheet) -> Void, onScan: @escaping () -> Void, sidebar: HomeSidebar? = nil) {
+    init(store: CometStore, nav: Binding<Navigation<ActiveSheet>>, covered: Bool, onOpenTab: @escaping (String) -> Void, onOpenSheet: @escaping (ActiveSheet) -> Void, onScan: @escaping () -> Void, homePage: Binding<HomePage>? = nil, sidebar: HomeSidebar? = nil) {
         self.store = store
         self.onOpenTab = onOpenTab
         self.onOpenSheet = onOpenSheet
         self.onScan = onScan
         _nav = nav
         self.covered = covered
+        self.homePage = homePage
         self.sidebar = sidebar
         #if DEBUG
         _swipedRow = State(initialValue: DebugScene.current?.swipedThreadId)
@@ -77,13 +82,20 @@ struct HomeView: View {
 
     private var threads: some View {
         VStack(spacing: 0) {
-            HomeHeader(
-                macName: macName, connection: store.connectionState, connectedLabel: store.demoShown ? "Demo" : "Connected",
-                onOpenMac: { onOpenSheet(.mac) }, onHideSidebar: sidebar?.onHide,
-                macPopover: sidebar.map { ($0.macShown, MacSheet(store: store, presentation: .popover)) }
-            )
+            if let activeWorkspace {
+                workspaceHeader(tab: activeWorkspace)
+            } else {
+                HomeHeader(
+                    macName: macName, connection: store.connectionState, connectedLabel: store.demoShown ? "Demo" : "Connected",
+                    onOpenMac: { onOpenSheet(.mac) }, onHideSidebar: sidebar?.onHide,
+                    macPopover: sidebar.map { ($0.macShown, MacSheet(store: store, presentation: .popover)) },
+                    phoneUtility: sidebar == nil
+                        ? HomeTopUtilityPill(filter: $store.filterMode, onSearch: openSearch, onSettings: { onOpenSheet(.settings()) })
+                        : nil
+                )
+            }
             banner
-            if store.filterMode != .all {
+            if store.filterMode != .all, activeWorkspace == nil {
                 Button {
                     store.filterMode = .all
                 } label: {
@@ -106,7 +118,7 @@ struct HomeView: View {
                 .padding(.horizontal, 20)
                 .padding(.top, 14)
             }
-            content
+            pages
                 .opacity(store.connectionState.isStale ? 0.45 : 1)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -125,7 +137,18 @@ struct HomeView: View {
         }
         .onAppear {
             if nav.searching { startSearch() }
-            if sidebar == nil { store.setPluginVisible(tabId: nil, views: []) }
+        }
+        .task(id: phoneVisibilityKey) {
+            guard let key = phoneVisibilityKey else { return }
+            store.setPluginVisible(tabId: key.tabId, views: key.views)
+        }
+        .onChange(of: store.allWorkspaceTabs.map(\.id)) { _, ids in
+            if case .workspace(let id) = activePage, !ids.contains(id) { homePage?.wrappedValue = .threads }
+        }
+        .pluginCommandPrompt(command: $pendingCommand) { command, input in
+            if case .workspace(let tabId) = activePage {
+                store.runPluginCommand(tabId: tabId, command: command.id, input: input)
+            }
         }
         // ⇧⌘O opens search from anywhere in the window.
         .onChange(of: nav.searching) { _, searching in
@@ -140,16 +163,109 @@ struct HomeView: View {
         .onChange(of: nav.composing) { swipedRow = nil }
     }
 
+    private func workspaceHeader(tab: TabInfo) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(store.plugins.layouts[tab.id]?.sidebar?.title ?? tab.title)
+                    .cometFont(25, weight: .bold)
+                    .tracking(-0.6)
+                    .foregroundStyle(CometTheme.fg)
+                    .lineLimit(1)
+                Text("\(tab.projectName) · \(tab.title)")
+                    .cometFont(13)
+                    .foregroundStyle(CometTheme.fg2)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Menu {
+                PluginCommandMenuContent(
+                    contributions: store.plugins.contributions[tab.project],
+                    onOpenPanel: { panel in
+                        store.openPluginPanel(tabId: tab.id, panel: panel.id)
+                        onOpenTab(tab.id)
+                    },
+                    onRunCommand: { runCommand($0, in: tab.id) },
+                    onReload: { store.reloadPlugins() }
+                )
+                Divider()
+                Button("Customize Dock…", systemImage: "pin") { onOpenSheet(.customizeDock) }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .cometFont(16, weight: .semibold)
+                    .foregroundStyle(CometTheme.fg)
+                    .frame(width: 38, height: 38)
+                    .contentShape(Circle())
+                    .cometGlass(in: .circle, interactive: true)
+            }
+            .accessibilityLabel("Workspace Actions")
+        }
+        .padding(.leading, 20)
+        .padding(.trailing, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 4)
+    }
+
+    @ViewBuilder
+    private var pages: some View {
+        if isPhonePager {
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 0) {
+                    content
+                        .containerRelativeFrame(.horizontal)
+                        .id(HomePage.threads)
+                    ForEach(store.allWorkspaceTabs) { tab in
+                        workspacePage(tab)
+                            .containerRelativeFrame(.horizontal)
+                            .id(HomePage.workspace(tab.id))
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .scrollIndicators(.hidden)
+            .scrollTargetBehavior(.paging)
+            .scrollPosition(id: $scrollPage)
+            .onChange(of: scrollPage) { _, next in
+                if let next, homePage?.wrappedValue != next { homePage?.wrappedValue = next }
+            }
+            .onChange(of: activePage, initial: true) { _, next in
+                if scrollPage != next { scrollPage = next }
+            }
+        } else {
+            content
+        }
+    }
+
+    @ViewBuilder
+    private func workspacePage(_ tab: TabInfo) -> some View {
+        if let sidebarView = store.plugins.layouts[tab.id]?.sidebar {
+            ScrollView {
+                PluginView(view: sidebarView, store: store, onItemSelect: { _, _ in onOpenTab(tab.id) })
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+            }
+            .refreshable { store.reconnect() }
+        } else {
+            VStack(spacing: 10) {
+                ProgressView()
+                Text("Loading workspace…")
+                    .cometFont(13)
+                    .foregroundStyle(CometTheme.fg3)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
     @ViewBuilder
     private var content: some View {
-        if store.tabs.isEmpty && !store.connectionState.isConnected {
+        let noThreads = store.tabs.filter { !store.plugins.isWorkspace($0.id) }.isEmpty
+        if noThreads && !store.connectionState.isConnected {
             Color.clear
-        } else if store.tabs.isEmpty && pastSearch == nil {
+        } else if noThreads && pastSearch == nil {
             CenteredMessage(title: "No open threads", message: "Start one here, or open a tab in Comet on your Mac.") {
                 Button("New Thread") { startNewThread(in: nil) }
                     .buttonStyle(CapsuleButtonStyle(height: 46))
             }
-        } else if store.groupedProjectPaths.isEmpty && store.workspaceTabs.isEmpty, pastSearch.map({ $0.threads.isEmpty && !$0.loading && !($0.notAsked && !store.connectionState.isStale) }) ?? true {
+        } else if store.groupedProjectPaths.isEmpty, pastSearch.map({ $0.threads.isEmpty && !$0.loading && !($0.notAsked && !store.connectionState.isStale) }) ?? true {
             let query = store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             if query.isEmpty {
                 CenteredMessage(title: "No \(store.filterMode == .working ? "working" : "waiting") threads", message: "Clear the filter to see every thread.")
@@ -173,16 +289,6 @@ struct HomeView: View {
     private var list: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                let workspaces = store.workspaceTabs
-                if !workspaces.isEmpty {
-                    Text("Workspaces")
-                        .cometFont(13, weight: .semibold)
-                        .foregroundStyle(CometTheme.fg2)
-                        .padding(.leading, 8)
-                        .padding(.top, 14)
-                        .padding(.bottom, 4)
-                    card(workspaces, isWorkspace: true)
-                }
                 ForEach(store.groupedProjectPaths, id: \.self) { project in
                     ProjectHeader(
                         name: Self.projectName(project),
@@ -190,11 +296,7 @@ struct HomeView: View {
                         setups: store.plugins.contributions[project]?.setups ?? [],
                         onNewThread: { startNewThread(in: project) },
                         onPastThreads: { nav.pastThreads = project },
-                        onOpenSetup: { setup in
-                            if let id = store.openSetup(project: project, setupId: setup.id, title: setup.title) {
-                                onOpenTab(id)
-                            }
-                        },
+                        onOpenSetup: { openSetup(project: project, setup: $0) },
                         onToggleCollapse: { toggleCollapse(project) },
                         onCloseAll: { closingProject = project }
                     )
@@ -222,7 +324,7 @@ struct HomeView: View {
         .refreshable { store.reconnect() }
     }
 
-    private func card(_ tabs: [TabInfo], isWorkspace: Bool = false) -> some View {
+    private func card(_ tabs: [TabInfo]) -> some View {
         VStack(spacing: 0) {
             ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
                 if index > 0 {
@@ -232,14 +334,14 @@ struct HomeView: View {
                         .padding(.leading, Self.separatorInset)
                         .opacity(tab.id == sidebar?.selected || tabs[index - 1].id == sidebar?.selected ? 0 : 1)
                 }
-                cell(tab, isWorkspace: isWorkspace)
+                cell(tab)
             }
         }
         .background(CometTheme.card)
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
-    private func cell(_ tab: TabInfo, isWorkspace: Bool) -> some View {
+    private func cell(_ tab: TabInfo) -> some View {
         let status = store.status(for: tab)
         let session = store.session(for: tab.id)
         let attention = store.attention(for: tab.id)
@@ -263,30 +365,16 @@ struct HomeView: View {
             }
         ) {
             VStack(alignment: .leading, spacing: 0) {
-                if isWorkspace {
-                    HomeWorkspaceRow(
-                        tab: tab,
-                        sidebarId: store.plugins.layouts[tab.id]?.sidebar?.id,
-                        panelTitle: panelTitle(for: tab.id),
-                        status: status,
-                        unread: session.unread,
-                        attention: attention,
-                        highlight: highlight,
-                        onOpen: onOpen,
-                        onClose: onClose
-                    )
-                } else {
-                    HomeThreadRow(
-                        tab: tab,
-                        status: status,
-                        unread: session.unread,
-                        attention: attention,
-                        lastActivity: store.lastActivity(for: tab.id),
-                        highlight: highlight,
-                        onOpen: onOpen,
-                        onClose: onClose
-                    )
-                }
+                HomeThreadRow(
+                    tab: tab,
+                    status: status,
+                    unread: session.unread,
+                    attention: attention,
+                    lastActivity: store.lastActivity(for: tab.id),
+                    highlight: highlight,
+                    onOpen: onOpen,
+                    onClose: onClose
+                )
                 if store.filterMode == .needsApproval, let permission = session.pendingPermission {
                     HStack(spacing: 8) {
                         Button("Deny") { store.answerPermission(tabId: tab.id, requestId: permission.requestId, answer: .decline) }
@@ -302,13 +390,6 @@ struct HomeView: View {
             .padding(.horizontal, 14)
             .background(tab.id == sidebar?.selected ? CometTheme.selectedRow : .clear)
         }
-    }
-
-    // The first open panel shows until one is picked.
-    private func panelTitle(for tabId: String) -> String? {
-        let panels = store.plugins.layouts[tabId]?.panels ?? []
-        let active = store.plugins.activePanel[tabId]
-        return (panels.first { $0.id == active } ?? panels.first)?.title
     }
 
     @ViewBuilder
@@ -330,6 +411,18 @@ struct HomeView: View {
                 HomeSearchField(query: $store.searchQuery, focused: $searchFocused, onClose: closeSearch)
                     .padding(.horizontal, 12)
                     .padding(.bottom, 8)
+            } else if sidebar == nil {
+                HomeDockBar(
+                    store: store,
+                    active: activePage,
+                    layout: dockLayout,
+                    onSelect: selectPage,
+                    onNewThread: { startNewThread(in: nil) },
+                    onOpenAgent: onOpenTab,
+                    onOpenSetup: openSetup,
+                    onCustomize: { onOpenSheet(.customizeDock) }
+                )
+                .padding(.horizontal, 16)
             } else {
                 HomeBottomBar(
                     filter: $store.filterMode,
@@ -377,6 +470,57 @@ struct HomeView: View {
         }
     }
 
+    private var activePage: HomePage { homePage?.wrappedValue ?? .threads }
+
+    private var activeWorkspace: TabInfo? {
+        guard sidebar == nil, !nav.searching, case .workspace(let tabId) = activePage else { return nil }
+        return store.allWorkspaceTabs.first { $0.id == tabId }
+    }
+
+    private var isPhonePager: Bool {
+        sidebar == nil && !store.allWorkspaceTabs.isEmpty && !nav.searching && !nav.composing
+    }
+
+    private var dockLayout: DockLayout {
+        store.dock.layout(
+            workspaces: store.allWorkspaceTabs,
+            active: activePage,
+            sidebar: { store.plugins.layouts[$0]?.sidebar },
+            attention: { store.attention(for: $0) },
+            threadsAttention: store.threadsAttention
+        )
+    }
+
+    // Nil while something else reports what shows: the wide layout, or a view over Home.
+    private var phoneVisibilityKey: PhoneVisibility? {
+        guard sidebar == nil, !covered else { return nil }
+        guard case .workspace(let tabId) = activePage, let viewId = store.plugins.layouts[tabId]?.sidebar?.id else {
+            return PhoneVisibility(tabId: nil, views: [])
+        }
+        return PhoneVisibility(tabId: tabId, views: [viewId])
+    }
+
+    private func selectPage(_ page: HomePage) {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) {
+            homePage?.wrappedValue = page
+            scrollPage = page
+        }
+    }
+
+    private func openSetup(project: String, setup: PluginEntry) {
+        guard let id = store.openSetup(project: project, setupId: setup.id, title: setup.title) else { return }
+        // A demo setup never gets a layout, so it has no page to select.
+        if sidebar == nil, store.plugins.isWorkspace(id) { selectPage(.workspace(id)) } else { onOpenTab(id) }
+    }
+
+    private func runCommand(_ command: PluginCommand, in tabId: String) {
+        if command.input != nil {
+            pendingCommand = command
+        } else {
+            store.runPluginCommand(tabId: tabId, command: command.id)
+        }
+    }
+
     // Past threads join the search once there is a query. A filter shows only threads that run or wait, and a past
     // thread does neither.
     private var pastSearch: PastThreadSearch? {
@@ -389,6 +533,7 @@ struct HomeView: View {
     }
 
     private func startSearch() {
+        if sidebar == nil { homePage?.wrappedValue = .threads }
         searchFocused = true
         store.loadPastThreadsForSearch()
     }
@@ -454,88 +599,7 @@ struct HomeView: View {
     }
 }
 
-private struct HomeWorkspaceRow: View {
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    let tab: TabInfo
-    let sidebarId: String?
-    let panelTitle: String?
-    let status: TabStatus
-    let unread: Bool
-    let attention: Attention?
-    let highlight: String
-    let onOpen: () -> Void
-    let onClose: () -> Void
-
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: onOpen) {
-            HStack(spacing: 12) {
-                tile
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(highlighted(tab.title, query: highlight, size: 15.5, at: dynamicTypeSize))
-                        .cometFont(15.5, weight: unread ? .semibold : .medium)
-                        .tracking(-0.19)
-                        .foregroundStyle(CometTheme.fg)
-                    statusLine
-                        .cometFont(13)
-                        .foregroundStyle(CometTheme.fg2)
-                }
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.right")
-                    .cometFont(12, weight: .semibold)
-                    .foregroundStyle(CometTheme.fg3)
-                    .opacity(hovering ? 0 : 1)
-                    .accessibilityHidden(true)
-            }
-            .padding(.vertical, 13)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .hoverEffect(.highlight)
-        .overlay(alignment: .trailing) {
-            if hovering { RowCloseButton(title: tab.title, action: onClose) }
-        }
-        .onHover { hovering = $0 }
-    }
-
-    private var tile: some View {
-        RoundedRectangle(cornerRadius: 9, style: .continuous)
-            .fill(CometTheme.fill)
-            .frame(width: 32, height: 32)
-            .overlay {
-                Image(systemName: symbol)
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(CometTheme.fg2)
-            }
-            .overlay(alignment: .topTrailing) {
-                if let attention { AttentionDot(attention: attention).offset(x: 5, y: -5) }
-            }
-            .accessibilityHidden(true)
-    }
-
-    // A layout carries no icon, so the sidebar's id picks one.
-    private var symbol: String {
-        let id = sidebarId?.lowercased() ?? ""
-        if id.contains("inbox") { return "tray" }
-        if id.contains("review") { return "arrow.triangle.pull" }
-        return "square.grid.2x2"
-    }
-
-    @ViewBuilder
-    private var statusLine: some View {
-        switch status {
-        case .asking(let request):
-            Text("\(tab.projectName) · \(request)")
-                .foregroundStyle(CometTheme.amber)
-        case .working(let label):
-            HStack(spacing: 6) {
-                Spinner(size: .small)
-                Text("\(tab.projectName) · \(label ?? "Working")")
-            }
-        case .idle:
-            Text(panelTitle.map { "\(tab.projectName) · \($0)" } ?? tab.projectName)
-        }
-    }
+private struct PhoneVisibility: Equatable {
+    let tabId: String?
+    let views: [String]
 }

@@ -9,6 +9,7 @@ enum ActiveSheet: Hashable, Identifiable {
     case newThreadModel(agent: AgentId? = nil)
     case folders
     case settings(page: SettingsPage? = nil)
+    case customizeDock
 
     var id: Self { self }
 }
@@ -29,6 +30,7 @@ struct RootView: View {
     @Bindable var store: CometStore
 
     @State private var nav: Navigation<ActiveSheet>
+    @State private var homePage: HomePage = .threads
     @State private var scanning = false
     @State private var next: Next?
     // The sheet that a change to the wide layout closes calls its binding late, with the layout it was shown in.
@@ -119,6 +121,13 @@ struct RootView: View {
                     .presentationDetents([.large])
                     .presentationCornerRadius(34)
                     .presentationSizing(.form)
+            case .customizeDock:
+                NavigationStack {
+                    CustomizeDockView(store: store, showClose: true)
+                }
+                .presentationDetents([.large])
+                .presentationCornerRadius(34)
+                .presentationSizing(.form)
             }
         }
         .fullScreenCover(isPresented: $scanning, onDismiss: showNext) {
@@ -170,15 +179,10 @@ struct RootView: View {
                 store: store,
                 nav: $nav,
                 covered: phoneCovered,
-                onOpenTab: { id in
-                    if store.plugins.isWorkspace(id) {
-                        nav.openWorkspace(id)
-                    } else {
-                        nav.open(id)
-                    }
-                },
+                onOpenTab: { nav.open($0) },
                 onOpenSheet: { nav.sheet = $0 },
-                onScan: startScan
+                onScan: startScan,
+                homePage: $homePage
             )
             .navigationDestination(for: Route.self) { route in
                 RouteView(store: store, nav: $nav, route: route, leading: .back { nav.back() }, covered: phoneCovered) { nav.sheet = $0 }
