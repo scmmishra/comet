@@ -106,6 +106,7 @@ struct ThreadHeader: View {
         }
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
+        .cometGlass(in: .capsule, interactive: true)
         .accessibilityHint("Shows the project's details")
     }
 

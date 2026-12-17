@@ -1,6 +1,6 @@
 import SwiftUI
 
-// The header of a screen pushed over a thread, such as its review or a subagent: back, and a centred title with no menu.
+// The header of a screen pushed over a thread, such as its review or a subagent: back, and a title pill with no menu.
 struct PushedHeader: View {
     private static let button: CGFloat = 44
     private static let gap: CGFloat = 10
@@ -41,6 +41,7 @@ struct PushedHeader: View {
 
     private func heading(fills: Bool) -> some View {
         HeaderTitle(title: title, subtitle: subtitle, fills: fills)
+            .cometGlass(in: .capsule)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
     }
