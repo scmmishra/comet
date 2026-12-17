@@ -281,3 +281,30 @@ test("keeps views visible while any connected client is focused, then hides when
   await settle("side on, one on, two off, card on")
   plugins.stop()
 }, 20_000)
+
+test("keeps the views of two tabs that two clients show visible together, and hides only a leaving client's tab", async () => {
+  installPlugin("watcher", WATCHER)
+  turnOn({ everywhere: ["watcher"] })
+  const { plugins, layouts, layout, textOf } = harness()
+  await layouts.openSetup("tab-1", "watcher.watch")
+  await layouts.openSetup("tab-2", "watcher.watch")
+  const shown = (tabId: string) => {
+    const found = layout(tabId)!
+    return [found.sidebar!, ...found.panels, ...found.cards].map((view) => textOf("watcher", view.root)).join(", ")
+  }
+  const settle = (tabId: string, expected: string) => until(() => shown(tabId) === expected).then(() => expect(shown(tabId)).toBe(expected))
+
+  const phone = {}
+  const tablet = {}
+  layouts.setClientFocus(phone, true)
+  layouts.setClientFocus(tablet, true)
+  layouts.setClientVisible(phone, "tab-1", ["watcher.side", "watcher.one", "watcher.gone"])
+  layouts.setClientVisible(tablet, "tab-2", ["watcher.two", "watcher.card"])
+  await settle("tab-1", "side on, one on, two off, card off")
+  await settle("tab-2", "side off, one off, two on, card on")
+
+  layouts.forgetClient(phone)
+  await settle("tab-1", "side off, one off, two off, card off")
+  await settle("tab-2", "side off, one off, two on, card on")
+  plugins.stop()
+}, 20_000)

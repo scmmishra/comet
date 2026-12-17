@@ -93,10 +93,10 @@ export class Plugins {
     if (!running) throw new Error(`The plugin ${plugin} is not running.`)
     running.worker.postMessage({ type: "event", handler, args } satisfies ToPlugin)
   }
-  visible(tabId: string | undefined, keys: readonly string[]) {
+  visible(tabs: Readonly<Record<string, readonly string[]>>) {
     for (const [plugin, pending] of this.running) {
-      const mine = keys.filter((k) => splitContributionId(k).plugin === plugin)
-      const msg: ToPlugin = { type: "visible", ...(tabId && mine.length ? { tabId } : {}), keys: mine }, json = JSON.stringify(msg)
+      const mine = Object.entries(tabs).flatMap(([tabId, keys]) => { const own = keys.filter((k) => splitContributionId(k).plugin === plugin); return own.length ? [[tabId, own] as const] : [] })
+      const msg: ToPlugin = { type: "visible", tabs: Object.fromEntries(mine) }, json = JSON.stringify(msg)
       if (this.visibleSent.get(plugin) !== json) { this.visibleSent.set(plugin, json); this.post(pending, msg) }
     }
   }

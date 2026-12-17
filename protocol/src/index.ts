@@ -804,6 +804,8 @@ export type ClientMessage =
   | { readonly type: "permission.answer"; readonly tabId: string; readonly requestId: string; readonly answer: PermissionAnswer }
   | { readonly type: "question.answer"; readonly tabId: string; readonly requestId: string; readonly answers?: Readonly<Record<string, string>> }
   | { readonly type: "layout.get"; readonly tabId: string }
+  /** The plugin views this client shows, all in one tab. Without it, a client shows what the active tab does while it has focus. */
+  | { readonly type: "layout.visible"; readonly tabId?: string; readonly views?: readonly string[] }
   | { readonly type: "panel.open"; readonly tabId: string; readonly panel: string; readonly params?: PanelParams }
   | { readonly type: "panel.close"; readonly tabId: string; readonly id: string }
   | { readonly type: "setup.open"; readonly tabId: string; readonly setup: string }

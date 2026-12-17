@@ -9,12 +9,15 @@ export interface LayoutStore {
 }
 const EMPTY: PluginLayout = { panels: [], hiddenCards: [] }
 const panelId = (open: { readonly panel: string; readonly params: PanelParams }) => panelInstanceId(open.panel, open.params)
+const viewIds = (views: readonly (DrawnView | undefined)[]) => views.flatMap((v) => (v ? [v.id] : []))
 
 export class Layouts {
   private sends = new Map<string, number>()
   private brokenCards = new Map<string, Set<string>>()
   private shown = new Map<string, TabLayout>()
   private readonly clientFocus = new Map<unknown, boolean>()
+  // A client in here names the views it shows. One that never did shows the active tab while it has focus.
+  private readonly clientVisible = new Map<unknown, { readonly tabId: string; readonly views: readonly string[] } | null>()
   constructor(private readonly plugins: Plugins, private readonly store: LayoutStore, private readonly broadcast: Send) {}
 
   async send(tabId: string, target: Send = this.broadcast) {
@@ -47,13 +50,21 @@ export class Layouts {
 
   windowFocus(focused: boolean) { this.setClientFocus("default", focused) }
   setClientFocus(client: unknown, focused: boolean) { this.clientFocus.set(client, focused); this.sendVisible() }
-  forgetClient(client: unknown) { if (this.clientFocus.delete(client)) this.sendVisible() }
+  forgetClient(client: unknown) { const focus = this.clientFocus.delete(client), visible = this.clientVisible.delete(client); if (focus || visible) this.sendVisible() }
+  setClientVisible(client: unknown, tabId?: string, views: readonly string[] = []) { this.clientVisible.set(client, tabId && views.length ? { tabId, views } : null); this.sendVisible() }
   sendVisible() {
-    const focused = this.clientFocus.size === 0 || [...this.clientFocus.values()].some(Boolean)
-    const tab = focused ? this.store.activeTab() : undefined, layout = tab && this.shown.get(tab.id)
-    if (!tab || !layout) return this.plugins.visible(undefined, [])
-    const panel = tab.panelOpen === true ? layout.panels.find((p) => p.id === tab.panelActive) : undefined
-    this.plugins.visible(tab.id, [layout.sidebar, panel, ...layout.cards].flatMap((v) => (v ? [v.id] : [])))
+    const tabs: Record<string, Set<string>> = {}
+    const add = (tabId: string, ids: readonly string[]) => { for (const id of ids) (tabs[tabId] ??= new Set()).add(id) }
+    const follows = (this.clientFocus.size === 0 && this.clientVisible.size === 0) || [...this.clientFocus].some(([client, focused]) => focused && !this.clientVisible.has(client))
+    const tab = follows ? this.store.activeTab() : undefined, layout = tab && this.shown.get(tab.id)
+    if (tab && layout) add(tab.id, viewIds([layout.sidebar, tab.panelOpen === true ? layout.panels.find((p) => p.id === tab.panelActive) : undefined, ...layout.cards]))
+    for (const [client, seen] of this.clientVisible) {
+      const shown = seen && this.clientFocus.get(client) !== false ? this.shown.get(seen.tabId) : undefined
+      if (!seen || !shown) continue
+      const ids = new Set(viewIds([shown.sidebar, ...shown.panels, ...shown.cards]))
+      add(seen.tabId, seen.views.filter((v) => ids.has(v)))
+    }
+    this.plugins.visible(Object.fromEntries(Object.entries(tabs).map(([tabId, keys]) => [tabId, [...keys]])))
   }
 
   async openPanel(tabId: string, panel: string, params: PanelParams = {}) {

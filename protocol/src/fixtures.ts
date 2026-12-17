@@ -465,6 +465,7 @@ export const CLIENT_MESSAGES = [
   { type: "thread.rewind", tabId: "tab-1", messageId: "u2", restoreFiles: true },
   { type: "thread.delete", tabId: "tab-1" },
   { type: "layout.get", tabId: "tab-1" },
+  { type: "layout.visible", tabId: "tab-1", views: ["support.inbox"] },
   { type: "panel.open", tabId: "tab-1", panel: "support.inbox" },
   { type: "panel.close", tabId: "tab-1", id: "support.conversation?id=1001" },
   { type: "setup.open", tabId: "tab-1", setup: "support.triage" },

@@ -49,8 +49,8 @@ export type ToPlugin =
   | { readonly type: "drop"; readonly tabId: string }
   | { readonly type: "event"; readonly handler: number; readonly args: readonly UiValue[] }
   | { readonly type: "snapshot" }
-  /** The views of this plugin on screen, all in the one tab named. No tab means none is on screen. */
-  | { readonly type: "visible"; readonly tabId?: string; readonly keys: readonly string[] }
+  /** The views of this plugin on screen, by tab. Each client may show another tab. A tab with none is left out. */
+  | { readonly type: "visible"; readonly tabs: Readonly<Record<string, readonly string[]>> }
   /** A tab moved to another thread. `key` is the plugin's own, or absent for a thread the plugin did not open. */
   | { readonly type: "threadShown"; readonly tabId: string; readonly key?: string }
   /** A turn ended in a thread the plugin opened. `key` is the plugin's own, without its prefix. */
@@ -170,8 +170,7 @@ function run(plugin: PluginDefinition, initial: Readonly<Record<string, PluginSe
       signal?.addEventListener("abort", () => post({ type: "stopRun", id }), { once: true })
     })
   }
-  // One signal for the whole plugin, since only one tab is on screen at a time.
-  const [onScreen, setOnScreen] = solidRoot(() => createSignal<{ readonly tabId?: string; readonly keys: ReadonlySet<string> }>({ keys: new Set() }))
+  const [onScreen, setOnScreen] = solidRoot(() => createSignal<Readonly<Record<string, ReadonlySet<string>>>>({}))
   const tabOf = (tabId: string): Tab => {
     let found = tabs.get(tabId)
     if (!found) {
@@ -206,10 +205,7 @@ function run(plugin: PluginDefinition, initial: Readonly<Record<string, PluginSe
     if (found) return { key: request.key, root: found.root.id, title: found.title }
     const ctx: ViewContext = {
       ...contextFor(tabId, project),
-      visible: () => {
-        const shown = onScreen()
-        return shown.tabId === tabId && shown.keys.has(request.key)
-      },
+      visible: () => onScreen()[tabId]?.has(request.key) ?? false,
       thread: tab.thread,
     }
     let view: () => JSX.Element
@@ -284,7 +280,7 @@ function run(plugin: PluginDefinition, initial: Readonly<Record<string, PluginSe
       else if (message.type === "snapshot") post({ type: "snapshot", ops: snapshot() })
       // A tab the plugin has drawn nothing for hears its thread with its first `show`.
       else if (message.type === "threadShown") tabs.get(message.tabId)?.setThread(message.key)
-      else if (message.type === "visible") setOnScreen({ ...(message.tabId ? { tabId: message.tabId } : {}), keys: new Set(message.keys) })
+      else if (message.type === "visible") setOnScreen(Object.fromEntries(Object.entries(message.tabs).map(([tabId, keys]) => [tabId, new Set(keys)])))
       else if (message.type === "settings") setSettings(message.settings)
       else if (message.type === "ran") {
         const waiting = runs.get(message.id)

@@ -88,6 +88,7 @@ const REQUIRED_CLIENT_TYPES: Record<ClientMessage["type"], true> = {
   "files.search": true,
   hello: true,
   "layout.get": true,
+  "layout.visible": true,
   "mcp.get": true,
   "mcp.toggle": true,
   "mcp.servers.get": true,
