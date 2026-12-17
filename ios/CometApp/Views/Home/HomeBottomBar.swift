@@ -32,7 +32,7 @@ struct HomeBottomBar: View {
                 }
                 .padding(.horizontal, 6)
                 .frame(height: 50)
-                .glassEffect(.regular.interactive(), in: .capsule)
+                .cometGlass(in: .capsule, interactive: true)
                 Button(action: onNewThread) {
                     Image(systemName: "plus")
                         .font(.system(size: 22, weight: .semibold))
@@ -82,7 +82,7 @@ struct HomeSearchField: View {
                 }
                 .padding(.horizontal, 14)
                 .frame(minHeight: 48)
-                .glassEffect(.regular.interactive(), in: .capsule)
+                .cometGlass(in: .capsule, interactive: true)
                 if let onClose {
                     GlassCircleButton(systemImage: "xmark", label: "Close Search", size: 48, iconSize: 18, action: onClose)
                 }

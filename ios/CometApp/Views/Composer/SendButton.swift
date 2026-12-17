@@ -125,7 +125,7 @@ struct SendButton: View {
             .foregroundStyle(armed ? CometTheme.accent : CometTheme.fg2)
             .padding(.horizontal, 10)
             .frame(minHeight: 28)
-            .glassEffect(.regular, in: Capsule())
+            .cometGlass(in: Capsule())
             .animation(Self.glyphSwap, value: armed)
     }
 

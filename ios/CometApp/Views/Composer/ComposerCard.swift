@@ -100,7 +100,7 @@ struct ComposerCard<Context: View>: View {
         .padding(.leading, 16)
         .padding(.trailing, 10)
         .padding(.bottom, 8)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .cometGlass(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
         .overlay {
             if dropTargeted {
                 RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(CometTheme.accent, lineWidth: 2)

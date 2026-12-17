@@ -15,7 +15,7 @@ struct GlassCircleButton: View {
                 .font(.system(size: iconSize, weight: .medium))
                 .foregroundStyle(CometTheme.fg)
                 .frame(width: size, height: size)
-                .glassEffect(.regular.interactive(), in: .circle)
+                .cometGlass(in: .circle, interactive: true)
                 .frame(width: max(size, touchTarget), height: max(size, touchTarget))
                 .contentShape(Circle())
         }

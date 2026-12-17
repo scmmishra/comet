@@ -27,6 +27,6 @@ struct DockCard<Content: View>: View {
             content
         }
         .padding(16)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .cometGlass(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
     }
 }

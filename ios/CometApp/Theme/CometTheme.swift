@@ -35,6 +35,24 @@ enum CometTheme {
     static let claude = Color(hex: 0xD97757)
 }
 
+extension View {
+    // Quiets Liquid Glass in dark mode over `#0E0F11`, while light mode keeps the system's clear look.
+    func cometGlass<S: Shape>(in shape: S, interactive: Bool = false) -> some View {
+        modifier(CometGlassModifier(shape: shape, interactive: interactive))
+    }
+}
+
+private struct CometGlassModifier<S: Shape>: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    let shape: S
+    let interactive: Bool
+
+    func body(content: Content) -> some View {
+        let base: Glass = scheme == .dark ? .regular.tint(.black.opacity(0.15)) : .regular
+        content.glassEffect(interactive ? base.interactive() : base, in: shape)
+    }
+}
+
 extension Color {
     init(hex: UInt32, alpha: Double = 1) {
         self.init(uiColor: UIColor(hex: hex, alpha: alpha))

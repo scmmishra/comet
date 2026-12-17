@@ -38,6 +38,6 @@ struct QueuedRow: View {
         .padding(.leading, 14)
         .padding(.trailing, 6)
         .padding(.vertical, 5)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .cometGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 }

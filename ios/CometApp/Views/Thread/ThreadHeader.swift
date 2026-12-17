@@ -55,7 +55,7 @@ struct ThreadHeader: View {
             leadingButton
             titleButton(fills: true)
             menu(width: Self.button, height: Self.button)
-                .glassEffect(.regular.interactive(), in: .circle)
+                .cometGlass(in: .circle, interactive: true)
             .accessibilityLabel("Thread Actions")
         }
     }
@@ -83,7 +83,7 @@ struct ThreadHeader: View {
             }
             .padding(.horizontal, Self.pillPadding)
             .frame(height: Self.button)
-            .glassEffect(.regular.interactive(), in: .capsule)
+            .cometGlass(in: .capsule, interactive: true)
         }
     }
 
@@ -106,7 +106,6 @@ struct ThreadHeader: View {
         }
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
-        .glassEffect(.regular.interactive(), in: .capsule)
         .accessibilityHint("Shows the project's details")
     }
 

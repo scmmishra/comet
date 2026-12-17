@@ -19,7 +19,7 @@ struct ToastView: View {
         .padding(.trailing, 16)
         .padding(.vertical, 10)
         .frame(minHeight: 40)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .cometGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 }

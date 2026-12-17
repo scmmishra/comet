@@ -1,3 +1,4 @@
 .build/
 .derived/
+.derived-device/
 xcuserdata/

@@ -1,12 +1,12 @@
 import SwiftUI
 
-// The title and the line under it in the glass pill at the top of a thread, a review or a subagent. A thread's line
+// The title and the line under it in the header of a thread, a review or a subagent. A thread's line
 // ends with its running work, which stays in full while the words before it truncate.
 struct HeaderTitle: View {
     let title: String
     let subtitle: String
     var running = 0
-    // The phone's pill fills the header. The wide layout's pill fits its text, and centres in the header.
+    // The phone's title fills the space between the side buttons. The wide layout's fits its text and centres.
     var fills = true
 
     var body: some View {
@@ -30,7 +30,7 @@ struct HeaderTitle: View {
             .cometFont(11.5)
         }
         .lineLimit(1)
-        .padding(.horizontal, fills ? 18 : 20)
+        .padding(.horizontal, fills ? 8 : 12)
         .frame(maxWidth: fills ? .infinity : nil)
         .frame(minHeight: 44)
     }
