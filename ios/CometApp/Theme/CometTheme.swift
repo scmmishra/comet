@@ -30,6 +30,7 @@ enum CometTheme {
     static let green = Color(light: 0x1FA35B, dark: 0x32D074)
     static let amber = Color(light: 0xC27A0A, dark: 0xF2A93B)
     static let red = Color(light: 0xD93A32, dark: 0xFF5A52)
+    static let purple = Color(light: 0x7C3AED, dark: 0xA78BFA)
     static let addBg = Color(light: (0x1FA35B, 0.12), dark: (0x32D074, 0.13))
     static let delBg = Color(light: (0xD93A32, 0.10), dark: (0xFF5A52, 0.13))
     static let claude = Color(hex: 0xD97757)

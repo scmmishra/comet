@@ -1296,7 +1296,7 @@ public final class CometStore {
     // MARK: - Demo Mode
 
     // The pairing stays saved, and leaving the demo connects to the Mac again.
-    public func enableDemoMode(worstCase: Bool = false, thread: DemoThread? = nil, models: DemoModels = .standard, review: DemoReview = .changes, pastThreads: DemoPastThreads = .listed, shown: Bool = true) {
+    public func enableDemoMode(worstCase: Bool = false, thread: DemoThread? = nil, models: DemoModels = .standard, review: DemoReview = .changes, pastThreads: DemoPastThreads = .listed, shown: Bool = true, plugins: Bool = false) {
         Task { await transport?.disconnect() }
         saveDrafts()
         demoMode = true
@@ -1321,6 +1321,9 @@ public final class CometStore {
         demoPastThreads = demo.pastThreads
         demoPastThreadsAnswer = pastThreads
         macHome = demo.home
+        if plugins {
+            PluginDemoFixture.populate(into: self, project: demo.recentProjects.dropFirst().first ?? demo.recentProjects.first ?? "", now: Date())
+        }
     }
 
     public func exitDemoMode() {

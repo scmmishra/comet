@@ -31,6 +31,23 @@ public struct ReviewFile: Sendable, Equatable, Identifiable {
         hunks = parsed.flatMap(\.hunks)
     }
 
+    public init(patchFile: PatchFile) {
+        let lines = patchFile.hunks.lazy.flatMap(\.lines)
+        path = patchFile.newPath ?? patchFile.oldPath ?? ""
+        status = switch patchFile.status {
+        case .added: "added"
+        case .modified: "modified"
+        case .deleted: "deleted"
+        case .renamed: "renamed"
+        case .copied: "copied"
+        }
+        additions = lines.count { $0.kind == .add }
+        deletions = lines.count { $0.kind == .del }
+        oldPath = patchFile.status == .renamed ? patchFile.oldPath : nil
+        binary = patchFile.binary
+        hunks = patchFile.hunks
+    }
+
     public func startsFolded(among count: Int) -> Bool {
         count > Self.openFileLimit || lineCount > Self.openLineLimit
     }

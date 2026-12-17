@@ -367,3 +367,45 @@ struct CometStorePluginTests {
         #expect(try sent(store) == [otherTab])
     }
 }
+
+@MainActor
+struct PluginDemoTests {
+    @Test func `a review file reads its details from a parsed patch`() throws {
+        let patch = """
+        diff --git a/old.rb b/new.rb
+        similarity index 80%
+        rename from old.rb
+        rename to new.rb
+        --- a/old.rb
+        +++ b/new.rb
+        @@ -1,3 +1,4 @@
+         class Job
+        -  wait 30
+        +  wait 60
+        +  retries 5
+         end
+        """
+        let file = ReviewFile(patchFile: try #require(UnifiedDiff.parse(patch).first))
+        #expect(file.path == "new.rb")
+        #expect(file.status == "renamed")
+        #expect(file.oldPath == "old.rb")
+        #expect(file.additions == 2)
+        #expect(file.deletions == 1)
+    }
+
+    @Test func `the demo lists its plugin workspaces apart from the projects`() {
+        let plain = CometStore(credentials: InMemoryCredentialStore())
+        plain.enableDemoMode()
+        #expect(plain.workspaceTabs.isEmpty)
+
+        let store = CometStore(credentials: InMemoryCredentialStore())
+        store.enableDemoMode(plugins: true)
+        #expect(store.workspaceTabs.map(\.id) == ["ws-support", "ws-reviews"])
+        #expect(store.groupedProjectPaths == plain.groupedProjectPaths)
+        for tab in store.workspaceTabs {
+            #expect(!store.tabs(inProject: tab.project).contains { $0.id == tab.id })
+            #expect(store.plugins.layouts[tab.id]?.panels.isEmpty == false)
+            #expect(!store.plugins.visibleCards(for: tab.id).isEmpty)
+        }
+    }
+}
