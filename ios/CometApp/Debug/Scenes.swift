@@ -5,6 +5,7 @@ import SwiftUI
 // Launch with COMET_SCENE=<name> to open the app in a fixed state with demo data, without a Mac. COMET_SCENE_WORST=1 swaps in long strings.
 enum DebugScene: String, CaseIterable {
     case home
+    case homeWorkspace = "home-workspace"
     case homeSwiped = "home-swiped"
     case homeSearch = "home-search"
     case homeSearchEmpty = "home-search-empty"
@@ -102,6 +103,7 @@ enum DebugScene: String, CaseIterable {
     case imageViewer = "image-viewer"
     case ipadThread = "ipad-thread"
     case ipadNoThread = "ipad-no-thread"
+    case ipadWorkspace = "ipad-workspace"
     case ipadSidebarHidden = "ipad-sidebar-hidden"
     case ipadSidebarOpen = "ipad-sidebar-open"
     case ipadNewThread = "ipad-new-thread"
@@ -274,6 +276,9 @@ enum DebugScene: String, CaseIterable {
         }
     }
 
+    // Home opens on the first workspace's page.
+    var showsWorkspace: Bool { self == .homeWorkspace || self == .ipadWorkspace }
+
     var pastQuery: String? { self == .pastThreadsSearch ? "th" : nil }
 
     // A tap on the second past thread after a second, through the path a tap takes.
@@ -349,7 +354,7 @@ enum DebugScene: String, CaseIterable {
         guard self != .firstRun else { return store }
         store.enableDemoMode(
             worstCase: Self.worstCase, thread: thread, models: models, review: demoReview, pastThreads: demoPastThreads,
-            shown: self == .settingsDemo || self == .macSheetDemo
+            shown: self == .settingsDemo || self == .macSheetDemo, plugins: showsWorkspace
         )
         let mac = store.connectionState.pairedMac
         let tabId = DemoThread.conversation.tabId
@@ -455,7 +460,7 @@ enum DebugScene: String, CaseIterable {
             store.sessions[tabId]?.rows?.insert(contentsOf: earlier.map { .item(id: $0.id) }, at: 0)
         case .threadHistoryError:
             store.sessions[tabId]?.historyError = "This thread is too large to load on iPhone."
-        case .home, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .usage, .thread, .threadRich, .threadWorking, .threadPermission, .threadQuestion,
+        case .home, .homeWorkspace, .ipadWorkspace, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .usage, .thread, .threadRich, .threadWorking, .threadPermission, .threadQuestion,
              .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadRunning, .threadSelfStarted, .spaceRunning, .subagent, .subagentDone, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump, .threadEmpty, .modelSheet,
              .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts, .spaceSheet, .spaceSheetEmpty,
              .review, .reviewLoading, .reviewEmpty, .reviewError, .ipadThread, .ipadNoThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSplit, .ipadResize, .ipadResizeSheet,

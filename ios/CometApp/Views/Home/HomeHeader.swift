@@ -1,87 +1,76 @@
 import CometKit
 import SwiftUI
 
-struct HomeHeader: View {
-    let macName: String
+// The header of every page of Home, so nothing in it moves from one page to the next: the page's icon with the
+// connection's dot on it, the title, and the page's buttons.
+struct HomeHeader<Icon: View, Trailing: View>: View {
+    let title: String
     let connection: ConnectionState
-    let connectedLabel: String
-    // A Mac that removed this iPhone has nothing left to show.
-    let onOpenMac: (() -> Void)?
-    var onHideSidebar: (() -> Void)? = nil
+    var inSidebar = false
+    // Only the Mac's name opens something. With none, the title is plain text.
+    var onOpen: (() -> Void)? = nil
     // The wide layout shows the Mac's details in a popover under its name. The phone opens them in a sheet.
     var macPopover: (shown: Binding<Bool>, details: MacSheet)? = nil
-    var phoneUtility: HomeTopUtilityPill? = nil
-
-    // In the sidebar, the name centres on the button's circle and lines up with the Space panel's title across the
-    // window. It starts at the project titles' margin.
-    private static let sidebarSide: CGFloat = 22
-    private static let titleHeight: CGFloat = 28
-    private static var sidebarTop: CGFloat { SidebarButton.inset + (SidebarButton.size - titleHeight) / 2 }
+    @ViewBuilder let icon: Icon
+    @ViewBuilder let trailing: Trailing
 
     var body: some View {
-        if let onHideSidebar {
-            HStack(alignment: .top, spacing: 8) {
-                details
-                SidebarButton(action: onHideSidebar)
-                    .padding(.top, SidebarButton.targetInset)
-            }
-            .padding(.trailing, SidebarButton.targetInset)
-        } else if let phoneUtility {
-            HStack(alignment: .center, spacing: 10) {
-                details
-                phoneUtility
-                    .padding(.trailing, 16)
-            }
-        } else {
-            details
+        // In the sidebar, the title centres on the button's circle and lines up with the Space panel's title across
+        // the window. It starts at the project titles' margin.
+        HStack(spacing: inSidebar ? 8 : 10) {
+            heading
+                .frame(maxWidth: .infinity, alignment: .leading)
+            trailing
         }
-    }
-
-    private var details: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if let macPopover {
-                Button { macPopover.shown.wrappedValue = true } label: { title }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
-                    .popover(isPresented: macPopover.shown, arrowEdge: .top) { macPopover.details.popoverSurface() }
-            } else if let onOpenMac {
-                Button(action: onOpenMac) { title }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
-            } else {
-                title
-            }
-
-            ConnectionStatusLine(connection: connection, connectedLabel: connectedLabel)
-                .padding(.leading, 31)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, onHideSidebar == nil ? 20 : Self.sidebarSide)
-        .padding(.trailing, detailsTrailing)
-        .padding(.top, onHideSidebar == nil ? 6 : Self.sidebarTop)
+        .frame(minHeight: inSidebar ? SidebarButton.touchTarget : HomeBarMetrics.top.height)
+        .padding(.leading, inSidebar ? 22 : 20)
+        .padding(.trailing, inSidebar ? SidebarButton.targetInset : 16)
+        .padding(.top, inSidebar ? SidebarButton.targetInset : 6)
         .padding(.bottom, 4)
     }
 
-    private var detailsTrailing: CGFloat {
-        if onHideSidebar != nil { return Self.sidebarSide }
-        return phoneUtility == nil ? 20 : 0
+    @ViewBuilder private var heading: some View {
+        if let macPopover {
+            Button { macPopover.shown.wrappedValue = true } label: { label(opens: true) }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .popover(isPresented: macPopover.shown, arrowEdge: .top) { macPopover.details.popoverSurface() }
+        } else if let onOpen {
+            Button(action: onOpen) { label(opens: true) }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+        } else {
+            label(opens: false)
+        }
     }
 
-    private var title: some View {
-        HStack(spacing: 9) {
-            Image(systemName: "laptopcomputer")
-                .cometFont(17, weight: .medium)
+    private func label(opens: Bool) -> some View {
+        HStack(spacing: 6) {
+            icon
                 .foregroundStyle(CometTheme.fg2)
-            Text(macName)
+                // One size for every icon, so the title and the dot stay where they are from page to page.
+                .frame(width: 28, height: 20)
+                .overlay(alignment: .bottomTrailing) {
+                    ConnectionDot(connection: connection, size: 8)
+                        .padding(2)
+                        .background(inSidebar ? CometTheme.side : CometTheme.home, in: Circle())
+                        .offset(x: 2, y: 2)
+                }
+                .accessibilityHidden(true)
+            Text(title)
                 .cometFont(22, weight: .bold)
-                .frame(minHeight: onHideSidebar == nil ? nil : Self.titleHeight)
                 .tracking(-0.55)
                 .foregroundStyle(CometTheme.fg)
                 .lineLimit(1)
-            Image(systemName: "chevron.down")
-                .cometFont(12, weight: .semibold)
-                .foregroundStyle(CometTheme.fg3)
+            if opens {
+                Image(systemName: "chevron.down")
+                    .cometFont(12, weight: .semibold)
+                    .foregroundStyle(CometTheme.fg3)
+                    .accessibilityHidden(true)
+            }
         }
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(connection.label())
     }
 }

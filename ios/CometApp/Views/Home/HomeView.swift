@@ -49,7 +49,7 @@ struct HomeView: View {
             switch store.connectionState {
             case .revoked(let macName?, let reason):
                 VStack(spacing: 0) {
-                    HomeHeader(macName: macName, connection: store.connectionState, connectedLabel: "Connected", onOpenMac: nil)
+                    HomeHeader(title: macName, connection: store.connectionState) { macIcon } trailing: { EmptyView() }
                     CenteredMessage(title: "This iPhone is no longer paired", message: "\(reason) Pair it again to see your threads.") {
                         Button(action: onScan) {
                             Label("Pair Again", systemImage: "qrcode")
@@ -82,18 +82,7 @@ struct HomeView: View {
 
     private var threads: some View {
         VStack(spacing: 0) {
-            if let activeWorkspace {
-                workspaceHeader(tab: activeWorkspace)
-            } else {
-                HomeHeader(
-                    macName: macName, connection: store.connectionState, connectedLabel: store.demoShown ? "Demo" : "Connected",
-                    onOpenMac: { onOpenSheet(.mac) }, onHideSidebar: sidebar?.onHide,
-                    macPopover: sidebar.map { ($0.macShown, MacSheet(store: store, presentation: .popover)) },
-                    phoneUtility: sidebar == nil
-                        ? HomeTopUtilityPill(filter: $store.filterMode, onSearch: openSearch, onSettings: { onOpenSheet(.settings()) })
-                        : nil
-                )
-            }
+            header
             if sidebar != nil, !nav.searching, dockLayout.showsBar {
                 SidebarScopeBar(
                     store: store,
@@ -176,33 +165,55 @@ struct HomeView: View {
         .onChange(of: nav.composing) { swipedRow = nil }
     }
 
-    private func workspaceHeader(tab: TabInfo) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(store.plugins.layouts[tab.id]?.sidebar?.title ?? tab.title)
-                    .cometFont(sidebar == nil ? 25 : 20, weight: .bold)
-                    .tracking(sidebar == nil ? -0.6 : 0)
-                    .foregroundStyle(CometTheme.fg)
-                    .lineLimit(1)
-                Text("\(tab.projectName) · \(tab.title)")
-                    .cometFont(13)
-                    .foregroundStyle(CometTheme.fg2)
-                    .lineLimit(1)
+    @ViewBuilder
+    private var header: some View {
+        if let activeWorkspace {
+            HomeHeader(title: workspaceTitle(activeWorkspace), connection: store.connectionState, inSidebar: sidebar != nil) {
+                workspaceIcon(activeWorkspace)
+            } trailing: {
+                headerButtons
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if let sidebar {
-                SidebarButton(action: sidebar.onHide)
-            } else {
-                workspaceMenu(tab: tab, size: 38, iconSize: 16)
+        } else {
+            HomeHeader(
+                title: macName, connection: store.connectionState, inSidebar: sidebar != nil, onOpen: { onOpenSheet(.mac) },
+                macPopover: sidebar.map { ($0.macShown, MacSheet(store: store, presentation: .popover)) }
+            ) {
+                macIcon
+            } trailing: {
+                headerButtons
             }
         }
-        .padding(.leading, 20)
-        .padding(.trailing, sidebar == nil ? 16 : SidebarButton.targetInset)
-        .padding(.top, sidebar == nil ? 6 : SidebarButton.targetInset)
-        .padding(.bottom, 4)
     }
 
-    private func workspaceMenu(tab: TabInfo, size: CGFloat, iconSize: CGFloat) -> some View {
+    @ViewBuilder
+    private var headerButtons: some View {
+        if let sidebar {
+            SidebarButton(action: sidebar.onHide)
+        } else {
+            HomeTopUtilityPill(onSearch: openSearch, onSettings: { onOpenSheet(.settings()) }) {
+                if let activeWorkspace {
+                    workspaceMenu(tab: activeWorkspace) { HomeBarIcon(systemImage: "ellipsis", metrics: .top) }
+                } else {
+                    ThreadFilterMenu(filter: $store.filterMode, metrics: .top)
+                }
+            }
+        }
+    }
+
+    private var macIcon: some View {
+        Image(systemName: "laptopcomputer").font(.system(size: 17, weight: .medium))
+    }
+
+    private func workspaceIcon(_ tab: TabInfo) -> some View {
+        let key = WorkspaceDockPrefs.workspaceKey(tab: tab, sidebar: store.plugins.layouts[tab.id]?.sidebar)
+        return WorkspaceGlyph(icon: store.dock.icon(for: key), monogram: WorkspaceDockPrefs.monogram(for: tab.title), size: 17)
+    }
+
+    private func workspaceTitle(_ tab: TabInfo) -> String {
+        store.plugins.layouts[tab.id]?.sidebar?.title ?? tab.title
+    }
+
+    private func workspaceMenu(tab: TabInfo, @ViewBuilder label: () -> some View) -> some View {
         Menu {
             PluginCommandMenuContent(
                 contributions: store.plugins.contributions[tab.project],
@@ -216,12 +227,7 @@ struct HomeView: View {
             Divider()
             Button("Customize Dock…", systemImage: "pin") { onOpenSheet(.customizeDock) }
         } label: {
-            Image(systemName: "ellipsis")
-                .cometFont(iconSize, weight: .semibold)
-                .foregroundStyle(CometTheme.fg)
-                .frame(width: size, height: size)
-                .contentShape(Circle())
-                .cometGlass(in: .circle, interactive: true)
+            label()
         }
         .accessibilityLabel("Workspace Actions")
     }
@@ -446,11 +452,16 @@ struct HomeView: View {
                 .padding(.horizontal, 16)
             } else if let activeWorkspace {
                 HStack {
-                    GlassCircleButton(systemImage: "gearshape", label: "Settings", size: 46, iconSize: 19) {
+                    GlassCircleButton(systemImage: "gearshape", label: "Settings", size: HomeBarMetrics.bottom.height, iconSize: 20) {
                         onOpenSheet(.settings())
                     }
                     Spacer()
-                    workspaceMenu(tab: activeWorkspace, size: 46, iconSize: 19)
+                    workspaceMenu(tab: activeWorkspace) {
+                        HomeBarIcon(systemImage: "ellipsis", metrics: .bottom)
+                            .padding(.horizontal, HomeBarMetrics.bottom.inset)
+                            .frame(height: HomeBarMetrics.bottom.height)
+                            .cometGlass(in: .capsule, interactive: true)
+                    }
                 }
                 .padding(.horizontal, 18)
             } else {

@@ -1,46 +1,21 @@
 import CometKit
 import SwiftUI
 
-// No bar here uses GlassEffectContainer: on iOS 26 a Menu inside one ignores taps on its top row.
-
-struct HomeTopUtilityPill: View {
-    @Binding var filter: TabFilterMode
+// Search and Settings keep their places on every page. Only the menu before them belongs to the page.
+struct HomeTopUtilityPill<PageMenu: View>: View {
     let onSearch: () -> Void
     let onSettings: () -> Void
+    @ViewBuilder let pageMenu: PageMenu
 
     var body: some View {
         HStack(spacing: 0) {
-            Menu {
-                Picker("Filter", selection: $filter) {
-                    ForEach(TabFilterMode.allCases, id: \.self) { mode in
-                        Text(mode.label).tag(mode)
-                    }
-                }
-            } label: {
-                icon("line.3.horizontal.decrease", tint: filter == .all ? CometTheme.fg : CometTheme.accent)
-            }
-            .accessibilityLabel("Filter")
-            button("magnifyingglass", label: "Search", action: onSearch)
-            button("gearshape", label: "Settings", action: onSettings)
+            pageMenu
+            HomeBarButton(systemImage: "magnifyingglass", label: "Search", metrics: .top, action: onSearch)
+            HomeBarButton(systemImage: "gearshape", label: "Settings", metrics: .top, action: onSettings)
         }
-        .padding(.horizontal, 4)
-        .frame(height: 38)
+        .padding(.horizontal, HomeBarMetrics.top.inset)
+        .frame(height: HomeBarMetrics.top.height)
         .cometGlass(in: .capsule, interactive: true)
-    }
-
-    private func button(_ name: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { icon(name, tint: CometTheme.fg) }
-            .buttonStyle(.plain)
-            .hoverEffect(.highlight)
-            .accessibilityLabel(label)
-    }
-
-    private func icon(_ name: String, tint: Color) -> some View {
-        Image(systemName: name)
-            .font(.system(size: 16, weight: .medium))
-            .foregroundStyle(tint)
-            .frame(width: 36, height: 34)
-            .contentShape(Rectangle())
     }
 }
 

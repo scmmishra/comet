@@ -1,6 +1,66 @@
 import CometKit
 import SwiftUI
 
+// The sizes of a glass pill of buttons: the phone's beside the title, and the sidebar's at its foot.
+struct HomeBarMetrics {
+    let height: CGFloat
+    let icon: CGFloat
+    let cell: CGSize
+    let inset: CGFloat
+
+    static let top = HomeBarMetrics(height: 38, icon: 16, cell: CGSize(width: 36, height: 34), inset: 4)
+    static let bottom = HomeBarMetrics(height: 50, icon: 19, cell: CGSize(width: 46, height: 44), inset: 6)
+}
+
+struct HomeBarIcon: View {
+    let systemImage: String
+    let metrics: HomeBarMetrics
+    var tint = CometTheme.fg
+
+    var body: some View {
+        Image(systemName: systemImage)
+            .font(.system(size: metrics.icon, weight: .medium))
+            .foregroundStyle(tint)
+            .frame(width: metrics.cell.width, height: metrics.cell.height)
+            .contentShape(Rectangle())
+    }
+}
+
+struct HomeBarButton: View {
+    let systemImage: String
+    let label: String
+    let metrics: HomeBarMetrics
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { HomeBarIcon(systemImage: systemImage, metrics: metrics) }
+            .buttonStyle(.plain)
+            .hoverEffect(.highlight)
+            .accessibilityLabel(label)
+    }
+}
+
+struct ThreadFilterMenu: View {
+    @Binding var filter: TabFilterMode
+    let metrics: HomeBarMetrics
+
+    var body: some View {
+        Menu {
+            Picker("Filter", selection: $filter) {
+                ForEach(TabFilterMode.allCases, id: \.self) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+        } label: {
+            HomeBarIcon(
+                systemImage: "line.3.horizontal.decrease", metrics: metrics, tint: filter == .all ? CometTheme.fg : CometTheme.accent
+            )
+        }
+        .accessibilityLabel("Filter")
+    }
+}
+
+// No bar here uses GlassEffectContainer: on iOS 26 a Menu inside one ignores taps on its top row.
 struct HomeBottomBar: View {
     @Binding var filter: TabFilterMode
     let onSettings: () -> Void
@@ -8,52 +68,28 @@ struct HomeBottomBar: View {
     let onNewThread: () -> Void
 
     var body: some View {
-        GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
-                GlassCircleButton(systemImage: "gearshape", label: "Settings", size: 50, iconSize: 20, action: onSettings)
-                Spacer()
-                HStack(spacing: 0) {
-                    Button(action: onSearch) {
-                        icon("magnifyingglass", tint: CometTheme.fg)
-                    }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
-                    .accessibilityLabel("Search")
-                    Menu {
-                        Picker("Filter", selection: $filter) {
-                            ForEach(TabFilterMode.allCases, id: \.self) { mode in
-                                Text(mode.label).tag(mode)
-                            }
-                        }
-                    } label: {
-                        icon("line.3.horizontal.decrease", tint: filter == .all ? CometTheme.fg : CometTheme.accent)
-                    }
-                    .accessibilityLabel("Filter")
-                }
-                .padding(.horizontal, 6)
-                .frame(height: 50)
-                .cometGlass(in: .capsule, interactive: true)
-                Button(action: onNewThread) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 50, height: 50)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
-                .glassEffect(.regular.tint(CometTheme.accent).interactive(), in: .circle)
-                .accessibilityLabel("New Thread")
+        HStack(spacing: 10) {
+            GlassCircleButton(systemImage: "gearshape", label: "Settings", size: HomeBarMetrics.bottom.height, iconSize: 20, action: onSettings)
+            Spacer()
+            HStack(spacing: 0) {
+                HomeBarButton(systemImage: "magnifyingglass", label: "Search", metrics: .bottom, action: onSearch)
+                ThreadFilterMenu(filter: $filter, metrics: .bottom)
             }
+            .padding(.horizontal, HomeBarMetrics.bottom.inset)
+            .frame(height: HomeBarMetrics.bottom.height)
+            .cometGlass(in: .capsule, interactive: true)
+            Button(action: onNewThread) {
+                Image(systemName: "plus")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: HomeBarMetrics.bottom.height, height: HomeBarMetrics.bottom.height)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .hoverEffect(.highlight)
+            .glassEffect(.regular.tint(CometTheme.accent).interactive(), in: .circle)
+            .accessibilityLabel("New Thread")
         }
-    }
-
-    private func icon(_ name: String, tint: Color) -> some View {
-        Image(systemName: name)
-            .font(.system(size: 19, weight: .medium))
-            .foregroundStyle(tint)
-            .frame(width: 46, height: 44)
-            .contentShape(Rectangle())
     }
 }
 

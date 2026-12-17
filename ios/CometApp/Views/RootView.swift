@@ -41,6 +41,11 @@ struct RootView: View {
         var nav = Navigation<ActiveSheet>()
         nav.searching = !store.searchQuery.isEmpty
         _nav = State(initialValue: nav)
+        #if DEBUG
+        if DebugScene.current?.showsWorkspace == true, let workspace = store.allWorkspaceTabs.first {
+            _homePage = State(initialValue: .workspace(workspace.id))
+        }
+        #endif
     }
 
     var body: some View {
