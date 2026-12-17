@@ -26,6 +26,7 @@ struct ThreadView: View {
     private let jumpToEnd: Duration?
     let leading: ThreadHeader.Leading
     let spaceShown: Bool?
+    let showsHeader: Bool
     let onOpenSheet: (ActiveSheet) -> Void
     let onReview: (ReviewScope) -> Void
 
@@ -49,13 +50,15 @@ struct ThreadView: View {
 
     init(
         store: CometStore, tabId: String, covered: Bool, focusComposer: Bool = false, viewing: ImageGallery? = nil, scrolledTo: ScrollPosition? = nil,
-        jumpToEnd: Duration? = nil, leading: ThreadHeader.Leading, spaceShown: Bool? = nil, onOpenSheet: @escaping (ActiveSheet) -> Void, onReview: @escaping (ReviewScope) -> Void
+        jumpToEnd: Duration? = nil, leading: ThreadHeader.Leading, spaceShown: Bool? = nil, showsHeader: Bool = true,
+        onOpenSheet: @escaping (ActiveSheet) -> Void, onReview: @escaping (ReviewScope) -> Void
     ) {
         self.store = store
         self.tabId = tabId
         self.covered = covered
         self.leading = leading
         self.spaceShown = spaceShown
+        self.showsHeader = showsHeader
         self.onOpenSheet = onOpenSheet
         self.onReview = onReview
         _composerFocused = State(initialValue: focusComposer)
@@ -104,7 +107,7 @@ struct ThreadView: View {
             if let dock, composerFocused { TriggerOverlay(dock: dock) }
         }
         .background(CometTheme.ground.ignoresSafeArea())
-        .safeAreaBar(edge: .top, spacing: 0) {
+        .topBar(shown: showsHeader) {
             ThreadHeader(
                 title: tab?.title ?? "Thread",
                 subtitle: tab.map(store.place) ?? "",
@@ -355,6 +358,17 @@ struct ThreadView: View {
     private struct Fit: Equatable {
         let content: CGFloat
         let visible: CGFloat
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func topBar<Bar: View>(shown: Bool, @ViewBuilder bar: () -> Bar) -> some View {
+        if shown {
+            safeAreaBar(edge: .top, spacing: 0, content: bar)
+        } else {
+            self
+        }
     }
 }
 

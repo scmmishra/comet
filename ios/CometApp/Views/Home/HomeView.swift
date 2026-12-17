@@ -125,6 +125,7 @@ struct HomeView: View {
         }
         .onAppear {
             if nav.searching { startSearch() }
+            if sidebar == nil { store.setPluginVisible(tabId: nil, views: []) }
         }
         // ⇧⌘O opens search from anywhere in the window.
         .onChange(of: nav.searching) { _, searching in
@@ -148,7 +149,7 @@ struct HomeView: View {
                 Button("New Thread") { startNewThread(in: nil) }
                     .buttonStyle(CapsuleButtonStyle(height: 46))
             }
-        } else if store.groupedProjectPaths.isEmpty, pastSearch.map({ $0.threads.isEmpty && !$0.loading && !($0.notAsked && !store.connectionState.isStale) }) ?? true {
+        } else if store.groupedProjectPaths.isEmpty && store.workspaceTabs.isEmpty, pastSearch.map({ $0.threads.isEmpty && !$0.loading && !($0.notAsked && !store.connectionState.isStale) }) ?? true {
             let query = store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             if query.isEmpty {
                 CenteredMessage(title: "No \(store.filterMode == .working ? "working" : "waiting") threads", message: "Clear the filter to see every thread.")
@@ -172,12 +173,28 @@ struct HomeView: View {
     private var list: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
+                let workspaces = store.workspaceTabs
+                if !workspaces.isEmpty {
+                    Text("Workspaces")
+                        .cometFont(13, weight: .semibold)
+                        .foregroundStyle(CometTheme.fg2)
+                        .padding(.leading, 8)
+                        .padding(.top, 14)
+                        .padding(.bottom, 4)
+                    card(workspaces, isWorkspace: true)
+                }
                 ForEach(store.groupedProjectPaths, id: \.self) { project in
                     ProjectHeader(
                         name: Self.projectName(project),
                         collapsed: collapsed.contains(project),
+                        setups: store.plugins.contributions[project]?.setups ?? [],
                         onNewThread: { startNewThread(in: project) },
                         onPastThreads: { nav.pastThreads = project },
+                        onOpenSetup: { setup in
+                            if let id = store.openSetup(project: project, setupId: setup.id, title: setup.title) {
+                                onOpenTab(id)
+                            }
+                        },
                         onToggleCollapse: { toggleCollapse(project) },
                         onCloseAll: { closingProject = project }
                     )
@@ -205,7 +222,7 @@ struct HomeView: View {
         .refreshable { store.reconnect() }
     }
 
-    private func card(_ tabs: [TabInfo]) -> some View {
+    private func card(_ tabs: [TabInfo], isWorkspace: Bool = false) -> some View {
         VStack(spacing: 0) {
             ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
                 if index > 0 {
@@ -215,16 +232,22 @@ struct HomeView: View {
                         .padding(.leading, Self.separatorInset)
                         .opacity(tab.id == sidebar?.selected || tabs[index - 1].id == sidebar?.selected ? 0 : 1)
                 }
-                cell(tab)
+                cell(tab, isWorkspace: isWorkspace)
             }
         }
         .background(CometTheme.card)
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
-    private func cell(_ tab: TabInfo) -> some View {
+    private func cell(_ tab: TabInfo, isWorkspace: Bool) -> some View {
         let status = store.status(for: tab)
         let session = store.session(for: tab.id)
+        let attention = store.attention(for: tab.id)
+        let highlight = nav.searching ? store.searchQuery : ""
+        let onOpen: () -> Void = {
+            if swipedRow == nil { onOpenTab(tab.id) } else { swipedRow = nil }
+        }
+        let onClose: () -> Void = { $nav.close(tab.id, on: store) }
         return SwipeToCloseRow(
             isOpen: swipedRow == tab.id,
             onOpenChange: { open in
@@ -236,22 +259,34 @@ struct HomeView: View {
             },
             onClose: {
                 swipedRow = nil
-                $nav.close(tab.id, on: store)
+                onClose()
             }
         ) {
             VStack(alignment: .leading, spacing: 0) {
-                HomeThreadRow(
-                    tab: tab,
-                    status: status,
-                    unread: session.unread,
-                    attention: store.attention(for: tab.id),
-                    lastActivity: store.lastActivity(for: tab.id),
-                    highlight: nav.searching ? store.searchQuery : "",
-                    onOpen: {
-                        if swipedRow == nil { onOpenTab(tab.id) } else { swipedRow = nil }
-                    },
-                    onClose: { $nav.close(tab.id, on: store) }
-                )
+                if isWorkspace {
+                    HomeWorkspaceRow(
+                        tab: tab,
+                        sidebarId: store.plugins.layouts[tab.id]?.sidebar?.id,
+                        panelTitle: panelTitle(for: tab.id),
+                        status: status,
+                        unread: session.unread,
+                        attention: attention,
+                        highlight: highlight,
+                        onOpen: onOpen,
+                        onClose: onClose
+                    )
+                } else {
+                    HomeThreadRow(
+                        tab: tab,
+                        status: status,
+                        unread: session.unread,
+                        attention: attention,
+                        lastActivity: store.lastActivity(for: tab.id),
+                        highlight: highlight,
+                        onOpen: onOpen,
+                        onClose: onClose
+                    )
+                }
                 if store.filterMode == .needsApproval, let permission = session.pendingPermission {
                     HStack(spacing: 8) {
                         Button("Deny") { store.answerPermission(tabId: tab.id, requestId: permission.requestId, answer: .decline) }
@@ -267,6 +302,13 @@ struct HomeView: View {
             .padding(.horizontal, 14)
             .background(tab.id == sidebar?.selected ? CometTheme.selectedRow : .clear)
         }
+    }
+
+    // The first open panel shows until one is picked.
+    private func panelTitle(for tabId: String) -> String? {
+        let panels = store.plugins.layouts[tabId]?.panels ?? []
+        let active = store.plugins.activePanel[tabId]
+        return (panels.first { $0.id == active } ?? panels.first)?.title
     }
 
     @ViewBuilder
@@ -409,5 +451,91 @@ struct HomeView: View {
 
     private static func projectName(_ path: String) -> String {
         URL(fileURLWithPath: path).lastPathComponent
+    }
+}
+
+private struct HomeWorkspaceRow: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let tab: TabInfo
+    let sidebarId: String?
+    let panelTitle: String?
+    let status: TabStatus
+    let unread: Bool
+    let attention: Attention?
+    let highlight: String
+    let onOpen: () -> Void
+    let onClose: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: onOpen) {
+            HStack(spacing: 12) {
+                tile
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(highlighted(tab.title, query: highlight, size: 15.5, at: dynamicTypeSize))
+                        .cometFont(15.5, weight: unread ? .semibold : .medium)
+                        .tracking(-0.19)
+                        .foregroundStyle(CometTheme.fg)
+                    statusLine
+                        .cometFont(13)
+                        .foregroundStyle(CometTheme.fg2)
+                }
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right")
+                    .cometFont(12, weight: .semibold)
+                    .foregroundStyle(CometTheme.fg3)
+                    .opacity(hovering ? 0 : 1)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, 13)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .overlay(alignment: .trailing) {
+            if hovering { RowCloseButton(title: tab.title, action: onClose) }
+        }
+        .onHover { hovering = $0 }
+    }
+
+    private var tile: some View {
+        RoundedRectangle(cornerRadius: 9, style: .continuous)
+            .fill(CometTheme.fill)
+            .frame(width: 32, height: 32)
+            .overlay {
+                Image(systemName: symbol)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(CometTheme.fg2)
+            }
+            .overlay(alignment: .topTrailing) {
+                if let attention { AttentionDot(attention: attention).offset(x: 5, y: -5) }
+            }
+            .accessibilityHidden(true)
+    }
+
+    // A layout carries no icon, so the sidebar's id picks one.
+    private var symbol: String {
+        let id = sidebarId?.lowercased() ?? ""
+        if id.contains("inbox") { return "tray" }
+        if id.contains("review") { return "arrow.triangle.pull" }
+        return "square.grid.2x2"
+    }
+
+    @ViewBuilder
+    private var statusLine: some View {
+        switch status {
+        case .asking(let request):
+            Text("\(tab.projectName) · \(request)")
+                .foregroundStyle(CometTheme.amber)
+        case .working(let label):
+            HStack(spacing: 6) {
+                Spinner(size: .small)
+                Text("\(tab.projectName) · \(label ?? "Working")")
+            }
+        case .idle:
+            Text(panelTitle.map { "\(tab.projectName) · \($0)" } ?? tab.projectName)
+        }
     }
 }

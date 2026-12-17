@@ -1,6 +1,7 @@
 import Foundation
 
 public enum Route: Hashable, Sendable {
+    case workspaceSidebar(String)
     case thread(String)
     case review(tabId: String, scope: ReviewScope)
     case subagent(tabId: String, id: String)
@@ -9,7 +10,7 @@ public enum Route: Hashable, Sendable {
 // Where the app is, read by the phone layout and the wide layout alike, so a change of window width keeps it. A new
 // thread and an open thread never show together: starting one closes the other.
 public struct Navigation<Sheet: Hashable>: Equatable {
-    // The open thread first, then what sits over it.
+    // The open tab's workspace sidebar, its thread, or both in that order, then what sits over them.
     public var path: [Route] = [] {
         didSet { if !path.isEmpty && composing { composing = false } }
     }
@@ -26,20 +27,45 @@ public struct Navigation<Sheet: Hashable>: Equatable {
     public init() {}
 
     public var tabId: String? {
-        guard case .thread(let id) = path.first else { return nil }
-        return id
+        switch path.first {
+        case .thread(let id), .workspaceSidebar(let id): id
+        default: nil
+        }
     }
 
-    // Review and subagents, over the open thread.
+    // Review and subagents, over the open workspace or thread.
     public var over: [Route] {
-        get { Array(path.dropFirst()) }
-        set { path = Array(path.prefix(1)) + newValue }
+        get { Array(path.dropFirst(roots.count)) }
+        set { path = roots + newValue }
+    }
+
+    private var roots: [Route] {
+        Array(path.prefix {
+            switch $0 {
+            case .workspaceSidebar, .thread: true
+            case .review, .subagent: false
+            }
+        })
     }
 
     // The thread opens in place of the past threads, so its row shows in the list.
     public mutating func open(_ tabId: String) {
         path = [.thread(tabId)]
         pastThreads = nil
+    }
+
+    public mutating func openWorkspace(_ tabId: String) {
+        path = [.workspaceSidebar(tabId)]
+        pastThreads = nil
+    }
+
+    // A thread opened without its workspace sidebar stays as it is, with what sits over it.
+    public mutating func openWorkspaceItem(_ tabId: String) {
+        if path == [.workspaceSidebar(tabId)] {
+            path.append(.thread(tabId))
+        } else if path.first != .thread(tabId) {
+            path = [.workspaceSidebar(tabId), .thread(tabId)]
+        }
     }
 
     // The caller opens the tab it returns, as it opens a tab tapped in the list. With no connection the past threads

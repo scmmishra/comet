@@ -106,17 +106,26 @@ struct PluginNodeView: View {
     @ViewBuilder
     private func list(_ node: UiNode) -> some View {
         if !node.children.isEmpty {
-            let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-            VStack(spacing: 0) {
-                ForEach(node.children, id: \.self) { id in
-                    if id != node.children.first {
-                        Hairline().padding(.leading, 14)
-                    }
-                    child(id)
-                }
+            // In a card, the SheetGroup around the list draws the container.
+            if cardStyle {
+                listRows(node)
+            } else {
+                let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+                listRows(node)
+                    .background(CometTheme.card, in: shape)
+                    .clipShape(shape)
             }
-            .background(cardStyle ? CometTheme.card2 : CometTheme.card, in: shape)
-            .clipShape(shape)
+        }
+    }
+
+    private func listRows(_ node: UiNode) -> some View {
+        VStack(spacing: 0) {
+            ForEach(node.children, id: \.self) { id in
+                if id != node.children.first {
+                    Hairline().padding(.leading, 14)
+                }
+                child(id)
+            }
         }
     }
 

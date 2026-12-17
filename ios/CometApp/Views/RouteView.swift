@@ -15,18 +15,42 @@ struct RouteView: View {
     var body: some View {
         switch route {
         case .thread(let tabId):
-            ThreadView(
+            if showsWorkspace(tabId) {
+                PluginWorkspaceView(
+                    store: store,
+                    tabId: tabId,
+                    covered: covered,
+                    focusComposer: sceneFocusesComposer,
+                    viewing: sceneGallery,
+                    scrolledTo: sceneScrolledTo,
+                    jumpToEnd: sceneJumpToEnd,
+                    leading: leading,
+                    spaceShown: spaceShown,
+                    onOpenSheet: onOpenSheet,
+                    onReview: { nav.path.append(.review(tabId: tabId, scope: $0)) }
+                )
+                .navigationBarBackButtonHidden(true)
+            } else {
+                ThreadView(
+                    store: store,
+                    tabId: tabId,
+                    covered: covered,
+                    focusComposer: sceneFocusesComposer,
+                    viewing: sceneGallery,
+                    scrolledTo: sceneScrolledTo,
+                    jumpToEnd: sceneJumpToEnd,
+                    leading: leading,
+                    spaceShown: spaceShown,
+                    onOpenSheet: onOpenSheet,
+                    onReview: { nav.path.append(.review(tabId: tabId, scope: $0)) }
+                )
+                .navigationBarBackButtonHidden(true)
+            }
+        case .workspaceSidebar(let tabId):
+            PluginSidebarView(
                 store: store,
                 tabId: tabId,
-                covered: covered,
-                focusComposer: sceneFocusesComposer,
-                viewing: sceneGallery,
-                scrolledTo: sceneScrolledTo,
-                jumpToEnd: sceneJumpToEnd,
-                leading: leading,
-                spaceShown: spaceShown,
-                onOpenSheet: onOpenSheet,
-                onReview: { nav.path.append(.review(tabId: tabId, scope: $0)) }
+                presentation: .screen(onBack: { nav.back() }, onOpenItem: { nav.openWorkspaceItem(tabId) })
             )
             .navigationBarBackButtonHidden(true)
         case .review(let tabId, let scope):
@@ -36,6 +60,10 @@ struct RouteView: View {
             SubagentView(store: store, tabId: tabId, subagentId: id, onBack: { nav.back() })
                 .navigationBarBackButtonHidden(true)
         }
+    }
+
+    private func showsWorkspace(_ tabId: String) -> Bool {
+        store.plugins.isWorkspace(tabId) || !(store.plugins.layouts[tabId]?.panels.isEmpty ?? true)
     }
 
     private var sceneFocusesComposer: Bool {

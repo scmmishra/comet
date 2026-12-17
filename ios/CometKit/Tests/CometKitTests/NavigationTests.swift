@@ -137,4 +137,30 @@ struct NavigationCloseAndSearchTests {
         #expect(nav.openPastThread(thread, on: offline) == nil)
         #expect(nav.pastThreads == nil)
     }
+
+    @Test func `a workspace opens in place of the past threads, and its thread opens over it`() {
+        var nav = Navigation<String>()
+        nav.pastThreads = "/p"
+        nav.openWorkspace("a")
+        #expect(nav.path == [.workspaceSidebar("a")])
+        #expect(nav.tabId == "a" && nav.pastThreads == nil)
+        nav.openWorkspaceItem("a")
+        #expect(nav.path == [.workspaceSidebar("a"), .thread("a")])
+        nav.openWorkspaceItem("b")
+        #expect(nav.path == [.workspaceSidebar("b"), .thread("b")])
+        nav.open("b")
+        nav.openWorkspaceItem("b")
+        #expect(nav.path == [.thread("b")])
+    }
+
+    @Test func `what sits over the thread changes without losing the workspace`() {
+        var nav = Navigation<String>()
+        nav.openWorkspaceItem("a")
+        #expect(nav.over.isEmpty)
+        nav.over = [.review(tabId: "a", scope: .turn)]
+        #expect(nav.path == [.workspaceSidebar("a"), .thread("a"), .review(tabId: "a", scope: .turn)])
+        #expect(nav.over == [.review(tabId: "a", scope: .turn)])
+        nav.over = []
+        #expect(nav.path == [.workspaceSidebar("a"), .thread("a")])
+    }
 }

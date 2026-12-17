@@ -1,10 +1,13 @@
+import CometKit
 import SwiftUI
 
 struct ProjectHeader: View {
     let name: String
     let collapsed: Bool
+    let setups: [PluginEntry]
     let onNewThread: () -> Void
     let onPastThreads: () -> Void
+    let onOpenSetup: (PluginEntry) -> Void
     let onToggleCollapse: () -> Void
     let onCloseAll: () -> Void
 
@@ -24,6 +27,13 @@ struct ProjectHeader: View {
             Menu {
                 Button("New Thread", systemImage: "plus", action: onNewThread)
                 Button("Past Threads", systemImage: "clock", action: onPastThreads)
+                if !setups.isEmpty {
+                    Menu("Open Setup", systemImage: "square.grid.2x2") {
+                        ForEach(setups) { setup in
+                            Button(setup.title) { onOpenSetup(setup) }
+                        }
+                    }
+                }
                 Button(collapsed ? "Expand" : "Collapse", systemImage: collapsed ? "chevron.down" : "chevron.up", action: onToggleCollapse)
                 Divider()
                 Button("Close All Threads", systemImage: "xmark", role: .destructive, action: onCloseAll)

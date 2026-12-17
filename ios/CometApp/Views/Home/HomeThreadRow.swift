@@ -2,8 +2,6 @@ import CometKit
 import SwiftUI
 
 struct HomeThreadRow: View {
-    private static let closeSize: CGFloat = 24
-
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let tab: TabInfo
     let status: TabStatus
@@ -48,23 +46,9 @@ struct HomeThreadRow: View {
         .hoverEffect(.highlight)
         // A pointer over the row shows Close in place of the time, over it, so nothing else on the row moves.
         .overlay(alignment: .topTrailing) {
-            if hovering { closeButton.padding(.top, 13) }
+            if hovering { RowCloseButton(title: tab.title, action: onClose).padding(.top, 13) }
         }
         .onHover { hovering = $0 }
-    }
-
-    private var closeButton: some View {
-        Button(action: onClose) {
-            Image(systemName: "xmark")
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(CometTheme.fg2)
-                .frame(width: Self.closeSize, height: Self.closeSize)
-                .background(CometTheme.fill2, in: Circle())
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .hoverEffect(.lift)
-        .accessibilityLabel("Close \(tab.title)")
     }
 
     @ViewBuilder
@@ -96,5 +80,26 @@ struct HomeThreadRow: View {
         }
         .cometFont(13)
         .foregroundStyle(CometTheme.fg2)
+    }
+}
+
+struct RowCloseButton: View {
+    private static let size: CGFloat = 24
+
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(CometTheme.fg2)
+                .frame(width: Self.size, height: Self.size)
+                .background(CometTheme.fill2, in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.lift)
+        .accessibilityLabel("Close \(title)")
     }
 }

@@ -1,8 +1,8 @@
 import CometKit
 import SwiftUI
 
-// The project a thread works in, as the Mac's card stack shows it: the Space, the thread's subagents and background
-// commands, its scripts and the session. The phone shows it in a sheet, and a subagent opens on its own screen. The
+// The project a thread works in, as the Mac's card stack shows it: the Space, plugin cards, the thread's subagents and
+// background commands, its scripts and the session. The phone shows it in a sheet, and a subagent opens on its own screen. The
 // wide layout shows it in a panel beside or over the thread, and a subagent opens in a popover beside its row.
 struct SpaceSheet: View {
     enum Presentation {
@@ -24,6 +24,7 @@ struct SpaceSheet: View {
     private var space: Space? { store.spaces[tab.project] }
     private var entries: [CommandEntry] { store.commandEntries(project: tab.project) }
     private var session: TabSessionState { store.session(for: tab.id) }
+    private var pluginCards: [DrawnView] { store.plugins.visibleCards(for: tab.id) }
 
     var body: some View {
         switch presentation {
@@ -75,6 +76,11 @@ struct SpaceSheet: View {
                             SheetDivider()
                             PullRequestRow(pr: pr)
                         }
+                    }
+                }
+                ForEach(pluginCards) { card in
+                    SheetGroup(label: card.title) {
+                        PluginView(view: card, store: store, cardStyle: true)
                     }
                 }
                 if !session.subagents.isEmpty {

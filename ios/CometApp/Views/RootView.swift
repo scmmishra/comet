@@ -170,7 +170,13 @@ struct RootView: View {
                 store: store,
                 nav: $nav,
                 covered: phoneCovered,
-                onOpenTab: { nav.open($0) },
+                onOpenTab: { id in
+                    if store.plugins.isWorkspace(id) {
+                        nav.openWorkspace(id)
+                    } else {
+                        nav.open(id)
+                    }
+                },
                 onOpenSheet: { nav.sheet = $0 },
                 onScan: startScan
             )
