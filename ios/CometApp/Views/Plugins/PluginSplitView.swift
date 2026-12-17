@@ -51,7 +51,7 @@ struct PluginSplitView: View {
     private func panelPane(showLeading: Bool) -> some View {
         ScrollView {
             PluginView(view: activePanel, store: store)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, ThreadMetrics.inset)
                 .padding(.vertical, 12)
         }
         // Each panel starts at its own top instead of the last one's scroll offset.

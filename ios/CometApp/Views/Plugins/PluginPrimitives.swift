@@ -22,12 +22,16 @@ struct PluginView: View {
 }
 
 struct PluginNodeView: View {
+    private static let longestRowText = 48
+    private static let blockTypes: Set<String> = ["markdown", "diff", "list", "messages"]
+
     let nodeId: Int
     let nodes: [Int: UiNode]
     let view: DrawnView
     let store: CometStore
     let cardStyle: Bool
     let onItemSelect: ((DrawnView, UiNode) -> Void)?
+    @Environment(\.wideLayout) private var wide
 
     var body: some View {
         if let node = nodes[nodeId] {
@@ -85,13 +89,25 @@ struct PluginNodeView: View {
     @ViewBuilder
     private func stack(_ node: UiNode) -> some View {
         let gap = CGFloat(node.number("gap") ?? 8)
-        let layout = node.string("direction") == "row"
+        let layout = node.string("direction") == "row" && !shouldCollapseRow(node)
             ? AnyLayout(HStackLayout(alignment: .center, spacing: gap))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: gap))
         if node.bool("grow") == true {
             layout { children(node) }.frame(maxWidth: .infinity, alignment: .leading)
         } else {
             layout { children(node) }
+        }
+    }
+
+    private func shouldCollapseRow(_ node: UiNode) -> Bool {
+        guard !wide, node.children.count > 1 else { return false }
+        return node.children.contains { id in
+            guard let child = nodes[id] else { return false }
+            switch child.type {
+            case "stack": return child.string("direction") != "row" && child.children.count > 1
+            case "text": return nodes.plainText(of: id).count > Self.longestRowText
+            default: return Self.blockTypes.contains(child.type)
+            }
         }
     }
 
@@ -288,15 +304,17 @@ private struct PluginButton: View {
             Text(label)
                 .cometFont(13.5, weight: .medium)
                 .foregroundStyle(colors.foreground)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
+                .padding(.horizontal, isGhost ? 0 : 12)
+                .padding(.vertical, isGhost ? 6 : 7)
                 .background(colors.background, in: shape)
-                .contentShape(shape)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(disabled)
         .opacity(disabled ? 0.45 : 1)
     }
+
+    private var isGhost: Bool { variant == "ghost" }
 
     private var colors: (foreground: Color, background: Color) {
         switch variant {

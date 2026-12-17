@@ -106,6 +106,7 @@ private enum PluginMessageTime {
 struct PluginDiffView: View {
     let patch: String?
     let sections: [PluginDiffSection]
+    @Environment(\.wideLayout) private var wide
     // Parsed once per source, so folding a file does not parse every patch again.
     @State private var groups: [PluginDiffGroup] = []
     @State private var folded: Set<String> = []
@@ -127,6 +128,8 @@ struct PluginDiffView: View {
                 }
             }
         }
+        // On a phone, file rows span the screen and bring their own inset, so this cancels the panel's.
+        .padding(.horizontal, wide ? 0 : -ThreadMetrics.inset)
         .onChange(of: PluginDiffSource(patch: patch, sections: sections), initial: true) { _, source in
             groups = source.groups
             let files = groups.flatMap(\.files)
@@ -173,6 +176,7 @@ private struct PluginDiffGroup: Identifiable {
 
 private struct PluginDiffHeading: View {
     let section: PluginDiffSection
+    @Environment(\.wideLayout) private var wide
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -195,8 +199,8 @@ private struct PluginDiffHeading: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .padding(.horizontal, ThreadMetrics.inset)
-        .padding(.top, 8)
+        .padding(.horizontal, wide ? 0 : ThreadMetrics.inset)
+        .padding(.top, 4)
     }
 }
 
