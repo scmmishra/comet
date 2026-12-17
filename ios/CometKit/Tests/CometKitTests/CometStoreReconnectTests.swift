@@ -86,6 +86,64 @@ struct CometStoreReconnectTests {
         #expect(store.session(for: "t1").pendingPermission == nil)
     }
 
+    // What a core sends for a busy thread before its history: it has laid out none of the thread's items yet.
+    private func greetBusy(_ store: CometStore) {
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .status(busy: true)))
+        store.handleIncoming(.sessionRows(tabId: "t1", rows: [.working(id: "working:start", since: nil)]))
+    }
+
+    @Test(arguments: [true, false])
+    func `a busy thread keeps its messages through reconnects, until its history comes`(onScreen: Bool) {
+        let store = store()
+        let items: [ThreadItem] = [.text(id: "a1", text: "One", done: true, at: nil, interrupted: nil)]
+        store.openTab("t1")
+        store.handleIncoming(.sessionHistory(tabId: "t1", items: items, context: nil, rows: [.item(id: "a1")]))
+        if !onScreen { store.leaveTab() }
+
+        reconnect(store)
+        greetBusy(store)
+        store.handleIncoming(.sessionRowsPatch(tabId: "t1", from: 1, rows: [.item(id: "a2")]))
+        #expect(store.sessions.lines("t1").map(\.id) == ["a1"])
+
+        reconnect(store)
+        #expect(!store.session(for: "t1").busy)
+        #expect(store.sessions.lines("t1").map(\.id) == ["a1"])
+
+        store.handleIncoming(.sessionHistory(tabId: "t1", items: items, context: nil, rows: [.item(id: "a1")]))
+        store.handleIncoming(.sessionRowsPatch(tabId: "t1", from: 1, rows: [.working(id: "working:a1", since: 5)]))
+        #expect(store.sessions.lines("t1").map(\.id) == ["a1", "working:a1"])
+    }
+
+    @Test func `a turn that ended while the phone was away no longer says it works`() {
+        let store = store()
+        store.handleIncoming(.sessionEvent(tabId: "t1", event: .status(busy: true)))
+        store.handleIncoming(.sessionHistory(
+            tabId: "t1", items: [.text(id: "a1", text: "One", done: false, at: nil, interrupted: nil)], context: nil, rows: [.working(id: "working:u1", since: 5), .item(id: "a1")]
+        ))
+        #expect(store.sessions.lines("t1").map(\.id) == ["working:u1", "a1"])
+
+        reconnect(store)
+        #expect(store.sessions.lines("t1").map(\.id) == ["a1"])
+        greetBusy(store)
+        #expect(store.sessions.lines("t1").map(\.id) == ["working:u1", "a1"])
+    }
+
+    @Test func `a history that fails after a reconnect keeps the messages beside its error, and a retry clears the error`() {
+        let store = store()
+        store.openTab("t1")
+        store.handleIncoming(history("t1", "before"))
+        reconnect(store)
+        store.handleConnectionEvent(.unreadable(UnreadableFrame(reason: .malformed, type: "session.history", tabId: "t1")))
+        #expect(store.session(for: "t1").historyError == "Comet could not read this thread from your Mac.")
+        #expect(store.sessions.lines("t1").map(\.id) == ["a-before"])
+
+        store.retryHistory(tabId: "t1")
+        reconnect(store)
+        store.handleIncoming(history("t1", "after"))
+        #expect(store.session(for: "t1").historyError == nil)
+        #expect(store.sessions.lines("t1").map(\.id) == ["a-after"])
+    }
+
     @Test func `a closed thread on screen is not asked for after a reconnect`() throws {
         let store = store()
         store.openTab("t1")

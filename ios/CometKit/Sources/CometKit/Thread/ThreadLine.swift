@@ -96,6 +96,8 @@ extension TabSessionState {
                 out.append(ThreadLine(id: id, content: .fold(label: ThreadLine.foldLabel(durationMs: durationMs, stopped: stopped), open: isOpen), inGroup: false, summarized: summarized))
                 if isOpen { inner.forEach { add($0, at: top) } }
             case .working(let id, let since):
+                // The turn behind a row from an earlier connection may have ended since.
+                if history == .stale && !busy { return }
                 out.append(ThreadLine(id: id, content: .working(since: since, stopping: stopping), inGroup: false, summarized: false))
             case .unknown:
                 break

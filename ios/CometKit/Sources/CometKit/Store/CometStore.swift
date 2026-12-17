@@ -1462,6 +1462,12 @@ public final class CometStore {
             }
             requestOlder(tabId)
 
+        // Until a new connection sends a thread's history, its core lays out only what is new. Those rows would hide the
+        // items the phone holds, so the rows from before stay, and the history brings the rest.
+        case .sessionRows(let tabId, _) where session(for: tabId).history == .stale,
+             .sessionRowsPatch(let tabId, _, _) where session(for: tabId).history == .stale:
+            break
+
         case .sessionRows(let tabId, let rows):
             sessions.mutate(tabId) { $0.rows = rows }
 

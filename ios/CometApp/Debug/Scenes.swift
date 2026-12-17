@@ -48,6 +48,7 @@ enum DebugScene: String, CaseIterable {
     case threadScrollEnd = "thread-scroll-end"
     case threadScrollEndNew = "thread-scroll-end-new"
     case threadHistoryError = "thread-history-error"
+    case threadRefreshError = "thread-refresh-error"
     case threadCompacting = "thread-compacting"
     case threadCompacted = "thread-compacted"
     case threadLoading = "thread-loading"
@@ -135,7 +136,7 @@ enum DebugScene: String, CaseIterable {
     var thread: DemoThread? {
         switch self {
         case .thread, .threadError, .threadMention, .threadMentionEmpty, .threadSkills, .threadSkillPicked, .threadSkillPick, .modelSheet, .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts,
-             .spaceSheet, .review, .reviewLoading, .reviewEmpty, .reviewError, .threadImages, .composerImages, .imageViewer, .threadScrollEnd, .threadScrollEndNew,
+             .spaceSheet, .review, .reviewLoading, .reviewEmpty, .reviewError, .threadImages, .composerImages, .imageViewer, .threadScrollEnd, .threadScrollEndNew, .threadRefreshError,
              .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys:
             .conversation
         case .threadRich: .rich
@@ -477,6 +478,9 @@ enum DebugScene: String, CaseIterable {
             store.sessions[tabId]?.rows?.insert(contentsOf: earlier.map { .item(id: $0.id) }, at: 0)
         case .threadHistoryError:
             store.sessions[tabId]?.historyError = "This thread is too large to load on iPhone."
+        case .threadRefreshError:
+            store.sessions[tabId]?.history = .stale
+            store.sessions[tabId]?.historyError = "Comet could not read this thread from your Mac."
         case .home, .homeWorkspace, .homeWorkspaceSearch, .homeWorkspaceSearchEmpty, .ipadWorkspace, .ipadWorkspaceSearch, .homeSwiped, .firstRun, .settings, .settingsDemo, .appearance, .usage, .thread, .threadRich, .threadWorking, .threadPermission, .threadQuestion,
              .threadQueued, .threadSystem, .threadChangesLong, .threadScrolled, .threadFolded, .threadFoldOpen, .threadStopped, .threadWorkingRows, .threadRunning, .threadSelfStarted, .spaceRunning, .subagent, .subagentDone, .threadCompacting, .threadCompacted, .threadLoading, .threadLoadingSlow, .threadLarge, .threadPages, .threadPagesTop, .threadPagesArrive, .threadScrollEndJump, .threadEmpty, .modelSheet,
              .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts, .spaceSheet, .spaceSheetEmpty,

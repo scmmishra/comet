@@ -84,11 +84,8 @@ struct ThreadView: View {
 
     var body: some View {
         Group {
-            if session.history == .notLoaded, let reason = session.historyError {
-                CenteredMessage(title: "Could not load the thread", message: reason) {
-                    Button("Retry") { store.retryHistory(tabId: tabId) }
-                        .buttonStyle(CapsuleButtonStyle(kind: .secondary, height: 44))
-                }
+            if session.history == .notLoaded || session.items.isEmpty, let reason = session.historyError {
+                CenteredMessage(title: "Could not load the thread", message: reason) { retry }
             } else if session.history == .notLoaded {
                 ThreadLoadingView()
             } else if session.items.isEmpty, session.older == nil, let tab {
@@ -147,6 +144,11 @@ struct ThreadView: View {
         }
     }
 
+    private var retry: some View {
+        Button("Retry") { store.retryHistory(tabId: tabId) }
+            .buttonStyle(CapsuleButtonStyle(kind: .secondary, height: 44))
+    }
+
     private var thread: some View {
         let latestChanges = session.items.last { if case .changes = $0 { true } else { false } }?.id
         let lines = store.sessions.lines(tabId)
@@ -176,6 +178,15 @@ struct ThreadView: View {
                         settleHold()
                         keeper.lines[line.id] = ScrollKeep.Line(top: frame.minY, height: frame.height)
                     }
+                }
+                // The items from before stay readable when the thread could not load again.
+                if let reason = session.historyError {
+                    VStack(alignment: .leading, spacing: 8) {
+                        NoticeLine(text: reason, warning: true)
+                        retry
+                    }
+                    .padding(.top, 8)
+                    .threadLine()
                 }
                 // Clears the fade above the dock, so the last row at the end reads in full.
                 Color.clear
