@@ -94,6 +94,19 @@ struct HomeView: View {
                         : nil
                 )
             }
+            if sidebar != nil, !nav.searching, dockLayout.showsBar {
+                SidebarScopeBar(
+                    store: store,
+                    active: activePage,
+                    layout: dockLayout,
+                    onSelect: selectPage,
+                    onOpenSetup: openSetup,
+                    onCustomize: { onOpenSheet(.customizeDock) }
+                )
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+                .padding(.bottom, 2)
+            }
             banner
             if store.filterMode != .all, activeWorkspace == nil {
                 Button {
@@ -167,8 +180,8 @@ struct HomeView: View {
         HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(store.plugins.layouts[tab.id]?.sidebar?.title ?? tab.title)
-                    .cometFont(25, weight: .bold)
-                    .tracking(-0.6)
+                    .cometFont(sidebar == nil ? 25 : 20, weight: .bold)
+                    .tracking(sidebar == nil ? -0.6 : 0)
                     .foregroundStyle(CometTheme.fg)
                     .lineLimit(1)
                 Text("\(tab.projectName) · \(tab.title)")
@@ -177,37 +190,45 @@ struct HomeView: View {
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Menu {
-                PluginCommandMenuContent(
-                    contributions: store.plugins.contributions[tab.project],
-                    onOpenPanel: { panel in
-                        store.openPluginPanel(tabId: tab.id, panel: panel.id)
-                        onOpenTab(tab.id)
-                    },
-                    onRunCommand: { runCommand($0, in: tab.id) },
-                    onReload: { store.reloadPlugins() }
-                )
-                Divider()
-                Button("Customize Dock…", systemImage: "pin") { onOpenSheet(.customizeDock) }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .cometFont(16, weight: .semibold)
-                    .foregroundStyle(CometTheme.fg)
-                    .frame(width: 38, height: 38)
-                    .contentShape(Circle())
-                    .cometGlass(in: .circle, interactive: true)
+            if let sidebar {
+                SidebarButton(action: sidebar.onHide)
+            } else {
+                workspaceMenu(tab: tab, size: 38, iconSize: 16)
             }
-            .accessibilityLabel("Workspace Actions")
         }
         .padding(.leading, 20)
-        .padding(.trailing, 16)
-        .padding(.top, 6)
+        .padding(.trailing, sidebar == nil ? 16 : SidebarButton.targetInset)
+        .padding(.top, sidebar == nil ? 6 : SidebarButton.targetInset)
         .padding(.bottom, 4)
+    }
+
+    private func workspaceMenu(tab: TabInfo, size: CGFloat, iconSize: CGFloat) -> some View {
+        Menu {
+            PluginCommandMenuContent(
+                contributions: store.plugins.contributions[tab.project],
+                onOpenPanel: { panel in
+                    store.openPluginPanel(tabId: tab.id, panel: panel.id)
+                    onOpenTab(tab.id)
+                },
+                onRunCommand: { runCommand($0, in: tab.id) },
+                onReload: { store.reloadPlugins() }
+            )
+            Divider()
+            Button("Customize Dock…", systemImage: "pin") { onOpenSheet(.customizeDock) }
+        } label: {
+            Image(systemName: "ellipsis")
+                .cometFont(iconSize, weight: .semibold)
+                .foregroundStyle(CometTheme.fg)
+                .frame(width: size, height: size)
+                .contentShape(Circle())
+                .cometGlass(in: .circle, interactive: true)
+        }
+        .accessibilityLabel("Workspace Actions")
     }
 
     @ViewBuilder
     private var pages: some View {
-        if isPhonePager {
+        if isPager {
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 0) {
                     content
@@ -423,6 +444,15 @@ struct HomeView: View {
                     onCustomize: { onOpenSheet(.customizeDock) }
                 )
                 .padding(.horizontal, 16)
+            } else if let activeWorkspace {
+                HStack {
+                    GlassCircleButton(systemImage: "gearshape", label: "Settings", size: 46, iconSize: 19) {
+                        onOpenSheet(.settings())
+                    }
+                    Spacer()
+                    workspaceMenu(tab: activeWorkspace, size: 46, iconSize: 19)
+                }
+                .padding(.horizontal, 18)
             } else {
                 HomeBottomBar(
                     filter: $store.filterMode,
@@ -473,12 +503,12 @@ struct HomeView: View {
     private var activePage: HomePage { homePage?.wrappedValue ?? .threads }
 
     private var activeWorkspace: TabInfo? {
-        guard sidebar == nil, !nav.searching, case .workspace(let tabId) = activePage else { return nil }
+        guard !nav.searching, case .workspace(let tabId) = activePage else { return nil }
         return store.allWorkspaceTabs.first { $0.id == tabId }
     }
 
-    private var isPhonePager: Bool {
-        sidebar == nil && !store.allWorkspaceTabs.isEmpty && !nav.searching && !nav.composing
+    private var isPager: Bool {
+        !store.allWorkspaceTabs.isEmpty && !nav.searching && (!nav.composing || sidebar != nil)
     }
 
     private var dockLayout: DockLayout {
@@ -510,7 +540,9 @@ struct HomeView: View {
     private func openSetup(project: String, setup: PluginEntry) {
         guard let id = store.openSetup(project: project, setupId: setup.id, title: setup.title) else { return }
         // A demo setup never gets a layout, so it has no page to select.
-        if sidebar == nil, store.plugins.isWorkspace(id) { selectPage(.workspace(id)) } else { onOpenTab(id) }
+        let hasPage = store.plugins.isWorkspace(id)
+        if hasPage { selectPage(.workspace(id)) }
+        if sidebar != nil || !hasPage { onOpenTab(id) }
     }
 
     private func runCommand(_ command: PluginCommand, in tabId: String) {
@@ -533,7 +565,7 @@ struct HomeView: View {
     }
 
     private func startSearch() {
-        if sidebar == nil { homePage?.wrappedValue = .threads }
+        homePage?.wrappedValue = .threads
         searchFocused = true
         store.loadPastThreadsForSearch()
     }

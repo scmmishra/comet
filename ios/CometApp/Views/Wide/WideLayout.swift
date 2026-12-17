@@ -15,6 +15,7 @@ struct WideLayout: View {
 
     @Bindable var store: CometStore
     @Binding var nav: Navigation<ActiveSheet>
+    @Binding var homePage: HomePage
     let docked: Bool
     let spaceColumn: Bool
     let onScan: () -> Void
@@ -25,13 +26,12 @@ struct WideLayout: View {
     @State private var macShown = false
     @State private var spaceDrag = PanelDrag(width: Self.spaceWidth + Self.margin)
     @State private var pastDrag = PanelDrag(width: Self.sidebarWidth)
-    @State private var pluginDrag = PanelDrag(width: Self.sidebarWidth)
-    @State private var pluginSidebarDismissedForTab: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(store: CometStore, nav: Binding<Navigation<ActiveSheet>>, docked: Bool, spaceColumn: Bool, onScan: @escaping () -> Void) {
+    init(store: CometStore, nav: Binding<Navigation<ActiveSheet>>, homePage: Binding<HomePage>, docked: Bool, spaceColumn: Bool, onScan: @escaping () -> Void) {
         self.store = store
         _nav = nav
+        _homePage = homePage
         self.docked = docked
         self.spaceColumn = spaceColumn
         self.onScan = onScan
@@ -55,14 +55,19 @@ struct WideLayout: View {
 
     private var tab: TabInfo? { nav.tabId.flatMap { id in store.tabs.first { $0.id == id } } }
 
-    private var pluginSidebarTabId: String? {
-        guard let tab, store.plugins.isWorkspace(tab.id), nav.pastThreads == nil, pluginSidebarDismissedForTab != tab.id else { return nil }
-        return tab.id
-    }
-
     private var showsPluginViews: Bool {
         guard let tab else { return false }
         return store.plugins.isWorkspace(tab.id) || !(store.plugins.layouts[tab.id]?.panels.isEmpty ?? true)
+    }
+
+    // What the thread's own column does not report: a workspace page in the sidebar beside another thread, or no plugin
+    // view at all.
+    private var wideSidebarOnlyVisibility: SidebarOnlyVisibility {
+        if sidebarShown, case .workspace(let workspaceId) = homePage, workspaceId != tab?.id,
+           let viewId = store.plugins.layouts[workspaceId]?.sidebar?.id {
+            return SidebarOnlyVisibility(openTabId: tab?.id, report: .sidebar(tabId: workspaceId, viewId: viewId))
+        }
+        return SidebarOnlyVisibility(openTabId: tab?.id, report: showsPluginViews ? .leftToThread : .nothing)
     }
 
     private var reviewing: Bool {
@@ -116,13 +121,24 @@ struct WideLayout: View {
         .background { WindowActionsPublisher { actions } }
         // Search shows at the foot of the sidebar, so ⇧⌘O brings the sidebar back.
         .onChange(of: nav.searching) { _, searching in
-            // The plugin sidebar would cover the search field.
-            if searching, let tabId = pluginSidebarTabId { pluginSidebarDismissedForTab = tabId }
             if searching && !sidebarShown { showSidebar() }
         }
-        // A thread without plugin views has nothing on screen to report them gone.
-        .task(id: tab?.id) {
-            if !showsPluginViews { store.setPluginVisible(tabId: nil, views: []) }
+        // A docked sidebar shows a workspace beside its own canvas. One that slides over leaves the open thread alone
+        // until the user picks an item.
+        .onChange(of: homePage) { _, next in
+            if docked, case .workspace(let tabId) = next, nav.tabId != tabId { nav.open(tabId) }
+        }
+        // A shortcut or a link can open a workspace without its page.
+        .onChange(of: nav.tabId) { _, tabId in
+            guard let tabId, store.allWorkspaceTabs.contains(where: { $0.id == tabId }) else { return }
+            if homePage != .workspace(tabId) { homePage = .workspace(tabId) }
+        }
+        .task(id: wideSidebarOnlyVisibility) {
+            switch wideSidebarOnlyVisibility.report {
+            case .sidebar(let tabId, let viewId): store.setPluginVisible(tabId: tabId, views: [viewId])
+            case .nothing: store.setPluginVisible(tabId: nil, views: [])
+            case .leftToThread: break
+            }
         }
         .onChange(of: docked) { slidOver = !docked && Self.sidebarFirst(nav) }
         .onChange(of: nav.pastThreads) { _, project in
@@ -150,7 +166,7 @@ struct WideLayout: View {
         }
     }
 
-    // Past threads and a workspace's plugin sidebar slide in over the thread list, which stays as it was underneath.
+    // Past threads slide in over the sidebar's pages, which stay as they were underneath.
     private var sidebar: some View {
         ZStack {
             HomeView(
@@ -160,30 +176,17 @@ struct WideLayout: View {
                 onOpenTab: open,
                 onOpenSheet: { nav.sheet = $0 },
                 onScan: onScan,
+                homePage: $homePage,
                 sidebar: HomeSidebar(selected: nav.tabId, onHide: hideSidebar, macShown: $macShown)
             )
-            .accessibilityHidden(nav.pastThreads != nil || pluginSidebarTabId != nil)
+            .accessibilityHidden(nav.pastThreads != nil)
             if let project = nav.pastThreads {
                 PastThreadsView(store: store, nav: $nav, project: project, presentation: .sidebar(onHide: hideSidebar), onOpenTab: open)
                     .modifier(SwipeToClosePanel(drag: pastDrag) { nav.pastThreads = nil })
                     .transition(reduceMotion ? .opacity : .move(edge: .trailing))
             }
-            if let wsTabId = pluginSidebarTabId {
-                PluginSidebarView(
-                    store: store,
-                    tabId: wsTabId,
-                    presentation: .sidebar(
-                        onBack: { pluginSidebarDismissedForTab = wsTabId },
-                        onHide: hideSidebar,
-                        onItemSelect: docked ? nil : { withAnimation(Self.slide) { slidOver = false } }
-                    )
-                )
-                .modifier(SwipeToClosePanel(drag: pluginDrag) { pluginSidebarDismissedForTab = wsTabId })
-                .transition(reduceMotion ? .opacity : .move(edge: .trailing))
-            }
         }
         .animation(reduceMotion ? .easeOut(duration: 0.2) : Self.slide, value: nav.pastThreads)
-        .animation(reduceMotion ? .easeOut(duration: 0.2) : Self.slide, value: pluginSidebarTabId)
         .safeAreaPadding(.bottom, Self.barInset)
         .frame(width: Self.sidebarWidth)
         .panel(radius: Self.radius)
@@ -217,7 +220,7 @@ struct WideLayout: View {
                 onSent: open
             )
         } else if let tab {
-            let sidebarVisibleId: [String] = (sidebarShown && pluginSidebarTabId == tab.id)
+            let sidebarVisibleId: [String] = (sidebarShown && homePage == .workspace(tab.id))
                 ? (store.plugins.layouts[tab.id]?.sidebar.map { [$0.id] } ?? [])
                 : []
             NavigationStack(path: $nav.over) {
@@ -267,12 +270,8 @@ struct WideLayout: View {
     }
 
     private func open(_ tabId: String) {
-        let isWorkspace = store.plugins.isWorkspace(tabId)
-        let switching = nav.tabId != tabId
         nav.open(tabId)
-        if isWorkspace { pluginSidebarDismissedForTab = nil }
-        // A workspace just opened shows its plugin sidebar first. Picking an item there closes the panel.
-        if !docked && !(isWorkspace && switching) { withAnimation(Self.slide) { slidOver = false } }
+        if !docked { withAnimation(Self.slide) { slidOver = false } }
     }
 
     private func showSidebar() {
@@ -298,6 +297,18 @@ struct WideLayout: View {
         if shown { spaceDrag.reset() }
         withAnimation(reduceMotion ? .easeOut(duration: 0.2) : Self.slide) { spaceShown = shown }
     }
+}
+
+private nonisolated struct SidebarOnlyVisibility: Equatable {
+    enum Report: Equatable {
+        case sidebar(tabId: String, viewId: String)
+        case nothing
+        case leftToThread
+    }
+
+    // A change of thread reports again, also when the report stays the same.
+    let openTabId: String?
+    let report: Report
 }
 
 private nonisolated struct ColumnInsets: Equatable {

@@ -52,7 +52,7 @@ struct RootView: View {
             Group {
                 // Pairing and a removed Mac fill the window in every layout.
                 if case .wide(let docked, let spaceColumn) = layout, wide {
-                    WideLayout(store: store, nav: $nav, docked: docked, spaceColumn: spaceColumn, onScan: startScan)
+                    WideLayout(store: store, nav: $nav, homePage: $homePage, docked: docked, spaceColumn: spaceColumn, onScan: startScan)
                 } else {
                     phone
                 }
