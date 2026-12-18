@@ -65,7 +65,8 @@ export class Delegations {
     children.add(child)
     const { promise: reply, resolve } = Promise.withResolvers<ToolResult>()
     // Sets `detached` as the call returns, so an answer is never both returned and sent, or neither.
-    const detach = () => { detached = true; resolve({ text: `The task is still running, as task ${id}. Comet will send you its answer in a message when it ends. Do not wait or check for it. Go on with other work, or end your turn.` }) }
+    // A stopped task answers its call once it settles, so the call never promises an answer that will not come.
+    const detach = () => { if (stopped) return; detached = true; resolve({ text: `The task is still running, as task ${id}. Comet will send you its answer in a message when it ends. Do not wait or check for it. Go on with other work, or end your turn.` }) }
     const timer = setTimeout(detach, this.waitMs)
     if (signal.aborted) detach(); else signal.addEventListener("abort", detach, { once: true })
     void running.done.then((outcome) => {

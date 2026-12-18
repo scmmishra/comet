@@ -244,7 +244,7 @@ export const CORE_MESSAGES = [
     ],
   },
   { type: "files.found", project: "/Users/me/code/web", query: "login", paths: ["src/login.ts", "test/login.test.ts"] },
-  { type: "queue", tabId: "tab-1", messages: [{ id: "m1", text: "Then add a test" }], held: true },
+  { type: "queue", tabId: "tab-1", messages: [{ id: "m1", text: "Then add a test" }, { id: "m2", text: "Comet: Codex ended the task “Review”.", task: true }], held: true },
   { type: "error", message: "The folder does not exist." },
   { type: "error", message: "The support plugin could not start", detail: "comet.onTurnEnd is not a function." },
   { type: "notice", message: "Copied the link." },

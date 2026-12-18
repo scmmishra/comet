@@ -396,9 +396,19 @@ mod tests {
     }
 
     #[test]
+    fn a_queued_task_answer_offers_no_edit() {
+        for task in [false, true] {
+            let mut rt = window();
+            let queued = QueuedMessage { id: "m".into(), text: "Comet: Codex ended the task".into(), images: Vec::new(), task };
+            get(&mut rt, Event::Message(CoreMessage::Queue { tab_id: "t".into(), messages: vec![queued], held: false }));
+            assert_eq!(rt.find("edit-queued").is_some(), !task, "task: {task}");
+        }
+    }
+
+    #[test]
     fn editing_a_queued_message_shows_it_and_keeps_the_answer() {
         let mut rt = window();
-        let queued = QueuedMessage { id: "m".into(), text: "Then this".into(), images: Vec::new() };
+        let queued = QueuedMessage { id: "m".into(), text: "Then this".into(), images: Vec::new(), task: false };
         get(&mut rt, Event::Message(CoreMessage::Queue { tab_id: "t".into(), messages: vec![queued], held: false }));
         get(&mut rt, asked("r", false));
         type_words(&mut rt, "an answer");

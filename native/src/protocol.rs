@@ -788,6 +788,8 @@ pub struct QueuedMessage {
     pub text: String,
     #[serde(default)]
     pub images: Vec<ImageAttachment>,
+    #[serde(default)]
+    pub task: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Hash, PartialEq, Eq)]
