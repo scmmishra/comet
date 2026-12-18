@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		AA000001 /* CometKit in Frameworks */ = {isa = PBXBuildFile; productRef = BB000001 /* CometKit */; };
+		AA000002 /* BeautifulMermaid in Frameworks */ = {isa = PBXBuildFile; productRef = BB000002 /* BeautifulMermaid */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -34,6 +35,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA000001 /* CometKit in Frameworks */,
+				AA000002 /* BeautifulMermaid in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -77,6 +79,7 @@
 			name = Comet;
 			packageProductDependencies = (
 				BB000001 /* CometKit */,
+				BB000002 /* BeautifulMermaid */,
 			);
 			productName = Comet;
 			productReference = 33000001 /* Comet.app */;
@@ -103,6 +106,7 @@
 			mainGroup = 11000001;
 			packageReferences = (
 				88000001 /* XCLocalSwiftPackageReference "CometKit" */,
+				88000002 /* XCRemoteSwiftPackageReference "beautiful-mermaid-swift" */,
 			);
 			productRefGroup = 22000001 /* Products */;
 			projectDirPath = "";
@@ -312,11 +316,27 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		88000002 /* XCRemoteSwiftPackageReference "beautiful-mermaid-swift" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/lukilabs/beautiful-mermaid-swift";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.0.4;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
 		BB000001 /* CometKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 88000001 /* XCLocalSwiftPackageReference "CometKit" */;
 			productName = CometKit;
+		};
+		BB000002 /* BeautifulMermaid */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 88000002 /* XCRemoteSwiftPackageReference "beautiful-mermaid-swift" */;
+			productName = BeautifulMermaid;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

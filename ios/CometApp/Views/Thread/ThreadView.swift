@@ -168,7 +168,8 @@ struct ThreadView: View {
                         line: line,
                         changesExpanded: openBinding(line.id),
                         onReview: line.id == latestChanges ? { onReview(.turn) } : nil,
-                        onToggle: { toggle(line.id) }
+                        onToggle: { toggle(line.id) },
+                        onAction: { store.sendMessage(tabId: tabId, text: $0) }
                     ) { images, start in
                         gallery = ImageGallery(id: line.id, images: images, index: start)
                     }

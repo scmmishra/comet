@@ -72,6 +72,7 @@ enum DebugScene: String, CaseIterable {
     case threadWorkingRows = "thread-working-rows"
     case threadRunning = "thread-running"
     case threadSelfStarted = "thread-self-started"
+    case threadVisual = "thread-visual"
     case spaceRunning = "space-running"
     case subagent
     case subagentDone = "subagent-done"
@@ -137,7 +138,7 @@ enum DebugScene: String, CaseIterable {
         switch self {
         case .thread, .threadError, .threadMention, .threadMentionEmpty, .threadSkills, .threadSkillPicked, .threadSkillPick, .modelSheet, .modelSheetCodex, .modelSheetNotReady, .modelSheetLong, .modelSheetEfforts,
              .spaceSheet, .review, .reviewLoading, .reviewEmpty, .reviewError, .threadImages, .composerImages, .imageViewer, .threadScrollEnd, .threadScrollEndNew, .threadRefreshError,
-             .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys:
+             .ipadResize, .ipadResizeSheet, .ipadModel, .ipadModelCodex, .ipadModelNotReady, .ipadReviewPick, .ipadKeys, .threadVisual:
             .conversation
         case .threadRich: .rich
         case .threadWorking, .threadSendSwipe, .threadSendArmed, .ipadThread, .ipadSidebarHidden, .ipadSidebarOpen, .ipadStage, .ipadSpace, .ipadSpaceSwipe,
@@ -476,6 +477,34 @@ enum DebugScene: String, CaseIterable {
             ] }
             store.sessions[tabId]?.items.insert(contentsOf: earlier, at: 0)
             store.sessions[tabId]?.rows?.insert(contentsOf: earlier.map { .item(id: $0.id) }, at: 0)
+        case .threadVisual:
+            let visuals: [ThreadItem] = [
+                .visual(id: "visual-chart", title: "Test time by week", parts: [.markdown("""
+                    ```mermaid
+                    xychart-beta
+                        x-axis ["W1", "W2", "W3", "W4"]
+                        y-axis "Seconds"
+                        bar "Core" [42, 38, 31, 29]
+                        line "iOS" [12, 14, 11, 10]
+                    ```
+                    """)]),
+                .visual(id: "visual-flow", title: "How a message reaches the agent", parts: [.markdown("""
+                    ```mermaid
+                    flowchart LR
+                        Phone[iPhone] -->|Tailscale| Core[Comet core]
+                        Core --> Claude[Claude Code]
+                        Core --> Codex
+                        Core -.-> Mac[Mac app]
+                    ```
+                    """)]),
+                .visual(id: "visual-table", title: nil, parts: [
+                    .markdown("| Suite | Tests | Time |\n| :-- | --: | --: |\n| Core | 1909 | 29 s |\n| CometKit | 278 | 11 s |"),
+                    .actions(["Run the tests again", "Show the slowest tests"]),
+                ]),
+                .visual(id: "visual-broken", title: nil, parts: [.markdown("```mermaid\npie title Not drawn\n    \"A\" : 1\n```")]),
+            ]
+            store.sessions[tabId]?.items.append(contentsOf: visuals)
+            store.sessions[tabId]?.rows?.append(contentsOf: visuals.map { .item(id: $0.id) })
         case .threadHistoryError:
             store.sessions[tabId]?.historyError = "This thread is too large to load on iPhone."
         case .threadRefreshError:

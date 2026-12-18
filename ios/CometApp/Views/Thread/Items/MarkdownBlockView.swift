@@ -25,6 +25,8 @@ struct MarkdownBlockView: View {
                     .padding(.leading, 6 + CGFloat(item.depth) * 18)
                 }
             }
+        case .code(let language, let text) where language?.lowercased() == "mermaid":
+            MermaidBlock(source: text)
         case .code(let language, let text):
             CodeBlock(language: language, code: text)
         case .table(let header, let rows):

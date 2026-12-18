@@ -31,6 +31,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - On iPhone and iPad, Comet now renders plugin workspaces, sidebars, panels, cards, setups and commands natively. Open setups appear as persistent top-level swipeable Home pages beside Threads: iPhone uses a progressive bottom micro-label glass bar (hidden at 0 plugins, 3 tabs at 1–2, pinned 2 + More menu at 3+) with Customize Dock and monogram/icon picking, while iPad uses a top-of-sidebar segmented switcher beside the Agent + Panel split. Every page has the same header and buttons, and a dot on the Mac's icon shows the connection. Search on a plugin's page filters the rows of its list.
 - On iPhone and iPad, text follows the text size you set in iOS Settings. At the largest sizes, a Settings row puts its value under its name.
 - Claude Code, Codex and Antigravity show their real marks on Mac, iPhone and iPad.
+- On iPhone and iPad, a thread shows what an agent shows with `show`: tables, diagrams and buttons. A tap on a button sends its text as your next message. Mermaid diagrams, in a visual or in a reply, draw as diagrams. A diagram the app cannot draw shows as its code. Charts do not draw yet.
 
 ### Fixed
 

@@ -6,6 +6,7 @@ struct ThreadLineView: View {
     @Binding var changesExpanded: Bool
     let onReview: (() -> Void)?
     let onToggle: () -> Void
+    let onAction: (String) -> Void
     let onOpenImage: ([ImageAttachment], Int) -> Void
 
     var body: some View {
@@ -27,7 +28,7 @@ struct ThreadLineView: View {
     @ViewBuilder private var content: some View {
         switch line.content {
         case .item(let item):
-            ThreadItemView(item: item, changesExpanded: $changesExpanded, onReview: onReview, onOpenImage: onOpenImage)
+            ThreadItemView(item: item, changesExpanded: $changesExpanded, onReview: onReview, onAction: onAction, onOpenImage: onOpenImage)
         case .fold(let label, let open):
             FoldLine(label: label, open: open, onToggle: onToggle)
         case .group(let label, let kind, let running, let thought, let open):

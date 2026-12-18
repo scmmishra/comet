@@ -63,6 +63,27 @@ final class WireMessagesTests: XCTestCase {
         XCTAssertEqual(items[3], .unknown(id: "w1", type: "future-widget-v9"))
     }
 
+    func testDecodesAVisualAndItsParts() throws {
+        let json = """
+        {
+          "type": "session.history",
+          "tabId": "t1",
+          "items": [
+            { "type": "visual", "id": "v1", "title": "Flow", "parts": [
+              { "type": "markdown", "text": "```mermaid\\nflowchart TD\\n```" },
+              { "type": "actions", "options": ["Ship it", "Wait"] },
+              { "type": "future-part" }
+            ] }
+          ]
+        }
+        """
+        let msg = try decoder.decode(IncomingMessage.self, from: Data(json.utf8))
+        guard case .sessionHistory(_, let items, _, _, _) = msg else {
+            return XCTFail("Expected session.history")
+        }
+        XCTAssertEqual(items, [.visual(id: "v1", title: "Flow", parts: [.markdown("```mermaid\nflowchart TD\n```"), .actions(["Ship it", "Wait"]), .unknown])])
+    }
+
     func testDecodesProjectSpaceAndSessionEvents() throws {
         let spaceJson = """
         {

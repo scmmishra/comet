@@ -286,6 +286,7 @@ public enum ThreadItem: Identifiable, Sendable, Equatable {
     case notice(id: String, text: String, warning: Bool, stopsTurn: Bool?)
     case changes(id: String, files: [ChangedFileSummary])
     case handoff(id: String, fromAgent: AgentId, fromModel: String?, toAgent: AgentId, toModel: String?)
+    case visual(id: String, title: String?, parts: [VisualPart])
     case unknown(id: String, type: String)
 
     public var id: String {
@@ -303,7 +304,30 @@ public enum ThreadItem: Identifiable, Sendable, Equatable {
         case .notice(let id, _, _, _): return id
         case .changes(let id, _): return id
         case .handoff(let id, _, _, _, _): return id
+        case .visual(let id, _, _): return id
         case .unknown(let id, _): return id
+        }
+    }
+}
+
+// What an agent shows with Comet's `show` tool. The core draws tables, charts and diagrams as Markdown, with charts
+// and diagrams in Mermaid blocks.
+public enum VisualPart: Sendable, Equatable, Decodable {
+    case markdown(String)
+    // A press sends the option's text as the user's next message.
+    case actions([String])
+    case unknown
+
+    private enum CodingKeys: String, CodingKey {
+        case type, text, options
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        switch try c.decode(String.self, forKey: .type) {
+        case "markdown": self = .markdown(try c.decode(String.self, forKey: .text))
+        case "actions": self = .actions(try c.decode([String].self, forKey: .options))
+        default: self = .unknown
         }
     }
 }
@@ -315,7 +339,7 @@ extension ThreadItem: Decodable {
         case requestId, tool, detail, reason, allowSession, answered
         case questions, status, preTokens, postTokens, error
         case durationMs, isError, stopped, message, warning, stopsTurn, files
-        case from, to, agent, model, selfStarted
+        case from, to, agent, model, selfStarted, title, parts
     }
 
     private struct HandoffEnd: Decodable {
@@ -413,6 +437,8 @@ extension ThreadItem: Decodable {
             let from = try c.decode(HandoffEnd.self, forKey: .from)
             let to = try c.decode(HandoffEnd.self, forKey: .to)
             self = .handoff(id: id, fromAgent: from.agent, fromModel: from.model, toAgent: to.agent, toModel: to.model)
+        case "visual":
+            self = .visual(id: id, title: try c.decodeIfPresent(String.self, forKey: .title), parts: try c.decodeIfPresent([VisualPart].self, forKey: .parts) ?? [])
         default:
             self = .unknown(id: id, type: type)
         }

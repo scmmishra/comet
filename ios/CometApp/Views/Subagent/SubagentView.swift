@@ -85,7 +85,7 @@ struct SubagentSteps: View {
             VStack(alignment: .leading, spacing: Self.stepSpacing) {
                 SubagentFacts(subagent: subagent, agentName: store.agentName)
                 ForEach(steps) { item in
-                    ThreadItemView(item: item, changesExpanded: .constant(false), onReview: nil) { _, _ in }
+                    ThreadItemView(item: item, changesExpanded: .constant(false), onReview: nil, onAction: nil) { _, _ in }
                 }
                 if steps.isEmpty {
                     Text("No steps yet.")

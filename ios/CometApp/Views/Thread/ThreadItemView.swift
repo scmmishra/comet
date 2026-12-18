@@ -5,6 +5,7 @@ struct ThreadItemView: View {
     let item: ThreadItem
     @Binding var changesExpanded: Bool
     let onReview: (() -> Void)?
+    let onAction: ((String) -> Void)?
     let onOpenImage: ([ImageAttachment], Int) -> Void
 
     var body: some View {
@@ -39,6 +40,8 @@ struct ThreadItemView: View {
             HandoffDivider(from: fromAgent, to: toAgent)
         case .changes(_, let files):
             if !files.isEmpty { ChangesCard(files: files, expanded: $changesExpanded, onReview: onReview) }
+        case .visual(let id, let title, let parts):
+            VisualView(id: id, title: title, parts: parts, onAction: onAction)
         case .result, .unknown:
             EmptyView()
         }
