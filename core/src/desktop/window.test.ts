@@ -1743,15 +1743,33 @@ test("a task's answer that the agent hands back waits in the queue with its repo
   expect(tabQueue(window, "a").messages.map((message) => message.text)).toEqual([steered])
 })
 
-test("a task that ends while its thread's agent works, and takes no steer, waits in the queue", async () => {
+test("a task that ends while its thread's agent works, and takes no steer, waits out of the queue for the turn to end", async () => {
   const delegating = await openDelegating({}, [])
+  const { window, claude } = delegating
   const end = await detach(delegating)
   end()
-  await until(() => tabQueue(delegating.window, "a").messages.length === 1)
-  expect(tabQueue(delegating.window, "a").messages[0]!.text).toMatch(report())
-  const shown = delegating.sent.findLast((message): message is Extract<CoreMessage, { type: "queue" }> => message.type === "queue")
-  expect(shown!.messages.map((message) => message.text)).toEqual(["Comet: Fake codex ended the task “Look”."])
-  expect(delegating.claude.calls).toEqual(["send Hand this off"])
+  await Bun.sleep(10)
+  expect(tabQueue(window, "a").messages).toEqual([])
+  expect(claude.calls).toEqual(["send Hand this off"])
+  claude.sessions[0]!.finish()
+  await until(() => claude.calls.length === 2)
+  expect(claude.calls[1]!.slice("send ".length)).toMatch(report())
+})
+
+test("a plugin thread that leaves its tab keeps its task running, and gets the answer when it comes back", async () => {
+  const delegating = await openDelegating({ a: { key: "x.one" } })
+  const { window, claude } = delegating
+  const end = await detach(delegating)
+  await window.sessions.openKey("a", { key: "x.two" })
+  claude.sessions[0]!.finish()
+  await Bun.sleep(10)
+  expect(claude.calls).not.toContain("close")
+  end()
+  await Bun.sleep(10)
+  expect(claude.calls).toEqual(["send Hand this off"])
+  await window.sessions.openKey("a", { key: "x.one" })
+  await until(() => claude.calls.length === 2)
+  expect(claude.calls[1]!.slice("send ".length)).toMatch(report())
 })
 
 test("a thread whose handed-off task still runs counts as working, so it cannot rewind", async () => {

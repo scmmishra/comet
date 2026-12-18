@@ -1,6 +1,5 @@
 import type { AgentId, CoreMessage, ImageAttachment, PluginLayout, QueuedMessage, TabInfo } from "@comet/protocol"
 import { LoopStore, type MirroredThreadMeta, type UpdateThreadPatch } from "../engine/store"
-import { stripPromptWrappers } from "../engine/handoff"
 import { checkoutRoot, mainCheckout, samePath } from "../engine/git/worktrees"
 import { isProjectFolder, requireProjectFolder } from "../engine/project/project-path"
 import type { Send } from "../platform/handlers"
@@ -33,7 +32,7 @@ function toUpdatePatch(change: Partial<Omit<TabThread, "id">>): UpdateThreadPatc
 }
 
 const wireQueue = (tabId: string, messages: readonly WaitingMessage[], held: boolean): CoreMessage => ({
-  type: "queue", tabId, messages: messages.map(({ newWorktree: _, ...m }) => ({ ...m, text: stripPromptWrappers(m.text) })), held,
+  type: "queue", tabId, messages: messages.map(({ newWorktree: _, ...m }) => m), held,
 })
 
 function threadNews(tabId: string, before: TabThread, after: TabThread): CoreMessage[] {
