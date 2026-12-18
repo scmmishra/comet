@@ -1774,6 +1774,24 @@ test("a plugin thread that leaves its tab keeps its task running, and gets the a
   expect(claude.calls.find((call) => call.startsWith("send <comet-task>"))!.slice("send ".length)).toMatch(report())
 })
 
+test("a plugin thread away from its tab closes its session once a task stopped before it left ends", async () => {
+  const delegating = await openDelegating({ a: { key: "x.one" } })
+  const { window, claude, codex } = delegating
+  const abort = new AbortController()
+  const { answer, task } = await delegate(delegating, abort.signal)
+  abort.abort()
+  const id = /as task (\S+)\./u.exec((await answer).text)![1]!
+  claude.sessions[0]!.finish()
+  await settled(window, "a")
+  codex.slowInterrupt = true
+  await ask(window, { type: "tasks.stop", tabId: "a", ids: [id] })
+  await window.sessions.openKey("a", { key: "x.two" })
+  expect(claude.calls).not.toContain("close")
+  task.emit({ kind: "status", busy: false })
+  await until(() => claude.calls.includes("close"))
+  expect(tabQueue(window, "a").messages).toEqual([])
+})
+
 test("a thread whose handed-off task still runs counts as working, so it cannot rewind", async () => {
   const delegating = await openDelegating()
   const { window, claude } = delegating

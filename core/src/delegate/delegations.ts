@@ -12,7 +12,7 @@ import { DELEGATE, INSTRUCTIONS, LIST_AGENTS, taskWords } from "./tools"
 // agy stops a tool call after 3 minutes, so `delegate` must return well before that.
 export const WAIT_MS = 30_000
 
-export interface DelegationHost { readonly project: string; readonly escapesMidPromptSlashCommands?: boolean; settings(): RunSettings; emit(event: ThreadEvent): void; wake(text: string): void }
+export interface DelegationHost { readonly project: string; readonly escapesMidPromptSlashCommands?: boolean; settings(): RunSettings; emit(event: ThreadEvent): void; wake(text: string): void; taskEnded(): void }
 export interface Handoffs {
   readonly tools: ToolGroup; answerPermission(requestId: string, answer: PermissionAnswer): boolean
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined): boolean
@@ -73,10 +73,12 @@ export class Delegations {
       clearTimeout(timer); signal.removeEventListener("abort", detach); children.delete(child)
       const text = taskText(outcome)
       tracker.end(id, outcome.status, Date.now(), { summary: taskWords(text) })
-      if (!detached) return resolve({ text, isError: outcome.status !== "completed" })
-      if (stopped || outcome.status === "stopped") return
-      const wake = taskEndedPrompt(`Task ${id} ended.\n\n${text}`, `Comet: ${info.name} ended the task “${title}”.`)
-      host.wake(host.escapesMidPromptSlashCommands ? inertCommands(wake) : wake)
+      if (!detached) resolve({ text, isError: outcome.status !== "completed" })
+      else if (!stopped && outcome.status !== "stopped") {
+        const wake = taskEndedPrompt(`Task ${id} ended.\n\n${text}`, `Comet: ${info.name} ended the task “${title}”.`)
+        host.wake(host.escapesMidPromptSlashCommands ? inertCommands(wake) : wake)
+      }
+      host.taskEnded()
     })
     return reply
   }

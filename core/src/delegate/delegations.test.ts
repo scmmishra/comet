@@ -41,7 +41,7 @@ async function delegations(mode: PermissionMode = "acceptEdits", codexReading: P
   const events: ThreadEvent[] = []
   const service = new Delegations(agents, waitMs)
   const wakes: string[] = []
-  const host = { project: "/work/app", ...(inert ? { escapesMidPromptSlashCommands: true } : {}), settings: () => ({ agent: "claude" as const, model: "default", permissionMode: mode }), emit: (event: ThreadEvent) => void events.push(event), wake: (text: string) => void wakes.push(text) }
+  const host = { project: "/work/app", ...(inert ? { escapesMidPromptSlashCommands: true } : {}), settings: () => ({ agent: "claude" as const, model: "default", permissionMode: mode }), emit: (event: ThreadEvent) => void events.push(event), wake: (text: string) => void wakes.push(text), taskEnded: () => {} }
   const handoffs = service.open(host)
   const tools = handoffs.tools
   const subagents = () => {
@@ -361,7 +361,7 @@ test("escapes mid-prompt slash commands only for drivers that execute them", asy
   await Bun.sleep(0)
   const events: ThreadEvent[] = []
   const service = new Delegations(agents)
-  const handoffs = service.open({ project: "/work/app", settings: () => ({ agent: "claude", model: "default", permissionMode: "acceptEdits" }), emit: (e) => void events.push(e), wake: () => {} })
+  const handoffs = service.open({ project: "/work/app", settings: () => ({ agent: "claude", model: "default", permissionMode: "acceptEdits" }), emit: (e) => void events.push(e), wake: () => {}, taskEnded: () => {} })
   void handoffs.tools.call("delegate", { agent: "antigravity", task }, new AbortController().signal)
   expect(antigravity.calls).toEqual(["send /review the diff, then explain what /⁠clear does.\nKeep /usr/bin and a/b as they are. /⁠compact"])
   const emitted = events.find((e) => e.kind === "subagent" || e.kind === "subagent.meta")

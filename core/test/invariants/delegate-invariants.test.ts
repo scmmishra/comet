@@ -45,19 +45,21 @@ async function world() {
   await Bun.sleep(0)
   const wakes: string[] = []
   const opened: string[] = []
+  const ended = { count: 0 }
   const handoffs = new Delegations(agents, 60_000).open({
     project: "/work/app",
     settings: () => ({ agent: "codex", model: "default", permissionMode: "default" }),
     emit: (event) => void (event.kind === "subagent.meta" && !opened.includes(event.subagent.id) && opened.push(event.subagent.id)),
     wake: (text) => void wakes.push(text),
+    taskEnded: () => void ended.count++,
   })
-  return { codex, handoffs, wakes, opened }
+  return { codex, handoffs, wakes, opened, ended }
 }
 
 test("property: every task answers its call or wakes the thread exactly once, unless it was stopped", async () => {
   for (let seed = 1; seed <= 150; seed++) {
     const rng = createRng(seed)
-    const { codex, handoffs, wakes, opened } = await world()
+    const { codex, handoffs, wakes, opened, ended } = await world()
     const tasks: Task[] = []
     const start = () => {
       const abort = new AbortController()
@@ -124,6 +126,7 @@ test("property: every task answers its call or wakes the thread exactly once, un
 
     const answers = await Promise.all(tasks.map((t) => t.answer))
     expect(handoffs.running()).toBe(false)
+    expect({ seed, ended: ended.count }).toEqual({ seed, ended: tasks.length })
     for (const [i, t] of tasks.entries()) {
       const stillRunning = answers[i]!.text.startsWith(`The task is still running, as task ${t.id}.`)
       const woken = wakes.filter((w) => w.includes(`Task ${t.id} ended.`))
