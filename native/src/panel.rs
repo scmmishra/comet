@@ -1310,6 +1310,30 @@ mod tests {
     }
 
     #[test]
+    fn review_an_agent_shows_waits_while_the_user_types_in_a_terminal_then_opens_at_its_file() {
+        use crate::keyboard::tests::{get, run, sent, type_words, typed_ago, window};
+        let mut rt = window();
+        run(&mut rt, crate::shell::commands::new_terminal);
+        let terminal = rt.state.workspace.tabs[0].terminals[0].id.clone();
+        type_words(&mut rt, "ls");
+        let _ = rt.state.sent();
+
+        get(&mut rt, review_show("t", "thread", "2"));
+        assert_eq!(rt.state.workspace.tab("t").unwrap().panel_active, Some(terminal));
+        assert!(sent(&rt, "review.get").is_empty());
+
+        get(&mut rt, review_show("u", "thread", "4"));
+        assert_eq!(rt.state.workspace.tab("u").unwrap().panel_active, None);
+
+        typed_ago(&mut rt, 4);
+        get(&mut rt, review_show("t", "thread", "2"));
+        assert_eq!(rt.state.workspace.tab("t").unwrap().panel_active, None);
+        assert_eq!(sent(&rt, "review.get").iter().filter(|m| m["tabId"] == "t").count(), 1);
+        get(&mut rt, review("t", "thread", &NINE.map(|p| (p, 1, 0))));
+        assert_eq!(unfolded(&rt, "t"), ["2"]);
+    }
+
+    #[test]
     fn a_closed_tab_no_longer_waits_to_scroll_to_a_file() {
         use crate::keyboard::tests::{get, window};
         let mut rt = window();

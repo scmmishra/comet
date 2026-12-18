@@ -656,7 +656,7 @@ pub mod tests {
         }
     }
 
-    fn typed_ago(rt: &mut Runtime<Comet>, seconds: u64) {
+    pub fn typed_ago(rt: &mut Runtime<Comet>, seconds: u64) {
         rt.update(move |s, _| s.keyboard.typed = Some(Instant::now() - Duration::from_secs(seconds)));
     }
 
