@@ -6,7 +6,7 @@ import type { LoopStore } from "../engine/store"
 import type { Delegations, Handoffs } from "../delegate/delegations"
 import type { McpGateway } from "../engine/mcp/gateway"
 import { mcpGatewayTools } from "../engine/mcp/meta-tools"
-import { continuationPrompt, handoffPrompt, stripPromptWrappers, unwrapUserItem } from "../engine/handoff"
+import { continuationPrompt, handoffPrompt, stripResentWrappers, unwrapUserItem } from "../engine/handoff"
 import { errorMessage } from "../platform/errors"
 import type { Handlers, Send } from "../platform/handlers"
 import { checkImages } from "../platform/images"
@@ -328,7 +328,7 @@ export class Sessions {
       onModeChanged: (permissionMode) => onceReady(() => { if (current()) { this.store.patchTab(tab.id, { permissionMode }); this.hooks.broadcast({ type: "tab.mode", tabId: tab.id, permissionMode }) } }),
       ...(movable(agent, key) ? { onMoved: (dir: string) => onceReady((live) => void (current() && this.askMove(tab.id, live, dir))) } : {}),
       onUnsent: (messages) => onceReady((live) => {
-        const restored = messages.map((m) => ({ ...m, text: stripPromptWrappers(m.text) }))
+        const restored = messages.map((m) => ({ ...m, text: stripResentWrappers(m.text) }))
         const shows = current() ? tab.id : key ? this.store.findTabShowingKey(tab.project, key)?.id : undefined
         if (!shows) return void (key && this.store.putFirstKeyedQueue(tab.project, key, restored, live.closing ? true : undefined))
         this.store.setQueue(shows, [...restored, ...this.store.queue(shows).messages])

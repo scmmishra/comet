@@ -458,6 +458,18 @@ test("a detached task that is stopped never wakes the thread", async () => {
   }
 })
 
+test("a detached task stopped after it reported an error never wakes the thread", async () => {
+  for (const stop of [(h: Handoffs) => h.stop(), (h: Handoffs, id: string) => void h.stopTask(id), (h: Handoffs) => h.close()]) {
+    const { handoffs, codex, detached, wakes, last } = await delegations()
+    const { id } = await detached({ agent: "codex", task: "Long task." })
+    codex.sessions[0]!.emit({ kind: "item", item: { type: "error", id: "e1", message: "API Error: overloaded" } })
+    stop(handoffs, id)
+    await Bun.sleep(0)
+    expect(last().status).toBe("failed")
+    expect(wakes).toEqual([])
+  }
+})
+
 test("makes a task's answer inert only for a thread whose agent runs mid-prompt commands", async () => {
   for (const [inert, command] of [[true, "/\u2060clear"], [false, "/clear"]] as const) {
     const { codex, detached, wakes } = await delegations("acceptEdits", {}, { inert })

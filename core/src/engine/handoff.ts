@@ -85,14 +85,21 @@ function stripOne(text: string, wrappers: readonly (readonly [string, string])[]
 
 export const stripHandoffWrapper = (text: string) => stripOne(text, [[OPEN, CLOSE], [CONTEXT_OPEN, CONTEXT_CLOSE]])
 
-export function stripPromptWrappers(text: string): string {
+function stripAll(text: string, wrappers: readonly (readonly [string, string])[]): string {
   let current = text
   while (true) {
-    const next = stripOne(current, [[OPEN, CLOSE], [CONTEXT_OPEN, CONTEXT_CLOSE], [TASK_OPEN, TASK_CLOSE], [SKILL_OPEN, SKILL_CLOSE]])
+    const next = stripOne(current, wrappers)
     if (next === current) return current
     current = next
   }
 }
+
+const CONTEXT_WRAPPERS = [[OPEN, CLOSE], [CONTEXT_OPEN, CONTEXT_CLOSE], [SKILL_OPEN, SKILL_CLOSE]] as const
+
+export const stripPromptWrappers = (text: string) => stripAll(text, [...CONTEXT_WRAPPERS, [TASK_OPEN, TASK_CLOSE]])
+
+// For a message that goes out again. Comet adds its context again then, but cannot rebuild a task's report.
+export const stripResentWrappers = (text: string) => stripAll(text, CONTEXT_WRAPPERS)
 
 const mapUserText = (strip: (text: string) => string) => (item: ThreadItem): ThreadItem => {
   if (item.type !== "user") return item

@@ -1716,6 +1716,17 @@ test("a task that ends while its thread's agent works is steered into the turn, 
   expect(delegating.claude.calls[1]!.slice("steer ".length)).toMatch(report("/\u2060clear"))
 })
 
+test("a task's answer that the agent hands back waits in the queue with its report, without the context Comet adds again", async () => {
+  const delegating = await openDelegating()
+  const { window, claude } = delegating
+  const end = await detach(delegating)
+  end()
+  await until(() => claude.calls.length === 2)
+  const steered = claude.calls[1]!.slice("steer ".length)
+  claude.sessions[0]!.options.onUnsent!([{ id: "steer", text: `<comet-context>\nEarlier turns\n</comet-context>\n\n${steered}` }])
+  expect(tabQueue(window, "a").messages.map((message) => message.text)).toEqual([steered])
+})
+
 test("a task that ends while its thread's agent works, and takes no steer, waits in the queue", async () => {
   const delegating = await openDelegating({}, [])
   const end = await detach(delegating)

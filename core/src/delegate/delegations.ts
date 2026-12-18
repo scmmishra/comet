@@ -57,7 +57,9 @@ export class Delegations {
     })
     const title = trimString(input.title) ?? taskWords(task)
     tracker.open(id, { description: title, agent: info.id, model: model.runs ?? model.label, background: false, prompt: task })
-    const child: Child = { id, session: running.session, requests, stop: running.stop, close: running.close }
+    // A task that reported an error and was then stopped ends as failed, so its status cannot say it was stopped.
+    let stopped = false
+    const child: Child = { id, session: running.session, requests, stop: () => { stopped = true; running.stop() }, close: () => { stopped = true; running.close() } }
     children.add(child)
     const { promise: reply, resolve } = Promise.withResolvers<ToolResult>()
     let detached = false
@@ -70,7 +72,7 @@ export class Delegations {
       const text = taskText(outcome)
       tracker.end(id, outcome.status, Date.now(), { summary: taskWords(text) })
       if (!detached) return resolve({ text, isError: outcome.status !== "completed" })
-      if (outcome.status === "stopped") return
+      if (stopped || outcome.status === "stopped") return
       const wake = taskEndedPrompt(`Task ${id} ended.\n\n${text}`, `Comet: ${info.name} ended the task “${title}”.`)
       host.wake(host.escapesMidPromptSlashCommands ? inertCommands(wake) : wake)
     })
