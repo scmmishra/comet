@@ -40,6 +40,8 @@ export interface SessionHooks {
 
 const THREAD_GONE = new Error("The message was not sent, since its thread left the tab first.")
 const movable = (agent: Driver, key: string | undefined) => !!agent.movesThreads && !key
+// A task handed off from the session runs on after its call returns, and closing the session stops it.
+const busy = (live: Live) => live.session.busy || live.handoffs.running()
 const end = (live: Live) => { live.closing = true; live.session.close(); live.handoffs.close(); live.tools.close() }
 
 export class Sessions {
@@ -78,7 +80,7 @@ export class Sessions {
     if (!l) return
     for (const event of l.liveState.catchUpEvents(l.handoffs.pending(), includeRequests)) send({ type: "session.event", tabId, event })
   }
-  working(tabId: string) { return !!this.sessions.get(tabId)?.session.busy || this.starting.has(tabId) }
+  working(tabId: string) { const l = this.sessions.get(tabId); return (!!l && busy(l)) || this.starting.has(tabId) }
   requireIdle(tabId: string, action: string) { if (this.working(tabId)) throw new Error(`Stop ${this.agent(tabId).name} before you ${action}.`) }
   restoreFiles(tabId: string, messageId: string) { return this.live(this.store.tab(tabId)).session.restoreFiles!(messageId) }
   rewindLive(tabId: string, messageId: string): Promise<Rewound> | undefined { const l = this.sessions.get(tabId); return l && this.agent(tabId).features.includes("live-rewind") ? l.session.rewind!(messageId) : undefined }
@@ -219,9 +221,9 @@ export class Sessions {
 
   leaveAgent(tabId: string, left: TabInfo) {
     const live = this.sessions.get(tabId), ls = this.store.loopStore
-    if (live && !live.session.busy && live.agent !== this.store.agentOf(tabId)) this.closeSession(tabId)
+    if (live && !busy(live) && live.agent !== this.store.agentOf(tabId)) this.closeSession(tabId)
     const row = this.store.threadRow(tabId), sessionId = row ? publicSessionId(row) : undefined, agent = row?.agent ?? left.agent
-    if (live?.session.busy || this.starting.has(tabId)) return void (sessionId && this.hooks.broadcast({ type: "thread.session", tabId, sessionId, agent }))
+    if ((live && busy(live)) || this.starting.has(tabId)) return void (sessionId && this.hooks.broadcast({ type: "thread.session", tabId, sessionId, agent }))
     if (sessionId && row && agent === left.agent) {
       this.closeSession(tabId)
       this.store.bindThread(tabId, ls.createThread({
@@ -251,7 +253,7 @@ export class Sessions {
     const { project } = this.store.tab(tabId), starting = this.starting.get(tabId), liveOld = this.sessions.get(tabId)
     this.starting.delete(tabId)
     this.notifyActiveTurns()
-    if (liveOld?.session.busy && leaving?.pluginKey) { this.sessions.delete(tabId); this.parked.set(keyedId(project, leaving.pluginKey), { tabId, project, live: liveOld }) } else this.closeSession(tabId)
+    if (liveOld && busy(liveOld) && leaving?.pluginKey) { this.sessions.delete(tabId); this.parked.set(keyedId(project, leaving.pluginKey), { tabId, project, live: liveOld }) } else this.closeSession(tabId)
     const beforeQ = this.store.queue(tabId)
     if (!leaving?.pluginKey) {
       for (const { id, text, images = [] } of beforeQ.messages.toReversed()) { if (starting?.id === id) starting.settled = "returned"; this.hooks.broadcast({ type: "session.unsent", tabId, text, images, newWorktree: false }) }
@@ -285,8 +287,8 @@ export class Sessions {
     const to = live.move, row = this.store.threadRow(tabId)
     if (!to || !row?.nativeSessionId) return
     const startsOver = await this.turns.startIn(to)
-    // Closing the session stops the tasks it handed off, so the move waits for a turn that ends with none running.
-    if (this.sessions.get(tabId) !== live || live.move !== to || live.session.busy || this.starting.has(tabId) || live.liveState.hasRunningSubagents()) return
+    // Closing the session also stops the agent's own subagents, so the move waits for a turn that ends with none running.
+    if (this.sessions.get(tabId) !== live || busy(live) || live.move !== to || this.starting.has(tabId) || live.liveState.hasRunningSubagents()) return
     live.move = undefined; this.store.moveTab(tabId, to)
     const movedAt = lastMessage()
     this.store.loopStore.updateThreadById(row.id, { project: to, ...(movedAt ? { movedAt } : {}) })

@@ -82,7 +82,7 @@ async function delegations(mode: PermissionMode = "acceptEdits", codexReading: P
     abort.abort()
     return { answer: await answer, id: subagents().at(-1)!.id }
   }
-  return { service, host, handoffs, tools, codex, claude, events, call, detached, wakes, last: (): Subagent => subagents().at(-1)! }
+  return { service, host, handoffs, tools, codex, claude, events, call, detached, wakes, last: (): Subagent => subagents().at(-1)!, latest: (id: string): Subagent => subagents().findLast((found) => found.id === id)! }
 }
 
 test("offers the tools that hand a task off, and tells the agent when to use them", async () => {
@@ -447,7 +447,7 @@ test("a detached task that fails wakes the thread with the failure", async () =>
 })
 
 test("a detached task that is stopped never wakes the thread", async () => {
-  for (const stop of [(h: Handoffs) => h.stop(), (h: Handoffs, id: string) => void h.stopTask(id), (h: Handoffs) => h.close()]) {
+  for (const stop of [(h: Handoffs, id: string) => void h.stopTask(id), (h: Handoffs) => h.close()]) {
     const { handoffs, codex, detached, wakes, last } = await delegations()
     const { id } = await detached({ agent: "codex", task: "Long task." })
     stop(handoffs, id)
@@ -458,8 +458,25 @@ test("a detached task that is stopped never wakes the thread", async () => {
   }
 })
 
+test("stopping the turn stops a task its call still waits on, and leaves a detached one running", async () => {
+  const { handoffs, codex, call, detached, wakes, last, latest } = await delegations()
+  expect(handoffs.running()).toBe(false)
+  await detached({ agent: "codex", task: "Long task." })
+  const earlier = last()
+  const waiting = call({ agent: "codex", task: "Second task." })
+  expect(handoffs.running()).toBe(true)
+  handoffs.stop()
+  await waiting
+  expect(last().status).toBe("stopped")
+  expect(latest(earlier.id).status).toBe("running")
+  answered(codex.sessions[0]!, "Done.")
+  await Bun.sleep(0)
+  expect(wakes).toHaveLength(1)
+  expect(handoffs.running()).toBe(false)
+})
+
 test("a detached task stopped after it reported an error never wakes the thread", async () => {
-  for (const stop of [(h: Handoffs) => h.stop(), (h: Handoffs, id: string) => void h.stopTask(id), (h: Handoffs) => h.close()]) {
+  for (const stop of [(h: Handoffs, id: string) => void h.stopTask(id), (h: Handoffs) => h.close()]) {
     const { handoffs, codex, detached, wakes, last } = await delegations()
     const { id } = await detached({ agent: "codex", task: "Long task." })
     codex.sessions[0]!.emit({ kind: "item", item: { type: "error", id: "e1", message: "API Error: overloaded" } })

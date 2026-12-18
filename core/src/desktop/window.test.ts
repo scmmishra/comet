@@ -1749,7 +1749,24 @@ test("a task that ends while its thread's agent works, and takes no steer, waits
   end()
   await until(() => tabQueue(delegating.window, "a").messages.length === 1)
   expect(tabQueue(delegating.window, "a").messages[0]!.text).toMatch(report())
+  const shown = delegating.sent.findLast((message): message is Extract<CoreMessage, { type: "queue" }> => message.type === "queue")
+  expect(shown!.messages.map((message) => message.text)).toEqual(["Comet: Fake codex ended the task “Look”."])
   expect(delegating.claude.calls).toEqual(["send Hand this off"])
+})
+
+test("a thread whose handed-off task still runs counts as working, so it cannot rewind", async () => {
+  const delegating = await openDelegating()
+  const { window, claude } = delegating
+  const end = await detach(delegating)
+  claude.sessions[0]!.finish()
+  await settled(window, "a")
+  expect(window.sessions.working("a")).toBe(true)
+  expect(() => window.sessions.requireIdle("a", "rewind the thread")).toThrow("before you rewind the thread")
+  end()
+  await until(() => !window.sessions.working("a") || claude.calls.length === 2)
+  claude.sessions[0]!.finish()
+  await settled(window, "a")
+  expect(window.sessions.working("a")).toBe(false)
 })
 
 test("a task that ends while its thread is away from the tab sends nothing", async () => {

@@ -16,9 +16,9 @@ export interface DelegationHost { readonly project: string; readonly escapesMidP
 export interface Handoffs {
   readonly tools: ToolGroup; answerPermission(requestId: string, answer: PermissionAnswer): boolean
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined): boolean
-  pending(): ThreadItem[]; stop(): void; stopTask(id: string): boolean; close(): void
+  pending(): ThreadItem[]; running(): boolean; stop(): void; stopTask(id: string): boolean; close(): void
 }
-type Child = { readonly id: string; readonly session: DriverSession; readonly requests: Map<string, ThreadItem>; stop(): void; close(): void }
+type Child = { readonly id: string; readonly session: DriverSession; readonly requests: Map<string, ThreadItem>; detached(): boolean; stop(): void; close(): void }
 
 /** A task gets no Comet tools, so it cannot hand its work on. */
 export class Delegations {
@@ -35,7 +35,9 @@ export class Delegations {
       answerPermission: (id, reply) => answer(id, (s) => s.answerPermission(id, reply)),
       answerQuestion: (id, answers) => answer(id, (s) => s.answerQuestion(id, answers)),
       pending: () => [...children].flatMap((c) => [...c.requests.values()]),
-      stop: () => { for (const c of children) c.stop() },
+      running: () => children.size > 0,
+      // Stopping a turn stops the tasks its own calls still wait on. A task from an earlier turn stops only by its id or with the session.
+      stop: () => { for (const c of children) if (!c.detached()) c.stop() },
       stopTask: (id) => { const c = [...children].find((x) => x.id === id); c?.stop(); return !!c },
       close: () => { for (const c of [...children]) c.close(); children.clear() },
     }
@@ -58,11 +60,10 @@ export class Delegations {
     const title = trimString(input.title) ?? taskWords(task)
     tracker.open(id, { description: title, agent: info.id, model: model.runs ?? model.label, background: false, prompt: task })
     // A task that reported an error and was then stopped ends as failed, so its status cannot say it was stopped.
-    let stopped = false
-    const child: Child = { id, session: running.session, requests, stop: () => { stopped = true; running.stop() }, close: () => { stopped = true; running.close() } }
+    let stopped = false, detached = false
+    const child: Child = { id, session: running.session, requests, detached: () => detached, stop: () => { stopped = true; running.stop() }, close: () => { stopped = true; running.close() } }
     children.add(child)
     const { promise: reply, resolve } = Promise.withResolvers<ToolResult>()
-    let detached = false
     // Sets `detached` as the call returns, so an answer is never both returned and sent, or neither.
     const detach = () => { detached = true; resolve({ text: `The task is still running, as task ${id}. Comet will send you its answer in a message when it ends. Do not wait or check for it. Go on with other work, or end your turn.` }) }
     const timer = setTimeout(detach, this.waitMs)
