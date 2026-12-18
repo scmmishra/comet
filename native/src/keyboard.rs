@@ -3,9 +3,11 @@ use crate::shell::{Comet, CoreState};
 use crate::terminal_view;
 use crate::workspace::Workspace;
 use rune::{ClipboardContent, El, Key, KeyEvent, Mods, TextEdit, Tx};
+use std::time::{Duration, Instant};
 
 pub const COMPOSER: &str = "composer-input";
 pub const SETTINGS: &str = "settings";
+const TYPING_HOLD: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 pub struct Keyboard {
@@ -14,6 +16,7 @@ pub struct Keyboard {
     terminal: Option<String>,
     wanted: Option<String>,
     types_in: Option<String>,
+    typed: Option<Instant>,
     let_go: bool,
     asked: bool,
 }
@@ -40,6 +43,11 @@ impl Comet {
 
     pub fn typed_in_terminal(&mut self) {
         self.keyboard.asked = false;
+        self.typed_in_pane();
+    }
+
+    pub fn typed_in_pane(&mut self) {
+        self.keyboard.typed = Some(Instant::now());
     }
 
     pub fn edit_for_plugin(&mut self, tab: &str, change: impl FnOnce(&mut Workspace)) {
@@ -47,7 +55,8 @@ impl Comet {
     }
 
     pub fn edit_unasked(&mut self, tab: &str, change: impl FnOnce(&mut Workspace)) {
-        let front = self.workspace.tab(tab).filter(|t| self.keyboard.types_in.as_ref() == Some(&t.id)).map(|t| t.panel_active.clone());
+        let typing = self.keyboard.typed.is_some_and(|at| at.elapsed() < TYPING_HOLD);
+        let front = self.workspace.tab(tab).filter(|t| typing && self.keyboard.types_in.as_ref() == Some(&t.id)).map(|t| t.panel_active.clone());
         self.edit(|w| {
             change(w);
             if let Some(front) = front {
@@ -159,6 +168,7 @@ pub mod tests {
     use crate::terminal_view;
     use rune::{Key, KeyEvent, Mods, Runtime};
     use serde_json::json;
+    use std::time::{Duration, Instant};
 
     type Act = (&'static str, fn(&mut Runtime<Comet>));
 
@@ -621,6 +631,7 @@ pub mod tests {
             typed_into_the_composer(&mut rt, "the composer");
             run(&mut rt, crate::shell::commands::new_terminal);
             let key = terminals(&rt).remove(0);
+            type_words(&mut rt, "l");
             get(&mut rt, message(opened.clone()));
             typed_into_the_terminal(&mut rt, &key, "the terminal");
             click(&mut rt, "composer-input");
@@ -645,6 +656,72 @@ pub mod tests {
         }
     }
 
+    fn typed_ago(rt: &mut Runtime<Comet>, seconds: u64) {
+        rt.update(move |s, _| s.keyboard.typed = Some(Instant::now() - Duration::from_secs(seconds)));
+    }
+
+    #[test]
+    fn what_an_agent_opens_comes_over_a_focused_terminal_unless_the_user_typed_there_just_now() {
+        let file = json!({ "type": "file.show", "tabId": "t", "path": "/code/x/a.rs" });
+        let review = json!({ "type": "review.show", "tabId": "t", "scope": "git", "path": null });
+        for opened in [file, review] {
+            for (typed, ago, waits) in [(false, 0, false), (true, 0, true), (true, 2, true), (true, 4, false)] {
+                let why = format!("typed: {typed}, {ago} s ago, {}", opened["type"]);
+                let mut rt = window();
+                run(&mut rt, crate::shell::commands::new_terminal);
+                let terminal = rt.state.workspace.tabs[0].terminals[0].id.clone();
+                if typed {
+                    type_words(&mut rt, "l");
+                }
+                if ago > 0 {
+                    typed_ago(&mut rt, ago);
+                }
+                let _ = rt.state.sent();
+                get(&mut rt, message(opened.clone()));
+                let tab = rt.state.workspace.tab("t").unwrap();
+                let front = if opened["type"] == "file.show" { tab.files.first().map(|f| f.id.clone()) } else { None };
+                assert_eq!(tab.panel_active, if waits { Some(terminal) } else { front }, "{why}");
+                if opened["type"] == "review.show" {
+                    assert_eq!(sent(&rt, "review.get").len(), usize::from(!waits), "{why}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn text_an_input_method_is_composing_in_a_terminal_counts_as_typing() {
+        let mut rt = window();
+        run(&mut rt, crate::shell::commands::new_terminal);
+        let key = terminals(&rt).remove(0);
+        run(&mut rt, |s, _| assert!(s.terminal_ime(&rune::Ime::Preedit("ni".into(), None, Vec::new()))));
+        get(&mut rt, message(json!({ "type": "file.show", "tabId": "t", "path": "/code/x/a.rs" })));
+        assert!(rt.find(&key).is_some());
+    }
+
+    #[test]
+    fn what_an_agent_opens_waits_behind_a_plugin_field_only_while_the_user_types_in_it() {
+        for typed in [false, true] {
+            let mut rt = window();
+            rt.update(|s, _| {
+                let ops = serde_json::from_value::<Vec<crate::protocol::UiOp>>(json!([{ "op": "create", "id": 1, "type": "root" }, { "op": "create", "id": 2, "type": "textinput" }, { "op": "insert", "parent": 1, "id": 2 }])).unwrap();
+                s.take_plugin_ops("guide", &ops, false);
+            });
+            get(&mut rt, message(json!({ "type": "layout", "tabId": "t", "layout": { "sidebar": null, "panels": [{ "id": "guide.p", "title": "Guide", "plugin": "guide", "root": 1 }], "cards": [] } })));
+            get(&mut rt, message(json!({ "type": "panel.show", "tabId": "t", "id": "guide.p" })));
+            let field = rt.elements().into_iter().find(|e| e.label.as_deref() == Some("Text field")).expect("the field shows").rect;
+            let (x, y) = (field[0] + field[2] / 2.0, field[1] + field[3] / 2.0);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            settle(&mut rt);
+            if typed {
+                type_words(&mut rt, "l");
+            }
+            get(&mut rt, message(json!({ "type": "file.show", "tabId": "t", "path": "/code/x/a.rs" })));
+            let tab = rt.state.workspace.tab("t").unwrap();
+            assert_eq!(tab.panel_active.as_deref() == Some("guide.p"), typed, "typed: {typed}");
+        }
+    }
+
     fn finding_in_a_terminal() -> (Runtime<Comet>, String) {
         let mut rt = window();
         run(&mut rt, crate::shell::commands::new_terminal);
@@ -656,15 +733,21 @@ pub mod tests {
     }
 
     #[test]
-    fn a_file_an_agent_opens_waits_behind_the_terminal_whose_find_bar_has_the_keyboard() {
-        let (mut rt, key) = finding_in_a_terminal();
-        get(&mut rt, message(json!({ "type": "file.show", "tabId": "t", "path": "/code/x/a.rs" })));
-        assert!(rt.find(&key).is_some());
+    fn a_file_an_agent_opens_waits_behind_a_terminal_only_while_the_user_types_in_its_find_bar() {
+        for (doing, waits) in [(None, false), (Some(Key::Text("l".into())), true), (Some(Key::Enter), true)] {
+            let (mut rt, key) = finding_in_a_terminal();
+            if let Some(doing) = doing.clone() {
+                press(&mut rt, doing);
+            }
+            get(&mut rt, message(json!({ "type": "file.show", "tabId": "t", "path": "/code/x/a.rs" })));
+            assert_eq!(rt.find(&key).is_some(), waits, "{doing:?}");
+        }
     }
 
     #[test]
     fn a_file_an_agent_opens_comes_to_the_front_once_the_user_left_the_find_bar_for_the_composer() {
         let (mut rt, key) = finding_in_a_terminal();
+        type_words(&mut rt, "l");
         click(&mut rt, "composer-input");
         assert!(rt.state.finds_in_terminal(), "the find bar stays open");
         get(&mut rt, message(json!({ "type": "file.show", "tabId": "t", "path": "/code/x/a.rs" })));

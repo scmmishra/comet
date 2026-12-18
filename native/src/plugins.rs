@@ -290,6 +290,9 @@ impl Comet {
                 events.push((plugin.clone(), handler(&node.props, "onInput"), vec![Value::String(text)]));
             }
         }
+        if !events.is_empty() {
+            self.typed_in_pane();
+        }
         for (plugin, handler, args) in events {
             self.fire(&plugin, handler, args);
         }

@@ -11,7 +11,7 @@ const SCOPE_WORDS: Record<ReviewScope, string> = {
 }
 const INSTRUCTIONS =
   "Comet shows a view pane beside this thread. Call `open_file` to show the user a file there, at a line, and `open_diff` to show them changes in Review.\n" +
-  "Use them when the user asks to see a file or a diff, or when the lines your answer is about are easier to read in place. Do not open every file you read. Each brings what it opens to the front of the view pane. Neither switches the user's tab."
+  "Use them when the user asks to see a file or a diff, or when the lines your answer is about are easier to read in place. Do not open every file you read. Each brings what it opens to the front of the view pane, unless the user is typing there. Neither switches the user's tab. Call `open_diff` on its own, right after the edits it shows. Do not batch it with a long command, such as a test run. It would wait until that command ends."
 
 export interface ViewPaneHost {
   project(): string; changes(scope: ReviewScope): Promise<readonly FileChange[]>
