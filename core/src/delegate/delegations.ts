@@ -1,5 +1,6 @@
 import { isSlashCommand, PERMISSION_MODES, type AgentId, type AgentInfo, type PermissionAnswer, type PermissionMode, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
 import type { DriverSession } from "../engine/driver"
+import { taskEndedPrompt } from "../engine/handoff"
 import type { ToolResult } from "../engine/mcp/server"
 import type { ToolGroup } from "../engine/mcp/tool"
 import type { Agents } from "../engine/registry"
@@ -8,17 +9,20 @@ import { notReady, resolveTaskAgent, startTask, type TaskOutcome } from "../engi
 import { trimString } from "../platform/text"
 import { DELEGATE, INSTRUCTIONS, LIST_AGENTS, taskWords } from "./tools"
 
-export interface DelegationHost { readonly project: string; settings(): RunSettings; emit(event: ThreadEvent): void }
+// agy stops a tool call after 3 minutes, so `delegate` must return well before that.
+export const WAIT_MS = 30_000
+
+export interface DelegationHost { readonly project: string; readonly escapesMidPromptSlashCommands?: boolean; settings(): RunSettings; emit(event: ThreadEvent): void; wake(text: string): void; taskEnded(): void }
 export interface Handoffs {
   readonly tools: ToolGroup; answerPermission(requestId: string, answer: PermissionAnswer): boolean
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined): boolean
-  pending(): ThreadItem[]; stop(): void; stopTask(id: string): boolean; close(): void
+  pending(): ThreadItem[]; running(): boolean; stop(): void; stopTask(id: string): boolean; close(): void
 }
-type Child = { readonly id: string; readonly session: DriverSession; readonly requests: Map<string, ThreadItem>; stop(): void; close(): void }
+type Child = { readonly id: string; readonly session: DriverSession; readonly requests: Map<string, ThreadItem>; detached(): boolean; stop(): void; close(): void }
 
 /** A task gets no Comet tools, so it cannot hand its work on. */
 export class Delegations {
-  constructor(private readonly agents: Pick<Agents, "get" | "all" | "info">) {}
+  constructor(private readonly agents: Pick<Agents, "get" | "all" | "info">, private readonly waitMs = WAIT_MS) {}
 
   open(host: DelegationHost): Handoffs {
     const children = new Set<Child>()
@@ -31,7 +35,9 @@ export class Delegations {
       answerPermission: (id, reply) => answer(id, (s) => s.answerPermission(id, reply)),
       answerQuestion: (id, answers) => answer(id, (s) => s.answerQuestion(id, answers)),
       pending: () => [...children].flatMap((c) => [...c.requests.values()]),
-      stop: () => { for (const c of children) c.stop() },
+      running: () => children.size > 0,
+      // Stopping a turn stops the tasks its own calls still wait on. A task from an earlier turn stops only by its id or with the session.
+      stop: () => { for (const c of children) if (!c.detached()) c.stop() },
       stopTask: (id) => { const c = [...children].find((x) => x.id === id); c?.stop(); return !!c },
       close: () => { for (const c of [...children]) c.close(); children.clear() },
     }
@@ -51,15 +57,30 @@ export class Delegations {
       item: (item) => tracker.addItems(id, [item], true), removeItems: (ids) => tracker.removeItems(id, ids),
       request: (item) => { if (item.answered) requests.delete(item.requestId); else requests.set(item.requestId, item); host.emit({ kind: "item", item }) },
     })
-    tracker.open(id, { description: trimString(input.title) ?? taskWords(task), agent: info.id, model: model.runs ?? model.label, background: false, prompt: task })
-    const child: Child = { id, session: running.session, requests, stop: running.stop, close: running.close }
+    const title = trimString(input.title) ?? taskWords(task)
+    tracker.open(id, { description: title, agent: info.id, model: model.runs ?? model.label, background: false, prompt: task })
+    // A task that reported an error and was then stopped ends as failed, so its status cannot say it was stopped.
+    let stopped = false, detached = false
+    const child: Child = { id, session: running.session, requests, detached: () => detached, stop: () => { stopped = true; running.stop() }, close: () => { stopped = true; running.close() } }
     children.add(child)
-    if (signal.aborted) running.stop(); else signal.addEventListener("abort", running.stop, { once: true })
-    let outcome: TaskOutcome
-    try { outcome = await running.done } finally { signal.removeEventListener("abort", running.stop); children.delete(child) }
-    const text = taskText(outcome)
-    tracker.end(id, outcome.status, Date.now(), { summary: taskWords(text) })
-    return { text, isError: outcome.status !== "completed" }
+    const { promise: reply, resolve } = Promise.withResolvers<ToolResult>()
+    // Sets `detached` as the call returns, so an answer is never both returned and sent, or neither.
+    // A stopped task answers its call once it settles, so the call never promises an answer that will not come.
+    const detach = () => { if (stopped) return; detached = true; resolve({ text: `The task is still running, as task ${id}. Comet will send you its answer in a message when it ends. Do not wait or check for it. Go on with other work, or end your turn.` }) }
+    const timer = setTimeout(detach, this.waitMs)
+    if (signal.aborted) detach(); else signal.addEventListener("abort", detach, { once: true })
+    void running.done.then((outcome) => {
+      clearTimeout(timer); signal.removeEventListener("abort", detach); children.delete(child)
+      const text = taskText(outcome)
+      tracker.end(id, outcome.status, Date.now(), { summary: taskWords(text) })
+      if (!detached) resolve({ text, isError: outcome.status !== "completed" })
+      else if (!stopped && outcome.status !== "stopped") {
+        const wake = taskEndedPrompt(`Task ${id} ended.\n\n${text}`, `Comet: ${info.name} ended the task “${title}”.`)
+        host.wake(host.escapesMidPromptSlashCommands ? inertCommands(wake) : wake)
+      }
+      host.taskEnded()
+    })
+    return reply
   }
 }
 

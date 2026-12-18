@@ -34,6 +34,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 ### Fixed
 
+- Handing a task from Antigravity to another agent no longer fails after 3 minutes. A long task runs on in the background, and its answer comes back to the thread when it ends.
 - On iPhone and iPad, an open thread no longer redraws when an agent writes in another tab, or on each key you type. A reply's text is no longer parsed again each time its row redraws.
 - A message to Antigravity starts a new turn once the agent has replied and only a command or subagent it started while answering you still works. Before, it showed as steered into the old turn. The new turn keeps waiting on that work.
 - An Antigravity turn no longer stops at a passing `INVALID_ARGUMENT` (400) error from Google after the model has replied. Comet asks the agent to go on once, as it does for a passing 404.
@@ -62,6 +63,8 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Terminals draw with Ghostty's terminal library, which the core also runs, so programs that use the Kitty keyboard protocol get their keys as they ask.
 - A terminal you open again, or after the app reconnects, shows its screen as the program left it, with its history, colours, title and the program's modes. Before, Comet replayed only its last output, and a full-screen program could draw garbled until it redrew.
 - Antigravity runs Comet's own tools without asking again, as it did before agy 1.5.26. In Auto, it runs every Comet tool without asking, including calls to your MCP servers.
+- When an agent opens a diff or a file, it comes to the front of the view pane even if a terminal there has focus. It stays behind only while you type in the pane.
+- When agents in two tabs open diffs, each tab now scrolls to its own file.
 
 ## 0.7.1
 

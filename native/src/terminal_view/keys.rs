@@ -16,7 +16,12 @@ impl Comet {
     pub fn terminal_ime(&mut self, event: &Ime) -> bool {
         let Some(id) = self.terminals.focused.clone() else { return false };
         match event {
-            Ime::Preedit(text, ..) => self.terminals.preedit = text.clone(),
+            Ime::Preedit(text, ..) => {
+                if !text.is_empty() {
+                    self.typed_in_pane();
+                }
+                self.terminals.preedit = text.clone();
+            }
             Ime::Commit(text) => {
                 self.terminals.preedit.clear();
                 if text.contains(['\n', '\r']) { self.paste_into_terminal(&id, text) } else { self.type_into(&id, text.clone()) }

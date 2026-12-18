@@ -991,7 +991,8 @@ fn queued(s: &Comet, tab: &str, message: &QueuedMessage, k: &Kit) -> El {
                 .on_press(move |s: &mut Comet| s.tell(ClientMessage::QueueSend { tab_id: send_tab.clone(), id: send_id.clone() }))
                 .build(k),
         )
-        .child(
+        // A task's answer shows only its short line, so editing it would drop the report.
+        .children((!message.task).then(|| {
             IconButton::new(&ic::EDIT)
                 .variant(IconButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
@@ -999,8 +1000,8 @@ fn queued(s: &Comet, tab: &str, message: &QueuedMessage, k: &Kit) -> El {
                 .help("Edit in the composer")
                 .on_press(move |s: &mut Comet| s.edit_queued(&edit_tab, &edit_id, &message_for_edit))
                 .build(k)
-                .key("edit-queued"),
-        )
+                .key("edit-queued")
+        }))
         .child(
             IconButton::new(&ic::XMARK_SMALL)
                 .variant(IconButtonVariant::GhostMuted)
@@ -1336,7 +1337,7 @@ mod tests {
     fn editing_a_queued_message_takes_back_its_text_and_images() {
         let mut s = comet();
         let image = ImageAttachment { media_type: "image/png".into(), data: "iVBORw==".into() };
-        let message = QueuedMessage { id: "m1".into(), text: "Then this".into(), images: vec![image.clone()] };
+        let message = QueuedMessage { id: "m1".into(), text: "Then this".into(), images: vec![image.clone()], task: false };
         type_text(&mut s, "First");
         s.edit_queued("t", "m1", &message);
         assert_eq!(s.drafts.text("t"), "First\n\nThen this");

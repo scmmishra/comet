@@ -102,6 +102,8 @@ export interface QueuedMessage {
   readonly id: string
   readonly text: string
   readonly images?: readonly ImageAttachment[]
+  /** A task's answer that Comet sends. `text` is its short line, and it cannot be edited. */
+  readonly task?: true
 }
 
 export interface ImageAttachment {

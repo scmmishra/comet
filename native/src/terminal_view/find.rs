@@ -64,6 +64,7 @@ impl Comet {
     }
 
     fn find_words(&mut self) {
+        self.typed_in_pane();
         let Some(find) = &mut self.terminals.find else { return };
         let Some(screen) = self.terminals.screens.get_mut(&find.id) else { return };
         screen.find(&find.edit.text);
@@ -72,6 +73,7 @@ impl Comet {
     }
 
     fn find_step(&mut self, forward: bool) {
+        self.typed_in_pane();
         let Some(find) = &mut self.terminals.find else { return };
         let Some(screen) = self.terminals.screens.get_mut(&find.id) else { return };
         find.wanted = (!screen.find_next(forward, false)).then_some(forward);

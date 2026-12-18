@@ -87,7 +87,6 @@ struct Finding {
 }
 
 struct Revealing {
-    tab: String,
     scope: String,
     path: String,
     read: bool,
@@ -114,7 +113,7 @@ pub struct Panel {
     stale: bool,
     files: HashMap<(String, String), ShownFile>,
     finding: Option<Finding>,
-    revealing: Option<Revealing>,
+    revealing: HashMap<String, Revealing>,
     markdown_source: HashMap<String, bool>,
     stage: rune_kit::StageZoom,
     stage_size: [f32; 2],
@@ -158,7 +157,7 @@ impl Comet {
         if Comet::scope(info) != scope {
             return;
         }
-        if let Some(revealing) = self.panel.revealing.as_mut().filter(|r| r.tab == tab && r.scope == scope) {
+        if let Some(revealing) = self.panel.revealing.get_mut(&tab).filter(|r| r.scope == scope) {
             revealing.read = true;
         }
         if unchanged && let Some(review) = self.panel.reviews.get_mut(&tab).filter(|r| r.scope == scope) {
@@ -283,17 +282,21 @@ impl Comet {
     }
 
     pub fn show_review(&mut self, tab: &str, scope: &str, path: Option<String>) {
-        self.panel.revealing = path.map(|path| Revealing { tab: tab.to_owned(), scope: scope.to_owned(), path, read: false });
+        match path {
+            Some(path) => self.panel.revealing.insert(tab.to_owned(), Revealing { scope: scope.to_owned(), path, read: false }),
+            None => self.panel.revealing.remove(tab),
+        };
         self.pane_stale(tab);
         self.edit_unasked(tab, |w| review_in_pane(w, tab, scope));
     }
 
     pub fn reveal_review_file(&mut self, tx: &mut Tx) {
-        let Some(revealing) = self.panel.revealing.take_if(|r| r.read) else { return };
-        let Some(review) = self.panel.reviews.get_mut(&revealing.tab) else { return };
-        if let Some(file) = review.diff.file_index(&revealing.path) {
-            review.diff.set_collapsed(file, false);
-            review.diff.scroll_to_file(file, tx);
+        for (tab, revealing) in self.panel.revealing.extract_if(|_, r| r.read) {
+            let Some(review) = self.panel.reviews.get_mut(&tab) else { continue };
+            if let Some(file) = review.diff.file_index(&revealing.path) {
+                review.diff.set_collapsed(file, false);
+                review.diff.scroll_to_file(file, tx);
+            }
         }
     }
 
@@ -383,6 +386,7 @@ impl Panel {
     pub fn forget_tab(&mut self, tab: &str) {
         self.shown.take_if(|shown| shown.tab == tab);
         self.reviews.remove(tab);
+        self.revealing.remove(tab);
         self.comments.forget_tab(tab);
     }
 
@@ -884,11 +888,11 @@ mod tests {
         assert!(asked(&mut s));
         let review = serde_json::json!({ "type": "review", "tabId": "t", "scope": "git", "files": [{ "path": "src/login.ts", "status": "modified", "additions": 1, "deletions": 0, "patch": "--- a/src/login.ts\n+++ b/src/login.ts\n@@ -1 +1,2 @@\n one\n+two\n" }] });
         s.receive(message(review)).unwrap();
-        assert!(s.panel.revealing.as_ref().is_some_and(|r| r.read), "Review scrolls to the file once it has read it");
+        assert!(s.panel.revealing.get("t").is_some_and(|r| r.read), "Review scrolls to the file once it has read it");
 
         s.receive(message(serde_json::json!({ "type": "review.show", "tabId": "t", "scope": "git" }))).unwrap();
         assert!(asked(&mut s));
-        assert!(s.panel.revealing.is_none(), "with no file named, nothing waits to be scrolled to");
+        assert!(s.panel.revealing.is_empty(), "with no file named, nothing waits to be scrolled to");
     }
 
     #[test]
@@ -1275,7 +1279,7 @@ mod tests {
         get(&mut rt, review_show("t", "thread", "4"));
         get(&mut rt, changes(&NINE, 1));
         assert_eq!(unfolded(&rt, "t"), ["4"]);
-        assert!(rt.state.panel.revealing.is_none(), "it is shown once");
+        assert!(rt.state.panel.revealing.is_empty(), "it is shown once");
     }
 
     #[test]
@@ -1287,6 +1291,56 @@ mod tests {
         get(&mut rt, review("u", "git", &[("4", 1, 0)]));
         get(&mut rt, review("t", "git", &NINE.map(|p| (p, 1, 0))));
         assert_eq!(unfolded(&rt, "t"), ["4"]);
+    }
+
+    #[test]
+    fn each_tab_keeps_the_file_an_agent_shows_until_its_review_has_read_it() {
+        use crate::keyboard::tests::{get, message, window};
+        for path in [Some("2"), None] {
+            let mut rt = window();
+            rt.update(|s, _| s.edit(|w| w.set_review_scope("u", "thread")));
+            get(&mut rt, review_show("u", "thread", "4"));
+            get(&mut rt, message(serde_json::json!({ "type": "review.show", "tabId": "t", "scope": "thread", "path": path })));
+            get(&mut rt, review("t", "thread", &NINE.map(|p| (p, 1, 0))));
+            assert_eq!(unfolded(&rt, "t"), path.into_iter().collect::<Vec<_>>(), "{path:?}");
+            rt.update(|s, _| s.edit(|w| w.show_tab("u")));
+            get(&mut rt, review("u", "thread", &NINE.map(|p| (p, 1, 0))));
+            assert_eq!(unfolded(&rt, "u"), ["4"], "{path:?}");
+        }
+    }
+
+    #[test]
+    fn review_an_agent_shows_waits_while_the_user_types_in_a_terminal_then_opens_at_its_file() {
+        use crate::keyboard::tests::{get, run, sent, type_words, typed_ago, window};
+        let mut rt = window();
+        run(&mut rt, crate::shell::commands::new_terminal);
+        let terminal = rt.state.workspace.tabs[0].terminals[0].id.clone();
+        type_words(&mut rt, "ls");
+        let _ = rt.state.sent();
+
+        get(&mut rt, review_show("t", "thread", "2"));
+        assert_eq!(rt.state.workspace.tab("t").unwrap().panel_active, Some(terminal));
+        assert!(sent(&rt, "review.get").is_empty());
+
+        get(&mut rt, review_show("u", "thread", "4"));
+        assert_eq!(rt.state.workspace.tab("u").unwrap().panel_active, None);
+
+        typed_ago(&mut rt, 4);
+        get(&mut rt, review_show("t", "thread", "2"));
+        assert_eq!(rt.state.workspace.tab("t").unwrap().panel_active, None);
+        assert_eq!(sent(&rt, "review.get").iter().filter(|m| m["tabId"] == "t").count(), 1);
+        get(&mut rt, review("t", "thread", &NINE.map(|p| (p, 1, 0))));
+        assert_eq!(unfolded(&rt, "t"), ["2"]);
+    }
+
+    #[test]
+    fn a_closed_tab_no_longer_waits_to_scroll_to_a_file() {
+        use crate::keyboard::tests::{get, window};
+        let mut rt = window();
+        get(&mut rt, review_show("t", "thread", "2"));
+        get(&mut rt, review_show("u", "thread", "4"));
+        rt.update(|s, _| s.edit(|w| w.close_tab("u")));
+        assert_eq!(rt.state.panel.revealing.keys().collect::<Vec<_>>(), ["t"]);
     }
 
     #[test]
@@ -1483,6 +1537,6 @@ mod tests {
             "files": []
         })));
         assert_eq!(rt.state.panel.reviews["t"].files.len(), 1);
-        assert!(rt.state.panel.revealing.is_none(), "revealing completes even when review is unchanged");
+        assert!(rt.state.panel.revealing.is_empty(), "revealing completes even when review is unchanged");
     }
 }

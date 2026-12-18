@@ -138,7 +138,7 @@ async function runPrompt(id: number | string, session: AgySessionRecord, rawText
       status: "in_progress",
       rawInput: directive.args,
     })
-    const res = await invokeCometMcp(session.mcp, directive.tool, directive.args)
+    const res = await invokeCometMcp(session.mcp, directive.tool, directive.args, directive.abortMs)
     notifyUpdate(session.id, {
       sessionUpdate: "tool_call_update",
       toolCallId: callId,

@@ -6,7 +6,7 @@ import type { LoopStore } from "../engine/store"
 import type { Delegations, Handoffs } from "../delegate/delegations"
 import type { McpGateway } from "../engine/mcp/gateway"
 import { mcpGatewayTools } from "../engine/mcp/meta-tools"
-import { continuationPrompt, handoffPrompt, stripPromptWrappers, unwrapUserItem } from "../engine/handoff"
+import { continuationPrompt, handoffPrompt, stripResentWrappers, unwrapUserItem } from "../engine/handoff"
 import { errorMessage } from "../platform/errors"
 import type { Handlers, Send } from "../platform/handlers"
 import { checkImages } from "../platform/images"
@@ -40,6 +40,8 @@ export interface SessionHooks {
 
 const THREAD_GONE = new Error("The message was not sent, since its thread left the tab first.")
 const movable = (agent: Driver, key: string | undefined) => !!agent.movesThreads && !key
+// A task handed off from the session runs on after its call returns, and closing the session stops it.
+const busy = (live: Live) => live.session.busy || live.handoffs.running()
 const end = (live: Live) => { live.closing = true; live.session.close(); live.handoffs.close(); live.tools.close() }
 
 export class Sessions {
@@ -78,8 +80,12 @@ export class Sessions {
     if (!l) return
     for (const event of l.liveState.catchUpEvents(l.handoffs.pending(), includeRequests)) send({ type: "session.event", tabId, event })
   }
-  working(tabId: string) { return !!this.sessions.get(tabId)?.session.busy || this.starting.has(tabId) }
-  requireIdle(tabId: string, action: string) { if (this.working(tabId)) throw new Error(`Stop ${this.agent(tabId).name} before you ${action}.`) }
+  working(tabId: string) { const l = this.sessions.get(tabId); return (!!l && busy(l)) || this.starting.has(tabId) }
+  requireIdle(tabId: string, action: string) {
+    if (!this.working(tabId)) return
+    if (this.starting.has(tabId) || this.sessions.get(tabId)?.session.busy) throw new Error(`Stop ${this.agent(tabId).name} before you ${action}.`)
+    throw new Error(`Wait for the tasks this thread handed off, or stop them, before you ${action}.`)
+  }
   restoreFiles(tabId: string, messageId: string) { return this.live(this.store.tab(tabId)).session.restoreFiles!(messageId) }
   rewindLive(tabId: string, messageId: string): Promise<Rewound> | undefined { const l = this.sessions.get(tabId); return l && this.agent(tabId).features.includes("live-rewind") ? l.session.rewind!(messageId) : undefined }
   close(tabId: string) { this.closeSession(tabId); this.coalescer.drop(tabId); this.starting.delete(tabId); this.notifyActiveTurns(); this.store.setQueueHeld(tabId, true) }
@@ -114,6 +120,12 @@ export class Sessions {
     if (!this.store.saved.tabs.some((t) => t.project === project) && ![...this.parked.values()].some((p) => p.project === project)) {
       this.hooks.projectClosed?.(project)
     }
+  }
+  // A parked session stays while its turn or a task it handed off runs.
+  private releaseParked(live: Live) {
+    if (busy(live)) return
+    for (const [id, p] of this.parked) if (p.live === live) { this.parked.delete(id); end(p.live); this.releaseProjectIfUnused(p.project) }
+    this.notifyActiveTurns()
   }
   closeParkedFor(project: string) {
     for (const [id, p] of [...this.parked.entries()]) if (p.project === project) { this.parked.delete(id); end(p.live) }
@@ -219,9 +231,9 @@ export class Sessions {
 
   leaveAgent(tabId: string, left: TabInfo) {
     const live = this.sessions.get(tabId), ls = this.store.loopStore
-    if (live && !live.session.busy && live.agent !== this.store.agentOf(tabId)) this.closeSession(tabId)
+    if (live && !busy(live) && live.agent !== this.store.agentOf(tabId)) this.closeSession(tabId)
     const row = this.store.threadRow(tabId), sessionId = row ? publicSessionId(row) : undefined, agent = row?.agent ?? left.agent
-    if (live?.session.busy || this.starting.has(tabId)) return void (sessionId && this.hooks.broadcast({ type: "thread.session", tabId, sessionId, agent }))
+    if ((live && busy(live)) || this.starting.has(tabId)) return void (sessionId && this.hooks.broadcast({ type: "thread.session", tabId, sessionId, agent }))
     if (sessionId && row && agent === left.agent) {
       this.closeSession(tabId)
       this.store.bindThread(tabId, ls.createThread({
@@ -251,7 +263,7 @@ export class Sessions {
     const { project } = this.store.tab(tabId), starting = this.starting.get(tabId), liveOld = this.sessions.get(tabId)
     this.starting.delete(tabId)
     this.notifyActiveTurns()
-    if (liveOld?.session.busy && leaving?.pluginKey) { this.sessions.delete(tabId); this.parked.set(keyedId(project, leaving.pluginKey), { tabId, project, live: liveOld }) } else this.closeSession(tabId)
+    if (liveOld && busy(liveOld) && leaving?.pluginKey) { this.sessions.delete(tabId); this.parked.set(keyedId(project, leaving.pluginKey), { tabId, project, live: liveOld }) } else this.closeSession(tabId)
     const beforeQ = this.store.queue(tabId)
     if (!leaving?.pluginKey) {
       for (const { id, text, images = [] } of beforeQ.messages.toReversed()) { if (starting?.id === id) starting.settled = "returned"; this.hooks.broadcast({ type: "session.unsent", tabId, text, images, newWorktree: false }) }
@@ -285,7 +297,8 @@ export class Sessions {
     const to = live.move, row = this.store.threadRow(tabId)
     if (!to || !row?.nativeSessionId) return
     const startsOver = await this.turns.startIn(to)
-    if (this.sessions.get(tabId) !== live || live.move !== to || live.session.busy || this.starting.has(tabId)) return
+    // Closing the session also stops the agent's own subagents, so the move waits for a turn that ends with none running.
+    if (this.sessions.get(tabId) !== live || busy(live) || live.move !== to || this.starting.has(tabId) || live.liveState.hasRunningSubagents()) return
     live.move = undefined; this.store.moveTab(tabId, to)
     const movedAt = lastMessage()
     this.store.loopStore.updateThreadById(row.id, { project: to, ...(movedAt ? { movedAt } : {}) })
@@ -301,7 +314,15 @@ export class Sessions {
     const early: (() => void)[] = []
     const onceReady = (run: (live: Live) => void) => (created ? run(created) : void early.push(() => run(created!)))
     const current = () => !!created && this.sessions.get(tab.id) === created
-    const handoffs = this.hooks.delegations.open({ project: tab.project, settings: () => this.store.findTab(tab.id) ?? tab, emit: (e) => onceReady(() => { created!.liveState.take(e); if (e.kind === "subagent" || e.kind === "subagent.meta") this.notifyActiveTurns(); if (current()) this.coalescer.push(tab.id, e) }) })
+    const wake = (text: string) => onceReady((live) => {
+      if (live.closing) return
+      if (current() && live.session.busy && this.steers(tab.id, live.session)) return live.session.steer!(text)
+      // The answer waits in the thread's queue, which outlives the session and follows a plugin thread out of its tab.
+      const shows = current() ? tab.id : key ? this.store.findTabShowingKey(tab.project, key)?.id : undefined
+      if (shows) { this.store.addQueue(shows, text, [], false); this.sendNextQueued(shows) } else if (key) this.store.putFirstKeyedQueue(tab.project, key, [{ id: crypto.randomUUID(), text }])
+    })
+    const taskEnded = () => onceReady((live) => { if (!current()) this.releaseParked(live) })
+    const handoffs = this.hooks.delegations.open({ wake, taskEnded, escapesMidPromptSlashCommands: agent.escapesMidPromptSlashCommands, project: tab.project, settings: () => this.store.findTab(tab.id) ?? tab, emit: (e) => onceReady(() => { created!.liveState.take(e); if (e.kind === "subagent" || e.kind === "subagent.meta") this.notifyActiveTurns(); if (current()) this.coalescer.push(tab.id, e) }) })
     const tools = this.hooks.tools.open([handoffs.tools, ...this.tools(tab, agent, key, () => created!)])
     const followEvent = this.follow(tab, key, () => created!)
     let handing = !row.nativeSessionId ? handoff : undefined, wasReplaying = !!row.replayReason, advertisedId = publicSessionId(row), advertisedAgent = row.agent
@@ -327,7 +348,7 @@ export class Sessions {
       onModeChanged: (permissionMode) => onceReady(() => { if (current()) { this.store.patchTab(tab.id, { permissionMode }); this.hooks.broadcast({ type: "tab.mode", tabId: tab.id, permissionMode }) } }),
       ...(movable(agent, key) ? { onMoved: (dir: string) => onceReady((live) => void (current() && this.askMove(tab.id, live, dir))) } : {}),
       onUnsent: (messages) => onceReady((live) => {
-        const restored = messages.map((m) => ({ ...m, text: stripPromptWrappers(m.text) }))
+        const restored = messages.map((m) => ({ ...m, text: stripResentWrappers(m.text) }))
         const shows = current() ? tab.id : key ? this.store.findTabShowingKey(tab.project, key)?.id : undefined
         if (!shows) return void (key && this.store.putFirstKeyedQueue(tab.project, key, restored, live.closing ? true : undefined))
         this.store.setQueue(shows, [...restored, ...this.store.queue(shows).messages])
@@ -353,7 +374,7 @@ export class Sessions {
       const shown: ThreadEvent = event.kind === "item" ? { ...event, item: unwrapUserItem(event.item) } : event
       live().liveState.take(shown)
       if (event.kind === "status" || event.kind === "subagent" || event.kind === "subagent.meta" || ended) this.notifyActiveTurns()
-      if (!current()) { if (ended) { for (const [id, p] of this.parked) if (p.live === live()) { this.parked.delete(id); end(p.live); this.releaseProjectIfUnused(p.project) }; this.notifyActiveTurns() }; return }
+      if (!current()) { if (ended) this.releaseParked(live()); return }
       if (event.kind === "context") this.store.updateThread(tab.id, { context: event.reading ?? undefined })
       if (event.kind === "item") {
         const { item } = event

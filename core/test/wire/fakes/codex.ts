@@ -344,7 +344,7 @@ async function runTurn(thread: FakeThreadRecord, params: Record<string, unknown>
         error: null,
       }
       notify("item/started", { threadId: thread.id, turnId, item: openMcp })
-      const res = await invokeCometMcp(thread.mcp, directive.tool, directive.args)
+      const res = await invokeCometMcp(thread.mcp, directive.tool, directive.args, directive.abortMs)
       const doneMcp = {
         ...openMcp,
         status: res.isError ? "failed" : "completed",
@@ -356,6 +356,13 @@ async function runTurn(thread: FakeThreadRecord, params: Record<string, unknown>
       notify("item/completed", { threadId: thread.id, turnId, item: doneMcp })
       const prefix = parsed.hasHandoff ? "HANDOFF:" : parsed.hasContext ? "CONTEXT:" : ""
       emitReply(`${prefix}MCP:${directive.tool}:${res.text}`)
+      emitCompletedTurn(thread, turnId, items, startedAt, "completed")
+      return
+    }
+
+    if (directive.kind === "delay") {
+      await Bun.sleep(directive.ms)
+      emitReply(`Reply: ${directive.text}`)
       emitCompletedTurn(thread, turnId, items, startedAt, "completed")
       return
     }

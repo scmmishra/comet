@@ -788,6 +788,8 @@ pub struct QueuedMessage {
     pub text: String,
     #[serde(default)]
     pub images: Vec<ImageAttachment>,
+    #[serde(default)]
+    pub task: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Hash, PartialEq, Eq)]
@@ -1973,7 +1975,9 @@ mod tests {
             ClientMessage::DevicesRemove { id: "dev-1".into() },
         ];
         let encoded: Vec<Value> = ours.iter().map(|m| serde_json::to_value(m).unwrap()).collect();
-        assert_eq!(encoded, fixtures("CLIENT_MESSAGES"));
+        // Only the iOS app tells the core which plugin views it shows.
+        let sent: Vec<Value> = fixtures("CLIENT_MESSAGES").into_iter().filter(|m| m["type"] != "layout.visible").collect();
+        assert_eq!(encoded, sent);
     }
 
     #[test]

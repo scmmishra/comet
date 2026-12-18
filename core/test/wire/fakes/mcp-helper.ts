@@ -13,7 +13,8 @@ export type PromptDirective =
   | { readonly kind: "hold-steer" }
   | { readonly kind: "elicit-comet"; readonly tool?: string }
   | { readonly kind: "fail" }
-  | { readonly kind: "call-mcp"; readonly tool: string; readonly args: Record<string, unknown> }
+  | { readonly kind: "call-mcp"; readonly tool: string; readonly args: Record<string, unknown>; readonly abortMs?: number }
+  | { readonly kind: "delay"; readonly ms: number; readonly text: string }
   | { readonly kind: "echo" }
 
 export function parsePromptInput(raw: string): {
@@ -51,16 +52,19 @@ export function parsePromptInput(raw: string): {
   if (userText === "[fail]") {
     return { userText, hasContext, hasHandoff, directive: { kind: "fail" } }
   }
-  const mcpMatch = /^\[call-mcp\s+(\S+)(?:\s+([\s\S]+))?\]$/u.exec(userText)
+  // `[call-mcp-abort <ms> tool args]` gives up on the call after <ms>, as agy does after 3 minutes.
+  const mcpMatch = /^\[call-mcp(?:-abort\s+(\d+))?\s+(\S+)(?:\s+([\s\S]+))?\]$/u.exec(userText)
   if (mcpMatch) {
-    const args = mcpMatch[2] ? (JSON.parse(mcpMatch[2]) as Record<string, unknown>) : {}
+    const args = mcpMatch[3] ? (JSON.parse(mcpMatch[3]) as Record<string, unknown>) : {}
     return {
       userText,
       hasContext,
       hasHandoff,
-      directive: { kind: "call-mcp", tool: mcpMatch[1]!, args },
+      directive: { kind: "call-mcp", tool: mcpMatch[2]!, args, ...(mcpMatch[1] ? { abortMs: Number(mcpMatch[1]) } : {}) },
     }
   }
+  const delayMatch = /^\[delay\s+(\d+)\s+([\s\S]+)\]$/u.exec(userText)
+  if (delayMatch) return { userText, hasContext, hasHandoff, directive: { kind: "delay", ms: Number(delayMatch[1]), text: delayMatch[2]! } }
   return { userText, hasContext, hasHandoff, directive: { kind: "echo" } }
 }
 
@@ -93,13 +97,15 @@ export async function invokeCometMcp(
   target: McpTarget | undefined,
   tool: string,
   args: Record<string, unknown>,
+  abortMs?: number,
 ): Promise<{ readonly text: string; readonly isError: boolean }> {
   if (!target?.url) {
     return { text: "No Comet MCP endpoint configured", isError: true }
   }
-  const rpc = async (id: number, method: string, params?: unknown) => {
+  const rpc = async (id: number, method: string, params?: unknown, signal?: AbortSignal) => {
     const res = await fetch(target.url, {
       method: "POST",
+      ...(signal ? { signal } : {}),
       headers: {
         "content-type": "application/json",
         authorization: target.authorization,
@@ -129,7 +135,11 @@ export async function invokeCometMcp(
   if (!names.has(tool)) {
     return { text: `Tool ${tool} missing from MCP list`, isError: true }
   }
-  const called = await rpc(3, "tools/call", { name: tool, arguments: args })
+  const called = await rpc(3, "tools/call", { name: tool, arguments: args }, abortMs ? AbortSignal.timeout(abortMs) : undefined).catch((error: unknown) => {
+    if (abortMs && error instanceof DOMException) return undefined
+    throw error
+  })
+  if (!called) return { text: "gave up", isError: true }
   if (called.error) {
     return { text: called.error.message, isError: true }
   }

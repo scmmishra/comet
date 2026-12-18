@@ -166,7 +166,7 @@ export function fakeAgent(
         ...(has("steer") ? { steer: (text: string) => turn("steer", text) } : {}),
         interrupt: async () => {
           calls.push("interrupt")
-          if (!busy) return
+          if (!busy || fake.slowInterrupt) return
           busy = false
           emit({ kind: "item", item: { type: "result", id: `r${agentOptions.messageOffset !== undefined ? lastTurnId : calls.length}`, durationMs: 1, isError: false, stopped: true } })
           emit({ kind: "status", busy: false })
@@ -220,7 +220,7 @@ export function fakeAgent(
     ...(has("sign-in") ? { signIn: async () => void calls.push("signIn") } : {}),
     close: () => void calls.push("closed"),
   })
-  const fake: { make: typeof make; calls: FakeCalls; sessions: typeof sessions; rewound: Rewound; unsent: QueuedMessage[]; reading?: ContextReading; contextReads: number; history?: ThreadItem[]; holdHistory?: Promise<void>; holdDelete?: Promise<void>; failSend?: boolean } = {
+  const fake: { make: typeof make; calls: FakeCalls; sessions: typeof sessions; rewound: Rewound; unsent: QueuedMessage[]; reading?: ContextReading; contextReads: number; history?: ThreadItem[]; holdHistory?: Promise<void>; holdDelete?: Promise<void>; failSend?: boolean; slowInterrupt?: boolean } = {
     make,
     calls,
     sessions,

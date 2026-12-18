@@ -690,7 +690,7 @@ mod tests {
     #[test]
     fn history_frees_the_pictures_only_of_messages_gone_from_the_thread_and_the_queue() {
         let mut threads = Threads::default();
-        threads.queue("t", vec![QueuedMessage { id: "q1".into(), text: "later".into(), images: vec![] }], false);
+        threads.queue("t", vec![QueuedMessage { id: "q1".into(), text: "later".into(), images: vec![], task: false }], false);
         let pictures = &threads.get_mut("t").pictures;
         let held = ["u1", "q1", "gone"].map(|id| pictures.files(id));
         threads.history("t", vec![user("u1", false)], None);
