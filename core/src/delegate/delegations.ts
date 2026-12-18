@@ -1,5 +1,6 @@
 import { isSlashCommand, PERMISSION_MODES, type AgentId, type AgentInfo, type PermissionAnswer, type PermissionMode, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
 import type { DriverSession } from "../engine/driver"
+import { taskEndedPrompt } from "../engine/handoff"
 import type { ToolResult } from "../engine/mcp/server"
 import type { ToolGroup } from "../engine/mcp/tool"
 import type { Agents } from "../engine/registry"
@@ -8,7 +9,10 @@ import { notReady, resolveTaskAgent, startTask, type TaskOutcome } from "../engi
 import { trimString } from "../platform/text"
 import { DELEGATE, INSTRUCTIONS, LIST_AGENTS, taskWords } from "./tools"
 
-export interface DelegationHost { readonly project: string; settings(): RunSettings; emit(event: ThreadEvent): void }
+// agy stops a tool call after 3 minutes, so `delegate` must return well before that.
+export const WAIT_MS = 30_000
+
+export interface DelegationHost { readonly project: string; readonly escapesMidPromptSlashCommands?: boolean; settings(): RunSettings; emit(event: ThreadEvent): void; wake(text: string): void }
 export interface Handoffs {
   readonly tools: ToolGroup; answerPermission(requestId: string, answer: PermissionAnswer): boolean
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined): boolean
@@ -18,7 +22,7 @@ type Child = { readonly id: string; readonly session: DriverSession; readonly re
 
 /** A task gets no Comet tools, so it cannot hand its work on. */
 export class Delegations {
-  constructor(private readonly agents: Pick<Agents, "get" | "all" | "info">) {}
+  constructor(private readonly agents: Pick<Agents, "get" | "all" | "info">, private readonly waitMs = WAIT_MS) {}
 
   open(host: DelegationHost): Handoffs {
     const children = new Set<Child>()
@@ -51,15 +55,26 @@ export class Delegations {
       item: (item) => tracker.addItems(id, [item], true), removeItems: (ids) => tracker.removeItems(id, ids),
       request: (item) => { if (item.answered) requests.delete(item.requestId); else requests.set(item.requestId, item); host.emit({ kind: "item", item }) },
     })
-    tracker.open(id, { description: trimString(input.title) ?? taskWords(task), agent: info.id, model: model.runs ?? model.label, background: false, prompt: task })
+    const title = trimString(input.title) ?? taskWords(task)
+    tracker.open(id, { description: title, agent: info.id, model: model.runs ?? model.label, background: false, prompt: task })
     const child: Child = { id, session: running.session, requests, stop: running.stop, close: running.close }
     children.add(child)
-    if (signal.aborted) running.stop(); else signal.addEventListener("abort", running.stop, { once: true })
-    let outcome: TaskOutcome
-    try { outcome = await running.done } finally { signal.removeEventListener("abort", running.stop); children.delete(child) }
-    const text = taskText(outcome)
-    tracker.end(id, outcome.status, Date.now(), { summary: taskWords(text) })
-    return { text, isError: outcome.status !== "completed" }
+    const { promise: reply, resolve } = Promise.withResolvers<ToolResult>()
+    let detached = false
+    // Sets `detached` as the call returns, so an answer is never both returned and sent, or neither.
+    const detach = () => { detached = true; resolve({ text: `The task is still running, as task ${id}. Comet will send you its answer in a message when it ends. Do not wait or check for it. Go on with other work, or end your turn.` }) }
+    const timer = setTimeout(detach, this.waitMs)
+    if (signal.aborted) detach(); else signal.addEventListener("abort", detach, { once: true })
+    void running.done.then((outcome) => {
+      clearTimeout(timer); signal.removeEventListener("abort", detach); children.delete(child)
+      const text = taskText(outcome)
+      tracker.end(id, outcome.status, Date.now(), { summary: taskWords(text) })
+      if (!detached) return resolve({ text, isError: outcome.status !== "completed" })
+      if (outcome.status === "stopped") return
+      const wake = taskEndedPrompt(`Task ${id} ended.\n\n${text}`, `Comet: ${info.name} ended the task “${title}”.`)
+      host.wake(host.escapesMidPromptSlashCommands ? inertCommands(wake) : wake)
+    })
+    return reply
   }
 }
 

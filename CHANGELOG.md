@@ -34,6 +34,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 ### Fixed
 
+- Handing a task from Antigravity to another agent no longer fails after 3 minutes. A long task runs on in the background, and its answer comes back to the thread when it ends.
 - On iPhone and iPad, an open thread no longer redraws when an agent writes in another tab, or on each key you type. A reply's text is no longer parsed again each time its row redraws.
 - A message to Antigravity starts a new turn once the agent has replied and only a command or subagent it started while answering you still works. Before, it showed as steered into the old turn. The new turn keeps waiting on that work.
 - An Antigravity turn no longer stops at a passing `INVALID_ARGUMENT` (400) error from Google after the model has replied. Comet asks the agent to go on once, as it does for a passing 404.

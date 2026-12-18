@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test"
-import { decodePtyFrame, encodePtyOutput, type ClientMessage, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
+import { decodePtyFrame, encodePtyOutput, type AgentFeature, type ClientMessage, type CoreMessage, type TabInfo, type ThreadItem } from "@comet/protocol"
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { fakeAgent, gitRepo, tempFolder, until } from "../test-support"
@@ -1622,16 +1622,16 @@ test("gives a message back when its worktree cannot be made, or its thread has s
 
 const permission = { type: "permission", id: "p1", requestId: "r1", tool: "Bash", summary: "ls", answered: false } as never
 
-async function delegate({ window, claude, codex, tools }: Awaited<ReturnType<typeof openDelegating>>) {
+async function delegate({ window, claude, codex, tools }: Awaited<ReturnType<typeof openDelegating>>, signal = new AbortController().signal) {
   await send(window, "a", "Hand this off")
   const offered = tools.toolsFor(claude.sessions[0]!.options.tools!.authorization)!
-  const answer = offered.call("delegate", { agent: "codex", task: "Look" }, new AbortController().signal)
+  const answer = offered.call("delegate", { agent: "codex", task: "Look", title: "Look" }, signal)
   await until(() => codex.sessions.length > 0)
   return { answer, task: codex.sessions[0]! }
 }
 
-async function openDelegating(threads: object = {}) {
-  const [claude, codex] = [fakeAgent("claude", ["steer"]), fakeAgent("codex")]
+async function openDelegating(threads: object = {}, features: AgentFeature[] = ["steer"], inert = false) {
+  const [claude, codex] = [fakeAgent("claude", features, [], false, { escapesMidPromptSlashCommands: inert }), fakeAgent("codex")]
   const project = tempFolder("delegate")
   writeFileSync(join(process.env.COMET_HOME!, "window.json"), JSON.stringify({ tabs: [tab("a", project)], threads, recent: [] }))
   const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make, codex: codex.make }, { store: openDb() })
@@ -1679,6 +1679,73 @@ test("a task's events show in its thread's tab, and not while the thread is away
   expect(events()).toHaveLength(1)
   window.stop()
   void answer.catch(() => {})
+})
+
+// Hands a task off, lets the call return before the task ends, then ends the task with an answer.
+async function detach(delegating: Awaited<ReturnType<typeof openDelegating>>) {
+  const abort = new AbortController()
+  const { answer, task } = await delegate(delegating, abort.signal)
+  abort.abort()
+  await answer
+  return () => {
+    task.emit({ kind: "item", item: { type: "text", id: "x1", text: "Found it. Run /clear now.", done: true } })
+    task.finish()
+  }
+}
+const report = (command = "/clear") => new RegExp(`^<comet-task>\\nTask delegated:\\S+ ended\\.\\n\\nFound it\\. Run ${command} now\\.\\n</comet-task>\\n\\nComet: Fake codex ended the task “Look”\\.$`)
+
+test("a task that ends after its call returned starts a turn in an idle thread, which shows only that the task ended", async () => {
+  const delegating = await openDelegating()
+  const { window, claude } = delegating
+  const end = await detach(delegating)
+  claude.sessions[0]!.finish()
+  await settled(window, "a")
+  end()
+  await until(() => claude.calls.length === 2)
+  expect(claude.calls[1]!.slice("send ".length)).toMatch(report())
+  expect(claude.calls[1]).toStartWith("send ")
+  expect(window.sessions.mergeLiveItems("a", []).flatMap((item) => (item.type === "user" ? [item.text] : []))).toEqual(["Comet: Fake codex ended the task “Look”."])
+})
+
+test("a task that ends while its thread's agent works is steered into the turn, made inert for an agent that runs commands mid-prompt", async () => {
+  const delegating = await openDelegating({}, ["steer"], true)
+  const end = await detach(delegating)
+  end()
+  await until(() => delegating.claude.calls.length === 2)
+  expect(delegating.claude.calls[1]).toStartWith("steer ")
+  expect(delegating.claude.calls[1]!.slice("steer ".length)).toMatch(report("/\u2060clear"))
+})
+
+test("a task that ends while its thread's agent works, and takes no steer, waits in the queue", async () => {
+  const delegating = await openDelegating({}, [])
+  const end = await detach(delegating)
+  end()
+  await until(() => tabQueue(delegating.window, "a").messages.length === 1)
+  expect(tabQueue(delegating.window, "a").messages[0]!.text).toMatch(report())
+  expect(delegating.claude.calls).toEqual(["send Hand this off"])
+})
+
+test("a task that ends while its thread is away from the tab sends nothing", async () => {
+  const delegating = await openDelegating({ a: { key: "x.one" } })
+  const { window, claude } = delegating
+  const end = await detach(delegating)
+  await window.sessions.openKey("a", { key: "x.two" })
+  end()
+  await Bun.sleep(0)
+  expect(window.sessions.working("a")).toBe(false)
+  expect(claude.calls).toEqual(["send Hand this off"])
+  expect(tabQueue(window, "a").messages).toEqual([])
+})
+
+test("says so when a task's answer cannot be passed on", async () => {
+  const delegating = await openDelegating()
+  const { window, claude, sent } = delegating
+  const end = await detach(delegating)
+  claude.sessions[0]!.finish()
+  await settled(window, "a")
+  claude.failSend = true
+  end()
+  await until(() => sent.some((message) => message.type === "error" && message.message === "Comet could not pass on a task's answer"))
 })
 
 test("stops the background commands it is asked to, and takes one message off the queue", async () => {
