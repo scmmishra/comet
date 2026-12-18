@@ -1124,6 +1124,23 @@ test("moves a thread into the worktree its agent entered once its turn ends, and
   expect(agent.sessions[1]!.options.resume).toBe("claude-session")
 })
 
+test("waits to move a thread into its worktree until no task it handed off still runs", async () => {
+  const { worktree, agent, window, moved } = openInRepo()
+  await send(window, "a", "Work in a worktree")
+  const helper = { id: "s1", description: "Look", status: "running", background: false, startedAt: 1, toolUses: 0, items: [] } as const
+  agent.sessions[0]!.emit({ kind: "subagent", subagent: helper })
+  agent.sessions[0]!.options.onMoved!(worktree)
+  agent.sessions[0]!.finish()
+  await Bun.sleep(1_000)
+  expect(moved()).toBeUndefined()
+  expect(agent.calls).not.toContain("close")
+  agent.sessions[0]!.emit({ kind: "subagent", subagent: { ...helper, status: "completed" } })
+  await send(window, "a", "Go on")
+  agent.sessions[0]!.finish()
+  await until(() => !!moved())
+  expect(moved()!.project).toBe(worktree)
+})
+
 test("offers Comet's move tool to an agent whose threads can move, and moves its thread after the turn", async () => {
   const { worktree, agent, window, tools: sessions, moved } = openInRepo()
   await send(window, "a", "Work in a worktree")

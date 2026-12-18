@@ -285,7 +285,8 @@ export class Sessions {
     const to = live.move, row = this.store.threadRow(tabId)
     if (!to || !row?.nativeSessionId) return
     const startsOver = await this.turns.startIn(to)
-    if (this.sessions.get(tabId) !== live || live.move !== to || live.session.busy || this.starting.has(tabId)) return
+    // Closing the session stops the tasks it handed off, so the move waits for a turn that ends with none running.
+    if (this.sessions.get(tabId) !== live || live.move !== to || live.session.busy || this.starting.has(tabId) || live.liveState.hasRunningSubagents()) return
     live.move = undefined; this.store.moveTab(tabId, to)
     const movedAt = lastMessage()
     this.store.loopStore.updateThreadById(row.id, { project: to, ...(movedAt ? { movedAt } : {}) })
