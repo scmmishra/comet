@@ -1681,7 +1681,6 @@ test("a task's events show in its thread's tab, and not while the thread is away
   void answer.catch(() => {})
 })
 
-// Hands a task off, lets the call return before the task ends, then ends the task with an answer.
 async function detach(delegating: Awaited<ReturnType<typeof openDelegating>>) {
   const abort = new AbortController()
   const { answer, task } = await delegate(delegating, abort.signal)
