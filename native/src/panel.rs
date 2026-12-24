@@ -5,7 +5,7 @@ use crate::shell::Comet;
 use crate::workspace::Workspace;
 use rune::{El, ScrollSpec, Tx, col, el, icon, memo, row, text};
 use crate::diff_view::{DiffMode, DiffState, DiffView, FileDiff, FileStatus, parse};
-use rune_kit::{ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Select};
+use rune_kit::{ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, SegmentedControl, Select};
 use rune_theme_opencode::icons as ic;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -595,16 +595,10 @@ fn review_view(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
             .child(text(format::plural(r.files.len(), "file")).font(crate::theme::text(13.0)).color(k.c.text_faint))
             .child(crate::ui::diff_changes(k, added, removed))
     });
-    let style = crate::ui::segmented(
-        k,
-        "Diff view",
-        &[
-            crate::ui::Segment { icon: Some(&ic::UNIFIED), words: None, name: "Unified diff" },
-            crate::ui::Segment { icon: Some(&ic::SPLIT), words: None, name: "Split diff" },
-        ],
-        usize::from(s.panel.split),
-        |s: &mut Comet, i| s.set_split(i == 1),
-    );
+    let style = SegmentedControl::icons_only(&[("Unified diff", &ic::UNIFIED), ("Split diff", &ic::SPLIT)], Some(usize::from(s.panel.split)))
+        .label("Diff view")
+        .on_pick(|s: &mut Comet, i, _| s.set_split(i == 1))
+        .build(k);
     let fold_all = review.filter(|r| !r.files.is_empty()).map(|r| {
         let all_open = (0..r.diff.files().len()).all(|f| !r.diff.collapsed(f));
         let id = tab.id.clone();
@@ -729,15 +723,13 @@ fn file_view(s: &Comet, tab: &TabInfo, file: &FileTabInfo, k: &Kit) -> El {
     let source = !markdown || shows_source(s, file);
     let switch = markdown.then(|| {
         let id = file.id.clone();
-        crate::ui::segmented(
-            k,
-            "Markdown view",
-            &[crate::ui::Segment { icon: None, words: Some("Preview"), name: "Preview" }, crate::ui::Segment { icon: None, words: Some("Source"), name: "Source" }],
-            usize::from(source),
-            move |s: &mut Comet, i| {
+        SegmentedControl::new(&["Preview", "Source"], Some(usize::from(source)))
+            .label("Markdown view")
+            .fit()
+            .on_pick(move |s: &mut Comet, i, _| {
                 s.panel.markdown_source.insert(id.clone(), i == 1);
-            },
-        )
+            })
+            .build(k)
     });
     let head = row()
         .w_full()

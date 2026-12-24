@@ -5,7 +5,7 @@ use crate::models::{effort_label, permission, permission_for, permission_modes};
 use crate::protocol::{AgentDefaults, AgentInfo, AgentState, AgentVersion, ClientMessage, ColorTheme, PluginKind, PluginListing, ProjectSettings, SkillListing, ThemeChoice};
 use crate::shell::Comet;
 use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, col, el, icon, row, text};
-use rune_kit::{Badge, BadgeVariant, ButtonVariant, IconButton, IconButtonVariant, Kit, Select, Spinner, Switch, TextInput};
+use rune_kit::{Badge, BadgeVariant, ButtonVariant, IconButton, IconButtonVariant, Kit, SegmentedControl, Select, Spinner, Switch, TextInput};
 use rune_theme_opencode::icons as ic;
 use serde_json::json;
 
@@ -857,18 +857,15 @@ fn runs_in(s: &Comet, plugin: &PluginListing, busy: bool, k: &Kit) -> El {
         }
     };
     let (name, everywhere) = (plugin.name.clone(), plugin.everywhere);
-    let scope = crate::ui::segmented(
-        k,
-        "Where it runs",
-        &[crate::ui::Segment { icon: None, words: Some("Everywhere"), name: "Everywhere" }, crate::ui::Segment { icon: None, words: Some("Some projects"), name: "Some projects" }],
-        usize::from(!everywhere),
-        move |s: &mut Comet, i| {
-            if busy || (i == 0) == everywhere {
-                return;
+    let scope = SegmentedControl::new(&["Everywhere", "Some projects"], Some(usize::from(!everywhere)))
+        .label("Where it runs")
+        .fit()
+        .on_pick(move |s: &mut Comet, i, _| {
+            if !busy && (i == 0) != everywhere {
+                toggle(name.clone(), i == 0, None)(s);
             }
-            toggle(name.clone(), i == 0, None)(s)
-        },
-    );
+        })
+        .build(k);
     let description = if everywhere { "Every project." } else { "The projects switched on below." };
     let head = setting(k, title(k, "Runs in"), Some(description.into()), Some(scope));
     if everywhere {

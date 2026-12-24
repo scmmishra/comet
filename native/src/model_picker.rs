@@ -6,7 +6,7 @@ use crate::shell::Comet;
 use crate::theme;
 use crate::workspace::Place;
 use rune::{El, col, el, icon, row, text};
-use rune_kit::{ButtonVariant, Keybind, KeybindVariant, Kit, Menu, MenuItem, Placement, popover};
+use rune_kit::{ButtonVariant, Keybind, KeybindVariant, Kit, Menu, MenuItem, Placement, SegmentedControl, popover};
 use rune_theme_opencode::icons as ic;
 
 const WIDTH: f32 = 580.0;
@@ -134,16 +134,12 @@ fn popover_body(s: &Comet, tab: &TabInfo, selected: Option<&ModelOption>, k: &Ki
 
     let speed = selected.filter(|o| o.fast).map(|_| {
         let id = tab.id.clone();
-        crate::ui::segmented(
-            k,
-            "Speed",
-            &[crate::ui::Segment { icon: None, words: Some("Standard"), name: "Standard" }, crate::ui::Segment { icon: Some(&icons::BOLT), words: Some("Fast"), name: "Fast" }],
-            usize::from(tab.fast == Some(true)),
-            move |s: &mut Comet, i| {
-                let id = id.clone();
-                s.edit(|w| w.change_tab(&id, |t| t.fast = Some(i == 1)));
-            },
-        )
+        SegmentedControl::new(&["Standard", "Fast"], Some(usize::from(tab.fast == Some(true))))
+            .label("Speed")
+            .icon(1, &icons::BOLT)
+            .fit()
+            .on_pick(move |s: &mut Comet, i, _| s.edit(|w| w.change_tab(&id, |t| t.fast = Some(i == 1))))
+            .build(k)
     });
     let footer = row()
         .w_full()
