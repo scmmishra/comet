@@ -20,7 +20,7 @@ impl Comet {
 }
 
 pub fn button(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
-    let new_terminal = IconButton::new(&ic::PLUS).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Large).label("New terminal").help("New terminal").on_press_tx(|s: &mut Comet, tx| s.new_terminal(tx)).build(k).preserve_focus_on_press(true).key("new-terminal");
+    let new_terminal = IconButton::new(&ic::PLUS).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Large).label("New terminal").help("New terminal").on_press(|s: &mut Comet, tx: &mut rune::Tx| s.new_terminal(tx)).build(k).preserve_focus_on_press(true).key("new-terminal");
     let arrow = IconButton::new(&ic::CHEVRON_DOWN).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).label("Open in the pane").help("Open in the pane").on_press(|s: &mut Comet| s.toggle_new_menu()).build(k);
     let mut menu = Menu::new("new-menu").trigger(arrow).open(s.new_menu.open).placement(Placement::BottomEnd).min_width(200.0).on_close(|s: &mut Comet| s.new_menu.open = false);
     menu = menu.item(MenuItem::new("New terminal").icon(&ic::TERMINAL).on_select_tx(|s: &mut Comet, tx| {

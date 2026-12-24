@@ -263,10 +263,6 @@ mod tests {
         rt.elements().iter().any(|e| e.text.as_deref() == Some(words))
     }
 
-    fn labelled(rt: &Runtime<Comet>, label: &str) -> bool {
-        rt.elements().iter().any(|e| e.label.as_deref() == Some(label))
-    }
-
     fn press_labelled(rt: &mut Runtime<Comet>, label: &str) {
         let r = rt.elements().into_iter().find(|e| e.label.as_deref() == Some(label)).unwrap_or_else(|| panic!("{label} shows")).rect;
         tap(rt, (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0));
@@ -281,7 +277,7 @@ mod tests {
         assert!(shows_text(&rt, "Name it better"), "the comment shows under its line");
         assert_eq!(rt.presented_focus_key(), Some(crate::keyboard::COMPOSER), "the keyboard goes back to the composer");
         assert!(rt.state.panel.comments.count("t") == 1);
-        assert!(labelled(&rt, "1 Review comment"), "a chip says the comment goes with the message");
+        assert!(shows_text(&rt, "1 Review comment"), "a chip says the comment goes with the message");
         type_words(&mut rt, "Then ship");
         press(&mut rt, Key::Enter);
         let sends = sent(&rt, "session.send");
@@ -289,7 +285,7 @@ mod tests {
         assert_eq!(sends[0]["text"], "Comment on `src/a.rs`, line 2:\n```diff\n+two\n```\nName it better\n\nThen ship");
         assert_eq!(rt.state.panel.comments.count("t"), 0, "a comment goes once");
         assert!(!shows_text(&rt, "Name it better"), "a comment that went leaves Review");
-        assert!(!labelled(&rt, "1 Review comment"));
+        assert!(!shows_text(&rt, "1 Review comment"));
     }
 
     #[test]

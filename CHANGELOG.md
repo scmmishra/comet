@@ -68,6 +68,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Antigravity runs Comet's own tools without asking again, as it did before agy 1.5.26. In Auto, it runs every Comet tool without asking, including calls to your MCP servers.
 - When an agent opens a diff or a file, it comes to the front of the view pane even if a terminal there has focus. It stays behind only while you type in the pane.
 - When agents in two tabs open diffs, each tab now scrolls to its own file.
+- A long reply that links to files takes less work to draw as each word arrives. Comet now runs on a December build of Rune, its UI framework.
 
 ## 0.7.1
 

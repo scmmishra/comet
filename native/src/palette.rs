@@ -588,7 +588,7 @@ fn entry_row(s: &Comet, entry: &Entry, index: usize, active: bool, k: &Kit) -> E
                 s.palette.active = index;
             }
         })
-        .on_press_tx(move |s: &mut Comet, tx| s.select(picked.clone(), tx))
+        .on_press(move |s: &mut Comet, tx: &mut Tx| s.select(picked.clone(), tx))
         .children(lead)
         .child(text(entry.title.clone()).font(crate::theme::text(13.0)).color(k.c.text_base).truncate())
         .children(entry.detail.clone().map(|d| text(d).font(crate::theme::text(12.0)).color(k.c.text_faint).truncate()))

@@ -88,7 +88,7 @@ fn toggle_switch(on: bool, label: &'static str, on_toggle: impl Fn(&mut Comet) +
 }
 
 fn copy_btn(label: &'static str, help: &'static str, value: String, toast: &'static str, k: &Kit) -> El {
-    IconButton::new(&ic::COPY).variant(IconButtonVariant::GhostMuted).label(label).help(help).on_press_tx(move |s: &mut Comet, tx| { tx.copy(value.clone()); s.toasts.show(toast, false); }).build(k)
+    IconButton::new(&ic::COPY).variant(IconButtonVariant::GhostMuted).label(label).help(help).on_press(move |s: &mut Comet, tx: &mut Tx| { tx.copy(value.clone()); s.toasts.show(toast, false); }).build(k)
 }
 
 fn name_input(edit: &TextEdit, label: &'static str, placeholder: &str, key: &'static str, on_submit: impl Fn(&mut Comet, &mut Tx) + 'static, k: &Kit) -> El {

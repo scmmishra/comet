@@ -88,7 +88,7 @@ pub fn tab_bar(s: &Comet, k: &Kit) -> El {
             .variant(IconButtonVariant::GhostMuted)
             .control_size(ControlSize::Small)
             .label("Close tab")
-            .on_press_tx(move |s: &mut Comet, tx: &mut Tx| s.close_tab_in(&close_id, tx))
+            .on_press(move |s: &mut Comet, tx: &mut Tx| s.close_tab_in(&close_id, tx))
             .build(k)
             .focusable(false)
             .preserve_focus_on_press(true)
@@ -149,7 +149,7 @@ pub fn tab_bar(s: &Comet, k: &Kit) -> El {
         .variant(IconButtonVariant::GhostMuted)
         .label("New tab")
         .help("New tab. ⌘-click opens it next to this one.")
-        .on_press_tx(|s: &mut Comet, tx: &mut Tx| s.new_session(if s.cmd_held() { Place::Next } else { Place::End }, tx))
+        .on_press(|s: &mut Comet, tx: &mut Tx| s.new_session(if s.cmd_held() { Place::Next } else { Place::End }, tx))
         .build(k)
         .key("new-tab")
         .no_window_drag();

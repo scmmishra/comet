@@ -55,7 +55,7 @@ impl ShownFile {
             start += line.len();
         }
         let lang = path.rsplit_once('.').map(|(_, ext)| ext);
-        let highlights = rune_kit::syntax::highlight(lang, text);
+        let highlights = rune_kit::syntax::Highlighter::builtin().highlight(lang, text);
         ShownFile { file, lines, highlights, picture: std::cell::OnceCell::new(), before: None }
     }
 
@@ -470,7 +470,7 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
         el(),
     )
     .role("tab")
-    .on_press_tx(move |s: &mut Comet, tx| s.show_panel_tab(&review_id, None, tx));
+    .on_press(move |s: &mut Comet, tx: &mut Tx| s.show_panel_tab(&review_id, None, tx));
     let files = tab.files.iter().map(|file| {
         let active = shown.is_some_and(|f| f.id == file.id);
         let name = file.path.rsplit('/').next().unwrap_or(&file.path).to_owned();
@@ -479,7 +479,7 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
             .variant(IconButtonVariant::GhostMuted)
             .control_size(ControlSize::Small)
             .label(format!("Close {name}"))
-            .on_press_tx(move |s: &mut Comet, tx| {
+            .on_press(move |s: &mut Comet, tx: &mut Tx| {
                 s.edit(|w| w.close_file_tab(&close_tab, &close_id));
                 tx.instant();
             })
@@ -493,7 +493,7 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
             close,
         )
         .role("tab")
-        .on_press_tx(move |s: &mut Comet, tx| s.show_panel_tab(&show_tab, Some(show_id.clone()), tx))
+        .on_press(move |s: &mut Comet, tx: &mut Tx| s.show_panel_tab(&show_tab, Some(show_id.clone()), tx))
     });
     let terminals = tab.terminals.iter().zip(s.terminals.names(tab)).map(|(t, name)| {
         let active = terminal.is_some_and(|x| x.id == t.id);
@@ -502,7 +502,7 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
             .variant(IconButtonVariant::GhostMuted)
             .control_size(ControlSize::Small)
             .label("Close terminal")
-            .on_press_tx(move |s: &mut Comet, tx| {
+            .on_press(move |s: &mut Comet, tx: &mut Tx| {
                 s.edit(|w| w.close_terminal(&close_tab, &close_id));
                 tx.instant();
             })
@@ -516,7 +516,7 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
             close,
         )
         .role("tab")
-        .on_press_tx(move |s: &mut Comet, tx| s.show_panel_tab(&show_tab, Some(show_id.clone()), tx))
+        .on_press(move |s: &mut Comet, tx: &mut Tx| s.show_panel_tab(&show_tab, Some(show_id.clone()), tx))
     });
     let plugin_tabs = plugin_panels.iter().map(|p| {
         let active = plugin_panel.is_some_and(|x| x.id == p.id);
@@ -531,7 +531,7 @@ pub fn panel(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
             .key(format!("close-{}", p.id));
         tab_button(format!("panel-{}", p.id), text(p.title.clone()).font(crate::theme::medium(13.0)).color(if active { k.c.text_base } else { k.c.text_muted }), active, close)
             .role("tab")
-            .on_press_tx(move |s: &mut Comet, tx| s.show_panel_tab(&show_tab, Some(show_id.clone()), tx))
+            .on_press(move |s: &mut Comet, tx: &mut Tx| s.show_panel_tab(&show_tab, Some(show_id.clone()), tx))
     });
     let tabs = row()
         .key("panel-tabs")
@@ -612,7 +612,7 @@ fn review_view(s: &Comet, tab: &TabInfo, k: &Kit, layer: &mut Vec<El>) -> El {
             .variant(IconButtonVariant::GhostMuted)
             .label(if all_open { "Collapse all" } else { "Expand all" })
             .help(if all_open { "Collapse all" } else { "Expand all" })
-            .on_press_tx(move |s: &mut Comet, tx| {
+            .on_press(move |s: &mut Comet, tx: &mut Tx| {
                 if let Some(review) = s.panel.reviews.get_mut(&id) {
                     review.diff.set_all_collapsed(all_open);
                 }
@@ -689,7 +689,7 @@ pub fn diff_file_header(k: &Kit, file: &FileDiff, collapsed: bool, toggle: impl 
         .role("button")
         .expanded(!collapsed)
         .label(format!("{} {path}", if collapsed { "Expand" } else { "Collapse" }))
-        .on_press_tx(move |s: &mut Comet, tx| {
+        .on_press(move |s: &mut Comet, tx: &mut Tx| {
             toggle(s);
             tx.instant();
         })

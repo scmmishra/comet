@@ -62,7 +62,7 @@ impl<S: 'static> View<S> {
                     .role("button")
                     .label(label)
                     .child(icon(glyph, 16.0).color(l.faint).group_color(l.text).absolute((w - 16.0) / 2.0, (h - 16.0) / 2.0))
-                    .on_press_tx(move |s: &mut S, tx: &mut Tx| get(s).expand(f, gap, if tx.mods().shift { Expand::All } else { how }))
+                    .on_press(move |s: &mut S, tx: &mut Tx| get(s).expand(f, gap, if tx.mods().shift { Expand::All } else { how }))
             });
             inner = inner.child(col().key("expand").w(w + LINE_INFO_GAP).h(GAP_H).gap(LINE_INFO_GAP).fill(l.bg).children(buttons));
             let get = self.d.get_mut.clone();
@@ -71,7 +71,7 @@ impl<S: 'static> View<S> {
                 .role("button")
                 .label(count.clone())
                 .cursor(Cursor::Pointer)
-                .on_press_tx(move |s: &mut S, _| {
+                .on_press(move |s: &mut S, _: &mut Tx| {
                     let st = get(s);
                     let ends: &[Expand] = match (first, last) {
                         (true, _) => &[Expand::Up],

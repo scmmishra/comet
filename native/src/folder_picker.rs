@@ -197,7 +197,7 @@ pub fn modal(s: &Comet, window_height: f32, k: &Kit, layer: &mut Vec<El>) {
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
         .label("Close")
-        .on_press_tx(|s: &mut Comet, tx| s.close_folder_picker(tx))
+        .on_press(|s: &mut Comet, tx: &mut Tx| s.close_folder_picker(tx))
         .build(k)
         .key("folder-picker-close");
     let header = row()
@@ -274,15 +274,15 @@ pub fn modal(s: &Comet, window_height: f32, k: &Kit, layer: &mut Vec<El>) {
         crate::theme::small_button("System dialog…")
             .variant(ButtonVariant::Ghost)
             .help("Open macOS folder dialog (this Mac only)")
-            .on_press_tx(|s: &mut Comet, tx| s.local_native_dialog(tx))
+            .on_press(|s: &mut Comet, tx: &mut Tx| s.local_native_dialog(tx))
             .build(k)
             .key("folder-picker-system")
     });
-    let cancel = crate::theme::small_button("Cancel").variant(ButtonVariant::Ghost).on_press_tx(|s: &mut Comet, tx| s.close_folder_picker(tx)).build(k).key("folder-picker-cancel");
+    let cancel = crate::theme::small_button("Cancel").variant(ButtonVariant::Ghost).on_press(|s: &mut Comet, tx: &mut Tx| s.close_folder_picker(tx)).build(k).key("folder-picker-cancel");
     let open = crate::theme::small_button("Open")
         .variant(ButtonVariant::Contrast)
         .disabled(picker.path.is_empty() || picker.error.is_some())
-        .on_press_tx(|s: &mut Comet, tx| {
+        .on_press(|s: &mut Comet, tx: &mut Tx| {
             let path = s.folder_picker.path.clone();
             s.pick_folder(path, tx);
         })

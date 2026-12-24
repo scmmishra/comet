@@ -67,7 +67,7 @@ impl Ctx<'_> {
         move |s: &mut Comet, _| s.threads.toggle(&tab, &id)
     }
 
-    fn small(&self, words: impl Into<String>) -> El {
+    fn small(&self, words: impl rune::IntoTextStr) -> El {
         text(words).font(crate::theme::text(13.0))
     }
 }
@@ -147,7 +147,7 @@ fn scroll_to_end(thread_key: &str, k: &Kit) -> El {
         .fill(k.c.layer_01.alpha(0.9))
         .border(1.0, k.c.border_base)
         .role("button")
-        .on_press_tx(move |_: &mut Comet, tx| tx.scroll_to_bottom(key.clone()))
+        .on_press(move |_: &mut Comet, tx: &mut Tx| tx.scroll_to_bottom(key.clone()))
         .child(icon(&ic::CHEVRON_DOWN, crate::icons::SIZE).color(k.c.text_muted))
         .child(text("Scroll to end").font(crate::theme::text(12.0)).color(k.c.text_muted));
     row().pin(Some(0.0), None, Some(0.0), Some(8.0)).justify_center().child(k.elevate(pill, &k.elevation.md))
@@ -481,7 +481,7 @@ fn fold_view(c: &Ctx, id: &str, rows: &[ThreadRow], duration_ms: Option<f64>, st
         .child(c.small(label).color(k.c.text_faint).group_color(k.c.text_muted))
         .child(crate::icons::chevron(k, open))
         .hover_group()
-        .on_press_tx(c.toggle(id));
+        .on_press(c.toggle(id));
     col().w_full().gap(ROW_GAP).child(head).children(open.then(|| rows.iter().map(|inner| row_view(c, inner).key(inner.id().to_owned())).collect::<Vec<_>>()).into_iter().flatten())
 }
 
@@ -511,7 +511,7 @@ fn group_view(c: &Ctx, id: &str, steps: &[String], live: bool, summary: &str) ->
     } else {
         row().gap(8.0).items_center().h(STEP_HEIGHT).child(icon(group_icon(c, steps), STEP_ICON).color(k.c.text_faint)).child(c.small(summary.to_owned()).color(k.c.text_muted).group_color(k.c.text_base).truncate())
     };
-    let head = head.child(crate::icons::chevron(k, open)).key("group-head").role("button").expanded(open).hover_group().on_press_tx(c.toggle(id));
+    let head = head.child(crate::icons::chevron(k, open)).key("group-head").role("button").expanded(open).hover_group().on_press(c.toggle(id));
     let head = row().w_full().child(head.shrink());
     let thought = (live && !open && matches!(latest, ThreadItem::Tool { .. }))
         .then(|| items.iter().rev().find_map(|i| match i {
@@ -565,7 +565,7 @@ fn step_view(c: &Ctx, item: &ThreadItem) -> El {
         .child(icon(kind_icon(kind), STEP_ICON).color(k.c.text_faint))
         .child(c.small(label.to_owned()).color(ink).truncate());
     if has_detail {
-        head = head.child(crate::icons::chevron(k, open)).role("button").expanded(open).hover_group().on_press_tx(c.toggle(id));
+        head = head.child(crate::icons::chevron(k, open)).role("button").expanded(open).hover_group().on_press(c.toggle(id));
     }
     col().w_full().child(head).children(open.then(|| col().key("detail").w_full().pl(DETAIL_INDENT).mt(4.0).mb(8.0).child(step_detail(c, item))))
 }

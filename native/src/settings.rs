@@ -198,7 +198,7 @@ pub fn screen(s: &Comet, k: &Kit, layer: &mut Vec<El>) -> El {
             .fill(if selected { k.c.layer_03 } else { rune::Color::TRANSPARENT });
         let tab = if selected { tab } else { tab.hover_fill(k.c.layer_01).hover_group().hover_motion(NAV_HOVER, NAV_HOVER) };
         tab.role("tab")
-            .on_press_tx(move |s: &mut Comet, tx| {
+            .on_press(move |s: &mut Comet, tx: &mut rune::Tx| {
                 s.open_settings(id);
                 tx.instant();
             })
@@ -373,7 +373,7 @@ fn agent_tabs(s: &Comet, shown: &str, k: &Kit) -> El {
             .role("tab")
             .checked(on)
             .label(format!("{}, {}", agent.name, state_label(agent.state)))
-            .on_press_tx(move |s: &mut Comet, tx| {
+            .on_press(move |s: &mut Comet, tx: &mut rune::Tx| {
                 s.show_settings_agent(&id);
                 tx.instant();
             })

@@ -609,7 +609,7 @@ impl<S: 'static> View<S> {
             .role("button")
             .label("Comment on this line")
             .child(icon(&PLUS, 12.0).color(l.on_accent))
-            .on_press_tx(move |s: &mut S, tx| {
+            .on_press(move |s: &mut S, tx: &mut Tx| {
                 let st = get(s);
                 let lines = match st.selection() {
                     Some(sel) if sel.file == f && st.contains(&sel, at) => sel,
@@ -674,7 +674,7 @@ impl<S: 'static> View<S> {
                         .role("button")
                         .label(label)
                         .child(icon(glyph, 16.0).color(l.muted))
-                        .on_press_tx(move |s: &mut S, _| get(s).expand(f, gap, how)),
+                        .on_press(move |s: &mut S, _: &mut Tx| get(s).expand(f, gap, how)),
                 );
             };
             let step = hidden.min(EXPAND_STEP);
@@ -698,7 +698,7 @@ impl<S: 'static> View<S> {
             let count = text(if hidden == 1 { "1 unchanged line".to_owned() } else { format!("{hidden} unchanged lines") }).font(l.small).color(l.muted).key("count");
             let count = if expandable && hidden > EXPAND_STEP {
                 let get = self.d.get_mut.clone();
-                row().key("all").px(6.0).h(24.0).items_center().radius(6.0).hover(l.hover).cursor(Cursor::Pointer).role("button").label(format!("Show all {hidden} lines")).on_press_tx(move |s: &mut S, _| get(s).expand(f, gap, Expand::All)).child(count)
+                row().key("all").px(6.0).h(24.0).items_center().radius(6.0).hover(l.hover).cursor(Cursor::Pointer).role("button").label(format!("Show all {hidden} lines")).on_press(move |s: &mut S, _: &mut Tx| get(s).expand(f, gap, Expand::All)).child(count)
             } else {
                 row().key("all").px(6.0).child(count)
             };
@@ -769,7 +769,7 @@ impl<S: 'static> View<S> {
             .role("button")
             .label(if collapsed { "Expand file" } else { "Collapse file" }).expanded(!collapsed)
             .child(icon(if collapsed { l.triangle_right } else { l.triangle_down }, 16.0).color(l.muted))
-            .on_press_tx(move |s: &mut S, tx| {
+            .on_press(move |s: &mut S, tx: &mut Tx| {
                 let st = get(s);
                 st.set_collapsed(f, !st.collapsed(f));
                 if sticky {

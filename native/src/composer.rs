@@ -563,7 +563,7 @@ pub fn composer(s: &Comet, info: &crate::protocol::TabInfo, list_at: ListAt, k: 
         .variant(IconButtonVariant::Ghost)
         .control_size(ControlSize::Large)
         .label("Add images")
-        .on_press_tx(|s: &mut Comet, tx| {
+        .on_press(|s: &mut Comet, tx: &mut rune::Tx| {
             if s.refuses_images() {
                 return;
             }
@@ -847,7 +847,7 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
                 .role("button")
                 .focusable(true)
                 .expanded(!folded)
-                .on_press_tx(fold)
+                .on_press(fold)
                 .child(small(current.header.clone(), k.c.text_faint))
                 .children(folded.then(|| small(crate::format::one_line(&current.question), k.c.text_muted).truncate())),
         )
@@ -894,7 +894,7 @@ fn question_panel(s: &Comet, tab: &str, request: &str, questions: &[Question], k
                 .role("button")
                 .focusable(true)
                 .focus_fill(k.c.hover)
-                .on_press_tx(move |s: &mut Comet, tx: &mut rune::Tx| {
+                .on_press(move |s: &mut Comet, tx: &mut rune::Tx| {
                     s.type_answer(&tab, &request);
                     tx.focus(COMPOSER, false);
                 })
@@ -1046,11 +1046,11 @@ fn send_button(s: &Comet, tab: &str, empty: bool, k: &Kit) -> El {
         tx.focus(COMPOSER, false);
     };
     if !s.busy(tab) {
-        return round(IconButton::new(&ic::ARROW_UP).variant(IconButtonVariant::Submit).label("Send").disabled(empty).on_press_tx(send)).key("send");
+        return round(IconButton::new(&ic::ARROW_UP).variant(IconButtonVariant::Submit).label("Send").disabled(empty).on_press(send)).key("send");
     }
     if empty {
         let tab = tab.to_owned();
-        return round(IconButton::new(&ic::STOP).variant(IconButtonVariant::Contrast).label("Stop").on_press_tx(move |s: &mut Comet, tx| {
+        return round(IconButton::new(&ic::STOP).variant(IconButtonVariant::Contrast).label("Stop").on_press(move |s: &mut Comet, tx: &mut rune::Tx| {
             if !s.drafts.send_clicked_at.is_some_and(|at| tx.clock() - at < STOP_AFTER_SEND) {
                 s.interrupt(&tab);
             }
@@ -1063,7 +1063,7 @@ fn send_button(s: &Comet, tab: &str, empty: bool, k: &Kit) -> El {
             .variant(IconButtonVariant::Submit)
             .label(follow.label())
             .help(format!("Click to {}, ⌘-click or ⌘Enter to {}", follow.name(), follow.other().name()))
-            .on_press_tx(send),
+            .on_press(send),
     )
     .key("follow-up")
 }

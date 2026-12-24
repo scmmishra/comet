@@ -179,7 +179,7 @@ fn space_card(s: &Comet, space: &Space, tab: &str, k: &Kit) -> El {
             .radius(7.0)
             .hover(k.c.bg_base)
             .role("link")
-            .on_press_tx(move |s: &mut Comet, tx| {
+            .on_press(move |s: &mut Comet, tx: &mut rune::Tx| {
                 if let Err(e) = tx.open_url(&url) {
                     s.toasts.show(e.to_string(), true);
                 }

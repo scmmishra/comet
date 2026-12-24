@@ -109,7 +109,7 @@ pub fn minimap(s: &Comet, tab: &str, thread: &Thread, gutter: f32, height: f32, 
                 s.minimap.active = None;
             }
         })
-        .on_press_tx(move |s: &mut Comet, tx| {
+        .on_press(move |s: &mut Comet, tx: &mut rune::Tx| {
             let mark = s.minimap.active.zip(s.threads.get(&press_tab)).and_then(|(i, thread)| Some(thread.items[*thread.messages().get(i)?].id()));
             if let Some(id) = mark {
                 tx.scroll_key_to(crate::thread_view::row_key(&press_tab, id), 0.0);

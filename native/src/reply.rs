@@ -3,14 +3,14 @@
 
 use crate::shell::Comet;
 use crate::theme;
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use rune_markdown::{Event, Options, Parser, Tag, TagEnd};
 use rune::{LinkPaint, Span, Tx, col, row, text};
+use rune_kit::markdown::{InputEdit, InputTransform};
 use rune_kit::{Kit, Markdown};
-use std::cell::RefCell;
 
 const FILE_SCHEME: &str = "comet-file:";
 const MARKDOWN: Options = Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_TABLES).union(Options::ENABLE_TASKLISTS);
-const LABEL_MARKS: &str = "\\`*_[]<>&~!|";
+const LABEL_MARKS: &str = "\\`*_<>&~!|";
 const NUMBERED: [&str; 3] = ["tel", "sms", "localhost"];
 const IMAGE_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"];
 
@@ -143,10 +143,17 @@ fn decoded(target: &str) -> String {
 fn file_link(reference: &FileReference) -> String {
     let mut out = String::from("[");
     for c in file_label(reference).chars() {
-        if c.is_ascii_punctuation() && LABEL_MARKS.contains(c) {
-            out.push('\\');
+        match c {
+            // rune-kit reads `\[` as the start of math, so `\[id\]` would keep its backslashes.
+            '[' => out.push_str("&#91;"),
+            ']' => out.push_str("&#93;"),
+            _ => {
+                if LABEL_MARKS.contains(c) {
+                    out.push('\\');
+                }
+                out.push(c);
+            }
         }
-        out.push(c);
     }
     out.push_str("](<");
     out.push_str(FILE_SCHEME);
@@ -164,88 +171,28 @@ fn file_link(reference: &FileReference) -> String {
     out
 }
 
-struct Linked {
-    text: String,
-    out: String,
-    arriving: bool,
-    last_block: (usize, usize),
-    has_defs: bool,
+/// Turns inline code that names a file into a link to it. In an `arriving` text, code in the last line that may
+/// still become part of a link stays as it is.
+fn file_links(arriving: bool) -> InputTransform {
+    InputTransform::new(move |text| file_link_edits(text, arriving)).key(arriving)
 }
 
-thread_local! {
-    static LINKED: RefCell<Option<Linked>> = const { RefCell::new(None) };
-}
-
-fn link_file_names(text: &str, arriving: bool) -> String {
-    let fresh = || Linked { text: String::new(), out: String::new(), arriving, last_block: (0, 0), has_defs: false };
-    if !arriving {
-        return link_from(text, fresh()).out;
-    }
-    LINKED.with_borrow_mut(|last| {
-        let linked = match last.take() {
-            Some(l) if l.text == text => l,
-            Some(l) if text.starts_with(&l.text) => link_from(text, l),
-            _ => link_from(text, fresh()),
-        };
-        last.insert(linked).out.clone()
-    })
-}
-
-fn link_from(text: &str, known: Linked) -> Linked {
-    let Linked { text: mut known_text, mut out, arriving, last_block: (mut start, mut start_out), has_defs } = known;
-    // A link reference definition (`[label]: url` at the start of a line) in any earlier block or the
-    // newly arrived tail can link code spans in another block, so re-parse from 0 whenever one exists.
-    let has_defs = has_defs || has_link_ref_def(&text[start..]);
-    if start > 0 && has_defs {
-        start = 0;
-        start_out = 0;
-    }
-    out.truncate(start_out);
-    let mut last_block = (start, start_out);
-    let mut copied = start;
-    let mut depth = 0usize;
-    let mut links = 0usize;
+fn file_link_edits(text: &str, arriving: bool) -> Vec<InputEdit> {
     let last_line_start = if arriving { text.rfind('\n').map_or(0, |at| at + 1) } else { text.len() };
-    let last_line_has_bracket = arriving && text[last_line_start..].contains('[');
-    for (event, range) in Parser::new_ext(&text[start..], MARKDOWN).into_offset_iter() {
-        let range = start + range.start..start + range.end;
+    let last_line_has_bracket = text[last_line_start..].contains('[');
+    let mut links = 0usize;
+    let mut edits = Vec::new();
+    for (event, range) in Parser::new_ext(text, MARKDOWN).into_offset_iter() {
         match event {
-            Event::Start(tag) => {
-                if depth == 0 {
-                    let line = text[..range.start].rfind('\n').map_or(0, |at| at + 1).max(copied);
-                    last_block = (line, out.len() + line - copied);
-                }
-                depth += 1;
-                links += usize::from(matches!(tag, Tag::Link { .. } | Tag::Image { .. }));
-            }
-            Event::End(tag) => {
-                depth -= 1;
-                links -= usize::from(matches!(tag, TagEnd::Link | TagEnd::Image));
-            }
+            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => links += 1,
+            Event::End(TagEnd::Link | TagEnd::Image) => links -= 1,
             Event::Code(code) if links == 0 && !(last_line_has_bracket && range.start >= last_line_start && may_become_link(text, &range)) => {
-                if let Some(reference) = file_reference(&code) {
-                    out.push_str(&text[copied..range.start]);
-                    out.push_str(&file_link(&reference));
-                    copied = range.end;
-                }
+                edits.extend(file_reference(&code).map(|reference| InputEdit::new(range, file_link(&reference))));
             }
             _ => {}
         }
     }
-    out.push_str(&text[copied..]);
-    known_text.push_str(&text[known_text.len()..]);
-    if has_defs {
-        last_block = (0, 0);
-    }
-    Linked { text: known_text, out, arriving, last_block, has_defs }
-}
-
-fn has_link_ref_def(text: &str) -> bool {
-    text.contains("]:")
-        && text.lines().any(|line| {
-            let trimmed = line.trim_start_matches(' ');
-            line.len() - trimmed.len() <= 3 && trimmed.strip_prefix('[').and_then(|rest| rest.find("]:")).is_some_and(|end| end > 0)
-        })
+    edits
 }
 
 fn may_become_link(text: &str, code: &std::ops::Range<usize>) -> bool {
@@ -257,24 +204,24 @@ fn may_become_link(text: &str, code: &std::ops::Range<usize>) -> bool {
 }
 
 pub fn document(text: &str) -> Markdown {
-    prose(link_file_names(text, false))
+    prose(text).input_transform(file_links(false))
 }
 
 pub fn arriving(text: &str) -> Markdown {
-    prose(link_file_names(text, true)).streaming(true)
+    prose(text).input_transform(file_links(true)).streaming(true)
 }
 
 pub fn find(text: &str, done: bool, query: &str) -> Vec<Vec<std::ops::Range<usize>>> {
     let dialect = rune_kit::markdown::Dialect::new().hard_breaks(true);
-    Markdown::find_with(&link_file_names(text, !done), query, rune_kit::markdown::Case::Folded(rune_kit::search::Fold::default()), dialect)
+    Markdown::find_with_transform(text, query, rune_kit::markdown::Case::Folded(rune_kit::search::Fold::default()), dialect, &file_links(!done))
 }
 
-fn prose(text: String) -> Markdown {
+fn prose(text: &str) -> Markdown {
     Markdown::new(text).hard_breaks(true).scroll_wide(true)
 }
 
 pub fn outside(text: &str) -> Markdown {
-    prose(text.to_owned()).on_link_tx(open_link)
+    prose(text).on_link_tx(open_link)
 }
 
 pub fn copied_for<'a>(copied: Option<&'a str>, id: &str) -> Option<&'a str> {
@@ -288,8 +235,8 @@ pub fn open_link(s: &mut Comet, url: &str, tx: &mut Tx) {
 }
 
 pub fn interactive(markdown: Markdown, tab: &str, id: &str, folder: Option<&str>, copied: Option<&str>, k: &Kit) -> Markdown {
-    let tab = tab.to_owned();
-    let folder = folder.map(str::to_owned);
+    let link_key = (tab, folder);
+    let (tab, folder) = (tab.to_owned(), folder.map(str::to_owned));
     let (id, copied) = (id.to_owned(), copied.map(str::to_owned));
     let ink = k.c.text_faint;
     let hover = k.c.hover;
@@ -307,6 +254,9 @@ pub fn interactive(markdown: Markdown, tab: &str, id: &str, folder: Option<&str>
             },
             None => open_link(s, url, tx),
         })
+        // Without a key, each word that arrives rebuilds every settled block with a link in it.
+        .on_link_key(link_key)
+        .link_help_key(())
         .code_frame_key((&id, copied.as_deref().filter(|key| key.starts_with(&format!("{id}#code"))), [ink, hover, text_base, surface].map(|c| [c.r, c.g, c.b, c.a].map(f32::to_bits))))
         .code_frame(move |card, frame| {
             let key = format!("{id}#code{}", frame.index);
@@ -322,7 +272,7 @@ pub fn interactive(markdown: Markdown, tab: &str, id: &str, folder: Option<&str>
                 .hover(hover)
                 .role("button")
                 .label("Copy code")
-                .on_press_tx(move |s: &mut Comet, tx: &mut Tx| {
+                .on_press(move |s: &mut Comet, tx: &mut Tx| {
                     tx.copy(source.clone());
                     s.copied.copy(&copy_key, tx);
                 })
@@ -415,7 +365,7 @@ mod tests {
     }
 
     fn reads(text: &str) -> Vec<(String, Vec<String>)> {
-        drawn(&rune_kit::markdown::parse(&link_file_names(text, false)))
+        drawn(&rune_kit::markdown::parse_with_transform(text, rune_kit::markdown::Dialect::default(), &file_links(false)))
     }
 
     fn line(text: &str, links: &[&str]) -> (String, Vec<String>) {
@@ -533,7 +483,7 @@ mod tests {
         let mut rt = rune::Runtime::new(Reply { text: "```\none\n```\n\nMore".into(), copied: None, dark: true }, view, (400.0, 800.0), rune::Env { system_dark: true, scale: 2.0 });
         rt.frame(0.0);
         let says = |rt: &mut rune::Runtime<Reply>| rt.elements().into_iter().filter_map(|e| e.text).filter(|t| ["Copy", "Copied"].contains(&t.as_str())).collect::<Vec<_>>();
-        let fill = |rt: &mut rune::Runtime<Reply>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("b0")).expect("the block shows").fill;
+        let fill = |rt: &mut rune::Runtime<Reply>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("r#code0")).expect("the block shows").fill;
         assert_eq!(says(&mut rt), ["Copy"]);
         let dark = fill(&mut rt);
         rt.update(|r, _| {
@@ -571,68 +521,68 @@ mod tests {
         assert!(rt.state.toasts.messages().is_empty());
     }
 
+    fn linked(text: &str, arriving: bool) -> String {
+        let mut out = text.to_owned();
+        for edit in file_link_edits(text, arriving).into_iter().rev() {
+            out.replace_range(edit.range, &edit.replacement);
+        }
+        out
+    }
+
+    fn draws(parts: &[&str]) -> Vec<Vec<(Option<String>, Option<String>)>> {
+        let view = |text: &String, _: &mut rune::Cx<String>| {
+            let k = theme::kit(true);
+            col().size(400.0, 2000.0).child(interactive(arriving(text), "t", "r", None, None, k).build(k))
+        };
+        let mut rt = rune::Runtime::new(String::new(), view, (400.0, 2000.0), rune::Env { system_dark: true, scale: 2.0 });
+        let mut shown = Vec::new();
+        for (at, part) in parts.iter().enumerate() {
+            let part = part.to_string();
+            rt.update(move |text, _| *text = part);
+            rt.frame(at as f64);
+            shown.push(rt.elements().into_iter().filter(|e| e.text.is_some() || e.role == "link").map(|e| (e.key, e.text)).collect());
+        }
+        shown
+    }
+
     #[test]
     fn a_growing_reply_links_as_a_whole_one_does() {
         let text = "# See `a/b.ts`\n\nOne `c/d.ts:2` and\n`e/f.ts`.\n\n- ```js\n  `g/h.ts`\n  ```\n- `i/j.ts`\n\n  more `k/l.ts`\n\n> `m/n.ts`\n\n    `o/p.ts`\n\n| a |\n|---|\n| `q/r.ts` |\n\nEnd [`s/t.ts`][x].\n\n[x]: https://x.dev\n\nAfter `u/v.ts` **`w/x.ts`** ü.";
         let list = "Tests pass ✅\n- `y/z.ts` and `y/w.ts`";
-        for (text, step) in [text, list].into_iter().flat_map(|text| [1, 7, 40].map(|step| (text, step))) {
-            let parts: Vec<&str> = (1..=text.len()).step_by(step).filter_map(|end| text.get(..end)).collect();
-            let grown: Vec<String> = parts.iter().map(|part| link_file_names(part, true)).collect();
-            for (part, grown) in parts.iter().zip(grown) {
-                LINKED.take();
-                assert_eq!(grown, link_file_names(part, true), "{part:?}");
+        let defined_first = "[1]: https://example.com\n\nIntro paragraph.\n\nSee [`src/a.ts`][1] now.";
+        for text in [text, list, defined_first] {
+            let parts: Vec<&str> = (1..=text.len()).step_by(7).chain([text.len()]).filter_map(|end| text.get(..end)).collect();
+            for (part, grown) in parts.iter().zip(draws(&parts)) {
+                // Rune keeps what it parsed for each thread, so a new one parses the whole text.
+                let whole = std::thread::scope(|scope| scope.spawn(|| draws(&[part]).remove(0)).join()).expect("it draws");
+                assert_eq!(grown, whole, "{part:?}");
             }
-            LINKED.take();
         }
-        assert!(link_file_names(text, false).contains("[`s/t.ts`][x]"), "a link defined after it stays whole");
+        assert!(linked(text, false).contains("[`s/t.ts`][x]"), "a link defined after it stays whole");
+        assert!(linked(defined_first, true).contains("[`src/a.ts`][1]"), "and so does one defined before it");
     }
 
     #[test]
     fn a_link_that_arrives_shows_no_brackets_around_its_code() {
         for text in ["[`a/b.ts`", "[`a/b.ts` and", "[`a/b.ts`]", "[`a/b.ts`](src/a"] {
-            assert_eq!(link_file_names(text, true), text);
+            assert_eq!(linked(text, true), text);
         }
-        assert!(link_file_names("[x] `a/b.ts`", true).contains(FILE_SCHEME), "the brackets before it are closed");
-        assert!(link_file_names("[`a/b.ts`] is", true).contains(FILE_SCHEME), "it is no link");
-        assert!(link_file_names("Done ✅\n`a/b.ts`", true).contains(FILE_SCHEME), "the line before it is no part of a link");
-    }
-
-    #[test]
-    fn a_growing_reply_parses_only_its_last_block_again() {
-        LINKED.take();
-        let mark = || LINKED.with_borrow_mut(|last| last.as_mut().map(|l| l.out = l.out.to_uppercase()));
-        link_file_names("One\n\nTwo", true);
-        mark();
-        assert_eq!(link_file_names("One\n\nTwo", true), "ONE\n\nTWO", "the same text is not parsed again");
-        assert_eq!(link_file_names("One\n\nTwo more", true), "ONE\n\nTwo more");
-        assert_eq!(link_file_names("One\n\nTwo more", false), "One\n\nTwo more", "a whole text is parsed in full");
-        LINKED.take();
+        assert!(linked("[x] `a/b.ts`", true).contains(FILE_SCHEME), "the brackets before it are closed");
+        assert!(linked("[`a/b.ts`] is", true).contains(FILE_SCHEME), "it is no link");
+        assert!(linked("Done ✅\n`a/b.ts`", true).contains(FILE_SCHEME), "the line before it is no part of a link");
     }
 
     #[test]
     fn a_fence_closes_only_on_a_bare_run_as_long_as_its_opener() {
-        let linked = |text: &str| link_file_names(text, false).matches("comet-file:").count();
-        assert_eq!(linked("````md\n```ruby\n`src/a.ts`\n```\n`src/b.ts`\n````\n`src/c.ts`"), 1);
-        assert_eq!(linked("```\n```ruby\n`src/a.ts`\n```\n`src/b.ts`"), 1);
-        assert_eq!(linked("~~~\n```\n`src/a.ts`\n~~~\n`src/b.ts`"), 1);
-    }
-
-    #[test]
-    fn a_growing_reply_keeps_references_to_earlier_link_definitions() {
-        LINKED.take();
-        let first = "[1]: https://example.com\n\nIntro paragraph.\n\n";
-        let full = "[1]: https://example.com\n\nIntro paragraph.\n\nSee [`src/a.ts`][1] now.";
-        let _ = link_file_names(first, true);
-        let streamed = link_file_names(full, true);
-        LINKED.take();
-        assert_eq!(streamed, link_file_names(full, false));
-        assert!(streamed.contains("[`src/a.ts`][1]"));
-        assert!(!streamed.contains(FILE_SCHEME));
+        let links = |text: &str| linked(text, false).matches(FILE_SCHEME).count();
+        assert_eq!(links("````md\n```ruby\n`src/a.ts`\n```\n`src/b.ts`\n````\n`src/c.ts`"), 1);
+        assert_eq!(links("```\n```ruby\n`src/a.ts`\n```\n`src/b.ts`"), 1);
+        assert_eq!(links("~~~\n```\n`src/a.ts`\n~~~\n`src/b.ts`"), 1);
     }
 
     #[test]
     fn inline_code_naming_a_file_becomes_a_link() {
-        assert_eq!(link_file_names("See `src/login.ts:12` and `parse`.", false), "See [login.ts · L12](<comet-file:src/login.ts:12>) and `parse`.");
-        assert_eq!(link_file_names("```\n`src/a.ts`\n```", false), "```\n`src/a.ts`\n```");
+        assert_eq!(linked("See `src/login.ts:12` and `parse`.", false), "See [login.ts · L12](<comet-file:src/login.ts:12>) and `parse`.");
+        assert_eq!(linked("```\n`src/a.ts`\n```", false), "```\n`src/a.ts`\n```");
     }
 }

@@ -117,7 +117,7 @@ pub fn setup_actions(agent: &AgentInfo, install: String, k: &Kit) -> Vec<El> {
             let reopen = agent.sign_in_link.clone().map(|link| {
                 button("Open the page".into())
                     .variant(ButtonVariant::Contrast)
-                    .on_press_tx(move |s: &mut Comet, tx| {
+                    .on_press(move |s: &mut Comet, tx: &mut rune::Tx| {
                         if let Err(error) = tx.open_url(&link) {
                             s.toasts.error("Comet could not open the sign-in page".into(), Some(error.to_string()));
                         }

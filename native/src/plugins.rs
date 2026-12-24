@@ -490,7 +490,7 @@ fn item_view(s: &Comet, props: &Map<String, Value>, plugin: String, project: &st
         .children(lead)
         .child(lines);
     match (href, on_select) {
-        (Some(url), _) => item.hover(hover).role("link").on_press_tx(move |s: &mut Comet, tx| {
+        (Some(url), _) => item.hover(hover).role("link").on_press(move |s: &mut Comet, tx: &mut rune::Tx| {
             if let Err(e) = tx.open_url(&url) {
                 s.toasts.show(e.to_string(), true);
             }

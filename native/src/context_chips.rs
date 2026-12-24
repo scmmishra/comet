@@ -128,6 +128,10 @@ mod tests {
         Some((r[0] + r[2] / 2.0, r[1] + r[3] / 2.0))
     }
 
+    fn shows_text(rt: &Runtime<Comet>, words: &str) -> bool {
+        rt.elements().iter().any(|e| e.text.as_deref() == Some(words))
+    }
+
     fn name(rt: &Runtime<Comet>) -> String {
         rt.state.terminals.names(&rt.state.workspace.tabs[0]).remove(0)
     }
@@ -137,7 +141,7 @@ mod tests {
         let (mut rt, _) = selected("$ cargo build\r\nerror: oops\r\n");
         click(&mut rt, "Add to Message");
         let name = name(&rt);
-        assert!(labelled(&rt, &format!("{name} · 2 lines")).is_some(), "a chip names the terminal and its lines");
+        assert!(shows_text(&rt, &format!("{name} · 2 lines")), "a chip names the terminal and its lines");
         assert_eq!(rt.presented_focus_key(), Some(crate::keyboard::COMPOSER), "the keyboard goes to the composer");
         type_words(&mut rt, "Why");
         press(&mut rt, Key::Enter);
@@ -145,7 +149,7 @@ mod tests {
         assert_eq!(sends.len(), 1);
         assert_eq!(sends[0]["text"], format!("Output of terminal `{name}`:\n```\n$ cargo build\nerror: oops\n```\n\nWhy"));
         assert!(rt.state.drafts.terminal_outputs.of("t").is_empty(), "output goes once");
-        assert!(labelled(&rt, &format!("{name} · 2 lines")).is_none());
+        assert!(!shows_text(&rt, &format!("{name} · 2 lines")));
     }
 
     #[test]
@@ -155,13 +159,13 @@ mod tests {
         rt.update(move |s: &mut Comet, tx| s.add_terminal_output(&id, "\none\r\ntwo\n", tx));
         settle(&mut rt);
         let name = name(&rt);
-        assert!(labelled(&rt, &format!("{name} · 2 lines")).is_some());
+        assert!(shows_text(&rt, &format!("{name} · 2 lines")));
         let (x, y) = labelled(&rt, "Remove terminal output").expect("a chip can be taken off");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         settle(&mut rt);
-        assert!(labelled(&rt, &format!("{name} · 1 line")).is_none(), "the first chip went");
-        assert!(labelled(&rt, &format!("{name} · 2 lines")).is_some(), "the second stays");
+        assert!(!shows_text(&rt, &format!("{name} · 1 line")), "the first chip went");
+        assert!(shows_text(&rt, &format!("{name} · 2 lines")), "the second stays");
         press(&mut rt, Key::Enter);
         assert_eq!(sent(&rt, "session.send")[0]["text"], format!("Output of terminal `{name}`:\n```\none\ntwo\n```"), "output goes without words typed");
     }

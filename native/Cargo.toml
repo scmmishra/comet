@@ -6,16 +6,18 @@ publish = false
 
 [dependencies]
 # Rune is pre-release. Apps pin a rev of its `dev` branch, which is never rewritten.
-# These are Rune's default features with `native-file-dialog`, and without `embedded-fonts`, since Comet
-# draws in macOS's own fonts. `web-video` and `x11` are left out too: they do nothing on macOS.
-rune = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0", default-features = false, features = ["accessibility", "dbus", "hunspell", "metal-backend", "native-file-dialog", "ogg-audio", "png", "svg", "wayland-csd-title"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0", features = ["markdown", "mermaid"] }
-rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
+# This is the last rev before 02cee232c, which makes a view with several virtual lists panic in a debug build
+# (anomalyco/rune#11867). Move past it once that is fixed.
+# These are Rune's default features with `native-file-dialog` and `ogg-audio`, and without `embedded-fonts`,
+# since Comet draws in macOS's own fonts. The features for the web, Windows and X11 are left out too.
+# An image format left out does not fail the build. Its pictures just never show.
+rune = { git = "https://github.com/anomalyco/rune", rev = "2dbc911bc05c131f40a56a0d7cef424e5b948df0", default-features = false, features = ["a11y-tree", "aat", "accessibility", "animated", "animated-icons", "app-drag", "autohint", "bmp", "cpu-boot", "css-grid", "dbus", "desktop-shell", "devtools", "full-runtime", "gif", "headless", "hunspell", "icc", "ico", "icons", "jpeg", "json", "layer-effects", "macos-media", "macos-standard-menus", "media", "memory-inspect", "metal-backend", "metal-wgsl-compiler", "native-file-dialog", "ogg-audio", "partial-damage", "pdf-preview", "png", "retained-paint", "spellcheck", "svg", "svg-raster", "terminal-grid", "text-edit", "text-full", "text-selection", "tt-hinting", "uber-shaders", "virtual-list", "wayland-csd-title", "webp", "wgsl-compiler"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "2dbc911bc05c131f40a56a0d7cef424e5b948df0", features = ["markdown", "mermaid"] }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "2dbc911bc05c131f40a56a0d7cef424e5b948df0" }
 # System notifications: UNUserNotificationCenter, which posts only from a bundled Comet.app.
-rune-notify = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
-# rune-kit's Markdown parser, to find the code a reply names files in. It stays on the version and the features
-# rune-kit has it with, so check it when Rune moves.
-pulldown-cmark = { version = "0.13", default-features = false }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "2dbc911bc05c131f40a56a0d7cef424e5b948df0" }
+# rune-kit's Markdown parser, to find the code a reply names files in.
+rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "2dbc911bc05c131f40a56a0d7cef424e5b948df0" }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -27,24 +29,7 @@ cc = "1"
 
 [dev-dependencies]
 # Tests measure text in the font Rune embeds, so they measure the same on every Mac. `cargo build` leaves it out.
-rune = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0", default-features = false, features = ["embedded-fonts"] }
-
-# Rune builds against its own copies of these crates, and a dependency's `[patch]` does not reach
-# Comet. Without them Comet builds against the stock crates and loses Rune's input method, text
-# shaping, shader and VoiceOver heading fixes. Without Rune's naga, the WGSL overrides in Rune's
-# shaders, such as `layer_blur.wgsl`'s, can fail to compile. Rune's winit also needs Rune's
-# sctk-adwaita. `accesskit_atspi_common` and `accesskit_unix` are for Linux only. The list follows
-# the `[patch.crates-io]` table in Rune's root `Cargo.toml`, at the same rev as above.
-[patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "22c732ed89a68805a00ee3542e1dd9cab2f694c0" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "2dbc911bc05c131f40a56a0d7cef424e5b948df0", default-features = false, features = ["embedded-fonts"] }
 
 # Rune's own profiles. Full debug info for Rune made one test build take tens of GB of memory.
 [profile.dev]

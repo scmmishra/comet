@@ -360,7 +360,7 @@ fn actions(s: &Comet, server: &McpServerListing, k: &Kit) -> El {
             parts.push(
                 small_button("Open the page")
                     .variant(ButtonVariant::Ghost)
-                    .on_press_tx(move |s: &mut Comet, tx| {
+                    .on_press(move |s: &mut Comet, tx: &mut Tx| {
                         if let Err(error) = tx.open_url(&link) {
                             s.toasts.error("Comet could not open the sign-in page".into(), Some(error.to_string()));
                         }
