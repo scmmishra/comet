@@ -12,6 +12,6 @@
   },
   "devDependencies": {
     "typescript": "7.0.2",
-    "@types/bun": "1.4.4"
+    "@types/bun": "1.5.0"
   }
 }

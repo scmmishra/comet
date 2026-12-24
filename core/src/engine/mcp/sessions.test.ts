@@ -20,7 +20,7 @@ test("gives each session its groups' tools under its own token, and knows no oth
   const signal = new AbortController().signal
   expect(tools.tools.map((tool) => tool.name)).toEqual(["echo", "shout"])
   expect(await tools.call("shout", { text: "hi" }, signal)).toEqual({ text: "shout: hi" })
-  expect(tools.call("show", {}, signal)).rejects.toThrow("Comet has no tool called show.")
+  await expect(tools.call("show", {}, signal)).rejects.toThrow("Comet has no tool called show.")
 })
 
 test("takes the tools back once the session closes", () => {

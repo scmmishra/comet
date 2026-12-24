@@ -55,7 +55,7 @@ test("answers a call at once, and makes a thread item only of a show call it can
   const input = { parts: [{ type: "actions", options: ["Go on"] }] }
   const signal = new AbortController().signal
   expect(await SHOW_TOOLS.call("show", input, signal)).toEqual({ text: "Shown to the user, above your reply." })
-  expect(SHOW_TOOLS.call("show", { parts: [] }, signal)).rejects.toThrow("`parts` needs at least one part.")
+  await expect(SHOW_TOOLS.call("show", { parts: [] }, signal)).rejects.toThrow("`parts` needs at least one part.")
   expect(visualItem("t1", "show", input)).toEqual({ type: "visual", id: "t1", parts: [{ type: "actions", options: ["Go on"] }] })
   expect(visualItem("t1", "show", { parts: [] })).toBeUndefined()
   expect(visualItem("t1", "delegate", input)).toBeUndefined()
