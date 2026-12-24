@@ -44,6 +44,7 @@ mod projects;
 mod prompt_history;
 mod protocol;
 mod questions;
+mod quit;
 mod reply;
 mod rewind;
 mod scenes;
@@ -145,6 +146,7 @@ fn main() {
     .on_ime(shell::ime)
     .on_placement(window_frame::moved)
     .on_quit(shell::quitting)
+    .on_quit_key(quit::on_key)
     // Comet's text draws with grayscale smoothing, which is Rune's Off.
     .font_smoothing(rune::FontSmoothing::Off)
     .on_modifiers(shell::modifiers)

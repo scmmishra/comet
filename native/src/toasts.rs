@@ -4,7 +4,7 @@ use rune_kit::{Kit, Toast, ToastRegion};
 use rune_theme_opencode::icons as ic;
 use std::time::{Duration, Instant};
 
-const SHOWN_FOR: Duration = Duration::from_secs(5);
+pub const SHOWN_FOR: Duration = Duration::from_secs(5);
 
 struct Item {
     id: u64,
@@ -32,6 +32,15 @@ impl Toasts {
     fn push(&mut self, message: String, detail: Option<String>, error: bool) {
         self.next += 1;
         self.items.push(Item { id: self.next, message, detail, error, at: Instant::now() });
+    }
+
+    pub fn shows(&self, message: &str) -> bool {
+        self.items.iter().any(|t| t.message == message && t.at.elapsed() < SHOWN_FOR)
+    }
+
+    #[cfg(test)]
+    pub fn age(&mut self, by: Duration) {
+        self.items.iter_mut().for_each(|t| t.at -= by);
     }
 
     #[cfg(test)]

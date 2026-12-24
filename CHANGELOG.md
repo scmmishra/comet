@@ -33,6 +33,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Claude Code, Codex and Antigravity show their real marks on Mac, iPhone and iPad.
 - On iPhone and iPad, a thread shows what an agent shows with `show`: tables, diagrams and buttons. A tap on a button sends its text as your next message. Mermaid diagrams, in a visual or in a reply, draw as diagrams. A diagram the app cannot draw shows as its code. Charts do not draw yet.
 - A link to a file in a reply is now a chip with the file type's icon before the name.
+- ⌘Q now asks you to press it again before Comet quits. The second press counts while the message shows, for 5 seconds. Quit in the menu and in the Dock still quits at once.
 
 ### Fixed
 
