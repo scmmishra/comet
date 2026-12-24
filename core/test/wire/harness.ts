@@ -4,8 +4,8 @@ import { randomBytes } from "node:crypto"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { ReferenceWireClient } from "./client"
+import { CORE_COMMAND } from "./core-command"
 
-const MAIN_TS = resolve(import.meta.dir, "..", "..", "src", "main.ts")
 const FAKE_CODEX_SCRIPT = resolve(import.meta.dir, "fakes", "codex.ts")
 const FAKE_AGY_SCRIPT = resolve(import.meta.dir, "fakes", "antigravity.ts")
 
@@ -36,7 +36,7 @@ function writeShim(dir: string, name: string, scriptPath: string): string {
 }
 
 async function spawnCore(env: Record<string, string | undefined>): Promise<ChildHandle> {
-  const child = Bun.spawn([process.execPath, MAIN_TS], {
+  const child = Bun.spawn([...CORE_COMMAND], {
     env,
     stdin: "pipe",
     stdout: "pipe",

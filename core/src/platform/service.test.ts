@@ -46,10 +46,10 @@ function startFakeCore(socket: string, activeTurns = 0) {
 }
 
 test("renders a launch agent that restarts a crashed core and leaves a stopped one stopped", () => {
-  const plist = renderLaunchAgentPlist({ bun: "/A&B/bun", coreDir: "/core <dir>", mainScript: "/core/src/main.ts", logPath: "/logs/core.log" })
+  const plist = renderLaunchAgentPlist({ bun: "/A&B/bun", coreDir: "/core <dir>", coreArgs: ["--aot-program-file", "/core/main.aot"], logPath: "/logs/core.log" })
   expect(plist).toStartWith('<?xml version="1.0" encoding="UTF-8"?>')
   expect(plist).toContain(`<key>Label</key>\n  <string>${LAUNCH_AGENT_LABEL}</string>`)
-  expect(plist).toContain("<array>\n    <string>/A&amp;B/bun</string>\n    <string>/core/src/main.ts</string>\n  </array>")
+  expect(plist).toContain("<array>\n    <string>/A&amp;B/bun</string>\n    <string>--aot-program-file</string>\n    <string>/core/main.aot</string>\n  </array>")
   expect(plist).toContain("<key>WorkingDirectory</key>\n  <string>/core &lt;dir&gt;</string>")
   expect(plist).toContain("<key>RunAtLoad</key>\n  <true/>")
   expect(plist).toMatch(/<key>KeepAlive<\/key>\s*<dict>[\s\S]*<key>SuccessfulExit<\/key>\s*<false\/>\s*<\/dict>/)
@@ -114,7 +114,7 @@ test("writeLaunchAgent makes the plist's folder and a log folder only its owner 
   const home = tempFolder("agent")
   const plistPath = join(home, "Library", "LaunchAgents", `${LAUNCH_AGENT_LABEL}.plist`)
   const logPath = join(home, "comet", "run", "core.log")
-  const plist = { bun: "/bin/bun", coreDir: "/core", mainScript: "/core/src/main.ts", logPath }
+  const plist = { bun: "/bin/bun", coreDir: "/core", coreArgs: ["--aot-program-file", "/core/main.aot"], logPath }
   writeLaunchAgent({ plistPath, ...plist })
   expect(existsSync(join(home, "Library", "LaunchAgents"))).toBe(true)
   expect(mode(join(home, "comet", "run"))).toBe(0o700)
@@ -143,7 +143,7 @@ test("startDetachedCore passes the socket as --socket and keeps COMET_SOCKET out
   process.env.FAKE_MAIN_OUT = out
   let pid: number | undefined
   try {
-    expect(await startDetachedCore({ mainScript, cwd: dir, socketPath: socket })).toEqual({ started: true, alreadyRunning: false })
+    expect(await startDetachedCore({ coreArgs: [mainScript], cwd: dir, socketPath: socket })).toEqual({ started: true, alreadyRunning: false })
     const seen = JSON.parse(readFileSync(out, "utf8")) as { argv: string[]; cometSocket: string | null; pid: number }
     pid = seen.pid
     expect(seen.argv).toEqual(["--socket", socket])
@@ -164,7 +164,7 @@ test("startDetachedCore starts nothing when a live core owns the socket", async 
   startFakeCore(socket)
   const dir = tempFolder("taken"), mainScript = join(dir, "main.ts")
   writeFileSync(mainScript, "throw new Error('must not start')")
-  expect(await startDetachedCore({ mainScript, cwd: dir, socketPath: socket })).toEqual({ started: false, alreadyRunning: true })
+  expect(await startDetachedCore({ coreArgs: [mainScript], cwd: dir, socketPath: socket })).toEqual({ started: false, alreadyRunning: true })
   expect(existsSync(coreLogPath(socket))).toBe(false)
   rmSync(join(socket, ".."), { recursive: true, force: true })
 })

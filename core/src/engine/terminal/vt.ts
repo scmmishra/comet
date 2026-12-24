@@ -2,9 +2,10 @@ import { TERMINAL_SNAPSHOT, type TerminalHost } from "@comet/protocol"
 import { dlopen, FFIType, type Pointer, suffix } from "bun:ffi"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
+import { CORE_ROOT } from "../../platform/core-files"
 
-// `vt/build.sh core` links it in the repo, and the app's build copies it beside the core's source.
-const LIBRARY = join(import.meta.dir, "../../../../vt/lib", `libcomet-vt.${suffix}`)
+// `vt/build.sh core` links it in the repo, and the app's build copies it beside the compiled core.
+const LIBRARY = join(CORE_ROOT, "vt/lib", `libcomet-vt.${suffix}`)
 const HEX = /^#[0-9a-f]{6}$/i
 const EMPTY = new Uint8Array()
 

@@ -1,0 +1,9 @@
+{
+  "name": "counter-plugin",
+  "private": true,
+  "version": "1.0.0",
+  "comet": {
+    "name": "counter",
+    "api": "*"
+  }
+}

@@ -5,5 +5,7 @@
     "target": "ES2024",
     "types": ["bun"]
   },
-  "include": ["src", "test"]
+  "include": ["src", "test"],
+  // A plugin the wire tests install. Comet builds it, as it does any plugin.
+  "exclude": ["test/wire/fakes/counter-plugin"]
 }

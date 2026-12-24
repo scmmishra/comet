@@ -1,6 +1,7 @@
 import type { BunPlugin } from "bun"
 import { mkdir } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
+import { CORE_PROGRAM, PLUGIN_PACKAGE } from "../platform/core-files"
 import { instanceHome, readJsonFile, writeJsonFileAsync } from "../platform/data-files"
 
 type Built = { readonly plugin: string; readonly bun: string; readonly read: Readonly<Record<string, readonly [number, number]>>; readonly wrote: readonly string[] }
@@ -9,9 +10,9 @@ const inFlight = new Map<string, Promise<string>>()
 const fileMeta = async (p: string): Promise<readonly [number, number]> => { const { size, mtimeMs } = await Bun.file(p).stat(); return [size, mtimeMs] }
 
 const getPackages = (): Promise<Record<string, string>> => (packagesPromise ??= (async () => {
-  const solid = dirname(Bun.resolveSync("solid-js/package.json", import.meta.dir)), pkg = dirname(Bun.resolveSync("@comet/plugin/package.json", import.meta.dir))
-  const exports = ((await Bun.file(join(pkg, "package.json")).json()) as { exports: Record<string, string> }).exports
-  return { "solid-js": join(solid, "dist/solid.js"), "solid-js/store": join(solid, "store/dist/store.js"), "solid-js/universal": join(solid, "universal/dist/universal.js"), ...Object.fromEntries(Object.entries(exports).map(([p, f]) => [join("@comet/plugin", p), join(pkg, f)])) }
+  const solid = dirname(Bun.resolveSync("solid-js/package.json", PLUGIN_PACKAGE))
+  const exports = ((await Bun.file(join(PLUGIN_PACKAGE, "package.json")).json()) as { exports: Record<string, string> }).exports
+  return { "solid-js": join(solid, "dist/solid.js"), "solid-js/store": join(solid, "store/dist/store.js"), "solid-js/universal": join(solid, "universal/dist/universal.js"), ...Object.fromEntries(Object.entries(exports).map(([p, f]) => [join("@comet/plugin", p), join(PLUGIN_PACKAGE, f)])) }
 })())
 
 /** Takes Solid's browser build: under Bun, `solid-js` resolves to its server build, which has no reactivity. */
@@ -42,7 +43,9 @@ async function buildPlugin(outdir: string, name: string, plugin: string): Promis
   const [, packages] = await Promise.all([Bun.write(entry, `import { startHost } from "@comet/plugin/host"\nimport plugin from ${JSON.stringify(plugin)}\nstartHost(plugin)\n`), getPackages()])
   const result = await Bun.build({ entrypoints: [entry], outdir, naming: `${name}.js`, target: "bun", conditions: ["browser"], plugins: [solidJsx(packages)], publicPath: `${outdir}/`, metafile: true, throw: false })
   if (!result.success) throw new Error(`Comet could not build the plugin ${name}: ${result.logs.map(String).join("\n")}`)
-  const stamped = await Promise.all([...Object.keys(result.metafile!.inputs).map((p) => resolve(p)), import.meta.path].map(async (p) => [p, await fileMeta(p)] as const))
+  // This module decides how a plugin builds. A compiled core carries it in its program file.
+  const builder = Bun.isStandaloneExecutable ? CORE_PROGRAM : import.meta.path
+  const stamped = await Promise.all([...Object.keys(result.metafile!.inputs).map((p) => resolve(p)), builder].map(async (p) => [p, await fileMeta(p)] as const))
   await writeJsonFileAsync(builtFile, { plugin, bun: Bun.version, read: Object.fromEntries(stamped), wrote: result.outputs.map((o) => o.path) } satisfies Built)
   return bundle
 }

@@ -17,7 +17,7 @@ export const coreLogPath = (socketPath = defaultSocketPath()) => join(dirname(so
 
 const escapeXml = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;")
 
-export function renderLaunchAgentPlist({ bun, coreDir, mainScript, logPath }: { bun: string; coreDir: string; mainScript: string; logPath: string }): string {
+export function renderLaunchAgentPlist({ bun, coreDir, coreArgs, logPath }: { bun: string; coreDir: string; coreArgs: readonly string[]; logPath: string }): string {
   const string = (value: string) => `<string>${escapeXml(value)}</string>`
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -27,8 +27,7 @@ export function renderLaunchAgentPlist({ bun, coreDir, mainScript, logPath }: { 
   ${string(LAUNCH_AGENT_LABEL)}
   <key>ProgramArguments</key>
   <array>
-    ${string(bun)}
-    ${string(mainScript)}
+    ${[bun, ...coreArgs].map(string).join("\n    ")}
   </array>
   <key>WorkingDirectory</key>
   ${string(coreDir)}
@@ -49,7 +48,7 @@ export function renderLaunchAgentPlist({ bun, coreDir, mainScript, logPath }: { 
 `
 }
 
-export function writeLaunchAgent({ plistPath, ...plist }: { plistPath: string; bun: string; coreDir: string; mainScript: string; logPath: string }): void {
+export function writeLaunchAgent({ plistPath, ...plist }: { plistPath: string; bun: string; coreDir: string; coreArgs: readonly string[]; logPath: string }): void {
   mkdirSync(dirname(plistPath), { recursive: true })
   // launchd opens the log before the core makes its run folder, and fails the job when the folder is missing.
   mkdirSync(dirname(plist.logPath), { recursive: true, mode: 0o700 })
@@ -152,7 +151,7 @@ export async function waitForCoreStop(socketPath = defaultSocketPath(), timeoutM
   return until(async () => !(await probeUnixSocket(socketPath)), timeoutMs)
 }
 
-export async function startDetachedCore(options: { bun?: string; mainScript: string; cwd: string; socketPath?: string; timeoutMs?: number }): Promise<{ started: boolean; alreadyRunning: boolean }> {
+export async function startDetachedCore(options: { bun?: string; coreArgs: readonly string[]; cwd: string; socketPath?: string; timeoutMs?: number }): Promise<{ started: boolean; alreadyRunning: boolean }> {
   const socketPath = options.socketPath ?? defaultSocketPath()
   if (await probeUnixSocket(socketPath)) return { started: false, alreadyRunning: true }
   const logPath = coreLogPath(socketPath)
@@ -161,7 +160,7 @@ export async function startDetachedCore(options: { bun?: string; mainScript: str
   let child: ReturnType<typeof spawn>
   try {
     // The socket goes as an argument, so COMET_SOCKET never reaches the core and the programs it runs. Bun leaves out an undefined variable.
-    child = spawn([options.bun ?? process.execPath, options.mainScript, "--socket", socketPath], {
+    child = spawn([options.bun ?? process.execPath, ...options.coreArgs, "--socket", socketPath], {
       cwd: options.cwd, stdin: "ignore", stdout: log, stderr: log, detached: true, env: { COMET_SOCKET: undefined },
     })
   } finally {

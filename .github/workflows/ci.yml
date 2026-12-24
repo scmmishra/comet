@@ -95,6 +95,9 @@ jobs:
 
       - run: scripts/package.sh
 
+      - name: Test the compiled core the app carries
+        run: COMET_TEST_STAGE=dist/stage bun test core/test/wire
+
       - name: Check the app's version and signature
         run: |
           plist=dist/mac-arm64/Comet.app/Contents/Info.plist

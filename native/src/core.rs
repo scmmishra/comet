@@ -13,6 +13,9 @@ use tungstenite::WebSocket;
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const START_POLL: Duration = Duration::from_millis(50);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+// `scripts/stage-core.sh` compiles the core the app carries.
+const COMPILED_CORE: &[&str] = &["--aot-program-file", "main.aot"];
+const SOURCE_CORE: &[&str] = &["core/src/main.ts"];
 const DEV_INSTANCE: &str = "native";
 const SOCKET_FILE: &str = "core.sock";
 const RUN_FOLDER: &str = "run";
@@ -23,6 +26,8 @@ const LAUNCH_AGENT_LABEL: &str = "app.comet.core";
 pub struct Setup {
     pub bun: PathBuf,
     pub dir: PathBuf,
+    /// What Bun takes to run the core from `dir`.
+    pub args: &'static [&'static str],
     pub instance: Option<&'static str>,
 }
 
@@ -36,9 +41,9 @@ fn setup_for(exe: &Path, bun: Option<std::ffi::OsString>) -> Setup {
     match contents {
         Some(contents) => {
             let resources = contents.join("Resources");
-            Setup { bun: resources.join("bun"), dir: resources.join("core"), instance: None }
+            Setup { bun: resources.join("bun"), dir: resources.join("core"), args: COMPILED_CORE, instance: None }
         }
-        None => Setup { bun: bun.map_or_else(|| "bun".into(), PathBuf::from), dir: repo(), instance: Some(DEV_INSTANCE) },
+        None => Setup { bun: bun.map_or_else(|| "bun".into(), PathBuf::from), dir: repo(), args: SOURCE_CORE, instance: Some(DEV_INSTANCE) },
     }
 }
 
@@ -436,7 +441,7 @@ fn connect_and_run(setup: &Setup, home_override: Option<&Path>, socket: &Path, e
 fn command(setup: &Setup, home_override: Option<&Path>, socket: &Path) -> Command {
     use std::os::unix::process::CommandExt;
     let mut command = Command::new(&setup.bun);
-    command.arg("core/src/main.ts").current_dir(&setup.dir).arg("--socket").arg(socket).env_remove("COMET_TOKEN").env_remove("COMET_INSTANCE").env_remove("COMET_SOCKET");
+    command.args(setup.args).current_dir(&setup.dir).arg("--socket").arg(socket).env_remove("COMET_TOKEN").env_remove("COMET_INSTANCE").env_remove("COMET_SOCKET");
     if let Some(instance) = setup.instance {
         command.env("COMET_INSTANCE", instance);
     }
@@ -458,9 +463,9 @@ pub(crate) mod tests {
     fn a_bundled_comet_runs_the_core_in_its_resources_and_one_from_the_repo_runs_its_own() {
         let bundled = setup_for(Path::new("/Applications/Comet.app/Contents/MacOS/Comet"), Some("/opt/bun".into()));
         let resources = Path::new("/Applications/Comet.app/Contents/Resources");
-        assert_eq!(bundled, Setup { bun: resources.join("bun"), dir: resources.join("core"), instance: None }, "a bundle ignores COMET_BUN and serves ~/.comet");
+        assert_eq!(bundled, Setup { bun: resources.join("bun"), dir: resources.join("core"), args: COMPILED_CORE, instance: None }, "a bundle ignores COMET_BUN and serves ~/.comet");
         let dev = setup_for(Path::new("/code/comet/native/target/debug/comet"), None);
-        assert_eq!(dev, Setup { bun: "bun".into(), dir: repo(), instance: Some(DEV_INSTANCE) });
+        assert_eq!(dev, Setup { bun: "bun".into(), dir: repo(), args: SOURCE_CORE, instance: Some(DEV_INSTANCE) });
         assert_eq!(setup_for(Path::new("/code/comet/native/target/debug/comet"), Some("/opt/bun".into())).bun, Path::new("/opt/bun"));
     }
 
@@ -468,7 +473,7 @@ pub(crate) mod tests {
     fn a_core_takes_no_token_instance_or_socket_from_the_comet_whose_terminal_started_it() {
         let socket = Path::new("/tmp/cn-env.sock");
         let removed = |instance| {
-            let command = command(&Setup { bun: "bun".into(), dir: repo(), instance }, None, socket);
+            let command = command(&Setup { bun: "bun".into(), dir: repo(), args: SOURCE_CORE, instance }, None, socket);
             let args = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>();
             assert_eq!(args, ["core/src/main.ts", "--socket", "/tmp/cn-env.sock"]);
             ["COMET_TOKEN", "COMET_INSTANCE", "COMET_SOCKET"].map(|name| command.get_envs().find(|(key, _)| *key == name).map(|(_, value)| value.map(|v| v.to_string_lossy().into_owned())))
@@ -483,8 +488,8 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&user);
         let agents = user.join("Library/LaunchAgents");
         std::fs::create_dir_all(&agents).unwrap();
-        let bundled = Setup { bun: "bun".into(), dir: repo(), instance: None };
-        let dev = Setup { bun: "bun".into(), dir: repo(), instance: Some(DEV_INSTANCE) };
+        let bundled = Setup { bun: "bun".into(), dir: repo(), args: SOURCE_CORE, instance: None };
+        let dev = Setup { bun: "bun".into(), dir: repo(), args: SOURCE_CORE, instance: Some(DEV_INSTANCE) };
         let own = user.join(".comet").join(RUN_FOLDER).join(SOCKET_FILE);
         assert_eq!(launch_agent_plist_in(&bundled, &own, false, Some(&user)), None, "no plist, no launch agent");
         assert_eq!(launch_agent_plist_in(&bundled, &own, false, None), None);
@@ -502,7 +507,7 @@ pub(crate) mod tests {
     fn a_core_that_exits_at_start_fails_fast_and_names_its_log() {
         let home = std::env::temp_dir().join(format!("comet-native-early-exit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
-        let setup = Setup { bun: PathBuf::from("/usr/bin/false"), dir: std::env::temp_dir(), instance: None };
+        let setup = Setup { bun: PathBuf::from("/usr/bin/false"), dir: std::env::temp_dir(), args: SOURCE_CORE, instance: None };
         let (socket, external) = target_socket(&setup, Some(&home), None);
         let started = Instant::now();
         let result = connect_or_spawn(&setup, Some(&home), &socket, external);
@@ -556,7 +561,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_socket_from_the_environment_is_external_and_otherwise_it_lives_in_the_instance_run_folder() {
-        let dev = Setup { bun: "bun".into(), dir: repo(), instance: Some(DEV_INSTANCE) };
+        let dev = Setup { bun: "bun".into(), dir: repo(), args: SOURCE_CORE, instance: Some(DEV_INSTANCE) };
         let home = Path::new("/h");
         assert_eq!(target_socket(&dev, Some(home), Some(Path::new("/s.sock"))), (PathBuf::from("/s.sock"), true));
         assert_eq!(target_socket(&dev, Some(home), None), (home.join(DEV_INSTANCE).join("run").join("core.sock"), false));
@@ -921,7 +926,7 @@ pub(crate) mod tests {
         let socket = short_socket("external");
         let setup = setup();
         let mut command = Command::new(&setup.bun);
-        command.arg("core/src/main.ts").arg("--socket").arg(&socket).current_dir(&setup.dir);
+        command.args(setup.args).arg("--socket").arg(&socket).current_dir(&setup.dir);
         for (key, _) in std::env::vars_os() {
             let key = key.to_string_lossy();
             if key.starts_with("COMET_") || key == "CLAUDECODE" || key.starts_with("CLAUDE_CODE_") {

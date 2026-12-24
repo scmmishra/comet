@@ -6,8 +6,8 @@ import { tempFolder } from "../test-support"
 import { bundledCommand, commandFolder, linkCommand } from "./command-line-tool"
 
 test("finds the command Comet.app carries, and none for a core run from the repo", () => {
-  expect(bundledCommand("/Applications/Comet.app/Contents/Resources/core/core/src")).toBe("/Applications/Comet.app/Contents/Resources/bin/comet")
-  expect(bundledCommand("/Users/me/code/comet/core/src")).toBeUndefined()
+  expect(bundledCommand("/Applications/Comet.app/Contents/Resources/core")).toBe("/Applications/Comet.app/Contents/Resources/bin/comet")
+  expect(bundledCommand("/Users/me/code/comet")).toBeUndefined()
   expect(commandFolder()).toBe(join(homedir(), ".local", "bin"))
 })
 

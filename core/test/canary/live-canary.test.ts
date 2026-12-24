@@ -2,11 +2,11 @@ import { afterEach, expect, test } from "bun:test"
 import type { AgentId, CoreReady, TabInfo, ThreadItem } from "@comet/protocol"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { join } from "node:path"
 import { ReferenceWireClient } from "../wire/client"
+import { CORE_COMMAND } from "../wire/core-command"
 
 const LIVE = process.env.COMET_LIVE_CANARY === "1"
-const MAIN_TS = resolve(import.meta.dir, "..", "..", "src", "main.ts")
 
 const cleanups: (() => Promise<void> | void)[] = []
 afterEach(async () => {
@@ -31,7 +31,7 @@ test.skipIf(!LIVE)(
     // macOS caps a socket path at 103 bytes, so the socket lives in /tmp, not the system temp folder.
     const socketRoot = mkdtempSync("/tmp/cc-")
     const { COMET_HOME: _, COMET_SOCKET: __, ...inherited } = process.env
-    const child = Bun.spawn([process.execPath, MAIN_TS], {
+    const child = Bun.spawn([...CORE_COMMAND], {
       env: { ...inherited, COMET_HOME: cometHome, COMET_SOCKET: join(socketRoot, "core.sock") },
       stdin: "pipe",
       stdout: "pipe",

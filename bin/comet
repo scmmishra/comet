@@ -19,8 +19,8 @@ if [ ! -d "$app" ]; then
   exit 1
 fi
 if [ "${1:-}" = "plugin" ] || [ "${1:-}" = "restore" ] || [ "${1:-}" = "core" ]; then
-  # The app carries the core's source and the Bun that runs it, as `scripts/package.sh` lays them out.
-  exec "$app/Contents/Resources/bun" "$app/Contents/Resources/core/core/src/cli.ts" "$@"
+  # The app carries the compiled CLI and the Bun that runs it, as `scripts/stage-core.sh` lays them out.
+  exec "$app/Contents/Resources/bun" --aot-program-file "$app/Contents/Resources/core/cli.aot" "$@"
 fi
 if [ $# -eq 1 ] && [ -d "$1" ]; then
   folder="$(cd "$1" && pwd)"

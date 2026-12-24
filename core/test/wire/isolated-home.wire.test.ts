@@ -5,8 +5,8 @@ import { randomBytes } from "node:crypto"
 import { homedir, tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { ReferenceWireClient } from "./client"
+import { CORE_COMMAND } from "./core-command"
 
-const MAIN_TS = resolve(import.meta.dir, "..", "..", "src", "main.ts")
 const FAKE_CODEX_SCRIPT = resolve(import.meta.dir, "fakes", "codex.ts")
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex")
 const LAUNCH_ID = "iso-launch-1"
@@ -85,7 +85,7 @@ async function startIsolatedCore(): Promise<IsolatedCore> {
   // macOS caps a socket path at 103 bytes, so the socket lives under a short /tmp folder.
   const socketRoot = `/tmp/ciso-${randomBytes(4).toString("hex")}`
   const socket = join(socketRoot, "run", "core.sock")
-  const child = Bun.spawn([process.execPath, MAIN_TS], {
+  const child = Bun.spawn([...CORE_COMMAND], {
     env: {
       ...inheritedEnv(),
       HOME: home,

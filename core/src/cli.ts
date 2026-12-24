@@ -1,7 +1,8 @@
 import type { PluginSetting, PluginSettingValue } from "@comet/protocol"
 import { existsSync, rmSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { resolve } from "node:path"
 import { listRestoreBackups, restoreFromBackup } from "./engine/git/checkpoints"
+import { CORE_ARGS, CORE_ROOT } from "./platform/core-files"
 import { defaultSocketPath, serviceSocketPath } from "./platform/socket"
 import { coreLogPath, launchAgentPath, loadLaunchAgent, queryCoreStatus, startDetachedCore, startServiceCore, stopCoreOverSocket, unloadLaunchAgent, waitForCoreStop, writeLaunchAgent, type CoreStatus } from "./platform/service"
 import { setPluginOn, whereOn } from "./plugins/config"
@@ -46,9 +47,6 @@ const CORE_OPTIONS: Record<string, readonly string[]> = { status: ["--json"], st
 // Exit code for a refusal that protects running turns, so a script can tell it from a failure.
 const EXIT_REFUSED = 2
 const NOT_RUNNING = "Comet core is not running."
-// The app starts the core with this folder as its working directory, and so does launchd.
-const CORE_ROOT = resolve(import.meta.dir, "../..")
-const MAIN_SCRIPT = join(import.meta.dir, "main.ts")
 
 const OPTIONS: Record<string, readonly string[]> = { add: ["--no-input"], remove: ["--purge"], on: ["--everywhere", "--project"], off: ["--everywhere", "--project"] }
 const here = () => process.env.PWD ?? process.cwd()
@@ -172,7 +170,7 @@ class Exit extends Error {
 // launchd runs the core on the standard socket. A core on another socket or instance, as in a test, starts detached.
 async function startCore(socket: string) {
   const viaService = socket === serviceSocketPath() && existsSync(launchAgentPath())
-  return viaService ? startServiceCore(socket) : startDetachedCore({ mainScript: MAIN_SCRIPT, cwd: CORE_ROOT, socketPath: socket })
+  return viaService ? startServiceCore(socket) : startDetachedCore({ coreArgs: CORE_ARGS, cwd: CORE_ROOT, socketPath: socket })
 }
 
 async function startedStatus(socket: string) {
@@ -221,7 +219,7 @@ async function core([command, ...args]: string[]): Promise<string> {
     }
     case "install-service": {
       const plist = launchAgentPath(), serviceSocket = serviceSocketPath()
-      writeLaunchAgent({ plistPath: plist, bun: process.execPath, coreDir: CORE_ROOT, mainScript: MAIN_SCRIPT, logPath: coreLogPath(serviceSocket) })
+      writeLaunchAgent({ plistPath: plist, bun: process.execPath, coreDir: CORE_ROOT, coreArgs: CORE_ARGS, logPath: coreLogPath(serviceSocket) })
       // Loading the job starts a core. With one running already, the second would exit, so the job loads at the next start.
       if (await queryCoreStatus(serviceSocket)) return `Wrote ${plist}. launchd takes it over the next time the core starts.`
       loadLaunchAgent(plist)

@@ -1,9 +1,10 @@
 import { PLUGIN_NAME, PLUGIN_SETTING_TYPES, type PluginSetting } from "@comet/protocol"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import { PLUGIN_PACKAGE } from "../platform/core-files"
 import { isRecord } from "../platform/text"
 
-export const API_VERSION: string = JSON.parse(readFileSync(Bun.resolveSync("@comet/plugin/package.json", import.meta.dir), "utf8")).version
+export const API_VERSION: string = JSON.parse(readFileSync(join(PLUGIN_PACKAGE, "package.json"), "utf8")).version
 export interface Manifest { readonly name: string; readonly title?: string; readonly api?: string; readonly settings: readonly PluginSetting[]; readonly version?: string; readonly description?: string }
 
 function readSettings(value: unknown, file: string): PluginSetting[] {

@@ -1,7 +1,7 @@
 #!/bin/bash
-# Builds dist/mac-arm64/Comet.app, the native Comet, for this Mac. The app carries the core's source, the
-# core's production packages and the Bun binary that runs it, so it needs nothing from the repo. It runs
-# the Claude Code installed on the Mac, found on the login shell's PATH.
+# Builds dist/mac-arm64/Comet.app, the native Comet, for this Mac. The app carries the compiled
+# core and the Bun binary that runs it, so it needs nothing from the repo. It runs the Claude Code installed
+# on the Mac, found on the login shell's PATH.
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 app="$repo/dist/mac-arm64/Comet.app"
