@@ -154,21 +154,17 @@ struct Drawn<'a> {
 impl<'a> Drawn<'a> {
     fn of(row: &'a Row, look: Look) -> Drawn<'a> {
         let mut drawn = Drawn { text: String::with_capacity(row.text.len()), ..Drawn::default() };
-        let cols = row.runs.last().map_or(0, |run| run.col + run.cols);
         for run in &row.runs {
-            drawn.run(row, run, cols, look);
+            drawn.run(row, run, look);
         }
         drawn
     }
 
-    fn run(&mut self, row: &'a Row, run: &Run, row_cols: usize, look: Look) {
+    fn run(&mut self, row: &'a Row, run: &Run, look: Look) {
         let (color, art, style) = (look.text(&run.style), look.art(&run.style), &run.style);
         let from = self.text.len();
         for RowCell { col, cols, glyph, pinned } in row.cells(run) {
-            // Rune clips a row's text to the row, and gives that clip the pane's round corners. They would cut the
-            // first and the last column of every row. A pinned cell has no clip of its own.
-            let at_the_edge = col == 0 || col + cols == row_cols;
-            if pinned || (at_the_edge && glyph != " ") {
+            if pinned {
                 self.text.extend(std::iter::repeat_n(' ', cols));
                 let mut chars = glyph.chars();
                 let alone = chars.next().filter(|_| chars.next().is_none());
@@ -252,17 +248,6 @@ mod tests {
         assert!(pins("plain caf\u{e9} -> \u{fc}").is_empty(), "ASCII and Latin fit");
         assert_eq!(pins("cafe\u{301}"), ["e\u{301}"], "a mark stays on its letter");
         assert_eq!(row("a\tb").text.trim_end(), "a       b", "a tab takes no room of its own");
-    }
-
-    #[test]
-    fn the_first_and_last_columns_are_pinned_out_of_the_row_s_clip() {
-        let shown = |output: &str| {
-            let row = row(output);
-            let drawn = Drawn::of(&row, look(true));
-            (drawn.text, drawn.cells.iter().map(|c| (c.0, c.2.to_owned())).collect::<Vec<_>>())
-        };
-        assert_eq!(shown("abcdefghijklmnopqrst"), (" bcdefghijklmnopqrs ".to_owned(), vec![(0, "a".to_owned()), (19, "t".to_owned())]));
-        assert!(shown(" b").1.is_empty(), "an empty cell has nothing to cut");
     }
 
     #[test]
