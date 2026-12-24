@@ -30,6 +30,7 @@ fn scope_words(scope: &str) -> (&'static str, &'static str) {
 
 pub struct Review {
     scope: String,
+    dir: Option<String>,
     rev: Option<String>,
     files: Vec<FileChange>,
     diff: DiffState,
@@ -141,18 +142,19 @@ impl Comet {
         tab.review_scope.as_deref().unwrap_or("thread")
     }
 
-    pub fn take_review_req(&mut self, tab: String, scope: String, rev: Option<String>, unchanged: bool, files: Vec<FileChange>, req_id: Option<String>) -> bool {
+    #[allow(clippy::too_many_arguments)]
+    pub fn take_review_req(&mut self, tab: String, scope: String, dir: Option<String>, rev: Option<String>, unchanged: bool, files: Vec<FileChange>, req_id: Option<String>) -> bool {
         if let Some(id) = req_id.as_deref()
             && self.panel.review_reqs.get(&tab).map(String::as_str) != Some(id)
         {
             return false;
         }
         let had = self.panel.reviews.get(&tab).is_some_and(|r| r.scope == scope);
-        self.take_review(tab, scope, rev, unchanged, files);
+        self.take_review(tab, scope, dir, rev, unchanged, files);
         !(unchanged && had)
     }
 
-    pub fn take_review(&mut self, tab: String, scope: String, rev: Option<String>, unchanged: bool, files: Vec<FileChange>) {
+    pub fn take_review(&mut self, tab: String, scope: String, dir: Option<String>, rev: Option<String>, unchanged: bool, files: Vec<FileChange>) {
         let Some(info) = self.workspace.tab(&tab) else { return };
         if Comet::scope(info) != scope {
             return;
@@ -161,6 +163,7 @@ impl Comet {
             revealing.read = true;
         }
         if unchanged && let Some(review) = self.panel.reviews.get_mut(&tab).filter(|r| r.scope == scope) {
+            review.dir = dir;
             if rev.is_some() {
                 review.rev = rev;
             }
@@ -169,6 +172,7 @@ impl Comet {
         let diffs = |files: &[FileChange]| files.iter().flat_map(|f| parse(&f.patch)).collect::<Vec<_>>();
         match self.panel.reviews.get_mut(&tab).filter(|r| r.scope == scope) {
             Some(review) if review.files == files => {
+                review.dir = dir;
                 review.rev = rev;
             }
             Some(review) => {
@@ -176,12 +180,13 @@ impl Comet {
                 let collapsed = starts_folded(&diffs);
                 review.diff.update_files(diffs, collapsed);
                 review.files = files;
+                review.dir = dir;
                 review.rev = rev;
                 self.show_comments(&tab);
             }
             None => {
                 let diff = self.panel.diff_state(diffs(&files));
-                self.panel.reviews.insert(tab.clone(), Review { scope, rev, files, diff });
+                self.panel.reviews.insert(tab.clone(), Review { scope, dir, rev, files, diff });
                 self.show_comments(&tab);
             }
         }
@@ -646,12 +651,13 @@ fn file_header(tab: String, dark: bool) -> impl Fn(&Comet, usize, bool) -> El + 
         let Some(file) = s.panel.reviews.get(&tab).and_then(|r| r.diff.files().get(f)) else { return el() };
         let path = file.path().to_owned();
         let name = path.rsplit_once('/').map_or(path.as_str(), |(_, n)| n);
+        let full = s.panel.reviews.get(&tab).and_then(|r| r.dir.as_ref()).map_or_else(|| path.clone(), |dir| format!("{}/{path}", dir.trim_end_matches('/')));
         let (toggle_tab, open_tab) = (tab.clone(), tab.clone());
         let open = IconButton::new(&ic::ARROW_UP_RIGHT)
             .variant(IconButtonVariant::GhostMuted)
             .control_size(ControlSize::Small)
             .label(format!("Open {name}"))
-            .on_press(move |s: &mut Comet| s.open_file(&open_tab, &path, None))
+            .on_press(move |s: &mut Comet| s.open_file(&open_tab, &full, None))
             .build(k);
         let toggle = move |s: &mut Comet| {
             if let Some(review) = s.panel.reviews.get_mut(&toggle_tab) {
@@ -893,6 +899,33 @@ mod tests {
         s.receive(message(serde_json::json!({ "type": "review.show", "tabId": "t", "scope": "git" }))).unwrap();
         assert!(asked(&mut s));
         assert!(s.panel.revealing.is_empty(), "with no file named, nothing waits to be scrolled to");
+    }
+
+    #[test]
+    fn review_reads_the_changes_again_when_a_move_starts_waiting_and_opens_files_from_their_checkout() {
+        use crate::keyboard::tests::{get, message, sent, settle, window};
+        let mut rt = window();
+        rt.update(|s, _| s.open_review("t", "git"));
+        let _ = rt.state.sent();
+        let moving = || message(serde_json::json!({ "type": "tab.moving", "tabId": "t", "project": "/w/side" }));
+        get(&mut rt, moving());
+        assert_eq!(sent(&rt, "review.get").len(), 1);
+        get(&mut rt, moving());
+        assert!(sent(&rt, "review.get").is_empty(), "the same move again changes nothing");
+
+        let review = |dir: &str, unchanged: bool| {
+            let files = if unchanged { serde_json::json!([]) } else { serde_json::json!([{ "path": "src/login.ts", "status": "modified", "additions": 1, "deletions": 0, "patch": "--- a/src/login.ts\n+++ b/src/login.ts\n@@ -1 +1,2 @@\n one\n+two\n" }]) };
+            message(serde_json::json!({ "type": "review", "tabId": "t", "scope": "git", "dir": dir, "rev": "a:b", "unchanged": unchanged, "files": files }))
+        };
+        get(&mut rt, review("/code/web", false));
+        get(&mut rt, review("/w/side", true));
+        assert_eq!(rt.state.panel.reviews["t"].dir.as_deref(), Some("/w/side"), "the same changes can be in another checkout");
+        let open = rt.elements().into_iter().find(|e| e.label.as_deref() == Some("Open login.ts")).expect("a file's header opens it").rect;
+        let (x, y) = (open[0] + open[2] / 2.0, open[1] + open[3] / 2.0);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert_eq!(open_files(&rt.state), [("/w/side/src/login.ts".to_owned(), None)]);
     }
 
     #[test]

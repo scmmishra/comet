@@ -203,6 +203,7 @@ impl Comet {
         self.threads.reset_live();
         self.terminals.on_reconnect();
         self.panel.mark_stale();
+        self.worktrees.forget_moves();
         self.plugins.forget_asked();
         self.start.forget_read();
         self.resync_folder_picker();
@@ -478,6 +479,10 @@ impl Comet {
             CoreMessage::WorktreeLosses { tab_id, losses, req_id } => self.worktree_checked_req(tab_id, losses, req_id),
             CoreMessage::WorktreeRemoved { tab_id } => result = self.close_tab(&tab_id),
             CoreMessage::TabMoved { tab_id, project } => self.tab_moved(&tab_id, project),
+            CoreMessage::TabMoving { tab_id, project } => {
+                changed = self.workspace.active.as_deref() == Some(tab_id.as_str());
+                self.tab_moving(&tab_id, project);
+            }
             CoreMessage::SessionHistory { tab_id, items, context, forked_from, rows } => {
                 let active = self.workspace.active.as_deref() == Some(tab_id.as_str());
                 let before_state = self.threads.get(&tab_id).and_then(crate::threads::Thread::state);
@@ -540,9 +545,9 @@ impl Comet {
             }
             CoreMessage::Mcp { project, agent, servers } => self.projects.read_mcp(project, agent, servers),
             CoreMessage::FilesFound { project, query, paths, req_id } => self.found_files_req(project, query, paths, req_id),
-            CoreMessage::Review { tab_id, scope, rev, unchanged, files, req_id } => {
+            CoreMessage::Review { tab_id, scope, dir, rev, unchanged, files, req_id } => {
                 let is_active = self.workspace.active.as_deref() == Some(tab_id.as_str());
-                let updated = self.take_review_req(tab_id, scope, rev, unchanged, files, req_id);
+                let updated = self.take_review_req(tab_id, scope, dir, rev, unchanged, files, req_id);
                 changed = is_active && updated;
             }
             CoreMessage::TerminalBytes { id, data, replay } => match tx {

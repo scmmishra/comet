@@ -1136,6 +1136,12 @@ pub enum CoreMessage {
     WorktreeRemoved { tab_id: String },
     #[serde(rename = "tab.moved", rename_all = "camelCase")]
     TabMoved { tab_id: String, project: String },
+    #[serde(rename = "tab.moving", rename_all = "camelCase")]
+    TabMoving {
+        tab_id: String,
+        #[serde(default)]
+        project: Option<String>,
+    },
     #[serde(rename = "session.event")]
     SessionEvent {
         #[serde(rename = "tabId")]
@@ -1197,6 +1203,9 @@ pub enum CoreMessage {
         #[serde(rename = "tabId")]
         tab_id: String,
         scope: String,
+        // A core from before the app's last update names none.
+        #[serde(default)]
+        dir: Option<String>,
         #[serde(default)]
         rev: Option<String>,
         #[serde(default)]

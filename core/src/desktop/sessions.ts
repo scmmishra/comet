@@ -79,7 +79,9 @@ export class Sessions {
     const l = this.sessions.get(tabId)
     if (!l) return
     for (const event of l.liveState.catchUpEvents(l.handoffs.pending(), includeRequests)) send({ type: "session.event", tabId, event })
+    if (l.move) send({ type: "tab.moving", tabId, project: l.move })
   }
+  movingTo(tabId: string) { return this.sessions.get(tabId)?.move }
   working(tabId: string) { const l = this.sessions.get(tabId); return (!!l && busy(l)) || this.starting.has(tabId) }
   requireIdle(tabId: string, action: string) {
     if (!this.working(tabId)) return
@@ -89,7 +91,7 @@ export class Sessions {
   restoreFiles(tabId: string, messageId: string) { return this.live(this.store.tab(tabId)).session.restoreFiles!(messageId) }
   rewindLive(tabId: string, messageId: string): Promise<Rewound> | undefined { const l = this.sessions.get(tabId); return l && this.agent(tabId).features.includes("live-rewind") ? l.session.rewind!(messageId) : undefined }
   close(tabId: string) { this.closeSession(tabId); this.coalescer.drop(tabId); this.starting.delete(tabId); this.notifyActiveTurns(); this.store.setQueueHeld(tabId, true) }
-  closeSession(tabId: string) { this.coalescer.flush(tabId); const l = this.sessions.get(tabId); if (l) end(l); this.sessions.delete(tabId); this.notifyActiveTurns() }
+  closeSession(tabId: string) { this.coalescer.flush(tabId); const l = this.sessions.get(tabId); if (l) { this.setMove(tabId, l, undefined); end(l) } this.sessions.delete(tabId); this.notifyActiveTurns() }
   closeAll() {
     this.coalescer.close(); this.starting.clear()
     for (const l of [...this.sessions.values(), ...[...this.parked.values()].map((p) => p.live)]) end(l)
@@ -290,8 +292,13 @@ export class Sessions {
   private askMove(tabId: string, live: Live, dir: string): string {
     const project = this.store.projectOf(tabId), to = isProjectFolder(dir) ? matchingFolder(project, dir) : undefined
     if (!to) throw new Error(`${dir} is not a checkout of this project's repo.`)
-    live.move = samePath(to, project) ? undefined : to
+    this.setMove(tabId, live, samePath(to, project) ? undefined : to)
     return to
+  }
+  private setMove(tabId: string, live: Live, to: string | undefined) {
+    if (live.move === to) return
+    live.move = to
+    this.hooks.broadcast({ type: "tab.moving", tabId, ...(to ? { project: to } : {}) })
   }
   private async moveThread(tabId: string, live: Live, lastMessage: () => string | undefined) {
     const to = live.move, row = this.store.threadRow(tabId)
@@ -299,7 +306,7 @@ export class Sessions {
     const startsOver = await this.turns.startIn(to)
     // Closing the session also stops the agent's own subagents, so the move waits for a turn that ends with none running.
     if (this.sessions.get(tabId) !== live || busy(live) || live.move !== to || this.starting.has(tabId) || live.liveState.hasRunningSubagents()) return
-    live.move = undefined; this.store.moveTab(tabId, to)
+    try { this.store.moveTab(tabId, to) } finally { this.setMove(tabId, live, undefined) }
     const movedAt = lastMessage()
     this.store.loopStore.updateThreadById(row.id, { project: to, ...(movedAt ? { movedAt } : {}) })
     this.store.updateThread(tabId, { ...startsOver, ...(movedAt ? { movedAt } : {}) }); this.closeSession(tabId)
@@ -399,7 +406,7 @@ export class Sessions {
       ...(movable(agent, key) ? [moveTools((dir) => this.askMove(tab.id, live(), dir))] : []),
       ...(agent.drawsVisuals ? [SHOW_TOOLS] : []),
       viewPaneTools({
-        project: () => tab.project, changes: (scope) => this.turns.review(tab.id, scope),
+        project: () => tab.project, reviewFolder: (scope) => this.turns.reviewFolder(tab.id, scope), changes: (scope) => this.turns.review(tab.id, scope),
         showFile: (path, line) => shown({ type: "file.show", tabId: tab.id, path, ...(line ? { line } : {}) }),
         showReview: (scope, path) => shown({ type: "review.show", tabId: tab.id, scope, ...(path ? { path } : {}) }),
       }),

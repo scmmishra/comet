@@ -19,11 +19,11 @@ export class Turns {
   readonly handlers: Handlers<"review.get"> = {
     "review.get": async ({ tabId, scope, rev }, reply, signal) => {
       if (!REVIEW_SCOPES.includes(scope)) throw new Error(`Review has no scope called “${scope}”.`)
-      const { rev: nextRev, unchanged, files } = await this.reviewWithRev(tabId, scope, rev, signal)
-      return reply({ type: "review", tabId, scope, ...(nextRev !== undefined ? { rev: nextRev } : {}), ...(unchanged ? { unchanged: true } : {}), files })
+      const { dir, rev: nextRev, unchanged, files } = await this.reviewWithRev(tabId, scope, rev, signal)
+      return reply({ type: "review", tabId, scope, dir, ...(nextRev !== undefined ? { rev: nextRev } : {}), ...(unchanged ? { unchanged: true } : {}), files })
     },
   }
-  constructor(private readonly store: Store, private readonly broadcast: Send) {
+  constructor(private readonly store: Store, private readonly broadcast: Send, private readonly movingTo: (tabId: string) => string | undefined) {
     this.releaseTimer = setTimeout(() => { this.releaseTimer = undefined; void releaseCheckpoints(this.store.loopStore.allCheckpoints()) }, 0)
     this.releaseTimer.unref()
   }
@@ -59,6 +59,11 @@ export class Turns {
   }
   /** A Git failure, such as a diff too large to read, reaches the user and never reads as no changes. */
   async review(tabId: string, scope: ReviewScope): Promise<FileChange[]> { return (await this.reviewWithRev(tabId, scope)).files }
+  // Until a thread moves, its agent already works in the folder it moves to. The turns behind it ran in the folder it leaves.
+  reviewFolder(tabId: string, scope: ReviewScope): string {
+    const project = this.store.projectOf(tabId)
+    return scope === "git" || scope === "branch" ? (this.movingTo(tabId) ?? project) : project
+  }
   begin(tabId: string): Promise<void> | undefined {
     if (this.store.threadRow(tabId)?.threadStart) return undefined
     const still = this.store.watch(tabId)
@@ -131,9 +136,9 @@ export class Turns {
     })
   }
 
-  async reviewWithRev(tabId: string, scope: ReviewScope, knownRev?: string, signal?: AbortSignal): Promise<ChangesWithRev> {
+  async reviewWithRev(tabId: string, scope: ReviewScope, knownRev?: string, signal?: AbortSignal): Promise<ChangesWithRev & { readonly dir: string }> {
     if (signal?.aborted) throw reviewAborted()
-    const project = this.store.projectOf(tabId)
+    const project = this.reviewFolder(tabId, scope), dir = checkoutRoot(project) ?? project
     const read = <T>(p: Promise<T>) => p.catch((e) => { if (signal?.aborted) throw e; throw new Error(`Review could not read the changes. ${errorMessage(e)}`) })
     if (scope === "thread" || scope === "turn") {
       await this.ends.get(tabId)
@@ -142,9 +147,9 @@ export class Turns {
       if (failure?.current()) throw new Error(`Review could not read the changes. ${failure.why}`)
       const row = this.store.threadRow(tabId), from = scope === "thread" ? row?.threadStart : row?.turnFrom, to = row?.turnTo
       const rev = from && to ? `${from}:${to}` : "empty"
-      if (knownRev && knownRev === rev) return { rev, unchanged: true, files: [] }
-      return { rev, unchanged: false, files: from && to ? await read(checkpointChanges(project, from, to, signal)) : [] }
+      if (knownRev && knownRev === rev) return { dir, rev, unchanged: true, files: [] }
+      return { dir, rev, unchanged: false, files: from && to ? await read(checkpointChanges(project, from, to, signal)) : [] }
     }
-    return read(changesSinceWithRev(project, scope === "git" ? headTree : branchBase, knownRev, signal))
+    return { dir, ...(await read(changesSinceWithRev(project, scope === "git" ? headTree : branchBase, knownRev, signal))) }
   }
 }

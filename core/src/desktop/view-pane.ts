@@ -14,7 +14,7 @@ const INSTRUCTIONS =
   "Use them when the user asks to see a file or a diff, or when the lines your answer is about are easier to read in place. Do not open every file you read. Each brings what it opens to the front of the view pane, unless the user is typing there. Neither switches the user's tab. Call `open_diff` on its own, right after the edits it shows. Do not batch it with a long command, such as a test run. It would wait until that command ends."
 
 export interface ViewPaneHost {
-  project(): string; changes(scope: ReviewScope): Promise<readonly FileChange[]>
+  project(): string; reviewFolder(scope: ReviewScope): string; changes(scope: ReviewScope): Promise<readonly FileChange[]>
   showFile(path: string, line: number | undefined): void; showReview(scope: ReviewScope, path: string | undefined): void
 }
 
@@ -62,7 +62,7 @@ export const viewPaneTools = (host: ViewPaneHost): ToolGroup => ({
     if (!changes.length) throw new Error(`There are no ${SCOPE_WORDS[scope]}.`)
     const path = typeof input.path === "string" && input.path.trim() ? input.path.trim() : undefined
     if (!path) { host.showReview(scope, undefined); return { text: "Opened Review in the view pane." } }
-    const project = host.project(), wanted = relative(checkoutRoot(project) ?? project, resolve(project, path))
+    const folder = host.reviewFolder(scope), wanted = relative(checkoutRoot(folder) ?? folder, resolve(folder, path))
     const change = changes.find((f) => f.path === wanted) ?? changes.find((f) => f.path === path)
     if (!change) {
       const listed = changes.slice(0, 20).map((f) => f.path)

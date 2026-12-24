@@ -35,6 +35,8 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 
 ### Fixed
 
+- When an agent asks to move its thread into a worktree, Review and `open_diff` show the worktree's uncommitted and branch changes at once. Before, they showed the old folder until the turn ended. The Space card names the worktree the thread moves to after the turn.
+- In a project that is a folder inside a repo, opening a file from Review opens the right file.
 - Handing a task from Antigravity to another agent no longer fails after 3 minutes. A long task runs on in the background, and its answer comes back to the thread when it ends.
 - On iPhone and iPad, an open thread no longer redraws when an agent writes in another tab, or on each key you type. A reply's text is no longer parsed again each time its row redraws.
 - A message to Antigravity starts a new turn once the agent has replied and only a command or subagent it started while answering you still works. Before, it showed as steered into the old turn. The new turn keeps waiting on that work.

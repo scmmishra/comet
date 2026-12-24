@@ -1155,6 +1155,56 @@ test("offers Comet's move tool to an agent whose threads can move, and moves its
   expect(moved()!.project).toBe(worktree)
 })
 
+test("reviews the worktree a thread is to move to while its turn still runs", async () => {
+  const { repo, worktree, agent, window, sent, tools: sessions, moved } = openInRepo()
+  await send(window, "a", "Fix it in a worktree")
+  writeFileSync(join(repo.dir, "a.txt"), "main\n")
+  writeFileSync(join(worktree, "fix.txt"), "fix\n")
+  const tools = sessions.toolsFor(agent.sessions[0]!.options.tools!.authorization)!, signal = new AbortController().signal
+  const read = async (scope: "git" | "thread") => {
+    const [message] = await ask(window, { type: "review.get", tabId: "a", scope })
+    if (message?.type !== "review") throw new Error("expected review")
+    return { dir: message.dir, paths: message.files.map((file) => file.path) }
+  }
+  expect(await read("git")).toEqual({ dir: repo.dir, paths: ["a.txt"] })
+  await tools.call("move_to_worktree", { path: worktree }, signal)
+  expect(moved()).toBeUndefined()
+  expect(await read("git")).toEqual({ dir: worktree, paths: ["fix.txt"] })
+  expect((await read("thread")).dir).toBe(repo.dir)
+  for (const path of [join(worktree, "fix.txt"), "fix.txt"]) {
+    await tools.call("open_diff", { path }, signal)
+    expect(sent.findLast((message) => message.type === "review.show")).toEqual({ type: "review.show", tabId: "a", scope: "git", path: "fix.txt" })
+  }
+  await tools.call("move_to_worktree", { path: repo.dir }, signal)
+  expect(await read("git")).toEqual({ dir: repo.dir, paths: ["a.txt"] })
+})
+
+test("tells every client which folder a thread is to move to, until it moves or its session closes", async () => {
+  const { repo, worktree, agent, window, sent, tools: sessions, moved } = openInRepo()
+  const moving = (messages: readonly CoreMessage[]) => messages.filter((message) => message.type === "tab.moving")
+  const askMove = (session: number) => sessions.toolsFor(agent.sessions[session]!.options.tools!.authorization)!.call("move_to_worktree", { path: session ? repo.dir : worktree }, new AbortController().signal)
+  const greeted = async () => {
+    const replies: CoreMessage[] = []
+    await window.tabs.greet((message) => replies.push(message))
+    return moving(replies)
+  }
+  await send(window, "a", "Work in a worktree")
+  expect(await greeted()).toEqual([])
+  await askMove(0)
+  await askMove(0)
+  expect(moving(sent)).toEqual([{ type: "tab.moving", tabId: "a", project: worktree }])
+  expect(await greeted()).toEqual([{ type: "tab.moving", tabId: "a", project: worktree }])
+  agent.sessions[0]!.finish()
+  await until(() => !!moved() && moving(sent).length === 2)
+  expect(moving(sent).at(-1)).toEqual({ type: "tab.moving", tabId: "a" })
+  expect(await greeted()).toEqual([])
+
+  await send(window, "a", "Go back")
+  await askMove(1)
+  await ask(window, { type: "thread.clear", tabId: "a" })
+  expect(moving(sent).slice(2)).toEqual([{ type: "tab.moving", tabId: "a", project: repo.dir }, { type: "tab.moving", tabId: "a" }])
+})
+
 test("gives Comet's move tool only to an agent whose threads can move, and its show tool only to one whose threads draw it", async () => {
   const { agent, window, tools } = openInRepo([], false)
   await send(window, "a", "Hi")
@@ -1208,6 +1258,7 @@ test("finds a changed file for a project in a folder of its repo, which Review l
     await tools.call("open_diff", { path }, signal)
     expect(sent.findLast((message) => message.type === "review.show")).toEqual({ type: "review.show", tabId: "a", scope: "git", path: "app/src/a.ts" })
   }
+  expect(await ask(window, { type: "review.get", tabId: "a", scope: "git" })).toMatchObject([{ type: "review", dir: repo.dir, files: [{ path: "app/src/a.ts" }] }])
 })
 
 test("lists a repo's threads from every checkout, each in the folder it runs in now", async () => {
@@ -3413,7 +3464,7 @@ test("review.get caches changes by rev and returns unchanged when the snapshot r
   expect(firstThread.rev).toBeTruthy()
 
   const [cachedThread] = await ask(window, { type: "review.get", tabId: "a", scope: "thread", rev: firstThread.rev })
-  expect(cachedThread).toEqual({ type: "review", tabId: "a", scope: "thread", rev: firstThread.rev, unchanged: true, files: [] })
+  expect(cachedThread).toEqual({ type: "review", tabId: "a", scope: "thread", dir: firstThread.dir, rev: firstThread.rev, unchanged: true, files: [] })
 
   const [firstGit] = await ask(window, { type: "review.get", tabId: "a", scope: "git" })
   if (firstGit?.type !== "review") throw new Error("expected review")
@@ -3421,7 +3472,7 @@ test("review.get caches changes by rev and returns unchanged when the snapshot r
   expect(firstGit.rev).toBeTruthy()
 
   const [cachedGit] = await ask(window, { type: "review.get", tabId: "a", scope: "git", rev: firstGit.rev })
-  expect(cachedGit).toEqual({ type: "review", tabId: "a", scope: "git", rev: firstGit.rev, unchanged: true, files: [] })
+  expect(cachedGit).toEqual({ type: "review", tabId: "a", scope: "git", dir: firstGit.dir, rev: firstGit.rev, unchanged: true, files: [] })
 
   repo.write("b.txt", "new\n")
   const [updatedGit] = await ask(window, { type: "review.get", tabId: "a", scope: "git", rev: firstGit.rev })

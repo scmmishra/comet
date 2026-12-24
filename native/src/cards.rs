@@ -155,11 +155,13 @@ fn space_card(s: &Comet, space: &Space, tab: &str, k: &Kit) -> El {
         let parts: Vec<String> = [(u.ahead, "↑"), (u.behind, "↓")].iter().filter(|(n, _)| *n > 0).map(|(n, a)| format!("{a}{n}")).collect();
         (!parts.is_empty()).then(|| faint(parts.join(" ")))
     });
-    let changes = changes(space, k);
+    let moving = crate::worktrees::moving_line(s, tab, k);
+    // Review already shows the folder the thread moves to, which these counts are not of.
+    let changes = moving.is_none().then(|| changes(space, k));
     let place = crate::worktrees::space_line(space, tab, k).unwrap_or_else(|| line(k, &ic::FOLDER, s.short_path(&space.root), None));
     let tab = tab.to_owned();
-    let changes_line = line(k, &ic::REVIEW, "Changes".into(), Some(changes)).hover(k.c.bg_base).role("button").on_press(move |s: &mut Comet| s.open_review(&tab, "git"));
-    let local = col().w_full().padding(6.0).child(place).child(line(k, &ic::BRANCH, space.branch.clone(), upstream)).child(changes_line);
+    let changes_line = line(k, &ic::REVIEW, "Changes".into(), changes).hover(k.c.bg_base).role("button").on_press(move |s: &mut Comet| s.open_review(&tab, "git"));
+    let local = col().w_full().padding(6.0).child(place).children(moving).child(line(k, &ic::BRANCH, space.branch.clone(), upstream)).child(changes_line);
     let pr = space.pr.as_ref().map(|pr| {
         let (state, accent) = match (pr.state.as_str(), pr.draft) {
             ("MERGED", _) => ("Merged", false),

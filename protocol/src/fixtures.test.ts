@@ -40,6 +40,7 @@ const REQUIRED_CORE_TYPES: Record<CoreMessage["type"], true> = {
   setups: true,
   "tab.mode": true,
   "tab.moved": true,
+  "tab.moving": true,
   welcome: true,
   "tab.reopened": true,
   "tab.title": true,

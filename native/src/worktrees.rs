@@ -17,6 +17,7 @@ const REPOS_NAMED: usize = 3;
 #[derive(Default)]
 pub struct Worktrees {
     new: HashMap<String, NewWorktree>,
+    moving: HashMap<String, String>,
     menu: bool,
     checking: Option<(String, String)>,
     removing: Option<Removal>,
@@ -89,6 +90,15 @@ impl Worktrees {
     pub fn settled(&mut self, tab: &str) {
         self.new.remove(tab);
     }
+
+    pub fn moving_to(&self, tab: &str) -> Option<&str> {
+        self.moving.get(tab).map(String::as_str)
+    }
+
+    // A core that connects names the moves that still wait, and says nothing of the others.
+    pub fn forget_moves(&mut self) {
+        self.moving.clear();
+    }
 }
 
 impl Comet {
@@ -115,6 +125,16 @@ impl Comet {
             None => {
                 self.worktrees.new.insert(tab.to_owned(), NewWorktree::Chosen);
             }
+        }
+    }
+
+    pub fn tab_moving(&mut self, tab: &str, project: Option<String>) {
+        let before = match project.clone() {
+            Some(to) => self.worktrees.moving.insert(tab.to_owned(), to),
+            None => self.worktrees.moving.remove(tab),
+        };
+        if before != project {
+            self.pane_stale(tab);
         }
     }
 
@@ -216,6 +236,28 @@ pub fn space_line(space: &Space, tab: &str, k: &Kit) -> Option<El> {
             .child(text(format::project_name(&space.root).to_owned()).font(crate::theme::text(13.0)).color(k.c.text_base).truncate().grow(1.0))
             .child(text(format!("from {}", format::project_name(&main.main))).font(crate::theme::text(13.0)).color(k.c.text_faint))
             .child(remove),
+    )
+}
+
+pub fn moving_line(s: &Comet, tab: &str, k: &Kit) -> Option<El> {
+    let name = format::project_name(s.worktrees.moving_to(tab)?);
+    Some(
+        row()
+            .key("moving-line")
+            .w_full()
+            .gap(10.0)
+            .items_center()
+            .px(8.0)
+            .py(7.0)
+            .child(icon(&ic::OUTLINE_WORKTREE, 15.0).color(k.c.text_muted))
+            .child(
+                rune::col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(text("Moving after this turn").font(crate::theme::text(13.0)).color(k.c.text_base))
+                    .child(text(name.to_owned()).font(crate::theme::text(13.0)).color(k.c.text_faint).truncate()),
+            ),
     )
 }
 
@@ -372,6 +414,35 @@ mod tests {
         s.receive(Event::Message(CoreMessage::TabMoved { tab_id: "t".into(), project: "/code/api".into() })).unwrap();
         assert!(s.worktrees.take_new("t"), "another project keeps the choice of a new worktree");
         assert!(sent(&s).iter().any(|t| t == "project.get"), "the start screen reads the folder the tab moved to");
+    }
+
+    #[test]
+    fn the_space_card_names_the_folder_a_thread_is_to_move_to_until_it_moves_or_the_core_starts_again() {
+        use crate::keyboard::tests::message;
+        let mut s = comet();
+        s.status = crate::shell::CoreState::Ready;
+        let mut rt = rune::Runtime::new(s, crate::shell::view, (1600.0, 820.0), rune::Env { system_dark: true, scale: 2.0 });
+        let mut texts_after = |event: Event| {
+            rt.update(move |s, tx| s.receive_in(event, tx));
+            rt.frame(1.0);
+            rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>()
+        };
+        let moving = |project: serde_json::Value| message(serde_json::json!({ "type": "tab.moving", "tabId": "t", "project": project }));
+        let shows = |texts: &[String], words: &str| texts.iter().any(|t| t == words);
+
+        let space = message(serde_json::json!({ "type": "project", "project": "/code/web", "part": "space", "value": { "name": "web", "root": "/code/web", "branch": "main", "changes": { "files": 7, "additions": 0, "deletions": 0 } } }));
+        texts_after(space);
+        let _ = texts_after(message(serde_json::json!({ "type": "session.event", "tabId": "t", "event": { "kind": "item", "item": { "type": "user", "id": "u1", "text": "Fix it" } } })));
+        let texts = texts_after(moving("/w/side".into()));
+        assert!(shows(&texts, "Moving after this turn") && shows(&texts, "side"), "{texts:?}");
+        assert!(!shows(&texts, "7 files"), "Review shows the other folder, so the card counts none of this one's changes: {texts:?}");
+        let texts = texts_after(moving(serde_json::Value::Null));
+        assert!(!shows(&texts, "Moving after this turn") && shows(&texts, "7 files"), "{texts:?}");
+
+        texts_after(moving("/w/side".into()));
+        texts_after(Event::Ready(crate::shell::local_core()));
+        let texts = texts_after(Event::Ready(crate::shell::local_core()));
+        assert!(!shows(&texts, "Moving after this turn"), "a core that started again has no move waiting: {texts:?}");
     }
 
     #[test]

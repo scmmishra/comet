@@ -975,7 +975,8 @@ export type CoreMessage =
   | { readonly type: "agents"; readonly agents: readonly AgentInfo[] }
   | ({ readonly type: "agent.patch" } & AgentPatch)
   | { readonly type: "mcp"; readonly project: string; readonly agent: AgentId; readonly servers: readonly McpServer[] | null }
-  | { readonly type: "review"; readonly tabId: string; readonly scope: ReviewScope; readonly files: readonly FileChange[]; readonly rev?: string; readonly unchanged?: boolean; readonly reqId?: string }
+  // `dir` is the root of the checkout the changes are in, which the files' paths start from.
+  | { readonly type: "review"; readonly tabId: string; readonly scope: ReviewScope; readonly dir: string; readonly files: readonly FileChange[]; readonly rev?: string; readonly unchanged?: boolean; readonly reqId?: string }
   | { readonly type: "setups"; readonly setups: readonly ProjectSetup[]; readonly reqId?: string }
   | { readonly type: "tab.reopened"; readonly tab: TabInfo; readonly index: number }
   | { readonly type: "queue"; readonly tabId: string; readonly messages: readonly QueuedMessage[]; readonly held: boolean }
@@ -992,6 +993,8 @@ export type CoreMessage =
   | ({ readonly type: "worktree.losses"; readonly tabId: string; readonly reqId?: string } & WorktreeLosses)
   | { readonly type: "worktree.removed"; readonly tabId: string }
   | { readonly type: "tab.moved"; readonly tabId: string; readonly project: string }
+  // The folder the tab's thread moves to once its turn ends. No `project` means no move waits.
+  | { readonly type: "tab.moving"; readonly tabId: string; readonly project?: string }
   | { readonly type: "files.found"; readonly project: string; readonly query: string; readonly paths: readonly string[]; readonly reqId?: string }
   | { readonly type: "terminal.exit"; readonly id: string; readonly code: number; readonly killed: boolean; readonly stopped?: boolean }
   | { readonly type: "session.event"; readonly tabId: string; readonly event: ThreadEvent }
