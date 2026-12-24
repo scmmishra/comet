@@ -1,5 +1,7 @@
 
-use rune::Icon;
+use rune::{Color, Icon, Pixels};
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 macro_rules! glyph {
     ($name:ident, $id:literal, $path:literal) => {
@@ -42,6 +44,27 @@ pub fn file_icon(path: &str) -> &'static Icon {
 
 pub const SIZE: f32 = 15.0;
 
+/// Four times the points a chip draws its icon at, so it stays sharp at any thread text size.
+const FILE_IMAGE_SIDE: u32 = 56;
+
+/// A file's icon as an image. A chip in text tints a glyph with one colour, and file icons have their own.
+pub fn file_image(path: &str, ink: Color) -> Option<Pixels> {
+    thread_local! {
+        static DRAWN: RefCell<HashMap<(&'static str, String), Option<Pixels>>> = RefCell::default();
+    }
+    let icon = file_icon(path);
+    let [r, g, b] = [ink.r, ink.g, ink.b].map(|part| (part.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let ink = format!("#{r:02x}{g:02x}{b:02x}");
+    DRAWN.with_borrow_mut(|drawn| drawn.entry((icon.name, ink)).or_insert_with_key(|(_, ink)| image(icon, ink)).clone())
+}
+
+fn image(icon: &Icon, ink: &str) -> Option<Pixels> {
+    let view = icon.view;
+    let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {view} {view}">{}</svg>"#, icon.body.replace("currentColor", ink));
+    let (width, height, rgba) = rune::svg_rgba_with_options(svg.as_bytes(), &rune::SvgRasterOptions::new(FILE_IMAGE_SIDE)).ok()?;
+    Some(Pixels::from_rgba(width, height, rgba))
+}
+
 pub fn chevron(k: &rune_kit::Kit, open: bool) -> rune::El {
     rune::icon(&rune_theme_opencode::icons::CHEVRON_RIGHT, SIZE).color(k.c.text_faint).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).motion(k.motion.control)
 }
@@ -52,5 +75,12 @@ mod tests {
     fn a_readme_takes_the_markdown_mark() {
         assert_eq!(super::file_icon("README.md").name, super::file_icon("notes.md").name);
         assert_ne!(super::file_icon("README.md").name, "readme");
+    }
+
+    #[test]
+    fn a_file_icon_that_takes_the_text_s_colour_is_drawn_again_for_another_colour() {
+        let of = |ink| super::file_image("notes.unknown", ink).expect("it draws").signature();
+        assert_eq!(of(rune::Color::WHITE), of(rune::Color::WHITE));
+        assert_ne!(of(rune::Color::WHITE), of(rune::Color::BLACK));
     }
 }

@@ -1,10 +1,7 @@
-//! A file link draws as a chip in the accent, without its icon: rune-kit's Markdown puts
-//! icons only before links to web pages.
-
 use crate::shell::Comet;
 use crate::theme;
 use rune_markdown::{Event, Options, Parser, Tag, TagEnd};
-use rune::{LinkPaint, Span, Tx, col, row, text};
+use rune::{PillStyle, Tx, col, row, text};
 use rune_kit::markdown::{InputEdit, InputTransform};
 use rune_kit::{Kit, Markdown};
 
@@ -244,8 +241,10 @@ pub fn interactive(markdown: Markdown, tab: &str, id: &str, folder: Option<&str>
     let surface = theme::code_fill(k.dark);
     let accent = k.c.text_accent;
     let soft = theme::accent_soft(k.dark);
+    let chip = PillStyle::new().fg(accent).bg(soft);
     markdown
-        .link_style(move |url| linked_file(url).map(|_| (Span::new(0, 0).color(accent).weight(500.0), LinkPaint::new().color(accent).bg(soft))))
+        .link_pill(move |url| linked_file(url).map(|file| (chip, crate::icons::file_image(&file.path, accent))))
+        .link_pill_key([accent, soft].map(|c| [c.r, c.g, c.b, c.a].map(f32::to_bits)))
         .link_help(|url| linked_file(url).map(|file| file.line.map_or_else(|| file.path.clone(), |line| format!("{}:{line}", file.path))))
         .on_link_tx(move |s: &mut Comet, url: &str, tx: &mut Tx| match linked_file(url) {
             Some(FileReference { path, line }) => match &folder {
