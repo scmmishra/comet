@@ -1,7 +1,11 @@
 import { errorMessage } from "../../platform/errors"
 import { isRecord } from "../../platform/text"
 
-export interface Tool { readonly name: string; readonly description: string; readonly inputSchema: Record<string, unknown> }
+export interface Tool {
+  readonly name: string; readonly description: string; readonly inputSchema: Record<string, unknown>
+  /** Claude Code hides MCP tools until the agent searches for them. This one is always in view. */
+  readonly alwaysLoad?: boolean
+}
 export interface ToolResult { readonly text: string; readonly isError?: boolean }
 export interface ToolSet { readonly tools: readonly Tool[]; call(name: string, input: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> }
 
@@ -9,6 +13,7 @@ export const SERVER_NAME = "comet"
 export const TOOL_TIMEOUT_MS = 65 * 60_000
 const PROTOCOL_VERSION = "2025-03-26"
 const SERVER_INFO = { name: SERVER_NAME, version: "1" }
+const ALWAYS_LOAD = { "anthropic/alwaysLoad": true }
 
 type RpcRequest = { readonly id?: number | string; readonly method?: unknown; readonly params?: Record<string, unknown> }
 
@@ -31,7 +36,7 @@ async function answer(message: RpcRequest, tools: ToolSet, signal: AbortSignal):
     case "initialize":
       return { protocolVersion: typeof message.params?.protocolVersion === "string" ? message.params.protocolVersion : PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: SERVER_INFO }
     case "ping": return {}
-    case "tools/list": return { tools: tools.tools }
+    case "tools/list": return { tools: tools.tools.map(({ name, description, inputSchema, alwaysLoad }) => ({ name, description, inputSchema, ...(alwaysLoad ? { _meta: ALWAYS_LOAD } : {}) })) }
     case "tools/call": {
       const input = message.params?.arguments
       const result = await tools.call(String(message.params?.name), isRecord(input) ? input : {}, signal).catch((error): ToolResult => ({ text: errorMessage(error), isError: true }))

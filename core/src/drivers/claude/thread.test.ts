@@ -150,7 +150,9 @@ test("history preserves Comet-wrapped user messages while still dropping Claude 
   const skillText = "<comet-skill>\nSkill: review\n</comet-skill>\n\n/review"
   const handoffText = "  <comet-handoff>\nTranscript\n</comet-handoff>\n\nContinue"
   const contextText = "<comet-context>\nContext\n</comet-context>\n\nFork ask"
+  const taskText = "<comet-task>\nReport\n</comet-task>\n\nComet: The Codex subagent “Fix it” finished."
   const items = new ThreadMapper(DIR).history([
+    { type: "user", uuid: "u-task", session_id: "s", parent_tool_use_id: null, message: { role: "user", content: taskText } },
     { type: "user", uuid: "u-skill", session_id: "s", parent_tool_use_id: null, message: { role: "user", content: skillText } },
     { type: "user", uuid: "u-handoff", session_id: "s", parent_tool_use_id: null, message: { role: "user", content: handoffText } },
     { type: "user", uuid: "u-context", session_id: "s", parent_tool_use_id: null, message: { role: "user", content: [{ type: "text", text: contextText }] } },
@@ -160,6 +162,7 @@ test("history preserves Comet-wrapped user messages while still dropping Claude 
     { type: "user", uuid: "u-xml-4", session_id: "s", parent_tool_use_id: null, message: { role: "user", content: "<comet-skill>inline</comet-skill>" } },
   ] as never)
   expect(items.filter((item) => item.type === "user").map((item) => [item.id, item.text])).toEqual([
+    ["u-task", taskText],
     ["u-skill", skillText],
     ["u-handoff", handoffText],
     ["u-context", contextText],

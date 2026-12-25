@@ -46,8 +46,9 @@ describe("delegate over the wire", () => {
     }, 10_000, "task answer reaches the parent")
 
     const users = userTexts(client.tab("t1").items)
-    expect(users.some((t) => /^Comet: .+ ended the task “Look”\.$/u.test(t))).toBe(true)
+    expect(users.some((t) => /^Comet: The .+ subagent “Look” finished\.$/u.test(t))).toBe(true)
     expect(users.some((t) => t.includes("<comet-task>"))).toBe(false)
+    expect(client.tab("t1").items.flatMap((item) => (item.type === "user" ? [item.task] : []))).toEqual([undefined, true])
     client.assertConsistent("t1")
   }, 20_000)
 

@@ -80,7 +80,6 @@ const TASK_NOTICE_HEADING = "Below is a notice from Comet about a task you hande
 const taskPrompt = (heading: string, body: string, line: string) => `${TASK_OPEN}${heading}\n\n${quoted(body, TASK_CLOSE_TAG)}${TASK_CLOSE}${line}`
 export const taskReportPrompt = (report: string, line: string) => taskPrompt(TASK_REPORT_HEADING, report, line)
 export const taskNoticePrompt = (notice: string, line: string) => taskPrompt(TASK_NOTICE_HEADING, notice, line)
-export const isTaskReport = (text: string) => text.startsWith(TASK_OPEN)
 
 function stripOne(text: string, wrappers: readonly (readonly [string, string])[]): string {
   for (const [open, close] of wrappers) {
@@ -106,6 +105,9 @@ const CONTEXT_WRAPPERS = [[OPEN, CLOSE], [CONTEXT_OPEN, CONTEXT_CLOSE], [SKILL_O
 
 export const stripPromptWrappers = (text: string) => stripAll(text, [...CONTEXT_WRAPPERS, [TASK_OPEN, TASK_CLOSE]])
 
+/** Whether Comet sent the text for a delegated task: its report, or the notice of its question. Earlier turns or a note may come before it. */
+export const isTaskMessage = (text: string) => { const own = stripAll(text, CONTEXT_WRAPPERS); return stripOne(own, [[TASK_OPEN, TASK_CLOSE]]) !== own }
+
 // For a message that goes out again. Comet adds the earlier turns again then, but cannot rebuild a task's report. A note is sent once, so it does not come back.
 export const stripResentWrappers = (text: string) => stripAll(text, CONTEXT_WRAPPERS)
 
@@ -116,4 +118,9 @@ const mapUserText = (strip: (text: string) => string) => (item: ThreadItem): Thr
 }
 
 export const withoutHandoff = mapUserText(stripHandoffWrapper)
-export const unwrapUserItem = mapUserText(stripPromptWrappers)
+const unwrapText = mapUserText(stripPromptWrappers)
+// The wrapper is what tells a task's message apart, so the mark is set where the wrapper goes.
+export const unwrapUserItem = (item: ThreadItem): ThreadItem => {
+  const shown = unwrapText(item)
+  return shown !== item && item.type === "user" && isTaskMessage(item.text) ? { ...(shown as typeof item), task: true } : shown
+}

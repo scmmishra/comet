@@ -2079,7 +2079,7 @@ mod tests {
     #[test]
     fn a_task_s_report_is_not_the_user_s_message() {
         let item = |fields: serde_json::Value| {
-            let mut item = serde_json::json!({ "type": "user", "id": "u", "text": "Comet: Codex ended the task “Fix it”." });
+            let mut item = serde_json::json!({ "type": "user", "id": "u", "text": "Comet: The Codex subagent “Fix it” finished." });
             item.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
             serde_json::from_value::<ThreadItem>(item).unwrap()
         };

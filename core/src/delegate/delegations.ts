@@ -172,6 +172,7 @@ export class Delegations {
   private launch({ host, tracker, live }: ThreadTasks, { driver, info, settings, modelName, permissionMode }: ReturnType<Delegations["target"]>, about: Pick<TaskSpec, "id" | "run" | "project" | "title" | "prompt" | "resume">): DelegatedTask {
     if (!isProjectFolder(about.project)) throw new Error(`The message was not sent, since the task’s folder ${about.project} is gone.`)
     const { store } = this.agents, { gateway, idleMs = IDLE_CLOSE_MS } = this.options, { id, title } = about, tell = (prompt: string) => host.wake(writtenFor(host, prompt))
+    const shownLine = (what: string) => `Comet: The ${info.name} subagent “${title}” ${what}.`
     const tasks = this.open({
       threadId: id, project: about.project, escapesMidPromptSlashCommands: driver.escapesMidPromptSlashCommands, settings: () => task.settings, emit: host.emit,
       wake: (text) => task.wake(text), taskEnded: () => { task.taskEnded(); host.taskEnded() },
@@ -181,9 +182,9 @@ export class Delegations {
     const tools = this.options.tools?.open(groups)
     const task: DelegatedTask = new DelegatedTask({ ...about, driver, settings, modelName, tasks, idleMs, ...(tools ? { tools: tools.server } : {}) }, store, tracker, {
       permissionMode, closed: () => { live.delete(id); tools?.close() }, request: (item) => host.emit({ kind: "item", item }),
-      asked: () => void tell(taskNoticePrompt(questionNotice(id, title), `Comet: ${info.name} asked a question in the task “${title}”.`)),
+      asked: () => void tell(taskNoticePrompt(questionNotice(id, title), shownLine("asked a question"))),
       ended: (report) => {
-        if (!report.returned && (report.status === "completed" || report.status === "failed") && tell(taskReportPrompt(wakeReport(id, title, report), `Comet: ${info.name} ended the task “${title}”.`))) markDelivered(store, id)
+        if (!report.returned && (report.status === "completed" || report.status === "failed") && tell(taskReportPrompt(wakeReport(id, title, report), shownLine(report.status === "completed" ? "finished" : "failed")))) markDelivered(store, id)
         host.taskEnded()
       },
     })

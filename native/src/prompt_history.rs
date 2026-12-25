@@ -73,7 +73,7 @@ mod tests {
             { "type": "user", "id": "u2", "text": "Add tests" },
             { "type": "user", "id": "u3", "text": "Add tests" },
             { "type": "user", "id": "u4", "text": "A background command ended.", "selfStarted": true },
-            { "type": "user", "id": "u5", "text": "Comet: Codex ended the task.", "task": true }
+            { "type": "user", "id": "u5", "text": "Comet: The Codex subagent “Fix it” finished.", "task": true }
         ] })));
         press(&mut rt, Key::Up);
         assert_eq!(composed(&rt), "Add tests");

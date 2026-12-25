@@ -402,7 +402,7 @@ test("delegate starts a task and returns at once, and its result comes as one wa
   expect(answer).toEqual({ task: id, title: "Review login", agent: "codex", model: "default", run: 1, status: "running", workState: "working", summary: null, dir: APP, next: NEXT })
   expect(wakes).toEqual([])
   answered(codex.sessions[0]!, "Two bugs.")
-  expect(wakes).toEqual([`${REPORT}Task ${id} (Review login) ended [completed].\n\nTwo bugs.\n</comet-task>\n\nComet: Fake codex ended the task “Review login”.`])
+  expect(wakes).toEqual([`${REPORT}Task ${id} (Review login) ended [completed].\n\nTwo bugs.\n</comet-task>\n\nComet: The Fake codex subagent “Review login” finished.`])
   expect(last()).toMatchObject({ status: "completed", summary: "Two bugs." })
   expect(saved().task!.result).toMatchObject({ delivered: true })
 })
@@ -665,7 +665,7 @@ test("a call the asking agent gives up on returns at once, and its task runs on"
   session.emit(subagentOf("completed"))
   await Bun.sleep(0)
   expect(wakes).toHaveLength(1)
-  expect(wakes[0]).toContain("Comet: Fake codex ended the task “Explore it.”.")
+  expect(wakes[0]).toContain("Comet: The Fake codex subagent “Explore it.” finished.")
 })
 
 test("a call already given up on leaves its task running", async () => {
@@ -680,7 +680,7 @@ test("a background task that fails wakes the thread with the failure", async () 
   codex.sessions[0]!.emit({ kind: "item", item: { type: "error", id: "e1", message: "Rate limited" } })
   codex.sessions[0]!.emit({ kind: "status", busy: false })
   await Bun.sleep(0)
-  expect(wakes).toEqual([`${REPORT}Task ${id} (Bad) ended [failed].\n\nThe task failed: Rate limited\n</comet-task>\n\nComet: Fake codex ended the task “Bad”.`])
+  expect(wakes).toEqual([`${REPORT}Task ${id} (Bad) ended [failed].\n\nThe task failed: Rate limited\n</comet-task>\n\nComet: The Fake codex subagent “Bad” failed.`])
 })
 
 test("a background task that is stopped never wakes the thread", async () => {
@@ -1289,7 +1289,7 @@ test("task_answer refuses a permission prompt, a question that is over, and answ
 })
 
 const NOTICE = "<comet-task>\nBelow is a notice from Comet about a task you handed to another agent. It is not a new request from the user.\n\n"
-const asked = (id: string, title: string) => `${NOTICE}Task ${id} (${title}) is blocked on a question and cannot continue until it is answered. Read it with task_status, task ${id}. Answer it with task_answer when the answer follows from the task or the user's instructions; otherwise ask the user, then answer it. If it is no longer pending, it was answered or dismissed.\n</comet-task>\n\nComet: Fake codex asked a question in the task “${title}”.`
+const asked = (id: string, title: string) => `${NOTICE}Task ${id} (${title}) is blocked on a question and cannot continue until it is answered. Read it with task_status, task ${id}. Answer it with task_answer when the answer follows from the task or the user's instructions; otherwise ask the user, then answer it. If it is no longer pending, it was answered or dismissed.\n</comet-task>\n\nComet: The Fake codex subagent “${title}” asked a question.`
 
 test("a task's question is sent to the thread once, and a permission prompt is not", async () => {
   const { codex, detached, wakes, events } = await delegations()
@@ -1397,12 +1397,14 @@ async function withWait(features: readonly AgentFeature[] = ["background-wake"])
   const sessions = new ToolSessions(() => "http://127.0.0.1:0/mcp"), made = await delegations("acceptEdits", {}, { features, options: { tools: sessions } })
   const { id } = await made.detached({ agent: "codex", task: "Run the tests.", title: "Tests" }), session = made.codex.sessions[0]!
   const wait = async (input: Record<string, unknown>) => (await sessions.toolsFor(session.options.tools!.authorization)!.call("background_wait", input, new AbortController().signal)).text
-  return { ...made, id, session, wait, offered: () => session.options.tools && sessions.toolsFor(session.options.tools.authorization)!.tools.map((tool) => tool.name) }
+  const tools = () => sessions.toolsFor(session.options.tools!.authorization)!.tools
+  return { ...made, id, session, wait, offered: () => tools().map((tool) => tool.name), alwaysLoaded: () => tools().flatMap((tool) => (tool.alwaysLoad ? [tool.name] : [])) }
 }
 
 test("a task gets background_wait only when its agent goes on by itself after a command, also with no gateway", async () => {
-  const { offered, session, tools } = await withWait()
+  const { offered, alwaysLoaded, session, tools } = await withWait()
   expect(offered()).toEqual([...TASK_TOOLS, "background_wait", "submit_output"])
+  expect(alwaysLoaded()).toEqual(["background_wait", "submit_output"])
   expect(session.options.tools!.autoApprovedTools).toEqual([...TASK_TOOLS, "background_wait", "submit_output"])
   expect(session.options.tools!.instructions).toContain('To wait for a background command, call background_wait with taskIds: ["<id>"] before you end your turn. Do not mark work you leave running, such as a dev server.')
   expect(tools.tools.map((tool) => tool.name)).not.toContain("background_wait")
@@ -1690,7 +1692,7 @@ test("a cancel drops a result the task did not read, and stops a task it delegat
   codex.slowInterrupt = false
   session(0).emit({ kind: "status", busy: false })
   await Bun.sleep(0)
-  expect(result(0)!.summary).toEndWith("Messages the task did not read before it stopped:\n- Comet: Fake codex ended the task “Task 1.”.")
+  expect(result(0)!.summary).toEndWith("Messages the task did not read before it stopped:\n- Comet: The Fake codex subagent “Task 1.” finished.")
   expect((await useIn(0, "task_status", { task: late })).status).toBe("cancelled")
   expect(codex.calls.filter((call) => call.startsWith("send "))).toHaveLength(3)
   expect(wakes).toEqual([])

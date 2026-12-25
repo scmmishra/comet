@@ -218,7 +218,7 @@ export class ThreadMapper {
         const opener = stored.origin?.kind === "peer" ? (stored.origin.senderTaskId ? "A subagent reported back." : "Another Claude session sent a message.")
           : rawText.trimStart().startsWith("<task-notification>") ? /<summary>([\s\S]*?)<\/summary>/.exec(rawText)?.[1]?.trim() || "A background task finished." : undefined
         if (opener !== undefined) { openTurn(stored.uuid, at, { type: "user", id: stored.uuid, text: opener, selfStarted: true, ...(at !== undefined ? { at } : {}) }); continue }
-        const text = (typeof content !== "string" && !Array.isArray(content)) || (Array.isArray(content) && content.some((b) => b.type === "tool_result")) || (rawText.trimStart().startsWith("<") && !/^<comet-(?:skill|handoff|context)>\n/.test(rawText.trimStart())) ? undefined : rawText
+        const text = (typeof content !== "string" && !Array.isArray(content)) || (Array.isArray(content) && content.some((b) => b.type === "tool_result")) || (rawText.trimStart().startsWith("<") && !/^<comet-(?:skill|handoff|context|task)>\n/.test(rawText.trimStart())) ? undefined : rawText
         if (text === undefined) { this.mapToolResults(content).forEach(add); continue }
         if (/^This session is being continued from a previous conversation/.test(text)) { add({ type: "compaction", id: `compaction:${boundary ?? stored.uuid}`, status: "done" }); boundary = undefined; continue }
         if (text.startsWith("Stop hook feedback:\n")) continue

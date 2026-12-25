@@ -864,7 +864,7 @@ mod tests {
             let mut rt = runtime(0);
             send(&mut rt, json!({ "type": "agents", "agents": [{ "id": "claude", "name": "Claude Code", "state": "ready", "features": ["rewind", "fork"], "models": [] }] }));
             send(&mut rt, json!({ "type": "thread.session", "tabId": "a", "sessionId": "s1", "agent": "claude" }));
-            let words = "Comet: Codex ended the task “Fix it”.";
+            let words = "Comet: The Codex subagent “Fix it” finished.";
             send(&mut rt, json!({ "type": "session.history", "tabId": "a", "items": [{ "type": "user", "id": "u1", "text": words, "at": 1.0, "task": task }] }));
             send(&mut rt, json!({ "type": "session.rows", "tabId": "a", "rows": [{ "type": "item", "id": "u1" }] }));
             settle(&mut rt);

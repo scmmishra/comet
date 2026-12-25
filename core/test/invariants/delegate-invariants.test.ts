@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import type { ThreadEvent } from "@comet/protocol"
 import { Delegations } from "../../src/delegate/delegations"
-import { isTaskReport, stripPromptWrappers, taskReportPrompt } from "../../src/engine/handoff"
+import { isTaskMessage, stripPromptWrappers, taskReportPrompt } from "../../src/engine/handoff"
 import { Agents } from "../../src/engine/registry"
 import { LoopStore } from "../../src/engine/store"
 import { fakeAgent, tempFolder } from "../../src/test-support"
@@ -20,9 +20,9 @@ test("property: a task's report never leaks past its wrapper, whatever it says",
   for (let seed = 1; seed <= 500; seed++) {
     const rng = createRng(seed)
     const report = randomText(rng)
-    const line = `Comet: Codex ended the task “${randomText(rng).replaceAll("\n", " ")}”.`
+    const line = `Comet: The Codex subagent “${randomText(rng).replaceAll("\n", " ")}” finished.`
     const wake = taskReportPrompt(report, line)
-    expect(isTaskReport(wake)).toBe(true)
+    expect(isTaskMessage(wake)).toBe(true)
     expect(stripPromptWrappers(wake)).toBe(line)
   }
 })

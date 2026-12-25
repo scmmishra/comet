@@ -102,7 +102,7 @@ export interface QueuedMessage {
   readonly id: string
   readonly text: string
   readonly images?: readonly ImageAttachment[]
-  /** A task's answer that Comet sends. `text` is its short line, and it cannot be edited. */
+  /** Comet sends the message: a delegated task's report, or the notice that it asked a question. `text` is its short line, and it cannot be edited. */
   readonly task?: true
 }
 
@@ -121,6 +121,8 @@ export type ThreadItem =
       readonly steered?: boolean
       readonly waiting?: boolean
       readonly selfStarted?: boolean
+      /** As on a queued message. The user did not write it, but it starts a turn as theirs do. */
+      readonly task?: true
     }
   | { readonly type: "text"; readonly id: string; readonly text: string; readonly done: boolean; readonly at?: number; readonly interrupted?: boolean }
   | { readonly type: "thinking"; readonly id: string; readonly text?: string; readonly kind: StepKind; readonly label: string }

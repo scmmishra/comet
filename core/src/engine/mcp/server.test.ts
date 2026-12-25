@@ -24,6 +24,13 @@ test("starts a session on the version the client speaks, and lists the caller's 
   expect((await result({ jsonrpc: "2.0", id: 2, method: "tools/list" })).result).toEqual({ tools: tools.tools })
 })
 
+test("lists a tool that must always be loaded with Claude Code's mark, and none of a tool's own fields", async () => {
+  const { name, description, inputSchema } = tools.tools[0]!, own = { name, description, inputSchema, autoApproved: true, summary: () => "" }
+  const listing: ToolSet = { ...tools, tools: [own, { ...own, name: "wait", alwaysLoad: true }] }
+  const response = await serveMcp(new Request("http://127.0.0.1/mcp", { method: "POST", headers: { authorization: "Bearer good" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) }), () => listing)
+  expect(await response.json()).toEqual({ jsonrpc: "2.0", id: 1, result: { tools: [{ name, description, inputSchema }, { name: "wait", description, inputSchema, _meta: { "anthropic/alwaysLoad": true } }] } })
+})
+
 test("runs a tool and answers with its text", async () => {
   expect((await result({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "echo", arguments: { text: "hello" } } })).result).toEqual({ content: [{ type: "text", text: "hello" }], isError: false })
 })

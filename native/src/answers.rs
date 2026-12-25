@@ -399,7 +399,7 @@ mod tests {
     fn a_queued_task_answer_offers_no_edit() {
         for task in [false, true] {
             let mut rt = window();
-            let queued = QueuedMessage { id: "m".into(), text: "Comet: Codex ended the task".into(), images: Vec::new(), task };
+            let queued = QueuedMessage { id: "m".into(), text: "Comet: The Codex subagent “Fix it” finished.".into(), images: Vec::new(), task };
             get(&mut rt, Event::Message(CoreMessage::Queue { tab_id: "t".into(), messages: vec![queued], held: false }));
             assert_eq!(rt.find("edit-queued").is_some(), !task, "task: {task}");
         }

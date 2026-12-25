@@ -138,7 +138,7 @@ export const TASK_CANCEL: CometTool = {
 
 /** A tool of the task itself, not of the thread that delegates it. */
 export const BACKGROUND_WAIT: CometTool = {
-  name: "background_wait", autoApproved: true,
+  name: "background_wait", autoApproved: true, alwaysLoad: true,
   description: "Says that you are waiting on background commands you started, so your work is not reported as done before they end. Call it before you end your turn. It returns at once, and you go on when a command ends. Do not use it for a command you leave running, such as a dev server.",
   inputSchema: {
     type: "object", required: ["taskIds"], additionalProperties: false,
@@ -153,7 +153,7 @@ export const BACKGROUND_WAIT: CometTool = {
 
 /** A tool of the task itself, not of the thread that delegates it. */
 export const SUBMIT_OUTPUT: CometTool = {
-  name: "submit_output", autoApproved: true,
+  name: "submit_output", autoApproved: true, alwaysLoad: true,
   description: "Returns the result of your work as data, when a message asks for it. Pass JSON text that matches the JSON Schema in that message. If it does not match, the error says what did not fit. Correct it and call again. A second accepted call replaces the first.",
   inputSchema: { type: "object", required: ["json"], additionalProperties: false, properties: { json: str("The result, as JSON text.") } },
   summary: () => "the output",
