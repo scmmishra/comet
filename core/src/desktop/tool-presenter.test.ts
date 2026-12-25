@@ -7,7 +7,7 @@ import { OPEN_DIFF, OPEN_FILE } from "./view-pane"
 
 const presenter = () => new ToolRegistry([...ENGINE_TOOLS, ...DELEGATE_TOOLS, SHOW, OPEN_FILE, OPEN_DIFF])
 
-test("marks the 12 safe Comet built-in tools auto-approved while gating external MCP execution", () => {
+test("marks the 14 safe Comet built-in tools auto-approved while gating external MCP execution", () => {
   const registry = presenter()
   expect(registry.autoApprovedNames()).toEqual([
     "mcp_search",
@@ -18,6 +18,8 @@ test("marks the 12 safe Comet built-in tools auto-approved while gating external
     "task_status",
     "task_wait",
     "task_send",
+    "task_read",
+    "task_answer",
     "task_cancel",
     "show",
     "open_file",
@@ -48,6 +50,8 @@ test("says what a task tool does", () => {
   expect(step("task_status", { task: "thr_1" })).toEqual(["Checking a task", "Checked a task"])
   expect(step("task_wait", { task: "thr_1" })).toEqual(["Waiting for a task", "Waited for a task"])
   expect(step("task_send", { task: "thr_1", message: "Skip the tests.\nShip it." })).toEqual(["Messaging a task: Skip the tests.", "Messaged a task: Skip the tests."])
+  expect(step("task_read", { task: "thr_1" })).toEqual(["Reading a task", "Read a task"])
+  expect(step("task_answer", { task: "thr_1" })).toEqual(["Answering a task's question", "Answered a task's question"])
   expect(step("task_cancel", { task: "thr_1" })).toEqual(["Stopping a task", "Stopped a task"])
   expect(step("task_cancel", { task: "thr_1", reason: "Wrong branch." })[1]).toBe("Stopped a task: Wrong branch.")
 })

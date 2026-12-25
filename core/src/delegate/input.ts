@@ -1,4 +1,5 @@
-import { DEFAULT_WAIT_MS, MAX_REASON_CHARS, MAX_WAIT_MS, MODES, ROLES, SEND_MODES } from "./tools"
+import { isRecord } from "../platform/text"
+import { DEFAULT_READ_CHARS, DEFAULT_READ_ITEMS, DEFAULT_WAIT_MS, MAX_READ_CHARS, MAX_READ_ITEMS, MAX_REASON_CHARS, MAX_WAIT_MS, MODES, READ_VIEWS, ROLES, SEND_MODES } from "./tools"
 
 type Input = Record<string, unknown>
 
@@ -15,11 +16,13 @@ function oneOf<T extends string>(input: Input, field: string, allowed: readonly 
   if (!found) throw new Error(`\`${field}\` must be one of: ${allowed.join(", ")}.`)
   return found
 }
-function waitMs(input: Input): number {
-  const value = input.timeoutMs ?? DEFAULT_WAIT_MS
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) throw new Error("`timeoutMs` must be a whole number of milliseconds, 1 or more.")
-  return Math.min(value, MAX_WAIT_MS)
+function whole(input: Input, field: string, unit = ""): number | undefined {
+  const value = input[field] ?? undefined
+  if (value === undefined) return undefined
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) throw new Error(`\`${field}\` must be a whole number${unit}, 1 or more.`)
+  return value
 }
+const waitMs = (input: Input) => Math.min(whole(input, "timeoutMs", " of milliseconds") ?? DEFAULT_WAIT_MS, MAX_WAIT_MS)
 function taskId(input: Input): string {
   const id = text(input, "task")
   if (!id) throw new Error("`task` must be the id of a task. Call task_status without `task` to see this thread's tasks.")
@@ -40,6 +43,22 @@ export const readWait = (input: Input) => ({ task: taskId(input), timeoutMs: wai
 export function readSend(input: Input) {
   if (!text(input, "message")) throw new Error("`message` says what to tell the task. It cannot be empty.")
   return { task: taskId(input), message: input.message as string, mode: oneOf(input, "mode", SEND_MODES) ?? "auto", clientRequestId: text(input, "clientRequestId") }
+}
+export type ReadInput = ReturnType<typeof readRead>
+export const readRead = (input: Input) => ({
+  task: taskId(input), view: oneOf(input, "view", READ_VIEWS) ?? "messages", before: whole(input, "before"),
+  limit: Math.min(whole(input, "limit") ?? DEFAULT_READ_ITEMS, MAX_READ_ITEMS), chars: Math.min(whole(input, "chars") ?? DEFAULT_READ_CHARS, MAX_READ_CHARS),
+})
+export function readAnswer(input: Input) {
+  const task = taskId(input), requestId = text(input, "requestId"), { answers } = input
+  if (!requestId) throw new Error("`requestId` must be the id of a pending question. Read it with task_status.")
+  if (!isRecord(answers)) throw new Error("`answers` must be an object with one answer for each question.")
+  return {
+    task, requestId, answers: Object.fromEntries(Object.entries(answers).map(([key, answer]) => {
+      if (typeof answer !== "string" || !answer.trim()) throw new Error(`The answer to "${key}" must be a string that is not empty.`)
+      return [key, answer.trim()]
+    })),
+  }
 }
 export function readCancel(input: Input) {
   const reason = text(input, "reason")

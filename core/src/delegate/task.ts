@@ -14,6 +14,8 @@ export interface TaskSpec {
 /** `returned` says that a wait took the result. */
 export interface RunReport { readonly run: number; readonly status: TaskRunStatus; readonly text: string; readonly returned: boolean }
 export interface TaskHooks {
+  /** The task asked a question that no wait took. */
+  readonly asked: () => void
   readonly request: (item: ThreadItem) => void; readonly ended: (report: RunReport) => void; readonly closed: () => void
   /** The most the task may have now. */
   readonly permissionMode: () => PermissionMode
@@ -54,9 +56,10 @@ export class DelegatedTask implements LiveTask {
       began: () => this.began(), ended: (outcome, unread) => this.ended(outcome, unread),
       item: (item) => tracker.addItems(id, [item], true), removeItems: (ids) => tracker.removeItems(id, ids),
       request: (item) => {
+        const asks = item.type === "question" && !item.answered && !this.requests.has(item.requestId)
         if (item.answered) this.requests.delete(item.requestId); else this.requests.set(item.requestId, item)
         hooks.request(item)
-        if (!item.answered) this.endWaits()
+        if (!item.answered && !this.endWaits() && asks && !this.stopped) hooks.asked()
       },
     })
   }
@@ -73,7 +76,7 @@ export class DelegatedTask implements LiveTask {
     if (mode === "restart") { runs.restart(text); return "restarted" }
     // An agent runs a slash command only from a message of its own.
     if (mode === "steer" || (mode === "auto" && turnRuns && steers && followUpFor(text, "steer") === "steer")) {
-      if (this.pending.some((asked) => asked.type === "question")) throw new Error(`Nothing was sent: task ${id} is waiting on a question, and a message cannot reach it. Read the question with task_status. The user answers it in Comet.`)
+      if (this.pending.some((asked) => asked.type === "question")) throw new Error(`Nothing was sent: task ${id} is waiting on a question, and a message cannot reach it. Read the question with task_status. Answer it with task_answer, or let the user answer it in Comet.`)
       if (!steers) throw new Error(`${driver.name} cannot take a message into the running turn of task ${id} now. Send with mode "queue" to run it after that turn.`)
       runs.steer(text)
       return "steered"

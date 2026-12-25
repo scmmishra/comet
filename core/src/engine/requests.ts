@@ -1,8 +1,10 @@
-import type { PermissionAnswer, ThreadItem } from "@comet/protocol"
+import type { PermissionAnswer, Question, ThreadItem } from "@comet/protocol"
 import type { Emit } from "./driver"
 
 export type RequestItem = Extract<ThreadItem, { type: "permission" | "question" }>
 export type QuestionAnswers = Readonly<Record<string, string>> | undefined
+/** What an answer is filed under in `QuestionAnswers`. The apps use the same rule. */
+export const questionKey = ({ id, question }: Question) => id ?? question
 export interface OpenRequest<Reply> { readonly item: RequestItem; readonly resolve: (reply: Reply) => void }
 
 export class RequestBroker<Reply, R extends OpenRequest<Reply> = OpenRequest<Reply>> {

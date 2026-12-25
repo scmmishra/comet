@@ -320,13 +320,15 @@ export class Sessions {
     const early: (() => void)[] = []
     const onceReady = (run: (live: Live) => void) => (created ? run(created) : void early.push(() => run(created!)))
     const current = () => !!created && this.sessions.get(tab.id) === created
-    const wake = (text: string) => onceReady((live) => {
-      if (live.closing) return
-      if (current() && live.session.busy && canSteer(this.agent(tab.id), live.session)) return live.session.steer!(text)
+    const wake = (text: string): boolean => {
+      const live = created
+      if (!live || live.closing) return false
+      if (current() && live.session.busy && canSteer(this.agent(tab.id), live.session)) { live.session.steer!(text); return true }
       // The answer waits in the thread's queue, which outlives the session and follows a plugin thread out of its tab.
       const shows = current() ? tab.id : key ? this.store.findTabShowingKey(tab.project, key)?.id : undefined
       if (shows) { this.store.addQueue(shows, text, [], false); this.sendNextQueued(shows) } else if (key) this.store.putFirstKeyedQueue(tab.project, key, [{ id: crypto.randomUUID(), text }])
-    })
+      return !!(shows || key)
+    }
     const taskEnded = () => onceReady((live) => { if (!current()) this.releaseParked(live) })
     const handoffs = this.hooks.delegations.open({ threadId, wake, taskEnded, escapesMidPromptSlashCommands: agent.escapesMidPromptSlashCommands, project: tab.project, settings: () => this.store.findTab(tab.id) ?? tab, emit: (e) => onceReady(() => { created!.liveState.take(e); if (e.kind === "subagent" || e.kind === "subagent.meta") this.notifyActiveTurns(); if (current()) this.coalescer.push(tab.id, e) }) })
     const tools = this.hooks.tools.open([handoffs.tools, ...this.tools(tab, agent, key, () => created!)])

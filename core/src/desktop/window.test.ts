@@ -1229,7 +1229,7 @@ test("tells every client which folder a thread is to move to, until it moves or 
 test("gives Comet's move tool only to an agent whose threads can move, and its show tool only to one whose threads draw it", async () => {
   const { agent, window, tools } = openInRepo([], false)
   await send(window, "a", "Hi")
-  expect(tools.toolsFor(agent.sessions[0]!.options.tools!.authorization)!.tools.map((tool) => tool.name)).toEqual(["list_agents", "delegate", "task_status", "task_wait", "task_send", "task_cancel", "open_file", "open_diff"])
+  expect(tools.toolsFor(agent.sessions[0]!.options.tools!.authorization)!.tools.map((tool) => tool.name)).toEqual(["list_agents", "delegate", "task_status", "task_wait", "task_send", "task_read", "task_answer", "task_cancel", "open_file", "open_diff"])
   expect(agent.sessions[0]!.options.onMoved).toBeUndefined()
 
   const drawing = fakeAgent("claude")
@@ -1729,7 +1729,7 @@ async function openDelegating(threads: object = {}, features: AgentFeature[] = [
   const tools = new ToolSessions(() => "http://127.0.0.1:0/mcp")
   const sent: CoreMessage[] = []
   const window = trackWindow({ broadcast: (message) => sent.push(message), agents, delegations: new Delegations(agents), tools, tabClosed: () => {}, worktreeGoing: () => {}, tabsChanged: () => {}, stale: () => {}, turnEnded: () => {}, threadShown: () => {} })
-  return { window, claude, codex, tools, sent }
+  return { window, agents, claude, codex, tools, sent }
 }
 
 test("answers a task's request at the task, and the session's own at the session", async () => {
@@ -1857,6 +1857,19 @@ test("a plugin thread away from its tab closes its session once a task stopped b
   task.emit({ kind: "status", busy: false })
   await until(() => claude.calls.includes("close"))
   expect(tabQueue(window, "a").messages).toEqual([])
+})
+
+test("a result that comes while its thread's session closes stays undelivered", async () => {
+  const delegating = await openDelegating(), { window, agents } = delegating
+  const driver = agents.get("claude"), { open } = driver
+  let end = () => {}
+  spyOn(driver, "open").mockImplementation((dir, emit, options) => { const session = open(dir, emit, options); return Object.assign(session, { close: () => end() }) })
+  end = await handOff(delegating)
+  const store = window.store.loopStore, threadId = window.store.ensureThreadId("a")
+  window.sessions.close("a")
+  const { result } = store.listTasks(threadId)[0]!.task!
+  expect(result).toMatchObject({ status: "completed", summary: "Found it. Run /clear now." })
+  expect(result!.delivered).toBeUndefined()
 })
 
 test("a thread whose handed-off task still runs counts as working, so it cannot rewind", async () => {

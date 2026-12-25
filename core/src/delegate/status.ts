@@ -35,4 +35,7 @@ export function taskStatus(row: MirroredThreadMeta, live: LiveTask | undefined, 
   }
 }
 
-export const taskEntry = ({ task, title, agent, status, workState, run }: TaskStatus) => ({ task, title, agent, status, workState, run })
+export function taskEntry(row: MirroredThreadMeta, live: LiveTask | undefined) {
+  const { task, title, agent, status, workState, run } = taskStatus(row, live), result = live?.running ? undefined : latestResult(row)
+  return { task, title, agent, status, workState, run, ...(result && !result.delivered ? { unread: true as const } : {}) }
+}

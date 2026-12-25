@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import type { ThreadEvent } from "@comet/protocol"
 import { Delegations } from "../../src/delegate/delegations"
-import { isTaskReport, stripPromptWrappers, taskEndedPrompt } from "../../src/engine/handoff"
+import { isTaskReport, stripPromptWrappers, taskReportPrompt } from "../../src/engine/handoff"
 import { Agents } from "../../src/engine/registry"
 import { LoopStore } from "../../src/engine/store"
 import { fakeAgent } from "../../src/test-support"
@@ -20,7 +20,7 @@ test("property: a task's report never leaks past its wrapper, whatever it says",
     const rng = createRng(seed)
     const report = randomText(rng)
     const line = `Comet: Codex ended the task “${randomText(rng).replaceAll("\n", " ")}”.`
-    const wake = taskEndedPrompt(report, line)
+    const wake = taskReportPrompt(report, line)
     expect(isTaskReport(wake)).toBe(true)
     expect(stripPromptWrappers(wake)).toBe(line)
   }
@@ -51,7 +51,7 @@ async function world() {
     project: "/work/app",
     settings: () => ({ agent: "codex", model: "default", permissionMode: "default" }),
     emit: (event) => void (event.kind === "subagent.meta" && !opened.includes(event.subagent.id) && opened.push(event.subagent.id)),
-    wake: (text) => void wakes.push(text),
+    wake: (text) => wakes.push(text) > 0,
     taskEnded: () => void ended.count++,
   })
   return { codex, handoffs, wakes, opened, ended }

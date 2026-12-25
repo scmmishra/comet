@@ -10,8 +10,13 @@ export const DEFAULT_WAIT_MS = 30_000
 // agy stops a tool call after 3 minutes, so a call must return well before that.
 export const MAX_WAIT_MS = 45_000
 export const MAX_REASON_CHARS = 2_000
+export const READ_VIEWS = ["messages", "activity"] as const
+export const DEFAULT_READ_ITEMS = 10
+export const MAX_READ_ITEMS = 100
+export const DEFAULT_READ_CHARS = 500
+export const MAX_READ_CHARS = 20_000
 
-export const INSTRUCTIONS = `Comet, the app you run in, can hand a task to another coding agent on this Mac, such as Claude Code, Codex or Antigravity, or to a new session of your own agent.\nUse the \`${SERVER_NAME}\` tools for that when the user asks for another agent or one of its models, asks for a second opinion from one, or asks you to delegate a task. Use your own subagent tool for other work your own models can do.\nCall \`list_agents\` once before the first \`delegate\`, to see which agents are ready and what their models are called. If the agent or model the user asked for is not there, say so. Do not pick another one unasked.\n\`delegate\` starts the task in the background and returns its status. When the task ends, Comet sends you its result in a message. Do not wait on it or poll it. Continue other work, and end your turn when none is left. Set \`mode\` to \`wait\` only for a short task whose result you need before you can go on.\n\`task_status\` shows one task, or lists all the tasks of this thread. \`task_wait\` waits up to ${MAX_WAIT_MS / 1000} seconds for a task's result. \`task_send\` sends a message to a task, to correct it while it runs or to continue it after it ended. The task keeps its full context, so follow up with \`task_send\` instead of a new task. \`task_cancel\` stops a task you no longer need. Only the thread that delegated a task can use them on it. If a status shows a pending question or approval, the user answers it in Comet.\nThe other agent works in the same folder, and sees only the task and the messages you write, not this conversation. So write a task that stands on its own: the goal, the files that matter, and what to report back.`
+export const INSTRUCTIONS = `Comet, the app you run in, can hand a task to another coding agent on this Mac, such as Claude Code, Codex or Antigravity, or to a new session of your own agent.\nUse the \`${SERVER_NAME}\` tools for that when the user asks for another agent or one of its models, asks for a second opinion from one, or asks you to delegate a task. Use your own subagent tool for other work your own models can do.\nCall \`list_agents\` once before the first \`delegate\`, to see which agents are ready and what their models are called. If the agent or model the user asked for is not there, say so. Do not pick another one unasked.\n\`delegate\` starts the task in the background and returns its status. When the task ends, Comet sends you its result in a message. Do not wait on it or poll it. Continue other work, and end your turn when none is left. Set \`mode\` to \`wait\` only for a short task whose result you need before you can go on.\n\`task_status\` shows one task, or lists all the tasks of this thread. \`task_wait\` waits up to ${MAX_WAIT_MS / 1000} seconds for a task's result. \`task_send\` sends a message to a task, to correct it while it runs or to continue it after it ended. The task keeps its full context, so follow up with \`task_send\` instead of a new task. \`task_read\` shows what a task said and did, when its result does not tell you enough. \`task_cancel\` stops a task you no longer need. Only the thread that delegated a task can use them on it. If a task asks a question, answer it with \`task_answer\` when the answer follows from the task or the user's instructions. Otherwise ask the user, then answer it. The user can also answer it in Comet. Only the user can answer a pending approval.\nThe other agent works in the same folder, and sees only the task and the messages you write, not this conversation. So write a task that stands on its own: the goal, the files that matter, and what to report back.`
 
 const str = (description: string) => ({ type: "string", description })
 const taskId = str("The task's id, from `delegate` or `task_status`.")
@@ -49,7 +54,7 @@ export const DELEGATE: CometTool = {
 
 export const TASK_STATUS: CometTool = {
   name: "task_status", autoApproved: true,
-  description: "Shows the status of a task this thread delegated, with its result once it has one. Without `task`, lists all of this thread's tasks, newest first. Do not use it to poll a running task: Comet sends its result in a message.",
+  description: "Shows the status of a task this thread delegated, with its result once it has one. Without `task`, lists all of this thread's tasks, newest first. A listed task with `unread: true` has a result you have not received, so read that task by its id. Do not use it to poll a running task: Comet sends its result in a message.",
   inputSchema: { type: "object", additionalProperties: false, properties: { task: str("The task's id. Leave it out to list this thread's tasks.") } },
   summary: (input) => (trimString(input.task) ? "a task" : "the tasks"),
   label: (summary, done) => `${done ? "Checked" : "Checking"} ${summary}`,
@@ -79,6 +84,38 @@ export const TASK_SEND: CometTool = {
   label: (summary, done) => `${done ? "Messaged" : "Messaging"} ${summary}`,
 }
 
+export const TASK_READ: CometTool = {
+  name: "task_read", autoApproved: true,
+  description: "Reads the thread of a task this thread delegated, newest item first. Use it when the task's result does not tell you enough. While a turn runs, the reply being written may be missing. If `earlierPosition` is in the result, older items remain.",
+  inputSchema: {
+    type: "object", required: ["task"], additionalProperties: false,
+    properties: {
+      task: taskId,
+      view: { type: "string", enum: READ_VIEWS, description: "`messages`, the default, shows the messages to the task, its replies and its errors. `activity` adds its tool calls and the files it changed." },
+      limit: { type: "integer", minimum: 1, description: `The most items to return. ${DEFAULT_READ_ITEMS} by default, and ${MAX_READ_ITEMS} at most. A large page returns fewer.` },
+      chars: { type: "integer", minimum: 1, description: `The most characters of one item's text. ${DEFAULT_READ_CHARS} by default, and ${MAX_READ_CHARS} at most. An item with \`cut: true\` had more.` },
+      before: { type: "integer", minimum: 1, description: "Returns only items older than this position. Pass `earlierPosition` from the last call to read on." },
+    },
+  },
+  summary: () => "a task",
+  label: (summary, done) => `${done ? "Read" : "Reading"} ${summary}`,
+}
+
+export const TASK_ANSWER: CometTool = {
+  name: "task_answer", autoApproved: true,
+  description: "Answers a question that a task this thread delegated asked, so the task can go on, and returns the task's status. Answer only when the answer follows from the task or the user's instructions. Otherwise ask the user, then answer. It cannot answer a permission prompt.",
+  inputSchema: {
+    type: "object", required: ["task", "requestId", "answers"], additionalProperties: false,
+    properties: {
+      task: taskId,
+      requestId: str("The `requestId` of the `pendingQuestion` in the task's status."),
+      answers: { type: "object", additionalProperties: { type: "string" }, description: "One answer for every question in `pendingQuestion`. The key is the question's `id`, or its `question` text if it has no `id`. The value is the exact `label` of an option, or your own words. If the question has `multiSelect`, join several labels with a comma and a space." },
+    },
+  },
+  summary: () => "a task's question",
+  label: (summary, done) => `${done ? "Answered" : "Answering"} ${summary}`,
+}
+
 export const TASK_CANCEL: CometTool = {
   name: "task_cancel", autoApproved: true,
   description: "Stops a task this thread delegated. A task that already ended keeps its result. Comet sends no message for a task you stop.",
@@ -87,4 +124,4 @@ export const TASK_CANCEL: CometTool = {
   label: (summary, done) => `${done ? "Stopped" : "Stopping"} ${summary}`,
 }
 
-export const DELEGATE_TOOLS: readonly CometTool[] = [LIST_AGENTS, DELEGATE, TASK_STATUS, TASK_WAIT, TASK_SEND, TASK_CANCEL]
+export const DELEGATE_TOOLS: readonly CometTool[] = [LIST_AGENTS, DELEGATE, TASK_STATUS, TASK_WAIT, TASK_SEND, TASK_READ, TASK_ANSWER, TASK_CANCEL]

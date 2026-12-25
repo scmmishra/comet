@@ -1,19 +1,26 @@
-import { isSlashCommand, PERMISSION_MODES, type AgentId, type AgentInfo, type PermissionAnswer, type PermissionMode, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
-import { taskEndedPrompt } from "../engine/handoff"
+import { isSlashCommand, PERMISSION_MODES, type AgentId, type AgentInfo, type PermissionAnswer, type PermissionMode, type Question, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
+import { taskReportPrompt } from "../engine/handoff"
 import type { ToolGroup } from "../engine/mcp/tool"
 import type { Agents } from "../engine/registry"
+import { questionKey } from "../engine/requests"
 import { notReady, resolveRunAgent } from "../engine/run"
 import type { MirroredThreadMeta } from "../engine/store"
 import { SubagentTracker } from "../engine/subagents"
-import { readCancel, readDelegate, readSend, readStatus, readWait, type DelegateInput } from "./input"
+import { readAnswer, readCancel, readDelegate, readRead, readSend, readStatus, readWait, type DelegateInput, type ReadInput } from "./input"
+import { resultText, threadPage } from "./page"
 import { latestResult, taskEntry, taskStatus, type TaskStatus } from "./status"
 import { DelegatedTask, markDelivered, type RunReport, type TaskSpec } from "./task"
-import { DELEGATE, DELEGATE_TOOLS, INSTRUCTIONS, LIST_AGENTS, TASK_CANCEL, TASK_SEND, TASK_STATUS, TASK_WAIT, taskWords } from "./tools"
+import { DELEGATE, DELEGATE_TOOLS, INSTRUCTIONS, LIST_AGENTS, TASK_ANSWER, TASK_CANCEL, TASK_READ, TASK_SEND, TASK_STATUS, TASK_WAIT, taskWords } from "./tools"
 
 const WAKE_BYTES = 16_000
 const TASKS_NAMED = 10
 
-export interface DelegationHost { readonly threadId: string; readonly project: string; readonly escapesMidPromptSlashCommands?: boolean; settings(): RunSettings; emit(event: ThreadEvent): void; wake(text: string): void; taskEnded(): void }
+export interface DelegationHost {
+  readonly threadId: string; readonly project: string; readonly escapesMidPromptSlashCommands?: boolean
+  settings(): RunSettings; emit(event: ThreadEvent): void; taskEnded(): void
+  /** Says whether the thread took the message. */
+  wake(text: string): boolean
+}
 export interface Handoffs {
   readonly tools: ToolGroup; answerPermission(requestId: string, answer: PermissionAnswer): boolean
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined): boolean
@@ -30,7 +37,7 @@ export class Delegations {
     return {
       tools: {
         instructions: INSTRUCTIONS, tools: DELEGATE_TOOLS,
-        call: async (name, input, signal) => ({ text: JSON.stringify(await this.answer(thread, name, input, signal), null, 2) }),
+        call: async (name, input, signal) => ({ text: resultText(await this.answer(thread, name, input, signal)) }),
       },
       answerPermission: (id, reply) => all().some((t) => t.answerPermission(id, reply)),
       answerQuestion: (id, answers) => all().some((t) => t.answerQuestion(id, answers)),
@@ -50,6 +57,8 @@ export class Delegations {
       case TASK_STATUS.name: return this.status(thread, readStatus(input).task)
       case TASK_WAIT.name: return this.wait(thread, readWait(input), signal)
       case TASK_SEND.name: return this.send(thread, readSend(input))
+      case TASK_READ.name: return this.page(thread, readRead(input))
+      case TASK_ANSWER.name: return this.answerTask(thread, readAnswer(input))
       case TASK_CANCEL.name: return this.cancel(thread, readCancel(input))
       default: throw new Error(`Comet has no tool called "${name}".`)
     }
@@ -94,15 +103,12 @@ export class Delegations {
   }
 
   private launch({ host, tracker, live }: ThreadTasks, { driver, info, settings, modelName, permissionMode }: ReturnType<Delegations["target"]>, about: Pick<TaskSpec, "id" | "run" | "project" | "title" | "prompt" | "resume">): DelegatedTask {
-    const { store } = this.agents, { id, title } = about
+    const { store } = this.agents, { id, title } = about, tell = (report: string, line: string) => host.wake(writtenFor(host, taskReportPrompt(report, line)))
     const task = new DelegatedTask({ ...about, driver, settings, modelName }, store, tracker, {
       permissionMode, closed: () => live.delete(id), request: (item) => host.emit({ kind: "item", item }),
+      asked: () => void tell(questionReport(id, title), `Comet: ${info.name} asked a question in the task “${title}”.`),
       ended: (report) => {
-        if (!report.returned && (report.status === "completed" || report.status === "failed")) {
-          const wake = taskEndedPrompt(wakeReport(id, title, report), `Comet: ${info.name} ended the task “${title}”.`)
-          host.wake(writtenFor(host, wake))
-          markDelivered(store, id)
-        }
+        if (!report.returned && (report.status === "completed" || report.status === "failed") && tell(wakeReport(id, title, report), `Comet: ${info.name} ended the task “${title}”.`)) markDelivered(store, id)
         host.taskEnded()
       },
     })
@@ -123,13 +129,28 @@ export class Delegations {
   }
 
   private status(thread: ThreadTasks, id: string | undefined) {
-    return id ? this.read(thread, id) : { tasks: this.tasks(thread).map((row) => taskEntry(taskStatus(row, thread.live.get(row.id)))) }
+    return id ? this.read(thread, id) : { tasks: this.tasks(thread).map((row) => taskEntry(row, thread.live.get(row.id))) }
   }
 
   private wait(thread: ThreadTasks, { task: id, timeoutMs }: ReturnType<typeof readWait>, signal: AbortSignal): TaskStatus | Promise<TaskStatus> {
     this.find(thread, id)
     const task = thread.live.get(id)
     return task?.running && !task.pending.length ? this.nextResult(thread, task, id, timeoutMs, signal) : this.read(thread, id)
+  }
+
+  private page(thread: ThreadTasks, { task: id, ...asked }: ReadInput) {
+    const { status } = taskStatus(this.find(thread, id), thread.live.get(id))
+    return threadPage({ task: id, status }, this.agents.store.getItemsById(id), asked)
+  }
+
+  private answerTask(thread: ThreadTasks, { task: id, requestId, answers }: ReturnType<typeof readAnswer>) {
+    this.find(thread, id)
+    const task = thread.live.get(id), asked = task?.pending.find((request) => request.requestId === requestId)
+    if (!task || !asked) throw new Error("That question is no longer pending. It was answered or dismissed.")
+    if (asked.type === "permission") throw new Error("task_answer cannot answer a permission prompt. The user answers it in Comet.")
+    checkAnswers(asked.questions, answers)
+    task.answerQuestion(requestId, answers)
+    return this.read(thread, id)
   }
 
   private cancel(thread: ThreadTasks, { task: id, reason }: ReturnType<typeof readCancel>) {
@@ -142,7 +163,7 @@ export class Delegations {
     const tasks = this.tasks(thread), row = tasks.find((t) => t.id === id)
     if (row) return row
     const known = tasks.slice(0, TASKS_NAMED).map((t) => `\n- ${t.id} (${t.title})`).join("")
-    throw new Error(`Task ${id} is not a task of this thread. Only the thread that delegated a task can check, message or cancel it.${known ? `\n\nThis thread's tasks:${known}` : " This thread has no tasks."}`)
+    throw new Error(`Task ${id} is not a task of this thread. Only the thread that delegated a task can use the task tools on it.${known ? `\n\nThis thread's tasks:${known}` : " This thread has no tasks."}`)
   }
   /** The status a tool returns. The agent has then seen the result in it. */
   private read(thread: ThreadTasks, id: string, waitTimedOut = false): TaskStatus {
@@ -163,6 +184,16 @@ function stopTask({ live }: ThreadTasks, id: string, reason?: string): boolean {
 function wakeReport(id: string, title: string, { run, status, text }: RunReport): string {
   const body = Buffer.byteLength(text) > WAKE_BYTES ? `The result is too long to send here. Read it with task_status, task ${id}.` : text
   return `Task ${id} (${title}) ended${run > 1 ? ` run ${run}` : ""} [${status}].\n\n${body}`
+}
+
+const questionReport = (id: string, title: string) =>
+  `Task ${id} (${title}) is blocked on a question and cannot continue until it is answered. Read it with task_status, task ${id}. Answer it with task_answer when the answer follows from the task or the user's instructions; otherwise ask the user, then answer it. If it is no longer pending, it was answered or dismissed.`
+
+function checkAnswers(questions: readonly Question[], answers: Readonly<Record<string, string>>) {
+  const keys = questions.map(questionKey), named = (list: readonly string[]) => list.map((key) => `"${key}"`).join(", ")
+  const wrong = Object.keys(answers).filter((key) => !keys.includes(key)), missing = keys.filter((key) => !Object.hasOwn(answers, key))
+  if (wrong.length) throw new Error(`\`answers\` has a key that matches no question: ${named(wrong)}. The keys are: ${named(keys)}.`)
+  if (missing.length) throw new Error(`\`answers\` must answer every question. Missing: ${named(missing)}.`)
 }
 
 function listed(info: AgentInfo | undefined) {

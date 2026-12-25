@@ -40,6 +40,9 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - An agent can send a message to a task it handed off, to correct it while it runs or to continue it after it ended. The task keeps its full context, also after Comet restarts.
 - An agent can hand a task to a new session of its own agent, with the same model and effort, and give the task a role, such as review or research.
 - The message that brings a task's result back to the agent now names the task and says whether it completed or failed. The agent reads a result over 16,000 bytes on demand.
+- An agent can read what a task it handed off said and did, not only its result.
+- When a task asks a question, the agent that handed it off is told and can answer it. You still see the question in the thread, and the first answer counts. Only you can answer a task's permission prompt.
+- An agent that lists its tasks sees which results it never received, such as after Comet restarts.
 
 ### Fixed
 
