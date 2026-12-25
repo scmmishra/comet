@@ -241,8 +241,7 @@ fn row_view(c: &Ctx, r: &ThreadRow) -> El {
 
 fn hash_item(c: &Ctx, item: &ThreadItem, h: &mut DefaultHasher) {
     match item {
-        ThreadItem::User { self_started: true, .. } => {}
-        ThreadItem::User { id, at, images, self_started: false, .. } => {
+        ThreadItem::User { id, at, images, .. } if item.is_message() => {
             at.map(|at| format::message_time_key(at, c.now)).hash(h);
             for index in 0..images.len() {
                 c.thread.pictures.size(id, index).hash(h);
@@ -267,7 +266,8 @@ fn hash_item(c: &Ctx, item: &ThreadItem, h: &mut DefaultHasher) {
         ThreadItem::Permission { request_id, .. } => {
             c.s.threads.approval_menu.as_ref().is_some_and(|(t, r)| t == c.tab && r == request_id).hash(h);
         }
-        ThreadItem::Compaction { .. }
+        ThreadItem::User { .. }
+        | ThreadItem::Compaction { .. }
         | ThreadItem::Handoff { .. }
         | ThreadItem::Error { .. }
         | ThreadItem::Notice { .. }
@@ -287,6 +287,7 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
             .items_center()
             .child(icon(&ic::OUTLINE_CONSOLE, STEP_ICON).color(k.c.text_faint))
             .child(c.small(crate::format::one_line(words)).color(k.c.text_faint).truncate()),
+        ThreadItem::User { text: words, task: true, .. } => notice_view(c, words, false),
         ThreadItem::User { text: words, steered, waiting, images, .. } => {
             let mark = if *waiting { STEER_WAITING } else { STEERED };
             let steered = steered.then(|| {
@@ -330,16 +331,19 @@ fn item_view(c: &Ctx, item: &ThreadItem) -> El {
         ThreadItem::Compaction { status, pre_tokens, post_tokens, error, .. } => compaction_view(c, status, *pre_tokens, *post_tokens, error.as_deref()),
         ThreadItem::Handoff { from, to, .. } => handoff_view(c, from, to),
         ThreadItem::Error { message, .. } => error_view(c, message),
-        ThreadItem::Notice { text: words, warning, .. } => {
-            let (mark, color) = if *warning { (&ic::WARNING, k.c.warning.fg) } else { (&ic::INFO, k.c.text_faint) };
-            row().w_full().gap(6.0).items_start().child(icon(mark, crate::icons::SIZE).color(color).mt(2.0)).child(c.small(words.clone()).color(color).wrap().shrink().min_w(0.0).selectable(true))
-        }
+        ThreadItem::Notice { text: words, warning, .. } => notice_view(c, words, *warning),
         ThreadItem::Changes { id, files } => changes_view(c, id, files),
         ThreadItem::Visual { id, title, parts } => visual_view(c, id, title.as_deref(), parts),
         ThreadItem::Permission { request_id, kind, detail, reason, .. } => permission_view(c, request_id, kind, detail, reason.as_deref()),
         ThreadItem::Thinking { .. } | ThreadItem::Tool { .. } => step_view(c, item),
         ThreadItem::Result { .. } | ThreadItem::Question { .. } => el(),
     }
+}
+
+fn notice_view(c: &Ctx, words: &str, warning: bool) -> El {
+    let k = c.k;
+    let (mark, color) = if warning { (&ic::WARNING, k.c.warning.fg) } else { (&ic::INFO, k.c.text_faint) };
+    row().w_full().gap(6.0).items_start().child(icon(mark, crate::icons::SIZE).color(color).mt(2.0)).child(c.small(words.to_owned()).color(color).wrap().shrink().min_w(0.0).selectable(true))
 }
 
 fn find_marks(c: &Ctx, id: &str) -> Vec<(Vec<std::ops::Range<usize>>, bool)> {
@@ -852,6 +856,24 @@ mod tests {
         let elements = rt.elements();
         assert!(elements.iter().any(|e| e.role == "separator" && e.label.as_deref() == Some("Handed off from Codex · GPT-6 to Claude Code")));
         assert_eq!(elements.iter().filter(|e| e.label.as_deref() == Some("Rewind to this message")).count(), 1, "a message sent before the handoff went to Codex");
+    }
+
+    #[test]
+    fn a_task_s_report_is_a_note_with_no_message_actions() {
+        for task in [false, true] {
+            let mut rt = runtime(0);
+            send(&mut rt, json!({ "type": "agents", "agents": [{ "id": "claude", "name": "Claude Code", "state": "ready", "features": ["rewind", "fork"], "models": [] }] }));
+            send(&mut rt, json!({ "type": "thread.session", "tabId": "a", "sessionId": "s1", "agent": "claude" }));
+            let words = "Comet: Codex ended the task “Fix it”.";
+            send(&mut rt, json!({ "type": "session.history", "tabId": "a", "items": [{ "type": "user", "id": "u1", "text": words, "at": 1.0, "task": task }] }));
+            send(&mut rt, json!({ "type": "session.rows", "tabId": "a", "rows": [{ "type": "item", "id": "u1" }] }));
+            settle(&mut rt);
+            let elements = rt.elements();
+            assert!(elements.iter().any(|e| e.text.as_deref() == Some(words)), "task: {task}");
+            for action in ["Rewind to this message", "Copy message"] {
+                assert_eq!(elements.iter().any(|e| e.label.as_deref() == Some(action)), !task, "{action}, task: {task}");
+            }
+        }
     }
 
     fn version_at(s: &Comet, i: usize, now: f64) -> u64 {

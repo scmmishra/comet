@@ -106,7 +106,7 @@ mod tests {
     use crate::threads::Threads;
 
     fn user(id: &str) -> ThreadItem {
-        ThreadItem::User { id: id.into(), text: "hi".into(), images: vec![], at: None, steered: false, waiting: false, self_started: false }
+        ThreadItem::User { id: id.into(), text: "hi".into(), images: vec![], at: None, steered: false, waiting: false, self_started: false, task: false }
     }
 
     fn result(id: &str, is_error: bool, stopped: bool) -> ThreadItem {

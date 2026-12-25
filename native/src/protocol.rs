@@ -819,6 +819,8 @@ pub enum ThreadItem {
         waiting: bool,
         #[serde(default)]
         self_started: bool,
+        #[serde(default)]
+        task: bool,
     },
     Text {
         id: String,
@@ -902,6 +904,11 @@ impl ThreadItem {
             | ThreadItem::Visual { id, .. }
             | ThreadItem::Handoff { id, .. } => id,
         }
+    }
+
+    // A turn the agent started and a task's report come as user items too, but the user wrote neither.
+    pub fn is_message(&self) -> bool {
+        matches!(self, ThreadItem::User { self_started: false, task: false, .. })
     }
 }
 
@@ -2067,6 +2074,20 @@ mod tests {
         };
         assert_eq!(project, "/p");
         assert_eq!(data, ProjectData::Other);
+    }
+
+    #[test]
+    fn a_task_s_report_is_not_the_user_s_message() {
+        let item = |fields: serde_json::Value| {
+            let mut item = serde_json::json!({ "type": "user", "id": "u", "text": "Comet: Codex ended the task “Fix it”." });
+            item.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+            serde_json::from_value::<ThreadItem>(item).unwrap()
+        };
+        let report = item(serde_json::json!({ "task": true }));
+        assert!(matches!(report, ThreadItem::User { task: true, .. }) && !report.is_message());
+        let message = item(serde_json::json!({}));
+        assert!(matches!(message, ThreadItem::User { task: false, .. }) && message.is_message());
+        assert!(!item(serde_json::json!({ "selfStarted": true })).is_message());
     }
 
     #[test]

@@ -34,7 +34,7 @@ struct Found {
 
 fn item_matches(item: &ThreadItem, query: &str) -> Vec<Vec<Range<usize>>> {
     match item {
-        ThreadItem::User { text, self_started: false, .. } => rune_kit::search::Fold::default().find(text, query).into_iter().map(|r| vec![r]).collect(),
+        ThreadItem::User { text, .. } if item.is_message() => rune_kit::search::Fold::default().find(text, query).into_iter().map(|r| vec![r]).collect(),
         ThreadItem::Text { text, done, .. } => crate::reply::find(text, *done, query),
         _ => Vec::new(),
     }

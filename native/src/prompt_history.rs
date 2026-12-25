@@ -72,12 +72,13 @@ mod tests {
             { "type": "user", "id": "u1", "text": "Fix it" },
             { "type": "user", "id": "u2", "text": "Add tests" },
             { "type": "user", "id": "u3", "text": "Add tests" },
-            { "type": "user", "id": "u4", "text": "A background command ended.", "selfStarted": true }
+            { "type": "user", "id": "u4", "text": "A background command ended.", "selfStarted": true },
+            { "type": "user", "id": "u5", "text": "Comet: Codex ended the task.", "task": true }
         ] })));
         press(&mut rt, Key::Up);
         assert_eq!(composed(&rt), "Add tests");
         press(&mut rt, Key::Up);
-        assert_eq!(composed(&rt), "Fix it", "a prompt sent twice in a row is one step, and the agent's own turn is none");
+        assert_eq!(composed(&rt), "Fix it", "a prompt sent twice in a row is one step, and neither the agent's own turn nor a task's report is one");
         press(&mut rt, Key::Up);
         assert_eq!(composed(&rt), "Fix it");
         press(&mut rt, Key::Down);

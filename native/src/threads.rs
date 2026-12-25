@@ -187,7 +187,7 @@ impl Thread {
             None => {
                 let i = self.items.len();
                 self.index.insert(item.id().to_owned(), i);
-                if is_message(&item) {
+                if item.is_message() {
                     self.messages.push(i);
                 }
                 if is_handoff {
@@ -220,7 +220,7 @@ impl Thread {
         self.items.truncate(kept);
         self.revisions.truncate(kept);
         self.index = self.items.iter().enumerate().map(|(i, item)| (item.id().to_owned(), i)).collect();
-        self.messages = self.items.iter().enumerate().filter(|(_, item)| is_message(item)).map(|(i, _)| i).collect();
+        self.messages = self.items.iter().enumerate().filter(|(_, item)| item.is_message()).map(|(i, _)| i).collect();
         self.last_handoff = self.items.iter().rposition(|item| matches!(item, ThreadItem::Handoff { .. }));
         self.latest_changes_idx = self.items.iter().rposition(|item| matches!(item, ThreadItem::Changes { .. }));
     }
@@ -306,10 +306,6 @@ impl Thread {
     }
 }
 
-fn is_message(item: &ThreadItem) -> bool {
-    matches!(item, ThreadItem::User { self_started: false, .. })
-}
-
 /// Whether `new` keeps every row of `old` by id, in place, and only adds rows after them. A row's
 /// content may change. Rune's append-only list holds for these without reading every key again. An
 /// empty `old` never keeps, so a thread made again for a tab starts its list afresh.
@@ -371,7 +367,7 @@ impl Threads {
         let thread = self.get_mut(tab);
         match event {
             ThreadEvent::Item { item } => {
-                if is_message(&item) && thread.item(item.id()).is_none() {
+                if item.is_message() && thread.item(item.id()).is_none() {
                     thread.sent += 1;
                     thread.place.visible.clear();
                 }
@@ -505,7 +501,7 @@ mod tests {
     }
 
     fn user(id: &str, self_started: bool) -> ThreadItem {
-        ThreadItem::User { id: id.into(), text: "hi".into(), images: vec![], at: None, steered: false, waiting: false, self_started }
+        ThreadItem::User { id: id.into(), text: "hi".into(), images: vec![], at: None, steered: false, waiting: false, self_started, task: false }
     }
 
     #[test]
