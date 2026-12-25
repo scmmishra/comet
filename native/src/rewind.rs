@@ -49,7 +49,8 @@ fn ending<'a>(s: &'a Comet, tab: &str, message: &str) -> Vec<&'a str> {
         return Vec::new();
     }
     let commands = thread.background.iter().map(|task| task.label.as_str());
-    commands.chain(thread.subagents.iter().filter(|subagent| subagent.status == "running").map(|subagent| subagent.description.as_str())).collect()
+    // The core refuses a rewind while a delegated subagent runs, so a rewind never ends one.
+    commands.chain(thread.subagents.iter().filter(|subagent| subagent.agent.is_none() && subagent.status == "running").map(|subagent| subagent.description.as_str())).collect()
 }
 
 fn in_first_turn(items: &[ThreadItem], message: &str) -> bool {
@@ -155,7 +156,7 @@ mod tests {
     }
 
     #[test]
-    fn the_dialog_lists_the_background_commands_and_running_subagents_the_rewind_ends() {
+    fn the_dialog_lists_the_background_commands_and_subagents_of_the_agent_s_own_the_rewind_ends() {
         let mut s = comet();
         assert!(super::ending(&s, "t", "u1").is_empty());
         let events = serde_json::json!([
@@ -168,7 +169,7 @@ mod tests {
             let message = serde_json::json!({ "type": "session.event", "tabId": "t", "event": event });
             s.receive(Event::Message(serde_json::from_value::<CoreMessage>(message).unwrap())).unwrap();
         }
-        assert_eq!(super::ending(&s, "t", "u1"), ["npm run dev", "Find every form", "Write tests"]);
+        assert_eq!(super::ending(&s, "t", "u1"), ["npm run dev", "Find every form"]);
     }
 
     #[test]

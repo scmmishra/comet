@@ -159,6 +159,7 @@ impl Thread {
     }
 
     // Stop ends the turn and the delegated tasks. An agent's own background subagent outlives a Stop between turns.
+    // While there is something to stop, the core refuses to rewind the thread, hand it to another agent or switch its branch.
     pub fn can_stop(&self) -> bool {
         self.busy || self.subagents.iter().any(|subagent| subagent.agent.is_some() && subagent.status == "running")
     }

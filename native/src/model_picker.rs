@@ -38,7 +38,7 @@ impl Comet {
     fn pick_model(&mut self, tab: &str, agent: &str, value: &str) {
         let Some(option) = self.account.model(agent, value).cloned() else { return };
         let moving = self.tab_agent(tab) != agent;
-        if moving && self.threads.get(tab).is_some_and(|t| t.busy) {
+        if moving && self.can_stop(tab) {
             return;
         }
         let Some(info) = self.workspace.tab(tab).cloned() else { return };
@@ -227,7 +227,7 @@ fn model_column(s: &Comet, tab: &TabInfo, viewed: &str, k: &Kit) -> El {
 }
 
 fn model_list(s: &Comet, tab: &TabInfo, agent: &AgentInfo, k: &Kit) -> El {
-    let locked = agent.id != tab.agent && s.threads.get(&tab.id).is_some_and(|t| t.busy);
+    let locked = agent.id != tab.agent && s.can_stop(&tab.id);
     let recent: Vec<&ModelOption> = agent.models.iter().filter(|o| !o.older).collect();
     let shown: Vec<&ModelOption> = if s.picker.show_older { agent.models.iter().collect() } else { recent.clone() };
     let check = || icon(&ic::CHECK, 15.0).color(k.c.text_base);
@@ -277,7 +277,8 @@ pub fn subtitle(option: &ModelOption) -> String {
 
 fn other_agent_notice(s: &Comet, tab: &TabInfo, agent: &AgentInfo, k: &Kit) -> El {
     let on = agent.id.clone();
-    let words = format!("{} is working on this thread. Stop it to hand the thread to {}.", s.agent_name(&tab.agent), agent.name);
+    let working = if s.busy(&tab.id) { format!("{} is working on this thread. Stop it", s.agent_name(&tab.agent)) } else { "Subagents are working on this thread. Stop them".to_owned() };
+    let words = format!("{working} to hand the thread to {}.", agent.name);
     col()
         .w_full()
         .px(6.0)
@@ -453,6 +454,29 @@ mod tests {
         let tab = s.workspace.active_tab().unwrap();
         assert_eq!((tab.id != "t", tab.agent.as_str(), tab.model.as_str(), tab.project.as_str()), (true, "codex", "gpt-6-astra", "/code/web"));
         assert!(!s.picker.open);
+    }
+
+    #[test]
+    fn a_running_delegated_subagent_keeps_an_idle_thread_on_its_agent() {
+        for (agent, status, locked) in [(Some("codex"), "running", true), (None, "running", false), (Some("codex"), "completed", false)] {
+            let mut s = comet();
+            start_thread(&mut s);
+            let subagent = serde_json::json!({ "type": "session.event", "tabId": "t", "event": { "kind": "subagent", "subagent": { "id": "a", "description": "Write tests", "agent": agent, "status": status, "startedAt": 0.0, "items": [] } } });
+            s.receive(Event::Message(serde_json::from_value(subagent).unwrap())).unwrap();
+            s.toggle_picker();
+            s.view_agent("codex");
+            let mut rt = rune::Runtime::new(s, crate::shell::view, (1280.0, 820.0), rune::Env { system_dark: true, scale: 2.0 });
+            rt.state.status = crate::shell::CoreState::Ready;
+            rt.frame(0.0);
+            rt.frame(1.0 / 60.0);
+            let elements = rt.elements();
+            let rows: Vec<bool> = elements.iter().filter(|e| e.key.as_deref().is_some_and(|key| key.starts_with("model-codex-"))).map(|e| e.disabled).collect();
+            assert_eq!(rows, [locked, locked], "agent: {agent:?}, {status}");
+            let told = elements.iter().any(|e| e.text.as_deref() == Some("Subagents are working on this thread. Stop them to hand the thread to Codex."));
+            assert_eq!(told, locked, "agent: {agent:?}, {status}");
+            rt.state.pick_model_by_number(1);
+            assert_eq!(rt.state.workspace.active_tab().unwrap().agent, if locked { "claude" } else { "codex" }, "agent: {agent:?}, {status}");
+        }
     }
 
     #[test]

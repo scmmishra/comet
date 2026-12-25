@@ -221,12 +221,16 @@ impl Comet {
         if alternate { chosen.other() } else { chosen }
     }
 
-    fn busy(&self, tab: &str) -> bool {
+    pub fn busy(&self, tab: &str) -> bool {
         self.threads.get(tab).is_some_and(|t| t.busy)
     }
 
-    fn can_stop(&self, tab: &str) -> bool {
+    pub fn can_stop(&self, tab: &str) -> bool {
         self.threads.get(tab).is_some_and(|t| t.can_stop())
+    }
+
+    pub fn what_stops(&self, tab: &str) -> &str {
+        if self.busy(tab) { self.agent_name(self.tab_agent(tab)) } else { "the subagents" }
     }
 
     fn question(&self, tab: &str) -> Option<(String, Vec<Question>)> {
@@ -490,8 +494,7 @@ impl Comet {
             Some(at) if at.elapsed() < STOP_AGAIN => self.interrupt(tab),
             _ => {
                 self.drafts.escaped_at = Some(Instant::now());
-                let what = if self.busy(tab) { self.agent_name(self.tab_agent(tab)) } else { "the subagents" };
-                self.toasts.show(format!("Press Esc again to stop {what}."), false);
+                self.toasts.show(format!("Press Esc again to stop {}.", self.what_stops(tab)), false);
             }
         }
         true

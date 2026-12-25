@@ -247,7 +247,7 @@ fn hash_item(c: &Ctx, item: &ThreadItem, h: &mut DefaultHasher) {
                 c.thread.pictures.size(id, index).hash(h);
             }
             (c.s.copied.key() == Some(id.as_str())).hash(h);
-            (c.thread.busy, c.thread.session_id.is_some(), c.s.tab_can(c.tab, "rewind"), c.s.tab_can(c.tab, "fork"), c.thread.before_handoff(id)).hash(h);
+            (c.thread.busy, c.thread.can_stop(), c.thread.session_id.is_some(), c.s.tab_can(c.tab, "rewind"), c.s.tab_can(c.tab, "fork"), c.thread.before_handoff(id)).hash(h);
             crate::thread_find::hash_marks(c.s, c.tab, id, h);
         }
         ThreadItem::Text { id, at, .. } => {
@@ -400,8 +400,8 @@ fn message_actions(c: &Ctx, id: &str, words: &str, images: &[crate::protocol::Im
     let rewind = IconButton::new(&ic::PENCIL_LINE)
         .variant(IconButtonVariant::GhostMuted)
         .label("Rewind to this message")
-        .help(if c.thread.busy { format!("Stop {} to rewind", c.s.agent_name(c.s.tab_agent(c.tab))) } else { "Rewind and edit".to_owned() })
-        .disabled(c.thread.busy)
+        .help(if c.thread.can_stop() { format!("Stop {} to rewind", c.s.what_stops(c.tab)) } else { "Rewind and edit".to_owned() })
+        .disabled(c.thread.can_stop())
         .on_press(move |s: &mut Comet| s.ask_rewind(&rewind_tab, &rewind_message, &rewind_words, &rewind_images))
         .build(k);
     let fork = IconButton::new(&ic::FORK)
@@ -856,6 +856,30 @@ mod tests {
         let elements = rt.elements();
         assert!(elements.iter().any(|e| e.role == "separator" && e.label.as_deref() == Some("Handed off from Codex · GPT-6 to Claude Code")));
         assert_eq!(elements.iter().filter(|e| e.label.as_deref() == Some("Rewind to this message")).count(), 1, "a message sent before the handoff went to Codex");
+    }
+
+    #[test]
+    fn a_message_rewinds_only_while_neither_the_turn_nor_a_delegated_subagent_runs() {
+        let mut rt = runtime(0);
+        send(&mut rt, json!({ "type": "agents", "agents": [{ "id": "claude", "name": "Claude Code", "state": "ready", "features": ["rewind"], "models": [] }] }));
+        send(&mut rt, json!({ "type": "thread.session", "tabId": "a", "sessionId": "s1", "agent": "claude" }));
+        send(&mut rt, json!({ "type": "session.history", "tabId": "a", "items": [{ "type": "user", "id": "u1", "text": "Fix it" }] }));
+        send(&mut rt, json!({ "type": "session.rows", "tabId": "a", "rows": [{ "type": "item", "id": "u1" }] }));
+        for (busy, agent, status, help) in [
+            (false, None, "running", "Rewind and edit"),
+            (false, Some("codex"), "running", "Stop the subagents to rewind"),
+            (true, Some("codex"), "running", "Stop Claude Code to rewind"),
+            (false, Some("codex"), "running", "Stop the subagents to rewind"),
+            (false, Some("codex"), "completed", "Rewind and edit"),
+            (true, Some("codex"), "completed", "Stop Claude Code to rewind"),
+        ] {
+            let event = |event: Value| json!({ "type": "session.event", "tabId": "a", "event": event });
+            send(&mut rt, event(json!({ "kind": "status", "busy": busy })));
+            send(&mut rt, event(json!({ "kind": "subagent", "subagent": { "id": "s", "description": "Write tests", "agent": agent, "status": status, "startedAt": 0.0, "items": [] } })));
+            settle(&mut rt);
+            let rewind = rt.elements().into_iter().find(|e| e.label.as_deref() == Some("Rewind to this message")).expect("the rewind button");
+            assert_eq!((rewind.help.as_deref(), rewind.disabled), (Some(help), help != "Rewind and edit"), "busy: {busy}, agent: {agent:?}, {status}");
+        }
     }
 
     #[test]

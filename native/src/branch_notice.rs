@@ -95,10 +95,11 @@ pub fn notice(s: &Comet, tab: &TabInfo, k: &Kit) -> Option<El> {
     let id = tab.id.clone();
     let restore = crate::theme::small_button(if restoring { "Restoring…" } else { "Restore branch" })
         .variant(ButtonVariant::Ghost)
-        .disabled(restoring)
+        .disabled(restoring || s.can_stop(&tab.id))
         .on_press(move |s: &mut Comet| s.restore_branch(&id))
         .build(k)
         .key("restore-branch");
+    let restore = if s.can_stop(&tab.id) { restore.help(format!("Stop {} to restore the branch", s.what_stops(&tab.id))) } else { restore };
     let id = tab.id.clone();
     let dismiss = IconButton::new(&ic::XMARK_SMALL)
         .variant(IconButtonVariant::GhostMuted)
@@ -221,6 +222,28 @@ mod tests {
         assert!(s.branch_notices.restoring.contains("/code/web"));
         s.receive(Event::Message(serde_json::from_value(serde_json::json!({ "type": "project", "project": "/code/web", "part": "space", "value": { "root": "/code/web", "branch": "login", "changes": {} } })).unwrap())).unwrap();
         assert!(s.branch_notices.restoring.is_empty());
+    }
+
+    #[test]
+    fn a_thread_restores_its_branch_only_while_neither_its_turn_nor_a_delegated_subagent_runs() {
+        for (busy, agent, status, help) in [
+            (false, Some("codex"), "running", Some("Stop the subagents to restore the branch")),
+            (false, None, "running", None),
+            (false, Some("codex"), "completed", None),
+            (true, None, "completed", Some("Stop Claude Code to restore the branch")),
+        ] {
+            let mut s = comet(0);
+            type_text(&mut s, "Go on");
+            s.threads.apply("t", crate::protocol::ThreadEvent::Status { busy });
+            let subagent = serde_json::from_value(serde_json::json!({ "id": "a", "description": "Write tests", "agent": agent, "status": status, "startedAt": 0.0, "items": [] })).unwrap();
+            s.threads.apply("t", crate::protocol::ThreadEvent::Subagent { subagent });
+            let mut rt = rune::Runtime::new(s, crate::shell::view, (1280.0, 820.0), rune::Env { system_dark: true, scale: 2.0 });
+            rt.state.status = crate::shell::CoreState::Ready;
+            rt.frame(0.0);
+            rt.frame(1.0 / 60.0);
+            let restore = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("restore-branch")).expect("the restore button");
+            assert_eq!((restore.help.as_deref(), restore.disabled), (help, help.is_some()), "busy: {busy}, agent: {agent:?}, {status}");
+        }
     }
 
     #[test]
