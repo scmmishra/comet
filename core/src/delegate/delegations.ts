@@ -26,6 +26,8 @@ const IDLE_CLOSE_MS = 20 * 60_000
 
 export interface DelegationHost {
   readonly threadId: string; readonly project: string; readonly escapesMidPromptSlashCommands?: boolean
+  /** Set on a task that hosts tasks. The user writes it no message that could carry the stop note, so Comet sends it a notice. */
+  readonly isTask?: true
   settings(): RunSettings; emit(event: ThreadEvent): void
   /** A task at any depth under the thread ended a run. */
   taskEnded(): void
@@ -34,12 +36,13 @@ export interface DelegationHost {
 }
 export interface Handoffs extends TasksUnder {
   readonly tools: ToolGroup
-  /** The user's Stop on the thread. */
-  stop(): void
-  /** What the thread's agent must know of the tasks `stop` stopped. It stays until `stopNoteSent`. */
-  stopNote(): string | undefined
-  stopNoteSent(): void
+  /** The user's Stop on the thread. `turnRuns` says whether the thread's own turn runs, whose end `stopOver` then tells. */
+  stop(turnRuns: boolean): void
+  /** What the thread's agent must know of the tasks the user stopped. */
+  stopNote(): StopNote | undefined
 }
+/** The note is owed until it is `sent`, and again if its message comes back `unread`. */
+export interface StopNote { readonly text: string; sent(): void; unread(): void }
 export interface DelegationOptions {
   /** Without it, a task's session opens with no Comet tools. */
   readonly tools?: Pick<ToolSessions, "open">
@@ -49,20 +52,25 @@ export interface DelegationOptions {
 }
 interface ThreadTasks {
   readonly host: DelegationHost; readonly tracker: SubagentTracker; readonly live: Map<string, DelegatedTask>
-  /** The tasks the user's Stop stopped that the thread's agent was not told of. */
-  readonly untold: Set<string>
   /** The calls that make a worktree now, by their `clientRequestId`. */
   readonly making: Map<string, Promise<void>>
   /** How often the thread's tasks were stopped or closed. */
   halts: number
+  /** Why the thread can start no task now. */
+  refusal?: string | undefined
 }
 
 export class Delegations {
   constructor(private readonly agents: Pick<Agents, "get" | "all" | "info" | "store">, private readonly options: DelegationOptions = {}) {}
 
   open(host: DelegationHost): Handoffs {
-    const thread: ThreadTasks = { host, tracker: new SubagentTracker(host.emit), live: new Map(), untold: new Set(), making: new Map(), halts: 0 }, { live, untold } = thread
-    const all = () => [...live.values()], stopAll = (cause?: StopCause) => { thread.halts++; for (const t of all()) t.stop(cause) }
+    const thread: ThreadTasks = { host, tracker: new SubagentTracker(host.emit), live: new Map(), making: new Map(), halts: 0 }, { live } = thread
+    const all = () => [...live.values()]
+    const stopAll = (cause: StopCause | undefined, refuse: boolean) => {
+      thread.halts++
+      if (refuse) thread.refusal = `Nothing was started: ${cause?.by === "user" ? "the user stopped this thread" : "this task was stopped"}.`
+      for (const t of all()) t.stop(cause)
+    }
     return {
       tools: {
         instructions: INSTRUCTIONS, tools: DELEGATE_TOOLS,
@@ -74,16 +82,11 @@ export class Delegations {
       running: () => all().some((t) => t.running || t.tasks.running()),
       idle: () => all().every((t) => t.idle),
       stopAll,
-      stop: () => {
-        for (const [id, t] of live) if (t.running && !t.stopping) untold.add(id)
-        stopAll({ by: "user" })
-      },
-      stopNote: () => {
-        const stopped = this.tasks(thread).filter(({ id }) => untold.has(id))
-        return stopped.length ? writtenFor(host, stoppedNote(stopped)) : undefined
-      },
-      stopNoteSent: () => untold.clear(),
-      stopTask: (id) => stopTask(thread, id) || all().some((t) => t.tasks.stopTask(id)),
+      stop: (turnRuns) => stopAll({ by: "user" }, turnRuns),
+      stopOver: () => { thread.refusal = undefined },
+      stopNote: () => this.stopNote(thread),
+      followMode: async () => { await Promise.all(all().map((t) => t.followParent().finally(() => t.tasks.followMode()))) },
+      stopTask: (id) => stopTask(thread, id, { by: "user", alone: true }) || all().some((t) => t.tasks.stopTask(id)),
       close: () => { thread.halts++; for (const t of all()) t.close() },
     }
   }
@@ -102,7 +105,15 @@ export class Delegations {
     }
   }
 
+  private stopNote(thread: ThreadTasks): StopNote | undefined {
+    const stopped = this.tasks(thread).filter((row) => { const result = latestResult(row); return result?.stoppedBy === "user" && !result.delivered })
+    if (!stopped.length) return undefined
+    const mark = (told: boolean) => { for (const { id, task } of stopped) markDelivered(this.agents.store, id, task!.run, told) }
+    return { text: writtenFor(thread.host, stoppedNote(stopped)), sent: () => mark(true), unread: () => mark(false) }
+  }
+
   private delegate(thread: ThreadTasks, asked: DelegateInput, signal: AbortSignal): TaskStatus | Promise<TaskStatus> {
+    refuseIfStopping(thread)
     const { clientRequestId: requestId } = asked
     const repeated = requestId ? this.tasks(thread).find((row) => row.task?.requestId === requestId) : undefined
     if (repeated) return this.read(thread, repeated.id)
@@ -146,7 +157,8 @@ export class Delegations {
   }
 
   private async send(thread: ThreadTasks, { task: id, message, mode, clientRequestId: requestId, outputSchema }: ReturnType<typeof readSend>) {
-    const { live, untold } = thread, row = this.find(thread, id), found = live.get(id)
+    refuseIfStopping(thread)
+    const { live, halts } = thread, row = this.find(thread, id), found = live.get(id)
     const state = () => { const { run, status } = taskStatus(this.find(thread, id), live.get(id)); return { run, status } }
     if (requestId && found?.taken.has(requestId)) return { task: id, ...state() }
     const task = found ?? this.reopen(thread, row, message)
@@ -154,8 +166,8 @@ export class Delegations {
     try {
       await task.followParent()
       if (live.get(id) !== task) throw new Error(`Nothing was sent: the session of task ${id} closed first.`)
+      if (thread.halts !== halts) throw new Error(`Nothing was sent: the thread that delegated task ${id} was stopped first.`)
       const delivery = task.send(messageFor(this.agents.get(row.agent!), message, outputSchema), mode, outputSchema)
-      untold.delete(id)
       return { task: id, delivery, ...state() }
     } catch (error) {
       if (requestId) task.taken.delete(requestId)
@@ -174,9 +186,15 @@ export class Delegations {
     const { store } = this.agents, { gateway, idleMs = IDLE_CLOSE_MS } = this.options, { id, title } = about, tell = (prompt: string) => host.wake(writtenFor(host, prompt))
     const shownLine = (what: string) => `Comet: The ${info.name} subagent “${title}” ${what}.`
     const tasks = this.open({
-      threadId: id, project: about.project, escapesMidPromptSlashCommands: driver.escapesMidPromptSlashCommands, settings: () => task.settings, emit: host.emit,
+      threadId: id, project: about.project, isTask: true, escapesMidPromptSlashCommands: driver.escapesMidPromptSlashCommands, emit: host.emit,
+      settings: () => ({ ...task.settings, permissionMode: lower(task.settings.permissionMode, permissionMode()) }),
       wake: (text) => task.wake(text), taskEnded: () => { task.taskEnded(); host.taskEnded() },
     })
+    const endMessage = (report: RunReport) => {
+      const { status, cause } = report
+      if (status === "completed" || status === "failed") return taskReportPrompt(wakeReport(id, title, report), shownLine(status === "completed" ? "finished" : "failed"))
+      return host.isTask && cause?.by === "user" && cause.alone ? taskNoticePrompt(stopNotice(id, title), shownLine("was stopped")) : undefined
+    }
     // A task gets none of the tools that need a tab.
     const groups = [{ ...tasks.tools, instructions: `${tasks.tools.instructions}\n${CHILD_INSTRUCTION}` }, ...(gateway ? [mcpGatewayTools(gateway, about.project)] : []), ...(driver.features.includes("background-wake") ? [waitTools(() => task)] : []), submitTools(() => task)]
     const tools = this.options.tools?.open(groups)
@@ -184,7 +202,8 @@ export class Delegations {
       permissionMode, closed: () => { live.delete(id); tools?.close() }, request: (item) => host.emit({ kind: "item", item }),
       asked: () => void tell(taskNoticePrompt(questionNotice(id, title), shownLine("asked a question"))),
       ended: (report) => {
-        if (!report.returned && (report.status === "completed" || report.status === "failed") && tell(taskReportPrompt(wakeReport(id, title, report), shownLine(report.status === "completed" ? "finished" : "failed")))) markDelivered(store, id)
+        const message = report.returned ? undefined : endMessage(report)
+        if (message && tell(message)) markDelivered(store, id, report.run)
         host.taskEnded()
       },
     })
@@ -231,7 +250,7 @@ export class Delegations {
 
   private cancel(thread: ThreadTasks, { task: id, reason }: ReturnType<typeof readCancel>) {
     const row = this.find(thread, id)
-    return { task: id, status: stopTask(thread, id, reason) ? "cancel_requested" : taskStatus(row, undefined).status }
+    return { task: id, status: stopTask(thread, id, reason ? { by: "agent", reason } : undefined) ? "cancel_requested" : taskStatus(row, undefined).status }
   }
 
   private tasks({ host }: ThreadTasks) { return this.agents.store.listTasks(host.threadId) }
@@ -244,16 +263,18 @@ export class Delegations {
   /** The status a tool returns. The agent has then seen the result in it. */
   private read(thread: ThreadTasks, id: string, waitTimedOut = false): TaskStatus {
     const row = this.find(thread, id), task = thread.live.get(id)
-    if (!task?.running && latestResult(row)) markDelivered(this.agents.store, id)
+    if (!task?.running) markDelivered(this.agents.store, id, row.task!.run)
     return taskStatus(row, task, waitTimedOut)
   }
   private nextResult(thread: ThreadTasks, task: DelegatedTask, id: string, ms: number, signal: AbortSignal) { return task.wait(ms, signal, (timedOut) => this.read(thread, id, timedOut)) }
 }
 
-function stopTask({ live }: ThreadTasks, id: string, reason?: string): boolean {
+function refuseIfStopping({ refusal }: ThreadTasks) { if (refusal) throw new Error(refusal) }
+
+function stopTask({ live }: ThreadTasks, id: string, cause: StopCause | undefined): boolean {
   const task = live.get(id)
   if (!task || !(task.running || task.tasks.running())) return false
-  task.stop(reason ? { by: "agent", reason } : undefined)
+  task.stop(cause)
   return true
 }
 
@@ -287,6 +308,9 @@ function wakeReport(id: string, title: string, { run, status, text, hasOutput, l
 const questionNotice = (id: string, title: string) =>
   `Task ${id} (${title}) is blocked on a question and cannot continue until it is answered. Read it with task_status, task ${id}. Answer it with task_answer when the answer follows from the task or the user's instructions; otherwise ask the user, then answer it. If it is no longer pending, it was answered or dismissed.`
 
+const stopNotice = (id: string, title: string) =>
+  `Task ${id} (${title}) was stopped by the user before it finished. It will not report back. Go on without it, or say in your report that it was stopped.`
+
 function checkAnswers(questions: readonly Question[], answers: Readonly<Record<string, string>>) {
   const keys = questions.map(questionKey), named = (list: readonly string[]) => list.map((key) => `"${key}"`).join(", ")
   const wrong = Object.keys(answers).filter((key) => !keys.includes(key)), missing = keys.filter((key) => !Object.hasOwn(answers, key))
@@ -303,6 +327,7 @@ function listed(info: AgentInfo | undefined) {
 const inertCommands = (task: string) => { const lead = isSlashCommand(task) ? /^\s*\S+/.exec(task)![0] : ""; return lead + task.slice(lead.length).replace(/(?<=^|\s)\/(?=[^\s/]+(?:\s|$))/gu, "/\u2060") }
 const writtenFor = (reader: { readonly escapesMidPromptSlashCommands?: boolean }, text: string) => (reader.escapesMidPromptSlashCommands ? inertCommands(text) : text)
 const messageFor = (reader: { readonly escapesMidPromptSlashCommands?: boolean }, text: string, ask: OutputAsk | undefined) => writtenFor(reader, ask ? withOutputAsk(text, ask) : text)
+const lower = (one: PermissionMode, other: PermissionMode) => PERMISSION_MODES[Math.min(PERMISSION_MODES.indexOf(one), PERMISSION_MODES.indexOf(other))]!
 /** A task never gets more than the user gave the thread. */
 export const narrowed = (parent: PermissionMode, modes: readonly PermissionMode[]): PermissionMode =>
   PERMISSION_MODES.findLast((mode, rank) => rank <= PERMISSION_MODES.indexOf(parent) && modes.includes(mode)) ?? PERMISSION_MODES[0]

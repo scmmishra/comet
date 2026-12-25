@@ -44,7 +44,8 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - A subagent can start subagents of its own, when its instructions say so. They show in the same thread, with their prompts and questions. It reports only after they have reported to it.
 - When a subagent asks a question, the agent that started it can answer it. You see the question in the thread too, and the first answer counts. Only you can answer a permission prompt.
 - When a subagent finishes, fails or asks a question, the thread shows one quiet line that names its agent and its task. It does not look like a message you wrote, and it cannot be edited in the queue.
-- Stop on a thread now stops all its subagents, and the ones under them. It is there while only subagents work. Before, Stop ended only a subagent the agent was waiting for. The agent learns with your next message which ones were stopped.
+- Stop on a thread now stops all its subagents, and the ones under them. It is there while only subagents work. Before, Stop ended only a subagent the agent was waiting for. The agent learns with your next message which ones were stopped, also when you stopped one by itself. A subagent whose own subagent you stop is told at once.
+- When you change a thread's permission mode, its running subagents follow, and so do the ones under them.
 - A Claude Code subagent can wait for a background command, such as a test run, before it reports. A command it does not wait for, such as a dev server, keeps running, and the result names it.
 - Comet closes a subagent's session after 20 minutes with no work and no command running, which frees its process. A later message opens it again with its full context.
 

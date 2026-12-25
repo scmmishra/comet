@@ -111,7 +111,7 @@ test("property: every task answers its call or wakes the thread exactly once, un
           break
         case 5:
           for (const t of live()) stop(t)
-          handoffs.stop()
+          handoffs.stop(false)
           break
         case 6:
           if (rng.bool(0.3)) {

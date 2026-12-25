@@ -1794,6 +1794,58 @@ test("the note about stopped tasks waits while a message is steered or cannot be
   expect(claude.calls.at(-1)).toBe(`send ${stopNote(id)}Go on`)
 })
 
+test("the note about a task stopped in the subagents menu survives a forced stop, and goes out again if its message comes back unread", async () => {
+  const delegating = await openDelegating()
+  const { window, claude } = delegating
+  const { answer } = await delegate(delegating), id = JSON.parse((await answer).text).task as string
+  await ask(window, { type: "tasks.stop", tabId: "a", ids: [id] })
+  await ask(window, { type: "session.forceStop", tabId: "a" })
+  expect(claude.calls.at(-1)).toBe("close")
+  const noted = `${stopNote(id)}Go on`
+  await send(window, "a", "Go on")
+  expect(claude.sessions).toHaveLength(2)
+  expect(claude.calls.at(-1)).toBe(`send ${noted}`)
+  claude.sessions[1]!.options.onUnsent!([{ id: "first", text: noted }])
+  expect(tabQueue(window, "a").messages).toEqual([{ id: "first", text: "Go on" }])
+  claude.sessions[1]!.finish()
+  await until(() => claude.calls.filter((call) => call === `send ${noted}`).length === 2)
+  claude.sessions[1]!.finish()
+  await settled(window, "a")
+  await send(window, "a", "And then")
+  expect(claude.calls.at(-1)).toBe("send And then")
+})
+
+test("the agent of a stopped thread can hand off nothing until its turn ends, also when it goes on with a message it had not read", async () => {
+  const delegating = await openDelegating()
+  const { window, claude, tools } = delegating
+  await (await delegate(delegating)).answer
+  const session = claude.sessions[0]!
+  const handsOff = () => tools.toolsFor(session.options.tools!.authorization)!.call("delegate", { agent: "codex", task: "Late" }, new AbortController().signal).then(() => "ran", (error: Error) => error.message)
+  const stopped = { kind: "item", item: { type: "result", id: "r9", durationMs: 1, isError: false, stopped: true } } as const
+  claude.slowInterrupt = true
+  await ask(window, { type: "session.interrupt", tabId: "a" })
+  expect(await handsOff()).toBe("Nothing was started: the user stopped this thread.")
+  session.emit(stopped)
+  expect(await handsOff()).toBe("ran")
+  await ask(window, { type: "session.interrupt", tabId: "a" })
+  session.emit({ kind: "status", busy: false })
+  await settled(window, "a")
+  await ask(window, { type: "session.interrupt", tabId: "a" })
+  expect(await handsOff()).toBe("ran")
+})
+
+test("a change of a tab's permission mode reaches the tasks its thread handed off", async () => {
+  const delegating = await openDelegating()
+  const { window, codex } = delegating
+  await (await delegate(delegating)).answer
+  const asked = () => codex.calls.filter((call) => call.startsWith("configure"))
+  const tabWith = (change: Partial<TabInfo>) => [{ ...window.store.tab("a"), ...change }]
+  codex.sessions[0]!.options.onModeChanged!("acceptEdits")
+  await saveTabs(window, tabWith({ model: "other" }), "a")
+  await until(() => asked().length === 1)
+  expect(asked()).toEqual(["configure default"])
+})
+
 test("a task's report that starts the next turn carries the note about stopped tasks", async () => {
   const delegating = await openDelegating({}, [])
   const { window, claude, codex, tools } = delegating

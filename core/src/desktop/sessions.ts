@@ -3,7 +3,7 @@ import { followUpFor, isSlashCommand, type AgentId, type CoreMessage, type Follo
 import { canSteer, type Driver, type DriverSession, type Rewound } from "../engine/driver"
 import type { Agents } from "../engine/registry"
 import type { LoopStore } from "../engine/store"
-import type { Delegations, Handoffs } from "../delegate/delegations"
+import type { Delegations, Handoffs, StopNote } from "../delegate/delegations"
 import type { McpGateway } from "../engine/mcp/gateway"
 import { mcpGatewayTools } from "../engine/mcp/meta-tools"
 import { continuationPrompt, handoffPrompt, notePrompt, stripResentWrappers, unwrapUserItem } from "../engine/handoff"
@@ -26,7 +26,7 @@ import { TurnWatch } from "./turn"
 import type { Turns } from "./turns"
 import { viewPaneTools } from "./view-pane"
 
-interface Live { readonly agent: AgentId; readonly session: DriverSession; readonly handoffs: Handoffs; readonly tools: SessionTools; readonly liveState: LiveState; move?: string; closing?: boolean }
+interface Live { readonly agent: AgentId; readonly session: DriverSession; readonly handoffs: Handoffs; readonly tools: SessionTools; readonly liveState: LiveState; move?: string; closing?: boolean; noted?: { readonly prompt: string; readonly note: StopNote } }
 interface Message { readonly text: string; readonly images?: readonly ImageAttachment[]; readonly id?: string; readonly newWorktree?: boolean }
 interface Starting extends Message { newWorktree?: boolean; settled?: "removed" | "returned"; readonly pause?: true }
 class Unsent extends Error { constructor(override readonly cause: unknown, readonly settled?: "waits" | Starting["settled"]) { super(errorMessage(cause)) } }
@@ -56,7 +56,7 @@ export class Sessions {
   > = {
     "tab.move": ({ tabId, project }) => { this.requireUnstarted(tabId); this.closeSession(tabId); this.store.moveTab(tabId, project) },
     "session.send": ({ tabId, text, images = [], followUp, newWorktree = false }, reply) => this.sendTyped(tabId, { text, images }, { followUp, newWorktree }, reply),
-    "session.interrupt": ({ tabId }) => { const l = this.sessions.get(tabId); l?.handoffs.stop(); return l?.session.interrupt() },
+    "session.interrupt": ({ tabId }) => { const l = this.sessions.get(tabId); l?.handoffs.stop(l.session.busy); return l?.session.interrupt() },
     "session.forceStop": ({ tabId }) => { if (this.sessions.get(tabId)?.session.forceStop()) this.close(tabId) },
     "queue.send": ({ tabId, id }) => this.sendQueued(tabId, id),
     "queue.remove": ({ tabId, id }, reply) => this.removeQueued(tabId, id, reply),
@@ -179,16 +179,16 @@ export class Sessions {
         starting.newWorktree = false
       }
       if (current()) await this.turns.begin(tabId)
-      const { prompt, noted } = current() ? await this.withContext(tabId, starting.text) : { prompt: starting.text }
+      const inContext = current() ? await this.withContext(tabId, starting.text) : starting.text
       if (!current()) throw THREAD_GONE
       const { id, text, images = [] } = starting
       if (id && !this.store.loopStore.hasQueueItem(tabQueueOwner(tabId), id)) { this.starting.delete(tabId); this.notifyActiveTurns(); return this.sendNextQueued(tabId) }
       if (this.sessions.get(tabId)?.session.busy) return void (id || this.store.addQueue(tabId, text, images, false))
-      const { session, handoffs } = this.live(this.store.tab(tabId))
+      const live = this.live(this.store.tab(tabId)), note = isSlashCommand(text) ? undefined : live.handoffs.stopNote(), prompt = note ? notePrompt(note.text, inContext) : inContext
       handed = true
       if (id) this.store.removeQueue(tabId, id)
-      session.send(prompt, images)
-      if (noted) handoffs.stopNoteSent()
+      live.session.send(prompt, images)
+      if (note) { note.sent(); live.noted = { prompt, note } }
     } catch (error) {
       if (still() && !starting.settled) this.store.setQueueHeld(tabId, true)
       const waits = !current() && !!starting.id && this.store.keepsQueued(tabId, starting.id)
@@ -197,14 +197,9 @@ export class Sessions {
     void this.turns.recordBranch(tabId)
   }
 
-  /** `noted` says that the prompt carries the note about the tasks a Stop stopped. */
-  private async withContext(tabId: string, text: string): Promise<{ readonly prompt: string; readonly noted?: true }> {
+  private async withContext(tabId: string, text: string) {
     // Control commands (/compact, /clear) must stay at column 0.
-    if (isSlashCommand(text)) return { prompt: text }
-    const prompt = await this.withEarlierTurns(tabId, text), note = this.sessions.get(tabId)?.handoffs.stopNote()
-    return note ? { prompt: notePrompt(note, prompt), noted: true } : { prompt }
-  }
-  private async withEarlierTurns(tabId: string, text: string) {
+    if (isSlashCommand(text)) return text
     const row = this.store.threadRow(tabId)
     if (row?.handoff && !publicSessionId(row)) return handoffPrompt(await this.transcripts.handedOver(tabId), this.hooks.agents.get(this.transcripts.handoffSourceAgent(row.handoff)).name, text)
     return row?.replayReason ? continuationPrompt(await this.transcripts.read(tabId), row.replayReason, text) : text
@@ -259,7 +254,9 @@ export class Sessions {
     void this.transcripts.show(tabId, this.hooks.broadcast)
   }
   configure(tab: TabInfo) {
-    this.sessions.get(tab.id)?.session.configure(tab).catch((e) => this.hooks.broadcast({ type: "error", message: "Comet could not change how the thread runs", detail: errorMessage(e) }))
+    const live = this.sessions.get(tab.id), failed = (message: string) => (e: unknown) => this.hooks.broadcast({ type: "error", message, detail: errorMessage(e) })
+    live?.session.configure(tab).catch(failed("Comet could not change how the thread runs"))
+    live?.handoffs.followMode().catch(failed("Comet could not change how the thread’s subagents run"))
     const row = this.store.threadRow(tab.id)
     if (row?.handoff && !publicSessionId(row)) void this.transcripts.show(tab.id, this.hooks.broadcast)
   }
@@ -362,6 +359,8 @@ export class Sessions {
       onModeChanged: (permissionMode) => onceReady(() => { if (current()) { this.store.patchTab(tab.id, { permissionMode }); this.hooks.broadcast({ type: "tab.mode", tabId: tab.id, permissionMode }) } }),
       ...(movable(agent, key) ? { onMoved: (dir: string) => onceReady((live) => void (current() && this.askMove(tab.id, live, dir))) } : {}),
       onUnsent: (messages) => onceReady((live) => {
+        const { noted } = live
+        if (noted && messages.some((m) => m.text === noted.prompt)) noted.note.unread()
         const restored = messages.map((m) => ({ ...m, text: stripResentWrappers(m.text) }))
         const shows = current() ? tab.id : key ? this.store.findTabShowingKey(tab.project, key)?.id : undefined
         if (!shows) return void (key && this.store.putFirstKeyedQueue(tab.project, key, restored, live.closing ? true : undefined))
@@ -380,6 +379,8 @@ export class Sessions {
     let summary: Promise<void> = Promise.resolve()
     return (event: ThreadEvent) => {
       const ended = turn.take(event)
+      // An agent may go on from a stopped turn with a message it did not read, with a result between the two and no idle status.
+      if (ended || (event.kind === "item" && event.item.type === "result")) live().handoffs.stopOver()
       if (ended) {
         if (key) this.hooks.turnEnded(tab.id, key, ended.outcome)
         if (this.store.frontTab()?.project === tab.project) { this.store.clearSpaceStale(tab.project); this.hooks.stale(tab.project, "space") } else this.store.markSpaceStale(tab.project)

@@ -239,7 +239,7 @@ const USER_STOPPED = "Stopped when the user stopped the thread that delegated it
 test("a stopped thread stops its tasks, and a task that was stopped or failed says so", async () => {
   const { handoffs, codex, call, last } = await delegations()
   const stopped = call({ agent: "codex", task: "Long task." })
-  handoffs.stop()
+  handoffs.stop(false)
   expect(await stopped).toMatchObject({ status: "cancelled", summary: `${USER_STOPPED}\n\nThe task was stopped before it finished.` })
   expect(last().status).toBe("stopped")
 
@@ -264,7 +264,7 @@ test("stops one task by its subagent's id, and says whether the id was a task's"
   const id = events.flatMap((event) => ((event.kind === "subagent" || event.kind === "subagent.meta") && event.subagent.description === "First" ? [event.subagent.id] : []))[0]!
   expect(handoffs.stopTask("a1")).toBe(false)
   expect(handoffs.stopTask(id)).toBe(true)
-  expect(await first).toMatchObject({ status: "cancelled", summary: "The task was stopped before it finished." })
+  expect(await first).toMatchObject({ status: "cancelled", summary: "Stopped by the user.\n\nThe task was stopped before it finished." })
   expect(codex.calls.filter((found) => found === "interrupt")).toHaveLength(1)
   expect(handoffs.stopTask(id)).toBe(false)
 })
@@ -359,7 +359,7 @@ test("a task stopped in its turn waits for that turn to end, whatever its subage
   const { handoffs, codex, call } = await delegations()
   const answer = call({ agent: "codex", task: "Explore it." })
   codex.sessions[0]!.emit(subagentOf("running"))
-  handoffs.stop()
+  handoffs.stop(false)
   expect((await answer).status).toBe("cancelled")
 })
 
@@ -702,7 +702,7 @@ test("Stop on the thread stops every running task, also one from an earlier turn
   await detached({ agent: "codex", task: "Long task." })
   const waiting = call({ agent: "codex", task: "Second task." })
   wakes.length = 0
-  handoffs.stop()
+  handoffs.stop(false)
   expect((await waiting).status).toBe("cancelled")
   expect(handoffs.running()).toBe(false)
   expect(store.listTasks(threadId).map(({ task }) => [task!.result!.status, task!.result!.summary.split("\n\n")[0]])).toEqual(Array(3).fill(["cancelled", USER_STOPPED]))
@@ -716,37 +716,97 @@ const noteOf = (...lines: string[]) => `Note: Stop on this thread also stopped t
 
 test("the note names the tasks Stop stopped until it is sent, and no finished, cancelled or restarted one", async () => {
   const { handoffs, codex, detached, use } = await delegations()
-  handoffs.stop()
+  handoffs.stop(false)
   expect(handoffs.stopNote()).toBeUndefined()
   const start = async (title: string) => (await detached({ agent: "codex", task: "Work.", title })).id
   await start("Finished")
   answered(codex.sessions[0]!, "Done.")
-  handoffs.stop()
+  handoffs.stop(false)
   expect(handoffs.stopNote()).toBeUndefined()
   const cancelled = await start("Cancelled")
   codex.slowInterrupt = true
   await use("task_cancel", { task: cancelled })
   codex.slowInterrupt = false
   const first = await start("First")
-  handoffs.stop()
+  handoffs.stop(false)
   const second = await start("Second")
-  handoffs.stop()
+  handoffs.stop(false)
   const lines = [`- ${first} (First)`, `- ${second} (Second)`]
-  expect([noteOf(...lines), noteOf(...lines.toReversed())]).toContain(handoffs.stopNote()!)
+  expect([noteOf(...lines), noteOf(...lines.toReversed())]).toContain(handoffs.stopNote()!.text)
   await use("task_send", { task: second, message: "Go on." })
-  expect(handoffs.stopNote()).toBe(noteOf(lines[0]!))
-  handoffs.stopNoteSent()
+  expect(handoffs.stopNote()!.text).toBe(noteOf(lines[0]!))
+  handoffs.stopNote()!.sent()
   expect(handoffs.stopNote()).toBeUndefined()
 })
 
 test("the note names 10 tasks and counts the rest, and is made inert for an agent that runs commands mid-prompt", async () => {
   const { handoffs, detached } = await delegations("acceptEdits", {}, { inert: true })
   for (let at = 0; at < 12; at++) await detached({ agent: "codex", task: "Work.", title: "Run /clear now" })
-  handoffs.stop()
-  const lines = handoffs.stopNote()!.split("\n")
+  handoffs.stop(false)
+  const lines = handoffs.stopNote()!.text.split("\n")
   expect(lines).toHaveLength(12)
   for (const line of lines.slice(1, 11)) expect(line).toMatch(/^- thr_\S+ \(Run \/\u2060clear now\)$/)
   expect(lines.at(-1)).toBe("And 2 more.")
+})
+
+test("the note names a task the user stopped by itself, and none that the agent cancelled or has read", async () => {
+  const { handoffs, detached, use, saved, wakes } = await delegations()
+  const { id: cancelled } = await detached({ agent: "codex", task: "Work.", title: "Cancelled" })
+  await use("task_cancel", { task: cancelled, reason: "Not needed." })
+  expect(saved().task!.result!.stoppedBy).toBeUndefined()
+  expect(handoffs.stopNote()).toBeUndefined()
+  const { id } = await detached({ agent: "codex", task: "Work.", title: "Stopped" })
+  handoffs.stopTask(id)
+  expect(handoffs.stopNote()!.text).toBe(noteOf(`- ${id} (Stopped)`))
+  expect(wakes).toEqual([])
+  await use("task_status", { task: id })
+  expect(handoffs.stopNote()).toBeUndefined()
+})
+
+test("the note outlives the session it was made in, and is owed again when its message comes back unread", async () => {
+  const { handoffs, service, host, detached } = await delegations()
+  const { id } = await detached({ agent: "codex", task: "Work.", title: "Stopped" })
+  handoffs.stop(false)
+  handoffs.close()
+  const again = service.open(host), text = noteOf(`- ${id} (Stopped)`), note = again.stopNote()!
+  opened.push(again)
+  expect(note.text).toBe(text)
+  note.sent()
+  expect(again.stopNote()).toBeUndefined()
+  note.unread()
+  expect(again.stopNote()!.text).toBe(text)
+  await again.tools.call("task_send", { task: id, message: "Go on." }, new AbortController().signal)
+  note.unread()
+  expect(again.stopNote()).toBeUndefined()
+})
+
+test("a result saved before Comet kept who stopped it is in no note", async () => {
+  const { handoffs, store, threadId } = await delegations()
+  store.createThread({ project: APP, agent: "codex", title: "Old", parentThreadId: threadId, task: { model: "default", run: 1, result: { run: 1, status: "cancelled", summary: `${USER_STOPPED}\n\nThe task was stopped before it finished.`, at: 1 } } })
+  expect(handoffs.stopNote()).toBeUndefined()
+})
+
+test("starts and continues nothing from the user's Stop until the stopped turn is over, and only if one runs", async () => {
+  const { handoffs, codex, detached, refusal } = await delegations(), refused = "Nothing was started: the user stopped this thread."
+  const { id } = await detached({ agent: "codex", task: "Work." })
+  handoffs.stop(true)
+  expect(await refusal("delegate", { agent: "codex", task: "Late." })).toBe(refused)
+  expect(await refusal("task_send", { task: id, message: "Late." })).toBe(refused)
+  expect(codex.sessions).toHaveLength(1)
+  handoffs.stopOver()
+  expect(await refusal("task_send", { task: id, message: "Go on." })).toBe("ran")
+  handoffs.stop(false)
+  expect(await refusal("delegate", { agent: "codex", task: "Next." })).toBe("ran")
+})
+
+test("a message still on its way to a task when the user stops the thread is not sent", async () => {
+  const { handoffs, codex, detached, refusal } = await delegations()
+  const { id } = await detached({ agent: "codex", task: "Work." })
+  const sending = refusal("task_send", { task: id, message: "Late." })
+  handoffs.stop(true)
+  handoffs.stopOver()
+  expect(await sending).toBe(`Nothing was sent: the thread that delegated task ${id} was stopped first.`)
+  expect(codex.calls.filter((call) => call.startsWith("send "))).toEqual(["send Work."])
 })
 
 test("a wait that outlasts a slow stop ends on its limit, and promises no wake", async () => {
@@ -762,13 +822,13 @@ test("a wait that outlasts a slow stop ends on its limit, and promises no wake",
 })
 
 test("a background task stopped after it reported an error never wakes the thread", async () => {
-  for (const stop of [(h: Handoffs, id: string) => void h.stopTask(id), (h: Handoffs) => h.close()]) {
+  for (const [stop, summary] of [[(h: Handoffs, id: string) => void h.stopTask(id), "Stopped by the user."], [(h: Handoffs) => h.close(), "The task failed: API Error: overloaded"]] as const) {
     const { handoffs, codex, detached, wakes, last } = await delegations()
     const { id } = await detached({ agent: "codex", task: "Long task." })
     codex.sessions[0]!.emit({ kind: "item", item: { type: "error", id: "e1", message: "API Error: overloaded" } })
     stop(handoffs, id)
     await Bun.sleep(0)
-    expect(last()).toMatchObject({ status: "stopped", summary: "The task failed: API Error: overloaded" })
+    expect(last()).toMatchObject({ status: "stopped", summary })
     expect(wakes).toEqual([])
   }
 })
@@ -831,11 +891,12 @@ test("a turn the agent starts after its run ended is the task's next run, and it
 })
 
 test("saves a stopped run as cancelled, and one its session closed under as interrupted, and sends neither", async () => {
-  for (const [stop, status] of [[(h: Handoffs, id: string) => void h.stopTask(id), "cancelled"], [(h: Handoffs) => h.close(), "interrupted"]] as const) {
+  const cut = "The task was stopped before it finished."
+  for (const [stop, ended] of [[(h: Handoffs, id: string) => void h.stopTask(id), { status: "cancelled", summary: `Stopped by the user.\n\n${cut}`, stoppedBy: "user" }], [(h: Handoffs) => h.close(), { status: "interrupted", summary: cut }]] as const) {
     const { handoffs, detached, wakes, saved } = await delegations()
     const { id } = await detached({ agent: "codex", task: "Long task." })
     stop(handoffs, id)
-    expect(saved().task!.result).toEqual({ run: 1, status, summary: "The task was stopped before it finished.", at: expect.any(Number) })
+    expect(saved().task!.result).toEqual({ run: 1, ...ended, at: expect.any(Number) })
     expect(wakes).toEqual([])
   }
 })
@@ -1583,10 +1644,10 @@ test("a waiting task takes a message, a result and a question at once, while ano
 })
 
 test("a nested task that is cancelled lets the run of the task above it end", async () => {
-  const { ids, session, handoffs, wakes, result, codex } = await nested()
+  const { ids, session, useIn, wakes, result, codex } = await nested()
   say(session(0), "x0", "My part is done.")
   expect(wakes).toEqual([])
-  expect(handoffs.stopTask(ids[1]!)).toBe(true)
+  expect(await useIn(0, "task_cancel", { task: ids[1] })).toMatchObject({ status: "cancel_requested" })
   expect([result(0), result(1)]).toMatchObject([{ status: "completed", summary: "My part is done." }, { status: "cancelled" }])
   expect(wakes).toHaveLength(1)
   expect(codex.calls.filter((call) => call.startsWith("send "))).toHaveLength(2)
@@ -1670,7 +1731,7 @@ test("cancelling a task stops the tasks under it first, deepest first, and none 
 test("Stop on the thread stops tasks at every depth, leaves first, and its note names only the thread's own", async () => {
   const { ids, codex, events, wakes, result, handoffs } = await nested(3)
   events.length = 0
-  handoffs.stop()
+  handoffs.stop(false)
   await Bun.sleep(0)
   expect(events.flatMap((event) => (event.kind === "subagent.meta" && event.subagent.status === "stopped" ? [event.subagent.id] : []))).toEqual(ids.toReversed())
   for (const at of [0, 1, 2]) {
@@ -1680,35 +1741,72 @@ test("Stop on the thread stops tasks at every depth, leaves first, and its note 
   expect(codex.calls.filter((call) => call.startsWith("send "))).toHaveLength(3)
   expect(wakes).toEqual([])
   expect(handoffs.running()).toBe(false)
-  expect(handoffs.stopNote()).toBe(noteOf(`- ${ids[0]} (Task 0.)`))
+  expect(handoffs.stopNote()!.text).toBe(noteOf(`- ${ids[0]} (Task 0.)`))
 })
 
-test("a cancel drops a result the task did not read, and stops a task it delegates while it stops", async () => {
+test("a cancel drops a result the task did not read, and starts no task while it stops", async () => {
   const { ids, session, use, useIn, codex, result, wakes, handoffs } = await nested()
   say(session(1), "x1", "Two bugs.")
   codex.slowInterrupt = true
   await use("task_cancel", { task: ids[0] })
-  const { task: late } = await useIn(0, "delegate", { task: "Late." })
+  await expect(useIn(0, "delegate", { task: "Late." })).rejects.toThrow("Nothing was started: this task was stopped.")
+  await expect(useIn(0, "task_send", { task: ids[1], message: "Late." })).rejects.toThrow("Nothing was started: this task was stopped.")
   codex.slowInterrupt = false
   session(0).emit({ kind: "status", busy: false })
   await Bun.sleep(0)
   expect(result(0)!.summary).toEndWith("Messages the task did not read before it stopped:\n- Comet: The Fake codex subagent “Task 1.” finished.")
-  expect((await useIn(0, "task_status", { task: late })).status).toBe("cancelled")
-  expect(codex.calls.filter((call) => call.startsWith("send "))).toHaveLength(3)
+  expect(codex.calls.filter((call) => call.startsWith("send "))).toHaveLength(2)
   expect(wakes).toEqual([])
   expect(handoffs.running()).toBe(false)
+  await use("task_send", { task: ids[0], message: "Go on." })
+  expect(await useIn(0, "delegate", { task: "New." })).toMatchObject({ status: "running" })
 })
 
-test("a result does not start a task again that was cancelled, and stays unread", async () => {
+test("a notice does not start a task again that was cancelled, and the result it is about stays unread", async () => {
   const { ids, session, use, useIn, codex, handoffs } = await nested()
   codex.slowInterrupt = true
+  handoffs.stopTask(ids[1]!)
   await use("task_cancel", { task: ids[0] })
-  const { task: late } = await useIn(0, "delegate", { task: "Late." })
-  say(session(2), "x2", "Late answer.")
   for (const at of [0, 1]) session(at).emit({ kind: "status", busy: false })
   await Bun.sleep(0)
   expect(handoffs.running()).toBe(false)
-  expect((await useIn(0, "task_status")).tasks.find(({ task }: { task: string }) => task === late)).toMatchObject({ status: "completed", unread: true })
+  expect(codex.calls.filter((call) => call.startsWith("send "))).toHaveLength(2)
+  expect((await useIn(0, "task_status")).tasks).toMatchObject([{ task: ids[1], status: "cancelled", unread: true }])
+})
+
+const stopNotice = (id: string, title: string) => `Task ${id} (${title}) was stopped by the user before it finished. It will not report back. Go on without it, or say in your report that it was stopped.`
+
+test("a task whose own task the user stops is told so, and reports only after it has read that", async () => {
+  for (const slow of [false, true]) for (const busy of [false, true]) {
+    const { ids, session, handoffs, codex, sent, result, wakes } = await nested()
+    if (!busy) say(session(0), "early", "I wait.")
+    codex.slowInterrupt = slow
+    expect(handoffs.stopTask(ids[1]!)).toBe(true)
+    if (slow) session(1).emit({ kind: "status", busy: false })
+    if (busy) say(session(0), "early", "I wait.")
+    expect([result(0), result(1)]).toMatchObject([undefined, { status: "cancelled", stoppedBy: "user", delivered: true }] as never)
+    await Bun.sleep(0)
+    expect(sent(stopNotice(ids[1]!, "Task 1."))).toBe(1)
+    expect(codex.calls.at(-1)).toEndWith("\n</comet-task>\n\nComet: The Fake codex subagent “Task 1.” was stopped.")
+    expect(wakes).toEqual([])
+    say(session(0), "x0", "Done without it.")
+    expect(result(0)).toMatchObject({ run: 1, status: "completed", summary: "Done without it." })
+    expect(wakes).toHaveLength(1)
+    expect(handoffs.stopNote()).toBeUndefined()
+  }
+})
+
+test("the user's stop of a task sends no notice to it about the tasks that stop with it", async () => {
+  const { ids, session, handoffs, codex, wakes, result } = await nested()
+  session(0).emit({ kind: "item", item: { type: "error", id: "e1", message: "Rate limited" } })
+  session(0).emit({ kind: "status", busy: false })
+  wakes.length = 0
+  expect(handoffs.stopTask(ids[0]!)).toBe(true)
+  await Bun.sleep(0)
+  expect(result(1)).toMatchObject({ status: "cancelled", stoppedBy: "user" })
+  expect(result(1)!.summary).toStartWith(USER_STOPPED)
+  expect(codex.calls.filter((call) => call.startsWith("send "))).toHaveLength(2)
+  expect(wakes).toEqual([])
 })
 
 test("cancelling a task that failed stops the task it left running", async () => {
@@ -1748,6 +1846,70 @@ test("a nested task never gets more than the task above it has now", async () =>
   await use("task_send", { task: ids[0], message: "Go on.", mode: "queue" })
   await useIn(0, "delegate", { task: "Third." })
   expect(modeOf(3)).toBe("acceptEdits")
+})
+
+/** The mode each session of the agent runs in now. `refuse` makes a session refuse a mode. */
+function watchModes({ service }: Pick<Made, "service">, refuse: (at: number, mode: PermissionMode) => boolean = () => false) {
+  const driver = service["agents"].get("codex"), open = driver.open, modes: PermissionMode[] = []
+  spyOn(driver, "open").mockImplementation((dir, emit, config) => {
+    const at = modes.push(config.settings.permissionMode) - 1
+    return Object.assign(open(dir, emit, config), { configure: async ({ permissionMode }: RunSettings) => { await Bun.sleep(0); if (refuse(at, permissionMode)) throw new Error("refused"); modes[at] = permissionMode } })
+  })
+  return modes
+}
+
+test("a change of the thread's permission mode reaches running tasks at every depth, and what they start after it", async () => {
+  const made = await nested(1, { mode: "auto" }), { session, own, handoffs, detached, useIn, codex } = made, modes = watchModes(made)
+  await detached({ agent: "codex", task: "A." })
+  for (const at of [1, 2]) await useIn(at, "delegate", { task: "Under." })
+  expect(modes).toEqual(["auto", "auto", "auto"])
+  const interrupts = codex.calls.filter((call) => call === "interrupt").length
+  own.permissionMode = "default"
+  const early = useIn(2, "delegate", { task: "While it changes." })
+  await handoffs.followMode()
+  await early
+  expect(modes).toEqual(["default", "default", "default", "default"])
+  expect(codex.calls.filter((call) => call === "interrupt")).toHaveLength(interrupts)
+  for (const at of [1, 2]) say(session(at), "early", "I wait.")
+  say(session(3), "x3", "Deepest answer.")
+  await Bun.sleep(0)
+  expect(codex.calls.at(-1)).toContain("Deepest answer.")
+  await useIn(2, "delegate", { task: "After it." })
+  expect(modes).toEqual(Array(5).fill("default"))
+  own.permissionMode = "acceptEdits"
+  await handoffs.followMode()
+  expect(modes).toEqual(Array(5).fill("acceptEdits"))
+})
+
+test("a task under a task that widened itself still gets no more than the thread has", async () => {
+  const made = await nested(1, { mode: "acceptEdits" }), modes = watchModes(made)
+  made.session(0).options.onModeChanged!("bypassPermissions")
+  await made.useIn(0, "delegate", { task: "Under." })
+  expect(modes).toEqual(["acceptEdits"])
+})
+
+test("a task that refuses the narrower mode fails the change, and the tasks under it still follow", async () => {
+  const made = await delegations("auto", {}, { options: { tools: new ToolSessions(() => "http://127.0.0.1:0/mcp") } })
+  const modes = watchModes(made, (at, mode) => at === 0 && mode === "default")
+  const { id } = await made.detached({ agent: "codex", task: "A." })
+  const tools = made.service["options"].tools as ToolSessions
+  await tools.toolsFor(made.codex.sessions[0]!.options.tools!.authorization)!.call("delegate", { task: "Under." }, new AbortController().signal)
+  made.own.permissionMode = "default"
+  const changing = made.handoffs.followMode(), sending = made.refusal("task_send", { task: id, message: "Go on." })
+  await expect(changing).rejects.toThrow("refused")
+  expect(await sending).toBe("refused")
+  expect(modes).toEqual(["auto", "default"])
+})
+
+test("two quick changes of mode end on the last one", async () => {
+  const made = await delegations("default"), modes = watchModes(made)
+  await made.detached({ agent: "codex", task: "A." })
+  made.own.permissionMode = "bypassPermissions"
+  const wider = made.handoffs.followMode()
+  await Promise.resolve()
+  made.own.permissionMode = "default"
+  await Promise.all([wider, made.handoffs.followMode()])
+  expect(modes).toEqual(["default"])
 })
 
 test("an idle task stays open while a task under it runs or keeps a command running", async () => {
@@ -1835,7 +1997,7 @@ test("two calls with one `clientRequestId` make one worktree and one task", asyn
 test("a thread stopped or closed while the worktree is made starts no task, and says where the worktree is", async () => {
   for (const how of ["stop", "close"] as const) {
     const { handoffs, codex, refusal, store, threadId } = await inRepo(), refused = refusal("delegate", apart)
-    handoffs[how]()
+    if (how === "stop") handoffs.stop(false); else handoffs.close()
     expect(await refused).toMatch(/^The task was not started, since the thread that delegates it was stopped first\. The worktree made for it stays, at .+\/app\.$/)
     expect(codex.sessions).toEqual([])
     expect(store.listTasks(threadId)).toEqual([])

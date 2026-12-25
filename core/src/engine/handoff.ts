@@ -108,7 +108,7 @@ export const stripPromptWrappers = (text: string) => stripAll(text, [...CONTEXT_
 /** Whether Comet sent the text for a delegated task: its report, or the notice of its question. Earlier turns or a note may come before it. */
 export const isTaskMessage = (text: string) => { const own = stripAll(text, CONTEXT_WRAPPERS); return stripOne(own, [[TASK_OPEN, TASK_CLOSE]]) !== own }
 
-// For a message that goes out again. Comet adds the earlier turns again then, but cannot rebuild a task's report. A note is sent once, so it does not come back.
+// For a message that goes out again. Comet adds the earlier turns again then, but cannot rebuild a task's report. Its owner adds a note again too, if it is still owed.
 export const stripResentWrappers = (text: string) => stripAll(text, CONTEXT_WRAPPERS)
 
 const mapUserText = (strip: (text: string) => string) => (item: ThreadItem): ThreadItem => {
