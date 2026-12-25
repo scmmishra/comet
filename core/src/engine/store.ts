@@ -18,7 +18,7 @@ export type ReplayReason = "fork" | "rewind"
 export interface StoredRewind { readonly at: string; readonly from: string }
 export interface StoredHandoff { readonly from: string; readonly fromModel?: string; readonly toModel?: string; readonly rewind?: StoredRewind }
 export type TaskRunStatus = "completed" | "failed" | "cancelled" | "interrupted"
-export interface StoredTaskResult { readonly run: number; readonly status: TaskRunStatus; readonly summary: string; readonly at: number; readonly delivered?: true }
+export interface StoredTaskResult { readonly run: number; readonly status: TaskRunStatus; readonly summary: string; readonly at: number; readonly output?: unknown; readonly delivered?: true }
 export interface StoredTask { readonly model: string; readonly effort?: string; readonly role?: string; readonly run: number; readonly result?: StoredTaskResult; readonly requestId?: string }
 
 export interface MirroredThreadMeta {

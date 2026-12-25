@@ -6,6 +6,7 @@ import type { LoopStore, StoredTask, TaskRunStatus } from "../engine/store"
 import type { SubagentTracker } from "../engine/subagents"
 import { firstLine } from "../platform/text"
 import type { LiveTask } from "./status"
+import { readOutput, type OutputAsk } from "./output"
 import { taskWords, type SendMode } from "./tools"
 
 /** Who stopped a task: the user, with Stop on the thread at the top, or the agent that delegated it, with a reason. */
@@ -23,8 +24,8 @@ export interface TaskSpec {
   /** How long the session stays open with no run and no background command, in this task and the tasks under it. */
   readonly idleMs: number
 }
-/** `returned` says that a wait took the result. `leftRunning` names the background commands that still run. */
-export interface RunReport { readonly run: number; readonly status: TaskRunStatus; readonly text: string; readonly returned: boolean; readonly leftRunning: readonly string[] }
+/** `hasOutput` says that the run submitted the data it was asked for. `returned` says that a wait took the result. `leftRunning` names the background commands that still run. */
+export interface RunReport { readonly run: number; readonly status: TaskRunStatus; readonly text: string; readonly hasOutput: boolean; readonly returned: boolean; readonly leftRunning: readonly string[] }
 export interface TaskHooks {
   /** The task asked a question that no wait took. */
   readonly asked: () => void
@@ -54,6 +55,8 @@ export class DelegatedTask implements LiveTask {
   settings: RunSettings
   // Outlives the run it stopped, until the next message to the task. Meanwhile a turn the agent starts by itself is stopped, and is no run.
   private stopped?: { readonly status: "cancelled" | "interrupted"; readonly cause?: StopCause }
+  // The data the open run was asked for, and what it submitted.
+  private owed?: { readonly ask: OutputAsk; readonly output?: unknown }
   private quiet = false
   private over = false
   private idleTimer?: ReturnType<typeof setTimeout>
@@ -86,7 +89,9 @@ export class DelegatedTask implements LiveTask {
   get background() { return this.runs.background }
   setAwaited(ids: readonly string[], waiting: boolean) { return this.runs.setAwaited(ids, waiting) }
 
-  send(text: string, mode: SendMode = "auto"): Delivery {
+  send(text: string, wanted: SendMode = "auto", ask?: OutputAsk): Delivery {
+    // The data is the result of a turn of its own.
+    const mode = ask ? "queue" : wanted, starts = ask && (() => { this.owed = { ask } })
     const { runs, spec: { id, driver } } = this, turnRuns = runs.turnRuns && !this.quiet, steers = canSteer(driver, runs.session)
     if ((mode === "steer" || mode === "restart") && !turnRuns) throw new Error(`Task ${id} has no running turn that can be ${mode}ed. Send with mode "auto" or "queue" to start a new turn there.`)
     if (mode === "restart") { runs.restart(text); return "restarted" }
@@ -97,12 +102,17 @@ export class DelegatedTask implements LiveTask {
       runs.steer(text)
       return "steered"
     }
-    if (runs.holdsNextRun || (runs.running && (this.quiet || this.stopped))) { runs.sendNextRun(text); return "queued" }
-    if (runs.running) { runs.send(text); return "queued" }
+    if (runs.holdsNextRun || (runs.running && (this.quiet || this.stopped))) { runs.sendNextRun(text, starts); return "queued" }
+    if (runs.running) { runs.send(text, starts); return "queued" }
     this.stopped = undefined
     // A session that could not take the message must not be used again.
-    try { runs.send(text) } catch (error) { this.close(); throw error }
+    try { runs.send(text, starts) } catch (error) { this.close(); throw error }
     return "started"
+  }
+  submitOutput(json: string) {
+    if (!this.owed) throw new Error("This turn was not asked for an output.")
+    const { ask } = this.owed
+    this.owed = { ask, output: readOutput(json, ask) }
   }
   async followParent() {
     // The message that follows must not find the session closed.
@@ -167,21 +177,25 @@ export class DelegatedTask implements LiveTask {
     saveTask(this.store, id, () => ({ run }))
     if (!this.tracker.reopen(id)) this.tracker.open(id, { description: title, agent: settings.agent, model: modelName, background: false, prompt })
   }
-  private ended(outcome: RunOutcome, unread: readonly string[]) {
+  private ended(ending: RunOutcome, unread: readonly string[]) {
     this.waitIdle()
     // A message sent while the task was stopping clears the stop, but the run it stopped still reads as stopped.
     const goesOn = this.runs.holdsNextRun, { stopped } = this
     if (goesOn) this.stopped = undefined
     if (this.quiet) { this.quiet = false; if (!goesOn) this.endWaits(); return }
-    const { id } = this.spec, { run } = this, at = Date.now()
+    const { id } = this.spec, { run, owed } = this, output = owed?.output, hasOutput = output !== undefined, at = Date.now()
+    this.owed = undefined
+    // A run that says nothing but submits its output did what it was asked.
+    const outcome: RunOutcome = hasOutput && ending.status === "failed" && !ending.error ? { status: "completed", answer: "The task submitted its output.", stopReasons: [] } : ending
     const status = stopped?.status ?? (outcome.status === "stopped" ? "cancelled" : outcome.status)
     const text = [
+      ...(owed && !hasOutput ? [NO_OUTPUT] : []),
       ...(stopped?.cause ? [stopLine(stopped.cause)] : []), taskText(outcome),
       ...(unread.length ? [`Messages the task did not read before it stopped:\n${unread.map((message) => `- ${firstLine(stripPromptWrappers(message))}`).join("\n")}`] : []),
     ].join("\n\n")
-    saveTask(this.store, id, () => ({ result: { run, status, summary: text, at } }))
+    saveTask(this.store, id, () => ({ result: { run, status, summary: text, at, ...(hasOutput ? { output } : {}) } }))
     this.tracker.end(id, SHOWN[status], at, { summary: taskWords(text) })
-    this.hooks.ended({ run, status, text, returned: !goesOn && this.endWaits(), leftRunning: this.background.map(({ label }) => label) })
+    this.hooks.ended({ run, status, text, hasOutput, returned: !goesOn && this.endWaits(), leftRunning: this.background.map(({ label }) => label) })
     // Its agent may have delegated more while it was stopping.
     if (stopped?.status === "cancelled") this.stopUnder(stopped.cause)
   }
@@ -200,6 +214,7 @@ export class DelegatedTask implements LiveTask {
   private waitIdle() { clearTimeout(this.idleTimer); if (!this.over && this.sessionIdle) this.idleTimer = setTimeout(() => (this.idle ? this.close() : this.waitIdle()), this.spec.idleMs) }
 }
 
+const NO_OUTPUT = "The task did not submit the output it was asked for."
 const stopLine = (cause: StopCause) => (cause.by === "user" ? "Stopped when the user stopped the thread that delegated it." : `Stopped by the agent that delegated it: ${cause.reason}`)
 
 function taskText(outcome: RunOutcome): string {

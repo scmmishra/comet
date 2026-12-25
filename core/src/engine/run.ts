@@ -12,6 +12,8 @@ export type RunOutcome =
   | { readonly status: "completed"; readonly answer: string; readonly stopReasons: readonly string[]; readonly output?: unknown }
   | { readonly status: "failed"; readonly error?: string; readonly lastAnswer?: string }
   | { readonly status: "stopped"; readonly lastAnswer?: string }
+/** `starts` is called right before the message starts a turn. */
+interface Message { readonly text: string; readonly starts?: (() => void) | undefined }
 export interface Run { readonly session: DriverSession; readonly done: Promise<RunOutcome>; stop(): void; close(): void }
 
 export class SessionRuns {
@@ -22,8 +24,8 @@ export class SessionRuns {
   private early?: ThreadEvent[] = []
   // `cut` says that a stop ended the last turn. `restart` holds the message that waits for the interrupted turn to end.
   private run?: { failed: boolean; stopping: boolean; cut: boolean; restart?: string }
-  private readonly queue: Pick<QueuedMessage, "id" | "text">[] = []
-  private readonly forNextRun: string[] = []
+  private readonly queue: (Message & Pick<QueuedMessage, "id">)[] = []
+  private readonly forNextRun: Message[] = []
   private steering = false
   private closed = false
 
@@ -40,21 +42,21 @@ export class SessionRuns {
   setAwaited(ids: readonly string[], waiting: boolean) { return this.work.setAwaited(ids, waiting) }
 
   /** Starts a run. A message to an open run waits for the session to settle, and is then its next turn. */
-  send(prompt: string) {
-    if (this.run) { this.queue.push({ id: crypto.randomUUID(), text: prompt }); return this.settle() }
+  send(prompt: string, starts?: () => void) {
+    if (this.run) { this.queue.push({ id: crypto.randomUUID(), text: prompt, starts }); return this.settle() }
     this.begin()
     const early = this.early ?? []
     this.early = undefined
     for (const event of early) this.take(event)
-    if (this.run) this.session.send(prompt)
+    if (this.run) { starts?.(); this.session.send(prompt) }
   }
   /** Goes on with the open run if nothing in the session holds it: starts its next turn, or ends it. */
   settle() { if (this.work.sessionSettled) this.turnEnded() }
   /** Keeps the message until the run that is stopping has ended. It then starts the next one. */
-  sendNextRun(prompt: string) { this.forNextRun.push(prompt) }
+  sendNextRun(prompt: string, starts?: () => void) { this.forNextRun.push({ text: prompt, starts }) }
   dropNextRun() {
     const dropped = this.forNextRun.splice(0)
-    if (this.run) for (const text of dropped) this.send(text)
+    if (this.run) for (const { text, starts } of dropped) this.send(text, starts)
   }
   steer(prompt: string) {
     // Antigravity ends a turn that only waits on background work, and takes the steer as the next turn. The run goes on through both.
@@ -101,7 +103,7 @@ export class SessionRuns {
     this.run = undefined
     this.work.clearAwaited()
     this.watch.ended(outcomeOf([...this.items.values()], stopped), unread)
-    if (this.holdsNextRun) this.onceTurnIsOver(() => { if (!this.run?.stopping) for (const text of this.forNextRun.splice(0)) this.send(text) })
+    if (this.holdsNextRun) this.onceTurnIsOver(() => { if (!this.run?.stopping) for (const { text, starts } of this.forNextRun.splice(0)) this.send(text, starts) })
   }
   // A driver may still be tidying up after the turn whose end it reports, and would take a message sent right then down with it.
   private onceTurnIsOver(send: () => void) {
@@ -123,7 +125,12 @@ export class SessionRuns {
     this.onceTurnIsOver(() => {
       if (this.run !== run || this.session.busy) return
       const { restart } = run
-      if (restart === undefined) { if (this.work.sessionSettled && this.queue.length) this.session.send(this.queue.shift()!.text); return }
+      if (restart === undefined) {
+        if (!this.work.sessionSettled || !this.queue.length) return
+        const { text, starts } = this.queue.shift()!
+        starts?.()
+        return this.session.send(text)
+      }
       run.restart = undefined
       // The interrupted turn's answer or error is not the run's.
       this.items.clear()

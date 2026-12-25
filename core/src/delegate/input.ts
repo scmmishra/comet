@@ -1,5 +1,6 @@
 import { isRecord } from "../platform/text"
-import { DEFAULT_READ_CHARS, DEFAULT_READ_ITEMS, DEFAULT_WAIT_MS, MAX_AWAITED_IDS, MAX_READ_CHARS, MAX_READ_ITEMS, MAX_REASON_CHARS, MAX_WAIT_MS, MODES, READ_VIEWS, ROLES, SEND_MODES } from "./tools"
+import { readOutputSchema } from "./output"
+import { DEFAULT_READ_CHARS, DEFAULT_READ_ITEMS, DEFAULT_WAIT_MS, ISOLATIONS, MAX_AWAITED_IDS, MAX_READ_CHARS, MAX_READ_ITEMS, MAX_REASON_CHARS, MAX_WAIT_MS, MODES, READ_VIEWS, ROLES, SEND_MODES, taskWords } from "./tools"
 
 type Input = Record<string, unknown>
 
@@ -34,15 +35,16 @@ export function readDelegate(input: Input) {
   const task = text(input, "task")
   if (!task) throw new Error("`task` says what the agent should do. It cannot be empty.")
   return {
-    task, agent: text(input, "agent"), model: text(input, "model"), effort: text(input, "effort"), title: text(input, "title"),
+    task, agent: text(input, "agent"), model: text(input, "model"), effort: text(input, "effort"), title: text(input, "title") ?? taskWords(task),
     role: oneOf(input, "role", ROLES), mode: oneOf(input, "mode", MODES) ?? "async", timeoutMs: waitMs(input), clientRequestId: text(input, "clientRequestId"),
+    isolation: oneOf(input, "isolation", ISOLATIONS) ?? "shared", outputSchema: readOutputSchema(input.outputSchema),
   }
 }
 export const readStatus = (input: Input) => ({ task: text(input, "task") })
 export const readWait = (input: Input) => ({ task: taskId(input), timeoutMs: waitMs(input) })
 export function readSend(input: Input) {
   if (!text(input, "message")) throw new Error("`message` says what to tell the task. It cannot be empty.")
-  return { task: taskId(input), message: input.message as string, mode: oneOf(input, "mode", SEND_MODES) ?? "auto", clientRequestId: text(input, "clientRequestId") }
+  return { task: taskId(input), message: input.message as string, mode: oneOf(input, "mode", SEND_MODES) ?? "auto", clientRequestId: text(input, "clientRequestId"), outputSchema: readOutputSchema(input.outputSchema) }
 }
 export type ReadInput = ReturnType<typeof readRead>
 export const readRead = (input: Input) => ({
@@ -64,6 +66,10 @@ export function readCancel(input: Input) {
   const reason = text(input, "reason")
   if (reason && reason.length > MAX_REASON_CHARS) throw new Error(`\`reason\` takes ${MAX_REASON_CHARS} characters at most.`)
   return { task: taskId(input), reason }
+}
+export function readSubmit({ json }: Input) {
+  if (typeof json !== "string") throw new Error("`json` must be a string of JSON text.")
+  return json
 }
 export function readBackgroundWait({ taskIds, waiting }: Input) {
   if (!Array.isArray(taskIds) || !taskIds.length || taskIds.length > MAX_AWAITED_IDS || !taskIds.every((id) => typeof id === "string" && id.trim())) throw new Error(`\`taskIds\` must be a list of 1 to ${MAX_AWAITED_IDS} ids of background commands.`)

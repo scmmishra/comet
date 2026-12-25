@@ -2,7 +2,7 @@ import { decodePtyFrame, encodePtyOutput, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION
 import { join } from "node:path"
 import { version } from "../package.json"
 import { Delegations } from "./delegate/delegations"
-import { BACKGROUND_WAIT, DELEGATE_TOOLS } from "./delegate/tools"
+import { BACKGROUND_WAIT, DELEGATE_TOOLS, SUBMIT_OUTPUT } from "./delegate/tools"
 import { openDesktop } from "./desktop"
 import { DesktopClients } from "./desktop/clients"
 import { OPEN_DIFF, OPEN_FILE } from "./desktop/view-pane"
@@ -118,7 +118,7 @@ export function startCore({ unix, protocolVersion = PROTOCOL_VERSION, minProtoco
   let settings = loadSettings()
   const report = (error: unknown) => broadcast({ type: "error", message: errorMessage(error) })
   const engine = createEngine(broadcast, { compactIdle: () => settings.threads.compactIdle }, { makers: MAKERS, legacyAntigravityDir: join(antigravityHome(), "threads") })
-  engine.registerTools(...DELEGATE_TOOLS, BACKGROUND_WAIT, SHOW, OPEN_FILE, OPEN_DIFF)
+  engine.registerTools(...DELEGATE_TOOLS, BACKGROUND_WAIT, SUBMIT_OUTPUT, SHOW, OPEN_FILE, OPEN_DIFF)
   const { agents, mcp: mcpGateway, tools, store: loopStore } = engine
   const delegations = new Delegations(agents, { tools, gateway: mcpGateway })
   // The terminals that each connection that answers its terminals itself has opened.

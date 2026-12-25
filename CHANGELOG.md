@@ -48,6 +48,8 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - An agent that lists its tasks sees which results it never received, such as after Comet restarts.
 - A task Claude Code does can wait for a background command, such as a test run, before it reports. A command it does not wait for, such as a dev server, keeps running and does not hold the report.
 - A task's result names the commands that still run in it, and the agent that handed it off can list them.
+- An agent can give a task a Git worktree and a branch of its own, so tasks that run at once do not edit the same files. Uncommitted changes stay out of it. Comet never removes the worktree.
+- An agent can ask a task for its result as data, with a JSON Schema the result must match. This works the same with Claude Code, Codex and Antigravity.
 - Comet closes a finished task's session after 20 minutes with no command running, which frees its process. A later message to the task opens it again with its full context.
 
 ### Fixed

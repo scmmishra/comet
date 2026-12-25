@@ -4,9 +4,10 @@ import { Delegations } from "../../src/delegate/delegations"
 import { isTaskReport, stripPromptWrappers, taskReportPrompt } from "../../src/engine/handoff"
 import { Agents } from "../../src/engine/registry"
 import { LoopStore } from "../../src/engine/store"
-import { fakeAgent } from "../../src/test-support"
+import { fakeAgent, tempFolder } from "../../src/test-support"
 import { createRng, type Rng } from "./prng"
 
+const APP = tempFolder("app")
 const stores: LoopStore[] = []
 afterEach(() => {
   for (const store of stores.splice(0)) store.close()
@@ -47,8 +48,8 @@ async function world() {
   const opened: string[] = []
   const ended = { count: 0 }
   const handoffs = new Delegations(agents).open({
-    threadId: store.createThread({ project: "/work/app" }),
-    project: "/work/app",
+    threadId: store.createThread({ project: APP }),
+    project: APP,
     settings: () => ({ agent: "codex", model: "default", permissionMode: "default" }),
     emit: (event) => void (event.kind === "subagent.meta" && !opened.includes(event.subagent.id) && opened.push(event.subagent.id)),
     wake: (text) => wakes.push(text) > 0,
