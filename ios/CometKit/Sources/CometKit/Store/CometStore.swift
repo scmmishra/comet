@@ -175,6 +175,11 @@ public struct TabSessionState: Sendable, Equatable {
         olderRequest = nil
     }
 
+    // Stop ends the turn and the delegated tasks. An agent's own background subagent outlives a Stop between turns.
+    public var canStop: Bool {
+        busy || subagents.contains(where: \.isRunningTask)
+    }
+
     public var needsAttention: Bool {
         pendingPermission != nil || pendingQuestion != nil
     }
@@ -826,7 +831,13 @@ public final class CometStore {
 
     public func interrupt(tabId: String) {
         if demoMode {
-            sessions[tabId]?.busy = false
+            sessions.mutate(tabId) { s in
+                s.busy = false
+                for index in s.subagents.indices where s.subagents[index].isRunningTask {
+                    s.subagents[index].state = .stopped
+                    s.subagents[index].endedAt = Date().timeIntervalSince1970 * 1000
+                }
+            }
             return
         }
         sendOutbound { try OutboundMessage.sessionInterrupt(tabId: tabId) }

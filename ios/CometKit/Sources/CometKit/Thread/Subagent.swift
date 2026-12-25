@@ -79,6 +79,11 @@ public struct Subagent: Sendable, Equatable, Identifiable, Decodable {
         items = try c.decodeIfPresent([ThreadItem].self, forKey: .items) ?? []
     }
 
+    // A task another agent was handed. An agent's own subagent names no agent.
+    var isRunningTask: Bool {
+        agent != nil && state == .running
+    }
+
     public func elapsed(now: Date) -> String {
         ThreadLine.duration(ms: (endedAt ?? now.timeIntervalSince1970 * 1000) - startedAt)
     }

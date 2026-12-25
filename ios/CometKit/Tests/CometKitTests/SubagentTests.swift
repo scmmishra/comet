@@ -126,6 +126,22 @@ struct SubagentTests {
         #expect(sent["ids"] as? [String] == ["b1"])
     }
 
+    @Test(arguments: [
+        (busy: false, agent: "codex", status: "running", stops: true),
+        (busy: false, agent: nil, status: "running", stops: false),
+        (busy: false, agent: "codex", status: "completed", stops: false),
+        (busy: true, agent: nil, status: "completed", stops: true),
+    ] as [(busy: Bool, agent: String?, status: String, stops: Bool)])
+    func `a thread can be stopped while its turn or a delegated task runs`(busy: Bool, agent: String?, status: String, stops: Bool) throws {
+        let store = store()
+        try apply(store, #"{"kind": "status", "busy": \#(busy)}"#)
+        let named = agent.map { #""agent": "\#($0)", "# } ?? ""
+        try apply(store, #"{"kind": "subagent", "subagent": {"id": "s1", "description": "Review", \#(named)"status": "\#(status)", "startedAt": 1, "toolUses": 0, "items": []}}"#)
+        #expect(store.session(for: "t1").canStop == stops)
+        #expect(store.session(for: "t1").busy == busy, "a task alone does not make the thread work")
+        #expect((store.followUpChoice(tabId: "t1") != nil) == busy, "with no turn running, a message starts one")
+    }
+
     @Test func `the note promises a wake only from an idle agent that has background wake`() throws {
         let store = store()
         #expect(store.backgroundNote(tab: tab) == "Claude Code picks up again when one finishes.")

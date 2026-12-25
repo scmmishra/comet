@@ -38,7 +38,7 @@ struct ComposerCard<Context: View>: View {
     let model: String
     let effort: String?
     let hint: String?
-    var busy = false
+    var canStop = false
     var followUp: FollowUpChoice?
     var canSend = true
     var focused: Binding<Bool>?
@@ -171,18 +171,18 @@ struct ComposerCard<Context: View>: View {
 
     private var sendMode: SendButton.Mode {
         if draft.hasContent { return canSend ? .send : .empty }
-        return busy ? .stop : .empty
+        return canStop ? .stop : .empty
     }
 }
 
 extension ComposerCard where Context == EmptyView {
     init(
-        draft: Binding<ComposerDraft>, placeholder: String, agent: AgentId, model: String, effort: String?, hint: String?, busy: Bool, followUp: FollowUpChoice?,
+        draft: Binding<ComposerDraft>, placeholder: String, agent: AgentId, model: String, effort: String?, hint: String?, canStop: Bool, followUp: FollowUpChoice?,
         focused: Binding<Bool>, triggers: TriggerList?, onSend: @escaping (FollowUp?) -> Void, onStop: @escaping () -> Void, openModel: ModelOpener,
         modelPopover: ModelSheet, onAttach: @escaping ([Data]) -> Void, onRemoveImage: @escaping (UUID) -> Void
     ) {
         self.init(
-            draft: draft, placeholder: placeholder, agent: agent, model: model, effort: effort, hint: hint, busy: busy, followUp: followUp, focused: focused,
+            draft: draft, placeholder: placeholder, agent: agent, model: model, effort: effort, hint: hint, canStop: canStop, followUp: followUp, focused: focused,
             triggers: triggers, onSend: onSend, onStop: onStop, openModel: openModel, modelPopover: modelPopover, onAttach: onAttach, onRemoveImage: onRemoveImage
         ) {
             EmptyView()

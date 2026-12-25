@@ -302,7 +302,7 @@ struct PluginWorkspaceView: View {
     private func menu(size: CGSize) -> some View {
         ActionsMenu(
             panels: panels, page: currentPage, contributions: tab.flatMap { store.plugins.contributions[$0.project] },
-            detailsTitle: spaceShown == nil ? "Project Details" : "Space Details", busy: session.busy, size: size,
+            detailsTitle: spaceShown == nil ? "Project Details" : "Space Details", canStop: session.canStop, size: size,
             onSelect: select,
             onClosePanel: { store.closePluginPanel(tabId: tabId, id: $0) },
             onOpenPanel: open,
@@ -339,7 +339,7 @@ struct PluginWorkspaceView: View {
         let page: Page
         let contributions: PluginContributions?
         let detailsTitle: String
-        let busy: Bool
+        let canStop: Bool
         let size: CGSize
         let onSelect: (Page) -> Void
         let onClosePanel: (String) -> Void
@@ -352,7 +352,7 @@ struct PluginWorkspaceView: View {
 
         nonisolated static func == (a: Self, b: Self) -> Bool {
             a.panels == b.panels && a.page == b.page && a.contributions == b.contributions
-                && a.detailsTitle == b.detailsTitle && a.busy == b.busy && a.size == b.size
+                && a.detailsTitle == b.detailsTitle && a.canStop == b.canStop && a.size == b.size
         }
 
         var body: some View {
@@ -371,7 +371,7 @@ struct PluginWorkspaceView: View {
                 )
                 Divider()
                 Button(detailsTitle, systemImage: "info.circle", action: onDetails)
-                if busy {
+                if canStop {
                     Button("Stop Agent", systemImage: "stop.circle", action: onStop)
                 }
                 Button("Clear Thread", systemImage: "trash", role: .destructive, action: onClear)

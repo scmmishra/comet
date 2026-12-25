@@ -18,7 +18,7 @@ struct WindowActions: Equatable {
         var listed = false
         var threads: [String] = []
         var open: String?
-        var busy = false
+        var canStop = false
         var composing = false
     }
 
@@ -59,8 +59,8 @@ struct WindowActions: Equatable {
         if let tabId = nav.wrappedValue.tabId {
             state.open = tabId
             close = { nav.close(tabId, on: store) }
-            if store.session(for: tabId).busy {
-                state.busy = true
+            if store.session(for: tabId).canStop {
+                state.canStop = true
                 stop = { store.interrupt(tabId: tabId) }
             }
         }

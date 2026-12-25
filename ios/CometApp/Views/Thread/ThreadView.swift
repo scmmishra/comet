@@ -110,7 +110,7 @@ struct ThreadView: View {
                 subtitle: tab.map(store.place) ?? "",
                 running: session.runningWork,
                 attention: store.otherAttention(excluding: tabId),
-                busy: session.busy,
+                canStop: session.canStop,
                 leading: leading,
                 spaceShown: spaceShown,
                 onDetails: { onOpenSheet(.space(tabId: tabId)) },

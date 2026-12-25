@@ -20,7 +20,7 @@ struct ThreadHeader: View {
     let subtitle: String
     let running: Int
     let attention: Attention?
-    let busy: Bool
+    let canStop: Bool
     let leading: Leading
     // The wide layout's header has the Space button beside ⋯, lit while Space details show. Nil keeps the phone's.
     var spaceShown: Bool? = nil
@@ -112,7 +112,7 @@ struct ThreadHeader: View {
 
     private func menu(width: CGFloat, height: CGFloat) -> some View {
         ThreadActionsMenu(
-            detailsTitle: spaceShown == nil ? "Project Details" : "Space Details", busy: busy, width: width, height: height,
+            detailsTitle: spaceShown == nil ? "Project Details" : "Space Details", canStop: canStop, width: width, height: height,
             onDetails: onDetails, onStop: onStop, onClear: onClear
         )
         .equatable()
@@ -140,7 +140,7 @@ struct ThreadHeader: View {
 // when what it shows changes. The actions belong to the thread, so they stay the same while it shows.
 private struct ThreadActionsMenu: View, Equatable {
     let detailsTitle: String
-    let busy: Bool
+    let canStop: Bool
     let width: CGFloat
     let height: CGFloat
     let onDetails: () -> Void
@@ -148,14 +148,14 @@ private struct ThreadActionsMenu: View, Equatable {
     let onClear: () -> Void
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
-        a.detailsTitle == b.detailsTitle && a.busy == b.busy && a.width == b.width && a.height == b.height
+        a.detailsTitle == b.detailsTitle && a.canStop == b.canStop && a.width == b.width && a.height == b.height
     }
 
     var body: some View {
         Menu {
             Button(detailsTitle, systemImage: "info.circle", action: onDetails)
             Divider()
-            if busy {
+            if canStop {
                 Button("Stop Agent", systemImage: "stop.circle", role: .destructive, action: onStop)
             }
             Button("Clear Thread", systemImage: "trash", role: .destructive, action: onClear)

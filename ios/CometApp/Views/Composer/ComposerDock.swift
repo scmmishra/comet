@@ -57,7 +57,7 @@ struct ComposerDock: View {
                     model: store.modelLabel(for: tab).name,
                     effort: store.modelLabel(for: tab).effort,
                     hint: triggers.pickedSkill?.argumentHint,
-                    busy: session.busy,
+                    canStop: session.canStop,
                     followUp: store.followUpChoice(tabId: tab.id),
                     focused: $focused,
                     triggers: triggers,
