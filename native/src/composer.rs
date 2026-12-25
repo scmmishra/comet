@@ -225,6 +225,10 @@ impl Comet {
         self.threads.get(tab).is_some_and(|t| t.busy)
     }
 
+    fn can_stop(&self, tab: &str) -> bool {
+        self.threads.get(tab).is_some_and(|t| t.can_stop())
+    }
+
     fn question(&self, tab: &str) -> Option<(String, Vec<Question>)> {
         self.threads.get(tab)?.pending_question().map(|(id, qs)| (id.to_owned(), qs.to_vec()))
     }
@@ -470,13 +474,13 @@ impl Comet {
     }
 
     pub fn interrupt(&mut self, tab: &str) {
-        if self.busy(tab) {
+        if self.can_stop(tab) {
             self.tell(ClientMessage::SessionInterrupt { tab_id: tab.to_owned() });
         }
     }
 
     pub fn escape(&mut self, tab: &str, held: bool) -> bool {
-        if !self.busy(tab) {
+        if !self.can_stop(tab) {
             return false;
         }
         if held {
@@ -486,7 +490,8 @@ impl Comet {
             Some(at) if at.elapsed() < STOP_AGAIN => self.interrupt(tab),
             _ => {
                 self.drafts.escaped_at = Some(Instant::now());
-                self.toasts.show(format!("Press Esc again to stop {}.", self.agent_name(self.tab_agent(tab))), false);
+                let what = if self.busy(tab) { self.agent_name(self.tab_agent(tab)) } else { "the delegated tasks" };
+                self.toasts.show(format!("Press Esc again to stop {what}."), false);
             }
         }
         true
@@ -1045,10 +1050,7 @@ fn send_button(s: &Comet, tab: &str, empty: bool, k: &Kit) -> El {
         s.submit(alternate);
         tx.focus(COMPOSER, false);
     };
-    if !s.busy(tab) {
-        return round(IconButton::new(&ic::ARROW_UP).variant(IconButtonVariant::Submit).label("Send").disabled(empty).on_press(send)).key("send");
-    }
-    if empty {
+    if empty && s.can_stop(tab) {
         let tab = tab.to_owned();
         return round(IconButton::new(&ic::STOP).variant(IconButtonVariant::Contrast).label("Stop").on_press(move |s: &mut Comet, tx: &mut rune::Tx| {
             if !s.drafts.send_clicked_at.is_some_and(|at| tx.clock() - at < STOP_AFTER_SEND) {
@@ -1056,6 +1058,9 @@ fn send_button(s: &Comet, tab: &str, empty: bool, k: &Kit) -> El {
             }
             tx.focus(COMPOSER, false);
         })).key("stop");
+    }
+    if !s.busy(tab) {
+        return round(IconButton::new(&ic::ARROW_UP).variant(IconButtonVariant::Submit).label("Send").disabled(empty).on_press(send)).key("send");
     }
     let follow = s.follow_up(false);
     round(
@@ -1828,6 +1833,52 @@ mod tests {
         assert!(s.sent().is_empty(), "the first press no longer counts");
         s.escape("t", false);
         assert_eq!(s.sent()[0]["type"], "session.interrupt");
+    }
+
+    mod stop_tasks {
+        use crate::keyboard::tests::{click, get, message, press, sent, type_words, window};
+        use crate::shell::Comet;
+        use rune::{Key, Runtime};
+        use serde_json::json;
+
+        fn idle_with(agent: Option<&str>, status: &str) -> Runtime<Comet> {
+            let mut rt = window();
+            get(&mut rt, message(json!({ "type": "session.event", "tabId": "t", "event": { "kind": "subagent", "subagent": { "id": "s", "description": "Write tests", "agent": agent, "status": status, "startedAt": 0.0, "items": [] } } })));
+            rt
+        }
+
+        #[test]
+        fn an_idle_thread_with_a_running_task_offers_stop_until_the_user_types() {
+            let mut rt = idle_with(Some("codex"), "running");
+            assert!(rt.find("send").is_none());
+            click(&mut rt, "stop");
+            assert_eq!(sent(&rt, "session.interrupt").len(), 1);
+            type_words(&mut rt, "hi");
+            assert!(rt.find("stop").is_none());
+            click(&mut rt, "send");
+            assert!(sent(&rt, "session.send")[0].get("followUp").is_none(), "an idle thread starts a turn");
+        }
+
+        #[test]
+        fn escape_twice_stops_the_tasks_of_an_idle_thread() {
+            let mut rt = idle_with(Some("codex"), "running");
+            press(&mut rt, Key::Escape);
+            assert!(sent(&rt, "session.interrupt").is_empty());
+            assert_eq!(rt.state.toasts.messages(), ["Press Esc again to stop the delegated tasks."]);
+            press(&mut rt, Key::Escape);
+            assert_eq!(sent(&rt, "session.interrupt").len(), 1);
+        }
+
+        #[test]
+        fn an_idle_thread_with_no_running_task_offers_no_stop() {
+            for (agent, status) in [(None, "running"), (Some("codex"), "completed")] {
+                let mut rt = idle_with(agent, status);
+                assert!(rt.find("send").is_some() && rt.find("stop").is_none(), "{agent:?} {status}");
+                press(&mut rt, Key::Escape);
+                press(&mut rt, Key::Escape);
+                assert!(sent(&rt, "session.interrupt").is_empty(), "{agent:?} {status}");
+            }
+        }
     }
 
     mod stop_after_send {

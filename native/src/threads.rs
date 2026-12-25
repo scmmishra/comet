@@ -158,6 +158,11 @@ impl Thread {
         self.unseen.then_some(ThreadState::Finished)
     }
 
+    // Stop ends the turn and the delegated tasks. An agent's own background subagent outlives a Stop between turns.
+    pub fn can_stop(&self) -> bool {
+        self.busy || self.subagents.iter().any(|subagent| subagent.agent.is_some() && subagent.status == "running")
+    }
+
     fn put(&mut self, item: ThreadItem, revision: u64) {
         self.version = revision;
         if matches!(item, ThreadItem::Permission { answered: false, .. } | ThreadItem::Question { answered: false, .. }) {
@@ -681,6 +686,24 @@ mod tests {
         }
         threads.new_turn("t");
         assert_eq!(threads.get("t").unwrap().subagents.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["a"]);
+    }
+
+    #[test]
+    fn a_thread_can_be_stopped_while_its_turn_or_a_delegated_task_runs() {
+        for (busy, agent, status, stops) in [
+            (false, Some("codex"), "running", true),
+            (false, None, "running", false),
+            (false, Some("codex"), "completed", false),
+            (true, None, "completed", true),
+        ] {
+            let mut threads = Threads::default();
+            threads.apply("t", ThreadEvent::Status { busy });
+            let subagent = serde_json::from_value(serde_json::json!({ "id": "a", "description": "a", "agent": agent, "status": status, "startedAt": 1.0, "items": [] })).unwrap();
+            threads.apply("t", ThreadEvent::Subagent { subagent });
+            let thread = threads.get("t").unwrap();
+            assert_eq!(thread.can_stop(), stops, "busy: {busy}, agent: {agent:?}, {status}");
+            assert_eq!(thread.state() == Some(ThreadState::Working), busy, "a task alone does not show the thread as working");
+        }
     }
 
     #[test]
