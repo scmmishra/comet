@@ -1,4 +1,4 @@
-import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
+import type { SDKBackgroundTasksChangedMessage, SDKMessage } from "@anthropic-ai/claude-agent-sdk"
 import type { BackgroundTask, ThreadEvent, ThreadItem } from "@comet/protocol"
 import { NULL_PRESENTER, type CometToolPresenter } from "../../engine/driver"
 import { SubagentTracker } from "../../engine/subagents"
@@ -7,6 +7,7 @@ import { ownedBySubagent, ThreadMapper } from "./thread"
 
 export const WAKE_LIMIT_MS = 10_000, REPORT_STATE = { CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1" }
 export const isSubagentTask = (taskType: string | undefined) => taskType === "local_agent"
+const commandsIn = (message: SDKBackgroundTasksChangedMessage) => message.tasks.filter((t) => !t.ambient && !isSubagentTask(t.task_type))
 type TaskMeta = { runId?: string; call?: string; nested: boolean; mapper: ThreadMapper }
 
 export class Subagents {
@@ -62,22 +63,25 @@ export class BackgroundTasks {
   handle(message: SDKMessage, now = Date.now()) {
     if (message.type !== "system" || message.subtype !== "background_tasks_changed") return
     const seen = new Map(this.tasks.map((t) => [t.id, t.startedAt]))
-    this.tasks = message.tasks.filter((t) => !t.ambient && !isSubagentTask(t.task_type)).map((t) => ({ id: t.task_id, label: firstLine(t.description), startedAt: seen.get(t.task_id) ?? now }))
+    this.tasks = commandsIn(message).map((t) => ({ id: t.task_id, label: firstLine(t.description), startedAt: seen.get(t.task_id) ?? now }))
     this.emit({ kind: "background", tasks: this.tasks })
   }
   clear() { if (this.tasks.length) { this.tasks = []; this.emit({ kind: "background", tasks: this.tasks }) } }
 }
 
 export class OwedTurn {
-  private readonly subagents = new Set<string>()
+  // The subagents and commands whose end Claude Code reports to its main agent.
+  private readonly tasks = new Set<string>()
+  private commands: ReadonlySet<string> = new Set()
   private owed = false
   private waiting?: { readonly promise: Promise<void>; readonly end: () => void }
-  constructor(private readonly schema: boolean) {}
+  constructor(private readonly schema: boolean, private readonly countsCommands: boolean) {}
   handle(message: SDKMessage) {
     if (message.type === "user" && !message.parent_tool_use_id && !this.schema && Array.isArray(message.message.content) && message.message.content.some((b) => b.type === "tool_result")) this.owed = false
     if (message.type !== "system") return
-    if (message.subtype === "task_started" && isSubagentTask(message.task_type)) this.subagents.add(message.task_id)
-    if (message.subtype === "task_notification" && this.subagents.has(message.task_id) && !ownedBySubagent(message)) this.owed = true
+    if (message.subtype === "task_started" && isSubagentTask(message.task_type)) this.tasks.add(message.task_id)
+    if (message.subtype === "background_tasks_changed" && this.countsCommands) this.follow(message)
+    if (message.subtype === "task_notification" && this.tasks.has(message.task_id) && !ownedBySubagent(message)) this.owed = true
     if (message.subtype === "init") this.waiting?.end()
     if (message.subtype === "session_state_changed" && message.state === "idle") this.settle()
   }
@@ -89,4 +93,13 @@ export class OwedTurn {
     return promise
   }
   settle() { this.owed = false; this.waiting?.end() }
+  /** Forgets the commands, once their process is gone or Comet stopped the work by force. */
+  reset() { this.commands = new Set(); this.settle() }
+  // Claude Code drops a command from this list just before it reports its end, so the turn is owed from here on.
+  private follow(message: SDKBackgroundTasksChangedMessage) {
+    const commands = new Set(commandsIn(message).filter((t) => !t.parent_task_id).map((t) => t.task_id))
+    if ([...this.commands].some((id) => !commands.has(id))) this.owed = true
+    for (const id of commands) this.tasks.add(id)
+    this.commands = commands
+  }
 }

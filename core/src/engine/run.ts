@@ -7,7 +7,7 @@ import { WorkWatch } from "./work"
 export type RunRequest = Extract<ThreadItem, { readonly type: "permission" | "question" }>
 export interface RunWatch { readonly item?: (item: ThreadItem) => void; readonly removeItems?: (ids: readonly string[]) => void; readonly request: (item: RunRequest, session: DriverSession) => void }
 /** `unread` holds the messages a run that stopped or failed left behind. */
-export interface RunsWatch extends RunWatch { readonly began?: () => void; readonly ended: (outcome: RunOutcome, unread: readonly string[]) => void }
+export interface RunsWatch extends RunWatch { readonly began?: () => void; readonly background?: () => void; readonly ended: (outcome: RunOutcome, unread: readonly string[]) => void }
 export type RunOutcome =
   | { readonly status: "completed"; readonly answer: string; readonly stopReasons: readonly string[]; readonly output?: unknown }
   | { readonly status: "failed"; readonly error?: string; readonly lastAnswer?: string }
@@ -17,7 +17,7 @@ export interface Run { readonly session: DriverSession; readonly done: Promise<R
 export class SessionRuns {
   readonly session: DriverSession
   private readonly items = new Map<string, ThreadItem>()
-  private readonly work = new WorkWatch({ turnEnded: () => this.turnEnded(), subagentsEnded: () => { if (this.work.settled) this.turnEnded() } })
+  private readonly work = new WorkWatch({ turnEnded: () => this.turnEnded(), holdEnded: () => { if (this.work.settled) this.turnEnded() } })
   // What the session emits before its first message, held until that message begins a run.
   private early?: ThreadEvent[] = []
   // `cut` says that a stop ended the last turn. `restart` holds the message that waits for the interrupted turn to end.
@@ -36,6 +36,8 @@ export class SessionRuns {
   get turnRuns() { return this.running && !this.halting && this.session.busy }
   get holdsNextRun() { return this.forNextRun.length > 0 }
   get subagentIds() { return this.work.subagentIds }
+  get background() { return this.work.background }
+  setAwaited(ids: readonly string[], waiting: boolean) { return this.work.setAwaited(ids, waiting) }
 
   /** Starts a run. A message to an open run waits for its work to settle, and is then its next turn. */
   send(prompt: string) {
@@ -95,6 +97,7 @@ export class SessionRuns {
     if (!this.run) return
     const { restart } = this.run, unread = [...(restart !== undefined ? [restart] : []), ...this.queue.splice(0).map(({ text }) => text)]
     this.run = undefined
+    this.work.clearAwaited()
     this.watch.ended(outcomeOf([...this.items.values()], stopped), unread)
     if (this.holdsNextRun) this.onceTurnIsOver(() => { if (!this.run?.stopping) for (const text of this.forNextRun.splice(0)) this.send(text) })
   }
@@ -136,6 +139,7 @@ export class SessionRuns {
     if (this.early) return void this.early.push(event)
     if (event.kind === "status" && event.busy) { this.begin(); this.run!.failed = this.run!.cut = false }
     this.work.take(event)
+    if (event.kind === "background") return this.watch.background?.()
     if (event.kind === "items.remove") { event.ids.forEach((id) => this.items.delete(id)); this.watch.removeItems?.(event.ids); return }
     if (event.kind === "text.delta" || event.kind === "thought.delta") {
       const current = this.items.get(event.id)

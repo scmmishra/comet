@@ -38,7 +38,7 @@ function agentThat(id: AgentId, reading: Partial<AgentInfo> = {}, driverProps: P
   return Object.assign(fake, { make })
 }
 
-async function delegations(mode: PermissionMode = "acceptEdits", codexReading: Partial<AgentInfo> = {}, { inert, parent, features, mcp }: { inert?: boolean; mcp?: ConstructorParameters<typeof Delegations>[1]; parent?: Partial<RunSettings>; features?: readonly AgentFeature[] } = {}) {
+async function delegations(mode: PermissionMode = "acceptEdits", codexReading: Partial<AgentInfo> = {}, { inert, parent, features, options }: { inert?: boolean; options?: ConstructorParameters<typeof Delegations>[1]; parent?: Partial<RunSettings>; features?: readonly AgentFeature[] } = {}) {
   const codex = agentThat("codex", codexReading, {}, features)
   const claude = agentThat("claude")
   const store = openStore(), threadId = store.createThread({ project: "/work/app", agent: "claude" })
@@ -46,7 +46,7 @@ async function delegations(mode: PermissionMode = "acceptEdits", codexReading: P
   agents.send(() => {})
   await Bun.sleep(0)
   const events: ThreadEvent[] = []
-  const service = new Delegations(agents, mcp)
+  const service = new Delegations(agents, options)
   const wakes: string[] = [], parentThread = { takes: true }
   const own = { agent: "claude" as const, model: "default", permissionMode: mode, ...parent }
   const host = { threadId, project: "/work/app", ...(inert ? { escapesMidPromptSlashCommands: true } : {}), settings: () => own, emit: (event: ThreadEvent) => void events.push(event), wake: (text: string) => parentThread.takes && wakes.push(text) > 0, taskEnded: () => {} }
@@ -1298,7 +1298,7 @@ const GATEWAY_TOOLS = ["mcp_search", "mcp_describe", "mcp_call", "mcp_read_resou
 async function withGateway() {
   const sessions = new ToolSessions(() => "http://127.0.0.1:0/mcp"), gateway = new McpGateway({ autoImport: false }), folders: string[] = []
   spyOn(gateway, "search").mockImplementation(async (dir) => (folders.push(dir), "No servers."))
-  const made = await delegations("acceptEdits", {}, { mcp: { tools: sessions, gateway } })
+  const made = await delegations("acceptEdits", {}, { options: { tools: sessions, gateway } })
   const toolsOf = (index: number) => sessions.toolsFor(made.codex.sessions[index]!.options.tools!.authorization)
   return { ...made, folders, toolsOf, namesOf: (index: number) => toolsOf(index)?.tools.map((tool) => tool.name) }
 }
@@ -1343,5 +1343,109 @@ test("a task's tools close when its session cannot take a message, whether it is
     expect(await refusal("task_send", message)).toBe("the agent broke")
     expect(codex.sessions).toHaveLength(index + 1)
     expect(namesOf(index)).toBeUndefined()
+  }
+})
+
+const running = (...labels: string[]): ThreadEvent => ({ kind: "background", tasks: labels.map((label, at) => ({ id: `b${at + 1}`, label, startedAt: at })) })
+async function withWait(features: readonly AgentFeature[] = ["background-wake"]) {
+  const sessions = new ToolSessions(() => "http://127.0.0.1:0/mcp"), made = await delegations("acceptEdits", {}, { features, options: { tools: sessions } })
+  const { id } = await made.detached({ agent: "codex", task: "Run the tests.", title: "Tests" }), session = made.codex.sessions[0]!
+  const wait = async (input: Record<string, unknown>) => (await sessions.toolsFor(session.options.tools!.authorization)!.call("background_wait", input, new AbortController().signal)).text
+  return { ...made, id, session, wait, offered: () => session.options.tools && sessions.toolsFor(session.options.tools.authorization)!.tools.map((tool) => tool.name) }
+}
+
+test("a task gets background_wait only when its agent goes on by itself after a command, also with no gateway", async () => {
+  const { offered, session, tools } = await withWait()
+  expect(offered()).toEqual(["background_wait"])
+  expect(session.options.tools).toMatchObject({ autoApprovedTools: ["background_wait"], instructions: 'To wait for a background command, call background_wait with taskIds: ["<id>"] before you end your turn. Do not mark work you leave running, such as a dev server.' })
+  expect(tools.tools.map((tool) => tool.name)).not.toContain("background_wait")
+  expect((await withWait([])).offered()).toBeUndefined()
+})
+
+test("background_wait holds the task's run until the command ends, and the task reports once", async () => {
+  const { session, wait, use, id, wakes } = await withWait()
+  session.emit(running("bun test", "bun run dev"))
+  expect(JSON.parse(await wait({ taskIds: ["b1", " b1 ", "b9"] }))).toEqual({ matched: ["b1"], unmatched: ["b9"] })
+  answered(session, "The tests run.")
+  expect(await use("task_status", { task: id })).toMatchObject({ status: "running", workState: "waiting_for_children", backgroundTasks: [{ id: "b1", label: "bun test", awaited: true }, { id: "b2", label: "bun run dev" }] })
+  expect(wakes).toEqual([])
+  const settleOwed = session.oweTurn()
+  session.emit({ kind: "background", tasks: [{ id: "b2", label: "bun run dev", startedAt: 1 }] })
+  session.emit({ kind: "status", busy: true })
+  settleOwed()
+  answered(session, "All tests pass.")
+  expect(wakes).toHaveLength(1)
+  expect(wakes[0]).toContain(`Task ${id} (Tests) ended [completed].\n\nAll tests pass.\n\nStill running in the task: bun run dev.\n</comet-task>`)
+  const done = await use("task_status", { task: id })
+  expect(done).toMatchObject({ run: 1, status: "completed", summary: "All tests pass.", backgroundTasks: [{ id: "b2", label: "bun run dev" }] })
+  expect(done.backgroundTasks[0].awaited).toBeUndefined()
+})
+
+test("background_wait clears a mark, says when no id matches, and refuses bad input", async () => {
+  const { session, wait, wakes } = await withWait()
+  session.emit(running("bun run dev", "bun run watch"))
+  await wait({ taskIds: ["b1"] })
+  expect(JSON.parse(await wait({ taskIds: ["b1"], waiting: false }))).toEqual({ matched: ["b1"], unmatched: [] })
+  expect(await wait({ taskIds: ["b9"] })).toBe("None of these IDs is running background work on this thread, so this request registers no wait for them. If the task already finished, read its output now.")
+  for (const taskIds of [undefined, [], "b1", [""], [1], Array.from({ length: 21 }, (_, at) => `b${at}`)]) await expect(wait({ taskIds })).rejects.toThrow("`taskIds` must be a list of 1 to 20 ids")
+  await expect(wait({ taskIds: ["b1"], waiting: "no" })).rejects.toThrow("`waiting` must be true or false.")
+  answered(session, "They run.")
+  expect(wakes).toHaveLength(1)
+  expect(wakes[0]).toContain("They run.\n\nStill running in the task: bun run dev, bun run watch.\n")
+})
+
+test("a status lists no background commands when none run or the task has no open session", async () => {
+  const { codex, handoffs, detached, use } = await delegations()
+  const { id, answer } = await detached({ agent: "codex", task: "Start it." })
+  expect(answer.backgroundTasks).toBeUndefined()
+  codex.sessions[0]!.emit(running("bun run dev"))
+  answered(codex.sessions[0]!, "It runs.")
+  expect((await use("task_status", { task: id })).backgroundTasks).toEqual([{ id: "b1", label: "bun run dev" }])
+  handoffs.close()
+  expect((await use("task_status", { task: id })).backgroundTasks).toBeUndefined()
+})
+
+const IDLE_MS = 20, pastIdle = () => Bun.sleep(IDLE_MS * 3)
+
+test("an idle task's session closes, its row stays, and a message opens it again", async () => {
+  const { codex, detached, use, saved } = await delegations("acceptEdits", {}, { options: { idleMs: IDLE_MS } })
+  const { id } = await detached({ agent: "codex", task: "Fix it." })
+  await pastIdle()
+  expect(codex.calls).toEqual(["send Fix it."])
+  answered(codex.sessions[0]!, "Fixed.")
+  await pastIdle()
+  expect(codex.calls).toEqual(["send Fix it.", "close"])
+  expect(saved().task!.result).toMatchObject({ status: "completed", summary: "Fixed." })
+  expect(await use("task_send", { task: id, message: "Go on." })).toMatchObject({ run: 2, delivery: "started" })
+  expect(codex.sessions[1]!.options.resume).toBe("codex-session")
+  await pastIdle()
+  expect(codex.calls.at(-1)).toBe("send Go on.")
+})
+
+test("a command the task left running keeps its session open until it ends", async () => {
+  const { codex, detached } = await delegations("acceptEdits", {}, { options: { idleMs: IDLE_MS } })
+  await detached({ agent: "codex", task: "Start it." })
+  const session = codex.sessions[0]!
+  answered(session, "Done.")
+  session.emit(running("bun run dev"))
+  await pastIdle()
+  expect(codex.calls).toEqual(["send Start it."])
+  session.emit(running())
+  await pastIdle()
+  expect(codex.calls).toEqual(["send Start it.", "close"])
+})
+
+test("the idle wait of a session that closed first does nothing to the one opened after it", async () => {
+  for (const early of ["parent", "lost"] as const) {
+    const { service, host, handoffs, codex, detached } = await delegations("acceptEdits", {}, { options: { idleMs: IDLE_MS } })
+    const { id } = await detached({ agent: "codex", task: "Fix it." })
+    answered(codex.sessions[0]!, "Fixed.")
+    if (early === "parent") handoffs.close(); else codex.sessions[0]!.options.onSessionLost!()
+    const again = early === "parent" ? service.open(host) : handoffs
+    opened.push(again)
+    await again.tools.call("task_send", { task: id, message: "Go on." }, new AbortController().signal)
+    await pastIdle()
+    expect(codex.calls).toEqual(["send Fix it.", "close", "send Go on."])
+    expect(again.running()).toBe(true)
   }
 })

@@ -9,14 +9,15 @@ import { questionKey } from "../engine/requests"
 import { notReady, resolveRunAgent } from "../engine/run"
 import type { MirroredThreadMeta } from "../engine/store"
 import { SubagentTracker } from "../engine/subagents"
-import { readAnswer, readCancel, readDelegate, readRead, readSend, readStatus, readWait, type DelegateInput, type ReadInput } from "./input"
+import { readAnswer, readBackgroundWait, readCancel, readDelegate, readRead, readSend, readStatus, readWait, type DelegateInput, type ReadInput } from "./input"
 import { resultText, threadPage } from "./page"
 import { latestResult, taskEntry, taskStatus, type TaskStatus } from "./status"
 import { DelegatedTask, markDelivered, type RunReport, type TaskSpec } from "./task"
-import { DELEGATE, DELEGATE_TOOLS, INSTRUCTIONS, LIST_AGENTS, TASK_ANSWER, TASK_CANCEL, TASK_READ, TASK_SEND, TASK_STATUS, TASK_WAIT, taskWords } from "./tools"
+import { BACKGROUND_WAIT, DELEGATE, DELEGATE_TOOLS, INSTRUCTIONS, LIST_AGENTS, NO_COMMAND_MATCHED, TASK_ANSWER, TASK_CANCEL, TASK_READ, TASK_SEND, TASK_STATUS, TASK_WAIT, taskWords, WAIT_INSTRUCTIONS } from "./tools"
 
 const WAKE_BYTES = 16_000
 const TASKS_NAMED = 10
+const IDLE_CLOSE_MS = 20 * 60_000
 
 export interface DelegationHost {
   readonly threadId: string; readonly project: string; readonly escapesMidPromptSlashCommands?: boolean
@@ -29,11 +30,17 @@ export interface Handoffs {
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined): boolean
   pending(): ThreadItem[]; running(): boolean; stop(): void; stopTask(id: string): boolean; close(): void
 }
+export interface DelegationOptions {
+  /** Without it, a task's session opens with no Comet tools. */
+  readonly tools?: Pick<ToolSessions, "open">
+  /** Without it, a task gets no external MCP servers. */
+  readonly gateway?: McpGateway
+  readonly idleMs?: number
+}
 interface ThreadTasks { readonly host: DelegationHost; readonly tracker: SubagentTracker; readonly live: Map<string, DelegatedTask> }
 
 export class Delegations {
-  /** Without `mcp`, a task's session opens with no Comet tools. */
-  constructor(private readonly agents: Pick<Agents, "get" | "all" | "info" | "store">, private readonly mcp?: { readonly tools: Pick<ToolSessions, "open">; readonly gateway: McpGateway }) {}
+  constructor(private readonly agents: Pick<Agents, "get" | "all" | "info" | "store">, private readonly options: DelegationOptions = {}) {}
 
   open(host: DelegationHost): Handoffs {
     const thread: ThreadTasks = { host, tracker: new SubagentTracker(host.emit), live: new Map() }, { live } = thread
@@ -107,10 +114,11 @@ export class Delegations {
   }
 
   private launch({ host, tracker, live }: ThreadTasks, { driver, info, settings, modelName, permissionMode }: ReturnType<Delegations["target"]>, about: Pick<TaskSpec, "id" | "run" | "project" | "title" | "prompt" | "resume">): DelegatedTask {
-    const { store } = this.agents, { id, title } = about, tell = (prompt: string) => host.wake(writtenFor(host, prompt))
+    const { store } = this.agents, { gateway, idleMs = IDLE_CLOSE_MS } = this.options, { id, title } = about, tell = (prompt: string) => host.wake(writtenFor(host, prompt))
     // A task gets no delegate tools, so it cannot hand its work on, and none of the tools that need a tab.
-    const tools = this.mcp?.tools.open([mcpGatewayTools(this.mcp.gateway, about.project)])
-    const task = new DelegatedTask({ ...about, driver, settings, modelName, ...(tools ? { tools: tools.server } : {}) }, store, tracker, {
+    const groups = [...(gateway ? [mcpGatewayTools(gateway, about.project)] : []), ...(driver.features.includes("background-wake") ? [waitTools(() => task)] : [])]
+    const tools = groups.length ? this.options.tools?.open(groups) : undefined
+    const task: DelegatedTask = new DelegatedTask({ ...about, driver, settings, modelName, idleMs, ...(tools ? { tools: tools.server } : {}) }, store, tracker, {
       permissionMode, closed: () => { live.delete(id); tools?.close() }, request: (item) => host.emit({ kind: "item", item }),
       asked: () => void tell(taskNoticePrompt(questionNotice(id, title), `Comet: ${info.name} asked a question in the task “${title}”.`)),
       ended: (report) => {
@@ -187,9 +195,19 @@ function stopTask({ live }: ThreadTasks, id: string, reason?: string): boolean {
   return true
 }
 
-function wakeReport(id: string, title: string, { run, status, text }: RunReport): string {
+function waitTools(task: () => DelegatedTask): ToolGroup {
+  return {
+    instructions: WAIT_INSTRUCTIONS, tools: [BACKGROUND_WAIT],
+    call: async (_, input) => {
+      const { taskIds, waiting } = readBackgroundWait(input), matched = task().setAwaited(taskIds, waiting)
+      return { text: matched.length ? resultText({ matched, unmatched: taskIds.filter((id) => !matched.includes(id)) }) : NO_COMMAND_MATCHED }
+    },
+  }
+}
+
+function wakeReport(id: string, title: string, { run, status, text, leftRunning }: RunReport): string {
   const body = Buffer.byteLength(text) > WAKE_BYTES ? `The result is too long to send here. Read it with task_status, task ${id}.` : text
-  return `Task ${id} (${title}) ended${run > 1 ? ` run ${run}` : ""} [${status}].\n\n${body}`
+  return `Task ${id} (${title}) ended${run > 1 ? ` run ${run}` : ""} [${status}].\n\n${body}${leftRunning.length ? `\n\nStill running in the task: ${leftRunning.join(", ")}.` : ""}`
 }
 
 const questionNotice = (id: string, title: string) =>

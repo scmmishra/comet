@@ -4,7 +4,7 @@ import type { RunSettings, ThreadEvent, ThreadItem } from "@comet/protocol"
 import type { DriverSessionConfig } from "../../engine/driver"
 import { until } from "../../test-support"
 import { mcpOptions } from "./runtime"
-import { startRun } from "../../engine/run"
+import { SessionRuns, startRun } from "../../engine/run"
 import { WAKE_LIMIT_MS } from "./subagents"
 import { ClaudeSession } from "./session"
 
@@ -1521,4 +1521,42 @@ test("a run whose background subagent finishes after result (while idle) still w
   noWake.push(idle)
   await until(() => noWake.ended() !== undefined)
   expect(noWake.ended()).toBe("Already done.")
+})
+
+const commandList = (...ids: string[]) => ({ type: "system", subtype: "background_tasks_changed", tasks: ids.map((id) => ({ task_id: id, task_type: "local_bash", description: `run ${id}` })), uuid: "bg" })
+
+async function runWithCommand() {
+  let running!: FakeQuery
+  const query = ({ options }: { options?: Options }) => (running = new FakeQuery(options ?? {})) as unknown as Query
+  const open = (dir: string, emit: (event: ThreadEvent) => void, options: DriverSessionConfig) => new ClaudeSession(dir, emit, { ...options, onRateLimit: () => {}, compactIdle: () => false }, query as never)
+  const ended: string[] = [], runs: SessionRuns = new SessionRuns({ open }, DIR, { settings: SETTINGS, onSessionId: () => {}, reportsIdle: true }, { request: () => {}, ended: (outcome) => ended.push(outcome.status === "completed" ? outcome.answer : `${outcome.status}, running: ${runs.background.length}`) })
+  runs.send("Run the tests.")
+  await until(() => running !== undefined)
+  const push = (...messages: object[]) => messages.forEach((message) => running.push({ session_id: "s1", ...message }))
+  push(commandList("b1"), { type: "system", subtype: "task_started", task_id: "b1", tool_use_id: "call", task_type: "local_bash", description: "run b1", is_backgrounded: true, uuid: "ts" }, toolResult)
+  await until(() => runs.background.length === 1)
+  runs.setAwaited(["b1"], true)
+  return { runs, running, push, ended }
+}
+
+test("a run that awaits a command goes on in the turn Claude Code starts when it ends, and reports once", async () => {
+  const s = await runWithCommand()
+  s.push(said("a1", "The tests run."), result("r1"), idle)
+  await until(() => !s.runs.session.busy)
+  expect(s.ended).toEqual([])
+  s.push(commandList())
+  await Bun.sleep(20)
+  expect(s.ended).toEqual([])
+  s.push({ type: "system", subtype: "task_updated", task_id: "b1", patch: { status: "completed", end_time: 1 }, uuid: "tu" }, { ...reported, task_id: "b1", tool_use_id: "call", output_file: "/tmp/b1" })
+  s.push(woken, said("a2", "All tests pass."), result("r2", { origin: { kind: "task-notification" } }), idle)
+  await until(() => s.ended.length > 0)
+  expect(s.ended).toEqual(["All tests pass."])
+  s.runs.close()
+})
+
+test("a run that fails as Claude Code exits lists no command as still running", async () => {
+  const s = await runWithCommand()
+  s.running.end()
+  await until(() => s.ended.length > 0)
+  expect(s.ended).toEqual(["failed, running: 0"])
 })

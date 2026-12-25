@@ -1,5 +1,5 @@
 import { isRecord } from "../platform/text"
-import { DEFAULT_READ_CHARS, DEFAULT_READ_ITEMS, DEFAULT_WAIT_MS, MAX_READ_CHARS, MAX_READ_ITEMS, MAX_REASON_CHARS, MAX_WAIT_MS, MODES, READ_VIEWS, ROLES, SEND_MODES } from "./tools"
+import { DEFAULT_READ_CHARS, DEFAULT_READ_ITEMS, DEFAULT_WAIT_MS, MAX_AWAITED_IDS, MAX_READ_CHARS, MAX_READ_ITEMS, MAX_REASON_CHARS, MAX_WAIT_MS, MODES, READ_VIEWS, ROLES, SEND_MODES } from "./tools"
 
 type Input = Record<string, unknown>
 
@@ -64,4 +64,9 @@ export function readCancel(input: Input) {
   const reason = text(input, "reason")
   if (reason && reason.length > MAX_REASON_CHARS) throw new Error(`\`reason\` takes ${MAX_REASON_CHARS} characters at most.`)
   return { task: taskId(input), reason }
+}
+export function readBackgroundWait({ taskIds, waiting }: Input) {
+  if (!Array.isArray(taskIds) || !taskIds.length || taskIds.length > MAX_AWAITED_IDS || !taskIds.every((id) => typeof id === "string" && id.trim())) throw new Error(`\`taskIds\` must be a list of 1 to ${MAX_AWAITED_IDS} ids of background commands.`)
+  if (typeof (waiting ?? true) !== "boolean") throw new Error("`waiting` must be true or false.")
+  return { taskIds: [...new Set(taskIds.map((id: string) => id.trim()))], waiting: waiting !== false }
 }

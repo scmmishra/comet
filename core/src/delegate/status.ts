@@ -1,16 +1,18 @@
 import type { AgentId, Question } from "@comet/protocol"
 import type { RunRequest } from "../engine/run"
 import type { MirroredThreadMeta, StoredTaskResult, TaskRunStatus } from "../engine/store"
+import type { RunningCommand } from "../engine/work"
 
 const NEXT = "Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left."
 
-export interface LiveTask { readonly running: boolean; readonly working: boolean; readonly stopping: boolean; readonly pending: readonly RunRequest[] }
+export interface LiveTask { readonly running: boolean; readonly working: boolean; readonly stopping: boolean; readonly pending: readonly RunRequest[]; readonly background: readonly RunningCommand[] }
 export interface TaskStatus {
   readonly task: string; readonly title: string; readonly agent: AgentId; readonly model: string; readonly run: number
   readonly status: "running" | TaskRunStatus; readonly workState: "working" | "waiting_for_children" | "result_available"
   readonly summary: string | null; readonly dir: string
   readonly pendingQuestion?: { readonly requestId: string; readonly questions: readonly Question[] }
   readonly pendingApproval?: { readonly requestId: string; readonly summary: string }
+  readonly backgroundTasks?: readonly RunningCommand[]
   readonly waitTimedOut?: true; readonly next?: string
 }
 
@@ -29,6 +31,7 @@ export function taskStatus(row: MirroredThreadMeta, live: LiveTask | undefined, 
     summary: result?.summary ?? null, dir: row.project,
     ...(question ? { pendingQuestion: { requestId: question.requestId, questions: question.questions } } : {}),
     ...(approval ? { pendingApproval: { requestId: approval.requestId, summary: approval.detail ? `${approval.tool}: ${approval.detail}` : approval.tool } } : {}),
+    ...(live?.background.length ? { backgroundTasks: live.background } : {}),
     ...(waitTimedOut ? { waitTimedOut } : {}),
     // A stopped task wakes nobody.
     ...(running && !live.stopping && !pending.length ? { next: NEXT } : {}),

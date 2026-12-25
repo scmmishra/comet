@@ -1,6 +1,6 @@
 import type { Subagent, ThreadEvent, ThreadItem } from "@comet/protocol"
 import { expect, test } from "bun:test"
-import { Subagents } from "./subagents"
+import { OwedTurn, Subagents } from "./subagents"
 
 const DIR = "/work/comet"
 
@@ -214,4 +214,46 @@ test("lists the tool calls of the running top-level subagents in the foreground,
   subagents.handle({ type: "system", subtype: "task_notification", task_id: "t5", status: "completed", output_file: "" } as never, 2)
   subagents.handle({ type: "system", subtype: "task_started", task_id: "t6", description: "/fork-probe", task_type: "local_agent", ambient: true } as never, 1)
   expect(subagents.foregroundCalls).toEqual(["call-t1"])
+})
+
+const level = (...tasks: { task_id: string; task_type?: string; parent_task_id?: string; ambient?: boolean }[]) =>
+  ({ type: "system", subtype: "background_tasks_changed", tasks: tasks.map((task) => ({ task_type: "local_bash", description: "bun test", ...task })), uuid: "u", session_id: "s" }) as never
+const ended = (id: string) => ({ type: "system", subtype: "task_notification", task_id: id, tool_use_id: "call", status: "completed", output_file: "/tmp/out", summary: "Background command completed", uuid: "n", session_id: "s" }) as never
+const toolResult = { type: "user", parent_tool_use_id: null, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "call", content: "ok" }] } } as never
+const idle = { type: "system", subtype: "session_state_changed", state: "idle", uuid: "i", session_id: "s" } as never
+const init = { type: "system", subtype: "init", uuid: "w", session_id: "s" } as never
+
+test("a turn is owed from the moment a command leaves the list, until Claude Code starts it or rests", async () => {
+  for (const settles of [init, idle]) {
+    const owed = new OwedTurn(false, true)
+    owed.handle(level({ task_id: "b1" }, { task_id: "b2" }))
+    expect(owed.wait()).toBeUndefined()
+    owed.handle(level({ task_id: "b2" }))
+    const waiting = owed.wait()
+    expect(waiting).toBeDefined()
+    owed.handle(ended("b1"))
+    owed.handle(settles)
+    await waiting
+  }
+})
+
+test("a turn that got a tool's result after a command ended read its report, unless the report came later", () => {
+  const owed = new OwedTurn(false, true)
+  for (const message of [level({ task_id: "b1" }), level(), ended("b1"), toolResult]) owed.handle(message)
+  expect(owed.wait()).toBeUndefined()
+  owed.handle(ended("b1"))
+  expect(owed.wait()).toBeDefined()
+  owed.settle()
+})
+
+test("no turn is owed for a subagent's own command, housekeeping, a command of a process that is gone, or in a one-shot session", () => {
+  const owed = new OwedTurn(false, true), oneShot = new OwedTurn(false, false)
+  for (const message of [level({ task_id: "b1", parent_task_id: "a1" }, { task_id: "w1", ambient: true }), level()]) owed.handle(message)
+  expect(owed.wait()).toBeUndefined()
+  owed.handle(level({ task_id: "b2" }))
+  owed.reset()
+  owed.handle(level())
+  expect(owed.wait()).toBeUndefined()
+  for (const message of [level({ task_id: "b1" }), level(), ended("b1")]) oneShot.handle(message)
+  expect(oneShot.wait()).toBeUndefined()
 })

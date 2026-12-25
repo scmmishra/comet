@@ -36,7 +36,7 @@ const createRuntime = (dir: string, emit: Emit, options: ClaudeSessionOptions, d
   const presenter = deps.presenter ?? NULL_PRESENTER, requests = new RequestBroker<PermissionResult, ClaudeRequest>(emit)
   return {
     deps, presenter, requests, mapper: new ThreadMapper(dir, presenter), subagents: new Subagents(dir, emit, presenter),
-    bg: new BackgroundTasks(emit), owed: new OwedTurn(!!options.outputSchema), stop: new Stop(emit),
+    bg: new BackgroundTasks(emit), owed: new OwedTurn(!!options.outputSchema, !options.ephemeral), stop: new Stop(emit),
     steers: new SteerBuffer(emit, options.onUnsent), unanswered: new Silence(deps.requestLimitMs ?? REQUEST_LIMIT_MS, () => requests.waiting, onSilence),
   }
 }
@@ -243,9 +243,10 @@ export class ClaudeSession implements DriverSession {
 
   private endTurn() { this.state.steering = this.state.running = false; this.rt.unanswered.clear(); this.rt.stop.clear(); this.emit({ kind: "status", busy: false }); this.waitIdle() }
   private settleOpen(end: "failed" | "stopped") { for (const item of this.rt.mapper.settleOpen(end)) this.emit({ kind: "item", item }) }
-  private endWork() { this.state.scheduled = false; this.rt.subagents.stopRunning(); this.rt.bg.clear(); this.rt.owed.settle() }
+  private endWork() { this.state.scheduled = false; this.rt.subagents.stopRunning(); this.rt.bg.clear(); this.rt.owed.reset() }
   private release() { clearTimeout(this.idleTimer); this.rt.unanswered.clear(); this.endWork(); this.inbox?.close(); this.query = undefined; this.state.started = false }
-  private finishFailure() { this.rt.steers.returnToQueue(); this.endTurn(); this.release() }
+  // The work ends first, so a run that fails does not report commands that are gone as still running.
+  private finishFailure() { this.rt.steers.returnToQueue(); this.endWork(); this.endTurn(); this.release() }
   private get policyTools() { return this.options.tools ?? { name: this.rt.presenter.serverName, autoApprovedTools: [] } }
   private get idle() { return !!this.query && !this.options.ephemeral && !(this.state.running || this.rt.stop.pending || this.rt.requests.waiting || this.rt.subagents.running || this.rt.bg.running || this.state.scheduled) }
   private waitIdle() { clearTimeout(this.idleTimer); if (this.idle) this.idleTimer = setTimeout(() => { const r = this.query; if (r && this.idle) { this.release(); r.close() } }, this.rt.deps.idleMs ?? IDLE_CLOSE_MS) }

@@ -10,9 +10,11 @@ import { taskWords, type SendMode } from "./tools"
 export interface TaskSpec {
   readonly id: string; readonly run: number; readonly driver: Driver; readonly project: string; readonly settings: RunSettings
   readonly title: string; readonly modelName: string; readonly prompt: string; readonly resume?: string; readonly tools?: McpEndpoint
+  /** How long the session stays open with no run and no background command. */
+  readonly idleMs: number
 }
-/** `returned` says that a wait took the result. */
-export interface RunReport { readonly run: number; readonly status: TaskRunStatus; readonly text: string; readonly returned: boolean }
+/** `returned` says that a wait took the result. `leftRunning` names the background commands that still run. */
+export interface RunReport { readonly run: number; readonly status: TaskRunStatus; readonly text: string; readonly returned: boolean; readonly leftRunning: readonly string[] }
 export interface TaskHooks {
   /** The task asked a question that no wait took. */
   readonly asked: () => void
@@ -43,6 +45,7 @@ export class DelegatedTask implements LiveTask {
   // Outlives the run it stopped, until the next message to the task. Meanwhile a turn the agent starts by itself is stopped, and is no run.
   private stopped?: { readonly status: "cancelled" | "interrupted"; readonly reason?: string }
   private quiet = false
+  private idleTimer?: ReturnType<typeof setTimeout>
 
   constructor(private readonly spec: TaskSpec, private readonly store: TaskStore, private readonly tracker: SubagentTracker, private readonly hooks: TaskHooks) {
     const { id, driver, project, settings, resume, tools } = spec
@@ -52,7 +55,7 @@ export class DelegatedTask implements LiveTask {
       threadId: id, settings, reportsIdle: true, ...(resume ? { resume } : {}), ...(tools ? { tools } : {}), onSessionId: () => {}, onSessionLost: () => this.lost(),
       onModeChanged: (permissionMode) => { this.settings = { ...this.settings, permissionMode } },
     }, {
-      began: () => this.began(), ended: (outcome, unread) => this.ended(outcome, unread),
+      began: () => this.began(), background: () => this.waitIdle(), ended: (outcome, unread) => this.ended(outcome, unread),
       item: (item) => tracker.addItems(id, [item], true), removeItems: (ids) => tracker.removeItems(id, ids),
       request: (item) => {
         const asks = item.type === "question" && !item.answered && !this.requests.has(item.requestId)
@@ -68,6 +71,8 @@ export class DelegatedTask implements LiveTask {
   get stopping() { return this.running && this.stopped !== undefined && !this.runs.holdsNextRun }
   get awaited() { return this.waits.size > 0 }
   get pending() { return [...this.requests.values()] }
+  get background() { return this.runs.background }
+  setAwaited(ids: readonly string[], waiting: boolean) { return this.runs.setAwaited(ids, waiting) }
 
   send(text: string, mode: SendMode = "auto"): Delivery {
     const { runs, spec: { id, driver } } = this, turnRuns = runs.turnRuns && !this.quiet, steers = canSteer(driver, runs.session)
@@ -88,6 +93,8 @@ export class DelegatedTask implements LiveTask {
     return "started"
   }
   async followParent() {
+    // The message that follows must not find the session closed.
+    this.waitIdle()
     const { permissionMode: now } = this.settings, next = this.hooks.permissionMode()
     if (now === next) return
     const settings = { ...this.settings, permissionMode: next }
@@ -102,7 +109,7 @@ export class DelegatedTask implements LiveTask {
     this.runs.dropNextRun()
     this.halt()
   }
-  close() { if (this.running) this.stopped ??= { status: "interrupted" }; this.runs.close(); this.hooks.closed() }
+  close() { if (this.running) this.stopped ??= { status: "interrupted" }; this.runs.close(); this.closed() }
   answerPermission(requestId: string, answer: PermissionAnswer) { const asked = this.requests.has(requestId); if (asked) this.runs.session.answerPermission(requestId, answer); return asked }
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined) { const asked = this.requests.has(requestId); if (asked) this.runs.session.answerQuestion(requestId, answers); return asked }
 
@@ -127,6 +134,7 @@ export class DelegatedTask implements LiveTask {
     if (subagentIds.length) void this.runs.session.stopTasks?.(subagentIds).catch(() => undefined)
   }
   private began() {
+    this.waitIdle()
     // The session is still reporting that its turn began, so the stop waits until it is done.
     if (this.stopped) { this.quiet = true; return queueMicrotask(() => { if (this.quiet) this.halt() }) }
     const { id, title, settings, modelName, prompt } = this.spec, run = ++this.run
@@ -134,6 +142,7 @@ export class DelegatedTask implements LiveTask {
     if (!this.tracker.reopen(id)) this.tracker.open(id, { description: title, agent: settings.agent, model: modelName, background: false, prompt })
   }
   private ended(outcome: RunOutcome, unread: readonly string[]) {
+    this.waitIdle()
     // A message sent while the task was stopping clears the stop, but the run it stopped still reads as stopped.
     const goesOn = this.runs.holdsNextRun, { stopped } = this
     if (goesOn) this.stopped = undefined
@@ -146,10 +155,14 @@ export class DelegatedTask implements LiveTask {
     ].join("\n\n")
     saveTask(this.store, id, () => ({ result: { run, status, summary: text, at } }))
     this.tracker.end(id, SHOWN[status], at, { summary: taskWords(text) })
-    this.hooks.ended({ run, status, text, returned: !goesOn && this.endWaits() })
+    this.hooks.ended({ run, status, text, returned: !goesOn && this.endWaits(), leftRunning: this.background.map(({ label }) => label) })
   }
   // The drivers start a new conversation on the next message, so the session closes to keep the task from starting over.
-  private lost() { this.runs.fail(`${this.spec.driver.name} could not find the task's earlier conversation, so the task cannot go on.`); this.hooks.closed() }
+  private lost() { this.runs.fail(`${this.spec.driver.name} could not find the task's earlier conversation, so the task cannot go on.`); this.closed() }
+  // Closing the session ends its run, which starts the idle wait.
+  private closed() { clearTimeout(this.idleTimer); this.hooks.closed() }
+  private get idle() { return !this.runs.running && !this.runs.holdsNextRun && !this.background.length }
+  private waitIdle() { clearTimeout(this.idleTimer); if (this.idle) this.idleTimer = setTimeout(() => this.close(), this.spec.idleMs) }
 }
 
 function taskText(outcome: RunOutcome): string {
