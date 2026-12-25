@@ -275,6 +275,8 @@ public enum ThreadItem: Identifiable, Sendable, Equatable {
     // The core's user item with `selfStarted`: what opened a turn the agent started itself, such as a subagent's
     // report. The user did not write it, so it is not a user message.
     case selfStarted(id: String, text: String, at: Double?)
+    // The core's user item with `task`: the line that says a task of this thread ended. The user did not write it.
+    case taskReport(id: String, text: String)
     case text(id: String, text: String, done: Bool, at: Double?, interrupted: Bool?)
     case thinking(id: String, text: String?, kind: String, label: String)
     case tool(id: String, name: String, summary: String, file: String?, edits: [TextEditItem]?, result: ToolResult?, kind: String, label: String)
@@ -293,6 +295,7 @@ public enum ThreadItem: Identifiable, Sendable, Equatable {
         switch self {
         case .user(let id, _, _, _, _, _): return id
         case .selfStarted(let id, _, _): return id
+        case .taskReport(let id, _): return id
         case .text(let id, _, _, _, _): return id
         case .thinking(let id, _, _, _): return id
         case .tool(let id, _, _, _, _, _, _, _): return id
@@ -339,7 +342,7 @@ extension ThreadItem: Decodable {
         case requestId, tool, detail, reason, allowSession, answered
         case questions, status, preTokens, postTokens, error
         case durationMs, isError, stopped, message, warning, stopsTurn, files
-        case from, to, agent, model, selfStarted, title, parts
+        case from, to, agent, model, selfStarted, task, title, parts
     }
 
     private struct HandoffEnd: Decodable {
@@ -352,6 +355,8 @@ extension ThreadItem: Decodable {
         let type = try c.decode(String.self, forKey: .type)
         let id = try c.decode(String.self, forKey: .id)
         switch type {
+        case "user" where try c.decodeIfPresent(Bool.self, forKey: .task) == true:
+            self = .taskReport(id: id, text: try c.decodeIfPresent(String.self, forKey: .text) ?? "")
         case "user" where try c.decodeIfPresent(Bool.self, forKey: .selfStarted) == true:
             self = .selfStarted(id: id, text: try c.decodeIfPresent(String.self, forKey: .text) ?? "", at: try c.decodeIfPresent(Double.self, forKey: .at))
         case "user":

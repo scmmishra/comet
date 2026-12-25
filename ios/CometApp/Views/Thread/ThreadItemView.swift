@@ -14,6 +14,8 @@ struct ThreadItemView: View {
             UserMessage(id: id, text: text, images: images, steered: steered == true) { onOpenImage(images, $0) }
         case .selfStarted(_, let text, _):
             SelfStartedLine(text: text)
+        case .taskReport(_, let text):
+            NoticeLine(text: text, warning: false)
         case .text(let id, let text, _, _, let interrupted):
             AssistantText(id: id, text: text, stopped: interrupted == true)
         case .thinking(_, let text, _, let label):

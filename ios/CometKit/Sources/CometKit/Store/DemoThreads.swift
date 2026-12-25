@@ -128,6 +128,7 @@ public enum DemoThread: String, Sendable, CaseIterable {
                 .text(id: "a1", text: "I started on the header, then you stopped me.", done: true, at: at, interrupted: true),
                 .compaction(id: "c1", status: "failed", preTokens: nil, postTokens: nil, error: "Could not compact the context. The thread is too short."),
                 .notice(id: "n2", text: "Codex 0.48 is installed. Comet updated the session.", warning: false, stopsTurn: nil),
+                .taskReport(id: "tr1", text: pick("Comet: Claude Code ended the task “Phase 2: kernel”.", "Comet: Claude Code ended the task “Phase 2: move the kernel's session runner, its store and every driver behind one interface”.")),
                 .error(id: "e1", message: pick("API error: Overloaded. Try again in a moment.", #"API error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"},"request_id":"req_011CTp9XJb3vQmZk"}"#)),
                 .changes(id: "ch1", files: [
                     ChangedFileSummary(path: "native/src/core_settings.rs", status: "modified", additions: 103, deletions: 0),
