@@ -84,3 +84,14 @@ test("clearing the last mark releases the work, and a subagent that runs still h
   work.take(meta("s1", "completed"))
   expect(ends).toEqual(["hold, settled false", "hold, settled true"])
 })
+
+test("work outside the session holds the work, and leaves the session itself settled", () => {
+  let held = true
+  const work = new WorkWatch({ turnEnded: () => {}, holdEnded: () => {} }, () => held)
+  work.take(status(true))
+  expect([work.sessionSettled, work.settled]).toEqual([false, false])
+  work.take(status(false))
+  expect([work.sessionSettled, work.settled]).toEqual([true, false])
+  held = false
+  expect(work.settled).toBe(true)
+})

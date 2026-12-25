@@ -203,10 +203,10 @@ test("a turn the agent owed the last run does not end the next one", async () =>
   expect(runs.running).toBe(true)
 })
 
-function openRuns(features: Parameters<typeof fakeAgent>[1] = ["steer"]) {
+function openRuns(features: Parameters<typeof fakeAgent>[1] = ["steer"], held?: () => boolean) {
   const fake = fakeAgent("claude", features), ended: [RunOutcome, readonly string[]][] = []
   const driver = fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => s } })
-  const runs = new SessionRuns(driver, "/repo", { settings: { agent: "claude", model: "default", permissionMode: "default" }, onSessionId: () => {} }, { request: () => {}, ended: (outcome, unread) => ended.push([outcome, unread]) })
+  const runs = new SessionRuns(driver, "/repo", { settings: { agent: "claude", model: "default", permissionMode: "default" }, onSessionId: () => {} }, { request: () => {}, ...(held ? { held } : {}), ended: (outcome, unread) => ended.push([outcome, unread]) })
   runs.send("Go")
   const session = fake.sessions[0]!
   const say = (text: string) => session.emit({ kind: "item", item: { type: "text", id: text, text, done: true } })
@@ -355,4 +355,23 @@ test("a stopped run's marks do not hold the next run", () => {
   session.finish()
   expect(ended).toHaveLength(2)
   expect(runs.background).toEqual([{ id: "b1", label: "run b1" }])
+})
+
+test("a held run stays open until its owner settles it, and takes a message meanwhile", async () => {
+  let held = true
+  const { fake, runs, session, ended, say } = openRuns(["steer"], () => held)
+  session.finish()
+  runs.send("Then this")
+  await Bun.sleep(0)
+  expect(fake.calls).toEqual(["send Go", "send Then this"])
+  held = false
+  runs.settle()
+  expect(ended).toEqual([])
+  held = true
+  say("Done.")
+  session.finish()
+  expect(ended).toEqual([])
+  held = false
+  runs.settle()
+  expect(ended).toEqual([[{ status: "completed", answer: "Done.", stopReasons: [] }, []]])
 })

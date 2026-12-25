@@ -1,5 +1,6 @@
 import { followUpFor, PERMISSION_MODES, type PermissionAnswer, type PermissionMode, type RunSettings, type Subagent, type ThreadItem } from "@comet/protocol"
 import { canSteer, type Driver, type McpEndpoint } from "../engine/driver"
+import { stripPromptWrappers } from "../engine/handoff"
 import { SessionRuns, type RunOutcome, type RunRequest } from "../engine/run"
 import type { LoopStore, StoredTask, TaskRunStatus } from "../engine/store"
 import type { SubagentTracker } from "../engine/subagents"
@@ -7,10 +8,17 @@ import { firstLine } from "../platform/text"
 import type { LiveTask } from "./status"
 import { taskWords, type SendMode } from "./tools"
 
+/** The tasks under a thread or a task, at any depth. */
+export interface TasksUnder {
+  answerPermission(requestId: string, answer: PermissionAnswer): boolean
+  answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined): boolean
+  pending(): ThreadItem[]; running(): boolean; idle(): boolean; stopAll(): void; stopTask(id: string): boolean; close(): void
+}
 export interface TaskSpec {
   readonly id: string; readonly run: number; readonly driver: Driver; readonly project: string; readonly settings: RunSettings
   readonly title: string; readonly modelName: string; readonly prompt: string; readonly resume?: string; readonly tools?: McpEndpoint
-  /** How long the session stays open with no run and no background command. */
+  readonly tasks: TasksUnder
+  /** How long the session stays open with no run and no background command, in this task and the tasks under it. */
   readonly idleMs: number
 }
 /** `returned` says that a wait took the result. `leftRunning` names the background commands that still run. */
@@ -41,10 +49,11 @@ export class DelegatedTask implements LiveTask {
   private readonly requests = new Map<string, RunRequest>()
   private readonly waits = new Set<() => void>()
   private run: number
-  private settings: RunSettings
+  settings: RunSettings
   // Outlives the run it stopped, until the next message to the task. Meanwhile a turn the agent starts by itself is stopped, and is no run.
   private stopped?: { readonly status: "cancelled" | "interrupted"; readonly reason?: string }
   private quiet = false
+  private over = false
   private idleTimer?: ReturnType<typeof setTimeout>
 
   constructor(private readonly spec: TaskSpec, private readonly store: TaskStore, private readonly tracker: SubagentTracker, private readonly hooks: TaskHooks) {
@@ -55,7 +64,7 @@ export class DelegatedTask implements LiveTask {
       threadId: id, settings, reportsIdle: true, ...(resume ? { resume } : {}), ...(tools ? { tools } : {}), onSessionId: () => {}, onSessionLost: () => this.lost(),
       onModeChanged: (permissionMode) => { this.settings = { ...this.settings, permissionMode } },
     }, {
-      began: () => this.began(), background: () => this.waitIdle(), ended: (outcome, unread) => this.ended(outcome, unread),
+      held: () => this.tasks.running(), began: () => this.began(), background: () => this.waitIdle(), ended: (outcome, unread) => this.ended(outcome, unread),
       item: (item) => tracker.addItems(id, [item], true), removeItems: (ids) => tracker.removeItems(id, ids),
       request: (item) => {
         const asks = item.type === "question" && !item.answered && !this.requests.has(item.requestId)
@@ -71,6 +80,8 @@ export class DelegatedTask implements LiveTask {
   get stopping() { return this.running && this.stopped !== undefined && !this.runs.holdsNextRun }
   get awaited() { return this.waits.size > 0 }
   get pending() { return [...this.requests.values()] }
+  get tasks() { return this.spec.tasks }
+  get idle() { return this.sessionIdle && this.tasks.idle() }
   get background() { return this.runs.background }
   setAwaited(ids: readonly string[], waiting: boolean) { return this.runs.setAwaited(ids, waiting) }
 
@@ -103,9 +114,21 @@ export class DelegatedTask implements LiveTask {
       if (PERMISSION_MODES.indexOf(now) > PERMISSION_MODES.indexOf(next)) throw error
     }
   }
+  /** Takes a message from a task it delegated. Such a message must not start a task again that was stopped. */
+  wake(text: string): boolean {
+    if (this.stopped) return false
+    // A message cannot be steered into a turn that waits on a question.
+    try { this.send(text, this.pending.some((asked) => asked.type === "question") ? "queue" : "auto"); return true } catch { return false }
+  }
+  /** A task under this one ended. The halt of a stopped run ends it, not this. */
+  taskEnded() { this.waitIdle(); if (!this.stopped) this.runs.settle() }
+  /** Stops the tasks under it first, deepest first, also when it has no open run itself. */
   stop(reason?: string) {
-    if (!this.running) return
-    this.stopped ??= { status: "cancelled", ...(reason ? { reason } : {}) }
+    const { running } = this
+    // Set before its tasks stop, so the end of the last one does not end this run as completed.
+    if (running) this.stopped ??= { status: "cancelled", ...(reason ? { reason } : {}) }
+    this.tasks.stopAll()
+    if (!running) return
     this.runs.dropNextRun()
     this.halt()
   }
@@ -151,18 +174,27 @@ export class DelegatedTask implements LiveTask {
     const status = stopped?.status ?? (outcome.status === "stopped" ? "cancelled" : outcome.status)
     const text = [
       ...(stopped?.reason ? [`Stopped by the agent that delegated it: ${stopped.reason}`] : []), taskText(outcome),
-      ...(unread.length ? [`Messages the task did not read before it stopped:\n${unread.map((message) => `- ${firstLine(message)}`).join("\n")}`] : []),
+      ...(unread.length ? [`Messages the task did not read before it stopped:\n${unread.map((message) => `- ${firstLine(stripPromptWrappers(message))}`).join("\n")}`] : []),
     ].join("\n\n")
     saveTask(this.store, id, () => ({ result: { run, status, summary: text, at } }))
     this.tracker.end(id, SHOWN[status], at, { summary: taskWords(text) })
     this.hooks.ended({ run, status, text, returned: !goesOn && this.endWaits(), leftRunning: this.background.map(({ label }) => label) })
+    // Its agent may have delegated more while it was stopping.
+    if (stopped?.status === "cancelled") this.tasks.stopAll()
   }
   // The drivers start a new conversation on the next message, so the session closes to keep the task from starting over.
   private lost() { this.runs.fail(`${this.spec.driver.name} could not find the task's earlier conversation, so the task cannot go on.`); this.closed() }
   // Closing the session ends its run, which starts the idle wait.
-  private closed() { clearTimeout(this.idleTimer); this.hooks.closed() }
-  private get idle() { return !this.runs.running && !this.runs.holdsNextRun && !this.background.length }
-  private waitIdle() { clearTimeout(this.idleTimer); if (this.idle) this.idleTimer = setTimeout(() => this.close(), this.spec.idleMs) }
+  private closed() {
+    if (this.over) return
+    this.over = true
+    clearTimeout(this.idleTimer)
+    this.tasks.close()
+    this.hooks.closed()
+  }
+  private get sessionIdle() { return !this.runs.running && !this.runs.holdsNextRun && !this.background.length }
+  // A task under it can start or end work without a word to this one, so it looks at them when the time is up.
+  private waitIdle() { clearTimeout(this.idleTimer); if (!this.over && this.sessionIdle) this.idleTimer = setTimeout(() => (this.idle ? this.close() : this.waitIdle()), this.spec.idleMs) }
 }
 
 function taskText(outcome: RunOutcome): string {

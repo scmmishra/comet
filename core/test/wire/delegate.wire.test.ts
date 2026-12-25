@@ -71,7 +71,7 @@ describe("delegate over the wire", () => {
     client.assertConsistent("t1")
   }, 15_000)
 
-  test("a task reaches the gateway tools and no delegate tool", async () => {
+  test("a task reaches the gateway tools and the task tools, and none that needs a tab", async () => {
     world = await startWireWorld()
     const client = await world.connect()
     await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
@@ -82,7 +82,8 @@ describe("delegate over the wire", () => {
       await client.waitFor(() => !client.tab("t1").busy && doneTexts(client.tab("t1").items).some((t) => t.includes(answer)), 8000, answer)
     }
     await taskAnswers("[call-mcp mcp_search {}]", "MCP:mcp_search:No external MCP servers")
-    await taskAnswers("[call-mcp list_agents {}]", "Tool list_agents missing from MCP list")
+    await taskAnswers("[call-mcp task_status {}]", "MCP:task_status:")
+    await taskAnswers("[call-mcp open_file {}]", "Tool open_file missing from MCP list")
   }, 20_000)
 
   test("a task's prompt for mcp_call reaches the parent's thread, and the user's answer reaches the task", async () => {

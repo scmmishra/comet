@@ -6,8 +6,8 @@ import { WorkWatch } from "./work"
 
 export type RunRequest = Extract<ThreadItem, { readonly type: "permission" | "question" }>
 export interface RunWatch { readonly item?: (item: ThreadItem) => void; readonly removeItems?: (ids: readonly string[]) => void; readonly request: (item: RunRequest, session: DriverSession) => void }
-/** `unread` holds the messages a run that stopped or failed left behind. */
-export interface RunsWatch extends RunWatch { readonly began?: () => void; readonly background?: () => void; readonly ended: (outcome: RunOutcome, unread: readonly string[]) => void }
+/** `unread` holds the messages a run that stopped or failed left behind. While `held` is true the run stays open, and its owner calls `settle` once it no longer is. */
+export interface RunsWatch extends RunWatch { readonly held?: () => boolean; readonly began?: () => void; readonly background?: () => void; readonly ended: (outcome: RunOutcome, unread: readonly string[]) => void }
 export type RunOutcome =
   | { readonly status: "completed"; readonly answer: string; readonly stopReasons: readonly string[]; readonly output?: unknown }
   | { readonly status: "failed"; readonly error?: string; readonly lastAnswer?: string }
@@ -17,7 +17,7 @@ export interface Run { readonly session: DriverSession; readonly done: Promise<R
 export class SessionRuns {
   readonly session: DriverSession
   private readonly items = new Map<string, ThreadItem>()
-  private readonly work = new WorkWatch({ turnEnded: () => this.turnEnded(), holdEnded: () => { if (this.work.settled) this.turnEnded() } })
+  private readonly work = new WorkWatch({ turnEnded: () => this.turnEnded(), holdEnded: () => this.settle() }, () => this.watch.held?.() ?? false)
   // What the session emits before its first message, held until that message begins a run.
   private early?: ThreadEvent[] = []
   // `cut` says that a stop ended the last turn. `restart` holds the message that waits for the interrupted turn to end.
@@ -39,15 +39,17 @@ export class SessionRuns {
   get background() { return this.work.background }
   setAwaited(ids: readonly string[], waiting: boolean) { return this.work.setAwaited(ids, waiting) }
 
-  /** Starts a run. A message to an open run waits for its work to settle, and is then its next turn. */
+  /** Starts a run. A message to an open run waits for the session to settle, and is then its next turn. */
   send(prompt: string) {
-    if (this.run) return void this.queue.push({ id: crypto.randomUUID(), text: prompt })
+    if (this.run) { this.queue.push({ id: crypto.randomUUID(), text: prompt }); return this.settle() }
     this.begin()
     const early = this.early ?? []
     this.early = undefined
     for (const event of early) this.take(event)
     if (this.run) this.session.send(prompt)
   }
+  /** Goes on with the open run if nothing in the session holds it: starts its next turn, or ends it. */
+  settle() { if (this.work.sessionSettled) this.turnEnded() }
   /** Keeps the message until the run that is stopping has ended. It then starts the next one. */
   sendNextRun(prompt: string) { this.forNextRun.push(prompt) }
   dropNextRun() {
@@ -111,17 +113,17 @@ export class SessionRuns {
     if (run.stopping) return this.end(true)
     if (run.restart !== undefined) return this.nextTurn()
     if (run.failed) return this.end()
-    if (!this.work.settled) return
-    const settle = () => (run.cut || !this.queue.length ? this.end() : this.nextTurn()), owed = this.session.owedTurn?.()
-    if (!owed) return settle()
-    void owed.then(() => { if (this.run === run && !this.session.busy) settle() })
+    if (!this.work.sessionSettled) return
+    const goOn = () => { if (!run.cut && this.queue.length) this.nextTurn(); else if (run.cut || this.work.settled) this.end() }, owed = this.session.owedTurn?.()
+    if (!owed) return goOn()
+    void owed.then(() => { if (this.run === run && !this.session.busy) goOn() })
   }
   private nextTurn() {
     const run = this.run!
     this.onceTurnIsOver(() => {
       if (this.run !== run || this.session.busy) return
       const { restart } = run
-      if (restart === undefined) { if (this.work.settled && this.queue.length) this.session.send(this.queue.shift()!.text); return }
+      if (restart === undefined) { if (this.work.sessionSettled && this.queue.length) this.session.send(this.queue.shift()!.text); return }
       run.restart = undefined
       // The interrupted turn's answer or error is not the run's.
       this.items.clear()

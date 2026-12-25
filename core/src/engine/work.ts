@@ -10,11 +10,14 @@ export class WorkWatch {
   private commands: readonly BackgroundTask[] = []
   // A command is as often a dev server as a wait, so it holds the work only once the agent says it waits on it.
   private readonly awaited = new Set<string>()
-  constructor(private readonly ends: WorkEnds) {}
+  /** `held` says whether work outside the session holds it, such as a task the agent delegated. Its owner says when that ends. */
+  constructor(private readonly ends: WorkEnds, private readonly held: () => boolean = () => false) {}
 
   get subagentIds() { return [...this.subagents] }
   get background(): RunningCommand[] { return this.commands.map(({ id, label }) => ({ id, label, ...(this.awaited.has(id) ? { awaited: true as const } : {}) })) }
-  get settled() { return !this.turnRuns && !this.subagents.size && !this.awaited.size }
+  /** The session itself is done, so a queued message can run, even while outside work holds the run. */
+  get sessionSettled() { return !this.turnRuns && !this.subagents.size && !this.awaited.size }
+  get settled() { return this.sessionSettled && !this.held() }
 
   /** Marks commands as awaited, or clears their marks. Returns the ids that are running commands. */
   setAwaited(ids: readonly string[], waiting: boolean): string[] {

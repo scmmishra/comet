@@ -1,4 +1,4 @@
-import { isSlashCommand, PERMISSION_MODES, type AgentId, type AgentInfo, type PermissionAnswer, type PermissionMode, type Question, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
+import { isSlashCommand, PERMISSION_MODES, type AgentId, type AgentInfo, type PermissionMode, type Question, type RunSettings, type ThreadEvent } from "@comet/protocol"
 import { taskNoticePrompt, taskReportPrompt } from "../engine/handoff"
 import type { McpGateway } from "../engine/mcp/gateway"
 import { mcpGatewayTools } from "../engine/mcp/meta-tools"
@@ -12,8 +12,8 @@ import { SubagentTracker } from "../engine/subagents"
 import { readAnswer, readBackgroundWait, readCancel, readDelegate, readRead, readSend, readStatus, readWait, type DelegateInput, type ReadInput } from "./input"
 import { resultText, threadPage } from "./page"
 import { latestResult, taskEntry, taskStatus, type TaskStatus } from "./status"
-import { DelegatedTask, markDelivered, type RunReport, type TaskSpec } from "./task"
-import { BACKGROUND_WAIT, DELEGATE, DELEGATE_TOOLS, INSTRUCTIONS, LIST_AGENTS, NO_COMMAND_MATCHED, TASK_ANSWER, TASK_CANCEL, TASK_READ, TASK_SEND, TASK_STATUS, TASK_WAIT, taskWords, WAIT_INSTRUCTIONS } from "./tools"
+import { DelegatedTask, markDelivered, type RunReport, type TaskSpec, type TasksUnder } from "./task"
+import { BACKGROUND_WAIT, CHILD_INSTRUCTION, DELEGATE, DELEGATE_TOOLS, INSTRUCTIONS, LIST_AGENTS, NO_COMMAND_MATCHED, TASK_ANSWER, TASK_CANCEL, TASK_READ, TASK_SEND, TASK_STATUS, TASK_WAIT, taskWords, WAIT_INSTRUCTIONS } from "./tools"
 
 const WAKE_BYTES = 16_000
 const TASKS_NAMED = 10
@@ -21,15 +21,13 @@ const IDLE_CLOSE_MS = 20 * 60_000
 
 export interface DelegationHost {
   readonly threadId: string; readonly project: string; readonly escapesMidPromptSlashCommands?: boolean
-  settings(): RunSettings; emit(event: ThreadEvent): void; taskEnded(): void
+  settings(): RunSettings; emit(event: ThreadEvent): void
+  /** A task at any depth under the thread ended a run. */
+  taskEnded(): void
   /** Says whether the thread took the message. */
   wake(text: string): boolean
 }
-export interface Handoffs {
-  readonly tools: ToolGroup; answerPermission(requestId: string, answer: PermissionAnswer): boolean
-  answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined): boolean
-  pending(): ThreadItem[]; running(): boolean; stop(): void; stopTask(id: string): boolean; close(): void
-}
+export interface Handoffs extends TasksUnder { readonly tools: ToolGroup; stop(): void }
 export interface DelegationOptions {
   /** Without it, a task's session opens with no Comet tools. */
   readonly tools?: Pick<ToolSessions, "open">
@@ -50,13 +48,15 @@ export class Delegations {
         instructions: INSTRUCTIONS, tools: DELEGATE_TOOLS,
         call: async (name, input, signal) => ({ text: resultText(await this.answer(thread, name, input, signal)) }),
       },
-      answerPermission: (id, reply) => all().some((t) => t.answerPermission(id, reply)),
-      answerQuestion: (id, answers) => all().some((t) => t.answerQuestion(id, answers)),
-      pending: () => all().flatMap((t) => t.pending),
-      running: () => all().some((t) => t.running),
+      answerPermission: (id, reply) => all().some((t) => t.answerPermission(id, reply) || t.tasks.answerPermission(id, reply)),
+      answerQuestion: (id, answers) => all().some((t) => t.answerQuestion(id, answers) || t.tasks.answerQuestion(id, answers)),
+      pending: () => all().flatMap((t) => [...t.pending, ...t.tasks.pending()]),
+      running: () => all().some((t) => t.running || t.tasks.running()),
+      idle: () => all().every((t) => t.idle),
       // Stopping a turn stops the tasks its own calls still wait on. Any other task stops only by its id or with the session.
       stop: () => { for (const t of all()) if (t.awaited) t.stop() },
-      stopTask: (id) => stopTask(thread, id),
+      stopAll: () => { for (const t of all()) t.stop() },
+      stopTask: (id) => stopTask(thread, id) || all().some((t) => t.tasks.stopTask(id)),
       close: () => { for (const t of all()) t.close() },
     }
   }
@@ -115,10 +115,14 @@ export class Delegations {
 
   private launch({ host, tracker, live }: ThreadTasks, { driver, info, settings, modelName, permissionMode }: ReturnType<Delegations["target"]>, about: Pick<TaskSpec, "id" | "run" | "project" | "title" | "prompt" | "resume">): DelegatedTask {
     const { store } = this.agents, { gateway, idleMs = IDLE_CLOSE_MS } = this.options, { id, title } = about, tell = (prompt: string) => host.wake(writtenFor(host, prompt))
-    // A task gets no delegate tools, so it cannot hand its work on, and none of the tools that need a tab.
-    const groups = [...(gateway ? [mcpGatewayTools(gateway, about.project)] : []), ...(driver.features.includes("background-wake") ? [waitTools(() => task)] : [])]
-    const tools = groups.length ? this.options.tools?.open(groups) : undefined
-    const task: DelegatedTask = new DelegatedTask({ ...about, driver, settings, modelName, idleMs, ...(tools ? { tools: tools.server } : {}) }, store, tracker, {
+    const tasks = this.open({
+      threadId: id, project: about.project, escapesMidPromptSlashCommands: driver.escapesMidPromptSlashCommands, settings: () => task.settings, emit: host.emit,
+      wake: (text) => task.wake(text), taskEnded: () => { task.taskEnded(); host.taskEnded() },
+    })
+    // A task gets none of the tools that need a tab.
+    const groups = [{ ...tasks.tools, instructions: `${tasks.tools.instructions}\n${CHILD_INSTRUCTION}` }, ...(gateway ? [mcpGatewayTools(gateway, about.project)] : []), ...(driver.features.includes("background-wake") ? [waitTools(() => task)] : [])]
+    const tools = this.options.tools?.open(groups)
+    const task: DelegatedTask = new DelegatedTask({ ...about, driver, settings, modelName, tasks, idleMs, ...(tools ? { tools: tools.server } : {}) }, store, tracker, {
       permissionMode, closed: () => { live.delete(id); tools?.close() }, request: (item) => host.emit({ kind: "item", item }),
       asked: () => void tell(taskNoticePrompt(questionNotice(id, title), `Comet: ${info.name} asked a question in the task “${title}”.`)),
       ended: (report) => {
@@ -190,7 +194,7 @@ export class Delegations {
 
 function stopTask({ live }: ThreadTasks, id: string, reason?: string): boolean {
   const task = live.get(id)
-  if (!task?.running) return false
+  if (!task || !(task.running || task.tasks.running())) return false
   task.stop(reason)
   return true
 }
