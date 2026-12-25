@@ -1,17 +1,17 @@
 import { isSlashCommand, PERMISSION_MODES, type AgentId, type AgentInfo, type PermissionAnswer, type PermissionMode, type RunSettings, type ThreadEvent, type ThreadItem } from "@comet/protocol"
 import { taskEndedPrompt } from "../engine/handoff"
-import type { ToolResult } from "../engine/mcp/server"
 import type { ToolGroup } from "../engine/mcp/tool"
 import type { Agents } from "../engine/registry"
 import { notReady, resolveRunAgent } from "../engine/run"
-import type { StoredTask } from "../engine/store"
+import type { MirroredThreadMeta } from "../engine/store"
 import { SubagentTracker } from "../engine/subagents"
-import { trimString } from "../platform/text"
-import { DelegatedTask } from "./task"
-import { DELEGATE, INSTRUCTIONS, LIST_AGENTS, taskWords } from "./tools"
+import { readCancel, readDelegate, readStatus, readWait, type DelegateInput } from "./input"
+import { latestResult, taskEntry, taskStatus, type TaskStatus } from "./status"
+import { DelegatedTask, markDelivered, type RunReport } from "./task"
+import { DELEGATE, DELEGATE_TOOLS, INSTRUCTIONS, LIST_AGENTS, TASK_CANCEL, TASK_STATUS, TASK_WAIT, taskWords } from "./tools"
 
-// agy stops a tool call after 3 minutes, so `delegate` must return well before that.
-export const WAIT_MS = 30_000
+const WAKE_BYTES = 16_000
+const TASKS_NAMED = 10
 
 export interface DelegationHost { readonly threadId: string; readonly project: string; readonly escapesMidPromptSlashCommands?: boolean; settings(): RunSettings; emit(event: ThreadEvent): void; wake(text: string): void; taskEnded(): void }
 export interface Handoffs {
@@ -19,66 +19,120 @@ export interface Handoffs {
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined): boolean
   pending(): ThreadItem[]; running(): boolean; stop(): void; stopTask(id: string): boolean; close(): void
 }
-// `waiting` holds the tasks whose `delegate` call has not returned yet.
-interface ThreadTasks { readonly host: DelegationHost; readonly tracker: SubagentTracker; readonly tasks: Map<string, DelegatedTask>; readonly waiting: Set<DelegatedTask> }
+interface ThreadTasks { readonly host: DelegationHost; readonly tracker: SubagentTracker; readonly live: Map<string, DelegatedTask> }
 
 export class Delegations {
-  constructor(private readonly agents: Pick<Agents, "get" | "all" | "info" | "store">, private readonly waitMs = WAIT_MS) {}
+  constructor(private readonly agents: Pick<Agents, "get" | "all" | "info" | "store">) {}
 
   open(host: DelegationHost): Handoffs {
-    const thread: ThreadTasks = { host, tracker: new SubagentTracker(host.emit), tasks: new Map(), waiting: new Set() }, { tasks, waiting } = thread
-    const all = () => [...tasks.values()]
+    const thread: ThreadTasks = { host, tracker: new SubagentTracker(host.emit), live: new Map() }, { live } = thread
+    const all = () => [...live.values()]
     return {
       tools: {
-        instructions: INSTRUCTIONS, tools: [LIST_AGENTS, DELEGATE],
-        call: async (name, input, signal) => name === LIST_AGENTS.name ? { text: JSON.stringify({ agents: this.agents.all().flatMap((a) => listed(this.agents.info(a.id))) }, null, 2) } : this.delegate(thread, input, signal),
+        instructions: INSTRUCTIONS, tools: DELEGATE_TOOLS,
+        call: async (name, input, signal) => ({ text: JSON.stringify(await this.answer(thread, name, input, signal), null, 2) }),
       },
       answerPermission: (id, reply) => all().some((t) => t.answerPermission(id, reply)),
       answerQuestion: (id, answers) => all().some((t) => t.answerQuestion(id, answers)),
       pending: () => all().flatMap((t) => t.pending),
       running: () => all().some((t) => t.running),
-      // Stopping a turn stops the tasks its own calls still wait on. A task from an earlier turn stops only by its id or with the session.
-      stop: () => { for (const t of [...waiting]) t.stop() },
-      stopTask: (id) => { const t = tasks.get(id); if (!t?.running) return false; t.stop(); return true },
-      close: () => { for (const t of all()) t.close(); tasks.clear() },
+      // Stopping a turn stops the tasks its own calls still wait on. Any other task stops only by its id or with the session.
+      stop: () => { for (const t of all()) if (t.awaited) t.stop() },
+      stopTask: (id) => stopTask(thread, id),
+      close: () => { for (const t of all()) t.close(); live.clear() },
     }
   }
 
-  private async delegate({ host, tracker, tasks, waiting }: ThreadTasks, input: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
-    const prompt = trimString(input.task)
-    if (!prompt) throw new Error("`task` says what the agent should do. It cannot be empty.")
-    const agentId = String(input.agent ?? "") as AgentId, found = this.agents.info(agentId)
-    if (!found) throw new Error(`Comet runs no agent called "${agentId}". Call list_agents to see the agents it runs.`)
-    if (found.state !== "ready") throw new Error(`${notReady(found)} The user can set it up in Comet's Settings, under Providers.`)
-    const { agent: driver, info, model, effort } = resolveRunAgent(this.agents, agentId, input.model, input.effort)
-    const settings: RunSettings = { agent: info.id, model: model.value, ...(effort ? { effort } : {}), permissionMode: narrowed(host.settings().permissionMode, model.permissionModes) }
+  private answer(thread: ThreadTasks, name: string, input: Record<string, unknown>, signal: AbortSignal): unknown {
+    switch (name) {
+      case LIST_AGENTS.name: return { agents: this.agents.all().flatMap((a) => listed(this.agents.info(a.id))) }
+      case DELEGATE.name: return this.delegate(thread, readDelegate(input), signal)
+      case TASK_STATUS.name: return this.status(thread, readStatus(input).task)
+      case TASK_WAIT.name: return this.wait(thread, readWait(input), signal)
+      case TASK_CANCEL.name: return this.cancel(thread, readCancel(input))
+      default: throw new Error(`Comet has no tool called "${name}".`)
+    }
+  }
 
-    const { store } = this.agents, { project } = host, title = trimString(input.title) ?? taskWords(prompt)
-    const saved: StoredTask = { model: model.value, ...(effort ? { effort } : {}), run: 0 }
-    const id = store.createThread({ project, agent: info.id, title, parentThreadId: host.threadId, task: saved })
-    const { promise: reply, resolve } = Promise.withResolvers<ToolResult>()
-    const task: DelegatedTask = new DelegatedTask({ id, saved, driver, project, settings, title, modelName: model.runs ?? model.label, prompt }, store, tracker, {
+  private delegate(thread: ThreadTasks, asked: DelegateInput, signal: AbortSignal): TaskStatus | Promise<TaskStatus> {
+    const { host, live } = thread, { store } = this.agents, { clientRequestId: requestId } = asked
+    const repeated = requestId ? this.tasks(thread).find((row) => row.task?.requestId === requestId) : undefined
+    if (repeated) return this.read(thread, repeated.id)
+
+    const { driver, info, settings, modelName } = this.target(host, asked), { project } = host, title = asked.title ?? taskWords(asked.task)
+    const prompt = asked.role && asked.role !== "general" ? `Act as the ${asked.role} sub-agent for this task.\n\n${asked.task}` : asked.task
+    const { model, effort } = settings
+    const id = store.createThread({ project, agent: info.id, title, parentThreadId: host.threadId, task: { model, ...(effort ? { effort } : {}), ...(asked.role ? { role: asked.role } : {}), run: 0, ...(requestId ? { requestId } : {}) } })
+    const task = new DelegatedTask({ id, run: 0, driver, project, settings, title, modelName, prompt }, store, thread.tracker, {
       request: (item) => host.emit({ kind: "item", item }),
-      ended: ({ run, status, text, stopped }) => {
-        if (waiting.has(task)) { answer({ text, isError: status !== "completed" }); task.markDelivered() }
-        else if (!stopped) {
-          const wake = taskEndedPrompt(`Task ${id} ended${run > 1 ? ` run ${run}` : ""}.\n\n${text}`, `Comet: ${info.name} ended the task “${title}”.`)
+      ended: (report) => {
+        if (!report.returned && (report.status === "completed" || report.status === "failed")) {
+          const wake = taskEndedPrompt(wakeReport(id, title, report), `Comet: ${info.name} ended the task “${title}”.`)
           host.wake(host.escapesMidPromptSlashCommands ? inertCommands(wake) : wake)
-          task.markDelivered()
+          markDelivered(store, id)
         }
         host.taskEnded()
       },
     })
-    // Leaves `waiting` as the call returns, so an answer is never both returned and sent, or neither.
-    const answer = (result: ToolResult) => { waiting.delete(task); clearTimeout(timer); signal.removeEventListener("abort", detach); resolve(result) }
-    // A stopped task answers its call once it settles, so the call never promises an answer that will not come.
-    const detach = () => { if (!task.stopping) answer({ text: `The task is still running, as task ${id}. Comet will send you its answer in a message when it ends. Do not wait or check for it. Go on with other work, or end your turn.` }) }
-    const timer = setTimeout(detach, this.waitMs)
-    tasks.set(id, task); waiting.add(task)
-    try { task.send(driver.escapesMidPromptSlashCommands ? inertCommands(prompt) : prompt) } catch (error) { task.close(); tasks.delete(id); throw error }
-    if (signal.aborted) detach(); else signal.addEventListener("abort", detach, { once: true })
-    return reply
+    live.set(id, task)
+    const result = asked.mode === "wait" && !signal.aborted ? this.nextResult(thread, task, id, asked.timeoutMs, signal) : undefined
+    // A repeat with the same `clientRequestId` must start the task a failed call did not, so no row is left.
+    try { task.send(driver.escapesMidPromptSlashCommands ? inertCommands(prompt) : prompt) } catch (error) { task.close(); live.delete(id); store.deleteById(id); throw error }
+    return result ?? this.read(thread, id)
   }
+
+  private target(host: DelegationHost, asked: DelegateInput) {
+    const parent = host.settings(), own = asked.agent ? undefined : parent, id = (asked.agent ?? parent.agent) as AgentId, found = this.agents.info(id)
+    if (!found) throw new Error(`Comet runs no agent called "${id}". Call list_agents to see the agents it runs.`)
+    if (found.state !== "ready") throw new Error(`${notReady(found)} The user can set it up in Comet's Settings, under Providers.`)
+    const { agent: driver, info, model, effort: chosen } = resolveRunAgent(this.agents, id, asked.model ?? own?.model, asked.effort)
+    // The model asked for may not take the parent's effort.
+    const effort = chosen ?? (own?.effort && model.efforts.includes(own.effort) ? own.effort : undefined)
+    const settings: RunSettings = { agent: info.id, model: model.value, ...(effort ? { effort } : {}), permissionMode: narrowed(parent.permissionMode, model.permissionModes) }
+    return { driver, info, settings, modelName: model.runs ?? model.label }
+  }
+
+  private status(thread: ThreadTasks, id: string | undefined) {
+    return id ? this.read(thread, id) : { tasks: this.tasks(thread).map((row) => taskEntry(taskStatus(row, thread.live.get(row.id)))) }
+  }
+
+  private wait(thread: ThreadTasks, { task: id, timeoutMs }: ReturnType<typeof readWait>, signal: AbortSignal): TaskStatus | Promise<TaskStatus> {
+    this.find(thread, id)
+    const task = thread.live.get(id)
+    return task?.running && !task.pending.length ? this.nextResult(thread, task, id, timeoutMs, signal) : this.read(thread, id)
+  }
+
+  private cancel(thread: ThreadTasks, { task: id, reason }: ReturnType<typeof readCancel>) {
+    const row = this.find(thread, id)
+    return { task: id, status: stopTask(thread, id, reason) ? "cancel_requested" : taskStatus(row, undefined).status }
+  }
+
+  private tasks({ host }: ThreadTasks) { return this.agents.store.listTasks(host.threadId) }
+  private find(thread: ThreadTasks, id: string): MirroredThreadMeta {
+    const tasks = this.tasks(thread), row = tasks.find((t) => t.id === id)
+    if (row) return row
+    const known = tasks.slice(0, TASKS_NAMED).map((t) => `\n- ${t.id} (${t.title})`).join("")
+    throw new Error(`Task ${id} is not a task of this thread. Only the thread that delegated a task can check or cancel it.${known ? `\n\nThis thread's tasks:${known}` : " This thread has no tasks."}`)
+  }
+  /** The status a tool returns. The agent has then seen the result in it. */
+  private read(thread: ThreadTasks, id: string, waitTimedOut = false): TaskStatus {
+    const row = this.find(thread, id), task = thread.live.get(id)
+    if (!task?.running && latestResult(row)) markDelivered(this.agents.store, id)
+    return taskStatus(row, task, waitTimedOut)
+  }
+  private nextResult(thread: ThreadTasks, task: DelegatedTask, id: string, ms: number, signal: AbortSignal) { return task.wait(ms, signal, (timedOut) => this.read(thread, id, timedOut)) }
+}
+
+function stopTask({ live }: ThreadTasks, id: string, reason?: string): boolean {
+  const task = live.get(id)
+  if (!task?.running) return false
+  task.stop(reason)
+  return true
+}
+
+function wakeReport(id: string, title: string, { run, status, text }: RunReport): string {
+  const body = Buffer.byteLength(text) > WAKE_BYTES ? `The result is too long to send here. Read it with task_status, task ${id}.` : text
+  return `Task ${id} (${title}) ended${run > 1 ? ` run ${run}` : ""} [${status}].\n\n${body}`
 }
 
 function listed(info: AgentInfo | undefined) {

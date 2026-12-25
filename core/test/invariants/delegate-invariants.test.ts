@@ -12,7 +12,7 @@ afterEach(() => {
   for (const store of stores.splice(0)) store.close()
 })
 
-const PIECES = ["</comet-task>", "<comet-task>", "<comet-context>", "</comet-context>", "<comet-handoff>", "/compact", "\n", "\n\n", "Task 1 ended.", "Comet: ", " ", "done", "“Look”"]
+const PIECES = ["</comet-task>", "<comet-task>", "<comet-context>", "</comet-context>", "<comet-handoff>", "/compact", "\n", "\n\n", "Task 1 (Look) ended [completed].", "Comet: ", " ", "done", "“Look”"]
 const randomText = (rng: Rng) => Array.from({ length: rng.int(0, 12) }, () => rng.pick(PIECES)).join("")
 
 test("property: a task's report never leaks past its wrapper, whatever it says", () => {
@@ -46,7 +46,7 @@ async function world() {
   const wakes: string[] = []
   const opened: string[] = []
   const ended = { count: 0 }
-  const handoffs = new Delegations(agents, 60_000).open({
+  const handoffs = new Delegations(agents).open({
     threadId: store.createThread({ project: "/work/app" }),
     project: "/work/app",
     settings: () => ({ agent: "codex", model: "default", permissionMode: "default" }),
@@ -64,7 +64,7 @@ test("property: every task answers its call or wakes the thread exactly once, un
     const tasks: Task[] = []
     const start = () => {
       const abort = new AbortController()
-      const answer = handoffs.tools.call("delegate", { agent: "codex", task: `Task ${tasks.length}` }, abort.signal)
+      const answer = handoffs.tools.call("delegate", { agent: "codex", task: `Task ${tasks.length}`, mode: "wait" }, abort.signal)
       tasks.push({ abort, answer, session: codex.sessions.at(-1)!, id: opened.at(-1)!, ended: false, stopped: false, detached: false })
     }
     const live = () => tasks.filter((t) => !t.ended)
@@ -92,7 +92,7 @@ test("property: every task answers its call or wakes the thread exactly once, un
           start()
           break
         case 1:
-          if (!task.ended && !task.stopped) task.detached = true
+          if (!task.ended) task.detached = true
           task.abort.abort()
           break
         case 2:
@@ -129,8 +129,8 @@ test("property: every task answers its call or wakes the thread exactly once, un
     expect(handoffs.running()).toBe(false)
     expect({ seed, ended: ended.count }).toEqual({ seed, ended: tasks.length })
     for (const [i, t] of tasks.entries()) {
-      const stillRunning = answers[i]!.text.startsWith(`The task is still running, as task ${t.id}.`)
-      const woken = wakes.filter((w) => w.includes(`Task ${t.id} ended.`))
+      const stillRunning = JSON.parse(answers[i]!.text).status === "running"
+      const woken = wakes.filter((w) => w.includes(`Task ${t.id} (Task ${i}) ended [`))
       expect({ seed, stillRunning }).toEqual({ seed, stillRunning: t.detached })
       expect({ seed, woken: woken.length }).toEqual({ seed, woken: t.detached && !t.stopped ? 1 : 0 })
     }

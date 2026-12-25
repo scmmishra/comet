@@ -22,7 +22,10 @@ const userTexts = (items: readonly ThreadItem[]) => items.flatMap((item) => (ite
 const doneTexts = (items: readonly ThreadItem[]) => items.flatMap((item) => (item.type === "text" && item.done ? [item.text] : []))
 
 describe("delegate over the wire", () => {
-  test("a task the agent stops waiting on sends its answer to the thread when it ends", async () => {
+  test.each([
+    ["a task runs in the background", "call-mcp", "async"],
+    ["a task whose wait the agent gives up on runs on", "call-mcp-abort 300", "wait"],
+  ])("%s, and sends its answer to the thread when it ends", async (_, call, mode) => {
     world = await startWireWorld()
     const client = await world.connect()
     await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
@@ -31,10 +34,10 @@ describe("delegate over the wire", () => {
     client.send({
       type: "session.send",
       tabId: "t1",
-      text: '[call-mcp-abort 300 delegate {"agent":"codex","task":"[delay 1500 Found the bug]","title":"Look"}]',
+      text: `[${call} delegate {"agent":"codex","task":"[delay 1500 Found the bug]","title":"Look","mode":"${mode}"}]`,
     })
 
-    await client.waitFor(() => doneTexts(client.tab("t1").items).some((t) => t.includes("MCP:delegate:")), 8000, "parent gives up on delegate")
+    await client.waitFor(() => doneTexts(client.tab("t1").items).some((t) => t.includes("MCP:delegate:")), 8000, "the call ends before the task")
     expect(doneTexts(client.tab("t1").items).some((t) => t.includes("Found the bug"))).toBe(false)
 
     await client.waitFor(() => {
@@ -54,11 +57,11 @@ describe("delegate over the wire", () => {
     await client.waitFor(() => client.settings !== undefined, 5000, "initial greet")
 
     client.send({ type: "tabs.save", tabs: [tab({ id: "t1", project: world.repoDir })], active: "t1" })
-    client.send({ type: "session.send", tabId: "t1", text: '[call-mcp delegate {"agent":"codex","task":"Quick one"}]' })
+    client.send({ type: "session.send", tabId: "t1", text: '[call-mcp delegate {"agent":"codex","task":"Quick one","mode":"wait"}]' })
 
     await client.waitFor(() => {
       const view = client.tab("t1")
-      return !view.busy && doneTexts(view.items).some((t) => t.includes("MCP:delegate:") && t.includes("Quick one"))
+      return !view.busy && doneTexts(view.items).some((t) => t.includes("MCP:delegate:") && t.includes('"status": "completed"'))
     }, 8000, "delegate answers in the call")
 
     await Bun.sleep(500)

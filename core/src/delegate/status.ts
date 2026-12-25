@@ -1,0 +1,38 @@
+import type { AgentId, Question } from "@comet/protocol"
+import type { RunRequest } from "../engine/run"
+import type { MirroredThreadMeta, StoredTaskResult, TaskRunStatus } from "../engine/store"
+
+const NEXT = "Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left."
+
+export interface LiveTask { readonly running: boolean; readonly working: boolean; readonly stopping: boolean; readonly pending: readonly RunRequest[] }
+export interface TaskStatus {
+  readonly task: string; readonly title: string; readonly agent: AgentId; readonly model: string; readonly run: number
+  readonly status: "running" | TaskRunStatus; readonly workState: "working" | "waiting_for_children" | "result_available"
+  readonly summary: string | null; readonly dir: string
+  readonly pendingQuestion?: { readonly requestId: string; readonly questions: readonly Question[] }
+  readonly pendingApproval?: { readonly requestId: string; readonly summary: string }
+  readonly waitTimedOut?: true; readonly next?: string
+}
+
+/** The result of the task's latest run, once it has one. */
+export function latestResult({ task }: MirroredThreadMeta): StoredTaskResult | undefined {
+  return task?.result?.run === task?.run ? task?.result : undefined
+}
+
+export function taskStatus(row: MirroredThreadMeta, live: LiveTask | undefined, waitTimedOut = false): TaskStatus {
+  const running = !!live?.running, result = running ? undefined : latestResult(row), pending = running ? live.pending : []
+  const question = pending.find((r) => r.type === "question"), approval = pending.find((r) => r.type === "permission")
+  return {
+    task: row.id, title: row.title, agent: row.agent!, model: row.task!.model, run: row.task!.run,
+    status: running ? "running" : (result?.status ?? "interrupted"),
+    workState: !running ? "result_available" : live.working ? "working" : "waiting_for_children",
+    summary: result?.summary ?? null, dir: row.project,
+    ...(question ? { pendingQuestion: { requestId: question.requestId, questions: question.questions } } : {}),
+    ...(approval ? { pendingApproval: { requestId: approval.requestId, summary: approval.detail ? `${approval.tool}: ${approval.detail}` : approval.tool } } : {}),
+    ...(waitTimedOut ? { waitTimedOut } : {}),
+    // A stopped task wakes nobody.
+    ...(running && !live.stopping && !pending.length ? { next: NEXT } : {}),
+  }
+}
+
+export const taskEntry = ({ task, title, agent, status, workState, run }: TaskStatus) => ({ task, title, agent, status, workState, run })

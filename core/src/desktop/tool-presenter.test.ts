@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test"
-import { DELEGATE, LIST_AGENTS } from "../delegate/tools"
+import { DELEGATE_TOOLS } from "../delegate/tools"
 import { ENGINE_TOOLS } from "../engine"
 import { ToolRegistry } from "../engine/mcp/registry"
 import { SHOW } from "../visuals/show"
 import { OPEN_DIFF, OPEN_FILE } from "./view-pane"
 
-const presenter = () => new ToolRegistry([...ENGINE_TOOLS, LIST_AGENTS, DELEGATE, SHOW, OPEN_FILE, OPEN_DIFF])
+const presenter = () => new ToolRegistry([...ENGINE_TOOLS, ...DELEGATE_TOOLS, SHOW, OPEN_FILE, OPEN_DIFF])
 
-test("marks the 8 safe Comet built-in tools auto-approved while gating external MCP execution", () => {
+test("marks the 11 safe Comet built-in tools auto-approved while gating external MCP execution", () => {
   const registry = presenter()
   expect(registry.autoApprovedNames()).toEqual([
     "mcp_search",
@@ -15,6 +15,9 @@ test("marks the 8 safe Comet built-in tools auto-approved while gating external 
     "move_to_worktree",
     "list_agents",
     "delegate",
+    "task_status",
+    "task_wait",
+    "task_cancel",
     "show",
     "open_file",
     "open_diff",
@@ -27,6 +30,7 @@ test("sums a handed task by its agent and its title, else the task's first line"
   const registry = presenter()
   expect(registry.summary("delegate", { agent: "codex", task: "Review the login form.\nReport the bugs." })).toBe("codex: Review the login form.")
   expect(registry.summary("delegate", { agent: "codex", task: "Long task", title: "Review login" })).toBe("codex: Review login")
+  expect(registry.summary("delegate", { task: "Look" })).toBe("a subagent: Look")
   expect(registry.summary("list_agents", {})).toBe("")
   expect(registry.summary("search", {})).toBeUndefined()
   expect(registry.label("search", "login", true)).toBe("search login")
@@ -34,6 +38,16 @@ test("sums a handed task by its agent and its title, else the task's first line"
   expect(registry.label("list_agents", "", true)).toBe("Listed the agents")
   expect(registry.summary("move_to_worktree", { path: "/Users/me/.comet/worktrees/web/login" })).toBe("login")
   expect(registry.label("move_to_worktree", "login", false)).toBe("Moving to login")
+})
+
+test("says what a task tool does", () => {
+  const registry = presenter()
+  const step = (tool: string, input: object) => [false, true].map((done) => registry.label(tool, registry.summary(tool, input)!, done))
+  expect(step("task_status", {})).toEqual(["Checking the tasks", "Checked the tasks"])
+  expect(step("task_status", { task: "thr_1" })).toEqual(["Checking a task", "Checked a task"])
+  expect(step("task_wait", { task: "thr_1" })).toEqual(["Waiting for a task", "Waited for a task"])
+  expect(step("task_cancel", { task: "thr_1" })).toEqual(["Stopping a task", "Stopped a task"])
+  expect(step("task_cancel", { task: "thr_1", reason: "Wrong branch." })[1]).toBe("Stopped a task: Wrong branch.")
 })
 
 test("names the file an agent opens, and the diff", () => {
