@@ -10,7 +10,7 @@ import { CodexSession } from "../drivers/codex/session"
 import { codexThreads } from "../drivers/codex/threads"
 import { fakeAppServer, MODELS } from "../drivers/codex/test-app-server"
 import { Agents } from "../engine/registry"
-import { LoopStore, loopDbPath } from "../engine/store"
+import { LoopStore, loopDbPath, type StoredTask } from "../engine/store"
 import { Delegations } from "../delegate/delegations"
 import { McpGateway } from "../engine/mcp/gateway"
 import { ToolSessions } from "../engine/mcp/sessions"
@@ -575,6 +575,27 @@ test("lists a project's threads across agents, newest first, each with its agent
     { id: "x1", title: "Newer", updatedAt: 2, agent: "codex", project },
     { id: "c1", title: "Older", updatedAt: 1, agent: "claude", project },
   ])
+})
+
+const TASK: StoredTask = { model: "default", run: 1 }
+
+test("the thread list leaves out a task whose session its agent lists", async () => {
+  const project = tempFolder("agents")
+  const { window } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
+  window.loopStore.createThread({ project, agent: "codex", nativeSessionId: "x1", parentThreadId: window.store.threadIdOf("a")!, task: TASK })
+  expect((await window.threads.list(project)).map((thread) => thread.id)).toEqual(["c1"])
+})
+
+test("deleting a thread deletes its tasks' sessions first, deepest first, and a session that is gone does not keep the rows", async () => {
+  const project = tempFolder("agents")
+  const { window, claude } = openWithAgents({ tabs: [tab("a", project)], threads: { a: { sessionId: "c1", agent: "claude" } }, recent: [] })
+  const ls = window.loopStore, parent = window.store.threadIdOf("a")!
+  const child = ls.createThread({ project, agent: "claude", nativeSessionId: "child", parentThreadId: parent, task: TASK })
+  const grandchild = ls.createThread({ project, agent: "claude", nativeSessionId: "grandchild", parentThreadId: child, task: TASK })
+  claude.holdDelete = Promise.reject(new Error("No such session"))
+  await expect(ask(window, { type: "thread.delete", tabId: "a" })).rejects.toThrow("No such session")
+  expect(claude.calls).toEqual(["delete grandchild", "delete child", "delete c1"])
+  expect([parent, child, grandchild].map((id) => ls.getThreadById(id))).toEqual([undefined, undefined, undefined])
 })
 
 test("resumes a past thread on the agent it ran on, and reads its history from that agent", async () => {

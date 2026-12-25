@@ -2,6 +2,7 @@ import type { ThreadItem, ThreadSummary } from "@comet/protocol"
 import { requireFeature, type Rewound } from "../engine/driver"
 import type { Handlers, Send } from "../platform/handlers"
 import { capture, captureRestoreBackup, restoreCheckpoint } from "../engine/git/checkpoints"
+import { isTask, type MirroredThreadMeta } from "../engine/store"
 import { errorMessage } from "../platform/errors"
 import { CHECKOUT_TIMEOUT_MS, git } from "../engine/git/git"
 import { isProjectFolder } from "../engine/project/project-path"
@@ -58,9 +59,19 @@ export class Threads {
     const { agent, project, row, sessionId } = this.started(tabId), ref = threadRef(agent.id, sessionId)
     requireFeature(agent, "delete", "delete a thread"); this.deleting.add(ref)
     try {
-      this.clear(tabId); this.listsStale(project); this.store.loopStore.deleteById(row.id)
-      if (row.nativeSessionId && agent.threads.delete) await agent.threads.delete(project, row.nativeSessionId)
+      this.clear(tabId); this.listsStale(project)
+      await this.deleteWithTasks({ ...row, agent: agent.id, project })
     } finally { this.deleting.delete(ref); this.listsStale(project) }
+  }
+  // An agent refuses to delete a session it no longer has. That must not keep the thread, so the rows go either way.
+  private async deleteWithTasks(row: MirroredThreadMeta) {
+    const ls = this.store.loopStore, failures: unknown[] = []
+    for (const { agent, project, nativeSessionId } of [...ls.tasksUnder(row.id), row]) {
+      if (!agent || !nativeSessionId) continue
+      try { await this.hooks.agents.get(agent).threads.delete?.(project, nativeSessionId) } catch (e) { failures.push(e) }
+    }
+    ls.deleteById(row.id)
+    if (failures.length) throw failures[0]
   }
   private async restoreBranch(tabId: string) {
     const project = this.store.projectOf(tabId), branch = this.store.threadRow(tabId)?.branch
@@ -182,6 +193,7 @@ export class Threads {
     for (const { agent, lists } of byAgent) for (const { folder, threads } of lists) for (const { dir, ...thread } of threads) {
       const ref = threadRef(agent.id, thread.id); if (found.has(ref) || this.deleting.has(ref)) continue
       const m = mirroredByRef.get(ref) ?? ls.findByNative(agent.id, thread.id)
+      if (m && isTask(m)) continue
       const moved = m?.project && isFolder(m.project) ? m.project : undefined, forkedFrom = m?.forkedFrom ? this.store.resolvePublicId(m.forkedFrom) : undefined
       found.set(ref, { ...thread, agent: agent.id, project: moved ?? ours(dir) ?? folder, ...(forkedFrom ? { forkedFrom } : {}) })
     }

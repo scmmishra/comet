@@ -6,12 +6,14 @@ import { join } from "node:path"
 import { tempFolder, useTempHome } from "../test-support"
 import { blobsDir } from "./blobs"
 import { handoffPrompt } from "./handoff"
-import { LoopStore, threadKey } from "./store"
+import { LoopStore, threadKey, type StoredTask } from "./store"
 
 useTempHome()
 
 const PNG_BASE64 = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 5, 6, 7, 8]).toString("base64")
 const PNG: ImageAttachment = { mediaType: "image/png", data: PNG_BASE64 }
+
+const TASK: StoredTask = { model: "opus", effort: "high", role: "reviewer", run: 1, requestId: "req-1" }
 
 const stores: LoopStore[] = []
 function openStore(path?: string): LoopStore {
@@ -300,7 +302,7 @@ test("supports createFork, in-place recorder threadId binding, sliced copyItems,
   expect(store.getTurnCheckpointById(origId, "u1")).toBe("sha-pre-1")
 })
 
-test("migrates a v1 comet.db schema to v2 preserving threads, items, checkpoints, changes, queues, and blobs", () => {
+test("migrates a v1 comet.db schema to the current one preserving threads, items, checkpoints, changes, queues, and blobs", () => {
   const dbPath = join(tempFolder("v1-db"), "comet.db")
   const v1 = new Database(dbPath, { create: true })
   v1.exec(`
@@ -381,7 +383,7 @@ test("migrates a v1 comet.db schema to v2 preserving threads, items, checkpoints
   v1.close()
 
   const store = openStore(dbPath)
-  expect(store.db.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value).toBe("3")
+  expect(store.db.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value).toBe("4")
   expect(store.db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'blob_refs'").get()).toBeNull()
   const meta = store.getThreadById(v1Id)
   expect(meta).toMatchObject({
@@ -395,6 +397,12 @@ test("migrates a v1 comet.db schema to v2 preserving threads, items, checkpoints
   })
   expect(store.getItemsById(v1Id)).toEqual([{ type: "user", id: "u1", text: "Hello v1" }])
   expect(store.getTurnCheckpointById(v1Id, "u1")).toBe("sha-pre")
+  const task = store.createThread({ project: "/repo", agent: "claude", parentThreadId: v1Id, task: TASK })
+  store.upsertItemById(task, { type: "user", id: "t1", text: "Go" })
+  expect(store.listTasks(v1Id)).toMatchObject([{ id: task, task: TASK }])
+  store.db.exec("UPDATE meta SET value = '1' WHERE key = 'schema_version'")
+  store.close()
+  expect(openStore(dbPath).listTasks(v1Id)).toMatchObject([{ id: task, task: TASK }])
 })
 
 test("supports first-class immutable threadId lifecycle, bindNativeSession, createFork, keyed_threads, and moveQueue", () => {
@@ -497,4 +505,85 @@ test("hasMessageById distinguishes user turns from non-user items, unknown IDs, 
 
   store.close()
   expect(store.hasMessageById(id, "u1")).toBe(false)
+})
+
+test("creates, reads and patches a task row", () => {
+  const store = openStore(":memory:")
+  const parent = store.createThread({ project: "/repo", agent: "claude" })
+  const id = store.createThread({ project: "/repo", agent: "codex", title: "Review", parentThreadId: parent, task: TASK, updatedAt: 5 })
+  expect(store.getThreadById(id)).toEqual({ id, project: "/repo", originProject: "/repo", agent: "codex", title: "Review", parentThreadId: parent, task: TASK, updatedAt: 5 })
+  const done: StoredTask = { ...TASK, run: 2, result: { run: 2, status: "completed", summary: "Fine", at: 9, delivered: true } }
+  store.updateThreadById(id, { task: done })
+  expect(store.getThreadById(id)).toMatchObject({ parentThreadId: parent, task: done, updatedAt: 5 })
+  expect(store.getThreadById(parent)).not.toContainAnyKeys(["parentThreadId", "task"])
+})
+
+test("a version 3 database gains the task columns, and one an older Comet marked version 3 again keeps them", () => {
+  const dbPath = join(tempFolder("v3-db"), "comet.db")
+  const fresh = new LoopStore(dbPath)
+  fresh.createThread({ id: "old", project: "/repo", agent: "claude" })
+  fresh.db.exec("DROP INDEX idx_threads_parent; ALTER TABLE threads DROP COLUMN parent_thread_id; ALTER TABLE threads DROP COLUMN task_json; UPDATE meta SET value = '3' WHERE key = 'schema_version'")
+  fresh.close()
+
+  const upgraded = new LoopStore(dbPath)
+  const task = upgraded.createThread({ project: "/repo", agent: "codex", parentThreadId: "old", task: TASK })
+  expect(upgraded.db.query("SELECT 1 FROM sqlite_master WHERE name = 'idx_threads_parent'").get()).not.toBeNull()
+  upgraded.close()
+
+  const again = new LoopStore(dbPath)
+  expect(again.listTasks("old").map((t) => t.id)).toEqual([task])
+  again.db.exec("UPDATE meta SET value = '3' WHERE key = 'schema_version'")
+  again.close()
+
+  expect(openStore(dbPath).listTasks("old")).toMatchObject([{ id: task, task: TASK }])
+})
+
+test("thread lists leave out tasks", () => {
+  const store = openStore(":memory:")
+  const parent = store.createThread({ project: "/repo", agent: "antigravity", nativeSessionId: "p" })
+  store.createThread({ project: "/repo", agent: "antigravity", nativeSessionId: "c", parentThreadId: parent, task: TASK })
+  expect(store.list("antigravity", "/repo").map((t) => t.id)).toEqual(["p"])
+  expect(store.listInFolders(["/repo"]).map((t) => t.id)).toEqual([parent])
+})
+
+test("listTasks lists newest first, follows handoffs back, and stops at a legacy reference, a cycle and a fork", () => {
+  const store = openStore(":memory:")
+  const thread = (id: string, extra: object = {}) => store.createThread({ id, project: "/repo", agent: "claude", ...extra })
+  const task = (id: string, parentThreadId: string, updatedAt: number) => thread(id, { parentThreadId, task: TASK, updatedAt })
+  const tasks = (id: string) => store.listTasks(id).map((t) => t.id)
+  thread("first", { handoff: { from: "codex\ngone" } })
+  thread("second", { handoff: { from: "first" } })
+  thread("third", { handoff: { from: "second" } })
+  task("t1", "first", 10)
+  task("t2", "third", 20)
+  task("t3", "second", 30)
+  task("nested", "t1", 40)
+  expect(tasks("third")).toEqual(["t3", "t2", "t1"])
+  expect(tasks("second")).toEqual(["t3", "t1"])
+  expect(tasks("first")).toEqual(["t1"])
+
+  thread("fork", { forkedFrom: "third", handoff: { from: "second" } })
+  task("t4", "fork", 50)
+  thread("fork-switched", { handoff: { from: "fork" } })
+  expect(tasks("fork")).toEqual(["t4"])
+  expect(tasks("fork-switched")).toEqual(["t4"])
+
+  store.updateThreadById("first", { handoff: { from: "third" } })
+  expect(tasks("third")).toEqual(["t3", "t2", "t1"])
+})
+
+test("deleting a thread deletes its tasks and theirs, and leaves a tombstone for each native session", () => {
+  const store = openStore(":memory:")
+  const parent = store.createThread({ project: "/repo", agent: "claude", nativeSessionId: "p" })
+  const child = store.createThread({ project: "/repo", agent: "codex", nativeSessionId: "c", parentThreadId: parent, task: TASK })
+  const grandchild = store.createThread({ project: "/repo", agent: "claude", parentThreadId: child, task: TASK })
+  const other = store.createThread({ project: "/repo", agent: "claude", nativeSessionId: "o" })
+  store.upsertItemById(grandchild, { type: "user", id: "u1", text: "Go" })
+  expect(store.tasksUnder(parent).map((t) => t.id)).toEqual([grandchild, child])
+
+  store.deleteById(parent)
+  expect([parent, child, grandchild].map((id) => store.getThreadById(id))).toEqual([undefined, undefined, undefined])
+  expect(store.hasItemsById(grandchild)).toBe(false)
+  expect(store.isDeleted("codex", "c")).toBe(true)
+  expect(store.db.query<{ id: string }, []>("SELECT id FROM threads ORDER BY rowid").all().map((r) => r.id)).toEqual([parent, child, other])
 })
