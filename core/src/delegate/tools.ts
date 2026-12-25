@@ -4,12 +4,14 @@ import { firstLine, textStart, trimString } from "../platform/text"
 
 export const ROLES = ["implementation", "research", "review", "design", "test", "general"] as const
 export const MODES = ["async", "wait"] as const
+export const SEND_MODES = ["auto", "queue", "steer", "restart"] as const
+export type SendMode = (typeof SEND_MODES)[number]
 export const DEFAULT_WAIT_MS = 30_000
 // agy stops a tool call after 3 minutes, so a call must return well before that.
 export const MAX_WAIT_MS = 45_000
 export const MAX_REASON_CHARS = 2_000
 
-export const INSTRUCTIONS = `Comet, the app you run in, can hand a task to another coding agent on this Mac, such as Claude Code, Codex or Antigravity, or to a new session of your own agent.\nUse the \`${SERVER_NAME}\` tools for that when the user asks for another agent or one of its models, asks for a second opinion from one, or asks you to delegate a task. Use your own subagent tool for other work your own models can do.\nCall \`list_agents\` once before the first \`delegate\`, to see which agents are ready and what their models are called. If the agent or model the user asked for is not there, say so. Do not pick another one unasked.\n\`delegate\` starts the task in the background and returns its status. When the task ends, Comet sends you its result in a message. Do not wait on it or poll it. Continue other work, and end your turn when none is left. Set \`mode\` to \`wait\` only for a short task whose result you need before you can go on.\n\`task_status\` shows one task, or lists all the tasks of this thread. \`task_wait\` waits up to ${MAX_WAIT_MS / 1000} seconds for a task's result. \`task_cancel\` stops a task you no longer need. Only the thread that delegated a task can use them on it. If a status shows a pending question or approval, the user answers it in Comet.\nThe other agent works in the same folder, and sees only the task you write, not this conversation. So write a task that stands on its own: the goal, the files that matter, and what to report back.`
+export const INSTRUCTIONS = `Comet, the app you run in, can hand a task to another coding agent on this Mac, such as Claude Code, Codex or Antigravity, or to a new session of your own agent.\nUse the \`${SERVER_NAME}\` tools for that when the user asks for another agent or one of its models, asks for a second opinion from one, or asks you to delegate a task. Use your own subagent tool for other work your own models can do.\nCall \`list_agents\` once before the first \`delegate\`, to see which agents are ready and what their models are called. If the agent or model the user asked for is not there, say so. Do not pick another one unasked.\n\`delegate\` starts the task in the background and returns its status. When the task ends, Comet sends you its result in a message. Do not wait on it or poll it. Continue other work, and end your turn when none is left. Set \`mode\` to \`wait\` only for a short task whose result you need before you can go on.\n\`task_status\` shows one task, or lists all the tasks of this thread. \`task_wait\` waits up to ${MAX_WAIT_MS / 1000} seconds for a task's result. \`task_send\` sends a message to a task, to correct it while it runs or to continue it after it ended. The task keeps its full context, so follow up with \`task_send\` instead of a new task. \`task_cancel\` stops a task you no longer need. Only the thread that delegated a task can use them on it. If a status shows a pending question or approval, the user answers it in Comet.\nThe other agent works in the same folder, and sees only the task and the messages you write, not this conversation. So write a task that stands on its own: the goal, the files that matter, and what to report back.`
 
 const str = (description: string) => ({ type: "string", description })
 const taskId = str("The task's id, from `delegate` or `task_status`.")
@@ -26,7 +28,7 @@ export const LIST_AGENTS: CometTool = {
 
 export const DELEGATE: CometTool = {
   name: "delegate", autoApproved: true,
-  description: "Hands a task to another coding agent, or to a new session of your own. The task runs in the background, and the call returns its status. Comet sends the result to this thread in a message when the task ends, so do not poll for it. The agent works in the same folder, with tools no broader than yours, and sees only `task`, not this conversation.",
+  description: "Hands a task to another coding agent, or to a new session of your own. The task runs in the background, and the call returns its status. Comet sends the result to this thread in a message when the task ends, so do not poll for it. The agent works in the same folder, with tools no broader than yours, and sees only `task`, not this conversation. To follow up on a task you already delegated, use `task_send`, since that agent keeps its context.",
   inputSchema: {
     type: "object", required: ["task"], additionalProperties: false,
     properties: {
@@ -61,6 +63,22 @@ export const TASK_WAIT: CometTool = {
   label: (summary, done) => `${done ? "Waited for" : "Waiting for"} ${summary}`,
 }
 
+export const TASK_SEND: CometTool = {
+  name: "task_send", autoApproved: true,
+  description: "Sends a message to a task this thread delegated, to correct it while it runs or to continue it after it ended or was stopped. The task keeps the full context of its earlier work. The call returns at once with `delivery`, which says what became of the message: `started`, `steered`, `queued` or `restarted`. Comet sends the task's result to this thread in a message when it ends, so do not poll for it.",
+  inputSchema: {
+    type: "object", required: ["task", "message"], additionalProperties: false,
+    properties: {
+      task: taskId,
+      message: str("What to tell the task. It reaches the task as written."),
+      mode: { type: "string", enum: SEND_MODES, description: "`auto`, the default, starts a turn in a task that ended, steers the message into a running turn, or queues it if the agent cannot take it now. `queue` runs the message as a new turn after the current work. `steer` puts it into the running turn, or fails. `restart` interrupts the running turn and runs the message next." },
+      clientRequestId: str("An id you choose for this message. A repeat of the call with the same id sends nothing and returns the task's state."),
+    },
+  },
+  summary: (input) => { const message = trimString(input.message); return `a task${message ? `: ${taskWords(message)}` : ""}` },
+  label: (summary, done) => `${done ? "Messaged" : "Messaging"} ${summary}`,
+}
+
 export const TASK_CANCEL: CometTool = {
   name: "task_cancel", autoApproved: true,
   description: "Stops a task this thread delegated. A task that already ended keeps its result. Comet sends no message for a task you stop.",
@@ -69,4 +87,4 @@ export const TASK_CANCEL: CometTool = {
   label: (summary, done) => `${done ? "Stopped" : "Stopping"} ${summary}`,
 }
 
-export const DELEGATE_TOOLS: readonly CometTool[] = [LIST_AGENTS, DELEGATE, TASK_STATUS, TASK_WAIT, TASK_CANCEL]
+export const DELEGATE_TOOLS: readonly CometTool[] = [LIST_AGENTS, DELEGATE, TASK_STATUS, TASK_WAIT, TASK_SEND, TASK_CANCEL]

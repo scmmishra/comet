@@ -1,4 +1,4 @@
-import { DEFAULT_WAIT_MS, MAX_REASON_CHARS, MAX_WAIT_MS, MODES, ROLES } from "./tools"
+import { DEFAULT_WAIT_MS, MAX_REASON_CHARS, MAX_WAIT_MS, MODES, ROLES, SEND_MODES } from "./tools"
 
 type Input = Record<string, unknown>
 
@@ -37,6 +37,10 @@ export function readDelegate(input: Input) {
 }
 export const readStatus = (input: Input) => ({ task: text(input, "task") })
 export const readWait = (input: Input) => ({ task: taskId(input), timeoutMs: waitMs(input) })
+export function readSend(input: Input) {
+  if (!text(input, "message")) throw new Error("`message` says what to tell the task. It cannot be empty.")
+  return { task: taskId(input), message: input.message as string, mode: oneOf(input, "mode", SEND_MODES) ?? "auto", clientRequestId: text(input, "clientRequestId") }
+}
 export function readCancel(input: Input) {
   const reason = text(input, "reason")
   if (reason && reason.length > MAX_REASON_CHARS) throw new Error(`\`reason\` takes ${MAX_REASON_CHARS} characters at most.`)

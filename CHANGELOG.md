@@ -37,6 +37,7 @@ All notable changes to Comet are listed here. Changes go under `## Unreleased` u
 - Comet's core now runs on Bun 1.5 and is compiled ahead of time. It starts in about a third of the time and uses less than half the memory. A plugin builds about four times faster the first time. A plugin that does heavy computing may run slower.
 - A task an agent hands off now runs in the background by default. The agent goes on with other work, and gets the result in a message when the task ends. For a short task it can wait for the result, up to 45 seconds.
 - An agent can check on the tasks it handed off, wait for one and stop one. A task it stops says why, if the agent gave a reason, and sends nothing more to the thread.
+- An agent can send a message to a task it handed off, to correct it while it runs or to continue it after it ended. The task keeps its full context, also after Comet restarts.
 - An agent can hand a task to a new session of its own agent, with the same model and effort, and give the task a role, such as review or research.
 - The message that brings a task's result back to the agent now names the task and says whether it completed or failed. The agent reads a result over 16,000 bytes on demand.
 

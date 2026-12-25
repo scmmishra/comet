@@ -1,11 +1,13 @@
-import { DEFAULT_MODEL, type AgentId, type AgentInfo, type ModelOption, type ThreadEvent, type ThreadItem } from "@comet/protocol"
+import { DEFAULT_MODEL, type AgentId, type AgentInfo, type ModelOption, type QueuedMessage, type ThreadEvent, type ThreadItem } from "@comet/protocol"
+import { errorMessage } from "../platform/errors"
 import type { Driver, DriverSession, DriverSessionConfig } from "./driver"
 import type { Agents } from "./registry"
 import { WorkWatch } from "./work"
 
 export type RunRequest = Extract<ThreadItem, { readonly type: "permission" | "question" }>
 export interface RunWatch { readonly item?: (item: ThreadItem) => void; readonly removeItems?: (ids: readonly string[]) => void; readonly request: (item: RunRequest, session: DriverSession) => void }
-export interface RunsWatch extends RunWatch { readonly began?: () => void; readonly ended: (outcome: RunOutcome) => void }
+/** `unread` holds the messages a run that stopped or failed left behind. */
+export interface RunsWatch extends RunWatch { readonly began?: () => void; readonly ended: (outcome: RunOutcome, unread: readonly string[]) => void }
 export type RunOutcome =
   | { readonly status: "completed"; readonly answer: string; readonly stopReasons: readonly string[]; readonly output?: unknown }
   | { readonly status: "failed"; readonly error?: string; readonly lastAnswer?: string }
@@ -18,66 +20,121 @@ export class SessionRuns {
   private readonly work = new WorkWatch({ turnEnded: () => this.turnEnded(), subagentsEnded: () => { if (this.work.settled) this.turnEnded() } })
   // What the session emits before its first message, held until that message begins a run.
   private early?: ThreadEvent[] = []
-  private run?: { failed: boolean; stopping: boolean }
+  // `cut` says that a stop ended the last turn. `restart` holds the message that waits for the interrupted turn to end.
+  private run?: { failed: boolean; stopping: boolean; cut: boolean; restart?: string }
+  private readonly queue: Pick<QueuedMessage, "id" | "text">[] = []
+  private readonly forNextRun: string[] = []
+  private steering = false
   private closed = false
 
-  constructor(agent: Pick<Driver, "open">, dir: string, config: DriverSessionConfig, private readonly watch: RunsWatch) {
-    this.session = agent.open(dir, (event) => this.take(event), config)
+  constructor(agent: Pick<Driver, "open">, dir: string, config: Omit<DriverSessionConfig, "onUnsent">, private readonly watch: RunsWatch) {
+    this.session = agent.open(dir, (event) => this.take(event), { ...config, onUnsent: (messages) => this.unread(messages) })
   }
 
   get running() { return this.run !== undefined }
+  /** A turn runs, and nothing is ending it. */
+  get turnRuns() { return this.running && !this.halting && this.session.busy }
+  get holdsNextRun() { return this.forNextRun.length > 0 }
   get subagentIds() { return this.work.subagentIds }
 
+  /** Starts a run. A message to an open run waits for its work to settle, and is then its next turn. */
   send(prompt: string) {
+    if (this.run) return void this.queue.push({ id: crypto.randomUUID(), text: prompt })
     this.begin()
     const early = this.early ?? []
     this.early = undefined
     for (const event of early) this.take(event)
     if (this.run) this.session.send(prompt)
   }
+  /** Keeps the message until the run that is stopping has ended. It then starts the next one. */
+  sendNextRun(prompt: string) { this.forNextRun.push(prompt) }
+  dropNextRun() {
+    const dropped = this.forNextRun.splice(0)
+    if (this.run) for (const text of dropped) this.send(text)
+  }
+  steer(prompt: string) {
+    // Antigravity ends a turn that only waits on background work, and takes the steer as the next turn. The run goes on through both.
+    this.steering = true
+    try { this.session.steer!(prompt) } finally { this.steering = false }
+    if (!this.session.busy) this.turnEnded()
+  }
+  restart(prompt: string) {
+    if (!this.run) return
+    this.run.restart = prompt
+    this.interrupt()
+  }
   stop() {
     if (!this.run) return
     if (!this.session.busy) return this.end(true)
     this.run.stopping = true
-    void this.session.interrupt().catch(() => undefined)
+    this.interrupt()
   }
-  fail(message: string) {
-    if (!this.run) return
-    this.items.set("run-failed", { type: "error", id: "run-failed", message })
-    this.end()
-  }
+  /** Fails the open run and closes the session. */
+  fail(message: string) { this.addError(message); this.close() }
   close() {
     if (this.closed) return
     this.closed = true
+    this.dropNextRun()
     this.session.close()
     this.end(true)
   }
 
+  private get halting() { return !!this.run && (this.run.stopping || this.run.restart !== undefined) }
+  private interrupt() { void this.session.interrupt().catch(() => undefined) }
+  private addError(message: string) { this.items.set("run-failed", { type: "error", id: "run-failed", message }) }
+  private unread(messages: readonly Pick<QueuedMessage, "id" | "text">[]) {
+    if (this.run) this.queue.unshift(...messages.filter(({ id }) => !this.queue.some((queued) => queued.id === id)))
+  }
   private begin() {
     if (this.run) return
     this.items.clear()
-    this.run = { failed: false, stopping: false }
+    this.run = { failed: false, stopping: false, cut: false }
     this.watch.began?.()
   }
   private end(stopped = false) {
     if (!this.run) return
+    const { restart } = this.run, unread = [...(restart !== undefined ? [restart] : []), ...this.queue.splice(0).map(({ text }) => text)]
     this.run = undefined
-    this.watch.ended(outcomeOf([...this.items.values()], stopped))
+    this.watch.ended(outcomeOf([...this.items.values()], stopped), unread)
+    if (this.holdsNextRun) this.onceTurnIsOver(() => { if (!this.run?.stopping) for (const text of this.forNextRun.splice(0)) this.send(text) })
+  }
+  // A driver may still be tidying up after the turn whose end it reports, and would take a message sent right then down with it.
+  private onceTurnIsOver(send: () => void) {
+    queueMicrotask(() => { try { send() } catch (error) { this.addError(errorMessage(error)); this.end() } })
   }
   private turnEnded() {
     const run = this.run
-    if (!run) return
-    if (run.stopping || run.failed) return this.end(run.stopping)
+    if (!run || this.steering) return
+    if (run.stopping) return this.end(true)
+    if (run.restart !== undefined) return this.nextTurn()
+    if (run.failed) return this.end()
     if (!this.work.settled) return
-    const owed = this.session.owedTurn?.()
-    if (!owed) return this.end()
-    void owed.then(() => { if (this.run === run && !this.session.busy) this.end() })
+    const settle = () => (run.cut || !this.queue.length ? this.end() : this.nextTurn()), owed = this.session.owedTurn?.()
+    if (!owed) return settle()
+    void owed.then(() => { if (this.run === run && !this.session.busy) settle() })
+  }
+  private nextTurn() {
+    const run = this.run!
+    this.onceTurnIsOver(() => {
+      if (this.run !== run || this.session.busy) return
+      const { restart } = run
+      if (restart === undefined) { if (this.work.settled && this.queue.length) this.session.send(this.queue.shift()!.text); return }
+      run.restart = undefined
+      // The interrupted turn's answer or error is not the run's.
+      this.items.clear()
+      this.session.send(restart)
+    })
+  }
+  // Claude Code and Codex go on from an interrupted turn with a steer it did not read, as a turn of its own, and never report that they were idle.
+  private haltAgain() {
+    const run = this.run
+    queueMicrotask(() => { if (this.run === run && this.halting && this.session.busy) this.interrupt() })
   }
   private setItem(item: ThreadItem) { this.items.set(item.id, item); this.watch.item?.(item) }
   private take(event: ThreadEvent) {
     if (this.closed) return
     if (this.early) return void this.early.push(event)
-    if (event.kind === "status" && event.busy) { this.begin(); this.run!.failed = false }
+    if (event.kind === "status" && event.busy) { this.begin(); this.run!.failed = this.run!.cut = false }
     this.work.take(event)
     if (event.kind === "items.remove") { event.ids.forEach((id) => this.items.delete(id)); this.watch.removeItems?.(event.ids); return }
     if (event.kind === "text.delta" || event.kind === "thought.delta") {
@@ -88,8 +145,9 @@ export class SessionRuns {
     }
     if (event.kind !== "item") return
     if (event.item.type === "permission" || event.item.type === "question") return this.watch.request(event.item, this.session)
-    if (event.item.type === "user") return
+    if (event.item.type === "user") { if (this.halting && !event.item.steered && !event.item.selfStarted) this.unread([event.item]); return }
     this.setItem(event.item)
+    if (event.item.type === "result" && this.run) { this.run.cut = !!event.item.stopped; if (this.halting) this.haltAgain() }
     if (event.item.type === "error" && this.run) { this.run.failed = true; if (!this.session.busy) this.end() }
   }
 }

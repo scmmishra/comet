@@ -1,18 +1,24 @@
-import type { PermissionAnswer, RunSettings, Subagent, ThreadItem } from "@comet/protocol"
-import type { Driver } from "../engine/driver"
+import { followUpFor, PERMISSION_MODES, type PermissionAnswer, type PermissionMode, type RunSettings, type Subagent, type ThreadItem } from "@comet/protocol"
+import { canSteer, type Driver } from "../engine/driver"
 import { SessionRuns, type RunOutcome, type RunRequest } from "../engine/run"
 import type { LoopStore, StoredTask, TaskRunStatus } from "../engine/store"
 import type { SubagentTracker } from "../engine/subagents"
+import { firstLine } from "../platform/text"
 import type { LiveTask } from "./status"
-import { taskWords } from "./tools"
+import { taskWords, type SendMode } from "./tools"
 
 export interface TaskSpec {
   readonly id: string; readonly run: number; readonly driver: Driver; readonly project: string; readonly settings: RunSettings
-  readonly title: string; readonly modelName: string; readonly prompt: string
+  readonly title: string; readonly modelName: string; readonly prompt: string; readonly resume?: string
 }
 /** `returned` says that a wait took the result. */
 export interface RunReport { readonly run: number; readonly status: TaskRunStatus; readonly text: string; readonly returned: boolean }
-export interface TaskHooks { readonly request: (item: ThreadItem) => void; readonly ended: (report: RunReport) => void }
+export interface TaskHooks {
+  readonly request: (item: ThreadItem) => void; readonly ended: (report: RunReport) => void; readonly closed: () => void
+  /** The most the task may have now. */
+  readonly permissionMode: () => PermissionMode
+}
+export type Delivery = "started" | "steered" | "queued" | "restarted"
 
 const SHOWN: Record<TaskRunStatus, Exclude<Subagent["status"], "running">> = { completed: "completed", failed: "failed", cancelled: "stopped", interrupted: "stopped" }
 
@@ -27,18 +33,25 @@ export const markDelivered = (store: TaskStore, id: string) => saveTask(store, i
 /** A task gets no Comet tools, so it cannot hand its work on. */
 export class DelegatedTask implements LiveTask {
   private readonly runs: SessionRuns
+  /** The `clientRequestId`s of the messages it took. */
+  readonly taken = new Set<string>()
   private readonly requests = new Map<string, RunRequest>()
   private readonly waits = new Set<() => void>()
   private run: number
+  private settings: RunSettings
   // Outlives the run it stopped, until the next message to the task. Meanwhile a turn the agent starts by itself is stopped, and is no run.
   private stopped?: { readonly status: "cancelled" | "interrupted"; readonly reason?: string }
   private quiet = false
 
   constructor(private readonly spec: TaskSpec, private readonly store: TaskStore, private readonly tracker: SubagentTracker, private readonly hooks: TaskHooks) {
-    const { id, driver, project, settings } = spec
+    const { id, driver, project, settings, resume } = spec
     this.run = spec.run
-    this.runs = new SessionRuns(driver, project, { threadId: id, settings, reportsIdle: true, onSessionId: () => {}, onSessionLost: () => this.lost() }, {
-      began: () => this.began(), ended: (outcome) => this.ended(outcome),
+    this.settings = settings
+    this.runs = new SessionRuns(driver, project, {
+      threadId: id, settings, reportsIdle: true, ...(resume ? { resume } : {}), onSessionId: () => {}, onSessionLost: () => this.lost(),
+      onModeChanged: (permissionMode) => { this.settings = { ...this.settings, permissionMode } },
+    }, {
+      began: () => this.began(), ended: (outcome, unread) => this.ended(outcome, unread),
       item: (item) => tracker.addItems(id, [item], true), removeItems: (ids) => tracker.removeItems(id, ids),
       request: (item) => {
         if (item.answered) this.requests.delete(item.requestId); else this.requests.set(item.requestId, item)
@@ -48,19 +61,46 @@ export class DelegatedTask implements LiveTask {
     })
   }
 
-  get running() { return this.runs.running && !this.quiet }
+  get running() { return (this.runs.running && !this.quiet) || this.runs.holdsNextRun }
   get working() { return this.running && this.runs.session.busy }
-  get stopping() { return this.running && this.stopped !== undefined }
+  get stopping() { return this.running && this.stopped !== undefined && !this.runs.holdsNextRun }
   get awaited() { return this.waits.size > 0 }
   get pending() { return [...this.requests.values()] }
 
-  send(text: string) { this.stopped = undefined; this.runs.send(text) }
+  send(text: string, mode: SendMode = "auto"): Delivery {
+    const { runs, spec: { id, driver } } = this, turnRuns = runs.turnRuns && !this.quiet, steers = canSteer(driver, runs.session)
+    if ((mode === "steer" || mode === "restart") && !turnRuns) throw new Error(`Task ${id} has no running turn that can be ${mode}ed. Send with mode "auto" or "queue" to start a new turn there.`)
+    if (mode === "restart") { runs.restart(text); return "restarted" }
+    // An agent runs a slash command only from a message of its own.
+    if (mode === "steer" || (mode === "auto" && turnRuns && steers && followUpFor(text, "steer") === "steer")) {
+      if (this.pending.some((asked) => asked.type === "question")) throw new Error(`Nothing was sent: task ${id} is waiting on a question, and a message cannot reach it. Read the question with task_status. The user answers it in Comet.`)
+      if (!steers) throw new Error(`${driver.name} cannot take a message into the running turn of task ${id} now. Send with mode "queue" to run it after that turn.`)
+      runs.steer(text)
+      return "steered"
+    }
+    if (runs.holdsNextRun || (runs.running && (this.quiet || this.stopped))) { runs.sendNextRun(text); return "queued" }
+    if (runs.running) { runs.send(text); return "queued" }
+    this.stopped = undefined
+    // A session that could not take the message must not be used again.
+    try { runs.send(text) } catch (error) { this.close(); throw error }
+    return "started"
+  }
+  async followParent() {
+    const { permissionMode: now } = this.settings, next = this.hooks.permissionMode()
+    if (now === next) return
+    const settings = { ...this.settings, permissionMode: next }
+    try { await this.runs.session.configure(settings); this.settings = settings } catch (error) {
+      // An agent may refuse to go up to the parent's mode. The task then goes on with less.
+      if (PERMISSION_MODES.indexOf(now) > PERMISSION_MODES.indexOf(next)) throw error
+    }
+  }
   stop(reason?: string) {
     if (!this.running) return
     this.stopped ??= { status: "cancelled", ...(reason ? { reason } : {}) }
+    this.runs.dropNextRun()
     this.halt()
   }
-  close() { if (this.running) this.stopped ??= { status: "interrupted" }; this.runs.close() }
+  close() { if (this.running) this.stopped ??= { status: "interrupted" }; this.runs.close(); this.hooks.closed() }
   answerPermission(requestId: string, answer: PermissionAnswer) { const asked = this.requests.has(requestId); if (asked) this.runs.session.answerPermission(requestId, answer); return asked }
   answerQuestion(requestId: string, answers: Readonly<Record<string, string>> | undefined) { const asked = this.requests.has(requestId); if (asked) this.runs.session.answerQuestion(requestId, answers); return asked }
 
@@ -91,17 +131,23 @@ export class DelegatedTask implements LiveTask {
     saveTask(this.store, id, () => ({ run }))
     if (!this.tracker.reopen(id)) this.tracker.open(id, { description: title, agent: settings.agent, model: modelName, background: false, prompt })
   }
-  private ended(outcome: RunOutcome) {
-    if (this.quiet) { this.quiet = false; return }
-    const { id } = this.spec, { run, stopped } = this, at = Date.now()
+  private ended(outcome: RunOutcome, unread: readonly string[]) {
+    // A message sent while the task was stopping clears the stop, but the run it stopped still reads as stopped.
+    const goesOn = this.runs.holdsNextRun, { stopped } = this
+    if (goesOn) this.stopped = undefined
+    if (this.quiet) { this.quiet = false; if (!goesOn) this.endWaits(); return }
+    const { id } = this.spec, { run } = this, at = Date.now()
     const status = stopped?.status ?? (outcome.status === "stopped" ? "cancelled" : outcome.status)
-    const text = stopped?.reason ? `Stopped by the agent that delegated it: ${stopped.reason}\n\n${taskText(outcome)}` : taskText(outcome)
+    const text = [
+      ...(stopped?.reason ? [`Stopped by the agent that delegated it: ${stopped.reason}`] : []), taskText(outcome),
+      ...(unread.length ? [`Messages the task did not read before it stopped:\n${unread.map((message) => `- ${firstLine(message)}`).join("\n")}`] : []),
+    ].join("\n\n")
     saveTask(this.store, id, () => ({ result: { run, status, summary: text, at } }))
     this.tracker.end(id, SHOWN[status], at, { summary: taskWords(text) })
-    this.hooks.ended({ run, status, text, returned: this.endWaits() })
+    this.hooks.ended({ run, status, text, returned: !goesOn && this.endWaits() })
   }
   // The drivers start a new conversation on the next message, so the session closes to keep the task from starting over.
-  private lost() { this.runs.fail(`${this.spec.driver.name} could not find the task's earlier conversation, so the task cannot go on.`); this.runs.close() }
+  private lost() { this.runs.fail(`${this.spec.driver.name} could not find the task's earlier conversation, so the task cannot go on.`); this.hooks.closed() }
 }
 
 function taskText(outcome: RunOutcome): string {

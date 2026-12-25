@@ -1229,7 +1229,7 @@ test("tells every client which folder a thread is to move to, until it moves or 
 test("gives Comet's move tool only to an agent whose threads can move, and its show tool only to one whose threads draw it", async () => {
   const { agent, window, tools } = openInRepo([], false)
   await send(window, "a", "Hi")
-  expect(tools.toolsFor(agent.sessions[0]!.options.tools!.authorization)!.tools.map((tool) => tool.name)).toEqual(["list_agents", "delegate", "task_status", "task_wait", "task_cancel", "open_file", "open_diff"])
+  expect(tools.toolsFor(agent.sessions[0]!.options.tools!.authorization)!.tools.map((tool) => tool.name)).toEqual(["list_agents", "delegate", "task_status", "task_wait", "task_send", "task_cancel", "open_file", "open_diff"])
   expect(agent.sessions[0]!.options.onMoved).toBeUndefined()
 
   const drawing = fakeAgent("claude")

@@ -1,6 +1,6 @@
 import type { TurnOutcome } from "@comet/plugin"
 import { followUpFor, isSlashCommand, type AgentId, type CoreMessage, type FollowUp, type ImageAttachment, type ProjectPart, type TabInfo, type ThreadEvent, type ThreadItem } from "@comet/protocol"
-import type { Driver, DriverSession, Rewound } from "../engine/driver"
+import { canSteer, type Driver, type DriverSession, type Rewound } from "../engine/driver"
 import type { Agents } from "../engine/registry"
 import type { LoopStore } from "../engine/store"
 import type { Delegations, Handoffs } from "../delegate/delegations"
@@ -133,7 +133,6 @@ export class Sessions {
     for (const [id, p] of [...this.parked.entries()]) if (p.project === project) { this.parked.delete(id); end(p.live) }
     this.notifyActiveTurns()
   }
-  private steers(tabId: string, running: DriverSession) { return this.agent(tabId).features.includes("steer") && !running.refusesSteers }
   private started(tabId: string) { const r = this.store.threadRow(tabId); return !!(r && (publicSessionId(r) || r.handoff)) || !!this.sessions.get(tabId)?.session.busy }
   private requireWorktreeAhead(tabId: string) { if (this.started(tabId)) throw new Error("The message was to start a thread in a new worktree, but the tab’s thread has already started. Edit the message to send it here.") }
   private requireUnstarted(tabId: string) {
@@ -156,7 +155,7 @@ export class Sessions {
 
   private async send(tabId: string, message: Message, followUp: FollowUp = "steer", newWorktree = false) {
     const running = this.sessions.get(tabId)?.session
-    if (running?.busy && followUpFor(message.text, followUp) === "steer" && this.steers(tabId, running)) return running.steer!(message.text, message.images)
+    if (running?.busy && followUpFor(message.text, followUp) === "steer" && canSteer(this.agent(tabId), running)) return running.steer!(message.text, message.images)
     if (running?.busy || this.starting.has(tabId)) return void this.store.addQueue(tabId, message.text, message.images ?? [], !!this.starting.get(tabId)?.newWorktree)
     if (!newWorktree) return this.start(tabId, message)
     const queued = this.store.addQueue(tabId, message.text, message.images ?? [], true, true)
@@ -216,7 +215,7 @@ export class Sessions {
     if (queued.newWorktree) this.requireWorktreeAhead(tabId)
     const running = this.sessions.get(tabId)?.session
     if (!running?.busy) return this.start(tabId, queued).catch((e) => Promise.reject(e instanceof Unsent ? e.cause : e))
-    if (this.steers(tabId, running)) { running.steer!(queued.text, queued.images); this.store.removeQueue(tabId, id) }
+    if (canSteer(this.agent(tabId), running)) { running.steer!(queued.text, queued.images); this.store.removeQueue(tabId, id) }
   }
   private removeQueued(tabId: string, id: string, reply: Send) {
     const removed = this.store.queue(tabId).messages.find((m) => m.id === id), starting = this.starting.get(tabId), going = starting?.id === id
@@ -323,7 +322,7 @@ export class Sessions {
     const current = () => !!created && this.sessions.get(tab.id) === created
     const wake = (text: string) => onceReady((live) => {
       if (live.closing) return
-      if (current() && live.session.busy && this.steers(tab.id, live.session)) return live.session.steer!(text)
+      if (current() && live.session.busy && canSteer(this.agent(tab.id), live.session)) return live.session.steer!(text)
       // The answer waits in the thread's queue, which outlives the session and follows a plugin thread out of its tab.
       const shows = current() ? tab.id : key ? this.store.findTabShowingKey(tab.project, key)?.id : undefined
       if (shows) { this.store.addQueue(shows, text, [], false); this.sendNextQueued(shows) } else if (key) this.store.putFirstKeyedQueue(tab.project, key, [{ id: crypto.randomUUID(), text }])

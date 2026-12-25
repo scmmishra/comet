@@ -152,6 +152,8 @@ export interface Driver {
   close(): void
 }
 
+export const canSteer = (agent: Pick<Driver, "features">, session: DriverSession) => agent.features.includes("steer") && !session.refusesSteers
+
 export function requireFeature(agent: Pick<Driver, "name" | "features">, feature: AgentFeature, action: string) {
   if (!agent.features.includes(feature)) throw new Error(`${agent.name} cannot ${action}.`)
 }

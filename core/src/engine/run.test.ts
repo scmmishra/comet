@@ -202,3 +202,111 @@ test("a turn the agent owed the last run does not end the next one", async () =>
   expect(ended).toHaveLength(1)
   expect(runs.running).toBe(true)
 })
+
+function openRuns(features: Parameters<typeof fakeAgent>[1] = ["steer"]) {
+  const fake = fakeAgent("claude", features), ended: [RunOutcome, readonly string[]][] = []
+  const driver = fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => s } })
+  const runs = new SessionRuns(driver, "/repo", { settings: { agent: "claude", model: "default", permissionMode: "default" }, onSessionId: () => {} }, { request: () => {}, ended: (outcome, unread) => ended.push([outcome, unread]) })
+  runs.send("Go")
+  const session = fake.sessions[0]!
+  const say = (text: string) => session.emit({ kind: "item", item: { type: "text", id: text, text, done: true } })
+  const stopTurn = () => session.emit({ kind: "item", item: { type: "result", id: "stopped", durationMs: 1, isError: false, stopped: true } })
+  return { fake, runs, session, ended, say, stopTurn }
+}
+
+test("a queued message is the next turn of the open run, also after a turn the agent owed", async () => {
+  const { fake, runs, session, ended, say } = openRuns()
+  runs.send("Then this")
+  const settleOwed = session.oweTurn()
+  session.finish()
+  await Bun.sleep(0)
+  expect(fake.calls).toEqual(["send Go"])
+  settleOwed()
+  await Bun.sleep(0)
+  expect(fake.calls).toEqual(["send Go", "send Then this"])
+  say("Done.")
+  session.finish()
+  expect(ended).toEqual([[{ status: "completed", answer: "Done.", stopReasons: [] }, []]])
+})
+
+test("a steer the agent hands back is the next turn, ahead of the queue", async () => {
+  const { fake, runs, session, ended } = openRuns()
+  runs.send("Queued")
+  runs.steer("Steered")
+  session.options.onUnsent!([{ id: "s1", text: "Steered" }])
+  session.finish()
+  await Bun.sleep(0)
+  session.finish()
+  await Bun.sleep(0)
+  expect(fake.calls).toEqual(["send Go", "steer Steered", "send Steered", "send Queued"])
+  expect(ended).toEqual([])
+})
+
+test("a turn the user stopped ends the run and drops the queue", async () => {
+  const { fake, runs, session, ended, stopTurn } = openRuns()
+  runs.send("Queued")
+  stopTurn()
+  session.emit({ kind: "status", busy: false })
+  await Bun.sleep(0)
+  expect(ended).toEqual([[{ status: "stopped" }, ["Queued"]]])
+  expect(fake.calls).toEqual(["send Go"])
+})
+
+test("an agent that goes on with an unread steer after an interrupt is interrupted again", async () => {
+  for (const restart of [false, true]) {
+    const { fake, runs, session, ended, stopTurn, say } = openRuns()
+    fake.slowInterrupt = true
+    if (restart) runs.restart("Instead"); else runs.stop()
+    stopTurn()
+    session.emit({ kind: "item", item: { type: "user", id: "s1", text: "Steered" } })
+    await Bun.sleep(0)
+    expect(fake.calls).toEqual(["send Go", "interrupt", "interrupt"])
+    session.options.onUnsent!([{ id: "s1", text: "Steered" }])
+    stopTurn()
+    session.emit({ kind: "status", busy: false })
+    await Bun.sleep(0)
+    if (!restart) { expect(ended).toEqual([[{ status: "stopped" }, ["Steered"]]]); continue }
+    expect(fake.calls.slice(3)).toEqual(["send Instead"])
+    session.finish()
+    await Bun.sleep(0)
+    expect(fake.calls.slice(4)).toEqual(["send Steered"])
+    say("Done.")
+    session.finish()
+    expect(ended).toEqual([[{ status: "completed", answer: "Done.", stopReasons: [] }, []]])
+  }
+})
+
+test("a steer the agent takes as a turn of its own stays in the run", () => {
+  const { fake, runs, session, ended, say } = openRuns()
+  const { steer } = runs.session
+  runs.session.steer = (text) => { say("Waiting on the command."); session.finish(); steer!(text) }
+  runs.steer("Hurry")
+  expect(ended).toEqual([])
+  expect(runs.turnRuns).toBe(true)
+  say("Done.")
+  session.finish()
+  expect(ended).toEqual([[{ status: "completed", answer: "Done.", stopReasons: [] }, []]])
+  expect(fake.calls).toEqual(["send Go", "steer Hurry"])
+})
+
+test("a queued message the agent cannot take fails the run", async () => {
+  const { fake, runs, session, ended } = openRuns()
+  runs.send("Then this")
+  fake.failSend = true
+  session.finish()
+  await Bun.sleep(0)
+  expect(ended).toEqual([[{ status: "failed", error: "the agent broke" }, []]])
+})
+
+test("a one-shot run ends with its first run, whatever its session hands back", async () => {
+  const fake = fakeAgent("codex")
+  const driver = fake.make({ coreVersion: "0", publish: () => {}, compactIdle: () => false, presenter: { serverName: "comet", visual: () => undefined, summary: () => undefined, label: (t, s) => s } })
+  const run = startRun(driver, "/repo", { settings: { agent: "codex", model: "default", permissionMode: "default" } }, "Go", { request: () => {} })
+  fake.slowInterrupt = true
+  run.stop()
+  fake.sessions[0]!.options.onUnsent!([{ id: "u1", text: "Go" }])
+  fake.sessions[0]!.emit({ kind: "status", busy: false })
+  expect(await run.done).toEqual({ status: "stopped" })
+  await Bun.sleep(0)
+  expect(fake.calls).toEqual(["send Go", "interrupt", "close"])
+})

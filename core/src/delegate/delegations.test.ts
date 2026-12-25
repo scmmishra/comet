@@ -1,5 +1,5 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test"
-import type { AgentId, AgentInfo, PermissionMode, RunSettings, Subagent, ThreadEvent } from "@comet/protocol"
+import type { AgentFeature, AgentId, AgentInfo, PermissionMode, RunSettings, Subagent, ThreadEvent } from "@comet/protocol"
 import type { Driver, DriverHost } from "../engine/driver"
 import { Agents } from "../engine/registry"
 import { LoopStore, type StoredTask } from "../engine/store"
@@ -24,8 +24,8 @@ function openStore() {
 
 const MODES: PermissionMode[] = ["default", "acceptEdits", "auto", "bypassPermissions"]
 
-function agentThat(id: AgentId, reading: Partial<AgentInfo> = {}, driverProps: Partial<Driver> = {}) {
-  const fake = fakeAgent(id), base = fake.make
+function agentThat(id: AgentId, reading: Partial<AgentInfo> = {}, driverProps: Partial<Driver> = {}, features: readonly AgentFeature[] = []) {
+  const fake = fakeAgent(id, features), base = fake.make
   const make = (host: DriverHost) => ({
     ...base(host),
     ...driverProps,
@@ -34,8 +34,8 @@ function agentThat(id: AgentId, reading: Partial<AgentInfo> = {}, driverProps: P
   return Object.assign(fake, { make })
 }
 
-async function delegations(mode: PermissionMode = "acceptEdits", codexReading: Partial<AgentInfo> = {}, { inert, parent }: { inert?: boolean; parent?: Partial<RunSettings> } = {}) {
-  const codex = agentThat("codex", codexReading)
+async function delegations(mode: PermissionMode = "acceptEdits", codexReading: Partial<AgentInfo> = {}, { inert, parent, features }: { inert?: boolean; parent?: Partial<RunSettings>; features?: readonly AgentFeature[] } = {}) {
+  const codex = agentThat("codex", codexReading, {}, features)
   const claude = agentThat("claude")
   const store = openStore(), threadId = store.createThread({ project: "/work/app", agent: "claude" })
   const agents = new Agents(() => {}, { compactIdle: () => false }, { claude: claude.make, codex: codex.make }, { store })
@@ -44,7 +44,8 @@ async function delegations(mode: PermissionMode = "acceptEdits", codexReading: P
   const events: ThreadEvent[] = []
   const service = new Delegations(agents)
   const wakes: string[] = []
-  const host = { threadId, project: "/work/app", ...(inert ? { escapesMidPromptSlashCommands: true } : {}), settings: () => ({ agent: "claude" as const, model: "default", permissionMode: mode, ...parent }), emit: (event: ThreadEvent) => void events.push(event), wake: (text: string) => void wakes.push(text), taskEnded: () => {} }
+  const own = { agent: "claude" as const, model: "default", permissionMode: mode, ...parent }
+  const host = { threadId, project: "/work/app", ...(inert ? { escapesMidPromptSlashCommands: true } : {}), settings: () => own, emit: (event: ThreadEvent) => void events.push(event), wake: (text: string) => void wakes.push(text), taskEnded: () => {} }
   const handoffs = service.open(host)
   opened.push(handoffs)
   const tools = handoffs.tools
@@ -86,12 +87,12 @@ async function delegations(mode: PermissionMode = "acceptEdits", codexReading: P
     return { answer, id: answer.task as string }
   }
   const refusal = (tool: string, input: Record<string, unknown>) => use(tool, input).then(() => "ran", (error: Error) => error.message)
-  return { service, host, store, threadId, saved: () => store.listTasks(threadId)[0]!, handoffs, tools, codex, claude, events, use, call, detached, refusal, wakes, last: (): Subagent => subagents().at(-1)!, latest: (id: string): Subagent => subagents().findLast((found) => found.id === id)! }
+  return { service, host, own, store, threadId, saved: () => store.listTasks(threadId)[0]!, handoffs, tools, codex, claude, events, use, call, detached, refusal, wakes, last: (): Subagent => subagents().at(-1)!, latest: (id: string): Subagent => subagents().findLast((found) => found.id === id)! }
 }
 
 test("offers the tools that hand a task off, and tells the agent when to use them", async () => {
   const { tools } = await delegations()
-  expect(tools.tools.map((tool) => tool.name)).toEqual(["list_agents", "delegate", "task_status", "task_wait", "task_cancel"])
+  expect(tools.tools.map((tool) => tool.name)).toEqual(["list_agents", "delegate", "task_status", "task_wait", "task_send", "task_cancel"])
   expect(tools.instructions).toContain("Call `list_agents` once before the first `delegate`")
 })
 
@@ -528,13 +529,13 @@ test("task_status without a task lists this thread's tasks, newest first", async
 test("only the thread that delegated a task can use the task tools on it, and a fork cannot", async () => {
   const { store, threadId, service, host, codex, detached, refusal } = await delegations()
   const { id } = await detached({ agent: "codex", task: "Fix it.", title: "Fix" })
-  const refused = `Task ${id} is not a task of this thread. Only the thread that delegated a task can check or cancel it. This thread has no tasks.`
+  const refused = `Task ${id} is not a task of this thread. Only the thread that delegated a task can check, message or cancel it. This thread has no tasks.`
   for (const other of [store.createThread({ project: "/work/app", agent: "claude" }), store.createFork(threadId, { agent: "claude", project: "/work/app", title: "Fork" })]) {
     const { tools } = service.open({ ...host, threadId: other })
-    for (const tool of ["task_status", "task_wait", "task_cancel"]) await expect(tools.call(tool, { task: id }, new AbortController().signal)).rejects.toThrow(refused)
+    for (const tool of ["task_status", "task_wait", "task_send", "task_cancel"]) await expect(tools.call(tool, { task: id, message: "Hi." }, new AbortController().signal)).rejects.toThrow(refused)
   }
   expect(codex.calls).toEqual(["send Fix it."])
-  expect(await refusal("task_status", { task: "thr_no" })).toBe(`Task thr_no is not a task of this thread. Only the thread that delegated a task can check or cancel it.\n\nThis thread's tasks:\n- ${id} (Fix)`)
+  expect(await refusal("task_status", { task: "thr_no" })).toBe(`Task thr_no is not a task of this thread. Only the thread that delegated a task can check, message or cancel it.\n\nThis thread's tasks:\n- ${id} (Fix)`)
   for (let n = 0; n < 10; n++) store.createThread({ project: "/work/app", title: `T${n}`, parentThreadId: threadId, task: { model: "default", run: 1 } })
   expect((await refusal("task_wait", { task: "thr_no" })).match(/^- /gmu)).toHaveLength(10)
 })
@@ -543,6 +544,9 @@ test("the task tools refuse bad input", async () => {
   const { refusal } = await delegations()
   const missing = "`task` must be the id of a task. Call task_status without `task` to see this thread's tasks."
   for (const tool of ["task_wait", "task_cancel"]) expect(await refusal(tool, {})).toBe(missing)
+  expect(await refusal("task_send", { message: "Hi." })).toBe(missing)
+  for (const message of [undefined, " "]) expect(await refusal("task_send", { task: "t", message })).toBe("`message` says what to tell the task. It cannot be empty.")
+  expect(await refusal("task_send", { task: "t", message: "Hi.", mode: "now" })).toBe("`mode` must be one of: auto, queue, steer, restart.")
   for (const tool of ["task_status", "task_wait", "task_cancel"]) expect(await refusal(tool, { task: 5 })).toBe("`task` must be a string.")
   expect(await refusal("task_wait", { task: "t", timeoutMs: "soon" })).toBe("`timeoutMs` must be a whole number of milliseconds, 1 or more.")
   expect(await refusal("task_cancel", { task: "t", reason: 5 })).toBe("`reason` must be a string.")
@@ -814,4 +818,320 @@ test("a task whose agent cannot take the message fails the call, and leaves noth
   expect(wakes).toEqual([])
   codex.failSend = false
   expect((await detached({ agent: "codex", task: "Fix it.", clientRequestId: "k1" })).answer).toMatchObject({ status: "running" })
+})
+
+const STEER = { features: ["steer"] as const }
+const NO_TURN = (id: string, how: string) => `Task ${id} has no running turn that can be ${how}. Send with mode "auto" or "queue" to start a new turn there.`
+
+test("task_send starts the next run of a task that ended, and its result wakes the thread", async () => {
+  for (const mode of ["auto", "queue", undefined]) {
+    const { codex, call, use, wakes, saved } = await delegations("acceptEdits", {}, STEER)
+    const answer = call({ agent: "codex", task: "Fix it.", title: "Fix" })
+    answered(codex.sessions[0]!, "Fixed.")
+    const { task } = await answer
+    expect(await use("task_send", { task, message: "Now the tests.\n", mode })).toEqual({ task, run: 2, delivery: "started", status: "running" })
+    expect(codex.calls).toEqual(["send Fix it.", "send Now the tests.\n"])
+    answered(codex.sessions[0]!, "Tests pass.")
+    expect(saved().task).toMatchObject({ run: 2, result: { run: 2, status: "completed", summary: "Tests pass." } })
+    expect(wakes).toHaveLength(1)
+    expect(wakes[0]).toContain(`Task ${task} (Fix) ended run 2 [completed].\n\nTests pass.`)
+  }
+})
+
+test("task_send steers a running turn, in auto and in steer mode", async () => {
+  for (const mode of ["auto", "steer"]) {
+    const { codex, detached, use, wakes } = await delegations("acceptEdits", {}, STEER)
+    const { id } = await detached({ agent: "codex", task: "Fix it." })
+    expect(await use("task_send", { task: id, message: "Skip the tests.", mode })).toEqual({ task: id, run: 1, delivery: "steered", status: "running" })
+    expect(codex.calls).toEqual(["send Fix it.", "steer Skip the tests."])
+    answered(codex.sessions[0]!, "Fixed.")
+    expect(wakes).toHaveLength(1)
+  }
+})
+
+test("auto queues a message the agent cannot be steered with, and steer mode refuses it", async () => {
+  const plain = await delegations(), refusing = await delegations("acceptEdits", {}, STEER)
+  const open = refusing.codex.make
+  spyOn(refusing.service["agents"].get("codex"), "open").mockImplementation((dir, emit, config) => Object.defineProperty(open({ publish() {}, compactIdle: () => false } as unknown as DriverHost).open(dir, emit, config), "refusesSteers", { value: true }))
+  for (const { codex, detached, use, refusal, wakes } of [plain, refusing]) {
+    const { id } = await detached({ agent: "codex", task: "Fix it." })
+    expect(await use("task_send", { task: id, message: "Skip the tests." })).toMatchObject({ delivery: "queued", status: "running" })
+    expect(await refusal("task_send", { task: id, message: "Now.", mode: "steer" })).toBe(`Fake codex cannot take a message into the running turn of task ${id} now. Send with mode "queue" to run it after that turn.`)
+    answered(codex.sessions[0]!, "Fixed.")
+    await Bun.sleep(0)
+    expect(codex.calls).toEqual(["send Fix it.", "send Skip the tests."])
+    expect(wakes).toEqual([])
+  }
+})
+
+test("auto queues a slash command, which an agent runs only from a message of its own", async () => {
+  const { codex, detached, use } = await delegations("acceptEdits", {}, STEER)
+  const { id } = await detached({ agent: "codex", task: "Fix it." })
+  expect(await use("task_send", { task: id, message: "/compact" })).toMatchObject({ delivery: "queued" })
+  expect(codex.calls).toEqual(["send Fix it."])
+})
+
+test("queued messages run in order as turns of the same run, which reports once, after the last", async () => {
+  const { codex, detached, use, wakes, saved } = await delegations("acceptEdits", {}, STEER)
+  const { id } = await detached({ agent: "codex", task: "Fix it." }), session = codex.sessions[0]!
+  for (const message of ["One.", "Two."]) expect(await use("task_send", { task: id, message, mode: "queue" })).toEqual({ task: id, run: 1, delivery: "queued", status: "running" })
+  for (const next of ["One.", "Two."]) {
+    answered(session, "Done.")
+    expect(wakes).toEqual([])
+    await Bun.sleep(0)
+    expect(codex.calls.at(-1)).toBe(`send ${next}`)
+  }
+  session.emit({ kind: "item", item: { type: "text", id: "x9", text: "All done.", done: true } })
+  session.finish()
+  expect(wakes).toHaveLength(1)
+  expect(saved().task).toMatchObject({ run: 1, result: { run: 1, summary: "All done." } })
+})
+
+test("a message to a task that waits on its own subagent is queued until the subagent ends", async () => {
+  for (const mode of ["auto", "queue"]) {
+    const { codex, detached, use, refusal, wakes } = await delegations("acceptEdits", {}, STEER)
+    const { id } = await detached({ agent: "codex", task: "Explore it." }), session = codex.sessions[0]!
+    session.emit(subagentOf("running"))
+    session.finish()
+    for (const [bad, how] of [["steer", "steered"], ["restart", "restarted"]] as const) expect(await refusal("task_send", { task: id, message: "Hi.", mode: bad })).toBe(NO_TURN(id, how))
+    expect(await use("task_send", { task: id, message: "Also this.", mode })).toMatchObject({ delivery: "queued", status: "running" })
+    await Bun.sleep(0)
+    expect(codex.calls).toEqual(["send Explore it."])
+    session.emit(subagentOf("completed"))
+    await Bun.sleep(0)
+    expect(codex.calls.at(-1)).toBe("send Also this.")
+    expect(wakes).toEqual([])
+    answered(session, "Done.")
+    expect(wakes).toHaveLength(1)
+  }
+})
+
+test("steer and restart need a running turn, whether the task's session is open or not", async () => {
+  const { codex, call, refusal, store, threadId } = await delegations("acceptEdits", {}, STEER)
+  const answer = call({ agent: "codex", task: "Fix it." })
+  answered(codex.sessions[0]!, "Fixed.")
+  const { task } = await answer, old = store.createThread({ project: "/work/app", agent: "codex", parentThreadId: threadId, task: { model: "default", run: 1 } })
+  for (const id of [task, old]) for (const [mode, how] of [["steer", "steered"], ["restart", "restarted"]] as const) expect(await refusal("task_send", { task: id, message: "Hi.", mode })).toBe(NO_TURN(id, how))
+  expect(codex.calls).toEqual(["send Fix it.", "close", "close"])
+})
+
+test("restart interrupts the turn and goes on with the message ahead of the queue, in one run with one report", async () => {
+  const { codex, detached, use, refusal, wakes, saved } = await delegations("acceptEdits", {}, STEER)
+  const { id } = await detached({ agent: "codex", task: "Fix it." }), session = codex.sessions[0]!
+  session.emit({ kind: "item", item: { type: "text", id: "x0", text: "Half an answer.", done: true } })
+  await use("task_send", { task: id, message: "Later.", mode: "queue" })
+  codex.slowInterrupt = true
+  expect(await use("task_send", { task: id, message: "Do this instead.", mode: "restart" })).toEqual({ task: id, run: 1, delivery: "restarted", status: "running" })
+  expect(await use("task_send", { task: id, message: "Last." })).toMatchObject({ delivery: "queued" })
+  expect(await refusal("task_send", { task: id, message: "Again.", mode: "restart" })).toBe(NO_TURN(id, "restarted"))
+  session.emit({ kind: "item", item: { type: "error", id: "e1", message: "Interrupted" } })
+  session.emit({ kind: "status", busy: false })
+  for (const next of ["Do this instead.", "Later.", "Last."]) {
+    await Bun.sleep(0)
+    expect(codex.calls.at(-1)).toBe(`send ${next}`)
+    expect(wakes).toEqual([])
+    answered(session, `Done: ${next}`)
+  }
+  expect(wakes).toHaveLength(1)
+  expect(saved().task).toMatchObject({ run: 1, result: { status: "completed", summary: "Done: Last." } })
+})
+
+test("a stop drops queued and unread messages, and the saved summary names them", async () => {
+  const { codex, detached, use, wakes, saved } = await delegations("acceptEdits", {}, STEER)
+  const { id } = await detached({ agent: "codex", task: "Fix it." })
+  await use("task_send", { task: id, message: "Queued.\nWith more.", mode: "queue" })
+  codex.slowInterrupt = true
+  await use("task_cancel", { task: id, reason: "Wrong branch." })
+  codex.sessions[0]!.options.onUnsent!([{ id: "s1", text: "Steered." }])
+  codex.sessions[0]!.emit({ kind: "status", busy: false })
+  await Bun.sleep(0)
+  expect(codex.calls).toEqual(["send Fix it.", "interrupt"])
+  expect(saved().task!.result).toMatchObject({ status: "cancelled", summary: "Stopped by the agent that delegated it: Wrong branch.\n\nThe task was stopped before it finished.\n\nMessages the task did not read before it stopped:\n- Steered.\n- Queued." })
+  expect(wakes).toEqual([])
+})
+
+test("a run that fails reports at once, and names the messages it did not read", async () => {
+  const { codex, detached, use, wakes, saved } = await delegations()
+  const { id } = await detached({ agent: "codex", task: "Fix it." })
+  await use("task_send", { task: id, message: "Then this." })
+  codex.sessions[0]!.emit({ kind: "item", item: { type: "error", id: "e1", message: "Rate limited" } })
+  codex.sessions[0]!.emit({ kind: "status", busy: false })
+  await Bun.sleep(0)
+  expect(codex.calls).toEqual(["send Fix it."])
+  expect(saved().task!.result!.summary).toBe("The task failed: Rate limited\n\nMessages the task did not read before it stopped:\n- Then this.")
+  expect(wakes).toHaveLength(1)
+})
+
+test("a message is not steered into a task that waits on a question, but can be queued", async () => {
+  const { codex, detached, use, refusal } = await delegations("acceptEdits", {}, STEER)
+  const { id } = await detached({ agent: "codex", task: "Fix it." })
+  codex.sessions[0]!.emit({ kind: "item", item: question })
+  for (const mode of ["auto", "steer"]) expect(await refusal("task_send", { task: id, message: "Hi.", mode })).toBe(`Nothing was sent: task ${id} is waiting on a question, and a message cannot reach it. Read the question with task_status. The user answers it in Comet.`)
+  expect(await use("task_send", { task: id, message: "Later.", mode: "queue" })).toMatchObject({ delivery: "queued" })
+  expect(codex.calls).toEqual(["send Fix it."])
+})
+
+test("a message to a cancelled task starts a new run that wakes the thread", async () => {
+  const { codex, detached, use, wakes } = await delegations()
+  const { id } = await detached({ agent: "codex", task: "Fix it." })
+  await use("task_cancel", { task: id })
+  expect(await use("task_send", { task: id, message: "Go on." })).toEqual({ task: id, run: 2, delivery: "started", status: "running" })
+  answered(codex.sessions[0]!, "Done.")
+  expect(wakes).toHaveLength(1)
+  codex.sessions[0]!.emit({ kind: "status", busy: true })
+  answered(codex.sessions[0]!, "Done again.")
+  expect(wakes).toHaveLength(2)
+})
+
+test("a message sent while a cancelled task still stops waits, then starts a new run", async () => {
+  const { handoffs, codex, detached, use, wakes, saved } = await delegations("acceptEdits", {}, STEER)
+  const { id } = await detached({ agent: "codex", task: "Fix it." }), session = codex.sessions[0]!
+  codex.slowInterrupt = true
+  await use("task_cancel", { task: id, reason: "Wrong branch." })
+  expect(await use("task_send", { task: id, message: "Go on." })).toEqual({ task: id, run: 1, delivery: "queued", status: "running" })
+  const waiting = use("task_wait", { task: id })
+  session.emit({ kind: "status", busy: false })
+  expect(saved().task!.result).toMatchObject({ run: 1, status: "cancelled", summary: "Stopped by the agent that delegated it: Wrong branch.\n\nThe task was stopped before it finished." })
+  expect(handoffs.running()).toBe(true)
+  await Bun.sleep(0)
+  answered(session, "Done.")
+  expect(await waiting).toMatchObject({ run: 2, status: "completed", summary: "Done." })
+  expect(wakes).toEqual([])
+
+  // The agent starts a turn by itself in a task that was cancelled again.
+  await use("task_send", { task: id, message: "More." })
+  await use("task_cancel", { task: id })
+  session.emit({ kind: "status", busy: false })
+  session.emit({ kind: "status", busy: true })
+  expect(handoffs.running()).toBe(false)
+  expect(await use("task_send", { task: id, message: "Once more." })).toEqual({ task: id, run: 3, delivery: "queued", status: "running" })
+  expect(handoffs.running()).toBe(true)
+  session.emit({ kind: "status", busy: false })
+  await Bun.sleep(0)
+  expect(codex.calls.at(-1)).toBe("send Once more.")
+  answered(session, "Finished.")
+  expect(saved().task).toMatchObject({ run: 4, result: { run: 4, summary: "Finished." } })
+  expect(wakes).toHaveLength(1)
+})
+
+test("a cancel drops a message that waits for the stop to end", async () => {
+  const { handoffs, codex, detached, use, saved } = await delegations()
+  const { id } = await detached({ agent: "codex", task: "Fix it." })
+  codex.slowInterrupt = true
+  await use("task_cancel", { task: id })
+  await use("task_send", { task: id, message: "Go on." })
+  await use("task_cancel", { task: id })
+  codex.sessions[0]!.emit({ kind: "status", busy: false })
+  await Bun.sleep(0)
+  expect(handoffs.running()).toBe(false)
+  expect(codex.calls.filter((made) => made.startsWith("send"))).toEqual(["send Fix it."])
+  expect(saved().task!.result!.summary).toEndWith("did not read before it stopped:\n- Go on.")
+})
+
+test("a message to a task whose session closed resumes it, and its run counter goes on", async () => {
+  const { service, host, handoffs, codex, detached, wakes, saved, refusal } = await delegations()
+  const { id } = await detached({ agent: "codex", task: "Fix it.", title: "Fix", effort: "high" })
+  handoffs.close()
+  expect(await refusal("task_status", { task: id })).toBe("ran")
+  const again = service.open(host)
+  opened.push(again)
+  const sent = JSON.parse((await again.tools.call("task_send", { task: id, message: "Go on." }, new AbortController().signal)).text)
+  expect(sent).toEqual({ task: id, run: 2, delivery: "started", status: "running" })
+  expect(codex.sessions[1]).toMatchObject({ dir: "/work/app", options: { resume: "codex-session", reportsIdle: true, settings: { agent: "codex", model: "default", effort: "high", permissionMode: "acceptEdits" } } })
+  expect(again.running()).toBe(true)
+  answered(codex.sessions[1]!, "Fixed.")
+  expect(saved().task).toMatchObject({ run: 2, result: { run: 2, status: "completed", summary: "Fixed." } })
+  expect(wakes).toHaveLength(1)
+  expect(wakes[0]).toContain(`Task ${id} (Fix) ended run 2 [completed].`)
+})
+
+test("a task with no saved session starts a new conversation, and one whose agent is not ready is refused", async () => {
+  const { store, threadId, use, codex, service, refusal } = await delegations()
+  const id = store.createThread({ project: "/work/other", agent: "codex", title: "Old", parentThreadId: threadId, task: { model: "default", run: 1 } })
+  const info = service["agents"].info, away = spyOn(service["agents"], "info").mockImplementation((agent) => ({ ...info(agent)!, state: "signed-out", problem: "Sign in." }))
+  expect(await refusal("task_send", { task: id, message: "Go on." })).toBe("Fake codex is not ready: Sign in. The user can set it up in Comet's Settings, under Providers.")
+  expect(codex.sessions).toEqual([])
+  away.mockRestore()
+  expect(await use("task_send", { task: id, message: "Go on." })).toMatchObject({ run: 2, delivery: "started" })
+  expect(codex.sessions[0]!.dir).toBe("/work/other")
+  expect(codex.sessions[0]!.options.resume).toBeUndefined()
+})
+
+test("a task whose saved session is gone fails its run, and a later message does not use the closed session", async () => {
+  const { store, threadId, use, codex, wakes } = await delegations()
+  const id = store.createThread({ project: "/work/app", agent: "codex", title: "Old", nativeSessionId: "gone", parentThreadId: threadId, task: { model: "default", run: 1 } })
+  await use("task_send", { task: id, message: "Go on." })
+  codex.sessions[0]!.options.onSessionLost!()
+  expect(await use("task_status", { task: id })).toMatchObject({ run: 2, status: "failed", summary: "The task failed: Fake codex could not find the task's earlier conversation, so the task cannot go on." })
+  expect(wakes).toHaveLength(1)
+  expect(await use("task_send", { task: id, message: "Again." })).toMatchObject({ run: 3, delivery: "started" })
+  expect(codex.calls).toEqual(["send Go on.", "close", "send Again."])
+  expect(codex.sessions).toHaveLength(2)
+})
+
+test("a task's session that cannot take a message fails the call, and the next message opens another", async () => {
+  const { codex, call, refusal, use, handoffs, wakes } = await delegations()
+  const answer = call({ agent: "codex", task: "Fix it." })
+  answered(codex.sessions[0]!, "Fixed.")
+  const { task } = await answer, message = { task, message: "Go on.", clientRequestId: "m1" }
+  codex.failSend = true
+  expect(await refusal("task_send", message)).toBe("the agent broke")
+  expect([handoffs.running(), wakes]).toEqual([false, []])
+  codex.failSend = false
+  expect(await use("task_send", message)).toMatchObject({ delivery: "started" })
+  expect(codex.sessions).toHaveLength(2)
+})
+
+test("a message brings the task to the parent's permission mode first", async () => {
+  const { own, codex, call, use, store, threadId, host, service } = await delegations("bypassPermissions")
+  const answer = call({ agent: "codex", task: "Fix it." }), session = codex.sessions[0]!
+  answered(session, "Fixed.")
+  const { task } = await answer, modes: string[] = []
+  const send = async (message: string) => { await use("task_send", { task, message }); answered(session, "Done.") }
+  const driver = service["agents"].get("codex")
+  await send("Same mode.")
+  expect(codex.calls).toEqual(["send Fix it.", "send Same mode."])
+  own.permissionMode = "default"
+  await send("Narrower.")
+  await send("Still narrow.")
+  expect(codex.calls.slice(2)).toEqual(["configure default", "send Narrower.", "send Still narrow."])
+  session.options.onModeChanged!("acceptEdits")
+  await send("Widened by itself.")
+  expect(codex.calls.slice(5)).toEqual(["configure default", "send Widened by itself."])
+
+  const open = driver.open
+  spyOn(driver, "open").mockImplementation((dir, emit, config) => Object.assign(open(dir, emit, config), { configure: async (settings: RunSettings) => { modes.push(settings.permissionMode); throw new Error("refused") } }))
+  const id = store.createThread({ project: "/work/app", agent: "codex", parentThreadId: threadId, task: { model: "default", run: 1 } })
+  const other = service.open(host), tell = (message: string) => other.tools.call("task_send", { task: id, message }, new AbortController().signal)
+  opened.push(other)
+  own.permissionMode = "acceptEdits"
+  await tell("Open.")
+  own.permissionMode = "bypassPermissions"
+  await tell("Wider.")
+  own.permissionMode = "default"
+  await expect(tell("Narrower.")).rejects.toThrow("refused")
+  expect(modes).toEqual(["bypassPermissions", "default"])
+})
+
+test("a repeated client request id sends nothing to the task again", async () => {
+  const { codex, detached, use } = await delegations("acceptEdits", {}, STEER)
+  const { id } = await detached({ agent: "codex", task: "Fix it." }), message = { task: id, message: "Also this.", clientRequestId: "m1" }
+  expect(await use("task_send", message)).toMatchObject({ delivery: "steered" })
+  expect(await use("task_send", message)).toEqual({ task: id, run: 1, status: "running" })
+  answered(codex.sessions[0]!, "Done.")
+  expect(await use("task_send", message)).toEqual({ task: id, run: 1, status: "completed" })
+  expect(codex.calls).toEqual(["send Fix it.", "steer Also this."])
+  expect(await use("task_send", { ...message, clientRequestId: "m2" })).toMatchObject({ run: 2, delivery: "started" })
+})
+
+test("escapes a message's slash commands for an agent that runs them mid-prompt", async () => {
+  const antigravity = agentThat("antigravity", {}, { escapesMidPromptSlashCommands: true }), store = openStore(), threadId = store.createThread({ project: "/work/app" })
+  const agents = new Agents(() => {}, { compactIdle: () => false }, { antigravity: antigravity.make }, { store })
+  agents.send(() => {})
+  await Bun.sleep(0)
+  const handoffs = new Delegations(agents).open({ threadId, project: "/work/app", settings: () => ({ agent: "antigravity", model: "default", permissionMode: "default" }), emit: () => {}, wake: () => {}, taskEnded: () => {} })
+  opened.push(handoffs)
+  const id = store.createThread({ project: "/work/app", agent: "antigravity", parentThreadId: threadId, task: { model: "default", run: 1 } })
+  await handoffs.tools.call("task_send", { task: id, message: "/review it, then /clear it" }, new AbortController().signal)
+  expect(antigravity.calls).toEqual(["send /review it, then /\u2060clear it"])
 })
